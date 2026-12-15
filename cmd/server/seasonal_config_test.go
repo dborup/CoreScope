@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http/httptest"
 	"os"
@@ -293,5 +294,70 @@ func TestSeasonalConfigMissingKeepsDefault(t *testing.T) {
 	}
 	if n := seasonalWarnings(logs) - strings.Count(logs, configkey.IgnoredNote); n != 0 {
 		t.Errorf("%d seasonal warnings: %s", n, logs)
+	}
+}
+
+// #1305 N8: config.example.json and docs/user-guide/configuration.md state
+// the defaults and bounds the code uses, key by key, so none of the three
+// can drift alone.
+func TestSeasonalExampleAndDocsMatchDefaults_1305(t *testing.T) {
+	raw, err := os.ReadFile("../../config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ex struct {
+		Live struct {
+			Seasonal SeasonalClientConfig `json:"seasonal"`
+		} `json:"live"`
+	}
+	if err := json.Unmarshal(raw, &ex); err != nil {
+		t.Fatal(err)
+	}
+	if def := defaultSeasonalClientConfig(); ex.Live.Seasonal != def {
+		t.Fatalf("config.example.json live.seasonal %+v differs from the code defaults %+v", ex.Live.Seasonal, def)
+	}
+
+	doc, err := os.ReadFile("../../docs/user-guide/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := defaultSeasonalClientConfig()
+	num := func(n seasonalNumber) (string, string) {
+		return fmt.Sprintf("%g", n.def), fmt.Sprintf("%g to %g", n.lo, n.hi)
+	}
+	rows := []struct{ key, def, mention string }{
+		{"enabled", fmt.Sprint(def.Enabled), ""},
+		{"santa.enabled", fmt.Sprint(def.Santa.Enabled), ""},
+		{"snow.enabled", fmt.Sprint(def.Snow.Enabled), ""},
+		{"snow.mode", `"` + def.Snow.Mode + `"`, `"` + seasonalSnowConstant + `"`},
+	}
+	for _, n := range []struct {
+		key string
+		n   seasonalNumber
+	}{
+		{"santa.minGapMinutes", seasonalMinGapMinutes}, {"santa.minHopKm", seasonalMinHopKm},
+		{"snow.flakesPerPacket", seasonalFlakesPerPacket}, {"snow.baseRate", seasonalBaseRate},
+		{"snow.maxFlakes", seasonalMaxFlakes},
+	} {
+		d, bounds := num(n.n)
+		rows = append(rows, struct{ key, def, mention string }{n.key, d, bounds})
+	}
+	lines := strings.Split(string(doc), "\n")
+	for _, r := range rows {
+		prefix := "| `live.seasonal." + r.key + "` | `" + r.def + "` |"
+		found := ""
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				found = l
+				break
+			}
+		}
+		if found == "" {
+			t.Errorf("configuration.md has no row starting %q", prefix)
+			continue
+		}
+		if r.mention != "" && !strings.Contains(found, r.mention) {
+			t.Errorf("configuration.md row for live.seasonal.%s does not state %q: %s", r.key, r.mention, found)
+		}
 	}
 }

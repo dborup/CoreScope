@@ -35,7 +35,7 @@ The main colours are **Brand Color**, **Navigation**, **Nav Text**, **Background
 - **Terrain profile chart**: the colours of the Map's Path profile chart.
 - **Owner badge**: the badge on an antenna height that a node's owner set (in the Path profile and the node page's antenna section).
 - **Antenna sites map layer**, **Heat map**, **Areas (DAGI) map** and **Map shown area**.
-- **Live moments cards**, **Live kiosk tiles**, **Live follow a packet** and **Live scope colours**.
+- **Live moments cards**, **Live kiosk tiles**, **Live follow a packet**, **Live seasonal: Santa and snow** (the sleigh's parts and the snowflakes, when the operator has switched the seasonal overlay on) and **Live scope colours**.
 - **Analytics hardware and power cut** and **Analytics propagation**.
 - **Fonts**.
 

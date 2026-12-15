@@ -131,12 +131,22 @@ async function open(browser, opts) {
     await page.waitForTimeout(300); // initSeasonal runs after the config promise
   };
   // spy records onPacket calls of the current controller: the long hop's
-  // km (0 for none) and the VCR mode.
+  // km (0 for none; onPacket gets the paths and looks for it itself) and
+  // the VCR mode. live.js asks ready() once per packet group and calls
+  // onPacket only when Santa could fly (#1305 N3), so every group, gap or
+  // not, is in __seasonalGroups (its VCR mode).
   h.spy = () => page.evaluate(() => {
     const s = window._liveSeasonal();
     window.__seasonalCalls = [];
+    window.__seasonalGroups = [];
+    const ready = s.ready;
+    s.ready = function () {
+      window.__seasonalGroups.push({ mode: window._liveVCR().mode });
+      return ready.apply(this, arguments);
+    };
     const orig = s.onPacket;
-    s.onPacket = function (hop) {
+    s.onPacket = function (paths) {
+      const hop = window.LiveSeasonal.longestHop(paths);
       window.__seasonalCalls.push({ km: hop ? hop.km : 0, mode: window._liveVCR().mode });
       return orig.apply(this, arguments);
     };
@@ -374,9 +384,9 @@ async function checkFollows(page, tr, r) {
         timestamp: new Date(now - 60000 + i * 200).toISOString(), path_json: '[]', decoded_json: JSON.stringify({ type: 'GRP_TXT' }) });
     }
     await d.page.route(/\/api\/packets\?.*since=/, (route) => route.fulfill({ json: { packets: rows.slice().reverse(), total: rows.length } }));
-    await d.page.evaluate(() => { window.__seasonalCalls.length = 0; });
+    await d.page.evaluate(() => { window.__seasonalGroups.length = 0; });
     await d.page.click('#vcrRewindBtn');
-    await d.page.waitForFunction(() => window.__seasonalCalls.filter((c) => c.mode === 'REPLAY').length >= 5, null, { timeout: 15000 });
+    await d.page.waitForFunction(() => window.__seasonalGroups.filter((c) => c.mode === 'REPLAY').length >= 5, null, { timeout: 15000 });
     await d.page.evaluate(() => window._liveVcrResumeLive());
     await d.page.unroute(/\/api\/packets\?.*since=/);
   });

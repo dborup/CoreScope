@@ -254,7 +254,7 @@ type PacketStore struct {
 	maxTxID          int                    // highest transmission_id in store
 	maxObsID         int                    // highest observation_id in store
 	byObserver       map[string][]*StoreObs // observer_id → observations; keys added and removed only by addByObserver/dropByObserver
-	byObserverGen    uint64                 // bumped when a byObserver key is added or removed (propagation's observer set, #1258)
+	byObserverGen    uint64                 // bumped when a byObserver key is added (propagation's observer set, #1258)
 	obsStrPool       *obsStringPool         // shared observer metadata strings (#489); nil = disabled
 	byNode           map[string][]*StoreTx  // pubkey → transmissions
 	nodeTxIDs        map[string]*nodeTxSet  // pubkey → IDs of the transmissions byNode[pubkey] lists (#534)
@@ -5954,11 +5954,12 @@ func (s *PacketStore) addByObserver(id string, obs *StoreObs) {
 	s.byObserver[id] = append(l, obs)
 }
 
-// dropByObserver removes observer id from byObserver and bumps
-// byObserverGen. Caller holds s.mu for writing.
+// dropByObserver removes observer id from byObserver. It does not bump
+// byObserverGen: the propagation index's observer set is a union that only
+// grows (propResolverLocked adds, never removes), so a removal cannot
+// change it (#1314). Caller holds s.mu for writing.
 func (s *PacketStore) dropByObserver(id string) {
 	delete(s.byObserver, id)
-	s.byObserverGen++
 }
 
 // EvictStale removes packets older than the retention window and/or exceeding

@@ -426,17 +426,25 @@ console.log('\n=== #912 M1: perf — filter + resolveHopPositions on 10k paths =
 // Seasonal Santa (live-seasonal.js longestHop) reads `seq`, each entry's
 // place on the route, to tell real neighbours from two known hops with an
 // unknown one dropped between them. A->B ~61 km, B->C ~54 km, C->D ~101 km.
+// live.js asks for it (withSeq) only when Santa could fly (#1305 N3).
 console.log('\n=== Seasonal: route positions for the long-hop trigger ===');
 {
   const ctx = setup();
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'live-seasonal.js'), 'utf8'), ctx, { filename: 'live-seasonal.js' });
   const S = ctx.window.LiveSeasonal;
-  const resolve = (hops, rp, mode) => ctx.window._liveResolveHopPositions(hops, PAYLOAD, rp, mode || 'show');
+  const resolve = (hops, rp, mode) => ctx.window._liveResolveHopPositions(hops, PAYLOAD, rp, mode || 'show', true);
 
   test('every entry carries its route position, the sender first', () => {
     const out = resolve(['18', 'C2C2', 'D3D3D3'], [B.public_key, C.public_key, D.public_key]);
     assert.deepStrictEqual(keys(out), [A.public_key, B.public_key, C.public_key, D.public_key]);
     assert.deepStrictEqual(out.map(p => p.seq), [0, 1, 2, 3]);
+  });
+
+  test('without withSeq no entry is numbered, and no link is found', () => {
+    const out = ctx.window._liveResolveHopPositions(['18', 'C2C2', 'D3D3D3'], PAYLOAD, [B.public_key, C.public_key, D.public_key], 'show');
+    assert.deepStrictEqual(keys(out), [A.public_key, B.public_key, C.public_key, D.public_key], 'the same route');
+    assert.ok(out.every(p => !('seq' in p)), 'no seq');
+    assert.strictEqual(S.longestHop([{ hopPositions: out }]), null);
   });
 
   test('longestHop on a real route: C->D, about 101 km, in route order', () => {

@@ -146,6 +146,7 @@ run test-969-operator-display-defaults.js
 run test-live-follow.js
 run test-live-overlay.js
 run test-live-seasonal.js
+run test-1305-seasonal-followups.js
 run test-880-m3-follow-customizer.js
 run test-map-last-heard-options.js
 run test-issue-124-rx-coverage-viewport.js
@@ -394,6 +395,7 @@ run test-issue-1183-m3-score-detail.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-1197-map-overlay.js
+run test-issue-1197-estimate-neighbours.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

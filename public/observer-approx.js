@@ -462,6 +462,7 @@
     if (state === 'approx') {
       var n = Math.max(0, Math.floor(Number(o.approxNeighborCount) || 0));
       root.appendChild(el('p', 'obs-pos-help-estimate', 'This is an estimate from ' + n + (n === 1 ? ' neighbour' : ' neighbours') + '; set a real position to replace it.'));
+      root.appendChild(helpNeighbours(o, d));
     }
     root.appendChild(el('p', null, 'Without a position the observer is not on the map, and distance and coverage features leave it out.'));
 
@@ -609,7 +610,7 @@
     var a = d.createElement('a');
     a.className = 'obs-placement-name';
     a.setAttribute('href', '#/nodes/' + encodeURIComponent(pk));
-    a.textContent = nb.name ? String(nb.name) : pk.slice(0, 8) + '…';
+    a.textContent = neighbourName(nb);
     var meta = d.createElement('span');
     meta.className = 'obs-placement-meta';
     meta.textContent = placementMeta(nb);
@@ -646,8 +647,209 @@
     return det;
   }
 
+  // #1197 M4: the strongest neighbours in the ≈ help and on My Mesh, from
+  // GET /api/observers/approx-neighbors?ids=…&limit=3 (#1197 M1). Nothing
+  // is asked until the help opens (or My Mesh draws an estimated observer's
+  // card), so the list's payload and requests stay as they were. Answers
+  // are kept per observer for 60 s, at most 50 of them; a withheld list
+  // (the observer absent from the answer) is kept as null, a failed
+  // request is not kept. The help and My Mesh share one cache: the help on
+  // a My Mesh card opens from My Mesh's answer.
+  var HELP_NEIGHBOURS = 3;
+  var NEIGHBOUR_TTL_MS = 60000;
+  var NEIGHBOUR_CACHE_MAX = 50;
+  var NEIGHBOUR_MAX_IDS = 50; // the endpoint's cap
+
+  // approxNeighborsPath is the request for ids (comma separated, each
+  // encoded) with at most limit neighbours each. Shared with the Map
+  // (observer-approx-overlay.js, limit 20).
+  function approxNeighborsPath(ids, limit) {
+    return '/observers/approx-neighbors?ids=' + ids.map(function (id) { return encodeURIComponent(String(id || '')); }).join(',') + '&limit=' + limit;
+  }
+
+  // findNeighbourSet is id's entry in an approx-neighbors answer, or null
+  // (its list is withheld, or it is unknown, hidden or not placed).
+  function findNeighbourSet(resp, id) {
+    var list = resp && Array.isArray(resp.observers) ? resp.observers : [];
+    var want = String(id || '').toLowerCase();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].id || '').toLowerCase() === want) return list[i];
+    }
+    return null;
+  }
+
+  // neighbourName is the name shown for a neighbour: its own, or the first
+  // 8 characters of its key.
+  function neighbourName(nb) {
+    if (nb && nb.name) return String(nb.name);
+    return String((nb && nb.pubkey) || '').slice(0, 8) + '…';
+  }
+
+  // topNeighbours(set, n) -> {names, more, total}: the n strongest names in
+  // order, and how many of the placement's neighbours (neighborCount, over
+  // the full list) are not named.
+  function topNeighbours(set, n) {
+    var list = set && Array.isArray(set.neighbors) ? set.neighbors : [];
+    var names = [];
+    for (var i = 0; i < list.length && names.length < n; i++) if (list[i]) names.push(neighbourName(list[i]));
+    var total = Math.max(list.length, Math.floor(num(set && set.neighborCount)));
+    return { names: names, more: Math.max(0, total - names.length), total: total };
+  }
+
+  // placedFromText is My Mesh's "A, B, C and N more", or '' when there is
+  // nothing to name.
+  function placedFromText(set) {
+    var top = topNeighbours(set, HELP_NEIGHBOURS);
+    if (!top.names.length) return '';
+    return top.names.join(', ') + (top.more ? ' and ' + top.more + ' more' : '');
+  }
+
+  // neighbourCache({fetch(path) -> Promise, now() -> ms, ttlMs?, max?}):
+  //   get(ids) -> Promise<Map(lowercase id -> set | null)>: the fresh
+  //     entries from the cache, and ONE request (limit 3) for the rest, at
+  //     most 50 ids; rejects when that request fails or is malformed.
+  //   peek(id) -> {set} while fresh, else null.
+  // Map order is insertion order: a stored entry moves to the end, and the
+  // oldest go first past max.
+  function neighbourCache(deps) {
+    var ttl = deps.ttlMs || NEIGHBOUR_TTL_MS, max = deps.max || NEIGHBOUR_CACHE_MAX;
+    var entries = new Map();
+    function key(id) { return String(id == null ? '' : id).toLowerCase(); }
+    function peek(id) {
+      var k = key(id), e = entries.get(k);
+      if (!e) return null;
+      if (deps.now() - e.at >= ttl) { entries.delete(k); return null; }
+      return { set: e.set };
+    }
+    function put(k, set) {
+      entries.delete(k);
+      entries.set(k, { set: set, at: deps.now() });
+      while (entries.size > max) entries.delete(entries.keys().next().value);
+    }
+    function get(ids) {
+      var out = new Map(), missing = [];
+      for (var i = 0; ids && i < ids.length; i++) {
+        var k = key(ids[i]);
+        if (!k || out.has(k) || missing.indexOf(k) >= 0) continue;
+        var hit = peek(k);
+        if (hit) out.set(k, hit.set);
+        else if (missing.length < NEIGHBOUR_MAX_IDS) missing.push(k);
+      }
+      if (!missing.length) return Promise.resolve(out);
+      var req;
+      try { req = Promise.resolve(deps.fetch(approxNeighborsPath(missing, HELP_NEIGHBOURS))); } catch (e) { req = Promise.reject(e); }
+      return req.then(function (resp) {
+        if (!resp || !Array.isArray(resp.observers)) throw new Error('approx-neighbors: malformed answer');
+        for (var j = 0; j < missing.length; j++) {
+          var s = findNeighbourSet(resp, missing[j]);
+          put(missing[j], s);
+          out.set(missing[j], s);
+        }
+        return out;
+      });
+    }
+    return { get: get, peek: peek, clear: function () { entries.clear(); }, size: function () { return entries.size; } };
+  }
+
+  // The page's cache, over app.js's api() (no warm-up retry loop: the help
+  // shows its error instead of waiting a minute).
+  var _neighbourCache = neighbourCache({
+    fetch: function (p) {
+      var f = typeof window !== 'undefined' && window.api;
+      return typeof f === 'function' ? f(p, { retry503: false }) : Promise.reject(new Error('no api'));
+    },
+    now: function () { return Date.now(); },
+  });
+
+  // neighbourSets(ids) -> Promise<Map(lowercase id -> set | null)>, for My
+  // Mesh: one request per render at most.
+  function neighbourSets(ids) { return _neighbourCache.get(ids); }
+
+  // fillHelpNeighbours draws the help's section for state: 'loading',
+  // 'error', or the observer's set (null: withheld, the section is hidden
+  // and the count line above it stays the only word on the neighbours).
+  function fillHelpNeighbours(sec, state, o, d) {
+    sec.textContent = '';
+    sec.hidden = false;
+    sec.setAttribute('aria-busy', state === 'loading' ? 'true' : 'false');
+    if (state === 'loading' || state === 'error') {
+      sec.setAttribute('data-state', state);
+      var p = d.createElement('p');
+      p.className = 'text-muted';
+      p.textContent = state === 'loading' ? 'Loading the neighbours…' : 'Couldn’t load the neighbours.';
+      sec.appendChild(p);
+      return;
+    }
+    var top = topNeighbours(state, HELP_NEIGHBOURS);
+    if (!top.names.length) {
+      sec.setAttribute('data-state', 'withheld');
+      sec.hidden = true;
+      return;
+    }
+    sec.setAttribute('data-state', 'ready');
+    var names = d.createElement('p');
+    names.className = 'obs-pos-help-nbrs-names';
+    names.setAttribute('data-testid', 'obs-help-neighbour-names');
+    names.textContent = (top.names.length === 1 ? 'Strongest neighbour: ' : 'Strongest neighbours: ') + top.names.join(', ');
+    var a = d.createElement('a');
+    a.className = 'obs-pos-help-all';
+    a.setAttribute('href', '#/observers/' + encodeURIComponent(String(o.id || '')) + '?section=obs-placement');
+    a.textContent = 'All ' + plural(top.total, 'neighbour', 'neighbours') + ' →';
+    sec.appendChild(names);
+    sec.appendChild(a);
+  }
+
+  // markDetailRecord(o) -> o. The detail page marks its GET
+  // /api/observers/{id} record: the server sends approxNeighbors there, and
+  // leaves it out only when the list is withheld (#1197 M1). So the help
+  // on a marked record never asks; a marked record without a list is the
+  // withheld state. A WeakSet: nothing is added to the record, and a
+  // record that is gone is not kept.
+  var _detailRecords = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function markDetailRecord(o) {
+    if (_detailRecords && o && typeof o === 'object') _detailRecords.add(o);
+    return o;
+  }
+
+  // helpNeighbours(o, doc, cache?) -> the help's neighbour section for a ≈
+  // observer. The detail record carries the full list (approxNeighbors) or,
+  // when it is withheld, none: either way it needs no request (plan §7,
+  // "the detail uses its existing request"). A fresh cache entry is drawn
+  // at once; else it shows Loading… and asks once.
+  function helpNeighbours(o, doc, cache) {
+    var d = doc || document;
+    var c = cache || _neighbourCache;
+    var sec = d.createElement('div');
+    sec.className = 'obs-pos-help-nbrs';
+    sec.setAttribute('data-testid', 'obs-help-neighbours');
+    if (Array.isArray(o.approxNeighbors)) {
+      fillHelpNeighbours(sec, { neighbors: o.approxNeighbors, neighborCount: o.approxNeighborCount }, o, d);
+      return sec;
+    }
+    if (_detailRecords && _detailRecords.has(o)) {
+      fillHelpNeighbours(sec, null, o, d);
+      return sec;
+    }
+    var hit = c.peek(o.id);
+    if (hit) {
+      fillHelpNeighbours(sec, hit.set, o, d);
+      return sec;
+    }
+    fillHelpNeighbours(sec, 'loading', o, d);
+    var k = String(o.id || '').toLowerCase();
+    c.get([o.id]).then(function (m) {
+      fillHelpNeighbours(sec, m.has(k) ? m.get(k) : null, o, d);
+    }).catch(function () {
+      fillHelpNeighbours(sec, 'error', o, d);
+    });
+    return sec;
+  }
+
   var api = {
     placementList: placementList, placementSummary: placementSummary,
+    approxNeighborsPath: approxNeighborsPath, findNeighbourSet: findNeighbourSet, neighbourName: neighbourName, topNeighbours: topNeighbours,
+    placedFromText: placedFromText, neighbourCache: neighbourCache, neighbourSets: neighbourSets, helpNeighbours: helpNeighbours, markDetailRecord: markDetailRecord,
+    HELP_NEIGHBOURS: HELP_NEIGHBOURS, NEIGHBOUR_TTL_MS: NEIGHBOUR_TTL_MS, NEIGHBOUR_CACHE_MAX: NEIGHBOUR_CACHE_MAX, _neighbourCache: _neighbourCache,
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
     parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter, withHashParams: withHashParams,
