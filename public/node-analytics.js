@@ -12,6 +12,10 @@
   let charts = [];
   let currentDays = 7;
   let currentPubkey = null;
+  // #1322: the SNR legend's Show all and the lines the user hid survive a
+  // data refresh (time range) in this view; init() starts a fresh one.
+  let snrLegendView = newLegendView();
+  function newLegendView() { return { expanded: false, hidden: new Set() }; }
   // A range selection or a new visit invalidates every result from the
   // previous load, including battery and hop requests started by it.
   let loadSequence = 0;
@@ -232,7 +236,7 @@
     const byObs = {};
     data.snrTrend.forEach(p => {
       const key = p.observer_id || 'unknown';
-      if (!byObs[key]) byObs[key] = { name: p.observer_name || key, points: [] };
+      if (!byObs[key]) byObs[key] = { key, name: p.observer_name || key, points: [] };
       byObs[key].points.push({ x: new Date(p.timestamp), y: p.snr });
     });
     // Busiest observer first (stable for ties), so the top lines get the
@@ -241,7 +245,8 @@
     const datasets = observers.map((obs, i) => ({
       label: obs.name, data: obs.points.map(p => p.y), borderColor: CHART_COLORS[i % CHART_COLORS.length],
       backgroundColor: 'transparent', pointRadius: 1, borderWidth: 1.5, tension: 0.3,
-      hidden: i >= SNR_LEGEND_TOP
+      seriesKey: obs.key,
+      hidden: (i >= SNR_LEGEND_TOP && !snrLegendView.expanded) || snrLegendView.hidden.has(obs.key)
     }));
     // Use labels from the observer with most points
     const longestObs = observers[0];
@@ -260,7 +265,7 @@
     });
     charts.push(c);
     const legend = document.getElementById('snrLegend');
-    if (legend) renderSeriesLegend(legend, c, SNR_LEGEND_TOP);
+    if (legend) renderSeriesLegend(legend, c, SNR_LEGEND_TOP, snrLegendView);
   }
 
   // #1319: Chart.js caps a top/bottom legend at half the chart's height and
@@ -270,8 +275,10 @@
   // first `topN` datasets (the caller sorts them, busiest first) are listed
   // and drawn; "Show all (M)" lists and draws all the rest (also any of them
   // hidden by a click before), "Show top N" hides them again. Datasets past
-  // `topN` must start with `hidden: true`.
-  function renderSeriesLegend(container, chart, topN) {
+  // `topN` must start with `hidden: true` unless `view.expanded`. `view`
+  // ({ expanded, hidden: Set of dataset seriesKey }) records the user's
+  // choices so the caller can rebuild the chart with them.
+  function renderSeriesLegend(container, chart, topN, view) {
     const datasets = chart.data.datasets;
     const list = document.createElement('ul');
     list.className = 'chart-series-legend-list';
@@ -291,7 +298,9 @@
       name.textContent = ds.label;
       btn.append(swatch, name);
       btn.addEventListener('click', () => {
-        chart.setDatasetVisibility(i, !chart.isDatasetVisible(i));
+        const visible = !chart.isDatasetVisible(i);
+        chart.setDatasetVisibility(i, visible);
+        if (visible) view.hidden.delete(ds.seriesKey); else view.hidden.add(ds.seriesKey);
         chart.update();
         syncPressed();
       });
@@ -304,7 +313,7 @@
     }
     container.replaceChildren(list);
     if (datasets.length > topN) {
-      let expanded = false;
+      let expanded = view.expanded;
       const more = document.createElement('button');
       more.type = 'button';
       more.className = 'chart-series-legend-more';
@@ -315,8 +324,11 @@
         more.setAttribute('aria-expanded', String(expanded));
       };
       more.addEventListener('click', () => {
-        expanded = !expanded;
-        for (let i = topN; i < datasets.length; i++) chart.setDatasetVisibility(i, expanded);
+        expanded = view.expanded = !expanded;
+        for (let i = topN; i < datasets.length; i++) {
+          chart.setDatasetVisibility(i, expanded);
+          view.hidden.delete(datasets[i].seriesKey);
+        }
         chart.update();
         showExpanded();
         syncPressed();
@@ -672,6 +684,7 @@
     }
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     const pubkey = routeParam.slice(0, -'/analytics'.length);
+    snrLegendView = newLegendView();
     loadAnalytics(container, pubkey, 7);
   }
 

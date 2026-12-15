@@ -90,6 +90,51 @@ async function legendState(page) {
   });
 }
 
+// #1322 finding 1: a bounding box inside the card is not enough, since a
+// name clipped by an ancestor's overflow or squeezed to a sliver still
+// passes. Each visible name is scrolled to the centre and must be fully
+// readable: hit-testable at its centre, not cut short (no ellipsis or
+// clipping), and as wide as its text on one line, or as wide as the legend
+// allows when the text is longer than that.
+async function unreadableNames(page) {
+  return page.evaluate(() => {
+    const list = document.querySelector('#snrLegend .chart-series-legend-list');
+    const bad = [];
+    for (const item of [...list.querySelectorAll('.chart-series-legend-item')].filter(el => el.checkVisibility())) {
+      const name = item.querySelector('.chart-series-legend-name');
+      item.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = name.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const probe = name.cloneNode(true);
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;width:auto;max-width:none';
+      item.appendChild(probe);
+      const textWidth = probe.getBoundingClientRect().width;
+      probe.remove();
+      const ib = item.getBoundingClientRect();
+      const room = list.clientWidth - (ib.width - r.width);
+      const why = [];
+      // scrollIntoView also scrolls an overflow:hidden box, which would
+      // reveal a name the user cannot reach, so inside the card no box may
+      // be scrolled and the name must sit within every clipping box.
+      for (let el = name.parentElement; el && !el.classList.contains('analytics-chart-card'); el = el.parentElement) {
+        const cs = getComputedStyle(el);
+        if (el.scrollTop || el.scrollLeft) why.push('scrolled inside ' + el.className);
+        if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+          const c = el.getBoundingClientRect();
+          if (r.top < c.top - 0.5 || r.bottom > c.bottom + 0.5 || r.left < c.left - 0.5 || r.right > c.right + 0.5) why.push('clipped by ' + el.className);
+        }
+      }
+      if (!hit || !item.contains(hit)) why.push('hidden under ' + (hit ? hit.className || hit.tagName : 'nothing'));
+      if (name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1) why.push('clipped');
+      if (getComputedStyle(name).textOverflow === 'ellipsis') why.push('ellipsis');
+      if (r.width + 1 < Math.min(textWidth, room)) why.push(`squeezed ${r.width.toFixed(0)}px < ${Math.min(textWidth, room).toFixed(0)}px`);
+      if (why.length) bad.push(name.textContent + ': ' + why.join(', '));
+    }
+    window.scrollTo(0, 0);
+    return bad;
+  });
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   let passed = 0;
@@ -121,6 +166,7 @@ async function legendState(page) {
       assert.deepEqual(s.more, { text: `Show all (${OBSERVERS})`, expanded: 'false' }, `${label}: show-all control`);
       assert.equal(await page.getAttribute('#snrLegend .chart-series-legend-more', 'aria-controls'), 'snrLegendList', `${label}: show-all names the list it expands`);
       assert.ok(s.inCard, `${label}: every legend name sits inside its card`);
+      assert.deepEqual(await unreadableNames(page), [], `${label}: every top-${TOP} name is fully readable`);
 
       const legend = page.locator('#snrLegend');
       if (touch) await legend.locator('.chart-series-legend-more').tap();
@@ -131,6 +177,7 @@ async function legendState(page) {
       assert.ok(s.inCard, `${label}: every one of the ${OBSERVERS} names sits inside its card`);
       assert.ok(s.legendOverflow <= 0, `${label}: the legend does not overflow sideways (${s.legendOverflow}px)`);
       assert.deepEqual(s.more, { text: `Show top ${TOP}`, expanded: 'true' }, `${label}: collapse control`);
+      assert.deepEqual(await unreadableNames(page), [], `${label}: every one of the ${OBSERVERS} names is fully readable`);
       for (const name of expectedOrder) {
         const item = legend.locator('.chart-series-legend-item', { has: page.locator('.chart-series-legend-name', { hasText: name }) }).first();
         await item.scrollIntoViewIfNeeded();
@@ -150,6 +197,15 @@ async function legendState(page) {
       assert.ok(!s.visibleLines.includes(expectedOrder[OBSERVERS - 1]), `${label}: clicked line is hidden`);
       const deco = await last.locator('.chart-series-legend-name').evaluate(el => getComputedStyle(el).textDecorationLine);
       assert.match(deco, /line-through/, `${label}: hidden name is struck through`);
+      // #1322 finding 2: a data refresh (time range) keeps Show all and the
+      // hidden line.
+      await page.evaluate(() => document.querySelector('#timeRangeBtns button[data-days="30"]').click());
+      await page.waitForFunction(() => document.querySelector('#timeRangeBtns button[data-days="30"].active') && window.Chart && Chart.getChart(document.getElementById('snrChart')));
+      s = await legendState(page);
+      assert.deepEqual(s.more, { text: `Show top ${TOP}`, expanded: 'true' }, `${label}: Show all survives a refresh`);
+      assert.deepEqual(s.names, expectedOrder, `${label}: all names still listed after a refresh`);
+      assert.deepEqual(s.visibleLines, expectedOrder.slice(0, -1), `${label}: the hidden line stays hidden after a refresh`);
+      assert.equal(s.pressed[OBSERVERS - 1], 'false', `${label}: hidden name still not pressed after a refresh`);
       if (SHOT_DIR) {
         fs.mkdirSync(SHOT_DIR, { recursive: true });
         await legend.scrollIntoViewIfNeeded();

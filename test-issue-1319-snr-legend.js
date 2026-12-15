@@ -158,6 +158,40 @@ test('click hides a line (aria-pressed=false), second click shows it again', () 
   assert.strictEqual(items[14].getAttribute('aria-pressed'), 'true');
 });
 
+test('#1322: Show all and hidden lines survive a data refresh in the same view', () => {
+  const { build, legend } = load();
+  build(snrData());
+  const items0 = legend.all('chart-series-legend-item');
+  legend.all('chart-series-legend-more')[0].click(); // Show all
+  items0[2].click(); // hide Obs 03 (top 10)
+  items0[20].click(); // hide Obs 21 (past the top 10)
+  // Refresh (e.g. 7d -> 30d): same observers, Obs 03 now quietest.
+  const data = snrData();
+  data.snrTrend = data.snrTrend.filter(p => p.observer_id !== 'OBS3').concat([{ timestamp: '2026-12-11T00:00:00Z', snr: 0, observer_id: 'OBS3', observer_name: name(3) }]);
+  build(data);
+  const chart = FakeChart.last;
+  const items = legend.all('chart-series-legend-item');
+  const more = legend.all('chart-series-legend-more')[0];
+  const idx = n => chart.data.datasets.findIndex(d => d.label === n);
+  assert.strictEqual(idx(name(3)), N - 1, 'Obs 03 re-ranked last');
+  assert.strictEqual(more.textContent, 'Show top 10');
+  assert.strictEqual(more.getAttribute('aria-expanded'), 'true');
+  assert.ok(items.every(b => !b.parentNode.hidden), 'all 30 still listed');
+  chart.data.datasets.forEach((d, i) => {
+    const hid = d.label === name(3) || d.label === name(21);
+    assert.strictEqual(chart.isDatasetVisible(i), !hid, d.label + ' drawn state kept');
+    assert.strictEqual(items[i].getAttribute('aria-pressed'), String(!hid));
+  });
+  // Show top 10 (Obs 03 is past the top 10 now, so its click is cleared),
+  // then refresh again: collapsed stays collapsed.
+  more.click();
+  build(snrData());
+  const c2 = FakeChart.last;
+  assert.strictEqual(legend.all('chart-series-legend-more')[0].textContent, 'Show all (30)');
+  assert.deepStrictEqual(c2.data.datasets.map((d, i) => c2.isDatasetVisible(i) ? d.label : null).filter(Boolean),
+    expected.slice(0, TOP), 'top 10 (Show top 10 cleared the clicks past the top 10, as before)');
+});
+
 test('swatch takes the line colour; names are text, not HTML', () => {
   const { items, chart } = render();
   items.forEach((b, i) => assert.strictEqual(b.all('chart-series-legend-swatch')[0].style.borderColor, chart.data.datasets[i].borderColor));
