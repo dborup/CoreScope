@@ -47,10 +47,25 @@ func (r *claimRig) approvedOrder() []string {
 	var out []string
 	for rows.Next() {
 		var id string
-		rows.Scan(&id)
+		if err := rows.Scan(&id); err != nil {
+			r.t.Fatal(err)
+		}
 		out = append(out, id)
 	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
 	return out
+}
+
+// position is a photo's stored position.
+func (r *claimRig) position(id string) int64 {
+	r.t.Helper()
+	var pos int64
+	if err := r.store.db.QueryRow(`SELECT position FROM node_claim_photos WHERE photo_id = ?`, id).Scan(&pos); err != nil {
+		r.t.Fatalf("position of %s: %v", id, err)
+	}
+	return pos
 }
 
 func (r *claimRig) mustApprove(ids ...string) {
@@ -305,6 +320,66 @@ func TestPhoto1304M1_EvictionSkipsPrimary(t *testing.T) {
 			t.Fatalf("order: %s", got)
 		}
 	})
+}
+
+// Review PR#1325 N1: eviction takes the oldest non-primary photo by
+// approval time (reviewed_at), not the one first in the order. Two
+// "make primary when approved" approvals in a row put the older approval
+// after the newer one in the order, so the two rules name different photos.
+func TestPhoto1304M1_EvictionByApprovalTimeNotPosition(t *testing.T) {
+	r := newClaimRig(t, photosOn(func(c *antennaclaim.Config) { c.Photos = &antennaclaim.PhotoConfig{MaxApprovedPerNode: 3} }))
+	r.approvedDetails(claimA, claimCode, nil)
+	r.mustUpload(photo1)
+	r.uploadPrimary(photo2, claimA)
+	r.uploadPrimary(photo3, claimA)
+	r.mustApprove(photo1, photo2, photo3) // approved in this order, one second apart
+	if got := strings.Join(r.approvedOrder(), ","); got != photo3+","+photo2+","+photo1 {
+		t.Fatalf("order before the eviction: %s", got)
+	}
+	// By position the oldest non-primary is photo2; by approval it is photo1.
+	r.mustUpload(photo4)
+	r.mustApprove(photo4)
+	r.wantGone("oldest non-primary by approval time", photo1)
+	if got := strings.Join(r.approvedOrder(), ","); got != photo3+","+photo2+","+photo4 {
+		t.Fatalf("order after the eviction: %s", got)
+	}
+}
+
+// Review PR#1325 N2: "make primary when approved" on a node with no
+// approved photo takes the COALESCE default, position 0; the next one
+// goes below it and a plain approval after the highest.
+func TestPhoto1304M1_PrimaryOnApproveFirstPhoto(t *testing.T) {
+	r := newClaimRig(t, photosOn(nil))
+	r.approvedDetails(claimA, claimCode, nil)
+	r.uploadPrimary(photo1, claimA)
+	r.mustApprove(photo1)
+	if pos := r.position(photo1); pos != 0 {
+		t.Fatalf("first approved photo, made primary: position %d, want 0", pos)
+	}
+	r.uploadPrimary(photo2, claimA)
+	r.mustUpload(photo3)
+	r.mustApprove(photo2, photo3)
+	if p2, p3 := r.position(photo2), r.position(photo3); p2 != -1 || p3 != 1 {
+		t.Fatalf("positions: primary %d (want -1), plain %d (want 1)", p2, p3)
+	}
+	if got := strings.Join(r.approvedOrder(), ","); got != photo2+","+photo1+","+photo3 {
+		t.Fatalf("order: %s", got)
+	}
+}
+
+// Review PR#1325 N2: when the node's own pending cap and the global one
+// are both reached, the per-node refusal wins: it names the cap and says
+// what the owner can do, while the global one only says "try later".
+func TestPhoto1304M1_PerNodeRefusalWinsOverGlobal(t *testing.T) {
+	r := newClaimRig(t, photosOn(func(c *antennaclaim.Config) {
+		c.Photos = &antennaclaim.PhotoConfig{MaxPendingPerNode: 2, MaxPending: 2}
+	}))
+	r.approvedDetails(claimA, claimCode, nil)
+	r.mustUpload(photo1, photo2)
+	if res := r.uploadPhoto(photo3, claimA); res.Error != pendingCapRefusal(2) {
+		t.Fatalf("both caps reached: %+v, want %q", res, pendingCapRefusal(2))
+	}
+	r.wantGone("over both caps", photo3)
 }
 
 // Rejecting the primary makes the next photo primary, with no repair.

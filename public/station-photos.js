@@ -12,7 +12,7 @@
  *        verified owner, no window: 403 not one · 409 no details in force,
  *        or while an owner's details edit waits for the administrator
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
- *        approved|error, error?}; 404 once rejected, replaced or, still
+ *        approved|error, error?}; 404 once rejected, removed or, still
  *        pending, deleted after the upload window (M5 N1)
  *   GET  /api/nodes/{pk}/station → {…, photos: [{id, width, height,
  *        approvedAt}]}   (approved photos of the shown details only)
@@ -151,14 +151,15 @@
 
   // photoStatusInfo is the owner's line for GET /api/antenna-claims/photos/{id}
   // (`gone`: the poller's name for the 404 of a photo that was rejected,
-  // replaced, or deleted after waiting the upload window unreviewed, M5 N1).
+  // removed (#1304: an approved one at the cap), or deleted after waiting
+  // the upload window unreviewed, M5 N1).
   function photoStatusInfo(st) {
     switch (st && st.status) {
       case 'queued': return { text: 'Uploaded. The site is storing the photo…', kind: 'info' };
       case 'pending': return { text: 'Waiting for review: an administrator looks at every photo before it is shown.', kind: 'info' };
       case 'approved': return { text: 'Approved: the photo is shown on the node page.', kind: 'success' };
       case 'error': return { text: 'Not stored: ' + ((st && st.error) || 'the site refused the photo') + '.', kind: 'error' };
-      case 'gone': return { text: 'This photo is no longer here: it was rejected, replaced, or not reviewed in time. You can upload it again while the claim is open for photos.', kind: 'info' };
+      case 'gone': return { text: 'This photo is no longer here: it was rejected, removed, or not reviewed in time. You can upload it again while the claim is open for photos.', kind: 'info' };
     }
     return { text: '', kind: 'info' };
   }

@@ -608,7 +608,8 @@ func (s *Server) handleStationPhotoStatus(w http.ResponseWriter, r *http.Request
 	case res.Status == antennaclaim.RequestError:
 		writeJSON(w, StationPhotoStatusResponse{Status: res.Status, Error: res.Error})
 	default:
-		// Accepted once, gone now (rejected or replaced): never say which.
+		// Accepted once, gone now (rejected, or removed: an approved photo at the
+		// cap, an expired pending one, or with its claim): never say which.
 		writeError(w, http.StatusNotFound, "Not found")
 	}
 }

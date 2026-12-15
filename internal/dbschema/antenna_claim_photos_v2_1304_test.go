@@ -122,8 +122,13 @@ func TestPhotosV21304M1_BackfillNewestApprovedIsPrimary(t *testing.T) {
 	var pks []string
 	for rows.Next() {
 		var pk string
-		rows.Scan(&pk)
+		if err := rows.Scan(&pk); err != nil {
+			t.Fatal(err)
+		}
 		pks = append(pks, pk)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	rows.Close()
 	for _, pk := range pks {
@@ -141,8 +146,12 @@ func TestPhotosV21304M1_BackfillNewestApprovedIsPrimary(t *testing.T) {
 		}
 	}
 	var pending, auto int
-	db.QueryRow(`SELECT COUNT(*) FROM node_claim_photos WHERE primary_on_approve != 0`).Scan(&pending)
-	db.QueryRow(`SELECT COUNT(*) FROM node_claim_photos WHERE auto_approved != 0`).Scan(&auto)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM node_claim_photos WHERE primary_on_approve != 0`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM node_claim_photos WHERE auto_approved != 0`).Scan(&auto); err != nil {
+		t.Fatal(err)
+	}
 	if pending != 0 || auto != 0 {
 		t.Fatalf("flags on old rows: primary_on_approve %d, auto_approved %d, want 0", pending, auto)
 	}
@@ -273,5 +282,43 @@ func TestPhotosV21304M1_AssertReady(t *testing.T) {
 	nr = notReady(t, AssertReady(db))
 	if !strings.Contains(strings.Join(nr.Missing, ","), "node_claim_photos.position") || nr.Transient() {
 		t.Fatalf("recorded migration, column gone: missing=%v transient=%v, want permanent", nr.Missing, nr.Transient())
+	}
+}
+
+// Review PR#1325 N2: the columns exist but the migration is not recorded
+// (a _migrations row lost in a restore). AssertReady reports the
+// transient item; Apply then records the migration without adding a
+// column, logging or rewriting an owner's order.
+func TestPhotosV21304M1_ColumnsPresentMigrationUnrecorded(t *testing.T) {
+	db := v1PhotosDB(t)
+	seedV1Photos(t, db)
+	if err := Apply(db, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `UPDATE node_claim_photos SET position = 5 WHERE photo_id = 'a000000000000002'`)
+	mustExec(t, db, `UPDATE node_claim_photos SET position = -2 WHERE photo_id = 'a000000000000001'`)
+	mustExec(t, db, `DELETE FROM _migrations WHERE name = '`+AntennaClaimPhotosV2Migration+`'`)
+	nr := notReady(t, AssertReady(db))
+	if len(nr.Missing) != 1 || nr.Missing[0] != AntennaClaimPhotosV2Item || !nr.Transient() {
+		t.Fatalf("unrecorded migration: missing=%v transient=%v, want only %s, transient", nr.Missing, nr.Transient(), AntennaClaimPhotosV2Item)
+	}
+	before := positions(t, db)
+	var logs []string
+	logf := Logger(func(f string, a ...interface{}) { logs = append(logs, fmt.Sprintf(f, a...)) })
+	if err := Apply(db, logf); err != nil {
+		t.Fatal(err)
+	}
+	if after := positions(t, db); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("Apply rewrote positions:\n%v\n→\n%v", before, after)
+	}
+	if countLogs(logs, "#1304") != 0 {
+		t.Fatalf("Apply logged added columns: %v", logs)
+	}
+	var recorded int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM _migrations WHERE name = ?`, AntennaClaimPhotosV2Migration).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("migration recorded %d times (%v)", recorded, err)
+	}
+	if err := AssertReady(db); err != nil {
+		t.Fatalf("AssertReady after Apply: %v", err)
 	}
 }
