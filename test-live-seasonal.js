@@ -355,7 +355,7 @@ test('nothing shows before the packet starts; then one marker at its first node,
 });
 
 test('each leg takes the packet\'s leg time and ends on the next node, then waits idle for the packet', () => {
-  assert.strictEqual(S.SANTA.legMs, 660, 'live.js renderAnimations: progress += dt / 660');
+  assert.strictEqual(S.SANTA.legMs, 660, 'live.js PACKET_LEG_MS (renderAnimations: progress += dt / PACKET_LEG_MS)');
   const e = flightEnv();
   const f = S.flySanta(e.deps(), ROUTE, () => {});
   f.hop(0, 4);
@@ -393,6 +393,22 @@ test('it faces the direction of travel on each leg', () => {
     assert.strictEqual(f.element().style.transform, want[i], 'leg ' + i);
     run(e, 700);
   }
+});
+
+test('deps.legMs sets each leg\'s time, read as the leg starts (#1305 N6: Matrix 1100 ms)', () => {
+  const e = flightEnv();
+  let ms = 1100;
+  const f = S.flySanta(Object.assign(e.deps(), { legMs: () => ms }), ROUTE, () => {});
+  f.hop(0, 4);
+  run(e, 672);
+  const mid = e.marker().ll;
+  assert.ok(mid[1] > 3.1 && mid[1] < 3.4, 'about 61 % of the way at 672 ms: ' + JSON.stringify(mid));
+  run(e, 448);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[1], 'there by 1120 ms');
+  ms = 660;
+  f.hop(1, 4);
+  run(e, 700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[2], 'the next leg takes the new time');
 });
 
 test('after the last node it fades out and is removed; onDone once; no rAF or timer left', () => {
@@ -484,7 +500,7 @@ test('nothing flies before start()', () => {
   const e = flightEnv();
   const s = S.createSanta(e.deps());
   const paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  assert.strictEqual(s.onPacket(paths), null);
   assert.strictEqual(s.santaFlying(), false);
 });
 
@@ -493,7 +509,7 @@ test('a long hop: Santa follows the path that holds it, through the per-hop hook
   const s = S.createSanta(e.deps());
   s.start();
   const paths = LONG_PATHS();
-  const r = s.onPacket(S.longestHop(paths), paths);
+  const r = s.onPacket(paths);
   assert.strictEqual(r.path, 1, 'the path with the long hop');
   assert.strictEqual(typeof r.onHop, 'function');
   assert.strictEqual(s.santaFlying(), true);
@@ -501,7 +517,65 @@ test('a long hop: Santa follows the path that holds it, through the per-hop hook
   run(e, 700);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), [5, 4], 'along that route');
   const other = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(other), other), null, 'one at a time');
+  assert.strictEqual(s.onPacket(other), null, 'one at a time');
+});
+
+// countingPaths: LONG_PATHS whose hopPositions count their reads.
+function countingPaths(counter) {
+  return LONG_PATHS().map((p) => {
+    const hp = p.hopPositions;
+    return { get hopPositions() { counter.reads++; return hp; } };
+  });
+}
+
+// #1305 N2: the routes are only searched for a long hop when Santa could fly.
+test('ready(): false before start, while a sleigh flies and during the gap; true after it', () => {
+  const e = flightEnv();
+  const s = S.createSanta(e.deps());
+  assert.strictEqual(s.ready(), false, 'not started');
+  s.start();
+  assert.strictEqual(s.ready(), true, 'started, nothing flown yet');
+  flyAndLand(e, s, LONG_PATHS());
+  assert.strictEqual(s.ready(), false, 'the gap runs');
+  e.tick(600000);
+  assert.strictEqual(s.ready(), true, 'the gap is over');
+  const r = s.onPacket(LONG_PATHS());
+  r.onHop(0, 4);
+  assert.strictEqual(s.ready(), false, 'a sleigh is in the air');
+  s.stop();
+  assert.strictEqual(s.ready(), false, 'stopped');
+});
+
+test('a flight that outlasts a short gap (VCR paused): still one at a time, no route read', () => {
+  const e = flightEnv();
+  const s = S.createSanta(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, santa: { minGapMinutes: 0.5 } }).santa }));
+  s.start();
+  s.onPacket(LONG_PATHS()).onHop(0, 4);
+  e.state.paused = true;
+  run(e, 40000);
+  assert.strictEqual(s.santaFlying(), true, 'held in the air past the 30 s gap');
+  assert.strictEqual(s.ready(), false);
+  const c = { reads: 0 };
+  assert.strictEqual(s.onPacket(countingPaths(c)), null, 'one at a time');
+  assert.strictEqual(c.reads, 0);
+});
+
+test('onPacket reads no route while not started, flying or in the gap', () => {
+  const e = flightEnv();
+  const s = S.createSanta(e.deps());
+  const c = { reads: 0 };
+  for (let i = 0; i < 100; i++) assert.strictEqual(s.onPacket(countingPaths(c)), null);
+  assert.strictEqual(c.reads, 0, 'not started');
+  s.start();
+  const r = s.onPacket(countingPaths(c));
+  assert.ok(r && c.reads > 0, 'ready: it searched the routes and flies');
+  c.reads = 0;
+  for (let i = 0; i < 100; i++) assert.strictEqual(s.onPacket(countingPaths(c)), null);
+  assert.strictEqual(c.reads, 0, 'flying');
+  for (let i = 0; i < 4; i++) { r.onHop(i, 4); run(e, 700); }
+  assert.strictEqual(s.santaFlying(), false, 'landed');
+  for (let i = 0; i < 100; i++) assert.strictEqual(s.onPacket(countingPaths(c)), null);
+  assert.strictEqual(c.reads, 0, 'in the gap');
 });
 
 test('short and missing hops fly nothing, and make nothing, however many', () => {
@@ -510,8 +584,9 @@ test('short and missing hops fly nothing, and make nothing, however many', () =>
   s.start();
   const short = [{ hopPositions: [at(0, 5, 2), at(1, 5, 2.5)] }];
   for (let i = 0; i < 500; i++) {
-    assert.strictEqual(s.onPacket(S.longestHop(short), short), null);
-    assert.strictEqual(s.onPacket(null, []), null);
+    assert.strictEqual(s.onPacket(short), null);
+    assert.strictEqual(s.onPacket([]), null);
+    assert.strictEqual(s.onPacket(null), null);
   }
   assert.strictEqual(s.santaFlying(), false);
   assert.strictEqual(e.created.length, 0);
@@ -524,14 +599,14 @@ test('after a flight, the next long hop waits 10 minutes', () => {
   const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
-  const r = s.onPacket(S.longestHop(paths), paths);
+  const r = s.onPacket(paths);
   for (let i = 0; i < 4; i++) { r.onHop(i, 4); run(e, 700); }
   assert.strictEqual(s.santaFlying(), false, 'landed');
   paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'too soon');
+  assert.strictEqual(s.onPacket(paths), null, 'too soon');
   e.tick(600000);
   paths = LONG_PATHS();
-  assert.ok(s.onPacket(S.longestHop(paths), paths), '10 min later');
+  assert.ok(s.onPacket(paths), '10 min later');
 });
 
 test('no flight without a map or while the tab is hidden', () => {
@@ -540,14 +615,14 @@ test('no flight without a map or while the tab is hidden', () => {
   s.start();
   e.doc.hidden = true;
   let paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  assert.strictEqual(s.onPacket(paths), null);
   e.doc.hidden = false;
   const noMap = S.createSanta(Object.assign(e.deps(), { map: null }));
   noMap.start();
   paths = LONG_PATHS();
-  assert.strictEqual(noMap.onPacket(S.longestHop(paths), paths), null);
+  assert.strictEqual(noMap.onPacket(paths), null);
   paths = LONG_PATHS();
-  assert.ok(s.onPacket(S.longestHop(paths), paths), 'the hidden tab did not use up the gap');
+  assert.ok(s.onPacket(paths), 'the hidden tab did not use up the gap');
 });
 
 test('a packet whose path will not be drawn (animation cap) sends no sleigh', () => {
@@ -556,10 +631,22 @@ test('a packet whose path will not be drawn (animation cap) sends no sleigh', ()
   const s = S.createSanta(Object.assign(e.deps(), { canAnimate: () => room }));
   s.start();
   let paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  assert.strictEqual(s.onPacket(paths), null);
   room = true;
   paths = LONG_PATHS();
-  assert.ok(s.onPacket(S.longestHop(paths), paths), 'the gap was not used up');
+  assert.ok(s.onPacket(paths), 'the gap was not used up');
+});
+
+test('canAnimate is asked about the path that holds the long hop (#1305 N5)', () => {
+  const e = flightEnv();
+  const asked = [];
+  const s = S.createSanta(Object.assign(e.deps(), { canAnimate: (k) => { asked.push(k); return k < 1; } }));
+  s.start();
+  assert.strictEqual(s.onPacket(LONG_PATHS()), null, 'path 1 holds it and gets no slot');
+  assert.deepStrictEqual(asked, [1]);
+  const first = [LONG_PATHS()[1], LONG_PATHS()[0]];
+  assert.ok(s.onPacket(first), 'the same hop in path 0 flies');
+  assert.deepStrictEqual(asked, [1, 0]);
 });
 
 test('a flight that never starts gives its gap back; one that flew does not', () => {
@@ -567,23 +654,23 @@ test('a flight that never starts gives its gap back; one that flew does not', ()
   const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
-  assert.ok(s.onPacket(S.longestHop(paths), paths));
+  assert.ok(s.onPacket(paths));
   run(e, S.SANTA.stallMs + 50); // the packet never reached hop 0
   assert.strictEqual(s.santaFlying(), false);
   paths = LONG_PATHS();
-  const r = s.onPacket(S.longestHop(paths), paths);
+  const r = s.onPacket(paths);
   assert.ok(r, 'refunded: it may fly at once');
   r.onHop(0, 4);
   run(e, S.SANTA.stallMs + 50); // stalls after starting
   paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'a flight that showed keeps the gap');
+  assert.strictEqual(s.onPacket(paths), null, 'a flight that showed keeps the gap');
 });
 
 // A two-entry path whose one hop is km long (on the equator).
 const hopPath = (km) => [{ hopPositions: [at(0, 0, 0), at(1, 0, east(km))] }];
 // flyAndLand: one flight over paths, flown to the end.
 function flyAndLand(e, s, paths) {
-  const r = s.onPacket(S.longestHop(paths), paths);
+  const r = s.onPacket(paths);
   assert.ok(r, 'it flies');
   r.onHop(0, 2); run(e, 700);
   r.onHop(1, 2); run(e, 700);
@@ -594,11 +681,11 @@ test('a custom threshold is honoured: 40.5 km flies, 39.9 km does not', () => {
   const e = flightEnv();
   const s = S.createSanta(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, santa: { minHopKm: 40 } }).santa }));
   s.start();
-  assert.strictEqual(s.onPacket(S.longestHop(hopPath(39.9)), hopPath(39.9)), null);
+  assert.strictEqual(s.onPacket(hopPath(39.9)), null);
   flyAndLand(e, s, hopPath(40.5));
   const dflt = S.createSanta(e.deps());
   dflt.start();
-  assert.strictEqual(dflt.onPacket(S.longestHop(hopPath(60)), hopPath(60)), null, 'the default threshold (100 km) blocks 60 km');
+  assert.strictEqual(dflt.onPacket(hopPath(60)), null, 'the default threshold (100 km) blocks 60 km');
 });
 
 test('a custom gap is honoured: 30 s instead of 10 min', () => {
@@ -610,12 +697,12 @@ test('a custom gap is honoured: 30 s instead of 10 min', () => {
   flyAndLand(e, s, LONG_PATHS());
   flyAndLand(e, dflt, LONG_PATHS());
   e.tick(30000 - (e.now() - t0) - 1);
-  assert.strictEqual(s.onPacket(S.longestHop(LONG_PATHS()), LONG_PATHS()), null, 'just under 30 s');
+  assert.strictEqual(s.onPacket(LONG_PATHS()), null, 'just under 30 s');
   e.tick(1);
   const paths = LONG_PATHS();
-  assert.ok(s.onPacket(S.longestHop(paths), paths), '30 s after the last start');
+  assert.ok(s.onPacket(paths), '30 s after the last start');
   const other = LONG_PATHS();
-  assert.strictEqual(dflt.onPacket(S.longestHop(other), other), null, 'the default gap still blocks it');
+  assert.strictEqual(dflt.onPacket(other), null, 'the default gap still blocks it');
 });
 
 test('no cfg (or an incomplete one): the SANTA defaults', () => {
@@ -623,13 +710,13 @@ test('no cfg (or an incomplete one): the SANTA defaults', () => {
     const e = flightEnv();
     const s = S.createSanta(Object.assign(e.deps(), { cfg }));
     s.start();
-    assert.strictEqual(s.onPacket(S.longestHop(hopPath(99.9)), hopPath(99.9)), null, JSON.stringify(cfg) + ': under 100 km');
+    assert.strictEqual(s.onPacket(hopPath(99.9)), null, JSON.stringify(cfg) + ': under 100 km');
     const t0 = e.now();
     flyAndLand(e, s, hopPath(100.5));
     e.tick(600000 - (e.now() - t0) - 1);
-    assert.strictEqual(s.onPacket(S.longestHop(hopPath(150)), hopPath(150)), null, JSON.stringify(cfg) + ': under 10 min');
+    assert.strictEqual(s.onPacket(hopPath(150)), null, JSON.stringify(cfg) + ': under 10 min');
     e.tick(1);
-    assert.ok(s.onPacket(S.longestHop(hopPath(150)), hopPath(150)), JSON.stringify(cfg) + ': 10 min');
+    assert.ok(s.onPacket(hopPath(150)), JSON.stringify(cfg) + ': 10 min');
   }
 });
 
@@ -638,7 +725,7 @@ test('stop() lands a sleigh in flight and stops packets sending another', () => 
   const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
-  s.onPacket(S.longestHop(paths), paths).onHop(0, 4);
+  s.onPacket(paths).onHop(0, 4);
   assert.strictEqual(e.layers.size, 1);
   s.stop();
   assert.strictEqual(s.santaFlying(), false);
@@ -647,7 +734,7 @@ test('stop() lands a sleigh in flight and stops packets sending another', () => 
   assert.strictEqual(e.timers(), 0, 'no timer left');
   e.tick(3600000);
   paths = LONG_PATHS();
-  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'stopped: no flight');
+  assert.strictEqual(s.onPacket(paths), null, 'stopped: no flight');
 });
 
 // ── Frame bus ─────────────────────────────────────────────────────────────
@@ -691,6 +778,33 @@ test('createFrameBus: cancelling the last waiting callback cancels the real fram
   assert.strictEqual(r.pending(), 0);
   assert.strictEqual(bus.pending(), 0);
   r.tick(16);
+});
+
+// #1305 N7: run() swaps the queue out before it calls anything, so before
+// the fix a throw lost every callback after it in that frame for good (the
+// snow overlay then waited forever on a frame it never got).
+test('createFrameBus: a throwing callback neither drops the others nor stops the loop', () => {
+  const r = realFrames();
+  const bus = S.createFrameBus(r.raf, r.caf);
+  const errors = [];
+  const origError = console.error;
+  console.error = (...a) => { errors.push(a); };
+  try {
+    const seen = [];
+    const loop = (name) => { const fn = (t) => { seen.push(name + t); bus.raf(fn); }; return fn; };
+    bus.raf(loop('a'));
+    bus.raf(() => { throw new Error('boom'); });
+    bus.raf(loop('b'));
+    r.tick(16);
+    assert.deepStrictEqual(seen, ['a16', 'b16'], 'the callback after the throwing one still ran');
+    assert.strictEqual(errors.length, 1, 'the error is reported once, not swallowed');
+    assert.strictEqual(bus.pending(), 2, 'both loops asked for the next frame');
+    assert.strictEqual(r.pending(), 1, 'one real frame is pending');
+    r.tick(32);
+    assert.deepStrictEqual(seen, ['a16', 'b16', 'a32', 'b32'], 'the loop goes on');
+  } finally {
+    console.error = origError;
+  }
 });
 
 // ── Snow ──────────────────────────────────────────────────────────────────
@@ -928,7 +1042,7 @@ test('Santa and snow share one rAF per frame', () => {
   const santa = S.createSanta(Object.assign(f.deps(), { raf: e.bus.raf, caf: e.bus.caf }));
   e.snow.start(); santa.start();
   const paths = LONG_PATHS();
-  santa.onPacket(S.longestHop(paths), paths).onHop(0, 4);
+  santa.onPacket(paths).onHop(0, 4);
   assert.ok(e.bus.pending() >= 2, 'both wait for a frame');
   assert.strictEqual(e.r.pending(), 1, 'one real rAF');
   const before = e.r.calls();
