@@ -141,6 +141,7 @@ run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
 run test-1040-kiosk-area.js
 run test-1040-kiosk-area-numbers.js
+run test-1038-map-timemachine.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js

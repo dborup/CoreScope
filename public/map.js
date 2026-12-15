@@ -508,6 +508,9 @@
       window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
     }
     syncMastsLegend();
+    // #1038 M5: the time machine's button sits under zoom and layers; a
+    // #/map?time=… link opens it.
+    initTimeMachine(urlParams);
     // #723 M2: click-for-info on the monuments overlay. The profile
     // tool's picking and A/B dragging win over it.
     if (window.HeritageInfo) {
@@ -2352,6 +2355,7 @@
       lbl.querySelector('input').addEventListener('change', e => {
         filters[e.target.dataset.role] = e.target.checked;
         renderMarkers();
+        if (timeMachine) timeMachine.refilter();
       });
       el.appendChild(lbl);
     }
@@ -4294,6 +4298,41 @@
     return !!(map && map._panAnim && map._panAnim._inProgress);
   }
 
+  // ── #1038 M5: the time machine (public/map-timemachine.js) ──
+  // The module owns its button, panel, markers and link params; the map
+  // lends it the map, its role filters and colours, and hides its own
+  // markers while it is open (.tm-active on #map-wrap).
+  var timeMachine = null;
+
+  function initTimeMachine(urlParams) {
+    var TM = window.MapTimeMachine;
+    var wrap = document.getElementById('map-wrap');
+    if (!TM || !map || !wrap || timeMachine) return;
+    timeMachine = TM.create({
+      L: L,
+      map: map,
+      mount: wrap,
+      fetchData: function () { return api('/nodes/timeline', { ttl: 60000 }); },
+      roleEnabled: function (role) { return filters[role] !== false; },
+      roleColor: function (role) { return ROLE_COLORS[role]; },
+      writeLink: function (st) {
+        try {
+          history.replaceState(history.state, '', location.pathname + location.search + TM.withLinkParams(location.hash, st));
+        } catch (_) { /* the view still works without its link */ }
+      },
+      onOpen: function () { wrap.classList.add('tm-active'); },
+      onClose: function () { wrap.classList.remove('tm-active'); }
+    });
+    timeMachine.addToggle();
+    var link = TM.parseLink(urlParams.toString());
+    if (link) timeMachine.open(link);
+  }
+
+  function destroyTimeMachine() {
+    if (timeMachine) timeMachine.destroy();
+    timeMachine = null;
+  }
+
   // ── #941: Predicted reach (public/coverage.js) ──
   // The tool owns its button, panel, layer and link; the map lends it the
   // map, the node names, and keeps it apart from the Path profile: one map
@@ -4421,6 +4460,7 @@
     delete window._mapGetNeighborPubkeys;
     destroyProfileTool();
     destroyReachTool();
+    destroyTimeMachine();
   }
 
   // While a route view is open the layer is built but left off the map
