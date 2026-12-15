@@ -53,8 +53,9 @@ const EXPECTED_STEPS = 25;
 const DEFAULT_TIMEOUT_MS = 5000;
 
 // Real-shaped 64-hex-char pubkeys for the two card states.
-const NORMAL_PK = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9';
-const ERROR_PK = 'b2c3d4e5f60718293a4b5c6d7e8f9a1b2c3d4e5f60718293a4b5c6d7e8f9a1b';
+// (Both had 63 characters; My Mesh no longer sends such a key, PR #1332 F2.)
+const NORMAL_PK = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const ERROR_PK = 'b2c3d4e5f60718293a4b5c6d7e8f9a1b2c3d4e5f60718293a4b5c6d7e8f9a1b2';
 // Deliberately NOT a real MeshCore pubkey shape: the '+' is here only to
 // prove encodeURIComponent() actually runs (real pubkeys are plain hex, so
 // encoding them is a no-op and wouldn't catch a regression that dropped

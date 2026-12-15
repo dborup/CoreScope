@@ -5,8 +5,8 @@
  * one summary for all. Suites whose fixtures are written as health payloads
  * turn them into summary entries with summaryEntry, the same mapping the
  * server makes (cmd/server/my_mesh_summary.go): the node's name and role,
- * the stats, the 24 h window, the Heard By counts and top five direct
- * observers, and the advert intervals.
+ * the stats, the 24 h window, the Heard By counts, the direct reception
+ * total and top five direct observers, and the advert intervals.
  *
  * summaryEntry is self-contained, so a suite that stubs api() inside the
  * page can ship it there as source: new Function('return ' + SOURCE)().
@@ -29,6 +29,8 @@ function summaryEntry(key, h) {
     heard: {
       directCount: direct.length,
       relayCount: relay.length,
+      // PR #1332 review F5: every direct observer's receptions, not the top 5's.
+      directReceptions: direct.reduce(function (n, o) { return n + (o.packetCount == null ? 0 : o.packetCount); }, 0),
       top: direct.slice(0, 5).map(function (o) {
         return { id: o.observer_id, name: o.observer_name, snr: o.avgSnr == null ? null : o.avgSnr,
           count: o.packetCount == null ? 0 : o.packetCount, lastHeard: o.lastHeard || null };

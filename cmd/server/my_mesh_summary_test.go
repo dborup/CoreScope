@@ -227,6 +227,13 @@ func TestMyMeshSummaryParityWithHealth(t *testing.T) {
 		if len(h.DirectObservers) == 0 {
 			t.Fatalf("%s: fixture has no direct observers", pk)
 		}
+		receptions := 0
+		for _, o := range h.DirectObservers {
+			receptions += o.PacketCount
+		}
+		if got.Heard.DirectReceptions != receptions {
+			t.Errorf("%s directReceptions = %d, health sums %d", pk, got.Heard.DirectReceptions, receptions)
+		}
 		for j, o := range got.Heard.Top {
 			want := h.DirectObservers[j]
 			if o.ID != want.ObserverID || o.Name != want.ObserverName || o.Count != want.PacketCount || mmJSON(o.SNR) != mmJSON(want.AvgSnr) {
@@ -564,7 +571,8 @@ func TestMyMeshHeardTopLimit(t *testing.T) {
 		direct = append(direct, HeardDirectObserver{ObserverID: fmt.Sprintf("o%d", i), ObserverName: fmt.Sprintf("Obs %d", i), PacketCount: 10 - i, AvgSnr: &snr, lastHeard: "2026-12-15T10:00:00Z"})
 	}
 	h := myMeshHeardOf(direct, []HeardRelayObserver{{ObserverID: "r"}})
-	if h.DirectCount != 7 || h.RelayCount != 1 || len(h.Top) != myMeshTopObservers || myMeshTopObservers != 5 {
+	// 10+9+...+4 = 49 receptions over all 7 rows, not the top 5's 40.
+	if h.DirectCount != 7 || h.RelayCount != 1 || h.DirectReceptions != 49 || len(h.Top) != myMeshTopObservers || myMeshTopObservers != 5 {
 		t.Fatalf("heard = %+v", h)
 	}
 	for i, o := range h.Top {

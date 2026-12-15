@@ -685,15 +685,19 @@
 
   // ==================== MY NODES DASHBOARD (#1303 M2) ====================
   // One render asks for every node at once, so it makes four requests for
-  // any N up to accounts.maxMyNodes (200), where it made N + 3 before:
+  // any N up to accounts.maxMyNodes (200), where it made N + 3 before
+  // (five when a node is a ≈ observer, see below):
   //   1. POST /api/my-mesh/summary with all My nodes keys (cached per key
   //      set for CLIENT_TTL.nodeHealth; WS traffic drops it early);
   //   2. /observers, the cached observer index (#262);
   //   3. one bulk clock-skew for the observer scores, only when a node is an
   //      observer (#1183 M3);
   //   4. /stats (loadStats).
-  // The ≈ observers' "Placed from" rows add one bulk request only when a
-  // node is a ≈ observer (#1197 M4). "Show more" and the attention list ask
+  // 5. The ≈ observers' "Placed from" rows add one bulk request (through a
+  //    60 s cache) only when a node is a ≈ observer (#1197 M4).
+  // A key the server would refuse, past accounts.maxMyNodes (413) or not a
+  // 64-hex pubkey (400), is left out of the POST and drawn as its own
+  // failed card, so it cannot fail every other card (review F2). "Show more" and the attention list ask
   // nothing; Full health and "View all" observers ask for one node's health
   // after a tap. my-mesh-overview.js draws it all as DOM, reusing each card
   // whose inputs did not change.
@@ -714,7 +718,24 @@
   let pendingRetries = 0;
 
   function loadSummary(keys, bust) {
+    if (!keys.length) return Promise.resolve({ nodes: [] });
     return api('/my-mesh/summary', { ttl: CLIENT_TTL.nodeHealth, bust: !!bust, post: { keys } });
+  }
+
+  // The server's accounts.maxMyNodes (GET /api/account/config, asked once
+  // per page by account.js), or its default when that is not known. The
+  // config is already in flight at boot; My Mesh waits for it at most
+  // KEY_LIMIT_WAIT_MS, so a slow config cannot hold back the cards.
+  const DEFAULT_MAX_MY_NODES = 200;
+  const KEY_LIMIT_WAIT_MS = 1500;
+  async function myNodesKeyLimit() {
+    let max = 0;
+    try {
+      if (window.Account && typeof Account.maxMyNodes === 'function') {
+        max = await Promise.race([Account.maxMyNodes(), new Promise((r) => setTimeout(() => r(0), KEY_LIMIT_WAIT_MS))]);
+      }
+    } catch { /* the default */ }
+    return max > 0 ? max : DEFAULT_MAX_MY_NODES;
   }
 
   // decision 4 / Q4: every tier of the account's links counts as owned.
@@ -852,8 +873,11 @@
 
     const renderId = ++myNodesRenderId;
     const view = myMeshView(grid);
+    const keyLimit = await myNodesKeyLimit();
+    if (renderId !== myNodesRenderId || !grid.isConnected) return;
+    const req = MyMeshOverview.requestKeys(myNodes, keyLimit);
     const [summary, observerIndex, recCfg] = await Promise.all([
-      loadSummary(myNodes.map(n => String(n.pubkey).toLowerCase()), opts && opts.bust).catch(() => null),
+      loadSummary(req.keys, opts && opts.bust).catch(() => null),
       loadObserverIndex(),
       // #1076: the recommended advert settings come with the client config.
       recommendedAdvertsConfig(),
@@ -861,7 +885,7 @@
     if (renderId !== myNodesRenderId || !grid.isConnected) return;
     shownObserverIndex = observerIndex;
     const deps = overviewDeps();
-    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: null };
+    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: null, skipped: req.skipped, keyLimit };
     view.render(MyMeshOverview.buildModel(input, deps));
     if (summary && Array.isArray(summary.nodes) && summary.nodes.some(n => n && n.pending) && pendingRetries < PENDING_RETRIES) {
       pendingRetries++;
