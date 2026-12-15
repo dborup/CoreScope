@@ -445,14 +445,18 @@ func TestBuildNeighborGraph_ObserverSelfEdgeGuard(t *testing.T) {
 }
 
 func TestBuildNeighborGraph_OrphanPrefix(t *testing.T) {
-	// Path contains prefix matching zero nodes → edge recorded as unresolved.
+	// Path contains prefix matching zero nodes → edge recorded as unresolved
+	// once it has been seen unmatchedHopMinSightings times (#1340 M1; a
+	// single sighting adds no edge, see neighbor_unmatched_hops_1340_test.go).
 	nodes := []nodeInfo{
 		{Role: "repeater", PublicKey: "aaaa1111", Name: "NodeX"},
 		{Role: "repeater", PublicKey: "obs00001", Name: "Observer"},
 	}
-	tx := ngMakeTx(1, 4, ngFromNodeJSON("aaaa1111"), []*StoreObs{
-		ngMakeObs("obs00001", `["ff99"]`, nowStr, nil),
-	})
+	var obs []*StoreObs
+	for i := 0; i < unmatchedHopMinSightings; i++ {
+		obs = append(obs, ngMakeObs("obs00001", `["ff99"]`, nowStr, nil))
+	}
+	tx := ngMakeTx(1, 4, ngFromNodeJSON("aaaa1111"), obs)
 	store := ngTestStore(nodes, []*StoreTx{tx})
 	g := BuildFromStore(store)
 

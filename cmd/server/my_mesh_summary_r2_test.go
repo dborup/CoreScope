@@ -356,27 +356,38 @@ func mmSummaryJSON(t *testing.T, srv *Server, keys []string, now time.Time) stri
 
 // A hit answers byte for byte what an uncached pass answers at the same
 // instant, also hours later: the windows are rebuilt, never cached.
+// mmPacketsOnly has one transmission 6 d 22 h before the first instant, in
+// days7's oldest day: the timeline must keep it (8-day reach; mutant M3,
+// 156 h, drops it).
 func TestMyMeshCoreCacheHitEqualsUncached(t *testing.T) {
+	var edgeAt time.Time
 	srv, _ := setupMyMeshServerWith(t, func(db *DB, now time.Time) {
 		obs := mmObsRow(t, db, "MMOBS2")
 		mmAdvert(t, db, mmSnrDays, now.Add(-5*time.Hour), obs, 3, true)
+		midnight := now.UTC().Truncate(24 * time.Hour)
+		edgeAt = midnight.Add(-time.Hour) // the edge row is 6 d 22 h old here
+		mmAdvert(t, db, mmPacketsOnly, midnight.Add(-7*24*time.Hour+time.Hour), mmObsRow(t, db, "MMOBS1"), 5, true)
 	})
-	keys := []string{mmRepeater, mmCompanion, mmRoom, mmSnrDays, mmUnknown}
+	keys := []string{mmRepeater, mmCompanion, mmRoom, mmSnrDays, mmPacketsOnly, mmUnknown}
 	now := time.Now().UTC()
 	cache := &srv.store.myMeshCores
-	for _, later := range []time.Duration{0, time.Minute, 90 * time.Minute, 26 * time.Hour, 5 * 24 * time.Hour} {
-		at := now.Add(later)
+	// edgeAt first: an entry serves later instants, never earlier ones.
+	for i, at := range []time.Time{edgeAt, now, now.Add(time.Minute), now.Add(90 * time.Minute), now.Add(26 * time.Hour), now.Add(5 * 24 * time.Hour)} {
 		_, _, hits0, _ := cache.stats()
 		warm := mmSummaryJSON(t, srv, keys, at)
 		_, _, hits1, _ := cache.stats()
 		cache.reset()
 		cold := mmSummaryJSON(t, srv, keys, at)
 		if warm != cold {
-			t.Fatalf("+%v: cached and uncached differ:\n warm %s\n cold %s", later, warm, cold)
+			t.Fatalf("%s: cached and uncached differ:\n warm %s\n cold %s", at, warm, cold)
 		}
-		if later > 0 && hits1-hits0 < 4 {
-			t.Fatalf("+%v: %d hits, the cache was not used", later, hits1-hits0)
+		if i > 0 && hits1-hits0 < 5 {
+			t.Fatalf("%s: %d hits, the cache was not used", at, hits1-hits0)
 		}
+	}
+	cache.reset()
+	if d := mmEntryJSON(t, srv, mmPacketsOnly, edgeAt).Days7.Days[0]; d.Count != 1 {
+		t.Fatalf("days7.days[0] (%s..%s) count = %d, want 1: the 6 d 22 h old transmission", d.Start, d.End, d.Count)
 	}
 	// The windows do move: the 1-hour-old advert leaves activity24h a day on.
 	a := mmEntryJSON(t, srv, mmCompanion, now)
