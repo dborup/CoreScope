@@ -4,11 +4,18 @@
   const PAYLOAD_LABELS = { 0: 'Request', 1: 'Response', 2: 'Direct Msg', 3: 'ACK', 4: 'Advert', 5: 'Channel Msg', 7: 'Anon Req', 8: 'Path', 9: 'Trace', 11: 'Control' };
   const CHART_COLORS = ['#4a9eff', '#ff6b6b', '#51cf66', '#fcc419', '#cc5de8', '#20c997', '#ff922b', '#845ef7', '#f06595', '#339af0'];
   const GRADE_COLORS = { A: '#51cf66', 'A-': '#51cf66', 'B+': '#339af0', B: '#339af0', C: '#fcc419', D: '#ff6b6b' };
+  // #1319: SNR Trend lists and draws this many observers until "Show all";
+  // one per palette colour, so the default lines never share a colour.
+  const SNR_LEGEND_TOP = CHART_COLORS.length;
   const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   let charts = [];
   let currentDays = 7;
   let currentPubkey = null;
+  // #1322: the SNR legend's Show all and the lines the user hid survive a
+  // data refresh (time range) in this view; init() starts a fresh one.
+  let snrLegendView = newLegendView();
+  function newLegendView() { return { expanded: false, hidden: new Set() }; }
   // A range selection or a new visit invalidates every result from the
   // previous load, including battery and hop requests started by it.
   let loadSequence = 0;
@@ -117,6 +124,7 @@
             <h4>SNR Trend</h4>
             <div class="analytics-chart-desc">Signal-to-noise ratio over time — higher is better reception</div>
             <canvas id="snrChart" role="img" aria-label="SNR trend chart"></canvas>
+            <div id="snrLegend" class="chart-series-legend" role="group" aria-label="Observers in the SNR trend"></div>
           </div>
           <div class="analytics-chart-card">
             <h4>Packet Types</h4>
@@ -228,15 +236,20 @@
     const byObs = {};
     data.snrTrend.forEach(p => {
       const key = p.observer_id || 'unknown';
-      if (!byObs[key]) byObs[key] = { name: p.observer_name || key, points: [] };
+      if (!byObs[key]) byObs[key] = { key, name: p.observer_name || key, points: [] };
       byObs[key].points.push({ x: new Date(p.timestamp), y: p.snr });
     });
-    const datasets = Object.values(byObs).map((obs, i) => ({
+    // Busiest observer first (stable for ties), so the top lines get the
+    // distinct palette colours and the legend reads in packet-count order.
+    const observers = Object.values(byObs).sort((a, b) => b.points.length - a.points.length);
+    const datasets = observers.map((obs, i) => ({
       label: obs.name, data: obs.points.map(p => p.y), borderColor: CHART_COLORS[i % CHART_COLORS.length],
-      backgroundColor: 'transparent', pointRadius: 1, borderWidth: 1.5, tension: 0.3
+      backgroundColor: 'transparent', pointRadius: 1, borderWidth: 1.5, tension: 0.3,
+      seriesKey: obs.key,
+      hidden: (i >= SNR_LEGEND_TOP && !snrLegendView.expanded) || snrLegendView.hidden.has(obs.key)
     }));
     // Use labels from the observer with most points
-    const longestObs = Object.values(byObs).sort((a, b) => b.points.length - a.points.length)[0];
+    const longestObs = observers[0];
     const labels = longestObs ? longestObs.points.map(p => {
       const d = p.x;
       return (typeof formatChartAxisLabel === 'function') ? formatChartAxisLabel(d, false) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -247,10 +260,83 @@
       options: {
         responsive: true,
         scales: { x: { display: false }, y: { title: { display: true, text: 'SNR (dB)' } } },
-        plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } }
+        plugins: { legend: { display: false } }
       }
     });
     charts.push(c);
+    const legend = document.getElementById('snrLegend');
+    if (legend) renderSeriesLegend(legend, c, SNR_LEGEND_TOP, snrLegendView);
+  }
+
+  // #1319: Chart.js caps a top/bottom legend at half the chart's height and
+  // clips the rows beyond it, so with many observers most names were lost.
+  // This legend lives below the canvas, wraps freely and toggles a line on
+  // click like the built-in one (name struck through while hidden). Only the
+  // first `topN` datasets (the caller sorts them, busiest first) are listed
+  // and drawn; "Show all (M)" lists and draws all the rest (also any of them
+  // hidden by a click before), "Show top N" hides them again. Datasets past
+  // `topN` must start with `hidden: true` unless `view.expanded`. `view`
+  // ({ expanded, hidden: Set of dataset seriesKey }) records the user's
+  // choices so the caller can rebuild the chart with them.
+  function renderSeriesLegend(container, chart, topN, view) {
+    const datasets = chart.data.datasets;
+    const list = document.createElement('ul');
+    list.className = 'chart-series-legend-list';
+    if (container.id) list.id = container.id + 'List';
+    const items = datasets.map((ds, i) => {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chart-series-legend-item';
+      const count = Array.isArray(ds.data) ? ds.data.length : 0;
+      btn.title = ds.label + ' \u2014 ' + count + (count === 1 ? ' packet' : ' packets');
+      const swatch = document.createElement('span');
+      swatch.className = 'chart-series-legend-swatch';
+      swatch.style.borderColor = ds.borderColor;
+      const name = document.createElement('span');
+      name.className = 'chart-series-legend-name';
+      name.textContent = ds.label;
+      btn.append(swatch, name);
+      btn.addEventListener('click', () => {
+        const visible = !chart.isDatasetVisible(i);
+        chart.setDatasetVisibility(i, visible);
+        if (visible) view.hidden.delete(ds.seriesKey); else view.hidden.add(ds.seriesKey);
+        chart.update();
+        syncPressed();
+      });
+      li.append(btn);
+      list.append(li);
+      return { li, btn };
+    });
+    function syncPressed() {
+      items.forEach(({ btn }, i) => btn.setAttribute('aria-pressed', String(chart.isDatasetVisible(i))));
+    }
+    container.replaceChildren(list);
+    if (datasets.length > topN) {
+      let expanded = view.expanded;
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'chart-series-legend-more';
+      if (list.id) more.setAttribute('aria-controls', list.id);
+      const showExpanded = () => {
+        items.forEach(({ li }, i) => { if (i >= topN) li.hidden = !expanded; });
+        more.textContent = expanded ? 'Show top ' + topN : 'Show all (' + datasets.length + ')';
+        more.setAttribute('aria-expanded', String(expanded));
+      };
+      more.addEventListener('click', () => {
+        expanded = view.expanded = !expanded;
+        for (let i = topN; i < datasets.length; i++) {
+          chart.setDatasetVisibility(i, expanded);
+          view.hidden.delete(datasets[i].seriesKey);
+        }
+        chart.update();
+        showExpanded();
+        syncPressed();
+      });
+      showExpanded();
+      container.append(more);
+    }
+    syncPressed();
   }
 
   function buildPacketTypeChart(data) {
@@ -598,6 +684,7 @@
     }
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     const pubkey = routeParam.slice(0, -'/analytics'.length);
+    snrLegendView = newLegendView();
     loadAnalytics(container, pubkey, 7);
   }
 
@@ -610,6 +697,7 @@
   // Expose for testing
   if (typeof window !== 'undefined') {
     window._nodeAnalyticsHopQuantile = hopQuantile;
+    window._nodeAnalyticsBuildSnrChart = buildSnrChart;
     window._nodeAnalyticsLoadHopChart = loadHopAnalyticsChart;
     window._nodeAnalyticsGetHopFilter = function() { return hopAnalyticsFilter; };
     window._nodeAnalyticsSetHopFilter = function(v) { hopAnalyticsFilter = v; };

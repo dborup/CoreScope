@@ -457,6 +457,31 @@ test('perf: 30,000 Live-shaped and 30,000 row-shaped packets through Area AND DA
   assert.ok(msRows < 1000, 'row-shaped took ' + msRows.toFixed(1) + ' ms');
 });
 
+test('#1040 M2 createScopes.hasMember: a node key in both selections; loading or failed is no; an empty Area all, an empty DAGI none', async () => {
+  const { f, s } = scopes();
+  assert.strictEqual(s.hasMember('aa'), true, 'no selection: every key');
+  s.syncDagi('&kommune=0751');
+  assert.strictEqual(s.hasMember('aa'), false, 'nothing while the set loads');
+  f.calls[0].resolve(['aa']);
+  await settle();
+  assert.strictEqual(s.hasMember('aa'), true);
+  assert.strictEqual(s.hasMember('bb'), false);
+  assert.strictEqual(s.hasMember(null), false);
+  s.syncArea('IN');
+  assert.strictEqual(s.hasMember('aa'), false, 'the Area still loading');
+  f.calls[1].resolve([]);
+  await settle();
+  assert.strictEqual(s.hasMember('aa'), true, 'an empty Area filters nothing');
+  s.syncDagi('&kommune=0101');
+  f.calls[2].resolve([]);
+  await settle();
+  assert.strictEqual(s.hasMember('aa'), false, 'an empty DAGI set matches nothing');
+  s.syncDagi('&kommune=0461');
+  f.calls[3].reject(new Error('503'));
+  await settle();
+  assert.strictEqual(s.hasMember('aa'), false, 'a failed load matches nothing');
+});
+
 (async () => {
   console.log('\n=== #990 / #1055 scope-member-filter.js ===');
   for (const [name, fn] of queue) {
