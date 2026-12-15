@@ -990,9 +990,16 @@
     });
     loadConfig().then(function (cfg) {
       if (!alive() || !cfg.enabled) return;
-      var target = view.section;
       view.detailsEnabled = cfg.detailsEnabled;
       view.photosEnabled = cfg.photosEnabled;
+      // #1306: a positioned node is asked /antenna and /station (each once
+      // per view, as before) before the section shows; their #743 404 (a
+      // hidden identity, #1023) keeps the whole section out, the claim form
+      // included.
+      return hasPosition(n) ? Promise.all([loadAntenna(n, view), loadStation(n, view)]) : null;
+    }).then(function (probed) {
+      if (probed === undefined || !alive() || answersHidden(view)) return;
+      var target = view.section;
       renderOwnerSection(target, n, view);
       view.rendered = true;
       target.hidden = false;
@@ -1035,10 +1042,13 @@
 
   // renderCurrent fills the site's height line once the server answers;
   // without an answer (terrain profile off, an error) the line stays out.
+  // An owner height is in the station card instead (#1306), so the line
+  // is the site's own height only: an estimate, an operator height or a
+  // role default.
   function renderCurrent(line, n, view) {
-    request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(function (r) {
+    loadAntenna(n, view).then(function (r) {
       var cur = currentHeight(r, root.TerrainProfile);
-      if (!cur || !view.alive) return;
+      if (!cur || !view.alive || cur.source === 'owner') return;
       line.textContent = '';
       line.appendChild(el('span', 'ac-current-label', CURRENT_LABEL));
       line.appendChild(el('strong', 'ac-current-value', cur.height));
@@ -1082,12 +1092,40 @@
   // loadStation asks GET /station once per view (with station details on)
   // and keeps the answer for the Station block and the form's pre-fill;
   // Start over and a theme refresh reuse it. Null without an answer.
+  // The status of a refused answer is kept (view.stationStatus) for the
+  // hidden-identity rule (#1306).
   function loadStation(n, view) {
     if (!view.detailsEnabled) return Promise.resolve(null);
     if (!view.station) {
-      view.station = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/station').then(null, function () { return null; });
+      view.stationStatus = 0;
+      view.station = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/station').then(null, function (err) {
+        view.stationStatus = (err && err.status) || 0;
+        return null;
+      });
     }
     return view.station;
+  }
+
+  // loadAntenna asks GET /antenna once per view, for the height line and
+  // the station card (#1306); a save clears it like view.station. Null
+  // without an answer; the status of a refused one is view.antennaStatus.
+  function loadAntenna(n, view) {
+    if (!view.antenna) {
+      view.antennaStatus = 0;
+      view.antenna = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(null, function (err) {
+        view.antennaStatus = (err && err.status) || 0;
+        return null;
+      });
+    }
+    return view.antenna;
+  }
+
+  function sc() { return root.StationCard || null; }
+
+  // answersHidden: /antenna or /station answered the #743 404 (#1306).
+  function answersHidden(view) {
+    var SC = sc();
+    return !!SC && SC.answersHidden(view.antennaStatus, view.stationStatus);
   }
 
   // loadObserver asks GET /api/observers/{pk} once per view, for the
@@ -1097,27 +1135,21 @@
     return view.observer;
   }
 
-  // renderStation fills the read-only Station block, for everyone, once
-  // /station answers with details. Every value goes in through textContent;
-  // the approved photos (#1017 M6) are lazy thumbnails of node pubkey.
-  function renderStation(block, r, entries, pubkey) {
-    var sv = stationView(r, entries);
+  // renderStation fills the read-only station card (#1306, station-card.js)
+  // for everyone from the /station and /antenna answers: the owner's
+  // values and height, the cover photo and who gave them. Hidden when there
+  // is nothing to show.
+  function renderStation(block, n, r, a, entries) {
+    var SC = sc(), OB = root.OwnerBadge, P = sp();
     block.textContent = '';
-    if (!sv) { block.hidden = true; return; }
-    block.appendChild(el('h5', 'ac-station-title', 'Station'));
-    var dl = el('dl', 'ac-station-list');
-    sv.rows.forEach(function (row) {
-      var item = el('div', 'ac-station-row');
-      item.appendChild(el('dt', null, row[0]));
-      var dd = el('dd', null, row[1]);
-      if (row[0] === 'Owner contact') dd.setAttribute('data-testid', 'ac-station-contact');
-      item.appendChild(dd);
-      dl.appendChild(item);
+    var m = SC && OB ? SC.cardModel(r, a, entries, n, {
+      stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip
+    }) : null;
+    if (!m) { block.hidden = true; return; }
+    SC.renderCard(block, m, {
+      pubkey: n.public_key, node: n, badgeEl: OB.badgeEl,
+      photoUrl: P ? P.photoUrl : null, renderPhotos: P ? P.renderPhotos : null
     });
-    if (sv.rows.length) block.appendChild(dl);
-    var pics = sv.photos.length && sp() ? sp().renderPhotos(pubkey, sv.photos) : null;
-    if (pics) block.appendChild(pics);
-    block.appendChild(el('p', 'ac-station-note', 'Given by the node owner' + (sv.approvedAt ? ', confirmed ' + fmtTime(sv.approvedAt) : '') + '.'));
     block.hidden = false;
   }
 
@@ -1149,27 +1181,31 @@
     current.hidden = true;
     section.appendChild(current);
     if (hasPos) renderCurrent(current, n, view);
-    if (hasPos && view.detailsEnabled) {
+    if (hasPos) {
+      // #1306: the station card, for everyone (the owner height too, so
+      // also without station details).
       var station = el('div', 'ac-station');
       station.setAttribute('data-testid', 'ac-station');
       station.hidden = true;
       section.appendChild(station);
-      // #1145: the owner's photo upload sits under the Station block, drawn
-      // once the account's link is known.
-      photoHost = el('div', 'ac-owner-photo');
-      photoHost.setAttribute('data-testid', 'ac-owner-photo');
-      photoHost.hidden = true;
-      section.appendChild(photoHost);
-      loadStation(n, view).then(function (r) {
+      if (view.detailsEnabled) {
+        // #1145: the owner's photo upload sits under the station card,
+        // drawn once the account's link is known.
+        photoHost = el('div', 'ac-owner-photo');
+        photoHost.setAttribute('data-testid', 'ac-owner-photo');
+        photoHost.hidden = true;
+        section.appendChild(photoHost);
+      }
+      Promise.all([loadStation(n, view), loadAntenna(n, view)]).then(function (rs) {
         // The catalogue only when the details name hardware (#1017): +0
         // requests on a node page without it.
         var H = hw();
-        var ready = stationHardwareKey(r) && H ? H.load() : Promise.resolve(null);
+        var ready = stationHardwareKey(rs[0]) && H ? H.load() : Promise.resolve(null);
         return ready.then(function (entries) {
-          if (!view.alive) return;
-          renderStation(station, r, entries, n.public_key);
-          // The Station block above it has grown: show the "Saved." line
-          // again if it was pushed under the bottom nav (review PR#1095 F7).
+          if (!view.alive || !station.isConnected) return;
+          renderStation(station, n, rs[0], rs[1], entries);
+          // The card above it has grown: show the "Saved." line again if
+          // it was pushed under the bottom nav (review PR#1095 F7).
           if (view.savedLine) reveal(view.savedLine);
         });
       });
@@ -1189,14 +1225,17 @@
       return;
     }
     // An owner linked to this node through their account (#1018 M2d)
-    // saves without a code; everyone else gets the claim form.
+    // saves without a code. Anyone else (#1306): no code form on a node
+    // with a verified owner, the code form behind "Claim this node"
+    // otherwise, and a sign-in line on a node that has an owner.
     var AS = root.AccountStation;
-    if (!AS) { renderForm(body, n, view); return; }
-    AS.ownerLink(n.public_key).then(function (link) {
+    var viewer = AS && AS.viewer ? AS.viewer(n.public_key) : Promise.resolve({ accountsOn: false, signedIn: false, link: null });
+    viewer.then(function (v) {
       if (!view.alive || !body.isConnected) return;
+      var link = v.link || null;
       view.link = link;
+      if (!link) { renderEntry(body, n, view, v); return; }
       renderForm(body, n, view);
-      if (!link) return;
       var hist = el('div', 'acst-history-host');
       hist.hidden = true;
       section.appendChild(hist);
@@ -1221,6 +1260,52 @@
       };
       drawn.then(shown, shown);
     });
+  }
+
+  // renderEntry is the section's end for a viewer who does not own the
+  // node (#1306): the "Is this your node?" line on a node with an owner,
+  // and the code form folded behind "Claim this node" unless the owner is
+  // verified. The form is built on the first open; view.openClaim (Start
+  // over) opens it at once.
+  function renderEntry(body, n, view, viewer) {
+    var SC = sc(), OB = root.OwnerBadge;
+    var tierOf = OB ? OB.tier : function () { return ''; };
+    var mode = SC ? SC.claimForm(n, null, tierOf) : 'folded';
+    var line = SC && OB ? SC.viewerLine(n, viewer, { tier: OB.tier, claimHref: OB.claimHref }) : null;
+    if (line) {
+      var p = el('p', 'sc-viewer-line', line.text + ' ');
+      p.setAttribute('data-testid', 'station-card-viewer');
+      var a = el('a', 'sc-viewer-link', line.linkText);
+      a.href = line.href;
+      p.appendChild(a);
+      body.appendChild(p);
+    }
+    var open = !!view.openClaim;
+    view.openClaim = false;
+    if (mode === 'none') {
+      // Start over took the focused button away: go on from the line.
+      if (open) focusQuietly(body.querySelector('.sc-viewer-line') || body);
+      return;
+    }
+    var toggle = button('Claim this node', 'btn btn-secondary ac-claim-open', {
+      'data-testid': 'ac-claim-open', 'aria-expanded': 'false', 'aria-controls': 'acClaimForm'
+    });
+    var host = el('div', 'ac-claim-form');
+    host.id = 'acClaimForm';
+    host.hidden = true;
+    body.appendChild(toggle);
+    body.appendChild(host);
+    var built = false;
+    function setOpen(on) {
+      if (on && !built) { built = true; renderForm(host, n, view); }
+      host.hidden = !on;
+      toggle.setAttribute('aria-expanded', String(on));
+    }
+    toggle.addEventListener('click', function () { setOpen(host.hidden); });
+    if (open) {
+      setOpen(true);
+      focusQuietly(host.querySelector('#acHeight:not(:disabled)') || host.querySelector('input[name="acMode"]:checked'));
+    }
   }
 
   // renderRemove adds "Remove my station data" for an owner of a node
@@ -1264,6 +1349,7 @@
       AS.save(n.public_key, AS.removeBody(!!view.detailsEnabled), function () { return view.alive; }).then(function (res) {
         if (!view.alive) return;
         view.station = null;
+        view.antenna = null;
         confirmRow.hidden = true;
         ask.hidden = true;
         setStatus(status, AS.removedText(res.review));
@@ -1834,6 +1920,7 @@
         return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
           if (!view.alive) return;
           view.station = null;
+          view.antenna = null;
           view.flash = AS.savedText(res.review);
           view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
           // An edit that waits for review is in the change log the section
@@ -2064,8 +2151,10 @@
       disposeUploaders(view);
       history.replaceState(null, '', claimHash(n.public_key, null));
       if (hasPosition(n)) {
-        renderForm(body, n, view);
-        focusQuietly(body.querySelector('#acHeight:not(:disabled)') || body.querySelector('input[name="acMode"]:checked'));
+        // #1306: the section again, so the viewer's form is decided once,
+        // in one place; the claim form opens with the focus in it.
+        view.openClaim = true;
+        renderOwnerSection(view.section, n, view);
       } else { body.textContent = ''; body.appendChild(el('p', 'text-muted', NO_POSITION)); }
     });
     view.poller.start(id);

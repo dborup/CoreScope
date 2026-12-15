@@ -73,6 +73,8 @@ const SIZE = '[data-testid="ac-photo-size"]';
 const SEND = '[data-testid="ac-photo-send"]';
 const PSTATUS = '[data-testid="ac-photo-status"]';
 const PHOTOS = '[data-testid="ac-photos"]';
+// #1306: the station card's cover thumbnail (a button that opens the gallery).
+const CARD_THUMB = '#node-antenna [data-testid="station-card-thumb"]';
 
 // countNodeRebuilds (an init script) counts the full node page's re-renders
 // after a theme-refresh in window.__m6Rebuilds. app.js fires one ~300 ms
@@ -330,6 +332,12 @@ async function main() {
       }, SNAPSHOT_WAIT);
       seen.length = 0;
       await nodePage.goto(base + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      // #1306: the station card shows the cover photo; a tap on it opens
+      // the gallery, where each photo is a lazy thumbnail linked to its
+      // full image.
+      await nodePage.waitForFunction((t) => { const i = document.querySelector(t + ' img'); return i && i.complete && i.naturalWidth > 0; }, CARD_THUMB, { timeout: 30000 });
+      assert(seen.length === 1 && /size=thumb$/.test(seen[0]), 'photo requests before the gallery: ' + JSON.stringify(seen));
+      await nodePage.click(CARD_THUMB);
       const thumb = PHOTOS + ' img';
       await nodePage.waitForSelector(thumb, { state: 'attached', timeout: 30000 });
       await nodePage.$eval(thumb, i => i.scrollIntoView({ block: 'center' }));
@@ -344,9 +352,10 @@ async function main() {
       assert(a.href === '/api/nodes/' + PK + '/photo/' + first.id + '.jpg', 'href ' + a.href);
       assert(Math.max(a.nat[0], a.nat[1]) <= 480, 'the thumbnail is ' + a.nat);
       await nodePage.waitForTimeout(500);
-      assert(seen.length === 1, 'photo requests on the node page: ' + JSON.stringify(seen));
+      assert(new Set(seen).size === 1 && seen.every(u => /size=thumb$/.test(u)), 'photo requests on the node page: ' + JSON.stringify(seen));
       await borderIsTheme(nodePage, thumb);
       await shot(nodePage, 'node-1280-light');
+      await nodePage.keyboard.press('Escape');
       for (const size of ['thumb', 'full']) {
         const got = await getBytes('/api/nodes/' + PK + '/photo/' + first.id + '.jpg' + (size === 'thumb' ? '?size=thumb' : ''));
         assert(got.status === 200 && got.type === 'image/jpeg', size + ' ' + got.status + ' ' + got.type);
@@ -390,6 +399,26 @@ async function main() {
       // The load-time re-render first (CI flake: the tap landed on the
       // page it rebuilt, and opened nothing).
       await page.waitForFunction(() => window.__m6Rebuilds >= 1, null, { timeout: 30000 });
+      // #1306: the card's thumbnail is the cover, the newest approved
+      // photo. A re-render of the node (a theme-refresh) keeps it where the
+      // reader scrolled it: it used to clamp the scroll position, and the
+      // thumbnail left the screen.
+      const coverImg = CARD_THUMB + ' img[src*="' + second + '.jpg"]';
+      await page.waitForSelector(coverImg, { timeout: 30000 });
+      await page.locator(CARD_THUMB).evaluate(e => e.scrollIntoView({ block: 'center' }));
+      const where = () => page.locator(CARD_THUMB).evaluate(e => ({ top: e.getBoundingClientRect().top, scrollTop: document.getElementById('nodeFullBody').scrollTop }));
+      const before = await where();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(() => window.__m6Rebuilds >= 2);
+      // Once the new page is in, and after its late parts (paths, clock
+      // skew) have answered again.
+      for (const wait of [0, 500]) {
+        await page.waitForTimeout(wait);
+        const after = await where();
+        assert(Math.abs(after.top - before.top) < 1 && Math.abs(after.scrollTop - before.scrollTop) < 1,
+          'a re-render moved the thumbnail (+' + wait + ' ms): ' + JSON.stringify(before) + ' -> ' + JSON.stringify(after));
+      }
+      await tapWhenSettled(page, CARD_THUMB);
       await page.waitForFunction((s) => document.querySelectorAll(s + ' img').length === 2, PHOTOS, { timeout: 30000 });
       const links = PHOTOS + ' a.ac-photo';
       for (let i = 0; i < 2; i++) {
@@ -403,23 +432,8 @@ async function main() {
       assert(seen.length === 2 && seen.every(u => /size=thumb/.test(u)), 'photo requests: ' + JSON.stringify(seen));
       await borderIsTheme(page, PHOTOS + ' img');
       await shot(page, 'node-375-dark');
-      // A re-render of the node (a theme-refresh) keeps the thumbnail where
-      // the reader scrolled it: it used to clamp the scroll position, and
-      // the thumbnail left the screen.
       const target = links + '[href$="' + second + '.jpg"]';
       await page.locator(target).evaluate(e => e.scrollIntoView({ block: 'center' }));
-      const where = () => page.locator(target).evaluate(e => ({ top: e.getBoundingClientRect().top, scrollTop: document.getElementById('nodeFullBody').scrollTop }));
-      const before = await where();
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
-      await page.waitForFunction(() => window.__m6Rebuilds >= 2);
-      // Once the new page is in, and after its late parts (paths, clock
-      // skew) have answered again.
-      for (const wait of [0, 500]) {
-        await page.waitForTimeout(wait);
-        const after = await where();
-        assert(Math.abs(after.top - before.top) < 1 && Math.abs(after.scrollTop - before.scrollTop) < 1,
-          'a re-render moved the thumbnail (+' + wait + ' ms): ' + JSON.stringify(before) + ' -> ' + JSON.stringify(after));
-      }
       const popup = page.waitForEvent('popup');
       await tapWhenSettled(page, target);
       const full = await popup;
@@ -441,6 +455,8 @@ async function main() {
       assert(!fs.existsSync(path.join(dir, 'station-photos', first.id)), 'the files of the removed photo are still there');
       await waitFor('the node page without the removed photo', async () => {
         await nodePage.goto(base + '/#/nodes/' + PK + '?r=' + Date.now(), { waitUntil: 'domcontentloaded' });
+        await nodePage.waitForSelector(CARD_THUMB, { timeout: 15000 });
+        await nodePage.click(CARD_THUMB);
         await nodePage.waitForFunction((s) => document.querySelectorAll(s + ' img').length >= 1, PHOTOS, { timeout: 15000 });
         const srcs = await nodePage.$$eval(PHOTOS + ' img', is => is.map(i => i.getAttribute('src')));
         return srcs.length === 1 && srcs[0].indexOf(second) >= 0;

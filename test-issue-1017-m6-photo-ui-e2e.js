@@ -135,6 +135,15 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
   async function openNode(page, pk, hash) {
     await page.goto(BASE + '/#/nodes/' + pk + (hash || ''), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    if (!/claim=/.test(hash || '')) await openClaimForm(page);
+  }
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
   }
   async function shot(page, name) {
     if (!SHOTS) return;
@@ -164,6 +173,7 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     assert(pk, 'no positioned repeater or room in the list');
     await tap('tr[data-key="' + pk + '"]', 30);
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page, (sel) => tap(sel));
     await tap('label:has([data-testid="ac-details-set"])');
     await tap('[data-testid="ac-antenna-type"]');
     await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
@@ -295,20 +305,29 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
   });
 
   // ── 5. Node page requests ───────────────────────────────────────────────
-  await step('node page: +0 photo requests without photos; 3 photos are 3 thumbnail requests, no full image', async () => {
+  // #1306: the station card shows the cover photo (coverPhotoId) as one
+  // thumbnail; the others are asked only when its gallery opens.
+  await step('node page: +0 photo requests without photos; 3 photos are 1 cover thumbnail, then 3 thumbnails in the gallery, no full image', async () => {
     let { ctx, page, rec } = await newCtx({ station: { details: { installation: 'mast' }, approvedAt: 1 } });
     await openNode(page, PK);
     await page.waitForSelector('[data-testid="ac-station"]:visible');
     await page.waitForLoadState('networkidle').catch(() => {});
     assert(rec.photoReqs.length === 0 && await page.locator(PHOTOS).count() === 0, 'photo requests ' + rec.photoReqs.length);
     await ctx.close();
-    ({ ctx, page, rec } = await newCtx({ station: { details: { installation: 'mast' }, approvedAt: 1, photos: [photo(1), photo(2), photo(3)] } }));
+    ({ ctx, page, rec } = await newCtx({ station: { details: { installation: 'mast' }, approvedAt: 1, photos: [photo(1), photo(2), photo(3)], coverPhotoId: photo(3).id } }));
     await openNode(page, PK);
+    const THUMB = '[data-testid="station-card-thumb"]';
+    await page.waitForFunction((t) => { const i = document.querySelector(t + ' img'); return i && i.complete && i.naturalWidth > 0; }, THUMB);
+    await page.waitForLoadState('networkidle').catch(() => {});
+    assert(rec.photoReqs.length === 1 && rec.photoReqs[0].endsWith('/api/nodes/' + PK + '/photo/' + photo(3).id + '.jpg?size=thumb'), 'before the gallery: ' + JSON.stringify(rec.photoReqs));
+    assert(await page.locator(PHOTOS).count() === 0, 'the gallery is built before a tap');
+    await page.click(THUMB);
     await page.waitForFunction((s) => document.querySelectorAll(s + ' img').length === 3, PHOTOS);
     await page.locator(PHOTOS).evaluate(e => e.scrollIntoView({ block: 'center' }));
     await page.waitForFunction((s) => Array.from(document.querySelectorAll(s + ' img')).every(i => i.complete && i.naturalWidth > 0), PHOTOS);
     await page.waitForLoadState('networkidle').catch(() => {});
-    assert(rec.photoReqs.length === 3 && rec.photoReqs.every(u => /\?size=thumb$/.test(u)), JSON.stringify(rec.photoReqs));
+    assert(rec.photoReqs.every(u => /\?size=thumb$/.test(u)), 'a full image was asked: ' + JSON.stringify(rec.photoReqs));
+    assert(new Set(rec.photoReqs).size === 3, 'not one thumbnail per photo: ' + JSON.stringify(rec.photoReqs));
     const caption = await page.textContent(PHOTOS);
     assert(/confirmed by the owner/i.test(caption), 'caption: ' + caption);
     await ctx.close();
@@ -362,10 +381,17 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     const station = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 11, 1), photos: [photo(1)] };
     const slow = await newCtx({ station, stationGate: gate, claimStatus: () => 'pending' });
     try {
+      // #1306: the owner section waits for /station (its 404 keeps the
+      // section hidden), so no Save can go out before the answer on the
+      // first draw; once in, the photos are kept as before.
+      await slow.page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await slow.page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
+      await slow.page.waitForTimeout(1000);
+      assert(await slow.page.locator(SECTION + ':visible').count() === 0, 'the section shows before /station answered');
+      release();
       await openNode(slow.page, PK);
       await slow.page.check('[data-testid="ac-details-set"]');
       await slow.page.selectOption('[data-testid="ac-antenna-type"]', 'yagi');
-      assert(await slow.page.locator(KEEP + ':visible').count() === 0, 'keep shown before /station answered');
       await slow.page.click('[data-testid="ac-submit"]');
       await slow.page.waitForSelector('[data-testid="ac-code"]');
       assert(slow.rec.posts.length === 1 && slow.rec.posts[0].photo === 'keep', JSON.stringify(slow.rec.posts));
