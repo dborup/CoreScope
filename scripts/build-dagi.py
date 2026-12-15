@@ -1695,12 +1695,15 @@ def self_test_clip():
     assert abs(rings_area_m2(holed) / rings_area_m2(holed[:1]) - 0.96) < 1e-3
 
 
+# The embedded asset directory (internal/dagi, #1038 M1): the default --out.
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "dagi", "dagi")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("src", nargs="?", help="directory with the four DAGI GPKG files")
     ap.add_argument("--downloaded", help="download date of the GPKG files, YYYY-MM-DD")
-    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                  "..", "cmd", "server", "dagi"))
+    ap.add_argument("--out", default=ASSET_DIR)
     ap.add_argument("--tolerance-admin", type=float, default=TOLERANCE_M["admin"])
     ap.add_argument("--tolerance-postnummer", type=float, default=TOLERANCE_M["postnummer"])
     ap.add_argument("--self-test", action="store_true")

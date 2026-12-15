@@ -7,10 +7,17 @@ import (
 )
 
 // #1038 M1: the ingestor's daily network snapshot places a node with
-// dagi.DefaultPlaces. It must answer as the server's DAGI filter does
-// (dagiIndex.locate + memberKey), or a node would count in one area in the
-// growth series and another on the map. A 2 km grid over Denmark and its
-// waters, plus every kommune border vertex (where precedence decides).
+// dagi.DefaultPlaces and splits foreign with dagi.Places.Danish. Both must
+// answer as the server does (dagiIndex.locate + memberKey, dagiIndex.danish),
+// or a node would count in one area or on one side of the foreign split in
+// the snapshot and another in firstHeardByMonth. A 2 km grid over Denmark
+// and its waters, plus every kommune border vertex (where precedence
+// decides).
+//
+// Both sides share internal/dagi, so this checks the wiring between the
+// server's index and Places, not that the move kept the lookup's answers:
+// the golden points of internal/dagi (TestPlacesLocateKnownPoints,
+// TestPlacesDanish) and the lookup golden tests here do that.
 func TestDagiPlacesAgreeWithServerLookup1038(t *testing.T) {
 	idx, err := dagiDefault()
 	if err != nil {
@@ -28,6 +35,9 @@ func TestDagiPlacesAgreeWithServerLookup1038(t *testing.T) {
 		got, ok := places.Locate(lat, lon)
 		if ok != isValidNodePosition(lat, lon) || got.Kommune != wantK || got.Region != wantR {
 			t.Fatalf("(%v, %v): places %+v (ok %v), server kommune %q region %q", lat, lon, got, ok, wantK, wantR)
+		}
+		if danish, _ := places.Danish(lat, lon); danish != idx.danish(lat, lon) {
+			t.Fatalf("(%v, %v): places Danish %v, server %v", lat, lon, danish, idx.danish(lat, lon))
 		}
 	}
 	n := 0

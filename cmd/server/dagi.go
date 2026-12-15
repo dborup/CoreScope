@@ -169,7 +169,7 @@ var dagiDefault = sync.OnceValues(func() (*dagiIndex, error) {
 // (it names the fetch month), DAGI generation and download date.
 func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 	idx := &dagiIndex{}
-	var first dagiAssetSource
+	var first dagiAssetFile
 	for l := DagiLayer(0); l < dagiLayerCount; l++ {
 		name := dir + "/dagi-" + l.String() + ".json"
 		file, err := dagi.ReadLayer(fsys, dir, l.String())
@@ -181,15 +181,12 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 		}
 		idx.quantum = file.Quantum
 		if l == 0 {
-			idx.credit, first = file.Credit, file.Source
+			idx.credit, first = file.Credit, file
 			idx.source = DagiSource{Owner: file.Owner, Dataset: file.Dataset,
 				License: file.License, LicenseURL: file.LicenseURL, TermsURL: file.TermsURL,
 				Generation: file.Source.Generation, Downloaded: file.Source.Downloaded}
-		} else if file.Credit != idx.credit || file.Source.Generation != first.Generation ||
-			file.Source.Downloaded != first.Downloaded {
-			return nil, fmt.Errorf("%s: credit %q, generation %d, downloaded %q; %s has %q, %d, %q", name,
-				file.Credit, file.Source.Generation, file.Source.Downloaded,
-				DagiLayer(0), idx.credit, first.Generation, first.Downloaded)
+		} else if err := dagi.SameBuild(first, file); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		li, err := buildDagiLayer(file)
 		if err != nil {

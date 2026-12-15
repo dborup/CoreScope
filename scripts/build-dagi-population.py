@@ -37,7 +37,9 @@ import sys
 import urllib.request
 
 API = "https://api.statbank.dk/v1"
-OUT = os.path.join(os.path.dirname(__file__), "..", "cmd", "server", "dagi", "dagi-population.json")
+# The embedded asset directory (internal/dagi, #1038 M1), next to the four layer files.
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "dagi", "dagi")
+OUT = os.path.join(ASSET_DIR, "dagi-population.json")
 TERMS = "https://www.dst.dk/en/Statistik/brug-statistikken/kildeangivelse"
 
 

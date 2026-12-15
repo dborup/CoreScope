@@ -350,6 +350,121 @@ func (l *Layer) Find(x, y float64) int32 {
 	return l.Grid.Find(x, y, func(i int32) bool { return l.Features[i].Contains(x, y) })
 }
 
+// SegDistance is the plane distance from (px, py) to segment (x0, y0)-(x1, y1).
+func SegDistance(x0, y0, x1, y1, px, py float64) float64 {
+	dx, dy := x1-x0, y1-y0
+	t := 0.0
+	if l2 := dx*dx + dy*dy; l2 > 0 {
+		t = math.Max(0, math.Min(1, ((px-x0)*dx+(py-y0)*dy)/l2))
+	}
+	return math.Hypot(px-(x0+t*dx), py-(y0+t*dy))
+}
+
+// BorderKm is the distance in km from (x, y) to s's border when it is at
+// most rx, ry units (longitude, latitude) away, and otherwise some distance
+// over that. An edge that near meets the window x±rx, y±ry, so only the
+// bands that meet y±ry are read, and an edge whose bbox misses the window is
+// skipped unmeasured: a shape far larger than the window, such as a region,
+// is not measured edge by edge (#1224 F2). The window is one unit (about a
+// metre) wider for rounding. Bands repeat an edge that spans several, which
+// only costs a second measurement, so a window over every band reads Segs
+// once instead.
+func (s *Shape) BorderKm(x, y, rx, ry, kmX, kmY float64) float64 {
+	d := math.Inf(1)
+	x0, x1, y0, y1 := x-rx-1, x+rx+1, y-ry-1, y+ry+1
+	measure := func(sg *Seg) {
+		if math.Max(sg.X0, sg.X1) < x0 || math.Min(sg.X0, sg.X1) > x1 ||
+			math.Max(sg.Y0, sg.Y1) < y0 || math.Min(sg.Y0, sg.Y1) > y1 {
+			return
+		}
+		d = math.Min(d, SegDistance(sg.X0*kmX, sg.Y0*kmY, sg.X1*kmX, sg.Y1*kmY, x*kmX, y*kmY))
+	}
+	lo, hi := s.Band(y0), s.Band(y1)
+	if lo == 0 && hi == len(s.Bands)-1 {
+		for j := range s.Segs {
+			measure(&s.Segs[j])
+		}
+		return d
+	}
+	for b := lo; b <= hi; b++ {
+		for _, j := range s.Bands[b] {
+			measure(&s.Segs[j])
+		}
+	}
+	return d
+}
+
+// Nearest is the feature of the grid whose border is nearest (x, y) (asset
+// units of the WGS84 position lat, lon) and at most capKm away, by
+// precedence on a tie; -1 for none. shape gives a feature's index and
+// precedes the layer's precedence (Precedes). Distances are on a local
+// equirectangular plane at lat, well within a metre at 10 km.
+func (g *Grid) Nearest(lat, lon, x, y, capKm, quantum float64, shape func(i int32) *Shape, precedes func(a, b int32) bool) int32 {
+	kmY := 110.574 * quantum                             // km per latitude unit
+	kmX := 111.320 * quantum * math.Cos(lat*math.Pi/180) // km per longitude unit
+	if !(kmX > 0) || g.NX == 0 {
+		return -1
+	}
+	rx, ry := capKm/kmX, capKm/kmY
+	best, bestKm := int32(-1), math.Inf(1)
+	cx0, cy0 := max(Cell(x-rx), g.MinCX), max(Cell(y-ry), g.MinCY)
+	for cy := cy0; cy <= min(Cell(y+ry), g.MinCY+g.NY-1); cy++ {
+		for cx := cx0; cx <= min(Cell(x+rx), g.MinCX+g.NX-1); cx++ {
+			for _, i := range g.Cells[(cy-g.MinCY)*g.NX+(cx-g.MinCX)] {
+				f := shape(i)
+				// A feature is listed in every cell its bbox meets: read it
+				// only in the first of the window's. No set of the ones read:
+				// in a city cell of street postcodes it cost more than the
+				// search (#1224 F2).
+				if cx != max(Cell(f.MinX), cx0) || cy != max(Cell(f.MinY), cy0) {
+					continue
+				}
+				// The bbox is a lower bound on the border's distance.
+				bx := math.Max(0, math.Max(f.MinX-x, x-f.MaxX)) * kmX
+				by := math.Max(0, math.Max(f.MinY-y, y-f.MaxY)) * kmY
+				if math.Hypot(bx, by) > capKm {
+					continue
+				}
+				d := f.BorderKm(x, y, rx, ry, kmX, kmY)
+				if d <= capKm && (d < bestKm || (d == bestKm && precedes(i, best))) {
+					best, bestKm = i, d
+				}
+			}
+		}
+	}
+	return best
+}
+
+// Nearest is the feature whose border is nearest (x, y) and at most capKm
+// away (Grid.Nearest over the layer's features).
+func (l *Layer) Nearest(lat, lon, x, y, capKm, quantum float64) int32 {
+	return l.Grid.Nearest(lat, lon, x, y, capKm, quantum,
+		func(i int32) *Shape { return &l.Features[i].Shape },
+		func(a, b int32) bool {
+			fa, fb := &l.Features[a], &l.Features[b]
+			return Precedes(fa.AreaM2, fa.Code, fb.AreaM2, fb.Code)
+		})
+}
+
+// DanishCoastKm is how far outside every Danish kommune a position may lie
+// and still count as Danish (#1038): it keeps a node on a pier, a small
+// islet or a little off the simplified coast Danish, while the nearest
+// Swedish shore (Helsingborg) is about 4 km from Denmark. Within it, a
+// German node up to 0.5 km south of the land border counts as Danish too.
+// The growth series (M1) and the map time machine (M5) use this one rule.
+const DanishCoastKm = 0.5
+
+// SameBuild reports whether b comes from the same build of the same DAGI
+// download as a: the same credit (it names the fetch month), generation and
+// download date. nil when it does.
+func SameBuild(a, b AssetFile) error {
+	if a.Credit != b.Credit || a.Source.Generation != b.Source.Generation || a.Source.Downloaded != b.Source.Downloaded {
+		return fmt.Errorf("credit %q, generation %d, downloaded %q; %s has %q, %d, %q",
+			b.Credit, b.Source.Generation, b.Source.Downloaded, a.Layer, a.Credit, a.Source.Generation, a.Source.Downloaded)
+	}
+	return nil
+}
+
 // ValidPosition reports whether lat/lon is a real position: not NaN, not
 // ±Inf, not the 0/0 "no position" sentinel, and in range.
 func ValidPosition(lat, lon float64) bool {
@@ -377,10 +492,13 @@ type Place struct {
 	Region  string
 }
 
-// LoadPlaces reads the kommune and region layers from dir in fsys.
+// LoadPlaces reads the kommune and region layers from dir in fsys, and
+// checks them as the server's loader does: the same quantum, the same build
+// of the same download (SameBuild), and every kommune in a known region.
 func LoadPlaces(fsys fs.FS, dir string) (*Places, error) {
 	p := &Places{}
-	for _, l := range []struct {
+	var first AssetFile
+	for i, l := range []struct {
 		name string
 		into *Layer
 	}{{LayerKommune, &p.kommune}, {LayerRegion, &p.region}} {
@@ -392,8 +510,19 @@ func LoadPlaces(fsys fs.FS, dir string) (*Places, error) {
 			return nil, fmt.Errorf("%s: quantum %v, want %v", l.name, file.Quantum, p.quantum)
 		}
 		p.quantum = file.Quantum
+		if i == 0 {
+			first = file
+		} else if err := SameBuild(first, file); err != nil {
+			return nil, fmt.Errorf("%s: %w", l.name, err)
+		}
 		if *l.into, err = BuildLayer(file); err != nil {
 			return nil, fmt.Errorf("%s: %w", l.name, err)
+		}
+	}
+	for i := range p.kommune.Features {
+		f := &p.kommune.Features[i]
+		if _, ok := p.region.ByCode[f.Region]; !ok {
+			return nil, fmt.Errorf("kommune %s: unknown region %q", f.Code, f.Region)
 		}
 	}
 	return p, nil
@@ -420,6 +549,33 @@ func (p *Places) Locate(lat, lon float64) (Place, bool) {
 		out.Region = p.region.Features[i].Code
 	}
 	return out, true
+}
+
+// Danish reports whether a position counts as in Denmark: in a kommune, or
+// at most DanishCoastKm outside one. ok is false for a position that is no
+// real position (ValidPosition), which the caller decides by other means.
+func (p *Places) Danish(lat, lon float64) (danish, ok bool) {
+	if !ValidPosition(lat, lon) {
+		return false, false
+	}
+	x, y := lon/p.quantum, lat/p.quantum
+	return p.kommune.Find(x, y) >= 0 || p.kommune.Nearest(lat, lon, x, y, DanishCoastKm, p.quantum) >= 0, true
+}
+
+// Foreign is the foreign split of the growth series (#1038): a node whose
+// position lies outside Denmark (not Danish), and only for a node without a
+// real position, or without places (DAGI off), its ingest flag
+// (foreign_advert, set when an advert fell outside the geofilter, which
+// older and in-filter foreign nodes never carry).
+func (p *Places) Foreign(lat, lon float64, hasPos, flag bool) bool {
+	if p == nil || !hasPos {
+		return flag
+	}
+	danish, ok := p.Danish(lat, lon)
+	if !ok {
+		return flag
+	}
+	return !danish
 }
 
 // Kommuner is the kommune codes in code order.

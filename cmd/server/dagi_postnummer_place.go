@@ -15,6 +15,8 @@ package main
 import (
 	"math"
 	"sort"
+
+	"github.com/meshcore-analyzer/dagi"
 )
 
 // observerPostnummerCapKm is how far outside every postnummer an estimate
@@ -93,12 +95,7 @@ func dagiEdgeDistance(f *dagiFeature, x, y, kx float64) float64 {
 
 // dagiSegDistance is the plane distance from (px, py) to segment (x0, y0)-(x1, y1).
 func dagiSegDistance(x0, y0, x1, y1, px, py float64) float64 {
-	dx, dy := x1-x0, y1-y0
-	t := 0.0
-	if l2 := dx*dx + dy*dy; l2 > 0 {
-		t = math.Max(0, math.Min(1, ((px-x0)*dx+(py-y0)*dy)/l2))
-	}
-	return math.Hypot(px-(x0+t*dx), py-(y0+t*dy))
+	return dagi.SegDistance(x0, y0, x1, y1, px, py)
 }
 
 // placePostnummer is the postnummer feature a WGS84 position is placed in:
@@ -127,76 +124,24 @@ func (idx *dagiIndex) placePostnummer(lat, lon, capKm float64) (int32, bool) {
 
 // nearest is the feature whose border is nearest (x, y) (asset units of the
 // WGS84 position lat, lon) and at most capKm away, by precedence on a tie;
-// -1 for none. Distances are on a local equirectangular plane at lat, well
-// within a metre at 10 km.
+// -1 for none (dagi.Grid.Nearest, the search the ingestor shares).
 func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 {
-	kmY := 110.574 * quantum                             // km per latitude unit
-	kmX := 111.320 * quantum * math.Cos(lat*math.Pi/180) // km per longitude unit
-	if !(kmX > 0) || li.NX == 0 {
-		return -1
-	}
-	rx, ry := capKm/kmX, capKm/kmY
-	best, bestKm := int32(-1), math.Inf(1)
-	cx0, cy0 := max(dagiCell(x-rx), li.MinCX), max(dagiCell(y-ry), li.MinCY)
-	for cy := cy0; cy <= min(dagiCell(y+ry), li.MinCY+li.NY-1); cy++ {
-		for cx := cx0; cx <= min(dagiCell(x+rx), li.MinCX+li.NX-1); cx++ {
-			for _, i := range li.Cells[(cy-li.MinCY)*li.NX+(cx-li.MinCX)] {
-				f := &li.features[i]
-				// A feature is listed in every cell its bbox meets: read it
-				// only in the first of the window's. No set of the ones read:
-				// in a city cell of street postcodes it cost more than the
-				// search (#1224 F2).
-				if cx != max(dagiCell(f.MinX), cx0) || cy != max(dagiCell(f.MinY), cy0) {
-					continue
-				}
-				// The bbox is a lower bound on the border's distance.
-				bx := math.Max(0, math.Max(f.MinX-x, x-f.MaxX)) * kmX
-				by := math.Max(0, math.Max(f.MinY-y, y-f.MaxY)) * kmY
-				if math.Hypot(bx, by) > capKm {
-					continue
-				}
-				d := f.borderKm(x, y, rx, ry, kmX, kmY)
-				if d <= capKm && (d < bestKm || (d == bestKm && dagiPrecedes(f, &li.features[best]))) {
-					best, bestKm = i, d
-				}
-			}
-		}
-	}
-	return best
+	return li.Grid.Nearest(lat, lon, x, y, capKm, quantum,
+		func(i int32) *dagi.Shape { return &li.features[i].Shape },
+		func(a, b int32) bool { return dagiPrecedes(&li.features[a], &li.features[b]) })
 }
 
-// borderKm is the distance in km from (x, y) to f's border when it is at
-// most rx, ry units (longitude, latitude) away, and otherwise some distance
-// over that. An edge that near meets the window x±rx, y±ry, so only the
-// bands (contains' index, built at load) that meet y±ry are read, and an
-// edge whose bbox misses the window is skipped unmeasured: a feature far
-// larger than the window, such as a region, is not measured edge by edge
-// (#1224 F2). The window is one unit (about a metre) wider for rounding.
-// Bands repeat an edge that spans several, which only costs a second
-// measurement, so a window over every band reads segs once instead.
-func (f *dagiFeature) borderKm(x, y, rx, ry, kmX, kmY float64) float64 {
-	d := math.Inf(1)
-	x0, x1, y0, y1 := x-rx-1, x+rx+1, y-ry-1, y+ry+1
-	measure := func(s *dagiSeg) {
-		if math.Max(s.X0, s.X1) < x0 || math.Min(s.X0, s.X1) > x1 ||
-			math.Max(s.Y0, s.Y1) < y0 || math.Min(s.Y0, s.Y1) > y1 {
-			return
-		}
-		d = math.Min(d, dagiSegDistance(s.X0*kmX, s.Y0*kmY, s.X1*kmX, s.Y1*kmY, x*kmX, y*kmY))
+// danish reports whether a WGS84 position is in a Danish kommune or at most
+// dagi.DanishCoastKm outside one: the foreign rule of the growth series and
+// the ingestor's snapshot (dagi.Places.Danish), with the server's index.
+// false for no real position.
+func (idx *dagiIndex) danish(lat, lon float64) bool {
+	x, y, ok := idx.units(lat, lon)
+	if !ok {
+		return false
 	}
-	lo, hi := f.Band(y0), f.Band(y1)
-	if lo == 0 && hi == len(f.Bands)-1 {
-		for j := range f.Segs {
-			measure(&f.Segs[j])
-		}
-		return d
-	}
-	for b := lo; b <= hi; b++ {
-		for _, j := range f.Bands[b] {
-			measure(&f.Segs[j])
-		}
-	}
-	return d
+	li := &idx.layers[DagiKommune]
+	return li.find(x, y) >= 0 || li.nearest(lat, lon, x, y, dagi.DanishCoastKm, idx.quantum) >= 0
 }
 
 // postnummerPlacement is the postnummer a WGS84 estimate is placed in, as
