@@ -358,10 +358,10 @@
    * portrait). Overlays are found page-wide: one map per page opts in. */
   function yieldToPopups(map) {
     if (!map || map._mcYield) return map;
-    map._mcYield = true;
     var doc = map.getContainer().ownerDocument, open = null, marked = [], queued = false;
+    function popupEl() { return open && open.isOpen() && open.getElement(); }
     function check() {
-      var el = open && open.isOpen() && open.getElement();
+      var el = popupEl();
       if (!el) return;
       if (!yieldsNow(map)) { restore(); return; }
       var ov = yieldOverlays(doc), box = el.getBoundingClientRect();
@@ -408,7 +408,21 @@
       restore();
     });
     map.on('moveend zoomend resize', check);
+    map._mcYield = { check: check, open: function () { return !!popupEl(); } };
     return map;
+  }
+
+  /* True when a popup is open on `map` and data-map-yield overlays give
+   * way to it now (yieldToPopups installed, a short screen). */
+  function popupYields(map) {
+    return yieldsNow(map) && map._mcYield.open();
+  }
+
+  /* Re-runs `map`'s give-way check now, for an overlay the page has just
+   * shown while a popup is open (Live's "Show feed", #1280 review N1).
+   * A no-op without yieldToPopups or an open popup. */
+  function recheckYield(map) {
+    if (map && map._mcYield) map._mcYield.check();
   }
 
   global.MapChromeFit = {
@@ -427,6 +441,8 @@
     covering: covering,
     restsOn: restsOn,
     yieldsNow: yieldsNow,
-    yieldToPopups: yieldToPopups
+    yieldToPopups: yieldToPopups,
+    popupYields: popupYields,
+    recheckYield: recheckYield
   };
 })(typeof window !== 'undefined' ? window : this);

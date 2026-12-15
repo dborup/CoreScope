@@ -46,9 +46,8 @@
  *         (down to 3 px above its bottom edge) hits the popup;
  *      4. the close button is hit, and a real tap on it brings the bar
  *         back, hit-testable where it was, with the credit on it again.
- *      At 740x360 Live's feed covers the popup's left part; that is #1280,
- *      so points inside the feed (and its resize handle) are not counted
- *      there.
+ *      At 740x360 Live's feed overlaps the popup too and gives way by the
+ *      same rule (#1280), so every point counts there as well.
  *   C. the credit is never hidden: at 568x320 and 740x360, and in kiosk
  *      at 800x480 (a 7" panel, also a short screen), an unfitted popup
  *      opened right over the credit leaves it visible: on Live the bar
@@ -268,9 +267,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   // Per zone, scrolled to the top of the box: 'ok' when it lies whole
   // inside the box and hit tests at its left, middle and right (half way
-  // down) and 2 px above its bottom edge land on it, else why not. Points
-  // inside `skip` (a viewport rectangle) are not counted.
-  const zonesScrolled = (page, skip) => page.evaluate(({ content, skip }) => {
+  // down) and 2 px above its bottom edge land on it, else why not.
+  const zonesScrolled = (page) => page.evaluate(({ content }) => {
     const c = document.querySelector(content);
     const out = [];
     const zones = Array.from(document.querySelectorAll('.mc-heritage-popup .mc-heritage-zone'));
@@ -281,7 +279,6 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (!(r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1)) { out.push(`not whole: zone ${Math.round(r.top)}-${Math.round(r.bottom)}, box ${Math.round(b.top)}-${Math.round(b.bottom)}`); continue; }
       let why = 'ok';
       for (const [x, y] of [[r.left + 12, r.top + r.height / 2], [(r.left + r.right) / 2, r.top + r.height / 2], [r.right - 12, r.top + r.height / 2], [r.left + 12, r.bottom - 2], [r.right - 12, r.bottom - 2]]) {
-        if (skip && x >= skip.left && x <= skip.right && y >= skip.top && y <= skip.bottom) continue;
         const t = document.elementFromPoint(x, y);
         if (!t || !li.contains(t)) { why = `hit at ${Math.round(x)},${Math.round(y)} lands on ${t ? (t.id || String(t.className) || t.tagName).slice(0, 40) : 'nothing'}${t && t.closest('#vcrBar') ? ' (#vcrBar)' : ''}`; break; }
       }
@@ -289,25 +286,24 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     }
     c.scrollTop = c.scrollHeight;
     return out;
-  }, { content: CONTENT, skip });
+  }, { content: CONTENT });
 
   // Scrolled to its end: a grid over the whole popup wrapper, five columns
   // on rows from 5 % down to 3 px above its bottom edge; the points that
-  // miss the popup (not counting those inside `skip`).
-  const popupMisses = (page, skip) => page.evaluate(({ content, wrapper, skip }) => {
+  // miss the popup.
+  const popupMisses = (page) => page.evaluate(({ content, wrapper }) => {
     const c = document.querySelector(content);
     c.scrollTop = c.scrollHeight;
     const w = document.querySelector(wrapper).getBoundingClientRect(), out = [];
     for (const y of [w.top + 0.05 * w.height, w.top + 0.5 * w.height, w.top + 0.85 * w.height, w.bottom - 10, w.bottom - 3]) {
       for (const fx of [0, 0.25, 0.5, 0.75, 1]) {
         const x = Math.min(Math.max(w.left + fx * w.width, w.left + 3), w.right - 3);
-        if (skip && x >= skip.left && x <= skip.right && y >= skip.top && y <= skip.bottom) continue;
         const t = document.elementFromPoint(x, y);
         if (!t || !t.closest('.mc-heritage-popup')) out.push(`${Math.round(x)},${Math.round(y)}: ${t ? (t.id || String(t.className) || t.tagName).slice(0, 40) : 'nothing'}${t && t.closest('#vcrBar') ? ' (#vcrBar)' : ''}`);
       }
     }
     return out;
-  }, { content: CONTENT, wrapper: WRAPPER, skip });
+  }, { content: CONTENT, wrapper: WRAPPER });
 
   for (const vp of [{ width: 568, height: 320 }, { width: 640, height: 360 }, { width: 740, height: 360 }]) {
     for (const theme of ['light', 'dark']) {
@@ -317,24 +313,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           await openPopup(page, true);
           const g = await page.evaluate(({ content, wrapper }) => {
             const c = document.querySelector(content);
-            const feed = document.getElementById('liveFeed'), fr = feed.getBoundingClientRect();
-            // The feed's resize handle overhangs its box (by the scrollbar's
-            // width with classic scrollbars, #1273 review F5).
-            const handle = feed.querySelector('.feed-resize-handle');
-            const hr = handle && handle.getBoundingClientRect();
-            const box = { left: fr.left, top: fr.top, right: fr.right, bottom: fr.bottom };
-            if (hr && hr.width && hr.height) {
-              box.left = Math.min(box.left, hr.left); box.top = Math.min(box.top, hr.top);
-              box.right = Math.max(box.right, hr.right); box.bottom = Math.max(box.bottom, hr.bottom);
-            }
             return {
               theme: document.documentElement.getAttribute('data-theme'),
               short: window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches,
               box: c.clientHeight, scrollH: c.scrollHeight,
               tallest: Math.max.apply(null, Array.from(document.querySelectorAll('.mc-heritage-popup .mc-heritage-zone')).map(li => li.getBoundingClientRect().height)),
               wrapperBottom: document.querySelector(wrapper).getBoundingClientRect().bottom,
-              feed: fr.width && getComputedStyle(feed).visibility === 'visible' && !feed.hasAttribute('data-map-yielded')
-                ? box : null,
             };
           }, { content: CONTENT, wrapper: WRAPPER });
           assert(g.theme === theme, 'theme ' + g.theme);
@@ -353,11 +337,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           assert(!covers, `the popup ${JSON.stringify(wr)} overlaps the credit ${JSON.stringify(credit.rect)}`);
           const mapBottom = await page.$eval('#liveMap', el => el.getBoundingClientRect().bottom);
           assert(Math.abs(credit.rect.bottom - mapBottom) <= 1, `the credit (bottom ${credit.rect.bottom}) is not at the map's bottom edge (${mapBottom})`);
-          // #1280: at 740x360 Live's feed still covers the popup's left part.
-          const skip = vp.width > 640 ? g.feed : null;
-          const zones = await zonesScrolled(page, skip);
+          const zones = await zonesScrolled(page);
           assert(zones.length === ZONES.length && zones.every(z => z === 'ok'), 'zones ' + JSON.stringify(zones));
-          const misses = await popupMisses(page, skip);
+          const misses = await popupMisses(page);
           assert(misses.length === 0, 'scrolled to the end, the popup is covered at ' + JSON.stringify(misses));
           assert(await closeHit(page), 'the close button is covered');
           const x = await page.locator('.mc-heritage-popup .leaflet-popup-close-button').boundingBox();
