@@ -455,6 +455,19 @@ Requests without `mem=1` are never limited.
     "rotations":   number,          // times the file rolled at accessLog.maxSizeMB
     "queued":      number,          // lines waiting for the writer right now
     "queueCap":    number           // the queue's size (8192)
+  },
+  "exitNodeHint": {                 // #1282 counter; absent when exitNodeHint.enabled is false
+    "windowHours":    number,       // windowDays × 24, the ring's length
+    "buckets":        number,       // hours in the window the counter was fed
+    "reqPairs":       number,       // (src byte, dest byte) REQ counters
+    "anonSenders":    number,       // ANON_REQ sender cells
+    "anonTimes":      number,       // ANON_REQ timestamps kept for the median gap
+    "present":        number,       // (observer, hour) presence entries
+    "entries":        number,       // the four above together
+    "dropped":        number,       // new keys refused at a per-hour cap
+    "outOfWindow":    number,       // feeds older than the window (or in the future), ignored
+    "evaluations":    number,       // snapshot builds (at most one per 60 s)
+    "lastEvaluateMs": number
   }
 }
 ```
@@ -1808,7 +1821,9 @@ List all observers with packet counts.
       "lon":             number | null,      // from matched node
       "nodeRole":        string | null,      // from matched node
       "role":            "exitnode" | null,  // #1247, see below
-      "role_source":     "device" | "rule" | null
+      "role_source":     "device" | "rule" | null,
+      "role_hint":       "exitnode" | null,  // #1282, see the detail
+      "role_hint_basis": object              // #1282; only for a candidate, see the detail
     }
   ],
   "server_time": string (ISO)                // server's current time
@@ -1840,7 +1855,28 @@ Single observer detail.
   "noise_floor":     number | null,
   "packetsLastHour": number,
   "role":            "exitnode" | null,
-  "role_source":     "device" | "rule" | null
+  "role_source":     "device" | "rule" | null,
+  "role_hint":       "exitnode" | null,
+  "role_hint_basis": {                       // omitted unless the observer is a candidate
+    "nodeRole":            string,           // the observer's own node role, one of exitNodeHint.roles
+    "sessionReqPerDay":    number,           // one decimal
+    "activeHours":         number,           // distinct UTC hours of the day (0-24) with session REQs
+    "anonReqPerDay":       number,           // one decimal
+    "loginsHeardByOthers": number,
+    "sessionDestinations": number,           // distinct dest bytes logged into
+    "medianAnonGapSec":    number | null,    // null with fewer than two logins
+    "daysPresent":         number,           // hours the observer uploaded ÷ 24, two decimals
+    "coverageHours":       number,           // hours of the window the server has counted
+    "checks": {                              // each: true / false, null when the condition is off
+      "loginsHeardByOthers": boolean | null,
+      "sessionReqPerDay":    boolean | null,
+      "activeHours":         boolean | null,
+      "anonReqPerDay":       boolean | null,
+      "medianAnonGapSec":    boolean | null
+    },
+    "flagged":      boolean,                 // every enabled check passed
+    "suppressedBy": "device" | "rule" | null // role_source, when it hides the hint
+  }
 }
 ```
 
@@ -1853,6 +1889,24 @@ in its MQTT `/status` JSON. It wins over every rule, also when it sent
 `observerRoleRules` (default `meshmaster-agent`; case-insensitive; as sent or
 after one leading `meshcore/`; #1293). Both keys are always present. A label only: it
 grants no access and does not change how packets are trusted.
+
+`role_hint` / `role_hint_basis` (#1282, list and detail, the same values in
+both): a weaker third source, "behaves like an exit node", from the
+observer's own traffic over the last `exitNodeHint.windowDays` days. A
+candidate is an observer whose own node role (the nodes table) is in
+`exitNodeHint.roles`; an observer with no known node role is not one. Its
+logins are ANON_REQs carrying its full key (`srcPubKey`, or the legacy
+`ephemeralPubKey`) that another observer heard; their dest bytes are its
+session destinations. Session REQs are REQs whose src byte is the
+observer's first byte, sent to a session destination, heard by an observer
+other than the sender (one whose first byte differs, or two distinct
+observers). Rates are per day present. `role_hint` is `"exitnode"` only when
+`flagged` is true and `role_source` is null; a device that sent `role`
+(any value) or a matching rule hides it, and `suppressedBy` says which.
+`role_hint` is always present; `role_hint_basis` is sent for every
+candidate while `exitNodeHint.enabled` is true, flagged or not. The
+measurements are counted in memory at ingest and evaluated at most once
+every 60 s.
 
 ### Response `404`
 
@@ -3224,6 +3278,17 @@ Client-side configuration values.
     "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
     "hardwareUrl":      string           // optional
   },
+  "exitNodeHint": {                      // #1282; config.json exitNodeHint resolved, or the defaults shown
+    "enabled":                true,
+    "windowDays":             7,         // 1-14
+    "roles":                  ["companion"],
+    "minLoginsHeardByOthers": 1,         // null = condition off (all five thresholds)
+    "minSessionReqPerDay":    200,
+    "minActiveHours":         20,        // 0-24
+    "minAnonReqPerDay":       null,
+    "maxMedianAnonGapSec":    null
+  },
+  "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
