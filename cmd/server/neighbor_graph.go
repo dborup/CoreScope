@@ -318,6 +318,7 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 	// Local cache for strings.ToLower — pubkeys are immutable and repeat
 	// across hundreds of thousands of observations.
 	lowerCache := make(map[string]string, 256)
+	var rx uint64
 
 	// Phase 1: Extract edges from every transmission + observation.
 	for _, p := range packets {
@@ -335,6 +336,9 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 			if obs.Direction == "tx" {
 				continue
 			}
+			// rx identifies this reception, so both edges it feeds count
+			// as one sighting of an unmatched hop (#1340).
+			rx++
 			path := parsePathJSON(obs.PathJSON)
 			observerPK := cachedToLower(lowerCache, obs.ObserverID)
 
@@ -353,7 +357,7 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 				firstHop := cachedToLower(lowerCache, path[0])
 				if fromLower != firstHop { // self-edge guard (shouldn't happen but spec says check)
 					candidates := pm.m[firstHop]
-					g.upsertEdgeWithCandidates(fromLower, firstHop, candidates, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
+					g.upsertEdgeWithCandidates(fromLower, firstHop, candidates, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache, rx)
 				}
 			}
 
@@ -371,7 +375,7 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 			lastHop := cachedToLower(lowerCache, path[len(path)-1])
 			if observerPK != lastHop { // self-edge guard
 				candidates := pm.m[lastHop]
-				g.upsertEdgeWithCandidates(observerPK, lastHop, candidates, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache)
+				g.upsertEdgeWithCandidates(observerPK, lastHop, candidates, observerPK, obs.SNR, parseTimestamp(obs.Timestamp), lowerCache, rx)
 			}
 		}
 	}
@@ -379,8 +383,17 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 	// Unmatched prefixes still held have not met the #1340 rule: they
 	// add no edge, and the pending set is not kept on the published graph.
 	g.mu.Lock()
+	evicted := 0
+	if g.unmatched != nil {
+		evicted = g.unmatched.evicted
+	}
 	g.unmatched = nil
 	g.mu.Unlock()
+	// One line per build, so a real node starved by a flood of noise
+	// prefixes is visible (#1340).
+	if evicted > 0 {
+		log.Printf("[neighbor-graph] %d unmatched hop prefixes evicted from the pending set (cap %d); a rarely heard unknown node may be missing", evicted, unmatchedHopPendingCap)
+	}
 
 	// Phase 1.5: Resolve ambiguous edges using full graph context.
 	resolveAmbiguousEdges(pm, g)
@@ -475,7 +488,9 @@ func (g *NeighborGraph) upsertEdge(pubkeyA, pubkeyB, prefix, observer string, sn
 }
 
 // upsertEdgeWithCandidates handles prefix-based edges that may be ambiguous.
-func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candidates []nodeInfo, observer string, snr *float64, ts time.Time, lc map[string]string) {
+// rx identifies the reception (observation) the sighting comes from; only
+// an unmatched prefix uses it (#1340).
+func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candidates []nodeInfo, observer string, snr *float64, ts time.Time, lc map[string]string, rx uint64) {
 	if len(candidates) == 1 {
 		resolved := cachedToLower(lc, candidates[0].PublicKey)
 		if resolved == knownPK {
@@ -502,7 +517,7 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 	// A prefix that matches no node at all waits for corroboration (#1340).
 	if len(candidates) == 0 {
 		g.mu.Lock()
-		g.upsertUnmatchedLocked(knownPK, prefix, observer, snr, ts)
+		g.upsertUnmatchedLocked(knownPK, prefix, observer, snr, ts, rx)
 		g.mu.Unlock()
 		return
 	}
@@ -553,13 +568,14 @@ func (g *NeighborGraph) upsertPrefixEdgeLocked(knownPK, prefix string, candidate
 	}
 }
 
-// upsertUnmatchedLocked handles one sighting of a prefix that matches no
-// known node (#1340 M1). The sighting is held until the prefix has been
-// seen unmatchedHopMinSightings times or by unmatchedHopMinObservers
-// distinct observers; then every held sighting and this one become edges,
-// and later sightings go straight to their edge. O(1) per sighting. Must
-// be called with g.mu held.
-func (g *NeighborGraph) upsertUnmatchedLocked(knownPK, prefix, observer string, snr *float64, ts time.Time) {
+// upsertUnmatchedLocked handles one upsert of a prefix that matches no
+// known node (#1340 M1). The upsert is held until the prefix has been
+// seen in unmatchedHopMinSightings receptions or by
+// unmatchedHopMinObservers distinct observers; then every held upsert and
+// this one become edges, and later upserts go straight to their edge.
+// Upserts from the same reception rx count as one sighting. O(1) per
+// upsert. Must be called with g.mu held.
+func (g *NeighborGraph) upsertUnmatchedLocked(knownPK, prefix, observer string, snr *float64, ts time.Time, rx uint64) {
 	u := g.unmatched
 	if u == nil {
 		u = newUnmatchedHops()
@@ -584,13 +600,20 @@ func (g *NeighborGraph) upsertUnmatchedLocked(knownPK, prefix, observer string, 
 		u.pending[prefix] = p
 	}
 
-	if p.n+1 < unmatchedHopMinSightings && p.observers(observer) < unmatchedHopMinObservers {
+	sightings := p.sightings
+	if p.n == 0 || rx != p.lastRx {
+		sightings++
+	}
+	// p.n < len(p.held) only guards a caller that feeds one rx more than
+	// two upserts; the builder never does.
+	if p.n < len(p.held) && sightings < unmatchedHopMinSightings && p.observers(observer) < unmatchedHopMinObservers {
 		h := heldSighting{knownPK: knownPK, observer: observer, ts: ts}
 		if snr != nil {
 			h.snr, h.hasSNR = *snr, true
 		}
 		p.held[p.n] = h
 		p.n++
+		p.sightings, p.lastRx = sightings, rx
 		return
 	}
 

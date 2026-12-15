@@ -13,6 +13,11 @@ import "time"
 // been seen unmatchedHopMinSightings times, or by unmatchedHopMinObservers
 // distinct observers, within one build.
 //
+// A sighting is one reception: one observation of one packet. A 1-hop
+// ADVERT feeds the same prefix twice from one reception (originator ↔
+// path[0] and observer ↔ path[last]); both upserts are held for the edges,
+// but they count as a single sighting.
+//
 // These thresholds are constants for now; they belong in the customizer
 // later (#1340 "Config / customizer").
 const (
@@ -35,12 +40,19 @@ type heldSighting struct {
 	ts       time.Time
 }
 
-// pendingHop holds the sightings of one unmatched prefix until it promotes.
-// A prefix promotes on its unmatchedHopMinSightings-th sighting at the
-// latest, so it never holds more than unmatchedHopMinSightings-1.
+// unmatchedHopMaxHeld is how many upserts one prefix can hold: a reception
+// adds at most two (edge 1 and edge 2 of a 1-hop ADVERT), and a prefix
+// promotes on its unmatchedHopMinSightings-th sighting at the latest.
+const unmatchedHopMaxHeld = 2 * (unmatchedHopMinSightings - 1)
+
+// pendingHop holds the upserts of one unmatched prefix until it promotes.
 type pendingHop struct {
-	held [unmatchedHopMinSightings - 1]heldSighting
-	n    int
+	held [unmatchedHopMaxHeld]heldSighting
+	n    int // held upserts
+	// sightings counts distinct receptions; lastRx is the reception of the
+	// latest held upsert, so a second upsert from it is not a new sighting.
+	sightings int
+	lastRx    uint64
 }
 
 // unmatchedHops is the per-build state for zero-candidate prefixes. It is

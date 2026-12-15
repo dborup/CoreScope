@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,6 +22,12 @@ const (
 	u1340AmbA      = "a400000000000000000000000000000000000000000000000000000000000004"
 	u1340AmbB      = "a411000000000000000000000000000000000000000000000000000000000005"
 )
+
+// u1340NextRx gives each direct upsert its own reception, as the builder
+// does for each observation.
+var u1340Rx uint64
+
+func u1340NextRx() uint64 { return atomic.AddUint64(&u1340Rx, 1) }
 
 func u1340Nodes() []nodeInfo {
 	return []nodeInfo{
@@ -191,9 +201,9 @@ func TestUnmatchedHops1340_PendingBounded(t *testing.T) {
 	n := 3 * unmatchedHopPendingCap
 	for i := 0; i < n; i++ {
 		hop := fmt.Sprintf("5%05x", i)
-		g.upsertEdgeWithCandidates(u1340Observer, hop, nil, u1340Observer, nil, ts, lc)
+		g.upsertEdgeWithCandidates(u1340Observer, hop, nil, u1340Observer, nil, ts, lc, u1340NextRx())
 		if i%1000 == 0 { // a real node heard regularly through the flood
-			g.upsertEdgeWithCandidates(u1340Observer, "6abcde", nil, u1340Observer, nil, ts, lc)
+			g.upsertEdgeWithCandidates(u1340Observer, "6abcde", nil, u1340Observer, nil, ts, lc, u1340NextRx())
 		}
 		if got := g.unmatched.len(); got > unmatchedHopPendingCap {
 			t.Fatalf("pending set grew to %d after %d prefixes, cap %d", got, i+1, unmatchedHopPendingCap)
@@ -216,7 +226,9 @@ func TestUnmatchedHops1340_EvictionOrderAndFreedSlot(t *testing.T) {
 	g := NewNeighborGraph()
 	lc := map[string]string{}
 	ts := time.Now()
-	add := func(hop string) { g.upsertEdgeWithCandidates(u1340Observer, hop, nil, u1340Observer, nil, ts, lc) }
+	add := func(hop string) {
+		g.upsertEdgeWithCandidates(u1340Observer, hop, nil, u1340Observer, nil, ts, lc, u1340NextRx())
+	}
 	for i := 0; i < unmatchedHopMinSightings; i++ {
 		add("6abcde")
 	}
@@ -256,13 +268,126 @@ func TestUnmatchedHops1340_EmptyObserverDoesNotCorroborate(t *testing.T) {
 	g := NewNeighborGraph()
 	lc := map[string]string{}
 	ts := time.Now()
-	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, u1340Observer, nil, ts, lc)
-	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, "", nil, ts, lc)
+	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, u1340Observer, nil, ts, lc, u1340NextRx())
+	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, "", nil, ts, lc, u1340NextRx())
 	if len(g.edges) != 0 || !g.unmatched.has("5abcde") {
 		t.Fatalf("an observer plus an empty observer promoted the prefix: edges=%d", len(g.edges))
 	}
-	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, u1340Observer2, nil, ts, lc)
+	g.upsertEdgeWithCandidates(u1340Real, "5abcde", nil, u1340Observer2, nil, ts, lc, u1340NextRx())
 	if len(g.edges) != 1 {
 		t.Fatalf("third sighting (second real observer) did not promote: edges=%d", len(g.edges))
+	}
+}
+
+// A held sighting without SNR stays without SNR when it is replayed on
+// promotion: it must not turn into a 0 dB sample (review F1).
+func TestUnmatchedHops1340_ReplayKeepsMissingSNR(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) string { return base.Add(time.Duration(m) * time.Minute).UTC().Format(time.RFC3339) }
+	obs := []*StoreObs{
+		ngMakeObs(u1340Observer, `["5abcde"]`, at(0), nil),
+		ngMakeObs(u1340Observer, `["5abcde"]`, at(1), ngFloatPtr(-7)),
+		ngMakeObs(u1340Observer, `["5abcde"]`, at(2), nil),
+	}
+	got := u1340UnknownEdges(BuildFromStore(ngTestStore(u1340Nodes(), []*StoreTx{ngMakeTx(1, 4, "", obs)})))
+	if len(got) != 1 {
+		t.Fatalf("want 1 unknown edge, got %d", len(got))
+	}
+	if e := got[0]; e.Count != 3 || e.SNRCount != 1 || e.AvgSNR() != -7 {
+		t.Fatalf("nil/-7/nil sightings: count=%d snrCount=%d avg=%v, want 3/1/-7", e.Count, e.SNRCount, e.AvgSNR())
+	}
+
+	// No SNR at all: the replayed edge has no SNR sample.
+	for _, o := range obs {
+		o.SNR = nil
+	}
+	got = u1340UnknownEdges(BuildFromStore(ngTestStore(u1340Nodes(), []*StoreTx{ngMakeTx(1, 4, "", obs)})))
+	if len(got) != 1 || got[0].SNRCount != 0 || got[0].SNRSum != 0 {
+		t.Fatalf("sightings without SNR gained SNR samples: %+v", got)
+	}
+}
+
+// A 1-hop ADVERT feeds its one hop twice per reception (originator ↔
+// path[0] and observer ↔ path[last]). That is one sighting, not two
+// (review F2): 2 receptions by one observer stay held, the 3rd promotes,
+// and both edges then carry every reception.
+func TestUnmatchedHops1340_OneHopAdvertCountsOncePerReception(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	advert := `{"pubKey":"` + u1340Real + `"}`
+	build := func(n int) *NeighborGraph {
+		var obs []*StoreObs
+		for i := 0; i < n; i++ {
+			obs = append(obs, ngMakeObs(u1340Observer, `["5f0001"]`, base.Add(time.Duration(i)*time.Minute).UTC().Format(time.RFC3339), nil))
+		}
+		return BuildFromStore(ngTestStore(u1340Nodes(), []*StoreTx{ngMakeTx(1, PayloadADVERT, advert, obs)}))
+	}
+	if got := u1340UnknownEdges(build(2)); len(got) != 0 {
+		t.Fatalf("2 receptions of a 1-hop advert by one observer promoted: %+v", got[0])
+	}
+	g := build(3)
+	got := u1340UnknownEdges(g)
+	if len(got) != 2 {
+		t.Fatalf("3 receptions: want 2 unknown edges (originator and observer), got %d", len(got))
+	}
+	for _, pk := range []string{u1340Real, u1340Observer} {
+		nb := g.Neighbors(pk)
+		if len(nb) != 1 || nb[0].Count != 3 || nb[0].Prefix != "5f0001" {
+			t.Fatalf("%s: want one edge to 5f0001 with count 3, got %+v", pk[:8], nb)
+		}
+	}
+}
+
+// A caller that feeds one reception more upserts than the hold has room
+// for promotes the prefix instead of overflowing the hold.
+func TestUnmatchedHops1340_SameReceptionNeverOverflowsHold(t *testing.T) {
+	g := NewNeighborGraph()
+	lc := map[string]string{}
+	rx := u1340NextRx()
+	for i := 0; i < unmatchedHopMaxHeld; i++ {
+		g.upsertEdgeWithCandidates(u1340Observer, "5abcde", nil, u1340Observer, nil, time.Now(), lc, rx)
+	}
+	if len(g.edges) != 0 {
+		t.Fatalf("one reception promoted after %d upserts", unmatchedHopMaxHeld)
+	}
+	g.upsertEdgeWithCandidates(u1340Observer, "5abcde", nil, u1340Observer, nil, time.Now(), lc, rx)
+	if e := g.Neighbors(u1340Observer); len(e) != 1 || e[0].Count != unmatchedHopMaxHeld+1 {
+		t.Fatalf("full hold: want the prefix promoted with every upsert, got %+v", e)
+	}
+}
+
+// A build that evicts held prefixes logs exactly one line with the count
+// (review F3); a build that evicts nothing logs none.
+func TestUnmatchedHops1340_EvictionLoggedOncePerBuild(t *testing.T) {
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+
+	lines := func() []string {
+		var out []string
+		for _, l := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(l, "unmatched hop prefixes evicted") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	build := func(n int) {
+		ts := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		obs := make([]*StoreObs, n)
+		for i := range obs {
+			obs[i] = ngMakeObs(u1340Observer, fmt.Sprintf(`["5%05x"]`, i), ts, nil)
+		}
+		BuildFromStore(ngTestStore(u1340Nodes(), []*StoreTx{ngMakeTx(1, 4, "", obs)}))
+	}
+
+	build(unmatchedHopPendingCap)
+	if got := lines(); len(got) != 0 {
+		t.Fatalf("a build that evicted nothing logged: %q", got)
+	}
+	build(unmatchedHopPendingCap + 7)
+	got := lines()
+	if len(got) != 1 || !strings.Contains(got[0], "] 7 unmatched hop prefixes evicted") {
+		t.Fatalf("want one eviction line with count 7, got %q", got)
 	}
 }
