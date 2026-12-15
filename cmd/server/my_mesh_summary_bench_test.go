@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,16 @@ func mmBenchResetRouteCache(srv *Server) {
 	srv.advertRoutes.mu.Unlock()
 }
 
+// mmBenchP50 reports the median of the per-iteration times as p50-ms: the
+// plan's budget is a p50, and ns/op is a mean.
+func mmBenchP50(b *testing.B, took []time.Duration) {
+	if len(took) == 0 {
+		return
+	}
+	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+	b.ReportMetric(float64(took[len(took)/2].Microseconds())/1000, "p50-ms")
+}
+
 func mmBenchSummary(b *testing.B, router *mux.Router, body string) int {
 	w := mmPost(b, router, body, true)
 	if w.Code != 200 {
@@ -138,8 +149,13 @@ func mmBenchSummary(b *testing.B, router *mux.Router, body string) int {
 }
 
 // BenchmarkMyMeshSummary200: one summary request for 200 repeaters.
-// warm: the intervals cache already holds every node; cold: empty caches
-// every request, so 24 advert scans run (Q7) and the rest answer pending.
+//   - warm: the intervals cache and the per-node result cache hold every
+//     node (a repeat request, nothing ingested in between);
+//   - warm-nocache: the intervals cache is warm, the per-node result cache
+//     empty every request: every node changed since the last request, the
+//     pass as it was before the cache;
+//   - cold: every cache empty every request, so 24 advert scans run (Q7) and
+//     the rest answer pending.
 func BenchmarkMyMeshSummary200(b *testing.B) {
 	for _, mix := range mmBenchMixes {
 		b.Run(mix.name, func(b *testing.B) {
@@ -151,31 +167,71 @@ func BenchmarkMyMeshSummary200(b *testing.B) {
 				}
 				b.ResetTimer()
 				size := 0
+				took := make([]time.Duration, 0, b.N)
 				for i := 0; i < b.N; i++ {
+					start := time.Now()
 					size = mmBenchSummary(b, router, body)
+					took = append(took, time.Since(start))
 				}
+				b.StopTimer()
 				b.ReportMetric(float64(size)/1024, "resp-KiB")
+				mmBenchP50(b, took)
+			})
+			b.Run("warm-nocache", func(b *testing.B) {
+				for i := 0; i < 10; i++ {
+					mmBenchSummary(b, router, body)
+				}
+				b.ResetTimer()
+				took := make([]time.Duration, 0, b.N)
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					srv.store.myMeshCores.reset()
+					b.StartTimer()
+					start := time.Now()
+					mmBenchSummary(b, router, body)
+					took = append(took, time.Since(start))
+				}
+				b.StopTimer()
+				mmBenchP50(b, took)
 			})
 			b.Run("cold", func(b *testing.B) {
+				took := make([]time.Duration, 0, b.N)
 				for i := 0; i < b.N; i++ {
 					b.StopTimer()
 					mmBenchResetRouteCache(srv)
+					srv.store.myMeshCores.reset()
 					b.StartTimer()
+					start := time.Now()
 					mmBenchSummary(b, router, body)
+					took = append(took, time.Since(start))
 				}
+				b.StopTimer()
+				mmBenchP50(b, took)
 			})
-			// pass: the in-memory walk alone (200 read-lock sections), and
-			// max-hold-ms the longest single section: one node's walk.
+			// pass: the in-memory part alone (200 read-lock sections), with
+			// the per-node cache warm (pass) or empty (pass-nocache: every
+			// node walked). max-hold-ms is the longest single section, an
+			// upper bound of one node's read-lock hold: an uncached walk.
+			_, pm := srv.store.getCachedNodesAndPM()
+			canRelay := srv.store.observerCanRelay()
 			b.Run("pass", func(b *testing.B) {
-				_, pm := srv.store.getCachedNodesAndPM()
-				canRelay := srv.store.observerCanRelay()
+				srv.store.myMeshSummaryPass(keys, time.Now().UTC(), pm, canRelay)
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
+					srv.store.myMeshSummaryPass(keys, time.Now().UTC(), pm, canRelay)
+				}
+			})
+			b.Run("pass-nocache", func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					srv.store.myMeshCores.reset()
+					b.StartTimer()
 					srv.store.myMeshSummaryPass(keys, time.Now().UTC(), pm, canRelay)
 				}
 				b.StopTimer()
 				var longest time.Duration
 				for _, k := range keys {
+					srv.store.myMeshCores.reset()
 					start := time.Now()
 					srv.store.myMeshSummaryPass([]string{k}, time.Now().UTC(), pm, canRelay)
 					longest = max(longest, time.Since(start))

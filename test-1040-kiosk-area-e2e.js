@@ -46,6 +46,26 @@
  *      setViewportSize there) and the map is refitted to Aarhus once.
  *   7. No page errors.
  *
+ * #1040 M2, the area kiosk's numbers (a stubbed app socket, Playwright's
+ * clock, Moments on with a stubbed history; the server's own dagi-area):
+ *   8. 1280x800 dark: socket frames from a node inside Aarhus and outside
+ *      move the packets/min tile only for the inside ones, while the header
+ *      pill counts them all; the active tile's area part is dagi-area's
+ *      row (name and active), the busiest record its busiestRepeaters[0].
+ *   9. Moments: the history and the socket's moments show only the area's
+ *      (a node inside it, or a record link with one end inside).
+ *  10. The quiet line: hidden while the area had a packet in the last
+ *      5 minutes, then "Quiet in Aarhus · N packets heard here in 24 h"
+ *      (dagi-area's heard count); a packet inside hides it again.
+ *  11. Request budget: 2 bulk reads per 60 s (network-status and
+ *      dagi-area, never analytics/areas, though the link has a tour) and
+ *      none while the tab is hidden; one round when it shows again.
+ *  12. 1280x800 and 375x560 touch, dark and light: the tiles and the quiet
+ *      line inside the viewport (on a phone the line under the tiles, no
+ *      sideways scroll); the #1668 axe rules (test-a11y-axe-1668.js, its
+ *      allowlist for /live?kiosk=1) with 0 net violations, and the quiet
+ *      line's text at least 4.5:1 on its tile over black and over white.
+ *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
  *   (cd cmd/migrate && go build -o ../../corescope-migrate .)
@@ -62,6 +82,8 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { requiredFile, stop, startServer, liveReady, hashParams, delay } = require('./tests/e2e-1055-live');
+const { AxeBuilder } = require('@axe-core/playwright');
+const axeHarness = require('./test-a11y-axe-1668.js');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const AREAS = {
@@ -402,6 +424,8 @@ async function main() {
       await c.close();
     });
 
+    await m2Steps(browser, BASE, errors);
+
     await step('no page errors', async () => {
       assert.deepEqual(errors, []);
     });
@@ -412,6 +436,271 @@ async function main() {
   }
   console.log('\n--- ' + passed + ' passed, ' + failed + ' failed ---\n');
   process.exit(failed ? 1 : 0);
+}
+
+// ── #1040 M2: the area kiosk's numbers ───────────────────────────────────
+const PK = (k) => 'e1055' + k; // the seed's keys (seed-1055-live-dagi-nodes.sql)
+const IN_A = PK('a0100000000000000000000000000000000000000000000000000000001');   // Aarhus C
+const IN_B = PK('a0200000000000000000000000000000000000000000000000000000002');   // Aarhus, Trøjborg
+const OUT_K = PK('b0100000000000000000000000000000000000000000000000000000003');  // København K
+const OUT_O = PK('c0100000000000000000000000000000000000000000000000000000004');  // Odense C
+const M2_LINK = (theme) => '#/live?kiosk=1&tour=AARHUS,ODENSE&every=60&theme=' + theme + '&kommune=0751';
+const MIN = 60000;
+const iso = (ms) => new Date(ms).toISOString();
+const momentNode = (pk, name) => ({ publicKey: pk, name, role: 'repeater', lat: 56.15, lon: 10.2 });
+// The history the server would serve, newest first: one moment of the area
+// (a record link with one end in Aarhus) and two of other areas.
+const m2History = (now) => [
+  { id: 'm2-out-new', kind: 'new_node', at: iso(now - 60000), node: momentNode(OUT_K, 'DK1055 Kobenhavn K') },
+  { id: 'm2-out-busy', kind: 'busiest_repeater', at: iso(now - 120000), relays: 300, windowMinutes: 10, node: momentNode(OUT_O, 'DK1055 Odense C') },
+  { id: 'm2-in-link', kind: 'record_link', at: iso(now - 180000),
+    link: { a: momentNode(IN_A, 'DK1055 Aarhus C'), b: momentNode(OUT_O, 'DK1055 Odense C'), distanceKm: 115.4 } },
+];
+let m2Seq = 0;
+// A Live-shaped packet frame (store.go broadcastMap), as the #1055 suites'.
+function advertFrame(pk, at) {
+  m2Seq++;
+  return { type: 'packet', data: {
+    id: 1040200 + m2Seq, hash: ('1040b' + m2Seq.toString(16)).padEnd(16, '0'),
+    raw_hex: '11', path_json: '[]', observer_id: 'e2e-1040-observer', observer_name: 'e2e observer',
+    timestamp: iso(at), snr: 5, rssi: -90,
+    decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey: pk, name: 'n' + pk.slice(0, 8) }, path: { hops: [] } },
+  } };
+}
+const texts = (page, sel) => page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent), sel);
+// dagi-area's text for the tiles and the quiet line, read from the server
+// as the kiosk reads it (the same 24 h snapshot).
+async function overview(page) {
+  const o = await page.evaluate(() => fetch('/api/analytics/dagi-area?kommune=0751', { headers: { 'x-e2e-own': '1' } }).then((r) => r.json()));
+  const r = o.row;
+  const hours = o.partialWindow && o.coveredHours > 0 ? Math.max(1, Math.round(o.coveredHours)) : 24;
+  const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return {
+    area: r.name + ' ' + fmt(r.active),
+    busiest: o.busiestRepeaters && o.busiestRepeaters[0] ? (o.busiestRepeaters[0].name || o.busiestRepeaters[0].publicKey.slice(0, 8)) : '—',
+    quiet: r.nodes === 0 ? 'No nodes in ' + r.name + ' yet'
+      : 'Quiet in ' + r.name + ' · ' + fmt(r.heard) + (r.heard === 1 ? ' packet' : ' packets') + ' heard here in ' + hours + ' h',
+  };
+}
+
+async function openM2(browser, BASE, errors, o) {
+  const ctx = await browser.newContext(Object.assign({ viewport: o.viewport, reducedMotion: 'reduce' },
+    o.touch ? { hasTouch: true, isMobile: true } : {}));
+  const m = { ctx, sockets: [], reads: { status: 0, dagi: 0, areas: 0 }, momentsSeeded: 0 };
+  await ctx.route(/\/api\/config\/client(\?|$)/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: Object.assign(await res.json(), { moments: { enabled: true, historySize: 50 } }) });
+  });
+  await ctx.routeWebSocket(/.*/, (ws) => { m.sockets.push(ws); });
+  const page = await ctx.newPage();
+  m.page = page;
+  page.on('pageerror', (e) => errors.push('m2 ' + o.name + ': ' + String(e)));
+  page.on('request', (r) => {
+    if (r.headers()['x-e2e-own']) return; // overview(): the test's own read
+    const p = new URL(r.url()).pathname;
+    if (p === '/api/nodes/network-status') m.reads.status++;
+    else if (p === '/api/analytics/dagi-area') m.reads.dagi++;
+    else if (p === '/api/analytics/areas') m.reads.areas++;
+  });
+  await page.clock.install();
+  // The history is stamped with the page's clock when it is asked for.
+  await ctx.route(/\/api\/moments(\?|$)/, async (route) => {
+    m.momentsSeeded++;
+    route.fulfill({ json: { moments: m2History(await page.evaluate(() => Date.now()).catch(() => Date.now())) } });
+  });
+  m.send = (frame) => m.sockets[m.sockets.length - 1].send(JSON.stringify(frame));
+  m.now = () => page.evaluate(() => Date.now());
+  m.bulk = () => m.reads.status + m.reads.dagi + m.reads.areas;
+  // Runs the page clock in 50 s slices with a heartbeat before each, so the
+  // app never reopens a silent socket (a reopen reads the numbers too).
+  m.run = async (ms) => {
+    for (let left = ms; left > 0; left -= 50000) {
+      m.send({ type: 'heartbeat' });
+      await page.clock.runFor(Math.min(50000, left));
+    }
+    await page.waitForTimeout(50);
+  };
+  await page.goto(BASE + '/' + M2_LINK(o.theme));
+  await liveReady(page);
+  await page.waitForFunction(() => window._liveKiosk && window._liveKiosk() && window._liveKiosk().stats().steps === 1 &&
+    window._liveMoments && window._liveMoments(), null, { timeout: 20000 });
+  m.ov = await overview(page);
+  // The first reads and the first 2 s tick.
+  for (let i = 0; i < 40; i++) {
+    await page.clock.runFor(500);
+    const v = await texts(page, '.live-kiosk-tile-area');
+    if (v[0] === m.ov.area) break;
+  }
+  return m;
+}
+
+const quietState = (page) => page.evaluate(() => {
+  const q = document.querySelector('.live-kiosk-quiet');
+  if (!q) return null;
+  const r = q.querySelector('.live-kiosk-quiet-text').getBoundingClientRect();
+  const tiles = [...document.querySelectorAll('.live-kiosk-tile')].map((t) => t.getBoundingClientRect());
+  return { hidden: q.hidden, shown: r.width > 0 && r.height > 0, text: q.textContent, role: q.getAttribute('role'),
+    box: [r.left, r.top, r.right, r.bottom], tilesBottom: Math.max(...tiles.map((t) => t.bottom)), tilesTop: Math.min(...tiles.map((t) => t.top)),
+    vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth };
+});
+
+// The #1668 axe rules on the area kiosk, and the quiet line's own contrast
+// (its tile blended over black and over white, as the #883 a11y suite does).
+async function axeAreaKiosk(page, rules) {
+  const allowlist = axeHarness.loadAllowlist();
+  const r = await new AxeBuilder({ page }).withRules(rules).analyze();
+  const net = [];
+  for (const v of r.violations) for (const node of v.nodes) {
+    const mv = axeHarness.matchViolation('/live?kiosk=1', v.id, node, allowlist);
+    if (!(mv.allowed && !mv.overflow)) net.push(v.id + ' ' + JSON.stringify(node.target));
+  }
+  assert.deepEqual(net, [], 'axe net violations');
+  const seen = [...r.passes, ...r.incomplete].some((v) => v.nodes.some((n) => /live-kiosk-quiet/.test(JSON.stringify(n.target))));
+  assert(seen, 'axe never looked at the quiet line: ' + JSON.stringify([...r.passes, ...r.incomplete, ...r.inapplicable].map((v) => v.id)));
+  const c = await page.evaluate(() => {
+    const q = document.querySelector('.live-kiosk-quiet-text');
+    return { fg: getComputedStyle(q).color, bg: getComputedStyle(q).backgroundColor };
+  });
+  const ratio = worstContrast(c.fg, c.bg);
+  assert(ratio >= 4.5, 'quiet line contrast ' + ratio.toFixed(2) + ' (' + c.fg + ' on ' + c.bg + ')');
+  return ratio;
+}
+function parseColour(s) {
+  let m = s.match(/^rgba?\(([^)]+)\)$/);
+  if (m) { const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0] / 255, g: p[1] / 255, b: p[2] / 255, a: p.length > 3 ? p[3] : 1 }; }
+  m = s.match(/^color\(srgb ([^)]+)\)$/);
+  if (m) { const p = m[1].split(/[ /]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; }
+  throw new Error('colour: ' + s);
+}
+function worstContrast(fg, bg) {
+  const lin = (v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  const over = (c, base) => ({ r: c.r * c.a + base * (1 - c.a), g: c.g * c.a + base * (1 - c.a), b: c.b * c.a + base * (1 - c.a) });
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const f = parseColour(fg), b = parseColour(bg);
+  return Math.min(...[0, 1].map((base) => ratio(over(f, base), over(b, base))));
+}
+
+async function m2Steps(browser, BASE, errors) {
+  console.log('\n#1040 M2 — the area kiosk\'s numbers and quiet line\n');
+  const m = await openM2(browser, BASE, errors, { name: 'desktop', viewport: { width: 1280, height: 800 }, theme: 'dark' });
+  const p = m.page;
+  try {
+    await step('M2 1280x800: frames inside the area move the packets/min tile, outside ones only the header pill', async () => {
+      assert.equal((await texts(p, '.live-kiosk-tile-area'))[0], m.ov.area, 'the area part is dagi-area\'s row');
+      const t0 = await m.now();
+      for (const pk of [OUT_K, IN_A, OUT_O, IN_B, OUT_K]) m.send(advertFrame(pk, t0));
+      await p.clock.runFor(2100);
+      await p.waitForFunction(() => document.querySelector('.live-kiosk-tile-value').textContent === '2', null, { timeout: 5000 });
+      assert.equal(await p.evaluate(() => document.getElementById('livePktRate').textContent), '5', 'the pill counts the whole mesh');
+      assert.deepEqual(await texts(p, '.live-kiosk-tile-label'), ['packets/min', 'active nodes']);
+      // A minute later both windows are empty again.
+      await m.run(MIN);
+      await p.clock.runFor(2100);
+      assert.equal((await texts(p, '.live-kiosk-tile-value'))[0], '0');
+      await shot(p, 'm2-1280-dark-tiles');
+    });
+
+    await step('M2: Moments in the area only: the history and the socket; the records are the area\'s', async () => {
+      await p.waitForFunction(() => window._liveMoments().stats().history === 1, null, { timeout: 10000 });
+      assert.deepEqual(await texts(p, '.live-kiosk-record-value'), ['115.4 km', m.ov.busiest]);
+      assert.deepEqual(await texts(p, '.live-kiosk-record-label'), ['Longest link (24 h)', 'Busiest repeater (24 h)']);
+      const now = await m.now();
+      m.send({ type: 'moment', data: { id: 'm2-ws-out', kind: 'new_node', at: iso(now), node: momentNode(OUT_O, 'DK1055 Odense C') } });
+      m.send({ type: 'moment', data: { id: 'm2-ws-in', kind: 'back_online', at: iso(now), silentHours: 30, node: momentNode(IN_B, 'DK1055 Aarhus Trojborg') } });
+      m.send({ type: 'moment', data: { id: 'm2-ws-link', kind: 'record_link', at: iso(now),
+        link: { a: momentNode(OUT_K, 'K'), b: momentNode(OUT_O, 'O'), distanceKm: 160 } } });
+      await p.waitForSelector('.live-moment-card[data-moment-id="m2-ws-in"]', { timeout: 5000 });
+      await p.clock.runFor(500);
+      const ids = await p.evaluate(() => [...document.querySelectorAll('.live-moment-card')].map((c) => c.getAttribute('data-moment-id')));
+      assert.deepEqual(ids, ['m2-ws-in']);
+      assert.equal(await p.evaluate(() => window._liveMoments().stats().history), 2);
+      assert.equal((await texts(p, '.live-kiosk-record-value'))[0], '115.4 km', 'a record link outside the area replaced the tile');
+    });
+
+    await step('M2: the quiet line comes 5 minutes after the area\'s last packet, says what dagi-area heard, and a packet hides it', async () => {
+      m.send(advertFrame(IN_A, await m.now()));
+      await p.clock.runFor(2100);
+      let q = await quietState(p);
+      assert(q && q.hidden && !q.shown && q.role === 'status', 'hidden after a packet: ' + JSON.stringify(q));
+      await m.run(4 * MIN + 50000);
+      assert((await quietState(p)).hidden, 'shown before 5 minutes');
+      await m.run(12000);
+      q = await quietState(p);
+      assert(!q.hidden && q.shown, 'not shown after 5 minutes: ' + JSON.stringify(q));
+      await shot(p, 'm2-1280-dark-quiet');
+      assert.equal(q.text, m.ov.quiet);
+      assert(q.box[0] >= 0 && q.box[2] <= q.vw && q.box[3] <= q.tilesTop + 0.5, 'the line sits above the tiles, on screen: ' + JSON.stringify(q));
+      await axeAreaKiosk(p, axeHarness.RULES_DESKTOP);
+      m.send(advertFrame(IN_B, await m.now()));
+      await p.clock.runFor(2100);
+      assert((await quietState(p)).hidden, 'a packet in the area did not hide the line');
+      m.send(advertFrame(OUT_K, await m.now()));
+    });
+
+    await step('M2: request budget: 2 bulk reads per 60 s (network-status + dagi-area, no analytics/areas)', async () => {
+      const per = [], r0 = Object.assign({}, m.reads);
+      for (let i = 0; i < 3; i++) {
+        const b = m.bulk();
+        await m.run(MIN);
+        per.push(m.bulk() - b);
+      }
+      assert.deepEqual(per, [2, 2, 2], 'bulk reads per 60 s');
+      assert.equal(m.reads.areas, 0, 'analytics/areas was read');
+      assert.deepEqual([m.reads.status - r0.status, m.reads.dagi - r0.dagi], [3, 3], 'one of each per round: ' + JSON.stringify(m.reads));
+      console.log('    bulk reads per 60 s: ' + per.join(', ') + ' ' + JSON.stringify(m.reads));
+    });
+
+    await step('M2: hidden tab: 0 reads in 3 minutes; shown again: one round at once', async () => {
+      const vis = (hidden) => p.evaluate((hidden) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, hidden);
+      await vis(true);
+      const b = m.bulk();
+      await m.run(3 * MIN);
+      assert.equal(m.bulk(), b, 'reads while hidden');
+      await vis(false);
+      await p.waitForTimeout(200);
+      assert.equal(m.bulk() - b, 2, 'one round on show');
+    });
+  } finally {
+    await m.ctx.close();
+  }
+
+  // ── Both sizes, both themes: layout, axe, screenshots ─────────────────
+  const cells = [
+    { name: 'desktop-light', viewport: { width: 1280, height: 800 }, theme: 'light', rules: axeHarness.RULES_DESKTOP },
+    { name: 'phone-dark', viewport: { width: 375, height: 560 }, theme: 'dark', touch: true, rules: axeHarness.RULES_MOBILE },
+    { name: 'phone-light', viewport: { width: 375, height: 560 }, theme: 'light', touch: true, rules: axeHarness.RULES_MOBILE },
+  ];
+  for (const cell of cells) {
+    await step('M2 ' + cell.viewport.width + 'x' + cell.viewport.height + ' ' + cell.theme + ': the tiles and the quiet line on screen; axe 0 net; contrast', async () => {
+      const c = await openM2(browser, BASE, errors, cell);
+      try {
+        assert.equal(await c.page.evaluate(() => document.documentElement.getAttribute('data-theme')), cell.theme);
+        await c.run(5 * MIN + 5000);
+        const q = await quietState(c.page);
+        await shot(c.page, 'm2-' + cell.viewport.width + '-' + cell.theme + '-quiet');
+        assert(!q.hidden && q.shown && q.text === c.ov.quiet, 'quiet line: ' + JSON.stringify(q));
+        assert(q.box[0] >= 0 && q.box[1] >= 0 && q.box[2] <= q.vw + 0.5 && q.box[3] <= q.vh + 0.5, 'off screen: ' + JSON.stringify(q));
+        assert.equal(q.sw, q.vw, 'sideways scroll');
+        if (cell.touch) assert(q.box[1] >= q.tilesBottom - 0.5, 'on a phone the line is under the tiles: ' + JSON.stringify(q));
+        else assert(q.box[3] <= q.tilesTop + 0.5, 'on a TV the line is above the tiles: ' + JSON.stringify(q));
+        const tiles = await c.page.evaluate(() => [...document.querySelectorAll('.live-kiosk-tile')].map((t) => {
+          const r = t.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom];
+        }));
+        assert(tiles.length === 3 && tiles.every((t) => t[0] >= 0 && t[2] <= cell.viewport.width + 0.5 && t[3] <= cell.viewport.height + 0.5),
+          'a tile off screen: ' + JSON.stringify(tiles));
+        if (cell.touch) assert(new Set(tiles.map((t) => Math.round(t[1]))).size === 1, 'the phone tiles are one row: ' + JSON.stringify(tiles));
+        const ratio = await axeAreaKiosk(c.page, cell.rules);
+        console.log('    quiet line contrast (worst over the map): ' + ratio.toFixed(2));
+      } finally {
+        await c.ctx.close();
+      }
+    });
+  }
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

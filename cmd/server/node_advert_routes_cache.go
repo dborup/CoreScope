@@ -158,6 +158,18 @@ func (c *nodeAdvertRouteCache) putIntervals(pubkey string, e nodeAdvertIntervalE
 	c.lean[pubkey] = e
 }
 
+// refillIntervals puts a row-cache hit's intervals into the lean cache when
+// it lacks them (evicted or expired there first), keeping the row's own
+// time and newest id, so the lean TTL still counts from the scan (#1331 I10).
+func (c *nodeAdvertRouteCache) refillIntervals(pubkey string, e nodeAdvertRouteEntry, now time.Time) {
+	c.mu.Lock()
+	_, ok := c.lean[pubkey]
+	c.mu.Unlock()
+	if !ok {
+		c.putIntervals(pubkey, nodeAdvertIntervalEntry{intervals: e.intervals, latestID: e.latestID, at: e.at}, now)
+	}
+}
+
 func (c *nodeAdvertRouteCache) leanLen() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -251,6 +263,8 @@ func (s *Server) nodeAdvertRoutesAt(pubkey string, latestID int64, now time.Time
 		if ran {
 			res.floodAdvertCount7d = &scan.flood7d
 		}
+	} else {
+		c.refillIntervals(pubkey, e, now)
 	}
 	res.byRoute, res.counts, res.intervals = e.byRoute, e.counts, e.intervals
 	res.counts.RouteMaskBackfill = s.db.routeMaskBackfillStatus()

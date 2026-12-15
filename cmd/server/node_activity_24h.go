@@ -102,7 +102,14 @@ func (a *NodeActivity24h) add(tx *StoreTx) {
 		return
 	}
 	when, err := time.Parse(time.RFC3339Nano, tx.FirstSeen)
-	if err != nil || when.Before(a.prevStart) || !when.Before(a.end) {
+	a.addParsed(tx.FirstSeen, when, err == nil)
+}
+
+// addParsed is add for a first_seen already parsed (ok false: it did not
+// parse). The My Mesh summary's cached timeline (#1303 M1) buckets through
+// here, so its windows are add's to the transmission.
+func (a *NodeActivity24h) addParsed(firstSeen string, when time.Time, ok bool) {
+	if firstSeen < a.prevStartSecond || !ok || when.Before(a.prevStart) || !when.Before(a.end) {
 		return
 	}
 	if when.Before(a.start) {

@@ -419,7 +419,7 @@ func TestAccessLogOffByDefault(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := runtime.NumGoroutine()
-			l, err := startAccessLog(cfg, filepath.Join(dir, "meshcore.db"))
+			l, err := startAccessLog(cfg, filepath.Join(dir, "meshcore.db"), nil)
 			if err != nil || l != nil {
 				t.Fatalf("startAccessLog = %v, %v; want nil, nil", l, err)
 			}
@@ -446,7 +446,7 @@ func TestAccessLogOffByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := startAccessLog(cfg, filepath.Join(dir, "meshcore.db"))
+	l, err := startAccessLog(cfg, filepath.Join(dir, "meshcore.db"), nil)
 	if err != nil || l == nil {
 		t.Fatalf("enabled: %v, %v", l, err)
 	}
