@@ -168,6 +168,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotos(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_claim_photos: %w", err)
 	}
+	if err := ensureAntennaClaimPhotosV2(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_claim_photos v2: %w", err)
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
@@ -253,7 +256,7 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimPhotosV2Item, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -501,6 +504,18 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 						mustCol("node_antenna_claims", c.name)
 					}
 					mustTable("node_claim_photos")
+					// #1304 M1: the photo order, added after the
+					// photo table.
+					p2, err := migrationRecorded(tx, AntennaClaimPhotosV2Migration)
+					if err != nil {
+						probeFailed(AntennaClaimPhotosV2Item, err)
+					} else if !p2 {
+						missing = append(missing, AntennaClaimPhotosV2Item)
+					} else {
+						for _, c := range antennaClaimPhotoV2Columns {
+							mustCol("node_claim_photos", c.name)
+						}
+					}
 				}
 				// #1018 M2d: who edited through an account link.
 				lc, err := migrationRecorded(tx, AntennaClaimLinkMigration)
@@ -1711,6 +1726,9 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
+	if err := ensureAntennaClaimPhotosV2(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
@@ -2349,10 +2367,27 @@ func ensureAntennaClaimPhotos(rw *sql.DB, logf Logger) error {
 
 // addAntennaClaimColumns adds cols to node_antenna_claims in one transaction,
 // runs the idempotent statements extra (CREATE … IF NOT EXISTS) in the same
-// transaction, and records migration. Each column is guarded by
-// tableHasColumn, so it is idempotent and also repairs a table that was
-// rebuilt under a recorded migration. It logs only when it added a column.
+// transaction, and records migration (addClaimTableColumns).
 func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []struct{ name, ddl string }, what string, extra ...string) error {
+	return addClaimTableColumns(rw, logf, "node_antenna_claims", migration, cols, what, nil, extra...)
+}
+
+// claimTables are the tables addClaimTableColumns may alter: both are
+// bounded by the claim and photo caps, never a packet table.
+var claimTables = map[string]bool{"node_antenna_claims": true, "node_claim_photos": true}
+
+// addClaimTableColumns adds cols to table (one of claimTables) in one
+// transaction, runs the idempotent statements extra (CREATE … IF NOT
+// EXISTS), then backfill (when not nil) with the names of the columns it
+// added, and records migration, all in that transaction. Each column is
+// guarded by tableHasColumn, so it is idempotent and also repairs a table
+// that was rebuilt under a recorded migration. It logs only when it added
+// a column.
+func addClaimTableColumns(rw *sql.DB, logf Logger, table, migration string, cols []struct{ name, ddl string }, what string,
+	backfill func(tx *sql.Tx, added map[string]bool) error, extra ...string) error {
+	if !claimTables[table] {
+		return fmt.Errorf("addClaimTableColumns: %s is not a claim table", table)
+	}
 	if err := ensureMigrationsTable(rw); err != nil {
 		return err
 	}
@@ -2361,24 +2396,29 @@ func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []st
 		return err
 	}
 	defer tx.Rollback() // no-op after a successful Commit
-	added := 0
+	added := map[string]bool{}
 	for _, c := range cols {
-		has, err := tableHasColumn(tx, "node_antenna_claims", c.name)
+		has, err := tableHasColumn(tx, table, c.name)
 		if err != nil {
 			return err
 		}
 		if has {
 			continue
 		}
-		// PREFLIGHT: async=false reason="ADD COLUMN on node_antenna_claims only; a CHECKed ADD COLUMN reads that table once, which the claim caps keep to a few thousand rows; never transmissions"
-		if _, err := tx.Exec(`ALTER TABLE node_antenna_claims ADD COLUMN ` + c.ddl); err != nil {
+		// PREFLIGHT: async=false reason="ADD COLUMN on node_antenna_claims or node_claim_photos only (claimTables); a CHECKed ADD COLUMN reads that table once, which the claim and photo caps keep to a few thousand rows; never transmissions"
+		if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + c.ddl); err != nil {
 			return fmt.Errorf("add %s: %w", c.name, err)
 		}
-		added++
+		added[c.name] = true
 	}
 	for _, q := range extra {
 		if _, err := tx.Exec(q); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+	if backfill != nil {
+		if err := backfill(tx, added); err != nil {
+			return fmt.Errorf("%s backfill: %w", what, err)
 		}
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`, migration); err != nil {
@@ -2387,10 +2427,62 @@ func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []st
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if added > 0 {
-		logf("[dbschema] node_antenna_claims: added %d %s column(s)", added, what)
+	if len(added) > 0 {
+		logf("[dbschema] %s: added %d %s column(s)", table, len(added), what)
 	}
 	return nil
+}
+
+// AntennaClaimPhotosV2Migration records #1304 M1: several photos per node
+// with an owner's order. node_claim_photos gains position (the order of a
+// node's approved photos; the first is the primary photo),
+// primary_on_approve ("make primary when approved" on a pending photo)
+// and auto_approved (#1304 M4, an approval nobody reviewed).
+const AntennaClaimPhotosV2Migration = "antenna_claim_photos_v2"
+
+// AntennaClaimPhotosV2Item is AssertReady's item for a photo table the
+// ingestor has not migrated for #1304 yet: transient.
+const AntennaClaimPhotosV2Item = "migration:" + AntennaClaimPhotosV2Migration
+
+// antennaClaimPhotoV2Columns: every CHECK holds for the default on every
+// existing row (SQLite ≥ 3.37 tests an added CHECK against them).
+// auto_approved is a flag, not an approved_by text, so legacy rows need no
+// backfill. position has no CHECK: it only orders, gaps and negatives are
+// fine (a photo made primary on approval goes below the lowest).
+var antennaClaimPhotoV2Columns = []struct{ name, ddl string }{
+	{"position", `position INTEGER NOT NULL DEFAULT 0`},
+	{"primary_on_approve", `primary_on_approve INTEGER NOT NULL DEFAULT 0 CHECK(primary_on_approve IN (0,1))`},
+	{"auto_approved", `auto_approved INTEGER NOT NULL DEFAULT 0 CHECK(auto_approved IN (0,1) AND (auto_approved = 0 OR status = 'approved'))`},
+}
+
+// photoPositionBackfillSQL (#1304 Q5) orders each node's approved photos
+// so that the newest approved one, the cover before #1304 (newest by
+// reviewed_at, ties by the later photo id), is position 0 and the others
+// follow in approval order, 1…n-1. Pending rows keep 0 until approved.
+// One pass over the photo table, which the photo caps bound.
+// UPDATE … FROM joins the window pass once on the primary key (SQLite
+// ≥ 3.33), so it stays linear rather than a correlated subquery per row.
+const photoPositionBackfillSQL = `UPDATE node_claim_photos SET position = CASE WHEN r.rn = r.n THEN 0 ELSE r.rn END
+	FROM (SELECT photo_id,
+			ROW_NUMBER() OVER (PARTITION BY pubkey ORDER BY reviewed_at, photo_id) AS rn,
+			COUNT(*) OVER (PARTITION BY pubkey) AS n
+		FROM node_claim_photos WHERE status = 'approved') AS r
+	WHERE r.photo_id = node_claim_photos.photo_id`
+
+// ensureAntennaClaimPhotosV2 adds the #1304 M1 columns to node_claim_photos
+// and, when it added position (a first migration, or a table that lost
+// the column), backfills the positions in the same transaction; then it
+// records AntennaClaimPhotosV2Migration. An owner's order is never
+// rewritten: the backfill runs only together with the ADD COLUMN.
+func ensureAntennaClaimPhotosV2(rw *sql.DB, logf Logger) error {
+	return addClaimTableColumns(rw, logf, "node_claim_photos", AntennaClaimPhotosV2Migration, antennaClaimPhotoV2Columns, "#1304 M1 photo order",
+		func(tx *sql.Tx, added map[string]bool) error {
+			if !added["position"] {
+				return nil
+			}
+			_, err := tx.Exec(photoPositionBackfillSQL)
+			return err
+		})
 }
 
 // InstallationValues are the installation values the claims table's CHECK

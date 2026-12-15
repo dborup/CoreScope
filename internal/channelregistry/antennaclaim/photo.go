@@ -5,6 +5,12 @@ package antennaclaim
 // never approved automatically, whatever the switches say: only an
 // administrator's decision shows one.
 //
+// Several photos per node (#1304 M1): a node holds up to MaxPendingPerNode
+// photos waiting for review, each reviewed on its own; a new upload adds
+// one and never replaces one. The approved photos have an order
+// (node_claim_photos.position, PhotoOrderSQL) and the first is the
+// node's primary photo: the cover of the Map popup and the share card.
+//
 // Who writes what (#1283):
 //   - the read-only server decodes and re-encodes the upload in memory and
 //     writes the two JPEG files only under PhotoDir/inbox/<photoId>/, then
@@ -74,10 +80,19 @@ const (
 	// PhotoInboxTTL is how long an inbox entry may wait before the sweep
 	// removes it.
 	PhotoInboxTTL = 24 * time.Hour
-	// MaxPendingPhotosPerNode: a new upload replaces the node's pending
-	// photo (owner decision 14 of 2026-11-29: "plus 1 pending").
-	MaxPendingPhotosPerNode = 1
 )
+
+// PhotoOrderSQL is the ORDER BY of a node's approved photos (#1304 M1),
+// shared by the server's /station list and the ingestor's eviction so
+// both name the same primary: the lowest position, then the approval
+// time, then the id. alias qualifies the columns ("p" → "p.position");
+// "" leaves them bare. Positions only order: gaps and negatives are fine.
+func PhotoOrderSQL(alias string) string {
+	if alias != "" {
+		alias += "."
+	}
+	return alias + "position, " + alias + "reviewed_at, " + alias + "photo_id"
+}
 
 // ValidPhotoID accepts a photo id: exactly 16 lowercase hex characters, as
 // channelregistry.NewID makes them.
@@ -117,6 +132,9 @@ type StationPhoto struct {
 	Width      int    `json:"width"`
 	Height     int    `json:"height"`
 	ApprovedAt int64  `json:"approvedAt"`
+	// Primary (#1304 M1) marks the first photo in the owner's order, the
+	// one coverPhotoId names; absent on the others.
+	Primary bool `json:"primary,omitempty"`
 }
 
 // PhotoLiveSQL is true for a claim whose photos may exist: one that sets
@@ -171,11 +189,14 @@ const OwnerDetailsHeldSQL = `SELECT EXISTS(SELECT 1 FROM node_antenna_claims h W
 // cannot import account, which imports it).
 const ownerAccountIDLen = 32
 
-// Photo defaults (owner decisions 14 and 16 of 2026-11-29) and the bounds
-// an operator value must stay within; a value outside is the default.
+// Photo defaults (owner decisions 14 and 16 of 2026-11-29; #1304 Q1 of
+// 2026-12-15: 5 pending and 8 approved per node) and the bounds an
+// operator value must stay within; a value outside is the default.
 const (
-	DefaultPhotoMaxApprovedPerNode  = 3
+	DefaultPhotoMaxApprovedPerNode  = 8
 	MaxPhotoMaxApprovedPerNode      = 10
+	DefaultPhotoMaxPendingPerNode   = 5
+	MaxPhotoMaxPendingPerNode       = 10
 	DefaultPhotoMaxPending          = 32
 	MaxPhotoMaxPending              = 1024
 	DefaultPhotoMaxStoreMiB         = 512
@@ -198,6 +219,7 @@ type PhotoConfig struct {
 	// still reviewed by an administrator.
 	Enabled             *bool `json:"enabled,omitempty"`
 	MaxApprovedPerNode  int   `json:"maxApprovedPerNode,omitempty"`
+	MaxPendingPerNode   int   `json:"maxPendingPerNode,omitempty"`
 	MaxPending          int   `json:"maxPending,omitempty"`
 	MaxStoreMiB         int   `json:"maxStoreMiB,omitempty"`
 	MaxUploadMiB        int   `json:"maxUploadMiB,omitempty"`
@@ -209,6 +231,7 @@ type PhotoConfig struct {
 // PhotoLimits are the resolved photo limits.
 type PhotoLimits struct {
 	MaxApprovedPerNode  int
+	MaxPendingPerNode   int
 	MaxPending          int
 	MaxStoreBytes       int64
 	MaxUploadBytes      int64
@@ -225,6 +248,7 @@ func (c *Config) PhotoLimits() PhotoLimits {
 	}
 	return PhotoLimits{
 		MaxApprovedPerNode:  bounded(in.MaxApprovedPerNode, MaxPhotoMaxApprovedPerNode, DefaultPhotoMaxApprovedPerNode),
+		MaxPendingPerNode:   bounded(in.MaxPendingPerNode, MaxPhotoMaxPendingPerNode, DefaultPhotoMaxPendingPerNode),
 		MaxPending:          bounded(in.MaxPending, MaxPhotoMaxPending, DefaultPhotoMaxPending),
 		MaxStoreBytes:       int64(bounded(in.MaxStoreMiB, MaxPhotoMaxStoreMiB, DefaultPhotoMaxStoreMiB)) << 20,
 		MaxUploadBytes:      int64(bounded(in.MaxUploadMiB, MaxPhotoMaxUploadMiB, DefaultPhotoMaxUploadMiB)) << 20,

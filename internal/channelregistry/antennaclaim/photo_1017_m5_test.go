@@ -116,7 +116,7 @@ func TestPhoto1017M5_KeepPhotosNeedsDetails(t *testing.T) {
 
 func TestPhoto1017M5_LimitsDefaultsAndBounds(t *testing.T) {
 	want := PhotoLimits{
-		MaxApprovedPerNode: 3, MaxPending: 32, MaxStoreBytes: 512 << 20, MaxUploadBytes: 8 << 20,
+		MaxApprovedPerNode: 8, MaxPendingPerNode: 5, MaxPending: 32, MaxStoreBytes: 512 << 20, MaxUploadBytes: 8 << 20,
 		MaxPixels: 16_000_000, UploadsPerHourPerIP: 10, UploadWindow: 7 * 24 * time.Hour,
 	}
 	var nilCfg *Config
@@ -125,7 +125,7 @@ func TestPhoto1017M5_LimitsDefaultsAndBounds(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
 		}
 	}
-	over := &Config{Photos: &PhotoConfig{MaxApprovedPerNode: 11, MaxPending: -1, MaxStoreMiB: 65537,
+	over := &Config{Photos: &PhotoConfig{MaxApprovedPerNode: 11, MaxPendingPerNode: 11, MaxPending: -1, MaxStoreMiB: 65537,
 		MaxUploadMiB: 17, MaxMegapixels: 17, UploadsPerHourPerIP: 1001, UploadWindowDays: 91}}
 	if got := over.PhotoLimits(); got != want {
 		t.Errorf("out of range: %+v, want the defaults", got)
