@@ -495,3 +495,36 @@ func TestGrowthFirstHeardForeignByPosition1038(t *testing.T) {
 		}
 	}
 }
+
+// #1038 N1: a node in both tables whose nodes row has no position (NULL,
+// half NULL or a 0 coordinate, the map's rule) is placed and split by its
+// inactive_nodes row's position, as the map's time machine (#1339) does;
+// the flag decides only when neither row has one. The flags are set the
+// wrong way round on purpose.
+func TestGrowthReturningNodeTakesInactivePosition1038(t *testing.T) {
+	g := newGrowth1038(t, nil)
+	const cphLat, cphLon, malmoLat, malmoLon = 55.6761, 12.5683, 55.6050, 13.0038
+	current := func(pk string, lat, lon any, flag bool) {
+		t.Helper()
+		mustExec(t, g.srv.db, `INSERT INTO nodes (public_key, name, role, lat, lon, first_seen, foreign_advert) VALUES (?, ?, 'repeater', ?, ?, '2026-12-01T00:00:00Z', ?)`,
+			pk, "N-"+pk, lat, lon, flag)
+	}
+	current("ee01", nil, nil, false) // NULL; inactive in Malmö
+	g.node("inactive_nodes", "ee01", "N-ee01", "repeater", malmoLat, malmoLon, "2026-11-01T00:00:00Z", false)
+	current("ee02", 0.0, 0.0, true) // 0/0; inactive in Copenhagen
+	g.node("inactive_nodes", "ee02", "N-ee02", "repeater", cphLat, cphLon, "2026-11-01T00:00:00Z", true)
+	current("ee03", nil, cphLon, true) // NULL lat; inactive in Copenhagen
+	g.node("inactive_nodes", "ee03", "N-ee03", "repeater", cphLat, cphLon, "2026-11-01T00:00:00Z", true)
+	current("ee04", 0.0, cphLon, false) // lat 0, no inactive row: the flag
+	current("ee05", cphLat, nil, true)  // NULL lon, no inactive row: the flag
+
+	for _, c := range []struct{ query, want string }{
+		{"?role=repeater", "2026-11: repeater 2/1\n2026-12: repeater 1/1\n"},
+		{"?scope=area:0101&role=repeater", "2026-11: repeater 2/0\n2026-12: repeater 0/0\n"},
+		{"?scope=region:1084&role=repeater", "2026-11: repeater 2/0\n2026-12: repeater 0/0\n"},
+	} {
+		if got := monthRoles(g.ok(c.query).FirstHeardByMonth); got != c.want {
+			t.Errorf("%s:\n%swant:\n%s", c.query, got, c.want)
+		}
+	}
+}

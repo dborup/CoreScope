@@ -594,3 +594,35 @@ func TestNetworkDailySchemaAcceptsRoles1038(t *testing.T) {
 		t.Fatalf("%d rows stored, want %d", got, len(rows))
 	}
 }
+
+// #1038 N1: a node in both tables whose nodes row has no position (NULL,
+// half NULL or a 0 coordinate, the map's rule) is placed and split by its
+// inactive_nodes row's position, as the map's time machine (#1339) and the
+// server's first-heard series do; the flag decides only when neither row
+// has one. The flags are set the wrong way round on purpose.
+func TestNetworkDailyReturningNodeTakesInactivePosition1038(t *testing.T) {
+	f := newNDFixture(t)
+	cph, malmo := [2]float64{55.6761, 12.5683}, [2]float64{55.6050, 13.0038}
+	current := func(pk string, lat, lon any, flag bool) {
+		t.Helper()
+		f.exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, foreign_advert) VALUES (?, ?, 'repeater', ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+			pk, "N-"+pk[:4], lat, lon, flag)
+	}
+	keys := []string{ndKey64("e1"), ndKey64("e2"), ndKey64("e3"), ndKey64("e4"), ndKey64("e5")}
+	current(keys[0], nil, nil, false) // NULL; inactive in Malmö
+	f.node("inactive_nodes", keys[0], "N-e1", "repeater", malmo, "2026-01-01T00:00:00Z", false)
+	current(keys[1], 0.0, 0.0, true) // 0/0; inactive in Copenhagen
+	f.node("inactive_nodes", keys[1], "N-e2", "repeater", cph, "2026-01-01T00:00:00Z", true)
+	current(keys[2], nil, cph[1], true) // NULL lat; inactive in Copenhagen
+	f.node("inactive_nodes", keys[2], "N-e3", "repeater", cph, "2026-01-01T00:00:00Z", true)
+	current(keys[3], 0.0, cph[1], false) // lat 0, no inactive row: the flag
+	current(keys[4], cph[0], nil, true)  // NULL lon, no inactive row: the flag
+	for _, pk := range keys {
+		f.obs("2026-12-14T08:00:00Z", 0, 1, 4, pk)
+	}
+	f.run(ndNow, f.config(nil, nil, nil, 0))
+	wantRows(t, f.rows(), "2026-12-14", map[string]string{
+		"all  repeater 0": "3/0", "all  repeater 1": "2/0",
+		"region 1084 repeater 0": "2/0", "area 0101 repeater 0": "2/0",
+	})
+}

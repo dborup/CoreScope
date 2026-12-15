@@ -41,3 +41,48 @@ func TestDirectoryFold(t *testing.T) {
 		t.Errorf("nameless node %+v names %v", n, n.Names())
 	}
 }
+
+// #1038 N1: a returning node whose nodes row has no position (NULL, half
+// NULL, or a 0 coordinate: the map's rule) takes its inactive_nodes row's,
+// as the map's time machine (#1339) does, in either order; its role and
+// flag stay the nodes row's.
+func TestDirectoryPositionFromInactive(t *testing.T) {
+	malmo := Row{Key: "k", Name: "Then", Role: "repeater", Lat: 55.605, Lon: 13.0038, HasPos: true, FirstSeen: "2026-10-01 08:00:00"}
+	for _, c := range []struct {
+		name     string
+		lat, lon float64
+		hasPos   bool
+	}{
+		{"NULL", 0, 0, false},
+		{"NULL lat", 0, 12.5683, false},
+		{"NULL lon", 55.6761, 0, false},
+		{"0/0", 0, 0, true},
+		{"lat 0", 0, 12.5683, true},
+		{"lon 0", 55.6761, 0, true},
+	} {
+		current := Row{Key: "k", Name: "Now", Role: "companion", Lat: c.lat, Lon: c.lon, HasPos: c.hasPos, Foreign: true, Current: true}
+		for _, order := range [][]Row{{current, malmo}, {malmo, current}} {
+			d := Directory{}
+			for _, r := range order {
+				d.Add(r)
+			}
+			n := d["k"]
+			if !n.HasPos || n.Lat != malmo.Lat || n.Lon != malmo.Lon {
+				t.Errorf("%s, nodes row first %v: position %v/%v (%v), want the inactive row's", c.name, order[0].Current, n.Lat, n.Lon, n.HasPos)
+			}
+			if n.Role != "companion" || !n.Foreign || n.Name != "Now" {
+				t.Errorf("%s: attributes %+v, want the nodes row's", c.name, n)
+			}
+		}
+	}
+	// No row with a position: none at all, and no stray coordinate.
+	d := Directory{}
+	d.Add(Row{Key: "x", Lon: 12.5683, Current: true})
+	d.Add(Row{Key: "x", Lat: 55.6761, HasPos: true})
+	d.Add(Row{Key: "y", Lat: 55.6761, HasPos: true})
+	for _, k := range []string{"x", "y"} {
+		if n := d[k]; n.HasPos || n.Lat != 0 || n.Lon != 0 {
+			t.Errorf("%s: position %v/%v (%v), want none", k, n.Lat, n.Lon, n.HasPos)
+		}
+	}
+}
