@@ -744,9 +744,10 @@ body.live-fullscreen:not(.nav-pinned) .live-header {
    body.kiosk is set by live.js for the Live mount only and never
    persisted. It composes the #1532 fullscreen rules above and also hides
    the top nav (even when pinned), the bottom nav reserve, the map's
-   top controls (zoom, layers, fullscreen, settings, legend), the beacon
-   strip, the stats pills and the Moments pause and drawer buttons. The map
-   credit (.leaflet-bottom) stays visible. --vcr-bar-height is 0 here: live.js
+   top controls (zoom, layers, fullscreen, settings, legend), the MESH LIVE
+   header with its beacon strip and stats pills (#1327), and the Moments
+   pause and drawer buttons. The map credit (.leaflet-bottom) stays
+   visible. --vcr-bar-height is 0 here: live.js
    publishes the same 0 inline once it measures the bar, but Live awaits its
    nodes before that, and whatever sits on the bar height (the Moments on a
    phone) is on screen by then: this rule keeps it off the 58px fallback.
@@ -779,6 +780,10 @@ body.kiosk:has(.live-page) .live-page {
   height: calc(100vh - var(--warmup-pills-h, 0px));
   height: calc(100dvh - var(--warmup-pills-h, 0px));
 }
+/* #1327: the header itself, not only its contents. Made transparent, its
+   empty padded box kept the backdrop blur and showed as a grey bar at the
+   step label's left edge, with the member-loading chip hanging under it. */
+body.kiosk .live-header,
 body.kiosk .live-header-body,
 body.kiosk .live-controls-body,
 body.kiosk .live-controls-toggle,
@@ -797,12 +802,6 @@ body.kiosk .live-moments-open,
 body.kiosk #liveMap .leaflet-top .leaflet-control { display: none !important; }
 /* The Moments bar keeps its count only: even padding without the buttons. */
 body.kiosk .live-moments-bar { padding-right: 10px; }
-body.kiosk .live-header {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  pointer-events: none;
-}
 /* Idle: no cursor anywhere (Leaflet sets its own grab cursors). */
 body.kiosk.kiosk-idle,
 body.kiosk.kiosk-idle * { cursor: none !important; }
