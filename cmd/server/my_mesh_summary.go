@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -35,9 +36,6 @@ const myMeshColdAdvertScans = 24
 
 // myMeshTopObservers is how many direct observers each entry lists.
 const myMeshTopObservers = 5
-
-// myMeshINChunk keeps every IN list well under SQLite's variable limit.
-const myMeshINChunk = 500
 
 // MyMeshSummaryRequest is the POST body: the My nodes public keys.
 type MyMeshSummaryRequest struct {
@@ -156,11 +154,15 @@ type MyMeshStation struct {
 	PublicContact bool `json:"publicContact"`
 }
 
-// MyMeshBattery is the latest battery report of a node that is also an
-// observer (owner decision Q8), judged by the /battery thresholds.
+// MyMeshBattery is the latest battery sample of a node that is also an
+// observer (owner decision Q8): the newest observer_metrics row inside
+// /battery's window (batteryStatusDays), judged by the same thresholds
+// (batteryStatus). A node with no sample in the window has none, like
+// /battery's "unknown"; the sticky observers.battery_mv is never used.
 type MyMeshBattery struct {
 	Mv     int    `json:"mv"`
 	Status string `json:"status"` // ok | low | critical
+	At     string `json:"at"`     // the sample's timestamp
 }
 
 // ── the in-memory pass ────────────────────────────────────────────────────
@@ -174,16 +176,17 @@ type myMeshSnrDays struct {
 	}
 }
 
-// myMeshDays7Acc fills MyMeshDays7 during nodeHealthCoreLocked's walk.
+// myMeshDays7Acc fills MyMeshDays7 from a node's cached timeline (see
+// myMeshCoreEntry.windows).
 type myMeshDays7Acc struct {
 	start       time.Time
 	startSecond string // start truncated to whole seconds, the string pre-filter
 	coverage    time.Time
 	counts      [7]int
-	cur         int // the day of the transmission being walked; -1 none
-	// snr is indexed by the Heard By accumulator's row (one per observer,
-	// first-seen order), so a sample costs no map lookup; bindRows names
-	// the rows before the accumulator is reset for the next node.
+	cur         int // the day of the transmission addParsed saw last; -1 none
+	// snr is indexed by the node's Heard By row (one per observer,
+	// first-seen order), so a sample costs no map lookup; windows names
+	// the rows from the entry.
 	snr []myMeshSnrDays
 }
 
@@ -192,14 +195,12 @@ func newMyMeshDays7(now, coverage time.Time) myMeshDays7Acc {
 	return myMeshDays7Acc{start: start, startSecond: start.Format(nodeActivitySecondLayout), coverage: coverage, cur: -1}
 }
 
-// add buckets tx by first_seen; the pre-filter is NodeActivity24h.add's.
-func (d *myMeshDays7Acc) add(tx *StoreTx) {
+// addParsed buckets one transmission by its first_seen (string and parsed,
+// ok false when it did not parse); the pre-filter is NodeActivity24h.add's.
+// cur is left at its day, or -1.
+func (d *myMeshDays7Acc) addParsed(firstSeen string, when time.Time, ok bool) {
 	d.cur = -1
-	if tx == nil || tx.FirstSeen < d.startSecond {
-		return
-	}
-	when, err := time.Parse(time.RFC3339Nano, tx.FirstSeen)
-	if err != nil || when.Before(d.start) {
+	if firstSeen < d.startSecond || !ok || when.Before(d.start) {
 		return
 	}
 	idx := int(when.Sub(d.start) / (24 * time.Hour))
@@ -210,23 +211,13 @@ func (d *myMeshDays7Acc) add(tx *StoreTx) {
 	d.cur = idx
 }
 
-// addSNR is heardByAccumulator.onDirectSNR for the transmission add saw last.
-func (d *myMeshDays7Acc) addSNR(row int, snr float64) {
-	if d.cur < 0 {
-		return
-	}
+// addSNRAt books one direct SNR of Heard By row row on day day.
+func (d *myMeshDays7Acc) addSNRAt(row, day int, snr float64) {
 	for len(d.snr) <= row {
 		d.snr = append(d.snr, myMeshSnrDays{})
 	}
-	d.snr[row].days[d.cur].sum += snr
-	d.snr[row].days[d.cur].n++
-}
-
-// bindRows names the SNR rows from the accumulator that filled them.
-func (d *myMeshDays7Acc) bindRows(heard *heardByAccumulator) {
-	for i := range d.snr {
-		d.snr[i].id, d.snr[i].name = heard.rowIdentity(i)
-	}
+	d.snr[row].days[day].sum += snr
+	d.snr[row].days[day].n++
 }
 
 // result is the response part; hidden (may be nil) drops an observer's SNR.
@@ -262,7 +253,7 @@ func (d *myMeshDays7Acc) result(hidden func(id, name string) bool) MyMeshDays7 {
 	return out
 }
 
-// myMeshNodeCore is one node's in-memory part.
+// myMeshNodeCore is one node's in-memory part for one request.
 type myMeshNodeCore struct {
 	key        string
 	hasPackets bool
@@ -270,30 +261,47 @@ type myMeshNodeCore struct {
 	days7 myMeshDays7Acc
 }
 
-// myMeshSummaryPass walks each key's byNode slice once, under a read lock
-// per node. O(Σ transmissions of the keys + their relay candidates); no I/O
-// under the lock. keys are lowercase.
+// myMeshSummaryPass answers each key from the per-node cache
+// (my_mesh_summary_cache.go) or walks its byNode slice once, under a read
+// lock per node: O(Σ transmissions of the keys + their relay candidates)
+// integer work for the fingerprints, plus the walk of the keys that
+// changed. No I/O under the lock; the windows are rebuilt outside it. keys
+// are lowercase.
 func (s *PacketStore) myMeshSummaryPass(keys []string, now time.Time, pm *prefixMap, canRelay func(id string) *bool) []myMeshNodeCore {
 	lastKnown := s.LastKnownAdverts()
 	s.mu.RLock()
-	coverage := s.retainedHistoryCoverageStartLocked(now)
+	// One coverage for activity24h and every day of days7: the newest day
+	// is activity24h's window, so the two can never disagree (#1331 F4).
+	coverage := s.nodeActivityCoverageStartLocked(now)
 	s.mu.RUnlock()
-	heard := newHeardByAccumulator("", pm)
-	relaySeen := make(map[int]struct{})
+	var heard *heardByAccumulator
+	var relaySeen map[int]struct{}
 	out := make([]myMeshNodeCore, len(keys))
 	for i, k := range keys {
-		c := &out[i]
-		c.key = k
-		c.days7 = newMyMeshDays7(now, coverage)
-		heard.onDirectSNR = c.days7.addSNR
 		// One read-lock section per node: the nodes are independent, so
 		// ingest can take the write lock between them and the longest hold
 		// is one node's walk, not all 200 (see the benchmark).
 		s.mu.RLock()
-		c.hasPackets = len(s.byNode[k]) > 0
-		c.nodeHealthCore = s.nodeHealthCoreLocked(k, k, now, pm, heard, lastKnown, relaySeen, canRelay, c.days7.add)
+		fp := s.myMeshFingerprintLocked(k, pm, lastKnown)
+		e := s.myMeshCores.get(k, fp)
+		built := e == nil
+		if built {
+			if heard == nil {
+				heard, relaySeen = newHeardByAccumulator("", pm), make(map[int]struct{})
+			}
+			e = s.buildMyMeshCoreLocked(k, fp, now, pm, heard, lastKnown, relaySeen)
+		}
 		s.mu.RUnlock()
-		c.days7.bindRows(heard)
+		if built {
+			s.myMeshCores.put(e)
+		}
+		c := &out[i]
+		c.key, c.hasPackets = k, e.hasPackets
+		var packetsToday int
+		c.activity, packetsToday, c.days7 = e.windows(now, coverage)
+		c.stats = e.stats
+		c.stats.PacketsToday = packetsToday
+		c.direct, c.relay = withCanRelay(e.direct, e.relay, canRelay)
 	}
 	return out
 }
@@ -305,99 +313,103 @@ type myMeshNodeRow struct {
 	lat, lon   *float64
 }
 
-// myMeshINArgs runs fn for each chunk of keys with a "?,?,…" list.
-func myMeshINArgs(keys []string, fn func(placeholders string, args []interface{}) error) error {
-	for lo := 0; lo < len(keys); lo += myMeshINChunk {
-		hi := min(lo+myMeshINChunk, len(keys))
-		args := make([]interface{}, 0, hi-lo)
-		for _, k := range keys[lo:hi] {
-			args = append(args, k)
-		}
-		if err := fn(strings.TrimSuffix(strings.Repeat("?,", hi-lo), ","), args); err != nil {
+// myMeshQuery runs q with keys bound as ONE JSON array parameter, read in
+// SQL as json_each(?) (an IN over it still uses the column's index). The
+// statement text is the same for 1 or 200 keys: a "?,?,…" list of 200-400
+// placeholders made SQLite's parser most of a warm request (5 ms of 10 on
+// an M4). extra args follow the array.
+func (db *DB) myMeshQuery(ctx context.Context, q string, keys []string, extra []interface{}, scan func(*sql.Rows) error) error {
+	arr, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	rows, err := db.conn.QueryContext(ctx, q, append([]interface{}{string(arr)}, extra...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
 			return err
 		}
 	}
-	return nil
+	return rows.Err()
 }
 
 // myMeshNodeRows reads the nodes rows of keys (lowercase, as stored).
 func (db *DB) myMeshNodeRows(ctx context.Context, keys []string) (map[string]myMeshNodeRow, error) {
 	out := make(map[string]myMeshNodeRow, len(keys))
-	err := myMeshINArgs(keys, func(ph string, args []interface{}) error {
-		rows, err := db.conn.QueryContext(ctx, `SELECT public_key, name, role, lat, lon FROM nodes WHERE public_key IN (`+ph+`)`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+	err := db.myMeshQuery(ctx, `SELECT public_key, name, role, lat, lon FROM nodes WHERE public_key IN (SELECT value FROM json_each(?))`, keys, nil,
+		func(rows *sql.Rows) error {
 			var pk string
 			var r myMeshNodeRow
 			if err := rows.Scan(&pk, &r.name, &r.role, &r.lat, &r.lon); err != nil {
 				return err
 			}
 			out[strings.ToLower(pk)] = r
-		}
-		return rows.Err()
-	})
+			return nil
+		})
 	return out, err
 }
 
-// myMeshLatestTxIDs is latestTransmissionIDForNode for many keys, one
-// grouped index read per chunk; a key with no transmission is absent (0).
+// myMeshLatestTxIDs is latestTransmissionIDForNode for many keys in one
+// statement; a key with no transmission is absent (0). Each key is a
+// correlated MAX(id) on idx_transmissions_from_pubkey, which SQLite answers
+// from the last index entry (O(log n)). A GROUP BY over an IN list reads
+// every row of every key instead: 19 ms for 200 keys x 500 rows.
 func (db *DB) myMeshLatestTxIDs(ctx context.Context, keys []string) (map[string]int64, error) {
 	out := make(map[string]int64, len(keys))
-	err := myMeshINArgs(keys, func(ph string, args []interface{}) error {
-		rows, err := db.conn.QueryContext(ctx, `SELECT from_pubkey, MAX(id) FROM transmissions WHERE from_pubkey IN (`+ph+`) GROUP BY from_pubkey`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+	err := db.myMeshQuery(ctx, `SELECT k.value, (SELECT MAX(id) FROM transmissions WHERE from_pubkey = k.value) FROM json_each(?) AS k`, keys, nil,
+		func(rows *sql.Rows) error {
 			var pk string
-			var id int64
+			var id sql.NullInt64
 			if err := rows.Scan(&pk, &id); err != nil {
 				return err
 			}
-			out[pk] = id
-		}
-		return rows.Err()
-	})
+			if id.Valid {
+				out[pk] = id.Int64
+			}
+			return nil
+		})
 	return out, err
 }
 
-// myMeshObserverBattery is the current battery_mv of the observers whose id
-// is one of keys (any case), the newest report per key.
-func (db *DB) myMeshObserverBattery(ctx context.Context, keys []string) (map[string]int, error) {
-	out := make(map[string]int)
-	err := myMeshINArgs(keys, func(ph string, args []interface{}) error {
-		rows, err := db.conn.QueryContext(ctx, `SELECT LOWER(id), battery_mv FROM observers
-			WHERE LOWER(id) IN (`+ph+`) AND battery_mv IS NOT NULL ORDER BY last_seen`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var pk string
-			var mv int
-			if err := rows.Scan(&pk, &mv); err != nil {
+// myMeshBatterySample is the newest battery sample of one observer id.
+type myMeshBatterySample struct {
+	mv int
+	at string
+}
+
+// myMeshObserverBattery is the newest battery sample at or after since of
+// the observers whose id is one of keys, from observer_metrics (/battery's
+// source). Observer ids are stored upper or lower case, so both forms are
+// asked for: an exact IN keeps the (observer_id, timestamp) primary key
+// usable, where /battery's LOWER(observer_id) reads the whole table. One
+// grouped read; MAX(timestamp) picks the row the bare battery_mv
+// comes from.
+func (db *DB) myMeshObserverBattery(ctx context.Context, keys []string, since string) (map[string]myMeshBatterySample, error) {
+	out := make(map[string]myMeshBatterySample)
+	if !db.hasObserverMetrics() {
+		return out, nil
+	}
+	ids := make([]string, 0, 2*len(keys))
+	for _, k := range keys {
+		ids = append(ids, k, strings.ToUpper(k))
+	}
+	err := db.myMeshQuery(ctx, `SELECT observer_id, MAX(timestamp), battery_mv FROM observer_metrics
+		WHERE observer_id IN (SELECT value FROM json_each(?)) AND battery_mv IS NOT NULL AND timestamp >= ? GROUP BY observer_id`, ids, []interface{}{since},
+		func(rows *sql.Rows) error {
+			var id string
+			var b myMeshBatterySample
+			if err := rows.Scan(&id, &b.at, &b.mv); err != nil {
 				return err
 			}
-			out[pk] = mv
-		}
-		return rows.Err()
-	})
+			if pk := strings.ToLower(id); b.at > out[pk].at {
+				out[pk] = b
+			}
+			return nil
+		})
 	return out, err
-}
-
-// batteryStatus is /battery's status of a voltage.
-func batteryStatus(cfg *Config, mv int) string {
-	switch {
-	case mv < cfg.CriticalBatteryMv():
-		return "critical"
-	case mv < cfg.LowBatteryMv():
-		return "low"
-	}
-	return "ok"
 }
 
 // ── the handler ───────────────────────────────────────────────────────────
@@ -432,7 +444,13 @@ func (s *Server) handleMyMeshSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body MyMeshSummaryRequest
-	if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxMyNodesBodyBytes), &body); err != nil || body.Keys == nil {
+	err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxMyNodesBodyBytes), &body)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		writeError(w, http.StatusRequestEntityTooLarge, "more keys than accounts.maxMyNodes")
+		return
+	}
+	if err != nil || body.Keys == nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -529,7 +547,7 @@ func (s *Server) myMeshSummary(ctx context.Context, keys []string, now time.Time
 	if err := s.myMeshAdvertIntervals(ctx, resp.Nodes, timerKeys, now); err != nil {
 		return resp, err
 	}
-	battery, err := s.db.myMeshObserverBattery(ctx, found)
+	battery, err := s.db.myMeshObserverBattery(ctx, found, batteryWindowStart(now, batteryStatusDays))
 	if err != nil {
 		return resp, err
 	}
@@ -540,8 +558,8 @@ func (s *Server) myMeshSummary(ctx context.Context, keys []string, now time.Time
 			continue
 		}
 		e.ClockSkew = skew[e.Key]
-		if mv, ok := battery[e.Key]; ok {
-			e.Battery = &MyMeshBattery{Mv: mv, Status: batteryStatus(s.cfg, mv)}
+		if b, ok := battery[e.Key]; ok {
+			e.Battery = &MyMeshBattery{Mv: b.mv, Status: batteryStatus(s.cfg, b.mv), At: b.at}
 		}
 		if e.HasPosition {
 			row := rows[e.Key]
@@ -588,10 +606,13 @@ func (s *Server) myMeshAdvertIntervals(ctx context.Context, nodes []MyMeshNodeSu
 		}
 		res, ok, scanned, err := s.nodeAdvertRoutesAt(e.Key, latest[e.Key], now, scans < myMeshColdAdvertScans)
 		if scanned {
-			scans++
+			scans++ // a failed scan spends its budget too: it did the I/O
 		}
 		if err != nil {
+			// Pending, not "no intervals": a failed scan is retried on
+			// the next request, like one that had no budget (#1331 N8).
 			log.Printf("WARN nodeAdvertRoutes(%s): %v", e.Key, err)
+			e.Pending = true
 			continue
 		}
 		if !ok {
@@ -681,15 +702,15 @@ func myMeshSummarySchemas() map[string]*openAPISchema {
 				"heard":               openAPIRef("MyMeshHeard"),
 				"advertIntervals":     {Type: "object", Nullable: true, Description: "Repeaters and rooms only: the advert intervals of health's include=advertIntervals; null otherwise, when hidden, or while pending."},
 				"advertRouteBackfill": {Type: "object", Description: "With advertIntervals: the route_mask backfill status."},
-				"pending":             boolean("This request had no cold-scan budget left for the node's advert intervals; present only when true."),
+				"pending":             boolean("This request had no cold-scan budget left for the node's advert intervals, or its scan failed; ask again later. Present only when true."),
 				"clockSkew":           {Type: "object", Nullable: true, Description: "{severity, skewSec (the recent median), sampleCount} from the fleet clock-skew snapshot; null when the node has none.", Properties: map[string]*openAPISchema{"severity": str(""), "skewSec": {Type: "number"}, "sampleCount": count("")}},
 				"station":             openAPIRef("MyMeshStation"),
-				"battery":             {Type: "object", Nullable: true, Description: "Nodes that are also observers: {mv, status} with status ok, low or critical by the batteryThresholds; null otherwise.", Properties: map[string]*openAPISchema{"mv": count(""), "status": {Type: "string", Enum: []string{"ok", "low", "critical"}}}},
+				"battery":             {Type: "object", Nullable: true, Description: "Nodes that are also observers: the newest observer_metrics battery sample of the last 7 days (the window of /battery), {mv, status, at}, status ok, low or critical by the batteryThresholds; null without a sample in the window.", Properties: map[string]*openAPISchema{"mv": count(""), "status": {Type: "string", Enum: []string{"ok", "low", "critical"}}, "at": str("The sample's timestamp.")}},
 			},
 		},
 		"MyMeshDays7": {
 			Type:        "object",
-			Description: "Seven rolling 24-hour days ending at generatedAt; the last one is activity24h's window. An incomplete day is not covered by the in-memory history: its count is a lower bound, never a quiet day.",
+			Description: "Seven rolling 24-hour days ending at generatedAt; the last one is activity24h's window, with the same coverage. An incomplete day is not covered by the in-memory history: its count is a lower bound, never a quiet day.",
 			Properties: map[string]*openAPISchema{
 				"coverageStart": nstr("Where the proven in-memory history starts; null when unproven."),
 				"days": {Type: "array", Items: &openAPISchema{Type: "object", Properties: map[string]*openAPISchema{

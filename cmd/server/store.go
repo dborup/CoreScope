@@ -456,6 +456,13 @@ type PacketStore struct {
 	// len(nodes).
 	lastKnownAdverts atomic.Pointer[map[string]LastKnownAdvert]
 
+	// myMeshCores is the My Mesh summary's per-node result cache (#1303 M1,
+	// my_mesh_summary_cache.go). txRewriteGen, guarded by mu, is part of its
+	// key: bumped by every write that rewrites a transmission in place
+	// without changing what the fingerprint folds (the content-hash merge).
+	myMeshCores  myMeshCoreCache
+	txRewriteGen uint64
+
 	// Cached relay stats batch result — recomputed at most once every 300s
 	// or when byPathHop changes (see invalidateRelayStatsCache).
 	relayStatsCacheMu     sync.Mutex

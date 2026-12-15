@@ -145,6 +145,7 @@ run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
 run test-1040-kiosk-area.js
+run test-1040-kiosk-area-numbers.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -238,6 +239,7 @@ run test-issue-812-m4-packet-share.js
 run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
 run test-issue-1018-owner-guide-docs.js
+run test-issue-1197-m5-owner-guide-docs.js
 run test-issue-1033-map-guide-stale.js
 run test-docs-links.js
 run test-issue-727-m4-share-customizer.js
@@ -311,6 +313,7 @@ run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
 run test-node-analytics-hop-chart.js
+run test-issue-1319-snr-legend.js
 run test-page-lifecycle-2248.js
 run test-issue-562-battery-badge.js
 run test-analytics-hop-depth-ui.js
