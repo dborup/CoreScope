@@ -20,6 +20,7 @@
 - [GET /api/nodes/search](#get-apinodessearch)
 - [GET /api/nodes/bulk-health](#get-apinodesbulk-health)
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
+- [GET /api/nodes/timeline](#get-apinodestimeline)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
 - [GET /api/nodes/:pubkey/health](#get-apinodespubkeyhealth)
 - [GET /api/nodes/:pubkey/paths](#get-apinodespubkeypaths)
@@ -635,6 +636,56 @@ Aggregate network health status counts.
   }
 }
 ```
+
+---
+
+## GET /api/nodes/timeline
+
+\#1038 M5: the map time machine's one bulk read. Each node with a position,
+over `nodes` and `inactive_nodes`, with the UTC day it was first and last
+heard. The client scrubs through time on this response; it requests nothing
+per step.
+
+### Response `200`
+
+```jsonc
+{
+  "today":       number,   // current UTC day number (days since 1970-01-01)
+  "generatedAt": string,   // RFC 3339
+  "nodes": [               // sorted by f, then k
+    {
+      "k":  string,        // full public key, lower case
+      "n":  string,        // name ("" when unknown)
+      "r":  string,        // role, lower case (repeater, companion, room, sensor, ...)
+      "la": number,        // latitude, 5 decimals
+      "lo": number,        // longitude, 5 decimals
+      "f":  number,        // UTC day number of first_seen
+      "l":  number,        // UTC day number of last_seen; l >= f
+      "x":  true           // only when the node is foreign (foreign_advert)
+    }
+  ]
+}
+```
+
+What the days mean:
+
+- `f` is when MeshView **first heard** the node, not when it was installed.
+  More observers and MQTT sources also make nodes appear.
+- `l` is `last_seen`, the same value `/api/nodes` serves as `last_heard`. The
+  ingestor updates it on adverts and direct upserts, so a node that only
+  relays can look silent earlier than it was.
+- A key in both tables (a node that went silent and came back) is one entry:
+  the earlier `f`, the later `l`, and the current row's name, role, position
+  and foreign flag (the inactive row's position when the current row has
+  none). A missing date falls back to the other one; `l` is never before `f`.
+
+Left out: nodes without a position (NULL or 0, as the map treats it) or
+without any date, and hidden identities (both blacklists, hidden-name
+prefixes, hidden adverts).
+
+Cached for 5 minutes per visibility generation (a blacklist or hidden-prefix
+change is never served from an older entry). About 500 KB raw and 80 KB
+gzipped at 3,000 nodes.
 
 ---
 
