@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build cmd/server/dagi/dagi-population.json (#1034 M1).
+"""Build internal/dagi/dagi/dagi-population.json (#1034 M1).
 
 The population per kommune and per postnummer that the Areas (DAGI) gap list
 sorts by: a static yearly table, checked in next to the DAGI boundaries and

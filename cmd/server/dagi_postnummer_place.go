@@ -53,20 +53,20 @@ func dagiPreparePlacement(li *dagiLayerIndex, quantum float64) {
 // any line falls back to its first vertex, which is on its boundary and so
 // inside (contains counts the boundary).
 func dagiLabelPoint(f *dagiFeature, quantum float64) (x, y float64) {
-	kx := math.Cos((f.minY + f.maxY) / 2 * quantum * math.Pi / 180)
+	kx := math.Cos((f.MinY + f.MaxY) / 2 * quantum * math.Pi / 180)
 	best := -1.0
-	x, y = f.segs[0].x0, f.segs[0].y0
+	x, y = f.Segs[0].X0, f.Segs[0].Y0
 	var xs []float64
 	for k := 0; k < dagiLabelScanlines; k++ {
-		yy := math.Floor(f.minY+(f.maxY-f.minY)*(float64(k)+0.5)/dagiLabelScanlines) + 0.5
-		if yy <= f.minY || yy >= f.maxY {
+		yy := math.Floor(f.MinY+(f.MaxY-f.MinY)*(float64(k)+0.5)/dagiLabelScanlines) + 0.5
+		if yy <= f.MinY || yy >= f.MaxY {
 			continue
 		}
 		xs = xs[:0]
-		for i := range f.segs {
-			s := &f.segs[i]
-			if (s.y0 > yy) != (s.y1 > yy) {
-				xs = append(xs, s.x0+(yy-s.y0)*(s.x1-s.x0)/(s.y1-s.y0))
+		for i := range f.Segs {
+			s := &f.Segs[i]
+			if (s.Y0 > yy) != (s.Y1 > yy) {
+				xs = append(xs, s.X0+(yy-s.Y0)*(s.X1-s.X0)/(s.Y1-s.Y0))
 			}
 		}
 		sort.Float64s(xs)
@@ -84,9 +84,9 @@ func dagiLabelPoint(f *dagiFeature, quantum float64) (x, y float64) {
 // latitude units, with longitude units scaled by kx (cos of the latitude).
 func dagiEdgeDistance(f *dagiFeature, x, y, kx float64) float64 {
 	best := math.Inf(1)
-	for i := range f.segs {
-		s := &f.segs[i]
-		best = math.Min(best, dagiSegDistance(s.x0*kx, s.y0, s.x1*kx, s.y1, x*kx, y))
+	for i := range f.Segs {
+		s := &f.Segs[i]
+		best = math.Min(best, dagiSegDistance(s.X0*kx, s.Y0, s.X1*kx, s.Y1, x*kx, y))
 	}
 	return best
 }
@@ -132,26 +132,26 @@ func (idx *dagiIndex) placePostnummer(lat, lon, capKm float64) (int32, bool) {
 func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 {
 	kmY := 110.574 * quantum                             // km per latitude unit
 	kmX := 111.320 * quantum * math.Cos(lat*math.Pi/180) // km per longitude unit
-	if !(kmX > 0) || li.nx == 0 {
+	if !(kmX > 0) || li.NX == 0 {
 		return -1
 	}
 	rx, ry := capKm/kmX, capKm/kmY
 	best, bestKm := int32(-1), math.Inf(1)
-	cx0, cy0 := max(dagiCell(x-rx), li.minCX), max(dagiCell(y-ry), li.minCY)
-	for cy := cy0; cy <= min(dagiCell(y+ry), li.minCY+li.ny-1); cy++ {
-		for cx := cx0; cx <= min(dagiCell(x+rx), li.minCX+li.nx-1); cx++ {
-			for _, i := range li.cells[(cy-li.minCY)*li.nx+(cx-li.minCX)] {
+	cx0, cy0 := max(dagiCell(x-rx), li.MinCX), max(dagiCell(y-ry), li.MinCY)
+	for cy := cy0; cy <= min(dagiCell(y+ry), li.MinCY+li.NY-1); cy++ {
+		for cx := cx0; cx <= min(dagiCell(x+rx), li.MinCX+li.NX-1); cx++ {
+			for _, i := range li.Cells[(cy-li.MinCY)*li.NX+(cx-li.MinCX)] {
 				f := &li.features[i]
 				// A feature is listed in every cell its bbox meets: read it
 				// only in the first of the window's. No set of the ones read:
 				// in a city cell of street postcodes it cost more than the
 				// search (#1224 F2).
-				if cx != max(dagiCell(f.minX), cx0) || cy != max(dagiCell(f.minY), cy0) {
+				if cx != max(dagiCell(f.MinX), cx0) || cy != max(dagiCell(f.MinY), cy0) {
 					continue
 				}
 				// The bbox is a lower bound on the border's distance.
-				bx := math.Max(0, math.Max(f.minX-x, x-f.maxX)) * kmX
-				by := math.Max(0, math.Max(f.minY-y, y-f.maxY)) * kmY
+				bx := math.Max(0, math.Max(f.MinX-x, x-f.MaxX)) * kmX
+				by := math.Max(0, math.Max(f.MinY-y, y-f.MaxY)) * kmY
 				if math.Hypot(bx, by) > capKm {
 					continue
 				}
@@ -178,22 +178,22 @@ func (f *dagiFeature) borderKm(x, y, rx, ry, kmX, kmY float64) float64 {
 	d := math.Inf(1)
 	x0, x1, y0, y1 := x-rx-1, x+rx+1, y-ry-1, y+ry+1
 	measure := func(s *dagiSeg) {
-		if math.Max(s.x0, s.x1) < x0 || math.Min(s.x0, s.x1) > x1 ||
-			math.Max(s.y0, s.y1) < y0 || math.Min(s.y0, s.y1) > y1 {
+		if math.Max(s.X0, s.X1) < x0 || math.Min(s.X0, s.X1) > x1 ||
+			math.Max(s.Y0, s.Y1) < y0 || math.Min(s.Y0, s.Y1) > y1 {
 			return
 		}
-		d = math.Min(d, dagiSegDistance(s.x0*kmX, s.y0*kmY, s.x1*kmX, s.y1*kmY, x*kmX, y*kmY))
+		d = math.Min(d, dagiSegDistance(s.X0*kmX, s.Y0*kmY, s.X1*kmX, s.Y1*kmY, x*kmX, y*kmY))
 	}
-	lo, hi := f.band(y0), f.band(y1)
-	if lo == 0 && hi == len(f.bands)-1 {
-		for j := range f.segs {
-			measure(&f.segs[j])
+	lo, hi := f.Band(y0), f.Band(y1)
+	if lo == 0 && hi == len(f.Bands)-1 {
+		for j := range f.Segs {
+			measure(&f.Segs[j])
 		}
 		return d
 	}
 	for b := lo; b <= hi; b++ {
-		for _, j := range f.bands[b] {
-			measure(&f.segs[j])
+		for _, j := range f.Bands[b] {
+			measure(&f.Segs[j])
 		}
 	}
 	return d

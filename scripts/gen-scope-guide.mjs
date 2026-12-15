@@ -11,7 +11,7 @@
 //
 // Inputs (all checked in):
 //   internal/scopeguide/meshguide/    meshguide.dk @ 9a5d7f5, unmodified (README.md there)
-//   cmd/server/dagi/dagi-postnummer.json   DAGI postnumre: codes, names, street flags
+//   internal/dagi/dagi/dagi-postnummer.json   DAGI postnumre: codes, names, street flags
 //
 // Outputs (checked in, read by internal/scopeguide):
 //   internal/scopeguide/scopeguide-table.json
@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MG = path.join(ROOT, 'internal/scopeguide/meshguide');
-const DAGI = path.join(ROOT, 'cmd/server/dagi/dagi-postnummer.json');
+const DAGI = path.join(ROOT, 'internal/dagi/dagi/dagi-postnummer.json');
 
 export const UPSTREAM = {
   repo: 'github.com/twinoak/meshguide.dk',
@@ -132,7 +132,7 @@ export async function generate(mg = MG) {
     format: 'corescope-scopeguide/1',
     generatedBy: 'scripts/gen-scope-guide.mjs',
     upstream: { ...UPSTREAM, files: hashes },
-    dagi: { file: 'cmd/server/dagi/dagi-postnummer.json', sha256: sha256(dagiRaw), generation: dagi.source.generation, features: features.length },
+    dagi: { file: 'internal/dagi/dagi/dagi-postnummer.json', sha256: sha256(dagiRaw), generation: dagi.source.generation, features: features.length },
     rule: 'postal scopes only where meshguide has postnumre (Fyn, Sjælland 3000-4793); elsewhere region scopes and dk only (#1035 owner decision 4)',
     default: engine.FIXED_SCOPE_PARENTS.dk === 'eu' ? 'dk' : null,
     fixed,

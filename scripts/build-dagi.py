@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the DAGI boundary assets in cmd/server/dagi/ (#740 M1).
+"""Build the DAGI boundary assets in internal/dagi/dagi/ (#740 M1).
 
 DAGI (Danmarks Administrative Geografiske Inddeling) is Klimadatastyrelsen's
 register of Danish administrative areas. CoreScope uses four of its entities
@@ -63,7 +63,7 @@ Construction, per layer group:
     internal/dhm does; they differ by under a metre) and quantised to
     1e-5 degrees (at most 0.56 m north-south, 0.32 m east-west in Denmark).
 
-Output, one JSON file per layer, cmd/server/dagi/dagi-<layer>.json: a header
+Output, one JSON file per layer, internal/dagi/dagi/dagi-<layer>.json: a header
 (source, credit, licence, tolerance, measured deviation) and features
 [{code, name, ...attributes, rings}], each ring one flat array of integers in
 1e-5 degrees, [lon0, lat0, dlon1, dlat1, ...]: the first vertex absolute,
@@ -76,7 +76,7 @@ simplification are here, so the build needs no GDAL, shapely or pyproj.
 Run once a year, or on a known boundary change:
 
     python3 scripts/build-dagi.py ~/CoreScope/.agent-in/dagi \\
-        --downloaded 2026-11-26 --out cmd/server/dagi
+        --downloaded 2026-11-26 --out internal/dagi/dagi
 
 then update the asset checksums pinned in cmd/server/dagi_asset_test.go
 (the test prints them) and run `cd cmd/server && go test -run Dagi`.
