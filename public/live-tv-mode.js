@@ -15,8 +15,15 @@
  * hands everything in through open(deps), so the logic runs in a vm
  * sandbox with a fake DOM (test-998-live-tv-mode.js).
  *
- * XSS: area keys and labels come from the operator's config; they reach
- * the page through textContent and value only. No innerHTML.
+ * #1040 M3: with Danish areas on (DagiFilter, deps.dagi), "What to show"
+ * offers the tour or one Danish area, picked with a search over the DAGI
+ * config Live's control has already loaded (DagiFilter.search, no
+ * request). The area wins: the link is tour=&<param>=<code>, which the
+ * kiosk shows as one fixed view of that area (#1040 M1).
+ *
+ * XSS: area keys and labels come from the operator's config, the Danish
+ * area names from the DAGI config; they reach the page through
+ * textContent and value only. No innerHTML.
  */
 'use strict';
 
@@ -24,6 +31,10 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var QR_QUIET = 4;            // modules of white around the code (the QR spec)
   var THEME_LABELS = { dark: 'Dark', light: 'Light', auto: 'The screen’s own' };
+  var INTRO = 'A link for a TV or wall screen: Live in full screen with big numbers, ';
+  var INTRO_TOUR = INTRO + 'touring the areas you pick.';
+  var INTRO_AREA = INTRO + 'showing the one Danish area you pick.';
+  var NO_LINK = 'Pick an area first.';
   var seq = 0;
 
   // The areas the dialog offers: a key the link can carry (no comma, which
@@ -63,24 +74,31 @@
   }
 
   // The parameters the kiosk will use for a choice: the known keys in the
-  // given order, then the kiosk's own parser (bounds, theme, step cap).
+  // given order, then the kiosk's own parser (bounds, theme, step cap, the
+  // DAGI area). An area ({param, code}, #1040 M3) wins over the tour.
   function resolveChoice(choice, areas, K, preset) {
     var c = choice || {};
     var known = {};
     areaList(areas).forEach(function (a) { known[a.key] = true; });
+    var area = c.area && typeof c.area.param === 'string' && K.AREA_PARAMS.indexOf(c.area.param) !== -1 &&
+      typeof c.area.code === 'string' ? c.area : null;
     var keys = [];
-    (Array.isArray(c.tour) ? c.tour : []).forEach(function (k) {
-      if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(known, k) && keys.indexOf(k) === -1) keys.push(k);
-    });
+    if (!area) {
+      (Array.isArray(c.tour) ? c.tour : []).forEach(function (k) {
+        if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(known, k) && keys.indexOf(k) === -1) keys.push(k);
+      });
+    }
     var raw = { kiosk: '1', tour: keys.join(','), every: c.every == null ? null : String(c.every), theme: c.theme == null ? null : String(c.theme) };
+    if (area) raw[area.param] = area.code;
     var p = K.parseKioskParams({ get: function (k) { return Object.prototype.hasOwnProperty.call(raw, k) ? raw[k] : null; } }, preset);
-    return { tour: p.tour, every: p.every, theme: p.theme, moments: c.moments !== false };
+    return { tour: p.tour, every: p.every, theme: p.theme, moments: c.moments !== false, area: p.area };
   }
 
   function buildHash(choice, areas, K, preset) {
     var r = resolveChoice(choice, areas, K, preset);
     return '#/live?kiosk=1&tour=' + r.tour.map(encodeURIComponent).join(',') + '&every=' + r.every +
-      '&theme=' + r.theme + (r.moments ? '' : '&moments=0');
+      '&theme=' + r.theme + (r.moments ? '' : '&moments=0') +
+      (r.area ? '&' + r.area.param + '=' + encodeURIComponent(r.area.code) : '');
   }
 
   // The link for another browser: this page's origin and path (a sub-path
@@ -103,6 +121,8 @@
    *   doc, root        document, and the element the dialog is appended to
    *   K                window.LiveKiosk (the rules)
    *   areas            [{key,label}] (AreaFilter.list(), the cached config)
+   *   dagi             null (Danish areas off), or the loaded DagiFilter's
+   *                    { search(q), entryFor(sel), selected } (#1040 M3)
    *   preset           window.MC_KIOSK_CFG or null
    *   momentsAvailable the server has Moments (window.MC_MOMENTS_CFG)
    *   location         { origin, pathname } for the copied link
@@ -143,6 +163,7 @@
     overlay.appendChild(panel);
 
     var head = el('div', 'live-tv-head');
+    var dagi = deps.dagi || null;
     var title = el('h2', 'live-tv-title', 'TV mode');
     title.id = id + 'Title';
     overlay.setAttribute('aria-labelledby', title.id);
@@ -151,8 +172,34 @@
     head.appendChild(title);
     head.appendChild(closeBtn);
     panel.appendChild(head);
-    panel.appendChild(el('p', 'live-tv-intro',
-      'A link for a TV or wall screen: Live in full screen with big numbers, touring the areas you pick.'));
+    var intro = el('p', 'live-tv-intro', INTRO_TOUR);
+    panel.appendChild(intro);
+
+    // #1040 M3: "What to show", only with Danish areas on. The area mode
+    // starts with Live's own Danish area when it has one.
+    var picked = null; // the chosen Danish area: DagiFilter.entryFor's shape
+    var showArea = false;
+    var showRadios = [];
+    if (dagi) {
+      picked = dagi.selected ? dagi.entryFor(dagi.selected) : null;
+      showArea = !!picked;
+      var showSet = el('fieldset', 'live-tv-show');
+      showSet.appendChild(el('legend', 'live-tv-legend', 'What to show'));
+      [['tour', 'Tour of areas'], ['area', 'One Danish area']].forEach(function (o) {
+        var lab = el('label', 'live-tv-check live-tv-show-row');
+        var r = el('input', 'live-tv-show-input');
+        r.type = 'radio';
+        r.name = id + 'Show';
+        r.value = o[0];
+        r.checked = (o[0] === 'area') === showArea;
+        focusables.push(r);
+        lab.appendChild(r);
+        lab.appendChild(el('span', null, o[1]));
+        showSet.appendChild(lab);
+        showRadios.push(r);
+      });
+      panel.appendChild(showSet);
+    }
 
     // The tour: one box per area; the tick order is the tour order.
     var tourSet = el('fieldset', 'live-tv-tour');
@@ -191,6 +238,47 @@
       tourSet.appendChild(el('p', 'live-tv-hint', 'No areas are configured on this server, so the screen shows one fixed view.'));
     }
     panel.appendChild(tourSet);
+
+    // #1040 M3: one Danish area, a search over the loaded DAGI config with
+    // the hits as a listbox (combobox pattern: the focus stays in the field,
+    // aria-activedescendant marks the active hit).
+    var dagiField = null, field = null, hitList = null, pickedLine = null, emptyLine = null, moreLine = null;
+    var hitRows = [], active = -1;
+    if (dagi) {
+      dagiField = el('div', 'live-tv-field live-tv-dagi');
+      var fLabel = el('label', null, 'Danish area');
+      fLabel.setAttribute('for', id + 'Dagi');
+      field = el('input', 'live-tv-dagi-input');
+      field.type = 'search';
+      field.id = id + 'Dagi';
+      field.setAttribute('role', 'combobox');
+      field.setAttribute('aria-autocomplete', 'list');
+      field.setAttribute('aria-expanded', 'false');
+      field.setAttribute('autocomplete', 'off');
+      field.setAttribute('spellcheck', 'false');
+      field.setAttribute('placeholder', 'Name or code, e.g. Aarhus or 8000');
+      field.value = picked ? picked.label : '';
+      focusables.push(field);
+      hitList = el('ul', 'live-tv-hits');
+      hitList.id = id + 'Hits';
+      hitList.setAttribute('role', 'listbox');
+      hitList.setAttribute('aria-label', 'Danish areas');
+      hitList.hidden = true;
+      field.setAttribute('aria-controls', hitList.id);
+      emptyLine = el('p', 'live-tv-hint live-tv-dagi-empty', 'No Danish area matches.');
+      emptyLine.hidden = true;
+      moreLine = el('p', 'live-tv-hint live-tv-dagi-more');
+      moreLine.hidden = true;
+      pickedLine = el('p', 'live-tv-hint live-tv-dagi-picked');
+      pickedLine.setAttribute('aria-live', 'polite');
+      dagiField.appendChild(fLabel);
+      dagiField.appendChild(field);
+      dagiField.appendChild(hitList);
+      dagiField.appendChild(emptyLine);
+      dagiField.appendChild(moreLine);
+      dagiField.appendChild(pickedLine);
+      panel.appendChild(dagiField);
+    }
 
     var everyField = el('div', 'live-tv-field');
     var everyLabel = el('label', null, 'Seconds per area');
@@ -268,7 +356,9 @@
     panel.appendChild(status);
 
     function choice() {
-      return { tour: order.slice(), every: every.value, theme: theme.value, moments: moments ? !!moments.checked : true };
+      var area = showArea && picked ? { param: picked.param, code: picked.code } : null;
+      // The area mode is never a tour, also before an area is picked.
+      return { tour: showArea ? [] : order.slice(), every: every.value, theme: theme.value, moments: moments ? !!moments.checked : true, area: area };
     }
     function hash() { return buildHash(choice(), areas, K, deps.preset); }
     function fullUrl() { return linkUrl(deps.location, hash()); }
@@ -294,15 +384,97 @@
       }
     }
 
+    function setActive(i) {
+      active = i;
+      hitRows.forEach(function (o, j) { o.setAttribute('aria-selected', String(j === i)); });
+      if (i === -1) field.removeAttribute('aria-activedescendant');
+      else {
+        field.setAttribute('aria-activedescendant', hitRows[i].id);
+        if (hitRows[i].scrollIntoView) hitRows[i].scrollIntoView({ block: 'nearest' });
+      }
+    }
+    function closeHits() {
+      while (hitList.firstChild) hitList.removeChild(hitList.firstChild);
+      hitRows = [];
+      active = -1;
+      field.removeAttribute('aria-activedescendant');
+      hitList.hidden = true;
+      emptyLine.hidden = true;
+      moreLine.hidden = true;
+      field.setAttribute('aria-expanded', 'false');
+    }
+    function pick(hit) {
+      picked = hit;
+      field.value = hit.label;
+      closeHits();
+      update();
+      // A tap on a hit (not focusable) leaves the focus on the page behind.
+      try { field.focus(); } catch (_) { /* detached */ }
+    }
+    // The hits of the field's text: DagiFilter.search's layers (at most its
+    // SEARCH_CAP each), one option per hit, its layer as the second line.
+    function showHits() {
+      closeHits();
+      var q = field.value;
+      if (!q.trim()) return;
+      var n = 0, more = 0;
+      dagi.search(q).forEach(function (l) {
+        more += l.more || 0;
+        l.hits.forEach(function (h) {
+          var o = el('li', 'live-tv-hit');
+          o.id = id + 'Hit' + (n++);
+          o.setAttribute('role', 'option');
+          o.setAttribute('aria-selected', 'false');
+          o.appendChild(el('span', 'live-tv-hit-label', h.label));
+          o.appendChild(el('span', 'live-tv-hit-meta', h.note ? l.title + ' · ' + h.note : l.title));
+          var hit = { param: l.param, code: h.code, label: h.label, title: l.title };
+          // mousedown would blur the field first on a desktop; click is a tap too.
+          o.addEventListener('click', function () { pick(hit); });
+          o.hit = hit;
+          hitList.appendChild(o);
+          hitRows.push(o);
+        });
+      });
+      hitList.hidden = !hitRows.length;
+      emptyLine.hidden = !!hitRows.length;
+      // DagiFilter.search keeps SEARCH_CAP hits per layer.
+      moreLine.textContent = more ? more + ' more match: type more of the name.' : '';
+      moreLine.hidden = !more;
+      field.setAttribute('aria-expanded', String(!!hitRows.length));
+    }
+
     function update() {
       var r = resolveChoice(choice(), areas, K, deps.preset);
+      if (dagi) {
+        tourSet.hidden = showArea;
+        everyField.hidden = showArea;
+        dagiField.hidden = !showArea;
+        pickedLine.textContent = r.area ? 'Shows ' + picked.label + ' (' + picked.title + ').' : 'Pick an area from the list.';
+        intro.textContent = showArea ? INTRO_AREA : INTRO_TOUR;
+      }
+      // The area mode offers no link before a pick: it would show the whole
+      // mesh, not the area the viewer typed.
+      var noLink = !!dagi && showArea && !r.area;
+      start.disabled = noLink;
+      copy.disabled = noLink;
+      if (qrBtn) {
+        qrBtn.disabled = noLink;
+        if (noLink && qrShown) {
+          qrShown = false;
+          qrBox.hidden = true;
+          qrBtn.setAttribute('aria-expanded', 'false');
+          while (qrBox.firstChild) qrBox.removeChild(qrBox.firstChild);
+        }
+      }
       rows.forEach(function (row) {
         var at = r.tour.indexOf(row.key);
         row.num.textContent = at === -1 ? '' : String(at + 1);
         row.box.disabled = at === -1 && order.length >= K.MAX_STEPS;
       });
+      // Nor shows one: a link without the area could still be copied by hand.
       var text = fullUrl();
-      url.textContent = text;
+      url.textContent = noLink ? NO_LINK : text;
+      url.classList.toggle('live-tv-url-none', noLink);
       if (qrShown) drawQr(text);
       status.textContent = '';
     }
@@ -318,9 +490,9 @@
       if (deps.onClose) deps.onClose();
     }
 
-    // Escape closes; Tab stays inside the dialog.
+    // Escape closes (the area field's open list first); Tab stays inside.
     function onKey(e) {
-      if (e.key === 'Escape') { if (e.preventDefault) e.preventDefault(); close(); return; }
+      if (e.key === 'Escape') { if (e.defaultPrevented) return; if (e.preventDefault) e.preventDefault(); close(); return; }
       if (e.key !== 'Tab') return;
       var live = focusables.filter(function (f) { return !f.disabled && f.parentNode; });
       if (!live.length) return;
@@ -335,6 +507,39 @@
       update();
     });
     theme.addEventListener('change', update);
+    showRadios.forEach(function (r) {
+      r.addEventListener('change', function () {
+        if (!r.checked) return;
+        showArea = r.value === 'area';
+        if (!showArea) closeHits();
+        update();
+      });
+    });
+    if (field) {
+      field.addEventListener('input', function () {
+        picked = null;
+        showHits();
+        update();
+      });
+      field.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          // The field holding a pick's label is no query.
+          if (hitList.hidden && !picked) showHits();
+          if (!hitRows.length) return;
+          e.preventDefault();
+          setActive(e.key === 'ArrowDown' ? Math.min(active + 1, hitRows.length - 1) : Math.max(active - 1, 0));
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          var o = active !== -1 ? hitRows[active] : (hitRows.length === 1 ? hitRows[0] : null);
+          if (o) pick(o.hit);
+        } else if (e.key === 'Tab') {
+          closeHits();
+        } else if (e.key === 'Escape' && !hitList.hidden) {
+          e.preventDefault();
+          closeHits();
+        }
+      });
+    }
     if (moments) moments.addEventListener('change', update);
     closeBtn.addEventListener('click', close);
     overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
@@ -366,7 +571,7 @@
 
     update();
     deps.root.appendChild(overlay);
-    try { (rows.length ? rows[0].box : every).focus(); } catch (_) { /* not focusable */ }
+    try { (showRadios.length ? showRadios[showArea ? 1 : 0] : rows.length ? rows[0].box : every).focus(); } catch (_) { /* not focusable */ }
 
     return {
       el: overlay,
