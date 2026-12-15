@@ -49,8 +49,10 @@ func mmSeed(t testing.TB, db *DB, now time.Time) {
 		}
 		obsIdx[o.id], _ = res.LastInsertId()
 	}
-	// The repeater is also an observer that reports a low battery (#1303 Q8).
+	// The repeater is also an observer that reports a low battery (#1303 Q8),
+	// sampled in observer_metrics like /battery reads it.
 	exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count, battery_mv) VALUES (?, 'Rep as observer', 'CPH', ?, '2026-01-01T00:00:00Z', 1, 3100)`, strings.ToUpper(mmRepeater), recent)
+	exec(`INSERT INTO observer_metrics (observer_id, timestamp, battery_mv) VALUES (?, ?, 3100)`, strings.ToUpper(mmRepeater), recent)
 	nodes := []struct {
 		key, name, role string
 		lat, lon        interface{}
@@ -85,11 +87,22 @@ func mmSeed(t testing.TB, db *DB, now time.Time) {
 
 func setupMyMeshServer(t testing.TB) (*Server, *mux.Router) {
 	t.Helper()
+	return setupMyMeshServerWith(t, nil)
+}
+
+// setupMyMeshServerWith is setupMyMeshServer with extra rows (seed, may be
+// nil) written before the store loads.
+func setupMyMeshServerWith(t testing.TB, seed func(db *DB, now time.Time)) (*Server, *mux.Router) {
+	t.Helper()
 	db := setupTestDB(t)
 	if tt, ok := t.(*testing.T); ok {
 		seedTestData(tt, db)
 	}
-	mmSeed(t, db, time.Now().UTC())
+	now := time.Now().UTC()
+	mmSeed(t, db, now)
+	if seed != nil {
+		seed(db, now)
+	}
 	cfg := &Config{Port: 3000}
 	srv := NewServer(db, cfg, NewHub())
 	store := NewPacketStore(db, nil)
