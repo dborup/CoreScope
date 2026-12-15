@@ -126,6 +126,10 @@ async function open(browser, viewport, opts) {
     });
   }
   const page = await ctx.newPage();
+  // A fixed client clock (#1332 review N2): a card's "… ago" text that ticks
+  // between two renders legitimately rebuilds that card, which would make
+  // the keyed-reuse check below depend on the clock. Timers keep running.
+  await page.clock.setFixedTime(new Date());
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });

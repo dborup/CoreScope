@@ -418,6 +418,10 @@
     };
   }
 
+  // keyOf: a My nodes entry's key as stored, without surrounding whitespace
+  // (a pasted key can carry it; review N3). Case is kept.
+  function keyOf(mn) { return String(mn && mn.pubkey || '').trim(); }
+
   /**
    * requestKeys(myNodes, max) -> { keys, skipped }: the keys to POST (lower
    * case, 64 hex, each once, at most max) and a Map of the rest by lower
@@ -428,7 +432,7 @@
   function requestKeys(myNodes, max) {
     var keys = [], skipped = new Map(), seen = new Set();
     (Array.isArray(myNodes) ? myNodes : []).forEach(function (mn) {
-      var k = String(mn && mn.pubkey || '').toLowerCase();
+      var k = keyOf(mn).toLowerCase();
       if (seen.has(k)) return;
       seen.add(k);
       if (!KEY_RE.test(k)) skipped.set(k, 'invalid');
@@ -933,7 +937,7 @@
     var idx = input.observerIndex;
     var entries = [], list = [], watchedCount = 0;
     (input.myNodes || []).forEach(function (mn) {
-      var key = String(mn.pubkey || '').toLowerCase();
+      var key = keyOf(mn).toLowerCase();
       var s = byKey.get(key) || { key: key, found: false };
       var observer = idx ? deps.observers.match(idx, key) : null;
       var reportedAt = idx ? deps.observers.reportedAt(idx, key) : undefined;
@@ -948,11 +952,11 @@
       // the strip, never "not heard yet".
       var loadError = skipped.get(key) || (failed ? 'failed' : '');
       if (loadError) entry.loadError = loadError;
-      if (!(s.found && s.name) && !mn.name) entry.name = deps.truncate(mn.pubkey, 12);
+      if (!(s.found && s.name) && !mn.name) entry.name = deps.truncate(keyOf(mn), 12);
       // The card, its data-key and its attention items keep the key as My
       // nodes stores it (an observer id added upper-case stays so, as the
       // old card had it); lookups above are case-insensitive.
-      entry.key = String(mn.pubkey || '');
+      entry.key = keyOf(mn);
       if (!link) watchedCount++;
       entries.push(entry);
       var model = cardModel(entry, s, { ev: entry.evidence, observer: observer, verdict: verdict, failed: failed,

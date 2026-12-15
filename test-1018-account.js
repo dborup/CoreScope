@@ -122,6 +122,17 @@ test('settings export/import carries the browser list only', () => {
   assert.deepStrictEqual(j(M.exportLocal().map((n) => n.pubkey)), [K('a')]);
 });
 
+test('#1332 N3: a padded stored key is found and removed by the trimmed key a card carries', () => {
+  const ctx = load(['my-nodes.js']);
+  const M = ctx.MyNodes;
+  ctx.localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: ' ' + K('a') + ' ', name: 'Pasted' }]));
+  assert.ok(M.has(K('a')), 'has() ignores surrounding whitespace');
+  M.add(K('a').toUpperCase(), 'Again');
+  assert.strictEqual(M.list().length, 1, 'no duplicate');
+  M.remove(K('a'));
+  assert.deepStrictEqual(j(M.list()), [], 'removed');
+});
+
 test('no public file other than my-nodes.js touches meshcore-my-nodes', () => {
   const dir = path.join(__dirname, 'public');
   const offenders = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'my-nodes.js')

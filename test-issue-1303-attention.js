@@ -282,5 +282,14 @@ test('buildModel: the signature ignores the observer score (cards are not rebuil
   eq([score(a), score(b)], [0, 1], 'the score reaches the attention list');
 });
 
+test('review N1: strip counts a loadError entry as failed, never as unknown or healthy', () => {
+  const ok = entry(node(K('1'), 'repeater', 1000));
+  const notSent = Object.assign(entry({ key: K('2'), found: false }), { loadError: 'invalid' });
+  const failedLoad = Object.assign(entry(node(K('3'), 'repeater', 1000)), { loadError: 'failed' });
+  const s = A.strip([ok, notSent, failedLoad]);
+  eq([s.total, s.healthy, s.failed, s.unknown], [3, 1, 2, 0]);
+  eq(A.strip([Object.assign(entry({ key: K('4'), found: false }), { loadError: 'over' })]).failed, 1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

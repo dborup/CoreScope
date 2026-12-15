@@ -340,7 +340,9 @@ async function main() {
           local = keys.slice(0, 4); added = keys[4]; addedName = 'Fifth';
         }
         const { ctx, rec } = await newCtx(browser, { local, realSummary: real });
-        const { page, errors } = await newPage(ctx, { fixedClock: real });
+        // A fixed client clock in both runs (review R1): a ticking "… ago" text
+        // legitimately rebuilds its card, and that is not what this step tests.
+        const { page, errors } = await newPage(ctx, { fixedClock: true });
         await openHome(page);
         await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, local.length);
         await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });

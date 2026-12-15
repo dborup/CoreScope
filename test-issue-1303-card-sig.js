@@ -205,5 +205,19 @@ test('F5 snrRows: directReceptions gives the reception count past the top 5', ()
   assert.strictEqual(ctx.MyMeshActivity.snr({ avgSnr: 3 }, O.snrRows({ directReceptions: '9', top }, direct)).label, 'Direct SNR', 'a string is not a count');
 });
 
+test('review N3: a My nodes key with surrounding whitespace is trimmed, sent and loads', () => {
+  const key = PAIR.keys[0];
+  const padded = '  ' + key.toUpperCase() + ' \t';
+  const r = O.requestKeys([{ pubkey: padded }, { pubkey: ' ' + key }], 5);
+  eq(r.keys, [key], 'trimmed, lower case, once');
+  eq([...r.skipped], []);
+  const now = Date.parse(PAIR.a.generatedAt);
+  const summary = { nodes: PAIR.a.nodes.filter((n) => n.key === key) };
+  const m = O.buildModel({ myNodes: [{ pubkey: padded }], summary, observerIndex: null, linkFor: () => null, nowMs: now, skipped: r.skipped }, depsAt(now));
+  eq(m.cards.map((c) => [c.key, c.model.found, c.model.failed, c.model.loadError]), [[key.toUpperCase(), true, false, '']]);
+  eq(m.entries.map((e) => [e.key, e.loadError || '']), [[key.toUpperCase(), '']]);
+  eq([A.strip(m.entries).failed, A.strip(m.entries).unknown], [0, 0]);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
