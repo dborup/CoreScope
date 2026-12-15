@@ -52,3 +52,24 @@ func TestPropagationHistory_FallbackObsMaxFilterPastKeptCap_1314(t *testing.T) {
 		t.Fatalf("history after a failed walk: %+v", resp.History)
 	}
 }
+
+// #1314 N2: removing a byObserver key does not bump byObserverGen, and the
+// resolver still knows the removed observer: the index's observer set is a
+// union that only grows, so a removal has nothing to merge.
+func TestPropagationHistory_DropByObserverKeepsGen_1314(t *testing.T) {
+	nodes := propBaseNodes()
+	s, _ := propTestStore(nodes, nil)
+	s.prop.r = nil
+	s.byObserver = map[string][]*StoreObs{}
+	s.addByObserver("A", &StoreObs{ID: 1, ObserverID: "A"})
+	s.addByObserver("B", &StoreObs{ID: 2, ObserverID: "B"})
+	s.propResolverLocked(nodes)
+	g := s.byObserverGen
+	s.dropByObserver("A") // A's last observation evicted
+	if s.byObserverGen != g {
+		t.Fatalf("dropByObserver bumped byObserverGen: %d → %d", g, s.byObserverGen)
+	}
+	if r := s.propResolverLocked(append([]nodeInfo(nil), nodes...)); !propHasObs(r, "A") || !propHasObs(r, "B") {
+		t.Fatalf("the resolver lost an observer after a removal: %v", r.obs)
+	}
+}

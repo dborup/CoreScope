@@ -55,8 +55,8 @@ func TestPropagationHistory_ObserverReplacedReachesResolver_1258(t *testing.T) {
 func propHasObs(r *propResolver, id string) bool { _, ok := r.obs[id]; return ok }
 
 // F1: byObserver's keys are added and removed only through addByObserver
-// and dropByObserver, which bump byObserverGen; a direct append or delete
-// elsewhere would let the propagation resolver miss an observer.
+// and dropByObserver; addByObserver bumps byObserverGen, so a direct
+// append elsewhere would let the propagation resolver miss an observer.
 func TestPropagationHistory_ByObserverKeysOnlyViaHelpers_1258(t *testing.T) {
 	direct := regexp.MustCompile(`s\.byObserver\[[^\]]+\]\s*=\s*append\(|delete\(s\.byObserver,`)
 	files, err := filepath.Glob("*.go")
