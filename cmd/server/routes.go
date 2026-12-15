@@ -469,20 +469,26 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Shared channel proposals: admin review uses the existing apiKey. The
 	// server only queues decisions; the ingestor applies them.
 	r.Handle("/api/admin/channel-proposals", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposals))).Methods("GET")
-	r.Handle("/api/admin/channel-proposals/{id}/approve", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpApprove))).Methods("POST")
-	r.Handle("/api/admin/channel-proposals/{id}/reject", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject))).Methods("POST")
-	r.Handle("/api/admin/channel-proposals/{id}/revoke", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke))).Methods("POST")
+	// capability(): {id} is the proposal id, which is the submitter's
+	// requestId on /api/channel-proposals/requests/{requestId} (#1297).
+	r.Handle("/api/admin/channel-proposals/{id}/approve", capability(s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpApprove)))).Methods("POST")
+	r.Handle("/api/admin/channel-proposals/{id}/reject", capability(s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject)))).Methods("POST")
+	r.Handle("/api/admin/channel-proposals/{id}/revoke", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke)))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims", s.requireAPIKey(http.HandlerFunc(s.handleAdminAntennaClaims))).Methods("GET")
 	// Station photos (#1017 M5): review, queued for the ingestor.
 	r.Handle("/api/admin/antenna-claims/photos", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotos))).Methods("GET")
 	// capability(): the path carries a capability id, which the access log
-	// redacts (#1297). A route with a {requestId} or {photoId} needs it.
+	// redacts (#1297). A route whose path parameter is a request id or a
+	// photo id, under any name, needs it: TestCapabilityRoutesAreMarked
+	// makes every new route with a path parameter take that decision.
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage)))).Methods("GET")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove)))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject)))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
+	// capability(): {id} is the claim's request id, the capability of
+	// /api/antenna-claims/requests/{requestId} and its /photo upload (#1297).
+	r.Handle("/api/admin/antenna-claims/{id}/approve", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove)))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/{id}/reject", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject)))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/{id}/revoke", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke)))).Methods("POST")
 	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
 	r.Handle("/api/admin/owner-analytics", s.requireAPIKey(http.HandlerFunc(s.handleAdminOwnerAnalytics))).Methods("GET") // #1114 M3
 	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")

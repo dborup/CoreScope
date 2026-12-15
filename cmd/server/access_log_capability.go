@@ -15,12 +15,18 @@ package main
 // REDACTED, in the URI and the Referer alike. It matches the path the way
 // mux does, segment by segment, with the static routes registered before
 // a marked one taking precedence (POST /api/account/login/challenge is
-// that route, not a sign-in id). The handlers never pay for it: the match
-// runs on the access log's writer goroutine, allocates nothing, and the
-// redacted string is the one allocation, for a capability line only.
+// that route, not a sign-in id). It matches the path mux routes, not the
+// raw one: percent-decoded and cleaned (routedPath), so that
+// /api/%61ccount/login/<id> or /api/account/./login/<id> is redacted too.
+// The handlers never pay for it: the match runs on the access log's writer
+// goroutine, allocates nothing for an ordinary path, and the redacted
+// string is the one allocation for a capability line (two when the path
+// had to be decoded or cleaned).
 
 import (
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 
 	"github.com/gorilla/mux"
@@ -112,8 +118,11 @@ func (c capabilityPath) match(path string) bool {
 // marked route; anything else is returned as is, without allocating.
 func redactCapabilityPath(s string, routes []capabilityPath) string {
 	start, end := uriPath(s)
-	path := s[start:end]
-	if len(routes) == 0 || !strings.HasPrefix(path, "/api/") {
+	if len(routes) == 0 || start == end {
+		return s
+	}
+	path := routedPath(s[start:end])
+	if !strings.HasPrefix(path, "/api/") {
 		return s // every capability route is an /api one (the guard test checks)
 	}
 	for _, c := range routes {
@@ -142,6 +151,51 @@ func redactCapabilityPath(s string, routes []capabilityPath) string {
 		return b.String()
 	}
 	return s
+}
+
+// routedPath returns the path mux routes when p is a request's path: the
+// percent-decoded one (URL.Path; the router does not UseEncodedPath), and
+// cleaned as mux's cleanPath does (mux redirects an unclean path to that
+// one, and the redirect's line would carry the id). p itself, without
+// allocating, when it needs neither, which is every ordinary request; p as
+// is when it does not decode (net/http answers 400 to such a request).
+func routedPath(p string) string {
+	if strings.IndexByte(p, '%') >= 0 {
+		d, err := url.PathUnescape(p)
+		if err != nil {
+			return p
+		}
+		p = d
+	}
+	if p == "" || p[0] != '/' || isCleanPath(p) {
+		return p
+	}
+	c := path.Clean(p)
+	if p[len(p)-1] != '/' || c == "/" {
+		return c
+	}
+	if c == p[:len(p)-1] {
+		return p
+	}
+	return c + "/"
+}
+
+// isCleanPath reports whether cleanPath leaves p, a path that starts with
+// '/', as is: no empty segment but a trailing one, no "." or "..". One scan
+// of p, cheaper than path.Clean on the ordinary path every line has.
+func isCleanPath(p string) bool {
+	for i := 1; i <= len(p); {
+		k := strings.IndexByte(p[i:], '/')
+		if k < 0 {
+			k = len(p) - i
+		}
+		seg := p[i : i+k]
+		if seg == "." || seg == ".." || seg == "" && i+k < len(p) {
+			return false
+		}
+		i += k + 1
+	}
+	return true
 }
 
 func (c capabilityPath) isStatic(path string) bool {
