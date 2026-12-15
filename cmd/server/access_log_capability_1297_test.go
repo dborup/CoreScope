@@ -115,6 +115,72 @@ func TestAccessLogRedactsCapabilityPaths(t *testing.T) {
 	}
 }
 
+// A capability route whose template ends in '/' (#1313 review R2-N1): mux
+// routes /api/slash/<id>/ to it and redirects an unclean path to that one,
+// slash and all, so both lines are redacted and keep the slash. No
+// production route ends in '/' today; this pins the trailing-slash branch
+// of routedPath and the literal empty segment of the template.
+func TestAccessLogRedactsTrailingSlashCapabilityRoute(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	reached := 0
+	router := mux.NewRouter()
+	router.Handle("/api/slash/{requestId}/", capability(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		reached++
+	}))).Methods("GET")
+	dir := t.TempDir()
+	cfg := &Config{AccessLog: &AccessLogConfig{Enabled: true, Path: filepath.Join(dir, "access.log")}}
+	l, err := startAccessLog(cfg, filepath.Join(dir, "meshcore.db"), router)
+	if err != nil || l == nil {
+		t.Fatalf("startAccessLog = %v, %v", l, err)
+	}
+	defer l.Close()
+	ts := httptest.NewServer(wrapHTTPHandler(srv.cfg, srv.store, router, l))
+
+	id := accessLogCapID
+	cases := []struct {
+		uri, want string
+		status    int
+	}{
+		{"/api/slash/" + id + "/", "/api/slash/REDACTED/", http.StatusOK},
+		{"/api/slash/" + id + "/?x=1", "/api/slash/REDACTED/?x=1", http.StatusOK},
+		// Redirected to /api/slash/<id>/: the clean path keeps the slash.
+		{"/api/slash/./" + id + "/", "/api/slash/REDACTED/", http.StatusMovedPermanently},
+		{"/api/slash//" + id + "/", "/api/slash/REDACTED/", http.StatusMovedPermanently},
+		{"/api/x/../slash/" + id + "/", "/api/slash/REDACTED/", http.StatusMovedPermanently},
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, c := range cases {
+		resp, err := client.Get(ts.URL + c.uri)
+		if err != nil {
+			t.Fatalf("GET %s: %v", c.uri, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.status {
+			t.Errorf("GET %s = %d, want %d", c.uri, resp.StatusCode, c.status)
+		}
+	}
+	ts.Close()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if reached != 2 {
+		t.Errorf("the capability handler ran %d times, want 2: mux does not route the slash path to it", reached)
+	}
+
+	raw, lines := readAccessLogLines(t, cfg.AccessLog.Path)
+	if len(lines) != len(cases) {
+		t.Fatalf("%d lines for %d requests:\n%s", len(lines), len(cases), raw)
+	}
+	for i, c := range cases {
+		if lines[i].URI != c.want || lines[i].Status != c.status {
+			t.Errorf("GET %s logged as %s (%d), want %s (%d)", c.uri, lines[i].URI, lines[i].Status, c.want, c.status)
+		}
+	}
+	if strings.Contains(raw, id) {
+		t.Errorf("the capability id reached the log:\n%s", raw)
+	}
+}
+
 // The routes of the production router whose path has a parameter, each
 // reviewed (#1297, #1313 review F3). The decision rests on what the id IS,
 // not on what the parameter is called: {id} on the admin claim decisions
@@ -292,7 +358,7 @@ func TestCapabilityRoutesAreMarked(t *testing.T) {
 	for _, c := range paths {
 		vars := 0
 		for _, seg := range c.segs {
-			if seg == "" {
+			if seg == capabilityVar {
 				vars++
 			}
 		}

@@ -8,8 +8,11 @@ package main
 // and the access log walks the router for that mark (capabilityPaths), so
 // the router's own table is the one list: a capability route cannot be
 // registered without the log knowing it, as long as it carries the mark.
-// TestCapabilityRoutesAreMarked fails for a route with a capability path
-// parameter (requestId, photoId) that does not.
+// What carries a capability is decided per route, not by parameter name:
+// TestCapabilityRoutesAreMarked checks every route with a path parameter
+// against two reviewed lists, capabilityRoutes (must carry the mark) and
+// publicParamRoutes (must not, with the reason), so a new {…} route fails
+// until someone puts it in one of them.
 //
 // The log replaces every {variable} segment of a marked route's path with
 // REDACTED, in the URI and the Referer alike. It matches the path the way
@@ -39,8 +42,13 @@ type capabilityHandler struct{ http.Handler }
 // a capability, so the access log redacts its variable segments.
 func capability(h http.Handler) http.Handler { return capabilityHandler{h} }
 
+// capabilityVar stands for a {variable} segment in capabilityPath.segs. No
+// literal segment is "{}": mux parses braces as a variable.
+const capabilityVar = "{}"
+
 // capabilityPath is a marked route's path template split at '/': a literal
-// segment, or "" for a {variable} one.
+// segment (the last is "" when the template ends in '/'), or capabilityVar
+// for a {variable} one.
 type capabilityPath struct {
 	segs []string
 	// prefix is the literal start of the template, up to its first
@@ -76,7 +84,7 @@ func capabilityPaths(router *mux.Router) []capabilityPath {
 		}
 		for i, s := range c.segs {
 			if strings.Contains(s, "{") {
-				c.segs[i] = ""
+				c.segs[i] = capabilityVar
 			}
 		}
 		for _, p := range static {
@@ -105,7 +113,7 @@ func (c capabilityPath) match(path string) bool {
 		if n < 0 {
 			n = len(path)
 		}
-		if seg == "" && n == 0 || seg != "" && path[:n] != seg {
+		if seg == capabilityVar && n == 0 || seg != capabilityVar && path[:n] != seg {
 			return false
 		}
 		path = path[n:]
@@ -140,7 +148,7 @@ func redactCapabilityPath(s string, routes []capabilityPath) string {
 				n = len(rest)
 			}
 			b.WriteByte('/')
-			if seg == "" {
+			if seg == capabilityVar {
 				b.WriteString(accessLogRedacted)
 			} else {
 				b.WriteString(seg)
@@ -156,9 +164,10 @@ func redactCapabilityPath(s string, routes []capabilityPath) string {
 // routedPath returns the path mux routes when p is a request's path: the
 // percent-decoded one (URL.Path; the router does not UseEncodedPath), and
 // cleaned as mux's cleanPath does (mux redirects an unclean path to that
-// one, and the redirect's line would carry the id). p itself, without
-// allocating, when it needs neither, which is every ordinary request; p as
-// is when it does not decode (net/http answers 400 to such a request).
+// one, and the redirect's line would carry the id; a trailing '/' stays).
+// p itself, without allocating, when it needs neither, which is every
+// ordinary request; p as is when it does not decode (net/http answers 400
+// to such a request).
 func routedPath(p string) string {
 	if strings.IndexByte(p, '%') >= 0 {
 		d, err := url.PathUnescape(p)
@@ -171,13 +180,10 @@ func routedPath(p string) string {
 		return p
 	}
 	c := path.Clean(p)
-	if p[len(p)-1] != '/' || c == "/" {
-		return c
+	if p[len(p)-1] == '/' && c != "/" {
+		c += "/"
 	}
-	if c == p[:len(p)-1] {
-		return p
-	}
-	return c + "/"
+	return c
 }
 
 // isCleanPath reports whether cleanPath leaves p, a path that starts with
