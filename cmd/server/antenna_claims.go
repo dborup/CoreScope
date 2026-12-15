@@ -107,9 +107,10 @@ type NodeStationResponse struct {
 	ApprovedAt *int64                       `json:"approvedAt,omitempty"`
 	Stale      bool                         `json:"stale,omitempty"`
 	Photos     []antennaclaim.StationPhoto  `json:"photos,omitempty"`
-	// CoverPhotoID (#1146) is the id of the newest approved photo of
-	// Photos (shownPhotos): the one the Map popup shows. Absent with no
-	// photos. The list keeps its approval order.
+	// CoverPhotoID (#1146) is the id of the node's primary photo (#1304
+	// M1: Photos[0], marked primary; shownPhotos): the one the Map popup
+	// and the share card show. Absent with no photos. Photos is in the
+	// owner's order.
 	CoverPhotoID string `json:"coverPhotoId,omitempty"`
 }
 

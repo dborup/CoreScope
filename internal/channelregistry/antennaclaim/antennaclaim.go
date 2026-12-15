@@ -264,6 +264,9 @@ type Command struct {
 	// upload window.
 	AccountID  string `json:"accountId,omitempty"`
 	AccountGen int64  `json:"accountGen,omitempty"`
+	// PrimaryOnApprove (#1304 M1, OpPhotoSubmit only): approving this
+	// photo makes it the node's primary photo (first in the order).
+	PrimaryOnApprove bool `json:"primaryOnApprove,omitempty"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -387,6 +390,9 @@ func (c Command) Validate() error {
 	}
 	if (c.AccountID != "" || c.AccountGen != 0) &&
 		(c.Op != OpPhotoSubmit || len(c.AccountID) != ownerAccountIDLen || !validID(c.AccountID) || c.AccountGen < 1) {
+		return ErrInvalidCommand
+	}
+	if c.PrimaryOnApprove && c.Op != OpPhotoSubmit {
 		return ErrInvalidCommand
 	}
 	switch c.Op {

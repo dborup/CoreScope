@@ -110,7 +110,7 @@ type AdminClaimPhotoListResponse struct {
 // ownerPhotos are a node's approved photos and where their claim was proven.
 type ownerPhotos struct {
 	lat, lon float64
-	list     []antennaclaim.StationPhoto // ≤ MaxPhotoMaxApprovedPerNode, approval order
+	list     []antennaclaim.StationPhoto // ≤ MaxPhotoMaxApprovedPerNode, the owner's order (#1304), first = primary
 }
 
 // photoService is the station photo part of antennaClaimService.
@@ -150,13 +150,16 @@ func (c *antennaClaimService) approvedPhotos(ctx context.Context) map[string]own
 }
 
 // readApprovedPhotos is one indexed SELECT of the approved photos of claims
-// whose details are approved and in force, with their proof position.
+// whose details are approved and in force, with their proof position. Each
+// node's list is in the owner's order (#1304 M1, antennaclaim.PhotoOrderSQL,
+// the order the ingestor's eviction uses), and its first entry is marked
+// Primary.
 func (c *antennaClaimService) readApprovedPhotos(ctx context.Context) (map[string]ownerPhotos, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT p.pubkey, p.photo_id, p.width, p.height, p.reviewed_at, c.proof_lat, c.proof_lon
 		FROM node_claim_photos p JOIN node_antenna_claims c ON c.request_id = p.request_id
 		WHERE p.status = 'approved' AND c.status = 'approved' AND c.details_op = 'set' AND c.details_in_force = 1
 		  AND c.proof_lat IS NOT NULL AND c.proof_lon IS NOT NULL
-		ORDER BY p.reviewed_at, p.photo_id LIMIT ?`, maxOwnerHeights*antennaclaim.MaxPhotoMaxApprovedPerNode)
+		ORDER BY `+antennaclaim.PhotoOrderSQL("p")+` LIMIT ?`, maxOwnerHeights*antennaclaim.MaxPhotoMaxApprovedPerNode)
 	if isMissingPhotoTable(err) {
 		return map[string]ownerPhotos{}, nil
 	}
@@ -177,6 +180,7 @@ func (c *antennaClaimService) readApprovedPhotos(ctx context.Context) (map[strin
 		pk = strings.ToLower(pk)
 		set := out[pk]
 		set.lat, set.lon = lat, lon
+		ph.Primary = len(set.list) == 0
 		set.list = append(set.list, ph)
 		out[pk] = set
 	}
@@ -218,16 +222,18 @@ func (c *antennaClaimService) shownStation(ctx context.Context, pubkey string, p
 
 // shownPhotoSet is what shownPhotos answers.
 type shownPhotoSet struct {
-	list  []antennaclaim.StationPhoto // what /station lists, approval order
-	cover *antennaclaim.StationPhoto  // the newest of list; nil when list is empty
+	list  []antennaclaim.StationPhoto // what /station lists, the owner's order
+	cover *antennaclaim.StationPhoto  // the primary, list[0]; nil when list is empty
 }
 
 // shownPhotos (#1146 D3) is the one place that says which photos of node
 // pubkey standing at pt are shown: the approved photos /station lists
 // (details on, approved and not stale, then nodePhotos), and its cover
-// photo, the newest approved of them (owner decision 4). The Map popup and
-// the share card both show the cover, so they cannot disagree. The caller
-// has already refused hidden, unknown and unpositioned nodes.
+// photo, the node's primary photo (#1304 M1: the first in the owner's
+// order; it replaced #1146's "newest approved", which the migration made
+// the primary). The Map popup and the share card both show the cover, so
+// they cannot disagree. The caller has already refused hidden, unknown and
+// unpositioned nodes.
 func (c *antennaClaimService) shownPhotos(ctx context.Context, pubkey string, pt dhm.LatLon) shownPhotoSet {
 	if _, _, ok := c.shownStation(ctx, pubkey, pt); !ok {
 		return shownPhotoSet{}
@@ -236,20 +242,13 @@ func (c *antennaClaimService) shownPhotos(ctx context.Context, pubkey string, pt
 	return shownPhotoSet{list: list, cover: coverPhoto(list)}
 }
 
-// coverPhoto is the newest approved photo of list, by ApprovedAt; of equal
-// times the later in the list (the snapshot orders ties by photo id). Nil
-// for an empty list.
+// coverPhoto is the primary photo of list: its first entry, as the
+// snapshot orders it (#1304 M1). Nil for an empty list.
 func coverPhoto(list []antennaclaim.StationPhoto) *antennaclaim.StationPhoto {
-	best := -1
-	for i := range list {
-		if best < 0 || list[i].ApprovedAt >= list[best].ApprovedAt {
-			best = i
-		}
-	}
-	if best < 0 {
+	if len(list) == 0 {
 		return nil
 	}
-	p := list[best]
+	p := list[0]
 	return &p
 }
 
@@ -609,7 +608,8 @@ func (s *Server) handleStationPhotoStatus(w http.ResponseWriter, r *http.Request
 	case res.Status == antennaclaim.RequestError:
 		writeJSON(w, StationPhotoStatusResponse{Status: res.Status, Error: res.Error})
 	default:
-		// Accepted once, gone now (rejected or replaced): never say which.
+		// Accepted once, gone now (rejected, or removed: an approved photo at the
+		// cap, an expired pending one, or with its claim): never say which.
 		writeError(w, http.StatusNotFound, "Not found")
 	}
 }

@@ -137,7 +137,9 @@ test('4. photo: shipped UI, the photo follows Save through the link, replace rul
   assert.ok(!/arrive with the next release|in advance/i.test(s), '§4 still says the photo UI is not shipped');
   assert.ok(!/does not offer the photo part|Saving through your link \(step 3\)/.test(s), 'the stale known gap is still in §4');
   assert.ok(/After \*\*Save\*\* with \*\*Set the details\*\* \(step 3\), \*\*Photos of the installation\*\* appears under \*\*Saved\.\*\*/.test(s), 'no photo-after-Save line');
-  assert.ok(/replaces the photo still waiting for review on this node, also one a co-owner sent/.test(s), 'F9 wording missing');
+  // #1304 M1: several photos wait for review at once; nothing is replaced.
+  assert.ok(/never replaces a photo still waiting for review\. A node can have up to five waiting at once, also counting those a co-owner sent/.test(s), 'F9 wording (#1304) missing');
+  assert.ok(!/replaces the photo still waiting for review/.test(s), 'the pre-#1304 replace rule is still in the guide');
   assert.ok(/shows only when the node has photos, and is ticked by default/.test(s), 'F10 wording missing');
 });
 
@@ -171,7 +173,7 @@ test('the checklist: wording fixes (F1, F12, F14)', () => {
 test('4. photo: requirements, downscale, metadata stripped, admin approval, limits', () => {
   const s = section(guide, '4. Add a station photo');
   has(s, ['JPEG', 'PNG', '8 MB', '16 megapixels', '2048 px', '1600 px', /location/i, /camera/i,
-    /administrator/i, /checklist/i, 'three', '7 days', '**Photos of the installation**', '**Choose photo**', '**Upload photo**',
+    /administrator/i, /checklist/i, 'eight', 'five', '**primary photo**', '7 days', '**Photos of the installation**', '**Choose photo**', '**Upload photo**',
     /faces/i, /number plates/i, '**Keep the photos shown on this node’s page**',
     /location \(GPS\) and camera data are removed before anything is sent/, /without any camera data \(no location/,
     /administrator looks at every photo before it is shown/, /never happens automatically/]);
