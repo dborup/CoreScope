@@ -214,7 +214,8 @@ async function main() {
     });
 
     async function newPage(o) {
-      const ctx = await browser.newContext({ viewport: o.vp, hasTouch: !!o.phone, isMobile: !!o.phone });
+      // en-GB: the app's date format (Account.dateText) is then DAY_TEXT.
+      const ctx = await browser.newContext({ viewport: o.vp, hasTouch: !!o.phone, isMobile: !!o.phone, locale: 'en-GB' });
       await ctx.addInitScript((t) => {
         try {
           if (!sessionStorage.getItem('e2e-init')) {
@@ -368,15 +369,54 @@ async function main() {
             const e = document.querySelector(d);
             const imgs = [...e.querySelectorAll('[data-testid="ac-photos"] img')];
             const b = e.getBoundingClientRect();
-            return { modal: e.matches(':modal'), imgs: imgs.map((i) => i.getAttribute('src')), r: b.right, x: b.x };
+            return { modal: e.matches(':modal'), imgs: imgs.map((i) => i.getAttribute('src')), r: b.right, x: b.x,
+              caption: (e.querySelector('.ac-photo-caption') || {}).textContent };
           }, dlg);
           assert.ok(g.modal, 'not a modal dialog');
+          // One date format in the card's footer and the gallery's caption
+          // (review PR#1333 F7).
+          assert.strictEqual(g.caption, 'Confirmed by the owner, ' + DAY_TEXT);
           assert.deepStrictEqual(g.imgs, ['/api/nodes/' + REP.ver.pk + '/photo/' + PHOTO.id + '.jpg?size=thumb']);
           assert.ok(g.x >= 0 && g.r <= combo.vp.width + 0.5, 'the dialog leaves the screen ' + JSON.stringify(g));
           assert.ok(Math.abs((g.x + g.r) / 2 - combo.vp.width / 2) < 2, 'the dialog is not centred ' + JSON.stringify(g));
           await p.shot('gallery', true);
           await p.page.keyboard.press('Escape');
           await p.page.waitForSelector(dlg + ':not([open])', { state: 'attached' });
+          const back = await p.page.evaluate((t) => document.activeElement === document.querySelector(t), thumb);
+          assert.ok(back, 'the focus did not return to the thumbnail');
+        } finally { await p.ctx.close(); }
+      });
+    }
+
+    // Review PR#1333 F1: a theme-refresh rebuilds the node page and adopt()
+    // moves the section's content, the open gallery included, into the new
+    // section. The gallery must stay modal there: Esc closes it (and only
+    // it), and the focus returns to the thumbnail.
+    for (const combo of [COMBOS[0], COMBOS[3]]) {
+      await step(combo.label + ': a theme-refresh with the gallery open keeps it modal; Esc still closes it', async () => {
+        const p = await newPage(combo);
+        try {
+          await openNode(p, REP.ver);
+          const thumb = SECTION + ' [data-testid="station-card-thumb"]';
+          const dlg = SECTION + ' [data-testid="station-card-gallery"]';
+          await p.page.waitForFunction((s) => { const i = document.querySelector(s + ' img'); return i && i.complete && i.naturalWidth > 0; }, thumb);
+          await p.tap(thumb);
+          await p.page.waitForSelector(dlg + '[open]');
+          await p.page.evaluate(() => {
+            document.getElementById('node-antenna').__before = true;
+            window.dispatchEvent(new CustomEvent('theme-refresh'));
+          });
+          // The new section has the gallery: adopt() has run.
+          await p.page.waitForFunction((d) => {
+            const s = document.getElementById('node-antenna');
+            return s && !s.__before && !!document.querySelector(d);
+          }, dlg);
+          const hash = await p.page.evaluate(() => location.hash);
+          const st = await p.page.evaluate((d) => { const e = document.querySelector(d); return { open: e.open, modal: e.matches(':modal') }; }, dlg);
+          assert.deepStrictEqual(st, { open: true, modal: true }, 'the gallery after a theme-refresh: ' + JSON.stringify(st));
+          await p.page.keyboard.press('Escape');
+          await p.page.waitForSelector(dlg + ':not([open])', { state: 'attached', timeout: 3000 });
+          assert.strictEqual(await p.page.evaluate(() => location.hash), hash, 'Esc left the node page');
           const back = await p.page.evaluate((t) => document.activeElement === document.querySelector(t), thumb);
           assert.ok(back, 'the focus did not return to the thumbnail');
         } finally { await p.ctx.close(); }

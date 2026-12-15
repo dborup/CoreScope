@@ -10,7 +10,9 @@
  * and self-reported footers, a hostile public contact or model name ending
  * up as text only, the viewer line for each viewer, which claim form a
  * viewer gets, the hidden-identity rule (#1023/#743 404s), and
- * OwnerBadge.badgeEl / iconId. */
+ * OwnerBadge.badgeEl / iconId; the footer and the gallery caption in the
+ * app's one date format (Account.dateText), and the gallery's focus when a
+ * theme-refresh's move reopens it (review PR#1333 F1, F7). */
 'use strict';
 
 const assert = require('assert');
@@ -19,7 +21,7 @@ const path = require('path');
 const vm = require('vm');
 
 const PUB = path.join(__dirname, 'public');
-const FILES = ['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-photos.js', 'antenna-claims.js', 'owner-badge.js', 'station-card.js']
+const FILES = ['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-photos.js', 'antenna-claims.js', 'owner-badge.js', 'station-card.js', 'account.js']
   .map((f) => path.join(PUB, f));
 const HW_ENTRIES = JSON.parse(fs.readFileSync(path.join(__dirname, 'internal', 'channelregistry', 'hardware', 'catalogue.json'), 'utf8')).entries;
 
@@ -117,9 +119,11 @@ const VERIFIED = { public_key: PK, role: 'repeater', ownerTier: 'verified', owne
 const SELF = { public_key: PK, role: 'repeater', ownerTier: 'self_reported' };
 const NONE = { public_key: PK, role: 'repeater' };
 const st = (details, extra) => Object.assign({ details, approvedAt: APPROVED_AT, stale: false, photos: [] }, extra || {});
+// The app's one date format (account.js), in this process's locale.
+const DAY = W.Account.dateText(APPROVED_AT);
 
 function deps() {
-  return { stationView: AC.stationView, coverPhoto: SP.popupPhoto, tier: OB.tier, caveat: OB.tooltip };
+  return { stationView: AC.stationView, coverPhoto: SP.popupPhoto, tier: OB.tier, caveat: OB.tooltip, dateText: W.Account.dateText };
 }
 const model = (station, antenna, node, entries) => SC.cardModel(station, antenna, entries === undefined ? HW_ENTRIES : entries, node || VERIFIED, deps());
 const rowsOf = (m) => m.rows.map((r) => [r.key, r.value]);
@@ -200,8 +204,8 @@ test('the cover thumbnail: the coverPhotoId when it is one of the photos; an unk
 
 test('the verified footer: given by the owner, confirmed on the day', () => {
   const f = model(st(FULL), null, VERIFIED).footer;
-  eq(f, { tier: 'verified', approvedAt: APPROVED_AT, text: 'Given by the node owner · confirmed 13 Dec 2026', caveat: '' });
-  eq(model(st(FULL), null, NONE).footer, { tier: '', approvedAt: APPROVED_AT, text: 'Given by the node owner · confirmed 13 Dec 2026', caveat: '' });
+  eq(f, { tier: 'verified', approvedAt: APPROVED_AT, text: 'Given by the node owner · confirmed ' + DAY, caveat: '' });
+  eq(model(st(FULL), null, NONE).footer, { tier: '', approvedAt: APPROVED_AT, text: 'Given by the node owner · confirmed ' + DAY, caveat: '' });
   eq(model(st(FULL, { approvedAt: null }), null, NONE).footer.text, 'Given by the node owner');
   eq(model(st(FULL), null, Object.assign({}, VERIFIED, { ownerTier: 'admin' })).footer.tier, '', 'an unknown tier is no tier');
 });
@@ -214,10 +218,20 @@ test('the self-reported footer: "Self-reported by the owner" with the caveat', (
   assert.ok(/has not checked this itself/.test(f.caveat), f.caveat);
 });
 
-test('fmtDay: "13 Dec 2026", nothing for no date', () => {
-  assert.strictEqual(SC.fmtDay(APPROVED_AT), '13 Dec 2026');
-  assert.strictEqual(SC.fmtDay(Date.UTC(2026, 0, 2, 12)), '2 Jan 2026');
-  for (const bad of [null, undefined, 0, NaN, 'x']) assert.strictEqual(SC.fmtDay(bad), '', String(bad));
+test('the footer and the gallery caption share the app\'s one date format (Account.dateText; review PR#1333 F7)', () => {
+  assert.ok(/13/.test(DAY) && /Dec/.test(DAY) && /2026/.test(DAY) && !/\d+\/\d+/.test(DAY), 'not the day, month name and year: ' + DAY);
+  assert.strictEqual(SC.fmtDay, undefined, 'the card has its own date formatter again');
+  const m = model(st({ antennaType: 'omni' }, { photos: [PHOTO], coverPhotoId: PHOTO_ID }), null);
+  const host = render(m);
+  assert.ok(byTestId(host, 'station-card-footer')[0].textContent.startsWith('Given by the node owner · confirmed ' + DAY));
+  byTestId(host, 'station-card-thumb')[0].fire('click');
+  const cap = find(byTestId(host, 'station-card-gallery')[0], (n) => /ac-photo-caption/.test(n.className || ''))[0];
+  assert.strictEqual(cap.textContent, 'Confirmed by the owner, ' + DAY);
+  const noDate = model(st(FULL, { approvedAt: null }), null, NONE, undefined);
+  assert.strictEqual(noDate.footer.text, 'Given by the node owner', 'no date, no "confirmed"');
+  for (const src of ['station-card.js', 'station-photos.js']) {
+    assert.ok(!/toLocaleDateString|MONTHS/.test(fs.readFileSync(path.join(PUB, src), 'utf8')), src + ' has its own date formatter');
+  }
 });
 
 test('the viewer line: sign in when signed out, link when signed in, nothing for the owner or an unowned node', () => {
@@ -285,7 +299,7 @@ test('renderCard: a hostile public contact and model name stay text', () => {
 test('renderCard: the footer with the verified badge, or the self badge and caveat', () => {
   const v = byTestId(render(model(st(FULL), null, VERIFIED), VERIFIED), 'station-card')[0];
   const vf = byTestId(v, 'station-card-footer')[0];
-  assert.ok(vf.textContent.startsWith('Given by the node owner · confirmed 13 Dec 2026'), vf.textContent);
+  assert.ok(vf.textContent.startsWith('Given by the node owner · confirmed ' + DAY), vf.textContent);
   const vb = byTestId(vf, 'station-card-badge')[0];
   assert.ok(vb && vb.classList.contains('owner-badge-verified') && vb.textContent === 'Verified owner');
   assert.strictEqual(byTestId(v, 'station-card-caveat').length, 0);
@@ -334,6 +348,22 @@ test('renderCard: Esc in the gallery closes the dialog only, never the node page
   let other = false;
   dlg.fire('keydown', { key: 'Enter', stopPropagation() { other = true; } });
   assert.ok(!other, 'another key is left alone');
+});
+
+test('renderCard: a close that the theme-refresh move reopens at once keeps the focus in the gallery (review PR#1333 F1)', () => {
+  const m = model(st({ antennaType: 'omni' }, { photos: [PHOTO], coverPhotoId: PHOTO_ID }), null);
+  const host = render(m);
+  const thumb = byTestId(host, 'station-card-thumb')[0];
+  let focused = 0;
+  thumb.focus = () => { focused++; };
+  thumb.fire('click');
+  const dlg = byTestId(host, 'station-card-gallery')[0];
+  // adopt() closes and reopens it; the close event is queued and arrives
+  // with the dialog open again.
+  dlg.fire('close');
+  assert.strictEqual(focused, 0, 'the focus left the reopened gallery for the thumbnail');
+  dlg.close();
+  assert.strictEqual(focused, 1, 'a real close does not return the focus to the thumbnail');
 });
 
 test('renderCard: a malformed cover gives no thumbnail', () => {

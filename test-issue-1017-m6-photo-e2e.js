@@ -352,7 +352,8 @@ async function main() {
       assert(a.href === '/api/nodes/' + PK + '/photo/' + first.id + '.jpg', 'href ' + a.href);
       assert(Math.max(a.nat[0], a.nat[1]) <= 480, 'the thumbnail is ' + a.nat);
       await nodePage.waitForTimeout(500);
-      assert(new Set(seen).size === 1 && seen.every(u => /size=thumb$/.test(u)), 'photo requests on the node page: ' + JSON.stringify(seen));
+      // The gallery's thumbnail is the cover's URL: no second request.
+      assert(seen.length === 1 && /size=thumb$/.test(seen[0]), 'photo requests on the node page: ' + JSON.stringify(seen));
       await borderIsTheme(nodePage, thumb);
       await shot(nodePage, 'node-1280-light');
       await nodePage.keyboard.press('Escape');

@@ -24,8 +24,10 @@
  *      does not scroll sideways;
  *   7. the admin Photos view: Approve stays off for a photo whose claim is
  *      not approved yet, saying why; an image that does not load says so;
- *   8. a Save before /station answers, or when it fails, still sends
- *      photo:"keep" (review PR#1102 F6);
+ *   8. with /station held there is no form and no Save (#1306: the section
+ *      waits for the answer); after it, or after a held answer that fails
+ *      (no Keep box then), a Save still sends photo:"keep" (review PR#1102
+ *      F6, PR#1333 F4);
  *   9. admin Photos at 375x560: the last row scrolls clear of the bottom
  *      nav and a real tap reaches its Remove (review PR#1102 F5); a claim
  *      row's disabled Approve keeps its look (#898 PR#908 F7, PR#1102 F2);
@@ -326,8 +328,14 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     await page.locator(PHOTOS).evaluate(e => e.scrollIntoView({ block: 'center' }));
     await page.waitForFunction((s) => Array.from(document.querySelectorAll(s + ' img')).every(i => i.complete && i.naturalWidth > 0), PHOTOS);
     await page.waitForLoadState('networkidle').catch(() => {});
-    assert(rec.photoReqs.every(u => /\?size=thumb$/.test(u)), 'a full image was asked: ' + JSON.stringify(rec.photoReqs));
-    assert(new Set(rec.photoReqs).size === 3, 'not one thumbnail per photo: ' + JSON.stringify(rec.photoReqs));
+    // Exactly the cover, then one request per gallery thumbnail. A routed
+    // context runs without the browser cache (Playwright turns it off), so
+    // the gallery asks photo 3 again here; with the real server's immutable
+    // cache that is the cover's one request (test-issue-1017-m6-photo-e2e.js
+    // counts it).
+    const want = [3, 1, 2, 3].map((i) => BASE + '/api/nodes/' + PK + '/photo/' + photo(i).id + '.jpg?size=thumb');
+    assert(rec.photoReqs.length === 4 && rec.photoReqs[0] === want[0] &&
+      JSON.stringify(rec.photoReqs.slice(1).sort()) === JSON.stringify(want.slice(1).sort()), JSON.stringify(rec.photoReqs));
     const caption = await page.textContent(PHOTOS);
     assert(/confirmed by the owner/i.test(caption), 'caption: ' + caption);
     await ctx.close();
@@ -375,7 +383,7 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
   });
 
   // ── 8. Keep while /station is unknown ─────────────────────────────────
-  await step('a Save before /station answers, or when it fails, keeps the photos', async () => {
+  await step('/station held: no form and no Save before the answer; after it, or after a held answer that fails, a Save keeps the photos', async () => {
     let release;
     const gate = new Promise((res) => { release = res; });
     const station = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 11, 1), photos: [photo(1)] };
@@ -396,14 +404,28 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
       await slow.page.waitForSelector('[data-testid="ac-code"]');
       assert(slow.rec.posts.length === 1 && slow.rec.posts[0].photo === 'keep', JSON.stringify(slow.rec.posts));
     } finally { release(); await slow.ctx.close(); }
-    const failing = await newCtx({ station: { error: 'boom' }, stationStatus: 500, claimStatus: () => 'pending' });
-    await openNode(failing.page, PK);
-    await failing.page.check('[data-testid="ac-details-set"]');
-    await failing.page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
-    await failing.page.click('[data-testid="ac-submit"]');
-    await failing.page.waitForSelector('[data-testid="ac-code"]');
-    assert(failing.rec.posts.length === 1 && failing.rec.posts[0].photo === 'keep', JSON.stringify(failing.rec.posts));
-    await failing.ctx.close();
+    // Review PR#1333 F4: the anonymous form's guards for an unknown photo
+    // count (PR#1102 F6) are reached with /station held and then failing:
+    // the section waits for the answer, and the form that opens after it
+    // offers no Keep box (the count is unknown) and sends photo "keep".
+    let releaseFail;
+    const failGate = new Promise((res) => { releaseFail = res; });
+    const failing = await newCtx({ station: { error: 'boom' }, stationStatus: 500, stationGate: failGate, claimStatus: () => 'pending' });
+    try {
+      await failing.page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await failing.page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
+      await failing.page.waitForTimeout(1000);
+      assert(await failing.page.locator(SECTION + ':visible').count() === 0, 'the section shows before /station answered');
+      assert(await failing.page.locator('[data-testid="ac-submit"]').count() === 0, 'a Save button before /station answered');
+      releaseFail();
+      await openNode(failing.page, PK);
+      await failing.page.check('[data-testid="ac-details-set"]');
+      await failing.page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
+      assert(await failing.page.locator(KEEP + ':visible').count() === 0, 'keep offered while the photo count is unknown');
+      await failing.page.click('[data-testid="ac-submit"]');
+      await failing.page.waitForSelector('[data-testid="ac-code"]');
+      assert(failing.rec.posts.length === 1 && failing.rec.posts[0].photo === 'keep', JSON.stringify(failing.rec.posts));
+    } finally { releaseFail(); await failing.ctx.close(); }
   });
 
   // ── 9. Admin on a phone ─────────────────────────────────────────────────

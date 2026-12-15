@@ -16,8 +16,10 @@
  *   2. node page: the site's current height and its source (owner,
  *      operator, estimate, default with a pending estimate) above the
  *      claim, with the profile's badge, and a note where the viewer's own
- *      settings can change it (review PR#893 F7); the owner badge is drawn in --owner-badge, which is
- *      --success in light and dark until the customizer sets ownerBadge;
+ *      settings can change it (review PR#893 F7); the owner badge's CSS rule
+ *      (.tp-hbadge-owner, checked on a probe since #1306) is --owner-badge,
+ *      which is --success in light and dark until the customizer sets
+ *      ownerBadge;
  *      without an answer (the real server's 503) there is no line;
  *   3. operator settings reach the page: the status polling follows
  *      pollInitialMs/pollBackoff/pollMaxAttempts and stops with "Check
@@ -190,8 +192,11 @@ function profileFor(q) {
     await page.waitForSelector(OWNER_ROW, { timeout: 10000 });
     return page.textContent(OWNER_ROW + ' dd');
   }
-  // ownerBadgeProbe: the path profile's owner height badge (.tp-hbadge-owner)
-  // drawn on this page, its border colour and the theme variables behind it.
+  // ownerBadgeProbe: a detached probe of the path profile's owner height
+  // badge class (.tp-hbadge-owner), its border colour and the theme
+  // variables behind it. Since #1306 the node page draws no owner badge of
+  // its own (the owner height is in the station card), so this checks the
+  // CSS rule, not a rendered badge (review PR#1333 F5).
   const ownerBadgeProbe = (page) => page.evaluate(() => {
     const b = document.createElement('span');
     b.className = 'tp-hbadge tp-hbadge-owner';
@@ -231,7 +236,7 @@ function profileFor(q) {
 
   // ── 2. The current height on the node page ──────────────────────────────
   for (const theme of ['light', 'dark']) {
-    await step(theme + ': the owner height is in the station card (#1306), not on the line; the owner badge is --owner-badge (= --success)', async () => {
+    await step(theme + ': the owner height is in the station card (#1306), not on the line; the .tp-hbadge-owner rule (a probe) is --owner-badge (= --success)', async () => {
       const { ctx, page, errors } = await newCtx({ theme });
       await openNode(page, PK);
       const row = await ownerRow(page);
@@ -268,7 +273,7 @@ function profileFor(q) {
     await ctx.close();
   });
 
-  await step('a customizer ownerBadge colour reaches the badge', async () => {
+  await step('a customizer ownerBadge colour reaches the .tp-hbadge-owner rule (a detached probe; no owner badge is drawn on the node page)', async () => {
     const { ctx, page } = await newCtx({ overrides: { theme: { ownerBadge: '#123456' } } });
     await openNode(page, PK);
     await ownerRow(page);
