@@ -8,7 +8,9 @@
  *     string inputs cast at the boundary;
  *   hintShown(obs) -> only role_hint "exitnode" with no role and no
  *     role_source (precedence: device > rule > hint);
- *   tooltipText / badge / section -> fixed text, textContent only.
+ *   tooltipText / badge / precedenceText / section -> fixed text,
+ *     textContent only; a rule or device exit gets its measured exit
+ *     traffic under the precedence line.
  * Plus the wiring: index.html, .eslintrc.json, roles.js, customize-v2.js,
  * style.css (light + dark).
  */
@@ -214,13 +216,61 @@ test('rows: value, threshold and pass/fail/off per condition, then the context r
   assert.strictEqual(gap.value, '—');
 });
 
-test('summaryText: flagged, not flagged with the count, and suppressed by precedence', () => {
+test('summaryText: flagged, not flagged with the count; a defined exit gets the checks against the thresholds', () => {
   const cfg = H.resolveConfig(SERVER, null);
   assert.strictEqual(H.summaryText(FLAGGED, cfg), 'Behaves like an exit node: every enabled check passes.');
   assert.strictEqual(H.summaryText(Object.assign({}, FLAGGED, { sessionReqPerDay: 135.6, activeHours: 2 }), cfg), 'Not flagged: 2 of 3 enabled checks fail.');
-  assert.match(H.summaryText(Object.assign({}, FLAGGED, { suppressedBy: 'rule' }), cfg), /no hint is shown: a firmware rule gives it the Exit node role/);
-  assert.match(H.summaryText(Object.assign({}, FLAGGED, { suppressedBy: 'device' }), cfg), /no hint is shown: the device reports its own role/);
+  assert.strictEqual(H.summaryText(Object.assign({}, FLAGGED, { suppressedBy: 'rule' }), cfg), "Against the hint's thresholds, every enabled check passes.");
+  assert.strictEqual(H.summaryText(Object.assign({}, FLAGGED, { suppressedBy: 'device', sessionReqPerDay: 135.6, activeHours: 2 }), cfg), "Against the hint's thresholds, 2 of 3 enabled checks fail.");
   assert.strictEqual(H.summaryText(Object.assign({}, FLAGGED, { suppressedBy: 'toString' }), cfg), 'Behaves like an exit node: every enabled check passes.');
+});
+
+// The owner request on #1282 (2026-12-15): show the measured traffic for
+// the defined exits too, under the precedence line. M1a sends their basis
+// with role_hint null and suppressedBy "rule" or "device".
+test('precedenceText: who defined the role, whether or not the checks pass; nothing without suppressedBy', () => {
+  const tail = ', which comes before the hint: no hint badge is shown.';
+  assert.strictEqual(H.precedenceText(Object.assign({}, FLAGGED, { suppressedBy: 'rule', flagged: false }), 'exitnode'), 'Defined as an exit node by a firmware rule' + tail);
+  assert.strictEqual(H.precedenceText(Object.assign({}, FLAGGED, { suppressedBy: 'device' }), 'exitnode'), 'Defined as an exit node by the device itself' + tail);
+  assert.strictEqual(H.precedenceText(Object.assign({}, FLAGGED, { suppressedBy: 'device' }), null), 'The device reports its own role' + tail, 'Q2: a withdrawn device role');
+  assert.strictEqual(H.precedenceText(FLAGGED, null), '');
+  assert.strictEqual(H.precedenceText(Object.assign({}, FLAGGED, { suppressedBy: 'toString' }), null), '');
+  assert.strictEqual(H.precedenceText(null, null), '');
+});
+
+const RULE_EXIT = Object.assign({}, FLAGGED, {
+  sessionReqPerDay: 135.6, flagged: false, suppressedBy: 'rule',
+  checks: { loginsHeardByOthers: true, sessionReqPerDay: false, activeHours: true, anonReqPerDay: null, medianAnonGapSec: null },
+});
+
+test('section: a rule exit below the threshold shows its measured exit traffic under the precedence line', () => {
+  const s = H.section({ id: 'r', role: 'exitnode', role_source: 'rule', role_hint: null, role_hint_basis: RULE_EXIT }, H.resolveConfig(SERVER, null), doc);
+  assert.ok(s, 'a section, not nothing');
+  assert.strictEqual(all(s, e => e.tagName === 'H4')[0].textContent, 'Measured exit traffic');
+  assert.strictEqual(all(s, e => e.tagName === 'H4')[0].id, 'obsExitHintHeading', 'the same ?section=exit-hint target');
+  const prec = all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-precedence');
+  assert.strictEqual(prec.length, 1, 'one precedence line');
+  assert.match(prec[0].textContent, /^Defined as an exit node by a firmware rule/);
+  assert.strictEqual(all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-summary')[0].textContent, "Against the hint's thresholds, 1 of 3 enabled checks fail.");
+  assert.strictEqual(all(s, e => e.tagName === 'CAPTION')[0].textContent, "Measured exit traffic: each measurement against the hint's threshold");
+  const by = {};
+  all(s, e => e.getAttribute('data-hint-row') != null).forEach(tr => { by[tr.getAttribute('data-hint-row')] = tr.children.map(c => c.textContent); });
+  assert.deepStrictEqual(by.loginsHeardByOthers, ['Logins heard by other observers', '1,783', '≥ 1', 'Pass']);
+  assert.deepStrictEqual(by.sessionReqPerDay, ['Session requests a day', '135.6', '≥ 160', 'Fail']);
+  assert.deepStrictEqual(by.activeHours, ['Hours of the day with session requests', '24 of 24', '≥ 20', 'Pass']);
+  assert.deepStrictEqual(by.sessionDestinations, ['Session destinations', '12', '', '']);
+  assert.deepStrictEqual(by.daysPresent, ['Days present', '4.0', '', '']);
+});
+
+test('section: a device exit says the device defined it; a hint observer gets no precedence line', () => {
+  const cfg = H.resolveConfig(SERVER, null);
+  let s = H.section({ id: 'd', role: 'exitnode', role_source: 'device', role_hint: null, role_hint_basis: Object.assign({}, FLAGGED, { suppressedBy: 'device' }) }, cfg, doc);
+  assert.match(all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-precedence')[0].textContent, /^Defined as an exit node by the device itself/);
+  assert.strictEqual(all(s, e => e.tagName === 'H4')[0].textContent, 'Measured exit traffic');
+  s = H.section({ id: 'a', role_hint: 'exitnode', role_hint_basis: FLAGGED }, cfg, doc);
+  assert.strictEqual(all(s, e => e.tagName === 'H4')[0].textContent, 'Exit-node hint');
+  assert.strictEqual(all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-precedence').length, 0);
+  assert.strictEqual(all(s, e => e.tagName === 'CAPTION')[0].textContent, 'Exit-node hint: each measurement against its threshold');
 });
 
 test('section: the table with text marks (no emoji), the deep-link heading id', () => {

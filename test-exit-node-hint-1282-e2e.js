@@ -7,13 +7,16 @@
  * The fixture has no qualifying traffic and the server side is M1a's, so
  * /api/observers and /api/observers/{id} are intercepted with page.route:
  * the real response plus role_hint / role_hint_basis in the M1a shape.
- *   PLAIN      flagged, role_hint "exitnode"                  -> hint badge
- *   DEVICE     flagged, but role_hint forced to "exitnode"     -> Exit node only
- *   RULE       the same                                         -> Exit node only
+ *   PLAIN      flagged, role_hint "exitnode"                    -> hint badge
+ *   DEVICE     M1a's shape for a device exit: role_hint null, a
+ *              flagged basis with suppressedBy "device"          -> Exit node only
+ *   RULE       M1a's shape for a rule exit: role_hint null, a
+ *              basis at 135.6/day (not flagged), suppressedBy
+ *              "rule"                                           -> Exit node only
  *   WITHDRAWN  flagged, role_source "device", role_hint forced  -> no badge at all
  *   OTHER      a fixture observer, candidate but not flagged    -> no badge
- * (DEVICE/RULE/WITHDRAWN carry a role_hint the server never sends, so the
- * precedence is the client's too, not only the server's.)
+ * (WITHDRAWN carries a role_hint the server never sends, so the precedence
+ * is the client's too, not only the server's.)
  *
  * At 1280x800 and 375x560 touch, light and dark:
  *   1. the muted hint badge only on PLAIN, in the Name cell, visible, with
@@ -23,9 +26,14 @@
  *      only: the hint is not the role;
  *   3. #/observers/PLAIN?section=exit-hint opens the detail with the
  *      "Exit-node hint" table (Pass/Fail/Off as text) scrolled into view;
- *   4. RULE's detail says the rule comes first; an observer with no basis
- *      says "node role unknown";
- *   5. no sideways scroll, no page errors.
+ *   4. the defined exits (owner request on #1282, 2026-12-15): RULE's and
+ *      DEVICE's details show their measured exit traffic (logins heard,
+ *      session requests a day, hours of the day, session destinations,
+ *      days present), every value visible, under the precedence line that
+ *      the rule or the device defined the role; the list shows neither of
+ *      them the hint badge;
+ *   5. an observer with no basis says "node role unknown";
+ *   6. no sideways scroll, no page errors.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -63,8 +71,17 @@ function basis(over) {
 function withHint(o, other) {
   const id = o.id;
   if (id === PLAIN) return Object.assign(o, { role_hint: 'exitnode', role_hint_basis: basis() });
-  if (id === DEVICE || id === RULE || id === WITHDRAWN) {
-    return Object.assign(o, { role_hint: 'exitnode', role_hint_basis: basis({ suppressedBy: o.role_source }) });
+  // M1a (applyObserverRoleHint): a role source keeps role_hint null and
+  // sends the basis with suppressedBy.
+  if (id === DEVICE) return Object.assign(o, { role_hint: null, role_hint_basis: basis({ suppressedBy: 'device' }) });
+  if (id === RULE) {
+    return Object.assign(o, {
+      role_hint: null,
+      role_hint_basis: basis({ sessionReqPerDay: 135.6, checks: { loginsHeardByOthers: true, sessionReqPerDay: false, activeHours: true, anonReqPerDay: null, medianAnonGapSec: null }, flagged: false, suppressedBy: 'rule' }),
+    });
+  }
+  if (id === WITHDRAWN) {
+    return Object.assign(o, { role_hint: 'exitnode', role_hint_basis: basis({ suppressedBy: 'device' }) });
   }
   if (id === other) {
     return Object.assign(o, {
@@ -203,8 +220,11 @@ async function detailSnapshot(page) {
     }));
     const h = document.getElementById('obsExitHintHeading').getBoundingClientRect();
     const t = sec.getBoundingClientRect();
+    const prec = sec.querySelector('[data-testid="obs-exit-hint-precedence"]');
     return {
+      heading: document.getElementById('obsExitHintHeading').textContent,
       summary: summary && summary.textContent,
+      precedence: prec && prec.textContent,
       note: (sec.querySelector('.obs-exit-hint-note') || {}).textContent || '',
       rows,
       headingInView: h.top >= 0 && h.top < innerHeight / 2,
@@ -240,12 +260,73 @@ async function detailCase(page, base, tag) {
   assert.equal(d.focused, 'obsExitHintHeading', 'and focuses it');
   assert.ok(d.fits, 'the section fits the width');
   assert.ok(!d.sideways, 'sideways scroll (detail)');
+  assert.equal(d.heading, 'Exit-node hint');
+  assert.equal(d.precedence, null, 'no precedence line without a role source');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1282-m1b-detail-' + tag + '.png') });
+}
 
-  // Precedence on the detail: the rule role comes first.
-  await openDetail(page, base, RULE);
-  d = await detailSnapshot(page);
-  assert.match(d.summary, /no hint is shown: a firmware rule gives it the Exit node role/);
+// Each table row's value cell, its row scrolled into view vertically:
+// inside the viewport, not clipped by the table's scroll box at its
+// initial position (scrollLeft 0, what the user first sees), and on top
+// at its centre.
+async function rowsVisible(page) {
+  return page.evaluate(() => [...document.querySelectorAll('[data-testid="obs-exit-hint"] tr[data-hint-row]')].map(tr => {
+    const cell = tr.children[1];
+    const wrap = tr.closest('.obs-exit-hint-wrap');
+    tr.scrollIntoView({ block: 'center', inline: 'nearest' });
+    wrap.scrollLeft = 0; // scrollIntoView may have scrolled the table sideways
+    const r = cell.getBoundingClientRect();
+    const box = wrap.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      key: tr.getAttribute('data-hint-row'),
+      visible: r.width > 0 && r.height > 0 && r.left >= -0.5 && r.right <= innerWidth + 0.5 && r.top >= 0 && r.bottom <= innerHeight &&
+        r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && !!hit && cell.contains(hit),
+      rect: [r.left, r.right, r.top, r.bottom, box.left, box.right].map(Math.round),
+    };
+  }));
+}
+
+// The owner request on #1282 (2026-12-15): a defined exit's detail shows its
+// measured exit traffic, not only "no hint"; the list never shows it the
+// hint badge. The server sends role_hint null and the basis with
+// suppressedBy (M1a applyObserverRoleHint).
+async function definedExitCase(page, base, tag) {
+  await page.goto(base + '/#/observers');
+  const s = await listSnapshot(page, RULE);
+  assert.deepEqual(s.hints.map(h => h.id), [PLAIN], 'no hint badge on the rule or device exit');
+  assert.deepEqual(s.exits.slice().sort(), [DEVICE, RULE].sort(), 'both keep the Exit node badge');
+
+  const MEASURED = {
+    loginsHeardByOthers: ['Logins heard by other observers', '1,783'],
+    activeHours: ['Hours of the day with session requests', '24 of 24'],
+    sessionDestinations: ['Session destinations', '12'],
+    daysPresent: ['Days present', '4.0'],
+  };
+  for (const [id, who, sessionReq, summary] of [
+    [RULE, /^Defined as an exit node by a firmware rule, which comes before the hint: no hint badge is shown\.$/,
+      ['Session requests a day', '135.6', '≥ 160', 'Fail'], "Against the hint's thresholds, 1 of 3 enabled checks fail."],
+    [DEVICE, /^Defined as an exit node by the device itself, which comes before the hint: no hint badge is shown\.$/,
+      ['Session requests a day', '254.1', '≥ 160', 'Pass'], "Against the hint's thresholds, every enabled check passes."],
+  ]) {
+    await openDetail(page, base, id, '?section=exit-hint');
+    const d = await detailSnapshot(page);
+    assert.equal(d.heading, 'Measured exit traffic', id);
+    assert.match(d.precedence || '', who, 'the precedence line');
+    assert.equal(d.summary, summary);
+    const by = Object.fromEntries(d.rows.map(r => [r.key, r.cells]));
+    assert.deepEqual(by.sessionReqPerDay, sessionReq);
+    for (const k of Object.keys(MEASURED)) assert.deepEqual(by[k].slice(0, 2), MEASURED[k], k);
+    assert.ok(d.fits, 'the section fits the width');
+    assert.ok(!d.sideways, 'sideways scroll (detail)');
+    const vis = await rowsVisible(page);
+    assert.deepEqual(vis.map(v => v.key), ['loginsHeardByOthers', 'sessionReqPerDay', 'activeHours', 'anonReqPerDay', 'medianAnonGapSec', 'sessionDestinations', 'daysPresent', 'coverageHours']);
+    for (const v of vis) assert.ok(v.visible, v.key + ' value visible: ' + JSON.stringify(v.rect));
+    if (SHOTS) {
+      await page.locator('#obsExitHintHeading').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(SHOTS, '1282-m1b-defined-' + (id === RULE ? 'rule' : 'device') + '-' + tag + '.png') });
+    }
+  }
 }
 
 async function main() {
@@ -277,10 +358,17 @@ async function main() {
             assert.deepEqual(page._errors, []);
           } finally { await page.context().close(); }
         });
-        await step(size + theme + ': ?section=exit-hint shows the table in view; the rule exit says the rule comes first', async () => {
+        await step(size + theme + ': ?section=exit-hint shows the table in view', async () => {
           const page = await newPage(browser, theme, phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView, other);
           try {
             await detailCase(page, srv.base, tag);
+            assert.deepEqual(page._errors, []);
+          } finally { await page.context().close(); }
+        });
+        await step(size + theme + ': the rule and device exits show their measured exit traffic under the precedence line; no hint badge on the list', async () => {
+          const page = await newPage(browser, theme, phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView, other);
+          try {
+            await definedExitCase(page, srv.base, tag);
             assert.deepEqual(page._errors, []);
           } finally { await page.context().close(); }
         });

@@ -17,7 +17,11 @@
  *     role_hint, and only while neither the device nor a rule gave a role
  *     (precedence: device > rule > hint).
  *   badge(obs, doc) / tooltipText(basis) -> the muted list badge.
- *   section(obs, cfg, doc) -> the detail page's "Exit-node hint" table.
+ *   precedenceText(basis, role) -> for an exit the rule or the device
+ *     defined (the server's suppressedBy), the line that says so.
+ *   section(obs, cfg, doc) -> the detail page's "Exit-node hint" table;
+ *     for a defined exit, its "Measured exit traffic" under the
+ *     precedence line (owner request on #1282, 2026-12-15).
  *
  * Every string here is a constant or a number formatted here; the DOM is
  * built with createElement/textContent, never HTML strings.
@@ -51,7 +55,6 @@
   var THRESHOLD_KEYS = CHECKS.map(function (c) { return c.cfg; });
 
   var LABEL = 'Behaves like an exit node';
-  var SUPPRESSED = { device: 'the device reports its own role', rule: 'a firmware rule gives it the Exit node role' };
 
   function has(o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k); }
 
@@ -177,16 +180,31 @@
     return { rows: out, flagged: ev.flagged };
   }
 
+  // The server's suppressedBy: "rule" or "device" when that source gave
+  // the observer its role (precedence device > rule > hint), else null.
+  function suppressedBy(basis) {
+    var by = basis && basis.suppressedBy;
+    return by === 'rule' || by === 'device' ? by : null;
+  }
+
+  // The precedence line of a defined exit, whether or not the checks
+  // pass; '' for an observer no rule or device gave a role. role is the
+  // observer's role: a device that withdrew it (Q2) still comes first.
+  function precedenceText(basis, role) {
+    var by = suppressedBy(basis);
+    if (!by) return '';
+    var who = by === 'rule' ? 'Defined as an exit node by a firmware rule'
+      : (role === 'exitnode' ? 'Defined as an exit node by the device itself' : 'The device reports its own role');
+    return who + ', which comes before the hint: no hint badge is shown.';
+  }
+
   function summaryText(basis, cfg) {
     var ev = evaluate(basis, cfg);
     var failed = 0, on = 0;
     CHECKS.forEach(function (ch) { if (ev.checks[ch.key] !== null) { on++; if (!ev.checks[ch.key]) failed++; } });
-    var by = basis.suppressedBy;
-    if (ev.flagged && typeof by === 'string' && has(SUPPRESSED, by)) {
-      return 'Every check passes, but no hint is shown: ' + SUPPRESSED[by] + ', which comes first.';
-    }
-    if (ev.flagged) return LABEL + ': every enabled check passes.';
-    return 'Not flagged: ' + failed + ' of ' + on + ' enabled checks fail.';
+    var verdict = ev.flagged ? 'every enabled check passes.' : failed + ' of ' + on + ' enabled checks fail.';
+    if (suppressedBy(basis)) return 'Against the hint\'s thresholds, ' + verdict;
+    return ev.flagged ? LABEL + ': ' + verdict : 'Not flagged: ' + verdict;
   }
 
   var STATE_TEXT = { pass: 'Pass', fail: 'Fail', off: 'Off' };
@@ -199,13 +217,18 @@
   }
 
   // The detail page's section, or null when there is nothing to show (an
-  // older server without role_hint, or the hint switched off).
+  // older server without role_hint, or the hint switched off). An exit
+  // the rule or the device defined gets the same table as its measured
+  // exit traffic, under the precedence line: the server sends its basis
+  // with role_hint null and suppressedBy set.
   function section(obs, cfg, doc) {
     if (!obs || !has(obs, 'role_hint') || !cfg || !cfg.enabled) return null;
     var basis = obs.role_hint_basis;
+    var defined = !!suppressedBy(basis);
+    var title = defined ? 'Measured exit traffic' : 'Exit-node hint';
     var card = el(doc, 'div', 'node-full-card obs-exit-hint');
     card.setAttribute('data-testid', 'obs-exit-hint');
-    var h = el(doc, 'h4', 'obs-exit-hint-heading', 'Exit-node hint');
+    var h = el(doc, 'h4', 'obs-exit-hint-heading', title);
     h.id = 'obsExitHintHeading';
     h.tabIndex = -1;
     card.appendChild(h);
@@ -220,12 +243,18 @@
       return card;
     }
     var r = rows(basis, cfg);
+    if (defined) {
+      var prec = el(doc, 'p', 'obs-exit-hint-precedence', precedenceText(basis, obs.role));
+      prec.setAttribute('data-testid', 'obs-exit-hint-precedence');
+      card.appendChild(prec);
+    }
     var summary = el(doc, 'p', 'obs-exit-hint-summary', summaryText(basis, cfg));
     summary.setAttribute('data-testid', 'obs-exit-hint-summary');
     card.appendChild(summary);
     var wrap = el(doc, 'div', 'obs-exit-hint-wrap');
     var table = el(doc, 'table', 'obs-exit-hint-table');
-    table.appendChild(el(doc, 'caption', 'sr-only', 'Exit-node hint: each measurement against its threshold'));
+    table.appendChild(el(doc, 'caption', 'sr-only', defined ? 'Measured exit traffic: each measurement against the hint\'s threshold'
+      : 'Exit-node hint: each measurement against its threshold'));
     var thead = doc.createElement('thead');
     var trh = doc.createElement('tr');
     ['Measurement', 'Value', 'Threshold', 'Result'].forEach(function (t) {
@@ -263,6 +292,6 @@
     DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
     hintShown: hintShown, tooltipText: tooltipText, badge: badge,
-    rows: rows, summaryText: summaryText, section: section,
+    rows: rows, summaryText: summaryText, precedenceText: precedenceText, section: section,
   };
 })();

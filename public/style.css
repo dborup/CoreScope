@@ -1962,7 +1962,7 @@ body.scroll-locked { overflow: hidden; }
 /* #1282 M1b: the observer detail page's "Exit-node hint" table. */
 .obs-exit-hint { margin-bottom: 20px; padding: 12px; }
 .obs-exit-hint-heading { margin: 0 0 6px; scroll-margin-top: 72px; }
-.obs-exit-hint-summary, .obs-exit-hint-note { margin: 0 0 8px; font-size: 0.85em; }
+.obs-exit-hint-precedence, .obs-exit-hint-summary, .obs-exit-hint-note { margin: 0 0 8px; font-size: 0.85em; }
 .obs-exit-hint-wrap { max-width: 100%; overflow-x: auto; }
 .obs-exit-hint-table { border-collapse: collapse; font-size: 0.85em; width: 100%; max-width: 720px; }
 .obs-exit-hint-table th, .obs-exit-hint-table td {
