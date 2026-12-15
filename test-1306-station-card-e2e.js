@@ -427,7 +427,12 @@ async function main() {
           await p.page.keyboard.press('Escape');
           await p.page.waitForSelector(dlg + ':not([open])', { state: 'attached', timeout: 3000 });
           assert.strictEqual(await p.page.evaluate(() => location.hash), hash, 'Esc left the node page');
-          const back = await p.page.evaluate((t) => document.activeElement === document.querySelector(t), thumb);
+          // The gallery's 'close' event gives the focus back to the
+          // thumbnail a task after [open] went: the move in adopt() blurred
+          // the thumbnail, so the reopened gallery has none to restore
+          // natively at once.
+          const back = await p.page.waitForFunction((t) => document.activeElement === document.querySelector(t), thumb, { timeout: 3000 })
+            .then(() => true, () => false);
           assert.ok(back, 'the focus did not return to the thumbnail');
         } finally { await p.ctx.close(); }
       });
