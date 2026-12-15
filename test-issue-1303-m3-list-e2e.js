@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+/* #1303 M3 E2E: the My Mesh List view (desktop) and the trend sparklines.
+ *
+ * Against a running server (BASE_URL, default http://localhost:13581) with
+ * the summary, the observer list and the account stubbed. A cold #/home
+ * with real clicks and taps:
+ *
+ *   1. 1280x800, light and dark: the "Overview | List" toggle; a click on
+ *      List writes view=list and swaps the cards for the table; one row per
+ *      node in attention order; the 24 h, 7 d and SNR sparklines drawn from
+ *      the summary (an incomplete day is a gap, an incomplete 24 h window is
+ *      "history incomplete"); a click on "Name" writes sort=name and only
+ *      moves the rows (no row rebuilt); a click on a row expands it in place
+ *      to the full card and writes node=; a reload restores all three; still
+ *      one summary request per load and no /health; markup-laden names as
+ *      text; no sideways scroll; axe on the toggle and the table; Overview
+ *      again by a click.
+ *   2. 375x560 (touch), light and dark: no toggle, and a cold
+ *      #/home?view=list&sort=name shows the Overview; the keys stay in the
+ *      URL; no sideways scroll.
+ *   3. The width crossing the breakpoint swaps the views live (one
+ *      media-query listener, no reload, no request).
+ *   4. Perf bound: 200 rows sorted and redrawn in under 100 ms.
+ *
+ * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m3-list-e2e.js
+ */
+'use strict';
+const { chromium } = require('playwright');
+const { AxeBuilder } = require('@axe-core/playwright');
+const { RULES_DESKTOP } = require('./test-a11y-axe-1668.js');
+const { summaryFor, postedKeys } = require('./tests/e2e-my-mesh-summary.js');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const PERF_BOUND_MS = 100;
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+function eq(a, b, m) {
+  const x = JSON.stringify(a), y = JSON.stringify(b);
+  if (x !== y) throw new Error((m || 'not equal') + ': got ' + x + ', want ' + y);
+}
+const pathOf = (u) => new URL(u).pathname;
+
+const hex = (n) => n.toString(16).padStart(2, '0');
+const K = (i) => hex(0xb0 + i).repeat(32);
+const NOW = Date.now();
+const iso = (agoMs) => new Date(NOW - agoMs).toISOString();
+const XSS_NODE = '<img src=x onerror="window.__xss=1">Roof';
+
+function activity(complete) {
+  const end = NOW, start = end - 24 * 3600e3;
+  return {
+    windowStart: new Date(start).toISOString(), windowEnd: new Date(end).toISOString(), complete: complete !== false,
+    buckets: Array.from({ length: 24 }, (_, i) => ({ start: new Date(start + i * 3600e3).toISOString(), end: new Date(start + (i + 1) * 3600e3).toISOString(), count: i === 5 ? 9 : i % 3 })),
+    previous: { count: 10, complete: true },
+  };
+}
+// Seven days; incomplete: how many leading days the history does not cover;
+// noSnr: the day index with no SNR samples.
+function days7(incomplete, noSnr) {
+  const end = NOW, start = end - 7 * 86400e3;
+  return {
+    coverageStart: incomplete ? new Date(start + incomplete * 86400e3).toISOString() : null,
+    days: Array.from({ length: 7 }, (_, i) => ({
+      start: new Date(start + i * 86400e3).toISOString(), end: new Date(start + (i + 1) * 86400e3).toISOString(),
+      count: 10 + i * 3, complete: i >= (incomplete || 0),
+      snrMean: i === noSnr ? null : -2 + i, snrN: i === noSnr ? 0 : 4,
+    })),
+  };
+}
+function entry(key, name, role, agoMs, more) {
+  const at = agoMs == null ? null : iso(agoMs);
+  return Object.assign({
+    key, found: true, name, role, hasPosition: true,
+    stats: { totalTransmissions: 5, totalObservations: 9, totalPackets: 5, packetsToday: 5, avgSnr: 4.5, lastHeard: at, lastAdvert: at, lastAdvertSource: 'window' },
+    activity24h: activity(), days7: days7(0, 3),
+    heard: { directCount: 1, relayCount: 0, top: [{ id: 'OBS1', name: 'Obs one', snr: 4.5, count: 7, lastHeard: at }] },
+    advertIntervals: null, clockSkew: null, station: null, battery: null,
+  }, more || {});
+}
+
+// Six nodes, 2 owned:
+//   K1 owned repeater "<img…>Roof", no position   → low item
+//   K2 owned room "Club room", clock critical      → high item; 2 days incomplete
+//   K3 watched repeater "Hill", silent 10 days      → high item; no days7
+//   K4 watched companion "Pocket"                   ; 24 h window incomplete
+//   K5 watched repeater "Anchor"
+//   K6 watched, unknown to the server
+const SIX = {
+  [K(1)]: entry(K(1), XSS_NODE, 'repeater', 60e3, { hasPosition: false }),
+  [K(2)]: entry(K(2), 'Club room', 'room', 120e3, { clockSkew: { severity: 'critical', skewSec: 7200, sampleCount: 9 }, days7: days7(2, 5) }),
+  [K(3)]: entry(K(3), 'Hill', 'repeater', 10 * 86400e3, { days7: null }),
+  [K(4)]: entry(K(4), 'Pocket', 'companion', 30e3, { activity24h: activity(false) }),
+  [K(5)]: entry(K(5), 'Anchor', 'repeater', 90e3),
+};
+const SIX_KEYS = [1, 2, 3, 4, 5, 6].map(K);
+const LINKS = [{ pubkey: K(1), tier: 'verified' }, { pubkey: K(2), tier: 'self_reported' }];
+
+async function newCtx(browser, o) {
+  const touch = !!o.touch;
+  const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
+  await ctx.addInitScript(([theme, local]) => {
+    try {
+      if (!sessionStorage.getItem('e2e-init')) {
+        sessionStorage.setItem('e2e-init', '1');
+        if (local) localStorage.setItem('meshcore-my-nodes', JSON.stringify(local.map((k) => ({ pubkey: k, name: '', addedAt: '2026-01-01T00:00:00Z' }))));
+        localStorage.setItem('meshcore-theme', theme);
+        localStorage.setItem('meshcore-user-level', 'experienced');
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      }
+    } catch (_) {}
+    const apply = () => document.documentElement && document.documentElement.setAttribute('data-theme', theme);
+    apply();
+    document.addEventListener('DOMContentLoaded', apply);
+  }, [o.theme || 'light', o.local || null]);
+  const rec = { summary: 0, health: 0, other: [] };
+  const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  await ctx.route((u) => pathOf(u).startsWith('/api/'), async (r) => {
+    const req = r.request();
+    const p = pathOf(req.url());
+    if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), SIX)); }
+    if (o.observersFail && p === '/api/observers') return r.fulfill({ status: 500, body: 'down' });
+    if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
+    else rec.other.push(p + new URL(req.url()).search);
+    if (p === '/api/observers') return json(r, { observers: [] });
+    if (o.local && p.startsWith('/api/account')) return r.fulfill({ status: 404, body: '' });
+    if (p === '/api/account/config') return json(r, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+    if (p === '/api/account') {
+      return json(r, { identityPrefix: 'b1b1b1b1', identityName: 'Owner', signedInAt: NOW,
+        myNodes: SIX_KEYS.map((k) => ({ pubkey: k, name: '', addedAt: 1 })), links: LINKS, limits: { maxMyNodes: 200 } });
+    }
+    return r.continue();
+  });
+  return { ctx, rec };
+}
+async function newPage(ctx) {
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
+  return { page, errors };
+}
+async function openHome(page, hash) {
+  await page.goto(BASE + '/' + (hash || '#/home'), { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
+  // The account's links have arrived when the owner badge shows (in the
+  // attention list or on a List row).
+  await page.waitForSelector('.mm-att-owner', { timeout: 15000 });
+}
+async function tap(page, loc, touch) {
+  await loc.scrollIntoViewIfNeeded();
+  if (touch) await loc.tap(); else await loc.click();
+}
+const rowKeys = (page) => page.$$eval('#myMeshList tr.mm-row', (rs) => rs.map((r) => r.getAttribute('data-key')));
+const hashOf = (page) => page.evaluate(() => location.hash);
+const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+
+async function main() {
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const shots = process.env.SHOT_DIR || '';
+  try {
+    for (const theme of ['light', 'dark']) {
+      await step('1280x800 ' + theme + ': toggle, rows, sparklines, sort, expand, reload, axe', async () => {
+        const { ctx, rec } = await newCtx(browser, { theme });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page);
+        const toggle = page.locator('.mm-view-toggle');
+        assert(await toggle.isVisible(), 'the toggle shows on a desktop');
+        eq(await page.$$eval('.mm-view-btn', (bs) => bs.map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))), ['Overview:true', 'List:false']);
+        assert(await page.locator('#myNodesGrid').isVisible(), 'the Overview shows the cards');
+        await tap(page, page.locator('.mm-view-btn[data-view="list"]'), false);
+        await page.waitForFunction(() => location.hash.includes('view=list'));
+        assert(await page.locator('#myMeshList').isVisible(), 'the List shows');
+        assert(!(await page.locator('#myNodesGrid').isVisible()), 'the cards are hidden');
+        eq(await page.locator('#myMeshOverview .mm-attention').count(), 0, 'the attention list gives way to the rows\' markers');
+        assert(await page.locator('#myMeshOverview .mm-strip').isVisible(), 'the strip stays');
+        eq(await page.$$eval('.mm-view-btn', (bs) => bs.map((b) => b.getAttribute('aria-pressed'))), ['false', 'true']);
+        // Attention order: high items (K2 clock, K3 silent: by status, silent
+        // first), then K1's low item, then the rest by status and name.
+        eq(await rowKeys(page), [K(3), K(2), K(1), K(5), K(4), K(6)], 'attention order');
+        eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'other');
+        eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-att`).getAttribute('title'), '1 item needs attention, worst high');
+        // Sparklines from the summary.
+        const row = (k) => page.locator(`tr.mm-row[data-key="${k}"]`);
+        eq(await row(K(5)).locator('.mm-col-h24 rect').count(), 24, '24 hourly bars');
+        eq(await row(K(5)).locator('.mm-col-d7 rect').count(), 7, '7 daily bars');
+        eq(await row(K(5)).locator('.mm-col-d7 rect.is-gap').count(), 0);
+        eq(await row(K(2)).locator('.mm-col-d7 rect.is-gap').count(), 2, 'two incomplete days are gaps, not zeros');
+        assert(/2 days incomplete/.test(await row(K(2)).locator('.mm-col-d7 svg').getAttribute('aria-label')), 'the label says so');
+        eq(await row(K(5)).locator('.mm-col-snr polyline').count(), 2, 'the day with no SNR samples splits the line');
+        eq(await row(K(5)).locator('.mm-col-snr circle').count(), 6);
+        eq(await row(K(4)).locator('.mm-col-h24 svg').count(), 0, 'an incomplete 24 h window draws no bars');
+        eq(await row(K(4)).locator('.mm-col-h24 .mm-spark-na').getAttribute('aria-label'), '24 h history incomplete');
+        eq(await row(K(3)).locator('.mm-col-d7 .mm-spark-na').count(), 1, 'no days7: no 7 d chart');
+        eq(await row(K(6)).locator('.mm-col-role').innerText(), '—', 'the unknown node has no role');
+        // Names are text.
+        eq(await row(K(1)).locator('.mm-row-name-text').innerText(), XSS_NODE);
+        eq(await page.locator('#myMeshList img, #myMeshList b').count(), 0, 'no injected element');
+        // Sort by name: rows move, none is rebuilt.
+        await page.evaluate(() => document.querySelectorAll('#myMeshList tr.mm-row').forEach((r) => { r.__mark = 1; }));
+        await tap(page, page.locator('.mm-sort[data-sort="name"]'), false);
+        await page.waitForFunction(() => location.hash.includes('sort=name'));
+        // K6 is unknown: its name is its key's prefix ("b6b6…").
+        eq(await rowKeys(page), [K(1), K(5), K(6), K(2), K(3), K(4)], 'name order (the markup name sorts first)');
+        eq(await page.$$eval('#myMeshList tr.mm-row', (rs) => rs.filter((r) => !r.__mark).length), 0, 'a sort only moves rows');
+        eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'ascending');
+        // Expand a row in place.
+        await tap(page, row(K(5)).locator('.mm-row-name'), false);
+        await page.waitForFunction((k) => location.hash.includes('node=' + k), K(5));
+        eq(await row(K(5)).locator('.mm-row-name').getAttribute('aria-expanded'), 'true');
+        const detail = page.locator('#myMeshList tr.mm-row-detail');
+        eq(await detail.count(), 1);
+        eq(await detail.locator('.my-node-card').getAttribute('data-key'), K(5), 'the card of that node');
+        eq(await page.evaluate((k) => document.querySelector(`tr.mm-row[data-key="${k}"]`).nextElementSibling.id, K(5)), 'mm-row-detail', 'right below its row');
+        eq(await page.locator(`.my-node-card[data-key="${K(5)}"]`).count(), 1, 'the card exists once');
+        // axe on the toggle and the table. The expanded card is left out: it
+        // is the M2 card unchanged, and its light-theme colour contrast
+        // (.mnc-role, .mnc-status-text, the evidence summary) fails in the
+        // Overview grid as well; that is reported on the PR, not M3's.
+        const r = await new AxeBuilder({ page }).include('#myMeshOverview').include('#myMeshList')
+          .exclude('#myMeshList .my-node-card').withRules(RULES_DESKTOP).analyze();
+        eq(r.violations.map((v) => v.id + ' ' + v.nodes.slice(0, 2).map((n) => n.target.join(' ')).join(',')), [], 'axe');
+        assert(await sideways(page) <= 0, 'no sideways scroll');
+        if (shots) await page.screenshot({ path: shots + '/m3-list-1280x800-' + theme + '.png', fullPage: true });
+        // A reload restores the view, the sort and the expanded row.
+        const before = await hashOf(page);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(`#myMeshList tr.mm-row-detail .my-node-card[data-key="${K(5)}"]`, { timeout: 15000 });
+        eq(await hashOf(page), before, 'the hash survives the reload');
+        eq(await rowKeys(page), [K(1), K(5), K(6), K(2), K(3), K(4)], 'name order after the reload');
+        // Collapse, then back to the Overview.
+        await tap(page, row(K(5)).locator('.mm-row-name'), false);
+        await page.waitForFunction(() => !location.hash.includes('node='));
+        eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'collapsed');
+        await tap(page, page.locator('.mm-view-btn[data-view="overview"]'), false);
+        await page.waitForFunction(() => !location.hash.includes('view='));
+        assert(await page.locator('#myNodesGrid').isVisible(), 'the cards are back');
+        eq(await page.locator('#myNodesGrid .my-node-card').count(), 6, 'every card, K5\'s included');
+        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the attention list is back');
+        // Requests: one summary per load (two loads), never a health call.
+        eq(rec.summary, 2, 'summary requests (one per load)');
+        eq(rec.health, 0, '/health requests');
+        assert(!rec.other.some((u) => SIX_KEYS.some((k) => u.includes(k))), 'no per-node request: ' + rec.other.join(', '));
+        eq(await page.evaluate(() => window.__xss || null), null, 'no handler ran');
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+
+    for (const theme of ['light', 'dark']) {
+      await step('375x560 ' + theme + ' (touch): no toggle; a cold view=list link shows the Overview and keeps its keys', async () => {
+        const { ctx, rec } = await newCtx(browser, { theme, viewport: { width: 375, height: 560 }, touch: true });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page, '#/home?view=list&sort=name');
+        await page.waitForSelector('#myNodesGrid .my-node-card', { timeout: 15000 });
+        eq(await page.locator('.mm-view-toggle').isVisible(), false, 'no toggle on a phone');
+        eq(await page.locator('#myMeshList').isVisible(), false, 'no List');
+        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the Overview\'s attention list');
+        const h = await hashOf(page);
+        assert(/view=list/.test(h) && /sort=name/.test(h), 'the keys stay for a desktop: ' + h);
+        // A real tap still works on the Overview (the watched group).
+        await tap(page, page.locator('.mm-watched-summary'), true);
+        await page.waitForFunction(() => location.hash.includes('watched=1'));
+        assert(/view=list/.test(await hashOf(page)), 'view=list kept beside watched=1');
+        assert(await sideways(page) <= 0, 'no sideways scroll');
+        if (shots) await page.screenshot({ path: shots + '/m3-phone-375x560-' + theme + '.png', fullPage: false });
+        eq(rec.summary, 1, 'one summary request');
+        eq(rec.health, 0, '/health requests');
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+
+    await step('review fixes: node= finds a key stored upper-case; the observer notice shows in the List', async () => {
+      const local = [K(1), K(5).toUpperCase(), K(3)];
+      const { ctx, rec } = await newCtx(browser, { local, observersFail: true });
+      const { page, errors } = await newPage(ctx);
+      await page.goto(BASE + '/#/home?view=list&node=' + K(5), { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#myMeshList tr.mm-row', { timeout: 15000 });
+      await page.waitForSelector('#myMeshList tr.mm-row-detail .my-node-card', { timeout: 15000 });
+      eq(await page.locator('#myMeshList tr.mm-row-detail .my-node-card').getAttribute('data-key'), K(5).toUpperCase(), 'the stored key\'s card');
+      eq(await page.locator(`tr.mm-row[data-key="${K(5).toUpperCase()}"] .mm-row-name`).getAttribute('aria-controls'), 'mm-row-detail');
+      eq(await page.locator(`tr.mm-row[data-key="${K(1)}"] .mm-row-name`).getAttribute('aria-controls'), null, 'a collapsed row controls nothing');
+      assert(await page.locator('#myMeshList .my-nodes-observer-notice').isVisible(), 'the #262 notice in the List');
+      assert(new RegExp('node=' + K(5)).test(await hashOf(page)), 'node= kept');
+      eq(rec.health, 0, '/health requests');
+      eq(errors.filter((e) => !/500/.test(e)), [], 'page errors');
+      await ctx.close();
+    });
+
+    await step('the width crossing 768 px swaps the views live, with no request', async () => {
+      const { ctx, rec } = await newCtx(browser, {});
+      const { page, errors } = await newPage(ctx);
+      await openHome(page, '#/home?view=list');
+      await page.waitForSelector('#myMeshList tr.mm-row', { timeout: 15000 });
+      await page.setViewportSize({ width: 768, height: 800 });
+      await page.waitForFunction(() => document.getElementById('myMeshList').hidden);
+      assert(await page.locator('#myNodesGrid .my-node-card').first().isVisible(), 'the cards at 768 px');
+      await page.setViewportSize({ width: 769, height: 800 });
+      await page.waitForFunction(() => !document.getElementById('myMeshList').hidden);
+      eq((await rowKeys(page)).length, 6, 'the rows at 769 px');
+      eq(rec.summary, 1, 'no new summary request');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    await step('perf: 200 rows sorted and redrawn < ' + PERF_BOUND_MS + ' ms', async () => {
+      const { ctx } = await newCtx(browser, {});
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      const keys = Array.from({ length: 200 }, (_, i) => (i + 0x1000).toString(16).padStart(4, '0').repeat(16));
+      const nodes = keys.map((k, i) => entry(k, 'Node ' + String(199 - i).padStart(3, '0'), i % 2 ? 'repeater' : 'room', 60e3 + i * 7e6,
+        { clockSkew: i % 5 ? null : { severity: 'warning' }, days7: days7(i % 3, i % 7) }));
+      const out = await page.evaluate(({ keys, nodes }) => {
+        const deps = {
+          viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity, observers: MyMeshObservers,
+          heardBy: HeardBy, recommended: RecommendedAdverts, position: window.ObserverPosition, scoreUI: window.ObserverScoreUI,
+          trends: MyMeshTrends, parts: MyMeshOverview.parts, timeAgo: window.timeAgo, truncate: window.truncate,
+        };
+        const build = [], sort = [];
+        for (let run = 0; run < 5; run++) {
+          const host = document.createElement('div');
+          host.style.cssText = 'position:absolute;left:0;top:0;width:1100px';
+          const grid = document.createElement('div');
+          const ov = document.createElement('section');
+          const list = document.createElement('div');
+          list.className = 'my-mesh-list';
+          host.append(ov, grid, list);
+          document.body.appendChild(host);
+          const view = MyMeshOverview.create({ grid, overview: ov, list, deps, view: 'list', wide: true, on: {} });
+          const input = { myNodes: keys.map((k) => ({ pubkey: k, name: '' })), summary: { nodes }, observerIndex: null, recCfg: null, linkFor: () => null, scores: null };
+          let t = performance.now();
+          view.render(MyMeshOverview.buildModel(input, deps));
+          void host.offsetHeight;
+          build.push(performance.now() - t);
+          const rows = list.querySelectorAll('tr.mm-row').length;
+          t = performance.now();
+          list.querySelector('.mm-sort[data-sort="name"]').click();
+          void host.offsetHeight;
+          sort.push(performance.now() - t);
+          const first = list.querySelector('tr.mm-row .mm-row-name-text').textContent;
+          host.remove();
+          if (rows !== 200) return { error: 'rows ' + rows };
+          if (first !== 'Node 000') return { error: 'first after sort ' + first };
+        }
+        const med = (a) => a.slice().sort((x, y) => x - y)[2];
+        return { build: [med(build), Math.max(...build)], sort: [med(sort), Math.max(...sort)] };
+      }, { keys, nodes });
+      assert(!out.error, out.error);
+      console.log('    200 rows, ms (median/max of 5): first draw ' + out.build.map((x) => x.toFixed(1)).join('/') + ', sort + redraw ' + out.sort.map((x) => x.toFixed(1)).join('/'));
+      assert(out.sort[0] < PERF_BOUND_MS, 'sort + redraw median ' + out.sort[0].toFixed(1) + ' ms');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+  } finally {
+    await browser.close();
+  }
+  console.log(passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

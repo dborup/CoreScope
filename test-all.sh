@@ -81,6 +81,8 @@ run test-issue-262-mymesh-observer.js
 run test-issue-304-my-mesh-metrics.js
 run test-issue-1303-attention.js
 run test-issue-1303-view-state.js
+run test-issue-1303-trends.js
+run test-issue-1303-list.js
 run test-issue-1303-api-post.js
 run test-issue-254-affinity-debug-toggle.js
 run test-issue-258-column-widths.js

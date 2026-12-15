@@ -53,7 +53,7 @@ async function render(page, responses, width, height) {
   await page.goto(ORIGIN + '/');
   await page.addStyleTag({ path: path.join(ROOT, 'style.css') });
   await page.addStyleTag({ path: path.join(ROOT, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-overview.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
   await page.evaluate(({ data, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
     window.fixturePages = {};
@@ -133,9 +133,11 @@ async function render(page, responses, width, height) {
       assert.equal(await cards.nth(2).locator('.mnc-observers').count(), 0);
       assert.equal(await large.locator('.home-spark-bar').count(), 24);
       assert.match(await large.locator('.mnc-spark').innerText(), /Node-associated transmissions.*last 24h/);
-      assert.match(await large.locator('.home-spark-bar').nth(3).getAttribute('aria-label'), /35 node-associated transmissions/);
-      assert.match(await large.locator('.home-spark-bar').nth(3).getAttribute('title'), /35 node-associated transmissions/);
-      assert.match(await large.locator('.home-spark-bar').first().getAttribute('aria-label'), /0 node-associated transmissions/);
+      // #1303 M3: the bars are SVG rects (my-mesh-trends.js); each one's
+      // hover text is its <title>, the chart's label is on the <svg>.
+      assert.match(await large.locator('.home-spark-bar').nth(3).locator('title').textContent(), /35 node-associated transmissions/);
+      assert.match(await large.locator('.home-spark-svg').getAttribute('aria-label'), /last 24 h: \d+ \(peak 35 in an hour\)/);
+      assert.match(await large.locator('.home-spark-bar').first().locator('title').textContent(), /0 node-associated transmissions/);
       assert.equal(await cards.nth(1).locator('.home-spark-bar').count(), 0);
       assert.match(await cards.nth(1).locator('.mnc-spark').innerText(), /unavailable/i);
       assert.equal(await cards.nth(2).locator('.home-spark-bar').count(), 0);
