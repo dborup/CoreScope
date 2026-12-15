@@ -2707,19 +2707,34 @@ SQLite:
   bytes only; an ambiguous prefix counts for nobody). An observer is active
   when it reported a packet. *New* is an identity whose earliest `first_seen`
   over `nodes` and `inactive_nodes` falls on that day (a node pruned and heard
-  again is not new). Every count is split by the node's foreign flag. A day
-  without a snapshot is left out (no data, not zero); a role with no row on a
-  snapshot day is zero.
-- **Backfill.** On its first run the ingestor also writes every closed day
-  fully inside `retention.packetDays` that has observations (at most 400
-  days), marked `backfilled: true`. Those days are counted with the node
-  directory of the day the backfill ran (role, position, foreign flag and
-  hidden names as they are then), so read them as approximate.
+  again is not new). Every count is split domestic and foreign (see
+  **Foreign**). A day without a snapshot is left out (no data, not zero); a
+  role with no row on a snapshot day is zero. A closed day without any
+  observation gets no snapshot; the ingestor remembers it while it runs and
+  does not scan it again until it restarts.
+- **Backfill.** `backfilled: true` marks a day the ingestor computed later
+  than the run right after it closed: on its first run every closed day fully
+  inside `retention.packetDays` that has observations (at most 400 days), and
+  later any day it missed while it was down. Those days are counted from the
+  retained packets with the node directory of the day the run took place
+  (role, position and hidden names as they are then), so read them as
+  approximate.
+- **Foreign.** An identity is foreign when its position lies in no DAGI
+  kommune and more than 0.5 km from one (the map time machine's rule; the
+  margin keeps piers, islets and the simplified coast Danish, and the nearest
+  Swedish shore is about 4 km out). An observer takes its node's position.
+  Only an identity without a usable position, or a server/ingestor with DAGI
+  off, falls back to the ingest flag `foreign_advert`, which marks nodes whose
+  advert fell outside the geofilter and misses older and in-filter foreign
+  nodes.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and
-  foreign apart. Every month from the first to the current one is listed,
-  zeros included, at most 120 months back. Observers are not in it.
+  foreign apart (the same rule). Every month from the first to the current one
+  is listed, zeros included, at most 120 months back. Observers are not in it.
+  The series is rebuilt with each new snapshot (or a visibility change), not
+  with the node tables, so a node first heard this month appears once the
+  next snapshot is written.
 - **Scope.** `all` is every identity; `region:<regionskode>` and
   `area:<kommunekode>` the identities whose position lies in that DAGI region
   or kommune (the DAGI lookup of the region/kommune filters; an observer is
@@ -2735,7 +2750,8 @@ SQLite:
   256 cached answers). Each request probes the snapshot generation with one
   aggregate over `network_daily_days`. A miss reads the scope's rows of the
   range over the `(scope_kind, scope_id, day)` index and aggregates the
-  first-heard table, built once per generation from both node tables.
+  first-heard table, built once per generation from both node tables
+  (concurrent cold requests share one build).
 - **Customizer later:** the default range (90 days) and the longest range
   (731 days) are hardcoded.
 

@@ -35,7 +35,17 @@ package main
 // which is built once per generation from the two node tables (O(nodes), one
 // DAGI lookup per positioned node) and kept as a slice. The response cache
 // holds at most growthCacheMaxEntries entries and is dropped as a whole on a
-// new generation.
+// new generation. Concurrent cold requests of one generation share one build
+// of the first-heard table (singleflight), and an answer computed under a
+// generation older than the cached one is served but never replaces it
+// (growthGen.olderThan).
+//
+// firstHeardByMonth's foreign split is geographic, like the snapshot's: a
+// position in no Danish kommune and more than dagi.DanishCoastKm (0.5 km)
+// from one (dagiIndex.danish); foreign_advert only without a position or
+// without DAGI. The table follows the snapshot generation, so a node first
+// heard this month counts once the next snapshot is written (at most about
+// an hour after the day closes) or the visibility changes.
 //
 // A missing table (a server running against a database the new ingestor
 // has not migrated yet) answers available: false with no days; the probe
@@ -57,6 +67,7 @@ import (
 
 	"github.com/meshcore-analyzer/channelregistry/netgrowth"
 	"github.com/meshcore-analyzer/channelregistry/ownertrend"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -69,6 +80,10 @@ const (
 
 // growthNow is the clock; tests replace it.
 var growthNow = time.Now
+
+// growthBuildHook, when set, runs at the start of each first-heard table
+// build (tests count and hold builds with it).
+var growthBuildHook func()
 
 // GrowthRoleDay is one role's counts on one day.
 type GrowthRoleDay struct {
@@ -204,6 +219,17 @@ type growthGen struct {
 	hidden    uint64 // hiddenKeyEpoch
 }
 
+// olderThan reports whether g is an earlier generation than h: different,
+// and no part of it ahead of h's. Every part only grows (the ingestor never
+// deletes a network_daily_days row; the visibility generations and the
+// hidden-key epoch are counters), so a generation that is not older than the
+// cached one is the newer one, or one the cache cannot order (a replaced
+// database), which replaces it as before.
+func (g growthGen) olderThan(h growthGen) bool {
+	return g != h && (!g.available || h.available) && g.days <= h.days && g.takenAt <= h.takenAt &&
+		g.vis.blacklist <= h.vis.blacklist && g.vis.hiddenPrefixes <= h.vis.hiddenPrefixes && g.hidden <= h.hidden
+}
+
 // growthFirstHeard is one visible node of the first-heard table.
 type growthFirstHeard struct {
 	month           string
@@ -220,6 +246,7 @@ type growthCache struct {
 	valid     bool
 	nodes     []growthFirstHeard
 	responses map[string]*GrowthResponse
+	builds    singleflight.Group // first-heard table builds, by generation
 }
 
 // growthTableExists reports whether the ingestor has created the snapshot
@@ -299,6 +326,7 @@ func (s *Server) growthFirstHeardTable(ctx context.Context) ([]growthFirstHeard,
 		}
 		fh := growthFirstHeard{month: netgrowth.MonthKey(n.FirstDay), role: n.Role, foreign: n.Foreign}
 		if idx != nil && n.HasPos && isValidNodePosition(n.Lat, n.Lon) {
+			fh.foreign = !idx.danish(n.Lat, n.Lon)
 			at := idx.locate(n.Lat, n.Lon)
 			fh.kommune, _ = idx.memberKey(at, DagiKommune)
 			fh.region, _ = idx.memberKey(at, DagiRegion)
@@ -482,9 +510,19 @@ func (s *Server) computeGrowth(ctx context.Context, req growthRequest, now time.
 	c.mu.Unlock()
 
 	if nodes == nil {
-		if nodes, err = s.growthFirstHeardTable(ctx); err != nil {
+		// One build per generation however many cold requests arrive; it
+		// runs without the first caller's cancellation, since others wait
+		// on it.
+		v, err, _ := c.builds.Do(fmt.Sprintf("%+v", gen), func() (any, error) {
+			if growthBuildHook != nil {
+				growthBuildHook()
+			}
+			return s.growthFirstHeardTable(context.WithoutCancel(ctx))
+		})
+		if err != nil {
 			return nil, err
 		}
+		nodes = v.([]growthFirstHeard)
 	}
 	resp := &GrowthResponse{Scope: req.scope(), Role: req.role, From: req.from, To: req.to,
 		Available: gen.available, LastSnapshot: last, Days: []GrowthDay{}}
@@ -497,6 +535,9 @@ func (s *Server) computeGrowth(ctx context.Context, req growthRequest, now time.
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.valid && gen.olderThan(c.gen) {
+		return resp, nil // a newer generation is cached: do not reset it
+	}
 	if !c.valid || c.gen != gen {
 		c.gen, c.valid, c.nodes = gen, true, nodes
 		c.responses = make(map[string]*GrowthResponse)

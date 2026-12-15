@@ -6,6 +6,7 @@ package main
 // out, and the cache.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -213,14 +216,14 @@ func TestGrowthFirstHeardByMonth1038(t *testing.T) {
 	if got, want := monthRoles(resp.FirstHeardByMonth), ""+
 		"2026-09: repeater 1/0 companion 0/0 room 0/0 sensor 0/0\n"+
 		"2026-10: repeater 0/0 companion 1/0 room 0/0 sensor 0/0\n"+
-		"2026-11: repeater 1/0 companion 0/0 room 0/1 sensor 0/0\n"+
+		"2026-11: repeater 1/0 companion 0/0 room 1/0 sensor 0/0\n"+
 		"2026-12: repeater 1/0 companion 0/0 room 0/0 sensor 0/1\n"; got != want {
 		t.Fatalf("all:\n%s\nwant:\n%s", got, want)
 	}
 	for _, c := range []struct{ query, want string }{
 		{"?scope=area:0851", "2026-09: repeater 1/0 companion 0/0 room 0/0 sensor 0/0\n" +
 			"2026-10: repeater 0/0 companion 1/0 room 0/0 sensor 0/0\n" +
-			"2026-11: repeater 0/0 companion 0/0 room 0/1 sensor 0/0\n" +
+			"2026-11: repeater 0/0 companion 0/0 room 1/0 sensor 0/0\n" +
 			"2026-12: repeater 0/0 companion 0/0 room 0/0 sensor 0/0\n"},
 		{"?scope=region:1083&role=repeater", "2026-11: repeater 1/0\n2026-12: repeater 0/0\n"},
 		{"?role=observer", ""},
@@ -301,5 +304,194 @@ func TestGrowthCacheBounded1038(t *testing.T) {
 	}
 	if n := len(g.srv.growth.responses); n > growthCacheMaxEntries {
 		t.Fatalf("%d cached responses, bound %d", n, growthCacheMaxEntries)
+	}
+}
+
+// #1038 F2: a visibility change drops the cached answer. Hiding a node by
+// the node blacklist, by a hidden name prefix, or by a DB rename the
+// hidden-key snapshot picks up (hiddenKeyEpoch, config unchanged) must
+// take it out of firstHeardByMonth on the next request, not at the next
+// snapshot up to a day later.
+func TestGrowthVisibilityChangeDropsCache1038(t *testing.T) {
+	g := newGrowth1038(t, &Config{HiddenNamePrefixes: []string{"zz"}})
+	g.srv.store = &PacketStore{}
+	g.srv.store.hiddenSnap.Store(&hiddenIdentitySnapshot{keyEpoch: 1})
+	g.snapshot(map[string]bool{"2026-12-14": false})
+	for _, pk := range []string{"bb01", "bb02", "bb03", "bb04"} {
+		g.node("nodes", pk, "Node "+pk, "repeater", 57.048, 9.919, "2026-12-01T00:00:00Z", false)
+	}
+	repeaters := func(step string, want int) {
+		t.Helper()
+		got := g.ok("?role=repeater").FirstHeardByMonth
+		if len(got) != 1 || got[0].Roles[0].Domestic != want {
+			t.Fatalf("%s: %s, want %d repeaters in 2026-12", step, monthRoles(got), want)
+		}
+	}
+	repeaters("before", 4)
+
+	g.srv.cfg.SetNodeBlacklist([]string{"BB01"})
+	repeaters("after the node blacklist", 3)
+
+	g.srv.cfg.SetHiddenNamePrefixes([]string{"zz", "Node bb02"})
+	repeaters("after a new hidden prefix", 2)
+
+	// A rename in the database: the config is unchanged, only the
+	// hidden-identity snapshot's key epoch moves.
+	mustExec(t, g.srv.db, `UPDATE nodes SET name = 'zzGone' WHERE public_key = 'bb03'`)
+	repeaters("after the rename, before the epoch moves (cached)", 2)
+	g.srv.store.hiddenSnap.Store(&hiddenIdentitySnapshot{keyEpoch: 2})
+	repeaters("after the hidden-key epoch", 1)
+}
+
+// #1038 F8: concurrent cold requests of one generation build the
+// first-heard table once.
+func TestGrowthColdRequestsShareOneBuild1038(t *testing.T) {
+	g := newGrowth1038(t, nil)
+	g.snapshot(map[string]bool{"2026-12-14": false})
+	g.node("nodes", "cc01", "R", "repeater", 57.048, 9.919, "2026-12-01T00:00:00Z", false)
+	var builds atomic.Int32
+	release := make(chan struct{})
+	growthBuildHook = func() {
+		builds.Add(1)
+		<-release
+	}
+	t.Cleanup(func() { growthBuildHook = nil })
+
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := growthRequest{kind: "all", from: "2026-12-01", to: fmt.Sprintf("2026-12-%02d", 2+i)}
+			if _, err := g.srv.computeGrowth(context.Background(), req, growthNow()); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	// Hold the first build while the others reach it.
+	deadline := time.Now().Add(2 * time.Second)
+	for builds.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if n := builds.Load(); n != 1 {
+		t.Fatalf("%d first-heard builds for %d cold requests of one generation, want 1", n, callers)
+	}
+}
+
+// #1038 F8: an answer computed under an older generation is served but
+// does not replace a newer cache; a newer one does.
+func TestGrowthOlderGenerationKeepsNewerCache1038(t *testing.T) {
+	g := newGrowth1038(t, nil)
+	g.snapshot(map[string]bool{"2026-12-14": false})
+	live, _, err := g.srv.growthGeneration(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := live
+	newer.days++
+	sentinel := &GrowthResponse{Scope: "sentinel"}
+	c := &g.srv.growth
+	c.gen, c.valid, c.responses = newer, true, map[string]*GrowthResponse{"x": sentinel}
+
+	if r := g.ok(""); r.Scope != "all" {
+		t.Fatalf("served %+v", r)
+	}
+	if c.gen != newer || c.responses["x"] != sentinel {
+		t.Fatalf("an older generation's answer replaced the newer cache: gen %+v, %d responses", c.gen, len(c.responses))
+	}
+
+	older := live
+	older.days--
+	c.gen = older
+	g.ok("")
+	if c.gen != live || c.responses["x"] != nil {
+		t.Fatalf("a newer generation did not replace the older cache: gen %+v", c.gen)
+	}
+}
+
+func TestGrowthGenOlderThan1038(t *testing.T) {
+	base := growthGen{available: true, days: 5, takenAt: 10, vis: visibilityGen{blacklist: 1, hiddenPrefixes: 1}, hidden: 3}
+	for _, c := range []struct {
+		name string
+		mut  func(*growthGen)
+		want bool
+	}{
+		{"same", func(*growthGen) {}, false},
+		{"fewer days", func(g *growthGen) { g.days-- }, true},
+		{"earlier taken_at", func(g *growthGen) { g.takenAt-- }, true},
+		{"older blacklist", func(g *growthGen) { g.vis.blacklist-- }, true},
+		{"older prefixes", func(g *growthGen) { g.vis.hiddenPrefixes-- }, true},
+		{"older hidden epoch", func(g *growthGen) { g.hidden-- }, true},
+		{"before the tables", func(g *growthGen) { *g = growthGen{vis: g.vis, hidden: g.hidden} }, true},
+		{"one part ahead", func(g *growthGen) { g.days--; g.hidden++ }, false},
+		{"newer", func(g *growthGen) { g.days++ }, false},
+	} {
+		g := base
+		c.mut(&g)
+		if got := g.olderThan(base); got != c.want {
+			t.Errorf("%s: olderThan = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// #1038: firstHeardByMonth's foreign split is where the node is (the rule
+// of the snapshot and of the map time machine, #1339): in no Danish
+// kommune and more than 0.5 km from one. The ingest flag is set the wrong
+// way round on purpose and decides only for a node without a position.
+func TestGrowthFirstHeardForeignByPosition1038(t *testing.T) {
+	g := newGrowth1038(t, nil)
+	points := []struct {
+		name     string
+		lat, lon float64
+		foreign  bool
+	}{
+		{"Copenhagen", 55.6761, 12.5683, false},
+		{"Rønne, Bornholm", 55.1009, 14.7066, false},
+		{"Christiansø", 55.3203, 15.1870, false},
+		{"Padborg, at the German border", 54.8260, 9.3620, false},
+		{"Øresund, 250 m off Kronborg", 56.0400, 12.6260, false},
+		{"Øresund, 1 km off Kronborg", 56.0400, 12.6320, true},
+		{"Helsingborg harbour", 56.0440, 12.6900, true},
+		{"Malmö", 55.6050, 13.0038, true},
+		{"Oslo", 59.9139, 10.7522, true},
+		{"Flensburg", 54.7937, 9.4470, true},
+	}
+	wantForeign := 0
+	for i, p := range points {
+		table := "nodes"
+		if i%3 == 2 {
+			table = "inactive_nodes"
+		}
+		g.node(table, fmt.Sprintf("dd%02d", i), p.name, "repeater", p.lat, p.lon, "2026-12-01T00:00:00Z", !p.foreign)
+		if p.foreign {
+			wantForeign++
+		}
+	}
+	// No position: the flag decides.
+	g.node("nodes", "ddf0", "NoPosFlagged", "companion", 0, 0, "2026-12-01T00:00:00Z", true)
+	g.node("nodes", "ddf1", "NoPosPlain", "companion", 0, 0, "2026-12-01T00:00:00Z", false)
+
+	want := fmt.Sprintf("2026-12: repeater %d/%d companion 1/1 room 0/0 sensor 0/0\n", len(points)-wantForeign, wantForeign)
+	if got := monthRoles(g.ok("").FirstHeardByMonth); got != want {
+		t.Fatalf("got\n%swant\n%s", got, want)
+	}
+	// One point at a time, so a miss names the place.
+	idx, err := dagiDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range points {
+		if got := !idx.danish(p.lat, p.lon); got != p.foreign {
+			t.Errorf("%s (%v, %v): foreign %v, want %v", p.name, p.lat, p.lon, got, p.foreign)
+		}
 	}
 }
