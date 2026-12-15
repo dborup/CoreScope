@@ -49,6 +49,9 @@
   var STATUS_REPORTED_PREFIX = ' · reported ';
   // #1182: the observer's own position (observer-approx.js positionState).
   var POSITION_ROW_LABEL = 'Position';
+  // #1197 M4: an estimated position's strongest neighbours ("Placed from
+  // A, B, C and N more").
+  var PLACED_FROM_ROW_LABEL = 'Placed from';
   var POSITION_TIP = 'Where the map puts this observer: GPS is the position in its own adverts, ≈ is an estimate ' +
     'from its neighbours, None means it is not on the map. Tap None or ≈ for how to set it.';
   // #1183 M3: the observer score (observer-score.js), one row that opens
@@ -207,6 +210,7 @@
     LAST_REPORT_ROW_LABEL: LAST_REPORT_ROW_LABEL,
     STATUS_REPORTED_PREFIX: STATUS_REPORTED_PREFIX,
     POSITION_ROW_LABEL: POSITION_ROW_LABEL,
+    PLACED_FROM_ROW_LABEL: PLACED_FROM_ROW_LABEL,
     POSITION_TIP: POSITION_TIP,
     UNKNOWN_VALUE: UNKNOWN_VALUE,
     UNAVAILABLE_NOTICE: UNAVAILABLE_NOTICE,

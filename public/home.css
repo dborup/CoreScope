@@ -547,6 +547,7 @@
 .mnc-observer-panel .mnc-section-lbl { color: var(--role-observer); }
 .mnc-observer-row { font-size: .75rem; color: var(--text-muted); line-height: 1.45; }
 .mnc-observer-row strong { color: var(--text); font-weight: 600; }
+.mnc-observer-placed-names { overflow-wrap: anywhere; }
 .mnc-observer-metric { text-align: right; }
 .mnc-observer-metric .mnc-lbl { white-space: nowrap; }
 .my-node-card.is-observer:hover { border-color: var(--role-observer); }
