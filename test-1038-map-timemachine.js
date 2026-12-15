@@ -719,6 +719,25 @@ test('a speed change keeps the moment; markers use the role colours; a click ope
   assert.strictEqual(htmlWrites, 0);
 });
 
+test('a popup is panned clear of the panel: its bottom padding is the panel\'s height above the map edge', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(50, 7, today));
+  h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  h.map.getContainer = () => ({ getBoundingClientRect: () => ({ top: 52, bottom: 504 }) });
+  h.panel().getBoundingClientRect = () => ({ top: 307.4, bottom: 482 });
+  const m = [...h.group().layers][0];
+  h.group().handlers.click({ layer: m });
+  const o = h.L.popups[h.L.popups.length - 1].o;
+  assert.strictEqual(o.autoPan, true);
+  assert.deepStrictEqual(plain(o.autoPanPaddingBottomRight), [5, Math.ceil(504 - 307.4) + 5]);
+  // A taller panel (the legend opened) pads more.
+  h.panel().getBoundingClientRect = () => ({ top: 277, bottom: 482 });
+  h.group().handlers.click({ layer: m });
+  assert.deepStrictEqual(plain(h.L.popups[h.L.popups.length - 1].o.autoPanPaddingBottomRight), [5, 504 - 277 + 5]);
+});
+
 test('zooming restyles the shown markers to the new size, once per zoom, and stops when closed', async () => {
   const today = D('2026-12-15');
   const h = harness(synthetic(500, 12, today));
@@ -822,6 +841,22 @@ const legendItems = (h) => h.panel().one('tm-legend').find('tm-legend-item');
 const legendText = (h) => legendItems(h).map((li) => li.textContent);
 const swatch = (li) => li.all().find((e) => e.tagName === 'CIRCLE');
 
+// The legend's fade words must say what stateOf does (review of round 3:
+// "silent > 30 days" said the opposite). Read the days from the label as
+// shown, and check them against stateOf's thresholds.
+test('the fade label matches stateOf: faded from the first silent day, gone after the days it names', () => {
+  const label = TM.fadeLabel(TM.FADE_DAYS);
+  const m = /^Fading: silent, gone after (\d+) days$/.exec(label);
+  assert.ok(m, 'label: ' + label);
+  const days = Number(m[1]);
+  assert.strictEqual(days, TM.FADE_DAYS);
+  const p = { lo: 1000, hi: 1029 };
+  assert.strictEqual(TM.stateOf(500, p.lo, p, TM.FADE_DAYS), TM.ACTIVE, 'heard on the first day: active');
+  assert.strictEqual(TM.stateOf(500, p.lo - 1, p, TM.FADE_DAYS), TM.FADED, 'silent since the day before: already fading');
+  assert.strictEqual(TM.stateOf(500, p.lo - days, p, TM.FADE_DAYS), TM.FADED, 'silent ' + days + ' days: still fading');
+  assert.strictEqual(TM.stateOf(500, p.lo - days - 1, p, TM.FADE_DAYS), TM.ABSENT, 'silent longer: gone');
+});
+
 test('legendRoles: the roles in the data and the filter, in the map legend\'s order, unknown ones last', () => {
   const on = () => true;
   assert.deepStrictEqual(plain(TM.legendRoles(['sensor', 'companion', 'repeater', 'companion'], on)), ['repeater', 'companion', 'sensor']);
@@ -842,7 +877,7 @@ test('the legend: the roles shown in their colours, then new and fading, drawn a
   assert.strictEqual(legend.hidden, false, 'open on a wide screen');
   const kids = h.panel().children.map((c) => c.className);
   assert.strictEqual(kids.indexOf('tm-legend'), kids.indexOf('tm-now') + 1, 'right under the counter: ' + kids.join(', '));
-  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Observers', 'New this month', 'Fading: silent > 30 days']);
+  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Observers', 'New this month', 'Fading: silent, gone after 30 days']);
   const items = legendItems(h);
   assert.deepStrictEqual(items.map((li) => li.getAttribute('data-role') || li.getAttribute('data-state')), ['repeater', 'companion', 'observer', 'new', 'faded']);
   const colours = { text: '#111111', muted: '#777777', stroke: '#fafafa' };
@@ -869,7 +904,7 @@ test('the legend follows the role filter and the step, and is not rebuilt per fr
   h.tm.open({ cursor: D('2026-06-30'), speed: 'month', play: false, foreign: true });
   await flush();
   h.frame();
-  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Room Servers', 'Sensors', 'New this month', 'Fading: silent > 30 days']);
+  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Room Servers', 'Sensors', 'New this month', 'Fading: silent, gone after 30 days']);
   const first = legendItems(h)[0];
   h.tm.seek(D('2026-08-31'));
   h.frame();
@@ -877,17 +912,17 @@ test('the legend follows the role filter and the step, and is not rebuilt per fr
   h.filters.repeater = false;
   h.filters.sensor = false;
   h.tm.refilter();
-  assert.deepStrictEqual(legendText(h), ['Companions', 'Room Servers', 'New this month', 'Fading: silent > 30 days']);
+  assert.deepStrictEqual(legendText(h), ['Companions', 'Room Servers', 'New this month', 'Fading: silent, gone after 30 days']);
   assert.strictEqual(swatch(legendItems(h)[2]).getAttribute('fill'), '#2563eb', 'the states take the first role shown');
   for (const r of ['companion', 'room']) h.filters[r] = false;
   h.tm.refilter();
-  assert.deepStrictEqual(legendText(h), ['New this month', 'Fading: silent > 30 days']);
+  assert.deepStrictEqual(legendText(h), ['New this month', 'Fading: silent, gone after 30 days']);
   assert.strictEqual(swatch(legendItems(h)[0]).getAttribute('fill'), '#777777', 'no role shown: --text-muted');
   for (const r of ['companion', 'room']) h.filters[r] = true;
   h.tm.refilter();
   h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'week').fire('click');
   h.frame();
-  assert.deepStrictEqual(legendText(h).slice(-2), ['New this week', 'Fading: silent > 30 days']);
+  assert.deepStrictEqual(legendText(h).slice(-2), ['New this week', 'Fading: silent, gone after 30 days']);
 });
 
 test('on a phone the legend is closed behind a Legend button in the header, and opens and closes', async () => {

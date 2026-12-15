@@ -17,6 +17,11 @@
  *   - /api/nodes/timeline is requested once, never per step;
  *   - the dots are small at country zoom (6-8 px) and grow when you zoom
  *     in, capped at the static map's marker size;
+ *   - the map's own markers are not just classed hidden: none is the
+ *     topmost element at its centre while the time machine is open;
+ *   - a dot tapped just below or just above the panel opens a popup that
+ *     is fully visible (its close button and link topmost), never under
+ *     the panel;
  *   - the legend under the counter names the roles shown, in the dots' own
  *     colours, and "new" / "fading"; it follows the role filter and the
  *     step; on a phone it is closed behind a Legend button in the header
@@ -153,6 +158,51 @@ const coverCheck = (page) => page.evaluate(() => {
   const small = [...document.querySelectorAll('.tm-panel button, .tm-panel .tm-foreign')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.height < 44 || r.width < 44); }).map((b) => b.className);
   return { out, small, panel: { top: Math.round(p.top), height: Math.round(p.height) } };
 });
+// How many of the map's own markers are the topmost element at their
+// centre (the marker pane's icons and clusters).
+const staticMarkersOnTop = (page) => page.evaluate(() => {
+  let n = 0;
+  document.querySelectorAll('.leaflet-marker-pane > *').forEach((e) => {
+    const r = e.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (top && (top === e || e.contains(top))) n++;
+  });
+  return n;
+});
+// Pans the map so the time machine dot nearest the map's centre sits at
+// page point (x, y); returns that point, or null when no dot is shown.
+const putDotAt = (page, x, y) => page.evaluate(([x, y]) => {
+  const map = window.__mc_map, box = map.getContainer().getBoundingClientRect();
+  map.stop(); // an earlier popup's pan must not run on after this one
+  const c = map.getSize().divideBy(2);
+  let best = null;
+  map.eachLayer((l) => {
+    if (l.tmIdx == null) return;
+    const p = map.latLngToContainerPoint(l.getLatLng());
+    const d = p.distanceTo(c);
+    if (!best || d < best.d) best = { p, d };
+  });
+  if (!best) return null;
+  map.panBy([best.p.x - (x - box.left), best.p.y - (y - box.top)], { animate: false });
+  return { x, y };
+}, [x, y]);
+// The open popup: whether it overlaps the panel, and whether its close
+// button and its link are the topmost elements at their centres.
+const popupVisible = (page) => page.evaluate(() => {
+  const pop = document.querySelector('.tm-popup');
+  if (!pop) return { open: false };
+  const r = pop.getBoundingClientRect(), p = document.querySelector('[data-testid="tm-panel"]').getBoundingClientRect();
+  const onTop = (sel) => {
+    const e = pop.querySelector(sel);
+    if (!e) return false;
+    const b = e.getBoundingClientRect();
+    const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return !!top && (top === e || e.contains(top));
+  };
+  const overlap = r.left < p.right && r.right > p.left && r.top < p.bottom && r.bottom > p.top;
+  return { open: true, overlap, close: onTop('.leaflet-popup-close-button'), link: onTop('.tm-popup-link'), popup: [Math.round(r.top), Math.round(r.bottom)], panel: [Math.round(p.top), Math.round(p.bottom)] };
+});
 async function waitText(page, sel, text, ms) {
   await page.waitForFunction(([s, t]) => { const e = document.querySelector(s); return e && e.textContent === t; }, [sel, text], { timeout: ms || 8000 }).catch(() => {});
   return page.textContent(sel);
@@ -169,6 +219,7 @@ async function walk(browser, w, h, touch, theme) {
   await page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 15000 });
   await settle(page);
   assert(timeline.length === 0, `${label}: nothing requested before the time machine opens`);
+  const staticBefore = await staticMarkersOnTop(page);
   await tap(page, touch, '[data-testid="tm-toggle"]');
   await page.waitForSelector('[data-testid="tm-panel"]', { state: 'visible' });
   assert(await waitText(page, '[data-testid="tm-date"]', 'December 2026') === 'December 2026', `${label}: opens at the latest month`);
@@ -176,6 +227,7 @@ async function walk(browser, w, h, touch, theme) {
   assert(/First heard by MeshView: more observers also make nodes appear\./.test(await page.textContent('[data-testid="tm-panel"]')), `${label}: the honesty note`);
   assert(await page.getAttribute('[data-testid="tm-toggle"]', 'aria-pressed') === 'true', `${label}: the button says it is open`);
   assert(await page.evaluate(() => document.getElementById('map-wrap').classList.contains('tm-active')), `${label}: the map's own markers are hidden`);
+  assert(staticBefore > 0 && await staticMarkersOnTop(page) === 0, `${label}: none of the ${staticBefore} map markers on top before is on top now: ${await staticMarkersOnTop(page)}`);
 
   // No map control is covered, and the panel fits the map.
   const cover = await coverCheck(page);
@@ -183,7 +235,7 @@ async function walk(browser, w, h, touch, theme) {
   if (touch) assert(cover.small.length === 0, `${label}: every panel control is at least 44px (${cover.small.join(',') || 'ok'})`);
 
   // The legend: the roles in the data, in the dots' colours, then the states.
-  const LEGEND = ['Repeaters', 'Companions', 'Room Servers', 'New this month', 'Fading: silent > 30 days'];
+  const LEGEND = ['Repeaters', 'Companions', 'Room Servers', 'New this month', 'Fading: silent, gone after 30 days'];
   let lg = await legend(page);
   assert(JSON.stringify(lg.labels) === JSON.stringify(LEGEND), `${label}: legend labels ${JSON.stringify(lg.labels)}`);
   assert(lg.under, `${label}: the legend is right under the counter`);
@@ -235,6 +287,25 @@ async function walk(browser, w, h, touch, theme) {
   const pop = await page.evaluate(() => { const e = document.querySelector('.tm-popup'); return e ? e.textContent : ''; });
   assert(/TM Companion/.test(pop) && /First heard by MeshView: 15 Sep 2026/.test(pop), `${label}: a tap on a marker opens its popup ("${pop.slice(0, 80)}")`);
   await page.evaluate(() => window.__mc_map.closePopup());
+
+  // A dot just below the panel (the strip above the map credit) and one
+  // just above it: each popup is fully visible, never under the panel.
+  const view = await page.evaluate(() => { const m = window.__mc_map; return { c: m.getCenter(), z: m.getZoom() }; });
+  const pb = await page.locator('[data-testid="tm-panel"]').boundingBox();
+  for (const [where, y] of [['below', pb.y + pb.height + 8], ['above', pb.y - 12]]) {
+    const at = await putDotAt(page, pb.x + 50, y);
+    await page.waitForTimeout(600); // apart from the last tap: not a double tap
+    const free = await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && !e.closest('.tm-panel') && !!e.closest('#leaflet-map'); }, [at.x, at.y]);
+    if (touch) await page.touchscreen.tap(at.x, at.y); else await page.mouse.click(at.x, at.y);
+    await page.waitForSelector('.tm-popup', { timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(600); // the popup's pan
+    const v = await popupVisible(page);
+    assert(free && v.open && !v.overlap && v.close && v.link,
+      `${label}: a dot just ${where} the panel opens a fully visible popup (tap at ${at.x},${Math.round(at.y)} on the map: ${free}; ${JSON.stringify(v)})`);
+    await page.evaluate(() => window.__mc_map.closePopup());
+  }
+  await page.evaluate((v) => window.__mc_map.setView(v.c, v.z, { animate: false }), view);
+  await page.waitForTimeout(150);
 
   // Foreign toggle.
   await tap(page, touch, '.tm-foreign');

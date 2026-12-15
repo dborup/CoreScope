@@ -76,6 +76,9 @@
   var LEGEND_ORDER = ['repeater', 'companion', 'room', 'sensor', 'observer'];
   var LEGEND_ZOOM = 10;
   var LEGEND_NARROW = '(max-width: 640px)';
+  // Space kept between a popup and the map edge or the panel, in px
+  // (Leaflet's default autoPanPadding).
+  var POPUP_PAD = 5;
   var legendSeq = 0;
 
   // ── Dates: UTC day numbers (days since 1970-01-01) ───────────────────
@@ -279,6 +282,11 @@
     if (s === FADED) return { radius: r, color: fill, weight: 1, opacity: 0.3, fillColor: fill, fillOpacity: 0.2 };
     return { radius: r, color: colours.stroke, weight: 1, opacity: 0.5, fillColor: fill, fillOpacity: 0.85 };
   }
+
+  // fadeLabel: the legend's words for FADED, as stateOf decides it: a node
+  // fades from its first silent day and is gone once silent for more than
+  // fade days.
+  function fadeLabel(fade) { return 'Fading: silent, gone after ' + fade + ' days'; }
 
   // legendRoles: the roles of the legend, from the roles in the data
   // (repeats allowed) and the map's role filter.
@@ -579,7 +587,7 @@
       var fill = shown.length ? roleColour(shown[0]) : colours.muted;
       var stateRow = el(doc, 'ul', 'tm-legend-row');
       stateRow.appendChild(legendItem(NEW, fill, 'New this ' + st.speed)).setAttribute('data-state', 'new');
-      stateRow.appendChild(legendItem(FADED, fill, 'Fading: silent > ' + FADE_DAYS + ' days')).setAttribute('data-state', 'faded');
+      stateRow.appendChild(legendItem(FADED, fill, fadeLabel(FADE_DAYS))).setAttribute('data-state', 'faded');
       ui.legend.appendChild(stateRow);
     }
     // legendItem: a swatch drawn with the dots' own style, and its label.
@@ -763,7 +771,19 @@
       var a = el(doc, 'a', 'tm-popup-link', 'Node details');
       a.href = '#/nodes/' + encodeURIComponent(data.key[id]);
       box.appendChild(a);
-      L.popup({ className: 'tm-popup', autoPan: true }).setLatLng([data.lat[id], data.lon[id]]).setContent(box).openOn(map);
+      L.popup({ className: 'tm-popup', autoPan: true, autoPanPaddingBottomRight: [POPUP_PAD, popupPadBottom()] })
+        .setLatLng([data.lat[id], data.lon[id]]).setContent(box).openOn(map);
+    }
+    // popupPadBottom: how far above the map's bottom edge a popup must end
+    // to clear the panel, which sits above Leaflet's popup pane. A popup
+    // that would open under it (a dot tapped just below the panel on a
+    // phone) is panned up instead. Read when a popup opens: the panel's
+    // height changes with the legend and the window.
+    function popupPadBottom() {
+      var c = map.getContainer && map.getContainer();
+      if (!panel || !c || !panel.getBoundingClientRect || !c.getBoundingClientRect) return POPUP_PAD;
+      var gap = c.getBoundingClientRect().bottom - panel.getBoundingClientRect().top;
+      return Math.max(POPUP_PAD, Math.ceil(gap) + POPUP_PAD);
     }
 
     // ── open / close ──
@@ -908,7 +928,7 @@
     labelFor: labelFor, counterText: counterText,
     parseLink: parseLink, withLinkParams: withLinkParams,
     decode: decode, markerRadius: markerRadius, markerStyle: markerStyle,
-    LEGEND_ZOOM: LEGEND_ZOOM, legendRoles: legendRoles,
+    LEGEND_ZOOM: LEGEND_ZOOM, legendRoles: legendRoles, fadeLabel: fadeLabel,
     stateOf: stateOf, buildIndex: buildIndex, countsAt: countsAt,
     diffStep: diffStep, diffAll: diffAll,
     create: create,
