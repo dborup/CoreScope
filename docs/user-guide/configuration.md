@@ -416,7 +416,7 @@ Customize → Theme → *Live seasonal: Santa and snow*.
 | `live.seasonal.santa.minGapMinutes` | `10` | Least time between two flights, 0.5 to 120 (fractions allowed). This sets how often Santa comes: on busy Danish traffic with `minHopKm` 100, 5 min is about 8-10 flights an hour, 10 about 4, 15 about 3, 30 about 2 |
 | `live.seasonal.santa.minHopKm` | `100` | What counts as a long hop, 20 to 1000 km. Lower makes more packets qualify; the gap still caps the rate |
 | `live.seasonal.snow.enabled` | `false` | Snow, under the master switch: snowfall over the map, under popups and tooltips |
-| `live.seasonal.snow.mode` | `"activity"` | `"activity"` snows only from packets and stops completely when they stop; `"constant"` keeps a steady snowfall of `baseRate` plus the packet flakes. Any other value is `"activity"` |
+| `live.seasonal.snow.mode` | `"activity"` | `"activity"` snows only from packets and stops completely when they stop; `"constant"` keeps a steady snowfall of `baseRate` plus the packet flakes. Any other value falls back to `"activity"` and logs one warning |
 | `live.seasonal.snow.flakesPerPacket` | `2` | Flakes per packet, 0 to 10 (a whole number) |
 | `live.seasonal.snow.baseRate` | `2` | Flakes a second in `"constant"` mode, 0 to 10 (not used in `"activity"`) |
 | `live.seasonal.snow.maxFlakes` | `150` | Most flakes on screen, 20 to 400 (a whole number); a new flake past it is dropped |

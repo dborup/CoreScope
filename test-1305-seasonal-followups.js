@@ -294,6 +294,32 @@ test('two slots left, long hop in path 1: it gets the last slot and the sleigh f
   assert.strictEqual(h.layers.size, 1, 'shown at the packet\'s first hop');
 });
 
+// sleighAt: the sleigh marker's position as [lat, lng].
+function sleighAt(h) {
+  const m = [...h.layers][0];
+  return Array.isArray(m.ll) ? m.ll : [m.ll.lat, m.ll.lng];
+}
+function assertAt(h, pos, msg) {
+  const at = sleighAt(h);
+  assert.ok(Math.abs(at[0] - pos[0]) < 1e-9 && Math.abs(at[1] - pos[1]) < 1e-9, msg + ' (at ' + at + ')');
+}
+
+test('the sleigh follows the path with the long hop, not path 0', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(SHORT, LONG); // path 0 A-B-C (short), path 1 B-C-D (C-D long)
+  assert.ok(h.flying());
+  assert.strictEqual(h.legs.length, 2, 'one leg in flight per path');
+  h.run(1000);
+  assertAt(h, POS.CC, 'first leg B -> C done; it waits at C');
+  h.legs.shift()(); // path 0's packet reaches B: its hop 1 starts
+  h.run(1000);
+  assertAt(h, POS.CC, 'path 0\'s hop must not move the sleigh');
+  h.legs.shift()(); // path 1's packet reaches C: C -> D starts
+  h.run(1000);
+  assertAt(h, POS.DD, 'path 1\'s hop flies it C -> D');
+});
+
 test('one slot left, long hop in path 0: it flies; no slot left: nothing', () => {
   const one = harness({ activeAnims: CAP - 1 });
   one.startSanta();
