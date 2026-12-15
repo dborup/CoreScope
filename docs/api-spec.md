@@ -48,6 +48,7 @@
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
+- [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
@@ -2690,6 +2691,101 @@ are observed interval estimates, not confirmed firmware settings.
 | `409`  | `snapshot=` is not the published snapshot: `{ "error": string, "generated_at": string }` |
 | `500`  | Identity metadata could not be read (fail closed) |
 | `503`  | No snapshot published yet (warming up) |
+
+---
+
+## GET /api/analytics/growth
+
+How the network grows over time (#1038 M1). Two series, both read-only from
+SQLite:
+
+- **`days`: the daily network snapshot.** After each UTC day closes the
+  ingestor counts, per role, the identities heard that day and writes them to
+  `network_daily` (it runs hourly and writes every closed day that has no
+  snapshot yet). A node is *active* on a day when it was heard at all: its own
+  advert, or a relay hop that resolves to it alone (flood routes with hop
+  bytes only; an ambiguous prefix counts for nobody). An observer is active
+  when it reported a packet. *New* is an identity whose earliest `first_seen`
+  over `nodes` and `inactive_nodes` falls on that day (a node pruned and heard
+  again is not new). Every count is split by the node's foreign flag. A day
+  without a snapshot is left out (no data, not zero); a role with no row on a
+  snapshot day is zero.
+- **Backfill.** On its first run the ingestor also writes every closed day
+  fully inside `retention.packetDays` that has observations (at most 400
+  days), marked `backfilled: true`. Those days are counted with the node
+  directory of the day the backfill ran (role, position, foreign flag and
+  hidden names as they are then), so read them as approximate.
+- **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
+  `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
+  by MeshView", not when it was installed), per node role, domestic and
+  foreign apart. Every month from the first to the current one is listed,
+  zeros included, at most 120 months back. Observers are not in it.
+- **Scope.** `all` is every identity; `region:<regionskode>` and
+  `area:<kommunekode>` the identities whose position lies in that DAGI region
+  or kommune (the DAGI lookup of the region/kommune filters; an observer is
+  placed by its node's position). Nodes without a usable position count in
+  `all` only.
+- **Visibility.** Hidden identities (`nodeBlacklist`, `observerBlacklist`,
+  `hiddenNamePrefixes` on the node, its inactive name or its observer name)
+  are in no count. The ingestor applies the rule when it takes the snapshot,
+  so a later config change does not rewrite old days.
+- **Missing table.** Until the ingestor has created the tables the answer is
+  `available: false` with no `days`; `firstHeardByMonth` is still served.
+- **Cost.** Cached until the next snapshot or a visibility change (at most
+  256 cached answers). Each request probes the snapshot generation with one
+  aggregate over `network_daily_days`. A miss reads the scope's rows of the
+  range over the `(scope_kind, scope_id, day)` index and aggregates the
+  first-heard table, built once per generation from both node tables.
+- **Customizer later:** the default range (90 days) and the longest range
+  (731 days) are hardcoded.
+
+### Query Parameters
+
+| Param   | Type   | Default            | Description |
+|---------|--------|--------------------|-------------|
+| `scope` | string | `all`              | `all`, `region:<regionskode>` (e.g. `region:1081`) or `area:<kommunekode>` (e.g. `area:0851`); region and area need DAGI on |
+| `role`  | string | —                  | Only this role: `repeater`, `companion`, `room`, `sensor` or `observer` |
+| `from`  | string | `to` minus 89 days | First UTC day, `YYYY-MM-DD` |
+| `to`    | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 731 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "scope": "all" | "region:1081" | "area:0851",
+  "role": string,                  // only with role=
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "lastSnapshot": "YYYY-MM-DD",    // newest snapshotted day; absent with none
+  "days": [                        // snapshotted days of [from, to], oldest first
+    {
+      "day": "YYYY-MM-DD",
+      "backfilled": boolean,
+      "roles": [                   // every role (or only role=), in this order:
+                                   // repeater, companion, room, sensor, observer
+        { "role": string, "active": number, "activeForeign": number,
+          "newHeard": number, "newHeardForeign": number }
+      ]
+    }
+  ],
+  "firstHeardByMonth": [           // every month from the first to now's
+    {
+      "month": "YYYY-MM",
+      "roles": [                   // repeater, companion, room, sensor (or only role=)
+        { "role": string, "domestic": number, "foreign": number }
+      ]
+    }
+  ]
+}
+```
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Unknown `scope`, region or kommune code (or DAGI off with a region/area scope), unknown `role`, malformed date, `from` after `to`, or a range over 731 days |
+| `500`  | The database could not be read |
 
 ---
 
