@@ -22,6 +22,8 @@
  *   - a dot tapped just below or just above the panel opens a popup that
  *     is fully visible (its close button and link topmost), never under
  *     the panel;
+ *   - with clustering off, the offset lines and true-position dots of
+ *     displaced map markers are hidden while it is open, and back after;
  *   - the legend under the counter names the roles shown, in the dots' own
  *     colours, and "new" / "fading"; it follows the role filter and the
  *     step; on a phone it is closed behind a Legend button in the header
@@ -392,6 +394,49 @@ async function deepLinks(browser) {
   await ctx.close();
 }
 
+// With clustering off the map draws an offset line and a true-position dot
+// for each displaced marker (deconflictLabels): today's layout, which must
+// not show through the historical view.
+async function offsetIndicators(browser) {
+  for (const [w, h, touch] of [[1280, 800, false], [375, 560, true]]) {
+    const label = `${w}x${h} clustering off`;
+    console.log(`\n--- ${label}: offset lines ---`);
+    const { ctx, page, errors } = await newPage(browser, w, h, touch, 'light', true);
+    await ctx.addInitScript(() => localStorage.setItem('meshcore-map-clustering', 'false'));
+    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 15000 });
+    await settle(page);
+    // Every SVG path in the overlay pane, found by shape rather than by the
+    // class that hides them: on this map they are all offset lines (dashed)
+    // and true-position dots. The time machine draws on its own canvas.
+    const shown = () => page.evaluate(() => {
+      let visible = 0, top = 0;
+      const all = [...document.querySelectorAll('.leaflet-overlay-pane svg path')];
+      const dashed = all.filter((e) => e.getAttribute('stroke-dasharray') === '6,4').length;
+      for (const e of all) {
+        const r = e.getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+        if (getComputedStyle(e).visibility !== 'hidden') visible++;
+        const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (t === e) top++;
+      }
+      return { all: all.length, dashed, visible, top };
+    });
+    const before = await shown();
+    assert(before.dashed > 0 && before.all > before.dashed && before.visible > 0, `${label}: offset lines and dots drawn before (${JSON.stringify(before)})`);
+    await tap(page, touch, '[data-testid="tm-toggle"]');
+    await page.waitForFunction(() => /\d+ active/.test((document.querySelector('[data-testid="tm-counter"]') || {}).textContent || ''), null, { timeout: 8000 });
+    const open = await shown();
+    assert(open.all > 0 && open.visible === 0 && open.top === 0, `${label}: none visible or on top while open (${JSON.stringify(open)})`);
+    await tap(page, touch, '.tm-close');
+    await page.waitForTimeout(200);
+    const after = await shown();
+    assert(after.visible > 0, `${label}: back after close (${JSON.stringify(after)})`);
+    assert(errors.length === 0, `${label}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 async function realEndpoint(browser) {
   console.log('\n--- the real /api/nodes/timeline (fixture) ---');
   const { ctx, page, errors, timeline } = await newPage(browser, 1280, 800, false, 'dark', false);
@@ -454,6 +499,7 @@ async function realEndpoint(browser) {
       await walk(browser, 375, 560, true, theme);
     }
     await deepLinks(browser);
+    await offsetIndicators(browser);
     await realEndpoint(browser);
   } catch (e) {
     failures++;

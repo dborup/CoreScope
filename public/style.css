@@ -7330,17 +7330,19 @@ body.embed .warmup-pills { display: none !important; }
 }
 /* === #1038 M5: map time machine (public/map-timemachine.js) ============
  * While it is open (#map-wrap.tm-active) the map's own markers, their
- * labels and the heat map are hidden; the time machine draws on its own
- * canvas pane. Its button is a Leaflet control placed beside the zoom
- * buttons, not under them: a taller left column would leave a tall popup
- * no room on a short phone (#839 finding 2, MapChromeFit). The
- * panel sits bottom left above the map credit, below the Map Controls
- * panel (z-index 1000), so it never covers a map control. Touch targets
- * are 44px; a mouse gets smaller ones. */
+ * labels, the heat map and (clustering off) the offset lines and
+ * true-position dots of displaced markers are hidden; the time machine
+ * draws on its own canvas pane. Its button is a Leaflet control placed
+ * beside the zoom buttons, not under them: a taller left column would
+ * leave a tall popup no room on a short phone (#839 finding 2,
+ * MapChromeFit). The panel sits bottom left above the map credit, below
+ * the Map Controls panel (z-index 1000), so it never covers a map
+ * control. Touch targets are 44px; a mouse gets smaller ones. */
 #map-wrap.tm-active .leaflet-marker-pane,
 #map-wrap.tm-active .leaflet-shadow-pane,
 #map-wrap.tm-active .leaflet-tooltip-pane,
-#map-wrap.tm-active .leaflet-heatmap-layer { visibility: hidden; }
+#map-wrap.tm-active .leaflet-heatmap-layer,
+#map-wrap.tm-active .mc-offset-indicator { visibility: hidden; }
 .leaflet-bar.tm-toggle-bar { border: 1px solid var(--border); box-shadow: 0 2px 6px var(--shadow); }
 /* Beside the 48px zoom bar (its border and the 10px control margins). */
 .leaflet-top.leaflet-left .leaflet-control.tm-toggle-bar { position: absolute; top: 0; left: 52px; }

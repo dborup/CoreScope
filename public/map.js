@@ -2620,15 +2620,16 @@
       if (m._leafletLine) {
         m._leafletLine.setLatLngs([m.latLng, pos]);
       } else {
+        // #1038 M5: the class lets the time machine hide today's layout.
         m._leafletLine = L.polyline([m.latLng, pos], {
-          color: redColor, weight: 2, dashArray: '6,4', opacity: 0.85
+          color: redColor, weight: 2, dashArray: '6,4', opacity: 0.85, className: 'mc-offset-indicator'
         });
         layer.addLayer(m._leafletLine);
       }
       // Dot at true GPS position
       if (!m._leafletDot) {
         m._leafletDot = L.circleMarker(m.latLng, {
-          radius: 3, fillColor: redColor, fillOpacity: 0.9, stroke: true, color: '#fff', weight: 1
+          radius: 3, fillColor: redColor, fillOpacity: 0.9, stroke: true, color: '#fff', weight: 1, className: 'mc-offset-indicator'
         });
         layer.addLayer(m._leafletDot);
       }

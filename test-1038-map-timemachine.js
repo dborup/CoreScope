@@ -738,6 +738,23 @@ test('a popup is panned clear of the panel: its bottom padding is the panel\'s h
   assert.deepStrictEqual(plain(h.L.popups[h.L.popups.length - 1].o.autoPanPaddingBottomRight), [5, 504 - 277 + 5]);
 });
 
+test('a missing theme variable falls back to another theme variable, never to a colour name', async () => {
+  const today = D('2026-12-15');
+  const rows = [node('a', 'repeater', D('2026-01-10'), today), node('b', 'mystery', D('2026-01-11'), today)];
+  for (const [vars, stroke] of [[{ '--text': '#111111', '--card-bg': '#fefefe' }, '#fefefe'], [{ '--text': '#111111' }, '#111111']]) {
+    const h = harness(response(rows, today), null, { getComputedStyle: () => ({ getPropertyValue: (v) => vars[v] || '' }) });
+    h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+    await flush();
+    h.frame();
+    const shown = [...h.group().layers];
+    const byRole = (r) => shown.find((m) => h.T.decode(response(rows, today)).role[m.tmIdx] === r);
+    assert.strictEqual(byRole('repeater').options.color, stroke, 'the dot border: --mc-marker-stroke-color, else --card-bg, else --text');
+    assert.strictEqual(byRole('mystery').options.fillColor, '#111111', 'a role with no colour: --text-muted, else --text');
+    const used = shown.map((m) => [m.options.color, m.options.fillColor]).flat();
+    assert.ok(used.every((c) => /^#/.test(c)), 'no colour names: ' + used.join(','));
+  }
+});
+
 test('zooming restyles the shown markers to the new size, once per zoom, and stops when closed', async () => {
   const today = D('2026-12-15');
   const h = harness(synthetic(500, 12, today));

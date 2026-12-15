@@ -439,8 +439,11 @@
       try { return String(root.getComputedStyle(doc.documentElement).getPropertyValue(name) || '').trim(); } catch (_) { return ''; }
     }
     function readColours() {
-      colours = { text: cssVar('--text') || 'currentColor', muted: cssVar('--text-muted') || 'gray',
-        stroke: cssVar('--mc-marker-stroke-color') || cssVar('--surface-1') || 'white', role: {} };
+      // Only theme variables: a missing one falls back to another, never
+      // to a colour name.
+      var text = cssVar('--text') || 'currentColor';
+      colours = { text: text, muted: cssVar('--text-muted') || text,
+        stroke: cssVar('--mc-marker-stroke-color') || cssVar('--card-bg') || text, role: {} };
     }
     function roleColour(r) {
       if (!(r in colours.role)) colours.role[r] = (opts.roleColor && opts.roleColor(r)) || colours.muted;
