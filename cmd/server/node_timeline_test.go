@@ -205,7 +205,8 @@ func TestNodeTimelineKeyPrefixes(t *testing.T) {
 	for _, e := range tlEntries(t, resp) {
 		got[e.Key] = true
 	}
-	want := []string{k1[:11], k2[:11], k3[:14], k4[:8], k6}
+	// k4 and k6 share 10 digits across the two tables: both need 11.
+	want := []string{k1[:11], k2[:11], k3[:14], k4[:11], k6[:11]}
 	for _, k := range want {
 		if !got[k] {
 			t.Fatalf("want key %q in %v", k, resp.Keys)
@@ -214,8 +215,9 @@ func TestNodeTimelineKeyPrefixes(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("keys %v, want %v", resp.Keys, want)
 	}
-	// Every short key opens its own node through the real node lookup.
-	for _, full := range []string{k1, k2, k3, k4} {
+	// Every short key opens its own node through the real node lookup: a
+	// nodes row its node page, the inactive-only k6 its inactive page (#199).
+	for _, full := range []string{k1, k2, k3, k4, k6} {
 		var short string
 		for k := range got {
 			if len(k) < 64 && strings.HasPrefix(full, k) {
@@ -225,9 +227,76 @@ func TestNodeTimelineKeyPrefixes(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/nodes/"+short, nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), full) {
+		want := http.StatusOK
+		if full == k6 {
+			want = http.StatusNotFound
+		}
+		if short == "" || w.Code != want || !strings.Contains(w.Body.String(), full) {
 			t.Fatalf("GET /api/nodes/%s: %d %s", short, w.Code, w.Body.String())
 		}
+	}
+	var gone nodeNotFoundResponse
+	req := httptest.NewRequest("GET", "/api/nodes/"+k6[:11], nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &gone); err != nil || gone.InactiveNode == nil || gone.InactiveNode.PublicKey != k6 {
+		t.Fatalf("GET /api/nodes/%s: want the inactive page of %s, got %s", k6[:11], k6, w.Body.String())
+	}
+}
+
+// #1038 M5: the short-URL lookup (#772) falls back to inactive_nodes when no
+// nodes row has the prefix, so a timeline key of an inactive-only node opens
+// its inactive page (#199). A nodes row still wins, as before: an existing
+// 8-digit short URL of a live node never turns into a 409.
+func TestNodeDetailPrefixResolvesInactiveNode(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	hidden := "77777777" + strings.Repeat("7", 56)
+	cfg.SetNodeBlacklist([]string{hidden})
+	_, router, db := timelineServer(t, cfg)
+	gone := "4444444401" + strings.Repeat("1", 54)
+	twinA := "5555555501" + strings.Repeat("1", 54)
+	twinB := "5555555502" + strings.Repeat("2", 54)
+	live := "6666666601" + strings.Repeat("1", 54)
+	liveTwin := "6666666602" + strings.Repeat("2", 54)
+	tlInsert(t, db, "inactive_nodes", gone, "Gone", "repeater", 55.1, 12.1, "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "inactive_nodes", twinA, "TwinA", "repeater", 55.1, 12.1, "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "inactive_nodes", twinB, "TwinB", "repeater", 55.1, 12.1, "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "nodes", live, "Live", "repeater", 55.1, 12.1, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "inactive_nodes", liveTwin, "LiveTwin", "repeater", 55.1, 12.1, "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "inactive_nodes", hidden, "Hidden", "repeater", 55.1, 12.1, "2025-03-01T00:00:00Z", "2025-03-02T00:00:00Z", 0)
+
+	get := func(path string) (int, nodeNotFoundResponse, string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/nodes/"+path, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var body nodeNotFoundResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body, w.Body.String()
+	}
+	for _, prefix := range []string{gone[:8], gone[:20], strings.ToUpper(gone[:12])} {
+		code, body, raw := get(prefix)
+		if code != http.StatusNotFound || body.InactiveNode == nil || body.InactiveNode.PublicKey != gone || body.InactiveNode.Name != "Gone" {
+			t.Fatalf("%s: want the inactive page of %s, got %d %s", prefix, gone, code, raw)
+		}
+	}
+	if code, _, raw := get(twinA[:8]); code != http.StatusConflict {
+		t.Fatalf("a prefix of two inactive nodes: want 409, got %d %s", code, raw)
+	}
+	if code, body, raw := get(twinA[:10]); code != http.StatusNotFound || body.InactiveNode == nil || body.InactiveNode.PublicKey != twinA {
+		t.Fatalf("a longer prefix: want the inactive page of %s, got %d %s", twinA, code, raw)
+	}
+	if code, _, raw := get(live[:8]); code != http.StatusOK || !strings.Contains(raw, live) {
+		t.Fatalf("a nodes row wins over an inactive one: got %d %s", code, raw)
+	}
+	if code, body, raw := get(hidden[:8]); code != http.StatusNotFound || body.InactiveNode != nil {
+		t.Fatalf("a blacklisted inactive node: want a bare 404, got %d %s", code, raw)
+	}
+	if code, body, raw := get("abababab"); code != http.StatusNotFound || body.InactiveNode != nil {
+		t.Fatalf("an unknown prefix: want a bare 404, got %d %s", code, raw)
+	}
+	if code, body, raw := get("4444444_"); code != http.StatusNotFound || body.InactiveNode != nil {
+		t.Fatalf("a LIKE wildcard: want a bare 404, got %d %s", code, raw)
 	}
 }
 
@@ -434,7 +503,16 @@ func TestNodeTimelineCache(t *testing.T) {
 // share of it. The numbers go in the PR; the bound keeps the payload from
 // silently growing back (the row format with full keys was about 320 KB
 // gzipped on this set).
+// The size on 5,100 nodes, with 10% and with 70% of them only in
+// inactive_nodes (the real network is about 70%): every row sends a short
+// key, so the share of inactive rows does not change the size.
 func TestNodeTimelineSize5K(t *testing.T) {
+	for _, pct := range []int{10, 70} {
+		t.Run(fmt.Sprintf("%dpct_inactive", pct), func(t *testing.T) { timelineSizeRun(t, pct) })
+	}
+}
+
+func timelineSizeRun(t *testing.T, inactivePct int) {
 	_, router, db := timelineServer(t, nil)
 	if _, err := dagiDefault(); err != nil { // load the index outside the timing
 		t.Fatal(err)
@@ -456,7 +534,7 @@ func TestNodeTimelineSize5K(t *testing.T) {
 	for i := 0; i < n; i++ {
 		rnd.Read(key)
 		table := "nodes"
-		if i%10 == 0 {
+		if i%100 < inactivePct {
 			table = "inactive_nodes"
 		}
 		name := prefixes[rnd.Intn(len(prefixes))] + places[rnd.Intn(len(places))] + "-" + kinds[rnd.Intn(len(kinds))]
@@ -488,7 +566,12 @@ func TestNodeTimelineSize5K(t *testing.T) {
 	}
 	raw := w.Body.Len()
 	gz := gzipLen(t, w.Body.Bytes())
-	t.Logf("%d nodes: %d bytes raw, %d bytes gzip; first build+encode %v, of it %v for %d DAGI lookups", n, raw, gz, build, lookups, n)
+	t.Logf("%d nodes, %d%% inactive-only: %d bytes raw, %d bytes gzip; first build+encode %v, of it %v for %d DAGI lookups", n, inactivePct, raw, gz, build, lookups, n)
+	for _, k := range resp.Keys {
+		if len(k) >= 64 {
+			t.Fatalf("a full key was sent: %s", k)
+		}
+	}
 	if gz > 140*1024 {
 		t.Fatalf("payload too large: %d raw, %d gzip", raw, gz)
 	}

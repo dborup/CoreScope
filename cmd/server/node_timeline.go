@@ -13,12 +13,12 @@ package main
 //
 // Semantics (honest, documented in docs/api-spec.md):
 //   - k is the shortest prefix of at least 8 hex characters that is unique
-//     among ALL nodes rows (hidden and unpositioned ones too), so the node
-//     page's short-URL lookup (GET /api/nodes/{prefix}, #772) resolves it to
-//     this node and never answers 409. A node only in inactive_nodes keeps
-//     its full key: that lookup reads nodes only, and the inactive node page
-//     (#199) wants the exact key. The full 64-character key made up about
-//     60% of the gzipped payload (it does not compress).
+//     among ALL rows of nodes and inactive_nodes (hidden and unpositioned
+//     ones too), so the node page's short-URL lookup (GET /api/nodes/{prefix},
+//     #772) resolves it to this node and never answers 409: a nodes row
+//     directly, an inactive-only node through that lookup's inactive_nodes
+//     fallback, to its inactive page (#199). The full 64-character key made
+//     up about 60% of the gzipped payload (it does not compress).
 //   - f is first_seen: the day MeshView first heard the node, not the day it
 //     was installed. More observers also make nodes "appear".
 //   - l is last_seen, the best last-heard field the DB has: the ingestor
@@ -102,8 +102,8 @@ type NodeTimelineResponse struct {
 	// Today is the current UTC day number (days since 1970-01-01).
 	Today       int    `json:"today"`
 	GeneratedAt string `json:"generatedAt"`
-	// Keys: the shortest unique prefix (>= 8 hex) of a nodes row's key, the
-	// full key of a node only in inactive_nodes; lower case.
+	// Keys: the shortest prefix (>= 8 hex) unique across nodes and
+	// inactive_nodes; lower case.
 	Keys  []string  `json:"k"`
 	Names []string  `json:"n"`  // "" when unknown
 	Roles []string  `json:"r"`  // normalizeRole's role
@@ -269,9 +269,17 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 		}
 	}
 
-	all := make([]string, 0, len(current))
+	// Unique across both tables: the short-URL lookup falls back to
+	// inactive_nodes (inactiveKeyByPrefix), so an inactive-only node sends a
+	// short key too. About 70% of a real network is inactive-only.
+	all := make([]string, 0, len(current)+len(inactive))
 	for pk := range current {
 		all = append(all, pk)
+	}
+	for pk := range inactive {
+		if _, ok := current[pk]; !ok {
+			all = append(all, pk)
+		}
 	}
 	short := timelineKeyPrefixes(all)
 
@@ -315,7 +323,8 @@ func (idx *dagiIndex) timelineDanish(lat, lon float64) bool {
 	return li.find(x, y) >= 0 || li.nearest(lat, lon, x, y, timelineCoastKm, idx.quantum) >= 0
 }
 
-// timelineKeyPrefixes maps each key of keys (lower case, all nodes rows) to
+// timelineKeyPrefixes maps each key of keys (lower case, every key of nodes
+// and inactive_nodes, each once) to
 // its shortest prefix of at least timelineMinKey characters that no other
 // key shares: one past the longest common prefix with its neighbours in
 // sorted order. A key that is not lower-case hex keeps its full form (the

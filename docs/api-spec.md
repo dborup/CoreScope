@@ -669,12 +669,13 @@ never `null`.
 
 The key `k`:
 
-- For a node in `nodes`, it is the shortest prefix of at least 8 hex
-  characters that no other `nodes` row shares. Hidden and unpositioned rows
-  count too, so `GET /api/nodes/{k}` (the #772 short URL) always resolves to
-  this node and never answers `409`.
-- A node only in `inactive_nodes` keeps its full key: the prefix lookup reads
-  `nodes` only, and the inactive node page wants the exact key.
+- It is the shortest prefix of at least 8 hex characters that no other row
+  of `nodes` or `inactive_nodes` shares. Hidden and unpositioned rows count
+  too, so `GET /api/nodes/{k}` (the #772 short URL) always resolves to this
+  node and never answers `409`.
+- A node only in `inactive_nodes` resolves through that lookup's
+  `inactive_nodes` fallback, to its inactive node page (`404` with
+  `inactive_node`, #199).
 
 What the days mean:
 
@@ -706,9 +707,9 @@ prefixes, hidden adverts).
 
 Cached for 5 minutes per visibility generation (a blacklist or hidden-prefix
 change is never served from an older entry). For a realistic 5,100-node
-network (random keys, 10% only in `inactive_nodes`) it is about 400 KB raw
-and 110 KB gzipped; the earlier row format with full keys was about 290 KB
-gzipped on the same set.
+network (random keys) it is about 370 KB raw and 92 KB gzipped, whether 10%
+or 70% of the nodes are only in `inactive_nodes`. The earlier row format
+with full keys was about 290 KB gzipped on the same set.
 
 ---
 
@@ -720,7 +721,12 @@ Node detail page data.
 
 | Param    | Type   | Description          |
 |----------|--------|----------------------|
-| `pubkey` | string | Node public key (hex)|
+| `pubkey` | string | Node public key (hex), or a prefix of at least 8 hex characters (the #772 short URL) |
+
+A prefix resolves to the one `nodes` row whose key starts with it. When no
+`nodes` row matches, it resolves to the one `inactive_nodes` row that does,
+and the answer is that key's `404` with `inactive_node` (#199, #1038 M5).
+Two matching rows in the table searched answer `409`.
 
 ### Query Parameters
 

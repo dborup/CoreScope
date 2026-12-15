@@ -2406,6 +2406,21 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			node = resolved
+		} else {
+			// #1038 M5: no nodes row has the prefix; an inactive-only node's
+			// short key (the time machine sends one) opens its inactive page.
+			full, ambiguous, ierr := s.inactiveKeyByPrefix(r.Context(), pubkey)
+			if ierr != nil {
+				writeError(w, 500, ierr.Error())
+				return
+			}
+			if ambiguous {
+				writeError(w, http.StatusConflict, "Ambiguous prefix: multiple nodes match. Use a longer prefix.")
+				return
+			}
+			if full != "" {
+				pubkey = full
+			}
 		}
 	}
 	if node == nil {
