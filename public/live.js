@@ -499,6 +499,7 @@
       if (scopes !== memberScopes) return; // the page was left
       renderLiveScopeNotice();
       scheduleMemberRetry();
+      reseedKioskMoments();
     });
   }
 
@@ -2469,6 +2470,9 @@
   // A container size change reaches the controller through #1160's map
   // observer (observeMapContainer): Leaflet fires the resize it refits on.
   let kioskArea = null;
+  // #1040 M2: the area's 60 s packet window (LiveKiosk.createRateWindow),
+  // made by initKiosk for a link that names a known area; null otherwise.
+  let kioskAreaRate = null;
   // #740 (owner decision 2026-12-10, "the address always decides"):
   // linkSlot: this mount's link names a Danish area, whose outline holds the
   // slot over a saved Area (not in the address) until the viewer picks an
@@ -4173,7 +4177,13 @@
       pktTimestamps = pktTimestamps.filter(t => now - t < 60000);
       const el = document.getElementById('livePktRate');
       if (el) el.textContent = pktTimestamps.length;
-      if (kiosk) kiosk.setRate(pktTimestamps.length); // #883 M2 tile, same tick
+      // #883 M2 tile, same tick. #1040 M2: an area kiosk's tile counts the
+      // area only, with its last packet (the quiet line); the pill above
+      // stays whole-mesh.
+      if (kiosk) {
+        if (kioskAreaRate) kiosk.setRate(kioskAreaRate.count(now), kioskAreaRate.last());
+        else kiosk.setRate(pktTimestamps.length, null);
+      }
     }, 2000);
   }
 
@@ -5329,6 +5339,7 @@
     const page = document.querySelector('.live-page');
     if (!page) return;
     const params = K.parseKioskParams(getHashParams(), window.MC_KIOSK_CFG);
+    if (params.area) kioskAreaRate = K.createRateWindow(K.RATE_WINDOW_MS);
     setKioskTheme(params.theme);
     applyKioskDisplay();
     kiosk = K.create({
@@ -5364,6 +5375,9 @@
       // the controller (60 s, visible only); the records come from Moments.
       fetchStatus: () => api('/nodes/network-status', { ttl: 30000, retry503: false }),
       fetchAreaStats: () => api('/analytics/areas', { ttl: 30000, retry503: false }),
+      // #1040 M2: an area kiosk reads its area's numbers in place of the above.
+      fetchDagiArea: (a) => api('/analytics/dagi-area?' + encodeURIComponent(a.param) + '=' + encodeURIComponent(a.code),
+        { ttl: 30000, retry503: false }),
       momentsOn: () => !!moments,
       // #883 M3: the in-place remount is the router's own destroy() + init()
       // for the same hash; the document (and browser fullscreen) stays.
@@ -5377,9 +5391,29 @@
     if (kioskArea) kiosk.showArea(kioskArea);
   }
 
-  // #1040 M1: destroy() forgets the area.
+  // #1040 M1: destroy() forgets the area (M2: and its packet window).
   function releaseKioskArea() {
     kioskArea = null;
+    kioskAreaRate = null;
+    kioskMomentsSeededFor = null;
+  }
+
+  // #1040 M2 (owner decision 2): in a kiosk on a Danish area a moment shows,
+  // and feeds the record tiles, only when its node (a record link: either
+  // end) is a member of the area. While the member set loads none does;
+  // reseedKioskMoments() asks for the history again once it has loaded.
+  // Not a kiosk, or no area: every moment.
+  function momentInKioskArea(m) {
+    if (!kioskOn || !window.DagiFilter || !DagiFilter.getSelected()) return true;
+    const scopes = memberScopes;
+    return !!scopes && window.LiveMoments.inScope(m, function (k) { return scopes.hasMember(k); });
+  }
+  let kioskMomentsSeededFor = null;
+  function reseedKioskMoments() {
+    if (!kioskOn || !moments || !window.DagiFilter || !DagiFilter.getSelected() || !liveMemberScopesReady()) return;
+    if (kioskMomentsSeededFor === memberSelectionKey) return;
+    kioskMomentsSeededFor = memberSelectionKey;
+    moments.reseed();
   }
 
   // #998 — the TV mode dialog (live-tv-mode.js): it builds the kiosk link
@@ -5461,6 +5495,8 @@
       cardCap: kioskOn ? 2 : 0,
       timeRefreshMs: kioskOn ? 30000 : 0,
       onMoment: (m) => { if (kiosk) kiosk.onMoment(m); },
+      // #1040 M2: an area kiosk shows the area's moments only.
+      accepts: kioskOn ? momentInKioskArea : null,
       // #958: a drag panel like the Feed, except in kiosk.
       panelId: kioskOn ? null : MOMENTS_PANEL,
     });
@@ -5589,6 +5625,10 @@
     // be a member of each selection. After region, before follow, so WS,
     // replay and VCR all pass through it.
     if (!passesLiveMemberFilters(packets)) return;
+    // #1040 M2: an area kiosk's packets/min counts what passed the area.
+    // typeof guard: kioskAreaRate is kiosk-only init state, so harnesses that
+    // load renderPacketTree on its own (test-1305) need not define it.
+    if (!isReplay && typeof kioskAreaRate !== 'undefined' && kioskAreaRate) kioskAreaRate.add(Date.now());
 
     // #882 — scope colour for this transmission (registers the scope for the
     // legend in every colour mode); null unless "Color by scope" is on.

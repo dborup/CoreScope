@@ -121,6 +121,7 @@ function harness(opts) {
   if (opts.cardCap !== undefined) deps.cardCap = opts.cardCap;
   if (opts.timeRefreshMs !== undefined) deps.timeRefreshMs = opts.timeRefreshMs;
   if (opts.onMoment) deps.onMoment = (m) => h.seen.push(m);
+  if (opts.accepts) deps.accepts = opts.accepts;
   h.c = LM.create(deps);
   h.send = (m) => listeners.slice().forEach((fn) => fn({ type: 'moment', data: m }));
   h.cards = () => root.find('live-moment-card').filter((e) => !e.classList.contains('is-leaving'));
@@ -257,6 +258,47 @@ test('onMoment that throws does not break the moments controller', () => {
   h.clock.advance(0);
   assert.strictEqual(c.stats().history, 1);
   c.destroy();
+  h.c.destroy();
+});
+
+const PK2 = (c) => c.repeat(64);
+const nodeAt = (id, c) => ({ id, kind: 'new_node', at: at(0), node: { publicKey: PK2(c), name: 'N ' + id, role: 'repeater' } });
+const linkAt = (id, a, b) => ({ id, kind: 'record_link', at: at(0),
+  link: { a: { publicKey: PK2(a), name: 'A' }, b: { publicKey: PK2(b), name: 'B' }, distanceKm: 12 } });
+
+test('#1040 M2 inScope: a node moment by its node, a record link by either end', () => {
+  const has = (k) => k === PK2('a');
+  assert.strictEqual(LM.inScope(LM.normalize(nodeAt('1', 'a')), has), true);
+  assert.strictEqual(LM.inScope(LM.normalize(nodeAt('2', 'b')), has), false);
+  assert.strictEqual(LM.inScope(LM.normalize(linkAt('3', 'b', 'a')), has), true);
+  assert.strictEqual(LM.inScope(LM.normalize(linkAt('4', 'b', 'c')), has), false);
+  assert.strictEqual(LM.inScope(null, has), false);
+});
+
+test('#1040 M2 accepts: a refused moment gets no card, no history and no onMoment, from the socket and the seed', async () => {
+  let open = false;
+  const h = harness({ onMoment: true, accepts: (m) => open || LM.inScope(m, (k) => k === PK2('a')) });
+  h.send(nodeAt('in', 'a'));
+  h.send(nodeAt('out', 'b'));
+  h.send(linkAt('lin', 'b', 'a'));
+  h.send(linkAt('lout', 'b', 'c'));
+  h.clock.advance(0);
+  assert.deepStrictEqual(h.seen.map((m) => m.id), ['in', 'lin']);
+  assert.strictEqual(h.c.stats().history, 2);
+  assert.deepStrictEqual(h.cards().map((c) => c.getAttribute('data-moment-id')), ['in', 'lin']);
+  await flush();
+  h.fetchResolve({ moments: [nodeAt('s-out', 'c'), nodeAt('s-in', 'a')] });
+  await flush();
+  h.clock.advance(0);
+  assert.deepStrictEqual(h.seen.map((m) => m.id), ['in', 'lin', 's-in']);
+  assert.strictEqual(h.c.stats().history, 3);
+  // A refused moment is not remembered: a later seed that accepts it takes it.
+  open = true;
+  h.c.reseed();
+  await flush();
+  h.fetchResolve({ moments: [nodeAt('s-out', 'c')] });
+  await flush();
+  assert.deepStrictEqual(h.seen.map((m) => m.id), ['in', 'lin', 's-in', 's-out']);
   h.c.destroy();
 });
 
