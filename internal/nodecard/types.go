@@ -59,7 +59,7 @@ type NodeCardInput struct {
 	FloodInterval, ZeroHopInterval *AdvertInterval
 	// Photo is the node's station photo (#1146 M2): the cover photo the
 	// server's /station names (shownPhotos: approved, details in force,
-	// not stale; the newest approved), decoded from its thumbnail, at most
+	// not stale; the primary photo, #1304), decoded from its thumbnail, at most
 	// PhotoMaxPx on either side. nil draws the card exactly as without
 	// the field. A photo is not a map: it carries no coordinate, and the
 	// renderer only centre-crops it, never scales or reads its metadata.

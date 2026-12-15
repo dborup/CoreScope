@@ -14,6 +14,12 @@ package main
 // 'pending', whatever autoApproveProven and autoApproveDetails say, and only
 // OpPhotoApprove moves it on.
 //
+// Several photos per node (#1304 M1): an upload adds a pending photo and
+// never replaces one, up to maxPendingPerNode per node. Approving places
+// the photo in the node's order (node_claim_photos.position): last, or
+// first with "make primary when approved". The first is the primary
+// photo, and eviction at maxApprovedPerNode never takes it.
+//
 // Files are deleted after the transaction that deleted their rows commits.
 // A crash in between leaves a directory without a row; the sweep at every
 // prune removes those, rows whose files are gone, rows whose claim is no
@@ -27,6 +33,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"io"
 	"log"
@@ -68,6 +75,12 @@ var (
 	errPhotoNotFound   = photoRefusal("photo not found")
 	errPhotoNotPending = photoRefusal("photo is not waiting for review")
 )
+
+// errPhotosPendingNode (#1304 Q4) refuses an upload at the per-node pending
+// cap, naming the cap; nothing is replaced.
+func errPhotosPendingNode(n int) photoRefusal {
+	return photoRefusal(fmt.Sprintf("this node already has %d photos waiting for review: wait for the review, or remove one, before adding another", n))
+}
 
 // photoRoot is the photo store next to the database.
 func (s *Store) photoRoot() string { return antennaclaim.PhotoDir(s.path) }
@@ -161,8 +174,8 @@ func readBounded(path string, limit int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
 }
 
-// submitPhoto applies OpPhotoSubmit: the photo becomes the pending photo of
-// its claim's node, replacing the node's previous pending photo. A replayed
+// submitPhoto applies OpPhotoSubmit: the photo becomes one more pending
+// photo of its claim's node (#1304 M1: nothing is replaced). A replayed
 // command reports the stored status. Any refusal removes the inbox entry.
 func (s *Store) submitPhoto(ctx context.Context, cmd antennaclaim.Command, p photoPolicy, nowMs int64) (string, error) {
 	var status string
@@ -173,14 +186,13 @@ func (s *Store) submitPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 	if err != sql.ErrNoRows {
 		return "", err
 	}
-	status, dropped, err := s.insertPhoto(ctx, cmd, p, nowMs)
+	status, err = s.insertPhoto(ctx, cmd, p, nowMs)
 	if err != nil {
 		if rmErr := os.RemoveAll(s.photoInbox(cmd.PhotoID)); rmErr != nil {
 			log.Printf("[antenna-claims] removing refused inbox photo %s failed: %v", cmd.PhotoID, rmErr)
 		}
 		return "", err
 	}
-	s.unlinkPhotos(dropped)
 	return status, nil
 }
 
@@ -198,13 +210,17 @@ func ownerDetailsHeld(ctx context.Context, tx *sql.Tx, claimID string) bool {
 	return tx.QueryRowContext(ctx, antennaclaim.OwnerDetailsHeldSQL, pk).Scan(&held) == nil && held
 }
 
-func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p photoPolicy, nowMs int64) (string, []string, error) {
+// insertPhoto checks the claim, the files and the caps inside one
+// transaction and inserts the pending row: the node's own pending photos
+// (maxPendingPerNode), all pending photos (maxPending) and all stored bytes
+// (maxStoreMiB) each count every row, the node's own included.
+func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p photoPolicy, nowMs int64) (string, error) {
 	if !p.on {
-		return "", nil, errPhotosDisabled
+		return "", errPhotosDisabled
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	defer tx.Rollback()
 	// An anonymous upload holds the claim's request id and has the upload
@@ -217,64 +233,66 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+cond, args...).Scan(&pubkey)
 	if err == sql.ErrNoRows {
 		if cmd.AccountID != "" && ownerDetailsHeld(ctx, tx, cmd.ClaimID) {
-			return "", nil, errPhotoOwnerHeld
+			return "", errPhotoOwnerHeld
 		}
-		return "", nil, refusal
+		return "", refusal
 	}
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	f := *cmd.Photo
 	if err := s.verifyPhotoFiles(cmd.PhotoID, f); err != nil {
-		return "", nil, err
+		return "", err
 	}
-	// The node's pending photo is replaced, so it counts against neither
-	// cap.
-	var otherPending, otherBytes int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(status = 'pending' AND pubkey != ?), 0),
-		COALESCE(SUM(CASE WHEN status = 'pending' AND pubkey = ? THEN 0 ELSE bytes END), 0) FROM node_claim_photos`,
-		pubkey, pubkey).Scan(&otherPending, &otherBytes); err != nil {
-		return "", nil, err
+	// One pass over the photo table, which the caps bound (≤ maxPending
+	// pending rows plus ≤ maxApprovedPerNode approved rows per node).
+	var nodePending, allPending, allBytes int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(status = 'pending' AND pubkey = ?), 0),
+		COALESCE(SUM(status = 'pending'), 0), COALESCE(SUM(bytes), 0) FROM node_claim_photos`,
+		pubkey).Scan(&nodePending, &allPending, &allBytes); err != nil {
+		return "", err
 	}
 	size := int64(f.FullBytes + f.ThumbBytes)
-	if otherPending >= int64(p.limits.MaxPending) {
-		return "", nil, errPhotosPending
+	if nodePending >= int64(p.limits.MaxPendingPerNode) {
+		return "", errPhotosPendingNode(p.limits.MaxPendingPerNode)
 	}
-	if otherBytes+size > p.limits.MaxStoreBytes {
-		return "", nil, errPhotoStoreFull
+	if allPending >= int64(p.limits.MaxPending) {
+		return "", errPhotosPending
 	}
-	dropped, err := deletePhotos(ctx, tx, `pubkey = ? AND status = 'pending'`, pubkey)
-	if err != nil {
-		return "", nil, err
+	if allBytes+size > p.limits.MaxStoreBytes {
+		return "", errPhotoStoreFull
 	}
 	created := cmd.CreatedAt
 	if created <= 0 {
 		created = nowMs
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO node_claim_photos
-		(photo_id, request_id, pubkey, status, sha256, thumb_sha256, bytes, width, height, created_at)
-		VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
-		cmd.PhotoID, cmd.ClaimID, pubkey, f.FullSHA256, f.ThumbSHA256, size, f.Width, f.Height, created); err != nil {
-		return "", nil, err
+		(photo_id, request_id, pubkey, status, sha256, thumb_sha256, bytes, width, height, created_at, primary_on_approve)
+		VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+		cmd.PhotoID, cmd.ClaimID, pubkey, f.FullSHA256, f.ThumbSHA256, size, f.Width, f.Height, created, cmd.PrimaryOnApprove); err != nil {
+		return "", err
 	}
 	// Move, then commit: a crash in between leaves a directory without a
 	// row, which the sweep removes.
 	stored := s.photoStored(cmd.PhotoID)
 	if err := os.Rename(s.photoInbox(cmd.PhotoID), stored); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	syncPhotoDir(s.photoRoot())
 	if err := tx.Commit(); err != nil {
 		os.RemoveAll(stored)
-		return "", nil, err
+		return "", err
 	}
-	return antennaclaim.PhotoPending, dropped, nil
+	return antennaclaim.PhotoPending, nil
 }
 
 // approvePhoto applies OpPhotoApprove. Only a pending photo of a claim whose
-// details are approved and in force can be approved. When the node already
-// has MaxApprovedPerNode approved photos, the oldest is replaced: deleted in
-// the same transaction.
+// details are approved and in force can be approved. It goes last in the
+// node's order, or first when it was sent with "make primary when
+// approved" (#1304 M1). When the node already has MaxApprovedPerNode
+// approved photos, the oldest that is not the primary is deleted in the
+// same transaction (owner Q3); only with a single slot does the primary
+// itself make way.
 func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowMs int64) (string, error) {
 	if !p.on {
 		return "", errPhotosDisabled
@@ -285,10 +303,10 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	}
 	defer tx.Rollback()
 	var status, pubkey string
-	var servable bool
+	var servable, makePrimary bool
 	err = tx.QueryRowContext(ctx, `SELECT p.status, p.pubkey, COALESCE((SELECT 1 FROM node_antenna_claims
-		WHERE request_id = p.request_id AND `+antennaclaim.PhotoServableSQL+`), 0)
-		FROM node_claim_photos p WHERE p.photo_id = ?`, id).Scan(&status, &pubkey, &servable)
+		WHERE request_id = p.request_id AND `+antennaclaim.PhotoServableSQL+`), 0), p.primary_on_approve
+		FROM node_claim_photos p WHERE p.photo_id = ?`, id).Scan(&status, &pubkey, &servable, &makePrimary)
 	if err == sql.ErrNoRows {
 		return "", errPhotoNotFound
 	}
@@ -301,14 +319,18 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	if !servable {
 		return "", errPhotoNotServed
 	}
-	dropped, err := deletePhotos(ctx, tx, `photo_id IN (SELECT photo_id FROM node_claim_photos
-		WHERE pubkey = ? AND status = 'approved' ORDER BY reviewed_at DESC, photo_id DESC LIMIT -1 OFFSET ?)`,
-		pubkey, p.limits.MaxApprovedPerNode-1)
+	dropped, err := evictForApproval(ctx, tx, pubkey, p.limits.MaxApprovedPerNode)
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET status = 'approved', reviewed_at = ?
-		WHERE photo_id = ? AND status = 'pending'`, nowMs, id); err != nil {
+	// Placed after the eviction, so the new photo goes last (or first)
+	// among those that stay.
+	place := `COALESCE((SELECT MAX(position) + 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
+	if makePrimary {
+		place = `COALESCE((SELECT MIN(position) - 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET status = 'approved', reviewed_at = ?2, position = `+place+`
+		WHERE photo_id = ?3 AND status = 'pending'`, pubkey, nowMs, id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -316,6 +338,31 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	}
 	s.unlinkPhotos(dropped)
 	return antennaclaim.PhotoApproved, nil
+}
+
+// evictForApproval deletes, inside tx, the approved photos of node pubkey
+// that one more approval would push over maxApproved: the oldest by
+// approval first, the node's primary (the first in
+// antennaclaim.PhotoOrderSQL) last, so it goes only when maxApproved is 1.
+// It returns the deleted ids, to be unlinked after the commit. A node
+// holds at most MaxPhotoMaxApprovedPerNode approved rows, so this reads a
+// handful of rows through the (pubkey, status) index.
+func evictForApproval(ctx context.Context, tx *sql.Tx, pubkey string, maxApproved int) ([]string, error) {
+	var approved int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_claim_photos WHERE pubkey = ? AND status = 'approved'`,
+		pubkey).Scan(&approved); err != nil {
+		return nil, err
+	}
+	excess := approved - maxApproved + 1
+	if excess <= 0 {
+		return nil, nil
+	}
+	return deletePhotos(ctx, tx, `photo_id IN (SELECT photo_id FROM node_claim_photos
+		WHERE pubkey = ?1 AND status = 'approved'
+		ORDER BY photo_id = (SELECT photo_id FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'
+			ORDER BY `+antennaclaim.PhotoOrderSQL("")+` LIMIT 1),
+			reviewed_at, photo_id
+		LIMIT ?2)`, pubkey, excess)
 }
 
 // rejectPhoto applies OpPhotoReject: a pending or approved photo is

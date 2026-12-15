@@ -330,7 +330,7 @@ func (s *Server) handleAccountIdentityStatus(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, identityStatus(status, refusal.String, exp, a.now().UnixMilli()))
 		return
 	case err != sql.ErrNoRows:
-		log.Printf("[accounts] companion status %s failed: %v", id, err)
+		log.Printf("[accounts] companion status %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 		return
 	}
@@ -340,7 +340,7 @@ func (s *Server) handleAccountIdentityStatus(w http.ResponseWriter, r *http.Requ
 	case errors.Is(err, channelregistry.ErrUnknownRequest):
 		writeError(w, http.StatusNotFound, "Not found")
 	case err != nil:
-		log.Printf("[accounts] lookup %s failed: %v", id, err)
+		log.Printf("[accounts] lookup %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 	case queued:
 		writeJSON(w, AccountIdentityStatusResponse{Status: account.RequestQueued})
