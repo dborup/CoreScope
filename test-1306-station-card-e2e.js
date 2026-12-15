@@ -89,7 +89,10 @@ const REP = {
   hidden: { pk: '5f' + '64'.repeat(31), name: 'private-1306', lat: 55.734, lon: 12.534, claim: 'c1306e2e00000004' },
 };
 const APPROVED_AT = Date.UTC(2026, 11, 13, 12); // 13 Dec 2026
-const DAY_TEXT = '13 Dec 2026';
+// E2E_LOCALE (e.g. en-US, da-DK) runs the pages in that browser locale;
+// unset, the browser's own. The expected day is the app's own
+// Account.dateText in the page (dayText), never a hardcoded shape.
+const LOCALE = process.env.E2E_LOCALE || undefined;
 const OWNER_H = { antennaM: 18.5, antennaSource: 'owner', assumed: false };
 
 let passed = 0, failed = 0;
@@ -214,8 +217,7 @@ async function main() {
     });
 
     async function newPage(o) {
-      // en-GB: the app's date format (Account.dateText) is then DAY_TEXT.
-      const ctx = await browser.newContext({ viewport: o.vp, hasTouch: !!o.phone, isMobile: !!o.phone, locale: 'en-GB' });
+      const ctx = await browser.newContext({ viewport: o.vp, hasTouch: !!o.phone, isMobile: !!o.phone, locale: LOCALE });
       await ctx.addInitScript((t) => {
         try {
           if (!sessionStorage.getItem('e2e-init')) {
@@ -262,6 +264,14 @@ async function main() {
       await p.page.waitForSelector(SECTION + ':not([hidden])');
       await p.page.waitForSelector(CARD);
     }
+
+    // dayText: the confirmed day in the app's own date format
+    // (Account.dateText, the page's locale), e.g. "13 Dec 2026", "Dec 13, 2026".
+    const dayText = async (p) => {
+      const d = await p.page.evaluate((ms) => window.Account.dateText(ms), APPROVED_AT);
+      assert.ok(d, 'Account.dateText gave no day');
+      return d;
+    };
 
     const cardState = (p) => p.page.evaluate((sel) => {
       const sec = document.querySelector(sel);
@@ -319,7 +329,7 @@ async function main() {
           for (const r of s.rows) assert.ok(/^\/icons\/phosphor-sprite\.svg#ph-[a-z-]+$/.test(r.icon), 'icon ' + r.icon);
           assert.ok(!s.rows.some((r) => r.value === '—' || !r.value.trim()), 'an empty row');
           assert.ok(!s.currentShown, 'the "This site’s height" line shows an owner height');
-          assert.ok(s.footer.startsWith('Given by the node owner · confirmed ' + DAY_TEXT), s.footer);
+          assert.ok(s.footer.startsWith('Given by the node owner · confirmed ' + await dayText(p)), s.footer);
           assert.deepStrictEqual(s.badge && [s.badge.tier, s.badge.text], ['verified', 'Verified owner']);
           assert.ok(/owner-badge-verified/.test(s.badge.cls));
           assert.strictEqual(s.caveat, '');
@@ -375,7 +385,7 @@ async function main() {
           assert.ok(g.modal, 'not a modal dialog');
           // One date format in the card's footer and the gallery's caption
           // (review PR#1333 F7).
-          assert.strictEqual(g.caption, 'Confirmed by the owner, ' + DAY_TEXT);
+          assert.strictEqual(g.caption, 'Confirmed by the owner, ' + await dayText(p));
           assert.deepStrictEqual(g.imgs, ['/api/nodes/' + REP.ver.pk + '/photo/' + PHOTO.id + '.jpg?size=thumb']);
           assert.ok(g.x >= 0 && g.r <= combo.vp.width + 0.5, 'the dialog leaves the screen ' + JSON.stringify(g));
           assert.ok(Math.abs((g.x + g.r) / 2 - combo.vp.width / 2) < 2, 'the dialog is not centred ' + JSON.stringify(g));
@@ -461,7 +471,7 @@ async function main() {
           await p.page.waitForSelector(SECTION + ' [data-testid="ac-claim-open"]');
           let s = await cardState(p);
           assert.deepStrictEqual(s.rows.map((r) => [r.key, r.value]), [['antenna', 'Omni']]);
-          assert.ok(s.footer.startsWith('Given by the node owner · confirmed ' + DAY_TEXT), s.footer);
+          assert.ok(s.footer.startsWith('Given by the node owner · confirmed ' + await dayText(p)), s.footer);
           assert.strictEqual(s.badge, null, 'a badge without an owner');
           assert.strictEqual(s.line, null, 'a sign-in line without an owner');
           assert.ok(s.claimBtn && s.claimBtn.expanded === 'false' && !s.formShown, JSON.stringify(s));

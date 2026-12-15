@@ -44,6 +44,9 @@ const SECTION = '[data-testid="antenna-claim"]';
 const STATION = '[data-testid="ac-station"]';
 const XSS = '<img src=x onerror="window.__xss=1">';
 const APPROVED_AT = Date.UTC(2026, 10, 28, 12, 0, 0);
+// E2E_LOCALE (e.g. en-US, da-DK) runs the pages in that browser locale;
+// unset, the browser's own. No assertion depends on it.
+const LOCALE = process.env.E2E_LOCALE || undefined;
 
 // Every public station value an owner can set (#1017 M1-M3, #898).
 const FULL = {
@@ -92,6 +95,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     const ctx = await browser.newContext({
       viewport: o.viewport || { width: 1280, height: 800 },
       hasTouch: !!o.touch, isMobile: !!o.touch,
+      locale: LOCALE,
     });
     const rec = { station: 0 };
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
@@ -149,7 +153,11 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     const rows = await stationRows(page);
     assert(JSON.stringify(rows) === JSON.stringify(FULL_ROWS), JSON.stringify(rows));
     const note = await page.textContent(STATION + ' [data-testid="station-card-footer"]');
-    assert(/^Given by the node owner · confirmed \d{1,2} [A-Z][a-z]{2} \d{4}$/.test(note), note);
+    // The day in the app's own date format (Account.dateText, the browser
+    // locale): "28 Nov 2026", "Nov 28, 2026", "28. nov. 2026".
+    const day = await page.evaluate((ms) => window.Account.dateText(ms), APPROVED_AT);
+    assert(day, 'Account.dateText gave no day');
+    assert(note === 'Given by the node owner · confirmed ' + day, note + ' ≠ … ' + day);
     await settle(page);
     assert(rec.station === 1, '/station asked ' + rec.station + ' times');
     assert(errors.length === 0, errors.join('; '));
