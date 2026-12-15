@@ -308,6 +308,7 @@ run test-issue-1770-mobile-row-clamp.js
 run test-issue-1849-trace-hashbytes.js
 run test-issue-608-observation-route.js
 run test-node-analytics-hop-chart.js
+run test-issue-1319-snr-legend.js
 run test-page-lifecycle-2248.js
 run test-issue-562-battery-badge.js
 run test-analytics-hop-depth-ui.js
