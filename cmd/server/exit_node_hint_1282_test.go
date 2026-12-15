@@ -399,6 +399,97 @@ func TestExitNodeHintCaps1282(t *testing.T) {
 	}
 }
 
+// The other three per-bucket caps: ANON_REQ senders, ANON_REQ timestamps
+// and present observers. A new key beyond a cap is dropped and counted.
+func TestExitNodeHintAnonSenderCap1282(t *testing.T) {
+	c := eh1282Counter(t)
+	key := func(i int) string { return fmt.Sprintf("%064x", i+1) }
+	for i := 0; i < exitHintMaxAnonSenders+10; i++ {
+		eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", key(i), "11"), eh1282Now, eh1282Other))
+	}
+	if st := c.stats(); st.AnonSenders != exitHintMaxAnonSenders || st.AnonTimes != exitHintMaxAnonSenders || st.Dropped != 10 {
+		t.Fatalf("stats %+v, want %d senders, %d times and 10 dropped", st, exitHintMaxAnonSenders, exitHintMaxAnonSenders)
+	}
+	// A sender refused at the cap has no login; an accepted one has.
+	eh1282Present(c, key(0), 1)
+	eh1282Present(c, key(exitHintMaxAnonSenders), 1)
+	snap := c.evaluate()
+	if first, over := snap.byObserver[key(0)], snap.byObserver[key(exitHintMaxAnonSenders)]; first.logins != 1 || over.logins != 0 {
+		t.Fatalf("logins: first %d, over the cap %d; want 1 and 0", first.logins, over.logins)
+	}
+}
+
+func TestExitNodeHintAnonTimesCap1282(t *testing.T) {
+	c := eh1282Counter(t)
+	n := exitHintMaxAnonTimes + 10
+	for i := 0; i < n; i++ {
+		eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), eh1282Now.Add(-time.Duration(i%1800)*time.Second), eh1282Other))
+	}
+	if st := c.stats(); st.AnonSenders != 1 || st.AnonTimes != exitHintMaxAnonTimes || st.Dropped != 10 {
+		t.Fatalf("stats %+v, want 1 sender, %d times and 10 dropped", st, exitHintMaxAnonTimes)
+	}
+	// The login count is not capped, only the timestamps kept for the gap.
+	eh1282Present(c, eh1282Exit, 1)
+	if m := c.evaluate().byObserver[eh1282Exit]; m.logins != int64(n) {
+		t.Fatalf("logins %d, want %d", m.logins, n)
+	}
+}
+
+func TestExitNodeHintPresentCap1282(t *testing.T) {
+	c := eh1282Counter(t)
+	for i := 0; i < exitHintMaxPresent+10; i++ {
+		eh1282Feed(c, eh1282Tx(4, `{"type":"ADVERT"}`, eh1282Now, fmt.Sprintf("%064x", i+1)))
+	}
+	// An observer already present costs nothing at the cap.
+	eh1282Feed(c, eh1282Tx(4, `{"type":"ADVERT"}`, eh1282Now, fmt.Sprintf("%064x", 1)))
+	if st := c.stats(); st.Present != exitHintMaxPresent || st.Dropped != 10 {
+		t.Fatalf("stats %+v, want %d present and 10 dropped", st, exitHintMaxPresent)
+	}
+	if got := len(c.evaluate().byObserver); got != exitHintMaxPresent {
+		t.Fatalf("%d observers evaluated, want %d", got, exitHintMaxPresent)
+	}
+}
+
+// R4 counts distinct UTC hours of the day, across days: session REQs at
+// 12:xx UTC on each of 7 days are one hour of the day, not seven. The
+// ring is sparse here (7 slots used), so a slot's position in the copied
+// window differs from its hour of day.
+func TestExitNodeHintActiveHoursAcrossDays1282(t *testing.T) {
+	c := eh1282Counter(t)
+	eh1282Present(c, eh1282Exit, 1)
+	eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), eh1282Now.Add(-time.Minute), eh1282Other))
+	for d := 0; d < 7; d++ {
+		eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now.Add(-time.Duration(d)*24*time.Hour), eh1282Other))
+	}
+	snap := c.evaluate()
+	if snap.coverageHours != 7 {
+		t.Fatalf("coverage %d, want 7 (a sparse ring)", snap.coverageHours)
+	}
+	if m := snap.byObserver[eh1282Exit]; m.sessionReq != 7 || m.activeHours != 1 {
+		t.Fatalf("sessionReq %d activeHours %d, want 7 and 1", m.sessionReq, m.activeHours)
+	}
+	// One more REQ at another hour of the day makes it two.
+	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now.Add(-3*24*time.Hour-5*time.Hour), eh1282Other))
+	if m := c.evaluate().byObserver[eh1282Exit]; m.sessionReq != 8 || m.activeHours != 2 {
+		t.Fatalf("sessionReq %d activeHours %d, want 8 and 2", m.sessionReq, m.activeHours)
+	}
+}
+
+// The window's lower bound: the hour exactly windowDays × 24 hours back is
+// outside it (its ring slot is the current hour's); one hour later is in.
+func TestExitNodeHintWindowLowerBound1282(t *testing.T) {
+	c := eh1282Counter(t)
+	n := time.Duration(len(c.buckets)) * time.Hour
+	eh1282Feed(c, eh1282Tx(4, `{"type":"ADVERT"}`, eh1282Now.Add(-n), eh1282Exit))
+	if st := c.stats(); st.OutOfWindow != 1 || st.Buckets != 0 {
+		t.Fatalf("hour now-%v: stats %+v, want out of window", n, st)
+	}
+	eh1282Feed(c, eh1282Tx(4, `{"type":"ADVERT"}`, eh1282Now.Add(-n+time.Hour), eh1282Exit))
+	if st := c.stats(); st.OutOfWindow != 1 || st.Buckets != 1 || st.Present != 1 {
+		t.Fatalf("hour now-%v: stats %+v, want one bucket in the window", n-time.Hour, st)
+	}
+}
+
 // A disabled hint has no counter, no basis and role_hint null.
 func TestExitNodeHintDisabled1282(t *testing.T) {
 	cfg := defaultExitNodeHintConfig()
@@ -630,7 +721,9 @@ func TestExitNodeHintAPIShape1282(t *testing.T) {
 	srv, router := setupTestServer(t)
 	db := srv.store.db
 	now := time.Now().UTC()
-	for _, id := range []string{eh1282Exit, eh1282Repeater} {
+	// eh1282Other has an observer row but no node row: its node role is
+	// unknown.
+	for _, id := range []string{eh1282Exit, eh1282Repeater, eh1282Other} {
 		if _, err := db.conn.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count) VALUES (?, ?, 'SJC', ?, '2026-01-01T00:00:00Z', 1)`,
 			strings.ToUpper(id), id[:4], now.Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
@@ -703,6 +796,24 @@ func TestExitNodeHintAPIShape1282(t *testing.T) {
 	}
 	if string(detail["role_hint"]) != string(exit["role_hint"]) || string(detail["role_hint_basis"]) != string(exit["role_hint_basis"]) {
 		t.Fatalf("detail differs from list:\n%s %s\n%s %s", detail["role_hint"], detail["role_hint_basis"], exit["role_hint"], exit["role_hint_basis"])
+	}
+
+	// M1b: the detail serves nodeRole too, as the list does, so a client
+	// can tell "node role unknown" (null) from "not a candidate".
+	for _, tc := range []struct{ id, want string }{
+		{eh1282Exit, `"companion"`}, {eh1282Repeater, `"repeater"`}, {eh1282Other, "null"},
+	} {
+		var d map[string]json.RawMessage
+		if err := json.Unmarshal(get("/api/observers/"+strings.ToUpper(tc.id)), &d); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := d["nodeRole"]
+		if !ok || string(got) != tc.want || string(byID[tc.id]["nodeRole"]) != tc.want {
+			t.Fatalf("%s: detail nodeRole %s (present %v), list %s; want %s", tc.id[:4], got, ok, byID[tc.id]["nodeRole"], tc.want)
+		}
+		if _, ok := d["role_hint_basis"]; ok != (tc.id == eh1282Exit) {
+			t.Fatalf("%s: detail basis present %v", tc.id[:4], ok)
+		}
 	}
 
 	// /api/perf carries the counter's size.

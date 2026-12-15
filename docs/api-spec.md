@@ -1854,6 +1854,7 @@ Single observer detail.
   "uptime_secs":     number | null,
   "noise_floor":     number | null,
   "packetsLastHour": number,
+  "nodeRole":        string | null,          // the observer's own node role; null: no node row (unknown)
   "role":            "exitnode" | null,
   "role_source":     "device" | "rule" | null,
   "role_hint":       "exitnode" | null,
@@ -1890,8 +1891,7 @@ in its MQTT `/status` JSON. It wins over every rule, also when it sent
 after one leading `meshcore/`; #1293). Both keys are always present. A label only: it
 grants no access and does not change how packets are trusted.
 
-`role_hint` / `role_hint_basis` (#1282, list and detail, the same values in
-both): a weaker third source, "behaves like an exit node", from the
+`role_hint` / `role_hint_basis` (#1282, list and detail): a weaker third source, "behaves like an exit node", from the
 observer's own traffic over the last `exitNodeHint.windowDays` days. A
 candidate is an observer whose own node role (the nodes table) is in
 `exitNodeHint.roles`; an observer with no known node role is not one. Its
@@ -1906,7 +1906,11 @@ them (the observer's own uploads included). Rates are per day present. `role_hin
 `role_hint` is always present; `role_hint_basis` is sent for every
 candidate while `exitNodeHint.enabled` is true, flagged or not. The
 measurements are counted in memory at ingest and evaluated at most once
-every 60 s.
+every 60 s. The list and the detail serve the same evaluation, but the list
+response is cached for 30 s, so after a re-evaluation the list can lag the
+detail by up to about 30 s. The detail also serves `nodeRole`, as the list
+does, so a client can tell an unknown node role (`null`, not a candidate
+for lack of a basis) from a known role outside `exitNodeHint.roles`.
 
 ### Response `404`
 

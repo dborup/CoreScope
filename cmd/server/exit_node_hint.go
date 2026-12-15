@@ -45,8 +45,8 @@ import (
 // against a destination such a login established.
 //
 // Counting happens at ingest in exitHintCounter.observe, called after each
-// non-duplicate addObservation (Load, the background chunk merge,
-// IngestNewFromDB, IngestNewObservations). Nothing is written to the DB
+// non-duplicate addObservation (Load, LoadChunked, the background chunk
+// merge, IngestNewFromDB, IngestNewObservations). Nothing is written to the DB
 // (#1283). The counter follows the wall clock, not the packet store, so a
 // memory-driven packet eviction leaves it alone; it serves the hours it
 // was fed as coverageHours (Q8).
