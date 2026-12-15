@@ -7344,6 +7344,11 @@ body.embed .warmup-pills { display: none !important; }
 #map-wrap.tm-active .leaflet-heatmap-layer,
 #map-wrap.tm-active .mc-offset-indicator { visibility: hidden; }
 .leaflet-bar.tm-toggle-bar { border: 1px solid var(--border); box-shadow: 0 2px 6px var(--shadow); }
+/* Hidden while the Path profile picks or is open (one map tool at a time,
+ * map.js initTimeMachine): it would widen the strip the profile keeps a
+ * fitted path clear of (#839 §2, §3). */
+#map-wrap:has(.leaflet-container.tp-picking) .tm-toggle-bar,
+#map-wrap:has(.tp-panel.is-open) .tm-toggle-bar { display: none; }
 /* Beside the 48px zoom bar (its border and the 10px control margins). */
 .leaflet-top.leaflet-left .leaflet-control.tm-toggle-bar { position: absolute; top: 0; left: 52px; }
 .tm-toggle {

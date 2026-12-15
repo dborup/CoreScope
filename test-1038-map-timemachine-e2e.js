@@ -24,6 +24,9 @@
  *     the panel;
  *   - with clustering off, the offset lines and true-position dots of
  *     displaced map markers are hidden while it is open, and back after;
+ *   - one map tool at a time: the Path profile and the Predicted reach
+ *     close it, opening it disarms the reach, and its button is hidden
+ *     while the Path profile picks or is open (#839 §2, §3);
  *   - the legend under the counter names the roles shown, in the dots' own
  *     colours, and "new" / "fading"; it follows the role filter and the
  *     step; on a phone it is closed behind a Legend button in the header
@@ -437,6 +440,81 @@ async function offsetIndicators(browser) {
   }
 }
 
+// One map tool at a time (#941). The client config offers the Path profile
+// and the Predicted reach; a profile request gets the fixed "too long"
+// refusal, so nothing is measured.
+async function otherTools(browser) {
+  for (const [w, h, touch] of [[1280, 800, false], [375, 560, true]]) {
+    const label = `${w}x${h} other map tools`;
+    console.log(`\n--- ${label} ---`);
+    const { ctx, page, errors } = await newPage(browser, w, h, touch, 'light', true);
+    await ctx.route('**/api/config/client', async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      config.dhm = { enabled: true, url: '/api/map/dhm/wms', layer: 'dhm_terraen_skyggekort', minZoom: 7, maxZoom: 19, profile: true };
+      config.coverage = { enabled: true };
+      await route.fulfill({ response, json: config });
+    });
+    await ctx.route((u) => new URL(u).pathname === '/api/terrain/profile', (route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'path too long', maxPathKm: 80 }) }));
+    await ctx.route((u) => new URL(u).pathname === '/api/map/dhm/wms', (route) => route.abort());
+    const state = () => page.evaluate(() => {
+      const vis = (sel) => { const e = document.querySelector(sel); return !!(e && e.getBoundingClientRect().width > 0); };
+      const pressed = (sel) => { const e = document.querySelector(sel); return e ? e.getAttribute('aria-pressed') : null; };
+      return {
+        tm: document.getElementById('map-wrap').classList.contains('tm-active'),
+        tmPanel: vis('[data-testid="tm-panel"]'),
+        tmToggle: vis('[data-testid="tm-toggle"]'),
+        profile: pressed('[data-testid="map-profile-toggle"]'),
+        profileOpen: !!document.querySelector('.tp-panel.is-open'),
+        reach: pressed('[data-testid="map-reach-toggle"]'),
+        time: /[?&]time=/.test(location.hash),
+      };
+    });
+    const openTm = async () => {
+      await tap(page, touch, '[data-testid="tm-toggle"]');
+      await page.waitForFunction(() => /\d+ active/.test((document.querySelector('[data-testid="tm-counter"]') || {}).textContent || ''), null, { timeout: 8000 });
+    };
+    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="map-profile-toggle"]', { state: 'visible', timeout: 15000 });
+    await page.waitForSelector('[data-testid="map-reach-toggle"]', { state: 'visible', timeout: 15000 });
+    await settle(page);
+
+    await openTm();
+    await tap(page, touch, '[data-testid="map-profile-toggle"]');
+    let st = await state();
+    assert(st.profile === 'true' && !st.tm && !st.tmPanel && !st.time, `${label}: picking with the ruler closes the time machine (${JSON.stringify(st)})`);
+    assert(!st.tmToggle, `${label}: its button is hidden while the profile picks`);
+    await tap(page, touch, '[data-testid="map-profile-toggle"]');
+    st = await state();
+    assert(st.profile === 'false' && st.tmToggle, `${label}: the ruler disarmed, its button is back (${JSON.stringify(st)})`);
+
+    await openTm();
+    await tap(page, touch, '[data-testid="map-reach-toggle"]');
+    st = await state();
+    assert(st.reach === 'true' && !st.tm && !st.tmPanel && !st.time && st.tmToggle, `${label}: arming the reach closes the time machine (${JSON.stringify(st)})`);
+    await openTm();
+    st = await state();
+    assert(st.tm && st.reach === 'false', `${label}: opening the time machine disarms the reach (${JSON.stringify(st)})`);
+
+    // A link with both: the profile, opened after the map, wins.
+    await page.goto(BASE + '/#/map?time=2026-06&profile=55.70000,12.50000,55.60000,12.60000', { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.tp-panel.is-open', { timeout: 15000 });
+    await page.waitForTimeout(300);
+    st = await state();
+    assert(st.profileOpen && !st.tm && !st.tmPanel && !st.time && !st.tmToggle, `${label}: a profile link closes it and hides its button (${JSON.stringify(st)})`);
+    await tap(page, touch, '[data-testid="tp-close"]');
+    await page.waitForTimeout(200);
+    st = await state();
+    assert(!st.profileOpen && st.tmToggle, `${label}: the profile closed, its button is back (${JSON.stringify(st)})`);
+    await openTm();
+    st = await state();
+    assert(st.tm && !st.profileOpen, `${label}: and it opens again`);
+    assert(errors.length === 0, `${label}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 async function realEndpoint(browser) {
   console.log('\n--- the real /api/nodes/timeline (fixture) ---');
   const { ctx, page, errors, timeline } = await newPage(browser, 1280, 800, false, 'dark', false);
@@ -500,6 +578,7 @@ async function realEndpoint(browser) {
     }
     await deepLinks(browser);
     await offsetIndicators(browser);
+    await otherTools(browser);
     await realEndpoint(browser);
   } catch (e) {
     failures++;

@@ -3884,6 +3884,7 @@
     var tool = ensureProfileTool();
     if (!tool) return;
     reachPutAway(); // #941: one map tool at a time
+    timeMachinePutAway(); // #1038 M5: and so is the time machine
     // Re-arming (Move A while Move B was armed) must not stack listeners.
     if (profileArm && map) {
       map.off('click', onProfileMapClick);
@@ -4154,6 +4155,7 @@
     }
     var tool = ensureProfileTool();
     if (!tool) return;
+    timeMachinePutAway(); // #1038 M5: one map tool at a time
     tool.setState(st);
     profileDrawLine();
     profileFitPath();
@@ -4302,8 +4304,20 @@
   // ── #1038 M5: the time machine (public/map-timemachine.js) ──
   // The module owns its button, panel, markers and link params; the map
   // lends it the map, its role filters and colours, and hides its own
-  // markers while it is open (.tm-active on #map-wrap).
+  // markers while it is open (.tm-active on #map-wrap). It is one of the
+  // map tools, one at a time (#941): opening it puts the Predicted reach
+  // away, and the reach or the Path profile puts it away. While the Path
+  // profile picks or is open, its button is hidden (style.css), so it
+  // cannot be opened over the profile either: the profile keeps a fitted
+  // path clear of the buttons on the left, and this one beside the zoom
+  // buttons would make that strip about twice as wide, too wide for the
+  // profile panel docked beside it on a short landscape screen (#839 §2,
+  // §3).
   var timeMachine = null;
+
+  function timeMachinePutAway() {
+    if (timeMachine && timeMachine.isOpen()) timeMachine.close();
+  }
 
   function initTimeMachine(urlParams) {
     var TM = window.MapTimeMachine;
@@ -4322,7 +4336,10 @@
           history.replaceState(history.state, '', location.pathname + location.search + TM.withLinkParams(location.hash, st));
         } catch (_) { /* the view still works without its link */ }
       },
-      onOpen: function () { wrap.classList.add('tm-active'); },
+      onOpen: function () {
+        wrap.classList.add('tm-active');
+        reachPutAway();
+      },
       onClose: function () { wrap.classList.remove('tm-active'); }
     });
     timeMachine.addToggle();
@@ -4354,8 +4371,8 @@
       viewerSettings: function () { return window.SITE_CONFIG && window.SITE_CONFIG.reach; },
       dhm: window.MC_DHM_CFG,
       resolveNode: profileResolveNode,
-      onArm: reachPutProfileAway,
-      onOpen: reachPutProfileAway,
+      onArm: reachPutOthersAway,
+      onOpen: reachPutOthersAway,
       linkMove: profileLinkMove
     });
     var qs = (location.hash || '').split('?')[1] || '';
@@ -4369,6 +4386,11 @@
   function reachPutProfileAway() {
     profileDisarm();
     if (profileTool && profileTool.isOpen()) profileTool.close();
+  }
+
+  function reachPutOthersAway() {
+    reachPutProfileAway();
+    timeMachinePutAway(); // #1038 M5
   }
 
   function reachPutAway() {
