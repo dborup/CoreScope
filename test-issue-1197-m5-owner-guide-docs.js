@@ -5,8 +5,11 @@
  *
  * The numbers the paragraph quotes are read from the server code (the
  * estimate query's LIMIT, EstimateMaxEdgeKm, observerPostnummerCapKm), so a
- * changed constant makes this test red until the guide follows. The UI
- * labels it quotes must exist in public/, and its links must resolve.
+ * changed constant makes this test red until the guide follows; the Go test
+ * TestObserverPlacementUsesTheGuideConstants proves the placement runs with
+ * those constants. The central København grouping it describes is pinned to
+ * placePostnummer. The UI labels it quotes must exist in public/, and its
+ * links must resolve.
  *
  * Usage: node test-issue-1197-m5-owner-guide-docs.js
  */
@@ -74,7 +77,8 @@ test('one short paragraph in the position section', () => {
   const p = estimateParagraph();
   assert.ok(!p.includes('\n- ') && !/\n#/.test(p), 'not a single paragraph');
   const words = p.split(/\s+/).filter(Boolean).length;
-  assert.ok(words <= 170, words + ' words; keep it short');
+  // 210: the central København sentence (#1318 review N1) added about 35.
+  assert.ok(words <= 210, words + ' words; keep it short');
 });
 
 test('how the estimate is made: the strongest neighbours, with the code\'s numbers, weighted', () => {
@@ -97,6 +101,26 @@ test('why the marker sits on the postnummer: a fixed point, never the estimate i
     'never on the estimate itself',
     'pinning a house',
   ].forEach((k) => assert.ok(p.includes(k), 'missing ' + JSON.stringify(k)));
+});
+
+// #1318 review N1: "the postnummer the estimate falls in" is not the whole
+// story in central København, where placePostnummer swaps a grouped street
+// postcode for its group's largest member (dagi_postnummer_place.go). The
+// names and codes are the asset's; TestDagiStreetGroupNames pins them.
+test('central København: the grouped postnumre, as placePostnummer places them', () => {
+  const p = estimateParagraph();
+  [
+    'named København K, København V or Frederiksberg C count as one area per name',
+    'a fixed point inside the largest of them',
+    'shown with their lowest code (≈ 1050 København K)',
+  ].forEach((k) => assert.ok(p.includes(k), 'missing ' + JSON.stringify(k)));
+  assert.ok(read('public/observer-approx.js').includes("return ('≈ ' + String(p.code || '') + ' ' + String(p.name || '')).trim();"),
+    'the ≈ label is no longer "≈ <code> <name>"');
+  const place = match('cmd/server/dagi_postnummer_place.go', /(func \(idx \*dagiIndex\) placePostnummer\([\s\S]*?\n\})/);
+  assert.ok(/if f := &li\.features\[i\]; f\.grouped \{\s*if rep, ok := li\.groupRep\[f\.key\]; ok \{\s*i = rep\s*\}/.test(place),
+    'placePostnummer no longer swaps a grouped postcode for its group\'s representative');
+  const prep = match('cmd/server/dagi_postnummer_place.go', /(func dagiPreparePlacement\([\s\S]*?\n\})/);
+  assert.ok(prep.includes('if li.features[m].areaM2 > li.features[rep].areaM2 {'), 'the representative is no longer the largest member');
 });
 
 test('it points to where the neighbours are listed, with labels the UI really shows', () => {
