@@ -2741,7 +2741,7 @@
 
         <!-- VCR Bar -->
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
-        <div class="vcr-bar" id="vcrBar">
+        <div class="vcr-bar" id="vcrBar" data-map-chrome data-map-yield>
           <div class="vcr-controls">
             <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>
@@ -2810,6 +2810,12 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    // #1273: on a short landscape screen the VCR bar (data-map-yield) gives
+    // way to a map popup it would cover, until the popup closes; on a
+    // taller one it pads the popup as chrome. The map credit on the bar
+    // never gives way (provider terms): it drops to the map's bottom edge
+    // while the bar is away (live.css), and a fitted popup ends above it.
+    if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');
