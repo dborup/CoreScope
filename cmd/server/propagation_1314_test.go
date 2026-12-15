@@ -1,0 +1,54 @@
+package main
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// #1314 N1: the fallback's o.ID <= obsMax filter on its own. keep's record
+// is full (propHistKeptCap), so the store's side classifies an observation
+// above obsMax without noting it, and dropKept cannot remove it from the
+// fallback's copy: only the filter keeps the fallback from counting it a
+// second time. Red without the filter (a1b2-f0f0 Packets 2).
+func TestPropagationHistory_FallbackObsMaxFilterPastKeptCap_1314(t *testing.T) {
+	now := propHistNow()
+	db := propSeedDB(t)
+	propHistDays(t, db, now) // tx 1..5 days 25..5 back, tx 6 one hour back
+	propHistTx(t, db, 7, 7, RouteFlood, now.Add(-10*time.Minute), `["A1B2","C3D4"]`)
+	s := propHistStore(db, 48, 30, now)
+	s.prop.hist.chunk = 1
+	s.prop.hist.readErr = func(chunk int) error {
+		if chunk == 1 { // tx 7 walked, tx 6 left to the fallback
+			return errors.New("disk I/O error")
+		}
+		return nil
+	}
+	stop := s.StartPropagationHistory()
+	t.Cleanup(stop)
+	s.prop.mu.Lock()
+	if s.prop.hist.kept == nil {
+		s.prop.mu.Unlock()
+		t.Fatal("the walk did not start")
+	}
+	for k := uint64(0); len(s.prop.hist.kept) < propHistKeptCap; k++ {
+		s.prop.hist.kept[k] = struct{}{} // older transmissions' late receptions
+	}
+	s.prop.mu.Unlock()
+	// Above obsMax, before the store's load: the store's side counts it.
+	propHistObs(t, db, 100, 6, 1, `["E5F6","A1B2","F0F0"]`, 2, now.Add(-time.Hour))
+	if err := s.RunStartupLoad(1000); err != nil {
+		t.Fatal(err)
+	}
+	propHistWait(t, s)
+	resp := s.GetPropagation(720)
+	if e := propEdgeOf(resp, resp.TopEdges, "a1b2", "f0f0"); e == nil || e.Packets != 1 {
+		t.Fatalf("tx 6's observation above obsMax, past the kept cap, once: %+v", e)
+	}
+	if e := propEdgeOf(resp, resp.TopEdges, "a1b2", "c3d4"); e == nil || e.Packets != 2 {
+		t.Fatalf("want tx 6 (from memory) and tx 7 (walked), once each: %+v", resp.TopEdges)
+	}
+	if resp.History.Loading {
+		t.Fatalf("history after a failed walk: %+v", resp.History)
+	}
+}
