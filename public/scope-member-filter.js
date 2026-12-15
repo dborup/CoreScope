@@ -29,6 +29,8 @@
  *                  no selection).
  *   empty()        whether a selection's set loaded with no member (#1055
  *                  M2 F3: an Area then filters nothing).
+ *   has(key)       accepts() for a node key instead of a packet (#1040
+ *                  M2): O(1), the same answers while loading and empty.
  *   scope()        the selected key.
  *
  * Several filters combine by requiring every accepts(), as the server ANDs
@@ -51,6 +53,8 @@
  *   areaReady(), dagiReady()  ready() of each scope.
  *   areaEmpty()      the Area's set loaded with no member, so it passes
  *                    everything (emptyMatchesAll).
+ *   hasMember(key)   a node key is in both selections (each scope's
+ *                    has()); for Live's kiosk Moments (#1040 M2).
  * Each scope is created on its first selection, so a page with no selection
  * keeps no set.
  *
@@ -183,11 +187,19 @@
       return match(item, has);
     }
 
+    function hasKey(key) {
+      if (!scope) return true;
+      if (!members) return false;
+      if (!members.size) return emptyMatchesAll;
+      return typeof key === 'string' && members.has(key);
+    }
+
     return {
       setScope: setScope,
       accepts: accepts,
       ready: function () { return !scope || !!members; },
       empty: function () { return !!scope && !!members && !members.size; },
+      has: hasKey,
       scope: function () { return scope; },
     };
   }
@@ -304,6 +316,7 @@
       areaReady: function () { return !area || area.ready(); },
       dagiReady: function () { return !dagi || dagi.ready(); },
       areaEmpty: function () { return !!area && area.empty(); },
+      hasMember: function (key) { return (!area || area.has(key)) && (!dagi || dagi.has(key)); },
     };
   }
 

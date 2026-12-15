@@ -21,8 +21,10 @@ package main
 // resolve the address that is then masked, and Upgrade only to set ws.
 // Cookie, Authorization and Sec-WebSocket-Key are never read, nor are
 // response headers or bodies. The values of secret query keys (accessLogSecretQueryKeys) are
-// replaced with REDACTED, in the URI and the Referer alike, and the userinfo
-// (user:pass@) of an absolute URL is dropped from both.
+// replaced with REDACTED, in the URI and the Referer alike, as are the
+// capability ids in the path of a route marked capability() (#1297, see
+// access_log_capability.go), and the userinfo (user:pass@) of an absolute
+// URL is dropped from both.
 
 import (
 	"bufio"
@@ -42,6 +44,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 // Defaults and bounds of the accessLog config (#1283). A value outside its
@@ -133,6 +137,9 @@ type accessLogSettings struct {
 	// sink wraps the file the buffer writes to; nil in production, a
 	// failing writer in tests.
 	sink func(*os.File) io.Writer
+	// capabilityPaths are the router's capability routes, whose variable
+	// segments are redacted (#1297).
+	capabilityPaths []capabilityPath
 }
 
 // accessLogSettings resolves the accessLog block; ok is false when the log
@@ -280,12 +287,13 @@ type accessLogger struct {
 }
 
 // startAccessLog opens the access log when the config turns it on; nil, nil
-// when it is off.
-func startAccessLog(cfg *Config, dbPath string) (*accessLogger, error) {
+// when it is off. The capability routes of router are redacted (#1297).
+func startAccessLog(cfg *Config, dbPath string, router *mux.Router) (*accessLogger, error) {
 	set, ok := cfg.accessLogSettings(dbPath, nil)
 	if !ok {
 		return nil, nil
 	}
+	set.capabilityPaths = capabilityPaths(router)
 	return newAccessLogger(set, log.Printf)
 }
 
@@ -464,12 +472,12 @@ func (l *accessLogger) line(e *accessLogEntry) accessLogLine {
 		IP:      maskClientIP(ip, l.set.v4Bits, l.set.v6Bits),
 		Method:  clipString(e.method, accessLogMaxShort),
 		Host:    clipString(e.host, accessLogMaxHost),
-		URI:     clipString(redactQuery(stripUserinfo(e.uri)), accessLogMaxURI),
+		URI:     clipString(redactQuery(redactCapabilityPath(stripUserinfo(e.uri), l.set.capabilityPaths)), accessLogMaxURI),
 		Status:  e.status,
 		Bytes:   e.bytes,
 		DurMS:   math.Round(float64(e.dur)/float64(time.Microsecond)) / 1000,
 		UA:      clipString(e.ua, accessLogMaxUA),
-		Referer: clipString(redactQuery(stripUserinfo(e.referer)), accessLogMaxReferer),
+		Referer: clipString(redactQuery(redactCapabilityPath(stripUserinfo(e.referer), l.set.capabilityPaths)), accessLogMaxReferer),
 		Proto:   clipString(e.proto, accessLogMaxShort),
 		WS:      e.ws,
 	}

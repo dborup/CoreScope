@@ -469,18 +469,26 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Shared channel proposals: admin review uses the existing apiKey. The
 	// server only queues decisions; the ingestor applies them.
 	r.Handle("/api/admin/channel-proposals", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposals))).Methods("GET")
-	r.Handle("/api/admin/channel-proposals/{id}/approve", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpApprove))).Methods("POST")
-	r.Handle("/api/admin/channel-proposals/{id}/reject", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject))).Methods("POST")
-	r.Handle("/api/admin/channel-proposals/{id}/revoke", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke))).Methods("POST")
+	// capability(): {id} is the proposal id, which is the submitter's
+	// requestId on /api/channel-proposals/requests/{requestId} (#1297).
+	r.Handle("/api/admin/channel-proposals/{id}/approve", capability(s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpApprove)))).Methods("POST")
+	r.Handle("/api/admin/channel-proposals/{id}/reject", capability(s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject)))).Methods("POST")
+	r.Handle("/api/admin/channel-proposals/{id}/revoke", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke)))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims", s.requireAPIKey(http.HandlerFunc(s.handleAdminAntennaClaims))).Methods("GET")
 	// Station photos (#1017 M5): review, queued for the ingestor.
 	r.Handle("/api/admin/antenna-claims/photos", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotos))).Methods("GET")
-	r.Handle("/api/admin/antenna-claims/photos/{photoId}", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage))).Methods("GET")
-	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
-	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
+	// capability(): the path carries a capability id, which the access log
+	// redacts (#1297). A route whose path parameter is a request id or a
+	// photo id, under any name, needs it: TestCapabilityRoutesAreMarked
+	// makes every new route with a path parameter take that decision.
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage)))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove)))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject)))).Methods("POST")
+	// capability(): {id} is the claim's request id, the capability of
+	// /api/antenna-claims/requests/{requestId} and its /photo upload (#1297).
+	r.Handle("/api/admin/antenna-claims/{id}/approve", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove)))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/{id}/reject", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject)))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/{id}/revoke", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke)))).Methods("POST")
 	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
 	r.Handle("/api/admin/owner-analytics", s.requireAPIKey(http.HandlerFunc(s.handleAdminOwnerAnalytics))).Methods("GET") // #1114 M3
 	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")
@@ -571,17 +579,18 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/channels", s.handleChannels).Methods("GET")
 	r.HandleFunc("/api/channel-proposals/config", s.handleChannelProposalConfig).Methods("GET")
 	r.HandleFunc("/api/channel-proposals", s.handleChannelProposalSubmit).Methods("POST")
-	r.HandleFunc("/api/channel-proposals/requests/{requestId}", s.handleChannelProposalRequest).Methods("GET")
+	// capability(): see the admin photo routes above (#1297).
+	r.Handle("/api/channel-proposals/requests/{requestId}", capability(http.HandlerFunc(s.handleChannelProposalRequest))).Methods("GET")
 	r.HandleFunc("/api/antenna-claims/config", s.handleAntennaClaimConfig).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/antenna-claims", s.handleAntennaClaimSubmit).Methods("POST")
 	r.HandleFunc("/api/nodes/{pubkey}/antenna", s.handleNodeAntenna).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/station", s.handleNodeStation).Methods("GET")
 	r.HandleFunc("/api/hardware", s.handleHardwareCatalogue).Methods("GET")
-	r.HandleFunc("/api/antenna-claims/requests/{requestId}", s.handleAntennaClaimRequest).Methods("GET")
+	r.Handle("/api/antenna-claims/requests/{requestId}", capability(http.HandlerFunc(s.handleAntennaClaimRequest))).Methods("GET")
 	// Station photos (#1017 M5): the owner's upload and its status, and the
 	// public approved photo.
-	r.HandleFunc("/api/antenna-claims/requests/{requestId}/photo", s.handleStationPhotoUpload).Methods("POST")
-	r.HandleFunc("/api/antenna-claims/photos/{photoId}", s.handleStationPhotoStatus).Methods("GET")
+	r.Handle("/api/antenna-claims/requests/{requestId}/photo", capability(http.HandlerFunc(s.handleStationPhotoUpload))).Methods("POST")
+	r.Handle("/api/antenna-claims/photos/{photoId}", capability(http.HandlerFunc(s.handleStationPhotoStatus))).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/photo/{file}", s.handleStationPhotoPublic).Methods("GET")
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
@@ -589,10 +598,10 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Companion signature sign-in (#1170 M2): before /api/account/login/{requestId}.
 	r.HandleFunc("/api/account/login/challenge", s.handleAccountChallenge).Methods("POST")
 	r.HandleFunc("/api/account/login/signed", s.handleAccountSignedLogin).Methods("POST")
-	r.HandleFunc("/api/account/login/{requestId}", s.handleAccountLoginStatus).Methods("GET")
+	r.Handle("/api/account/login/{requestId}", capability(http.HandlerFunc(s.handleAccountLoginStatus))).Methods("GET")
 	r.HandleFunc("/api/account/session", s.handleAccountSession).Methods("POST")
 	r.HandleFunc("/api/account/session", s.handleAccountSignOut).Methods("DELETE")
-	r.HandleFunc("/api/account/requests/{requestId}", s.handleAccountRequestStatus).Methods("GET")
+	r.Handle("/api/account/requests/{requestId}", capability(http.HandlerFunc(s.handleAccountRequestStatus))).Methods("GET")
 	r.HandleFunc("/api/account/my-nodes", s.handleAccountMyNodes).Methods("POST")
 	r.HandleFunc("/api/account/profile", s.handleAccountProfile).Methods("POST")
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
@@ -600,7 +609,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/identities", s.handleAccountIdentityAdd).Methods("POST")
 	r.HandleFunc("/api/account/identities/add/challenge", s.handleAccountIdentityChallenge).Methods("POST")
 	r.HandleFunc("/api/account/identities/add/signed", s.handleAccountIdentitySigned).Methods("POST")
-	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
+	r.Handle("/api/account/identities/requests/{requestId}", capability(http.HandlerFunc(s.handleAccountIdentityStatus))).Methods("GET")
 	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
 	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
 	// Passkeys (#1170 M1): 404 while accounts.passkeys.enabled is off.
@@ -614,7 +623,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Node links (#1018 M2a).
 	r.HandleFunc("/api/account/links", s.handleAccountLinks).Methods("POST")
 	r.HandleFunc("/api/account/admin-login-links", s.handleAccountLinkAdminLogin).Methods("POST")
-	r.HandleFunc("/api/account/links/requests/{requestId}", s.handleAccountLinkStatus).Methods("GET")
+	r.Handle("/api/account/links/requests/{requestId}", capability(http.HandlerFunc(s.handleAccountLinkStatus))).Methods("GET")
 	r.HandleFunc("/api/account/links/{pubkey}", s.handleAccountLinkLeave).Methods("DELETE")
 	r.HandleFunc("/api/account/links/{pubkey}/visibility", s.handleAccountLinkVisibility).Methods("POST")
 	r.HandleFunc("/api/account/notices/read", s.handleAccountNoticesRead).Methods("POST")
