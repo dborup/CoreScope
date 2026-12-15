@@ -286,7 +286,7 @@ test('home.js fetches the observer list in bulk, exactly once per grid render', 
   // #1303 M2: there is no per-card request loop any more. The render asks
   // for the index once, beside the one summary, and the drawing code never
   // calls api() at all.
-  const load = homeJs.slice(homeJs.indexOf('async function loadMyNodes()'), homeJs.indexOf('// heard is HeardBy.lists(health)'));
+  const load = homeJs.slice(homeJs.indexOf('async function loadMyNodes('), homeJs.indexOf('// heard is HeardBy.lists(health)'));
   assert.strictEqual((load.match(/loadObserverIndex\(\)/g) || []).length, 1, 'one observer index per render');
   assert.ok(!/myNodes\.map\(async/.test(load), 'no per-node async callback');
   assert.ok(!/\bapi\(|fetch\(/.test(overviewJs), 'the drawing module makes no request');
