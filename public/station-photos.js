@@ -203,9 +203,10 @@
     line.textContent = info.text;
     line.setAttribute('data-kind', info.kind);
   }
+  // fmtDate is the app's one date format (Account.dateText), the station
+  // card's footer too (review PR#1333 F7); account.js loads after this file.
   function fmtDate(ms) {
-    if (!ms) return '';
-    try { return new Date(ms).toLocaleDateString(); } catch (e) { return ''; }
+    return root.Account && root.Account.dateText ? root.Account.dateText(ms) : '';
   }
   function fmtTime(ms) {
     if (!ms) return '';

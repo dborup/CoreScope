@@ -31,7 +31,6 @@
   var SPRITE = '/icons/phosphor-sprite.svg#';
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var SEP = ' · ';
-  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   // ROWS are the card's rows in drawn order: [key, icon, label, the
   // stationView labels whose values make the row].
@@ -50,13 +49,6 @@
     return '';
   }
 
-  // fmtDay is a time in ms as "13 Dec 2026" (the viewer's day), or ''.
-  function fmtDay(ms) {
-    if (typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return '';
-    var d = new Date(ms);
-    return d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear();
-  }
-
   // ownerHeight is the /antenna answer's height when the owner gave it
   // ("18.5 m above ground"), otherwise '': an estimate, an operator height
   // or a role default is the site's, not the owner's (those stay on the
@@ -70,8 +62,9 @@
   // hardware catalogue and the node: { rows: [{key, icon, label, value}],
   // cover, photos, footer: {tier, approvedAt, text, caveat} }, or null when
   // there is nothing to show. deps = { stationView, coverPhoto, tier,
-  // caveat } (AntennaClaims.stationView, MCStationPhotos.popupPhoto,
-  // OwnerBadge.tier and OwnerBadge.tooltip).
+  // caveat, dateText } (AntennaClaims.stationView, MCStationPhotos.popupPhoto,
+  // OwnerBadge.tier, OwnerBadge.tooltip and Account.dateText, the date
+  // format the gallery's captions use too).
   function cardModel(station, antenna, entries, node, deps) {
     var sv = deps.stationView(station, entries);
     var parts = {};
@@ -94,7 +87,7 @@
       footer.text = 'Self-reported by the owner';
       footer.caveat = deps.caveat ? deps.caveat(node) : '';
     } else {
-      var day = fmtDay(approvedAt);
+      var day = approvedAt && deps.dateText ? deps.dateText(approvedAt) : '';
       footer.text = 'Given by the node owner' + (day ? SEP + 'confirmed ' + day : '');
     }
     return { rows: rows, cover: cover || null, photos: sv ? sv.photos : [], footer: footer };
@@ -168,9 +161,11 @@
     var pics = deps.renderPhotos ? deps.renderPhotos(deps.pubkey, m.photos) : null;
     if (pics) dlg.appendChild(pics);
     // Esc closes the dialog natively; it must not also reach the node
-  // page's own Esc (back to the list, nodes.js).
-  dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
-  dlg.addEventListener('close', function () { if (thumb.isConnected !== false && thumb.focus) thumb.focus(); });
+    // page's own Esc (back to the list, nodes.js).
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+    // A close that a theme-refresh's move reopens at once (adopt() in
+    // antenna-claims.js) leaves the focus in the gallery.
+    dlg.addEventListener('close', function () { if (!dlg.open && thumb.isConnected !== false && thumb.focus) thumb.focus(); });
     card.appendChild(dlg);
     return dlg;
   }
@@ -241,7 +236,6 @@
   root.StationCard = {
     ROWS: ROWS,
     groupOf: groupOf,
-    fmtDay: fmtDay,
     ownerHeight: ownerHeight,
     cardModel: cardModel,
     viewerLine: viewerLine,

@@ -965,13 +965,20 @@
         view.section = next;
         trackFocus(view, next);
         if (view.rendered) {
+          // A moved open modal <dialog> (the station card's gallery) leaves
+          // the top layer but stays open: no backdrop, the page behind it
+          // takes clicks and Esc no longer closes it (review PR#1333 F1).
+          // Close it before the move and open it modal again after.
+          var modals = Array.prototype.filter.call(old.querySelectorAll('dialog'), function (d) { return d.open; });
+          modals.forEach(function (d) { d.close(); });
           while (old.firstChild) next.appendChild(old.firstChild);
           markSection(next);
           next.hidden = false;
+          modals.forEach(function (d) { if (d.isConnected) d.showModal(); });
           // The page's re-render detached the focused field, which blurs it:
           // typing goes nowhere and a phone keyboard closes (#868 N9).
           var f = view.focused;
-          if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body)) {
+          if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body || modals.length)) {
             var sel = typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
             f.focus({ preventScroll: true });
             if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (_) {}
@@ -1143,7 +1150,8 @@
     var SC = sc(), OB = root.OwnerBadge, P = sp();
     block.textContent = '';
     var m = SC && OB ? SC.cardModel(r, a, entries, n, {
-      stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip
+      stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
+      dateText: root.Account ? root.Account.dateText : null
     }) : null;
     if (!m) { block.hidden = true; return; }
     SC.renderCard(block, m, {
