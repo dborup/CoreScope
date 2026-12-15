@@ -85,15 +85,16 @@ func blockQueueResult(t *testing.T, q *channelregistry.Queue, id string) {
 }
 
 // viewOverTable1317 renames table and puts a view of the same name in its
-// place: each column as stored, or as exprs[column] when set ("" leaves the
-// column out). The view makes one query, or one row, fail on demand.
+// place: the rowid (queries may ORDER BY it), then each column as stored, or
+// as exprs[column] when set ("" leaves the column out). The view makes one
+// query, or one row, fail on demand.
 func viewOverTable1317(t *testing.T, db *sql.DB, table string, exprs map[string]string) {
 	t.Helper()
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?) ORDER BY cid`, table)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cols []string
+	cols := []string{"rowid AS rowid"}
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
@@ -106,7 +107,7 @@ func viewOverTable1317(t *testing.T, db *sql.DB, table string, exprs map[string]
 		}
 	}
 	rows.Close()
-	if len(cols) == 0 {
+	if len(cols) == 1 {
 		t.Fatalf("table %s has no columns", table)
 	}
 	raw := table + "_raw_1317"
@@ -349,6 +350,9 @@ func TestServerLog1317_Accounts(t *testing.T) {
 		viewOverTable1317(t, e.srv.db.conn, "account_proofs", map[string]string{"batch_id": ""})
 		logs := captureLog(func() { e.req("GET", "/api/account/links/requests/"+id, "", withCookie(tok)) })
 		assertCapLogged(t, logs, "[accounts] link status ", id)
+		if !strings.Contains(logs, "no such column: batch_id") {
+			t.Fatalf("not the query's error:\n%s", logs)
+		}
 	})
 	t.Run("link status row", func(t *testing.T) {
 		e, tok := linksEnv(t, nil)
@@ -362,5 +366,10 @@ func TestServerLog1317_Accounts(t *testing.T) {
 		})
 		logs := captureLog(func() { e.req("GET", "/api/account/links/requests/"+id, "", withCookie(tok)) })
 		assertCapLogged(t, logs, "[accounts] link status ", id)
+		// The same words as the query's line: the row's Scan error tells
+		// them apart.
+		if !strings.Contains(logs, "Scan error") {
+			t.Fatalf("not the row's error:\n%s", logs)
+		}
 	})
 }
