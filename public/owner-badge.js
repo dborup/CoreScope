@@ -15,9 +15,11 @@
 // the node page's owner/antenna section (?section=node-antenna; a second
 // tap scrolls again, see DeepLinkScroll.retap). The compact
 // form (icon only, with an accessible label) is for the Nodes list and the
-// map popup. The owner name (ownerName, node detail only) is the owner's
-// public contact, given under the #1114 owner-list consent; the server
-// leaves it out otherwise.
+// map popup. The owner name (ownerName, node detail only) is given under the
+// #1114 owner-list consent: the owner's display name when they opted in to
+// show it (#1301), with the station's public contact then a separate
+// ownerContact ("Contact: …"); otherwise the public contact itself. The
+// server leaves both out without the consent.
 //
 // Every helper returns an HTML string; every server value in it goes through
 // esc() (the name, the date) or encodeURIComponent (the key). No DOM, no
@@ -104,6 +106,13 @@
     return name ? '<span class="owner-name" data-testid="owner-name">Owned by ' + esc(name) + '</span>' : '';
   }
 
+  // ownerContact is "Contact: …" when the server sent the public contact
+  // apart from the owner name (#1301).
+  function ownerContact(n) {
+    var c = n && typeof n.ownerContact === 'string' ? n.ownerContact.trim() : '';
+    return c ? '<span class="owner-contact" data-testid="owner-contact">Contact: ' + esc(c) + '</span>' : '';
+  }
+
   // claimLink is offered on a repeater or room with no active link.
   function claimLink(n) {
     if (!n || tier(n) || !CLAIM_ROLES[n.role]) return '';
@@ -136,6 +145,7 @@
     header: header,
     note: note,
     ownerName: ownerName,
+    ownerContact: ownerContact,
     claimLink: claimLink,
     compact: compact,
     upgradeHint: upgradeHint
