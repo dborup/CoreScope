@@ -1,0 +1,268 @@
+/* #1282 M1b — the "behaves like an exit node" hint: the one JS helper.
+ *
+ * The server (M1a) counts each candidate observer's logins and session
+ * requests and sends, per observer, role_hint ("exitnode" or null) and
+ * role_hint_basis (the measurements, the server's per-check results and
+ * flagged). /api/config/client exitNodeHint carries the server's resolved
+ * thresholds; roles.js keeps it as window.EXIT_NODE_HINT_CONFIG.
+ *
+ *   resolveConfig(serverBlock, override) -> the effective config: the
+ *     server block (else DEFAULTS), with the five thresholds of override on
+ *     top (Q7: windowDays and roles stay server-only). M2's customizer
+ *     passes the override; M1b passes none.
+ *   evaluate(basis, cfg) -> { checks: { key: true|false|null }, flagged },
+ *     the same checks as the Go applyObserverRoleHint: null = the condition
+ *     is off, and flagged = no enabled check failed.
+ *   hintShown(obs) -> whether the list shows the hint badge: the server's
+ *     role_hint, and only while neither the device nor a rule gave a role
+ *     (precedence: device > rule > hint).
+ *   badge(obs, doc) / tooltipText(basis) -> the muted list badge.
+ *   section(obs, cfg, doc) -> the detail page's "Exit-node hint" table.
+ *
+ * Every string here is a constant or a number formatted here; the DOM is
+ * built with createElement/textContent, never HTML strings.
+ */
+(function () {
+  'use strict';
+
+  // The server's defaults (cmd/server/exit_node_hint.go
+  // defaultExitNodeHintConfig), used only until /api/config/client answers
+  // or against a server without #1282.
+  var DEFAULTS = {
+    enabled: true,
+    windowDays: 7,
+    roles: ['companion'],
+    minLoginsHeardByOthers: 1,
+    minSessionReqPerDay: 200,
+    minActiveHours: 20,
+    minAnonReqPerDay: null,
+    maxMedianAnonGapSec: null,
+  };
+
+  // The five conditions, in the order of the plan (R2-R6). `max` is the
+  // only "at most" condition; `whole` thresholds are counts.
+  var CHECKS = [
+    { key: 'loginsHeardByOthers', cfg: 'minLoginsHeardByOthers', label: 'Logins heard by other observers', whole: true },
+    { key: 'sessionReqPerDay', cfg: 'minSessionReqPerDay', label: 'Session requests a day' },
+    { key: 'activeHours', cfg: 'minActiveHours', label: 'Hours of the day with session requests', whole: true, max: 24 },
+    { key: 'anonReqPerDay', cfg: 'minAnonReqPerDay', label: 'Logins a day' },
+    { key: 'medianAnonGapSec', cfg: 'maxMedianAnonGapSec', label: 'Median gap between logins', atMost: true, unit: ' s', decimals: 0 },
+  ];
+  var THRESHOLD_KEYS = CHECKS.map(function (c) { return c.cfg; });
+
+  var LABEL = 'Behaves like an exit node';
+  var SUPPRESSED = { device: 'the device reports its own role', rule: 'a firmware rule gives it the Exit node role' };
+
+  function has(o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k); }
+
+  // A threshold: null (off) or a finite number >= 0 (a whole number for
+  // counts, at most 24 for hours). undefined for anything else.
+  function threshold(v, check) {
+    if (v === null) return null;
+    if (typeof v === 'string' && v.trim() !== '') v = Number(v);
+    if (typeof v !== 'number' || !isFinite(v) || v < 0) return undefined;
+    if (check.whole && v !== Math.floor(v)) return undefined;
+    if (check.max != null && v > check.max) return undefined;
+    return v;
+  }
+
+  function resolveConfig(serverBlock, override) {
+    var out = {
+      enabled: DEFAULTS.enabled, windowDays: DEFAULTS.windowDays, roles: DEFAULTS.roles.slice(),
+    };
+    var src = serverBlock && typeof serverBlock === 'object' ? serverBlock : {};
+    if (typeof src.enabled === 'boolean') out.enabled = src.enabled;
+    var wd = Number(src.windowDays);
+    if (has(src, 'windowDays') && isFinite(wd) && wd >= 1 && wd <= 14 && wd === Math.floor(wd)) out.windowDays = wd;
+    if (Array.isArray(src.roles) && src.roles.length) {
+      out.roles = src.roles.filter(function (r) { return typeof r === 'string'; }).map(function (r) { return r.trim().toLowerCase(); });
+    }
+    CHECKS.forEach(function (c) {
+      var v = has(src, c.cfg) ? threshold(src[c.cfg], c) : undefined;
+      out[c.cfg] = v === undefined ? DEFAULTS[c.cfg] : v;
+      if (has(override, c.cfg)) {
+        var o = threshold(override[c.cfg], c);
+        if (o !== undefined) out[c.cfg] = o;
+      }
+    });
+    return out;
+  }
+
+  // The effective config of this page: the server's block, no override.
+  function currentConfig() {
+    var w = typeof window !== 'undefined' ? window : {};
+    return resolveConfig(w.EXIT_NODE_HINT_CONFIG || null, null);
+  }
+
+  function num(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return NaN;
+    var n = Number(v);
+    return isFinite(n) ? n : NaN;
+  }
+
+  function evaluate(basis, cfg) {
+    var c = cfg || resolveConfig(null, null);
+    var checks = {};
+    var flagged = !!basis;
+    CHECKS.forEach(function (ch) {
+      var t = c[ch.cfg];
+      if (t === null || t === undefined) { checks[ch.key] = null; return; }
+      var v = num(basis ? basis[ch.key] : NaN);
+      var pass = !isNaN(v) && (ch.atMost ? v <= t : v >= t);
+      checks[ch.key] = pass;
+      if (!pass) flagged = false;
+    });
+    return { checks: checks, flagged: flagged };
+  }
+
+  function hintShown(obs) {
+    return !!obs && obs.role_hint === 'exitnode' && obs.role == null && obs.role_source == null;
+  }
+
+  // Fixed formatting, independent of the browser's locale: "1,783", "254.1".
+  function fmt(v, decimals) {
+    var n = num(v);
+    if (isNaN(n)) return '—';
+    var s = n.toFixed(decimals || 0);
+    var parts = s.split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return parts.join('.');
+  }
+
+  function formatValue(check, v) {
+    if (check.key === 'activeHours') return isNaN(num(v)) ? '—' : fmt(v, 0) + ' of 24';
+    return isNaN(num(v)) ? '—' : fmt(v, check.decimals != null ? check.decimals : (check.whole ? 0 : 1)) + (check.unit || '');
+  }
+
+  function formatThreshold(check, t) {
+    if (t === null || t === undefined) return 'off';
+    return (check.atMost ? '≤ ' : '≥ ') + fmt(t, t === Math.floor(t) ? 0 : 1) + (check.unit || '');
+  }
+
+  function tooltipText(basis) {
+    var b = basis || {};
+    var text = LABEL + ': ' + fmt(b.sessionReqPerDay, 1) + ' session requests a day in ' +
+      fmt(b.activeHours, 0) + ' of 24 hours, ' + fmt(b.loginsHeardByOthers, 0) + ' logins heard by other observers, over ' +
+      fmt(b.daysPresent, 1) + ' days present';
+    if (!isNaN(num(b.coverageHours))) text += ' (' + fmt(b.coverageHours, 0) + ' h counted)';
+    return text + '. A hint from its traffic, not its role (#1282).';
+  }
+
+  function badge(obs, doc) {
+    if (!hintShown(obs)) return null;
+    var span = doc.createElement('span');
+    span.className = 'badge-exitnode-hint';
+    span.setAttribute('data-observer-role-hint', 'exitnode');
+    span.setAttribute('title', tooltipText(obs.role_hint_basis));
+    span.textContent = LABEL;
+    return span;
+  }
+
+  // The detail table's rows: one per condition, then the context rows.
+  // state: 'pass' | 'fail' | 'off' | '' (no condition).
+  function rows(basis, cfg) {
+    var ev = evaluate(basis, cfg);
+    var out = CHECKS.map(function (ch) {
+      var r = ev.checks[ch.key];
+      return {
+        key: ch.key, label: ch.label,
+        value: formatValue(ch, basis[ch.key]),
+        threshold: formatThreshold(ch, cfg[ch.cfg]),
+        state: r === null ? 'off' : (r ? 'pass' : 'fail'),
+      };
+    });
+    out.push({ key: 'sessionDestinations', label: 'Session destinations', value: fmt(basis.sessionDestinations, 0), threshold: '', state: '' });
+    out.push({ key: 'daysPresent', label: 'Days present', value: fmt(basis.daysPresent, 1), threshold: '', state: '' });
+    out.push({ key: 'coverageHours', label: 'Hours counted', value: fmt(basis.coverageHours, 0) + ' of ' + fmt(cfg.windowDays * 24, 0), threshold: '', state: '' });
+    return { rows: out, flagged: ev.flagged };
+  }
+
+  function summaryText(basis, cfg) {
+    var ev = evaluate(basis, cfg);
+    var failed = 0, on = 0;
+    CHECKS.forEach(function (ch) { if (ev.checks[ch.key] !== null) { on++; if (!ev.checks[ch.key]) failed++; } });
+    var by = basis.suppressedBy;
+    if (ev.flagged && typeof by === 'string' && has(SUPPRESSED, by)) {
+      return 'Every check passes, but no hint is shown: ' + SUPPRESSED[by] + ', which comes first.';
+    }
+    if (ev.flagged) return LABEL + ': every enabled check passes.';
+    return 'Not flagged: ' + failed + ' of ' + on + ' enabled checks fail.';
+  }
+
+  var STATE_TEXT = { pass: 'Pass', fail: 'Fail', off: 'Off' };
+
+  function el(doc, tag, cls, text) {
+    var e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  // The detail page's section, or null when there is nothing to show (an
+  // older server without role_hint, or the hint switched off).
+  function section(obs, cfg, doc) {
+    if (!obs || !has(obs, 'role_hint') || !cfg || !cfg.enabled) return null;
+    var basis = obs.role_hint_basis;
+    var card = el(doc, 'div', 'node-full-card obs-exit-hint');
+    card.setAttribute('data-testid', 'obs-exit-hint');
+    var h = el(doc, 'h4', 'obs-exit-hint-heading', 'Exit-node hint');
+    h.id = 'obsExitHintHeading';
+    h.tabIndex = -1;
+    card.appendChild(h);
+    if (!basis || typeof basis !== 'object') {
+      // Q4: no basis = not a candidate. The detail response carries no
+      // nodeRole, so "unknown" and "another role" are told apart only when
+      // the server sends one.
+      var role = typeof obs.nodeRole === 'string' && obs.nodeRole ? obs.nodeRole : '';
+      card.appendChild(el(doc, 'p', 'text-muted obs-exit-hint-note',
+        role ? 'Not a candidate: the node role is ' + role + ', and the hint looks only at ' + cfg.roles.join(', ') + '.'
+          : 'Not a candidate: node role unknown (the hint looks only at ' + cfg.roles.join(', ') + ').'));
+      return card;
+    }
+    var r = rows(basis, cfg);
+    var summary = el(doc, 'p', 'obs-exit-hint-summary', summaryText(basis, cfg));
+    summary.setAttribute('data-testid', 'obs-exit-hint-summary');
+    card.appendChild(summary);
+    var wrap = el(doc, 'div', 'obs-exit-hint-wrap');
+    var table = el(doc, 'table', 'obs-exit-hint-table');
+    table.appendChild(el(doc, 'caption', 'sr-only', 'Exit-node hint: each measurement against its threshold'));
+    var thead = doc.createElement('thead');
+    var trh = doc.createElement('tr');
+    ['Measurement', 'Value', 'Threshold', 'Result'].forEach(function (t) {
+      var th = el(doc, 'th', null, t);
+      th.setAttribute('scope', 'col');
+      trh.appendChild(th);
+    });
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    var tbody = doc.createElement('tbody');
+    r.rows.forEach(function (row) {
+      var tr = doc.createElement('tr');
+      tr.setAttribute('data-hint-row', row.key);
+      var th = el(doc, 'th', null, row.label);
+      th.setAttribute('scope', 'row');
+      tr.appendChild(th);
+      tr.appendChild(el(doc, 'td', 'mono', row.value));
+      tr.appendChild(el(doc, 'td', 'mono', row.threshold));
+      var td = doc.createElement('td');
+      if (row.state) {
+        var mark = el(doc, 'span', 'obs-hint-state obs-hint-' + row.state, STATE_TEXT[row.state]);
+        mark.setAttribute('data-hint-state', row.state);
+        td.appendChild(mark);
+      }
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    card.appendChild(wrap);
+    return card;
+  }
+
+  window.ExitNodeHint = {
+    DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL,
+    resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
+    hintShown: hintShown, tooltipText: tooltipText, badge: badge,
+    rows: rows, summaryText: summaryText, section: section,
+  };
+})();

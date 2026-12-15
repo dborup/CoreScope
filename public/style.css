@@ -425,6 +425,12 @@
      text. */
   --obs-exitnode: #0e7490;
   --obs-exitnode-text: #ffffff;
+  /* #1282 M1b — the muted "Behaves like an exit node" hint badge: an
+     outline and text in this colour, no fill, so it reads as weaker than
+     the Exit node badge. 5.36:1 on white and AA on the row stripe and
+     hover; the dark blocks use a light cyan. Themeable via the customizer
+     (obsExitNodeHint). */
+  --obs-exitnode-hint: #0e7490;
   /* #1197 M3 — the Map's dashed lines from an approximate observer to its
      neighbours, and its spread circle. They follow the observer role colour
      (nodeColors.observer); themeable on their own via the customizer
@@ -656,6 +662,8 @@
     --fresnel-100: #c4b5fd;
     --fresnel-60: #8b5cf6;
     --profile-blocked: #f87171;
+    /* #1282 M1b — the muted exit-node hint badge (mirror below). */
+    --obs-exitnode-hint: #67e8f9;
     /* #730 M3 — the surface band by class. */
     --terrain-building: #e6cdb0;
     --terrain-vegetation: #337f4c;
@@ -792,6 +800,8 @@
   --fresnel-100: #c4b5fd;
   --fresnel-60: #8b5cf6;
   --profile-blocked: #f87171;
+  /* #1282 M1b — the muted exit-node hint badge (mirror of the @media block). */
+  --obs-exitnode-hint: #67e8f9;
   /* #730 M3 — the surface band by class (mirror of the @media block). */
   --terrain-building: #e6cdb0;
   --terrain-vegetation: #337f4c;
@@ -1935,6 +1945,37 @@ body.scroll-locked { overflow: hidden; }
   display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
   margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis;
 }
+/* #1282 M1b: the muted "Behaves like an exit node" hint (exit-node-hint.js
+ * badge()): the Exit node badge's shape, but a dashed outline and text in
+ * --obs-exitnode-hint and no fill. In the Name cell it gets its own line
+ * and may wrap, so the whole label stays readable in a narrow column. */
+.badge-exitnode-hint {
+  display: inline-block; padding: 0 5px; border-radius: 4px;
+  border: 1px dashed var(--obs-exitnode-hint); color: var(--obs-exitnode-hint);
+  background: transparent; font-family: var(--font); font-size: 10px; font-weight: 600;
+  letter-spacing: .3px; margin-left: 4px; vertical-align: middle;
+}
+.obs-table td[data-testid="obs-cell-name"] .badge-exitnode-hint {
+  display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
+  margin: 2px 0 0; white-space: normal; overflow-wrap: anywhere;
+}
+/* #1282 M1b: the observer detail page's "Exit-node hint" table. */
+.obs-exit-hint { margin-bottom: 20px; padding: 12px; }
+.obs-exit-hint-heading { margin: 0 0 6px; scroll-margin-top: 72px; }
+.obs-exit-hint-summary, .obs-exit-hint-note { margin: 0 0 8px; font-size: 0.85em; }
+.obs-exit-hint-wrap { max-width: 100%; overflow-x: auto; }
+.obs-exit-hint-table { border-collapse: collapse; font-size: 0.85em; width: 100%; max-width: 720px; }
+.obs-exit-hint-table th, .obs-exit-hint-table td {
+  text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border); vertical-align: top;
+}
+.obs-exit-hint-table thead th { color: var(--text-muted); font-weight: 600; }
+.obs-exit-hint-table tbody th { font-weight: 400; }
+.obs-exit-hint-table td.mono { white-space: nowrap; }
+/* Pass / Fail / Off are words; the weight and the outline only repeat them. */
+.obs-hint-state { display: inline-block; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); font-size: 0.9em; }
+.obs-hint-pass { font-weight: 700; border-color: var(--obs-exitnode-hint); }
+.obs-hint-fail { font-weight: 700; border-style: dashed; }
+.obs-hint-off { color: var(--text-muted); }
 /* #1247 M3: the summary's "N exit nodes" link, like the position link. */
 .obs-role-stat { color: var(--link-color); text-decoration: none; font-weight: 600; }
 .obs-role-stat:hover, .obs-role-stat:focus-visible { text-decoration: underline; }

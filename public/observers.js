@@ -619,6 +619,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // whole table is laid out a second time, and the Position column is
     // measured empty.
     fillPositionCells(obsTbl, filtered);
+    fillHintBadges(obsTbl, filtered);
     makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     // #1644 — restore previously-checked compare-select boxes.
     if (obsTbl && _prevSelected.size > 0) {
@@ -708,6 +709,21 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (!tbl || !P) return;
     var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
     for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
+  }
+
+  // #1282 M1b: the muted "Behaves like an exit node" badge in the Name cell,
+  // built as DOM (ExitNodeHint.badge). The helper owns precedence: never on
+  // an observer the device or a rule already gave a role. Not part of the
+  // ?role= filter or the "N exit nodes" count (ObserverRole reads `role`).
+  // Before makeColumnsResizable, like the Position cells. O(rows).
+  function fillHintBadges(tbl, list) {
+    var H = window.ExitNodeHint;
+    if (!tbl || !H) return;
+    var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-name"]');
+    for (var i = 0; i < cells.length && i < list.length; i++) {
+      var b = H.badge(list[i], document);
+      if (b) cells[i].appendChild(b);
+    }
   }
 
   // #1182: set or clear the ?position= filter without a history entry (and

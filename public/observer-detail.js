@@ -363,6 +363,8 @@ window.ObserverDetailNaiveBanner = {
   // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
   // from N neighbours" list and scrolls to it.
   SECTION_IDS['obs-placement'] = 'obs-placement';
+  // #1282 M1b: ?section=exit-hint scrolls to the "Exit-node hint" table.
+  SECTION_IDS['exit-hint'] = 'obsExitHintHeading';
   function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
   window.observerPlacementOpen = observerPlacementOpen;
 
@@ -717,8 +719,23 @@ window.ObserverDetailNaiveBanner = {
     // observer page for the error view.
     try { appendPositionCard(el, obs); }
     catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
+    try { appendExitHintSection(el, obs); }
+    catch (e) { console.warn('[observer-detail] Exit-node hint skipped:', e); }
     try { fillScoreCard(obs, null); }
     catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // #1282 M1b: the "Exit-node hint" table (ExitNodeHint.section, DOM-built),
+  // above the clock section. Nothing against a server without #1282 or
+  // with the hint off.
+  function appendExitHintSection(el, obs) {
+    var H = window.ExitNodeHint;
+    if (!H) return;
+    var sec = H.section(obs, H.currentConfig(), document);
+    if (!sec) return;
+    var clock = el.querySelector('#obsClockRegion');
+    if (clock && clock.parentNode === el) el.insertBefore(sec, clock);
+    else el.appendChild(sec);
   }
 
   // revealScorePanel(region): after a press opens the breakdown, scroll it

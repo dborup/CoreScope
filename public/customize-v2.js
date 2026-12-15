@@ -56,6 +56,8 @@
     obsScoreGood: '--obs-score-good', obsScoreWarn: '--obs-score-warn', obsScoreBad: '--obs-score-bad',
     // #1247 M3 — the Exit node badge on the Observers list.
     obsExitNode: '--obs-exitnode',
+    // #1282 M1b — the muted "Behaves like an exit node" hint badge.
+    obsExitNodeHint: '--obs-exitnode-hint',
     // #1197 M3 — the Map's lines and spread circle for an approximate observer.
     obsApproxLine: '--obs-approx-line', obsApproxSpread: '--obs-approx-spread',
     // #681 M6 — the terrain-profile chart. These live in the theme /
@@ -483,7 +485,7 @@
     detailBg: 'Detail Panels', inputBg: 'Inputs', rowStripe: 'Table Stripe',
     rowHover: 'Row Hover', selectedBg: 'Selected', pathHashWarn: '1-byte Path Hash', obsPositionNone: 'Observer No Position',
     obsScoreGood: 'Observer Score Good', obsScoreWarn: 'Observer Score Fair', obsScoreBad: 'Observer Score Poor',
-    obsExitNode: 'Exit Node Badge',
+    obsExitNode: 'Exit Node Badge', obsExitNodeHint: 'Exit Node Hint Badge',
     obsApproxLine: 'Estimated Observer Lines', obsApproxSpread: 'Estimated Observer Spread',
     terrainFill: 'Terrain (DTM)', terrainClutter: 'Trees & Buildings (DSM)',
     losLine: 'Line of Sight', fresnel100: 'Fresnel Zone', fresnel60: 'Fresnel 60 %',
@@ -534,6 +536,7 @@
     obsScoreWarn: 'Observer score bar from 60 to 89 % (#1183)',
     obsScoreBad: 'Observer score bar below 60 % (#1183)',
     obsExitNode: 'Exit node badge on the Observers list (#1247); its text turns black or white to stay readable',
+    obsExitNodeHint: 'Outline and text of the muted "Behaves like an exit node" badge on the Observers list: an observer whose traffic looks like an exit node, without the role (#1282)',
     obsApproxLine: 'Map: the dashed lines from an estimated observer to the neighbours it was placed from (#1197)',
     obsApproxSpread: 'Map: the circle showing how far apart an estimated observer’s neighbours are (#1197)',
     terrainFill: 'Path profile: the bare ground from the terrain model',
@@ -669,7 +672,7 @@
   }
 
   var BASIC_KEYS = ['accent', 'navBg', 'navText', 'background', 'text', 'statusGreen', 'statusYellow', 'statusRed'];
-  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad', 'obsExitNode', 'obsApproxLine', 'obsApproxSpread'];
+  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad', 'obsExitNode', 'obsExitNodeHint', 'obsApproxLine', 'obsApproxSpread'];
   var FONT_KEYS = ['font', 'mono'];
 
   // ── #681 M6 — terrain-profile defaults ──
