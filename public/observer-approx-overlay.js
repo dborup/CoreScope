@@ -44,28 +44,16 @@
       lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && !(lat === 0 && lon === 0);
   }
 
+  // The request, the answer lookup and a neighbour's name are the ≈ help's
+  // and My Mesh's too (observer-approx.js, #1197 M4): one implementation.
+  function shared() { return window.ObserverApprox; }
+
   // requestPath is the one request a popup open makes.
-  function requestPath(id) {
-    return '/observers/approx-neighbors?ids=' + encodeURIComponent(String(id || '')) + '&limit=' + LIMIT;
-  }
+  function requestPath(id) { return shared().approxNeighborsPath([id], LIMIT); }
 
   // findSet is id's entry in an approx-neighbors answer, or null (the list
   // is withheld, or the observer is unknown, hidden or not placed).
-  function findSet(resp, id) {
-    var list = resp && Array.isArray(resp.observers) ? resp.observers : [];
-    var want = String(id || '').toLowerCase();
-    for (var i = 0; i < list.length; i++) {
-      if (list[i] && String(list[i].id || '').toLowerCase() === want) return list[i];
-    }
-    return null;
-  }
-
-  // neighbourName is the name shown for a neighbour: its own, or the first
-  // 8 characters of its key.
-  function neighbourName(nb) {
-    if (nb.name) return String(nb.name);
-    return String(nb.pubkey || '').slice(0, 8) + '…';
-  }
+  function findSet(resp, id) { return shared().findNeighbourSet(resp, id); }
 
   // build is what the overlay draws for the marker at center from set, or
   // null when there is nothing to draw (no set, or no neighbour with a
@@ -82,7 +70,7 @@
       var nb = set.neighbors[i];
       if (!nb || !validPoint(nb.lat, nb.lon)) continue;
       var key = String(nb.pubkey || '').toLowerCase();
-      var name = neighbourName(nb);
+      var name = shared().neighbourName(nb);
       lines.push({ from: from, to: [nb.lat, nb.lon], pubkey: key, name: name });
       if (!onMapKeys || !onMapKeys.has(key)) dots.push({ lat: nb.lat, lon: nb.lon, pubkey: key, name: name });
     }

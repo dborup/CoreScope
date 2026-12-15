@@ -8813,6 +8813,12 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-pos-help-body a { color: var(--link-color, var(--accent)); }
 .obs-pos-help-lead { font-weight: 600; }
 .obs-pos-help-links { margin-top: 12px; }
+/* #1197 M4: the estimate's strongest neighbours and the link to all of them. */
+.obs-pos-help-nbrs { margin: 0 0 8px; overflow-wrap: anywhere; }
+.obs-pos-help-body .obs-pos-help-nbrs p { margin: 0 0 2px; }
+@media (pointer: coarse) {
+  .obs-pos-help-all { display: inline-flex; align-items: center; min-height: 44px; }
+}
 @media (max-width: 640px) {
   .obs-pos-help {
     width: 100vw; max-width: 100vw; inset: auto 0 0 0; margin: 0;
