@@ -10,18 +10,22 @@ package main
 // links (left, removed, evicted, upgraded) never count. ownerSince is the
 // creation time of the oldest active link of the node's tier.
 //
-// The owner name ("Owned by …") comes only from the contact text of the
-// station claim GET /api/nodes/{pubkey}/station serves for the node, when
-// the account that saved it through a link has an active link on this node
-// opted in to the public owner list under its own label
-// (account.ConsentOwnerList, #1114 M2), and that link has the tier the
-// badge shows (owner decision 2026-12-05 on the #1166 review): a verified
-// badge never names a self-reported owner, nor the reverse.
+// The owner name ("Owned by …") is given for the station claim GET
+// /api/nodes/{pubkey}/station serves for the node, when the account that
+// saved it through a link has an active link on this node opted in to the
+// public owner list under its own label (account.ConsentOwnerList, #1114
+// M2), and that link has the tier the badge shows (owner decision
+// 2026-12-05 on the #1166 review): a verified badge never names a
+// self-reported owner, nor the reverse. The name is that account's display
+// name when it opted in to show it (#1301; accounts.show_name_public,
+// #1186) and the name is not blank, with the claim's public contact then a
+// separate ownerContact; otherwise it is the contact itself, as before.
 //
 // Performance: one indexed query (idx_links_node_active) reads every node's
 // tier into a snapshot refreshed every ownerHeightsTTL; the node list joins
 // it in memory, so a page of any size costs no query, and the node page
-// one map lookup. Hidden identities (#1023: node and observer blacklist,
+// one map lookup. When any link is on the owner list, the refresh reads the
+// opted-in display names in one more SELECT (readShownOwnerNames, #1186). Hidden identities (#1023: node and observer blacklist,
 // hidden-name prefixes on stored, inactive and observer names) never get
 // the fields; the check runs on every answer with the names the snapshot
 // read, so a blacklist or a new hidden prefix applies at once.
@@ -104,6 +108,9 @@ func (s *Server) readOwnerBadges(ctx context.Context) (map[string]nodeOwnerBadge
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := s.joinShownOwnerNames(ctx, out); err != nil {
+		return nil, err
+	}
 	hidden, err := s.lookupHiddenIdentityNames(ctx, keys)
 	if err != nil {
 		return nil, err
@@ -131,6 +138,38 @@ func parseListedLinks(s string) map[string]string {
 		out[aid] = tier
 	}
 	return out
+}
+
+// joinShownOwnerNames gives each node of snap the display names of its
+// listed accounts that opted in to show them (#1301): one SELECT, only
+// when some link is listed.
+func (s *Server) joinShownOwnerNames(ctx context.Context, snap map[string]nodeOwnerBadge) error {
+	listed := false
+	for _, b := range snap {
+		if len(b.listed) > 0 {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		return nil
+	}
+	names, err := readShownOwnerNames(ctx, s.accountsSvc().db)
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	for pk, b := range snap {
+		for aid := range b.listed {
+			if name, ok := names[aid]; ok {
+				if b.shownNames == nil {
+					b.shownNames = map[string]string{}
+				}
+				b.shownNames[aid] = name
+			}
+		}
+		snap[pk] = b
+	}
+	return nil
 }
 
 // ownerBadges is the snapshot, or nil with accounts off.
@@ -184,35 +223,45 @@ func (s *Server) enrichNodeDetailWithOwnerBadge(ctx context.Context, node jsonOb
 		return
 	}
 	applyOwnerBadge(node, b)
-	if name := s.ownerPublicName(ctx, node, pk, b); name != "" {
+	name, contact := s.ownerPublicName(ctx, node, pk, b)
+	if name != "" {
 		node[nodeFieldOwnerName] = name
+	}
+	if contact != "" {
+		node[nodeFieldOwnerContact] = contact
 	}
 }
 
-// ownerPublicName is the contact text of the station claim the node's
+// ownerPublicName names the author of the station claim the node's
 // /station serves, when its author's link on the node is opted in to the
 // public owner list and has the tier the badge shows (owner decision
 // 2026-12-05: a "Verified owner" badge names only a verified owner, an
-// "Owner" badge only a self-reported one); "" otherwise.
-func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string, b nodeOwnerBadge) string {
+// "Owner" badge only a self-reported one); "" otherwise. The name is the
+// author's shown display name with the claim's contact apart (#1301), or
+// else the contact with no separate contact.
+func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string, b nodeOwnerBadge) (name, contact string) {
 	if len(b.listed) == 0 {
-		return ""
+		return "", ""
 	}
 	lat, okLat := node["lat"].(float64)
 	lon, okLon := node["lon"].(float64)
 	if !okLat || !okLon || (lat == 0 && lon == 0) {
-		return ""
+		return "", ""
 	}
 	c := s.antennaClaims()
 	if c == nil || c.db == nil {
-		return ""
+		return "", ""
 	}
 	st, _, ok := c.shownStation(ctx, strings.ToLower(pk), dhm.LatLon{Lat: lat, Lon: lon})
 	if !ok || st.via != "link" {
-		return ""
+		return "", ""
 	}
 	if tier, ok := b.listed[st.accountID]; !ok || tier != b.tier {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(st.details.ContactPublic)
+	contact = strings.TrimSpace(st.details.ContactPublic)
+	if shown := b.shownNames[st.accountID]; shown != "" {
+		return shown, contact
+	}
+	return contact, ""
 }
