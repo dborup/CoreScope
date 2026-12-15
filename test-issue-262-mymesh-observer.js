@@ -21,6 +21,8 @@ vm.runInContext(src, ctx, { filename: 'my-mesh-observers.js' });
 const MMO = ctx.window.MyMeshObservers;
 
 const homeJs = fs.readFileSync(path.join(__dirname, 'public', 'home.js'), 'utf8');
+// #1303 M2: the cards are drawn by my-mesh-overview.js (DOM, not templates).
+const overviewJs = fs.readFileSync(path.join(__dirname, 'public', 'my-mesh-overview.js'), 'utf8');
 const homeCss = fs.readFileSync(path.join(__dirname, 'public', 'home.css'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
 
@@ -281,10 +283,13 @@ test('home.js fetches the observer list in bulk, exactly once per grid render', 
     "home.js must fetch '/observers' once with CLIENT_TTL.observers");
   const fetches = homeJs.match(/api\('\/observers'/g) || [];
   assert.strictEqual(fetches.length, 1, 'exactly one /observers call site, never one per card');
-  // The call must not sit inside the per-node map callback.
-  const mapAt = homeJs.indexOf('myNodes.map(async (mn)');
-  assert.ok(mapAt > 0, 'per-node map callback not found');
-  assert.ok(homeJs.indexOf("api('/observers'") < mapAt, '/observers must be fetched before the per-card loop');
+  // #1303 M2: there is no per-card request loop any more. The render asks
+  // for the index once, beside the one summary, and the drawing code never
+  // calls api() at all.
+  const load = homeJs.slice(homeJs.indexOf('async function loadMyNodes()'), homeJs.indexOf('// heard is HeardBy.lists(health)'));
+  assert.strictEqual((load.match(/loadObserverIndex\(\)/g) || []).length, 1, 'one observer index per render');
+  assert.ok(!/myNodes\.map\(async/.test(load), 'no per-node async callback');
+  assert.ok(!/\bapi\(|fetch\(/.test(overviewJs), 'the drawing module makes no request');
 });
 
 test('home.js matches by key through the helper, never by node name', () => {
@@ -292,13 +297,13 @@ test('home.js matches by key through the helper, never by node name', () => {
   assert.ok(!/observer[^\n]*\.name\s*===/.test(homeJs), 'no name equality matching in home.js');
 });
 
-test('home.js keeps the mesh role badge alongside the observer badge', () => {
-  assert.ok(/class="mnc-role"/.test(homeJs), 'the mesh role badge must survive');
-  assert.ok(/mnc-badge-observer/.test(homeJs), 'the observer badge must be rendered');
+test('the card keeps the mesh role badge alongside the observer badge (my-mesh-overview.js)', () => {
+  assert.ok(/'mnc-role'/.test(overviewJs), 'the mesh role badge must survive');
+  assert.ok(/'mnc-badge-observer'/.test(overviewJs), 'the observer badge must be rendered');
 });
 
-test('home.js shows an explicit notice when the observer list is unavailable', () => {
-  assert.ok(/my-nodes-observer-notice/.test(homeJs), 'an unavailable observer list must surface a notice');
+test('the grid shows an explicit notice when the observer list is unavailable (my-mesh-overview.js)', () => {
+  assert.ok(/'my-nodes-observer-notice'/.test(overviewJs), 'an unavailable observer list must surface a notice');
 });
 
 test('home.css styles the new observer chrome with theme variables only', () => {

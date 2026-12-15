@@ -79,6 +79,9 @@ run test-advert-interval-analytics.js
 run test-heard-by.js
 run test-issue-262-mymesh-observer.js
 run test-issue-304-my-mesh-metrics.js
+run test-issue-1303-attention.js
+run test-issue-1303-view-state.js
+run test-issue-1303-api-post.js
 run test-issue-254-affinity-debug-toggle.js
 run test-issue-258-column-widths.js
 run test-issue-259-nodes-esc-listener.js

@@ -114,21 +114,6 @@ test('migration: candidates, merge with dedupe and cap, Not now per account', ()
   assert.strictEqual(M.migrationDismissed(), false, '"Not now" belongs to one account');
 });
 
-test('Home grid: 24 cards, then Show more adds 24', () => {
-  const ctx = load(['my-nodes.js']);
-  const M = ctx.MyNodes;
-  const list = Array.from({ length: 200 }, (_, i) => ({ pubkey: String(i) }));
-  let p = M.gridPage(list, M.GRID_PAGE);
-  assert.strictEqual(M.GRID_PAGE, 24);
-  assert.strictEqual(p.visible.length, 24);
-  assert.strictEqual(p.more, 176);
-  p = M.gridPage(list, 48);
-  assert.strictEqual(p.visible.length, 48);
-  p = M.gridPage(list.slice(0, 10), 0);
-  assert.strictEqual(p.visible.length, 10);
-  assert.strictEqual(p.more, 0);
-});
-
 test('settings export/import carries the browser list only', () => {
   const ctx = load(['my-nodes.js']);
   const M = ctx.MyNodes;

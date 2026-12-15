@@ -299,10 +299,15 @@ fetch('/api/config/cache').then(r => r.json()).then(cfg => {
     if (k in CLIENT_TTL && typeof v === 'number') CLIENT_TTL[k] = v * 1000;
   }
 }).catch(() => {});
-async function api(path, { ttl = 0, bust = false, retry503 = true } = {}) {
+// #1303 M2: `post` sends that value as a JSON POST body (the My Mesh
+// summary). The cache and in-flight key is then the path plus the body, so
+// invalidateApiCache(path prefix) still drops it.
+async function api(path, { ttl = 0, bust = false, retry503 = true, post } = {}) {
   const t0 = performance.now();
+  const body = post === undefined ? null : JSON.stringify(post);
+  const cacheKey = body === null ? path : path + '\n' + body;
   if (!bust && ttl > 0) {
-    const cached = _apiCache.get(path);
+    const cached = _apiCache.get(cacheKey);
     if (cached && Date.now() < cached.expires) {
       _apiPerf.calls++;
       _apiPerf.cacheHits++;
@@ -314,7 +319,7 @@ async function api(path, { ttl = 0, bust = false, retry503 = true } = {}) {
   // Deduplicate in-flight requests. #172: per retry503 too, so a caller
   // that retries 503s itself never waits on the retry loop below, and a
   // default caller never gets a 503 that loop would have ridden out.
-  const inflightKey = retry503 ? path : path + '\n#no-retry503';
+  const inflightKey = retry503 ? cacheKey : cacheKey + '\n#no-retry503';
   // #243: an explicit refresh (bust) never joins an in-flight request, which
   // may have been answered before the change the caller wants to see. It
   // takes the in-flight slot instead, so later callers join the newer one.
@@ -344,7 +349,8 @@ async function api(path, { ttl = 0, bust = false, retry503 = true } = {}) {
     let notified = false;
     try {
       while (true) {
-        const res = await fetch('/api' + path);
+        const res = await fetch('/api' + path, body === null ? undefined
+          : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
         if (res.status === 503 && retry503 && attempt < maxAttempts) {
           const ra = parseInt(res.headers.get('Retry-After'), 10);
           const wait = isFinite(ra) && ra > 0 ? ra * 1000 : delay;
@@ -387,7 +393,7 @@ async function api(path, { ttl = 0, bust = false, retry503 = true } = {}) {
         } else if (ttl > 0 && _inflight.get(inflightKey) === promise) {
           // #243: a request a bust has superseded keeps its late answer out
           // of the cache, where it would replace the newer data.
-          _apiCache.set(path, { data, expires: Date.now() + ttl });
+          _apiCache.set(cacheKey, { data, expires: Date.now() + ttl });
         }
         return data;
       }
@@ -1154,6 +1160,7 @@ function connectWS() {
           api._invalidateTimer = null;
           invalidateApiCache('/stats');
           invalidateApiCache('/nodes');
+          invalidateApiCache('/my-mesh');
         }, 5000);
       }
       // Each listener in its own try: one that throws must not starve the

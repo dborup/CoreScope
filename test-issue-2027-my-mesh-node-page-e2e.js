@@ -41,6 +41,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const FILE = path.basename(__filename);
 const ORIGIN = 'http://127.0.0.1:18739';
@@ -126,7 +127,8 @@ async function newHarness(browser) {
   // assertion depends on, among others `box-sizing: border-box`.
   await page.addStyleTag({ path: path.join(PUB, 'style.css') });
   await page.addStyleTag({ path: path.join(PUB, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js']) await page.addScriptTag({ path: path.join(PUB, file) });
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-overview.js']) await page.addScriptTag({ path: path.join(PUB, file) });
+  await page.evaluate((src) => { window.__summaryEntrySource = src; }, SUMMARY_SOURCE);
   await page.evaluate(() => {
     // No nav shell / other pages exist in this fixture, so the real router
     // (wired to hashchange at app.js load time) would null-deref walking
@@ -142,7 +144,19 @@ async function newHarness(browser) {
     window.__apiResponders = { '/observers': { data: { observers: [] } } };
     // #902: the health panel also reads the cached bulk observer roster, so
     // the fetch counts below exclude '/observers' and count health fetches.
-    api = async (p) => {
+    // #1303 M2: the grid reads ONE /my-mesh/summary for every card, built
+    // here from the stubbed health responders (a 404 is a key the server
+    // does not know). It is not counted with the health fetches below.
+    const summaryEntry = new Function('return ' + window.__summaryEntrySource)();
+    api = async (p, opts) => {
+      if (p === '/my-mesh/summary') {
+        (window.__summaryCalls = window.__summaryCalls || []).push(opts.post.keys);
+        return { generatedAt: new Date().toISOString(), nodes: opts.post.keys.map((k) => {
+          const r = window.__apiResponders['/nodes/' + encodeURIComponent(k) + '/health?include=advertIntervals'];
+          if (r && r.error && !/404/.test(r.error.message)) throw r.error;
+          return summaryEntry(k, r && r.data);
+        }) };
+      }
       window.__apiCalls.push(p);
       const r = window.__apiResponders[p];
       if (!r) throw new Error('unstubbed api call: ' + p);
@@ -397,8 +411,13 @@ function cardFor(page, pubkey) {
       // (or a leaked card click) has already recorded its calls by the time
       // the re-render lands.
       const added = await page.evaluate((n) => window.__apiCalls.slice(n), before);
-      assert.deepEqual(added, ['/observers', '/nodes/' + encodeURIComponent(ERROR_PK) + '/health?include=advertIntervals'],
-        'exactly one re-render of the remaining node (one bulk observer fetch, #262) and no health fetch for the removed one');
+      // #1303 M2: the re-render asks one summary for the remaining node
+      // (recorded apart) and no health at all.
+      assert.deepEqual(added, ['/observers'],
+        'exactly one re-render (one bulk observer fetch, #262) and no health fetch');
+      const summaries = await page.evaluate(() => window.__summaryCalls);
+      assert.deepEqual(summaries[summaries.length - 1], [ERROR_PK], 'the re-render asks for the remaining node only');
+      assert.equal(summaries.length, 2, 'one summary per render: the first and the one after the remove');
       const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]').map((n) => n.pubkey));
       assert.deepEqual(stored, [ERROR_PK], 'only the focused node is removed from My Mesh');
       assert.equal(await page.evaluate(() => location.hash), '', 'removing must not navigate');
