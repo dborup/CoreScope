@@ -818,11 +818,44 @@ test('#1300 mahSuggestion: above 5000 or with a mAh unit is mAh, and blocks', ()
 });
 
 test('#1300 mahSuggestion: a whole number from 500 to 5000 gets a soft note', () => {
-  eq(AC.mahSuggestion('1280'), { mah: 1280, wh: 4.6, blocking: false });
-  eq(AC.mahSuggestion('500'), { mah: 500, wh: 1.8, blocking: false });
-  eq(AC.mahSuggestion('5000'), { mah: 5000, wh: 18, blocking: false });
-  eq(AC.mahSuggestion('2 000'), { mah: 2000, wh: 7.2, blocking: false });
-  eq(AC.mahSuggestion('1280,0'), { mah: 1280, wh: 4.6, blocking: false });
+  eq(AC.mahSuggestion('1280'), { mah: 1280, wh: 4.6, blocking: false, savesWh: 1280 });
+  eq(AC.mahSuggestion('500'), { mah: 500, wh: 1.8, blocking: false, savesWh: 500 });
+  eq(AC.mahSuggestion('5000'), { mah: 5000, wh: 18, blocking: false, savesWh: 5000 });
+  eq(AC.mahSuggestion('1280,0'), { mah: 1280, wh: 4.6, blocking: false, savesWh: 1280 });
+});
+
+// Review PR#1323 N2: Save refuses a digit group, so its note blocks too.
+test('#1300 mahSuggestion: digit groups from 500 to 5000 block, like Save', () => {
+  eq(AC.mahSuggestion('2 000'), { mah: 2000, wh: 7.2, blocking: true });
+  eq(AC.mahSuggestion('1 280'), { mah: 1280, wh: 4.6, blocking: true });
+  eq(AC.mahSuggestion('1\u202f280'), { mah: 1280, wh: 4.6, blocking: true });
+  // The note blocks exactly when Save refuses the field.
+  for (const raw of ['13400', '5001', '2 000', '1 280', '1280 mAh', '13400,0', '1280', '500', '5000', '1280,0', '13.400', '13,400', '3.350', '1.000']) {
+    const s = AC.mahSuggestion(raw);
+    assert(s, JSON.stringify(raw));
+    assert.strictEqual(s.blocking, !!AC.parseStationFields({ batteryWh: raw }).error, JSON.stringify(raw));
+  }
+});
+
+// Review PR#1323 N1: "13.400" and "13,400" are 13400 mAh to most owners,
+// but Save takes them as 13.4 Wh. They get a note that says so, and Use.
+test('#1300 mahSuggestion: dot or comma thousands are read as mAh', () => {
+  eq(AC.mahSuggestion('13.400'), { mah: 13400, wh: 48.2, blocking: false, savesWh: 13.4 });
+  eq(AC.mahSuggestion('13,400'), { mah: 13400, wh: 48.2, blocking: false, savesWh: 13.4 });
+  eq(AC.mahSuggestion('13.400 mAh'), { mah: 13400, wh: 48.2, blocking: true });
+  eq(AC.mahSuggestion('1.000'), { mah: 1000, wh: 3.6, blocking: false, savesWh: 1 });
+  eq(AC.mahSuggestion('100.000'), { mah: 100000, wh: 360, blocking: false, savesWh: 100 });
+  // Not a 0.1 step: Save refuses it, so the note blocks.
+  eq(AC.mahSuggestion('3.350'), { mah: 3350, wh: 12.1, blocking: true });
+  eq(AC.mahSuggestion('3,350'), { mah: 3350, wh: 12.1, blocking: true });
+  for (const raw of ['13.40', '13.4000', '10.000.000', '13.400,5', '13.400.0', '1,000.5', '13.400 000', '.400', '13.400.']) {
+    assert.strictEqual(AC.mahSuggestion(raw), null, JSON.stringify(raw));
+  }
+  assert.strictEqual(AC.mahSuggestionText(AC.mahSuggestion('13.400')), 'Saves as 13.4 Wh. If you meant 13400 mAh, that is about 48.2 Wh.');
+  assert.strictEqual(AC.mahSuggestionText(AC.mahSuggestion('3.350')), '3350 looks like mAh. At 3.6 V that is about 12.1 Wh.');
+  // What the note says Save takes is what Save takes.
+  eq(AC.parseStationFields({ batteryWh: '13.400' }), { values: { batteryWh: 13.4 } });
+  eq(AC.parseStationFields({ batteryWh: '13,400' }), { values: { batteryWh: 13.4 } });
 });
 
 test('#1300 mahSuggestion: Wh values and nonsense give nothing', () => {

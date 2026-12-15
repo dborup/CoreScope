@@ -15,6 +15,10 @@
  *      then sends batteryWh 48.2;
  *   3. 48.2 shows no suggestion; 1280 shows the soft note and saves as
  *      typed; "13400 mAh" is treated like 13400;
+ *   3b. review PR#1323: "13.400" and "13,400" get a note that Save takes
+ *      13.4 Wh, with Use 48.2 Wh (N1); "2 000" is a warning, like the range
+ *      error Save gives it (N2); the range error leaves the status line
+ *      once the battery input changes or Use fills it (N3);
  *   4. desktop 1280x800 in light and dark, and a phone 375x560 in light
  *      and dark from a cold start on Home with real taps: the Use button
  *      is at least 44 px, nothing scrolls sideways, no page error.
@@ -155,6 +159,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.click(USE);
       assert(await page.inputValue(BATTERY) === '48.2', 'Use filled ' + await page.inputValue(BATTERY));
       assert(await shown(page, MAH) === 0, 'the suggestion stayed after Use');
+      assert(await page.textContent(STATUS) === '', 'the range error stayed after Use: ' + JSON.stringify(await page.textContent(STATUS)));
       await page.click(SUBMIT);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":48.2}}]', JSON.stringify(rec.posts));
@@ -192,6 +197,34 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.click(SUBMIT);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":48.2}}]', JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // ── 3b. Review PR#1323 N1–N3 ────────────────────────────────────────────
+  await step('13.400 and 13,400 say Save takes 13.4 Wh; 2 000 warns like Save; a typed change clears the range error', async () => {
+    const { ctx, page, rec, errors } = await newCtx();
+    await openBattery(page);
+    for (const raw of ['13.400', '13,400']) {
+      await page.fill(BATTERY, raw);
+      await page.waitForSelector(MAH + ':visible');
+      assert(await mahText(page) === 'Saves as 13.4 Wh. If you meant 13400 mAh, that is about 48.2 Wh.', raw + ' ' + JSON.stringify(await mahText(page)));
+      assert(await page.textContent(USE) === 'Use 48.2 Wh', raw + ' ' + await page.textContent(USE));
+    }
+    await page.fill(BATTERY, '2 000');
+    await page.waitForSelector(MAH + ':visible');
+    assert(await mahText(page) === '2000 looks like mAh. At 3.6 V that is about 7.2 Wh.', JSON.stringify(await mahText(page)));
+    assert(await page.getAttribute(MAH, 'data-kind') === 'warn', '2 000 is not shown as a warning');
+    await page.click(SUBMIT);
+    await page.waitForFunction((s) => (document.querySelector(s) || {}).getAttribute('data-kind') === 'error', STATUS);
+    assert(await page.textContent(STATUS) === RANGE, 'status ' + JSON.stringify(await page.textContent(STATUS)));
+    await page.fill(BATTERY, '48.2');
+    assert(await page.textContent(STATUS) === '', 'the range error stayed after a typed change: ' + JSON.stringify(await page.textContent(STATUS)));
+    // 13.400 saves as the 13.4 Wh the note names, when the owner keeps it.
+    await page.fill(BATTERY, '13.400');
+    await page.click(SUBMIT);
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":13.4}}]', JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });

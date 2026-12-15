@@ -459,30 +459,41 @@
   var BATTERY_WH_MAX = STATION_FIELDS.filter(function (f) { return f[0] === 'batteryWh'; })[0][4];
 
   // mahSuggestion reads the battery input as mAh where it looks like mAh:
-  // → {mah, wh, blocking} or null. A whole number above the field's 5000 Wh
-  // or one typed with "mAh" blocks (the field refuses it); a whole number
-  // from 500 to 5000 saves as typed and only gets a note. Digit groups
-  // ("13 400") and a zero decimal ("13400,0") are read; nothing else is.
+  // → {mah, wh, blocking[, savesWh]} or null. blocking is exactly whether
+  // Save refuses the field (parseStationFields), so the note and Save agree
+  // (review PR#1323 N2): a whole number above the field's 5000 Wh, one
+  // typed with "mAh" and a space digit group ("13 400", "2 000") block. A
+  // whole number from 500 to 5000 saves as typed and only gets a note; so
+  // does a dot or comma thousands group ("13.400", "13,400"), which Save
+  // takes as 13.4 Wh: savesWh says what Save takes (review PR#1323 N1, the
+  // D5 soft note). A zero decimal ("13400,0") is read; nothing else is.
   // Advice only: the field changes when the owner takes it.
   function mahSuggestion(raw) {
     var s = String(raw == null ? '' : raw).trim();
     var unit = /\s*mah$/i.test(s);
     if (unit) s = s.replace(/\s*mah$/i, '');
-    var m = /^([0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,]([0-9]+))?$/.exec(s);
-    if (!m || (m[2] && !/^0+$/.test(m[2]))) return null;
-    var mah = Number(m[1].replace(/[^0-9]/g, ''));
-    var blocking = unit || mah > BATTERY_WH_MAX;
+    var digits;
+    if (/^[0-9]{1,3}(?:\.[0-9]{3})+$/.test(s) || /^[0-9]{1,3}(?:,[0-9]{3})+$/.test(s)) {
+      digits = s;
+    } else {
+      var m = /^([0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,]([0-9]+))?$/.exec(s);
+      if (!m || (m[2] && !/^0+$/.test(m[2]))) return null;
+      digits = m[1];
+    }
+    var mah = Number(digits.replace(/[^0-9]/g, ''));
+    var saved = parseStationFields({ batteryWh: raw });
+    var blocking = !!saved.error;
     if (!blocking && mah < MAH_SOFT_MIN) return null;
     var wh = mahToWh(mah);
     if (!(wh >= 0.1 && wh <= BATTERY_WH_MAX)) return null;
-    return { mah: mah, wh: wh, blocking: blocking };
+    return blocking ? { mah: mah, wh: wh, blocking: true } : { mah: mah, wh: wh, blocking: false, savesWh: saved.values.batteryWh };
   }
 
   function mahSuggestionText(sg) {
     if (!sg) return '';
-    return sg.blocking
-      ? sg.mah + ' looks like mAh. At ' + LIION_NOMINAL_V + ' V that is about ' + sg.wh.toFixed(1) + ' Wh.'
-      : 'If ' + sg.mah + ' is mAh, that is about ' + sg.wh.toFixed(1) + ' Wh.';
+    if (sg.blocking) return sg.mah + ' looks like mAh. At ' + LIION_NOMINAL_V + ' V that is about ' + sg.wh.toFixed(1) + ' Wh.';
+    if (sg.savesWh !== sg.mah) return 'Saves as ' + sg.savesWh.toFixed(1) + ' Wh. If you meant ' + sg.mah + ' mAh, that is about ' + sg.wh.toFixed(1) + ' Wh.';
+    return 'If ' + sg.mah + ' is mAh, that is about ' + sg.wh.toFixed(1) + ' Wh.';
   }
 
   // stationFieldsShown is which of the M3 inputs apply to the form's other
@@ -938,6 +949,8 @@
   function setStatus(line, info) {
     line.textContent = info.text;
     line.setAttribute('data-kind', info.kind);
+    if (info.field) line.setAttribute('data-field', info.field);
+    else line.removeAttribute('data-field');
   }
   // focusQuietly moves the focus to a line the page just put in place of
   // the control that had it (a re-render took that control away), so a
@@ -1821,6 +1834,13 @@
     heightModes.on(sync);
     if (detailModes) detailModes.on(sync);
     sync();
+    function fieldInput(name) { return name === 'height' ? input : fields && fields.focus[name]; }
+    // An error about one field leaves the line once that field changes,
+    // typed or filled by "Use … Wh" (review PR#1323 N3).
+    form.addEventListener('input', function (e) {
+      var f = status.getAttribute('data-field');
+      if (f && status.getAttribute('data-kind') === 'error' && e.target === fieldInput(f)) setStatus(status, { text: '', kind: 'info' });
+    });
     if (view.flash) {
       setStatus(status, view.flash);
       status.setAttribute('data-testid', 'ac-form-status');
@@ -1853,8 +1873,8 @@
       e.preventDefault();
       var built = buildClaimBody(choice());
       if (built.error) {
-        setStatus(status, { text: built.error, kind: 'error' });
-        var f = built.field === 'height' ? input : fields && fields.focus[built.field];
+        setStatus(status, { text: built.error, kind: 'error', field: built.field });
+        var f = fieldInput(built.field);
         if (f) f.focus();
         return;
       }
@@ -1903,7 +1923,7 @@
         // ones (review PR#1095 L1).
         var built2 = buildClaimBody(choice());
         if (built2.error) {
-          setStatus(status, { text: built2.error, kind: 'error' });
+          setStatus(status, { text: built2.error, kind: 'error', field: built2.field });
           return;
         }
         var claim = built2.body;
