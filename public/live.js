@@ -386,8 +386,12 @@
     }
     const ph = document.querySelector('#liveFeed .live-feed-empty');
     if (ph) ph.textContent = feedEmptyText();
+    syncKioskLoading();
   }
   function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
+  // #1327 review F4: kiosk hides the header and the chip with it, so the
+  // kiosk shows the short text in a pill of its own (role="status").
+  function syncKioskLoading() { if (kiosk) kiosk.setLoading(memberLoadingText ? FEED_LOADING_TEXT : ''); }
 
   // "why?" opens and closes the notice's explanation (a button, so Enter and
   // Space work too); the line's title carries the same text on hover.
@@ -5388,6 +5392,7 @@
       wakeLock: (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') ? navigator.wakeLock : null,
       setAutoReload: setKioskAutoReload,
     });
+    syncKioskLoading();
     if (kioskArea) kiosk.showArea(kioskArea);
   }
 

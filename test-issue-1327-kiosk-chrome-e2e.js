@@ -21,11 +21,16 @@
  *      normal-Live chrome rendered once the kiosk runs.
  *   2. 1280x800 while the area's member nodes are still loading (the
  *      member request held): the loading chip under the header is not
- *      rendered either.
+ *      rendered either; the kiosk's own loading pill (role="status", in
+ *      the tiles group) says so instead, and goes once the members are in
+ *      (review F4).
  *   3. 375x667 touch, the area link: none rendered.
  *   4. Normal Live (no kiosk) at 1280x800 still renders the header and its
  *      stats row: the kiosk rule does not leak.
- *   5. No page errors.
+ *   5. Leaving the kiosk with "Exit kiosk" (a click at 1280x800, a tap at
+ *      375x667 touch) brings the same normal chrome back: body.kiosk goes,
+ *      the header has its box and background (review F1).
+ *   6. No page errors.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1327-kiosk-chrome-e2e.js
  * Optional: SCREENSHOT_DIR writes one screenshot per kiosk case.
@@ -121,6 +126,28 @@ async function kioskRunning(page, steps) {
   await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))));
 }
 
+// Normal Live's header, stats row and critical strip are rendered, and the
+// header keeps its background (the kiosk made it transparent once).
+async function assertNormalChrome(page) {
+  const st = await page.evaluate(() => ['#liveHeader', '.live-stats-row', '.live-header-critical'].map((s) => {
+    const e = document.querySelector(s);
+    return s + ':' + !!(e && e.getClientRects().length && getComputedStyle(e).display !== 'none');
+  }));
+  assert.deepEqual(st, ['#liveHeader:true', '.live-stats-row:true', '.live-header-critical:true']);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('liveHeader')).backgroundColor !== 'rgba(0, 0, 0, 0)'), true,
+    'the normal header lost its background');
+}
+
+// The kiosk's member-loading pill: its text when rendered, else ''.
+function kioskLoading(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('.live-kiosk-loading');
+    if (!el || el.getAttribute('role') !== 'status') return '';
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight ? el.textContent : '';
+  });
+}
+
 async function shot(page, name) {
   if (!SHOTS) return;
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -145,7 +172,7 @@ async function shot(page, name) {
       }
     }
 
-    await step('1280x800 area link while its member nodes load: the loading chip is not rendered', async () => {
+    await step('1280x800 area link while its member nodes load: the header chip is not rendered, the kiosk pill says so', async () => {
       let release;
       const held = new Promise((res) => { release = res; });
       const k = await openKiosk(browser, { width: 1280, height: 800 }, LINKS.area, { holdMembers: held });
@@ -153,6 +180,10 @@ async function shot(page, name) {
         await k.page.waitForFunction(() => { const c = document.getElementById('liveMemberLoading'); return c && !c.hidden; }, null, { timeout: 20000 });
         await shot(k.page, '1280x800-area-loading');
         assert.deepEqual(await renderedChrome(k.page), []);
+        assert.match(await kioskLoading(k.page), /^Loading the area.s member nodes/, 'the kiosk does not say it is loading');
+        release();
+        await k.page.waitForFunction(() => document.getElementById('liveMemberLoading').hidden, null, { timeout: 20000 });
+        assert.equal(await kioskLoading(k.page), '', 'the loading pill stays once the members are in');
       } finally { release(); errors.push(...k.errors); await k.ctx.close(); }
     });
 
@@ -168,15 +199,26 @@ async function shot(page, name) {
     await step('normal Live (no kiosk) at 1280x800 still renders the header and its stats row', async () => {
       const k = await openKiosk(browser, { width: 1280, height: 800 }, '#/live');
       try {
-        const st = await k.page.evaluate(() => ['#liveHeader', '.live-stats-row', '.live-header-critical'].map((s) => {
-          const e = document.querySelector(s);
-          return s + ':' + !!(e && e.getClientRects().length && getComputedStyle(e).display !== 'none');
-        }));
-        assert.deepEqual(st, ['#liveHeader:true', '.live-stats-row:true', '.live-header-critical:true']);
-        assert.equal(await k.page.evaluate(() => getComputedStyle(document.getElementById('liveHeader')).backgroundColor !== 'rgba(0, 0, 0, 0)'), true,
-          'the normal header lost its background');
+        await assertNormalChrome(k.page);
       } finally { errors.push(...k.errors); await k.ctx.close(); }
     });
+
+    for (const c of [{ vp: { width: 1280, height: 800 }, touch: false }, { vp: { width: 375, height: 667 }, touch: true }]) {
+      await step(c.vp.width + 'x' + c.vp.height + (c.touch ? ' touch' : '') + ': Exit kiosk brings the normal Live chrome back', async () => {
+        const k = await openKiosk(browser, c.vp, LINKS.area, { touch: c.touch });
+        try {
+          await kioskRunning(k.page, 1);
+          // A key wakes the idle kiosk, so the exit button is on screen.
+          await k.page.keyboard.press('Shift');
+          if (c.touch) await k.page.tap('.live-kiosk-exit');
+          else await k.page.click('.live-kiosk-exit');
+          await k.page.waitForFunction(() => !/kiosk=1/.test(location.hash) && !document.querySelector('.live-kiosk-hud') &&
+            document.getElementById('liveHeader') && window._liveGetMap && window._liveGetMap(), null, { timeout: 20000 });
+          assert.equal(await k.page.evaluate(() => document.body.classList.contains('kiosk')), false, 'body.kiosk stayed');
+          await assertNormalChrome(k.page);
+        } finally { errors.push(...k.errors); await k.ctx.close(); }
+      });
+    }
 
     await step('no page errors', async () => { assert.deepEqual(errors, []); });
   } finally {

@@ -988,14 +988,17 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
 .live-kiosk-record-detail:empty { display: none; }
 /* #1040 M2 — an area kiosk's quiet line: its own row of the tiles group
    (the full width, so no tile shares it), above the tiles on a TV (they
-   sit along the bottom); the text is a pill of its own width. */
-.live-kiosk-quiet {
+   sit along the bottom); the text is a pill of its own width. #1327
+   review F4: the member-loading line is the same kind of row. */
+.live-kiosk-quiet,
+.live-kiosk-loading {
   order: -1;
   flex: 0 0 100%;
   min-width: 0;
   margin: 0;
 }
-.live-kiosk-quiet-text {
+.live-kiosk-quiet-text,
+.live-kiosk-loading-text {
   display: inline-block;
   max-width: min(calc(720px * var(--kiosk-scale)), 100%);
   padding: calc(8px * var(--kiosk-scale)) calc(14px * var(--kiosk-scale));
@@ -1006,7 +1009,8 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   font-size: calc(20px * var(--kiosk-scale));
   overflow-wrap: anywhere;
 }
-.live-kiosk-quiet[hidden] { display: none; }
+.live-kiosk-quiet[hidden],
+.live-kiosk-loading[hidden] { display: none; }
 
 /* Large Moments (plan §4.3): top-right inside the inset, under the exit
    button's spot, at most two cards (live.js cardCap). The size tokens are
@@ -1098,10 +1102,10 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   .live-kiosk-record-label { font-size: 10px; }
   .live-kiosk-record-value { font-size: 13px; }
   .live-kiosk-record-detail { display: none; }
-  /* The quiet line wraps onto its own row under the tiles. */
-  .live-kiosk-tiles:has(.live-kiosk-quiet:not([hidden])) { flex-wrap: wrap; }
-  .live-kiosk-quiet { order: 1; }
-  .live-kiosk-quiet-text { max-width: 100%; padding: 4px 8px; border-radius: 8px; font-size: 12px; }
+  /* The quiet and loading lines wrap onto their own rows under the tiles. */
+  .live-kiosk-tiles:has(.live-kiosk-quiet:not([hidden]), .live-kiosk-loading:not([hidden])) { flex-wrap: wrap; }
+  .live-kiosk-quiet, .live-kiosk-loading { order: 1; }
+  .live-kiosk-quiet-text, .live-kiosk-loading-text { max-width: 100%; padding: 4px 8px; border-radius: 8px; font-size: 12px; }
   .live-kiosk-step { padding: 6px 10px 8px; max-width: calc(100% - 2 * var(--kiosk-safe-inset) - 120px); }
   .live-kiosk-step-label { font-size: 20px; }
   .live-kiosk-step-count { font-size: 13px; }
