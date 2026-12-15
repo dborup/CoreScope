@@ -691,8 +691,9 @@ What the days mean:
 
 Foreign `x` is by position:
 
-- `x` is `1` when the node's position is in no Danish kommune of the embedded
-  DAGI boundaries and more than 0.5 km from one. The 0.5 km keeps a Danish
+- `x` is `1` when the node's stored position (not the rounded `la`/`lo`) is
+  in no Danish kommune of the embedded DAGI boundaries and more than 0.5 km
+  from one. The 0.5 km keeps a Danish
   node on a pier, a small islet or just off the simplified coast Danish. It
   also means a German node less than 0.5 km south of the land border counts
   as Danish. The nearest Swedish shore is about 4 km away.

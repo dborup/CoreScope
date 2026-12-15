@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -407,6 +408,71 @@ func TestNodeTimelineForeignByPosition(t *testing.T) {
 	}
 }
 
+// The foreign rule reads the stored position, not the 4-decimal one the
+// response carries: a node within a few metres of the 0.5 km line gets the
+// answer every other DAGI lookup of it gets (#1338 review). Two such points
+// are found on the Øresund line off Copenhagen: one foreign that rounds
+// onto the Danish side, one Danish that rounds onto the foreign side.
+func TestNodeTimelineForeignOnTheStoredPosition(t *testing.T) {
+	srv, router, db := timelineServer(t, nil)
+	idx := srv.dagiIndex()
+	if idx == nil {
+		t.Fatal("DAGI index not loaded")
+	}
+	// boundary bisects lon at a fixed lat between a Danish west end and a
+	// foreign east end, to 1e-9 degrees.
+	boundary := func(lat, west, east float64) (float64, bool) {
+		if !idx.timelineDanish(lat, west) || idx.timelineDanish(lat, east) {
+			return 0, false
+		}
+		for east-west > 1e-9 {
+			mid := (west + east) / 2
+			if idx.timelineDanish(lat, mid) {
+				west = mid
+			} else {
+				east = mid
+			}
+		}
+		return (west + east) / 2, true
+	}
+	type point struct{ lat, lon float64 }
+	var foreignRoundsDanish, danishRoundsForeign *point
+	for i := 0; i < 200 && (foreignRoundsDanish == nil || danishRoundsForeign == nil); i++ {
+		lat := 55.6000 + float64(i)*0.0007 // 4 decimals: only lon rounds
+		b, ok := boundary(lat, 12.55, 12.80)
+		if !ok {
+			continue
+		}
+		for _, d := range []float64{1e-7, -1e-7} {
+			raw := point{lat, b + d}
+			rawDanish := idx.timelineDanish(raw.lat, raw.lon)
+			roundedDanish := idx.timelineDanish(raw.lat, timelineRound(raw.lon))
+			switch {
+			case !rawDanish && roundedDanish && foreignRoundsDanish == nil:
+				foreignRoundsDanish = &raw
+			case rawDanish && !roundedDanish && danishRoundsForeign == nil:
+				danishRoundsForeign = &raw
+			}
+		}
+	}
+	if foreignRoundsDanish == nil || danishRoundsForeign == nil {
+		t.Fatalf("no points found near the line (%v, %v)", foreignRoundsDanish, danishRoundsForeign)
+	}
+	tlInsert(t, db, "nodes", tlKey('a'), "Foreign, rounds Danish", "repeater", foreignRoundsDanish.lat, foreignRoundsDanish.lon, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", 0)
+	tlInsert(t, db, "inactive_nodes", tlKey('b'), "Danish, rounds foreign", "repeater", danishRoundsForeign.lat, danishRoundsForeign.lon, "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", 1)
+	resp, _ := tlGet(t, router)
+	byName := map[string]tlEntry{}
+	for _, e := range tlEntries(t, resp) {
+		byName[e.Name] = e
+	}
+	if e := byName["Foreign, rounds Danish"]; !e.Foreign || e.Lon != timelineRound(foreignRoundsDanish.lon) {
+		t.Errorf("%+v at %v: want foreign, sent rounded", e, *foreignRoundsDanish)
+	}
+	if e := byName["Danish, rounds foreign"]; e.Foreign || e.Lon != timelineRound(danishRoundsForeign.lon) {
+		t.Errorf("%+v at %v: want Danish, sent rounded", e, *danishRoundsForeign)
+	}
+}
+
 // With DAGI off (dagi.enabled false, or the asset does not load) there is
 // no kommune to ask, and the ingest flag is the only answer left.
 func TestNodeTimelineForeignFallsBackToTheFlagWithoutDagi(t *testing.T) {
@@ -455,6 +521,38 @@ func TestNodeTimelineWithoutInactiveTable(t *testing.T) {
 	resp, _ := tlGet(t, router)
 	if len(resp.Keys) != 1 {
 		t.Fatalf("got %+v", resp.Keys)
+	}
+}
+
+// The cache key's other half: the hidden-key epoch. An advert under a
+// hidden name hides its sender (#1023 hidden adverts) without any config
+// change, so only the store snapshot's key epoch moves; the next request
+// must not get the cached response that still lists the node.
+func TestNodeTimelineCacheFollowsHiddenAdverts(t *testing.T) {
+	f := hidSetupWith(t, "prefix", "HideMe", func(*DB) {})
+	listed := func() bool {
+		t.Helper()
+		resp, _ := tlGet(t, f.router)
+		for _, k := range resp.Keys {
+			if strings.HasPrefix(hidPK, k) {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed() {
+		t.Fatal("setup: the node is not listed before its hidden advert")
+	}
+	before := f.srv.hiddenKeyEpoch()
+	last := f.store.MaxTransmissionID()
+	insertHidTx(t, f.srv.db, "a1d00000000000ff", PayloadADVERT, hidAdvertJSON("\U0001F6ABHideMe"), time.Now())
+	f.store.IngestNewFromDB(last, 100)
+	f.store.refreshHiddenIdentities()
+	if f.srv.hiddenKeyEpoch() == before {
+		t.Fatal("setup: the hidden advert did not move the key epoch")
+	}
+	if listed() {
+		t.Fatal("the node is still listed: a response cached before its hidden advert was served")
 	}
 }
 
@@ -555,18 +653,41 @@ func timelineSizeRun(t *testing.T, inactivePct int) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// Served as in production: from a file, opened read-only by OpenDB. The
+	// file was just written, so the OS page cache is warm; a cold disk
+	// read is slower and is not measured here.
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	if _, err := db.conn.Exec(`VACUUM INTO ?`, path); err != nil {
+		t.Fatal(err)
+	}
+	fileDB, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fileDB.Close()
+	fileSrv := NewServer(fileDB, &Config{Port: 3000}, NewHub())
+	router = mux.NewRouter()
+	fileSrv.RegisterRoutes(router)
 	var lookups time.Duration
 	nodeTimelineForeignHook = func(d time.Duration) { lookups = d }
 	defer func() { nodeTimelineForeignHook = nil }()
 	start := time.Now()
 	resp, w := tlGet(t, router)
 	build := time.Since(start)
+	// The table reads alone, the rest of a build's cost.
+	start = time.Now()
+	for _, table := range []string{"nodes", "inactive_nodes"} {
+		if _, err := readNodeTimelineRows(fileDB.conn, table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := time.Since(start)
 	if len(resp.Keys) != n {
 		t.Fatalf("want %d nodes, got %d", n, len(resp.Keys))
 	}
 	raw := w.Body.Len()
 	gz := gzipLen(t, w.Body.Bytes())
-	t.Logf("%d nodes, %d%% inactive-only: %d bytes raw, %d bytes gzip; first build+encode %v, of it %v for %d DAGI lookups", n, inactivePct, raw, gz, build, lookups, n)
+	t.Logf("%d nodes, %d%% inactive-only: %d bytes raw, %d bytes gzip; first build+encode %v (file DB, read-only), of it %v for %d DAGI lookups; the two table reads again: %v", n, inactivePct, raw, gz, build, lookups, n, reads)
 	for _, k := range resp.Keys {
 		if len(k) >= 64 {
 			t.Fatalf("a full key was sent: %s", k)

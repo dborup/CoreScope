@@ -42,7 +42,9 @@ package main
 //   - A missing first heard falls back to the last heard and vice versa; a
 //     last heard before the first heard is clamped to it. A row with
 //     neither date, or without a position (NULL or 0, as the map treats
-//     it), is left out. Positions are rounded to 4 decimals (about 11 m).
+//     it), is left out. Positions are sent rounded to 4 decimals (about
+//     11 m); x is decided on the stored position, before that rounding,
+//     so it matches every other DAGI lookup of the same node.
 //   - Hidden identities (#1023: both blacklists, hidden-name prefixes and
 //     hidden adverts, through hiddenIdentities) are left out, by the name
 //     the shared rule uses: the current name, or the inactive name while
@@ -52,12 +54,15 @@ package main
 //
 // Cost: two full reads of small tables (a few thousand rows), merged in a
 // map, sorted once (twice with the key prefixes), one DAGI point lookup
-// per node (about 1.5 ms for 5,100 nodes), encoded once. The encoded bytes
-// are cached for nodeTimelineTTL and keyed by the visibility generation and
-// the hidden-key epoch, so a blacklist or hidden-prefix change is never
-// served from an older entry. Concurrent misses share one build.
-// Read-only: the server never writes (#1283). The global gzip middleware
-// compresses it.
+// per node, encoded once. At 5,100 nodes a build plus encode took about
+// 14 ms on a fast laptop (file DB, read-only, warm page cache; DAGI 0.5 ms)
+// and 263 ms on a slower VM, almost all of it the two table reads
+// (TestNodeTimelineSize5K logs it). The encoded bytes are cached for
+// nodeTimelineTTL and keyed by the visibility generation and the
+// hidden-key epoch, so a blacklist, hidden-prefix or hidden-advert change
+// is never served from an older entry. Concurrent misses share one build,
+// which holds no store lock. Read-only: the server never writes (#1283).
+// The gzip middleware compresses it when compression is enabled.
 //
 // Customizer later (AGENTS.md rule 8): none; nodeTimelineTTL and
 // timelineCoastKm are internal.
@@ -118,8 +123,8 @@ type NodeTimelineResponse struct {
 
 // nodeTimelineEntry is one node while the response is built.
 type nodeTimelineEntry struct {
-	Key, Name, Role string // Key is the full key, lower case
-	Lat, Lon        float64
+	Key, Name, Role string  // Key is the full key, lower case
+	Lat, Lon        float64 // as stored; rounded only in the response
 	First, Last     int
 	Foreign         bool // the foreign_advert flag until the build decides
 }
@@ -302,7 +307,9 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 			resp.Keys[i] = k
 		}
 		resp.Names[i], resp.Roles[i] = e.Name, e.Role
-		resp.Lats[i], resp.Lons[i] = e.Lat, e.Lon
+		// Rounded only for the payload: the foreign rule above read the
+		// stored position, as every other DAGI lookup does.
+		resp.Lats[i], resp.Lons[i] = timelineRound(e.Lat), timelineRound(e.Lon)
 		resp.First[i], resp.Last[i] = e.First, e.Last
 		if e.Foreign {
 			resp.Foreign[i] = 1
@@ -406,7 +413,6 @@ func mergeNodeTimeline(pk string, cur, old *nodeTimelineRow) (nodeTimelineEntry,
 	default:
 		return e, false
 	}
-	e.Lat, e.Lon = timelineRound(e.Lat), timelineRound(e.Lon)
 	return e, true
 }
 
