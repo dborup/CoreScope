@@ -93,7 +93,7 @@ const OPEN = BLOCK + ' [data-testid="ac-owner-photo-open"]';
 const REASON = BLOCK + ' [data-testid="ac-owner-photo-reason"]';
 const SEND = BLOCK + ' [data-testid="ac-photo-send"]';
 const PSTATUS = BLOCK + ' [data-testid="ac-photo-status"]';
-// #1306: the station card shows the cover photo (the newest approved) as
+// #1306: the station card shows the cover photo (the /station answer's coverPhotoId) as
 // its thumbnail.
 const THUMBS = OWNER + ' [data-testid="ac-station"] [data-testid="station-card-thumb"] img';
 

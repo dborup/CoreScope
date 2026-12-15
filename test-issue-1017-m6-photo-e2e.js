@@ -400,11 +400,15 @@ async function main() {
       // The load-time re-render first (CI flake: the tap landed on the
       // page it rebuilt, and opened nothing).
       await page.waitForFunction(() => window.__m6Rebuilds >= 1, null, { timeout: 30000 });
-      // #1306: the card's thumbnail is the cover, the newest approved
-      // photo. A re-render of the node (a theme-refresh) keeps it where the
-      // reader scrolled it: it used to clamp the scroll position, and the
-      // thumbnail left the screen.
-      const coverImg = CARD_THUMB + ' img[src*="' + second + '.jpg"]';
+      // #1306: the card's thumbnail is the cover, the photo the /station
+      // answer names (coverPhotoId: the server decides it, #1146; the
+      // newest approved, or the primary once #1304 orders the photos), one
+      // of the two approved here. A re-render of the node (a theme-refresh)
+      // keeps it where the reader scrolled it: it used to clamp the scroll
+      // position, and the thumbnail left the screen.
+      const cover = (await api('GET', '/nodes/' + PK + '/station')).data.coverPhotoId;
+      assert(cover === first.id || cover === second, 'cover ' + cover + ' is neither approved photo');
+      const coverImg = CARD_THUMB + ' img[src*="' + cover + '.jpg"]';
       await page.waitForSelector(coverImg, { timeout: 30000 });
       await page.locator(CARD_THUMB).evaluate(e => e.scrollIntoView({ block: 'center' }));
       const where = () => page.locator(CARD_THUMB).evaluate(e => ({ top: e.getBoundingClientRect().top, scrollTop: document.getElementById('nodeFullBody').scrollTop }));
