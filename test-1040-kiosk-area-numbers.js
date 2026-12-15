@@ -488,6 +488,74 @@ test('Moments gate: no member set yet in an area kiosk drops; no area, or not ki
   assert.strictEqual(momentsGate({ kioskOn: false })(nodeMoment('b')), true);
 });
 
+// #1307 review F1: /api/moments can answer before the member set loads; the
+// gate then drops every moment, and only the reseed once the set has loaded
+// brings the history back. Runs live.js's own syncLiveMemberScopes,
+// reseedKioskMoments and liveMemberScopesReady against a member set whose
+// loads the test resolves by hand.
+function memberSync(o) {
+  o = o || {};
+  const pending = [];
+  const ready = { area: true, dagi: false };
+  const sel = { dagi: 'kommune=0751' };
+  const ctx = {
+    kioskOn: o.kioskOn !== false,
+    moments: o.moments === null ? null : { reseeds: 0, reseed() { this.reseeds++; } },
+    AreaFilter: { getAreaParam: () => '' },
+    DagiFilter: { queryString: () => sel.dagi, getSelected: () => (sel.dagi ? { param: 'kommune', code: sel.dagi.split('=')[1] } : null) },
+    ScopeMemberFilter: {
+      createScopes: () => ({
+        setRule() {},
+        syncArea: () => Promise.resolve(),
+        syncDagi: (q) => {
+          if (ready.dagiKey === q) return Promise.resolve();
+          ready.dagi = false;
+          return new Promise((r) => pending.push(() => { ready.dagi = true; ready.dagiKey = q; r(); }));
+        },
+        areaReady: () => ready.area,
+        dagiReady: () => ready.dagi,
+      }),
+    },
+    fetchAllNodes: () => Promise.resolve([]),
+    getParsedDecoded: () => null,
+    areaRule: {},
+    resetMemberRetry() {}, renderLiveScopeNotice() {}, scheduleMemberRetry() {},
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext('var memberScopes = null, memberSelectionKey = null, kioskMomentsSeededFor = null;', ctx);
+  for (const f of ['liveMemberScopesReady', 'syncLiveMemberScopes', 'reseedKioskMoments']) vm.runInContext(liveFn(f), ctx);
+  return {
+    ctx, sel,
+    sync: () => ctx.syncLiveMemberScopes(),
+    load: async () => { while (pending.length) pending.shift()(); await flush(); await flush(); },
+    reseeds: () => ctx.moments.reseeds,
+  };
+}
+
+test('Moments reseed (review F1): the member set loading after Moments asks for the history again, once per selection', async () => {
+  const m = memberSync();
+  m.sync();
+  await flush();
+  assert.strictEqual(m.reseeds(), 0, 'a reseed before the set has loaded');
+  await m.load();
+  assert.strictEqual(m.reseeds(), 1, 'the set loaded and Moments were not asked again');
+  await m.sync(); await flush();
+  assert.strictEqual(m.reseeds(), 1, 'the same selection reseeded again');
+  m.sel.dagi = 'kommune=0461';
+  m.sync();
+  await m.load();
+  assert.strictEqual(m.reseeds(), 2, 'a new selection did not reseed once loaded');
+});
+
+test('Moments reseed: not a kiosk, or no Moments, asks for nothing', async () => {
+  const off = memberSync({ kioskOn: false });
+  off.sync(); await off.load();
+  assert.strictEqual(off.reseeds(), 0);
+  const none = memberSync({ moments: null });
+  none.sync(); await none.load(); // no throw
+});
+
 (async () => {
   for (const item of queue) {
     if (item.title) { console.log('\n' + item.title); continue; }
