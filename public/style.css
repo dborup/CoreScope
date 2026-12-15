@@ -4514,6 +4514,28 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .analytics-chart-card .battery-status-badge .ph-icon { display: inline-block; width: 16px; height: 16px; max-width: none; }
 .analytics-chart-card h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); margin-bottom: 4px; }
 .analytics-chart-desc { font-size: 10px; color: var(--text-muted); margin-bottom: 8px; font-style: italic; }
+/* #1319 — HTML legend below a chart with many series. Chart.js clips its own
+   bottom legend at half the chart's height; this one wraps freely. A hidden
+   series keeps its name, struck through. */
+.chart-series-legend { margin-top: 6px; }
+.chart-series-legend-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 4px; }
+.chart-series-legend-list > li { min-width: 0; max-width: 100%; }
+.chart-series-legend-list > li[hidden] { display: none; }
+.chart-series-legend-item { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 24px; padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-size: 11px; line-height: 1.3; text-align: left; cursor: pointer; }
+@media (hover: hover) {
+  .chart-series-legend-item:hover { background: var(--hover-bg); }
+}
+.chart-series-legend-item:focus-visible,
+.chart-series-legend-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chart-series-legend-swatch { flex: none; width: 12px; height: 12px; border: 2px solid; border-radius: 2px; box-sizing: border-box; }
+.chart-series-legend-name { min-width: 0; overflow-wrap: anywhere; }
+.chart-series-legend-item[aria-pressed="false"] { color: var(--text-muted); }
+.chart-series-legend-item[aria-pressed="false"] .chart-series-legend-name { text-decoration: line-through; }
+.chart-series-legend-item[aria-pressed="false"] .chart-series-legend-swatch { opacity: .4; }
+.chart-series-legend-more { margin-top: 4px; min-height: 24px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: none; color: var(--link-color); font: inherit; font-size: 11px; cursor: pointer; }
+@media (pointer: coarse) {
+  .chart-series-legend-item, .chart-series-legend-more { min-height: 44px; }
+}
 .analytics-heatmap { display: grid; grid-template-columns: 40px repeat(24, 1fr); gap: 2px; }
 .analytics-heatmap-cell { aspect-ratio: 1; border-radius: 2px; cursor: default; }
 .analytics-heatmap-label { font-size: 10px; color: var(--text-muted); display: flex; align-items: center; }
