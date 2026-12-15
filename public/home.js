@@ -753,6 +753,14 @@
     const observerScoresPromise = observerIndexPromise.then(idx =>
       MyMeshObservers.loadScores(api, myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey)).filter(Boolean)))
       .catch(() => new Map());
+    // #1197 M4: what each estimated observer's position rests on, for its
+    // "Placed from" row. ONE bulk approx-neighbors request (limit 3) for
+    // every ≈ observer card, through the ≈ help's 60 s cache (so the help
+    // on such a card opens from it); none when no card is one. The grid
+    // does not wait for it: the rows appear when the answer lands.
+    const observerPlacementsPromise = observerIndexPromise.then(idx =>
+      MyMeshObservers.loadPlacements(myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey))))
+      .catch(() => new Map());
     // #1076: the recommended advert settings come with the client config;
     // read once per grid render, after it has landed (or failed).
     const recAdvertsCfgPromise = recommendedAdvertsConfig();
@@ -900,6 +908,10 @@
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
       fillObserverScores(grid, observerRecords, scores);
     });
+    observerPlacementsPromise.then(sets => {
+      if (renderId !== myNodesRenderId || !grid.isConnected) return;
+      fillObserverPlacements(grid, observerRecords, sets);
+    });
     keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
@@ -981,12 +993,18 @@
     const reported = st.reportedAt ? MyMeshObservers.STATUS_REPORTED_PREFIX + timeAgo(st.reportedAt) : '';
     const lastReport = MyMeshObservers.lastReport(observer);
     const traffic = MyMeshObservers.traffic(observer);
+    // #1197 M4: a ≈ observer's "Placed from" row, hidden until
+    // fillObserverPlacements has its neighbours (left out when withheld).
+    const P = window.ObserverPosition;
+    const placedSlot = P && P.positionState(observer) === 'approx'
+      ? '<div class="mnc-observer-row mnc-observer-placed" data-mnc-placed-slot hidden></div>' : '';
     return `<div class="mnc-observer-panel" data-observer-id="${escapeAttr(String(observer.id || ''))}">
       <div class="mnc-section-lbl">${escapeHtml(MyMeshObservers.OBSERVER_SECTION_LABEL)}</div>
       <div class="mnc-observer-rows">
         <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
         <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
         <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
+        ${placedSlot}
         <div class="mnc-observer-row mnc-observer-score"><strong title="${escapeAttr(MyMeshObservers.SCORE_TIP)}">${escapeHtml(MyMeshObservers.SCORE_ROW_LABEL)}</strong> <span data-mnc-score-slot aria-busy="true"><span class="text-muted mnc-observer-score-loading">${escapeHtml(MyMeshObservers.SCORE_LOADING)}</span></span></div>
       </div>
       <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
@@ -1009,6 +1027,22 @@
       const observer = slot && records.get(card.dataset.key);
       // #1221: the card keeps plain "GPS"; only the Observers pages add the town.
       if (observer) slot.appendChild(P.positionCell(observer, document, null, { gpsArea: false }));
+    });
+  }
+
+  // #1197 M4: each ≈ observer card's "Placed from A, B, C and N more" row,
+  // once the bulk answer is in (one Map lookup per card). A withheld list,
+  // a failed request or a missing answer leaves the row out.
+  function fillObserverPlacements(grid, records, sets) {
+    const P = window.ObserverPosition;
+    if (!P) return;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-placed-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      const text = observer ? P.placedFromText(sets.get(String(observer.id).toLowerCase())) : '';
+      if (!text) return;
+      slot.innerHTML = `<strong>${escapeHtml(MyMeshObservers.PLACED_FROM_ROW_LABEL)}</strong> <span class="mnc-observer-placed-names">${escapeHtml(text)}</span>`;
+      slot.hidden = false;
     });
   }
 
