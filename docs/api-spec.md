@@ -1897,10 +1897,10 @@ candidate is an observer whose own node role (the nodes table) is in
 `exitNodeHint.roles`; an observer with no known node role is not one. Its
 logins are ANON_REQs carrying its full key (`srcPubKey`, or the legacy
 `ephemeralPubKey`) that another observer heard; their dest bytes are its
-session destinations. Session REQs are REQs whose src byte is the
-observer's first byte, sent to a session destination, heard by an observer
-other than the sender (one whose first byte differs, or two distinct
-observers). Rates are per day present. `role_hint` is `"exitnode"` only when
+session destinations; a login only the observer itself uploaded does not
+count. Session REQs are REQs whose src byte is the observer's first byte,
+sent to a session destination, counted once per transmission whoever heard
+them (the observer's own uploads included). Rates are per day present. `role_hint` is `"exitnode"` only when
 `flagged` is true and `role_source` is null; a device that sent `role`
 (any value) or a matching rule hides it, and `suppressedBy` says which.
 `role_hint` is always present; `role_hint_basis` is sent for every
@@ -3283,7 +3283,7 @@ Client-side configuration values.
     "windowDays":             7,         // 1-14
     "roles":                  ["companion"],
     "minLoginsHeardByOthers": 1,         // null = condition off (all five thresholds)
-    "minSessionReqPerDay":    200,
+    "minSessionReqPerDay":    160,
     "minActiveHours":         20,        // 0-24
     "minAnonReqPerDay":       null,
     "maxMedianAnonGapSec":    null

@@ -36,12 +36,13 @@ import (
 //	R6 median gap between those ANON_REQs <= maxMedianAnonGapSec (optional).
 //
 // A session REQ is a REQ whose 1-byte src hash is the observer id's first
-// byte and whose 1-byte dest hash is a session destination. A REQ counts
-// only once an observer other than the candidate heard it (Q3): since a
-// REQ names its sender by one byte only, that is once it is heard by an
-// observer whose own first byte differs from the src byte, or by two
-// distinct observers. An ANON_REQ counts once an observer whose id is not
-// its sender key heard it.
+// byte and whose 1-byte dest hash is a session destination. Q3, as narrowed
+// by the owner (2026-12-15), applies to logins only: an ANON_REQ counts,
+// and its dest byte becomes a session destination, only once an observer
+// whose id is not its sender key heard it. That is the anchor against
+// self-promotion. A REQ counts once per transmission whoever heard it, the
+// candidate's own uploads included; it only counts as a session REQ
+// against a destination such a login established.
 //
 // Counting happens at ingest in exitHintCounter.observe, called after each
 // non-duplicate addObservation (Load, the background chunk merge,
@@ -54,7 +55,7 @@ const (
 	exitHintDefaultWindowDays          = 7
 	exitHintMaxWindowDays              = 14 // bounds the ring: at most 336 buckets
 	exitHintDefaultMinLogins           = 1
-	exitHintDefaultMinSessionReqPerDay = 200
+	exitHintDefaultMinSessionReqPerDay = 160 // owner decision on #1282, 2026-12-15
 	exitHintDefaultMinActiveHours      = 20
 	exitHintSnapshotTTL                = 60 * time.Second
 
@@ -419,9 +420,9 @@ func (c *exitHintCounter) bucketLocked(h, nowH int64) *exitHintBucket {
 
 // observe feeds tx.Observations[i], just appended; the observations before
 // it are the ones the transmission already had. O(1) per observation: one
-// presence insert, and for REQ / ANON_REQ (the payload type is checked
-// first) a short scan of the earlier observations that stops at the first
-// one that already qualified the transmission.
+// presence insert, and for an ANON_REQ (the payload type is checked first)
+// a short scan of the earlier observations that stops at the first one
+// heard by another observer.
 func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 	if c == nil || i < 0 || i >= len(tx.Observations) {
 		return
@@ -444,8 +445,7 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 		var ok1, ok2 bool
 		src, ok1 = exitHintByte(d, "srcHash")
 		dest, ok2 = exitHintByte(d, "destHash")
-		countReq = ok1 && ok2 && !exitHintReqQualified(tx.Observations[:i], src) &&
-			exitHintReqQualified(tx.Observations[:i+1], src)
+		countReq = ok1 && ok2 && i == 0 // once per transmission, on its first observation
 	case PayloadANON_REQ:
 		d := tx.ParsedDecoded()
 		key, _ := d["srcPubKey"].(string)
@@ -515,28 +515,6 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 	}
 	cell.times = append(cell.times, txSec)
 	b.anonTimes++
-}
-
-// exitHintReqQualified reports whether a REQ with src byte src, heard by
-// these observations, was heard by an observer other than its sender (Q3):
-// by one whose first byte is not src, or by two distinct observers.
-func exitHintReqQualified(obs []*StoreObs, src byte) bool {
-	first := ""
-	for _, o := range obs {
-		id := o.ObserverID
-		if len(id) < 2 {
-			continue
-		}
-		if hi, lo := exitHintNibble(id[0]), exitHintNibble(id[1]); hi < 0 || lo < 0 || byte(hi<<4|lo) != src {
-			return true
-		}
-		if first == "" {
-			first = id
-		} else if !strings.EqualFold(first, id) {
-			return true
-		}
-	}
-	return false
 }
 
 func exitHintHeardByOther(o *StoreObs, sender string) bool {

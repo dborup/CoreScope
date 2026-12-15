@@ -109,7 +109,7 @@ func TestExitNodeHintConfigDefaults1282(t *testing.T) {
 		got := cfg.exitNodeHintConfig()
 		if !got.Enabled || got.WindowDays != 7 || fmt.Sprint(got.Roles) != "[companion]" ||
 			got.MinLoginsHeardByOthers == nil || *got.MinLoginsHeardByOthers != 1 ||
-			got.MinSessionReqPerDay == nil || *got.MinSessionReqPerDay != 200 ||
+			got.MinSessionReqPerDay == nil || *got.MinSessionReqPerDay != 160 ||
 			got.MinActiveHours == nil || *got.MinActiveHours != 20 ||
 			got.MinAnonReqPerDay != nil || got.MaxMedianAnonGapSec != nil {
 			t.Fatalf("%s: resolved %+v, want the defaults", cfgJSON, got)
@@ -162,7 +162,7 @@ func TestExitNodeHintConfigInvalidFallsBackPerMember1282(t *testing.T) {
 	hc := cfg.exitNodeHintConfig()
 	def := defaultExitNodeHintConfig()
 	if !hc.Enabled || hc.WindowDays != def.WindowDays || fmt.Sprint(hc.Roles) != fmt.Sprint(def.Roles) ||
-		*hc.MinSessionReqPerDay != 200 || *hc.MinActiveHours != 20 || *hc.MinLoginsHeardByOthers != 1 || hc.MinAnonReqPerDay != nil {
+		*hc.MinSessionReqPerDay != 160 || *hc.MinActiveHours != 20 || *hc.MinLoginsHeardByOthers != 1 || hc.MinAnonReqPerDay != nil {
 		t.Fatalf("bad members did not fall back to their defaults: %+v", hc)
 	}
 	// The one good member is kept.
@@ -185,7 +185,7 @@ func TestExitNodeHintConfigCanonicalKeys1282(t *testing.T) {
 		if ignoredWarnings(logged) == 0 {
 			t.Fatalf("%s: no ignored-key warning:\n%s", cfgJSON, logged)
 		}
-		if got := cfg.exitNodeHintConfig(); *got.MinSessionReqPerDay != 200 {
+		if got := cfg.exitNodeHintConfig(); *got.MinSessionReqPerDay != 160 {
 			t.Fatalf("%s: a case variant was read: %+v", cfgJSON, got)
 		}
 	}
@@ -208,7 +208,7 @@ func TestExitNodeHintClientConfig1282(t *testing.T) {
 	if got := eh1282Keys(section); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("exitNodeHint members %v, want %v", got, want)
 	}
-	if string(section["minActiveHours"]) != "18" || string(section["minAnonReqPerDay"]) != "null" || string(section["minSessionReqPerDay"]) != "200" {
+	if string(section["minActiveHours"]) != "18" || string(section["minAnonReqPerDay"]) != "null" || string(section["minSessionReqPerDay"]) != "160" {
 		t.Fatalf("exitNodeHint %s", raw["exitNodeHint"])
 	}
 	body, _ = clientConfigFor(t, `{}`)
@@ -224,7 +224,7 @@ func TestExitNodeHintSessionReqThreshold1282(t *testing.T) {
 	for _, tc := range []struct {
 		reqs int
 		want bool
-	}{{199, false}, {200, true}} {
+	}{{159, false}, {160, true}} {
 		c := eh1282Counter(t)
 		eh1282Present(c, eh1282Exit, 24) // one day present
 		eh1282ExitTraffic(c, tc.reqs, 24)
@@ -282,27 +282,35 @@ func TestExitNodeHintRoleFilter1282(t *testing.T) {
 	}
 }
 
-// Q3: an ANON_REQ or REQ only its sender uploaded is not counted.
-func TestExitNodeHintSelfUploadsNotCounted1282(t *testing.T) {
+// Q3 (narrowed by the owner, 2026-12-15): only a login counts only when an
+// observer other than the candidate heard it, and only such a login makes
+// its dest byte a session destination. Session REQs count whoever heard
+// them, the candidate's own uploads included, once per transmission.
+func TestExitNodeHintQ3LoginsOnly1282(t *testing.T) {
 	c := eh1282Counter(t)
 	eh1282Present(c, eh1282Exit, 24)
+	// A login only the candidate uploaded, and a REQ only it uploaded.
 	eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", strings.ToUpper(eh1282Exit), "11"), eh1282Now, eh1282Exit))
 	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Exit))
 	m := c.evaluate().byObserver[eh1282Exit]
-	if m.logins != 0 || m.sessionReq != 0 {
-		t.Fatalf("self-uploads counted: %+v", m)
+	if m.logins != 0 || m.sessionDests != 0 || m.sessionReq != 0 {
+		t.Fatalf("a self-only login made a session destination: %+v", m)
 	}
-	// Heard by another observer: counted once, also with the sender's own
-	// upload first and a later third observer.
+	// A login another observer heard (after the candidate's own upload):
+	// one login, dest 11 is now a session destination, and the self-only
+	// REQ above counts against it.
 	eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), eh1282Now, eh1282Exit, eh1282Other, eh1282Repeater))
-	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Exit, eh1282Other, eh1282Repeater))
-	// A REQ heard by an observer with the src byte is the sender as far as
-	// one byte can tell; a second such observer is someone else.
-	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282SameByte))
-	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Exit, eh1282SameByte))
 	m = c.evaluate().byObserver[eh1282Exit]
-	if m.logins != 1 || m.sessionReq != 2 {
-		t.Fatalf("logins %d sessionReq %d, want 1 and 2", m.logins, m.sessionReq)
+	if m.logins != 1 || m.sessionDests != 1 || m.sessionReq != 1 {
+		t.Fatalf("logins %d dests %d sessionReq %d, want 1, 1 and 1 (the self-only REQ counts)", m.logins, m.sessionDests, m.sessionReq)
+	}
+	// More REQs, each counted once however many observers heard it.
+	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Exit, eh1282Other, eh1282Repeater))
+	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282SameByte))
+	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Exit))
+	m = c.evaluate().byObserver[eh1282Exit]
+	if m.logins != 1 || m.sessionReq != 4 {
+		t.Fatalf("logins %d sessionReq %d, want 1 and 4", m.logins, m.sessionReq)
 	}
 }
 
@@ -452,7 +460,7 @@ func TestExitNodeHintThresholdChange1282(t *testing.T) {
 	eh1282Present(c, eh1282Exit, 24)
 	eh1282ExitTraffic(c, 150, 24)
 	if b := eh1282MustBasis(t, eh1282Basis(t, c, defaultExitNodeHintConfig(), eh1282Exit, "companion", nil)); b.Flagged {
-		t.Fatalf("150/day flagged at 200")
+		t.Fatalf("150/day flagged at the default 160")
 	}
 	cfg, _ := loadConfigLogged(t, `{"exitNodeHint":{"minSessionReqPerDay":100}}`)
 	if b := eh1282MustBasis(t, eh1282Basis(t, c, cfg.exitNodeHintConfig(), eh1282Exit, "companion", nil)); !b.Flagged {
