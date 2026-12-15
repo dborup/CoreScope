@@ -508,7 +508,7 @@
       window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
     }
     syncMastsLegend();
-    // #1038 M5: the time machine's button sits under zoom and layers; a
+    // #1038 M5: the time machine's button sits beside the zoom buttons; a
     // #/map?time=… link opens it.
     initTimeMachine(urlParams);
     // #723 M2: click-for-info on the monuments overlay. The profile

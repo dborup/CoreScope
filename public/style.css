@@ -7331,7 +7331,9 @@ body.embed .warmup-pills { display: none !important; }
 /* === #1038 M5: map time machine (public/map-timemachine.js) ============
  * While it is open (#map-wrap.tm-active) the map's own markers, their
  * labels and the heat map are hidden; the time machine draws on its own
- * canvas pane. Its button is a Leaflet control under zoom and layers. The
+ * canvas pane. Its button is a Leaflet control placed beside the zoom
+ * buttons, not under them: a taller left column would leave a tall popup
+ * no room on a short phone (#839 finding 2, MapChromeFit). The
  * panel sits bottom left above the map credit, below the Map Controls
  * panel (z-index 1000), so it never covers a map control. Touch targets
  * are 44px; a mouse gets smaller ones. */
@@ -7340,9 +7342,11 @@ body.embed .warmup-pills { display: none !important; }
 #map-wrap.tm-active .leaflet-tooltip-pane,
 #map-wrap.tm-active .leaflet-heatmap-layer { visibility: hidden; }
 .leaflet-bar.tm-toggle-bar { border: 1px solid var(--border); box-shadow: 0 2px 6px var(--shadow); }
+/* Beside the 48px zoom bar (its border and the 10px control margins). */
+.leaflet-top.leaflet-left .leaflet-control.tm-toggle-bar { position: absolute; top: 0; left: 52px; }
 .tm-toggle {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -7419,7 +7423,6 @@ body.embed .warmup-pills { display: none !important; }
 .tm-status[hidden] { display: none; }
 .tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
 @media (pointer: fine) {
-  .tm-toggle { width: 30px; height: 30px; font-size: 16px; }
   .tm-close, .tm-play { min-width: 32px; min-height: 32px; }
   .tm-speed-btn, .tm-foreign { min-height: 32px; }
 }

@@ -697,7 +697,7 @@
       if (opts.onClose) opts.onClose();
     }
 
-    // ── the toggle button (a Leaflet control under zoom and layers) ──
+    // ── the toggle button (a Leaflet control beside the zoom buttons) ──
     function syncToggle() {
       if (!toggleBtn) return;
       toggleBtn.setAttribute('aria-pressed', isOpen ? 'true' : 'false');
