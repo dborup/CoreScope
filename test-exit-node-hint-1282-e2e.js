@@ -221,7 +221,7 @@ async function detailCase(page, base, tag) {
   assert.equal(d.summary, 'Behaves like an exit node: every enabled check passes.');
   const by = Object.fromEntries(d.rows.map(r => [r.key, r.cells]));
   assert.deepEqual(by.loginsHeardByOthers, ['Logins heard by other observers', '1,783', '≥ 1', 'Pass']);
-  assert.deepEqual(by.sessionReqPerDay, ['Session requests a day', '254.1', '≥ 200', 'Pass']);
+  assert.deepEqual(by.sessionReqPerDay, ['Session requests a day', '254.1', '≥ 160', 'Pass']);
   assert.deepEqual(by.activeHours, ['Hours of the day with session requests', '24 of 24', '≥ 20', 'Pass']);
   assert.deepEqual(by.anonReqPerDay, ['Logins a day', '441.2', 'off', 'Off']);
   assert.deepEqual(by.medianAnonGapSec, ['Median gap between logins', '42 s', 'off', 'Off']);
@@ -296,7 +296,7 @@ async function main() {
         await openDetail(page, srv.base, other);
         d = await detailSnapshot(page);
         assert.equal(d.summary, 'Not flagged: 1 of 3 enabled checks fail.');
-        assert.deepEqual(d.rows.find(r => r.key === 'sessionReqPerDay').cells, ['Session requests a day', '135.6', '≥ 200', 'Fail']);
+        assert.deepEqual(d.rows.find(r => r.key === 'sessionReqPerDay').cells, ['Session requests a day', '135.6', '≥ 160', 'Fail']);
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });

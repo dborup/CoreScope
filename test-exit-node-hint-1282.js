@@ -66,11 +66,13 @@ const FLAGGED = {
   coverageHours: 96, checks: { loginsHeardByOthers: true, sessionReqPerDay: true, activeHours: true, anonReqPerDay: null, medianAnonGapSec: null },
   flagged: true, suppressedBy: null,
 };
-const SERVER = { enabled: true, windowDays: 7, roles: ['companion'], minLoginsHeardByOthers: 1, minSessionReqPerDay: 200, minActiveHours: 20, minAnonReqPerDay: null, maxMedianAnonGapSec: null };
+const SERVER = { enabled: true, windowDays: 7, roles: ['companion'], minLoginsHeardByOthers: 1, minSessionReqPerDay: 160, minActiveHours: 20, minAnonReqPerDay: null, maxMedianAnonGapSec: null };
 
 console.log('\n=== #1282 M1b exit-node hint helper ===');
 
-test('resolveConfig: no server block gives the Go defaults', () => {
+// The Go defaults (M1a exitHintDefault*): minSessionReqPerDay is 160 by the
+// owner decision on #1282 of 2026-12-15 (was 200).
+test('resolveConfig: no server block gives the Go defaults (160 session requests a day)', () => {
   const c = H.resolveConfig(null, null);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), SERVER);
 });
@@ -111,7 +113,7 @@ test('resolveConfig: the override sets only the five thresholds (Q7)', () => {
 });
 
 test('currentConfig: reads window.EXIT_NODE_HINT_CONFIG (roles.js), else the defaults', () => {
-  assert.strictEqual(load({}).currentConfig().minSessionReqPerDay, 200);
+  assert.strictEqual(load({}).currentConfig().minSessionReqPerDay, 160);
   assert.strictEqual(load({ EXIT_NODE_HINT_CONFIG: Object.assign({}, SERVER, { minSessionReqPerDay: 120 }) }).currentConfig().minSessionReqPerDay, 120);
 });
 
@@ -121,10 +123,10 @@ test('evaluate: the flagged exit passes every enabled check; off checks are null
   assert.strictEqual(ev.flagged, true);
 });
 
-test('evaluate: the thresholds are inclusive (199.9 vs 200, 19 vs 20 hours)', () => {
-  const cfg = H.resolveConfig(SERVER, null);
-  assert.strictEqual(H.evaluate(Object.assign({}, FLAGGED, { sessionReqPerDay: 200 }), cfg).flagged, true);
-  let ev = H.evaluate(Object.assign({}, FLAGGED, { sessionReqPerDay: 199.9 }), cfg);
+test('evaluate: the thresholds are inclusive at the defaults (159.9 vs 160, 19 vs 20 hours)', () => {
+  const cfg = H.resolveConfig(null, null);
+  assert.strictEqual(H.evaluate(Object.assign({}, FLAGGED, { sessionReqPerDay: 160 }), cfg).flagged, true);
+  let ev = H.evaluate(Object.assign({}, FLAGGED, { sessionReqPerDay: 159.9 }), cfg);
   assert.strictEqual(ev.checks.sessionReqPerDay, false);
   assert.strictEqual(ev.flagged, false);
   assert.strictEqual(H.evaluate(Object.assign({}, FLAGGED, { activeHours: 20 }), cfg).flagged, true);
@@ -201,7 +203,7 @@ test('rows: value, threshold and pass/fail/off per condition, then the context r
   r.rows.forEach(x => { by[x.key] = x; });
   assert.deepStrictEqual(Array.from(r.rows, x => x.key), ['loginsHeardByOthers', 'sessionReqPerDay', 'activeHours', 'anonReqPerDay', 'medianAnonGapSec', 'sessionDestinations', 'daysPresent', 'coverageHours']);
   assert.deepStrictEqual([by.loginsHeardByOthers.value, by.loginsHeardByOthers.threshold, by.loginsHeardByOthers.state], ['1,783', '≥ 1', 'pass']);
-  assert.deepStrictEqual([by.sessionReqPerDay.value, by.sessionReqPerDay.threshold, by.sessionReqPerDay.state], ['254.1', '≥ 200', 'pass']);
+  assert.deepStrictEqual([by.sessionReqPerDay.value, by.sessionReqPerDay.threshold, by.sessionReqPerDay.state], ['254.1', '≥ 160', 'pass']);
   assert.deepStrictEqual([by.activeHours.value, by.activeHours.threshold, by.activeHours.state], ['19 of 24', '≥ 20', 'fail']);
   assert.deepStrictEqual([by.anonReqPerDay.value, by.anonReqPerDay.threshold, by.anonReqPerDay.state], ['441.2', 'off', 'off']);
   assert.deepStrictEqual([by.medianAnonGapSec.value, by.medianAnonGapSec.threshold, by.medianAnonGapSec.state], ['42 s', '≤ 600 s', 'pass']);

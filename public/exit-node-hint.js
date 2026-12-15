@@ -33,7 +33,7 @@
     windowDays: 7,
     roles: ['companion'],
     minLoginsHeardByOthers: 1,
-    minSessionReqPerDay: 200,
+    minSessionReqPerDay: 160, // owner decision on #1282, 2026-12-15 (was 200)
     minActiveHours: 20,
     minAnonReqPerDay: null,
     maxMedianAnonGapSec: null,
