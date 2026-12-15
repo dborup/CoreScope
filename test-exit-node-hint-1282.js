@@ -462,6 +462,17 @@ test('rolePass: a withdrawn device role with a hint is neither filtered in nor c
   assert.strictEqual(OR.matchesRole(L_HINT, 'gateway'), false, 'only the exitnode filter takes the hint');
 });
 
+test('rolePass and matchesRole share one predicate (PR #1329 review N1)', () => {
+  const list = [L_DEVICE, L_RULE, L_HINT, L_HINT2, L_BOTH, L_WITHDRAWN, L_PLAIN, L_OLD];
+  const want = list.filter(o => OR.matchesRole(o, 'exitnode')).map(o => o.id);
+  assert.deepStrictEqual(Array.from(OR.rolePass(list, 'exitnode').rows, o => o.id), want);
+  assert.deepStrictEqual(want, ['dev', 'rule', 'hint', 'hint2', 'both']);
+  const src = read('public/observer-role.js');
+  const body = src.slice(src.indexOf('function rolePass('), src.indexOf('function badge('));
+  assert.ok(/rankMatches\(r, filter\)/.test(body), 'rolePass filters through rankMatches, the rule matchesRole uses');
+  assert.ok(/return !filter \|\| rankMatches\(roleRank\(o\), filter\);/.test(src), 'matchesRole delegates to rankMatches');
+});
+
 test('summaryHtml: the count shows the split once there are measured exits', () => {
   const html = OR.summaryHtml({ exitnode: 6, defined: 2, measured: 4, filter: null }).replace(/<svg[\s\S]*?<\/svg>/, '');
   assert.ok(/>\s*6 exit nodes \(2 defined, 4 measured\)<\/a>/.test(html), html);
@@ -491,7 +502,7 @@ test('rankCell: "Defined", "Measured" or a muted dash, constants only', () => {
 
 test('observers.js: an "Exit node" column sorted by ?sort=role, its cells carry roleRank', () => {
   const src = read('public/observers.js');
-  assert.ok(/<th scope="col" data-priority="\d" data-sort-key="role" data-type="numeric"[^>]*>Exit node<\/th>/.test(src), 'role <th>');
+  assert.ok(/<th scope="col" data-priority="3" data-sort-key="role" data-type="numeric"[^>]*>Exit node<\/th>/.test(src), 'role <th>, priority 3: visible above 1024 px, so at 1280x800 (PR #1329 review N2)');
   assert.ok(/const _roleRank = R \? R\.roleRank\(o\) : 0;/.test(src));
   assert.ok(/<td data-testid="obs-cell-role" data-value="\$\{_roleRank\}">\$\{R \? R\.rankCell\(_roleRank\) : ''\}<\/td>/.test(src));
   assert.ok(/defined: roleCounts\.defined, measured: roleCounts\.measured/.test(src), 'the summary gets the split');

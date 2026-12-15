@@ -149,6 +149,39 @@ console.log('\n=== app.js: column resize handle positioning (#596) ===');
   }
 }
 
+console.log('\n=== app.js: fitColumnWidths floors (#1329 review N2) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  const sum = a => a.reduce((s, w) => s + w, 0);
+  test('without mins: the widest columns are squished to fit, as before', () => {
+    assert.deepStrictEqual(Array.from(ctx.fitColumnWidths([200, 100, 100, 50], 400)), [150, 100, 100, 50]);
+    assert.deepStrictEqual(Array.from(ctx.fitColumnWidths([200, 100, 100, 50], 400, null)), [150, 100, 100, 50]);
+  });
+  test('a floored column keeps its min; the others pay, the total still fits', () => {
+    // Without the floor column 1 would be squished to 95 with columns 0 and 2.
+    assert.deepStrictEqual(Array.from(ctx.fitColumnWidths([200, 300, 100, 50], 400, [0, 160, 0, 0])), [95, 160, 95, 50]);
+    const w = Array.from(ctx.fitColumnWidths([300, 300, 300], 500, [0, 200, 0]));
+    assert.deepStrictEqual(w, [150, 200, 150]);
+    assert.strictEqual(sum(w), 500, 'fits: ' + w);
+  });
+  test('a floor below the squished width changes nothing', () => {
+    assert.deepStrictEqual(Array.from(ctx.fitColumnWidths([200, 100, 100, 50], 400, [0, 90, 0, 0])), [150, 100, 100, 50]);
+  });
+  test('a floor also holds when there is room to spare', () => {
+    const w = Array.from(ctx.fitColumnWidths([60, 40, 40], 400, [0, 90, 0]));
+    assert.ok(w[1] >= 90, 'floor: ' + w);
+    assert.ok(sum(w) <= 400, 'no overflow: ' + w);
+  });
+  test('makeColumnsResizable reads <th data-min-width> (the Observers Name column)', () => {
+    const src = fs.readFileSync('public/app.js', 'utf8');
+    assert.ok(/th\.dataset\.minWidth/.test(src), 'applyMeasuredColumnWidths passes the data-min-width floors');
+    assert.ok(/data-sort-key="name" data-min-width="\d+">Name<\/th>/.test(fs.readFileSync('public/observers.js', 'utf8')),
+      'Observers Name keeps room for its badges');
+  });
+}
+
 console.log('\n=== app.js: timeAgo ===');
 {
   const ctx = makeSandbox();

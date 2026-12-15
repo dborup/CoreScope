@@ -60,8 +60,11 @@
   // The filter predicate: a defined or a measured exit passes the
   // exitnode filter; an unknown device value or a withdrawn role never.
   function matchesRole(o, filter) {
-    if (!filter) return true;
-    return filter === 'exitnode' && roleRank(o) > 0;
+    return !filter || rankMatches(roleRank(o), filter);
+  }
+  // The same predicate on a rank already computed (rolePass); one rule.
+  function rankMatches(rank, filter) {
+    return !filter || (filter === 'exitnode' && rank > 0);
   }
 
   function hashParam(hash, name) {
@@ -89,14 +92,13 @@
   // number while the filter is on. One pass; no copy without a filter.
   function rolePass(list, filter) {
     var arr = list || [];
-    var on = filter === 'exitnode';
     var rows = filter ? [] : arr;
     var defined = 0, measured = 0;
     for (var i = 0; i < arr.length; i++) {
       var r = roleRank(arr[i]);
       if (r === 2) defined++;
       else if (r === 1) measured++;
-      if (on && r > 0) rows.push(arr[i]);
+      if (filter && rankMatches(r, filter)) rows.push(arr[i]);
     }
     return { rows: rows, counts: { exitnode: defined + measured, defined: defined, measured: measured } };
   }

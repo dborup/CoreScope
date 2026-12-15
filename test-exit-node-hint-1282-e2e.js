@@ -25,8 +25,11 @@
  *   2. owner request on #1329: "3 exit nodes (2 defined, 1 measured)";
  *      a tap on it (?role=exitnode) lists DEVICE, RULE and PLAIN, not
  *      WITHDRAWN; then the "Exit node" column sorts them (?sort=role):
- *      defined, then measured, the list order kept inside each group, and
- *      a fresh load of that deep link gives the same order;
+ *      the seed's last_seen lists PLAIN, RULE, DEVICE, and the sort moves
+ *      the defined exits to the top: RULE, DEVICE, PLAIN, each cell under
+ *      its header and readable; the column is visible at 1280 and behind
+ *      the "+N hidden" pill at 375 (#1329 review F1, N2, N3); a fresh load
+ *      of that deep link gives the same order;
  *   3. #/observers/PLAIN?section=exit-hint opens the detail with the
  *      "Exit-node hint" table (Pass/Fail/Off as text) scrolled into view;
  *   4. the defined exits (owner request on #1282, 2026-12-15): RULE's and
@@ -240,28 +243,48 @@ async function listCase(page, base, other, tag, touch) {
 }
 
 // The rows' ids and Exit node cells, in table order.
+// `under` is the cell in the "Exit node" header's column (by index), so a
+// cell/header shift sorts and reads the wrong column (review F1, M4);
+// `clipped` is true when a shown cell's word does not fit (review N3).
 function roleCells(page) {
-  return page.evaluate(() => [...document.querySelectorAll('#obsTable tbody tr[data-observer-id]')].map(tr => {
-    const td = tr.querySelector('[data-testid="obs-cell-role"]');
-    return { id: tr.getAttribute('data-observer-id'), rank: td && td.getAttribute('data-value'), text: td && td.textContent.trim() };
-  }));
+  return page.evaluate(() => {
+    const ths = [...document.querySelectorAll('#obsTable thead th')];
+    const col = ths.findIndex(th => th.getAttribute('data-sort-key') === 'role');
+    return [...document.querySelectorAll('#obsTable tbody tr[data-observer-id]')].map(tr => {
+      const td = tr.querySelector('[data-testid="obs-cell-role"]');
+      const shown = !!td && td.getBoundingClientRect().width > 0;
+      return {
+        id: tr.getAttribute('data-observer-id'), rank: td && td.getAttribute('data-value'), text: td && td.textContent.trim(),
+        under: tr.children[col] === td,
+        clipped: shown && (td.scrollWidth > td.clientWidth + 1 || [...td.querySelectorAll('span')].some(x => x.scrollWidth > x.clientWidth + 1)),
+      };
+    });
+  });
 }
 
 // #1329 owner request: sort by role, from the "Exit node" header (at 375
 // behind the "+N hidden" pill), deep-linkable as ?sort=role.
 async function sortCase(page, tag, touch, before) {
   const th = '#obsTable thead th[data-sort-key="role"]';
-  if (await page.locator(th).evaluate(el => el.classList.contains('col-hidden'))) {
-    await press(page, '#obsTable .col-hidden-pill', touch);
-  }
+  // The seed's last_seen puts PLAIN first and RULE before DEVICE (API order
+  // last_seen DESC), so the sort has to move rows (review F1).
+  assert.deepEqual(before, [PLAIN, RULE, DEVICE], 'unsorted: the API order, last_seen DESC');
+  const hiddenAtStart = await page.locator(th).evaluate(el => el.classList.contains('col-hidden'));
+  // Priority 3: shown above 1024 px, so at 1280x800; behind the pill on
+  // phones (review N2).
+  assert.equal(hiddenAtStart, !!touch, 'the Exit node column is ' + (touch ? 'behind the pill on a phone' : 'visible at 1280'));
+  if (hiddenAtStart) await press(page, '#obsTable .col-hidden-pill', touch);
   await press(page, th, touch);
   await page.waitForFunction(() => /[?&]sort=role\b/.test(location.hash) && /[?&]role=exitnode\b/.test(location.hash), null, { timeout: 5000 });
   const rows = await roleCells(page);
   const want = { [DEVICE]: ['2', 'Defined'], [RULE]: ['2', 'Defined'], [PLAIN]: ['1', 'Measured'] };
-  for (const r of rows) assert.deepEqual([r.rank, r.text], want[r.id], r.id);
+  for (const r of rows) {
+    assert.deepEqual([r.rank, r.text], want[r.id], r.id);
+    assert.ok(r.under, r.id + ': the role cell sits under the Exit node header');
+    assert.ok(!r.clipped, r.id + ': "' + r.text + '" fits its cell');
+  }
   const ids = rows.map(r => r.id);
-  const keep = ids2 => before.filter(id => ids2.includes(id));
-  assert.deepEqual(ids, keep([DEVICE, RULE]).concat([PLAIN]), 'defined, then measured; the list order inside each group: ' + ids);
+  assert.deepEqual(ids, [RULE, DEVICE, PLAIN], 'defined, then measured; RULE before DEVICE as in last_seen order: ' + ids);
   assert.equal(await page.locator(th).getAttribute('aria-sort'), 'descending');
   assert.ok(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), 'sideways scroll');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1329-role-sort-' + tag + '.png') });
