@@ -408,15 +408,161 @@ func TestNetworkDailyForeignSplit1038(t *testing.T) {
 	home, abroad, flagged := ndKey64("d1"), ndKey64("d2"), ndKey64("d3")
 	f.node("nodes", home, "Home", "repeater", ndAalborg, "2026-01-01T00:00:00Z", false)
 	f.node("nodes", abroad, "Abroad", "repeater", ndHamburg, "2026-01-01T00:00:00Z", true)
+	// Flagged by the ingest geofilter, but in Aalborg: domestic by position.
 	f.node("nodes", flagged, "Flagged", "repeater", ndAalborg, "2026-12-14T00:00:01Z", true)
 	for _, pk := range []string{home, abroad, flagged} {
 		f.obs("2026-12-14T08:00:00Z", 0, 1, 4, pk)
 	}
 	f.run(ndNow, f.config(nil, nil, nil, 0))
 	wantRows(t, f.rows(), "2026-12-14", map[string]string{
-		"all  repeater 0": "1/0", "region 1081 repeater 0": "1/0", "area 0851 repeater 0": "1/0",
-		"all  repeater 1": "2/1", "region 1081 repeater 1": "1/1", "area 0851 repeater 1": "1/1",
+		"all  repeater 0": "2/1", "region 1081 repeater 0": "2/1", "area 0851 repeater 0": "2/1",
+		"all  repeater 1": "1/0",
 	})
+}
+
+// #1038: foreign is where the node is, the rule of the map time machine
+// (#1339, dagi.Places.Danish): a position in no Danish kommune and more
+// than 0.5 km from one. The ingest flag is set the wrong way round on
+// purpose and must not decide; it decides only for a node without a
+// position. An observer takes its node's position.
+func TestNetworkDailyForeignByPosition1038(t *testing.T) {
+	f := newNDFixture(t)
+	points := []struct {
+		name     string
+		lat, lon float64
+		foreign  bool
+	}{
+		{"Copenhagen", 55.6761, 12.5683, false},
+		{"Rønne, Bornholm", 55.1009, 14.7066, false},
+		{"Christiansø", 55.3203, 15.1870, false},
+		{"Byrum, Læsø", 57.2530, 10.9970, false},
+		{"Padborg, at the German border", 54.8260, 9.3620, false},
+		{"Øresund, 250 m off Kronborg", 56.0400, 12.6260, false},
+		{"Øresund, 1 km off Kronborg", 56.0400, 12.6320, true},
+		{"Helsingborg harbour", 56.0440, 12.6900, true},
+		{"Malmö", 55.6050, 13.0038, true},
+		{"Stockholm", 59.3000, 18.0000, true},
+		{"Oslo", 59.9139, 10.7522, true},
+		{"Harrislee, at the Danish border", 54.7980, 9.3880, true},
+		{"Flensburg", 54.7937, 9.4470, true},
+		{"Sylt", 54.9000, 8.3200, true},
+	}
+	var domestic, foreign int
+	for i, p := range points {
+		pk := ndKey64(fmt.Sprintf("e%x", i))
+		table := "nodes"
+		if i%3 == 2 {
+			table = "inactive_nodes"
+		}
+		f.node(table, pk, p.name, "repeater", [2]float64{p.lat, p.lon}, "2026-01-01T00:00:00Z", !p.foreign)
+		f.obs("2026-12-14T08:00:00Z", 0, 1, 4, pk)
+		if p.foreign {
+			foreign++
+		} else {
+			domestic++
+		}
+	}
+	// Without a position the flag decides.
+	noPosFlagged, noPosPlain := ndKey64("f1"), ndKey64("f2")
+	f.node("nodes", noPosFlagged, "NoPosFlagged", "companion", ndNoPos, "2026-01-01T00:00:00Z", true)
+	f.node("nodes", noPosPlain, "NoPosPlain", "companion", ndNoPos, "2026-01-01T00:00:00Z", false)
+	f.obs("2026-12-14T08:00:00Z", 0, 1, 4, noPosFlagged)
+	f.obs("2026-12-14T08:00:00Z", 0, 1, 4, noPosPlain)
+	// An observer whose node is in Malmö, its node flag saying domestic.
+	obsNode := ndKey64("f3")
+	f.node("nodes", obsNode, "Malmö observer", "repeater", [2]float64{55.6050, 13.0038}, "2026-01-01T00:00:00Z", false)
+	f.obs("2026-12-14T09:00:00Z", f.observer(obsNode, "Malmö observer", "2026-01-01T00:00:00Z"), 1, 4, obsNode)
+
+	f.run(ndNow, f.config(nil, nil, nil, 0))
+	got := f.rows()
+	if g, w := got["2026-12-14 all  repeater 0"], fmt.Sprintf("%d/0", domestic); g != w {
+		t.Errorf("domestic repeaters %q, want %q", g, w)
+	}
+	if g, w := got["2026-12-14 all  repeater 1"], fmt.Sprintf("%d/0", foreign+1); g != w {
+		t.Errorf("foreign repeaters %q, want %q (with the Malmö observer's node)", g, w)
+	}
+	if g := got["2026-12-14 all  companion 1"]; g != "1/0" {
+		t.Errorf("foreign companions without a position %q, want 1/0 (the flag)", g)
+	}
+	if g := got["2026-12-14 all  companion 0"]; g != "1/0" {
+		t.Errorf("domestic companions without a position %q, want 1/0 (the flag)", g)
+	}
+	if g := got["2026-12-14 all  observer 1"]; g != "1/0" {
+		t.Errorf("foreign observers %q, want 1/0 (placed by its node)", g)
+	}
+	if g := got["2026-12-14 region 1084 repeater 0"]; g != "3/0" {
+		t.Errorf("Hovedstaden (Copenhagen, Bornholm, Christiansø) %q, want 3/0", g)
+	}
+	// Each point alone, so a miss names the place.
+	nc := f.config(nil, nil, nil, 0)
+	for _, p := range points {
+		if got := nc.places.Foreign(p.lat, p.lon, true, !p.foreign); got != p.foreign {
+			t.Errorf("%s (%v, %v): foreign %v, want %v", p.name, p.lat, p.lon, got, p.foreign)
+		}
+	}
+}
+
+// Without DAGI there is no position rule, and the flag decides.
+func TestNetworkDailyForeignFlagWithoutPlaces1038(t *testing.T) {
+	f := newNDFixture(t)
+	flagged, plain := ndKey64("d1"), ndKey64("d2")
+	f.node("nodes", flagged, "Flagged", "repeater", ndAalborg, "2026-01-01T00:00:00Z", true)
+	f.node("nodes", plain, "Plain", "repeater", ndHamburg, "2026-01-01T00:00:00Z", false)
+	f.obs("2026-12-14T08:00:00Z", 0, 1, 4, flagged)
+	f.obs("2026-12-14T08:00:00Z", 0, 1, 4, plain)
+	nc := f.config(nil, nil, nil, 0)
+	nc.places = nil
+	f.run(ndNow, nc)
+	wantRows(t, f.rows(), "2026-12-14", map[string]string{"all  repeater 0": "1/0", "all  repeater 1": "1/0"})
+}
+
+// #1038 F3: a closed day without observations is scanned once per process.
+// The next hourly run skips it (KnownEmpty) and loads nothing when no other
+// day is left; the set is pruned to the window; and no pause follows an
+// empty day (the pause here is an hour: one wrong pause hits the deadline).
+func TestNetworkDailyEmptyDaysRemembered1038(t *testing.T) {
+	f := newNDFixture(t)
+	r1 := ndKey64("aa")
+	f.node("nodes", r1, "R1", "repeater", ndAalborg, "2026-12-08T12:00:00Z", false)
+	f.obs("2026-12-09T12:00:00Z", 0, 1, 4, r1) // the oldest day of the window
+	networkDailyPause = time.Hour
+	nc := f.config(nil, nil, nil, 7) // window 2026-12-09 .. 2026-12-14
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := f.s.RunNetworkDaily(ctx, ndNow, nc)
+	if err != nil {
+		t.Fatalf("first run: %v (a pause after an empty day?)", err)
+	}
+	if res.Days != 1 || res.Empty != 5 || res.KnownEmpty != 0 {
+		t.Fatalf("first run %+v, want 1 day and 5 empty", res)
+	}
+
+	res, err = f.s.RunNetworkDaily(ctx, ndNow.Add(time.Hour), nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Days != 0 || res.Empty != 0 || res.KnownEmpty != 5 {
+		t.Fatalf("hourly rerun %+v, want the 5 empty days skipped, none scanned", res)
+	}
+
+	// A week later the old empty days leave the window and the set.
+	later := ndNow.Add(7 * 24 * time.Hour)
+	if _, err := f.s.RunNetworkDaily(ctx, later, nc); err != nil {
+		t.Fatal(err)
+	}
+	oldest, _, err := f.s.networkDailyWindow(ctx, later.UnixMilli(), nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d := range f.s.networkDailyEmptyDays("") {
+		if d < ownertrend.DayKey(oldest) {
+			t.Errorf("empty day %s kept, older than the window (%s)", d, ownertrend.DayKey(oldest))
+		}
+	}
+	if n := len(f.s.networkDailyEmptyDays("")); n != 6 {
+		t.Errorf("%d empty days remembered, want the new window's 6", n)
+	}
 }
 
 // Without the DAGI places only scope all is written.

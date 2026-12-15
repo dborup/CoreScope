@@ -28,7 +28,12 @@ package main
 //     (internal/dagi, the lookup the server's DAGI filter uses). An observer
 //     is placed by its node row, as the server places observers. Unplaced
 //     identities count only in scope all;
-//   - foreign is nodes.foreign_advert (#730);
+//   - foreign is where the node is (dagi.Places.Foreign, the rule of the map
+//     time machine, #1038 M5): a position in no Danish kommune and more than
+//     dagi.DanishCoastKm (0.5 km) from one. foreign_advert (#730), the ingest
+//     flag set when an advert fell outside the geofilter, which older and
+//     in-filter foreign nodes never carry, decides only for a node without a
+//     real position, or when DAGI does not load;
 //   - hidden identities (nodeBlacklist, observerBlacklist, hiddenNamePrefixes
 //     over the node, inactive and observer names: ownertrend.Visibility, the
 //     owner snapshot's rule) are in no count, and so are roles other than
@@ -43,7 +48,10 @@ package main
 // or a day the ingestor was down for) is marked backfilled, since its
 // directory (names, roles, positions, the prefix index) is today's, not that
 // day's. A day without any observation is left unwritten: no data, rather
-// than a day of zeros.
+// than a day of zeros. The process remembers such a day
+// (Store.networkDailyEmpty) and does not scan it again on later hourly runs;
+// a restart scans it once more. The pause between days follows only a
+// written day, so a run over many empty days does not sleep through them.
 //
 // Cost (TestNetworkDailyBenchmark1038 measures it): the node directory is
 // read once per run (nodes, inactive_nodes, observers; bounded) and every
@@ -205,7 +213,7 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		if n.Role == "" || hidden(pk, n) {
 			continue
 		}
-		id := &ndIdentity{role: n.Role, foreign: n.Foreign, firstDay: n.FirstDay}
+		id := &ndIdentity{role: n.Role, foreign: nc.places.Foreign(n.Lat, n.Lon, n.HasPos, n.Foreign), firstDay: n.FirstDay}
 		id.kommune, id.region = place(n)
 		dir.nodes[pk] = id
 	}
@@ -216,7 +224,7 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		}
 		id := &ndIdentity{role: "observer", firstDay: o.first}
 		if n != nil {
-			id.foreign = n.Foreign
+			id.foreign = nc.places.Foreign(n.Lat, n.Lon, n.HasPos, n.Foreign)
 			id.kommune, id.region = place(n)
 		}
 		dir.observers[o.rowid] = id
@@ -373,6 +381,7 @@ type NetworkDailyResult struct {
 	Days       int           // days written
 	Backfilled int           // of them, marked backfilled
 	Empty      int           // days without an observation, left unwritten
+	KnownEmpty int           // days an earlier run of this process found empty, not scanned
 	Rows       int           // rows written
 	MaxHold    time.Duration // longest write transaction
 	MaxRead    time.Duration // longest hourly observation read
@@ -426,11 +435,18 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 	if err := rows.Err(); err != nil {
 		return res, err
 	}
+	empty := s.networkDailyEmptyDays(ownertrend.DayKey(oldest))
 	var todo []int64
 	for d := yesterday; d >= oldest; d -= ownertrend.DayMs {
-		if !done[ownertrend.DayKey(d)] {
-			todo = append(todo, d)
+		key := ownertrend.DayKey(d)
+		if done[key] {
+			continue
 		}
+		if _, known := empty[key]; known {
+			res.KnownEmpty++
+			continue
+		}
+		todo = append(todo, d)
 	}
 	if len(todo) == 0 {
 		return res, nil
@@ -446,14 +462,17 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 			return res, fmt.Errorf("network daily prefix index: %w", err)
 		}
 	}
-	for i, d := range todo {
-		if i > 0 {
+	wrote := false
+	for _, d := range todo {
+		if wrote {
+			// The last day held the writer: leave the connection to ingest.
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
 			case <-time.After(networkDailyPause):
 			}
 		}
+		wrote = false
 		heard, err := s.scanNetworkDay(ctx, d, idx)
 		if err != nil {
 			return res, err
@@ -461,6 +480,7 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 		res.MaxRead = max(res.MaxRead, heard.maxRead)
 		if heard.observations == 0 {
 			res.Empty++
+			s.markNetworkDailyEmpty(ownertrend.DayKey(d))
 			continue
 		}
 		counts := countNetworkDay(dir, heard, d)
@@ -469,6 +489,7 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 		if err != nil {
 			return res, fmt.Errorf("network daily write %s: %w", ownertrend.DayKey(d), err)
 		}
+		wrote = true
 		res.Days++
 		res.Rows += len(counts)
 		if backfilled {
@@ -477,6 +498,33 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 		res.MaxHold = max(res.MaxHold, hold)
 	}
 	return res, nil
+}
+
+// networkDailyEmptyDays drops the remembered empty days before oldest (a
+// day key), so the set never outgrows the window, and returns a copy of the
+// rest.
+func (s *Store) networkDailyEmptyDays(oldest string) map[string]struct{} {
+	s.networkDailyEmptyMu.Lock()
+	defer s.networkDailyEmptyMu.Unlock()
+	out := make(map[string]struct{}, len(s.networkDailyEmpty))
+	for d := range s.networkDailyEmpty {
+		if d < oldest {
+			delete(s.networkDailyEmpty, d)
+			continue
+		}
+		out[d] = struct{}{}
+	}
+	return out
+}
+
+// markNetworkDailyEmpty remembers a closed day without observations.
+func (s *Store) markNetworkDailyEmpty(day string) {
+	s.networkDailyEmptyMu.Lock()
+	defer s.networkDailyEmptyMu.Unlock()
+	if s.networkDailyEmpty == nil {
+		s.networkDailyEmpty = map[string]struct{}{}
+	}
+	s.networkDailyEmpty[day] = struct{}{}
 }
 
 // StartNetworkDaily runs the snapshot once after after is closed (the

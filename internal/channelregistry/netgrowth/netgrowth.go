@@ -63,7 +63,9 @@ type Node struct {
 	Role         string // network role (Role), "" when not counted
 	Lat, Lon     float64
 	HasPos       bool
-	Foreign      bool
+	// Foreign is the ingest flag (foreign_advert). The growth series split
+	// by position (dagi.Places.Foreign) and use it only without one.
+	Foreign bool
 	// FirstDay is the UTC midnight (ms) of the earliest first_seen of the
 	// two rows, NoDay when neither parses. A node that returns after being
 	// pruned to inactive_nodes gets a fresh nodes.first_seen; only the older

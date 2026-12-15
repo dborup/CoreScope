@@ -127,6 +127,13 @@ type Store struct {
 	// neighbor-edges builder tick (60s).
 	prefixIdx prefixIdxHolder
 
+	// networkDailyEmpty is the closed days the daily network snapshot found
+	// without any observation (#1038 F3): day key → struct{}, pruned to the
+	// run's window, so at most networkDailyMaxDays entries. Kept for the
+	// process only, so a restart looks at them once more.
+	networkDailyEmptyMu sync.Mutex
+	networkDailyEmpty   map[string]struct{}
+
 	// neighborGraph holds the in-memory NeighborGraph snapshot used
 	// by the context-aware resolver (#1560). Rebuilt on startup and
 	// once per neighbor-edges builder tick (60s).
