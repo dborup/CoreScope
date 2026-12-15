@@ -8930,6 +8930,7 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
 .owner-badge:focus-visible, .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .owner-name { color: var(--text); }
+.owner-contact { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .owner-note { color: var(--text-muted); font-size: 12px; }
 .owner-claim { color: var(--link-color, var(--accent)); display: inline-flex; align-items: center; min-height: 24px; }
 /* The compact badge is one empty span whose icon is a CSS mask (the

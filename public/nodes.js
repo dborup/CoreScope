@@ -511,12 +511,14 @@
   }
 
   // #1127: the owner badge (owner-badge.js). The header line holds the
-  // badge and the public owner name; a repeater or room with no owner gets
-  // the claim link instead, shown only once accounts are known to be on.
+  // badge, the public owner name and, apart from it, the contact (#1301);
+  // a repeater or room with no owner gets the claim link instead, shown
+  // only once accounts are known to be on.
   function renderOwnerHeader(n) {
     var ob = window.OwnerBadge;
     if (!ob) return '';
-    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') : '';
+    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') +
+      (ob.ownerContact(n) ? ' ' + ob.ownerContact(n) : '') : '';
     if (!html) {
       var claim = ob.claimLink(n);
       return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
