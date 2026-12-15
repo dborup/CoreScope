@@ -151,6 +151,10 @@ func mmBenchSummary(b *testing.B, router *mux.Router, body string) int {
 // BenchmarkMyMeshSummary200: one summary request for 200 repeaters.
 //   - warm: the intervals cache and the per-node result cache hold every
 //     node (a repeat request, nothing ingested in between);
+//   - warm-refresh: warm, but the prefix map is rebuilt before every
+//     request, with no node change (what a request pays more than 30 s after
+//     the last one; review round 2, finding 1). The rebuild's nodes read is
+//     timed with it;
 //   - warm-nocache: the intervals cache is warm, the per-node result cache
 //     empty every request: every node changed since the last request, the
 //     pass as it was before the cache;
@@ -175,6 +179,26 @@ func BenchmarkMyMeshSummary200(b *testing.B) {
 				}
 				b.StopTimer()
 				b.ReportMetric(float64(size)/1024, "resp-KiB")
+				mmBenchP50(b, took)
+			})
+			b.Run("warm-refresh", func(b *testing.B) {
+				for i := 0; i < 10; i++ {
+					mmBenchSummary(b, router, body)
+				}
+				_, _, h0, m0 := srv.store.myMeshCores.stats()
+				b.ResetTimer()
+				took := make([]time.Duration, 0, b.N)
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					mmAgePrefixMap(srv)
+					b.StartTimer()
+					start := time.Now()
+					mmBenchSummary(b, router, body)
+					took = append(took, time.Since(start))
+				}
+				b.StopTimer()
+				_, _, h1, m1 := srv.store.myMeshCores.stats()
+				b.ReportMetric(float64(h1-h0)/float64(h1-h0+m1-m0), "hit-ratio")
 				mmBenchP50(b, took)
 			})
 			b.Run("warm-nocache", func(b *testing.B) {

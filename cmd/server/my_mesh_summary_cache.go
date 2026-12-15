@@ -33,7 +33,12 @@ import (
 //     observation count and length, and its route state. An append, an
 //     eviction, a new or dropped observation and a route_mask merge all
 //     change it;
-//   - the prefix map (a new node can make a relay prefix ambiguous);
+//   - what the walk reads from the prefix map: the node's relayKeyMatcher
+//     (whether each raw prefix is unique to it, and whether it is a
+//     listener). A new node can make a prefix ambiguous. The matcher is a
+//     value, so a prefix map rebuilt with the same content (every 30 s, in
+//     getCachedNodesAndPMOK) keeps every entry; a pointer key would drop
+//     the whole cache at each rebuild (review round 2, finding 1);
 //   - the node's last-known advert;
 //   - txRewriteGen, bumped by the content-hash migration, the one writer
 //     that rewrites first_seen and observations in place.
@@ -53,7 +58,7 @@ const (
 
 // myMeshFingerprint is the cache key of one node (see above).
 type myMeshFingerprint struct {
-	pm         *prefixMap
+	m          relayKeyMatcher // never the *prefixMap pointer (see above)
 	lastAdvert string
 	rewriteGen uint64
 	own        uint64 // fold of byNode[key]
@@ -85,15 +90,15 @@ func myMeshFoldTx(h uint64, tx *StoreTx) uint64 {
 
 // myMeshFingerprintLocked reads key's fingerprint. Caller holds s.mu.
 func (s *PacketStore) myMeshFingerprintLocked(key string, pm *prefixMap, lastKnown map[string]LastKnownAdvert) myMeshFingerprint {
-	fp := myMeshFingerprint{pm: pm, lastAdvert: lastKnown[key].LastAdvert, rewriteGen: s.txRewriteGen, own: 14695981039346656037, relay: 14695981039346656037}
+	fp := myMeshFingerprint{m: newRelayKeyMatcher(key, pm), lastAdvert: lastKnown[key].LastAdvert, rewriteGen: s.txRewriteGen, own: 14695981039346656037, relay: 14695981039346656037}
 	for _, tx := range s.byNode[key] {
 		fp.ownLen++
 		if tx != nil {
 			fp.own = myMeshFoldTx(fp.own, tx)
 		}
 	}
-	if m := newRelayKeyMatcher(key, pm); m.possible() {
-		forEachRelayCandidate(s.byPathHop, s.byNode, m, func(tx *StoreTx, _ bool) {
+	if fp.m.possible() {
+		forEachRelayCandidate(s.byPathHop, s.byNode, fp.m, func(tx *StoreTx, _ bool) {
 			fp.relayLen++
 			fp.relay = myMeshFoldTx(fp.relay, tx)
 		})
