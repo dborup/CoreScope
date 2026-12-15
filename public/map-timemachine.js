@@ -322,12 +322,13 @@
     if (text != null) e.textContent = text;
     return e;
   }
-  function icon(doc, name) {
+  // glyph is one of this file's constant icon ids (x, play, pause, clock).
+  function icon(doc, glyph) {
     var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'ph-icon');
     svg.setAttribute('aria-hidden', 'true');
     var use = doc.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-' + name);
+    use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-' + glyph);
     svg.appendChild(use);
     return svg;
   }
