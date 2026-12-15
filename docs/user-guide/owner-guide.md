@@ -133,7 +133,7 @@ A node can have more than one owner, for example a club. The newest change wins.
 
 ## 4. Add a station photo
 
-Show the mast, the antenna or the view. Up to three approved photos are shown per node (the operator may set another number).
+Show the mast, the antenna or the view. Up to eight approved photos are shown per node (the operator may set another number). The first is the node's **primary photo**: the one in the map popup and on the node's share card.
 
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
@@ -160,9 +160,9 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 
 **When it goes away:**
 
-- A new upload replaces the photo still waiting for review on this node, also one a co-owner sent.
+- A new upload never replaces a photo still waiting for review. A node can have up to five waiting at once, also counting those a co-owner sent; one more is refused with "this node already has 5 photos waiting for review" until the administrator decides on one.
 - A photo that waited 7 days without a decision is removed. Upload it again.
-- A fourth approved photo replaces the oldest one.
+- A ninth approved photo replaces the oldest one, but never the primary photo. A newly approved photo goes last, so the primary photo stays the same.
 - New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
 - A browser that already loaded an approved photo may keep its copy after the photo is removed.
 
