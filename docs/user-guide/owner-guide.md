@@ -168,17 +168,18 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 
 ## 5. Where your data shows up
 
-### The Station block on the node page
+### The station card on the node page
 
-Everyone sees the approved values in the **Station** block of the node page, in the **Antenna and station (owner)** section. Signed-out visitors too.
+Everyone sees the approved values in the **Station** card of the node page, in the **Antenna and station (owner)** section. Signed-out visitors too. A row with no value is left out.
 
 ![What a visitor sees on a phone: the Station block with hardware, antenna, gain, direction, radio, power and the photo](img/owner-guide/public-station-phone.png)
 
-- **Direction** shows the degrees and the compass point, with the beam: `135° (SE) · 40° beam`.
+- **Antenna** shows the type, the gain, the direction with the beam (`135° (SE) · 40° beam`) and the height you gave, such as `18.5 m above ground`.
 - **Radio** shows the TX power, the cable loss and the EIRP: TX power − cable loss + gain.
 - **Power** shows the sources, with the battery and panel sizes.
-- Under the photos: "Confirmed by the owner" and the date. Under the block: "Given by the node owner, confirmed" and the date.
-- The antenna height is shown as this site's height, above the block.
+- The newest approved photo is a thumbnail on the card: on the right on a desktop, beside the title on a phone. A tap opens all the approved photos, each with "Confirmed by the owner" and the date.
+- Under the card: "Given by the node owner · confirmed" and the date, with the **Verified owner** badge. On a self-reported node it says "Self-reported by the owner", with the outlined badge and its caveat.
+- Visitors on a node with an owner see "Is this your node? **Sign in to manage it**" instead of the code form. On a node with no owner, or a self-reported one, the code form is behind **Claim this node**.
 
 ![The node page on a desktop: the Station block, the approved photo and its caption](img/owner-guide/public-station-desktop.png)
 

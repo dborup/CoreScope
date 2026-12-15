@@ -18,8 +18,8 @@ Besides the height, a site can let you describe the station: antenna type, gain,
 ## Steps
 
 1. Open the node's page and go to **Antenna height (owner)**. Use the link `#/nodes/<public key>?section=node-antenna` to jump there.
-2. The section shows **this site's height** for the node and where it comes from (see [Sources](#where-the-current-height-comes-from)).
-3. Choose **Set the height**, enter the antenna height above the ground in metres (0–100 m, in steps of 0.1 m, for example `18.5`), and press **Get code**.
+2. The section shows **this site's height** for the node and where it comes from (see [Sources](#where-the-current-height-comes-from)). A height the owner gave is shown in the station card instead.
+3. Press **Claim this node** to open the form. A node that already has a verified owner shows no form here: its owner signs in and manages it from their account. Then choose **Set the height**, enter the antenna height above the ground in metres (0–100 m, in steps of 0.1 m, for example `18.5`), and press **Get code**.
    - To remove a height you set before, choose **Remove my height** instead.
 4. The page shows a 6-character code, such as `7KX9QM`, and a suggested name: your current name with the code added at the end.
 5. Set the node's name to the suggested name and send an advert. Use the CLI or the app, as described below.
