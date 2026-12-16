@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meshcore-analyzer/dagi"
 	"github.com/meshcore-analyzer/dhm"
 )
 
@@ -401,13 +402,13 @@ func TestDagiAssetSizeBudget(t *testing.T) {
 
 // dagiTestMatches is every feature of the layer that holds (x, y).
 func dagiTestMatches(li *dagiLayerIndex, x, y float64) []int32 {
-	cx, cy := dagiCell(x)-li.minCX, dagiCell(y)-li.minCY
-	if cx < 0 || cy < 0 || cx >= li.nx || cy >= li.ny {
+	cx, cy := dagiCell(x)-li.MinCX, dagiCell(y)-li.MinCY
+	if cx < 0 || cy < 0 || cx >= li.NX || cy >= li.NY {
 		return nil
 	}
 	var out []int32
-	for _, i := range li.cells[cy*li.nx+cx] {
-		if li.features[i].contains(x, y) {
+	for _, i := range li.Cells[cy*li.NX+cx] {
+		if li.features[i].Contains(x, y) {
 			out = append(out, i)
 		}
 	}
@@ -416,8 +417,8 @@ func dagiTestMatches(li *dagiLayerIndex, x, y float64) []int32 {
 
 // dagiTestOnBoundary reports whether (x, y) is on an edge of f.
 func dagiTestOnBoundary(f *dagiFeature, x, y float64) bool {
-	for i := range f.segs {
-		if dagiOnSegment(&f.segs[i], x, y) {
+	for i := range f.Segs {
+		if dagi.OnSegment(&f.Segs[i], x, y) {
 			return true
 		}
 	}
@@ -434,11 +435,11 @@ func TestDagiAssetNoVertexInsideNeighbour(t *testing.T) {
 		bad := 0
 		for i := range li.features {
 			f := &li.features[i]
-			for _, s := range f.segs {
-				for _, j := range dagiTestMatches(li, s.x0, s.y0) {
-					if j != int32(i) && !dagiTestOnBoundary(&li.features[j], s.x0, s.y0) {
+			for _, s := range f.Segs {
+				for _, j := range dagiTestMatches(li, s.X0, s.Y0) {
+					if j != int32(i) && !dagiTestOnBoundary(&li.features[j], s.X0, s.Y0) {
 						if bad++; bad <= 5 {
-							t.Errorf("%s: vertex (%v, %v) of %s lies inside %s", l, s.x0, s.y0, f.area.Code, li.features[j].area.Code)
+							t.Errorf("%s: vertex (%v, %v) of %s lies inside %s", l, s.X0, s.Y0, f.area.Code, li.features[j].area.Code)
 						}
 					}
 				}
@@ -464,13 +465,13 @@ func TestDagiAssetKommuneInsideItsRegion(t *testing.T) {
 		}
 		r := &regions.features[ri]
 		out := 0
-		for _, s := range k.segs {
-			if !r.contains(s.x0, s.y0) {
+		for _, s := range k.Segs {
+			if !r.Contains(s.X0, s.Y0) {
 				out++
 			}
 		}
 		if out > 0 {
-			t.Errorf("kommune %s %s: %d of %d vertices outside region %s", k.area.Code, k.area.Name, out, len(k.segs), k.region)
+			t.Errorf("kommune %s %s: %d of %d vertices outside region %s", k.area.Code, k.area.Name, out, len(k.Segs), k.region)
 		}
 	}
 }

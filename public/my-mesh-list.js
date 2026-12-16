@@ -36,6 +36,7 @@
   var SEVERITY_LABEL = { high: 'high', medium: 'medium', low: 'low' };
   var SEVERITY_ICON = { high: 'ph-x-circle', medium: 'ph-warning', low: 'ph-info' };
   var DETAIL_ID = 'mm-row-detail';
+  var NO_SUMMARY = Object.freeze({});
 
   /** order(entries, attention, sort, deps) -> a new array in row order. */
   function order(entries, att, sort, deps) {
@@ -72,6 +73,16 @@
     var P = deps.parts, T = deps.trends;
     var el = P.el, icon = P.icon;
     var rows = new Map(); // key -> { tr, sig }
+    // PR #1336 re-review finding 3: stableSig is a JSON.stringify of the
+    // whole summary entry. A sort or a re-render with the same answer gets
+    // the same entry objects, so it is computed once per entry: a new answer
+    // is new objects, and a WeakMap lets the old ones go.
+    var stableOf = new WeakMap();
+    function stableSigOf(s) {
+      var v = stableOf.get(s);
+      if (v === undefined) { v = P.stableSig(s); stableOf.set(s, v); }
+      return v;
+    }
     var sort = deps.viewState.parse({ sort: opts.sort }).sort;
     var expanded = opts.node || '';
     var last = null;
@@ -220,9 +231,9 @@
       var focused = doc.activeElement;
       var keep = new Set(), want = [];
       ordered.forEach(function (e) {
-        var s = sOf.get(e.key) || {};
+        var s = sOf.get(e.key) || NO_SUMMARY;
         var obs = obsOf.get(e.key);
-        var sig = rowSig(e, P.stableSig(s), worst[e.key], counts[e.key], obs, e.statusAt ? deps.timeAgo(e.statusAt) : '');
+        var sig = rowSig(e, stableSigOf(s), worst[e.key], counts[e.key], obs, e.statusAt ? deps.timeAgo(e.statusAt) : '');
         var have = rows.get(e.key);
         var tr = have && have.sig === sig ? have.tr : null;
         var refocus = false;

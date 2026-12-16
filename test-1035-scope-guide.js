@@ -86,7 +86,7 @@ const gen = (...args) => spawnSync(process.execPath, [GEN, ...args], { cwd: ROOT
 
   await test('table header pins meshguide 9a5d7f5, the DAGI asset and the scope universe', () => {
     assert.strictEqual(table.upstream.commit, '9a5d7f5fd210d863067f87581e75eaf562327d71');
-    assert.strictEqual(table.dagi.sha256, sha256(path.join(ROOT, 'cmd/server/dagi/dagi-postnummer.json')));
+    assert.strictEqual(table.dagi.sha256, sha256(path.join(ROOT, 'internal/dagi/dagi/dagi-postnummer.json')));
     assert.deepStrictEqual(table.fixed, ['eu', 'europe', 'dk']);
     assert.strictEqual(table.default, 'dk');
     assert.strictEqual(table.universe.length, 428);

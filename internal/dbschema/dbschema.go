@@ -183,6 +183,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := EnsureOwnerSnapshots(rw); err != nil {
 		return fmt.Errorf("ensure owner_daily_snapshots: %w", err)
 	}
+	if err := EnsureNetworkDaily(rw); err != nil {
+		return fmt.Errorf("ensure network_daily: %w", err)
+	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
 	}
@@ -2077,6 +2080,48 @@ func EnsureOwnerSnapshots(rw *sql.DB) error {
 		day TEXT PRIMARY KEY CHECK(length(day) = 10),
 		taken_at INTEGER NOT NULL,
 		` + strings.Join(cols, ",\n\t\t") + `
+	) WITHOUT ROWID`)
+	return err
+}
+
+// EnsureNetworkDaily creates the daily network snapshot (#1038 M1), written
+// by the ingestor only and kept for good (no retention: it is the archive
+// of the network's size).
+//
+// The roles and scope kinds are internal/channelregistry/netgrowth's
+// (Roles, Scope*); the CHECKs below list the same values.
+//
+//   - network_daily: one row per UTC day (YYYY-MM-DD), scope, role and
+//     is_foreign (the nodes' foreign_advert flag; FOREIGN is an SQLite
+//     keyword, so the plan's "foreign" column is is_foreign), with active
+//     (identities heard that day) and new_heard (identities first heard that
+//     day, over nodes and inactive_nodes). A row exists only where a count is
+//     above zero; the server reads a missing role as zero for a day that
+//     network_daily_days lists. The key starts with day, so the ingestor's
+//     per-day rewrite is a range delete; idx_network_daily_scope serves the
+//     server's reads by scope and day range.
+//   - network_daily_days: one row per day that was snapshotted, with when
+//     (taken_at, unix ms) and whether the day was rebuilt later from the
+//     retained packets (backfilled) rather than taken right after it closed.
+//
+// Both are WITHOUT ROWID and small: a few hundred network_daily rows a day
+// (at most about 1,100: 5 roles x 2 x (1 + 5 regions + 99 kommuner)).
+func EnsureNetworkDaily(rw *sql.DB) error {
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS network_daily (
+		day TEXT NOT NULL CHECK(length(day) = 10),
+		scope_kind TEXT NOT NULL CHECK(scope_kind IN ('all', 'region', 'area')),
+		scope_id TEXT NOT NULL,
+		role TEXT NOT NULL CHECK(role IN ('repeater', 'companion', 'room', 'sensor', 'observer')),
+		is_foreign INTEGER NOT NULL CHECK(is_foreign IN (0, 1)),
+		active INTEGER NOT NULL DEFAULT 0 CHECK(active >= 0),
+		new_heard INTEGER NOT NULL DEFAULT 0 CHECK(new_heard >= 0),
+		PRIMARY KEY (day, scope_kind, scope_id, role, is_foreign)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS idx_network_daily_scope ON network_daily(scope_kind, scope_id, day);
+	CREATE TABLE IF NOT EXISTS network_daily_days (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		backfilled INTEGER NOT NULL DEFAULT 0 CHECK(backfilled IN (0, 1))
 	) WITHOUT ROWID`)
 	return err
 }

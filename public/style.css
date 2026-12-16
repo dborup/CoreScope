@@ -7330,6 +7330,136 @@ body.embed .warmup-pills { display: none !important; }
   #mapSidePane ~ .map-reach-toggle,
   #mapSidePane.expanded ~ .map-reach-toggle { right: 10px; }
 }
+/* === #1038 M5: map time machine (public/map-timemachine.js) ============
+ * While it is open (#map-wrap.tm-active) the map's own markers, their
+ * labels, the heat map and (clustering off) the offset lines and
+ * true-position dots of displaced markers are hidden; the time machine
+ * draws on its own canvas pane. Its button is a Leaflet control placed
+ * beside the zoom buttons, not under them: a taller left column would
+ * leave a tall popup no room on a short phone (#839 finding 2,
+ * MapChromeFit). The panel sits bottom left above the map credit, below
+ * the Map Controls panel (z-index 1000), so it never covers a map
+ * control. Touch targets are 44px; a mouse gets smaller ones. */
+#map-wrap.tm-active .leaflet-marker-pane,
+#map-wrap.tm-active .leaflet-shadow-pane,
+#map-wrap.tm-active .leaflet-tooltip-pane,
+#map-wrap.tm-active .leaflet-heatmap-layer,
+#map-wrap.tm-active .mc-offset-indicator { visibility: hidden; }
+.leaflet-bar.tm-toggle-bar { border: 1px solid var(--border); box-shadow: 0 2px 6px var(--shadow); }
+/* Hidden while the Path profile picks or is open (one map tool at a time,
+ * map.js initTimeMachine): it would widen the strip the profile keeps a
+ * fitted path clear of (#839 §2, §3). */
+#map-wrap:has(.leaflet-container.tp-picking) .tm-toggle-bar,
+#map-wrap:has(.tp-panel.is-open) .tm-toggle-bar { display: none; }
+/* Beside the 48px zoom bar (its border and the 10px control margins). */
+.leaflet-top.leaflet-left .leaflet-control.tm-toggle-bar { position: absolute; top: 0; left: 52px; }
+.tm-toggle {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+.tm-toggle:hover { background: var(--row-hover); }
+.tm-toggle:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-toggle.active { background: var(--selected-bg); color: var(--accent, var(--link-color)); }
+.tm-panel {
+  position: absolute;
+  left: 10px;
+  bottom: calc(6px + var(--map-credit-height, 16px));
+  z-index: 999;
+  width: 390px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 140px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 4px 10px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.tm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tm-title { margin: 0; font-size: var(--fs-md, 1rem); }
+.tm-close, .tm-play {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+.tm-play { border-color: var(--border); border-radius: 999px; background: var(--card-bg); }
+.tm-play[aria-pressed="true"] { background: var(--selected-bg); }
+.tm-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+.tm-date { font-weight: 600; }
+.tm-counter { color: var(--text-muted); }
+.tm-slider { display: block; width: 100%; min-height: 32px; margin: 2px 0; accent-color: var(--accent, var(--link-color)); }
+.tm-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.tm-speed { display: flex; }
+.tm-speed-btn {
+  min-height: 44px;
+  min-width: 48px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tm-speed-btn + .tm-speed-btn { border-left: 0; }
+.tm-speed-btn:first-child { border-radius: 6px 0 0 6px; }
+.tm-speed-btn:last-child { border-radius: 0 6px 6px 0; }
+.tm-speed-btn.active { background: var(--selected-bg); font-weight: 600; }
+.tm-foreign { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
+.tm-foreign input { width: 20px; height: 20px; margin: 0; }
+.tm-close:focus-visible, .tm-play:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-status { margin: 4px 0 0; }
+.tm-status[hidden] { display: none; }
+.tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
+/* The legend: two compact rows under the counter (roles; new and fading).
+ * On a phone its button sits in the header row, so it costs no height
+ * until opened. */
+.tm-legend { margin: 2px 0 0; font-size: 0.85em; }
+.tm-legend[hidden] { display: none; }
+.tm-legend-row { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0; padding: 0; list-style: none; }
+.tm-legend-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.tm-legend-swatch { width: 14px; height: 14px; flex: none; }
+.tm-legend-btn {
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tm-legend-btn[hidden] { display: none; }
+.tm-legend-btn[aria-expanded="true"] { background: var(--selected-bg); }
+.tm-legend-btn:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+@media (pointer: fine) {
+  .tm-close, .tm-play { min-width: 32px; min-height: 32px; }
+  .tm-speed-btn, .tm-foreign, .tm-legend-btn { min-height: 32px; }
+}
+.tm-popup-body { display: grid; gap: 2px; }
+.tm-popup-role { color: var(--text-muted); text-transform: capitalize; }
+
 .leaflet-container.reach-picking { cursor: crosshair; }
 .reach-layer { image-rendering: auto; }
 .reach-centre-dot { fill: var(--reach-centre); stroke: var(--card-bg); }
