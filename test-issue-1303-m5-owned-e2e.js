@@ -16,12 +16,16 @@
  *      summary request, no /health and no per-node request; 44 px chips; no
  *      sideways scroll; a markup-laden name kept as text; axe on the new
  *      parts. Then a tap on the Battery chip lands on the node page with
- *      the details on "Set" and the Wh field focused, field= dropped.
+ *      the details on "Set" and the Wh field focused, field= dropped; then
+ *      the Height chip. Each field (and its label) is still in view after
+ *      the #1106 ?section= hold has run (review PR#1347 S1, N5).
  *   2. The Photo chip lands on the owner's photo upload; the Height chip on
  *      the height field.
- *   3. Warm SPA visits (review PR#1347 B1): chip, Home nav link, chip;
- *      each field focused; and a node page re-render (theme-refresh) while
- *      the change log is held still ends on the focused photo upload.
+ *   3. Warm SPA visits (review PR#1347 B1, N6): chip, Home nav link, chip;
+ *      each field focused. On each Photo visit the change log is held
+ *      while the node page re-renders (theme-refresh) under the drawn owner
+ *      form, so the focus always follows the form's new section. The same
+ *      on a cold link.
  *   4. 360x640 (review PR#1347 N1): "Club room" whole beside its badge.
  *   5. Signed out: no sections, no badge and no meter.
  *
@@ -122,7 +126,7 @@ async function newCtx(browser, o) {
     if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
     if (p === '/api/nodes/' + REAL + '/station') return json(r, STATION);
     if (p === '/api/account/nodes/' + REAL + '/history') {
-      if (o.historyGate) await o.historyGate;
+      if (o.gate && o.gate.held) await o.gate.held;
       return json(r, { pubkey: REAL, entries: [] });
     }
     return r.continue();
@@ -166,6 +170,53 @@ async function tapChip(page, field, touch) {
   await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, REAL, { timeout: 15000 });
   await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement && document.activeElement !== document.body,
     null, { timeout: 15000 });
+}
+
+// Review PR#1347 S1/N5: the #1106 ?section= hold aligns from 300 ms after
+// the node page renders, then every 250 ms for 10 s. Wait past its first
+// runs and until #nodeFullBody stands still, then the field and its label
+// must be inside the scroll box and the viewport, and on top at their
+// centre (not under the bottom nav).
+async function inViewAfterHold(page, sel) {
+  await page.waitForTimeout(1500);
+  await page.waitForFunction(() => new Promise((res) => {
+    const b = document.getElementById('nodeFullBody'), t0 = b ? b.scrollTop : 0;
+    setTimeout(() => res(!b || b.scrollTop === t0), 600);
+  }), null, { timeout: 8000 });
+  const m = await page.evaluate((s) => {
+    const f = document.querySelector(s);
+    const b = document.getElementById('nodeFullBody');
+    const br = b ? b.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    const top = Math.max(0, br.top), bottom = Math.min(innerHeight, br.bottom);
+    return [f, f && f.labels && f.labels[0]].filter(Boolean).map((e) => {
+      const r = e.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + Math.min(8, r.width / 2), r.top + r.height / 2);
+      return { what: e.tagName + (e.id ? '#' + e.id : ''), top: Math.round(r.top), bottom: Math.round(r.bottom),
+        inside: r.top >= top - 1 && r.bottom <= bottom + 1, onTop: !!hit && (hit === e || e.contains(hit) || hit.contains(e)) };
+    });
+  }, sel);
+  assert(m.length, sel + ' missing');
+  for (const x of m) assert(x.inside && x.onTop, x.what + ' not in view after the #1106 hold: ' + JSON.stringify(x));
+}
+// Review PR#1347 B1/N6: holds the change log (field=photo's ready waits for
+// it; /station would hold the whole owner section, #1306), re-renders the
+// node page (theme-refresh) under the drawn owner form, then lets it go.
+// The photo focus then always runs after adopt() moved the form into a new
+// section, so a focus that keeps the section first drawn never lands.
+async function rerenderUnderHeldForm(page, gate, go) {
+  let release;
+  gate.held = new Promise((res) => { release = res; });
+  try {
+    await go();
+    await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, REAL, { timeout: 15000 });
+    await page.waitForSelector('#node-antenna #acHeight', { state: 'attached', timeout: 15000 });
+    await page.evaluate(() => { document.getElementById('node-antenna').__e2eFirst = 1; });
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+    await page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__e2eFirst && s.querySelector('#acHeight'); },
+      null, { timeout: 15000 });
+  } finally { gate.held = null; release(); }
+  await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement &&
+    document.activeElement.getAttribute('data-testid') === 'ac-owner-photo-open', null, { timeout: 8000 });
 }
 
 async function main() {
@@ -219,9 +270,14 @@ async function main() {
           eq(await page.locator('input[name="acDetailsMode"][value="set"]').isChecked(), true, 'details on Set');
           eq(await page.locator('[data-testid="ac-power-battery"]').isChecked(), true, 'battery pre-filled from /station');
           assert(/[?&]section=node-antenna/.test(await page.evaluate(() => location.hash)), 'section kept');
-          const box = await page.locator('#acBatteryWh').boundingBox();
-          assert(box && box.y >= 0 && box.y + box.height <= vp.viewport.height, 'the field is in view: ' + JSON.stringify(box));
+          await inViewAfterHold(page, '#acBatteryWh');
+          eq(await page.evaluate(() => document.activeElement.id), 'acBatteryWh', 'still focused after the hold');
           if (shots) await page.screenshot({ path: shots + '/m5-field-' + vp.name + '-' + theme + '.png', fullPage: false });
+          // The Height chip, from a fresh Home: a new arrival, a new hold.
+          await openHome(page, true);
+          await tapChip(page, 'height', vp.touch);
+          eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'height focused');
+          await inViewAfterHold(page, '#acHeight');
           eq(errors, [], 'page errors');
           await ctx.close();
         });
@@ -248,18 +304,21 @@ async function main() {
     // section is drawn (adopt(), #868 N9), so the focus must follow the
     // section that is in the page, not the one first drawn. Every pair the
     // review saw fail is here.
-    await step('1280x800 warm SPA visits: chip, Home nav link, chip — each field focused', async () => {
-      const { ctx } = await newCtx(browser, { account: true });
+    await step('1280x800 warm SPA visits: chip, Home nav link, chip — each field focused, Photo across a re-render', async () => {
+      const gate = { held: null };
+      const { ctx } = await newCtx(browser, { account: true, gate });
       const { page, errors } = await newPage(ctx);
       await openHome(page, true);
       const want = { height: ['id', 'acHeight'], photo: ['data-testid', 'ac-owner-photo-open'], battery: ['id', 'acBatteryWh'] };
-      const seq = ['height', 'photo', 'height', 'battery', 'battery'];
+      const seq = ['height', 'photo', 'height', 'photo', 'battery', 'battery'];
       for (let i = 0; i < seq.length; i++) {
         if (i) {
           await page.click('.nav-link[data-route="home"]');
           await page.waitForSelector('[data-testid="my-nodes-section"][data-section="watched"]', { timeout: 15000 });
         }
-        await tapChip(page, seq[i], false);
+        const chip = page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="' + seq[i] + '"]');
+        if (seq[i] === 'photo') await rerenderUnderHeldForm(page, gate, () => chip.click());
+        else await tapChip(page, seq[i], false);
         eq(await page.evaluate((a) => document.activeElement.getAttribute(a), want[seq[i]][0]), want[seq[i]][1], 'visit ' + (i + 1) + ' (' + seq[i] + ') focused');
       }
       eq(errors, [], 'page errors');
@@ -272,20 +331,10 @@ async function main() {
     // always runs after adopt() moved the form to a new section. (Not
     // /station: since #1306 the whole owner section waits for it.)
     await step('1280x800: field= still focuses when the node page re-renders before the photo block is drawn', async () => {
-      let release;
-      const historyGate = new Promise((res) => { release = res; });
-      const { ctx } = await newCtx(browser, { account: true, historyGate });
+      const gate = { held: null };
+      const { ctx } = await newCtx(browser, { account: true, gate });
       const { page, errors } = await newPage(ctx);
-      try {
-        await page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=photo', { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('#node-antenna #acHeight', { state: 'attached', timeout: 15000 });
-        await page.evaluate(() => { document.getElementById('node-antenna').__e2eFirst = 1; });
-        await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
-        await page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__e2eFirst && s.querySelector('#acHeight'); },
-          null, { timeout: 15000 });
-      } finally { release(); }
-      await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement &&
-        document.activeElement.getAttribute('data-testid') === 'ac-owner-photo-open', null, { timeout: 8000 });
+      await rerenderUnderHeldForm(page, gate, () => page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=photo', { waitUntil: 'domcontentloaded' }));
       eq(errors, [], 'page errors');
       await ctx.close();
     });
