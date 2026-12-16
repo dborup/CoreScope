@@ -2559,6 +2559,8 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 	}
 }
 
+const defaultPacketQueryLimit = 50
+
 // QueryPackets returns filtered, paginated packets from memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
@@ -2591,7 +2593,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	if q.Limit <= 0 {
-		q.Limit = 50
+		q.Limit = defaultPacketQueryLimit
 	}
 	if q.Order == "" {
 		q.Order = "DESC"
@@ -2670,7 +2672,7 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 
 	if q.Limit <= 0 {
-		q.Limit = 50
+		q.Limit = defaultPacketQueryLimit
 	}
 
 	// Cache key covers all filter dimensions. Empty key = no filters.
@@ -2756,14 +2758,14 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 // (#470). The SQL runs after it is released, as one batched read per page
 // (fetchResolvedPathsForObsIDs) rather than one per row.
 func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	offset = max(offset, 0)
 	var res *PacketResult
 	var ids []int
 	s.withRLock(func() {
-		res = groupedTxsToPage(txs, total, offset, limit)
+		var start int
+		res, start = groupedTxsToPage(txs, total, offset, limit)
 		ids = make([]int, len(res.Packets))
 		for i := range ids {
-			ids[i] = headerObservationID(txs[offset+i])
+			ids[i] = headerObservationID(txs[start+i])
 		}
 	})
 	if len(ids) == 0 {
@@ -2804,15 +2806,16 @@ func pagePacketResult(r *PacketResult, offset, limit int) *PacketResult {
 func packetPageBounds(total, offset, limit int) (int, int) {
 	offset = min(max(offset, 0), total)
 	if limit <= 0 {
-		limit = 50
+		limit = defaultPacketQueryLimit
 	}
 	return offset, offset + min(limit, total-offset)
 }
 
 // groupedTxsToPage builds map representations only for the requested page of sorted StoreTx pointers.
 // This avoids allocating maps for all 30K+ transmissions when only 50 are needed.
+// It returns the clamped start so observation IDs use the very same page bounds.
 // Caller holds s.mu (it reads the transmissions' observations and header fields, #470).
-func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) *PacketResult {
+func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, int) {
 	offset, end := packetPageBounds(len(txs), offset, limit)
 	page := txs[offset:end]
 
@@ -2847,7 +2850,7 @@ func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) *PacketResult {
 		packets[i] = m
 	}
 
-	return &PacketResult{Packets: packets, Total: total}
+	return &PacketResult{Packets: packets, Total: total}, offset
 }
 
 // storeTxDistinctIatas (#1189 R2) returns a sorted, deduped list of observer
@@ -3421,7 +3424,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: 0}
 	}
 	if limit <= 0 {
-		limit = 50
+		limit = defaultPacketQueryLimit
 	}
 
 	resolved := make([]string, len(pubkeys))

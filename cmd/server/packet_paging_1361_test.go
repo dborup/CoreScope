@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -21,7 +22,11 @@ func TestPacketPagingBounds1361(t *testing.T) {
 				}()
 				var got *PacketResult
 				if grouped {
-					got = groupedTxsToPage([]*StoreTx{{}, {}, {}}, 3, tc.offset, tc.limit)
+					var start int
+					got, start = groupedTxsToPage([]*StoreTx{{}, {}, {}}, 3, tc.offset, tc.limit)
+					if wantStart := min(max(tc.offset, 0), 3); start != wantStart {
+						t.Errorf("offset=%d: clamped start=%d, want %d", tc.offset, start, wantStart)
+					}
 				} else {
 					got = pagePacketResult(&PacketResult{Total: 3, Packets: make([]map[string]interface{}, 3)}, tc.offset, tc.limit)
 				}
@@ -31,6 +36,107 @@ func TestPacketPagingBounds1361(t *testing.T) {
 			}()
 		}
 	}
+}
+
+func TestPacketPagingDefaultLimit1361(t *testing.T) {
+	txs := make([]*StoreTx, 60)
+	for i := range txs {
+		txs[i] = &StoreTx{}
+	}
+	for _, limit := range []int{0, -1} {
+		grouped, _ := groupedTxsToPage(txs, 60, 0, limit)
+		ordinary := pagePacketResult(&PacketResult{Total: 60, Packets: make([]map[string]interface{}, 60)}, 0, limit)
+		for _, result := range []*PacketResult{grouped, ordinary} {
+			if result.Total != 60 || len(result.Packets) != 50 {
+				t.Errorf("limit=%d: total=%d rows=%d, want total=60 rows=50", limit, result.Total, len(result.Packets))
+			}
+		}
+	}
+}
+
+func TestGroupedPagingResolvedPathAlignment1361(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	seedGroupedRP165(t, db)
+	// Give both rows distinct resolved paths, so an offset/observation-ID
+	// mismatch cannot pass simply because one row omits resolved_path.
+	if _, err := db.conn.Exec(`UPDATE observations SET resolved_path = ? WHERE transmission_id = 2`, `["`+rp165B+`"]`); err != nil {
+		t.Fatal(err)
+	}
+	s := NewPacketStore(db, nil)
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	txs := []*StoreTx{s.byHash["165a000000000001"], s.byHash["165b000000000002"]}
+	for _, tc := range []struct {
+		name   string
+		offset int
+		want   int
+	}{
+		{"first", 0, 0}, {"nonzero", 1, 1}, {"negative", -1, 0},
+		{"min-int", math.MinInt, 0}, {"at-end", 2, -1}, {"past-end", math.MaxInt, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := s.groupedPageWithRP(txs, 2, tc.offset, 1)
+			if page.Total != 2 {
+				t.Fatalf("total = %d, want 2", page.Total)
+			}
+			if tc.want < 0 {
+				if len(page.Packets) != 0 {
+					t.Fatalf("past-end page = %#v, want empty", page.Packets)
+				}
+				return
+			}
+			if len(page.Packets) != 1 {
+				t.Fatalf("page rows = %d, want 1", len(page.Packets))
+			}
+			row := page.Packets[0]
+			wantTx := txs[tc.want]
+			if row["hash"] != wantTx.Hash || row["observer_id"] != wantTx.ObserverID || row["path_json"] != wantTx.PathJSON {
+				t.Fatalf("wrong header at offset %d: %#v", tc.offset, row)
+			}
+			got, err := json.Marshal(row["resolved_path"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `["` + rp165A + `",null]`
+			if tc.want == 1 {
+				want = `["` + rp165B + `"]`
+			}
+			if string(got) != want {
+				t.Fatalf("header %s resolved_path = %s, want %s", wantTx.Hash, got, want)
+			}
+		})
+	}
+}
+
+func TestPacketPagingOpenAPI1361(t *testing.T) {
+	_, router := setupTestServer(t)
+	r := httptest.NewRecorder()
+	router.ServeHTTP(r, httptest.NewRequest("GET", "/api/spec", nil))
+	if r.Code != 200 {
+		t.Fatalf("spec status = %d: %s", r.Code, r.Body.String())
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct{ Name, Description string }
+		}
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range spec.Paths["/api/packets"]["get"].Parameters {
+		if p.Name != "offset" {
+			continue
+		}
+		for _, contract := range []string{"Negative or unparseable", "0", "Past the end", "empty page"} {
+			if !strings.Contains(p.Description, contract) {
+				t.Errorf("offset description %q missing %q", p.Description, contract)
+			}
+		}
+		return
+	}
+	t.Fatal("packets offset parameter missing")
 }
 
 func TestGroupedPagingUnlocksOnPanic1361(t *testing.T) {

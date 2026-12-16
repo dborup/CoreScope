@@ -290,7 +290,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/packets": {Summary: "List packets", Description: "Returns decoded packets with filtering, sorting, and pagination.", Tag: "packets",
 			QueryParams: append([]paramMeta{
 				{Name: "limit", Description: "Max packets to return", Type: "integer"},
-				{Name: "offset", Description: "Pagination offset", Type: "integer"},
+				{Name: "offset", Description: "Rows to skip (default 0). Negative or unparseable values use 0. Past the end: an empty page.", Type: "integer"},
 				{Name: "sort", Description: "Sort field", Type: "string"},
 				{Name: "order", Description: "Sort order (asc/desc)", Type: "string"},
 				{Name: "type", Description: "Filter by packet type", Type: "string"},
