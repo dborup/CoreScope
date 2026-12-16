@@ -39,7 +39,8 @@
  *      own events (zoomend, isLoading(), the held decodes settling), not
  *      on wall-clock sleeps: Leaflet drops a setZoom made while a zoom
  *      animation runs, so timed zooms left the map at the wrong zoom on a
- *      loaded runner (#1355);
+ *      loaded runner (#1355). A forced step calls those waits inside a
+ *      zoom animation: they hold only after that zoom's zoomend (#1356);
  *   6. a DHM placeholder (1x1) is a loaded tile retried once by the shared
  *      #728 N3 retry, then painted: two requests per tile (#1141 F4, F5);
  *   7. 375x560 touch, flag on, cold start: one tap on the toggle draws
@@ -412,29 +413,65 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
       });
 
-      // An animated zoom, as a pinch or the +/- buttons make. (Without
-      // animation Leaflet fires viewprereset and unloads every tile.)
-      // Resolves on the zoom's zoomend. Leaflet ignores a setZoom made
-      // while a zoom animation runs (Map._tryAnimatedZoom), so a zoom must
-      // never be fired on a timer: on a loaded runner it lands inside the
-      // previous animation and the map stays where it was (#1355). A
-      // dropped zoom fails here instead of in a later step.
-      const zoomTo = (z) => page.evaluate((z) => new Promise((res, rej) => {
-        const m = window.__mc_map;
-        if (m.getZoom() === z) { res(); return; }
-        if (m._animatingZoom) { rej(new Error('z' + z + ' asked for while a zoom animation runs')); return; }
-        const t = setTimeout(() => rej(new Error('no zoomend for z' + z + ' (still z' + m.getZoom() + ')')), 15000);
-        m.once('zoomend', () => {
-          clearTimeout(t);
-          if (m.getZoom() === z) res(); else rej(new Error('zoomend at z' + m.getZoom() + ', not z' + z));
+      // Two page-side helpers, installed once on the page so that a step
+      // can also call them inside a zoom animation (see the forced step).
+      //
+      // __mcZoomTo(z): an animated zoom, as a pinch or the +/- buttons make.
+      // (Without animation Leaflet fires viewprereset and unloads every
+      // tile.) Resolves on the zoom's zoomend. Leaflet ignores a setZoom
+      // made while a zoom animation runs (Map._tryAnimatedZoom), so a zoom
+      // must never be fired on a timer: on a loaded runner it lands inside
+      // the previous animation and the map stays where it was (#1355). A
+      // dropped zoom fails here instead of in a later step. The animation
+      // check comes first: Leaflet sets the map's zoom to the target when
+      // the animation starts, so getZoom() === z alone does not mean the
+      // zoom to z has ended (#1356 N2).
+      //
+      // __mcSettled(z): the settled condition every step below waits on.
+      // The map is at z and not animating, and the layer has no loading
+      // round open. Without the animation check it holds in the middle of
+      // a zoom to z, once the round of the tiles that zoom left has ended:
+      // the new tiles are asked for only at zoomend, so the cache was read
+      // while a new round opened ("churn N: 6 cached for 51 live tiles",
+      // #1356 N3).
+      const ensureHelpers = () => page.evaluate(() => {
+        if (window.__mcZoomTo) return;
+        const layer = () => window.__mcLayer || window.__mc_map._mcElevationLayer;
+        window.__mcSettled = (z) => {
+          const m = window.__mc_map;
+          return m.getZoom() === z && !m._animatingZoom && !layer().isLoading();
+        };
+        window.__mcZoomTo = (z) => new Promise((res, rej) => {
+          const m = window.__mc_map;
+          const awaitEnd = () => {
+            const t = setTimeout(() => rej(new Error('no zoomend for z' + z + ' (still z' + m.getZoom() + ')')), 15000);
+            m.once('zoomend', () => {
+              clearTimeout(t);
+              if (m.getZoom() === z) res(); else rej(new Error('zoomend at z' + m.getZoom() + ', not z' + z));
+            });
+          };
+          if (m._animatingZoom) {
+            // The running zoom is this one: wait for its end, not resolve
+            // now. Another target would be dropped by Leaflet.
+            if (m._animateToZoom === z) { awaitEnd(); return; }
+            rej(new Error('z' + z + ' asked for while a zoom animation to z' + m._animateToZoom + ' runs'));
+            return;
+          }
+          if (m.getZoom() === z) { res(); return; }
+          awaitEnd();
+          m.setZoom(z, { animate: true });
         });
-        m.setZoom(z, { animate: true });
-      }), z);
-      // Waits until the layer has no loading round open.
-      const layerIdle = (timeout) => page.waitForFunction(() => {
-        const l = window.__mcLayer || window.__mc_map._mcElevationLayer;
-        return !l.isLoading();
-      }, null, { timeout: timeout || 20000 }).then(() => true, () => false);
+      });
+      const zoomTo = async (z) => {
+        await ensureHelpers();
+        await page.evaluate((z) => window.__mcZoomTo(z), z);
+      };
+      // Waits until __mcSettled(z) (by default z13, where every step below
+      // starts and ends).
+      const settledAt = async (z, timeout) => {
+        await ensureHelpers();
+        return page.waitForFunction((z) => window.__mcSettled(z), z, { timeout: timeout || 20000 }).then(() => true, () => false);
+      };
       // Holds every decode of the layer until releaseDecodes(); counts the
       // released ones that have settled (resolved or rejected).
       const holdDecodes = () => page.evaluate(() => {
@@ -466,7 +503,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         const settled = await page.waitForFunction(() => window.__mcDecodesSettled === window.__mcDecodesReleased,
           null, { timeout: 20000 }).then(() => true, () => false);
         assert(settled, 'held decodes never settled: ' + JSON.stringify(await page.evaluate(() => [window.__mcDecodesSettled, window.__mcDecodesReleased])));
-        assert(await layerIdle(), 'still loading after the held decodes settled');
+        assert(await settledAt(13), 'not settled at z13 after the held decodes settled');
       }
       // Zooms to 12 while z12 is loading (heldCount(): how many z12 loads
       // the test holds), then back to 13: TileLayer._abortLoading drops the
@@ -505,7 +542,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           assert(a.gone === n, `${a.gone}/${n} aborted tiles marked gone`);
           assert(a.fetches >= n && a.aborted === a.fetches, `${a.aborted}/${a.fetches} fetches aborted`);
         } finally { rec.hold = null; rec.release(); }
-        assert(await layerIdle(), 'still loading after the held fetches were released');
+        assert(await settledAt(13), 'not settled at z13 after the held fetches were released');
         const s = await liveAndCached();
         assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
@@ -522,6 +559,45 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
         assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
+      });
+
+      // #1356 N2 and N3, forced: the helpers called inside a zoom
+      // animation, in the window the old churn wait passed in. z12 loads
+      // (its tiles held), then an animated zoom back to z13 leaves z12:
+      // its tiles are aborted and their round ends as the animation starts,
+      // while Leaflet has already set the map's zoom to 13
+      // (Map._animateZoom). A microtask after `zoomanim` is in that window.
+      await step('helpers inside an animated zoom: not settled, and zoomTo to the same zoom waits for its zoomend (#1356 N2, N3)', async () => {
+        assert(await settledAt(13), 'not settled at z13 before the step');
+        rec.hold = (u) => bboxZoom(u) === 12;
+        let r;
+        try {
+          await zoomTo(12);
+          assert(await page.evaluate(() => window.__mc_map._mcElevationLayer.isLoading()), 'z12 is not loading when it is left');
+          r = await page.evaluate(() => new Promise((res) => {
+            const m = window.__mc_map, l = m._mcElevationLayer;
+            let ends = 0;
+            const onEnd = () => { ends++; };
+            const done = (x) => { m.off('zoomend', onEnd); res(x); };
+            m.on('zoomend', onEnd);
+            m.once('zoomanim', () => queueMicrotask(() => {
+              const mid = { animating: !!m._animatingZoom, zoom: m.getZoom(), loading: l.isLoading(), settled: window.__mcSettled(13), ends };
+              const other = window.__mcZoomTo(12).then(() => 'resolved', e => e.message);
+              window.__mcZoomTo(13).then(
+                () => { const at = { endsAtResolve: ends, animatingAtResolve: !!m._animatingZoom }; other.then(o => done(Object.assign({ mid, other: o }, at))); },
+                e => done({ mid, error: e.message }));
+            }));
+            m.setZoom(13, { animate: true });
+          }));
+        } finally { rec.hold = null; rec.release(); }
+        // The N3 window: inside the animation, the map says z13 and the
+        // round of the left z12 tiles is over.
+        assert(r.mid.animating && r.mid.zoom === 13 && !r.mid.loading && r.mid.ends === 0, 'not in the N3 window: ' + JSON.stringify(r.mid));
+        assert(!r.mid.settled, 'settled at z13 in the middle of the zoom to z13');
+        assert(!r.error, r.error);
+        assert(r.endsAtResolve === 1 && !r.animatingAtResolve, `zoomTo(13) resolved before that zoom's zoomend: ${JSON.stringify(r)}`);
+        assert(/asked for while a zoom animation to z13 runs/.test(r.other), 'zoomTo(12) during the zoom to z13: ' + r.other);
+        assert(await settledAt(13), 'not settled at z13 after the step');
       });
 
       // #1141 N3, the review's setup: zoom churn 13>12>11>12>13 three
@@ -541,7 +617,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           for (let run = 1; run <= 3; run++) {
             // Leaflet fires `loading` when a round starts and `load` when it
             // ends; a latched round is a `loading` with no `load`.
-            const idle = await layerIdle(10000);
+            const idle = await settledAt(13, 10000);
             assert(idle, `churn ${run}: still loading before it starts: an earlier loading round never ended`);
             await page.evaluate(() => {
               const l = window.__mc_map._mcElevationLayer;
@@ -561,17 +637,21 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
               }
               await zoomTo(13);
             } finally { rec.hold = null; rec.release(); }
+            // The settled condition of every step, plus a `load` for each
+            // `loading`: the cache is read only once z13's own round is over.
             const done = await page.waitForFunction(() => {
-              const l = window.__mc_map._mcElevationLayer, r = window.__mcRounds;
-              return !l.isLoading() && r.loading > 0 && r.load === r.loading;
+              const r = window.__mcRounds;
+              return window.__mcSettled(13) && r.loading > 0 && r.load === r.loading;
             }, null, { timeout: 10000 }).then(() => true, () => false);
             const st = await page.evaluate(() => {
               const l = window.__mc_map._mcElevationLayer, ts = Object.values(l._tiles);
-              return { zoom: window.__mc_map.getZoom(), loading: l.isLoading(), rounds: window.__mcRounds, live: ts.length, unloaded: ts.filter(t => !t.loaded).length };
+              return { zoom: window.__mc_map.getZoom(), animating: !!window.__mc_map._animatingZoom, loading: l.isLoading(), rounds: window.__mcRounds, live: ts.length, unloaded: ts.filter(t => !t.loaded).length };
             });
             assert(done, `churn ${run}: a loading round never ended: ${JSON.stringify(st)}`);
-            // No round open: every live tile has loaded, and a loaded tile
-            // is cached before Leaflet counts it, so cache = live now.
+            // Settled: every live tile has loaded, and a loaded tile is
+            // cached before Leaflet counts it, so cache = live now. Read
+            // mid-animation instead, this failed as "churn N: 6 cached for
+            // 51 live tiles" (#1356 N3).
             const s = await liveAndCached();
             assert(sameKeys(s), `churn ${run}: ${s.cached.length} cached for ${s.live.length} live tiles`);
             assert(s.errors === 0, `churn ${run}: ${s.errors} tileerror`);
