@@ -88,6 +88,8 @@ Once the node is linked, you fill in its station data on the node page. No code 
 
 A link to the node page that ends in `&edit=1` opens **Edit** at once for an owner. Anyone else sees the card. The missing items under **Station details N of 6** on My Mesh are such links: each opens **Edit** at its own field.
 
+While something is missing, you also see **Station details N of 6** in the **Station** card itself, right under its header, with a bar and one chip for each missing item: the antenna height, hardware, antenna type, battery size, solar panel or a photo. Battery and solar count only when the station's power includes them. Tap a chip to open **Edit** at that field. The count is the same as on My Mesh. Once all six are given, the bar and the chips are gone and **Edit** turns into a quiet button. Only the node's owners see the meter; visitors see the card alone. On a site that has no terrain heights, the node page shows no meter (it cannot read your height there), but My Mesh still does.
+
 ![The owner form on a phone: You own this node, Set the height with 18.5 m](img/owner-guide/owner-station-form-phone.png)
 
 ### The fields
