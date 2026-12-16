@@ -94,18 +94,23 @@
       if (!map || !data) return;
       var L = deps.L;
       group.clearLayers();
+      // Each tooltip is a DOM node (tip(): textContent), made on its own
+      // line, so no name ever reaches bindTooltip as an HTML string.
       data.lines.forEach(function (l) {
         var meta = (l.snr == null ? 'no SNR' : 'SNR ' + l.snr.toFixed(1) + ' dB') + (l.km == null ? '' : ' · ' + deps.geo.formatKm(l.km));
+        var lineTip = tip(doc, l.name, meta);
         L.polyline([l.from, l.to], { className: 'mm-map-line', weight: 2, opacity: 0.8 })
-          .bindTooltip(tip(doc, l.name, meta), { sticky: true }).addTo(group);
+          .bindTooltip(lineTip, { sticky: true }).addTo(group);
       });
       data.observers.forEach(function (o) {
+        var obsTip = tip(doc, o.name, 'Observer');
         L.circleMarker(o.point, { radius: 5, className: 'mm-map-observer', weight: 2, fillOpacity: 0.9 })
-          .bindTooltip(tip(doc, o.name, 'Observer')).addTo(group);
+          .bindTooltip(obsTip).addTo(group);
       });
       data.nodes.forEach(function (n) {
+        var nodeTip = tip(doc, n.name, 'My node');
         L.circleMarker(n.point, { radius: 8, className: 'mm-map-node', weight: 2, fillOpacity: 0.9 })
-          .bindTooltip(tip(doc, n.name, 'My node')).addTo(group);
+          .bindTooltip(nodeTip).addTo(group);
       });
       note.textContent = noteText(data);
       // The first draw of an opened map fits everything; later data (a WS
