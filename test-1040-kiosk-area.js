@@ -18,7 +18,8 @@
  *   live.js             the outline's fit goes to the kiosk, not the map,
  *                       also when the Area outline's init redraws it while
  *                       it loads; initKiosk() hands a known area to the
- *                       controller and fits with fitOptions; its map
+ *                       controller and fits with fitOptions, and the
+ *                       member-loading state (#1327 review F4); its map
  *                       observer is released
  */
 'use strict';
@@ -684,7 +685,7 @@ test('kiosk: the Area outline\'s init redrawing the slot while the area loads ke
 // create() that keeps its deps, a fake map and a ResizeObserver that counts.
 function liveKiosk(o) {
   o = o || {};
-  const created = [], observers = [];
+  const created = [], observers = [], syncs = [];
   const container = { id: 'liveMap' };
   const map = { fits: [], flies: [], invalidations: 0,
     fitBounds(b, op) { this.fits.push({ b, op: JSON.parse(JSON.stringify(op)) }); },
@@ -705,6 +706,8 @@ function liveKiosk(o) {
     location: { hash: '' }, navigator: {},
     setKioskTheme() {}, applyKioskDisplay() {}, kioskDisplay: () => ({ safeInsetVmin: 10 }),
     api() {}, prefersReducedMotion: () => false, liveMode() {}, navigate() {}, setKioskAutoReload() {}, moments: null,
+    // #1327 review F4: records whether the controller existed at the call.
+    syncKioskLoading() { syncs.push(!!ctx.kiosk); },
     ResizeObserver: class {
       constructor(fn) { this.fn = fn; this.targets = []; this.off = false; observers.push(this); }
       observe(t) { this.targets.push(t); }
@@ -715,7 +718,7 @@ function liveKiosk(o) {
   ctx.getHashParams = () => new URLSearchParams(ctx.hash);
   vm.createContext(ctx);
   vm.runInContext(liveFn('initKiosk') + liveFn('releaseKioskArea'), ctx);
-  return { ctx, map, created, observers, container };
+  return { ctx, map, created, observers, container, syncs };
 }
 
 section('=== #1040 live.js: initKiosk ===');
@@ -728,6 +731,14 @@ test('an outline that arrived first is handed to the controller once it is made'
   const u = liveKiosk();
   await u.ctx.initKiosk(1);
   assert.deepStrictEqual(u.created[0].shown, [], 'nothing to hand over yet');
+});
+
+test('a new controller gets the member-loading state it missed, once (#1327 review F4: the members may load first)', async () => {
+  const t = liveKiosk();
+  await t.ctx.initKiosk(1);
+  assert.deepStrictEqual(t.syncs, [true]);
+  await t.ctx.initKiosk(1); // a controller already made: nothing again
+  assert.deepStrictEqual(t.syncs, [true]);
 });
 
 test('the controller\'s fly() fits with the kiosk inset and maxZoom 12, animated or not', async () => {
