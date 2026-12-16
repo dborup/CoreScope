@@ -3,27 +3,33 @@
  * The My Mesh deep link, sorting and paging, as pure functions (no DOM, no
  * request; test-issue-1303-view-state.js runs them in Node).
  *
- *   #/home?view=list&map=1&sort=heard&node=<pubkey>&watched=1
+ *   #/home?view=list&map=1&sort=heard&node=<pubkey>
  *
  *   key      values                          default (omitted)
- *   view     overview | list                 overview
- *   map      1                               closed
+ *   view     overview | list                 the viewer's default view (overview)
+ *   map      1 | 0                           the viewer's map default (closed)
  *   sort     attention | name | heard | score attention
  *   node     a pubkey in My nodes            none
- *   watched  1 ("Nodes you watch" open)      collapsed
  *
  * Unknown values, and a node= that is not in My nodes, are dropped. The
  * keys sit beside the Find-your-area postnr= (home-area.js) and are written
  * with URLState.updateHashParams, so every other parameter is kept.
  * Defaults are written as '' (removed), so a default state adds nothing to
- * the URL.
+ * the URL. An old link's watched= (the dropped overview attention list's
+ * "Nodes you watch" group) is removed on the next write.
+ *
+ * #1303 M6: the default view and whether the map starts open are the
+ * viewer's (customizer, MyMeshSettings.viewDefaults); parse, toParams,
+ * fromHash and hashWith take them as `defs` ({ view, map }; none or a bad
+ * value is the built-in). The URL names only what differs from them, so
+ * map=0 closes a panel that opens by default.
  */
 'use strict';
 
 (function (root) {
   var VIEWS = ['overview', 'list'];
   var SORTS = ['attention', 'name', 'heard', 'score'];
-  var DEFAULTS = { view: 'overview', map: false, sort: 'attention', node: '', watched: false };
+  var DEFAULTS = { view: 'overview', map: false, sort: 'attention', node: '' };
   // The cards drawn at a time; "Show more" draws the next page from data
   // already loaded (#1303 M2: paging is DOM only, never a request).
   var PAGE = 24;
@@ -41,14 +47,29 @@
     var s = v == null ? '' : String(v).trim().toLowerCase();
     return allowed.indexOf(s) >= 0 ? s : dflt;
   }
-  function flag(v) { return String(v == null ? '' : v).trim() === '1'; }
+  // A 1 / 0 switch whose omission is the default.
+  function flagOr(v, dflt) {
+    var s = String(v == null ? '' : v).trim();
+    return s === '1' ? true : s === '0' ? false : dflt;
+  }
+  /** defaultsOf(defs) -> { view, map }: the viewer's valid defaults, else the built-ins. */
+  function defaultsOf(defs) {
+    defs = defs || {};
+    return {
+      view: VIEWS.indexOf(defs.view) >= 0 ? defs.view : DEFAULTS.view,
+      map: defs.map === true || defs.map === false ? defs.map : DEFAULTS.map
+    };
+  }
 
   /**
-   * parse(params, myKeys) -> state. params is URLState.parseHash(hash).params;
-   * myKeys (optional) the My nodes pubkeys: a node= outside them is dropped.
+   * parse(params, myKeys, defs) -> state. params is
+   * URLState.parseHash(hash).params; myKeys (optional) the My nodes
+   * pubkeys: a node= outside them is dropped; defs (optional) the viewer's
+   * { view, map } defaults (#1303 M6).
    */
-  function parse(params, myKeys) {
+  function parse(params, myKeys, defs) {
     params = params || {};
+    var d = defaultsOf(defs);
     var node = String(params.node == null ? '' : params.node).trim().toLowerCase();
     if (!KEY_RE.test(node)) node = '';
     if (node && Array.isArray(myKeys)) {
@@ -57,36 +78,39 @@
       if (!mine) node = '';
     }
     return {
-      view: pick(params.view, VIEWS, DEFAULTS.view),
-      map: flag(params.map),
+      view: pick(params.view, VIEWS, d.view),
+      map: flagOr(params.map, d.map),
       sort: pick(params.sort, SORTS, DEFAULTS.sort),
-      node: node,
-      watched: flag(params.watched)
+      node: node
     };
   }
 
-  /** toParams(state) -> the URLState update ('' removes a default key). */
-  function toParams(state) {
+  /**
+   * toParams(state, defs) -> the URLState update ('' removes a key that is
+   * the default; defs as in parse).
+   */
+  function toParams(state, defs) {
+    var d = defaultsOf(defs);
     var s = parse(state && {
       view: state.view, sort: state.sort, node: state.node,
-      map: state.map ? '1' : '', watched: state.watched ? '1' : ''
-    });
+      map: state.map ? '1' : '0'
+    }, null, d);
     return {
-      view: s.view === DEFAULTS.view ? '' : s.view,
-      map: s.map ? '1' : '',
+      view: s.view === d.view ? '' : s.view,
+      map: s.map === d.map ? '' : (s.map ? '1' : '0'),
       sort: s.sort === DEFAULTS.sort ? '' : s.sort,
       node: s.node,
-      watched: s.watched ? '1' : ''
+      watched: ''
     };
   }
 
   function urlState() { return root.URLState || (root.window && root.window.URLState); }
 
-  /** fromHash(hash, myKeys) -> state. */
-  function fromHash(hash, myKeys) { return parse(urlState().parseHash(hash).params, myKeys); }
+  /** fromHash(hash, myKeys, defs) -> state. */
+  function fromHash(hash, myKeys, defs) { return parse(urlState().parseHash(hash).params, myKeys, defs); }
 
-  /** hashWith(hash, state) -> hash with the My Mesh keys set, the rest kept. */
-  function hashWith(hash, state) { return urlState().updateHashParams(toParams(state), hash); }
+  /** hashWith(hash, state, defs) -> hash with the My Mesh keys set, the rest kept. */
+  function hashWith(hash, state, defs) { return urlState().updateHashParams(toParams(state, defs), hash); }
 
   function ms(v) {
     if (v === null || v === undefined || v === '') return null;

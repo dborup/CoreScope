@@ -120,7 +120,9 @@ func (s *Server) handleAccountStationPhoto(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, errOwnerPhotoNoDetails)
 		return
 	}
-	s.uploadStationPhoto(w, r, antennaclaim.Command{ClaimID: claimID, AccountID: sess.claims.AccountID, AccountGen: sess.claims.Gen}, declared)
+	// ?primary=1 (#1304 M2): "make primary when approved".
+	s.uploadStationPhoto(w, r, antennaclaim.Command{ClaimID: claimID, AccountID: sess.claims.AccountID, AccountGen: sess.claims.Gen,
+		PrimaryOnApprove: r.URL.Query().Get("primary") == "1"}, declared)
 }
 
 // ownerDetailsHeld reports whether a claim that sets or clears pk's station

@@ -48,9 +48,22 @@ test('worstByKey: the worst severity per key over owned and watched items', () =
   eq(AT.worstByKey({ owned: [], watched: [] }), {});
 });
 
-test('worstByKey: counts the items per key too (the row\'s marker)', () => {
-  const att = { owned: [{ key: K('1'), severity: 'low' }, { key: K('1'), severity: 'medium' }], watched: [] };
-  eq(AT.countByKey(att), { [K('1')]: 2 });
+test('markerText: the reasons as the title, count and worst added for the label (owner decision 2026-12-16)', () => {
+  const att = { owned: [{ key: K('1'), severity: 'high', title: 'Clock skewed', detail: 'clock off by hours or days' },
+    { key: K('1'), severity: 'medium', title: 'Observer score low', detail: 'score 42 % (below 60 %)' }], watched: [] };
+  const r = AT.reasonsByKey(att)[K('1')];
+  eq(L.markerText(r, 'high'), {
+    title: 'Clock skewed: clock off by hours or days · Observer score low: score 42 % (below 60 %)',
+    label: '2 items need attention, worst high: Clock skewed: clock off by hours or days · Observer score low: score 42 % (below 60 %)',
+  });
+  eq(L.markerText(['Position missing: no position in its adverts'], 'low').label, '1 item needs attention, worst low: Position missing: no position in its adverts');
+  eq(L.markerText([], 'low'), null);
+  eq(L.markerText(undefined, 'low'), null);
+  // The words are in the row's signature: a new detail (a score that moved)
+  // rebuilds the row, the same words reuse it.
+  const e = { name: 'n', key: K('1') };
+  assert.notStrictEqual(L.rowSig(e, null, 'medium', ['Observer score low: score 42 % (below 60 %)']), L.rowSig(e, null, 'medium', ['Observer score low: score 41 % (below 60 %)']));
+  assert.strictEqual(L.rowSig(e, null, 'medium', ['a']), L.rowSig(e, null, 'medium', ['a']));
 });
 
 test('effectiveView: list only when wide; the Overview below 769 px', () => {

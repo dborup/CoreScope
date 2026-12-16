@@ -44,18 +44,46 @@ func PhotoDir(dbPath string) string {
 
 // Photo operations, in the claim queue. OpPhotoSubmit's request id is the
 // photo id, so the owner polls one id.
+//
+// #1304 M2: a verified owner manages the node's photos with the three
+// owner ops (PhotoOwnerOp), each carrying the account, its session
+// generation and the node (PubKey); the ingestor re-checks the link
+// (PhotoOwnerLinkSQL). The administrator approves every pending photo of
+// one node with OpPhotoApproveNode.
 const (
 	OpPhotoSubmit  = "photo-submit"  // server: files are in the inbox
 	OpPhotoApprove = "photo-approve" // admin: pending → approved
 	OpPhotoReject  = "photo-reject"  // admin: pending or approved → deleted
+	// OpPhotoOrder: PhotoIDs are exactly the node's approved photos, in
+	// the new order; the first becomes the primary. "Set primary" is the
+	// order with that photo first.
+	OpPhotoOrder = "photo-order"
+	// OpPhotoPrimaryOnApprove sets "make primary when approved"
+	// (PrimaryOnApprove) on the node's pending photo PhotoID.
+	OpPhotoPrimaryOnApprove = "photo-primary-on-approve"
+	// OpPhotoRemove deletes the node's pending or approved photo PhotoID,
+	// row and files.
+	OpPhotoRemove = "photo-remove"
+	// OpPhotoApproveNode (admin) approves every pending photo of node
+	// PubKey whose claim is servable, in upload order.
+	OpPhotoApproveNode = "photo-approve-node"
 )
 
+// PhotoOwnerOp reports whether op is one of a verified owner's photo
+// management ops (#1304 M2).
+func PhotoOwnerOp(op string) bool {
+	return op == OpPhotoOrder || op == OpPhotoPrimaryOnApprove || op == OpPhotoRemove
+}
+
 // Photo statuses, as stored in node_claim_photos.status. A rejected photo
-// is deleted; PhotoRejected is only a command result.
+// is deleted; PhotoRejected is only a command result, as are PhotoOrdered
+// and PhotoRemoved (#1304 M2, an owner's order change and removal).
 const (
 	PhotoPending  = "pending"
 	PhotoApproved = "approved"
 	PhotoRejected = "rejected"
+	PhotoOrdered  = "ordered"
+	PhotoRemoved  = "removed"
 )
 
 // PhotoStatuses lists the stored photo statuses.
@@ -92,6 +120,27 @@ func PhotoOrderSQL(alias string) string {
 		alias += "."
 	}
 	return alias + "position, " + alias + "reviewed_at, " + alias + "photo_id"
+}
+
+// PhotoOrderMatches reports whether order names exactly the photos in
+// approved, each once, in any order: what an owner's OpPhotoOrder must
+// send (#1304 M2). The server's 409 and the ingestor's refusal both use
+// it, so they agree.
+func PhotoOrderMatches(order, approved []string) bool {
+	if len(order) != len(approved) {
+		return false
+	}
+	left := make(map[string]bool, len(approved))
+	for _, id := range approved {
+		left[id] = true
+	}
+	for _, id := range order {
+		if !left[id] {
+			return false
+		}
+		delete(left, id)
+	}
+	return true
 }
 
 // ValidPhotoID accepts a photo id: exactly 16 lowercase hex characters, as
@@ -161,8 +210,20 @@ const PhotoUploadSQL = `(` + PhotoLiveSQL + ` AND proven_at IS NOT NULL AND prov
 const PhotoOwnerUploadSQL = `(` + PhotoServableSQL + ` AND EXISTS(SELECT 1 FROM account_node_links l
 	JOIN accounts a ON a.account_id = l.account_id
 	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = node_antenna_claims.pubkey
-	  AND l.status = 'active' AND l.tier = 'verified')
+	  AND ` + photoOwnerLinkWhere + `)
 	AND NOT EXISTS(SELECT 1 FROM node_antenna_claims h WHERE h.pubkey = node_antenna_claims.pubkey AND ` + ownerDetailsHeldWhere + `))`
+
+// photoOwnerLinkWhere is who may add and manage a node's photos as an
+// owner: a link l that is active and verified (#1145; #1304 Q6, any
+// verified co-owner, never a self-reported one).
+const photoOwnerLinkWhere = `l.status = 'active' AND l.tier = 'verified'`
+
+// PhotoOwnerLinkSQL (#1304 M2) is the ingestor's check of an owner op:
+// the link through which account ?1, at session generation ?2, owns node
+// ?3 by photoOwnerLinkWhere. No row refuses the op. It is the owner part
+// of PhotoOwnerUploadSQL; the management ops need no details in force.
+const PhotoOwnerLinkSQL = `SELECT l.link_id FROM account_node_links l JOIN accounts a ON a.account_id = l.account_id
+	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = ? AND ` + photoOwnerLinkWhere
 
 // ownerDetailsHeldWhere (review PR#1148 G1) is true for a claim row h that
 // sets or clears station details and waits for the administrator: proven,
