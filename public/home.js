@@ -811,7 +811,7 @@
   }
   function myMeshSettings() { return MyMeshSettings.current(window.SITE_CONFIG, storedMyMesh()); }
 
-  // #1303: the My Mesh keys in the URL (watched, view, sort, node and, M4,
+  // #1303: the My Mesh keys in the URL (view, sort, node and, M4,
   // map), written with replaceState beside postnr=. M6: an omitted view= or
   // map= is the viewer's default, and only what differs from it is written.
   function myMeshState(settings) {
@@ -838,7 +838,6 @@
       overview: document.getElementById('myMeshOverview'),
       list: document.getElementById('myMeshList'),
       deps: overviewDeps(),
-      watchedOpen: state.watched,
       view: state.view,
       sort: state.sort,
       node: state.node,
@@ -851,7 +850,6 @@
         remove: (key) => removeMyNode(key),
         open: (key) => loadHealth(key),
         action: myMeshAction,
-        watched: (open) => writeMyMeshState({ watched: open }),
         // #1303 M3: the List view's keys.
         view: (v) => writeMyMeshState({ view: v }),
         sort: (s) => writeMyMeshState({ sort: s }),

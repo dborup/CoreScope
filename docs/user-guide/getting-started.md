@@ -40,7 +40,7 @@ Each card shows:
 
 The **×** on a card removes the node from My Mesh.
 
-Customize → Display → **My Mesh (Home)** sets the view Home opens with, whether the map panel starts open, the List's trend windows and when a skewed clock or a low observer score needs attention. See [Customization](customization.md).
+Customize → Display → **My Mesh (Home)** sets the view Home opens with, whether the map panel starts open, the List's trend windows and when a skewed clock or a low observer score is marked in the List. See [Customization](customization.md).
 
 ### Full health
 

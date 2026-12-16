@@ -187,9 +187,10 @@ async function main() {
           eq(await meterOf(page, K(2)), { label: 'Station details 5 of 6', now: '5', chips: ['photo'] }, 'K2 meter');
           eq(await meterOf(page, K(3)), null, '6 of 6: no meter');
           for (const k of [K(4), K(5), K(6)]) eq(await meterOf(page, k), null, 'watched card ' + k.slice(0, 2) + ' has no meter');
-          // Decision 2: the meter is never an attention item.
-          const rules = await page.$$eval('.mm-att-item', (li) => li.map((x) => x.getAttribute('data-rule')));
-          assert(!rules.some((r) => /station|complete|photo|hardware|antenna|battery|solar|height/i.test(r)), 'attention rules: ' + rules.join(','));
+          // Decision 2 (the meter is never an attention item) is pinned on
+          // the model in test-issue-1303-completeness.js; the overview has no
+          // attention list since the owner decision of 2026-12-16.
+          eq(await page.locator('.mm-attention, .mm-att-item').count(), 0, 'no attention list on the overview');
           // Requests: one summary, no health, nothing per node.
           eq(rec.summary.length, 1, 'summary requests');
           eq(rec.health, 0, '/health requests');

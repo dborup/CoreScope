@@ -1,8 +1,11 @@
 /* === CoreScope — my-mesh-attention.js (#1303 M2, M3) ===
  *
- * The My Mesh attention list and summary strip, as pure functions over the
- * POST /api/my-mesh/summary entries. No DOM, no request: my-mesh-overview.js
- * draws what this returns, and test-issue-1303-attention.js runs it in Node.
+ * The My Mesh attention rules and summary strip, as pure functions over the
+ * POST /api/my-mesh/summary entries. No DOM, no request: the List view
+ * (my-mesh-list.js) draws the items as each row's status marker and sorts
+ * by them, my-mesh-overview.js draws the strip, and
+ * test-issue-1303-attention.js runs it in Node. (The overview's own
+ * attention list was dropped by owner decision, 2026-12-16.)
  *
  *   1. ONE STATUS RULE. A node's status (healthy / degraded / silent) is
  *      MyMeshActivity.statusEvidence, the rule the cards' badges use, so the
@@ -11,9 +14,9 @@
  *   2. REAL PROBLEMS ONLY (owner decision 2). Station completeness is a meter
  *      on the card (M5), never an item here. Firmware is not an item (Q2).
  *   3. OWNED FIRST (decision 4). Owned = the account's links, every tier.
- *      The rest of My nodes is "watched" and goes in its own group. With no
- *      owned node (signed out or no links) there is no split (Q4): every
- *      item is primary, so no problem hides in a collapsed group.
+ *      The rest of My nodes is "watched": the List's attention sort puts
+ *      every owned node above every watched one. With no owned node
+ *      (signed out or no links) there is no split (Q4).
  *   4. CAST AT THE BOUNDARY. Every number from the payload may arrive as a
  *      string or null; it is cast once in entryOf, never deeper.
  *
@@ -121,9 +124,9 @@
     };
   }
 
-  function item(e, rule, severity, detail, link) {
+  function item(e, rule, severity, detail) {
     return { key: e.key, name: e.name, owned: e.owned, tier: e.tier, rule: rule, severity: severity,
-      title: TITLES[rule], detail: detail, link: link };
+      title: TITLES[rule], detail: detail };
   }
 
   /**
@@ -148,26 +151,24 @@
     var out = [];
     if (!e || !e.found) return out;
     var fl = floorsOf(floors);
-    var k = encodeURIComponent(e.key);
     if (e.status === 'silent') {
-      out.push(item(e, 'silent', 'high', 'longer than the ' + (e.role || 'node') + ' threshold', { kind: 'hash', href: '#/nodes/' + k }));
+      out.push(item(e, 'silent', 'high', 'longer than the ' + (e.role || 'node') + ' threshold'));
     }
     var skewSev = SKEW_SEVERITY[e.skewSeverity];
     if (skewSev && SKEW_RANK[e.skewSeverity] >= fl.skew) {
-      out.push(item(e, 'clock', skewSev, SKEW_TEXT[e.skewSeverity], { kind: 'hash', href: '#/nodes/' + k + '?section=node-clock-skew' }));
+      out.push(item(e, 'clock', skewSev, SKEW_TEXT[e.skewSeverity]));
     }
     // Only while the operator's recommended-advert check is on: the verdict
     // is null otherwise. 'provisional' is not an item: the route classes may
     // still change (RecommendedAdverts).
     if (e.advertStatus === 'deviation') {
-      out.push(item(e, 'adverts', 'medium', 'differs from the recommended settings', { kind: 'adverts', key: e.key }));
+      out.push(item(e, 'adverts', 'medium', 'differs from the recommended settings'));
     }
     if (e.score !== null && e.score < fl.score) {
-      out.push(item(e, 'score', 'medium', 'score ' + Math.round(e.score) + ' % (below ' + fl.score + ' %)', { kind: 'observer', key: e.key }));
+      out.push(item(e, 'score', 'medium', 'score ' + Math.round(e.score) + ' % (below ' + fl.score + ' %)'));
     }
     if (e.hasPosition === false && POSITION_ROLES[e.role]) {
-      out.push(item(e, 'position', 'low', 'no position in its adverts',
-        e.owned ? { kind: 'hash', href: '#/account?tab=links&node=' + k } : { kind: 'hash', href: '#/nodes/' + k }));
+      out.push(item(e, 'position', 'low', 'no position in its adverts'));
     }
     return out;
   }

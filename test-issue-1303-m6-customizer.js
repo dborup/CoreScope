@@ -174,6 +174,10 @@ test('the block: createElement only; a select per enum, a checkbox, a bounded nu
     ['number', '0', '100', '1', '33']);
   Object.keys(by).forEach((k) => assert.ok(labels[by[k].attrs.id], 'a label for ' + k));
   assert.ok(texts.some((t) => /My Mesh/.test(t)), 'section title');
+  // Owner decision 2026-12-16: the overview's "Needs attention" list is
+  // gone; the floors act on the List's status marker, and the hints say so.
+  eq(texts.filter((t) => /needs attention/i.test(t)), [], 'no hint names the dropped list');
+  eq(texts.filter((t) => /status marker in the List/.test(t)).length, 2, 'both floor hints name the List marker');
   assert.ok(root.attrs['data-cv2-my-mesh-section'] !== undefined, 'section hook');
   assert.strictEqual(load({ noRule: true }).api.buildMyMeshSettings(fakeDoc()), null, 'shown without the module');
 });
@@ -187,6 +191,9 @@ test('CUSTOMIZATION.md names every key with its values and default', () => {
   assert.ok(/`myMesh\.trends` \(`both`, `24h` or `7d`, default `both`\)/.test(doc), 'trends');
   assert.ok(/`myMesh\.skewFloor` \(`warning`, `critical` or `absurd`, default `warning`\)/.test(doc), 'skewFloor');
   assert.ok(/`myMesh\.scoreFloor` \(0 to 100, default 60\)/.test(doc), 'scoreFloor');
+  assert.ok(!/Needs attention/.test(doc), 'the dropped list is not named');
+  ['user-guide/customization.md', 'user-guide/getting-started.md', 'user-guide/owner-account.md'].forEach((f) =>
+    assert.ok(!/needs attention/i.test(fs.readFileSync(path.join(__dirname, 'docs', f), 'utf8')), f + ' names the dropped list'));
 });
 
 for (const [name, fn] of tests) {

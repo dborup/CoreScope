@@ -205,9 +205,9 @@ async function newPage(ctx) {
 async function openHome(page, hash) {
   await page.goto(BASE + '/' + (hash || '#/home'), { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
-  // The account's links have arrived when the owner badge shows (in the
-  // attention list or on a List row).
-  await page.waitForSelector('.mm-att-owner', { timeout: 15000 });
+  // The account's links have arrived when the owner badge shows (above
+  // the owned cards, or on a List row).
+  await page.waitForSelector('.mnc-owner, .mm-att-owner', { timeout: 15000 });
 }
 async function tap(page, loc, touch) {
   await loc.scrollIntoViewIfNeeded();
@@ -234,7 +234,9 @@ async function main() {
         await page.waitForFunction(() => location.hash.includes('view=list'));
         assert(await page.locator('#myMeshList').isVisible(), 'the List shows');
         assert(!(await page.locator('#myNodesGrid').isVisible()), 'the cards are hidden');
-        eq(await page.locator('#myMeshOverview .mm-attention').count(), 0, 'the attention list gives way to the rows\' markers');
+        // Owner decision 2026-12-16: the overview has no attention list in
+        // either view; the List's row markers are the only one.
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item').count(), 0, 'no attention list beside the List');
         assert(await page.locator('#myMeshOverview .mm-strip').isVisible(), 'the strip stays');
         eq(await page.$$eval('.mm-view-btn', (bs) => bs.map((b) => b.getAttribute('aria-pressed'))), ['false', 'true']);
         // Attention order (owner decision, PR #1336 finding 5): the owned
@@ -305,7 +307,7 @@ async function main() {
         await page.waitForFunction(() => !location.hash.includes('view='));
         assert(await page.locator('#myNodesGrid').isVisible(), 'the cards are back');
         eq(await page.locator('#myNodesGrid .my-node-card').count(), 6, 'every card, K5\'s included');
-        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the attention list is back');
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item, .mm-watched').count(), 0, 'the Overview has no attention list');
         // Requests: one summary per load (two loads), never a health call.
         eq(rec.summary, 2, 'summary requests (one per load)');
         eq(rec.health, 0, '/health requests');
@@ -324,13 +326,14 @@ async function main() {
         await page.waitForSelector('#myNodesGrid .my-node-card', { timeout: 15000 });
         eq(await page.locator('.mm-view-toggle').isVisible(), false, 'no toggle on a phone');
         eq(await page.locator('#myMeshList').isVisible(), false, 'no List');
-        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the Overview\'s attention list');
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item, .mm-watched').count(), 0, 'the Overview has no attention list');
         const h = await hashOf(page);
         assert(/view=list/.test(h) && /sort=name/.test(h), 'the keys stay for a desktop: ' + h);
-        // A real tap still works on the Overview (the watched group).
-        await tap(page, page.locator('.mm-watched-summary'), true);
-        await page.waitForFunction(() => location.hash.includes('watched=1'));
-        assert(/view=list/.test(await hashOf(page)), 'view=list kept beside watched=1');
+        // A real tap still works on the Overview (a card's evidence).
+        const ev = page.locator('#myNodesGrid .my-node-card .mnc-evidence').first();
+        await tap(page, ev.locator('summary'), true);
+        await page.waitForFunction(() => document.querySelector('#myNodesGrid .my-node-card .mnc-evidence').open);
+        eq(await hashOf(page), h, 'the tap leaves the keys');
         assert(await sideways(page) <= 0, 'no sideways scroll');
         if (shots) await page.screenshot({ path: shots + '/m3-phone-375x560-' + theme + '.png', fullPage: false });
         eq(rec.summary, 1, 'one summary request');

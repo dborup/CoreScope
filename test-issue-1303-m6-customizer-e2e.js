@@ -8,18 +8,23 @@
  *   1. 1280x800, light and dark: Customize → Display → "My Mesh (Home)":
  *      axe on the block, 44 px controls. Changing the clock-skew floor, the
  *      default view, the trend windows and the map switch re-renders My
- *      Mesh at once (the warning clock item goes, the List shows with only
- *      its 24 h column, the map opens) with NO request to /api/ and no view=
- *      or map= written. A reload (cold) keeps all four. A link that names
+ *      Mesh at once (one rebuild for the floor and none for the rest, the
+ *      List shows with only the hours-off clock marked and only its 24 h
+ *      column, the map opens) with NO request to /api/ and no view= or map=
+ *      written. A reload (cold) keeps all four. A link that names
  *      the other view and map=0 still wins, and a toggle back to the
  *      default drops the key from the URL. Export holds the section; Reset
- *      All brings the M2–M5 defaults back live; importing the exported file
- *      restores them.
+ *      All brings the M2–M5 defaults back live (both clocks marked in the
+ *      List again); importing the exported file restores them.
  *   2. 375x560 (touch), light and dark: More → Customize → Display by taps;
- *      the map switch and the floor apply live without a request; the List
- *      default leaves a phone on the Overview; a reload keeps the values;
+ *      the map switch and the floor apply live without a request (the floor
+ *      only marks List rows, so on a phone it is a rebuild with nothing
+ *      shown); the List default leaves a phone on the Overview; a reload
+ *      keeps the values;
  *      no sideways scroll; 44 px controls.
- *   A markup-laden node name stays text throughout.
+ *   A markup-laden node name stays text throughout. The floors act on the
+ *   List's status markers only: the overview's attention list was dropped
+ *   (owner decision, 2026-12-16).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m6-customizer-e2e.js
  */
@@ -157,7 +162,18 @@ async function setBox(page, key, on, touch) {
   const c = control(page, key);
   if ((await c.isChecked()) !== on) await tap(page, c, touch);
 }
-const clockItems = (page) => page.$$eval('#myMeshOverview .mm-att-item[data-rule="clock"]', (ls) => ls.map((l) => l.getAttribute('data-key')));
+// The List rows that carry an attention marker, by key (sorted).
+const markedRows = (page) => page.$$eval('#myMeshList tr.mm-row', (rs) =>
+  rs.filter((r) => r.querySelector('.mm-row-att')).map((r) => r.getAttribute('data-key')).sort());
+// PR #1349 N2: count the full rebuilds (buildModel) the changes cause.
+async function spyBuilds(page) {
+  await page.evaluate(() => {
+    const real = MyMeshOverview.buildModel;
+    window.__mmBuilds = 0;
+    MyMeshOverview.buildModel = function () { window.__mmBuilds++; return real.apply(this, arguments); };
+  });
+  return () => page.evaluate(() => window.__mmBuilds);
+}
 const hashOf = (page) => page.evaluate(() => location.hash);
 const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
 const apiSince = (rec, mark) => rec.api.slice(mark);
@@ -189,7 +205,6 @@ async function main() {
         const { ctx, rec } = await newCtx(browser, { theme });
         const { page, errors } = await newPage(ctx);
         await openHome(page);
-        eq(await clockItems(page), [K(1), K(2)], 'both clock items at the default floor (owned first, decision 4)');
         assert(!(await visible(page, '#myMeshMapBox')), 'the map starts closed');
         eq(rec.summary, 1, 'one summary request');
         // PR review: a map the viewer opened, whose URL write was lost (Safari
@@ -205,25 +220,18 @@ async function main() {
         eq(await control(page, 'scoreFloor').inputValue(), '60');
         if (shots) await page.locator('[data-cv2-my-mesh-section]').screenshot({ path: shots + '/m6-customizer-1280-' + theme + '.png' });
         const mark = rec.api.length;
-        // PR #1349 N2: count the full rebuilds (buildModel) the changes cause.
-        await page.evaluate(() => {
-          const real = MyMeshOverview.buildModel;
-          window.__mmBuilds = 0;
-          MyMeshOverview.buildModel = function () { window.__mmBuilds++; return real.apply(this, arguments); };
-        });
-        const builds = () => page.evaluate(() => window.__mmBuilds);
+        const builds = await spyBuilds(page);
 
         await pick(page, 'skewFloor', 'critical', false);
-        await page.waitForFunction((k) => {
-          const ls = [...document.querySelectorAll('#myMeshOverview .mm-att-item[data-rule="clock"]')];
-          return ls.length === 1 && ls[0].getAttribute('data-key') === k;
-        }, K(2), { timeout: 5000 });
+        await page.waitForFunction(() => window.__mmBuilds >= 1, null, { timeout: 5000 });
         await page.waitForTimeout(500);
         assert(await visible(page, '#myMeshMapBox'), 'a floor change closed the map the viewer opened');
         eq(await builds(), 1, 'rebuilds for one floor change');
         await pick(page, 'defaultView', 'list', false);
         await page.waitForSelector('#myMeshList table.mm-list', { state: 'visible', timeout: 5000 });
         assert(!(await visible(page, '#myNodesGrid')), 'the cards gave way to the List');
+        await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 3, null, { timeout: 5000 });
+        eq(await markedRows(page), [K(2)], 'the critical floor reached the List: only the hours-off clock is marked');
         await pick(page, 'trends', '24h', false);
         await page.waitForSelector('#myMeshList table.mm-list.mm-hide-d7.mm-hide-snr', { timeout: 5000 });
         assert(await visible(page, '#myMeshList th.mm-col-h24'), '24 h column shown');
@@ -269,7 +277,10 @@ async function main() {
         await tap(page, page.locator('#cv2ResetAll'), false);
         await page.waitForSelector('#myNodesGrid', { state: 'visible', timeout: 5000 });
         await page.waitForSelector('#myMeshMapBox', { state: 'hidden', timeout: 5000 });
-        await page.waitForFunction(() => document.querySelectorAll('#myMeshOverview .mm-att-item[data-rule="clock"]').length === 2, null, { timeout: 5000 });
+        // The default floor is back: both clocks are marked in the List.
+        await tap(page, page.locator('.mm-view-btn[data-view="list"]'), false);
+        await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 3, null, { timeout: 5000 });
+        eq(await markedRows(page), [K(1), K(2)], 'both clocks marked at the default floor');
         const chooser = page.waitForEvent('filechooser');
         await page.click('#cv2ImportFile');
         await (await chooser).setFiles({ name: 'theme.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)) });
@@ -292,7 +303,7 @@ async function main() {
         const { ctx, rec } = await newCtx(browser, { theme, touch: true, viewport: { width: 375, height: 560 } });
         const { page, errors } = await newPage(ctx);
         await openHome(page);
-        eq(await clockItems(page), [K(1), K(2)]);
+        const builds = await spyBuilds(page);
         await openTab(page, 'display', true);
         await page.locator('[data-cv2-my-mesh-section]').scrollIntoViewIfNeeded();
         await checkTargets(page);
@@ -313,8 +324,11 @@ async function main() {
         await score.evaluate((e) => e.blur());
         await page.waitForFunction(() => document.querySelector('[data-cv2-my-mesh="scoreFloor"]').value === '70', null, { timeout: 3000 });
         await page.waitForSelector('#myMeshMapBox', { state: 'visible', timeout: 5000 });
-        await page.waitForFunction(() => document.querySelectorAll('#myMeshOverview .mm-att-item[data-rule="clock"]').length === 1, null, { timeout: 5000 });
         await page.waitForTimeout(800);
+        // The two floor changes rebuild once each, or once together when the
+        // debounced theme-refresh coalesces them (the 101 is refused).
+        const b = await builds();
+        assert(b >= 1 && b <= 2, 'rebuilds for the two floor changes: ' + b);
         eq(apiSince(rec, mark), [], 'API requests caused by the customizer changes');
         assert(await visible(page, '#myNodesGrid'), 'a phone stays on the Overview with a List default');
         assert(!(await page.locator('.mm-view-toggle').isVisible()), 'no view toggle on a phone');
@@ -325,7 +339,6 @@ async function main() {
         await page.reload({ waitUntil: 'domcontentloaded' });
         await waitHome(page);
         await page.waitForSelector('#myMeshMapBox', { state: 'visible', timeout: 15000 });
-        eq(await clockItems(page), [K(2)], 'the floor after the reload');
         assert(await visible(page, '#myNodesGrid'), 'the Overview after the reload');
         eq(await page.evaluate(() => JSON.parse(localStorage.getItem('cs-theme-overrides')).myMesh),
           { defaultView: 'list', mapOpen: true, skewFloor: 'critical', scoreFloor: 70 });

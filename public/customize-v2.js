@@ -3635,15 +3635,15 @@
     sec.appendChild(mapRow);
     sec.appendChild(select('trends', 'Trend windows in the List', R.TRENDS,
       'The 24-hour and 7-day packet sparklines; the SNR trend goes with the 7 days.'));
-    sec.appendChild(select('skewFloor', 'List a skewed clock when it is', R.SKEW_FLOORS,
-      'In \u201cNeeds attention\u201d. A clock that was never set is never listed.'));
+    sec.appendChild(select('skewFloor', 'Mark a skewed clock when it is', R.SKEW_FLOORS,
+      'On the node\u2019s status marker in the List, which also sorts by it. A clock that was never set is never marked.'));
     var lim = R.LIMITS.scoreFloor;
     var scoreId = 'cv2-my-mesh-scoreFloor';
     var r = el('div', 'cust-terrain-row');
     var left = el('div');
-    left.appendChild(label(scoreId, 'scoreFloor', 'List an observer score below'));
-    left.appendChild(el('div', 'cust-hint', 'In \u201cNeeds attention\u201d, in % (' + lim[0] + '\u2013' + lim[1] +
-      ', default ' + R.DEFAULTS.scoreFloor + '; 0 lists none).'));
+    left.appendChild(label(scoreId, 'scoreFloor', 'Mark an observer score below'));
+    left.appendChild(el('div', 'cust-hint', 'On the node\u2019s status marker in the List, in % (' + lim[0] + '\u2013' + lim[1] +
+      ', default ' + R.DEFAULTS.scoreFloor + '; 0 marks none).'));
     var inp = el('input');
     inp.setAttribute('type', 'number');
     inp.setAttribute('id', scoreId);

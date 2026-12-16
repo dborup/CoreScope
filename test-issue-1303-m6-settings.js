@@ -11,7 +11,7 @@
  *      panel; the URL names only what differs from the viewer's default
  *      (map=0 closes an open-by-default panel), and the round trip;
  *   4. public/my-mesh-overview.js buildModel: input.floors reaches the
- *      attention list, the cards are unchanged by it;
+ *      attention items (the List's markers), the cards are unchanged by it;
  *   5. public/my-mesh-list.js: the hidden trend columns are a class on the
  *      table (no row rebuilt);
  *   6. public/my-mesh-map.js: a close inside a zoom transition (a
@@ -204,7 +204,7 @@ test('parse with defaults: an omitted key is the viewer\'s default; the URL stil
 
 test('toParams with defaults: only what differs from the viewer\'s default is written', () => {
   const defs = { view: 'list', map: true };
-  const t = (st, d) => { const p = V.toParams(Object.assign({ sort: 'attention', node: '', watched: false }, st), d); return [p.view, p.map]; };
+  const t = (st, d) => { const p = V.toParams(Object.assign({ sort: 'attention', node: '' }, st), d); return [p.view, p.map]; };
   eq(t({ view: 'list', map: true }, defs), ['', '']);
   eq(t({ view: 'overview', map: false }, defs), ['overview', '0']);
   eq(t({ view: 'overview', map: false }, undefined), ['', ''], 'built-in defaults: M2–M5 URLs unchanged');
@@ -213,11 +213,11 @@ test('toParams with defaults: only what differs from the viewer\'s default is wr
 
 test('round trip with defaults, postnr kept', () => {
   const defs = { view: 'list', map: true };
-  const h = V.hashWith('#/home?postnr=8000', { view: 'overview', map: false, sort: 'name', node: '', watched: true }, defs);
+  const h = V.hashWith('#/home?postnr=8000', { view: 'overview', map: false, sort: 'name', node: '' }, defs);
   const back = V.fromHash(h, null, defs);
-  eq([back.view, back.map, back.sort, back.watched], ['overview', false, 'name', true]);
+  eq([back.view, back.map, back.sort], ['overview', false, 'name']);
   assert.ok(/postnr=8000/.test(h), h);
-  eq(V.hashWith('#/home', { view: 'list', map: true, sort: 'attention', node: '', watched: false }, defs), '#/home');
+  eq(V.hashWith('#/home', { view: 'list', map: true, sort: 'attention', node: '' }, defs), '#/home');
 });
 
 // ── 4. buildModel ───────────────────────────────────────────────────────────
@@ -226,7 +226,7 @@ const odeps = {
   attention: A, activity: ctx.MyMeshActivity, observers: ctx.MyMeshObservers, recommended: ctx.RecommendedAdverts,
   truncate: (s, n) => String(s).slice(0, n) + '…', timeAgo: (x) => (x ? String(x) : '—'),
 };
-test('buildModel: input.floors reaches the attention list; the cards\' signatures do not change', () => {
+test('buildModel: input.floors reaches the attention items; the cards\' signatures do not change', () => {
   const input = {
     myNodes: [{ pubkey: K('a') }],
     summary: { nodes: [node(K('a'), 'repeater', 1000, { clockSkew: { severity: 'warning' } })] },
