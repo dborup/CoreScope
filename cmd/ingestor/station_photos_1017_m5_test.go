@@ -340,11 +340,15 @@ func TestPhoto1017M5_Caps(t *testing.T) {
 			t.Fatalf("over the cap: %+v", res)
 		}
 		r.wantGone("over the cap", photo2)
-		// … but the same node replaces its own pending photo.
+		// … and so is the same node's second (#1304 M1: nothing is
+		// replaced, so its own pending photo counts too).
 		r.pub, r.priv = testKey(1)
 		r.pk = other
-		if res := r.uploadPhoto(photo3, claimA); res.Status != antennaclaim.PhotoPending {
-			t.Fatalf("replacement under the cap: %+v", res)
+		if res := r.uploadPhoto(photo3, claimA); res.Error != errPhotosPending.Error() {
+			t.Fatalf("same node over the cap: %+v", res)
+		}
+		if p := r.photo(photo1); p.status != antennaclaim.PhotoPending {
+			t.Fatalf("the node's pending photo was replaced: %+v", p)
 		}
 	})
 	t.Run("store bytes", func(t *testing.T) {
@@ -364,18 +368,11 @@ func TestPhoto1017M5_Caps(t *testing.T) {
 // ── Deletion triggers: each removes the row and the files ──────────────────
 
 func TestPhoto1017M5_DeletionTriggers(t *testing.T) {
-	t.Run("replaced pending", func(t *testing.T) {
-		r := newClaimRig(t, photosOn(nil))
-		r.provenDetails(claimA, claimCode, nil)
-		r.uploadPhoto(photo1, claimA)
-		r.uploadPhoto(photo2, claimA)
-		r.wantGone("replaced by a newer upload", photo1)
-		if p := r.photo(photo2); p.status != antennaclaim.PhotoPending || !p.stored {
-			t.Fatalf("new photo: %+v", p)
-		}
-	})
+	// #1304 M1: a newer upload no longer replaces a pending photo
+	// (station_photos_1304_m1_test.go); the approved cap still evicts,
+	// never the primary (photo1, the first approved).
 	t.Run("replaced approved beyond the per-node cap", func(t *testing.T) {
-		r := newClaimRig(t, photosOn(nil))
+		r := newClaimRig(t, photosOn(func(c *antennaclaim.Config) { c.Photos = &antennaclaim.PhotoConfig{MaxApprovedPerNode: 3} }))
 		r.approvedDetails(claimA, claimCode, nil)
 		for _, id := range []string{photo1, photo2, photo3, photo4} {
 			r.uploadPhoto(id, claimA)
@@ -383,8 +380,8 @@ func TestPhoto1017M5_DeletionTriggers(t *testing.T) {
 				t.Fatalf("approve %s: %+v", id, res)
 			}
 		}
-		r.wantGone("oldest of 4 approved", photo1)
-		for _, id := range []string{photo2, photo3, photo4} {
+		r.wantGone("oldest of 4 approved that is not the primary", photo2)
+		for _, id := range []string{photo1, photo3, photo4} {
 			if p := r.photo(id); p.status != antennaclaim.PhotoApproved || !p.stored {
 				t.Fatalf("%s: %+v", id, p)
 			}
@@ -527,8 +524,9 @@ func TestPhoto1017M5_ApproveNeedsServableClaim(t *testing.T) {
 func TestPhoto1017M5_SweepHeals(t *testing.T) {
 	r := newClaimRig(t, photosOn(nil))
 	r.approvedDetails(claimA, claimCode, nil)
-	r.uploadPhoto(photo1, claimA) // its row is deleted below, files left: commit, then crash
-	r.uploadPhoto(photo2, claimA) // replaces photo1 (pending); re-create photo1's files below
+	r.uploadPhoto(photo1, claimA)                     // its row is deleted below, files left: commit, then crash
+	r.decidePhoto(antennaclaim.OpPhotoReject, photo1) // deletes photo1; re-create its files below
+	r.uploadPhoto(photo2, claimA)
 	r.decidePhoto(antennaclaim.OpPhotoApprove, photo2)
 	r.uploadPhoto(photo3, claimA) // its files are deleted below: a restored database
 	// Commit, then crash before the unlink: the row is gone, the files stay.

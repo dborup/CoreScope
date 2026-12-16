@@ -3360,7 +3360,7 @@
     return el ? el.offsetHeight + 24 : 0;
   }
 
-  /* #1146: the node's station photo (the newest approved) as a thumbnail
+  /* #1146: the node's station photo (its primary photo, #1304) as a thumbnail
    * linked to its Station block. antenna-claims.js asks /station once per
    * node per session, on this open only; the photo goes in when the answer
    * comes, unless this popup has closed since. A reopen or a content

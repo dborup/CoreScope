@@ -1,9 +1,13 @@
 package main
 
 // #1146 M1 — shownPhotos (D3): the one place that says which approved
-// photos /station lists and which of them is the node's cover photo, the
-// newest approved (owner decision 4). The Map popup shows the cover photo
-// (coverPhotoId); the share card (M2) will draw the same one.
+// photos /station lists and which of them is the node's cover photo. #1146
+// chose the newest approved (owner decision 4); #1304 M1 made the cover the
+// primary photo, the first in the owner's order, and its migration made the
+// newest approved photo of each node its primary. twoApproved builds that
+// upgraded state, so these tests keep the newer photo as the cover. The
+// Map popup shows the cover photo (coverPhotoId); the share card (M2)
+// draws the same one. station_photos_1304_m1_test.go covers the order.
 
 import (
 	"context"
@@ -22,13 +26,16 @@ const photoIDNewer = "00000000000000aa"
 
 func stationPt() dhm.LatLon { return dhm.LatLon{Lat: est789Lat, Lon: est789Lon} }
 
-// twoApproved stores photoIDOther first and photoIDNewer a minute later.
+// twoApproved stores photoIDOther first and photoIDNewer a minute later,
+// with the newer one first in the order (the primary), as the #1304
+// migration leaves a site that had them both.
 func twoApproved(t *testing.T, e *claim789Env, pk string) {
 	t.Helper()
 	e.approvedStation(t, photoClaim, pk)
 	e.storePhoto(t, photoIDOther, photoClaim, pk, antennaclaim.PhotoApproved)
 	e.now = e.now.Add(time.Minute)
 	e.storePhoto(t, photoIDNewer, photoClaim, pk, antennaclaim.PhotoApproved)
+	setPosition(t, e, photoIDNewer, -1)
 }
 
 // rejectPhoto does what the ingestor does on a reject: the row goes.
@@ -40,22 +47,22 @@ func rejectPhoto(t *testing.T, e *claim789Env, id string) {
 	e.svc.invalidateOwners()
 }
 
-func TestStationPhotos1146_CoverIsTheNewestApproved(t *testing.T) {
+func TestStationPhotos1146_CoverIsThePrimary(t *testing.T) {
 	env := photosEnv(t, nil)
 	pk := pk789("a")
 	env.addNode(t, pk, "Roof", "repeater", est789Lat, est789Lon)
 	twoApproved(t, env, pk)
 
 	shown := env.svc.shownPhotos(context.Background(), pk, stationPt())
-	if len(shown.list) != 2 || shown.list[0].ID != photoIDOther || shown.list[1].ID != photoIDNewer {
-		t.Fatalf("shownPhotos list: %+v (approval order, oldest first)", shown.list)
+	if len(shown.list) != 2 || shown.list[0].ID != photoIDNewer || shown.list[1].ID != photoIDOther {
+		t.Fatalf("shownPhotos list: %+v (the owner's order, primary first)", shown.list)
 	}
 	if shown.cover == nil || shown.cover.ID != photoIDNewer {
-		t.Fatalf("cover: %+v, want the newest approved %s", shown.cover, photoIDNewer)
+		t.Fatalf("cover: %+v, want the primary %s", shown.cover, photoIDNewer)
 	}
-	// /station: the list order is unchanged and names the same cover (D3).
+	// /station: the same order, naming the same cover (D3).
 	st := env.station(t, pk)
-	if len(st.Photos) != 2 || st.Photos[0].ID != photoIDOther || st.Photos[1].ID != photoIDNewer {
+	if len(st.Photos) != 2 || st.Photos[0].ID != photoIDNewer || st.Photos[1].ID != photoIDOther {
 		t.Fatalf("/station photos: %+v", st.Photos)
 	}
 	if st.CoverPhotoID != shown.cover.ID {
@@ -63,25 +70,8 @@ func TestStationPhotos1146_CoverIsTheNewestApproved(t *testing.T) {
 	}
 }
 
-// The newest is by approval time, not by list position: an older approval
-// that sorts last by any other rule is not chosen.
-func TestStationPhotos1146_NewestByApprovalTime(t *testing.T) {
-	list := []antennaclaim.StationPhoto{{ID: "b", ApprovedAt: 30}, {ID: "a", ApprovedAt: 50}, {ID: "c", ApprovedAt: 10}}
-	if c := coverPhoto(list); c == nil || c.ID != "a" {
-		t.Fatalf("cover %+v, want a (approvedAt 50)", c)
-	}
-	// Equal times: the later in the list (the snapshot's photo_id tie-break).
-	tie := []antennaclaim.StationPhoto{{ID: "a", ApprovedAt: 5}, {ID: "b", ApprovedAt: 5}}
-	if c := coverPhoto(tie); c == nil || c.ID != "b" {
-		t.Fatalf("tie: %+v, want b", c)
-	}
-	if coverPhoto(nil) != nil {
-		t.Fatal("cover of no photos")
-	}
-}
-
-// A rejected cover photo drops out with the snapshot; the next newest takes
-// its place, and with none left the field is gone.
+// A rejected cover photo drops out with the snapshot; the next in the order
+// takes its place, and with none left the field is gone.
 func TestStationPhotos1146_RejectedCoverFallsBack(t *testing.T) {
 	env := photosEnv(t, nil)
 	pk := pk789("a")

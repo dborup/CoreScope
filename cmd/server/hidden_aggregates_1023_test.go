@@ -290,14 +290,14 @@ func TestHiddenAggregates1023_NeighbourCandidates(t *testing.T) {
 			f.srv.getNeighborGraph().upsertEdgeWithCandidates(m3RoomPK, "c0", []nodeInfo{
 				{PublicKey: hidPK, Name: "HideMe", Role: "repeater"},
 				{PublicKey: m3CollidePK, Name: "CollideVis", Role: "repeater"},
-			}, "obs1", nil, time.Now(), map[string]string{})
+			}, "obs1", nil, time.Now(), map[string]string{}, 0)
 			// An ambiguous edge through "c0ff" whose candidates are all the
 			// hidden node (the key twice, as two rows in different case would
 			// give it): with them removed the entry has none and is unresolved.
 			f.srv.getNeighborGraph().upsertEdgeWithCandidates(m3RoomPK, "c0ff", []nodeInfo{
 				{PublicKey: hidPK, Name: "HideMe", Role: "repeater"},
 				{PublicKey: strings.ToUpper(hidPK), Name: "HideMe", Role: "repeater"},
-			}, "obs1", nil, time.Now(), map[string]string{})
+			}, "obs1", nil, time.Now(), map[string]string{}, 0)
 			body := f.get("/api/nodes/" + m3RoomPK + "/neighbors").Body.String()
 			if !strings.Contains(body, m3CollidePK) {
 				t.Fatalf("the ambiguous edge's visible candidate is missing: %.600s", body)
