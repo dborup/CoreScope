@@ -107,7 +107,7 @@ test('renderAdminGroup: the node once, its rows, Approve all after every tick; t
   const li = SP.renderAdminGroup(g, {
     loadImage: (id, size) => { asked.push(id + ' ' + size); return new Promise(() => {}); },
     track() {}, nodeHref: (pk) => '#/nodes/' + pk, onDecide() {},
-    onDecideNode: (grp, el) => decided.push([grp.pubkey, el === li]), maxApproved: 2,
+    onDecideNode: (grp, el, ids) => decided.push([grp.pubkey, el === li, ids]), maxApproved: 2,
   });
   assert.strictEqual(li.getAttribute('data-pubkey'), PK1);
   const name = li.all().find((e) => e.className === 'ac-photo-group-name');
@@ -127,8 +127,40 @@ test('renderAdminGroup: the node once, its rows, Approve all after every tick; t
   checks[1].checked = true; checks[1].fire('change', { target: checks[1] });
   assert.strictEqual(all.disabled, false);
   all.click();
-  eq(decided, [[PK1, true]]);
+  eq(decided, [[PK1, true, [p1.id, p2.id]]], 'Approve all names the ticked photos on the screen');
   await flush();
+});
+
+// #1304 M3 review F1: Approve all sends the ids it showed and the
+// administrator ticked, so a photo that arrived later, or one that was
+// blocked (claim not approved) when the list was drawn, is never in it.
+test('nodeApproveIds: only the pending, servable, ticked photos on the screen, in upload order', () => {
+  const late = row(PK1, 'pending', { createdAt: 9 }), early = row(PK1, 'pending', { createdAt: 1 });
+  const blocked = row(PK1, 'pending', { servable: false }), done = row(PK1, 'approved', { primary: true });
+  const g = SP.groupByNode([late, blocked, done, early])[0];
+  const ticked = { [late.id]: true, [early.id]: true, [blocked.id]: true, [done.id]: true };
+  eq(SP.nodeApproveIds(g, ticked), [early.id, late.id]);
+  eq(SP.nodeApproveIds(g, { [early.id]: true, [late.id]: false }), [early.id], 'an unticked photo is not sent');
+  eq(SP.nodeApproveIds(g, null), []);
+  eq(SP.nodeApproveIds(null, ticked), []);
+  // The list the click sends is the one drawn: a photo the server lists
+  // later is in a new group, not in this one.
+  const fresh = row(PK1, 'pending', { createdAt: 99 });
+  eq(SP.nodeApproveIds(g, Object.assign({ [fresh.id]: true }, ticked)), [early.id, late.id]);
+});
+
+test('renderAdminGroup: Approve all leaves out a photo whose claim was blocked when the list was drawn', () => {
+  const ok = row(PK2, 'pending'), held = row(PK2, 'pending', { servable: false });
+  const g = SP.groupByNode([ok, held])[0];
+  const decided = [];
+  const li = SP.renderAdminGroup(g, { loadImage: () => new Promise(() => {}), track() {}, nodeHref: () => '', onDecide() {},
+    onDecideNode: (grp, el, ids) => decided.push(ids), maxApproved: 8 });
+  const checks = byTest(li, 'ac-photo-checked');
+  checks.forEach((c) => { c.checked = true; c.fire('change', { target: c }); });
+  const all = byTest(li, 'ac-photo-approve-node')[0];
+  assert.strictEqual(all.disabled, false);
+  all.click();
+  eq(decided, [[ok.id]]);
 });
 
 test('renderAdminGroup: a node with only approved photos has no Approve all', () => {

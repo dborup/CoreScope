@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
@@ -196,25 +197,37 @@ type pendingPhoto struct {
 	servable, makePrimary bool
 }
 
-// approveNodePhotos applies OpPhotoApproveNode (#1304 Q10): every pending
-// photo of node pubkey whose claim is servable is approved in one
-// transaction, in upload order (created_at, then id), each exactly as
-// approvePhoto approves one (placeApproved): eviction at the cap never
-// takes the primary, and a photo flagged "make primary when approved"
-// goes first. A photo of a claim that cannot be shown yet stays pending.
-// The node's pending photos are bounded by the pending caps.
-func (s *Store) approveNodePhotos(ctx context.Context, pubkey string, p photoPolicy, nowMs int64) (string, error) {
+// approveNodePhotos applies OpPhotoApproveNode (#1304 Q10): of the photos
+// ids (the ones the administrator's review page showed, #1304 M3 review
+// F1), those still pending for node pubkey whose claim is servable are
+// approved in one transaction, in upload order (created_at, then id), each
+// exactly as approvePhoto approves one (placeApproved): eviction at the cap
+// never takes the primary, and a photo flagged "make primary when
+// approved" goes first. A photo of a claim that cannot be shown yet stays
+// pending, and so does every pending photo not in ids, such as one
+// uploaded after the page was drawn. ids is bounded by
+// antennaclaim.MaxPhotoMaxPendingPerNode (Validate).
+func (s *Store) approveNodePhotos(ctx context.Context, pubkey string, ids []string, p photoPolicy, nowMs int64) (string, error) {
 	if !p.on {
 		return "", errPhotosDisabled
+	}
+	if len(ids) == 0 {
+		return "", errNoPendingPhotos
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, pubkey)
+	for _, id := range ids {
+		args = append(args, id)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.photo_id, COALESCE((SELECT 1 FROM node_antenna_claims
 		WHERE request_id = p.request_id AND `+antennaclaim.PhotoServableSQL+`), 0), p.primary_on_approve
-		FROM node_claim_photos p WHERE p.pubkey = ? AND p.status = 'pending' ORDER BY p.created_at, p.photo_id`, pubkey)
+		FROM node_claim_photos p WHERE p.pubkey = ? AND p.status = 'pending'
+		AND p.photo_id IN (?`+strings.Repeat(", ?", len(ids)-1)+`) ORDER BY p.created_at, p.photo_id`, args...)
 	if err != nil {
 		return "", err
 	}

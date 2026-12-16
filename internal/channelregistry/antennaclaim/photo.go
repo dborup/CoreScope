@@ -48,8 +48,8 @@ func PhotoDir(dbPath string) string {
 // #1304 M2: a verified owner manages the node's photos with the three
 // owner ops (PhotoOwnerOp), each carrying the account, its session
 // generation and the node (PubKey); the ingestor re-checks the link
-// (PhotoOwnerLinkSQL). The administrator approves every pending photo of
-// one node with OpPhotoApproveNode.
+// (PhotoOwnerLinkSQL). The administrator approves the pending photos of
+// one node that the review page showed with OpPhotoApproveNode.
 const (
 	OpPhotoSubmit  = "photo-submit"  // server: files are in the inbox
 	OpPhotoApprove = "photo-approve" // admin: pending → approved
@@ -64,10 +64,16 @@ const (
 	// OpPhotoRemove deletes the node's pending or approved photo PhotoID,
 	// row and files.
 	OpPhotoRemove = "photo-remove"
-	// OpPhotoApproveNode (admin) approves every pending photo of node
-	// PubKey whose claim is servable, in upload order.
+	// OpPhotoApproveNode (admin) approves the pending photos PhotoIDs of
+	// node PubKey whose claim is servable, in upload order: the photos the
+	// administrator saw. Any other pending photo stays pending.
 	OpPhotoApproveNode = "photo-approve-node"
 )
+
+// NoShownPhotoPendingRefusal is the refusal of OpPhotoApproveNode when none
+// of its PhotoIDs is a pending photo of the node any more: the server's 409
+// and the ingestor's answer.
+const NoShownPhotoPendingRefusal = "none of the photos shown waits for review any more"
 
 // PhotoOwnerOp reports whether op is one of a verified owner's photo
 // management ops (#1304 M2).

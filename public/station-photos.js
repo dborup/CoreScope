@@ -997,6 +997,18 @@
     return all ? { show: true, enabled: true, why: '' } : { show: true, enabled: false, why: 'Go through the checklist for every photo first.' };
   }
 
+  // nodeApproveIds is what "Approve all for this node" sends for group g
+  // (#1304 M3 review F1): the ids of the pending photos on the screen whose
+  // claim could be shown and whose checklist is ticked, in upload order.
+  // The ingestor approves only these, so a photo uploaded after the list
+  // was drawn, or one that was blocked when it was drawn, stays pending.
+  function nodeApproveIds(g, checked) {
+    if (!g || !Array.isArray(g.photos)) return [];
+    return g.photos.filter(function (p) {
+      return p.status === 'pending' && p.servable && checked && checked[p.id] === true;
+    }).map(function (p) { return p.id; });
+  }
+
   // evictCandidate is the photo the next approval of group g replaces at
   // the cap (owner Q3: the oldest approved one, never the primary), or ''
   // while there is room or nothing waits.
@@ -1019,7 +1031,8 @@
 
   // renderAdminGroup is one node of the admin's Photos view: the node, its
   // rows (renderAdminRow with deps) and "Approve all for this node". deps
-  // adds onDecideNode(g, li) and maxApproved (photoCaps).
+  // adds onDecideNode(g, li, ids) (ids: nodeApproveIds) and maxApproved
+  // (photoCaps).
   function renderAdminGroup(g, deps) {
     var li = el('li', 'ac-photo-group');
     li.setAttribute('data-testid', 'ac-photo-group');
@@ -1053,7 +1066,11 @@
     li.appendChild(rows);
     var foot = el('div', 'ac-photo-group-foot');
     all.setAttribute('aria-label', 'Approve every checked photo of ' + (g.name || 'the node'));
-    all.addEventListener('click', function () { if (!all.disabled) deps.onDecideNode(g, li); });
+    all.addEventListener('click', function () {
+      if (all.disabled) return;
+      var ids = nodeApproveIds(g, checked);
+      if (ids.length) deps.onDecideNode(g, li, ids);
+    });
     foot.appendChild(all);
     li.appendChild(foot);
     sync();
@@ -1098,6 +1115,7 @@
     renderAdminRow: renderAdminRow,
     groupByNode: groupByNode,
     nodeApproveState: nodeApproveState,
+    nodeApproveIds: nodeApproveIds,
     evictCandidate: evictCandidate,
     evictionNote: evictionNote,
     renderAdminGroup: renderAdminGroup

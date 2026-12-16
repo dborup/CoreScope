@@ -21,7 +21,10 @@
  *   3. admin, desktop 1280x800 dark: the Photos view grouped by node, the
  *      images asked as ?size=thumb, Approve all waits for every tick; the
  *      admin approves 2 (one by its row, one by Approve all after a reject)
- *      and rejects 1; a tap on a thumbnail fetches the full image;
+ *      and rejects 1; a photo uploaded after the list was drawn is not
+ *      approved by Approve all (review F1: the request names the photos
+ *      shown) and waits, unticked; a tap on a thumbnail fetches the full
+ *      image;
  *   4. owner, phone 375x560 dark, real taps: ★ on the second approved photo
  *      makes it the primary (POST order, the station card's cover follows),
  *      ▶ moves a photo, Remove asks first and sends DELETE;
@@ -219,8 +222,16 @@ function photoModel(pk, o) {
           return route.fulfill(json({ requestId: m.rid() }, 202));
         }
         if (p === '/api/admin/antenna-claims/nodes/' + PK + '/photos/approve') {
-          m.writes.push('admin approve-node');
-          m.pending().forEach(m.approve);
+          // As cmd/server and the ingestor (#1304 M3 review F1): the body
+          // names the photos the page showed; only those still pending are
+          // approved, any other pending photo stays pending.
+          let ids = null;
+          try { ids = JSON.parse(r.postData() || 'null').photoIds; } catch (_) {}
+          if (!Array.isArray(ids) || !ids.length) return route.fulfill(json({ error: 'invalid request body' }, 400));
+          m.writes.push('admin approve-node ' + ids.join(','));
+          const shown = m.pending().filter((ph) => ids.includes(ph.id));
+          if (!shown.length) return route.fulfill(json({ error: 'none of the photos shown waits for review any more' }, 409));
+          shown.forEach(m.approve);
           return route.fulfill(json({ requestId: m.rid() }, 202));
         }
         if (p === '/api/admin/antenna-claims') return route.fulfill(json({ claims: [], enabled: true }));
@@ -401,10 +412,17 @@ function photoModel(pk, o) {
     assert(!(await page.isDisabled(all)), 'Approve all after every tick');
     await fits(page, all, 1280);
     await shot(page, 'admin-grouped-1280-dark');
+    // Review F1: the owner uploads p4 after the list was drawn. Approve all
+    // must approve only what the administrator saw and ticked (p3); p4
+    // stays pending and shows up unticked in the refreshed list.
+    const p4 = m.add('pending');
     await page.click(all);
-    await page.waitForFunction((s) => !document.querySelector(s + ' [data-testid="ac-photo-approve-node"]:not([hidden])'), '[data-testid="ac-photo-group"]', { timeout: 10000 });
-    assert(JSON.stringify(m.writes) === JSON.stringify(['admin approve ' + p1.id, 'admin reject ' + p2.id, 'admin approve-node']), 'writes ' + m.writes);
+    await page.waitForFunction((s) => document.querySelector(s) && document.querySelector(s).getAttribute('data-status') === 'approved', row(p3.id), { timeout: 10000 });
+    assert(JSON.stringify(m.writes) === JSON.stringify(['admin approve ' + p1.id, 'admin reject ' + p2.id, 'admin approve-node ' + p3.id]), 'writes ' + m.writes);
     assert(m.approved().length === 3 && !m.byId(p2.id), 'approved 2 of the 3, rejected 1');
+    assert(m.byId(p4.id).status === 'pending', 'the photo uploaded after the list was drawn was approved unseen');
+    await page.waitForSelector(row(p4.id) + '[data-status="pending"]', { timeout: 10000 });
+    assert(await page.isDisabled(all), 'Approve all for the new photo before its tick');
     // A tap on a thumbnail fetches the full image into the row.
     const before = m.images.length;
     await page.click(row(p1.id) + ' .ac-photo-review-link');

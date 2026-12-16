@@ -2620,16 +2620,18 @@
     });
   }
 
-  // decideNodePhotos approves every pending photo of group g's node in one
-  // command (#1304 M2, owner Q10); its result goes into the row of the
-  // node's first waiting photo, or above the list once that row is gone.
-  function decideNodePhotos(g, groupEl) {
+  // decideNodePhotos approves the pending photos ids of group g's node that
+  // the list showed and the administrator ticked, in one command (#1304 M2,
+  // owner Q10; M3 review F1: never a photo that arrived after the list was
+  // drawn); its result goes into the row of the node's first waiting
+  // photo, or above the list once that row is gone.
+  function decideNodePhotos(g, groupEl, ids) {
     var first = g.photos.filter(function (p) { return p.status === 'pending'; })[0];
     var buttons = groupEl.querySelectorAll('button');
     Array.prototype.forEach.call(buttons, function (b) { b.disabled = true; });
-    admin.deciding = { id: first && first.id, text: 'every waiting photo of ' + (g.name || 'the node') + ' approved', claim: null };
-    showDecision(first && first.id, 'Approving every waiting photo of the node…', 'info');
-    request('POST', '/admin/antenna-claims/nodes/' + encodeURIComponent(g.pubkey) + '/photos/approve', { admin: true }).then(function (res) {
+    admin.deciding = { id: first && first.id, text: 'the checked photos of ' + (g.name || 'the node') + ' approved', claim: null };
+    showDecision(first && first.id, 'Approving the checked photos of the node…', 'info');
+    request('POST', '/admin/antenna-claims/nodes/' + encodeURIComponent(g.pubkey) + '/photos/approve', { admin: true, body: { photoIds: ids } }).then(function (res) {
       if (!admin) return;
       admin.poller.start(res.requestId);
     }, function (err) {
