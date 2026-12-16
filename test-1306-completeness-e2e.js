@@ -133,7 +133,7 @@ async function main() {
   let browser;
   try {
     // --disable-frame-rate-limit: a headless Chromium whose vsync source
-    // never ticks (seen on a WSL2 runner) draws no frame at all, even on a
+    // never ticks (seen on some machines) draws no frame at all, even on a
     // blank page: requestAnimationFrame never runs, so the page's own
     // rendering, Playwright's "stable" check and screenshots stall. Frames
     // unthrottled, it draws as everywhere else.
