@@ -71,7 +71,7 @@ const st = (details, extra) => Object.assign({ details, approvedAt: APPROVED_AT,
 const DAY = W.Account.dateText(APPROVED_AT);
 
 function deps() {
-  return { stationView: AC.stationView, coverPhoto: SP.popupPhoto, tier: OB.tier, caveat: OB.tooltip, dateText: W.Account.dateText };
+  return { stationView: AC.stationView, fmtAmount: AC.fmtAmount, coverPhoto: SP.popupPhoto, tier: OB.tier, caveat: OB.tooltip, dateText: W.Account.dateText };
 }
 const model = (station, antenna, node, entries) => SC.cardModel(station, antenna, entries === undefined ? HW_ENTRIES : entries, node || VERIFIED, deps());
 const rowsOf = (m) => m.rows.map((r) => [r.key, r.value]);
@@ -125,8 +125,8 @@ test('the height is in the card only when the owner gave it', () => {
   for (const bad of [NaN, Infinity, '18', null]) {
     assert.strictEqual(model(null, { antennaM: bad, antennaSource: 'owner' }), null, String(bad));
   }
-  assert.strictEqual(SC.ownerHeight(OWNER_H), '18.5 m above ground');
-  assert.strictEqual(SC.ownerHeight({ antennaM: 18.5, antennaSource: 'dsm-estimate' }), '');
+  assert.strictEqual(SC.ownerHeight(OWNER_H, AC.fmtAmount), '18.5 m above ground');
+  assert.strictEqual(SC.ownerHeight({ antennaM: 18.5, antennaSource: 'dsm-estimate' }, AC.fmtAmount), '');
 });
 
 test('a stale answer gives no detail rows and no photo', () => {

@@ -366,8 +366,10 @@
     return s === '-0.0' ? '0.0' : s;
   }
 
-  // fmtAmount is an amount on the 0.1 grid (Wh, W) without a trailing
+  // fmtAmount is an amount on the 0.1 grid (Wh, W, m) without a trailing
   // ".0": "3300", "48.2" (rc4 QA F12). Number() also turns "-0.0" into 0.
+  // The one copy: the station card (station-card.js) and the Analytics
+  // Stations tab (analytics-stations.js) call it through AntennaClaims.
   function fmtAmount(v) {
     return String(Number(v.toFixed(1)));
   }
@@ -1264,7 +1266,7 @@
     var SC = sc(), OB = root.OwnerBadge, P = sp();
     block.textContent = '';
     var m = SC && OB ? SC.cardModel(r, a, entries, n, {
-      stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
+      stationView: stationView, fmtAmount: fmtAmount, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
       dateText: root.Account ? root.Account.dateText : null
     }) : null;
     if (!m && owner && SC) m = SC.emptyModel();
@@ -3095,6 +3097,7 @@
     decisionsFor: decisionsFor,
     decisionError: decisionError,
     mountOwnerSection: mountOwnerSection,
-    renderAdminRow: renderAdminRow
+    renderAdminRow: renderAdminRow,
+    fmtAmount: fmtAmount
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -103,8 +103,8 @@
   }
 
   function fmtUnit(v, unit) {
-    // As the station card (AntennaClaims fmtAmount): no trailing ".0".
-    return typeof v === 'number' && isFinite(v) && v > 0 ? String(Number(v.toFixed(1))) + ' ' + unit : '—';
+    // As the station card: AntennaClaims.fmtAmount, no trailing ".0".
+    return typeof v === 'number' && isFinite(v) && v > 0 ? root.AntennaClaims.fmtAmount(v) + ' ' + unit : '—';
   }
 
   function classOf(key) {

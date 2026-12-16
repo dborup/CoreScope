@@ -58,21 +58,22 @@
   }
 
   // ownerHeight is the /antenna answer's height when the owner gave it
-  // ("18.5 m above ground"), otherwise '': an estimate, an operator height
+  // ("18.5 m above ground", without a trailing ".0" by fmtAmount, which is
+  // AntennaClaims.fmtAmount), otherwise '': an estimate, an operator height
   // or a role default is the site's, not the owner's (those stay on the
   // "This site's height" line).
-  function ownerHeight(a) {
+  function ownerHeight(a, fmtAmount) {
     if (!a || a.antennaSource !== 'owner' || typeof a.antennaM !== 'number' || !isFinite(a.antennaM)) return '';
-    return a.antennaM.toFixed(1).replace(/\.0$/, '') + ' m above ground';
+    return fmtAmount(a.antennaM) + ' m above ground';
   }
 
   // cardModel is the card for a /station answer, an /antenna answer, the
   // hardware catalogue and the node: { rows: [{key, icon, label, value}],
   // cover, photos, footer: {tier, approvedAt, text, caveat} }, or null when
-  // there is nothing to show. deps = { stationView, coverPhoto, tier,
-  // caveat, dateText } (AntennaClaims.stationView, MCStationPhotos.popupPhoto,
-  // OwnerBadge.tier, OwnerBadge.tooltip and Account.dateText, the date
-  // format the gallery's captions use too).
+  // there is nothing to show. deps = { stationView, fmtAmount, coverPhoto,
+  // tier, caveat, dateText } (AntennaClaims.stationView and .fmtAmount,
+  // MCStationPhotos.popupPhoto, OwnerBadge.tier, OwnerBadge.tooltip and
+  // Account.dateText, the date format the gallery's captions use too).
   function cardModel(station, antenna, entries, node, deps) {
     var sv = deps.stationView(station, entries);
     var parts = {};
@@ -80,7 +81,7 @@
       var k = groupOf(r[0]);
       if (k) (parts[k] = parts[k] || []).push(r[1]);
     });
-    var h = ownerHeight(antenna);
+    var h = ownerHeight(antenna, deps.fmtAmount);
     if (h) (parts.antenna = parts.antenna || []).push(h);
     var rows = [];
     ROWS.forEach(function (r) {

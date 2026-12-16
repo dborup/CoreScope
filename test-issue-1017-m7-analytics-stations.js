@@ -16,13 +16,20 @@ const path = require('path');
 const vm = require('vm');
 
 const SRC_PATH = path.join(__dirname, 'public', 'analytics-stations.js');
+// The Power list formats Wh and W with AntennaClaims.fmtAmount (the station
+// card's one copy), so the real antenna-claims.js and what it loads with go
+// in first, as index.html orders them.
 const SRC = fs.readFileSync(SRC_PATH, 'utf8');
+const FILES = ['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-photos.js', 'antenna-claims.js']
+  .map((f) => path.join(__dirname, 'public', f)).concat([SRC_PATH]);
 
 function load() {
-  const ctx = { console, Math, JSON, Object, Array, String, Number, isFinite, encodeURIComponent };
+  const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, Date, isFinite, encodeURIComponent, URLSearchParams };
   ctx.window = ctx;
+  ctx.setTimeout = setTimeout;
+  ctx.clearTimeout = clearTimeout;
   vm.createContext(ctx);
-  vm.runInContext(SRC, ctx, { filename: SRC_PATH });
+  for (const f of FILES) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
   return ctx.AnalyticsStations;
 }
 const AS = load();

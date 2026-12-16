@@ -13,10 +13,13 @@
  *       row stays 44 px tall. 1280x800 mouse: the marker stays 32x32 px,
  *       the rows 44 px (no desktop change).
  *   F4  375x560 and 1024x768 touch: every card button (Node page, Full
- *       health, View packets, View all), the remove ✕ and the "Status
- *       evidence" and "Advert settings" summaries are at least 44 px tall
- *       (the ✕ 44 px wide too); a real tap on the ✕'s edge still hits it.
- *       1280x800 mouse: the buttons and summaries stay under 44 px.
+ *       health, View packets, View all) and the "Status evidence" and
+ *       "Advert settings" summaries take a tap anywhere in a 44 px band
+ *       centred on them, the remove ✕ in a 44x44 box, while their visible
+ *       boxes (and so the cards) keep the compact size (review F-2); a real
+ *       tap 20 px below the ✕'s centre removes the card. A hidden View all /
+ *       Full names button stays hidden (review F-1). 1280x800 mouse: the
+ *       same compact boxes, each hit inside its own box.
  *   F9  1024x768 and 1280x800, Home and Packets: the closed nav drawer has
  *       no box-shadow, and no drawer pixel reaches the viewport; open, it
  *       has its shadow; closed again (after the slide), none.
@@ -118,11 +121,37 @@ const CARD_CONTROLS = {
   evidence: '.my-node-card .mnc-evidence > summary',
   advert: '.my-node-card .rec-adverts > summary',
 };
+// Each visible control of one kind: its visible box, and whether a hit test
+// lands on it at every probe point. The probes are the visible box's inner
+// corners (no neighbour's hit area steals them) plus, on touch, the edges of
+// a 44 px band centred on the control (44x44 for the remove button).
+async function hitAreas(card, sel, touch) {
+  return card.$$eval(sel, (els, touch) => els.filter((e) => e.getClientRects().length).map((e) => {
+    const r = e.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    // 2.5 px in: a rounded corner (6 px radius) is not part of the box.
+    const pts = [[r.left + 2.5, r.top + 2.5], [r.right - 2.5, r.top + 2.5], [r.left + 2.5, r.bottom - 2.5], [r.right - 2.5, r.bottom - 2.5]];
+    if (touch) {
+      pts.push([cx, cy - 21.5], [cx, cy + 21.5], [r.left + 2.5, cy - 21.5], [r.right - 2.5, cy + 21.5]);
+      if (e.classList.contains('mnc-remove')) pts.push([cx - 21.5, cy - 21.5], [cx + 21.5, cy + 21.5], [cx + 21.5, cy - 21.5], [cx - 21.5, cy + 21.5]);
+    }
+    const miss = pts.filter(([x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      return !hit || (hit !== e && !e.contains(hit));
+    }).map(([x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      return '(' + Math.round(x - r.left) + ',' + Math.round(y - r.top) + ')→' + (hit ? hit.tagName.toLowerCase() + '.' + String(hit.className).split(' ')[0] : 'none');
+    });
+    return { t: (e.textContent || e.getAttribute('aria-label') || '').trim().slice(0, 30), w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10, miss };
+  }), touch);
+}
 async function cardControls(browser, theme, viewport, touch) {
   const { ctx, page, errors } = await newPage(browser, { viewport, touch, theme });
   try {
     await openHome(page);
     await page.waitForSelector('.my-node-card .rec-adverts > summary', { timeout: 15000 });
+    await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 800, null, { timeout: 10000 });
+    const cardHeights = () => page.$$eval('.my-node-card', (cs) => cs.map((c) => Math.round(c.getBoundingClientRect().height * 10) / 10));
     const all = {};
     for (const k of Object.keys(CARD_CONTROLS)) {
       all[k] = await boxes(page, CARD_CONTROLS[k]);
@@ -130,22 +159,46 @@ async function cardControls(browser, theme, viewport, touch) {
     }
     const labels = all.btn.map((b) => b.t);
     ['Node page', 'Full health', 'View packets'].forEach((t) => assert(labels.some((l) => l.indexOf(t) === 0), 'no ' + t + ' button: ' + labels));
-    if (touch) {
-      for (const k of Object.keys(all)) all[k].forEach((b) => assert(b.h >= 44, k + ' "' + b.t + '" is ' + b.h + ' px tall'));
-      all.remove.forEach((b) => assert(b.w >= 44, 'remove is ' + b.w + ' px wide'));
-      // A real tap 2 px inside the ✕'s top-left corner removes that card.
-      if (viewport.width < 641) {
-        await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 800, null, { timeout: 10000 });
-        const rm = page.locator('.my-node-card .mnc-remove').first();
-        await rm.scrollIntoViewIfNeeded();
-        const r = await rm.boundingBox();
-        page.once('dialog', (d) => d.accept());
-        await page.touchscreen.tap(r.x + 2, r.y + 2);
-        await page.waitForFunction(() => document.querySelectorAll('.my-node-card').length === 1, null, { timeout: 5000 });
+    // The visible controls keep the compact layout on every device (review
+    // F-2: a 44 px control made the cards ~80 px taller on touch).
+    for (const k of ['btn', 'evidence', 'advert']) all[k].forEach((b) => assert(b.h < 44, k + ' "' + b.t + '" is ' + b.h + ' px tall, the card grew'));
+    all.remove.forEach((b) => assert(b.h < 44 && b.w < 44, 'remove is ' + b.w + 'x' + b.h + ', the card grew'));
+    // Every control is hit inside its own box, and on touch in its 44 px band.
+    for (const card of await page.$$('.my-node-card')) {
+      await card.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      for (const k of Object.keys(CARD_CONTROLS)) {
+        const res = await hitAreas(card, CARD_CONTROLS[k].replace('.my-node-card ', ''), touch);
+        res.forEach((b) => assert(!b.miss.length, k + ' "' + b.t + '" (' + b.w + 'x' + b.h + ') misses ' + b.miss.join(' ')));
       }
-    } else {
-      for (const k of ['btn', 'evidence', 'advert']) all[k].forEach((b) => assert(b.h < 44, k + ' "' + b.t + '" grew to ' + b.h + ' px with a mouse'));
-      all.remove.forEach((b) => assert(b.h < 44, 'remove grew to ' + b.h + ' px with a mouse'));
+    }
+    // A hidden View all / Full names button stays hidden (review F-1): the
+    // touch rules must not give it a display that beats [hidden].
+    const hiddenBefore = await page.$$eval('.my-node-card .mnc-view-all[hidden]', (bs) => bs.map((b) => b.getClientRects().length + ':' + getComputedStyle(b).display));
+    hiddenBefore.forEach((v) => assert(v === '0:none', 'a hidden .mnc-view-all renders (' + v + ')'));
+    const probe = await page.evaluate(() => {
+      const a = document.querySelector('.my-node-card .mnc-actions');
+      const b = document.createElement('button');
+      b.className = 'mnc-btn mnc-view-all'; b.hidden = true; b.textContent = 'Full names →';
+      a.appendChild(b);
+      const out = b.getClientRects().length + ':' + getComputedStyle(b).display;
+      b.remove();
+      return out;
+    });
+    assert(probe === '0:none', 'a hidden .mnc-view-all renders (' + probe + ')');
+    if (touch && viewport.width < 641) {
+      // A real tap 20 px below the ✕'s centre (outside its visible box,
+      // inside its 44x44 hit area) removes that card; the other card keeps
+      // its height.
+      const before = await cardHeights();
+      const rm = page.locator('.my-node-card .mnc-remove').first();
+      await rm.evaluate((el) => el.closest('.my-node-card').scrollIntoView({ block: 'center' }));
+      const r = await rm.boundingBox();
+      assert(r.height / 2 < 20, 'the ✕ is ' + r.height + ' px tall');
+      page.once('dialog', (d) => d.accept());
+      await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2 + 20);
+      await page.waitForFunction(() => document.querySelectorAll('.my-node-card').length === 1, null, { timeout: 5000 });
+      const after = await cardHeights();
+      assert(before.indexOf(after[0]) >= 0, 'card heights ' + JSON.stringify(before) + ' → ' + JSON.stringify(after));
     }
     const side = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
     assert(side <= 0, 'sideways scroll ' + side);
@@ -224,8 +277,8 @@ async function main() {
     for (const theme of ['light', 'dark']) {
       await step('F1 ' + theme + ': the List marker is 44 px on touch (1024x768)', () => listMarker(browser, theme, true));
       await step('F1 ' + theme + ': the List marker stays 32 px with a mouse (1280x800)', () => listMarker(browser, theme, false));
-      await step('F4 ' + theme + ': card controls 44 px on a phone (375x560 touch), a corner tap hits the ✕', () => cardControls(browser, theme, { width: 375, height: 560 }, true));
-      await step('F4 ' + theme + ': card controls 44 px on a tablet (1024x768 touch)', () => cardControls(browser, theme, { width: 1024, height: 768 }, true));
+      await step('F4 ' + theme + ': card controls take a 44 px tap, the card keeps its height (375x560 touch); a tap below the ✕ hits it', () => cardControls(browser, theme, { width: 375, height: 560 }, true));
+      await step('F4 ' + theme + ': card controls take a 44 px tap, the card keeps its height (1024x768 touch)', () => cardControls(browser, theme, { width: 1024, height: 768 }, true));
       await step('F4 ' + theme + ': card controls unchanged with a mouse (1280x800)', () => cardControls(browser, theme, { width: 1280, height: 800 }, false));
       await step('F9 ' + theme + ': no shadow from the closed drawer (1024x768 touch)', () => drawerShadow(browser, theme, { width: 1024, height: 768 }, true));
       await step('F9 ' + theme + ': no shadow from the closed drawer (1280x800)', () => drawerShadow(browser, theme, { width: 1280, height: 800 }, false));
