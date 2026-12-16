@@ -514,39 +514,12 @@
   // #1303 M5: "Station details 3 of 6", a bar and one chip per missing
   // item, each a link to the owner's Edit on the node page at that field.
   // Owned cards only; gone at 6 of 6 (#1306 decision 4). Never an
-  // attention item (decision 2). Built from the summary: no request.
+  // attention item (decision 2). Built from the summary: no request. The
+  // DOM is StationCompleteness.meterEl, shared with the node page's station
+  // card (#1306 M3).
   function meterBlock(doc, c) {
-    var C = c.deps.completeness, r = c.meter;
-    if (!C || !C.shown(r)) return null;
-    var box = el(doc, 'div', 'mnc-meter');
-    box.setAttribute('data-testid', 'mnc-meter');
-    var label = 'Station details ' + r.done + ' of ' + r.total;
-    var head = el(doc, 'div', 'mnc-meter-head');
-    head.appendChild(el(doc, 'span', 'mnc-meter-label', label));
-    if (r.stale) head.appendChild(el(doc, 'span', 'mnc-meter-note', ' · the node has moved since they were given'));
-    box.appendChild(head);
-    var bar = el(doc, 'div', 'mnc-meter-bar');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', String(r.total));
-    bar.setAttribute('aria-valuenow', String(r.done));
-    bar.setAttribute('aria-label', label);
-    var fill = el(doc, 'span', 'mnc-meter-fill');
-    fill.style.width = Math.round(100 * r.done / r.total) + '%';
-    bar.appendChild(fill);
-    box.appendChild(bar);
-    var chips = el(doc, 'div', 'mnc-meter-chips');
-    r.missing.forEach(function (k) {
-      var href = C.fieldHash(c.key, k);
-      if (!href) return;
-      var a = el(doc, 'a', 'mnc-meter-chip');
-      a.setAttribute('href', href);
-      a.setAttribute('data-field', k);
-      a.textContent = C.label(k);
-      chips.appendChild(a);
-    });
-    box.appendChild(chips);
-    return box;
+    var C = c.deps.completeness;
+    return C ? C.meterEl(doc, c.meter, c.key, { cls: 'mnc-meter' }) : null;
   }
 
   function buildCard(doc, c) {

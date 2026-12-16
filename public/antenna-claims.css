@@ -108,6 +108,11 @@
 }
 .sc-menu-item:hover, .sc-menu-item:focus-visible { background: var(--surface-2); outline: none; }
 .sc-empty { grid-area: rows; margin: 0; color: var(--text-muted); }
+/* #1306 M3 — the owner's completeness meter, under the card header (the
+   bar and chips look as on My Mesh: home.css). Only a card with a meter
+   gets its grid row, so a visitor's card keeps its spacing. */
+.sc-card.sc-has-meter { grid-template-areas: "head thumb" "meter thumb" "rows thumb" "foot thumb" "cav cav"; }
+.sc-meter { grid-area: meter; min-width: 0; margin: 2px 0 4px; }
 .sc-confirm { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--warning); border-radius: var(--radius-sm); }
 .sc-confirm .ac-hint { margin: 0; }
 .ac-edit { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--surface-1); font-size: 13px; }
@@ -132,6 +137,7 @@
   .sc-more { min-width: 44px; }
   .sc-menu-item { min-height: 44px; }
   .sc-card { grid-template-areas: "head thumb" "rows rows" "foot foot" "cav cav"; }
+  .sc-card.sc-has-meter { grid-template-areas: "head thumb" "meter meter" "rows rows" "foot foot" "cav cav"; }
   .sc-thumb { width: 56px; height: 56px; min-width: 44px; min-height: 44px; }
   .sc-rows { grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
   .sc-value { margin-bottom: 6px; padding-left: 22px; }

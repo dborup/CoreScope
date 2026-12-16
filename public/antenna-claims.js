@@ -1252,10 +1252,13 @@
   // for everyone from the /station and /antenna answers: the owner's
   // values and height, the cover photo and who gave them. Hidden when there
   // is nothing to show. owner (#1306 M2, the viewer's account is linked to
-  // the node) = { actions() }: the card gets Edit and ⋯ in its header, and
-  // an owner gets the card with nothing given yet too.
+  // the node) = { actions(count), meter(count) }: the card gets Edit and ⋯
+  // in its header and the completeness meter under it (#1306 M3), and an
+  // owner gets the card with nothing given yet too. count is the ONE
+  // completeness count (StationCompleteness, as on My Mesh), read from the
+  // same two answers: no request of its own.
   function renderStation(block, n, r, a, entries, owner) {
-    var SC = sc(), OB = root.OwnerBadge, P = sp();
+    var SC = sc(), OB = root.OwnerBadge, P = sp(), C = root.StationCompleteness;
     block.textContent = '';
     var m = SC && OB ? SC.cardModel(r, a, entries, n, {
       stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
@@ -1263,10 +1266,12 @@
     }) : null;
     if (!m && owner && SC) m = SC.emptyModel();
     if (!m) { block.hidden = true; return; }
+    var count = owner && C ? C.compute(C.fromNodePage(r, a)) : null;
     SC.renderCard(block, m, {
       pubkey: n.public_key, node: n, badgeEl: OB ? OB.badgeEl : null,
       photoUrl: P ? P.photoUrl : null, renderPhotos: P ? P.renderPhotos : null,
-      actions: owner ? owner.actions() : null
+      actions: owner ? owner.actions(count) : null,
+      meter: owner ? owner.meter(count) : null
     });
     block.hidden = false;
   }
@@ -1431,14 +1436,24 @@
       return ownerPhotoState(link, rs[0], view, AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null);
     });
     var owner = {
-      actions: function () {
-        // M2 has no completeness count yet (the M3 meter): Edit is filled.
-        var a = SC.ownerActions({ kind: SC.editButtonKind(null), detailsEnabled: !!view.detailsEnabled,
+      // Edit is filled while details are missing and quiet at 6 of 6
+      // (decision 3); filled while the count is not known.
+      actions: function (count) {
+        var a = SC.ownerActions({ kind: SC.editButtonKind(count), detailsEnabled: !!view.detailsEnabled,
           onEdit: function () { openEdit(station, n, view, ''); },
           onRemove: function (part) { askRemovePart(confirm, line, n, view, part); } });
         view.editButton = a.edit;
         view.moreButton = a.more;
         return a.el;
+      },
+      // #1306 M3: "Station details 4 of 6", the bar and a chip per missing
+      // item, gone at 6 of 6 (decision 4). A chip is the My Mesh chip's
+      // link (&edit=1&field=); a plain click opens Edit at that field here,
+      // with the deep link's focus (openEdit), without reloading the page.
+      meter: function (count) {
+        var C = root.StationCompleteness;
+        return C ? C.meterEl(document, count, n.public_key, { cls: 'sc-meter',
+          onChip: function (field) { openEdit(station, n, view, field); } }) : null;
       }
     };
     drawStation(owner).then(function () {
