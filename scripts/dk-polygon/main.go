@@ -9,7 +9,7 @@
 // checked-in file is what the generator writes.
 //
 // Inputs, both already in the repo:
-//   - cmd/server/dagi/dagi-kommune.json: DAGI kommune boundaries
+//   - internal/dagi/dagi/dagi-kommune.json: DAGI kommune boundaries
 //     (Klimadatastyrelsen, CC BY 4.0), Christiansø included. Danish land.
 //   - internal/areacard/neighbour_land.txt: Natural Earth 1:10m foreign
 //     land (public domain), already clipped to the DAGI land border. Its
@@ -60,7 +60,7 @@ type inputs struct {
 
 func defaultInputs() inputs {
 	return inputs{
-		Dagi:    "../../cmd/server/dagi/dagi-kommune.json",
+		Dagi:    "../../internal/dagi/dagi/dagi-kommune.json",
 		Foreign: "../../internal/areacard/neighbour_land.txt",
 	}
 }
@@ -71,7 +71,7 @@ type polygonFile struct {
 	BufferKm float64      `json:"bufferKm"`
 }
 
-// dagiFile is the part of a DAGI asset (cmd/server/dagi.go) read here.
+// dagiFile is the part of a DAGI asset (internal/dagi) read here.
 type dagiFile struct {
 	Format   string        `json:"format"`
 	Quantum  float64       `json:"quantum"`
