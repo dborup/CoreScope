@@ -169,6 +169,14 @@ function pathOf(url) { return new URL(url).pathname; }
     await page.goto(BASE + '/#/nodes/' + pk + (extra || ''), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
   }
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+  }
   // advance moves the page clock in 1 s steps (below the 2 s first backoff)
   // and lets every status check settle before the next step.
   async function settle(page) {
@@ -253,6 +261,7 @@ function pathOf(url) { return new URL(url).pathname; }
     const { ctx, page, rec, errors } = await newCtx({ clock: true, statuses: ['queued', 'pending', 'pending', 'proven', 'approved'] });
     await openNode(page, PK, '?section=node-antenna');
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '18.55');
     await page.click('[data-testid="ac-submit"]');
     const err = await page.textContent('#acFormStatus');
@@ -318,6 +327,7 @@ function pathOf(url) { return new URL(url).pathname; }
     const { ctx, page, rec } = await newCtx({ submit: { status: 429, body: { error: 'too many claims right now, please try again later' } } });
     await openNode(page, PK, '?section=node-antenna');
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
     await page.check('[data-testid="ac-mode-clear"]');
     assert(await page.isDisabled('[data-testid="ac-height"]'), 'height input still enabled for a clear');
     await page.click('[data-testid="ac-submit"]');
@@ -330,6 +340,7 @@ function pathOf(url) { return new URL(url).pathname; }
     const { ctx, page, rec } = await newCtx({ clock: true, statuses: ['pending', 'pending', 'proven'] });
     await openNode(page, PK, '?section=node-antenna');
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '12');
     await page.click('[data-testid="ac-submit"]');
     await page.waitForSelector('[data-testid="ac-code"]');
@@ -353,6 +364,7 @@ function pathOf(url) { return new URL(url).pathname; }
     const { ctx, page, rec } = await newCtx({ clock: true, statuses: ['pending', 'pending', 'pending', 'pending', 'proven'] });
     await openNode(page, PK, '?section=node-antenna');
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '12');
     await page.click('[data-testid="ac-submit"]');
     await page.waitForSelector('[data-testid="ac-code"]');
@@ -466,6 +478,7 @@ function pathOf(url) { return new URL(url).pathname; }
     // tapTarget taps the middle of a control once it has stopped moving and
     // is the element a finger there would hit (tests/e2e-tap.js).
     const tapTarget = (sel) => tapWhenSettled(page, sel);
+    await openClaimForm(page, tapTarget);
     await tapTarget('[data-testid="ac-height"]');
     await page.keyboard.type('18.5');
     assert((await page.inputValue('[data-testid="ac-height"]')) === '18.5', 'the tap did not focus the height field');

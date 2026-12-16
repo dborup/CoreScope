@@ -95,6 +95,51 @@ func (s *Server) lookupMissingNode(ctx context.Context, pubkey string) (nodeNotF
 	return resp, nil
 }
 
+// inactiveKeyByPrefix is the short-URL lookup (#772) over inactive_nodes,
+// for a prefix no nodes row has: the full key of the one inactive row whose
+// key starts with prefix, ambiguous when two do, "" for none. Same rules as
+// GetNodeByPrefix: at least 8 hex digits (no LIKE wildcard gets through),
+// any letter case. Read-only: one LIMIT 2 query, run only when the nodes
+// lookup missed (a case-insensitive LIKE scans the key column, like
+// GetNodeByPrefix does on nodes; inactive_nodes holds a few thousand rows). Visibility is left to lookupMissingNode, which hides a
+// blacklisted or hidden identity whichever key form was asked for.
+func (s *Server) inactiveKeyByPrefix(ctx context.Context, prefix string) (string, bool, error) {
+	if len(prefix) < timelineMinKey || len(prefix) >= 64 || s.db == nil || s.db.conn == nil {
+		return "", false, nil
+	}
+	p := strings.ToLower(prefix)
+	if !isHexLower(p) {
+		return "", false, nil
+	}
+	has, err := s.hasInactiveNodesTable(ctx)
+	if err != nil || !has {
+		return "", false, err
+	}
+	rows, err := s.db.conn.QueryContext(ctx, `SELECT public_key FROM inactive_nodes WHERE public_key LIKE ? LIMIT 2`, p+"%")
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return "", false, err
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	switch len(keys) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return strings.ToLower(keys[0]), false, nil
+	}
+	return "", true, nil
+}
+
 // missingNodeObservers returns the names of every observers row whose id is
 // pk ignoring case, plus the newest of those rows, or nil when the pubkey
 // never uploaded as an observer (#286).

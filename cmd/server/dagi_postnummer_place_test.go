@@ -42,11 +42,11 @@ func TestDagiLabelPointConcave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.contains(50, 50) {
+	if f.Contains(50, 50) {
 		t.Fatal("test shape: the bbox centre must lie in the notch")
 	}
 	x, y := dagiLabelPoint(&f, 1e-5)
-	if !f.contains(x, y) {
+	if !f.Contains(x, y) {
 		t.Fatalf("label (%v, %v) is outside the U", x, y)
 	}
 	// Not on the border: at least a few units inside.
@@ -65,7 +65,7 @@ func TestDagiLabelPointIslands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.contains((f.minX+f.maxX)/2, (f.minY+f.maxY)/2) {
+	if f.Contains((f.MinX+f.MaxX)/2, (f.MinY+f.MaxY)/2) {
 		t.Fatal("test shape: the bbox centre must be at sea")
 	}
 	x, y := dagiLabelPoint(&f, 1e-5)
@@ -84,7 +84,7 @@ func TestDagiLabelPointHole(t *testing.T) {
 		t.Fatal(err)
 	}
 	x, y := dagiLabelPoint(&f, 1e-5)
-	if !f.contains(x, y) {
+	if !f.Contains(x, y) {
 		t.Fatalf("label (%v, %v) is in the hole", x, y)
 	}
 }
@@ -96,7 +96,7 @@ func TestDagiLabelPointDegenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	x, y := dagiLabelPoint(&f, 1e-5)
-	if !f.contains(x, y) {
+	if !f.Contains(x, y) {
 		t.Fatalf("label (%v, %v) is outside the flat feature", x, y)
 	}
 }
@@ -112,7 +112,7 @@ func TestDagiLabelPointRealAsset(t *testing.T) {
 	}
 	for i := range li.features {
 		f := &li.features[i]
-		if !f.contains(f.label[0], f.label[1]) {
+		if !f.Contains(f.label[0], f.label[1]) {
 			t.Errorf("%s %s: label %v outside its polygon", f.area.Code, f.area.Name, f.label)
 			continue
 		}
@@ -292,12 +292,12 @@ func TestDagiNearestMatchesFullScan(t *testing.T) {
 	pn := &idx.layers[DagiPostnummer]
 	for i := 0; i < 120; i++ {
 		f := &pn.features[rng.Intn(len(pn.features))]
-		s := f.segs[rng.Intn(len(f.segs))]
+		s := f.Segs[rng.Intn(len(f.Segs))]
 		r := 0.11 // degrees of latitude, about 12 km
 		if i%2 == 0 {
 			r = 0.0036 // about 400 m
 		}
-		pts = append(pts, [2]float64{s.y0*idx.quantum + r*(2*rng.Float64()-1), s.x0*idx.quantum + 1.7*r*(2*rng.Float64()-1)})
+		pts = append(pts, [2]float64{s.Y0*idx.quantum + r*(2*rng.Float64()-1), s.X0*idx.quantum + 1.7*r*(2*rng.Float64()-1)})
 	}
 	for _, l := range []DagiLayer{DagiPostnummer, DagiKommune, DagiRegion} {
 		li := &idx.layers[l]
@@ -309,8 +309,8 @@ func TestDagiNearestMatchesFullScan(t *testing.T) {
 			dist := make([]float64, len(li.features))
 			for i := range li.features {
 				dist[i] = math.Inf(1)
-				for _, s := range li.features[i].segs {
-					dist[i] = math.Min(dist[i], dagiSegDistance(s.x0*kmX, s.y0*kmY, s.x1*kmX, s.y1*kmY, x*kmX, y*kmY))
+				for _, s := range li.features[i].Segs {
+					dist[i] = math.Min(dist[i], dagiSegDistance(s.X0*kmX, s.Y0*kmY, s.X1*kmX, s.Y1*kmY, x*kmX, y*kmY))
 				}
 			}
 			for _, capKm := range []float64{observerGPSCoastKm, 1, observerPostnummerCapKm} {

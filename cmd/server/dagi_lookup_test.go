@@ -260,7 +260,7 @@ func TestDagiLookupBorderTieBreak(t *testing.T) {
 		li := &idx.layers[c.layer]
 		fa, fb := &li.features[li.byCode[c.a]], &li.features[li.byCode[c.b]]
 		x, y, _ := idx.units(lat, lon)
-		if !fa.contains(x, y) || !fb.contains(x, y) {
+		if !fa.Contains(x, y) || !fb.Contains(x, y) {
 			t.Fatalf("%s %s/%s: the shared vertex (%v, %v) is not on both borders", c.layer, c.a, c.b, lat, lon)
 		}
 		want := c.want
@@ -330,7 +330,7 @@ func TestDagiFeatureContains(t *testing.T) {
 		{math.NaN(), 5, false}, {5, math.NaN(), false},
 	}
 	for _, c := range cases {
-		if got := f.contains(c.x, c.y); got != c.want {
+		if got := f.Contains(c.x, c.y); got != c.want {
 			t.Errorf("contains(%v, %v) = %v, want %v", c.x, c.y, got, c.want)
 		}
 	}

@@ -508,6 +508,9 @@
       window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
     }
     syncMastsLegend();
+    // #1038 M5: the time machine's button sits beside the zoom buttons; a
+    // #/map?time=… link opens it.
+    initTimeMachine(urlParams);
     // #723 M2: click-for-info on the monuments overlay. The profile
     // tool's picking and A/B dragging win over it.
     if (window.HeritageInfo) {
@@ -2352,6 +2355,7 @@
       lbl.querySelector('input').addEventListener('change', e => {
         filters[e.target.dataset.role] = e.target.checked;
         renderMarkers();
+        if (timeMachine) timeMachine.refilter();
       });
       el.appendChild(lbl);
     }
@@ -2616,15 +2620,16 @@
       if (m._leafletLine) {
         m._leafletLine.setLatLngs([m.latLng, pos]);
       } else {
+        // #1038 M5: the class lets the time machine hide today's layout.
         m._leafletLine = L.polyline([m.latLng, pos], {
-          color: redColor, weight: 2, dashArray: '6,4', opacity: 0.85
+          color: redColor, weight: 2, dashArray: '6,4', opacity: 0.85, className: 'mc-offset-indicator'
         });
         layer.addLayer(m._leafletLine);
       }
       // Dot at true GPS position
       if (!m._leafletDot) {
         m._leafletDot = L.circleMarker(m.latLng, {
-          radius: 3, fillColor: redColor, fillOpacity: 0.9, stroke: true, color: '#fff', weight: 1
+          radius: 3, fillColor: redColor, fillOpacity: 0.9, stroke: true, color: '#fff', weight: 1, className: 'mc-offset-indicator'
         });
         layer.addLayer(m._leafletDot);
       }
@@ -3879,6 +3884,7 @@
     var tool = ensureProfileTool();
     if (!tool) return;
     reachPutAway(); // #941: one map tool at a time
+    timeMachinePutAway(); // #1038 M5: and so is the time machine
     // Re-arming (Move A while Move B was armed) must not stack listeners.
     if (profileArm && map) {
       map.off('click', onProfileMapClick);
@@ -4149,6 +4155,7 @@
     }
     var tool = ensureProfileTool();
     if (!tool) return;
+    timeMachinePutAway(); // #1038 M5: one map tool at a time
     tool.setState(st);
     profileDrawLine();
     profileFitPath();
@@ -4294,6 +4301,57 @@
     return !!(map && map._panAnim && map._panAnim._inProgress);
   }
 
+  // ── #1038 M5: the time machine (public/map-timemachine.js) ──
+  // The module owns its button, panel, markers and link params; the map
+  // lends it the map, its role filters and colours, and hides its own
+  // markers while it is open (.tm-active on #map-wrap). It is one of the
+  // map tools, one at a time (#941): opening it puts the Predicted reach
+  // away, and the reach or the Path profile puts it away. While the Path
+  // profile picks or is open, its button is hidden (style.css), so it
+  // cannot be opened over the profile either: the profile keeps a fitted
+  // path clear of the buttons on the left, and this one beside the zoom
+  // buttons would make that strip about twice as wide, too wide for the
+  // profile panel docked beside it on a short landscape screen (#839 §2,
+  // §3).
+  var timeMachine = null;
+
+  function timeMachinePutAway() {
+    if (timeMachine && timeMachine.isOpen()) timeMachine.close();
+  }
+
+  function initTimeMachine(urlParams) {
+    var TM = window.MapTimeMachine;
+    var wrap = document.getElementById('map-wrap');
+    if (!TM || !map || !wrap || timeMachine) return;
+    timeMachine = TM.create({
+      L: L,
+      map: map,
+      mount: wrap,
+      fetchData: function () { return api('/nodes/timeline', { ttl: 60000 }); },
+      roleEnabled: function (role) { return filters[role] !== false; },
+      roleColor: function (role) { return ROLE_COLORS[role]; },
+      roleLabel: function (role) { return ROLE_LABELS[role]; },
+      writeLink: function (st) {
+        try {
+          history.replaceState(history.state, '', location.pathname + location.search + TM.withLinkParams(location.hash, st));
+        } catch (_) { /* the view still works without its link */ }
+      },
+      onOpen: function () {
+        wrap.classList.add('tm-active');
+        reachPutAway();
+      },
+      onClose: function () { wrap.classList.remove('tm-active'); }
+    });
+    timeMachine.addToggle();
+    var link = TM.parseLink(urlParams.toString());
+    if (link) timeMachine.open(link);
+  }
+
+  function destroyTimeMachine() {
+    if (timeMachine) timeMachine.destroy();
+    timeMachine = null;
+  }
+
   // ── #941: Predicted reach (public/coverage.js) ──
   // The tool owns its button, panel, layer and link; the map lends it the
   // map, the node names, and keeps it apart from the Path profile: one map
@@ -4313,8 +4371,8 @@
       viewerSettings: function () { return window.SITE_CONFIG && window.SITE_CONFIG.reach; },
       dhm: window.MC_DHM_CFG,
       resolveNode: profileResolveNode,
-      onArm: reachPutProfileAway,
-      onOpen: reachPutProfileAway,
+      onArm: reachPutOthersAway,
+      onOpen: reachPutOthersAway,
       linkMove: profileLinkMove
     });
     var qs = (location.hash || '').split('?')[1] || '';
@@ -4328,6 +4386,11 @@
   function reachPutProfileAway() {
     profileDisarm();
     if (profileTool && profileTool.isOpen()) profileTool.close();
+  }
+
+  function reachPutOthersAway() {
+    reachPutProfileAway();
+    timeMachinePutAway(); // #1038 M5
   }
 
   function reachPutAway() {
@@ -4421,6 +4484,7 @@
     delete window._mapGetNeighborPubkeys;
     destroyProfileTool();
     destroyReachTool();
+    destroyTimeMachine();
   }
 
   // While a route view is open the layer is built but left off the map

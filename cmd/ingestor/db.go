@@ -127,6 +127,13 @@ type Store struct {
 	// neighbor-edges builder tick (60s).
 	prefixIdx prefixIdxHolder
 
+	// networkDailyEmpty is the closed days the daily network snapshot found
+	// without any observation (#1038 F3): day key → struct{}, pruned to the
+	// run's window, so at most networkDailyMaxDays entries. Kept for the
+	// process only, so a restart looks at them once more.
+	networkDailyEmptyMu sync.Mutex
+	networkDailyEmpty   map[string]struct{}
+
 	// neighborGraph holds the in-memory NeighborGraph snapshot used
 	// by the context-aware resolver (#1560). Rebuilt on startup and
 	// once per neighbor-edges builder tick (60s).
@@ -1128,10 +1135,17 @@ func (s *Store) prepareStatements() error {
 // The gate covers the touch only: observations.resolved_path is still written
 // for every observation, so hop analytics are unchanged.
 func pathHopsTransmitted(data *PacketData) bool {
-	if !packetpath.PathBytesAreHops(byte(data.PayloadType)) {
+	return hopsTransmitted(data.PayloadType, data.RouteType)
+}
+
+// hopsTransmitted is pathHopsTransmitted for a stored observation: its
+// payload type and its own route type (observationRouteType). The daily
+// network snapshot (#1038) reads relay evidence by this rule.
+func hopsTransmitted(payloadType, routeType int) bool {
+	if !packetpath.PathBytesAreHops(byte(payloadType)) {
 		return false
 	}
-	return isFloodRoute(data.RouteType)
+	return isFloodRoute(routeType)
 }
 
 // touchRelayNodesLocked refreshes nodes.last_seen for nodes observed as

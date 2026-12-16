@@ -81,8 +81,8 @@ func oracleBorderKm(idx *dagiIndex, l DagiLayer, key string, lat, lon float64) f
 	q := idx.quantum
 	best := math.Inf(1)
 	for _, fi := range idx.layers[l].members(key) {
-		for _, s := range idx.layers[l].features[fi].segs {
-			la0, lo0, la1, lo1 := s.y0*q, s.x0*q, s.y1*q, s.x1*q
+		for _, s := range idx.layers[l].features[fi].Segs {
+			la0, lo0, la1, lo1 := s.Y0*q, s.X0*q, s.Y1*q, s.X1*q
 			n := int(math.Ceil(haversineKm(la0, lo0, la1, lo1)/0.01)) + 1
 			for i := 0; i <= n; i++ {
 				f := float64(i) / float64(n)
@@ -258,7 +258,7 @@ func TestDagiAreaNearestKmRealGeometry1034(t *testing.T) {
 	vord := rowByCode(rows, "0390")
 	f := idx.layers[DagiKommune].features[idx.layers[DagiKommune].byCode["0390"]]
 	lat, lon := seedPos1034(n1034Naestved)
-	centre := haversineKm(lat, lon, (f.minY+f.maxY)/2*idx.quantum, (f.minX+f.maxX)/2*idx.quantum)
+	centre := haversineKm(lat, lon, (f.MinY+f.MaxY)/2*idx.quantum, (f.MinX+f.MaxX)/2*idx.quantum)
 	if *vord.NearestRepeaterKm > 10 || *vord.NearestRepeaterKm >= centre/2 {
 		t.Errorf("Vordingborg nearest repeater %.2f km, centre distance %.2f km: not measured from the border", *vord.NearestRepeaterKm, centre)
 	}
@@ -324,7 +324,7 @@ func TestDagiAreaObserversUnpositioned1034(t *testing.T) {
 // populationFile1034 is the checked-in table, read independently of the
 // loader.
 func populationFile1034(t *testing.T) (kommune, postnummer map[string]int, credit string) {
-	raw, err := os.ReadFile("dagi/dagi-population.json")
+	raw, err := os.ReadFile("../../internal/dagi/dagi/dagi-population.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +656,7 @@ var perfRefSegs1034 = func() []dagiSeg {
 	segs := make([]dagiSeg, 4096)
 	for i := range segs {
 		x, y := r.Float64(), r.Float64()
-		segs[i] = dagiSeg{x0: x, y0: y, x1: x + 0.01*r.Float64(), y1: y + 0.01*r.Float64()}
+		segs[i] = dagiSeg{X0: x, Y0: y, X1: x + 0.01*r.Float64(), Y1: y + 0.01*r.Float64()}
 	}
 	return segs
 }()
@@ -677,15 +677,15 @@ func perfReference1034() time.Duration {
 		pb, px, py := &best, &bx, &by
 		for i := range segs {
 			s := &segs[i]
-			ax, ay := s.x0-cx, s.y0-cy
-			dx, dy := s.x1-s.x0, s.y1-s.y0
+			ax, ay := s.X0-cx, s.Y0-cy
+			dx, dy := s.X1-s.X0, s.Y1-s.Y0
 			t := 0.0
 			if l2 := dx*dx + dy*dy; l2 > 0 {
 				t = math.Max(0, math.Min(1, -(ax*dx+ay*dy)/l2))
 			}
 			ex, ey := ax+t*dx, ay+t*dy
 			if d2 := ex*ex + ey*ey; d2 < *pb {
-				*pb, *px, *py = d2, s.x0+t*dx, s.y0+t*dy
+				*pb, *px, *py = d2, s.X0+t*dx, s.Y0+t*dy
 			}
 		}
 		sum += best + bx + by
@@ -1000,7 +1000,7 @@ func TestDagiAreaNearestKmSouthernArea1034(t *testing.T) {
 	ring := [][2]float64{{0, -80}, {0.3, -80}, {0.3, -1}, {0, -1}, {0, -80}} // lon, lat
 	var segs []dagiSeg
 	for i := 0; i+1 < len(ring); i++ {
-		segs = append(segs, dagiSeg{x0: ring[i][0] / q, y0: ring[i][1] / q, x1: ring[i+1][0] / q, y1: ring[i+1][1] / q})
+		segs = append(segs, dagiSeg{X0: ring[i][0] / q, Y0: ring[i][1] / q, X1: ring[i+1][0] / q, Y1: ring[i+1][1] / q})
 	}
 	ch := dagiGeomChunk{minX: 0, minY: -80 / q, maxX: 0.3 / q, maxY: -1 / q, segs: segs}
 	geom := dagiSlotGeom{minX: ch.minX, minY: ch.minY, maxX: ch.maxX, maxY: ch.maxY, chunks: []dagiGeomChunk{ch},

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meshcore-analyzer/dagi"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/geofilter"
 	"github.com/meshcore-analyzer/packetpath"
@@ -4563,13 +4564,7 @@ type NodePosition struct {
 //   - out-of-range values (|lat| > 90, |lon| > 180) indicate corrupt or
 //     malformed input, not a real fix.
 func isValidNodePosition(lat, lon float64) bool {
-	if lat == 0 && lon == 0 {
-		return false
-	}
-	if math.IsNaN(lat) || math.IsNaN(lon) || math.IsInf(lat, 0) || math.IsInf(lon, 0) {
-		return false
-	}
-	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+	return dagi.ValidPosition(lat, lon)
 }
 
 // GetNodePositionsByKeys batch-resolves pubkey -> real node position for

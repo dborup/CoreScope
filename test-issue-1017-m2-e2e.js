@@ -97,8 +97,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     });
     const rec = { hardware: 0, observer: [], station: 0, posts: [] };
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
+    // A role default, not an owner height: the station card (#1306) then
+    // shows only what /station gives.
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
-      r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
+      r.fulfill(json({ antennaM: 10, antennaSource: 'role-default', assumed: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), async r => {
       rec.station++;
       if (o.stationDelayMs) await new Promise(res => setTimeout(res, o.stationDelayMs));
@@ -145,6 +147,15 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.goto(BASE + '/#/nodes/' + pk, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
+  }
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
   }
   async function openPicker(page) {
     await page.check('[data-testid="ac-details-set"]');
@@ -156,7 +167,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.locator(SECTION + ':visible, .ac-admin').first().screenshot({ path: require('path').join(SHOTS, name + '.png') });
   }
   const optionKeys = (page) => page.$$eval(SELECT + ' option', os => os.map(o => o.value).filter(Boolean));
-  const stationRows = (page) => page.$$eval(STATION + ' .ac-station-row', rs => rs.map(r => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]));
+  const stationRows = (page) => page.$$eval(STATION + ' [data-testid="station-card-row"]', rs => rs.map(r => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]));
   // settle waits out every pending request the page may still make.
   const settle = (page) => page.waitForLoadState('networkidle').catch(() => {});
 
@@ -397,6 +408,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       assert(rec.hardware === 0 && rec.observer.length === 0, 'asked before the details opened: ' + JSON.stringify(rec));
+      await openClaimForm(page, (sel) => tap(sel));
       await tap('label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(OFFER + ':visible', { timeout: 10000 });
       await box(page, USE, vp.width);
@@ -496,8 +508,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   await step('#1017 M4: typing before /station answers still keeps the approved radio values', async () => {
     const station = { antennaType: 'omni', power: ['mains'], txPowerDbm: 27.5, cableLossDb: 0 };
     const { ctx, page, rec, errors } = await newCtx({ observer: null, station, stationDelayMs: 1500 });
-    // The delayed /station answer is still out when the form opens: the
-    // node page's Station block and the form share it.
+    // #1306: the owner section waits for /station before it shows (a 404
+    // keeps it hidden), so on the first draw the answer is in before the
+    // form opens; this pins the pre-fill and the typed values staying.
+    // The node page's station card and the form share the one answer.
     await openNode(page, PK);
     await openPicker(page);
     await page.fill('[data-testid="ac-gain"]', '6.5');
