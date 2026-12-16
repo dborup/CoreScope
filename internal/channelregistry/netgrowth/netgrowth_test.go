@@ -1,6 +1,9 @@
 package netgrowth
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestRole(t *testing.T) {
 	for in, want := range map[string]string{
@@ -34,6 +37,22 @@ func TestDirectoryFold(t *testing.T) {
 			t.Errorf("names %v", names)
 		}
 	}
+	// #1338 review P2: the nodes row decides the role and the flag even
+	// when its role is not counted: a node that is "unknown" or "none" now
+	// is not counted as the repeater it once was.
+	for _, role := range []string{"unknown", "none", "observer", ""} {
+		now := Row{Key: "u", Role: role, Current: true}
+		then := Row{Key: "u", Role: "repeater", Foreign: true}
+		for _, order := range [][]Row{{now, then}, {then, now}} {
+			d := Directory{}
+			for _, r := range order {
+				d.Add(r)
+			}
+			if n := d["u"]; n.Role != "" || n.Foreign {
+				t.Errorf("nodes role %q, nodes row first %v: role %q foreign %v, want the nodes row's", role, order[0].Current, n.Role, n.Foreign)
+			}
+		}
+	}
 	d := Directory{}
 	d.Add(Row{Key: "x", Name: "", Current: true, FirstSeen: "junk"})
 	d.Add(Row{Key: "x", Name: "Old"})
@@ -59,6 +78,11 @@ func TestDirectoryPositionFromInactive(t *testing.T) {
 		{"0/0", 0, 0, true},
 		{"lat 0", 0, 12.5683, true},
 		{"lon 0", 55.6761, 0, true},
+		// #1338 review P1: out of range is no position either.
+		{"lat 95", 95, 12.5683, true},
+		{"lat -91", -91, 12.5683, true},
+		{"lon 200", 55.6761, 200, true},
+		{"lon -181", 55.6761, -181, true},
 	} {
 		current := Row{Key: "k", Name: "Now", Role: "companion", Lat: c.lat, Lon: c.lon, HasPos: c.hasPos, Foreign: true, Current: true}
 		for _, order := range [][]Row{{current, malmo}, {malmo, current}} {
@@ -80,9 +104,29 @@ func TestDirectoryPositionFromInactive(t *testing.T) {
 	d.Add(Row{Key: "x", Lon: 12.5683, Current: true})
 	d.Add(Row{Key: "x", Lat: 55.6761, HasPos: true})
 	d.Add(Row{Key: "y", Lat: 55.6761, HasPos: true})
-	for _, k := range []string{"x", "y"} {
+	d.Add(Row{Key: "z", Lat: 55.6761, Lon: 180.5, HasPos: true, Current: true})
+	d.Add(Row{Key: "z", Lat: 90.5, Lon: 12.5683, HasPos: true})
+	for _, k := range []string{"x", "y", "z"} {
 		if n := d[k]; n.HasPos || n.Lat != 0 || n.Lon != 0 {
 			t.Errorf("%s: position %v/%v (%v), want none", k, n.Lat, n.Lon, n.HasPos)
+		}
+	}
+}
+
+// The position rule: the map's (neither coordinate 0) and in range, the
+// bounds included.
+func TestHasPosition(t *testing.T) {
+	for _, c := range []struct {
+		lat, lon float64
+		want     bool
+	}{
+		{55.6761, 12.5683, true}, {90, 180, true}, {-90, -180, true}, {-33.87, 151.21, true},
+		{0, 0, false}, {0, 12.5, false}, {55.6, 0, false},
+		{90.0001, 12.5, false}, {-90.0001, 12.5, false}, {55.6, 180.0001, false}, {55.6, -180.0001, false},
+		{math.NaN(), 12.5, false}, {55.6, math.NaN(), false}, {math.Inf(1), 12.5, false}, {55.6, math.Inf(-1), false},
+	} {
+		if got := HasPosition(c.lat, c.lon); got != c.want {
+			t.Errorf("HasPosition(%v, %v) = %v, want %v", c.lat, c.lon, got, c.want)
 		}
 	}
 }

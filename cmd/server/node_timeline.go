@@ -25,12 +25,14 @@ package main
 //     updates it on adverts and direct upserts, and /api/nodes serves the
 //     same value as last_heard. A node that only relays without advertising
 //     can look silent earlier than it was.
-//   - x is 1 for a foreign node: its position is in no Danish kommune of
-//     the embedded DAGI index (#740) and more than timelineCoastKm from one.
-//     The tolerance keeps a Danish node on a pier, a small islet or with a
-//     position a little off the 60 m simplified coast Danish; the nearest
-//     Swedish shore (Helsingborg) is about 4 km from Denmark. Within it, a
-//     German node up to 0.5 km south of the land border counts as Danish.
+//   - x is 1 for a foreign node: dagi.IsForeign, the one foreign rule the
+//     growth series and the ingestor's daily snapshot also split with (#1038):
+//     its position is in no Danish kommune of the embedded DAGI index (#740)
+//     and more than dagi.DanishCoastKm (0.5 km) from one. The tolerance keeps
+//     a Danish node on a pier, a small islet or with a position a little off
+//     the 60 m simplified coast Danish; the nearest Swedish shore
+//     (Helsingborg) is about 4 km from Denmark. Within it, a German node up
+//     to 0.5 km south of the land border counts as Danish.
 //     Only when DAGI is off (dagi.enabled false, or the asset does not load)
 //     is foreign_advert used: the ingest flag set when an advert fell outside
 //     the geofilter, which older and in-filter foreign nodes never carry.
@@ -41,10 +43,12 @@ package main
 //     none).
 //   - A missing first heard falls back to the last heard and vice versa; a
 //     last heard before the first heard is clamped to it. A row with
-//     neither date, or without a position (NULL or 0, as the map treats
-//     it), is left out. Positions are sent rounded to 4 decimals (about
-//     11 m); x is decided on the stored position, before that rounding,
-//     so it matches every other DAGI lookup of the same node.
+//     neither date, or without a position (netgrowth.HasPosition: NULL or
+//     0, as the map treats it, or out of range, |lat| > 90 or |lon| > 180),
+//     is left out; the growth series fold the rows by the same rule.
+//     Positions are sent rounded to 4 decimals (about 11 m); x is decided
+//     on the stored position, before that rounding, so it matches every
+//     other DAGI lookup of the same node.
 //   - Hidden identities (#1023: both blacklists, hidden-name prefixes and
 //     hidden adverts, through hiddenIdentities) are left out, by the name
 //     the shared rule uses: the current name, or the inactive name while
@@ -64,8 +68,8 @@ package main
 // which holds no store lock. Read-only: the server never writes (#1283).
 // The gzip middleware compresses it when compression is enabled.
 //
-// Customizer later (AGENTS.md rule 8): none; nodeTimelineTTL and
-// timelineCoastKm are internal.
+// Customizer later (AGENTS.md rule 8): none; nodeTimelineTTL is internal
+// and dagi.DanishCoastKm is the shared rule's.
 
 import (
 	"database/sql"
@@ -77,6 +81,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meshcore-analyzer/channelregistry/netgrowth"
 )
 
 // nodeTimelineTTL is how long a built response is served (a var for tests).
@@ -91,10 +97,6 @@ var nodeTimelineBuildHook func()
 // nodeTimelineForeignHook, when set, gets the time a build spent on its
 // DAGI lookups (the size test reports it).
 var nodeTimelineForeignHook func(time.Duration)
-
-// timelineCoastKm is how far outside every Danish kommune a position may
-// lie and still be Danish (see the file comment).
-const timelineCoastKm = 0.5
 
 // timelineMinKey is the shortest key prefix sent: the short-URL lookup
 // (GetNodeByPrefix) ignores anything shorter.
@@ -266,9 +268,7 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 	// Foreign by position; the ingest flag only without DAGI.
 	if idx := s.dagiIndex(); idx != nil {
 		start := time.Now()
-		for i := range entries {
-			entries[i].Foreign = !idx.timelineDanish(entries[i].Lat, entries[i].Lon)
-		}
+		timelineForeign(idx, entries)
 		if nodeTimelineForeignHook != nil {
 			nodeTimelineForeignHook(time.Since(start))
 		}
@@ -318,16 +318,18 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 	return resp, nil
 }
 
-// timelineDanish reports whether a WGS84 position is in a Danish kommune or
-// at most timelineCoastKm outside one (DAGI's own lookups: find, then
-// nearest within the cap).
-func (idx *dagiIndex) timelineDanish(lat, lon float64) bool {
-	x, y, ok := idx.units(lat, lon)
-	if !ok {
-		return false
+// timelineForeign decides each entry's foreign flag by the shared rule
+// (dagi.IsForeign through idx.isForeign) on the stored position, before
+// timelineRound: rounding first moves a point near the 0.5 km line across
+// it. Every entry has a netgrowth.HasPosition position, which the rule
+// always decides; an undecided one would keep its ingest flag, as
+// netgrowth.Node.ForeignBy does.
+func timelineForeign(idx *dagiIndex, entries []nodeTimelineEntry) {
+	for i := range entries {
+		if foreign, decided := idx.isForeign(entries[i].Lat, entries[i].Lon); decided {
+			entries[i].Foreign = foreign
+		}
 	}
-	li := &idx.layers[DagiKommune]
-	return li.find(x, y) >= 0 || li.nearest(lat, lon, x, y, timelineCoastKm, idx.quantum) >= 0
 }
 
 // timelineKeyPrefixes maps each key of keys (lower case, every key of nodes
@@ -437,8 +439,9 @@ func readNodeTimelineRows(conn *sql.DB, table string) (map[string]nodeTimelineRo
 			return nil, fmt.Errorf("node timeline %s: %w", table, err)
 		}
 		r := nodeTimelineRow{name: name.String, role: role.String, foreign: foreign.Valid && foreign.Int64 != 0}
-		// The map leaves out a node whose lat or lon is 0 (!n.lat || !n.lon).
-		if lat.Valid && lon.Valid && lat.Float64 != 0 && lon.Float64 != 0 {
+		// The map leaves out a node whose lat or lon is 0 (!n.lat || !n.lon);
+		// an out-of-range one is no position either (netgrowth.HasPosition).
+		if lat.Valid && lon.Valid && netgrowth.HasPosition(lat.Float64, lon.Float64) {
 			r.lat, r.lon, r.hasPos = lat.Float64, lon.Float64, true
 		}
 		r.first, r.hasFirst = parseUTCDay(first.String)
