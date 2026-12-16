@@ -1068,6 +1068,10 @@
         view.section = next;
         trackFocus(view, next);
         if (view.rendered) {
+          // The focused field, read before the move: showModal() below
+          // focuses the sheet's first field, which trackFocus would take
+          // for it (review PR#1348 F1).
+          var f = view.focused;
           // A moved open modal <dialog> (the station card's gallery) leaves
           // the top layer but stays open: no backdrop, the page behind it
           // takes clicks and Esc no longer closes it (review PR#1333 F1).
@@ -1080,7 +1084,6 @@
           modals.forEach(function (d) { if (d.isConnected) d.showModal(); });
           // The page's re-render detached the focused field, which blurs it:
           // typing goes nowhere and a phone keyboard closes (#868 N9).
-          var f = view.focused;
           if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body || modals.length)) {
             var sel = typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
             f.focus({ preventScroll: true });
@@ -1475,7 +1478,7 @@
       (view.photoState || Promise.resolve(null)).then(function (state) {
         if (!state || view.edit !== ed || !view.alive) return;
         renderOwnerPhoto(photoHost, n, view, state);
-        if (ed.field === 'photo') focusEditField(ed, 'photo');
+        refocusEditField(view, ed);
       });
     }
     if (onPhone()) {
@@ -1497,8 +1500,9 @@
       station.hidden = true;
     }
     history.replaceState(null, '', SC.editHash(location.hash, true, field));
-    ed.form.activate();
+    var shown = ed.form.activate();
     focusEditField(ed, field);
+    shown.then(function () { refocusEditField(view, ed); });
   }
 
   // closeEdit puts the card back and throws the edit fields away (Cancel
@@ -1522,13 +1526,24 @@
   }
 
   // focusEditField focuses an Edit field by its deep-link name, or the
-  // first field.
+  // first field, and remembers it (ed.focused).
   function focusEditField(ed, field) {
     ed.field = field || '';
     var t = null;
     if (field === 'photo' && ed.photoHost) t = ed.photoHost.querySelector('button:not([disabled])');
     if (!t) t = ed.form.fieldFor(field) || ed.form.first;
+    ed.focused = t;
     if (t && t.focus) t.focus();
+  }
+
+  // refocusEditField moves the focus to the asked-for field once a field
+  // that shows late is there: the photo button, the hardware picker, and
+  // the Wh and W inputs, which show once /station has ticked that power
+  // (review PR#1348 N1). Only while the focus is where Edit put it: a field
+  // the owner went to keeps it.
+  function refocusEditField(view, ed) {
+    if (view.edit !== ed || !ed.field || document.activeElement !== ed.focused) return;
+    focusEditField(ed, ed.field);
   }
 
   // renderEditForm fills host with the owner's edit fields: the hint, the
@@ -1634,7 +1649,13 @@
       });
     });
     return {
-      activate: function () { if (fields) fields.activate(); },
+      // activate starts the hardware list; it returns a promise of the
+      // late fields shown (the hardware picker, the pre-filled power).
+      activate: function () {
+        if (!fields) return Promise.resolve();
+        var done = function () {};
+        return Promise.all([fields.activate(), fields.prefilled]).then(done, done);
+      },
       fieldFor: fieldFor,
       first: input
     };
@@ -1943,7 +1964,7 @@
     modelRow.hidden = true;
     box.appendChild(modelRow);
 
-    var entries = null, pending = '', offerKey = '', started = false, timer = null;
+    var entries = null, pending = '', offerKey = '', started = false, timer = null, shown = Promise.resolve();
     function sync() {
       modelRow.hidden = sel.value !== HW_OTHER;
       offer.hidden = !offerKey || !!sel.value;
@@ -1987,17 +2008,18 @@
         model.value = m || '';
         if (entries) rebuild(pending);
       },
+      // activate loads the list; it returns a promise of the picker shown.
       activate: function () {
         var H = hw();
-        if (started || !H) return;
+        if (started || !H) return shown;
         started = true;
-        H.load().then(function (list) {
+        shown = H.load().then(function (list) {
           if (!view.alive) return;
           if (!list) { started = false; return; }
           entries = list;
           box.hidden = false;
           rebuild(sel.value || pending);
-          return loadObserver(n, view).then(function (obs) {
+          loadObserver(n, view).then(function (obs) {
             var o = view.alive && observerPrefill(obs, entries);
             if (!o) return;
             offerKey = o.key;
@@ -2144,7 +2166,7 @@
     function untouched(inp) { return touched.indexOf(inp) < 0; }
     wrap.addEventListener('input', touch);
     wrap.addEventListener('change', touch);
-    loadStation(n, view).then(function (r) {
+    var prefilled = loadStation(n, view).then(function (r) {
       // Keep the node's photos unless the owner unticks the box; until
       // /station answers, or when it fails, the photos are kept, since an
       // unknown photo count must not delete them (review PR#1102 F6).
@@ -2182,6 +2204,7 @@
           keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, inst.read(), hwp.read());
       },
       activate: hwp.activate,
+      prefilled: prefilled,
       power: powerBoxes,
       focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel,
         installationNote: inst.note }, sfInputs)

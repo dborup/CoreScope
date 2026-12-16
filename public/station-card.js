@@ -135,6 +135,9 @@
   // EDIT_FIELDS are the fields &field= can open Edit at (the M3 chips use
   // them too); anything else opens Edit at its first field.
   var EDIT_FIELDS = ['height', 'hardware', 'antenna', 'gain', 'battery', 'solar', 'contact', 'photo'];
+  // EDIT_SECTION is the node page section Edit is in: a link to Edit
+  // anchors there (review PR#1348 N2).
+  var EDIT_SECTION = 'node-antenna';
 
   // editButtonKind is the Edit button's look for the station's completeness
   // {done, total}: 'filled' while details are missing, 'quiet' once all
@@ -161,14 +164,16 @@
     return { edit: edit, field: edit && EDIT_FIELDS.indexOf(f) >= 0 ? f : '' };
   }
 
-  // editHash is hash with Edit open (on: &edit=1 and a known field) or
-  // closed (both dropped); every other parameter is kept as it was.
+  // editHash is hash with Edit open (on: &edit=1 and a known field, and
+  // the owner section as the anchor, ?section=node-antenna) or closed (edit
+  // and field dropped); every other parameter is kept as it was.
   function editHash(hash, on, field) {
     var h = splitHash(hash);
     var p = new URLSearchParams(h.query);
     p.delete('edit');
     p.delete('field');
     if (on) {
+      p.set('section', EDIT_SECTION);
       p.set('edit', '1');
       if (EDIT_FIELDS.indexOf(field) >= 0) p.set('field', field);
     }

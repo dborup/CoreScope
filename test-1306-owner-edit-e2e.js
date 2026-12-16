@@ -46,7 +46,9 @@
  *     8. #/nodes/{pk}?section=node-antenna&edit=1&field=gain opens Edit
  *        with the gain focused, for the owner only: signed out and a
  *        signed-in stranger see the read-only card with no Edit, no ⋯ and
- *        no edit fields;
+ *        no edit fields; every &field= still has the focus 1.5 s after
+ *        the load-time re-render (theme-changed, sent once Edit is open)
+ *        (battery and solar: the Wh and W inputs) (review PR#1348 F1, N1);
  *     9. ⋯ → Remove details → Yes sends {clearDetails:true} only;
  *    10. an owner of a node with nothing given: the empty card with Edit;
  *        height and antenna type saved make the card's rows;
@@ -484,7 +486,12 @@ async function main() {
           await p.tap(CARD + ' [data-testid="station-card-remove-height"]');
           await p.tap(confirm + ' [data-testid="station-card-confirm-yes"]');
           await p.page.waitForFunction((sel) => /antenna height was removed/.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), SECTION, { timeout: 30000 });
-          await p.page.waitForFunction((sel) => !/above ground/.test((document.querySelector(sel) || {}).textContent || ''), CARD);
+          // The card is drawn again: wait for its rows, not only for the
+          // height to leave (an empty card in between has no height either).
+          await p.page.waitForFunction((sel) => {
+            const t = (document.querySelector(sel) || {}).textContent || '';
+            return !/above ground/.test(t) && /dBi/.test(t);
+          }, CARD);
           assert.deepStrictEqual(p.edits.map((e) => e.body), [{ clear: true }]);
           s = await state(p);
           // The gain is the one the Save step above gave this node.
@@ -525,6 +532,44 @@ async function main() {
       });
     }
 
+    // Review PR#1348 F1, N1: the field a deep link asks for still has the
+    // focus well after load, past the load-time theme-refresh (it moves the
+    // section and reopens a phone's sheet), for every field; battery and
+    // solar are their Wh and W inputs, since this node has both ticked.
+    const FIELD_TARGET = { height: 'ac-height', hardware: 'ac-hardware', antenna: 'ac-antenna-type', gain: 'ac-gain',
+      battery: 'ac-batteryWh', solar: 'ac-solarW', contact: 'ac-contact-public', photo: 'ac-owner-photo-open' };
+    for (const combo of [COMBOS[0], COMBOS[2]]) {
+      await step(combo.label + ': &edit=1&field= keeps every field focused more than 1 s after load', async () => {
+        const p = await newPage(combo);
+        try {
+          await signIn(p, 'owner');
+          const wrong = [];
+          for (const [f, id] of Object.entries(FIELD_TARGET)) {
+            await openNode(p, REP.deep, '&edit=1&field=' + f);
+            await p.page.waitForSelector(PANEL);
+            // The load-time theme-changed, which re-renders the page 300 ms
+            // later; sent once Edit is open, so it lands after the focus on
+            // every run, as it does on a slow load.
+            await p.page.evaluate(() => {
+              document.getElementById('node-antenna').__before = true;
+              window.dispatchEvent(new CustomEvent('theme-changed'));
+            });
+            await p.page.waitForFunction((sel) => {
+              const s = document.getElementById('node-antenna');
+              return s && !s.__before && !!document.querySelector(sel);
+            }, PANEL);
+            await p.page.waitForTimeout(1500);
+            const a = await p.page.evaluate(() => {
+              const e = document.activeElement;
+              return e ? (e.getAttribute('data-testid') || e.tagName) : '';
+            });
+            if (a !== id) wrong.push(f + ': ' + a);
+          }
+          assert.deepStrictEqual(wrong, [], 'the focus left the requested field');
+        } finally { await p.ctx.close(); }
+      });
+    }
+
     await step('desktop-light: ⋯ → Remove details → Yes sends {clearDetails:true} only; the height stays', async () => {
       const p = await newPage(COMBOS[0]);
       try {
@@ -537,7 +582,10 @@ async function main() {
         assert.ok(/station details/.test(await p.page.textContent(confirm)));
         await p.page.click(confirm + ' [data-testid="station-card-confirm-yes"]');
         await p.page.waitForFunction((sel) => /station details were removed/.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), SECTION, { timeout: 30000 });
-        await p.page.waitForFunction((sel) => !/dBi/.test((document.querySelector(sel) || {}).textContent || ''), CARD);
+        await p.page.waitForFunction((sel) => {
+          const t = (document.querySelector(sel) || {}).textContent || '';
+          return !/dBi/.test(t) && /above ground/.test(t);
+        }, CARD);
         assert.deepStrictEqual(p.edits.map((e) => e.body), [{ clearDetails: true }]);
         const s = await state(p);
         assert.deepStrictEqual(s.rows, [['antenna', '18.5 m above ground']]);

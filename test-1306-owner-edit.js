@@ -12,7 +12,8 @@
  *   - editBefore(station, antenna): what the form starts from (the owner's
  *     height only, and whether details are in force);
  *   - editParams(hash) / editHash(hash, on, field): the &edit=1 and
- *     &field= deep link, read and written, other parameters kept;
+ *     &field= deep link, read and written, other parameters kept; Edit
+ *     anchors at ?section=node-antenna (review PR#1348 N2);
  *   - editButtonKind(count): filled below 6 of 6, quiet at 6 of 6 (and
  *     filled for the M2 stub, no count);
  *   - the remove bodies, questions and results of the ⋯ menu's two items;
@@ -180,14 +181,17 @@ test('editParams: &edit=1 opens Edit, &field= names a known field only', () => {
   }
 });
 
-test('editHash: Edit writes &edit=1 (and the field); Cancel and Save drop both; the rest is kept', () => {
+test('editHash: Edit writes &edit=1 (and the field) at ?section=node-antenna; Cancel and Save drop both; the rest is kept', () => {
   const h = '#/nodes/' + PK + '?section=node-antenna';
   assert.strictEqual(SC.editHash(h, true, ''), h + '&edit=1');
   assert.strictEqual(SC.editHash(h, true, 'battery'), h + '&edit=1&field=battery');
   assert.strictEqual(SC.editHash(h, true, 'bogus'), h + '&edit=1');
   assert.strictEqual(SC.editHash(h + '&edit=1&field=battery', false), h);
   assert.strictEqual(SC.editHash(h + '&edit=1', true, ''), h + '&edit=1', 'not twice');
-  assert.strictEqual(SC.editHash('#/nodes/' + PK, true, ''), '#/nodes/' + PK + '?edit=1');
+  // Review PR#1348 N2: Edit opened from a URL without the anchor writes it.
+  assert.strictEqual(SC.editHash('#/nodes/' + PK, true, ''), '#/nodes/' + PK + '?section=node-antenna&edit=1');
+  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?x=y', true, 'gain'), '#/nodes/' + PK + '?x=y&section=node-antenna&edit=1&field=gain');
+  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?section=node-packets', true, ''), '#/nodes/' + PK + '?section=node-antenna&edit=1', 'Edit is in the owner section');
   assert.strictEqual(SC.editHash('#/nodes/' + PK + '?edit=1', false), '#/nodes/' + PK);
   assert.strictEqual(SC.editHash('#/nodes/' + PK + '?edit=1&section=node-antenna&x=y', false), '#/nodes/' + PK + '?section=node-antenna&x=y');
   // Round trip.
