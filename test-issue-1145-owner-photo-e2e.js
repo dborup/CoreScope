@@ -93,7 +93,9 @@ const OPEN = BLOCK + ' [data-testid="ac-owner-photo-open"]';
 const REASON = BLOCK + ' [data-testid="ac-owner-photo-reason"]';
 const SEND = BLOCK + ' [data-testid="ac-photo-send"]';
 const PSTATUS = BLOCK + ' [data-testid="ac-photo-status"]';
-const THUMBS = OWNER + ' [data-testid="ac-station"] [data-testid="ac-photos"] img';
+// #1306: the station card shows the cover photo (the /station answer's coverPhotoId) as
+// its thumbnail.
+const THUMBS = OWNER + ' [data-testid="ac-station"] [data-testid="station-card-thumb"] img';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {

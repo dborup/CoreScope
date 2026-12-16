@@ -548,6 +548,12 @@ func main() {
 	defer stopNeighborDecay()
 	log.Printf("[neighbor-build] enabled (interval=%s)", NeighborEdgesBuilderInterval)
 
+	// #1038 M1: the daily network snapshot (network_daily). Starts after the
+	// startup retention pass, so it never computes a day that pass is about
+	// to cut; then hourly, which writes each UTC day once after it closes.
+	stopNetworkDaily := store.StartNetworkDaily(newNetworkDailyConfig(cfg), time.Hour, startupRetentionDone)
+	defer stopNetworkDaily()
+
 	// #188: re-resolve NULL resolved_path rows now that the prefix index
 	// and neighbour graph are primed (StartNeighborEdgesBuilder above).
 	if enabled, batch, pause := cfg.ResolvedPathBackfillSettings(); enabled {

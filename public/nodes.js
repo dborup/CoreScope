@@ -1055,6 +1055,8 @@
     const observer = notFound && notFound.observer;
     if (!inactive && !observer) return null;
     const name = (inactive && inactive.name) || (observer && observer.name) || '';
+    // #1038 M5: a short key (a prefix) resolves to the row's full key.
+    const key = (inactive && inactive.public_key) || pubkey || '';
     const when = (iso) => '<span title="' + escapeHtml(timeAgo(iso)) + '">' + escapeHtml(formatAbsoluteTimestamp(iso)) + '</span>';
     const rows = [];
     let headline, explanation;
@@ -1077,7 +1079,7 @@
     const html =
       '<div class="node-full-card" style="padding:24px;margin:16px auto;max-width:560px">' +
         '<div style="font-size:18px;font-weight:600;margin-bottom:8px;text-align:center">' + headline + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px;text-align:center">' + escapeHtml(pubkey || '') + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px;text-align:center">' + escapeHtml(key) + '</div>' +
         '<p style="color:var(--text-muted);margin:0 0 12px">' + explanation + '</p>' +
         '<dl style="margin:0 0 16px;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
           rows.map(r => '<dt>' + r[0] + '</dt><dd style="margin:0">' + r[1] + '</dd>').join('') +
@@ -1087,7 +1089,7 @@
           '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
         '</div>' +
       '</div>';
-    return { title: name || (pubkey || '').slice(0, 12) + '…', html };
+    return { title: name || key.slice(0, 12) + '…', html };
   }
 
   // #382: help for the "Total Packets" count. The text depends on what the cell

@@ -165,9 +165,20 @@
   // out, accounts off, or not an owner. No request beyond the account's
   // own boot (one per page load).
   function ownerLink(pubkey) {
+    return viewer(pubkey).then(function (v) { return v.link; });
+  }
+
+  // viewer resolves with what the node page's owner section needs to know
+  // about the viewer (#1306): {accountsOn, signedIn, link}, link as
+  // ownerLink. No request beyond the account's own boot.
+  function viewer(pubkey) {
     var A = acct();
-    if (!A || typeof A.boot !== 'function' || typeof A.linkFor !== 'function') return Promise.resolve(null);
-    return A.boot().then(function () { return A.enabled() ? A.linkFor(pubkey) : null; }, function () { return null; });
+    var none = { accountsOn: false, signedIn: false, link: null };
+    if (!A || typeof A.boot !== 'function' || typeof A.linkFor !== 'function') return Promise.resolve(none);
+    return A.boot().then(function () {
+      if (!A.enabled()) return none;
+      return { accountsOn: true, signedIn: typeof A.signedIn === 'function' ? A.signedIn() : false, link: A.linkFor(pubkey) };
+    }, function () { return none; });
   }
 
   // save sends the edit and resolves once the ingestor applied it with
@@ -244,6 +255,7 @@
     historyRows: historyRows,
     heldDetailsEdit: heldDetailsEdit,
     ownerLink: ownerLink,
+    viewer: viewer,
     save: save,
     mountHistory: mountHistory
   };

@@ -744,9 +744,10 @@ body.live-fullscreen:not(.nav-pinned) .live-header {
    body.kiosk is set by live.js for the Live mount only and never
    persisted. It composes the #1532 fullscreen rules above and also hides
    the top nav (even when pinned), the bottom nav reserve, the map's
-   top controls (zoom, layers, fullscreen, settings, legend), the beacon
-   strip, the stats pills and the Moments pause and drawer buttons. The map
-   credit (.leaflet-bottom) stays visible. --vcr-bar-height is 0 here: live.js
+   top controls (zoom, layers, fullscreen, settings, legend), the MESH LIVE
+   header with its beacon strip and stats pills (#1327), and the Moments
+   pause and drawer buttons. The map credit (.leaflet-bottom) stays
+   visible. --vcr-bar-height is 0 here: live.js
    publishes the same 0 inline once it measures the bar, but Live awaits its
    nodes before that, and whatever sits on the bar height (the Moments on a
    phone) is on screen by then: this rule keeps it off the 58px fallback.
@@ -779,6 +780,10 @@ body.kiosk:has(.live-page) .live-page {
   height: calc(100vh - var(--warmup-pills-h, 0px));
   height: calc(100dvh - var(--warmup-pills-h, 0px));
 }
+/* #1327: the header itself, not only its contents. Made transparent, its
+   empty padded box kept the backdrop blur and showed as a grey bar at the
+   step label's left edge, with the member-loading chip hanging under it. */
+body.kiosk .live-header,
 body.kiosk .live-header-body,
 body.kiosk .live-controls-body,
 body.kiosk .live-controls-toggle,
@@ -797,12 +802,6 @@ body.kiosk .live-moments-open,
 body.kiosk #liveMap .leaflet-top .leaflet-control { display: none !important; }
 /* The Moments bar keeps its count only: even padding without the buttons. */
 body.kiosk .live-moments-bar { padding-right: 10px; }
-body.kiosk .live-header {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  pointer-events: none;
-}
 /* Idle: no cursor anywhere (Leaflet sets its own grab cursors). */
 body.kiosk.kiosk-idle,
 body.kiosk.kiosk-idle * { cursor: none !important; }
@@ -989,14 +988,17 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
 .live-kiosk-record-detail:empty { display: none; }
 /* #1040 M2 — an area kiosk's quiet line: its own row of the tiles group
    (the full width, so no tile shares it), above the tiles on a TV (they
-   sit along the bottom); the text is a pill of its own width. */
-.live-kiosk-quiet {
+   sit along the bottom); the text is a pill of its own width. #1327
+   review F4: the member-loading line is the same kind of row. */
+.live-kiosk-quiet,
+.live-kiosk-loading {
   order: -1;
   flex: 0 0 100%;
   min-width: 0;
   margin: 0;
 }
-.live-kiosk-quiet-text {
+.live-kiosk-quiet-text,
+.live-kiosk-loading-text {
   display: inline-block;
   max-width: min(calc(720px * var(--kiosk-scale)), 100%);
   padding: calc(8px * var(--kiosk-scale)) calc(14px * var(--kiosk-scale));
@@ -1007,7 +1009,8 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   font-size: calc(20px * var(--kiosk-scale));
   overflow-wrap: anywhere;
 }
-.live-kiosk-quiet[hidden] { display: none; }
+.live-kiosk-quiet[hidden],
+.live-kiosk-loading[hidden] { display: none; }
 
 /* Large Moments (plan §4.3): top-right inside the inset, under the exit
    button's spot, at most two cards (live.js cardCap). The size tokens are
@@ -1099,10 +1102,10 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   .live-kiosk-record-label { font-size: 10px; }
   .live-kiosk-record-value { font-size: 13px; }
   .live-kiosk-record-detail { display: none; }
-  /* The quiet line wraps onto its own row under the tiles. */
-  .live-kiosk-tiles:has(.live-kiosk-quiet:not([hidden])) { flex-wrap: wrap; }
-  .live-kiosk-quiet { order: 1; }
-  .live-kiosk-quiet-text { max-width: 100%; padding: 4px 8px; border-radius: 8px; font-size: 12px; }
+  /* The quiet and loading lines wrap onto their own rows under the tiles. */
+  .live-kiosk-tiles:has(.live-kiosk-quiet:not([hidden]), .live-kiosk-loading:not([hidden])) { flex-wrap: wrap; }
+  .live-kiosk-quiet, .live-kiosk-loading { order: 1; }
+  .live-kiosk-quiet-text, .live-kiosk-loading-text { max-width: 100%; padding: 4px 8px; border-radius: 8px; font-size: 12px; }
   .live-kiosk-step { padding: 6px 10px 8px; max-width: calc(100% - 2 * var(--kiosk-safe-inset) - 120px); }
   .live-kiosk-step-label { font-size: 20px; }
   .live-kiosk-step-count { font-size: 13px; }

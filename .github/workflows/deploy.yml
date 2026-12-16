@@ -264,6 +264,12 @@ jobs:
           # internal/configkey (#884): exact-case config gate reader.
           (cd internal/configkey && go test ./...)
           (cd internal/pprofbind && go test ./...)
+          # scripts/dk-polygon (#1342): the Denmark geo_filter polygon
+          # generator. Fast tests only (under a second): they check the
+          # checked-in scripts/out/dk-polygon.json. The regenerate-and-compare
+          # test needs DK_POLYGON_REGEN=1 (about 90 s and 2.5 GB here), so
+          # it is not run in CI.
+          (cd scripts/dk-polygon && go test ./...)
           # internal/dhm (#680): shared DHM upstream client, allow-list and cache.
           (cd internal/dhm && go test -race ./...)
           # internal/mastedb (#724): Mastedatabasen WFS client and GML parser.
@@ -326,6 +332,9 @@ jobs:
           # above compile it but never run its tests, and it now holds the
           # hashRegions/hashRegionsPath loader both processes share (#360).
           (cd internal/regions && go test ./...)
+          # internal/dagi (#1038 M1): the DAGI assets and point lookup the server
+          # and the ingestor share. Its own module, so its tests run here.
+          (cd internal/dagi && go vet ./... && go test -race ./...)
           # internal/scopeguide (#1035 M1): meshguide.dk's scope rules (vendored,
           # pinned) as a per-postnummer table + a neutral verdict. Its own
           # module; nothing imports it until M2, so its tests run here.

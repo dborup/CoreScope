@@ -151,3 +151,7 @@ replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
 require github.com/meshcore-analyzer/scopeguide v0.0.0
 
 replace github.com/meshcore-analyzer/scopeguide => ../../internal/scopeguide
+
+require github.com/meshcore-analyzer/dagi v0.0.0
+
+replace github.com/meshcore-analyzer/dagi => ../../internal/dagi
