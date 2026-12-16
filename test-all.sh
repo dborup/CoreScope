@@ -86,6 +86,7 @@ run test-issue-1303-trends.js
 run test-issue-1303-list.js
 run test-issue-1303-api-post.js
 run test-issue-1303-reach.js
+run test-issue-1303-completeness.js
 run test-issue-254-affinity-debug-toggle.js
 run test-issue-258-column-widths.js
 run test-issue-259-nodes-esc-listener.js

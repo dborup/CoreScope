@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+/* #1303 M5 E2E: the Owned / Watched card sections and the completeness
+ * meter on My Mesh, from the ONE POST /api/my-mesh/summary.
+ *
+ * Against a running server (BASE_URL, default http://localhost:13581) with
+ * the summary, the observer list and the account stubbed: 3 owned nodes
+ * (2 verified links, 1 self-reported) and 3 watched, in mixed My nodes
+ * order. One owned node is a real positioned fixture repeater, so a chip
+ * tap lands on its real node page (its /station, the claims config and its
+ * change log stubbed). A cold #/home with real clicks and taps:
+ *
+ *   1. 1280x800 and 375x560 (touch), light and dark: "Your nodes (3)" then
+ *      "Nodes you watch (3)", the cards in that order; the owner badge with
+ *      its tier on owned cards only; the meter values and chips (6 of 6 has
+ *      none, watched cards have none); no completeness attention item; one
+ *      summary request, no /health and no per-node request; 44 px chips; no
+ *      sideways scroll; a markup-laden name kept as text; axe on the new
+ *      parts. Then a tap on the Battery chip lands on the node page with
+ *      the details on "Set" and the Wh field focused, field= dropped.
+ *   2. The Photo chip lands on the owner's photo upload; the Height chip on
+ *      the height field.
+ *   3. Signed out: no sections, no badge and no meter.
+ *
+ * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m5-owned-e2e.js
+ */
+'use strict';
+const { chromium } = require('playwright');
+const { AxeBuilder } = require('@axe-core/playwright');
+const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
+const { summaryFor, postedKeys } = require('./tests/e2e-my-mesh-summary.js');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+function eq(a, b, m) {
+  const x = JSON.stringify(a), y = JSON.stringify(b);
+  if (x !== y) throw new Error((m || 'not equal') + ': got ' + x + ', want ' + y);
+}
+const pathOf = (u) => new URL(u).pathname;
+
+const hex = (n) => n.toString(16).padStart(2, '0');
+const K = (i) => hex(0xa0 + i).repeat(32);
+// A positioned repeater of test-fixtures/e2e-fixture.db: its node page is real.
+const REAL = '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
+const NOW = Date.now();
+const iso = (agoMs) => new Date(NOW - agoMs).toISOString();
+const XSS_NODE = '<img src=x onerror="window.__xss=1">Roof';
+
+const NONE = { stale: false, height: false, hardware: false, antenna: false, power: false, powerSolar: false, powerBattery: false,
+  batteryWh: false, solarW: false, photo: false, publicContact: false };
+const FULL = Object.assign({}, NONE, { height: true, hardware: true, antenna: true, power: true, powerSolar: true, powerBattery: true,
+  batteryWh: true, solarW: true, photo: true });
+function entry(key, name, station) {
+  const at = iso(60e3);
+  return {
+    key, found: true, name, role: 'repeater', hasPosition: true, lat: 56, lon: 10,
+    stats: { totalTransmissions: 5, totalObservations: 9, totalPackets: 5, packetsToday: 5, avgSnr: 4.5, lastHeard: at, lastAdvert: at, lastAdvertSource: 'window' },
+    activity24h: null, days7: null, heard: { directCount: 0, relayCount: 0, top: [] },
+    advertIntervals: null, clockSkew: null, station, battery: null,
+  };
+}
+// Owned: REAL (verified) on battery only with an antenna type: 2 of 6, the
+// height, hardware, battery and photo missing (no solar chip: decision 5).
+// K2 (verified) without a photo: 5 of 6. K3 (self-reported) complete: no
+// meter. Watched: K4, K5, K6, their stations incomplete, never a meter.
+const ENTRIES = {
+  [REAL]: entry(REAL, XSS_NODE, Object.assign({}, NONE, { antenna: true, power: true, powerBattery: true, publicContact: true })),
+  [K(2)]: entry(K(2), 'Mast', Object.assign({}, FULL, { photo: false })),
+  [K(3)]: entry(K(3), 'Club room', FULL),
+  [K(4)]: entry(K(4), 'Hill', NONE),
+  [K(5)]: entry(K(5), 'Harbour', Object.assign({}, NONE, { height: true })),
+  [K(6)]: entry(K(6), 'Pier', null),
+};
+const MY_NODES = [K(4), REAL, K(5), K(2), K(6), K(3)];
+const LINKS = [{ pubkey: REAL, tier: 'verified' }, { pubkey: K(2), tier: 'verified' }, { pubkey: K(3), tier: 'self_reported' }];
+const STATION = { details: { antennaType: 'omni', power: ['battery'], contactPublic: 'roof@example.org' }, approvedAt: NOW - 86400e3 };
+
+async function newCtx(browser, o) {
+  const touch = !!o.touch;
+  const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
+  await ctx.addInitScript(([theme, local]) => {
+    try {
+      if (!sessionStorage.getItem('e2e-init')) {
+        sessionStorage.setItem('e2e-init', '1');
+        localStorage.setItem('meshcore-theme', theme);
+        localStorage.setItem('meshcore-user-level', 'experienced');
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+        if (local) localStorage.setItem('meshcore-my-nodes', JSON.stringify(local.map((k) => ({ pubkey: k, name: '', addedAt: '2026-01-01T00:00:00Z' }))));
+      }
+    } catch (_) {}
+    const apply = () => document.documentElement && document.documentElement.setAttribute('data-theme', theme);
+    apply();
+    document.addEventListener('DOMContentLoaded', apply);
+  }, [o.theme || 'light', o.account ? null : MY_NODES]);
+  const rec = { summary: [], health: 0, perNode: [] };
+  const json = (r, body, status) => r.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
+  await ctx.route((u) => pathOf(u).startsWith('/api/'), async (r) => {
+    const req = r.request();
+    const p = pathOf(req.url());
+    if (p === '/api/my-mesh/summary') {
+      rec.summary.push(postedKeys(req));
+      return json(r, summaryFor(postedKeys(req), ENTRIES));
+    }
+    if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
+    else if (MY_NODES.some((k) => p.includes(k))) rec.perNode.push(p);
+    if (p === '/api/observers') return json(r, { observers: [] });
+    if (o.account && p === '/api/account/config') return json(r, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+    if (o.account && p === '/api/account') {
+      return json(r, { identityPrefix: 'a1a1a1a1', identityName: 'Owner', signedInAt: NOW,
+        myNodes: MY_NODES.map((k) => ({ pubkey: k, name: '', addedAt: 1 })), links: LINKS, limits: { maxMyNodes: 200 } });
+    }
+    // The node page's owner section (only after a chip tap).
+    if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
+    if (p === '/api/nodes/' + REAL + '/station') return json(r, STATION);
+    if (p === '/api/account/nodes/' + REAL + '/history') return json(r, { pubkey: REAL, entries: [] });
+    return r.continue();
+  });
+  return { ctx, rec };
+}
+async function newPage(ctx) {
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
+  return { page, errors };
+}
+async function openHome(page, owned) {
+  await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.my-node-card', { timeout: 15000 });
+  // The account's links arrive after the first render: wait for the split.
+  if (owned) await page.waitForSelector('[data-testid="my-nodes-section"][data-section="watched"]', { timeout: 15000 });
+}
+async function tap(page, loc, touch) {
+  await loc.scrollIntoViewIfNeeded();
+  if (touch) await loc.tap(); else await loc.click();
+}
+const cardSel = (k) => '.my-node-card[data-key="' + k + '"]';
+// What the grid shows, in order: section titles and card keys.
+const gridOrder = (page) => page.$$eval('#myNodesGrid > *', (els) => els
+  .filter((e) => e.matches('[data-testid="my-nodes-section"], .my-node-card'))
+  .map((e) => e.matches('.my-node-card') ? e.getAttribute('data-key').slice(0, 2) : e.textContent));
+async function meterOf(page, k) {
+  const m = page.locator(cardSel(k) + ' [data-testid="mnc-meter"]');
+  if (!(await m.count())) return null;
+  return {
+    label: await m.locator('.mnc-meter-label').innerText(),
+    now: await m.locator('[role="progressbar"]').getAttribute('aria-valuenow'),
+    chips: await m.locator('.mnc-meter-chip').evaluateAll((as) => as.map((a) => a.getAttribute('data-field'))),
+  };
+}
+// Taps chip `field` of REAL's card and waits for the node page's focus.
+async function tapChip(page, field, touch) {
+  await tap(page, page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="' + field + '"]'), touch);
+  await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, REAL, { timeout: 15000 });
+  await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement && document.activeElement !== document.body,
+    null, { timeout: 15000 });
+}
+
+async function main() {
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  try {
+    const shots = process.env.SHOT_DIR || '';
+    for (const vp of [{ name: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, rules: RULES_DESKTOP },
+      { name: '375x560', viewport: { width: 375, height: 560 }, touch: true, rules: RULES_MOBILE }]) {
+      for (const theme of ['light', 'dark']) {
+        await step(vp.name + ' ' + theme + ': sections, badges, meter, no attention item, chips, axe; Battery chip lands on the Wh field', async () => {
+          const { ctx, rec } = await newCtx(browser, { viewport: vp.viewport, touch: vp.touch, theme, account: true });
+          const { page, errors } = await newPage(ctx);
+          await openHome(page, true);
+          eq(await gridOrder(page), ['Your nodes (3)', REAL.slice(0, 2), K(2).slice(0, 2), K(3).slice(0, 2),
+            'Nodes you watch (3)', K(4).slice(0, 2), K(5).slice(0, 2), K(6).slice(0, 2)], 'sections and card order');
+          eq(await page.$$eval('.my-node-card .mnc-owner', (bs) => bs.map((b) => b.closest('.my-node-card').getAttribute('data-key').slice(0, 2) + ' ' + b.textContent)),
+            [REAL.slice(0, 2) + ' Owner · verified', K(2).slice(0, 2) + ' Owner · verified', K(3).slice(0, 2) + ' Owner · self-reported'], 'owner badges');
+          eq(await meterOf(page, REAL), { label: 'Station details 2 of 6', now: '2', chips: ['height', 'hardware', 'battery', 'photo'] }, 'REAL meter');
+          eq(await meterOf(page, K(2)), { label: 'Station details 5 of 6', now: '5', chips: ['photo'] }, 'K2 meter');
+          eq(await meterOf(page, K(3)), null, '6 of 6: no meter');
+          for (const k of [K(4), K(5), K(6)]) eq(await meterOf(page, k), null, 'watched card ' + k.slice(0, 2) + ' has no meter');
+          // Decision 2: the meter is never an attention item.
+          const rules = await page.$$eval('.mm-att-item', (li) => li.map((x) => x.getAttribute('data-rule')));
+          assert(!rules.some((r) => /station|complete|photo|hardware|antenna|battery|solar|height/i.test(r)), 'attention rules: ' + rules.join(','));
+          // Requests: one summary, no health, nothing per node.
+          eq(rec.summary.length, 1, 'summary requests');
+          eq(rec.health, 0, '/health requests');
+          eq(rec.perNode, [], 'per-node requests');
+          // Targets, layout, text-only names.
+          const small = await page.$$eval('.mnc-meter-chip', (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
+          eq(small, 0, 'chips under 44 px');
+          const over = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+          assert(over <= 0, 'sideways scroll ' + over + ' px');
+          eq(await page.locator(cardSel(REAL) + ' .mnc-name').innerText(), XSS_NODE, 'node name as text');
+          eq(await page.locator('#myNodesGrid img').count(), 0, 'no injected element');
+          eq(await page.evaluate(() => window.__xss || null), null, 'no handler ran');
+          // axe reads colours as drawn: let running transitions end first.
+          await page.evaluate(() => Promise.all(document.getAnimations().map((x) => x.finished.catch(() => null))));
+          const r = await new AxeBuilder({ page }).include('[data-testid="mnc-meter"]').include('[data-testid="my-nodes-section"]')
+            .include('.mnc-owner').withRules(vp.rules).analyze();
+          // The colours go in the message, so a contrast failure says by how much.
+          eq(r.violations.map((v) => v.id + ' ' + v.nodes.slice(0, 2).map((n) => n.target.join(' ') + ' ' + JSON.stringify((n.any[0] || {}).data || '')).join(',')), [], 'axe');
+          if (shots) {
+            await page.locator(cardSel(REAL)).scrollIntoViewIfNeeded();
+            await page.screenshot({ path: shots + '/m5-' + vp.name + '-' + theme + '.png', fullPage: false });
+          }
+          // A tap on Battery: the node page, details on "Set", Wh focused.
+          await tapChip(page, 'battery', vp.touch);
+          eq(await page.evaluate(() => document.activeElement.id), 'acBatteryWh', 'focused field');
+          eq(await page.locator('input[name="acDetailsMode"][value="set"]').isChecked(), true, 'details on Set');
+          eq(await page.locator('[data-testid="ac-power-battery"]').isChecked(), true, 'battery pre-filled from /station');
+          assert(/[?&]section=node-antenna/.test(await page.evaluate(() => location.hash)), 'section kept');
+          const box = await page.locator('#acBatteryWh').boundingBox();
+          assert(box && box.y >= 0 && box.y + box.height <= vp.viewport.height, 'the field is in view: ' + JSON.stringify(box));
+          if (shots) await page.screenshot({ path: shots + '/m5-field-' + vp.name + '-' + theme + '.png', fullPage: false });
+          eq(errors, [], 'page errors');
+          await ctx.close();
+        });
+      }
+    }
+
+    await step('1280x800: the Photo chip lands on the photo upload, the Height chip on the height field', async () => {
+      const { ctx } = await newCtx(browser, { account: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page, true);
+      await tapChip(page, 'photo', false);
+      eq(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'ac-owner-photo-open', 'photo upload focused');
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await openHome(page, true);
+      await tapChip(page, 'height', false);
+      eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'height focused');
+      eq(await page.locator('input[name="acMode"][value="set"]').isChecked(), true, 'height on Set');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    for (const vp of [{ name: '1280x800', viewport: { width: 1280, height: 800 }, touch: false }, { name: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
+      await step(vp.name + ' signed out: no sections, no owner badge, no meter (Q4)', async () => {
+        const { ctx, rec } = await newCtx(browser, { viewport: vp.viewport, touch: vp.touch, account: false });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page, false);
+        await page.waitForTimeout(500); // an account answer would re-render by now
+        eq(await gridOrder(page), MY_NODES.map((k) => k.slice(0, 2)), 'My nodes order, no titles');
+        eq(await page.locator('.mnc-owner, [data-testid="mnc-meter"]').count(), 0, 'no badge and no meter');
+        eq(rec.summary.length, 1, 'summary requests');
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
