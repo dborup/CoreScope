@@ -8,7 +8,8 @@
  *       retired?, aliases?, kits?}]}   (ETag + Cache-Control: max-age=86400)
  *   kits (#1302): [{id, name, batteryWh?, solarW?, battery?: {cells,
  *       cellMah, cellV, cellVAssumed?, cellVSource}, source}], only on
- *       entries with an in-box battery or panel; nothing here reads them yet.
+ *       entries with an in-box battery or panel. The claim form's Kit row
+ *       reads them through kits(), kitNote() and searchKit() (#1302 M3).
  * The list lives in Go only (internal/channelregistry/hardware); this file
  * keeps no copy of it. The helpers take the entries as a parameter, so
  * test-hardware.js runs them in Node on the real catalogue.
@@ -73,10 +74,61 @@
     return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' ').trim();
   }
 
-  // haystack is everything a search matches: name, maker, the MCU as stored
-  // and as shown, the radio and the observer model strings (aliases).
-  function haystack(e) {
+  // kits is an entry's kits (#1302): what ships in the box with a variant
+  // of the device, each {id, name, batteryWh?, solarW?, battery?, source}.
+  // [] for an entry without kits; a kit without an id is left out.
+  function kits(e) {
+    if (!e || !Array.isArray(e.kits)) return [];
+    return e.kits.filter(function (k) { return k && typeof k === 'object' && str(k.id) !== ''; });
+  }
+
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  // kitNote is the claim form's note next to a value a kit filled in: the
+  // kit's short name (its name up to the bracket) and where the number comes
+  // from. With field 'batteryWh' or 'solarW' only that part; '' when the kit
+  // has nothing for it.
+  function kitNote(kit, field) {
+    if (!kit || typeof kit !== 'object') return '';
+    var parts = [];
+    var b = kit.battery;
+    if (field !== 'solarW' && num(kit.batteryWh) !== null && b && num(b.cells) && num(b.cellMah) && num(b.cellV)) {
+      parts.push(b.cells + ' \u00d7 ' + b.cellMah + ' mAh at ' + b.cellV + ' V');
+    }
+    if (field !== 'batteryWh' && num(kit.solarW) !== null) parts.push(kit.solarW + ' W panel');
+    if (!parts.length) return '';
+    var name = str(kit.name).replace(/\s*\(.*$/, '') || str(kit.id);
+    return 'Filled in from the ' + name + ' spec (' + parts.join(', ') + '). Change it if you modified the node.';
+  }
+
+  function baseHaystack(e) {
     return norm([e.name, e.maker, e.mcu, mcuLabel(e.mcu), FAMILY[e.group], e.radio].concat(Array.isArray(e.aliases) ? e.aliases : []).join(' | '));
+  }
+
+  // haystack is everything a search matches: name, maker, the MCU as stored
+  // and as shown, the radio, the observer model strings (aliases) and the
+  // kit names (#1302 D6: "P1-Pro" finds the P1).
+  function haystack(e) {
+    return norm([baseHaystack(e)].concat(kits(e).map(function (k) { return str(k.name); })).join(' | '));
+  }
+
+  function words(q) { return norm(q).split(' ').filter(Boolean); }
+  function hasAll(h, ws) {
+    for (var i = 0; i < ws.length; i++) if (h.indexOf(ws[i]) < 0) return false;
+    return true;
+  }
+
+  // searchKit is the kit a search q names beyond the entry itself: some
+  // word is only in kit names, and exactly one kit matches every word with
+  // the entry. null otherwise, so "Solar Node P1" picks no kit and
+  // "P1-Pro" the P1-Pro.
+  function searchKit(e, q) {
+    var ws = words(q);
+    if (!e || !ws.length) return null;
+    var base = baseHaystack(e);
+    if (hasAll(base, ws)) return null;
+    var hit = kits(e).filter(function (k) { return hasAll(base + ' | ' + norm(k.name), ws); });
+    return hit.length === 1 ? hit[0] : null;
   }
 
   // filter keeps the entries matching every word of q, case-folded, in
@@ -84,14 +136,11 @@
   // offers it. An empty q keeps everything.
   function filter(entries, q) {
     if (!Array.isArray(entries)) return [];
-    var words = norm(q).split(' ').filter(Boolean);
-    if (!words.length) return entries.slice();
+    var ws = words(q);
+    if (!ws.length) return entries.slice();
     return entries.filter(function (e) {
       if (!e) return false;
-      if (e.key === OTHER) return true;
-      var h = haystack(e);
-      for (var i = 0; i < words.length; i++) if (h.indexOf(words[i]) < 0) return false;
-      return true;
+      return e.key === OTHER || hasAll(haystack(e), ws);
     });
   }
 
@@ -143,6 +192,9 @@
     pickable: pickable,
     filter: filter,
     groups: groups,
+    kits: kits,
+    kitNote: kitNote,
+    searchKit: searchKit,
     load: load
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -29,6 +29,18 @@
  *      nothing (the fill is M3); battery and solar go out only on Save and
  *      exactly as the owner left them, also over values /station
  *      pre-filled; at 1280x800 and 375x560 touch, light and dark.
+ *   6. #1302 M3 (the form fills from the kit): the P1 shows a Kit row with
+ *      nothing chosen; the P1-Pro kit fills 48.2 Wh and 5.0 W with a note
+ *      each, ticks Battery and Solar, and Save sends power solar+battery,
+ *      48.2 and 5; a switch to the P1 kit clears the battery and its box;
+ *      30 Wh typed first stays, only solar fills; Heltec V3 has no Kit
+ *      row; the observer's "Use" offers the row and fills nothing; a
+ *      /station pre-fill shows the row and is never overwritten; the search
+ *      "P1-Pro" lands on the P1 with the kit chosen; the signed-in owner's
+ *      Edit (#1306, account routes answered by Playwright) fills and saves
+ *      the same; at 1280x800 light and dark, and at 375x560 touch light and
+ *      dark from a cold start with real taps: 44 px kit rows, the note in
+ *      --text-muted, no sideways scroll, no page error.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1300-1302-battery-e2e.js
@@ -91,13 +103,29 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       viewport: o.viewport || { width: 1280, height: 800 },
       hasTouch: !!o.touch, isMobile: !!o.touch,
     });
-    const rec = { posts: [] };
+    const rec = { posts: [], owner: [] };
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
       r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r =>
       r.fulfill(json(o.station ? { details: o.station, approvedAt: Date.UTC(2026, 11, 1) } : { details: null })));
-    await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r => r.fulfill(json({ error: 'Observer not found' }, 404)));
+    await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r =>
+      r.fulfill(o.observer ? json(Object.assign({ id: PK.toUpperCase() }, o.observer)) : json({ error: 'Observer not found' }, 404)));
+    if (o.owner) {
+      // #1302 M3: the signed-in owner's Edit (#1306) in the shapes of
+      // cmd/server/accounts.go; the save is applied at once.
+      await ctx.route(u => pathOf(u) === '/api/account/config', r => r.fulfill(json({ enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 })));
+      await ctx.route(u => pathOf(u) === '/api/account', r => r.fulfill(json({
+        showNamePublic: false, identityPrefix: 'ab12cd34', identities: [], signedInAt: Date.now(), myNodes: [], limits: { maxMyNodes: 200 },
+        links: [{ pubkey: PK, name: repeater.name, role: 'repeater', linkId: 'l1', tier: 'verified', method: 'advert', linkedAt: Date.now(), showPublic: false, showPublicConsent: 0 }],
+        notices: [], unreadNotices: 0 })));
+      await ctx.route(u => /^\/api\/account\/nodes\/[0-9a-f]{64}\/history$/.test(pathOf(u)), r => r.fulfill(json({ entries: [], review: '' })));
+      await ctx.route(u => /^\/api\/account\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => {
+        rec.owner.push(JSON.parse(r.request().postData() || 'null'));
+        return r.fulfill(json({ requestId: 'req-' + rec.owner.length, review: '' }, 202));
+      });
+      await ctx.route(u => /^\/api\/account\/requests\//.test(pathOf(u)), r => r.fulfill(json({ status: 'done' })));
+    }
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna-claims$/.test(pathOf(u)), r => {
       rec.posts.push(JSON.parse(r.request().postData() || 'null'));
       return r.fulfill(json({ requestId: REQ_ID, code: CODE, expiresAt: Date.now() + 86400000, nameBudgetBytes: 23, suggestedName: 'Roof ' + CODE }, 202));
@@ -417,7 +445,197 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     });
   }
 
+  // ── 6. #1302 M3: the form fills battery and solar from the kit ──────────
+  const KIT_ROW = '[data-testid="ac-kit-row"]';
+  const KIT = (id) => '[data-testid="ac-kit-' + id + '"]';
+  const NOTE_BAT = '[data-testid="ac-kit-note-batteryWh"]';
+  const NOTE_SOL = '[data-testid="ac-kit-note-solarW"]';
+  const PRO_BAT_NOTE = 'Filled in from the P1-Pro spec (4 × 3350 mAh at 3.6 V). Change it if you modified the node.';
+  const PRO_SOL_NOTE = 'Filled in from the P1-Pro spec (5 W panel). Change it if you modified the node.';
+  const WANT_PRO = canon([{ details: { power: ['solar', 'battery'], hardware: P1, batteryWh: 48.2, solarW: 5 } }]);
+  // formState is what the owner sees of the kit and the two fields.
+  const formState = (page) => page.evaluate(([b, bb, so, sb, nb, ns, row]) => {
+    const q = (s) => document.querySelector(s);
+    const vis = (s) => !!q(s) && !q(s).hidden && q(s).getClientRects().length > 0;
+    const kit = q(row + ' input[name="acKit"]:checked');
+    return {
+      row: vis(row), kits: Array.from(document.querySelectorAll(row + ' input[name="acKit"]')).map(r => r.value), kit: kit ? kit.value : null,
+      battery: q(b).value, solar: q(so).value, batteryBox: q(bb).checked, solarBox: q(sb).checked,
+      batteryNote: vis(nb) ? q(nb).textContent : '', solarNote: vis(ns) ? q(ns).textContent : '',
+    };
+  }, [BATTERY, BOX, SOLAR, SOLAR_BOX, NOTE_BAT, NOTE_SOL, KIT_ROW]);
+  const st = async (page) => JSON.stringify(await formState(page));
+  // kitLooks: each kit row a 44 px target inside the viewport, the note in
+  // --text-muted.
+  async function kitLooks(page, vpWidth) {
+    const boxes = await page.$$eval(KIT_ROW + ' label.ac-mode', ls => ls.map(l => { const r = l.getBoundingClientRect(); return { h: r.height, w: r.width, x: r.x }; }));
+    assert(boxes.length === 3, 'kit rows ' + boxes.length);
+    for (const b of boxes) assert(b.h >= 44 && b.w >= 44 && b.x >= 0 && b.x + b.w <= vpWidth + 0.5, 'kit row ' + JSON.stringify(b));
+    const c = await page.$eval(NOTE_BAT, (n) => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--text-muted)';
+      n.parentNode.appendChild(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      return { got: getComputedStyle(n).color, want };
+    });
+    assert(c.got === c.want, 'note colour ' + JSON.stringify(c));
+  }
+  async function openDetails(page, o) {
+    await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    if (!(o && o.owner)) await openClaimForm(page);
+    else await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+    await page.check('[data-testid="ac-details-set"]');
+    await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
+  }
+
+  for (const theme of ['light', 'dark']) {
+    await step('#1302 M3 desktop 1280x800 ' + theme + ': the P1 offers its kits, the P1-Pro fills 48.2 and 5 with the note, the P1 clears the battery, Save sends them', async () => {
+      const vp = { width: 1280, height: 800 };
+      const { ctx, page, rec, errors } = await newCtx({ viewport: vp, theme });
+      await openDetails(page);
+      assert(!(await formState(page)).row, 'a Kit row before any hardware');
+      await pickP1(page);
+      let s = await st(page);
+      assert(s === '{"row":true,"kits":["p1","p1-pro",""],"kit":null,"battery":"","solar":"","batteryBox":false,"solarBox":false,"batteryNote":"","solarNote":""}', 'P1 ' + s);
+      const names = await page.$$eval(KIT_ROW + ' label.ac-mode', ls => ls.map(l => l.textContent.trim()));
+      assert(JSON.stringify(names) === JSON.stringify(['P1 (panel only, bring your own cells)', 'P1-Pro (4 × 18650 included)', 'Neither / modified']), 'kit names ' + JSON.stringify(names));
+      await page.check(KIT('p1-pro'));
+      s = await st(page);
+      assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'P1-Pro ' + s);
+      await kitLooks(page, vp.width);
+      // The P1 has no battery in the box: the auto battery and its box go.
+      await page.check(KIT('p1'));
+      s = await formState(page);
+      assert(s.battery === '' && !s.batteryBox && s.solar === '5.0' && s.solarBox && s.batteryNote === '' && /^Filled in from the P1 spec \(5 W panel\)/.test(s.solarNote), 'P1 kit ' + JSON.stringify(s));
+      await page.check(KIT('p1-pro'));
+      assert(await page.inputValue(BATTERY) === '48.2', 'back to the P1-Pro');
+      assert(await sideways(page) <= 0, 'the node page scrolls sideways');
+      await shot(page, 'kits-m3-1280-' + theme);
+      assert(rec.posts.length === 0, 'sent before Save');
+      await page.click(SUBMIT);
+      await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+      assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  await step('#1302 M3: 30 Wh typed first stays, only solar fills; Neither / modified clears only the auto solar; Heltec V3 has no Kit row', async () => {
+    const { ctx, page, rec, errors } = await newCtx({});
+    await openDetails(page);
+    await page.check(BOX);
+    await page.fill(BATTERY, '30');
+    await pickP1(page);
+    await page.check(KIT('p1-pro'));
+    let s = await formState(page);
+    // The owner touched the power row: the kit ticks nothing, the solar
+    // value waits behind its box.
+    assert(s.battery === '30' && s.batteryNote === '' && s.batteryBox && !s.solarBox && s.solar === '5.0', '30 first ' + JSON.stringify(s));
+    await page.check(SOLAR_BOX);
+    s = await formState(page);
+    assert(s.solarNote === PRO_SOL_NOTE, 'solar note ' + JSON.stringify(s));
+    await page.check(KIT('none'));
+    s = await formState(page);
+    assert(s.battery === '30' && s.solar === '' && s.solarNote === '', 'Neither ' + JSON.stringify(s));
+    await page.check(KIT('p1-pro'));
+    await page.fill(HW_SEARCH, '');
+    await page.waitForSelector(HW_SELECT + ' option[value="heltec-v3"]', { state: 'attached' });
+    assert(await page.isChecked(KIT('p1-pro')), 'clearing the search changed the kit');
+    await page.selectOption(HW_SELECT, 'heltec-v3');
+    s = await formState(page);
+    assert(!s.row && s.kits.length === 0 && s.battery === '30' && s.solar === '', 'Heltec V3 ' + JSON.stringify(s));
+    await page.click(SUBMIT);
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(canon(rec.posts) === canon([{ details: { power: ['solar', 'battery'], hardware: 'heltec-v3', batteryWh: 30 } }]), JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  await step('#1302 M3: the observer\'s Use offers the Kit row and fills nothing; a /station pre-fill is never overwritten', async () => {
+    let { ctx, page, errors } = await newCtx({ observer: { hardware: P1, model: 'SenseCAP Solar' } });
+    await openDetails(page);
+    await page.waitForSelector('[data-testid="ac-hardware-use"]:visible', { timeout: 10000 });
+    await page.click('[data-testid="ac-hardware-use"]');
+    let s = await st(page);
+    assert(s === '{"row":true,"kits":["p1","p1-pro",""],"kit":null,"battery":"","solar":"","batteryBox":false,"solarBox":false,"batteryNote":"","solarNote":""}', 'Use ' + s);
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+    ({ ctx, page, errors } = await newCtx({ station: { hardware: P1, power: ['solar', 'battery'], batteryWh: 100, solarW: 20 } }));
+    await openDetails(page);
+    await page.waitForFunction((x) => document.querySelector(x).value === '100.0', BATTERY, { timeout: 10000 });
+    s = await formState(page);
+    assert(s.row && s.kit === null && s.solar === '20.0', 'pre-fill ' + JSON.stringify(s));
+    await page.check(KIT('p1-pro'));
+    s = await formState(page);
+    assert(s.battery === '100.0' && s.solar === '20.0' && s.batteryNote === '' && s.solarNote === '', 'P1-Pro over the pre-fill ' + JSON.stringify(s));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  await step('#1302 M3: the signed-in owner\'s Edit (#1306) fills from the P1-Pro and saves through the account', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ owner: true });
+    await openDetails(page, { owner: true });
+    await pickP1(page);
+    await page.check(KIT('p1-pro'));
+    const s = await formState(page);
+    assert(s.battery === '48.2' && s.solar === '5.0' && s.batteryBox && s.solarBox && s.batteryNote === PRO_BAT_NOTE, 'owner ' + JSON.stringify(s));
+    await page.click(SUBMIT);
+    await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="ac-form-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    assert(rec.posts.length === 0, 'the owner got a code: ' + JSON.stringify(rec.posts));
+    assert(canon(rec.owner.map(b => ({ details: b.details }))) === WANT_PRO, JSON.stringify(rec.owner));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  for (const theme of ['light', 'dark']) {
+    await step('#1302 M3 phone 375x560 ' + theme + ', cold start on Home, real taps: the search "P1-Pro" lands on the P1 with the kit chosen; 44 px rows; Save sends 48.2 and 5', async () => {
+      const vp = { width: 375, height: 560 };
+      const { ctx, page, rec, errors } = await newCtx({ viewport: vp, touch: true, theme });
+      const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-bottom-nav-tab="more"]', { timeout: 15000 });
+      await tap('[data-bottom-nav-tab="more"]');
+      await tap('[data-bottom-nav-more-route="nodes"]');
+      await page.waitForSelector('tr[data-key]', { timeout: 15000 });
+      const keys = await page.$$eval('tr[data-key]', rs => rs.map(r => r.getAttribute('data-key')));
+      const pk = keys.find(k => positioned.has(k));
+      assert(pk, 'no positioned repeater or room in the list');
+      await tap('tr[data-key="' + pk + '"]', 30);
+      await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
+      await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      await openClaimForm(page, (sel) => tap(sel));
+      await tap('label:has([data-testid="ac-details-set"])');
+      await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
+      await tap(HW_SEARCH);
+      await page.keyboard.type('P1-Pro');
+      await page.waitForFunction(([s, k]) => document.querySelector(s).value === 'seeed-sensecap-solar-p1' && !!document.querySelector(k + ':checked'), [HW_SELECT, KIT('p1-pro')], { timeout: 10000 });
+      let s = await st(page);
+      assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'search ' + s);
+      await kitLooks(page, vp.width);
+      // A real tap on the P1 row and back.
+      await tap('label:has(' + KIT('p1') + ')');
+      assert(await page.inputValue(BATTERY) === '' && !(await page.isChecked(BOX)), 'the P1 tap kept the battery');
+      await tap('label:has(' + KIT('p1-pro') + ')');
+      assert(await page.inputValue(BATTERY) === '48.2', 'the P1-Pro tap');
+      const side = await sideways(page);
+      assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
+      if (SHOTS) {
+        await page.locator(KIT_ROW).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: require('path').join(SHOTS, 'kits-m3-375-row-' + theme + '.png') });
+      }
+      await shot(page, 'kits-m3-375-' + theme);
+      assert(rec.posts.length === 0, 'sent before Save');
+      await tap(SUBMIT);
+      await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+      assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
   await browser.close();
-  console.log(`\n#1300 M1 / #1302 M2 E2E: ${passed} passed, ${failed} failed`);
+  console.log(`\n#1300 M1 / #1302 M2 / M3 E2E: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
