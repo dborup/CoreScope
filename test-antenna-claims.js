@@ -31,9 +31,11 @@ function load() {
   vm.runInContext(fs.readFileSync(HARDWARE_SRC_PATH, 'utf8'), ctx, { filename: HARDWARE_SRC_PATH });
   vm.runInContext(fs.readFileSync(PHOTOS_SRC_PATH, 'utf8'), ctx, { filename: PHOTOS_SRC_PATH });
   vm.runInContext(SRC, ctx, { filename: SRC_PATH });
+  HWM = ctx.MCHardware;
   return ctx.AntennaClaims;
 }
 
+let HWM = null; // MCHardware of the last load()
 const AC = load();
 let passed = 0;
 const tests = [];
@@ -940,6 +942,9 @@ function kitState(o) {
     powerAuto: Object.assign({ battery: false, solar: false }, o.powerAuto)
   };
 }
+// applyKit with the page's note text (noteOf is injected, review N4 on
+// PR #1353).
+const applyKit = (st, kit) => AC.applyKit(st, kit, HWM.kitNote);
 // next applies a result to a state, as the form does.
 function next(st, r) {
   const s = JSON.parse(JSON.stringify(st));
@@ -951,7 +956,7 @@ function next(st, r) {
 }
 
 test('#1302 M3 applyKit: the P1-Pro on empty fields fills 48.2 and 5.0 and ticks Battery and Solar', () => {
-  eq(AC.applyKit(kitState(), KIT_PRO), {
+  eq(applyKit(kitState(), KIT_PRO), {
     set: { batteryWh: '48.2', solarW: '5.0' },
     tick: { battery: true, solar: true },
     notes: { batteryWh: PRO_BAT_NOTE, solarW: PRO_SOL_NOTE },
@@ -963,47 +968,47 @@ test('#1302 M3 applyKit: the P1-Pro on empty fields fills 48.2 and 5.0 and ticks
 });
 
 test('#1302 M3 applyKit: a value the owner typed stays, also an emptied one; only the other field fills', () => {
-  const r = AC.applyKit(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }), KIT_PRO);
+  const r = applyKit(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }), KIT_PRO);
   eq(r.set, { solarW: '5.0' });
   eq(r.notes, { batteryWh: '', solarW: PRO_SOL_NOTE });
   eq(r.auto, { batteryWh: false, solarW: true });
   eq(r.tick, { solar: true });
   // Typed and then cleared again: still the owner's.
-  eq(AC.applyKit(kitState({ touched: { batteryWh: true, solarW: true } }), KIT_PRO).set, {});
+  eq(applyKit(kitState({ touched: { batteryWh: true, solarW: true } }), KIT_PRO).set, {});
   // A pre-filled (/station) value is not empty: it is kept too.
-  eq(AC.applyKit(kitState({ values: { batteryWh: '100.0', solarW: '20.0' }, power: { battery: true, solar: true } }), KIT_PRO),
+  eq(applyKit(kitState({ values: { batteryWh: '100.0', solarW: '20.0' }, power: { battery: true, solar: true } }), KIT_PRO),
     { set: {}, tick: {}, notes: { batteryWh: '', solarW: '' }, auto: { batteryWh: false, solarW: false }, powerAuto: { battery: false, solar: false } });
 });
 
 test('#1302 M3 applyKit: a power row the owner touched is not changed, the fields still fill', () => {
-  const r = AC.applyKit(kitState({ power: { battery: false, solar: true }, powerTouched: true }), KIT_PRO);
+  const r = applyKit(kitState({ power: { battery: false, solar: true }, powerTouched: true }), KIT_PRO);
   eq(r.tick, {});
   eq(r.powerAuto, { battery: false, solar: false });
   eq(r.set, { batteryWh: '48.2', solarW: '5.0' });
   // A box ticked before (the /station pre-fill) is not the kit's: never taken back.
-  const pre = AC.applyKit(kitState({ power: { battery: true } }), KIT_PRO);
+  const pre = applyKit(kitState({ power: { battery: true } }), KIT_PRO);
   eq(pre.tick, { solar: true });
   eq(pre.powerAuto, { battery: false, solar: true });
-  eq(AC.applyKit(next(kitState({ power: { battery: true } }), pre), null).tick, { solar: false });
+  eq(applyKit(next(kitState({ power: { battery: true } }), pre), null).tick, { solar: false });
 });
 
 test('#1302 M3 applyKit: auto values follow a switch from the P1-Pro to the P1 (battery cleared, solar 5)', () => {
-  const pro = next(kitState(), AC.applyKit(kitState(), KIT_PRO));
-  const r = AC.applyKit(pro, KIT_P1);
+  const pro = next(kitState(), applyKit(kitState(), KIT_PRO));
+  const r = applyKit(pro, KIT_P1);
   eq(r.set, { batteryWh: '' });
   eq(r.tick, { battery: false });
   eq(r.notes, { batteryWh: '', solarW: P1_SOL_NOTE });
   eq(r.auto, { batteryWh: false, solarW: true });
   eq(r.powerAuto, { battery: false, solar: true });
   // And back: the battery fills again.
-  eq(AC.applyKit(next(pro, r), KIT_PRO).set, { batteryWh: '48.2' });
+  eq(applyKit(next(pro, r), KIT_PRO).set, { batteryWh: '48.2' });
 });
 
 test('#1302 M3 applyKit: an auto value the owner edited is theirs', () => {
-  const pro = next(kitState(), AC.applyKit(kitState(), KIT_PRO));
+  const pro = next(kitState(), applyKit(kitState(), KIT_PRO));
   pro.values.batteryWh = '50';
   pro.touched.batteryWh = true;
-  const r = AC.applyKit(pro, KIT_P1);
+  const r = applyKit(pro, KIT_P1);
   eq(r.set, {});
   eq(r.auto, { batteryWh: false, solarW: true });
   // Its box stays: the battery value is still there.
@@ -1011,19 +1016,30 @@ test('#1302 M3 applyKit: an auto value the owner edited is theirs', () => {
 });
 
 test('#1302 M3 applyKit: hardware without kits and "Neither / modified" fill nothing and clear auto values only', () => {
-  eq(AC.applyKit(kitState(), null),
+  eq(applyKit(kitState(), null),
     { set: {}, tick: {}, notes: { batteryWh: '', solarW: '' }, auto: { batteryWh: false, solarW: false }, powerAuto: { battery: false, solar: false } });
-  const pro = next(kitState(), AC.applyKit(kitState(), KIT_PRO));
-  const r = AC.applyKit(pro, null);
+  const pro = next(kitState(), applyKit(kitState(), KIT_PRO));
+  const r = applyKit(pro, null);
   eq(r.set, { batteryWh: '', solarW: '' });
   eq(r.tick, { battery: false, solar: false });
   eq(r.notes, { batteryWh: '', solarW: '' });
   // An owner's value next to an auto one: only the auto one goes.
   const mixed = next(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }),
-    AC.applyKit(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }), KIT_PRO));
-  eq(AC.applyKit(mixed, null).set, { solarW: '' });
+    applyKit(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }), KIT_PRO));
+  eq(applyKit(mixed, null).set, { solarW: '' });
   // A kit with no numbers at all fills nothing either.
-  eq(AC.applyKit(kitState(), { id: 'x', name: 'X' }).set, {});
+  eq(applyKit(kitState(), { id: 'x', name: 'X' }).set, {});
+});
+
+test('#1302 M3 applyKit: the note text comes from noteOf, asked only for the filled fields; none without it', () => {
+  const asked = [];
+  const r = AC.applyKit(kitState({ values: { batteryWh: '30' }, touched: { batteryWh: true } }), KIT_PRO,
+    (k, f) => { asked.push([k.id, f]); return 'note ' + f; });
+  eq(asked, [['p1-pro', 'solarW']]);
+  eq(r.notes, { batteryWh: '', solarW: 'note solarW' });
+  const bare = AC.applyKit(kitState(), KIT_PRO);
+  eq(bare.notes, { batteryWh: '', solarW: '' });
+  eq(bare.set, { batteryWh: '48.2', solarW: '5.0' });
 });
 
 // ── #1017 M6: station photos ─────────────────────────────────────────────

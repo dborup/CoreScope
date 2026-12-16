@@ -519,11 +519,12 @@
   // (the owner changed the power row). Only an auto or an empty, untouched
   // field takes the kit's value, or is cleared without one; a box is ticked
   // for a filled value, and an auto tick taken back with its value, only
-  // while powerTouched is false. → {set, tick} (only the changes), {notes,
-  // auto} per field and {powerAuto} per box: the form's next state.
-  function applyKit(state, kit) {
+  // while powerTouched is false. noteOf(kit, field) is the note text for a
+  // filled field (MCHardware.kitNote on the page); without it no note.
+  // → {set, tick} (only the changes), {notes, auto} per field and
+  // {powerAuto} per box: the form's next state.
+  function applyKit(state, kit, noteOf) {
     var out = { set: {}, tick: {}, notes: {}, auto: {}, powerAuto: {} };
-    var H = hw();
     KIT_FIELDS.forEach(function (fb) {
       var f = fb[0], box = fb[1];
       var cur = String(state.values[f] == null ? '' : state.values[f]);
@@ -536,7 +537,7 @@
         if (nv !== cur) out.set[f] = nv;
       }
       out.auto[f] = auto;
-      out.notes[f] = auto && H ? H.kitNote(kit, f) : '';
+      out.notes[f] = auto && noteOf ? noteOf(kit, f) : '';
       out.powerAuto[box] = false;
       if (state.powerTouched) return;
       if (auto) {
@@ -1612,6 +1613,13 @@
     kitModes.setAttribute('role', 'radiogroup');
     kitModes.setAttribute('aria-label', 'Kit');
     kitSet.appendChild(kitModes);
+    // What the chosen kit filled in, next to the rows a phone tapped: the
+    // fields themselves are further down the form (review N2 on PR #1353).
+    var kitSum = el('p', 'ac-kit-summary');
+    kitSum.setAttribute('data-testid', 'ac-kit-summary');
+    kitSum.setAttribute('aria-live', 'polite');
+    kitSum.hidden = true;
+    kitSet.appendChild(kitSum);
     box.appendChild(kitSet);
     var offer = el('p', 'ac-hardware-offer');
     offer.setAttribute('data-testid', 'ac-hardware-offer');
@@ -1754,6 +1762,13 @@
             sync();
           });
         });
+      },
+      // kitSummary shows text under the Kit rows ('' hides it); with
+      // show, scrolled into view clear of the fixed bars.
+      kitSummary: function (text, show) {
+        kitSum.textContent = text;
+        kitSum.hidden = !text;
+        if (show) reveal(kitSum);
       },
       // read: the visible fields only; the model under `other` only.
       read: function () {
@@ -1905,10 +1920,21 @@
     function untouched(inp) { return touched.indexOf(inp) < 0; }
     wrap.addEventListener('input', touch);
     wrap.addEventListener('change', touch);
+    // An edited value or a power box (both fire input) can change what
+    // the Kit row's summary lists.
+    wrap.addEventListener('input', function () { syncKitSummary(false); });
 
     // #1302 M3: a kit fills battery and solar by applyKit's rules; the
     // values and ticks it made stay "auto" until the owner changes them.
     var kitAuto = { batteryWh: false, solarW: false }, powerAuto = { battery: false, solar: false };
+    var curKit = null;
+    // syncKitSummary lists, in the Kit row, the kit's values still shown
+    // as filled: auto, with their box ticked.
+    function syncKitSummary(show) {
+      var H = hw();
+      var shownAuto = KIT_FIELDS.filter(function (fb) { return kitAuto[fb[0]] && powerBoxes[fb[1]].checked; }).map(function (fb) { return fb[0]; });
+      hwp.kitSummary(H && curKit ? H.kitSummary(curKit, shownAuto) : '', show);
+    }
     function kitChosen(kit) {
       var st = { values: {}, touched: {}, auto: kitAuto, power: {}, powerAuto: powerAuto,
         powerTouched: POWER.some(function (p) { return !untouched(powerBoxes[p[0]]); }) };
@@ -1917,7 +1943,9 @@
         st.touched[fb[0]] = !untouched(sfInputs[fb[0]]);
         st.power[fb[1]] = powerBoxes[fb[1]].checked;
       });
-      var r = applyKit(st, kit);
+      var H = hw();
+      var r = applyKit(st, kit, H && H.kitNote);
+      curKit = kit;
       Object.keys(r.set).forEach(function (f) { sfInputs[f].value = r.set[f]; });
       Object.keys(r.tick).forEach(function (b) { powerBoxes[b].checked = r.tick[b]; });
       kitAuto = r.auto;
@@ -1928,6 +1956,7 @@
       });
       syncMah();
       syncShown();
+      syncKitSummary(true);
     }
     loadStation(n, view).then(function (r) {
       // Keep the node's photos unless the owner unticks the box; until

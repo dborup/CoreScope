@@ -80,6 +80,13 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 function pathOf(url) { return new URL(url).pathname; }
+// waitFor polls a Node-side condition (a recorded request) for up to 10 s.
+async function waitFor(fn, what) {
+  for (const end = Date.now() + 10000; !fn();) {
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    await new Promise(r => setTimeout(r, 50));
+  }
+}
 const json = (body, status) => ({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
 
 (async () => {
@@ -103,12 +110,29 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       viewport: o.viewport || { width: 1280, height: 800 },
       hasTouch: !!o.touch, isMobile: !!o.touch,
     });
-    const rec = { posts: [], owner: [] };
+    const rec = { posts: [], owner: [], stationGets: 0, held: [] };
+    const stationBody = (d) => json(d ? { details: d, approvedAt: Date.UTC(2026, 11, 1) } : { details: null });
+    // o.holdStationAfter: the /station GETs after that many wait for
+    // rec.releaseStation(details) (review N1 on PR #1353: a late answer).
+    rec.releaseStation = (d) => { rec.held.splice(0).forEach(r => r.fulfill(stationBody(d))); };
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
       r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
-    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r =>
-      r.fulfill(json(o.station ? { details: o.station, approvedAt: Date.UTC(2026, 11, 1) } : { details: null })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => {
+      rec.stationGets++;
+      if (o.holdStationAfter != null && rec.stationGets > o.holdStationAfter) { rec.held.push(r); return; }
+      return r.fulfill(stationBody(o.station));
+    });
+    if (o.extraHardware) {
+      // Test-only catalogue entries next to the served ones (never in the
+      // real catalogue).
+      await ctx.route(u => pathOf(u) === '/api/hardware', async r => {
+        const res = await r.fetch();
+        const cat = await res.json();
+        cat.entries = cat.entries.concat(o.extraHardware);
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(cat) });
+      });
+    }
     await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r =>
       r.fulfill(o.observer ? json(Object.assign({ id: PK.toUpperCase() }, o.observer)) : json({ error: 'Observer not found' }, 404)));
     if (o.owner) {
@@ -453,6 +477,31 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   const PRO_BAT_NOTE = 'Filled in from the P1-Pro spec (4 × 3350 mAh at 3.6 V). Change it if you modified the node.';
   const PRO_SOL_NOTE = 'Filled in from the P1-Pro spec (5 W panel). Change it if you modified the node.';
   const WANT_PRO = canon([{ details: { power: ['solar', 'battery'], hardware: P1, batteryWh: 48.2, solarW: 5 } }]);
+  // Review N2 on PR #1353: the Kit row says what the kit filled in.
+  const SUMMARY = '[data-testid="ac-kit-summary"]';
+  const PRO_SUMMARY = 'Battery 48.2 Wh and solar panel 5.0 W filled in below from the P1-Pro spec.';
+  const P1_SUMMARY = 'Solar panel 5.0 W filled in below from the P1 spec.';
+  // summaryShown waits until the summary reads text and lies inside the
+  // viewport, its centre on itself (not under the top bar or bottom nav).
+  async function summaryShown(page, text) {
+    try {
+      await page.waitForFunction(([s, t]) => {
+        const e = document.querySelector(s);
+        if (!e || e.hidden || e.textContent !== t) return false;
+        const r = e.getBoundingClientRect();
+        if (r.top < 0 || r.bottom > window.innerHeight || r.height === 0) return false;
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && (hit === e || e.contains(hit));
+      }, [SUMMARY, text], { timeout: 5000 });
+    } catch (_) {
+      const got = await page.$eval(SUMMARY, (e) => {
+        const r = e.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { hidden: e.hidden, text: e.textContent, top: r.top, bottom: r.bottom, vh: window.innerHeight, hit: hit ? hit.className || hit.tagName : null };
+      });
+      throw new Error('kit summary not shown: ' + JSON.stringify(got));
+    }
+  }
   // formState is what the owner sees of the kit and the two fields.
   const formState = (page) => page.evaluate(([b, bb, so, sb, nb, ns, row]) => {
     const q = (s) => document.querySelector(s);
@@ -505,8 +554,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       s = await st(page);
       assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'P1-Pro ' + s);
       await kitLooks(page, vp.width);
+      await summaryShown(page, PRO_SUMMARY);
       // The P1 has no battery in the box: the auto battery and its box go.
       await page.check(KIT('p1'));
+      await summaryShown(page, P1_SUMMARY);
       s = await formState(page);
       assert(s.battery === '' && !s.batteryBox && s.solar === '5.0' && s.solarBox && s.batteryNote === '' && /^Filled in from the P1 spec \(5 W panel\)/.test(s.solarNote), 'P1 kit ' + JSON.stringify(s));
       await page.check(KIT('p1-pro'));
@@ -533,12 +584,16 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     // The owner touched the power row: the kit ticks nothing, the solar
     // value waits behind its box.
     assert(s.battery === '30' && s.batteryNote === '' && s.batteryBox && !s.solarBox && s.solar === '5.0', '30 first ' + JSON.stringify(s));
+    // Nothing filled is shown yet (the solar row waits behind its box).
+    assert(await page.$eval(SUMMARY, e => e.hidden && e.textContent === ''), 'a summary for a hidden value');
     await page.check(SOLAR_BOX);
     s = await formState(page);
     assert(s.solarNote === PRO_SOL_NOTE, 'solar note ' + JSON.stringify(s));
+    await summaryShown(page, 'Solar panel 5.0 W filled in below from the P1-Pro spec.');
     await page.check(KIT('none'));
     s = await formState(page);
     assert(s.battery === '30' && s.solar === '' && s.solarNote === '', 'Neither ' + JSON.stringify(s));
+    assert(await page.$eval(SUMMARY, e => e.hidden), 'a summary after Neither / modified');
     await page.check(KIT('p1-pro'));
     await page.fill(HW_SEARCH, '');
     await page.waitForSelector(HW_SELECT + ' option[value="heltec-v3"]', { state: 'attached' });
@@ -624,8 +679,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       // A real tap on the P1 row and back.
       await tap('label:has(' + KIT('p1') + ')');
       assert(await page.inputValue(BATTERY) === '' && !(await page.isChecked(BOX)), 'the P1 tap kept the battery');
+      await summaryShown(page, P1_SUMMARY);
       await tap('label:has(' + KIT('p1-pro') + ')');
       assert(await page.inputValue(BATTERY) === '48.2', 'the P1-Pro tap');
+      await summaryShown(page, PRO_SUMMARY);
       const side = await sideways(page);
       assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
       if (SHOTS) {
@@ -641,6 +698,139 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await ctx.close();
     });
   }
+
+  // Review N2 on PR #1353: on a phone the Kit row says what the tapped kit
+  // filled in, in view, for the claim form and the owner's Edit (#1306).
+  // tapLow scrolls a row to just above the bottom nav and taps its middle
+  // there with a finger, once the summary under it is out of view.
+  async function tapLow(page, sel) {
+    const at = await page.$eval(sel, (l, s) => {
+      const nav = document.querySelector('.bottom-nav');
+      const navTop = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : window.innerHeight;
+      l.scrollIntoView({ block: 'end', behavior: 'instant' });
+      window.scrollBy({ top: window.innerHeight - navTop + 4, behavior: 'instant' });
+      const r = l.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const sum = document.querySelector(s).getBoundingClientRect();
+      return { x, y, onRow: !!hit && l.contains(hit), rowBottom: r.bottom, navTop, summaryTop: sum.top };
+    }, SUMMARY);
+    assert(at.onRow && at.rowBottom <= at.navTop && at.summaryTop >= at.navTop, 'tapLow precondition ' + JSON.stringify(at));
+    await page.waitForTimeout(600); // apart from the previous tap (double-tap window)
+    await page.touchscreen.tap(at.x, at.y);
+  }
+  for (const c of [
+    { vp: { width: 360, height: 640 }, owner: false, theme: 'light' },
+    { vp: { width: 375, height: 560 }, owner: true, theme: 'dark' },
+    { vp: { width: 360, height: 640 }, owner: true, theme: 'light' },
+  ]) {
+    const what = c.owner ? 'the owner\'s Edit' : 'the claim form';
+    await step('#1302 M3 phone ' + c.vp.width + 'x' + c.vp.height + ' ' + c.theme + ', ' + what + ', real taps: the Kit row shows what the kit filled in, in view; Battery and its note filled', async () => {
+      const { ctx, page, rec, errors } = await newCtx({ viewport: c.vp, touch: true, theme: c.theme, owner: c.owner });
+      const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
+      await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      if (c.owner) await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+      else await openClaimForm(page, (sel) => tap(sel));
+      await tap('label:has([data-testid="ac-details-set"])');
+      await pickP1(page, (sel) => tap(sel));
+      await tap('label:has(' + KIT('p1-pro') + ')');
+      await summaryShown(page, PRO_SUMMARY);
+      let s = await st(page);
+      assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'P1-Pro ' + s);
+      await tap('label:has(' + KIT('p1') + ')');
+      await summaryShown(page, P1_SUMMARY);
+      // The P1-Pro row tapped just above the bottom nav: the summary under
+      // the rows starts below the fold and is scrolled into view.
+      await tapLow(page, 'label:has(' + KIT('p1-pro') + ')');
+      await summaryShown(page, PRO_SUMMARY);
+      // An edited value is the owner's: it leaves the summary. (Typed
+      // without a tap: after a tap on a field, Chromium's touch emulation
+      // scrolls it back into view later, under the next tap.)
+      await page.fill(BATTERY, '48.20');
+      await page.$eval(BATTERY, e => e.blur());
+      assert(await page.$eval(SUMMARY, e => e.textContent) === 'Solar panel 5.0 W filled in below from the P1-Pro spec.', 'summary after an edit');
+      assert(await sideways(page) <= 0, 'the node page scrolls sideways');
+      if (SHOTS) {
+        await page.locator(KIT_ROW).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: require('path').join(SHOTS, 'kits-n2-' + c.vp.width + 'x' + c.vp.height + (c.owner ? '-owner' : '') + '-' + c.theme + '.png') });
+      }
+      await tap(SUBMIT);
+      if (c.owner) {
+        await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="ac-form-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+        assert(canon(rec.owner.map(b => ({ details: b.details }))) === WANT_PRO, JSON.stringify(rec.owner));
+      } else {
+        await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+        assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
+      }
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  // Review N1 on PR #1353: a /station answer that comes after the owner
+  // chose a kit keeps the kit's values and ticks. The window is the form
+  // drawn again after an owner Save (view.station is cleared, the GET goes
+  // out again); here that GET is held until the kit is chosen.
+  await step('#1302 M3: a late /station answer after the owner chose the P1-Pro keeps 48.2, 5.0 and both ticks', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ owner: true, holdStationAfter: 1 });
+    await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+    // A first Save (a new height, details kept) draws the form again.
+    await page.check('[data-testid="ac-mode-set"]');
+    await page.fill('[data-testid="ac-height"]', '20');
+    await page.click(SUBMIT);
+    await waitFor(() => rec.owner.length === 1, 'the first Save');
+    await waitFor(() => rec.held.length >= 1, 'a /station GET after the Save');
+    await page.waitForSelector(SECTION + ' [data-testid="ac-details-set"]', { timeout: 10000 });
+    assert(rec.held.length >= 1, 'no /station GET after the Save: ' + rec.stationGets);
+    await page.check('[data-testid="ac-details-set"]');
+    await pickP1(page);
+    await page.check(KIT('p1-pro'));
+    let s = await st(page);
+    assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'before /station ' + s);
+    // The answer has other values and no battery in its power row.
+    rec.releaseStation({ hardware: P1, power: ['solar'], batteryWh: 100, solarW: 20 });
+    await page.waitForSelector('[data-testid="ac-station"]:visible', { timeout: 10000 });
+    await page.waitForTimeout(200);
+    s = await st(page);
+    assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'after /station ' + s);
+    await page.click(SUBMIT);
+    await waitFor(() => rec.owner.length === 2, 'the second Save');
+    const last = rec.owner[rec.owner.length - 1];
+    assert(canon([{ details: last && last.details }]) === WANT_PRO, JSON.stringify(rec.owner));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // Review N3 on PR #1353: an entry with exactly one kit chooses it with the
+  // entry (plan D4). The entry is the test's own, served next to the real
+  // catalogue; no real entry has one kit.
+  const ONE_KIT = {
+    key: 'test-one-kit-board', name: 'Test One Kit Board', maker: 'Test', group: 'esp', mcu: 'esp32-s3', radio: 'SX1262', repeaterCapable: true,
+    kits: [{ id: 'only', name: 'Only (2 × 18650 included)', batteryWh: 25.9, solarW: 3,
+      battery: { cells: 2, cellMah: 3600, cellV: 3.6, cellVSource: 'test fixture' }, source: 'test fixture' }],
+  };
+  await step('#1302 M3: hardware with exactly one kit chooses it with the entry; Neither / modified clears it', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ extraHardware: [ONE_KIT] });
+    await openDetails(page);
+    await page.fill(HW_SEARCH, 'Test One Kit');
+    await page.waitForSelector(HW_SELECT + ' option[value="test-one-kit-board"]', { state: 'attached', timeout: 10000 });
+    await page.selectOption(HW_SELECT, 'test-one-kit-board');
+    let s = await st(page);
+    assert(s === JSON.stringify({ row: true, kits: ['only', ''], kit: 'only', battery: '25.9', solar: '3.0', batteryBox: true, solarBox: true,
+      batteryNote: 'Filled in from the Only spec (2 × 3600 mAh at 3.6 V). Change it if you modified the node.',
+      solarNote: 'Filled in from the Only spec (3 W panel). Change it if you modified the node.' }), 'one kit ' + s);
+    await summaryShown(page, 'Battery 25.9 Wh and solar panel 3.0 W filled in below from the Only spec.');
+    await page.check(KIT('none'));
+    s = await formState(page);
+    assert(s.kit === '' && s.battery === '' && s.solar === '' && !s.batteryBox && !s.solarBox, 'Neither ' + JSON.stringify(s));
+    await page.check(KIT('only'));
+    await page.click(SUBMIT);
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(canon(rec.posts) === canon([{ details: { power: ['solar', 'battery'], hardware: 'test-one-kit-board', batteryWh: 25.9, solarW: 3 } }]), JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
 
   await browser.close();
   console.log(`\n#1300 M1 / #1302 M2 / M3 E2E: ${passed} passed, ${failed} failed`);

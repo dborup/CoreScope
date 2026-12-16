@@ -9,7 +9,8 @@
  *   kits (#1302): [{id, name, batteryWh?, solarW?, battery?: {cells,
  *       cellMah, cellV, cellVAssumed?, cellVSource}, source}], only on
  *       entries with an in-box battery or panel. The claim form's Kit row
- *       reads them through kits(), kitNote() and searchKit() (#1302 M3).
+ *       reads them through kits(), kitNote(), kitSummary() and searchKit()
+ *       (#1302 M3).
  * The list lives in Go only (internal/channelregistry/hardware); this file
  * keeps no copy of it. The helpers take the entries as a parameter, so
  * test-hardware.js runs them in Node on the real catalogue.
@@ -97,8 +98,24 @@
     }
     if (field !== 'batteryWh' && num(kit.solarW) !== null) parts.push(kit.solarW + ' W panel');
     if (!parts.length) return '';
-    var name = str(kit.name).replace(/\s*\(.*$/, '') || str(kit.id);
-    return 'Filled in from the ' + name + ' spec (' + parts.join(', ') + '). Change it if you modified the node.';
+    return 'Filled in from the ' + kitShortName(kit) + ' spec (' + parts.join(', ') + '). Change it if you modified the node.';
+  }
+
+  // kitShortName is a kit's name up to the bracket, or its id.
+  function kitShortName(kit) { return str(kit.name).replace(/\s*\(.*$/, '') || str(kit.id); }
+
+  // kitSummary is the claim form's line in the Kit row (#1302 M3, review
+  // N2 on PR #1353): the values the kit filled in, for the fields named
+  // ('batteryWh', 'solarW'), as the inputs show them, so a phone sees them
+  // next to the kit it tapped. '' when none of them has a value.
+  function kitSummary(kit, fields) {
+    if (!kit || typeof kit !== 'object' || !Array.isArray(fields)) return '';
+    var parts = [];
+    if (fields.indexOf('batteryWh') >= 0 && num(kit.batteryWh) !== null) parts.push('battery ' + kit.batteryWh.toFixed(1) + ' Wh');
+    if (fields.indexOf('solarW') >= 0 && num(kit.solarW) !== null) parts.push('solar panel ' + kit.solarW.toFixed(1) + ' W');
+    if (!parts.length) return '';
+    var s = parts.join(' and ');
+    return s.charAt(0).toUpperCase() + s.slice(1) + ' filled in below from the ' + kitShortName(kit) + ' spec.';
   }
 
   function baseHaystack(e) {
@@ -194,6 +211,7 @@
     groups: groups,
     kits: kits,
     kitNote: kitNote,
+    kitSummary: kitSummary,
     searchKit: searchKit,
     load: load
   };

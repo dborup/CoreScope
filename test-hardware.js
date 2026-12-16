@@ -237,6 +237,20 @@ test('kitNote(): what the kit filled in, from its battery and panel, per field',
   assert.strictEqual(HW.kitNote({ id: 'x', name: 'Solar Kit', solarW: 2.5 }), 'Filled in from the Solar Kit spec (2.5 W panel). Change it if you modified the node.');
 });
 
+test('kitSummary(): the values the kit filled in, for the fields named, as the inputs show them', () => {
+  const [panel, pro] = byKey(P1).kits;
+  assert.strictEqual(HW.kitSummary(pro, ['batteryWh', 'solarW']), 'Battery 48.2 Wh and solar panel 5.0 W filled in below from the P1-Pro spec.');
+  assert.strictEqual(HW.kitSummary(pro, ['solarW']), 'Solar panel 5.0 W filled in below from the P1-Pro spec.');
+  assert.strictEqual(HW.kitSummary(pro, ['batteryWh']), 'Battery 48.2 Wh filled in below from the P1-Pro spec.');
+  // The P1 has no battery: nothing for it.
+  assert.strictEqual(HW.kitSummary(panel, ['batteryWh']), '');
+  assert.strictEqual(HW.kitSummary(panel, ['batteryWh', 'solarW']), 'Solar panel 5.0 W filled in below from the P1 spec.');
+  assert.strictEqual(HW.kitSummary(pro, []), '');
+  assert.strictEqual(HW.kitSummary(pro), '');
+  assert.strictEqual(HW.kitSummary(null, ['solarW']), '');
+  assert.strictEqual(HW.kitSummary({ id: 'kit-x', solarW: 2.5 }, ['solarW']), 'Solar panel 2.5 W filled in below from the kit-x spec.');
+});
+
 test('filter: the kit names are searched, so "p1-pro" and "P1 Pro" find the P1 only', () => {
   for (const q of ['p1-pro', 'P1-Pro', 'P1 Pro', 'p1 pro', 'sensecap p1-pro', '18650']) {
     eq(keys(HW.filter(ENTRIES, q)), [P1, 'other'], q);
