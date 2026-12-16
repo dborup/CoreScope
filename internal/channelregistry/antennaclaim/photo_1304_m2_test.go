@@ -123,3 +123,30 @@ func TestPhoto1304M2_PhotoOwnerOp(t *testing.T) {
 		}
 	}
 }
+
+// PhotoOrderMatches is the one rule for an order's set, shared by the
+// server's 409 and the ingestor's refusal: exactly the approved photos,
+// each once, in any order.
+func TestPhoto1304M2_PhotoOrderMatches(t *testing.T) {
+	approved := []string{"a", "b", "c"}
+	for name, tc := range map[string]struct {
+		order []string
+		want  bool
+	}{
+		"same order":  {[]string{"a", "b", "c"}, true},
+		"new order":   {[]string{"c", "a", "b"}, true},
+		"missing one": {[]string{"a", "b"}, false},
+		"extra one":   {[]string{"a", "b", "c", "d"}, false},
+		"swapped in":  {[]string{"a", "b", "d"}, false},
+		"repeated":    {[]string{"a", "a", "b"}, false},
+		"empty":       {nil, false},
+	} {
+		if got := PhotoOrderMatches(tc.order, approved); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	// The set of a node with one photo, in a repeated-id disguise.
+	if PhotoOrderMatches([]string{"a", "a"}, []string{"a", "b"}) {
+		t.Error("a repeated id stands in for a missing one")
+	}
+}

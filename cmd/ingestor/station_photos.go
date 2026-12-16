@@ -74,6 +74,10 @@ var (
 	errPhotoStoreFull  = photoRefusal("photo storage is full")
 	errPhotoNotFound   = photoRefusal("photo not found")
 	errPhotoNotPending = photoRefusal("photo is not waiting for review")
+	// #1304 M2: the owner and administrator photo ops.
+	errPhotoOwnerManage = photoRefusal("only a verified owner of the node can change its photos")
+	errPhotoOrderSet    = photoRefusal("the order must name each approved photo of the node exactly once")
+	errNoPendingPhotos  = photoRefusal("no photo of this node waits for review")
 )
 
 // errPhotosPendingNode (#1304 Q4) refuses an upload at the per-node pending
@@ -319,9 +323,28 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	if !servable {
 		return "", errPhotoNotServed
 	}
-	dropped, err := evictForApproval(ctx, tx, pubkey, p.limits.MaxApprovedPerNode)
+	dropped, err := placeApproved(ctx, tx, id, pubkey, makePrimary, p.limits.MaxApprovedPerNode, nowMs)
 	if err != nil {
 		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	s.unlinkPhotos(dropped)
+	return antennaclaim.PhotoApproved, nil
+}
+
+// placeApproved approves the pending photo id of node pubkey inside tx:
+// it first evicts what one more approval would push over maxApproved
+// (evictForApproval), then places the photo last in the node's order, or
+// first when makePrimary. It returns the evicted ids, to be unlinked after
+// the commit. approvePhoto and approveNodePhotos (#1304 M2) share it, so
+// approving all of a node's photos places and evicts exactly as approving
+// them one by one in the same order.
+func placeApproved(ctx context.Context, tx *sql.Tx, id, pubkey string, makePrimary bool, maxApproved int, nowMs int64) ([]string, error) {
+	dropped, err := evictForApproval(ctx, tx, pubkey, maxApproved)
+	if err != nil {
+		return nil, err
 	}
 	// Placed after the eviction, so the new photo goes last (or first)
 	// among those that stay.
@@ -331,13 +354,9 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET status = 'approved', reviewed_at = ?2, position = `+place+`
 		WHERE photo_id = ?3 AND status = 'pending'`, pubkey, nowMs, id); err != nil {
-		return "", err
+		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	s.unlinkPhotos(dropped)
-	return antennaclaim.PhotoApproved, nil
+	return dropped, nil
 }
 
 // evictForApproval deletes, inside tx, the approved photos of node pubkey

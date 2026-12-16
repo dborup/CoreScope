@@ -122,6 +122,27 @@ func PhotoOrderSQL(alias string) string {
 	return alias + "position, " + alias + "reviewed_at, " + alias + "photo_id"
 }
 
+// PhotoOrderMatches reports whether order names exactly the photos in
+// approved, each once, in any order: what an owner's OpPhotoOrder must
+// send (#1304 M2). The server's 409 and the ingestor's refusal both use
+// it, so they agree.
+func PhotoOrderMatches(order, approved []string) bool {
+	if len(order) != len(approved) {
+		return false
+	}
+	left := make(map[string]bool, len(approved))
+	for _, id := range approved {
+		left[id] = true
+	}
+	for _, id := range order {
+		if !left[id] {
+			return false
+		}
+		delete(left, id)
+	}
+	return true
+}
+
 // ValidPhotoID accepts a photo id: exactly 16 lowercase hex characters, as
 // channelregistry.NewID makes them.
 func ValidPhotoID(id string) bool { return len(id) == 16 && validID(id) }
