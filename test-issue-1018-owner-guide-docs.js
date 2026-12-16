@@ -199,7 +199,7 @@ test('quoted UI labels of merged features exist in public/', () => {
   ['Sign in with Bluetooth', 'Sign in with USB', 'Link with Bluetooth or USB', 'Admin login (self-reported)',
     'Use the owner\\\'s values for this node', 'Power cut', 'Path loss', 'Antenna and station (owner)',
     'Given by the node owner', 'Edit station data', 'You own this node', 'Change log', 'Get one code', 'Link over ',
-    'Remove my station data', 'Waiting for the administrator', 'Own this node',
+    'Remove my station data', 'Waiting for the administrator', 'Claim this node', 'Get code',
     // the photo UI (#1102, merged)
     'Photos of the installation', 'Choose photo', 'Upload photo', 'Add another photo', 'Confirmed by the owner',
     ' shown on this node’s page',

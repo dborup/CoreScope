@@ -656,7 +656,7 @@ test('#1017 buildClaimBody: hardware is a details field; the model only under ot
   eq(set({ hardware: 'other', hardwareModel: '' }).body, { details: { hardware: 'other' } });
   // A model typed under other and left behind when a listed device is picked is not sent.
   eq(set({ hardware: 'heltec-v3', hardwareModel: 'Heltec CT62' }).body, { details: { hardware: 'heltec-v3' } });
-  eq(set({ hardware: '', hardwareModel: 'Heltec CT62' }).error, 'Fill in at least one station detail, or choose Keep.');
+  eq(set({ hardware: '', hardwareModel: 'Heltec CT62' }).error, 'Fill in at least one station detail.');
   // Not given: no member at all.
   eq(set({ antennaType: 'omni', hardware: '' }).body, { details: { antennaType: 'omni' } });
 });

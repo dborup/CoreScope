@@ -173,6 +173,7 @@ run test-1127-owner-badge.js
 run test-1306-station-card.js
 run test-1306-owner-edit.js
 run test-1306-completeness-meter.js
+run test-1306-claim-stepper.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js

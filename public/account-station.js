@@ -15,6 +15,8 @@
 //          (#1017 M5/M6) while the edit sets details
 //          403 closed · 404 not your node / hidden / no position · 429
 //   GET  /api/account/requests/{id}           → {status: queued|done|error, error}
+//   POST /api/account/links {pubkeys:[pubkey]} and GET /api/account/links/requests/{id}
+//        (accounts_links.go): the node page's signed-in claim (#1306 M4)
 //   GET  /api/account/nodes/{pubkey}/history  → {pubkey, entries: [{at, by, mine?, via, tier?,
 //        heightOp?, heightM?, detailsOp?, details?, status, inForce, requestId?}], review?, reviewUntil?}
 //        (owners only; never the administrator contact; requestId only on
@@ -228,6 +230,25 @@
     }, function (err) { throw new Error(saveError(err)); });
   }
 
+  // issueLink asks for the account link code of one node (#1306 M4, the
+  // signed-in "Claim this node" stepper; open question A): the same
+  // POST /api/account/links the Account page's picker sends, so no new
+  // server path. Resolves with the 202 {requestId, code, expiresAt, nodes}.
+  function issueLink(pubkey) {
+    return acct().call('POST', '/account/links', { pubkeys: [String(pubkey).toLowerCase()] });
+  }
+
+  // linkRequest reads that code's status (GET /api/account/links/requests/
+  // {id}). A 401 (the session ended) resolves as {status: 'signedout'}, so
+  // the poll ends with a line instead of asking again; any other refusal
+  // rejects (the poller's 404 is "gone").
+  function linkRequest(id) {
+    return acct().call('GET', '/account/links/requests/' + encodeURIComponent(id)).then(null, function (err) {
+      if (err && err.status === 401) return { status: 'signedout' };
+      throw err;
+    });
+  }
+
   // ── Change log ────────────────────────────────────────────────────────
 
   function el(tag, cls, text) {
@@ -291,6 +312,8 @@
     ownerLink: ownerLink,
     viewer: viewer,
     save: save,
+    issueLink: issueLink,
+    linkRequest: linkRequest,
     mountHistory: mountHistory
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -36,10 +36,10 @@
  *        the focus goes back to the thumbnail;
  *     3. Self-reported, signed out: "Self-reported by the owner", the
  *        outlined badge and the caveat; the sign-in line; "Claim this node"
- *        folded (aria-expanded false, no form) and a tap opens today's
- *        form;
+ *        folded (aria-expanded false, no form) and a tap opens the
+ *        claim stepper (#1306 M4);
  *     4. No owner: the card without a badge, no sign-in line, "Claim this
- *        node" folded and opening today's form ("Own this node?");
+ *        node" folded and opening the claim stepper (#1306 M4);
  *   desktop 1280x800:
  *     5. a hidden identity: the node page is the 404, and with the node
  *        answered to the page anyway the /station 404 keeps the whole
@@ -300,7 +300,8 @@ async function main() {
         currentShown: vis(cur),
         form: !!sec.querySelector('.ac-form'),
         formShown: vis(sec.querySelector('.ac-form')),
-        ownText: /Own this node\?/.test(sec.textContent),
+        // #1306 M4: the anonymous claim is the "Claim this node" stepper.
+        stepper: vis(sec.querySelector('[data-testid="ac-stepper"]')),
         claimBtn: claimBtn ? { shown: vis(claimBtn), expanded: claimBtn.getAttribute('aria-expanded'), h: claimBtn.getBoundingClientRect().height } : null,
         ownerHint: !!sec.querySelector('[data-testid="acst-owner-hint"]'),
         // #1306 M2: the owner's tools, for the owner only.
@@ -342,7 +343,7 @@ async function main() {
           assert.strictEqual(s.caveat, '');
           assert.ok(s.line && s.line.text === 'Is this your node? Sign in to manage it' && s.line.href === '#/account', JSON.stringify(s.line));
           assert.strictEqual(s.form, false, 'a code form on a node with a verified owner');
-          assert.strictEqual(s.ownText, false, '"Own this node?" on a node with a verified owner');
+          assert.strictEqual(s.stepper, false, 'the claim stepper on a node with a verified owner');
           assert.strictEqual(s.claimBtn, null, '"Claim this node" on a node with a verified owner');
           assert.strictEqual(s.tools, false, 'Edit or ⋯ for a signed-out visitor');
           assert.strictEqual(await p.page.locator(SECTION + ' [data-testid="station-card-viewer"]').count(), 1, 'one line');
@@ -447,7 +448,7 @@ async function main() {
     }
 
     for (const combo of COMBOS) {
-      await step(combo.label + ': self-reported owner: the self footer and caveat; "Claim this node" folded, a tap opens the form', async () => {
+      await step(combo.label + ': self-reported owner: the self footer and caveat; "Claim this node" folded, a tap opens the stepper', async () => {
         const p = await newPage(combo);
         try {
           await openNode(p, REP.self);
@@ -469,16 +470,16 @@ async function main() {
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll');
           await p.shot('self-folded');
           await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
-          await p.page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+          await p.page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
           s = await cardState(p);
-          assert.ok(s.formShown && s.ownText && s.claimBtn.expanded === 'true', JSON.stringify(s.claimBtn));
+          assert.ok(s.formShown && s.stepper && s.claimBtn.expanded === 'true', JSON.stringify(s.claimBtn));
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll with the form open');
         } finally { await p.ctx.close(); }
       });
     }
 
     for (const combo of COMBOS) {
-      await step(combo.label + ': no owner: the card without a badge, no sign-in line, "Claim this node" opens today’s form', async () => {
+      await step(combo.label + ': no owner: the card without a badge, no sign-in line, "Claim this node" opens the claim stepper', async () => {
         const p = await newPage(combo);
         try {
           await openNode(p, REP.open);
@@ -492,11 +493,11 @@ async function main() {
           assert.ok(s.claimBtn && s.claimBtn.expanded === 'false' && !s.formShown, JSON.stringify(s));
           await p.shot('open-folded');
           await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
-          await p.page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+          await p.page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
           s = await cardState(p);
-          assert.ok(s.ownText && s.formShown && s.claimBtn.expanded === 'true');
+          assert.ok(s.stepper && s.formShown && s.claimBtn.expanded === 'true');
           // A second tap folds it again; the typed value is kept.
-          await p.tap(SECTION + ' label:has(> [data-testid="ac-mode-set"])'); // the 44 px label, not the 18 px radio
+          await p.tap(SECTION + ' [data-testid="ac-height"]');
           await p.page.fill(SECTION + ' [data-testid="ac-height"]', '12');
           await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
           s = await cardState(p);
@@ -566,7 +567,7 @@ async function main() {
         await p.page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]');
         s = await cardState(p);
         assert.ok(s.form && s.formShown && s.ownerHint, 'no owner form in Edit');
-        assert.ok(!s.ownText, 'the anonymous hint for the owner');
+        assert.ok(!s.stepper, 'the anonymous claim for the owner');
         assert.strictEqual(s.line, null, 'a sign-in line for the owner');
         assert.strictEqual(s.claimBtn, null, '"Claim this node" for the owner');
         assert.ok(!(await p.page.textContent(CARD)).includes(ADMIN_CONTACT), 'the administrator contact is on the public card');

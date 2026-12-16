@@ -139,13 +139,21 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     if (!/claim=/.test(hash || '')) await openClaimForm(page);
   }
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), with the details fields (accounts are off here).
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+    await click(SECTION + ' [data-testid="ac-submit"]');
   }
   async function shot(page, name) {
     if (!SHOTS) return;
@@ -176,10 +184,9 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     await tap('tr[data-key="' + pk + '"]', 30);
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page, (sel) => tap(sel));
-    await tap('label:has([data-testid="ac-details-set"])');
     await tap('[data-testid="ac-antenna-type"]');
     await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
-    await tap('[data-testid="ac-submit"]');
+    await getCode(page, (sel) => tap(sel));
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"details":{"antennaType":"omni"}}]', JSON.stringify(rec.posts));
     assert(await page.locator(UPLOAD).count() === 0, 'the photo part is offered before the proof');
@@ -231,9 +238,8 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
   await step('nothing offered for a height-only claim', async () => {
     const { ctx, page, rec } = await newCtx({ claimStatus: (n) => n < 2 ? 'pending' : 'approved' });
     await openNode(page, PK);
-    await page.check('[data-testid="ac-mode-set"]');
     await page.fill('[data-testid="ac-height"]', '12');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForFunction(() => /approved/i.test((document.querySelector('[data-testid="ac-status"]') || {}).textContent || ''), null, { timeout: 10000 });
     await page.waitForTimeout(500);
     assert(await page.locator(UPLOAD).count() === 0, 'the photo part is shown for a height-only claim');
@@ -283,24 +289,27 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     const station = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 11, 1), photos: [photo(1)] };
     const { ctx, page, rec } = await newCtx({ station, claimStatus: () => 'pending' });
     await openNode(page, PK);
-    await page.check('[data-testid="ac-details-set"]');
     await page.waitForSelector(KEEP + ':visible');
     assert(await page.isChecked(KEEP), 'keep is not ticked by default');
-    await page.click('[data-testid="ac-submit"]');
+    // Untouched pre-filled details are not sent (#1306 M4): choosing the
+    // antenna type again makes them a details set.
+    await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     await page.click('[data-testid="ac-new"]');
-    await page.check('[data-testid="ac-details-set"]');
+    await page.waitForSelector(KEEP + ':visible');
+    await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
     await page.uncheck(KEEP);
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(rec.posts.length === 2 && rec.posts[0].photo === 'keep' && !('photo' in rec.posts[1]), JSON.stringify(rec.posts));
     await ctx.close();
     const plain = await newCtx({ station: { details: { antennaType: 'omni' }, approvedAt: 1 }, claimStatus: () => 'pending' });
     await openNode(plain.page, PK);
-    await plain.page.check('[data-testid="ac-details-set"]');
     await plain.page.waitForSelector('[data-testid="ac-details-fields"]:visible');
     assert(await plain.page.locator(KEEP + ':visible').count() === 0, 'keep offered without photos');
-    await plain.page.click('[data-testid="ac-submit"]');
+    await plain.page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
+    await getCode(plain.page);
     await plain.page.waitForSelector('[data-testid="ac-code"]');
     assert(!('photo' in plain.rec.posts[0]), JSON.stringify(plain.rec.posts));
     await plain.ctx.close();
@@ -398,9 +407,8 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
       assert(await slow.page.locator(SECTION + ':visible').count() === 0, 'the section shows before /station answered');
       release();
       await openNode(slow.page, PK);
-      await slow.page.check('[data-testid="ac-details-set"]');
       await slow.page.selectOption('[data-testid="ac-antenna-type"]', 'yagi');
-      await slow.page.click('[data-testid="ac-submit"]');
+      await getCode(slow.page);
       await slow.page.waitForSelector('[data-testid="ac-code"]');
       assert(slow.rec.posts.length === 1 && slow.rec.posts[0].photo === 'keep', JSON.stringify(slow.rec.posts));
     } finally { release(); await slow.ctx.close(); }
@@ -416,13 +424,12 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
       await failing.page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
       await failing.page.waitForTimeout(1000);
       assert(await failing.page.locator(SECTION + ':visible').count() === 0, 'the section shows before /station answered');
-      assert(await failing.page.locator('[data-testid="ac-submit"]').count() === 0, 'a Save button before /station answered');
+      assert(await failing.page.locator('[data-testid="ac-next"]').count() === 0, 'a claim button before /station answered');
       releaseFail();
       await openNode(failing.page, PK);
-      await failing.page.check('[data-testid="ac-details-set"]');
       await failing.page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
       assert(await failing.page.locator(KEEP + ':visible').count() === 0, 'keep offered while the photo count is unknown');
-      await failing.page.click('[data-testid="ac-submit"]');
+      await getCode(failing.page);
       await failing.page.waitForSelector('[data-testid="ac-code"]');
       assert(failing.rec.posts.length === 1 && failing.rec.posts[0].photo === 'keep', JSON.stringify(failing.rec.posts));
     } finally { releaseFail(); await failing.ctx.close(); }

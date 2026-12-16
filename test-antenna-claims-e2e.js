@@ -26,7 +26,8 @@
  *      (no two checks closer than the first backoff step, 2 s); a name
  *      longer than the budget with the code inside it says so;
  *   5. a reload of the deep link restores the claim and its code;
- *   6. "Remove my height" posts {clear:true}; 429 says try later;
+ *   6. 429 says try later (#1306 M4: the stepper has no "Remove my height";
+ *      an owner removes it through the ⋯ menu);
  *   7. polling gives up after its attempts, with a text that fits the last
  *      status (proven: waiting for review); "Check again" resumes it;
  *   7b. leaving the node page stops the view; coming back to the claim's
@@ -169,13 +170,21 @@ function pathOf(url) { return new URL(url).pathname; }
     await page.goto(BASE + '/#/nodes/' + pk + (extra || ''), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
   }
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), the height.
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+    await click(SECTION + ' [data-testid="ac-submit"]');
   }
   // advance moves the page clock in 1 s steps (below the 2 s first backoff)
   // and lets every status check settle before the next step.
@@ -263,12 +272,12 @@ function pathOf(url) { return new URL(url).pathname; }
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '18.55');
-    await page.click('[data-testid="ac-submit"]');
+    await page.click('[data-testid="ac-next"]');
     const err = await page.textContent('#acFormStatus');
     assert(/0\.1 m/.test(err), 'no grid message: ' + err);
     assert(rec.posts.length === 0, 'an off-grid height was posted');
     await page.fill('[data-testid="ac-height"]', '18,5');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts) === '[{"heightM":18.5}]', 'posted ' + JSON.stringify(rec.posts));
     assert((await page.textContent('[data-testid="ac-code"]')) === CODE, 'code not shown');
@@ -323,16 +332,16 @@ function pathOf(url) { return new URL(url).pathname; }
     await ctx.close();
   });
 
-  await step('remove my height posts {clear:true}; 429 says try later', async () => {
+  await step('429 says try later; the claim offers no "Remove my height" (#1306 M4)', async () => {
     const { ctx, page, rec } = await newCtx({ submit: { status: 429, body: { error: 'too many claims right now, please try again later' } } });
     await openNode(page, PK, '?section=node-antenna');
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
-    await page.check('[data-testid="ac-mode-clear"]');
-    assert(await page.isDisabled('[data-testid="ac-height"]'), 'height input still enabled for a clear');
-    await page.click('[data-testid="ac-submit"]');
+    assert(await page.locator(SECTION + ' input[type="radio"]').count() === 0, 'a Keep/Set/Remove radio in the claim');
+    await page.fill('[data-testid="ac-height"]', '12');
+    await getCode(page);
     await page.waitForFunction(() => /Too many claims/.test(document.getElementById('acFormStatus').textContent));
-    assert(JSON.stringify(rec.posts) === '[{"clear":true}]', 'posted ' + JSON.stringify(rec.posts));
+    assert(JSON.stringify(rec.posts) === '[{"heightM":12}]', 'posted ' + JSON.stringify(rec.posts));
     await ctx.close();
   });
 
@@ -342,7 +351,7 @@ function pathOf(url) { return new URL(url).pathname; }
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '12');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     await advance(page, 10 * 60 * 1000);
     assert(!(await page.isVisible('[data-testid="ac-check-again"]')), '"Check again" shown while still polling');
@@ -366,7 +375,7 @@ function pathOf(url) { return new URL(url).pathname; }
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
     await page.fill('[data-testid="ac-height"]', '12');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     await waitStatus(page, /Waiting for an advert/);
     const claimUrl = page.url();
@@ -482,7 +491,7 @@ function pathOf(url) { return new URL(url).pathname; }
     await tapTarget('[data-testid="ac-height"]');
     await page.keyboard.type('18.5');
     assert((await page.inputValue('[data-testid="ac-height"]')) === '18.5', 'the tap did not focus the height field');
-    await tapTarget('[data-testid="ac-submit"]');
+    await getCode(page, tapTarget);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"heightM":18.5}]', 'posted ' + JSON.stringify(rec.posts));
     await tapTarget('.ac-copy');
