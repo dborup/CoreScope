@@ -275,10 +275,11 @@
     const analyticsTabs = document.getElementById('analyticsTabs');
     initTabBar(analyticsTabs);
     // #749 — keep analytics tab + window in URL for deep-linking.
-    // switched: a tab was just opened, so every other tab's keys go, a key
-    // it shares included (Growth's range would otherwise open RF Health on
-    // an unknown range). Otherwise (the time window changed) the shown
-    // tab's own keys stay, a shared one included.
+    // switched: another tab was just opened, so every other tab's keys go,
+    // a key it shares included (Growth's range would otherwise open RF Health
+    // on an unknown range). Otherwise (the time window changed, or the shown
+    // tab was clicked again) the shown tab's own keys stay, a shared one
+    // included.
     function _updateAnalyticsUrl(switched) {
       if (!window.URLState) return;
       var twElNow = document.getElementById('analyticsTimeWindow');
@@ -303,6 +304,7 @@
       if (!btn) return;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      const prevTab = _currentTab;
       _currentTab = btn.dataset.tab;
       setAreaFilterVisibility(_currentTab);
       _updateDagiNotice();
@@ -315,7 +317,7 @@
       if (_currentTab !== 'dagi-areas' && window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave();
       if (_currentTab !== 'distance') _leaveDistanceTab();
       if (_currentTab !== 'advert-intervals') _aiLeave();
-      _updateAnalyticsUrl(true);
+      _updateAnalyticsUrl(prevTab !== _currentTab);
       renderTab(_currentTab);
     });
 

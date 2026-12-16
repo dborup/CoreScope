@@ -277,6 +277,35 @@ test('xTicks: at most n labels, first and last always among them', () => {
   assert.ok(t.length <= 6 && t[0] === 0 && t[t.length - 1] === 89, JSON.stringify(t));
 });
 
+test('dayTicks: a week or less labels every day; a longer span one label per 70 px, 2 to 6', () => {
+  eq(G.dayTicks(1, 300), [0]);
+  eq(G.dayTicks(5, 300), [0, 1, 2, 3, 4]);
+  eq(G.dayTicks(7, 100), [0, 1, 2, 3, 4, 5, 6]);
+  const t8 = G.dayTicks(8, 300);
+  eq(t8.length, 4);
+  eq([t8[0], t8[3]], [0, 7]);
+  eq(G.dayTicks(90, 100).length, 2);
+  eq(G.dayTicks(90, 1200).length, 6);
+});
+
+test('dayTickLabels: every day labelled names the month on the first day and on the 1st only', () => {
+  const txt = (a) => a.map((t) => t.text);
+  eq(txt(G.dayTickLabels('2026-12-11', 5, 300)), ['11 Dec', '12', '13', '14', '15']);
+  eq(txt(G.dayTickLabels('2026-11-28', 7, 100)), ['28 Nov', '29', '30', '1 Dec', '2', '3', '4']);
+  eq(txt(G.dayTickLabels('2026-12-15', 1, 300)), ['15 Dec']);
+  // A longer span labels spread days in full.
+  eq(txt(G.dayTickLabels('2026-09-17', 90, 300)), ['17 Sep', '17 Oct', '15 Nov', '15 Dec']);
+});
+
+test('render: a 5-day history labels each of its 5 days on the day axis', async () => {
+  const h = harness({ answer: () => Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  await h.run();
+  const svg = h.find('growth-an-svg-days')[0];
+  assert.ok(svg, 'no day chart');
+  // The y-axis ticks share the class; the day labels are the last five.
+  eq(svg.find('growth-an-tick').slice(-5).map((t) => t.textContent), ['11 Dec', '12', '13', '14', '15']);
+});
+
 // ── 6. render ──
 function harness(o) {
   o = o || {};
@@ -352,6 +381,9 @@ test('render: switching role, range and foreign makes no request and writes the 
   eq(h.params().foreign, undefined);
   btn('growth-an-range-btn', 'data-range', '90d').click();
   eq(h.params().range, undefined);
+  // load() asks fetchJSON a microtask later: let every queued task run
+  // before counting, or a switch that refetched would still read 1.
+  await flush(); await flush();
   eq(h.requests.length, 1, 'a switch made a request');
 });
 
@@ -474,7 +506,8 @@ test('analytics.js: tab button, render case, URL keys, shared keys kept for the 
   assert.ok(/TAB_URL_PARAMS\[t\]\.forEach\(function \(k\) \{ if \(own\.indexOf\(k\) < 0\) updates\[k\] = ''; \}\);/.test(a), 'the shown tab\'s own keys are cleared');
   assert.ok(/_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation'\) renderTab/.test(a), 'filter change re-renders the tab');
   assert.ok(/var own = switched \? \[\] : TAB_URL_PARAMS\[_currentTab\] \|\| \[\];/.test(a), 'a tab switch keeps a shared key');
-  assert.ok(/_updateAnalyticsUrl\(true\);/.test(a) && /tw\.addEventListener\('change', function \(\) \{ _updateAnalyticsUrl\(\); /.test(a));
+  assert.ok(/const prevTab = _currentTab;\n\s*_currentTab = btn\.dataset\.tab;/.test(a) && /_updateAnalyticsUrl\(prevTab !== _currentTab\);/.test(a), 'a re-click of the shown tab is no switch');
+  assert.ok(/tw\.addEventListener\('change', function \(\) \{ _updateAnalyticsUrl\(\); /.test(a));
   assert.ok(/if \(_currentTab === 'growth'\) return;/.test(a), 'theme-refresh redraws the tab');
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   const i = html.indexOf('<script src="analytics-growth.js?v=__BUST__"');

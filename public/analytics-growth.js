@@ -309,6 +309,23 @@
     return out;
   }
 
+  // dayTicks: the day axis labels every day of a week or less (a 5-day
+  // history skipped one with 4 spread labels); a longer span gets one label
+  // per 70 px, 2 to 6.
+  function dayTicks(span, plotW) {
+    return xTicks(span, span <= 7 ? span : Math.max(2, Math.min(6, Math.floor(plotW / 70))));
+  }
+  // dayTickLabels: [{ i, text }] for the day axis from day key `from`. When
+  // every day is labelled, only the first day and the 1st of a month name
+  // the month ("11 Dec", "12", …), so 7 labels fit a 320 px phone.
+  function dayTickLabels(from, span, plotW) {
+    var ticks = dayTicks(span, plotW), every = span > 1 && ticks.length === span;
+    return ticks.map(function (i, k) {
+      var dk = dayKey(dayMs(from) + i * DAY_MS), d = +dk.slice(8, 10);
+      return { i: i, text: every && k > 0 && d !== 1 ? String(d) : fmtDayShort(dk) };
+    });
+  }
+
   // ── the DOM ───────────────────────────────────────────────────────────
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
@@ -551,9 +568,9 @@
       var y = chartFrame(doc, svg, w, hgt, m.max);
       var plotW = w - PAD.l - PAD.r;
       var x = function (i) { return m.span > 1 ? PAD.l + i / (m.span - 1) * plotW : PAD.l + plotW / 2; };
-      xTicks(m.span, Math.max(2, Math.min(6, Math.floor(plotW / 70)))).forEach(function (i, k, all) {
+      dayTickLabels(m.from, m.span, plotW).forEach(function (t, k, all) {
         var anchor = all.length === 1 ? 'middle' : k === 0 ? 'start' : k === all.length - 1 ? 'end' : 'middle';
-        xLabel(doc, svg, x(i), hgt, fmtDayShort(dayKey(dayMs(m.from) + i * DAY_MS)), anchor);
+        xLabel(doc, svg, x(t.i), hgt, t.text, anchor);
       });
       m.series.forEach(function (s) {
         var d = segments(s.points).map(function (seg) {
@@ -702,7 +719,7 @@
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
     historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,
-    niceTicks: niceTicks, xTicks: xTicks,
+    niceTicks: niceTicks, xTicks: xTicks, dayTicks: dayTicks, dayTickLabels: dayTickLabels,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

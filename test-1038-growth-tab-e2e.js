@@ -11,8 +11,8 @@
  *   1. 1280x800 light and dark, cold start on Home, clicks on Analytics and
  *      Growth: exactly one growth request, every role line and no foreign
  *      line by default, the monthly bars, both notes and "first heard by
- *      MeshView"; switching range, role and foreign makes no request, writes
- *      the hash and redraws (foreign lines dashed); no sideways scroll; axe
+ *      MeshView"; switching range, role and foreign makes no request and no
+ *      api() call, writes the hash and redraws (foreign lines dashed); no sideways scroll; axe
  *      with the CI ruleset;
  *   2. 375x560 touch light and dark, cold start on Home with real taps
  *      (More → Analytics → Growth → 1 year → Include foreign nodes → a role):
@@ -21,9 +21,10 @@
  *   3. deep links: every key restored from a cold start and after a reload,
  *      a crafted value dropped, the time-window select keeping Growth's
  *      range (a key RF Health shares), another tab clearing Growth's keys
- *      and RF Health not opening on Growth's range;
+ *      and RF Health not opening on Growth's range; a re-click of the shown
+ *      tab (RF Health, Growth) keeping its keys, a shared one included;
  *   4. the short history: "History starts <date>" (the fixture's first day), only its 5 days drawn
- *      (no padded zeros), one month of bars;
+ *      (no padded zeros), each of them labelled on the day axis, one month of bars;
  *   5. perf: render() for 90 days x 5 roles with foreign shown, timed in
  *      the page (median of 15), printed for the PR.
  *
@@ -149,6 +150,13 @@ async function step(name, fn) {
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await openAnalyticsFromNav(page);
       await page.waitForSelector('.tab-btn[data-tab="growth"]', { timeout: 15000 });
+      // Count the tab's api() calls too: api() caches for 5 min, so a
+      // switch that refetched would make no second network request.
+      await page.evaluate(() => {
+        const orig = window.api;
+        window.__growthCalls = 0;
+        window.api = function (p) { if (/^\/analytics\/growth/.test(String(p))) window.__growthCalls++; return orig.apply(this, arguments); };
+      });
       await page.click('.tab-btn[data-tab="growth"]');
       await drawn(page);
       assert.strictEqual(requests.length, 1, 'requests: ' + requests.join(' '));
@@ -186,7 +194,9 @@ async function step(name, fn) {
       await page.click('.growth-an-range-btn[data-range="30d"]');
       assert.ok(/History starts|days\)/.test(await page.textContent('.growth-an-days-sec .growth-an-history')));
       await shot(page, 'desktop-' + theme + '-switched');
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
       assert.strictEqual(requests.length, 1, 'a switch made a request: ' + requests.join(' '));
+      assert.strictEqual(await page.evaluate(() => window.__growthCalls), 1, 'a switch called api()');
       await axe(page, false);
       assert.deepStrictEqual(errors, []);
       await ctx.close();
@@ -290,6 +300,25 @@ async function step(name, fn) {
     await ctx.close();
   });
 
+  // Clicking the tab that is already shown is no switch: its keys stay, a
+  // key it shares with another tab included (#1351 F1).
+  await step('re-clicking the shown tab keeps its keys, a shared one included', async () => {
+    const { ctx, page, errors } = await newCtx({ viewport: { width: 1280, height: 800 } });
+    await page.goto(BASE + '/#/analytics?tab=rf-health&range=7d', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.tab-btn[data-tab="rf-health"].active', { timeout: 15000 });
+    await page.click('.tab-btn[data-tab="rf-health"]');
+    assert.strictEqual((await params(page)).range, '7d', 'RF Health lost its range');
+    await page.goto(BASE + '/#/analytics?tab=growth&role=repeater,room&range=1y&foreign=1', { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await drawn(page);
+    await page.click('.tab-btn[data-tab="growth"]');
+    await drawn(page);
+    assert.deepStrictEqual(await params(page), { tab: 'growth', role: 'repeater,room', range: '1y', foreign: '1' });
+    assert.strictEqual(await pressed(page, '.growth-an-range-btn[data-range="1y"]'), 'true');
+    assert.deepStrictEqual(errors, []);
+    await ctx.close();
+  });
+
   // ── 4. short history ──
   for (const vp of [{ label: '1280x800', viewport: { width: 1280, height: 800 } }, { label: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
     await step('short history (5 days) ' + vp.label + ': "History starts", only its days, no padded zeros', async () => {
@@ -304,6 +333,15 @@ async function step(name, fn) {
       const pts = await page.$$eval('.growth-an-line', (els) => els.map((e) => (e.getAttribute('d').match(/[ML]/g) || []).length));
       assert.deepStrictEqual(pts, [5, 5, 5, 5, 5]);
       assert.strictEqual(await count(page, '.growth-an-bar'), 4);
+      // Every one of the 5 days is labelled on the day axis, and the
+      // labels do not overlap (#1351 F5).
+      // The y-axis ticks share the class; the day labels are the last five
+      // ("11 Dec", "12", …; the month again on a 1st).
+      const ticks = await page.$$eval('.growth-an-svg-days .growth-an-tick', (els) => els.slice(-5)
+        .map((e) => { const b = e.getBoundingClientRect(); return { t: e.textContent, l: b.left, r: b.right }; }));
+      const mon = (d) => +d.slice(8, 10) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+d.slice(5, 7) - 1];
+      assert.deepStrictEqual(ticks.map((t) => t.t), SHORT.days.map((d, i) => i === 0 || d.day.endsWith('-01') ? mon(d.day) : String(+d.day.slice(8, 10))));
+      for (let i = 1; i < ticks.length; i++) assert.ok(ticks[i].l >= ticks[i - 1].r, 'labels overlap: ' + JSON.stringify(ticks));
       assert.ok((await page.textContent('.growth-an-months-sec .growth-an-history')).startsWith('First-heard counts start '));
       assert.ok(await sideways(page) <= 0);
       await shot(page, 'short-' + vp.label);
