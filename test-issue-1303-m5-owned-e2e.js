@@ -19,7 +19,11 @@
  *      the details on "Set" and the Wh field focused, field= dropped.
  *   2. The Photo chip lands on the owner's photo upload; the Height chip on
  *      the height field.
- *   3. Signed out: no sections, no badge and no meter.
+ *   3. Warm SPA visits (review PR#1347 B1): chip, Home nav link, chip;
+ *      each field focused; and a node page re-render (theme-refresh) while
+ *      /station is held still ends on the focused field.
+ *   4. 360x640 (review PR#1347 N1): "Club room" whole beside its badge.
+ *   5. Signed out: no sections, no badge and no meter.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m5-owned-e2e.js
  */
@@ -116,7 +120,10 @@ async function newCtx(browser, o) {
     }
     // The node page's owner section (only after a chip tap).
     if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
-    if (p === '/api/nodes/' + REAL + '/station') return json(r, STATION);
+    if (p === '/api/nodes/' + REAL + '/station') {
+      if (o.stationGate) await o.stationGate;
+      return json(r, STATION);
+    }
     if (p === '/api/account/nodes/' + REAL + '/history') return json(r, { pubkey: REAL, entries: [] });
     return r.continue();
   });
@@ -234,6 +241,81 @@ async function main() {
       eq(errors, [], 'page errors');
       await ctx.close();
     });
+
+    // Review PR#1347 B1: a second chip in the same page session, by the Home
+    // nav link (no page.goto). The node page re-renders after the owner
+    // section is drawn (adopt(), #868 N9), so the focus must follow the
+    // section that is in the page, not the one first drawn. Every pair the
+    // review saw fail is here.
+    await step('1280x800 warm SPA visits: chip, Home nav link, chip — each field focused', async () => {
+      const { ctx } = await newCtx(browser, { account: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page, true);
+      const want = { height: ['id', 'acHeight'], photo: ['data-testid', 'ac-owner-photo-open'], battery: ['id', 'acBatteryWh'] };
+      const seq = ['height', 'photo', 'height', 'battery', 'battery'];
+      for (let i = 0; i < seq.length; i++) {
+        if (i) {
+          await page.click('.nav-link[data-route="home"]');
+          await page.waitForSelector('[data-testid="my-nodes-section"][data-section="watched"]', { timeout: 15000 });
+        }
+        await tapChip(page, seq[i], false);
+        eq(await page.evaluate((a) => document.activeElement.getAttribute(a), want[seq[i]][0]), want[seq[i]][1], 'visit ' + (i + 1) + ' (' + seq[i] + ') focused');
+      }
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    // Review PR#1347 B1, without the race: /station is held until the node
+    // page has re-rendered (theme-refresh) under the drawn owner section, so
+    // the focus always runs after adopt() moved the form to a new section.
+    await step('1280x800: field= still focuses when the node page re-renders before /station answers', async () => {
+      let release;
+      const stationGate = new Promise((res) => { release = res; });
+      const { ctx } = await newCtx(browser, { account: true, stationGate });
+      const { page, errors } = await newPage(ctx);
+      try {
+        await page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=height', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#node-antenna #acHeight', { state: 'attached', timeout: 15000 });
+        await page.evaluate(() => { document.getElementById('node-antenna').__e2eFirst = 1; });
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+        await page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__e2eFirst && s.querySelector('#acHeight'); },
+          null, { timeout: 15000 });
+      } finally { release(); }
+      await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement && document.activeElement.id === 'acHeight',
+        null, { timeout: 8000 });
+      eq(await page.locator('input[name="acMode"][value="set"]').isChecked(), true, 'height on Set');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    // Review PR#1347 N1: at 360 px the owner badge must not squeeze the name.
+    for (const theme of ['light', 'dark']) {
+      await step('360x640 ' + theme + ': "Club room" is shown whole next to its owner badge', async () => {
+        const { ctx } = await newCtx(browser, { viewport: { width: 360, height: 640 }, touch: true, theme, account: true });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page, true);
+        for (const k of [REAL, K(2), K(3)]) {
+          const m = await page.locator(cardSel(k)).evaluate((card) => {
+            const n = card.querySelector('.mnc-name'), b = card.querySelector('.mnc-owner'), c = card.getBoundingClientRect();
+            const nb = n.getBoundingClientRect(), bb = b.getBoundingClientRect();
+            return { text: n.textContent, name: nb.width, clipped: n.scrollWidth > n.clientWidth + 1,
+              badgeIn: bb.left >= c.left - 0.5 && bb.right <= c.right + 0.5, overlap: bb.left < nb.right - 0.5 && bb.top < nb.bottom - 0.5 && bb.bottom > nb.top + 0.5 };
+          });
+          assert(m.name >= 96, k.slice(0, 2) + ' name only ' + m.name + ' px wide');
+          assert(m.badgeIn, k.slice(0, 2) + ' badge leaves the card');
+          assert(!m.overlap, k.slice(0, 2) + ' badge overlaps the name');
+          if (k === K(3)) assert(!m.clipped, '"' + m.text + '" truncated at ' + m.name + ' px');
+        }
+        const over = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+        assert(over <= 0, 'sideways scroll ' + over + ' px');
+        if (process.env.SHOT_DIR) {
+          await page.locator(cardSel(K(3))).scrollIntoViewIfNeeded();
+          await page.screenshot({ path: process.env.SHOT_DIR + '/m5-360-' + theme + '.png' });
+        }
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
 
     for (const vp of [{ name: '1280x800', viewport: { width: 1280, height: 800 }, touch: false }, { name: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
       await step(vp.name + ' signed out: no sections, no owner badge, no meter (Q4)', async () => {
