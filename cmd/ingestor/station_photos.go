@@ -363,6 +363,9 @@ func placeApproved(ctx context.Context, tx *sql.Tx, id, pubkey string, makePrima
 // that one more approval would push over maxApproved: the oldest by
 // approval first, the node's primary (the first in
 // antennaclaim.PhotoOrderSQL) last, so it goes only when maxApproved is 1.
+// Photos approved together (one approve-all, #1304 M2) share an approval
+// time; among them the earliest upload goes first, as approving them one
+// by one in upload order would.
 // It returns the deleted ids, to be unlinked after the commit. A node
 // holds at most MaxPhotoMaxApprovedPerNode approved rows, so this reads a
 // handful of rows through the (pubkey, status) index.
@@ -380,7 +383,7 @@ func evictForApproval(ctx context.Context, tx *sql.Tx, pubkey string, maxApprove
 		WHERE pubkey = ?1 AND status = 'approved'
 		ORDER BY photo_id = (SELECT photo_id FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'
 			ORDER BY `+antennaclaim.PhotoOrderSQL("")+` LIMIT 1),
-			reviewed_at, photo_id
+			reviewed_at, created_at, photo_id
 		LIMIT ?2)`, pubkey, excess)
 }
 

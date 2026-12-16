@@ -496,3 +496,26 @@ func TestPhoto1304M2_ChangeLogBounded(t *testing.T) {
 		t.Fatalf("after prune: %+v", ch)
 	}
 }
+
+// Review finding F2: the photos one approve-all approves share one
+// approval time, so eviction among them must fall back to upload order,
+// as approving them one by one in that order would, not to the random
+// photo id. Cap 3; approved A (primary); pending P1…P4 uploaded in that
+// order, with ids that sort the other way round:
+//   - P1, P2 fit → A, P1, P2;
+//   - P3 evicts P1, the earliest upload → A, P2, P3;
+//   - P4 evicts P2 → A, P3, P4.
+func TestPhoto1304M2_ApproveNodeEvictsInUploadOrder(t *testing.T) {
+	cap3 := &antennaclaim.Config{Photos: &antennaclaim.PhotoConfig{MaxApprovedPerNode: 3}}
+	const a, p1, p2, p3, p4 = "a0000000000000a0", "f1000000000000f1", "e2000000000000e2", "d3000000000000d3", "c4000000000000c4"
+	r := ownedWithApproved(t, cap3, a)
+	r.mustUpload(p1, p2, p3, p4)
+	if res := r.approveNode(r.pk); res.Status != antennaclaim.PhotoApproved {
+		t.Fatalf("approve all: %+v", res)
+	}
+	if got := strings.Join(r.approvedOrder(), ","); got != a+","+p3+","+p4 {
+		t.Fatalf("after approve all: %s, want %s", got, a+","+p3+","+p4)
+	}
+	r.wantGone("evicted first", p1)
+	r.wantGone("evicted second", p2)
+}
