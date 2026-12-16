@@ -12,6 +12,11 @@
  *   F1  1024x768 touch: the List's attention marker is 44x44 px and every
  *       row stays 44 px tall. 1280x800 mouse: the marker stays 32x32 px,
  *       the rows 44 px (no desktop change).
+ *   F4  375x560 and 1024x768 touch: every card button (Node page, Full
+ *       health, View packets, View all), the remove ✕ and the "Status
+ *       evidence" and "Advert settings" summaries are at least 44 px tall
+ *       (the ✕ 44 px wide too); a real tap on the ✕'s edge still hits it.
+ *       1280x800 mouse: the buttons and summaries stay under 44 px.
  *   F3  1280x800: Customize → Display → My Mesh. Each change to Default
  *       view, Trends and the map switch shows its reset dot at once, with
  *       the changed control still focused (no re-render, no reopen); a click
@@ -103,6 +108,48 @@ async function listMarker(browser, theme, touch) {
   } finally { await ctx.close(); }
 }
 
+// ── F4 ──
+const CARD_CONTROLS = {
+  btn: '.my-node-card .mnc-btn',
+  remove: '.my-node-card .mnc-remove',
+  evidence: '.my-node-card .mnc-evidence > summary',
+  advert: '.my-node-card .rec-adverts > summary',
+};
+async function cardControls(browser, theme, viewport, touch) {
+  const { ctx, page, errors } = await newPage(browser, { viewport, touch, theme });
+  try {
+    await openHome(page);
+    await page.waitForSelector('.my-node-card .rec-adverts > summary', { timeout: 15000 });
+    const all = {};
+    for (const k of Object.keys(CARD_CONTROLS)) {
+      all[k] = await boxes(page, CARD_CONTROLS[k]);
+      assert(all[k].length >= 2, k + ': ' + all[k].length + ' found');
+    }
+    const labels = all.btn.map((b) => b.t);
+    ['Node page', 'Full health', 'View packets'].forEach((t) => assert(labels.some((l) => l.indexOf(t) === 0), 'no ' + t + ' button: ' + labels));
+    if (touch) {
+      for (const k of Object.keys(all)) all[k].forEach((b) => assert(b.h >= 44, k + ' "' + b.t + '" is ' + b.h + ' px tall'));
+      all.remove.forEach((b) => assert(b.w >= 44, 'remove is ' + b.w + ' px wide'));
+      // A real tap 2 px inside the ✕'s top-left corner removes that card.
+      if (viewport.width < 641) {
+        await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 800, null, { timeout: 10000 });
+        const rm = page.locator('.my-node-card .mnc-remove').first();
+        await rm.scrollIntoViewIfNeeded();
+        const r = await rm.boundingBox();
+        page.once('dialog', (d) => d.accept());
+        await page.touchscreen.tap(r.x + 2, r.y + 2);
+        await page.waitForFunction(() => document.querySelectorAll('.my-node-card').length === 1, null, { timeout: 5000 });
+      }
+    } else {
+      for (const k of ['btn', 'evidence', 'advert']) all[k].forEach((b) => assert(b.h < 44, k + ' "' + b.t + '" grew to ' + b.h + ' px with a mouse'));
+      all.remove.forEach((b) => assert(b.h < 44, 'remove grew to ' + b.h + ' px with a mouse'));
+    }
+    const side = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+    assert(side <= 0, 'sideways scroll ' + side);
+    assert(!errors.length, errors.join('\n'));
+  } finally { await ctx.close(); }
+}
+
 // ── F3 ──
 async function customizerDots(browser, theme) {
   const { ctx, page, errors } = await newPage(browser, { viewport: { width: 1280, height: 800 }, touch: false, theme });
@@ -148,6 +195,9 @@ async function main() {
     for (const theme of ['light', 'dark']) {
       await step('F1 ' + theme + ': the List marker is 44 px on touch (1024x768)', () => listMarker(browser, theme, true));
       await step('F1 ' + theme + ': the List marker stays 32 px with a mouse (1280x800)', () => listMarker(browser, theme, false));
+      await step('F4 ' + theme + ': card controls 44 px on a phone (375x560 touch), a corner tap hits the ✕', () => cardControls(browser, theme, { width: 375, height: 560 }, true));
+      await step('F4 ' + theme + ': card controls 44 px on a tablet (1024x768 touch)', () => cardControls(browser, theme, { width: 1024, height: 768 }, true));
+      await step('F4 ' + theme + ': card controls unchanged with a mouse (1280x800)', () => cardControls(browser, theme, { width: 1280, height: 800 }, false));
       await step('F3 ' + theme + ': My Mesh reset dots follow each change live (1280x800)', () => customizerDots(browser, theme));
     }
   } finally { await browser.close(); }

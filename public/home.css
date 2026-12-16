@@ -817,14 +817,6 @@
      squeeze the status rows below their own text width. */
   .mnc-observer-panel { grid-template-columns: 1fr; }
   .mnc-observer-metric { text-align: left; margin-top: 4px; }
-  /* Review PR#1148 J4 — "Node page →" is a 44 px touch target on a phone.
-     Only the hit area grows (an invisible box around the button), never the
-     card: a taller button pushed the observer card over the #262 height cap. */
-  .mnc-actions .mnc-btn[data-action="node"] { position: relative; }
-  .mnc-actions .mnc-btn[data-action="node"]::before {
-    content: ""; position: absolute; left: 0; right: 0; top: 50%;
-    height: 44px; transform: translateY(-50%);
-  }
 }
 
 /* === Find your area (#1039 M1) ===
@@ -1003,9 +995,19 @@
 .mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
 .mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
-   target; a desktop pointer keeps the compact 24 px line. */
+   target; a desktop pointer keeps the compact 24 px line. rc4 QA F4: the
+   card's other controls too: the action buttons (Node page, Full health,
+   View packets, View all), the remove (x) button, and the Status evidence and
+   Advert settings summaries. */
 @media (max-width: 640px), (pointer: coarse) {
-  .mnc-reach > summary { min-height: 44px; }
+  .mnc-reach > summary,
+  .mnc-evidence > summary,
+  .rec-adverts > summary { min-height: 44px; }
+  .mnc-btn { min-height: 44px; display: inline-flex; align-items: center; }
+  .mnc-remove {
+    min-width: 44px; min-height: 44px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
 }
 
 .my-mesh-map { max-width: 900px; margin: 0 auto 12px; padding: 0 20px; box-sizing: border-box; }

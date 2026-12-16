@@ -63,6 +63,9 @@ const SOURCE_URL = 'https://guide.example/advert-defaults';
 const OWNER = { enabled: true, zeroHopIntervalMinutes: 240, floodIntervalHours: 47, minObservations: 3, tolerancePercent: 10, sourceName: 'Example guide', sourceUrl: SOURCE_URL };
 // One summary line on the card: the check may add at most this much height.
 const ONE_LINE_PX = 32;
+// rc4 QA F4: on a phone or touch screen the summary is a 44 px tap target
+// (still one line of text); a mouse keeps the compact line.
+const summaryMaxPx = viewport => (phone(viewport) ? 44 : ONE_LINE_PX);
 
 let failures = 0;
 function check(c, m) { if (!c) { failures++; console.log('  ❌ ' + m); } else console.log('  ✅ ' + m); }
@@ -216,8 +219,8 @@ async function deviations(browser, viewport) {
   check(squash(await sum1.innerText()) === 'Advert settings: 2 differ from recommended', `repeater 01 summary: "${squash(await sum1.innerText())}"`);
   const h = await cardHeights(page, card);
   heights[viewport.width] = Object.assign(heights[viewport.width] || {}, { on: h.card });
-  check(h.summary > 0 && h.summary <= ONE_LINE_PX, `the summary is one line (${h.summary.toFixed(1)} px <= ${ONE_LINE_PX})`);
-  check(h.summary >= 24, `the summary is a 24 px tap target (${h.summary.toFixed(1)} px)`);
+  check(h.summary > 0 && h.summary <= summaryMaxPx(viewport), `the summary is one line (${h.summary.toFixed(1)} px <= ${summaryMaxPx(viewport)})`);
+  check(h.summary >= (phone(viewport) ? 44 : 24), `the summary is a ${phone(viewport) ? 44 : 24} px tap target (${h.summary.toFixed(1)} px)`);
   let l1 = await lines(b1);
   check(l1.length === 2 && l1.every(l => !l.visible), 'per-class lines hidden until opened');
 
@@ -403,7 +406,7 @@ async function floodRange(browser, viewport) {
   const b1 = o.card(K1).locator('.rec-adverts');
   check(squash(await b1.locator('summary').innerText()) === 'Advert settings: 2 differ from recommended', 'repeater 01: 2 differ');
   const sh = await b1.locator('summary').evaluate(el => el.getBoundingClientRect().height);
-  check(sh > 0 && sh <= ONE_LINE_PX, `the summary stays one line (${sh.toFixed(1)} px)`);
+  check(sh > 0 && sh <= summaryMaxPx(viewport), `the summary stays one line (${sh.toFixed(1)} px)`);
   let f = await floodLine(viewport, b1);
   check(f && f.visible && f.level === 'warn' && squash(f.text) === 'Flood advert about every 12 h (observed) — more often than recommended', `flood 12 h below 47-84 h: warn ("${f && f.text}")`);
   check(f && f.code === 'set flood.advert.interval 47', `the fix sets the minimum ("${f && f.code}")`);
