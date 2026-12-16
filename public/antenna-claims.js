@@ -2095,6 +2095,23 @@
     return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
   }
 
+  // ownerStripShown (#1304 M3): the photo strip (station-photo-owner.js)
+  // is for the account's own verified link to the node, while photos are
+  // on: the owner routes answer 403 for a self-reported link (owner Q6),
+  // and a visitor has no link, so never asks them.
+  function ownerStripShown(link, cfg) {
+    return !!(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
+  }
+
+  // mountOwnerStrip puts a verified owner's photo strip at the top of host.
+  function mountOwnerStrip(host, n, view) {
+    var PO = root.MCPhotoOwner;
+    if (!PO || !ownerStripShown(view.link, view)) return;
+    var box = el('div', 'ac-owner-strip-host');
+    host.appendChild(box);
+    view.ownerStrip = PO.mount(box, { pubkey: n.public_key, request: request, createStatusPoller: createStatusPoller });
+  }
+
   // renderOwnerPhoto fills host with the owner's photo upload: "Upload
   // photo", which opens the uploader and its file picker in one tap, or the
   // button disabled with its reason, or, while the owner's edit waits for
@@ -2106,6 +2123,7 @@
     host.textContent = '';
     host.hidden = !state.show || !sp();
     if (host.hidden) return;
+    mountOwnerStrip(host, n, view);
     if (state.note) {
       // The same edit already has its upload under "Sent to the
       // administrator" (an owner without a verified link, just saved).
@@ -2135,8 +2153,12 @@
     }
     open.addEventListener('click', function () {
       if (view.ownerPhoto) return;
+      // #1304 M3: the strip knows what already waits for review, and reads
+      // the list again once the site has stored an upload.
+      var strip = view.ownerStrip;
       view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request,
-        createStatusPoller: createStatusPoller, caps: sp().photoCaps(configAnswer) });
+        createStatusPoller: createStatusPoller, caps: sp().photoCaps(configAnswer),
+        pendingNow: strip ? strip.pendingCount : null, onStored: strip ? strip.reload : null });
       open.hidden = true;
       // The picker opens from this tap: the file input itself, one
       // programmatic click deep as "Choose photo" does it (a click chained
@@ -2148,7 +2170,9 @@
   }
   function disposeOwnerPhoto(view) {
     if (view.ownerPhoto) view.ownerPhoto.destroy();
+    if (view.ownerStrip) view.ownerStrip.destroy();
     view.ownerPhoto = null;
+    view.ownerStrip = null;
   }
 
   // photoUploadOffered: the claim view offers a photo upload once the claim
@@ -2735,6 +2759,7 @@
     ownerHintFor: ownerHintFor,
     ownerPhotoPath: ownerPhotoPath,
     savedPhotoOffered: savedPhotoOffered,
+    ownerStripShown: ownerStripShown,
     mountPhotoUpload: mountPhotoUpload,
     trackUploader: trackUploader,
     disposeUploaders: disposeUploaders,

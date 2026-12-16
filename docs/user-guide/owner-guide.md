@@ -166,6 +166,13 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 - New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
 - A browser that already loaded an approved photo may keep its copy after the photo is removed.
 
+**Your photos (verified owners):** above **Upload photo**, **Your station photos** shows every photo of the node, also those waiting for review. Only the node's owners see this list.
+
+- The star makes a photo the **primary photo**; the arrows move it left or right. This needs no new review, because the photo is already approved.
+- **Make primary when approved** on a waiting photo puts it first once an administrator approves it.
+- The bin removes a photo, approved or waiting. Tap it twice: the first tap asks **Confirm remove**.
+- When the node has all its approved photos, the list says that the next approval replaces the oldest one, never the primary.
+
 ## 5. Where your data shows up
 
 ### The station card on the node page

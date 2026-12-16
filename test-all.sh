@@ -161,6 +161,7 @@ run test-antenna-claims.js
 run test-1150-installations.js
 run test-station-photos.js
 run test-1304-photo-upload.js
+run test-1304-photo-owner.js
 run test-1145-owner-photo.js
 run test-1127-owner-badge.js
 run test-1306-station-card.js
