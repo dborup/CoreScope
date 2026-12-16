@@ -137,7 +137,7 @@ test('the rows in drawn order, the antenna row with type · gain · direction ·
     ['hardware', 'Heltec v3 · ESP32-S3 · SX1262'],
     ['antenna', 'Yagi · 9.0 dBi · 135° (SE) · 40° beam · 18.5 m above ground'],
     ['radio', '27.5 dBm at the antenna port · cable loss 1.5 dB · ≈ 35.0 dBm EIRP'],
-    ['power', 'Solar + Battery · 33.3 Wh battery · 20.0 W solar panel'],
+    ['power', 'Solar + Battery · 33.3 Wh battery · 20 W solar panel'],
     ['installation', 'Mast'],
     ['contact', 'OZ1ABC'],
   ]);

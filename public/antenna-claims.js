@@ -300,8 +300,8 @@
       if (p.length) power.push(p.join(' + '));
     }
     if (full) {
-      if (isNum(d.batteryWh)) power.push(fmtOne(d.batteryWh) + ' Wh battery');
-      if (isNum(d.solarW)) power.push(fmtOne(d.solarW) + ' W solar panel');
+      if (isNum(d.batteryWh)) power.push(fmtAmount(d.batteryWh) + ' Wh battery');
+      if (isNum(d.solarW)) power.push(fmtAmount(d.solarW) + ' W solar panel');
     }
     if (power.length) out.push(['Power', power.join(SEP)]);
     var inst = labelOf(INSTALLATIONS, d.installation);
@@ -317,6 +317,12 @@
   function fmtOne(v) {
     var s = v.toFixed(1);
     return s === '-0.0' ? '0.0' : s;
+  }
+
+  // fmtAmount is an amount on the 0.1 grid (Wh, W) without a trailing
+  // ".0": "3300", "48.2" (rc4 QA F12). Number() also turns "-0.0" into 0.
+  function fmtAmount(v) {
+    return String(Number(v.toFixed(1)));
   }
 
   // compassPoint is the eight-point compass name of a whole number of
