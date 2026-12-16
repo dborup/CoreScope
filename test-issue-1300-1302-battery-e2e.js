@@ -614,6 +614,13 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       let s = await st(page);
       assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'search ' + s);
       await kitLooks(page, vp.width);
+      // Neither / modified, then typing on in the same search: the search
+      // does not choose the P1-Pro a second time.
+      await tap('label:has(' + KIT('none') + ')');
+      await tap(HW_SEARCH);
+      await page.keyboard.type(' ');
+      await page.waitForTimeout(400); // past the 100 ms search debounce
+      assert(await page.isChecked(KIT('none')) && await page.inputValue(BATTERY) === '', 'the search chose the kit again');
       // A real tap on the P1 row and back.
       await tap('label:has(' + KIT('p1') + ')');
       assert(await page.inputValue(BATTERY) === '' && !(await page.isChecked(BOX)), 'the P1 tap kept the battery');

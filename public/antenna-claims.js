@@ -1666,11 +1666,17 @@
     kitModes.addEventListener('change', function (e) {
       if (e.target && e.target.name === 'acKit' && e.target.checked && onKit) onKit(kitById(e.target.value));
     });
-    // A search that leaves one entry and names one of its kits chooses both.
-    function searchKit() {
+    // A search that leaves one entry and names one of its kits chooses both,
+    // once: typing on in the same search does not undo the owner's later
+    // choice of another kit.
+    var searchChose = '';
+    function kitFromSearch() {
       var H = hw();
       var found = H.filter(H.pickable(entries, sel.value), search.value).filter(function (x) { return x.key !== HW_OTHER; });
       var kit = found.length === 1 && H.searchKit(found[0], search.value);
+      var tag = kit ? found[0].key + '/' + kit.id : '';
+      if (tag === searchChose) return;
+      searchChose = tag;
       if (!kit) return;
       if (sel.value !== found[0].key) {
         sel.value = found[0].key;
@@ -1703,7 +1709,7 @@
         timer = null;
         if (!entries) return;
         rebuild(sel.value);
-        searchKit();
+        kitFromSearch();
       }, SEARCH_DEBOUNCE_MS);
     });
     // Another entry: its kits, nothing chosen unless it has just one; what
@@ -1754,7 +1760,7 @@
         var key = entries ? sel.value : pending;
         return { hardware: key, hardwareModel: key === HW_OTHER ? model.value : '' };
       },
-      focus: { hardware: sel, hardwareModel: model, kit: kitModes }
+      focus: { hardware: sel, hardwareModel: model }
     };
   }
 
