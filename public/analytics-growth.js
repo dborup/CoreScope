@@ -329,39 +329,36 @@
     }
     return w * TICK_FONT_PX;
   }
-  // stepLabels: [{ i, text, anchor }] for every k-th day back from the
-  // newest. The month is named on the first label and wherever it changes.
-  function stepLabels(from, span, k) {
-    var out = [], prevMonth = '';
+  // stepLabels: [{ i, text, anchor }] for every k-th of the day keys, back
+  // from the newest; null as soon as a label would touch the one before it
+  // (TICK_GAP_PX) or leave the SVG (it may reach into the pads: under the
+  // y labels' rows on the left). The month is named on the first label and
+  // wherever it changes.
+  function stepLabels(keys, k, plotW) {
+    var span = keys.length, out = [], prevMonth = '', right = -PAD.l;
     for (var i = (span - 1) % k; i < span; i += k) {
-      var dk = dayKey(dayMs(from) + i * DAY_MS);
-      out.push({ i: i, text: dk.slice(0, 7) === prevMonth ? String(+dk.slice(8, 10)) : fmtDayShort(dk),
-        anchor: i === 0 ? 'start' : i === span - 1 ? 'end' : 'middle' });
+      var dk = keys[i], text = dk.slice(0, 7) === prevMonth ? String(+dk.slice(8, 10)) : fmtDayShort(dk);
+      var anchor = i === 0 ? 'start' : i === span - 1 ? 'end' : 'middle';
+      var w = tickTextWidth(text), c = i / (span - 1) * plotW;
+      var l = anchor === 'start' ? c : anchor === 'end' ? c - w : c - w / 2;
+      if (l < right || l + w > plotW + PAD.r) return null;
+      right = l + w + TICK_GAP_PX;
+      out.push({ i: i, text: text, anchor: anchor });
       prevMonth = dk.slice(0, 7);
     }
     return out;
-  }
-  // labelsFit: no two labels closer than TICK_GAP_PX, none past the SVG
-  // (a label may reach into the pads: under the y labels' rows on the left).
-  function labelsFit(labels, span, plotW) {
-    var right = -PAD.l;
-    for (var k = 0; k < labels.length; k++) {
-      var t = labels[k], w = tickTextWidth(t.text), c = t.i / (span - 1) * plotW;
-      var l = t.anchor === 'start' ? c : t.anchor === 'end' ? c - w : c - w / 2;
-      if (l < right || l + w > plotW + PAD.r) return false;
-      right = l + w + TICK_GAP_PX;
-    }
-    return true;
   }
   // dayTickLabels: [{ i, text, anchor }] for the day axis from day key
   // `from` over span days drawn across plotW px.
   function dayTickLabels(from, span, plotW) {
     if (span <= 1) return [{ i: 0, text: fmtDayShort(from), anchor: 'middle' }];
     if (span <= DAY_STEP_MAX_SPAN) {
+      var keys = [], t0 = dayMs(from);
+      for (var d = 0; d < span; d++) keys.push(dayKey(t0 + d * DAY_MS));
+      // k < span always leaves two labels: the newest day and one before it.
       for (var k = 1; k < span; k++) {
-        var labels = stepLabels(from, span, k);
-        if (labels.length < 2) break;
-        if (labelsFit(labels, span, plotW)) return labels;
+        var labels = stepLabels(keys, k, plotW);
+        if (labels) return labels;
       }
     }
     var ticks = xTicks(span, Math.max(2, Math.min(6, Math.floor(plotW / 70))));
