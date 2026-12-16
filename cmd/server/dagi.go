@@ -35,17 +35,17 @@ package main
 // Frederiksberg C). Any member code selects the whole group.
 
 import (
-	"embed"
-	"encoding/json"
 	"fmt"
 	"io/fs"
-	"math"
 	"sort"
 	"sync"
+
+	"github.com/meshcore-analyzer/dagi"
 )
 
-//go:embed dagi/dagi-*.json
-var dagiAssets embed.FS
+// dagiAssets is the embedded asset (internal/dagi, #1038: shared with the
+// ingestor), under the directory "dagi".
+var dagiAssets = dagi.Assets
 
 // DagiLayer is one DAGI entity the lookup reports.
 type DagiLayer int
@@ -59,7 +59,7 @@ const (
 )
 
 // dagiLayerNames are the layers' names in the asset files (dagi-<name>.json).
-var dagiLayerNames = [dagiLayerCount]string{"kommune", "landsdel", "region", "postnummer"}
+var dagiLayerNames = [dagiLayerCount]string{dagi.LayerKommune, dagi.LayerLandsdel, dagi.LayerRegion, dagi.LayerPostnummer}
 
 func (l DagiLayer) String() string {
 	if l < 0 || l >= dagiLayerCount {
@@ -69,7 +69,7 @@ func (l DagiLayer) String() string {
 }
 
 // dagiFormat is the asset format scripts/build-dagi.py writes.
-const dagiFormat = "corescope-dagi/1"
+const dagiFormat = dagi.Format
 
 // DagiArea is one DAGI feature as the lookup reports it: its stable code
 // (kommunekode, landsdel id_lokalid, regionskode, postnummer) and its name.
@@ -90,95 +90,44 @@ type DagiPlace struct {
 	Postnummer *DagiArea `json:"postnummer,omitempty"`
 }
 
-// dagiAssetFile is one layer file as scripts/build-dagi.py writes it.
-type dagiAssetFile struct {
-	Format     string             `json:"format"`
-	Layer      string             `json:"layer"`
-	Source     dagiAssetSource    `json:"source"`
-	Credit     string             `json:"credit"`
-	Owner      string             `json:"owner"`
-	Dataset    string             `json:"dataset"`
-	License    string             `json:"license"`
-	LicenseURL string             `json:"licenseUrl"`
-	TermsURL   string             `json:"termsUrl"`
-	Quantum    float64            `json:"quantum"`
-	Simplify   dagiAssetSimplify  `json:"simplify"`
-	Features   []dagiAssetFeature `json:"features"`
-}
+// The asset file, its features and the point-in-polygon index are
+// internal/dagi's (#1038 moved them there so the ingestor locates nodes by
+// the same code); this file adds what only the server needs.
+type (
+	dagiAssetFile     = dagi.AssetFile
+	dagiAssetFeature  = dagi.AssetFeature
+	dagiAssetSource   = dagi.AssetSource
+	dagiAssetSimplify = dagi.AssetSimplify
+	dagiSeg           = dagi.Seg
+)
 
-type dagiAssetSource struct {
-	Register   string `json:"register"`
-	Entity     string `json:"entity"`
-	Generation int    `json:"generation"`
-	TypeOfData string `json:"typeOfData"`
-	File       string `json:"file"`
-	SHA256     string `json:"sha256"`
-	LastChange string `json:"lastChange"`
-	Features   int    `json:"features"`
-	Downloaded string `json:"downloaded"`
-}
-
-// dagiAssetSimplify is the accuracy the build recorded: the Douglas-Peucker
-// tolerance and the largest measured distance of a dropped source vertex
-// from the simplified border, in metres (plus at most 0.56 m quantisation).
-type dagiAssetSimplify struct {
-	ToleranceM    float64 `json:"toleranceM"`
-	MaxDeviationM float64 `json:"maxDeviationM"`
-}
-
-type dagiAssetFeature struct {
-	Code string `json:"code"`
-	Name string `json:"name"`
-	// Region is a kommune's regionskode.
-	Region string `json:"region,omitempty"`
-	// OutsideKommune marks Christiansø, which DAGI lists as an area outside
-	// the kommune division (udenforkommuneinddeling).
-	OutsideKommune bool `json:"outsideKommune,omitempty"`
-	// Street marks a street postcode (ergadepostnummer).
-	Street bool    `json:"street,omitempty"`
-	AreaM2 float64 `json:"areaM2"`
-	// Rings are [lon0, lat0, dlon, dlat, ...] in Quantum degrees: the first
-	// vertex absolute, then deltas, the closing vertex implicit.
-	Rings [][]int64 `json:"rings"`
-}
-
-// dagiSeg is one polygon edge in asset units (Quantum degrees).
-type dagiSeg struct{ x0, y0, x1, y1 float64 }
-
-// dagiFeature is one feature and its point-in-polygon index: the edges of
-// all its rings (even-odd), bucketed in horizontal bands so a test reads
-// only the edges whose latitude range meets the point's band.
+// dagiFeature is one feature: its point-in-polygon index (dagi.Shape) and
+// what the server reads about it.
 type dagiFeature struct {
+	dagi.Shape
 	area   DagiArea
 	region string
 	// key is the code the filters use for the feature: its own code, or
 	// for a grouped postnummer the group's (see the file comment).
-	key                    string
-	grouped                bool // a postnummer in a group (key may be its own code)
-	street                 bool
-	outsideKommune         bool
-	areaM2                 float64
-	rings                  [][]int64 // as in the asset, for the polygon endpoint
-	minX, minY, maxX, maxY float64
-	bandH                  float64
-	bands                  [][]int32
-	segs                   []dagiSeg
+	key            string
+	grouped        bool // a postnummer in a group (key may be its own code)
+	street         bool
+	outsideKommune bool
+	areaM2         float64
+	rings          [][]int64 // as in the asset, for the polygon endpoint
 	// label is a point inside the feature (asset units, x then y), for
 	// placing an observer in it (postnummer only; #1122,
 	// dagi_postnummer_place.go).
 	label [2]float64
 }
 
-// dagiSegsPerBand is the average number of edges a band is sized for.
-const dagiSegsPerBand = 4
-
-// dagiCellUnits is the edge of a layer grid cell (0.1°): a cell lists the
-// features whose bbox meets it, so a lookup bbox-tests only those.
-const dagiCellUnits = 10000
+// dagiCellUnits is the edge of a layer grid cell (0.1°).
+const dagiCellUnits = dagi.CellUnits
 
 // dagiLayerIndex is one layer: its features in precedence order (smaller
 // areaM2 first, then the lower code) and the grid of candidates.
 type dagiLayerIndex struct {
+	dagi.Grid
 	features []dagiFeature
 	byCode   map[string]int32
 	// groups is each street-postcode group's members by code, under the
@@ -187,10 +136,6 @@ type dagiLayerIndex struct {
 	// groupRep is the member each group is placed on: its largest
 	// (postnummer only; #1122).
 	groupRep map[string]int32
-	minCX    int
-	minCY    int
-	nx, ny   int
-	cells    [][]int32
 }
 
 // dagiIndex is all four layers, loaded once and never changed.
@@ -224,37 +169,24 @@ var dagiDefault = sync.OnceValues(func() (*dagiIndex, error) {
 // (it names the fetch month), DAGI generation and download date.
 func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 	idx := &dagiIndex{}
-	var first dagiAssetSource
+	var first dagiAssetFile
 	for l := DagiLayer(0); l < dagiLayerCount; l++ {
 		name := dir + "/dagi-" + l.String() + ".json"
-		raw, err := fs.ReadFile(fsys, name)
+		file, err := dagi.ReadLayer(fsys, dir, l.String())
 		if err != nil {
 			return nil, err
 		}
-		var file dagiAssetFile
-		if err := json.Unmarshal(raw, &file); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if file.Format != dagiFormat || file.Layer != l.String() {
-			return nil, fmt.Errorf("%s: format %q layer %q, want %q %q", name, file.Format, file.Layer, dagiFormat, l)
-		}
-		if !(file.Quantum > 0) || (idx.quantum != 0 && file.Quantum != idx.quantum) {
+		if idx.quantum != 0 && file.Quantum != idx.quantum {
 			return nil, fmt.Errorf("%s: quantum %v", name, file.Quantum)
 		}
 		idx.quantum = file.Quantum
-		if file.Credit == "" {
-			return nil, fmt.Errorf("%s: no credit", name)
-		}
 		if l == 0 {
-			idx.credit, first = file.Credit, file.Source
+			idx.credit, first = file.Credit, file
 			idx.source = DagiSource{Owner: file.Owner, Dataset: file.Dataset,
 				License: file.License, LicenseURL: file.LicenseURL, TermsURL: file.TermsURL,
 				Generation: file.Source.Generation, Downloaded: file.Source.Downloaded}
-		} else if file.Credit != idx.credit || file.Source.Generation != first.Generation ||
-			file.Source.Downloaded != first.Downloaded {
-			return nil, fmt.Errorf("%s: credit %q, generation %d, downloaded %q; %s has %q, %d, %q", name,
-				file.Credit, file.Source.Generation, file.Source.Downloaded,
-				DagiLayer(0), idx.credit, first.Generation, first.Downloaded)
+		} else if err := dagi.SameBuild(first, file); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		li, err := buildDagiLayer(file)
 		if err != nil {
@@ -275,55 +207,23 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 }
 
 func buildDagiLayer(file dagiAssetFile) (dagiLayerIndex, error) {
-	li := dagiLayerIndex{byCode: make(map[string]int32, len(file.Features))}
-	if len(file.Features) == 0 {
-		return li, fmt.Errorf("no features")
+	core, err := dagi.BuildLayer(file)
+	li := dagiLayerIndex{Grid: core.Grid, byCode: core.ByCode}
+	if err != nil {
+		return li, err
 	}
-	li.features = make([]dagiFeature, 0, len(file.Features))
-	for _, af := range file.Features {
-		f, err := buildDagiFeature(af)
-		if err != nil {
-			return li, fmt.Errorf("feature %s: %w", af.Code, err)
-		}
-		li.features = append(li.features, f)
-	}
-	sort.Slice(li.features, func(i, j int) bool {
-		return dagiPrecedes(&li.features[i], &li.features[j])
-	})
-	minX, minY, maxX, maxY := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	for i := range li.features {
-		f := &li.features[i]
-		if _, dup := li.byCode[f.area.Code]; dup {
-			return li, fmt.Errorf("duplicate code %s", f.area.Code)
-		}
-		li.byCode[f.area.Code] = int32(i)
-		minX, minY = math.Min(minX, f.minX), math.Min(minY, f.minY)
-		maxX, maxY = math.Max(maxX, f.maxX), math.Max(maxY, f.maxY)
-	}
-	li.minCX, li.minCY = dagiCell(minX), dagiCell(minY)
-	li.nx, li.ny = dagiCell(maxX)-li.minCX+1, dagiCell(maxY)-li.minCY+1
-	li.cells = make([][]int32, li.nx*li.ny)
-	for i := range li.features {
-		f := &li.features[i]
-		for cy := dagiCell(f.minY); cy <= dagiCell(f.maxY); cy++ {
-			for cx := dagiCell(f.minX); cx <= dagiCell(f.maxX); cx++ {
-				c := (cy-li.minCY)*li.nx + (cx - li.minCX)
-				li.cells[c] = append(li.cells[c], int32(i)) // in precedence order
-			}
-		}
+	li.features = make([]dagiFeature, len(core.Features))
+	for i := range core.Features {
+		li.features[i] = newDagiFeature(core.Features[i])
 	}
 	return li, nil
 }
 
-// dagiPrecedes is the layer's precedence for a point in more than one
-// feature (on a shared border): the smaller areaM2 (for postnummer the
-// clipped land area, see the file comment), then the lower code. It is a
-// total order, so the answer never depends on file order.
+// dagiPrecedes is the layer's precedence (dagi.Precedes) for a point in
+// more than one feature: the smaller areaM2 (for postnummer the clipped
+// land area, see the file comment), then the lower code.
 func dagiPrecedes(a, b *dagiFeature) bool {
-	if a.areaM2 != b.areaM2 {
-		return a.areaM2 < b.areaM2
-	}
-	return a.area.Code < b.area.Code
+	return dagi.Precedes(a.areaM2, a.area.Code, b.areaM2, b.area.Code)
 }
 
 // dagiGroupStreetPostcodes keys every postnummer that shares its name with
@@ -376,113 +276,36 @@ func (li *dagiLayerIndex) filterKey(code string) (string, bool) {
 	return li.features[i].key, true
 }
 
-// decodeDagiRing decodes one asset ring — the first vertex absolute, then
-// int64 deltas, the closing vertex implicit — into vertices multiplied by
-// quantum: 1 keeps quantum units (the DAGI lookup), file.Quantum gives
-// degrees (#1123's land clip).
+// decodeDagiRing decodes one asset ring into vertices multiplied by
+// quantum (dagi.DecodeRing).
 func decodeDagiRing(ring []int64, quantum float64) ([][2]float64, error) {
-	if len(ring)%2 != 0 || len(ring) < 6 {
-		return nil, fmt.Errorf("%d values, want an even count of at least 6", len(ring))
-	}
-	pts := make([][2]float64, 0, len(ring)/2)
-	var x, y int64
-	for i := 0; i < len(ring); i += 2 {
-		x, y = x+ring[i], y+ring[i+1]
-		pts = append(pts, [2]float64{float64(x) * quantum, float64(y) * quantum})
-	}
-	return pts, nil
+	return dagi.DecodeRing(ring, quantum)
 }
 
-func dagiCell(v float64) int { return int(math.Floor(v / dagiCellUnits)) }
+func dagiCell(v float64) int { return dagi.Cell(v) }
+
+// newDagiFeature is the server's view of an indexed asset feature.
+func newDagiFeature(cf dagi.Feature) dagiFeature {
+	return dagiFeature{
+		Shape:          cf.Shape,
+		area:           DagiArea{Code: cf.Code, Name: cf.Name},
+		region:         cf.Region,
+		key:            cf.Code,
+		street:         cf.Street,
+		outsideKommune: cf.OutsideKommune,
+		areaM2:         cf.AreaM2,
+		rings:          cf.Rings,
+	}
+}
 
 func buildDagiFeature(af dagiAssetFeature) (dagiFeature, error) {
-	f := dagiFeature{
-		area:           DagiArea{Code: af.Code, Name: af.Name},
-		region:         af.Region,
-		key:            af.Code,
-		street:         af.Street,
-		outsideKommune: af.OutsideKommune,
-		areaM2:         af.AreaM2,
-		rings:          af.Rings,
-	}
-	if af.Code == "" || len(af.Rings) == 0 {
-		return f, fmt.Errorf("no code or no rings")
-	}
-	f.minX, f.minY, f.maxX, f.maxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	for ri, ring := range af.Rings {
-		pts, err := decodeDagiRing(ring, 1)
-		if err != nil {
-			return f, fmt.Errorf("ring %d: %w", ri, err)
-		}
-		for i, p := range pts {
-			q := pts[(i+1)%len(pts)]
-			f.segs = append(f.segs, dagiSeg{p[0], p[1], q[0], q[1]})
-			f.minX, f.minY = math.Min(f.minX, p[0]), math.Min(f.minY, p[1])
-			f.maxX, f.maxY = math.Max(f.maxX, p[0]), math.Max(f.maxY, p[1])
-		}
-	}
-	nb := len(f.segs) / dagiSegsPerBand
-	nb = max(1, min(nb, 4096))
-	f.bandH = math.Max((f.maxY-f.minY)/float64(nb), 1)
-	f.bands = make([][]int32, nb)
-	for i, s := range f.segs {
-		lo, hi := f.band(math.Min(s.y0, s.y1)), f.band(math.Max(s.y0, s.y1))
-		for b := lo; b <= hi; b++ {
-			f.bands[b] = append(f.bands[b], int32(i))
-		}
-	}
-	return f, nil
-}
-
-// band is the band of latitude y (asset units), clamped to the feature.
-func (f *dagiFeature) band(y float64) int {
-	return max(0, min(int((y-f.minY)/f.bandH), len(f.bands)-1))
-}
-
-// contains reports whether (x, y) in asset units is in the feature, its
-// boundary included: even-odd over the edges of the point's band.
-func (f *dagiFeature) contains(x, y float64) bool {
-	// Written so NaN fails: every comparison with NaN is false.
-	if !(x >= f.minX && x <= f.maxX && y >= f.minY && y <= f.maxY) {
-		return false
-	}
-	in := false
-	for _, i := range f.bands[f.band(y)] {
-		s := &f.segs[i]
-		if dagiOnSegment(s, x, y) {
-			return true
-		}
-		if (s.y0 > y) != (s.y1 > y) && x < s.x0+(y-s.y0)*(s.x1-s.x0)/(s.y1-s.y0) {
-			in = !in
-		}
-	}
-	return in
-}
-
-// dagiOnSegment reports whether (x, y) is within 1e-3 units (about a
-// millimetre) of s.
-func dagiOnSegment(s *dagiSeg, x, y float64) bool {
-	const eps = 1e-3
-	if x < math.Min(s.x0, s.x1)-eps || x > math.Max(s.x0, s.x1)+eps ||
-		y < math.Min(s.y0, s.y1)-eps || y > math.Max(s.y0, s.y1)+eps {
-		return false
-	}
-	dx, dy := s.x1-s.x0, s.y1-s.y0
-	return math.Abs(dx*(y-s.y0)-dy*(x-s.x0)) <= eps*math.Hypot(dx, dy)
+	cf, err := dagi.NewFeature(af)
+	return newDagiFeature(cf), err
 }
 
 // find is the index of the feature (x, y) is in, by precedence, or -1.
 func (li *dagiLayerIndex) find(x, y float64) int32 {
-	cx, cy := dagiCell(x)-li.minCX, dagiCell(y)-li.minCY
-	if cx < 0 || cy < 0 || cx >= li.nx || cy >= li.ny {
-		return -1
-	}
-	for _, i := range li.cells[cy*li.nx+cx] {
-		if li.features[i].contains(x, y) {
-			return i
-		}
-	}
-	return -1
+	return li.Grid.Find(x, y, func(i int32) bool { return li.features[i].Contains(x, y) })
 }
 
 // units converts a WGS84 position to asset units, and reports whether it

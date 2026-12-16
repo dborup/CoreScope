@@ -5,7 +5,7 @@ The DAGI area share card draws the land around Denmark so a border
 kommune or region is not shown next to an empty sea: Sweden, Norway,
 Germany, Poland and the Netherlands, in the card's muted land colour.
 Danish land itself comes from the DAGI region polygons the server already
-embeds (cmd/server/dagi/dagi-region.json), so this file holds foreign land
+embeds (internal/dagi/dagi/dagi-region.json), so this file holds foreign land
 only.
 
 Source: Natural Earth (https://www.naturalearthdata.com/), 1:10m Cultural
@@ -39,7 +39,7 @@ Dev-only tool, not part of the build. Pinned versions:
   # naciscdn.org/naturalearth/5.1.1/10m/cultural/ne_10m_admin_0_countries.zip
   #   (sha256 ce1ac7036499a0edd641fbc093cd209a98f96a49d2eca8480aaacad35138a7f6)
   venv/bin/python -I scripts/gen-areacard-land.py \\
-      ne_admin0/ne_10m_admin_0_countries.shp cmd/server/dagi/dagi-region.json \\
+      ne_admin0/ne_10m_admin_0_countries.shp internal/dagi/dagi/dagi-region.json \\
       > internal/areacard/neighbour_land.txt
 Then update neighbourLandSHA256 in internal/areacard/basemap_test.go.
 """

@@ -9,7 +9,7 @@ import (
 )
 
 // The fixtures are the real DAGI asset the server embeds
-// (cmd/server/dagi), read directly: the card is drawn from the same
+// (internal/dagi/dagi), read directly: the card is drawn from the same
 // geometry production draws, and the largest areas are the real ones.
 
 type dagiFile struct {
@@ -36,7 +36,7 @@ func loadDagi(t testing.TB) map[string]*dagiFile {
 	dagiOnce.Do(func() {
 		dagiFiles = map[string]*dagiFile{}
 		for _, l := range []string{"kommune", "landsdel", "region", "postnummer"} {
-			b, err := os.ReadFile(filepath.Join("..", "..", "cmd", "server", "dagi", "dagi-"+l+".json"))
+			b, err := os.ReadFile(filepath.Join("..", "dagi", "dagi", "dagi-"+l+".json"))
 			if err != nil {
 				dagiErr = err
 				return

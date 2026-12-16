@@ -147,7 +147,18 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.goto(BASE + '/#/nodes/' + pk + (extra || ''), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    if (!/claim=/.test(extra || '')) await openClaimForm(page);
   }
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+  }
+  // The station card's rows (#1306), [label, value].
+  const cardRows = (page) => page.$$eval(STATION + ' [data-testid="station-card-row"]', rs => rs.map(r => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]));
   async function shot(page, name) {
     if (!SHOTS) return;
     await page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running'));
@@ -171,12 +182,14 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(JSON.stringify(body) === '{"details":null}', JSON.stringify(body));
   });
 
-  await step('claims on, details off: no Station block, no details fieldset, /station never asked (U5)', async () => {
+  await step('claims on, details off: no station details, no details fieldset, /station never asked (U5)', async () => {
     const { ctx, page, rec, errors } = await newCtx({ config: { enabled: true, detailsEnabled: false } });
     await openNode(page, PK);
     await page.waitForSelector('[data-testid="ac-height"]');
     await page.waitForTimeout(400);
-    assert(await page.locator(STATION).count() === 0, 'a Station block with details off');
+    // #1306: the card holds the owner height only.
+    const rows = await cardRows(page);
+    assert(JSON.stringify(rows) === JSON.stringify([['Antenna', '18.5 m above ground']]), 'station details with details off: ' + JSON.stringify(rows));
     assert(await page.locator('[data-testid^="ac-details-"]').count() === 0, 'a details control with details off');
     assert(rec.station === 0, '/station asked ' + rec.station + ' times');
     assert(await page.locator('[data-testid="ac-mode-keep"]').count() === 0, 'Keep offered without a second part');
@@ -200,10 +213,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     const { ctx, page, rec, errors } = await newCtx();
     await openNode(page, PK);
     await page.waitForSelector(STATION + ':visible');
-    const rows = await page.$$eval(STATION + ' .ac-station-row', rs => rs.map(r => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]));
-    const want = [['Antenna', 'Yagi'], ['Gain', '6.5 dBi'], ['Power', 'Solar + Battery'], ['Installation', 'Mast'], ['Owner contact', 'OZ1ABC']];
+    const rows = await cardRows(page);
+    const want = [['Antenna', 'Yagi · 6.5 dBi · 18.5 m above ground'], ['Power', 'Solar + Battery'], ['Installation', 'Mast'], ['Owner contact', 'OZ1ABC']];
     assert(JSON.stringify(rows) === JSON.stringify(want), JSON.stringify(rows));
-    assert(/Given by the node owner, confirmed /.test(await page.textContent(STATION)), await page.textContent(STATION));
+    assert(/Given by the node owner · confirmed /.test(await page.textContent(STATION)), await page.textContent(STATION));
     const title = await page.evaluate((s) => document.getElementById(document.querySelector(s).getAttribute('aria-labelledby')).textContent, SECTION);
     assert(title === 'Antenna and station (owner)', title);
     await shot(page, 'station-block-desktop-light');
@@ -224,8 +237,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   await step('Station block: markup in the public contact is text and never runs', async () => {
     const { ctx, page } = await newCtx({ station: { details: { antennaType: 'omni', contactPublic: XSS + 'P' }, approvedAt: 1 } });
     await openNode(page, PK);
-    await page.waitForSelector('[data-testid="ac-station-contact"]');
-    assert(await page.textContent('[data-testid="ac-station-contact"]') === XSS + 'P', 'contact not shown as text');
+    await page.waitForSelector('[data-testid="station-card-contact"]');
+    assert(await page.textContent('[data-testid="station-card-contact"]') === XSS + 'P', 'contact not shown as text');
     assert(await page.locator(SECTION + ' img').count() === 0, 'an <img> was built from the contact');
     assert(await page.evaluate(() => window.__xss) === undefined, 'the onerror ran');
     await ctx.close();
@@ -239,7 +252,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForFunction(() => true);
       await page.waitForTimeout(300);
       assert(rec.station === 1, '/station asked ' + rec.station);
-      assert(await page.locator(STATION + ':visible').count() === 0, 'a Station block for ' + label);
+      // #1306: the card holds the owner height only.
+      assert(JSON.stringify(await cardRows(page)) === JSON.stringify([['Antenna', '18.5 m above ground']]), 'station details for ' + label);
       await ctx.close();
     });
   }
@@ -508,6 +522,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
         await page.waitForSelector(STATION + ':visible', { timeout: 15000 });
         const sb = await page.locator(STATION).boundingBox();
         assert(sb.x >= 0 && sb.x + sb.width <= vp.width + 0.5, 'the Station block overflows: ' + JSON.stringify(sb));
+        await openClaimForm(page, (sel) => tap(sel));
         for (const sel of ['ac-mode-keep', 'ac-mode-set', 'ac-mode-clear', 'ac-details-keep', 'ac-details-set', 'ac-details-clear']) {
           const b = await page.locator('[data-testid="' + sel + '"]').locator('xpath=..').boundingBox();
           assert(b && b.height >= 44, sel + ' row ' + JSON.stringify(b));
