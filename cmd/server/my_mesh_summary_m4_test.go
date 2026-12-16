@@ -35,3 +35,42 @@ func TestMyMeshSummaryPosition(t *testing.T) {
 		t.Errorf("hidden key = %s", raw[3])
 	}
 }
+
+// PR #1346 review nit 2: a row that HAS lat/lon but fails
+// isValidNodePosition (the firmware's 0,0 placeholder, or a value out of
+// range) is a node without a position: hasPosition false and neither key,
+// so the summary never sends a position the map would have to drop.
+func TestMyMeshSummaryInvalidPositionSendsNoLatLon(t *testing.T) {
+	srv, router := setupMyMeshServer(t)
+	cases := []struct {
+		key      string
+		lat, lon float64
+	}{
+		{mmKey(901), 0, 0},
+		{mmKey(902), 95, 12},
+		{mmKey(903), 55, 200},
+	}
+	keys := make([]string, len(cases))
+	for i, c := range cases {
+		keys[i] = c.key
+		if _, err := srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES (?, ?, 'repeater', ?, ?, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 1)`, c.key, "Bad pos", c.lat, c.lon); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, raw := mmSummary(t, router, keys...)
+	for i, c := range cases {
+		e := resp.Nodes[i]
+		if !e.Found || e.HasPosition || e.Lat != nil || e.Lon != nil {
+			t.Errorf("%v,%v: found %v hasPosition %v lat %v lon %v, want found and no position", c.lat, c.lon, e.Found, e.HasPosition, e.Lat, e.Lon)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw[i], &obj); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"lat", "lon"} {
+			if _, ok := obj[k]; ok {
+				t.Errorf("%v,%v carries %q: %s", c.lat, c.lon, k, obj[k])
+			}
+		}
+	}
+}

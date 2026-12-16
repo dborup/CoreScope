@@ -99,7 +99,6 @@ const OBSERVERS = [
   { id: OBS(4).toUpperCase(), name: XSS_OBS, hasPosition: true, lat: P.OX[0], lon: P.OX[1], last_seen: iso(60e3) },
 ];
 const LINKS = [{ pubkey: K(1), tier: 'verified' }];
-const RENDER_PATHS = ['/api/my-mesh/summary', '/api/observers', '/api/observers/clock-skew', '/api/stats', '/api/observers/approx-neighbors'];
 
 async function newCtx(browser, o) {
   const touch = !!o.touch;
@@ -272,7 +271,10 @@ async function main() {
         await page.waitForFunction(() => document.querySelectorAll('#myMeshMap img.leaflet-tile').length > 0, null, { timeout: 10000 });
         assert(rec.tiles > 0, 'tiles were asked for');
         await page.waitForTimeout(500);
-        eq(rec.api.slice(before).filter((p) => !RENDER_PATHS.includes(p)), [], 'opening the map asks the API for nothing');
+        // Every /api/ request between the tap and the ready map counts, the
+        // render's own paths too (PR #1346 nit 1): a re-fetch of
+        // /api/observers, /api/stats or the clock skew on opening fails here.
+        eq(rec.api.slice(before), [], 'opening the map asks the API for nothing');
         eq(rec.api.filter((p) => p === '/api/my-mesh/summary').length, 1, 'one summary request');
         eq(rec.api.filter((p) => /^\/api\/nodes\/[^/]+\/health$/.test(p)).length, 0, '/health requests');
         // The markup-laden observer's tooltip is text.
@@ -389,6 +391,27 @@ async function main() {
         await ctx.close();
       });
     }
+
+    await step('768x1024 (touch tablet): the disclosure and the chips are 44 px (PR #1346 nit 3)', async () => {
+      const { ctx } = await newCtx(browser, { viewport: { width: 768, height: 1024 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      eq(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the tablet reports a coarse pointer');
+      const c1 = card(page, K(1));
+      await page.waitForSelector(`#myNodesGrid .my-node-card[data-key="${K(1)}"] .mnc-reach > summary`);
+      const summary = await heights(c1.locator('.mnc-reach > summary'));
+      eq(summary.length, 1);
+      assert(summary[0] >= 44, 'disclosure summary 44 px on a touch tablet: ' + summary[0]);
+      await tap(page, c1.locator('.mnc-reach summary'), true);
+      eq(await c1.locator('.mnc-reach').evaluate((d) => d.open), true, 'a tap opens the disclosure');
+      await page.waitForSelector(`#myNodesGrid .my-node-card[data-key="${K(1)}"] .mnc-tools [data-testid="node-terrain-profile"]`, { timeout: 10000 });
+      const targets = await heights(c1.locator('.mnc-reach > summary, .mnc-tools .node-action-chip'));
+      eq(targets.length, 4);
+      assert(targets.every((h) => h >= 44), 'disclosure and chips 44 px: ' + targets);
+      assert(await sideways(page) <= 0, 'no sideways scroll');
+      eq(errors, []);
+      await ctx.close();
+    });
 
     await step('real fixture data: the lines are the real summary\'s GPS-positioned direct observers', async () => {
       // Three real nodes with a position and direct observers.
