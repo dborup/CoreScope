@@ -239,7 +239,7 @@ test('meterEl: a hostile key is encoded in the chip link, and no innerHTML is us
 console.log('\n=== #1306 M3: the meter on the station card ===');
 
 const VERIFIED = { public_key: PK, role: 'repeater', ownerTier: 'verified' };
-const cardDeps = { stationView: AC.stationView, coverPhoto: null, tier: OB.tier, caveat: OB.tooltip, dateText: null };
+const cardDeps = { stationView: AC.stationView, fmtAmount: AC.fmtAmount, coverPhoto: null, tier: OB.tier, caveat: OB.tooltip, dateText: null };
 
 test('renderCard: the owner\'s meter sits right under the card header, before the rows', () => {
   const host = doc.createElement('div');
