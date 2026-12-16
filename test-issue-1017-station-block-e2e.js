@@ -59,7 +59,7 @@ const FULL_ROWS = [
   ['Hardware', 'Heltec v3 · ESP32-S3 · SX1262'],
   ['Antenna', 'Yagi · 9.0 dBi · 135° (SE) · 40° beam · 12 m above ground'],
   ['Radio', '27.5 dBm at the antenna port · cable loss 1.5 dB · ≈ 35.0 dBm EIRP'],
-  ['Power', 'Solar + Battery · 33.3 Wh battery · 20.0 W solar panel'],
+  ['Power', 'Solar + Battery · 33.3 Wh battery · 20 W solar panel'],
   ['Installation', 'Mast'],
   ['Owner contact', 'OZ1ABC']
 ];
