@@ -177,6 +177,21 @@ test('dailyModel: unavailable, empty, garbage', () => {
   eq(G.dailyModel(resp({ days: [{ day: 'x' }, { day: '2026-13-45' }] }), view()).state, 'empty');
 });
 
+test('dailyModel: a day listed twice counts once', () => {
+  const r = resp({ days: days(3, '2026-12-15') });
+  r.days.splice(1, 0, JSON.parse(JSON.stringify(r.days[1])));
+  const m = G.dailyModel(r, view());
+  eq([m.span, m.shown, m.missing], [3, 3, 0]);
+  eq(G.segments(m.series[0].points).length, 1);
+});
+
+test('staleText: only when the newest snapshot is older than yesterday', () => {
+  eq(G.staleText(G.dailyModel(resp(), view()), NOW), '');
+  eq(G.staleText(G.dailyModel(resp({ days: days(10, '2026-12-01') }), view()), NOW),
+    'The newest snapshot is from 1 Dec 2026; the daily chart ends there.');
+  eq(G.staleText(G.dailyModel(resp({ days: [] }), view()), NOW), '');
+});
+
 test('dailyModel: the backfilled days are counted', () => {
   eq(G.dailyModel(resp({ days: days(5, '2026-12-15') }), view()).backfilled, 2);
   eq(G.dailyModel(resp(), view({ range: '30d' })).backfilled, 0);
@@ -429,6 +444,23 @@ test('render: a pointer on the daily chart moves the readout to that day', async
   assert.ok(/^15 Dec 2026:/.test(ro.textContent), ro.textContent);
   svg.fire('pointerdown', { clientX: 0 });
   assert.ok(/^17 Sep 2026:/.test(ro.textContent), ro.textContent);
+  // Mid-plot: the day under the pointer (x = 45 of 0..89 over 40..950).
+  svg.fire('pointermove', { clientX: 40 + 44.6 / 89 * 910 }); // nearest day, not the one left of it
+  assert.ok(/^1 Nov 2026:/.test(ro.textContent), ro.textContent);
+  // The month chart: each month is one band of the plot.
+  const msvg = h.find('growth-an-svg-months')[0];
+  msvg.getBoundingClientRect = () => ({ left: 0, width: 960 });
+  const mro = h.find('growth-an-readout')[1];
+  assert.ok(/^Dec 2026 \(so far\)/.test(mro.textContent), mro.textContent);
+  msvg.fire('pointerdown', { clientX: 40 + 1.5 / 4 * 910 });
+  assert.ok(/^Oct 2026:/.test(mro.textContent), mro.textContent);
+});
+
+test('render: a new mount removes the old mount\'s resize listener', async () => {
+  const h = harness();
+  await h.run();
+  await G.render(h.el, h.fetch, () => true, h.deps).then(flush);
+  eq(h.win.count('resize'), 1);
 });
 
 // ── 7. wiring, colours, hygiene ──
@@ -440,7 +472,9 @@ test('analytics.js: tab button, render case, URL keys, shared keys kept for the 
   assert.ok(m, 'no TAB_URL_PARAMS entry');
   eq(m[1].split(',').map((s) => s.trim().replace(/'/g, '')), G.URL_PARAMS.slice());
   assert.ok(/TAB_URL_PARAMS\[t\]\.forEach\(function \(k\) \{ if \(own\.indexOf\(k\) < 0\) updates\[k\] = ''; \}\);/.test(a), 'the shown tab\'s own keys are cleared');
-  assert.ok(/_currentTab !== 'propagation' && _currentTab !== 'growth'\) renderTab/.test(a), 'filter change re-renders the tab');
+  assert.ok(/_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation'\) renderTab/.test(a), 'filter change re-renders the tab');
+  assert.ok(/var own = switched \? \[\] : TAB_URL_PARAMS\[_currentTab\] \|\| \[\];/.test(a), 'a tab switch keeps a shared key');
+  assert.ok(/_updateAnalyticsUrl\(true\);/.test(a) && /tw\.addEventListener\('change', function \(\) \{ _updateAnalyticsUrl\(\); /.test(a));
   assert.ok(/if \(_currentTab === 'growth'\) return;/.test(a), 'theme-refresh redraws the tab');
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   const i = html.indexOf('<script src="analytics-growth.js?v=__BUST__"');

@@ -275,7 +275,11 @@
     const analyticsTabs = document.getElementById('analyticsTabs');
     initTabBar(analyticsTabs);
     // #749 — keep analytics tab + window in URL for deep-linking.
-    function _updateAnalyticsUrl() {
+    // switched: a tab was just opened, so every other tab's keys go, a key
+    // it shares included (Growth's range would otherwise open RF Health on
+    // an unknown range). Otherwise (the time window changed) the shown
+    // tab's own keys stay, a shared one included.
+    function _updateAnalyticsUrl(switched) {
       if (!window.URLState) return;
       var twElNow = document.getElementById('analyticsTimeWindow');
       var updates = {
@@ -284,9 +288,8 @@
       };
       // Drop any subview-specific keys that don't belong to the active tab
       // so switching tabs gives a clean URL.
-      // A key the shown tab shares with another (#1038 M2: Growth's range
-      // and scope) stays.
-      var own = TAB_URL_PARAMS[_currentTab] || [];
+      // #1038 M2: Growth shares range with RF Health and scope with Scopes.
+      var own = switched ? [] : TAB_URL_PARAMS[_currentTab] || [];
       Object.keys(TAB_URL_PARAMS).forEach(function (t) {
         if (t === _currentTab) return;
         TAB_URL_PARAMS[t].forEach(function (k) { if (own.indexOf(k) < 0) updates[k] = ''; });
@@ -312,7 +315,7 @@
       if (_currentTab !== 'dagi-areas' && window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave();
       if (_currentTab !== 'distance') _leaveDistanceTab();
       if (_currentTab !== 'advert-intervals') _aiLeave();
-      _updateAnalyticsUrl();
+      _updateAnalyticsUrl(true);
       renderTab(_currentTab);
     });
 
@@ -461,7 +464,7 @@
     loadAnalytics();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation' && _currentTab !== 'growth') renderTab(_currentTab);
+    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;

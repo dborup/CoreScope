@@ -172,6 +172,7 @@
       var ms = dayMs(d.day);
       if (ms < fromMs) continue;
       var x = Math.round((ms - fromMs) / DAY_MS);
+      if (rows[x]) continue; // a day listed twice counts once
       var by = {};
       list(d.roles).forEach(function (rd) { rd = obj(rd); if (ROLE_LABEL[rd.role]) by[rd.role] = rd; });
       var row = { day: d.day, roles: {} };
@@ -216,6 +217,14 @@
         '. Earlier days have no snapshot, so they are left out, not drawn as zero.';
     }
     return fmtDay(m.from) + ' to ' + fmtDay(m.last) + ' (' + plural(m.span, 'day', 'days') + gaps + ').';
+  }
+
+  // staleText: a note when the newest snapshot is older than yesterday, so
+  // the daily range ends earlier than the monthly bars.
+  function staleText(m, nowMs) {
+    if (!m || m.state !== 'ok') return '';
+    var yesterday = Math.floor(nowMs / DAY_MS) * DAY_MS - DAY_MS;
+    return dayMs(m.last) < yesterday ? 'The newest snapshot is from ' + fmtDay(m.last) + '; the daily chart ends there.' : '';
   }
 
   function dayReadout(m, x) {
@@ -363,6 +372,9 @@
   }
 
   var mountGen = 0;
+  // The newest mount's resize listener and the window it is on: a new
+  // mount removes it, so tab switches without a resize do not pile up.
+  var lastResize = null;
 
   // render draws the tab into el from fetchJSON(path, opts), the app's api()
   // in the page. Answers after the user left the tab (current() false) or
@@ -531,7 +543,8 @@
         ui.dayHistory.textContent = 'No daily snapshot yet. The ingestor writes one after each UTC day closes, and the history starts there.';
         return;
       }
-      ui.dayHistory.textContent = historyText(m);
+      var stale = staleText(m, now());
+      ui.dayHistory.textContent = historyText(m) + (stale ? ' ' + stale : '');
       var w = chartWidth(ui.dayBox), hgt = chartHeight();
       var svg = svgEl(doc, 'svg', { viewBox: '0 0 ' + w + ' ' + hgt, width: '100%', height: hgt, 'class': 'growth-an-svg growth-an-svg-days', role: 'img',
         'aria-label': 'Active nodes per day, ' + historyText(m) });
@@ -632,12 +645,18 @@
     // Resize: one redraw per frame while the tab is shown; the listener
     // goes once the tab is left or mounted again.
     function onResize() {
-      if (!live()) { if (win.removeEventListener) win.removeEventListener('resize', onResize); return; }
+      if (!live()) {
+        if (win.removeEventListener) win.removeEventListener('resize', onResize);
+        if (lastResize && lastResize.fn === onResize) lastResize = null;
+        return;
+      }
       if (st.rafPending) return;
       st.rafPending = true;
       raf(function () { st.rafPending = false; if (live() && st.data) draw(); });
     }
-    if (win.addEventListener) win.addEventListener('resize', onResize);
+    if (lastResize && lastResize.win.removeEventListener) lastResize.win.removeEventListener('resize', lastResize.fn);
+    lastResize = null;
+    if (win.addEventListener) { win.addEventListener('resize', onResize); lastResize = { win: win, fn: onResize }; }
 
     function showError(e) {
       st.data = null;
@@ -682,7 +701,7 @@
     parseView: parseView, viewParams: viewParams, requestPath: requestPath, scopeLabel: scopeLabel,
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
-    historyText: historyText, dayReadout: dayReadout, monthReadout: monthReadout,
+    historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,
     niceTicks: niceTicks, xTicks: xTicks,
     render: render,
   };

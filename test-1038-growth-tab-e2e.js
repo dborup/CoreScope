@@ -20,8 +20,9 @@
  *      scroll, a tap on the chart moving the readout; axe;
  *   3. deep links: every key restored from a cold start and after a reload,
  *      a crafted value dropped, the time-window select keeping Growth's
- *      range (a key RF Health shares), another tab clearing Growth's keys;
- *   4. the short history: "History starts <date>", only its 5 days drawn
+ *      range (a key RF Health shares), another tab clearing Growth's keys
+ *      and RF Health not opening on Growth's range;
+ *   4. the short history: "History starts <date>" (the fixture's first day), only its 5 days drawn
  *      (no padded zeros), one month of bars;
  *   5. perf: render() for 90 days x 5 roles with foreign shown, timed in
  *      the page (median of 15), printed for the PR.
@@ -220,8 +221,17 @@ async function step(name, fn) {
       assert.strictEqual(await count(page, '.growth-an-line-foreign'), 4);
       // A tap on the left of the daily chart moves the readout to the first day.
       const before = await page.textContent('.growth-an-days-sec .growth-an-readout');
-      const box = await page.$eval('.growth-an-svg-days', (s) => { s.scrollIntoView({ block: 'center' }); const r = s.getBoundingClientRect(); return { x: r.left, y: r.top, h: r.height }; });
-      await page.waitForTimeout(400);
+      await page.$eval('.growth-an-svg-days', (s) => s.scrollIntoView({ block: 'center' }));
+      // Tap only once the chart's box has held still between two frames.
+      const box = await page.evaluate(() => new Promise((resolve) => {
+        let prev = null;
+        const tick = () => {
+          const r = document.querySelector('.growth-an-svg-days').getBoundingClientRect();
+          if (prev && prev.top === r.top && prev.left === r.left) return resolve({ x: r.left, y: r.top, h: r.height });
+          prev = r; requestAnimationFrame(tick);
+        };
+        tick();
+      }));
       await page.touchscreen.tap(box.x + 42, box.y + box.h / 2);
       const after = await page.textContent('.growth-an-days-sec .growth-an-readout');
       assert.notStrictEqual(after, before, 'the tap did not move the readout');
@@ -255,10 +265,17 @@ async function step(name, fn) {
     const p = await params(page);
     assert.strictEqual(p.range, '30d');
     assert.strictEqual(p.role, 'repeater,companion');
-    // Another tab clears Growth's keys.
+    // Another tab clears Growth's keys, a key it shares included: RF Health
+    // opens on its own default range, not Growth's 30d.
     await page.click('.tab-btn[data-tab="roles"]');
     const q = await params(page);
     ['role', 'range', 'foreign'].forEach((k) => assert.strictEqual(q[k], undefined, k + ' survived a tab switch'));
+    await page.click('.tab-btn[data-tab="growth"]');
+    await drawn(page);
+    await page.click('.growth-an-range-btn[data-range="30d"]');
+    await page.click('.tab-btn[data-tab="rf-health"]');
+    await page.waitForFunction(() => /[?&]tab=rf-health/.test(location.hash));
+    assert.notStrictEqual((await params(page)).range, '30d', 'Growth\'s range leaked into RF Health');
     // A scope deep link is one request with the scope, and says so.
     await page.goto(BASE + '/#/analytics?tab=growth&scope=area:0101', { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -280,7 +297,7 @@ async function step(name, fn) {
       await page.goto(BASE + '/#/analytics?tab=growth&range=1y', { waitUntil: 'domcontentloaded' });
       await drawn(page);
       const hist = await page.textContent('.growth-an-days-sec .growth-an-history');
-      const first = new Date(yesterday - 4 * DAY);
+      const first = new Date(SHORT.days[0].day + 'T00:00:00Z'); // the fixture's own first day
       const firstText = first.getUTCDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][first.getUTCMonth()] + ' ' + first.getUTCFullYear();
       assert.ok(hist.startsWith('History starts ' + firstText + ': 5 days so far'), hist);
       // Each line has exactly 5 points: one move and four line-tos.
