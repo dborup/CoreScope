@@ -15,17 +15,24 @@
  *      none, watched cards have none); no attention list on the overview; one
  *      summary request, no /health and no per-node request; 44 px chips; no
  *      sideways scroll; a markup-laden name kept as text; axe on the new
- *      parts. Then a tap on the Battery chip lands on the node page with
- *      the details on "Set" and the Wh field focused, field= dropped; then
- *      the Height chip. Each field (and its label) is still in view after
- *      the #1106 ?section= hold has run (review PR#1347 S1, N5).
- *   2. The Photo chip lands on the owner's photo upload; the Height chip on
- *      the height field.
+ *      parts. Then a tap on the Battery chip opens the owner's Edit at the
+ *      Wh field (#1306 decision D): in place at 1280x800, in the bottom
+ *      sheet at 375x560; no Keep/Set/Remove radios; &edit=1 kept, field=
+ *      dropped; then the Height chip. Each field (and its label) is still
+ *      in view more than 1 s later, after the #1106 ?section= hold has run
+ *      (review PR#1347 S1, N5).
+ *   2. The Photo chip opens Edit at the owner's photo upload; the Height
+ *      chip at the height field.
  *   3. Warm SPA visits (review PR#1347 B1, N6): chip, Home nav link, chip;
  *      each field focused. On each Photo visit the change log is held
- *      while the node page re-renders (theme-refresh) under the drawn owner
- *      form, so the focus always follows the form's new section. The same
- *      on a cold link.
+ *      while the node page re-renders (theme-refresh) under the open Edit,
+ *      so the focus always follows Edit into the new section. The same on
+ *      a cold link.
+ *   3b. With the change log held, the owner goes to another field before
+ *      the photo block is drawn: it keeps the focus (review PR#1348 N2,
+ *      refocusEditField's guard).
+ *   3c. A self-reported owner's Photo chip: the upload is off for them, so
+ *      Edit focuses the photo block itself, which says why.
  *   4. 360x640 (review PR#1347 N1): "Club room" whole beside its badge.
  *   5. Signed out: no sections, no badge and no meter.
  *
@@ -120,7 +127,7 @@ async function newCtx(browser, o) {
     if (o.account && p === '/api/account/config') return json(r, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
     if (o.account && p === '/api/account') {
       return json(r, { identityPrefix: 'a1a1a1a1', identityName: 'Owner', signedInAt: NOW,
-        myNodes: MY_NODES.map((k) => ({ pubkey: k, name: '', addedAt: 1 })), links: LINKS, limits: { maxMyNodes: 200 } });
+        myNodes: MY_NODES.map((k) => ({ pubkey: k, name: '', addedAt: 1 })), links: o.links || LINKS, limits: { maxMyNodes: 200 } });
     }
     // The node page's owner section (only after a chip tap).
     if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
@@ -164,28 +171,51 @@ async function meterOf(page, k) {
     chips: await m.locator('.mnc-meter-chip').evaluateAll((as) => as.map((a) => a.getAttribute('data-field'))),
   };
 }
-// Taps chip `field` of REAL's card and waits for the node page's focus.
+// Taps chip `field` of REAL's card and waits for the owner's Edit (#1306
+// M2) and the focus in it; Edit drops field= from the hash once used.
+const EDIT = '#node-antenna [data-testid="ac-edit"]';
 async function tapChip(page, field, touch) {
   await tap(page, page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="' + field + '"]'), touch);
   await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, REAL, { timeout: 15000 });
-  await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement && document.activeElement !== document.body,
-    null, { timeout: 15000 });
+  await page.waitForFunction((sel) => !/[?&]field=/.test(location.hash) && !!document.querySelector(sel) &&
+    document.activeElement && document.activeElement !== document.body, EDIT, { timeout: 15000 });
+}
+// Where Edit is: in place (desktop) or in the modal bottom sheet (phone).
+const editState = (page) => page.evaluate((sel) => {
+  const panel = document.querySelector(sel);
+  const sheet = document.querySelector('#node-antenna [data-testid="station-edit-sheet"]');
+  const card = document.querySelector('#node-antenna [data-testid="station-card"]');
+  const shown = (e) => !!e && !e.closest('[hidden]') && e.getClientRects().length > 0;
+  return { open: shown(panel), inSheet: !!(sheet && sheet.open && sheet.matches(':modal') && sheet.contains(panel)), cardShown: shown(card),
+    radios: document.querySelectorAll('#node-antenna input[name="acMode"], #node-antenna input[name="acDetailsMode"]').length,
+    hash: location.hash, inEdit: !!panel && panel.contains(document.activeElement) };
+}, EDIT);
+async function assertEditOpen(page, phone) {
+  const e = await editState(page);
+  assert(e.open && e.inEdit, 'Edit not open with the focus in it: ' + JSON.stringify(e));
+  if (phone) assert(e.inSheet, 'phone: Edit is not in the modal sheet ' + JSON.stringify(e));
+  else assert(!e.inSheet && !e.cardShown, 'desktop: Edit is not in place of the card ' + JSON.stringify(e));
+  eq(e.radios, 0, 'Keep/Set/Remove radios');
+  assert(/[?&]section=node-antenna(&|$)/.test(e.hash) && /[?&]edit=1(&|$)/.test(e.hash) && !/[?&]field=/.test(e.hash), 'hash ' + e.hash);
 }
 
 // Review PR#1347 S1/N5: the #1106 ?section= hold aligns from 300 ms after
 // the node page renders, then every 250 ms for 10 s. Wait past its first
-// runs and until #nodeFullBody stands still, then the field and its label
-// must be inside the scroll box and the viewport, and on top at their
-// centre (not under the bottom nav).
+// runs and until #nodeFullBody (and the sheet, on a phone) stands still,
+// then the field and its label must be inside the scroll box (the sheet
+// on a phone) and the viewport, and on top at their centre (not under the
+// bottom nav or the sheet's Save row).
 async function inViewAfterHold(page, sel) {
   await page.waitForTimeout(1500);
-  await page.waitForFunction(() => new Promise((res) => {
-    const b = document.getElementById('nodeFullBody'), t0 = b ? b.scrollTop : 0;
-    setTimeout(() => res(!b || b.scrollTop === t0), 600);
-  }), null, { timeout: 8000 });
+  await page.waitForFunction((s) => new Promise((res) => {
+    const f = document.querySelector(s);
+    const boxes = [document.getElementById('nodeFullBody'), f && f.closest('dialog[open]')].filter(Boolean);
+    const t0 = boxes.map((b) => b.scrollTop);
+    setTimeout(() => res(boxes.every((b, i) => b.scrollTop === t0[i])), 600);
+  }), sel, { timeout: 8000 });
   const m = await page.evaluate((s) => {
     const f = document.querySelector(s);
-    const b = document.getElementById('nodeFullBody');
+    const b = (f && f.closest('dialog[open]')) || document.getElementById('nodeFullBody');
     const br = b ? b.getBoundingClientRect() : { top: 0, bottom: innerHeight };
     const top = Math.max(0, br.top), bottom = Math.min(innerHeight, br.bottom);
     return [f, f && f.labels && f.labels[0]].filter(Boolean).map((e) => {
@@ -198,12 +228,13 @@ async function inViewAfterHold(page, sel) {
   assert(m.length, sel + ' missing');
   for (const x of m) assert(x.inside && x.onTop, x.what + ' not in view after the #1106 hold: ' + JSON.stringify(x));
 }
-// Review PR#1347 B1/N6: holds the change log (field=photo's ready waits for
+// Review PR#1347 B1/N6: holds the change log (Edit's photo block waits for
 // it; /station would hold the whole owner section, #1306), re-renders the
-// node page (theme-refresh) under the drawn owner form, then lets it go.
-// The photo focus then always runs after adopt() moved the form into a new
-// section, so a focus that keeps the section first drawn never lands.
-async function rerenderUnderHeldForm(page, gate, go) {
+// node page (theme-refresh) under the open Edit, then lets it go (after
+// before(), if given). The photo focus then always runs after adopt()
+// moved Edit into a new section, so a focus that keeps the section first
+// drawn never lands.
+async function rerenderUnderHeldForm(page, gate, go, before) {
   let release;
   gate.held = new Promise((res) => { release = res; });
   try {
@@ -214,7 +245,9 @@ async function rerenderUnderHeldForm(page, gate, go) {
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
     await page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__e2eFirst && s.querySelector('#acHeight'); },
       null, { timeout: 15000 });
+    if (before) await before();
   } finally { gate.held = null; release(); }
+  if (before) return;
   await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement &&
     document.activeElement.getAttribute('data-testid') === 'ac-owner-photo-open', null, { timeout: 8000 });
 }
@@ -264,37 +297,42 @@ async function main() {
             await page.locator(cardSel(REAL)).scrollIntoViewIfNeeded();
             await page.screenshot({ path: shots + '/m5-' + vp.name + '-' + theme + '.png', fullPage: false });
           }
-          // A tap on Battery: the node page, details on "Set", Wh focused.
+          // A tap on Battery: the owner's Edit at the Wh field (#1306
+          // decision D), in place on a desktop, in the sheet on a phone.
           await tapChip(page, 'battery', vp.touch);
           eq(await page.evaluate(() => document.activeElement.id), 'acBatteryWh', 'focused field');
-          eq(await page.locator('input[name="acDetailsMode"][value="set"]').isChecked(), true, 'details on Set');
+          await assertEditOpen(page, vp.touch);
           eq(await page.locator('[data-testid="ac-power-battery"]').isChecked(), true, 'battery pre-filled from /station');
-          assert(/[?&]section=node-antenna/.test(await page.evaluate(() => location.hash)), 'section kept');
           await inViewAfterHold(page, '#acBatteryWh');
           eq(await page.evaluate(() => document.activeElement.id), 'acBatteryWh', 'still focused after the hold');
+          await assertEditOpen(page, vp.touch);
           if (shots) await page.screenshot({ path: shots + '/m5-field-' + vp.name + '-' + theme + '.png', fullPage: false });
           // The Height chip, from a fresh Home: a new arrival, a new hold.
           await openHome(page, true);
           await tapChip(page, 'height', vp.touch);
           eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'height focused');
+          await assertEditOpen(page, vp.touch);
           await inViewAfterHold(page, '#acHeight');
+          eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'height still focused after the hold');
           eq(errors, [], 'page errors');
           await ctx.close();
         });
       }
     }
 
-    await step('1280x800: the Photo chip lands on the photo upload, the Height chip on the height field', async () => {
+    await step('1280x800: the Photo chip opens Edit at the photo upload, the Height chip at the height field', async () => {
       const { ctx } = await newCtx(browser, { account: true });
       const { page, errors } = await newPage(ctx);
       await openHome(page, true);
       await tapChip(page, 'photo', false);
-      eq(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'ac-owner-photo-open', 'photo upload focused');
+      await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-testid') === 'ac-owner-photo-open',
+        null, { timeout: 8000 });
+      await assertEditOpen(page, false);
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await openHome(page, true);
       await tapChip(page, 'height', false);
       eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'height focused');
-      eq(await page.locator('input[name="acMode"][value="set"]').isChecked(), true, 'height on Set');
+      await assertEditOpen(page, false);
       eq(errors, [], 'page errors');
       await ctx.close();
     });
@@ -334,7 +372,55 @@ async function main() {
       const gate = { held: null };
       const { ctx } = await newCtx(browser, { account: true, gate });
       const { page, errors } = await newPage(ctx);
-      await rerenderUnderHeldForm(page, gate, () => page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=photo', { waitUntil: 'domcontentloaded' }));
+      await rerenderUnderHeldForm(page, gate, () => page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&edit=1&field=photo', { waitUntil: 'domcontentloaded' }));
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    // Review PR#1348 N2: refocusEditField moves the focus to the asked-for
+    // field once it shows late (the photo block waits for the change log),
+    // but only while the focus is still where Edit put it. Here the owner
+    // clicks the gain before the change log answers: the photo block that
+    // is drawn after must not take the focus back (red with the guard
+    // document.activeElement !== ed.focused dropped).
+    await step('1280x800: a field the owner went to keeps the focus when the photo block is drawn late', async () => {
+      const gate = { held: null };
+      const { ctx } = await newCtx(browser, { account: true, gate });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page, true);
+      const chip = page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="photo"]');
+      await rerenderUnderHeldForm(page, gate, () => chip.click(), async () => {
+        eq(await page.evaluate(() => document.activeElement.id), 'acHeight', 'the first field while the photo block waits');
+        await page.click('#node-antenna [data-testid="ac-gain"]');
+        eq(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'ac-gain', 'the owner\'s click');
+      });
+      await page.waitForSelector('#node-antenna [data-testid="ac-owner-photo-open"]:not([disabled])', { timeout: 8000 });
+      await page.waitForTimeout(500);
+      eq(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'ac-gain', 'the photo block took the focus');
+      await assertEditOpen(page, false);
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    // A self-reported owner has no permanent photo upload (its button is
+    // disabled with the reason): the Photo chip still lands on the photo
+    // block, not on the first field.
+    await step('1280x800: a self-reported owner\'s Photo chip opens Edit at the photo block, which says why the upload is off', async () => {
+      const links = LINKS.map((l) => (l.pubkey === REAL ? { pubkey: REAL, tier: 'self_reported' } : l));
+      const { ctx } = await newCtx(browser, { account: true, links });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page, true);
+      await tapChip(page, 'photo', false);
+      await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-testid') === 'ac-owner-photo',
+        null, { timeout: 8000 });
+      await assertEditOpen(page, false);
+      const block = await page.evaluate(() => {
+        const a = document.activeElement;
+        const r = a.getBoundingClientRect();
+        return { off: !!a.querySelector('[data-testid="ac-owner-photo-open"][disabled]'),
+          reason: (a.querySelector('[data-testid="ac-owner-photo-reason"]') || {}).textContent || '', inView: r.top >= 0 && r.top < innerHeight };
+      });
+      assert(block.off && block.reason.length > 10 && block.inView, 'photo block ' + JSON.stringify(block));
       eq(errors, [], 'page errors');
       await ctx.close();
     });

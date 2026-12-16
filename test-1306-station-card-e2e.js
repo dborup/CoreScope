@@ -46,8 +46,8 @@
  *        section hidden (no card, no form, no claim button);
  *     6. a signed-in stranger on the verified node: "Link it in your
  *        account" to the account's links tab for this node, no form;
- *     7. the signed-in owner: the card and today's owner Save form, no
- *        sign-in line and no claim button;
+ *     7. the signed-in owner: the card with Edit and ⋯ (#1306 M2), the
+ *        owner's form only on Edit, no sign-in line and no claim button;
  *   and no uncaught page error, and no script from a value ran.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
@@ -239,8 +239,13 @@ async function main() {
         r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(OWNER_H) }));
       let jpeg = null;
       await page.route(/\/api\/nodes\/[0-9a-f]{64}\/photo\/[0-9a-f]{16}\.jpg/, async (r) => {
-        if (!jpeg) jpeg = await JPEG.makeJpeg(page, PHOTO.w, PHOTO.h, 0.8);
-        await r.fulfill({ status: 200, contentType: 'image/jpeg', body: jpeg });
+        // A thumbnail asked for just before the step closes its page: the
+        // JPEG is drawn in that page, so it fails then. An unhandled
+        // rejection here ended node before the stack's cleanup.
+        try {
+          if (!jpeg) jpeg = await JPEG.makeJpeg(page, PHOTO.w, PHOTO.h, 0.8);
+          await r.fulfill({ status: 200, contentType: 'image/jpeg', body: jpeg });
+        } catch (_) { /* the page is closed */ }
       });
       const api = (method, p, body) => page.evaluate(async ([m, u, b]) => {
         const r = await fetch('/api' + u, { method: m, credentials: 'same-origin', headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
@@ -298,6 +303,8 @@ async function main() {
         ownText: /Own this node\?/.test(sec.textContent),
         claimBtn: claimBtn ? { shown: vis(claimBtn), expanded: claimBtn.getAttribute('aria-expanded'), h: claimBtn.getBoundingClientRect().height } : null,
         ownerHint: !!sec.querySelector('[data-testid="acst-owner-hint"]'),
+        // #1306 M2: the owner's tools, for the owner only.
+        tools: !!sec.querySelector('[data-testid="station-card-edit"], [data-testid="station-card-more"], [data-testid="ac-edit"]'),
         scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
         xss: !!window.__x1306,
       };
@@ -337,6 +344,7 @@ async function main() {
           assert.strictEqual(s.form, false, 'a code form on a node with a verified owner');
           assert.strictEqual(s.ownText, false, '"Own this node?" on a node with a verified owner');
           assert.strictEqual(s.claimBtn, null, '"Claim this node" on a node with a verified owner');
+          assert.strictEqual(s.tools, false, 'Edit or ⋯ for a signed-out visitor');
           assert.strictEqual(await p.page.locator(SECTION + ' [data-testid="station-card-viewer"]').count(), 1, 'one line');
           assert.ok(!s.xss, 'a script from the contact ran');
           assert.ok(!(await p.page.content()).includes(ADMIN_CONTACT), 'the administrator contact is on the page');
@@ -453,6 +461,7 @@ async function main() {
           // The footer badge is no link: no 44 px tap box on a touch screen.
           assert.ok(s.badge.h <= 32, 'the footer badge is ' + s.badge.h + ' px high');
           assert.ok(/has not checked this itself/.test(s.caveat), s.caveat);
+          assert.strictEqual(s.tools, false, 'Edit or ⋯ for a signed-out visitor');
           assert.ok(s.line && s.line.text === 'Is this your node? Sign in to manage it', JSON.stringify(s.line));
           assert.ok(s.claimBtn && s.claimBtn.shown && s.claimBtn.expanded === 'false', JSON.stringify(s.claimBtn));
           assert.strictEqual(s.formShown, false, 'the form is not folded');
@@ -479,6 +488,7 @@ async function main() {
           assert.ok(s.footer.startsWith('Given by the node owner · confirmed ' + await dayText(p)), s.footer);
           assert.strictEqual(s.badge, null, 'a badge without an owner');
           assert.strictEqual(s.line, null, 'a sign-in line without an owner');
+          assert.strictEqual(s.tools, false, 'Edit or ⋯ for a signed-out visitor');
           assert.ok(s.claimBtn && s.claimBtn.expanded === 'false' && !s.formShown, JSON.stringify(s));
           await p.shot('open-folded');
           await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
@@ -534,21 +544,28 @@ async function main() {
         await p.page.waitForSelector(SECTION + ' [data-testid="station-card-viewer"]');
         const s = await cardState(p);
         assert.ok(s.line.text === 'Is this your node? Link it in your account' && s.line.href === '#/account?tab=links&node=' + REP.ver.pk, JSON.stringify(s.line));
-        assert.ok(!s.form && !s.claimBtn && !s.ownerHint, JSON.stringify(s));
+        assert.ok(!s.form && !s.claimBtn && !s.ownerHint && !s.tools, JSON.stringify(s));
         await p.shot('stranger');
       } finally { await p.ctx.close(); }
     });
 
-    await step('the signed-in owner: the card and today’s owner Save form, no sign-in line, no claim button', async () => {
+    // #1306 M2: the owner's card has Edit and ⋯; the fields open on Edit
+    // (test-1306-owner-edit-e2e.js covers Edit itself).
+    await step('the signed-in owner: the card with Edit and ⋯, no form until Edit, no sign-in line, no claim button', async () => {
       const p = await newPage(COMBOS[0]);
       try {
         await p.page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
         await signInSigned(p.api, people.owner);
         await openNode(p, REP.ver);
-        await p.page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]');
-        const s = await cardState(p);
+        await p.page.waitForSelector(CARD + ' [data-testid="station-card-edit"]');
+        let s = await cardState(p);
         assert.strictEqual(s.rows.length, 6);
-        assert.ok(s.form && s.formShown && s.ownerHint, 'no owner form');
+        assert.ok(!s.form && !s.ownerHint, 'an owner form before Edit');
+        assert.strictEqual(await p.page.locator(CARD + ' [data-testid="station-card-more"]').count(), 1, 'no ⋯ for the owner');
+        await p.page.click(CARD + ' [data-testid="station-card-edit"]');
+        await p.page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]');
+        s = await cardState(p);
+        assert.ok(s.form && s.formShown && s.ownerHint, 'no owner form in Edit');
         assert.ok(!s.ownText, 'the anonymous hint for the owner');
         assert.strictEqual(s.line, null, 'a sign-in line for the owner');
         assert.strictEqual(s.claimBtn, null, '"Claim this node" for the owner');
@@ -567,6 +584,8 @@ async function main() {
     await browser.close().catch(() => {});
     await procs.stopAll().catch(() => {});
     broker.close && broker.close();
+    if (failed) console.error('logs kept in ' + dir);
+    else fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log(`\n${NAME}: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
