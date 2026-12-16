@@ -9,7 +9,7 @@
 'use strict';
 
 const assert = require('assert');
-const { El, makeDoc, loadPublic, flush } = require('./tests/fake-dom');
+const { El, makeDoc, makeClock, loadPublic, flush } = require('./tests/fake-dom');
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
@@ -304,7 +304,7 @@ test('pendingCount: a promise until the first read answers, then the number; nul
 test('the uploader waits for the strip’s first read before it applies the cap', async () => {
   const doc = makeDoc();
   const po = loadPublic('station-photo-owner.js', { document: doc, setTimeout, clearTimeout }).MCPhotoOwner;
-  const sp = loadPublic('station-photos.js', { document: doc, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } }).MCStationPhotos;
+  const sp = loadPublic('station-photos.js', { document: doc, setTimeout, clearTimeout, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } }).MCStationPhotos;
   const srv = deferredServer(photos([pe(A), pe(B), pe(C), pe(D)])); // 4 of 5 wait
   const host = doc.createElement('div');
   host.isConnected = true;
@@ -327,6 +327,137 @@ test('the uploader waits for the strip’s first read before it applies the cap'
   assert.ok(/2 photos were left out/.test(byTest(upHost, 'ac-photo-cap')[0].textContent), byTest(upHost, 'ac-photo-cap')[0].textContent);
   assert.strictEqual(byTest(upHost, 'ac-photo-choose')[0].disabled, false);
   up.destroy();
+});
+
+// #1354 N2 (mutant MX8): a strip taken off the page answers the uploader's
+// waiting pendingCount() promises (unknown, null), so no wait hangs on it.
+test('destroy() answers the waiting pendingCount() promises with null', async () => {
+  const srv = deferredServer(photos([pe(A)]));
+  const { strip } = mount(srv);
+  const waiting = [strip.pendingCount(), strip.pendingCount()];
+  assert.ok(waiting.every((w) => w && typeof w.then === 'function'));
+  const got = [];
+  waiting.forEach((w) => w.then((n) => got.push(n)));
+  await flush();
+  eq(got, [], 'the read has not answered');
+  strip.destroy();
+  await flush();
+  eq(got, [null, null]);
+  srv.gets[0].resolve(); // a late answer changes nothing
+  await flush(); await flush();
+  eq(got, [null, null]);
+});
+
+// uploaderRig is the uploader with a photo path that works in the fake DOM:
+// createImageBitmap and a canvas that gives a JPEG blob, and an
+// XMLHttpRequest that answers 202 with a new photo id. The status poller
+// never answers, so a sent photo stays "queued" (sent, not stored yet).
+function uploaderRig(pendingNow, timers) {
+  const doc = makeDoc();
+  const make = doc.createElement;
+  doc.createElement = (t) => {
+    const e = make(t);
+    if (t === 'canvas') {
+      e.getContext = () => ({ fillRect() {}, drawImage() {} });
+      e.toBlob = (cb) => flush().then(() => cb({ size: 1000, type: 'image/jpeg' }));
+    }
+    return e;
+  };
+  let seq = 0;
+  const xhrs = [];
+  function X() { this.upload = {}; xhrs.push(this); }
+  X.prototype.open = function () {};
+  X.prototype.setRequestHeader = function () {};
+  X.prototype.getResponseHeader = function () { return null; };
+  X.prototype.abort = function () {};
+  X.prototype.send = function () {
+    flush().then(() => {
+      this.status = 202;
+      this.responseText = JSON.stringify({ photoId: String(++seq).padStart(16, 'f') });
+      this.onload();
+    });
+  };
+  const win = {
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    createImageBitmap: () => Promise.resolve({ width: 800, height: 600, close() {} }),
+    XMLHttpRequest: X,
+  };
+  const t = timers || { setTimeout, clearTimeout };
+  const sp = loadPublic('station-photos.js', { window: win, document: doc, setTimeout: t.setTimeout, clearTimeout: t.clearTimeout }).MCStationPhotos;
+  const host = doc.createElement('div');
+  const up = sp.mountUploader(host, { owner: true, uploadPath: '/account/nodes/' + PK + '/photo',
+    request: () => new Promise(() => {}), createStatusPoller: () => ({ start() {}, cancel() {} }),
+    caps: sp.photoCaps({ maxPendingPerNode: 5 }), pendingNow });
+  up.el.isConnected = true;
+  const one = (id) => byTest(host, id)[0];
+  const jpegs = (n) => Array.from({ length: n }, (_, i) => ({ name: 'p' + i + '.jpg', type: 'image/jpeg', size: 1000 }));
+  async function choose(n) {
+    one('ac-photo-file').files = jpegs(n);
+    one('ac-photo-file').fire('change');
+    for (let i = 0; i < 12; i++) await flush();
+  }
+  const states = () => byTest(host, 'ac-photo-item').map((li) => li.getAttribute('data-state'));
+  return { sp, up, host, one, choose, states, xhrs };
+}
+
+// #1354 N1 (mutant MX7): the cap counts this uploader's own photos that
+// were sent but are not stored yet; the page's count does not have them.
+test('the cap adds the uploader’s own sent-but-not-stored photos to the page’s count', async () => {
+  const rig = uploaderRig(() => 3); // the page: 3 of 5 wait for review
+  await rig.choose(1);
+  eq(rig.states(), ['ready']);
+  rig.one('ac-photo-send').fire('click');
+  for (let i = 0; i < 12; i++) await flush();
+  eq(rig.states(), ['queued'], 'sent, not stored yet');
+  await rig.choose(3);
+  assert.strictEqual(byTest(rig.host, 'ac-photo-item').length, 1, '3 + 1 sent = 4 of 5: one free place');
+  assert.ok(/2 photos were left out/.test(rig.one('ac-photo-cap').textContent), rig.one('ac-photo-cap').textContent);
+  rig.up.destroy();
+});
+
+// #1354 N2: a page count that never comes does not keep "Choose" off; after
+// PENDING_WAIT_MS the uploader counts what it sent itself.
+test('the uploader stops waiting for the page’s count after PENDING_WAIT_MS', async () => {
+  const clock = makeClock();
+  const rig = uploaderRig(() => new Promise(() => {}), clock);
+  await rig.choose(2);
+  assert.strictEqual(rig.one('ac-photo-choose').disabled, true);
+  assert.ok(/Checking how many photos/.test(rig.one('ac-photo-status').textContent));
+  eq(rig.states(), []);
+  clock.advance(rig.sp.PENDING_WAIT_MS - 1);
+  for (let i = 0; i < 4; i++) await flush();
+  assert.strictEqual(rig.one('ac-photo-choose').disabled, true, 'not yet');
+  clock.advance(1);
+  for (let i = 0; i < 12; i++) await flush();
+  assert.strictEqual(rig.one('ac-photo-choose').disabled, false);
+  eq(rig.states(), ['ready', 'ready'], 'queued against the uploader’s own count (0 sent)');
+  assert.strictEqual(clock.pending(), 0);
+  rig.up.destroy();
+});
+
+// #1354 N3: "Upload" tapped for the earlier photos while a new choice
+// waits for the count: the new choice is not queued over the upload, and
+// the owner is told so.
+test('a choice that waits while an upload starts is not dropped silently', async () => {
+  let next = () => 0;
+  const rig = uploaderRig(() => next());
+  await rig.choose(1);
+  eq(rig.states(), ['ready']);
+  let answer;
+  next = () => new Promise((r) => { answer = r; });
+  await rig.choose(2);
+  assert.ok(/Checking how many photos/.test(rig.one('ac-photo-status').textContent));
+  assert.strictEqual(rig.one('ac-photo-send').hidden, false, 'the earlier photo can still be sent');
+  rig.one('ac-photo-send').fire('click');
+  answer(0);
+  for (let i = 0; i < 12; i++) await flush();
+  eq(rig.states(), ['queued'], 'the earlier photo was sent');
+  assert.strictEqual(rig.one('ac-photo-cap').hidden, false);
+  assert.strictEqual(rig.one('ac-photo-cap').textContent, rig.sp.notAddedText(2));
+  assert.ok(/The 2 photos you chose were not added/.test(rig.one('ac-photo-cap').textContent));
+  assert.strictEqual(rig.one('ac-photo-choose').disabled, false, '"Choose" is back once the upload ended');
+  assert.strictEqual(rig.sp.notAddedText(1), 'The photo you chose was not added, because an upload started. Choose it again when it ends.');
+  rig.up.destroy();
 });
 
 test('nothing is drawn for a node with no photo, and a destroyed strip sends nothing', async () => {

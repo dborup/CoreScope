@@ -293,6 +293,9 @@
   // (#1304 M3 review F7): the downscaled JPEG is at most a few hundred KB,
   // so two minutes is ample even on a slow mobile link.
   var UPLOAD_TIMEOUT_MS = 120000;
+  // PENDING_WAIT_MS bounds the uploader's wait for the page's count of
+  // photos waiting for review (#1354 N2); then it counts what it sent.
+  var PENDING_WAIT_MS = 15000;
 
   // sendPhoto POSTs blob as a JPEG to /api + path with an XMLHttpRequest,
   // whose upload progress fetch does not give: onProgress(percent or
@@ -336,6 +339,13 @@
   }
 
   function sendLabel(n) { return n === 1 ? 'Upload photo' : 'Upload ' + n + ' photos'; }
+
+  // notAddedText says that a choice of n photos was not added because an
+  // upload started while the count was checked (#1354 N3).
+  function notAddedText(n) {
+    return (n === 1 ? 'The photo you chose was' : 'The ' + n + ' photos you chose were') +
+      ' not added, because an upload started. Choose ' + (n === 1 ? 'it' : 'them') + ' again when it ends.';
+  }
 
   // The states of a chosen photo, in the summary's order, with their words.
   var SUMMARY_STATES = [['preparing', 'being prepared'], ['ready', 'ready to upload'], ['uploading', 'uploading'],
@@ -541,6 +551,7 @@
     var running = false; // a queue is on its way
     var xhr = null;      // the request on its way
     var retryTimer = null;
+    var waitTimer = null; // the cap's wait for the page's count (#1354 N2)
     var alive = true;
     function isAlive() { return alive && wrap.isConnected; }
 
@@ -673,9 +684,23 @@
       if (known && typeof known.then === 'function') {
         choose.disabled = true;
         setStatus(status, { text: 'Checking how many photos already wait for review…', kind: 'info' });
+        // #1354 N2: a read that never answers must not keep "Choose" off;
+        // after PENDING_WAIT_MS the count is unknown (null).
+        known = Promise.race([known, new Promise(function (resolve) {
+          if (waitTimer) clearTimeout(waitTimer);
+          waitTimer = setTimeout(function () { waitTimer = null; resolve(null); }, PENDING_WAIT_MS);
+        })]);
       }
       Promise.resolve(known).then(function (n) {
-        if (mine !== choice || !isAlive() || running) return;
+        if (mine !== choice || !isAlive()) return;
+        if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
+        if (running) {
+          // #1354 N3: "Upload" was tapped for the earlier photos during the
+          // wait; this choice is not queued over them, and the owner is told.
+          capLine.textContent = notAddedText(files.length);
+          capLine.hidden = false;
+          return;
+        }
         choose.disabled = false;
         queueFiles(files, waitingNow(n));
       });
@@ -745,6 +770,7 @@
       destroy: function () {
         alive = false;
         if (retryTimer) clearTimeout(retryTimer);
+        if (waitTimer) clearTimeout(waitTimer);
         if (xhr) xhr.abort();
         dropItems();
       }
@@ -1112,6 +1138,7 @@
   root.MCStationPhotos = {
     MAX_EDGE: MAX_EDGE,
     UPLOAD_TIMEOUT_MS: UPLOAD_TIMEOUT_MS,
+    PENDING_WAIT_MS: PENDING_WAIT_MS,
     OUTPUT_TYPE: OUTPUT_TYPE,
     JPEG_QUALITY: JPEG_QUALITY,
     ACCEPT: ACCEPT,
@@ -1135,6 +1162,7 @@
     sendPhoto: sendPhoto,
     primaryFlags: primaryFlags,
     sendLabel: sendLabel,
+    notAddedText: notAddedText,
     queueSummary: queueSummary,
     photoStatusInfo: photoStatusInfo,
     keepPolling: keepPolling,
