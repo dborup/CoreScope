@@ -792,3 +792,100 @@ func TestAdminPhotos1304M2_ListPerf(t *testing.T) {
 		t.Fatalf("admin photo list took %v (median), want < %v", times[2], budget)
 	}
 }
+
+// Review PR#1350 N1: an owner write the claim queue refuses (full: 503)
+// gives its write-window charge back. With writesPerHourPerAccount 2,
+// three writes against a full queue are each 503, never 429, and once the
+// queue has room both writes of the window still go through. A mutant
+// without the refund in queueOwnerPhotoOp answers 429 on the third.
+func TestOwnerPhotos1304M2_QueueFullRefundsTheWrite(t *testing.T) {
+	e, tok := stationEnv(t, func(c *account.Config) { c.WritesPerHourPerAcct = 2 }, detailsOn(nil))
+	m := &photoMgmtEnv{acc1018Env: e, tok: tok, mine: pk789("1"), theirs: pk789("2")}
+	e.addPlacedNode(m.mine, "Mine", true)
+	e.linkFixture(lnkID(1), accAID, m.mine, account.TierVerified, e.now.Add(-time.Hour))
+	e.station(stationRow("c000000000000001", m.mine))
+	m.store(m2PhotoA, "c000000000000001", m.mine, antennaclaim.PhotoApproved)
+	m.store(m2PhotoC, "c000000000000001", m.mine, antennaclaim.PhotoPending)
+	base := ownerPhotosPath(m.mine)
+	writes := []struct{ method, path, body string }{
+		{"POST", base + "/order", `{"order":["` + m2PhotoA + `"]}`},
+		{"POST", base + "/" + m2PhotoC + "/primary-on-approve", `{"on":true}`},
+		{"DELETE", base + "/" + m2PhotoC, ""},
+	}
+	room := m.srv.claims.limits.MaxQueuedRequests
+	m.srv.claims.limits.MaxQueuedRequests = 0 // every enqueue is ErrQueueFull
+	for i, wr := range writes {
+		w := m.req(wr.method, wr.path, wr.body, withCookie(tok))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("write %d with the queue full: %d %s, want 503 (a refused write is refunded)", i+1, w.Code, w.Body)
+		}
+	}
+	m.srv.claims.limits.MaxQueuedRequests = room
+	for i, wr := range writes[:2] {
+		if w := m.req(wr.method, wr.path, wr.body, withCookie(tok)); w.Code != http.StatusAccepted {
+			t.Fatalf("write %d once the queue has room: %d %s, want the whole window", i+1, w.Code, w.Body)
+		}
+	}
+	if w := m.req(writes[2].method, writes[2].path, "", withCookie(tok)); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("third write in the window: %d, want 429", w.Code)
+	}
+	if n := len(m.claimQueued()); n != 2 {
+		t.Fatalf("%d commands queued, want 2", n)
+	}
+}
+
+// Review PR#1350 N2: the owner list, the admin list and the public
+// /station all name the same primary photo: the node's first approved
+// photo by antennaclaim.PhotoOrderSQL. Approved photos always belong to
+// the node's servable details (approval needs them; replacing, revoking
+// or rejecting the details moves or deletes their photos in the same
+// transaction), so /station's servable filter drops none of them. It
+// holds after a reorder as well. The one documented difference: /station
+// shows no photo, so no cover, while the node stands away from where its
+// details were proven (stale); the owner and admin lists still mark the
+// primary, the photo that becomes the cover again once it is back.
+func TestPhotos1304M2_PrimaryAgreesEverywhere(t *testing.T) {
+	m := newPhotoMgmtEnv(t, nil)
+	primaries := func() (owner, admin, cover string) {
+		t.Helper()
+		var o AccountNodePhotosResponse
+		if w := m.req("GET", ownerPhotosPath(m.mine), "", withCookie(m.tok)); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &o) != nil {
+			t.Fatalf("owner list: %d %s", w.Code, w.Body)
+		}
+		for _, p := range o.Photos {
+			if p.Primary {
+				owner = p.ID
+			}
+		}
+		var a AdminClaimPhotoListResponse
+		if w := m.req("GET", "/api/admin/antenna-claims/photos", "", adminKey); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &a) != nil {
+			t.Fatalf("admin list: %d %s", w.Code, w.Body)
+		}
+		for _, p := range a.Photos {
+			if p.Primary && p.PubKey == m.mine {
+				admin = p.ID
+			}
+		}
+		var s struct {
+			CoverPhotoID string `json:"coverPhotoId"`
+		}
+		if w := m.req("GET", "/api/nodes/"+m.mine+"/station", ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &s) != nil {
+			t.Fatalf("station: %d %s", w.Code, w.Body)
+		}
+		return owner, admin, s.CoverPhotoID
+	}
+	if o, a, c := primaries(); o != m2PhotoB || a != m2PhotoB || c != m2PhotoB {
+		t.Fatalf("primary: owner %s, admin %s, cover %s; want %s everywhere", o, a, c, m2PhotoB)
+	}
+	// The order as the ingestor's photo-order leaves it: A first.
+	m.exec(`UPDATE node_claim_photos SET position = CASE photo_id WHEN ? THEN 0 ELSE 1 END WHERE status = 'approved' AND pubkey = ?`, m2PhotoA, m.mine)
+	if o, a, c := primaries(); o != m2PhotoA || a != m2PhotoA || c != m2PhotoA {
+		t.Fatalf("after a reorder: owner %s, admin %s, cover %s; want %s everywhere", o, a, c, m2PhotoA)
+	}
+	// Stale: /station shows no photo and no cover; the lists keep the primary.
+	m.exec(`UPDATE nodes SET lat = lat + 1 WHERE public_key = ?`, m.mine)
+	m.srv.store.InvalidateNodeCache()
+	if o, a, c := primaries(); o != m2PhotoA || a != m2PhotoA || c != "" {
+		t.Fatalf("stale: owner %s, admin %s, cover %q; want %s, %s and no cover", o, a, c, m2PhotoA, m2PhotoA)
+	}
+}

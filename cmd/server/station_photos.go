@@ -101,8 +101,9 @@ type AdminClaimPhoto struct {
 	ReviewedAt  *int64 `json:"reviewedAt,omitempty"`
 	// #1304 M2: the photo's place in its node's order (meaningful once
 	// approved), whether it is the node's primary photo (the first
-	// approved one, antennaclaim.PhotoOrderSQL), and whether nobody
-	// reviewed its approval (#1304 M4).
+	// approved one, antennaclaim.PhotoOrderSQL: the owner list's primary
+	// and /station's coverPhotoId too, see AccountNodePhoto), and whether
+	// nobody reviewed its approval (#1304 M4).
 	Position     int  `json:"position"`
 	Primary      bool `json:"primary,omitempty"`
 	AutoApproved bool `json:"autoApproved,omitempty"`
