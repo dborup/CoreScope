@@ -1028,8 +1028,9 @@ empty list is a valid, empty answer.
       "advertRouteBackfill": { ... },    // with advertIntervals
       "pending": true,                   // present only when true
       "clockSkew": { "severity": "ok", "skewSec": 0.0, "sampleCount": 0 },   // or null
-      "station": { "stale": false, "height": true, "hardware": true, "power": true,
-                   "batteryWh": false, "solarW": false, "photo": true, "publicContact": true },  // or null
+      "station": { "stale": false, "height": true, "hardware": true, "antenna": true, "power": true,
+                   "powerSolar": false, "powerBattery": true, "batteryWh": false, "solarW": false,
+                   "photo": true, "publicContact": true },  // or null
       "battery": { "mv": 3700, "status": "ok", "at": "ISO" }                   // or null
     }
   ],
@@ -1064,7 +1065,12 @@ empty list is a valid, empty answer.
 - **`station`.** Presence flags of the approved owner station as `/station`
   shows it, never values or contacts. `stale`: the node moved away from where
   the details were proven, so none is shown and every other flag is false.
-  `null` with station details off or without a position.
+  `null` with station details off or without a position. `antenna`: an
+  antenna type is given; `powerSolar` / `powerBattery`: the named power
+  sources include solar / battery, so the completeness meter asks for the
+  panel's watts and the battery's watt-hours only where they apply
+  (#1303 M5). A claim held for review or still pending is not shown, so
+  its flags stay false.
 - **`battery`.** For a node that is also an observer: its newest battery
   sample in `observer_metrics` from the last 7 days (the window of
   `/api/nodes/:pubkey/battery`), with its timestamp `at` and the `/battery`
