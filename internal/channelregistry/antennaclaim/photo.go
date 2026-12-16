@@ -2,8 +2,10 @@ package antennaclaim
 
 // Station photos (#1017 M5): an owner adds up to MaxApprovedPerNode photos
 // of the installation to a claim that sets station details. Photos are
-// never approved automatically, whatever the switches say: only an
-// administrator's decision shows one.
+// not approved automatically, whatever autoApproveProven and
+// autoApproveDetails say: an administrator's decision shows one. The one
+// exception is the operator's own photo switch autoApproveVerified (#1304
+// M4, off by default): see PhotoConfig.
 //
 // Several photos per node (#1304 M1): a node holds up to MaxPendingPerNode
 // photos waiting for review, each reviewed on its own; a new upload adds
@@ -184,6 +186,9 @@ type StationPhoto struct {
 	// Primary (#1304 M1) marks the first photo in the owner's order, the
 	// one coverPhotoId names; absent on the others.
 	Primary bool `json:"primary,omitempty"`
+	// AutoApproved (#1304 M4) marks an approval nobody reviewed. Never
+	// serialised: the server only uses it for the image's cache lifetime.
+	AutoApproved bool `json:"-"`
 }
 
 // PhotoLiveSQL is true for a claim whose photos may exist: one that sets
@@ -287,6 +292,25 @@ type PhotoConfig struct {
 	MaxMegapixels       int   `json:"maxMegapixels,omitempty"`
 	UploadsPerHourPerIP int   `json:"uploadsPerHourPerIP,omitempty"`
 	UploadWindowDays    int   `json:"uploadWindowDays,omitempty"`
+	// AutoApproveVerified (#1304 M4) approves, without an administrator, an
+	// upload by a verified owner through the account route, unless the
+	// node or a companion of the account is blacklisted, the link is on
+	// probation or has an open objection, or maxApprovedPerNode photos
+	// of the node were auto-approved in the last PhotoAutoApproveWindow
+	// (cmd/ingestor). Off by default; read by its exact spelling only
+	// (ApplyPhotoGate). Every cap still applies first.
+	AutoApproveVerified bool `json:"autoApproveVerified,omitempty"`
+}
+
+// PhotoAutoApproveWindow is the window of the per-node auto-approve cap
+// (#1304 Q9): at most maxApprovedPerNode auto-approvals per node in it.
+const PhotoAutoApproveWindow = 24 * time.Hour
+
+// PhotoAutoApproveRequested reports whether the operator switched
+// autoApproveVerified on. It takes effect only while photos are on
+// (PhotosRequested). Safe on a nil *Config.
+func (c *Config) PhotoAutoApproveRequested() bool {
+	return c != nil && c.Photos != nil && c.Photos.AutoApproveVerified
 }
 
 // PhotoLimits are the resolved photo limits.
@@ -337,21 +361,25 @@ func (c *Config) PhotosRequested() bool {
 	return c.Photos == nil || c.Photos.Enabled == nil || *c.Photos.Enabled
 }
 
-// ApplyPhotoGate sets antennaClaims.photos.enabled from get, which returns
-// the JSON boolean at a path of canonical, exact-case keys or nil when it is
-// missing (configkey.Doc.Bool). The gate is on by default, so only a
-// canonical false turns it off; `Enabled: false` is ignored like the other
-// gates' case variants (#884).
+// ApplyPhotoGate sets antennaClaims.photos.enabled and (#1304 M4)
+// autoApproveVerified from get, which returns the JSON boolean at a path of
+// canonical, exact-case keys or nil when it is missing (configkey.Doc.Bool).
+// The photo gate is on by default, so only a canonical false turns it off;
+// the auto-approve switch is off by default, so only a canonical true turns
+// it on. `Enabled: false` or `AutoApproveVerified: true` are ignored like
+// the other gates' case variants (#884).
 func (c *Config) ApplyPhotoGate(get func(path ...string) *bool) {
 	if c == nil {
 		return
 	}
 	b := get("antennaClaims", "photos", "enabled")
+	auto := get("antennaClaims", "photos", "autoApproveVerified")
 	if c.Photos == nil {
-		if b == nil {
+		if b == nil && (auto == nil || !*auto) {
 			return
 		}
 		c.Photos = &PhotoConfig{}
 	}
 	c.Photos.Enabled = b
+	c.Photos.AutoApproveVerified = auto != nil && *auto
 }
