@@ -19,10 +19,11 @@
  *      the in-page time of the table for all kommuner x 13 months and of a
  *      pick, printed for the PR;
  *   2. 375x560 touch light and dark, cold start on Home with real taps
- *      (More → Analytics → Growth → the selector): the selector and the
- *      Show-the-charts button at least 44 px, the table scrolls sideways in
- *      its own box while the page does not, the area names stay in view;
- *      axe;
+ *      (More → Analytics → Growth → the selector): the picked row scrolled
+ *      into view clear of both bars (#1379 N3), a deep link not scrolled;
+ *      the selector and the Show-the-charts button at least 44 px, gone at
+ *      once when used (#1379 F1); the table scrolls sideways in its own box
+ *      while the page does not, the area names stay in view; axe;
  *   3. deep links: areas=area:0851&range=1y from a cold start and after a
  *      reload; a crafted value dropped; an unknown kommune keeps its level;
  *      another tab clears the key.
@@ -131,6 +132,17 @@ async function step(name, fn) {
   const params = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
   const rowCodes = (page) => page.$$eval('.growth-an-area-row', (rs) => rs.map((r) => r.getAttribute('data-code')));
   const selected = (page) => page.$$eval('.growth-an-area-row--sel', (rs) => rs.map((r) => r.getAttribute('data-code')));
+  // The picked row: how deep it sits in the table, and whether it is on
+  // screen clear of the sticky top bar and the phone's bottom nav.
+  const selRow = (page) => page.evaluate(() => {
+    const tr = document.querySelector('.growth-an-area-row--sel');
+    const b = tr.getBoundingClientRect();
+    const nav = document.querySelector('[data-bottom-nav]');
+    const navTop = nav && nav.getBoundingClientRect().height ? nav.getBoundingClientRect().top : window.innerHeight;
+    const top = document.querySelector('.top-nav');
+    const topBottom = top ? Math.max(0, top.getBoundingClientRect().bottom) : 0;
+    return { deep: tr.offsetTop - tr.closest('table').rows[0].offsetTop, top: b.top, bottom: b.bottom, navTop, topBottom, vh: window.innerHeight };
+  });
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -197,7 +209,10 @@ async function step(name, fn) {
       // "Show the charts for Aalborg": the one scope request; the scope row names it.
       assert.strictEqual(await page.textContent('.growth-an-area-scope'), 'Show the charts for Aalborg');
       await page.click('.growth-an-area-scope');
+      // A used button goes at once, while the charts load (#1379 review F1).
+      assert.ok(await page.isHidden('.growth-an-area-scope'), 'the used button stays up while the charts load');
       await page.waitForFunction(() => document.querySelector('.growth-an-scope-text').textContent === 'Scope: Aalborg (kommune)');
+      await page.waitForFunction(() => !document.querySelector('.growth-an').hasAttribute('aria-busy'));
       assert.deepStrictEqual([charts.length, areas.length], [2, 1]);
       assert.ok(/scope=area%3A0851$/.test(charts[1]), charts[1]);
       assert.strictEqual((await params(page)).scope, 'area:0851');
@@ -277,6 +292,13 @@ async function step(name, fn) {
       await tap('.growth-an-area-select');
       await page.selectOption('.growth-an-area-select', 'area:0851');
       await page.waitForSelector('.growth-an-area-scope:not([hidden])');
+      // The pick scrolls the highlighted row into view, clear of the top bar
+      // and the bottom nav (#1379 review N3); the row sits deeper in the
+      // table than a screen, so it was off screen before.
+      const row = await selRow(page);
+      assert.ok(row.deep > row.vh, 'the row is not below the fold, so this proves nothing: ' + JSON.stringify(row));
+      assert.ok(row.top >= row.topBottom && row.bottom <= row.navTop, 'the picked row is not in view: ' + JSON.stringify(row));
+      console.log('    picked row on screen: ' + JSON.stringify(row));
       const sizes = await page.$$eval('.growth-an-area-select, .growth-an-area-scope', (els) => els.map((e) => {
         const b = e.getBoundingClientRect(); return [e.className, Math.round(b.height), Math.round(b.width)];
       }));
@@ -294,6 +316,7 @@ async function step(name, fn) {
       assert.ok(stick[0] >= 0 && stick[0] <= 2 && stick[1] > 40, 'names scrolled away: ' + stick);
       await page.$eval('.growth-an-area-scope', (b) => b.scrollIntoView({ block: 'center' }));
       await tap('.growth-an-area-scope');
+      assert.ok(await page.isHidden('.growth-an-area-scope'), 'the tapped button stays up while the charts load');
       await page.waitForFunction(() => document.querySelector('.growth-an-scope-text').textContent === 'Scope: Aalborg (kommune)');
       assert.deepStrictEqual([charts.length, areas.length], [2, 1]);
       await shot(page, 'area-phone-' + theme);
@@ -302,6 +325,27 @@ async function step(name, fn) {
       await ctx.close();
     });
   }
+
+  // A deep link on a phone highlights the row but leaves the page at the
+  // top: only a pick scrolls (#1379 review N3).
+  await step('375x560 touch: an area deep link does not scroll the page to its row; a pick of the last row does', async () => {
+    const { ctx, page, errors } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true });
+    await page.goto(BASE + '/#/analytics?tab=growth&areas=area:0851', { waitUntil: 'domcontentloaded' });
+    await named(page);
+    assert.deepStrictEqual(await selected(page), ['0851']);
+    const row = await selRow(page);
+    assert.ok(row.deep > row.vh, 'the row is not below the fold, so this proves nothing: ' + JSON.stringify(row));
+    assert.ok(row.top > row.vh, 'a deep link scrolled to the row: ' + JSON.stringify(row));
+    // The last row (scrollIntoView left the last rows under the bottom nav,
+    // while a row mid-table was fine).
+    const last = await page.$eval('.growth-an-area-row:last-child', (r) => r.getAttribute('data-code'));
+    await page.selectOption('.growth-an-area-select', 'area:' + last);
+    assert.deepStrictEqual(await selected(page), [last]);
+    const end = await selRow(page);
+    assert.ok(end.top >= end.topBottom && end.bottom <= end.navTop, 'the picked last row is not in view: ' + JSON.stringify(end));
+    assert.deepStrictEqual(errors, []);
+    await ctx.close();
+  });
 
   // ── 3. deep links ──
   await step('deep links: an area restored cold and after reload; crafted and unknown values fall back; another tab clears it', async () => {

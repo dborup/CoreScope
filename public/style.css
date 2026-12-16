@@ -9292,6 +9292,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-area-zero { color: var(--text-muted); }
 .growth-an-area-table .growth-an-area-total { font-weight: 700; }
 .growth-an-area-row--sel, .growth-an-area-row--sel th.growth-an-area-name { background: var(--selected-bg); }
+/* #1379 review N3: how far a picked row is scrolled in clear of the top bar and the phone's bottom nav (read by revealArea in analytics-growth.js). */
+.growth-an-area-table th.growth-an-area-name { scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
 .growth-an-area-credit { font-size: 12px; color: var(--text-muted); }
 .growth-an-area-credit:empty { display: none; }
 /* /#1038 M3 growth areas */

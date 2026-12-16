@@ -567,7 +567,7 @@
     var mine = ++mountGen;
     var live = function () { return mine === mountGen && el.isConnected !== false && (!current || current()); };
     var st = { view: parseView(hashParams(getHash)), data: null, gen: 0, ui: null, rafPending: false,
-      areas: null, areasGen: 0, namesGen: 0, areaKey: '', area: null, selectKey: '' };
+      areas: null, areasGen: 0, namesGen: 0, areaKey: '', area: null, areaScope: '', selectKey: '' };
 
     function writeUrl() {
       if (!urlState || !live()) return;
@@ -683,6 +683,7 @@
       st.view.areas = ui.areaSelect.value;
       writeUrl();
       drawAreas();
+      revealArea();
     });
     actl.appendChild(ui.areaSelect);
     ui.areaScope = h('button', 'growth-an-btn growth-an-area-scope');
@@ -745,13 +746,22 @@
       ui.foreign.classList.toggle('active', v.foreign);
       ui.scopeText.textContent = 'Scope: ' + scopeLabel(v.scope, names.label);
       ui.scopeRow.hidden = v.scope === 'all';
+      syncAreaScope();
+    }
+
+    // syncAreaScope: "Show the charts for X" only while the charts show
+    // something else. It follows the scope at once (in load(), before the
+    // answer), so a used button never stays up while the charts load.
+    function syncAreaScope() {
+      ui.areaScope.hidden = !st.areaScope || st.areaScope === st.view.scope;
     }
 
     function chartWidth(box) {
       var w = Math.round(num(box.clientWidth));
       return w > 0 ? Math.max(260, w) : 960;
     }
-    function chartHeight() { return (deps.narrow != null ? deps.narrow : media(NARROW_QUERY)) ? 200 : 240; }
+    function narrow() { return deps.narrow != null ? deps.narrow : media(NARROW_QUERY); }
+    function chartHeight() { return narrow() ? 200 : 240; }
 
     function drawDays() {
       var m = dailyModel(st.data, st.view);
@@ -936,7 +946,8 @@
       ui.areaSel = tr;
       ui.areaSentence.textContent = areaSentence(m);
       var scope = m.selected ? m.level + ':' + m.selected : '';
-      ui.areaScope.hidden = !scope || scope === st.view.scope;
+      st.areaScope = scope;
+      syncAreaScope();
       if (scope) {
         var row = ui.areaRows[m.selected];
         ui.areaScope.textContent = 'Show the charts for ' + (row ? row.firstChild.textContent : m.selected);
@@ -961,7 +972,8 @@
       if (m.state !== 'ok') {
         ui.areaWrap.textContent = ''; ui.areaSentence.textContent = ''; ui.areaNote.textContent = '';
         ui.areaHistory.textContent = 'This server has no Danish areas (DAGI is off), so there is no per-area table.';
-        ui.areaScope.hidden = true;
+        st.areaScope = '';
+        syncAreaScope();
         st.areaKey = '';
         st.area = null;
         return;
@@ -986,6 +998,28 @@
         ui.areaSelect.value = st.view.areas;
       }
       areaSelection(m);
+    }
+
+    // revealArea: on a phone the picked area's row can be far below the
+    // fold (99 kommuner); a pick scrolls the page just far enough to show it
+    // clear of the top bar and the bottom nav (the name cell's scroll
+    // margins in style.css). Measured, not scrollIntoView: Chromium kept
+    // the margin for a row mid-table but not near the table's end (it sits
+    // in its own sideways scroll box), so the last rows landed under the
+    // bottom nav. Only a pick: a load or a deep link leaves the page.
+    function revealArea() {
+      var tr = ui.areaSel;
+      if (!tr || !narrow() || typeof win.scrollBy !== 'function') return;
+      var cell = tr.firstChild || tr;
+      if (typeof cell.getBoundingClientRect !== 'function') return;
+      var r = cell.getBoundingClientRect();
+      var cs = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(cell) : null;
+      var top = cs ? num(parseFloat(cs.scrollMarginTop)) : 0;
+      var bottom = cs ? num(parseFloat(cs.scrollMarginBottom)) : 0;
+      var vh = num(win.innerHeight);
+      if (!vh) return;
+      var dy = r.top < top ? r.top - top : r.bottom > vh - bottom ? r.bottom - (vh - bottom) : 0;
+      if (dy) win.scrollBy(0, Math.round(dy));
     }
 
     function draw() {

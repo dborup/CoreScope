@@ -83,7 +83,8 @@ const aarhusLat1038, aarhusLon1038 = 56.157, 10.211  // 0751 Aarhus, region 1082
 // Every region and kommune of the DAGI asset is listed in code order, each
 // with its months that have a first-heard node of the role (oldest first);
 // a node with no area (no position, abroad) is in unplaced; hidden
-// identities, other roles and months older than the cap are in no count.
+// identities, other roles, months older than the cap and months after
+// now's (a clock ahead, #1379 review N1) are in no count.
 func TestGrowthAreasShape1038(t *testing.T) {
 	g := newGrowthAreas1038(t, &Config{NodeBlacklist: []string{"AA05"}, HiddenNamePrefixes: []string{"zz"}})
 	g.node("nodes", "aa01", "R1", "repeater", aalborgLat1038, aalborgLon1038, "2026-09-03T10:00:00Z", false)
@@ -98,6 +99,8 @@ func TestGrowthAreasShape1038(t *testing.T) {
 	g.node("nodes", "aa08", "NoPos", "repeater", 0, 0, "2026-12-02T08:00:00Z", false)
 	g.node("nodes", "aa09", "Hamburg", "repeater", 53.551, 9.994, "2026-12-01T00:00:00Z", true)
 	g.node("nodes", "aa10", "Ancient", "repeater", aalborgLat1038, aalborgLon1038, "2016-01-01T00:00:00Z", false)
+	g.node("nodes", "aa11", "Future", "repeater", aalborgLat1038, aalborgLon1038, "2027-01-02T08:00:00Z", false)
+	g.node("nodes", "aa12", "FutureNoPos", "repeater", 0, 0, "2027-01-02T08:00:00Z", false)
 
 	resp := g.areasOK("")
 	if resp.Role != "repeater" || !resp.Available {
@@ -144,6 +147,11 @@ func TestGrowthAreasMatchScopedFirstHeard1038(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		p := pos[i%len(pos)]
 		g.node("nodes", fmt.Sprintf("cc%02d", i), fmt.Sprintf("N%d", i), "repeater", p[0], p[1], fmt.Sprintf("2026-%02d-10T00:00:00Z", 3+i%10), false)
+	}
+	// First heard after now (a clock ahead): the scoped series drops the
+	// month, so the areas must too (#1379 review N1).
+	for i, p := range pos {
+		g.node("nodes", fmt.Sprintf("dd%02d", i), fmt.Sprintf("Future%d", i), "repeater", p[0], p[1], "2027-02-10T00:00:00Z", false)
 	}
 	resp := g.areasOK("?role=repeater")
 	check := func(kind string, areas []GrowthArea) {

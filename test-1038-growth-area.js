@@ -247,8 +247,14 @@ function harness(o) {
       return p + (s ? '?' + s : '');
     } },
     raf: (fn) => { fn(); return 1; },
+    narrow: o.narrow,
   };
-  h.fetch = (p, opts) => { h.requests.push([p, opts]); return p.indexOf('/growth/areas') >= 0 ? h.areas(p) : Promise.resolve(h.growth); };
+  // h.hold: a promise the chart answers wait for (a slow growth request).
+  h.fetch = (p, opts) => {
+    h.requests.push([p, opts]);
+    if (p.indexOf('/growth/areas') >= 0) return h.areas(p);
+    return h.hold ? h.hold.then(() => h.growth) : Promise.resolve(h.growth);
+  };
   h.run = () => G.render(el, h.fetch, () => true, h.deps).then(flush).then(flush);
   h.find = (cls) => el.find(cls);
   h.one = (cls) => el.find(cls)[0];
@@ -324,6 +330,75 @@ test('render: "Show charts" for the picked area is the one scope request', async
   assert.ok(/Aalborg \(kommune\)/.test(h.one('growth-an-scope-text').textContent), 'the scope row names the area');
   h.pick('region');
   eq(btn.hidden, true, 'no area picked');
+});
+
+test('render: a used "Show charts" goes at once, before the charts answer (#1379 review F1)', async () => {
+  const h = harness({ hash: '#/analytics?tab=growth&areas=area:0851' });
+  await h.run();
+  const btn = h.one('growth-an-area-scope');
+  eq(btn.hidden, false);
+  let answer;
+  h.hold = new Promise((r) => { answer = r; });
+  btn.click();
+  await flush(); await flush();
+  eq(h.one('growth-an').getAttribute('aria-busy'), 'true', 'the charts already answered');
+  eq(btn.hidden, true, 'the used button stays up while the charts load');
+  answer();
+  await flush(); await flush();
+  eq(btn.hidden, true);
+  // Back to the whole network: the button is offered again for the picked area.
+  h.one('growth-an-scope-clear').click();
+  eq(btn.hidden, false, 'the button did not come back with the scope cleared');
+  await flush(); await flush();
+  eq(btn.hidden, false);
+});
+
+test('render: on a phone a pick scrolls the picked row clear of the bars; a load, a deep link, a level or a wide screen does not (#1379 review N3)', async () => {
+  // A 560 px window, a 64 px top bar and a 70 px bottom nav (the name
+  // cell's scroll margins); row i of the table at 300 + 30 i px.
+  const rowAt = (cell) => { const tr = cell.parentNode; const i = tr.parentNode.children.indexOf(tr); return { top: 300 + 30 * i, bottom: 330 + 30 * i }; };
+  const phone = (h) => {
+    h.scrolls = [];
+    h.win.innerHeight = 560;
+    h.win.scrollBy = (x, y) => h.scrolls.push([x, y]);
+    h.win.getComputedStyle = () => ({ scrollMarginTop: '64px', scrollMarginBottom: '70px' });
+    return h;
+  };
+  El.prototype.getBoundingClientRect = function () { return rowAt(this); };
+  try {
+    const deep = phone(harness({ hash: '#/analytics?tab=growth&areas=area:0411', narrow: true }));
+    await deep.run();
+    eq(deep.selectedCodes(), ['0411']);
+    eq(deep.scrolls, [], 'a deep link scrolled');
+    deep.pick('area:0460'); // not in the table: nothing picked, nothing scrolled
+    eq(deep.scrolls, []);
+    deep.pick('area:0851'); // row 0 at 300-330: already clear of both bars
+    eq(deep.scrolls, [], 'a row in view scrolled');
+    deep.pick('area:0411'); // row 4 at 420-450: clear of the 490 px line
+    eq(deep.scrolls, []);
+    deep.pick('region'); // a level: nothing picked
+    eq(deep.scrolls, []);
+    deep.pick('region:1083'); // row 4 of the regions: clear too
+    eq(deep.scrolls, []);
+    const low = phone(harness({ narrow: true, areas: () => Promise.resolve(areasResp({ regions: ['1081', '1082', '1083', '1084', '1085', '1086', '1087'].map((c) => area(c)) })) }));
+    await low.run();
+    const order = low.codes();
+    eq(order.length, 7);
+    low.pick('region:' + order[6]); // row 6 at 480-510: 20 px under the 490 px line
+    eq(low.scrolls, [[0, 20]], 'the last row is left under the bottom nav');
+    El.prototype.getBoundingClientRect = function () { const r = rowAt(this); return { top: r.top - 280, bottom: r.bottom - 280 }; };
+    low.pick('region:' + order[0]); // row 0 at 20-50: under the 64 px top bar
+    eq(low.scrolls, [[0, 20], [0, -44]], 'a row under the top bar');
+    const wide = phone(harness({ narrow: false }));
+    await wide.run();
+    wide.pick('region:1084');
+    eq(wide.selectedCodes(), ['1084']);
+    eq(wide.scrolls, [], 'a wide screen scrolled');
+    const css = /\.growth-an-area-table th\.growth-an-area-name \{ scroll-margin: 64px 0 calc\(12px \+ var\(--bottom-nav-reserve, 0px\)\); \}/;
+    assert.ok(css.test(CSS), 'the name cell has no scroll margins for the bars');
+  } finally {
+    delete El.prototype.getBoundingClientRect;
+  }
 });
 
 test('render: an area deep link is restored; a crafted one and an unknown code fall back and leave the URL', async () => {
