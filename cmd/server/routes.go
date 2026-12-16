@@ -494,6 +494,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage)))).Methods("GET")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove)))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject)))).Methods("POST")
+	// #1304 M2: approve every pending photo of one node.
+	r.Handle("/api/admin/antenna-claims/nodes/{pubkey}/photos/approve", s.requireAPIKey(http.HandlerFunc(s.handleAdminNodePhotosApprove))).Methods("POST")
 	// capability(): {id} is the claim's request id, the capability of
 	// /api/antenna-claims/requests/{requestId} and its /photo upload (#1297).
 	r.Handle("/api/admin/antenna-claims/{id}/approve", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove)))).Methods("POST")
@@ -645,6 +647,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
 	// #1145: a verified owner's station photo, with no upload window.
 	r.HandleFunc("/api/account/nodes/{pubkey}/photo", s.handleAccountStationPhoto).Methods("POST")
+	// #1304 M2: a verified owner manages the node's photos.
+	r.HandleFunc("/api/account/nodes/{pubkey}/photos", s.handleAccountPhotos).Methods("GET")
+	r.HandleFunc("/api/account/nodes/{pubkey}/photos/order", s.handleAccountPhotoOrder).Methods("POST")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{file}", capability(http.HandlerFunc(s.handleAccountPhotoImage))).Methods("GET")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}/primary-on-approve", capability(http.HandlerFunc(s.handleAccountPhotoPrimaryOnApprove))).Methods("POST")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}", capability(http.HandlerFunc(s.handleAccountPhotoRemove))).Methods("DELETE")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
@@ -1146,6 +1154,18 @@ func (s *Server) handleConfigTheme(w http.ResponseWriter, r *http.Request) {
 		"siteName": "CoreScope",
 		"tagline":  "Real-time MeshCore LoRa mesh network analyzer",
 	}, s.cfg.Branding, theme.Branding)
+	// logoUrlDark is served only as a non-blank string, trimmed; a number,
+	// an object or blanks would only reach the browser to be refused there.
+	// A string logoUrl is trimmed the same way (other values pass as before).
+	logos := brandingLogosFrom(func(k string) any { return branding[k] })
+	if _, isStr := branding["logoUrl"].(string); isStr {
+		branding["logoUrl"] = logos.LogoURL
+	}
+	if dark := logos.LogoURLDark; dark != "" {
+		branding["logoUrlDark"] = dark
+	} else {
+		delete(branding, "logoUrlDark")
+	}
 
 	themeColors := mergeMap(themeLightDefaults, s.cfg.Theme, theme.Theme)
 	themeDark := mergeMap(themeDarkDefaults, s.cfg.ThemeDark, theme.ThemeDark)
@@ -4789,6 +4809,13 @@ func normaliseTypeColorsLegacyKeys(m map[string]interface{}) map[string]interfac
 		delete(out, "REQUEST")
 	}
 	return out
+}
+
+// brandingLogosFrom reads the logo keys of a branding config through get
+// (the raw value of one key, nil when unset); a value that is not a string,
+// or only blanks, reads as unset.
+func brandingLogosFrom(get func(string) any) BrandingLogos {
+	return BrandingLogos{LogoURL: ogString(get("logoUrl")), LogoURLDark: ogString(get("logoUrlDark"))}
 }
 
 func mergeMap(base map[string]interface{}, overlays ...map[string]interface{}) map[string]interface{} {

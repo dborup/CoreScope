@@ -495,6 +495,47 @@ function pageEnv(opts) {
     assert.strictEqual(env.hash(), '#/analytics?tab=scopes');
   });
 
+  // #1038 M2 (review #1351 F1): Growth shares range= with RF Health and
+  // scope= with Scopes. A click on the tab already shown is no tab switch,
+  // so its own keys stay, the shared one included; a real switch still
+  // drops them. Growth's renderer is stubbed: these pin analytics.js only.
+  const growthEnv = () => {
+    const env = pageEnv();
+    env.ctx.window.AnalyticsGrowth = env.ctx.AnalyticsGrowth = { render: async () => {} };
+    return env;
+  };
+
+  await test('re-clicking RF Health keeps its range=, a key Growth shares (#1351 F1)', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics?tab=rf-health&range=7d&observer=X');
+    await env.clickTab('rf-health');
+    assert.deepStrictEqual(env.params(), { tab: 'rf-health', range: '7d', observer: 'X' });
+  });
+
+  await test('re-clicking Growth keeps role=, range=, scope= and foreign= (#1351 F1)', async () => {
+    const env = growthEnv();
+    await env.mount('#/analytics?tab=growth&role=repeater,room&range=1y&scope=area:0101&foreign=1');
+    await env.clickTab('growth');
+    assert.deepStrictEqual(env.params(), { tab: 'growth', role: 'repeater,room', range: '1y', scope: 'area:0101', foreign: '1' });
+  });
+
+  await test('a time-window change on Growth keeps its keys, the shared range= included', async () => {
+    const env = growthEnv();
+    await env.mount('#/analytics?tab=growth&role=repeater&range=30d&scope=area:0101');
+    const tw = env.ctx.document.getElementById('analyticsTimeWindow');
+    tw.value = '7d';
+    tw.dispatch('change', {});
+    await flush();
+    assert.deepStrictEqual(env.params(), { tab: 'growth', window: '7d', role: 'repeater', range: '30d', scope: 'area:0101' });
+  });
+
+  await test('switching from Growth to RF Health drops every Growth key, the shared range= included', async () => {
+    const env = growthEnv();
+    await env.mount('#/analytics?tab=growth&role=repeater,room&range=30d&scope=area:0101&foreign=1&window=24h');
+    await env.clickTab('rf-health');
+    assert.strictEqual(env.hash(), '#/analytics?tab=rf-health&window=24h');
+  });
+
   // #208 item 7: Hash Issues' section= is a one-shot scroll anchor and is
   // dropped when leaving the tab. bytes= is its remembered byte size: it has
   // no stored fallback, and #1914 pins that a tab round-trip keeps it.

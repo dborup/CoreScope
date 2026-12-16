@@ -72,6 +72,9 @@ type ogMeta struct {
 	// chars of the SHA-256 of the file's bytes, computed once at startup.
 	// Empty when imagePath could not be read.
 	imageVer string
+	// brandLogo: the branding config names a logo of its own (logoUrl or
+	// logoUrlDark), so index.html is stamped with data-brand-logo.
+	brandLogo bool
 }
 
 func ogString(v any) string {
@@ -395,5 +398,17 @@ func ogMetaFromConfig(cfg *Config, publicDir, themeDir string) *ogMeta {
 		// Quiet: the ws limiter parses the same list and already warns.
 		trusted = parseCIDRListQuiet(cfg.WSTrustedProxies())
 	}
-	return newOGMeta(pick, publicDir, trusted)
+	o := newOGMeta(pick, publicDir, trusted)
+	// The logo keys are read as /api/config/theme merges them (mergeMap):
+	// a theme.json key wins even when it is null.
+	o.brandLogo = brandingLogosFrom(func(key string) any {
+		if v, ok := theme.Branding[key]; ok {
+			return v
+		}
+		if cfg == nil {
+			return nil
+		}
+		return cfg.Branding[key]
+	}).Set()
+	return o
 }

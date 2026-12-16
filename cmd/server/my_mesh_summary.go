@@ -58,6 +58,11 @@ type MyMeshNodeSummary struct {
 	Name        *string `json:"name"`
 	Role        *string `json:"role"`
 	HasPosition bool    `json:"hasPosition"`
+	// Lat and Lon are the node row's position, set only with HasPosition
+	// (#1303 M4: the map panel and "Who hears me" distances need no other
+	// request). The same values GET /api/nodes/{pubkey} shows.
+	Lat *float64 `json:"lat,omitempty"`
+	Lon *float64 `json:"lon,omitempty"`
 	// Stats is GetNodeHealth's stats (lastHeard, lastAdvert and its source,
 	// avgSnr over visible direct observers, avgHops): what
 	// MyMeshActivity.statusEvidence, snr and hops read.
@@ -143,6 +148,9 @@ type MyMeshClockSkew struct {
 
 // MyMeshStation is the completeness input of the owner station (#1303 M5):
 // presence flags of what /station shows, never a value and never a contact.
+// PowerSolar and PowerBattery say which power sources the station names, so
+// the meter asks for solar watts and battery watt-hours only where they
+// apply (#1306 decision 5; public/station-completeness.js).
 // Stale: the node moved away from where the details were proven, so none of
 // them is shown. Null when station details are off or the node has no
 // position.
@@ -150,7 +158,10 @@ type MyMeshStation struct {
 	Stale         bool `json:"stale"`
 	Height        bool `json:"height"`
 	Hardware      bool `json:"hardware"`
+	Antenna       bool `json:"antenna"`
 	Power         bool `json:"power"`
+	PowerSolar    bool `json:"powerSolar"`
+	PowerBattery  bool `json:"powerBattery"`
 	BatteryWh     bool `json:"batteryWh"`
 	SolarW        bool `json:"solarW"`
 	Photo         bool `json:"photo"`
@@ -537,6 +548,10 @@ func (s *Server) myMeshSummary(ctx context.Context, keys []string, now time.Time
 			e.Name, e.Role = &unknownName, &unknownRole
 		}
 		e.HasPosition = row.lat != nil && row.lon != nil && isValidNodePosition(*row.lat, *row.lon)
+		if e.HasPosition {
+			lat, lon := *row.lat, *row.lon
+			e.Lat, e.Lon = &lat, &lon
+		}
 		direct, relay := visibleHeardBy(c.direct, c.relay, hiddenObs)
 		stats := statsOverVisible(c.stats, len(c.direct), direct)
 		e.Stats, e.Activity24h = &stats, &c.activity
@@ -665,7 +680,12 @@ func (s *Server) myMeshStation(ctx context.Context, pk string, pt dhm.LatLon) *M
 	if ok {
 		d := st.details
 		out.Hardware = d.Hardware != ""
+		out.Antenna = d.AntennaType != ""
 		out.Power = len(d.Power) > 0
+		for _, p := range d.Power {
+			out.PowerSolar = out.PowerSolar || p == "solar"
+			out.PowerBattery = out.PowerBattery || p == "battery"
+		}
 		out.BatteryWh = d.BatteryWh != nil
 		out.SolarW = d.SolarW != nil
 		out.PublicContact = strings.TrimSpace(d.ContactPublic) != ""
@@ -702,6 +722,8 @@ func myMeshSummarySchemas() map[string]*openAPISchema {
 				"name":                nstr(""),
 				"role":                nstr(""),
 				"hasPosition":         boolean("The node row has a valid position."),
+				"lat":                 {Type: "number", Description: "The node's latitude; present only when hasPosition is true (#1303 M4)."},
+				"lon":                 {Type: "number", Description: "The node's longitude; present only when hasPosition is true (#1303 M4)."},
 				"stats":               {Type: "object", Description: "The stats of GET /api/nodes/{pubkey}/health (lastHeard, lastAdvert, lastAdvertSource, avgSnr over the visible direct observers, avgHops, counts)."},
 				"activity24h":         {Type: "object", Description: "The activity24h of GET /api/nodes/{pubkey}/health, built by the same code."},
 				"days7":               openAPIRef("MyMeshDays7"),
@@ -746,7 +768,9 @@ func myMeshSummarySchemas() map[string]*openAPISchema {
 			Nullable:    true,
 			Description: "Presence flags of the approved owner station as /station shows it, never values or contacts; null with station details off or without a position. stale: the node moved away from where the details were proven, so none is shown.",
 			Properties: map[string]*openAPISchema{
-				"stale": boolean(""), "height": boolean("An approved owner antenna height."), "hardware": boolean(""), "power": boolean(""),
+				"stale": boolean(""), "height": boolean("An approved owner antenna height."), "hardware": boolean(""),
+				"antenna": boolean("An antenna type is given (#1303 M5)."), "power": boolean("At least one power source is named."),
+				"powerSolar": boolean("The power sources include solar (#1303 M5)."), "powerBattery": boolean("The power sources include battery (#1303 M5)."),
 				"batteryWh": boolean(""), "solarW": boolean(""), "photo": boolean("An approved photo is shown."), "publicContact": boolean(""),
 			},
 		},

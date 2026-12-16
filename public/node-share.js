@@ -69,7 +69,14 @@
     return url(global.location, n && n.public_key, n && n.role, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
   }
 
-  global.NodeShare = { offered: offered, carded: carded, viewerOn: viewerOn, url: url, copyURL: copyURL };
+  /** shortURL: the #772 short link, an 8-character key prefix the server
+   *  resolves when it is unambiguous (the node page's "Copy short URL" and,
+   *  #1303 M4, the My Mesh card's). */
+  function shortURL(loc, pk) {
+    return String((loc && loc.origin) || '') + '/#/nodes/' + String(pk == null ? '' : pk).slice(0, 8);
+  }
+
+  global.NodeShare = { offered: offered, carded: carded, viewerOn: viewerOn, url: url, copyURL: copyURL, shortURL: shortURL };
 
   var FULL_HASH = /^[0-9a-fA-F]{16}$/;
 

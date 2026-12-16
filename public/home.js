@@ -6,6 +6,12 @@
   let miniMap = null;
   let searchAbort = null; // AbortController for document-level listeners
   let _themeRefreshHandler = null;
+  let _brandHandler = null;
+  // Logo URLs that failed to load (404, not an image). Home keeps the
+  // CoreScope SVG for them instead of retrying on every theme toggle or
+  // refresh; an entry is dropped once the branding no longer names it, so
+  // a changed config tries again. At most the two configured URLs.
+  const failedLogos = new Set();
   // #1248: the config-driven markup on screen, so a theme-refresh replaces
   // only what changed (refreshHome).
   let shownChecklist = '';
@@ -102,6 +108,11 @@
     }
     _themeRefreshHandler = function() { refreshHome(container); };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
+    // theme-changed comes straight from the customizer pipeline, which runs
+    // on every data-theme change: the hero logo switches with the toggle in
+    // the same frame (theme-refresh comes 300 ms later).
+    _brandHandler = function() { syncHeroBrand(container.querySelector('.home-hero')); };
+    window.addEventListener('theme-changed', _brandHandler);
   }
 
   function showChooser(container) {
@@ -155,6 +166,7 @@
       setText(hero.querySelector(':scope > h1'), heroTitle(homeCfg));
       setText(hero.querySelector(':scope > p'), heroSubtitle(homeCfg));
     }
+    syncHeroBrand(hero);
     const list = container.querySelector('.home-checklist');
     const listHtml = checklistSection(homeCfg);
     if (list && listHtml !== shownChecklist) {
@@ -162,6 +174,9 @@
       shownChecklist = listHtml;
       wireChecklist(container);
     }
+    // #1303 M6: a My Mesh value changed in the customizer: redrawn from the
+    // data already in hand, no request.
+    refreshMyMesh();
     // #1034 M3: the recruiting card patches its own links (config text).
     const gap = container.querySelector('#homeGapCard');
     if (gap && window.HomeGapCard) window.HomeGapCard.refresh(gap);
@@ -173,6 +188,70 @@
     }
   }
   function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+
+  // Branding M2: a deployment's own logo (branding.logoUrl, logoUrlDark
+  // while dark; window.BrandLogo in customize-v2.js checks the URLs) takes
+  // the inline CoreScope SVG's place, with a small "Powered by CoreScope"
+  // line under it. The site-name <h1> then stays for screen readers only;
+  // "My Mesh" (with nodes) stays visible. Without a custom logo nothing
+  // changes. Built with createElement/setAttribute, never an HTML string.
+  function syncHeroBrand(hero) {
+    if (!hero) return;
+    const BL = window.BrandLogo;
+    const branding = window.SITE_CONFIG?.branding;
+    let brand = BL ? BL.hero(branding, BL.isDark()) : null;
+    if (failedLogos.size) {
+      for (const u of failedLogos) {
+        if (u !== branding?.logoUrl && u !== branding?.logoUrlDark) failedLogos.delete(u);
+      }
+      if (brand && failedLogos.has(brand.src)) brand = null;
+    }
+    hero.classList.toggle('home-hero--brand', !!brand);
+    // Until the server's branding is in, the logo box stays empty (its
+    // space kept) only when a custom logo is expected, so a branded
+    // deployment never flashes the CoreScope SVG and a default one shows
+    // it at its first paint.
+    hero.classList.toggle('home-hero--pending', !!BL && !BL.ready() && BL.expected());
+    const h1 = hero.querySelector(':scope > h1');
+    if (h1) h1.classList.toggle('sr-only', !!brand && !getMyNodes().length);
+    let img = hero.querySelector(':scope > img.home-hero-logo');
+    let credit = hero.querySelector(':scope > .home-hero-credit');
+    if (!brand) {
+      if (img) img.remove();
+      if (credit) credit.remove();
+      return;
+    }
+    if (!img) {
+      img = document.createElement('img');
+      img.className = 'home-hero-logo home-hero-logo-img';
+      // A logo that does not load (404, not an image) gives the hero back
+      // the CoreScope SVG and a visible heading, not a broken-image box,
+      // and is not tried again while the branding names it (failedLogos).
+      img.addEventListener('error', () => {
+        failedLogos.add(img.getAttribute('src'));
+        syncHeroBrand(hero);
+      });
+      hero.prepend(img);
+    }
+    if (img.getAttribute('src') !== brand.src) img.setAttribute('src', brand.src);
+    if (img.getAttribute('alt') !== brand.alt) img.setAttribute('alt', brand.alt);
+    if (!credit) {
+      credit = document.createElement('div');
+      credit.className = 'home-hero-credit';
+      img.after(credit);
+    }
+    const link = credit.querySelector('a');
+    if (brand.creditUrl && (!link || link.getAttribute('href') !== brand.creditUrl)) {
+      const a = document.createElement('a');
+      a.setAttribute('href', brand.creditUrl);
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener');
+      a.textContent = 'Powered by CoreScope';
+      credit.replaceChildren(a);
+    } else if (!brand.creditUrl && credit.textContent !== 'Powered by CoreScope') {
+      credit.textContent = 'Powered by CoreScope';
+    }
+  }
   function siteName() { return window.SITE_CONFIG?.branding?.siteName || 'CoreScope'; }
   function chooserTitle() { return 'Welcome to ' + siteName(); }
   function heroTitle(homeCfg) { return homeCfg?.heroTitle || siteName(); }
@@ -239,7 +318,9 @@
       </section>
 
       <section class="my-mesh-overview" id="myMeshOverview" aria-label="My Mesh overview" hidden></section>
+      <section class="my-mesh-map" id="myMeshMap" aria-label="Map of my nodes" hidden></section>
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
+      <div class="my-mesh-list" id="myMeshList" hidden></div>
       <dialog class="mnc-observers-dialog" id="homeObserversDialog" aria-labelledby="homeObserversTitle">
         <div class="mnc-dialog-header"><h2 id="homeObserversTitle"></h2><button type="button" class="mnc-dialog-close" aria-label="Close observer list">Close</button></div>
         <ul class="mnc-dialog-list"></ul>
@@ -274,6 +355,7 @@
         </div>
       </section>
     `;
+    syncHeroBrand(container.querySelector('.home-hero'));
 
     document.getElementById('toggleLevel')?.addEventListener('click', (e) => {
       e.preventDefault();
@@ -389,11 +471,18 @@
     const observersDialog = document.getElementById('homeObserversDialog');
     if (observersDialog?.open) observersDialog.close();
     if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
+    if (_brandHandler) { window.removeEventListener('theme-changed', _brandHandler); _brandHandler = null; }
     if (_myNodesUnsub) { _myNodesUnsub(); _myNodesUnsub = null; }
     // #1303: drop the overview bound to this page's grid and any render
     // still waiting on its requests.
     overview = null;
     overviewGrid = null;
+    lastMyMeshInput = null;
+    shownMyMeshSig = '';
+    shownMyMeshSettings = null;
+    // #1303 M4: the map panel's Leaflet map and its theme watch go with it.
+    if (mapPanel) { mapPanel.destroy(); mapPanel = null; }
+    unwatchWide();
     myNodesRenderId++;
     clearTimeout(pendingTimer);
     pendingTimer = null;
@@ -695,7 +784,7 @@
   //    60 s cache) only when a node is a ≈ observer (#1197 M4).
   // A key the server would refuse, past accounts.maxMyNodes (413) or not a
   // 64-hex pubkey (400), is left out of the POST and drawn as its own
-  // failed card, so it cannot fail every other card (review F2). "Show more" and the attention list ask
+  // failed card, so it cannot fail every other card (review F2). "Show more" and the List row markers ask
   // nothing; Full health and "View all" observers ask for one node's health
   // after a tap. my-mesh-overview.js draws it all as DOM, reusing each card
   // whose inputs did not change.
@@ -753,17 +842,64 @@
       viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity,
       observers: MyMeshObservers, heardBy: HeardBy, recommended: RecommendedAdverts,
       position: window.ObserverPosition || null, scoreUI: window.ObserverScoreUI || null,
+      trends: MyMeshTrends, parts: MyMeshOverview.parts,
+      // #1303 M4: "Who hears me" and the card's shortcut chips (#920).
+      reach: MyMeshReach, geo: GeoDistance,
+      // #1303 M5: the completeness meter on owned cards (shared with #1306 M3).
+      completeness: window.StationCompleteness || null,
+      tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
+        ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,
     };
   }
 
-  // #1303: the My Mesh keys in the URL (watched=1 now; view, map, sort and
-  // node for M3/M4), written with replaceState beside postnr=.
-  function myMeshState() { return MyMeshViewState.fromHash(location.hash, MyNodes.keys()); }
+  // #1303 M3 / Q6: the List view needs a wide screen. One media-query
+  // listener per Home page (removed in destroy), never a resize handler.
+  let wideMql = null;
+  let wideHandler = null;
+  function isWide() {
+    if (!wideMql && window.matchMedia) wideMql = window.matchMedia(MyMeshViewState.WIDE_QUERY);
+    return !!(wideMql && wideMql.matches);
+  }
+  function watchWide(view) {
+    unwatchWide();
+    isWide();
+    if (!wideMql) return;
+    wideHandler = () => view.setWide(wideMql.matches);
+    if (wideMql.addEventListener) wideMql.addEventListener('change', wideHandler);
+    else if (wideMql.addListener) wideMql.addListener(wideHandler);
+  }
+  function unwatchWide() {
+    if (wideMql && wideHandler) {
+      if (wideMql.removeEventListener) wideMql.removeEventListener('change', wideHandler);
+      else if (wideMql.removeListener) wideMql.removeListener(wideHandler);
+    }
+    wideHandler = null;
+  }
+
+  // #1303 M6: the viewer's My Mesh values (Customize → Display → My Mesh).
+  // SITE_CONFIG wins once the customizer's boot pipeline has run; before
+  // it (a cold Home can render first) the stored section applies, so a
+  // customized default view or map is there from the first paint.
+  function storedMyMesh() {
+    try {
+      const c = window._customizerV2;
+      return c && typeof c.readOverrides === 'function' ? c.readOverrides().myMesh : null;
+    } catch { return null; }
+  }
+  function myMeshSettings() { return MyMeshSettings.current(window.SITE_CONFIG, storedMyMesh()); }
+
+  // #1303: the My Mesh keys in the URL (view, sort, node and, M4,
+  // map), written with replaceState beside postnr=. M6: an omitted view= or
+  // map= is the viewer's default, and only what differs from it is written.
+  function myMeshState(settings) {
+    return MyMeshViewState.fromHash(location.hash, MyNodes.keys(), MyMeshSettings.viewDefaults(settings || myMeshSettings()));
+  }
   function writeMyMeshState(patch) {
     const hash = String(location.hash || '');
     if (hash.indexOf('#/home') !== 0) return;
-    const next = MyMeshViewState.hashWith(hash, Object.assign(myMeshState(), patch));
+    const settings = myMeshSettings();
+    const next = MyMeshViewState.hashWith(hash, Object.assign(myMeshState(settings), patch), MyMeshSettings.viewDefaults(settings));
     if (next === hash) return;
     try { history.replaceState(history.state, '', next); } catch { /* Safari throttles replaceState */ }
   }
@@ -771,11 +907,20 @@
   function myMeshView(grid) {
     if (overview && overviewGrid === grid) return overview;
     overviewGrid = grid;
+    const settings = myMeshSettings();
+    const state = myMeshState(settings);
+    shownMyMeshSig = MyMeshSettings.signature(settings);
+    shownMyMeshSettings = settings;
     overview = MyMeshOverview.create({
       grid,
       overview: document.getElementById('myMeshOverview'),
+      list: document.getElementById('myMeshList'),
       deps: overviewDeps(),
-      watchedOpen: myMeshState().watched,
+      view: state.view,
+      sort: state.sort,
+      node: state.node,
+      hidden: MyMeshSettings.hiddenColumns(settings.trends),
+      wide: isWide(),
       openRec: openRecAdverts,
       on: {
         // MyNodes.onChange re-renders, and the empty Home once the last
@@ -783,10 +928,48 @@
         remove: (key) => removeMyNode(key),
         open: (key) => loadHealth(key),
         action: myMeshAction,
-        watched: (open) => writeMyMeshState({ watched: open }),
+        // #1303 M3: the List view's keys.
+        view: (v) => writeMyMeshState({ view: v }),
+        sort: (s) => writeMyMeshState({ sort: s }),
+        expand: (key) => writeMyMeshState({ node: key }),
       },
     });
+    watchWide(overview);
     return overview;
+  }
+
+  // #1303 M4: the opt-in map panel above the cards, one per Home page. It
+  // is made closed (or open for map=1) and makes no Leaflet map until it is
+  // opened; its data is set on every render (MyMeshReach.mapData, O(N x 5)).
+  let mapPanel = null;
+  const COARSE_QUERY = '(pointer: coarse)';
+  function myMeshMapPanel() {
+    const host = document.getElementById('myMeshMap');
+    if (!host) return null;
+    if (mapPanel && host.firstChild) return mapPanel;
+    if (mapPanel) mapPanel.destroy();
+    mapPanel = MyMeshMap.create({
+      host,
+      open: myMeshState().map,
+      deps: {
+        L: window.L, geo: GeoDistance, themeWatch: window.ThemeWatch || null,
+        applyTiles: (map) => (window._applyTilesToNodeMap ? window._applyTilesToNodeMap(map) : null),
+        coarse: () => !!(window.matchMedia && window.matchMedia(COARSE_QUERY).matches),
+      },
+      on: { toggle: (open) => writeMyMeshState({ map: open }) },
+    });
+    return mapPanel;
+  }
+
+  // #772 / #1303 M4: the card's Copy short URL, with the node page's
+  // "Copied!" feedback (text only, the button keeps its icon).
+  function copyShortUrl(key, btn) {
+    const text = btn.querySelector('.mnc-short-url-text');
+    window.copyToClipboard(NodeShare.shortURL(location, key), () => {
+      if (!text) return;
+      text.textContent = 'Copied!';
+      setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);
+    });
   }
 
   function myMeshAction(action, key, btn) {
@@ -800,6 +983,7 @@
     if (action === 'health') loadHealth(key);
     if (action === 'packets') window.location.hash = '#/packets/' + key;
     if (action === 'observers') showObserversFor(btn, key);
+    if (action === 'short-url') copyShortUrl(key, btn);
   }
 
   // The summary carries the top direct observers only; the full lists are
@@ -824,6 +1008,7 @@
     if (myNodes.length) {
       if (h1) h1.textContent = 'My Mesh';
       if (heroP) heroP.textContent = 'Your nodes at a glance. Add more by searching below.';
+      syncHeroBrand(document.querySelector('.home-hero'));
       // Hide onboarding prompt
       const onboard = document.querySelector('.onboarding-prompt');
       if (onboard) onboard.style.display = 'none';
@@ -835,6 +1020,9 @@
       // "Claim your first node" come back without a reload. Skipped when the
       // page already shows that state (onboarding prompt present and shown).
       const onboard = document.querySelector('.onboarding-prompt');
+      // #1303 M4: the open map panel goes with the cards (its map and theme
+      // watch would otherwise live on, detached, until Home is left).
+      if (mapPanel) { mapPanel.destroy(); mapPanel = null; }
       if (!onboard || onboard.style.display === 'none') { renderHome(grid.parentElement); return; }
       grid.replaceChildren();
       return;
@@ -854,15 +1042,23 @@
     if (renderId !== myNodesRenderId || !grid.isConnected) return;
     shownObserverIndex = observerIndex;
     const deps = overviewDeps();
-    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit };
-    view.render(MyMeshOverview.buildModel(input, deps));
+    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit,
+      floors: MyMeshSettings.floors(myMeshSettings()) };
+    lastMyMeshInput = input;
+    const model = MyMeshOverview.buildModel(input, deps);
+    view.render(model);
+    // #1303 M4: the map panel's nodes, observers and lines, from the same
+    // summary and observer index (no request; the map itself only draws
+    // once it is opened).
+    const panel = myMeshMapPanel();
+    if (panel) panel.setData(MyMeshReach.mapData(model.cards.map(c => ({ key: c.key, name: c.model.name, s: c.model.s })), observerIndex, deps));
     if (summary && Array.isArray(summary.nodes) && summary.nodes.some(n => n && n.pending) && pendingRetries < PENDING_RETRIES) {
       pendingRetries++;
       pendingTimer = setTimeout(() => { if (renderId === myNodesRenderId) loadMyNodes({ bust: true }); }, PENDING_RETRY_MS);
     }
 
     // #1183 M3: ONE bulk clock-skew request scores every observer node (the
-    // attention list needs them all, not only the drawn page); none when no
+    // List's attention markers need them all, not only the drawn page); none when no
     // node is an observer. The cards say Loading… until it lands.
     const observers = myNodes.map(mn => MyMeshObservers.match(observerIndex, mn.pubkey)).filter(Boolean);
     MyMeshObservers.loadScores(api, observers).catch(() => new Map()).then(scores => {
@@ -879,6 +1075,49 @@
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
       view.setPlacements(sets);
     });
+  }
+
+  // #1303 M6: the settings the shown My Mesh was drawn with, and the input
+  // of its last render (summary, observer index, scores): a customizer
+  // change redraws from these, without a request.
+  let shownMyMeshSig = '';
+  let shownMyMeshSettings = null;
+  let lastMyMeshInput = null;
+
+  /**
+   * refreshMyMesh(): on theme-refresh (every customizer pipeline run, and
+   * once at boot). Nothing happens unless the My Mesh values changed, and
+   * then only the part that changed (MyMeshSettings.changes):
+   *   - the floors: the strip and the List rows' markers are rebuilt from
+   *     the last input (renderOverview; the cards do not read the floors).
+   *     A trend-only or view-only change rebuilds nothing (PR #1349 N2);
+   *   - the trend windows: the List columns, a class on the table;
+   *   - the default view and map, only when those two changed: applied
+   *     while the URL does not name them (myMeshState reads the URL over the
+   *     new defaults), so the page and its link stay one state. A floor or
+   *     trend change never touches the view or the map (PR review: a toggle
+   *     whose URL write Safari throttled away would otherwise snap back).
+   * A floor change is O(N) for N nodes, no request: buildModel runs on data
+   * in memory. Any other change is O(1) plus the view or map switch.
+   */
+  function refreshMyMesh() {
+    if (!overview || !overviewGrid || !overviewGrid.isConnected) return;
+    const settings = myMeshSettings();
+    const sig = MyMeshSettings.signature(settings);
+    if (sig === shownMyMeshSig) return;
+    const changed = MyMeshSettings.changes(shownMyMeshSettings, settings);
+    shownMyMeshSig = sig;
+    shownMyMeshSettings = settings;
+    if (changed.trends) overview.setHidden(MyMeshSettings.hiddenColumns(settings.trends));
+    if (changed.view) {
+      const state = myMeshState(settings);
+      overview.setView(state.view);
+      if (mapPanel) mapPanel.setOpen(state.map);
+    }
+    if (changed.floors && lastMyMeshInput) {
+      lastMyMeshInput.floors = MyMeshSettings.floors(settings);
+      overview.renderOverview(MyMeshOverview.buildModel(lastMyMeshInput, overviewDeps()));
+    }
   }
 
   // heard is HeardBy.lists(health): direct observers first, then the relay

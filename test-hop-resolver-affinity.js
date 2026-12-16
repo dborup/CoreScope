@@ -9,6 +9,8 @@ const vm = require('vm');
 const code = fs.readFileSync(__dirname + '/public/hop-resolver.js', 'utf8');
 const sandbox = { window: {}, console, Math, Object, Array, Number, Date, Map, Set, parseInt, parseFloat, encodeURIComponent };
 vm.createContext(sandbox);
+// #1303 M4: the shared distance hop-resolver.js calls.
+vm.runInContext(fs.readFileSync(__dirname + '/public/geo-distance.js', 'utf8'), sandbox);
 vm.runInContext(code, sandbox);
 const HopResolver = sandbox.window.HopResolver;
 

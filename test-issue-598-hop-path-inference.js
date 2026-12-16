@@ -32,12 +32,15 @@ const path = require('path');
 
 const REPO = __dirname;
 
+// #1303 M4: hop-resolver.js calls the shared distance (geo-distance.js).
+const GEO_SRC = fs.readFileSync(path.join(REPO, 'public', 'geo-distance.js'), 'utf8');
 function loadResolver() {
   const sandbox = {
     window: {}, console, Math, Object, Array, Number, Date, Map, Set, JSON, String, Boolean,
     Float64Array, Int32Array, Infinity, parseInt, parseFloat, isNaN, encodeURIComponent,
   };
   vm.createContext(sandbox);
+  vm.runInContext(GEO_SRC, sandbox);
   vm.runInContext(fs.readFileSync(path.join(REPO, 'public', 'hop-resolver.js'), 'utf8'), sandbox);
   return sandbox.window.HopResolver;
 }
@@ -55,6 +58,7 @@ function realmWindow(edit) {
   const code = edit ? edit(src) : src;
   if (edit && code === src) throw new Error('realmResolver: the source edit did not apply');
   const w = {};
+  new Function('window', GEO_SRC)(w);
   new Function('window', 'console', code)(w, { debug: () => {} });
   return w;
 }
@@ -668,6 +672,7 @@ console.log('\n=== #598 J: performance on 40-60-hop paths ===');
 {
   const code = fs.readFileSync(path.join(REPO, 'public', 'hop-resolver.js'), 'utf8');
   const realmWindow = {};
+  new Function('window', GEO_SRC)(realmWindow);
   new Function('window', 'console', code)(realmWindow, { debug: () => {} });
   const Fast = realmWindow.HopResolver;
 
@@ -851,6 +856,7 @@ console.log('\n=== #598 J: performance on 40-60-hop paths ===');
 
   const code2 = fs.readFileSync(path.join(REPO, 'public', 'hop-resolver.js'), 'utf8');
   const realm2 = {};
+  new Function('window', GEO_SRC)(realm2);
   new Function('window', 'console', code2)(realm2, { debug: () => {} });
   const R = realm2.HopResolver;
 
