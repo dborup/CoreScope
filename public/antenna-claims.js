@@ -2581,12 +2581,18 @@
       if (P && parent && !old) parent.insertBefore(P.renderChecklist(), list);
       if (!photos.length || !P) list.appendChild(el('li', 'ac-empty', 'No photos to review or shown.'));
       if (P) {
-        photos.forEach(function (p) {
-          list.appendChild(P.renderAdminRow(p, {
-            loadImage: function (id) { return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id), { admin: true, blob: true }); },
+        // #1304 M3: grouped by node (one Map pass), each image a thumbnail.
+        var maxApproved = P.photoCaps(configAnswer).maxApprovedPerNode;
+        P.groupByNode(photos).forEach(function (g) {
+          list.appendChild(P.renderAdminGroup(g, {
+            loadImage: function (id, size) {
+              return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id) + (size === 'thumb' ? '?size=thumb' : ''), { admin: true, blob: true });
+            },
             track: function (f) { if (admin) admin.disposers.push(f); else f(); },
             nodeHref: function (pk) { return PUBKEY_RE.test(pk) ? claimHash(pk, null) : ''; },
-            onDecide: decidePhoto
+            onDecide: decidePhoto,
+            onDecideNode: decideNodePhotos,
+            maxApproved: maxApproved
           }));
         });
       }
@@ -2611,6 +2617,27 @@
       var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
       if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(p.id, text + ' The list is refreshed.', 'error'); });
       else showDecision(p.id, text, 'error');
+    });
+  }
+
+  // decideNodePhotos approves every pending photo of group g's node in one
+  // command (#1304 M2, owner Q10); its result goes into the row of the
+  // node's first waiting photo, or above the list once that row is gone.
+  function decideNodePhotos(g, groupEl) {
+    var first = g.photos.filter(function (p) { return p.status === 'pending'; })[0];
+    var buttons = groupEl.querySelectorAll('button');
+    Array.prototype.forEach.call(buttons, function (b) { b.disabled = true; });
+    admin.deciding = { id: first && first.id, text: 'every waiting photo of ' + (g.name || 'the node') + ' approved', claim: null };
+    showDecision(first && first.id, 'Approving every waiting photo of the node…', 'info');
+    request('POST', '/admin/antenna-claims/nodes/' + encodeURIComponent(g.pubkey) + '/photos/approve', { admin: true }).then(function (res) {
+      if (!admin) return;
+      admin.poller.start(res.requestId);
+    }, function (err) {
+      Array.prototype.forEach.call(buttons, function (b) { b.disabled = false; });
+      if (err && (err.status === 401 || err.status === 403) && err.message !== 'station photos are disabled') { onAdminError(err); return; }
+      var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
+      if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(first && first.id, text + ' The list is refreshed.', 'error'); });
+      else showDecision(first && first.id, text, 'error');
     });
   }
 

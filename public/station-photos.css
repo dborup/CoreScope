@@ -70,3 +70,16 @@
 .pl-prev { left: 8px; }
 .pl-next { right: 8px; }
 .pl-prev[hidden], .pl-next[hidden] { display: none; }
+
+/* The admin Photos view, grouped by node. */
+.ac-photo-group { margin: 0 0 12px; padding: 8px 10px; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ac-photo-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ac-photo-group-name { font-weight: 600; display: inline-flex; align-items: center; min-height: 44px; }
+.ac-photo-group-note { margin: 4px 0; font-size: 13px; color: var(--warning); }
+.ac-photo-group-note[hidden] { display: none; }
+.ac-photo-group-list { margin: 4px 0; }
+.ac-photo-group-foot { display: flex; justify-content: flex-end; }
+.ac-photo-approve-node { min-height: 44px; }
+.ac-photo-approve-node[hidden] { display: none; }
+.ac-photo-approve-node:disabled { opacity: 0.5; cursor: not-allowed; }
+.ac-photo-item[data-evict="next"] { border-color: var(--warning); }

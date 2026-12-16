@@ -834,7 +834,7 @@
     var link = el('a', 'ac-photo-review-link');
     link.target = '_blank';
     link.rel = 'noopener';
-    link.setAttribute('aria-label', 'Open the photo full size');
+    link.setAttribute('aria-label', 'Show the photo full size');
     var img = el('img');
     img.alt = p.status === 'approved' ? 'Approved photo' : 'Photo waiting for review';
     img.setAttribute('data-testid', 'ac-photo-review-img');
@@ -858,6 +858,11 @@
       (posInt(p.bytes) ? ' · ' + fmtBytes(p.bytes) : '') + ' · uploaded ' + fmtTime(p.createdAt) +
       (p.reviewedAt ? ' · approved ' + fmtTime(p.reviewedAt) : '');
     main.appendChild(el('span', 'ac-item-meta', meta));
+    if (p.primary) main.appendChild(el('span', 'ac-chip ac-photo-primary-chip', 'Primary'));
+    if (deps.evictId && deps.evictId === p.id) {
+      li.setAttribute('data-evict', 'next');
+      main.appendChild(el('span', 'ac-flag', 'The next approval for this node replaces this photo.'));
+    }
     var check = null;
     if (p.status === 'pending') {
       if (!p.servable) main.appendChild(el('span', 'ac-flag', approveBlocked(p, true)));
@@ -895,7 +900,10 @@
       approve.disabled = !!why;
       approve.title = why;
     }
-    if (check) check.addEventListener('change', syncApprove);
+    if (check) check.addEventListener('change', function () {
+      syncApprove();
+      if (deps.onCheck) deps.onCheck(p, !!check.checked);
+    });
     syncApprove();
     li.appendChild(actions);
     var status = el('div', 'ac-status ac-item-status');
@@ -903,13 +911,13 @@
     status.setAttribute('aria-live', 'polite');
     li.appendChild(status);
 
-    // The image is fetched once the row is near the screen: one request per
-    // photo, and none for rows nobody scrolls to.
-    var asked = false;
-    function load() {
-      if (asked) return;
-      asked = true;
-      deps.loadImage(p.id).then(function (blob) {
+    // The thumbnail is fetched once the row is near the screen: one request
+    // per photo, and none for rows nobody scrolls to (#1304 M3: the
+    // thumbnail, about a quarter of the bytes). The first tap on it fetches
+    // the full image into the row; the link then opens that.
+    var asked = false, full = false;
+    function show(size, onFail) {
+      return deps.loadImage(p.id, size).then(function (blob) {
         // The list went while the image was on its way (Lock, a filter
         // switch): no object URL for a row nobody sees.
         if (!li.isConnected) return;
@@ -917,12 +925,26 @@
         deps.track(function () { root.URL.revokeObjectURL(url); });
         img.src = url;
         link.href = url;
-        loadLine.remove();
-      }, function () {
+        link.setAttribute('data-size', size);
+        if (loadLine.parentNode) loadLine.remove();
+      }, onFail);
+    }
+    function load() {
+      if (asked) return;
+      asked = true;
+      show('thumb', function () {
         loadLine.textContent = 'The photo could not be loaded.';
         loadLine.setAttribute('data-kind', 'error');
       });
     }
+    link.addEventListener('click', function (e) {
+      if (full) return;
+      e.preventDefault();
+      if (!link.getAttribute('data-size')) return;
+      full = true;
+      link.setAttribute('aria-label', 'Open the photo full size in a new tab');
+      show('full', function () { full = false; });
+    });
     if (typeof root.IntersectionObserver === 'function') {
       var io = new root.IntersectionObserver(function (entries) {
         if (entries.some(function (e) { return e.isIntersecting; })) { io.disconnect(); load(); }
@@ -932,6 +954,109 @@
     } else {
       load();
     }
+    return li;
+  }
+
+  // ── The admin queue by node (#1304 M3) ────────────────────────────────
+  // groupByNode groups the admin list by node in one Map pass, in the order
+  // the list first names each node (the newest photo first): per node its
+  // photos, the pending ones first in upload order, then the approved ones
+  // in the owner's order, and the counts.
+  function groupByNode(photos) {
+    var byPk = new Map(), out = [];
+    (Array.isArray(photos) ? photos : []).forEach(function (p) {
+      if (!p || typeof p !== 'object') return;
+      var pk = String(p.pubkey || '');
+      var g = byPk.get(pk);
+      if (!g) {
+        g = { pubkey: pk, name: p.name || '', role: p.role || '', photos: [], pending: 0, approved: 0, servablePending: 0 };
+        byPk.set(pk, g);
+        out.push(g);
+      }
+      g.photos.push(p);
+      if (p.status === 'pending') { g.pending++; if (p.servable) g.servablePending++; } else if (p.status === 'approved') g.approved++;
+    });
+    out.forEach(function (g) {
+      if (g.photos.length > 1) g.photos.sort(function (a, b) {
+        var pa = a.status === 'pending', pb = b.status === 'pending';
+        if (pa !== pb) return pa ? -1 : 1;
+        return pa ? (a.createdAt || 0) - (b.createdAt || 0) : (a.primary ? -1 : b.primary ? 1 : (a.position || 0) - (b.position || 0));
+      });
+    });
+    return out;
+  }
+
+  // nodeApproveState is "Approve all for this node" for group g with the
+  // checklist ticks checked ({photoId: true}): shown while a photo waits;
+  // enabled once one of them has its claim approved and every such photo is
+  // ticked (the same gate as a photo's own Approve). why: what is missing.
+  function nodeApproveState(g, checked) {
+    if (!g || !g.pending) return { show: false, enabled: false, why: '' };
+    if (!g.servablePending) return { show: true, enabled: false, why: approveBlocked({ servable: false }, true) };
+    var all = g.photos.every(function (p) { return p.status !== 'pending' || !p.servable || (checked && checked[p.id] === true); });
+    return all ? { show: true, enabled: true, why: '' } : { show: true, enabled: false, why: 'Go through the checklist for every photo first.' };
+  }
+
+  // evictCandidate is the photo the next approval of group g replaces at
+  // the cap (owner Q3: the oldest approved one, never the primary), or ''
+  // while there is room or nothing waits.
+  function evictCandidate(g, maxApproved) {
+    if (!g || !g.pending || g.approved < maxApproved) return '';
+    var best = null;
+    g.photos.forEach(function (p) {
+      if (p.status !== 'approved' || p.primary) return;
+      if (!best || (p.reviewedAt || 0) < (best.reviewedAt || 0)) best = p;
+    });
+    return best ? best.id : '';
+  }
+
+  // evictionNote is the group's line at the cap, or ''.
+  function evictionNote(g, maxApproved) {
+    if (!evictCandidate(g, maxApproved)) return '';
+    return 'This node has ' + g.approved + ' of ' + plural(maxApproved, 'photo', 'photos') + ': each approval replaces the oldest ' +
+      'approved photo (marked below), never the primary.';
+  }
+
+  // renderAdminGroup is one node of the admin's Photos view: the node, its
+  // rows (renderAdminRow with deps) and "Approve all for this node". deps
+  // adds onDecideNode(g, li) and maxApproved (photoCaps).
+  function renderAdminGroup(g, deps) {
+    var li = el('li', 'ac-photo-group');
+    li.setAttribute('data-testid', 'ac-photo-group');
+    li.setAttribute('data-pubkey', g.pubkey);
+    var head = el('div', 'ac-photo-group-head');
+    var href = deps.nodeHref(g.pubkey);
+    var name = el(href ? 'a' : 'span', 'ac-photo-group-name', g.name || g.pubkey.slice(0, 12) || '(unknown node)');
+    if (href) name.setAttribute('href', href);
+    head.appendChild(name);
+    head.appendChild(el('span', 'ac-item-meta mono', g.pubkey.slice(0, 8) + (g.role ? ' · ' + g.role : '')));
+    head.appendChild(el('span', 'ac-item-meta', plural(g.pending, 'photo waits', 'photos wait') + ' · ' + g.approved + ' approved'));
+    li.appendChild(head);
+    var note = el('p', 'ac-photo-group-note', evictionNote(g, deps.maxApproved));
+    note.setAttribute('data-testid', 'ac-photo-group-note');
+    note.hidden = !note.textContent;
+    li.appendChild(note);
+    var checked = {};
+    var all = button('Approve all for this node', 'btn btn-primary ac-photo-approve-node', 'ac-photo-approve-node');
+    function sync() {
+      var st = nodeApproveState(g, checked);
+      all.hidden = !st.show;
+      all.disabled = !st.enabled;
+      all.title = st.why;
+    }
+    var rowDeps = {};
+    for (var k in deps) rowDeps[k] = deps[k];
+    rowDeps.evictId = evictCandidate(g, deps.maxApproved);
+    rowDeps.onCheck = function (p, on) { checked[p.id] = on; sync(); };
+    var rows = el('ul', 'ac-list ac-photo-group-list');
+    g.photos.forEach(function (p) { rows.appendChild(renderAdminRow(p, rowDeps)); });
+    li.appendChild(rows);
+    var foot = el('div', 'ac-photo-group-foot');
+    all.setAttribute('aria-label', 'Approve every checked photo of ' + (g.name || 'the node'));
+    all.addEventListener('click', function () { if (!all.disabled) deps.onDecideNode(g, li); });
+    foot.appendChild(all);
+    li.appendChild(foot);
+    sync();
     return li;
   }
 
@@ -970,6 +1095,11 @@
     renderPhotos: renderPhotos,
     openPhotoLink: openPhotoLink,
     renderChecklist: renderChecklist,
-    renderAdminRow: renderAdminRow
+    renderAdminRow: renderAdminRow,
+    groupByNode: groupByNode,
+    nodeApproveState: nodeApproveState,
+    evictCandidate: evictCandidate,
+    evictionNote: evictionNote,
+    renderAdminGroup: renderAdminGroup
   };
 })(typeof window !== 'undefined' ? window : this);
