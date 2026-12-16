@@ -1,5 +1,6 @@
 /* Unit tests for #1303 M2: public/my-mesh-view-state.js, the My Mesh deep
- * link (#/home?view=&map=&sort=&node=&watched=), sorting and paging.
+ * link (#/home?view=&map=&sort=&node=), sorting and paging. An old link's
+ * watched= (the dropped overview attention list) is ignored and cleared.
  *
  * The real url-state.js and home-area.js are loaded beside it, so the
  * round trip is checked against the shipped hash helpers and the
@@ -29,7 +30,7 @@ function test(name, fn) {
 }
 
 const K = c => c.repeat(64);
-const DEFAULT = { view: 'overview', map: false, sort: 'attention', node: '', watched: false };
+const DEFAULT = { view: 'overview', map: false, sort: 'attention', node: '' };
 
 console.log('\n=== #1303 M2: my-mesh-view-state.js ===');
 
@@ -39,17 +40,22 @@ test('a plain #/home is the default state and writes nothing', () => {
   eq(V.toParams(DEFAULT), { view: '', map: '', sort: '', node: '', watched: '' });
 });
 
+test('an old link\'s watched=1 is ignored and removed on the next write (owner decision 2026-12-16)', () => {
+  eq(V.fromHash('#/home?watched=1'), DEFAULT);
+  assert.strictEqual(V.hashWith('#/home?watched=1&postnr=8000', DEFAULT), '#/home?postnr=8000');
+});
+
 test('round trip of every key', () => {
-  const s = { view: 'list', map: true, sort: 'heard', node: K('a'), watched: true };
+  const s = { view: 'list', map: true, sort: 'heard', node: K('a') };
   const h = V.hashWith('#/home', s);
-  assert.strictEqual(h, '#/home?view=list&map=1&sort=heard&node=' + K('a') + '&watched=1');
+  assert.strictEqual(h, '#/home?view=list&map=1&sort=heard&node=' + K('a'));
   eq(V.fromHash(h, [K('a')]), s);
   for (const sort of V.SORTS) eq(V.fromHash(V.hashWith('#/home', Object.assign({}, DEFAULT, { sort })), []).sort, sort);
 });
 
 test('unknown values are dropped to the default', () => {
   eq(V.fromHash('#/home?view=grid&map=yes&sort=random&watched=true&node=xyz'), DEFAULT);
-  eq(V.fromHash('#/home?view=LIST&sort=Name&watched=1'), Object.assign({}, DEFAULT, { view: 'list', sort: 'name', watched: true }), 'case-folded');
+  eq(V.fromHash('#/home?view=LIST&sort=Name'), Object.assign({}, DEFAULT, { view: 'list', sort: 'name' }), 'case-folded');
   eq(V.parse(null), DEFAULT);
   eq(V.toParams(null), { view: '', map: '', sort: '', node: '', watched: '' });
 });
@@ -63,15 +69,15 @@ test('node= must be a pubkey in My nodes when the list is given', () => {
 });
 
 test('coexists with postnr= in both directions', () => {
-  const withArea = ctx.HomeArea.hashWith('#/home?watched=1', '8000');
-  eq(V.fromHash(withArea), Object.assign({}, DEFAULT, { watched: true }));
+  const withArea = ctx.HomeArea.hashWith('#/home?sort=name', '8000');
+  eq(V.fromHash(withArea), Object.assign({}, DEFAULT, { sort: 'name' }));
   const back = V.hashWith(withArea, DEFAULT);
   assert.strictEqual(ctx.HomeArea.hashCode(back), '8000', 'postnr kept when the My Mesh keys are cleared');
   assert.strictEqual(back, '#/home?postnr=8000');
-  const both = V.hashWith('#/home?postnr=8000&other=x', { watched: true });
+  const both = V.hashWith('#/home?postnr=8000&other=x', { sort: 'name' });
   assert.strictEqual(ctx.HomeArea.hashCode(both), '8000');
   assert.ok(both.includes('other=x'), 'unrelated keys kept: ' + both);
-  assert.ok(both.includes('watched=1'));
+  assert.ok(both.includes('sort=name'));
 });
 
 const E = (key, name, status, statusAt, score) => ({ key, name, status, statusAt, score });

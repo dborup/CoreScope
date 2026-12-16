@@ -75,7 +75,6 @@ test('silent: just under the role threshold is no item, at it is one (repeater a
     assert.strictEqual(at.status, 'silent', role + ' at the threshold');
     eq(rules(at), ['silent'], role + ' at the threshold: one item');
     assert.strictEqual(A.itemsOf(at)[0].severity, 'high');
-    assert.strictEqual(A.itemsOf(at)[0].link.href, '#/nodes/' + K('a'));
   }
 });
 
@@ -106,7 +105,6 @@ test('clock: ok, unknown and no_clock severities are no item; warning/bimodal me
   eq(sev('no_clock'), [], 'an RTC never set is not an attention item');
   for (const s of ['critical', 'absurd']) assert.strictEqual(sev(s)[0].severity, 'high', s);
   assert.strictEqual(sev('WARNING')[0].rule, 'clock', 'severity is case-folded');
-  assert.strictEqual(sev('warning')[0].link.href, '#/nodes/' + K('e') + '?section=node-clock-skew');
   assert.strictEqual(entry(node(K('e'), 'repeater', 1000, { clockSkew: { severity: 'warning', skewSec: '400' } })).skewSec, 400, 'string seconds cast');
 });
 
@@ -118,7 +116,11 @@ test('adverts: only a deviation verdict is an item; null (check off), ok, provis
   eq(v('insufficient'), []);
   eq(v('deviation'), ['adverts']);
   const it = A.itemsOf(entry(node(K('f'), 'repeater', 1000), { advertVerdict: { status: 'deviation' } }))[0];
-  eq({ kind: it.link.kind, key: it.link.key, severity: it.severity }, { kind: 'adverts', key: K('f'), severity: 'medium' });
+  eq({ key: it.key, severity: it.severity }, { key: K('f'), severity: 'medium' });
+  // The overview's attention list and its in-page fixes are gone (owner
+  // decision, 2026-12-16): an item carries no link, only what the List's
+  // marker and sort read.
+  assert.ok(!('link' in it), 'an item has no link');
 });
 
 test('score: at the floor is no item, just under it is; strings cast; null/garbage ignored', () => {
@@ -134,15 +136,15 @@ test('score: at the floor is no item, just under it is; strings cast; null/garba
   eq(s(0), ['score'], 'zero is a score');
 });
 
-test('position: repeaters and rooms without one; companions never; owned links to the station form', () => {
+test('position: repeaters and rooms without one; companions never; owned or watched alike', () => {
   const p = (role, has, link) => A.itemsOf(entry(node(K('h'), role, 1000, { hasPosition: has }), { link }));
   eq(p('repeater', true).map(i => i.rule), []);
   eq(p('repeater', false).map(i => i.rule), ['position']);
   eq(p('room', false).map(i => i.rule), ['position']);
   eq(p('companion', false).map(i => i.rule), []);
   eq(p('sensor', false).map(i => i.rule), []);
-  assert.strictEqual(p('repeater', false)[0].link.href, '#/nodes/' + K('h'));
-  assert.strictEqual(p('repeater', false, { tier: 'verified' })[0].link.href, '#/account?tab=links&node=' + K('h'));
+  // PR #1349 N2: an item holds only what the List reads (no name, owner or tier).
+  eq(Object.keys(p('repeater', false, { tier: 'verified' })[0]).sort(), ['detail', 'key', 'rule', 'severity', 'title']);
   assert.strictEqual(p('repeater', false)[0].severity, 'low');
   // The summary always sends the boolean; anything but true reads as false.
   const e = entry(node(K('h'), 'repeater', 1000, { hasPosition: undefined }));
@@ -158,7 +160,7 @@ test('null fields everywhere: no throw, no item', () => {
   assert.doesNotThrow(() => A.entryOf(null, null, deps));
 });
 
-test('order: severity, then rule, then name; stable across input orders', () => {
+test('order: severity, then rule, then key; stable across input orders', () => {
   const t = ctx.getHealthThresholds('repeater');
   const list = [
     node(K('1'), 'repeater', 1000, { name: 'Bravo', hasPosition: false }),                           // low position
@@ -170,9 +172,9 @@ test('order: severity, then rule, then name; stable across input orders', () => 
     node(K('7'), 'repeater', 1000, { name: 'Aardvark', clockSkew: { severity: 'absurd' } }),         // high clock, A-name
   ];
   const extras = { [K('5')]: { score: 10 } };
-  const order = l => A.build(l.map(s => entry(s, extras[s.key]))).owned.map(i => i.rule + ':' + i.name);
-  // Within a severity the rule order wins over the name: silent before clock.
-  const want = ['silent:Able', 'silent:Alpha', 'clock:Aardvark', 'clock:Charlie', 'clock:Alpha', 'score:Delta', 'position:Bravo'];
+  const order = l => A.build(l.map(s => entry(s, extras[s.key]))).owned.map(i => i.rule + ':' + i.key[0]);
+  // Within a severity the rule order wins over the key: silent before clock.
+  const want = ['silent:2', 'silent:6', 'clock:3', 'clock:7', 'clock:4', 'score:5', 'position:1'];
   eq(order(list), want);
   eq(order(list.slice().reverse()), want, 'input order does not matter');
 });
@@ -185,9 +187,8 @@ test('split: owned first and watched apart; no owned node means no split (Q4)', 
   assert.strictEqual(mine.tier, 'self_reported', 'every tier counts as owned');
   const b = A.build([theirs, mine]);
   assert.strictEqual(b.split, true);
-  eq(b.owned.map(i => i.name), ['Mine']);
-  eq(b.watched.map(i => i.name), ['Theirs']);
-  assert.strictEqual(b.owned[0].owned, true);
+  eq(b.owned.map(i => i.key), [K('a')]);
+  eq(b.watched.map(i => i.key), [K('b')]);
   // Signed out (no links): everything is primary, nothing in a collapsed group.
   const signedOut = A.build([entry(node(K('a'), 'repeater', t.silentMs + 1)), entry(node(K('b'), 'repeater', t.silentMs + 1))]);
   assert.strictEqual(signedOut.split, false);
@@ -229,7 +230,25 @@ test('strip: counts by the card status, quiet apart, unknown apart, newest time'
 test('decision 2: no completeness rule exists, whatever the station says', () => {
   const s = node(K('j'), 'repeater', 1000, { station: { stale: true, height: false, hardware: false, power: false, photo: false, publicContact: false } });
   eq(rules(entry(s, { link: { tier: 'verified' } })), []);
-  eq(Object.keys(A.TITLES).sort(), ['adverts', 'clock', 'position', 'score', 'silent']);
+  eq(A.reasonsByKey(A.build([entry(s, { link: { tier: 'verified' } })])), {});
+});
+
+test('reasonsByKey: each node\'s "title: detail", worst first (owner decision 2026-12-16, the List marker)', () => {
+  const t = ctx.getHealthThresholds('repeater');
+  const owned = { link: { tier: 'verified' } };
+  const a = entry(node(K('1'), 'repeater', 1000, { hasPosition: false, clockSkew: { severity: 'critical', skewSec: 7200 } }), Object.assign({ score: 42 }, owned));
+  const b = entry(node(K('2'), 'room', t.silentMs + 1));
+  const ok = entry(node(K('3'), 'repeater', 1000));
+  const r = A.reasonsByKey(A.build([ok, b, a]));
+  eq(r, {
+    [K('1')]: ['Clock skewed: clock off by hours or days', 'Observer score low: score 42 % (below 60 %)', 'Position missing: no position in its adverts'],
+    [K('2')]: ['Silent: longer than the room threshold'],
+  });
+  // The floors reach the words: a higher score floor names itself.
+  eq(A.reasonsByKey(A.build([a], { scoreFloor: 80, skewFloor: 'absurd' }))[K('1')],
+    ['Observer score low: score 42 % (below 80 %)', 'Position missing: no position in its adverts']);
+  eq(A.reasonsByKey(null), {});
+  eq(A.reasonsByKey({ owned: [], watched: [] }), {});
 });
 
 console.log('\n=== #1303 M2: my-mesh-overview.js model (no DOM) ===');

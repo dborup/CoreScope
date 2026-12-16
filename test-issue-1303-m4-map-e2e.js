@@ -184,7 +184,7 @@ async function openHome(page, hash, real) {
   await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
   await page.waitForSelector('#myMeshMap:not([hidden]) .mm-map-toggle', { timeout: 15000 });
   // The account's links have arrived when the owned/watched split shows.
-  if (!real) await page.waitForFunction(() => /^Your nodes/.test((document.querySelector('.mm-attention-title') || {}).textContent || ''), null, { timeout: 15000 });
+  if (!real) await page.waitForSelector('#myNodesGrid .my-nodes-section[data-section="owned"]', { timeout: 15000 });
 }
 async function tap(page, loc, touch) {
   await loc.scrollIntoViewIfNeeded();
