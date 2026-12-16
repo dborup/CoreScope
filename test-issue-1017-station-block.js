@@ -57,7 +57,7 @@ test('every approved public value has a row, in order, with units', () => {
     ['Gain', '9.0 dBi'],
     ['Direction', '135° (SE) · 40° beam'],
     ['Radio', '27.5 dBm at the antenna port · cable loss 1.5 dB · ≈ 35.0 dBm EIRP'],
-    ['Power', 'Solar + Battery · 33.3 Wh battery · 20.0 W solar panel'],
+    ['Power', 'Solar + Battery · 33.3 Wh battery · 20 W solar panel'],
     ['Installation', 'Mast'],
     ['Owner contact', 'OZ1ABC']
   ]);
@@ -98,10 +98,20 @@ test('rounding: one decimal, float noise rounded, never "-0.0"', () => {
 
 test('power: battery and panel sizes join the sources; each only when given', () => {
   eq(rows({ power: ['mains'] }), [['Power', 'Mains']]);
-  eq(rows({ power: ['mains', 'battery'], batteryWh: 100 }), [['Power', 'Mains + Battery · 100.0 Wh battery']]);
+  eq(rows({ power: ['mains', 'battery'], batteryWh: 100 }), [['Power', 'Mains + Battery · 100 Wh battery']]);
   eq(rows({ power: ['solar'], solarW: 0.5 }), [['Power', 'Solar · 0.5 W solar panel']]);
   eq(rows({ batteryWh: 33.3 }), [['Power', '33.3 Wh battery']], 'a size without the source list still shows');
   eq(rows({ power: ['solar'], solarW: '20' }), [['Power', 'Solar']], 'a string is not a value');
+});
+
+// rc4 QA F12: "3300.0 Wh battery" read as a false precision. Energy and
+// power are whole numbers when whole; a tenth stays.
+test('power sizes: no trailing ".0"; a tenth kept; float noise rounded; never "-0"', () => {
+  eq(rows({ power: ['mains', 'battery'], batteryWh: 3300 }), [['Power', 'Mains + Battery · 3300 Wh battery']]);
+  eq(rows({ batteryWh: 48.2, solarW: 48 }), [['Power', '48.2 Wh battery · 48 W solar panel']]);
+  eq(rows({ batteryWh: 99.96, solarW: 0.1 }), [['Power', '100 Wh battery · 0.1 W solar panel']]);
+  eq(rows({ solarW: 20.04 }), [['Power', '20 W solar panel']]);
+  eq(rows({ batteryWh: -0.04 }), [['Power', '0 Wh battery']]);
 });
 
 test('missing or broken values give no row and no empty text', () => {

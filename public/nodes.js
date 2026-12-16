@@ -107,8 +107,20 @@
   // DEEP_LINK_HOLD_MS is a constant for now (rule 8: customizer later).
   const DEEP_LINK_HOLD_MS = 10000;
   let deepLinkScroll = null;
+  // A field inside the linked section that has the focus (the owner form's
+  // field= link, #1303 M5) is what the hold keeps in place, by its label
+  // when it has one: otherwise the hold put the section top back and the
+  // field the link opened ended up below the fold (review PR#1347 S1).
+  // Nothing in the section has the focus on a plain ?section= link, and
+  // the reader's own tap or key ends the hold, so that link still holds
+  // the section top.
+  function deepLinkTarget(section, active) {
+    if (!section || !active || active === section || !section.contains(active)) return section;
+    const label = active.labels && active.labels[0];
+    return label && section.contains(label) ? label : active;
+  }
   function scheduleDeepLinkScroll(key, sectionId) {
-    const find = () => ({ box: document.getElementById('nodeFullBody'), el: document.getElementById(sectionId) });
+    const find = () => ({ box: document.getElementById('nodeFullBody'), el: deepLinkTarget(document.getElementById(sectionId), document.activeElement) });
     if (!window.DeepLinkScroll) {
       setTimeout(() => { const el = find().el; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
       return;
@@ -1402,7 +1414,7 @@
 
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = location.origin + '/#/nodes/' + n.public_key.slice(0, 8);
+      const shortUrl = window.NodeShare.shortURL(location, n.public_key);
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(shortUrl, () => {

@@ -36,8 +36,8 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
-  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh'];
+  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
 
@@ -254,6 +254,60 @@
   function _brandUrlOk(url) {
     return typeof window.isSafeImageUrl === 'function' && window.isSafeImageUrl(url);
   }
+  // ── A deployment's own logo per theme (branding M2) ──
+  // branding.logoUrlDark is the logo while the dark theme is on; without it
+  // branding.logoUrl serves both themes. Every URL goes through _brandUrlOk,
+  // so an unsafe one reads as unset. '' means no custom logo.
+  function _brandLogoUrlFor(branding, dark) {
+    var b = branding || {};
+    var ok = function (u) { return typeof u === 'string' && u !== '' && _brandUrlOk(u); };
+    if (dark && ok(b.logoUrlDark)) return b.logoUrlDark;
+    return ok(b.logoUrl) ? b.logoUrl : '';
+  }
+  // The front page hero's view of it: null keeps the inline CoreScope SVG
+  // (and no credit); else the <img> src and alt and the "Powered by
+  // CoreScope" link (window.SOURCE_REPO_URL, nav-drawer.js; '' = no link).
+  function _brandHero(branding, dark) {
+    var src = _brandLogoUrlFor(branding, dark);
+    if (!src) return null;
+    return {
+      src: src,
+      alt: (branding && branding.siteName) || 'CoreScope',
+      creditUrl: typeof window.SOURCE_REPO_URL === 'string' ? window.SOURCE_REPO_URL : '',
+    };
+  }
+  // The nav brand follows the theme: called from the pipeline, which runs
+  // again on every data-theme change, so the toggle switches it live.
+  function _applyBrandLogo(branding) {
+    var b = branding || {};
+    if (!b.logoUrl && !b.logoUrlDark) {
+      // A custom logo was cleared (reset dot, Reset All): restore the default.
+      var node = document.querySelector('.nav-brand .brand-logo');
+      if (node && node.tagName.toLowerCase() === 'img') _setBrandLogoUrl('', b.siteName || null);
+      return;
+    }
+    _setBrandLogoUrl(_brandLogoUrlFor(b, isDarkMode()), b.siteName || null);
+  }
+  window.BrandLogo = {
+    urlFor: _brandLogoUrlFor,
+    hero: _brandHero,
+    isDark: function () { return isDarkMode(); },
+    // The server's branding is in (set by init before its pipeline run, so
+    // a theme-changed listener in that run already sees true).
+    ready: function () { return _serverDefaults !== null; },
+    // Before ready(): is a custom logo to be expected? The server stamps
+    // data-brand-logo on <html> when its config names one (cmd/server
+    // stampBrandLogo); a viewer's stored override may name one too. Read
+    // synchronously, so Home's first paint either keeps the logo box empty
+    // (a logo is coming) or shows the CoreScope SVG at once (none is).
+    expected: function () {
+      var root = document.documentElement;
+      if (root && root.hasAttribute && root.hasAttribute('data-brand-logo')) return true;
+      var b = null;
+      try { b = (JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}).branding; } catch (e) { b = null; }
+      return !!(_brandLogoUrlFor(b, false) || _brandLogoUrlFor(b, true));
+    },
+  };
   function _setFaviconUrl(url) {
     var link = document.querySelector('link[rel="icon"]');
     if (link && url && _brandUrlOk(url)) link.href = url;
@@ -976,6 +1030,52 @@
     return true;
   }
 
+  // ── #1303 M6 — My Mesh (Home): the viewer's view, map and attention values ──
+  // myMesh.defaultView, mapOpen, trends, skewFloor and scoreFloor, per
+  // browser. The keys, defaults and bounds are the rule in
+  // public/my-mesh-settings.js (MyMeshSettings.SETTINGS), which home.js
+  // reads back on theme-refresh, so the customizer stores exactly what My
+  // Mesh uses. That file loads after this one (before app.js), hence the
+  // lazy lookup; without it no value is accepted.
+  function _myMeshRule() {
+    var R = window.MyMeshSettings && window.MyMeshSettings.SETTINGS;
+    return R && typeof R.resolve === 'function' && typeof R.valid === 'function' ? R : null;
+  }
+
+  function isValidMyMeshSetting(key, val) {
+    var R = _myMeshRule();
+    return !!R && R.KEYS.indexOf(key) >= 0 && R.valid(key, val);
+  }
+
+  /** The effective My Mesh settings (this section over the defaults), or
+   *  null without the rule. */
+  function myMeshSettings(effectiveConfig) {
+    var R = _myMeshRule();
+    if (!R) return null;
+    var sec = effectiveConfig && effectiveConfig.myMesh;
+    return R.resolve(sec && typeof sec === 'object' ? sec : {});
+  }
+
+  /** Stores a viewer's My Mesh value. The default is a cleared override
+   *  (no stale dot or badge); a bad value is refused (false). */
+  function setMyMeshSetting(key, val) {
+    var R = _myMeshRule();
+    if (!R || !isValidMyMeshSetting(key, val)) return false;
+    if (val === R.DEFAULTS[key]) clearOverride('myMesh', key);
+    else setOverride('myMesh', key, val);
+    return true;
+  }
+
+  /** What a bad imported value must be, for validateShape. */
+  function _myMeshExpect(key) {
+    var R = _myMeshRule();
+    if (!R) return 'unavailable without the My Mesh module';
+    if (key === 'mapOpen') return 'true or false';
+    if (key === 'scoreFloor') return 'a whole number ' + R.LIMITS.scoreFloor[0] + '-' + R.LIMITS.scoreFloor[1];
+    var list = key === 'defaultView' ? R.VIEWS : key === 'trends' ? R.TRENDS : R.SKEW_FLOORS;
+    return 'one of ' + list.join(', ');
+  }
+
   // ── #968 M2 — Live kiosk: the screen's text size and edge margin ──
   // kiosk.scale and kiosk.safeInsetVmin, per browser. The keys, steps and
   // bounds are the kiosk's own rule (public/live-kiosk.js,
@@ -1380,6 +1480,16 @@
           else console.warn('[customizer-v2] Invalid Live scope setting rejected:', 'liveScope.' + lsk, lsIn[lsk]);
         }
         if (Object.keys(lsOut).length) clean[key] = lsOut;
+      } else if (key === 'myMesh' && typeof delta[key] === 'object' && delta[key] !== null) {
+        // #1303 M6 — the My Mesh values, by the module's rule.
+        var mmIn = delta[key], mmOut = {}, mmRule = _myMeshRule(), mmKeys = mmRule ? mmRule.KEYS : [];
+        for (var mmi = 0; mmi < mmKeys.length; mmi++) {
+          var mmk = mmKeys[mmi];
+          if (!_own(mmIn, mmk) || mmIn[mmk] == null) continue;
+          if (isValidMyMeshSetting(mmk, mmIn[mmk])) mmOut[mmk] = mmIn[mmk];
+          else console.warn('[customizer-v2] Invalid My Mesh setting rejected:', 'myMesh.' + mmk, mmIn[mmk]);
+        }
+        if (Object.keys(mmOut).length) clean[key] = mmOut;
       } else if (key === 'kiosk' && typeof delta[key] === 'object' && delta[key] !== null) {
         // #968 M2 — the kiosk scale and inset, by the kiosk's rule; the
         // operator-only keys (tour, tiles, …) are never the viewer's.
@@ -1693,7 +1803,7 @@
         var brandEl = document.querySelector('.brand-text');
         if (brandEl) brandEl.textContent = br.siteName;
       }
-      if (br.logoUrl) _setBrandLogoUrl(br.logoUrl, br.siteName || null);
+      _applyBrandLogo(br);
       if (br.faviconUrl) _setFaviconUrl(br.faviconUrl);
       // #1518 — apply validated homeUrl override to .nav-brand[href].
       // Always call: invalid/empty restores '#/' so a cleared override visibly
@@ -1860,6 +1970,8 @@
       // innerHTML would destroy the focused input and collapse the mobile keyboard.
       if (!(_panelEl && _panelEl.contains(document.activeElement))) {
         _refreshPanel();
+      } else {
+        syncOverrideDots(_panelEl, document);
       }
     }, 300);
   }
@@ -2088,6 +2200,18 @@
             var lslim = lsrule && lsrule.LIMITS[lssk];
             errors.push('Invalid Live scope setting: liveScope.' + lssk + ' = "' + obj[key][lssk] + '" \u2014 must be ' +
               (lslim ? 'a whole number ' + lslim[0] + '-' + lslim[1] : 'unavailable without the Live page'));
+          }
+        }
+      }
+      // #1303 M6 — myMesh: three enums, a switch and a bounded whole number.
+      if (key === 'myMesh' && typeof obj[key] === 'object' && obj[key] !== null) {
+        var mmrule = _myMeshRule();
+        for (var mmsk in obj[key]) {
+          if (!_own(obj[key], mmsk)) continue;
+          if (mmrule && mmrule.KEYS.indexOf(mmsk) === -1) {
+            console.warn('[customizer-v2] Unknown myMesh key in import:', mmsk);
+          } else if (!isValidMyMeshSetting(mmsk, obj[key][mmsk])) {
+            errors.push('Invalid My Mesh setting: myMesh.' + mmsk + ' = "' + obj[key][mmsk] + '" \u2014 must be ' + _myMeshExpect(mmsk));
           }
         }
       }
@@ -2380,7 +2504,7 @@
       { id: 'theme', glyph: 'ph:palette', title: 'Theme', badge: _tabBadge(isDarkMode() ? 'themeDark' : 'theme') },
       { id: 'nodes', glyph: 'ph:target', title: 'Colors', badge: (function () { var n = _countOverrides('nodeColors') + _countOverrides('typeColors'); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'home', glyph: 'ph:house', title: 'Home', badge: _tabBadge('home') },
-      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
+      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + _countOverrides('myMesh') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'geofilter', glyph: 'ph:map-trifold', title: 'GeoFilter' },
       { id: 'export', glyph: 'ph:download-simple', title: 'Export' }
     ];
@@ -2561,10 +2685,12 @@
     var eff = _getEffective();
     var b = eff.branding || {};
     var logoPreview = b.logoUrl && _brandUrlOk(b.logoUrl) ? '<img class="cust-preview-img" src="' + escAttr(b.logoUrl) + '" alt="Logo preview" onerror="this.style.display=\'none\'">' : '';
+    var logoDarkPreview = b.logoUrlDark && _brandUrlOk(b.logoUrlDark) ? '<img class="cust-preview-img" src="' + escAttr(b.logoUrlDark) + '" alt="Dark theme logo preview" onerror="this.style.display=\'none\'">' : '';
     return '<div class="cust-panel' + (_activeTab === 'branding' ? ' active' : '') + '" data-panel="branding">' +
       '<div class="cust-field"><label>Site Name' + _overrideDot('branding', 'siteName') + '</label><input type="text" data-cv2-field="branding.siteName" value="' + escAttr(b.siteName || '') + '"></div>' +
       '<div class="cust-field"><label>Tagline' + _overrideDot('branding', 'tagline') + '</label><input type="text" data-cv2-field="branding.tagline" value="' + escAttr(b.tagline || '') + '"></div>' +
       '<div class="cust-field"><label>Logo URL' + _overrideDot('branding', 'logoUrl') + '</label><input type="text" data-cv2-field="branding.logoUrl" value="' + escAttr(b.logoUrl || '') + '" placeholder="https://...">' + logoPreview + '</div>' +
+      '<div class="cust-field"><label>Logo URL (dark theme)' + _overrideDot('branding', 'logoUrlDark') + '</label><input type="text" data-cv2-field="branding.logoUrlDark" value="' + escAttr(b.logoUrlDark || '') + '" placeholder="Optional — Logo URL is used for both themes without it">' + logoDarkPreview + '</div>' +
       '<div class="cust-field"><label>Home URL' + _overrideDot('branding', 'homeUrl') + '</label><input type="text" data-cv2-field="branding.homeUrl" value="' + escAttr(b.homeUrl || '') + '" placeholder="https://your-site.example/ or #/"></div>' +
       '<div class="cust-field"><label>Favicon URL' + _overrideDot('branding', 'faviconUrl') + '</label><input type="text" data-cv2-field="branding.faviconUrl" value="' + escAttr(b.faviconUrl || '') + '" placeholder="https://..."></div>' +
     '</div>';
@@ -2932,6 +3058,7 @@
       '<p class="cust-section-title" style="font-size:14px;margin:16px 0 8px">Gesture Hints</p>' +
       '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Re-show first-visit gesture discoverability hints (swipe rows, swipe tabs, edge-swipe drawer, pull-to-refresh).</p>' +
       '<button type="button" class="cust-dl-btn" data-cv2-reset-hints data-reset-gesture-hints>↺ Reset gesture hints</button>' +
+      '<div data-cv2-my-mesh-mount></div>' +
       _renderChannelsShowEncryptedToggle() +
       _renderHide1ByteHopsToggle() +
       '<div data-cv2-tile-providers>' + (_shownTileSelectorHtml = _renderTileProviderSelector()) + '</div>' +
@@ -3275,25 +3402,51 @@
   }
 
   // The DOM twin of _overrideDot(); null when the key is not overridden.
-  function _overrideDotEl(section, key) {
+  // doc: the document (a fake in tests; default the page's).
+  function _overrideDotEl(section, key, doc) {
     if (!_isOverridden(section, key)) return null;
-    var dot = _followEl('span', 'cv2-override-dot');
+    doc = doc || document;
+    var dot = doc.createElement('span');
+    dot.className = 'cv2-override-dot';
     dot.setAttribute('data-reset-s', section);
     dot.setAttribute('data-reset-k', key);
     dot.title = 'Reset to server default';
-    var svg = document.createElementNS(SVG_NS, 'svg');
+    var svg = doc.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'ph-icon');
     svg.setAttribute('aria-hidden', 'true');
-    var use = document.createElementNS(SVG_NS, 'use');
+    var use = doc.createElementNS(SVG_NS, 'use');
     use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-circle-fill');
     svg.appendChild(use);
     dot.appendChild(svg);
     return dot;
   }
 
+  // rc4 QA F3: the debounced write does not re-render the panel while a
+  // control in it has focus (the select or box just changed), so a dot
+  // host built with createElement is marked, and syncOverrideDots puts its
+  // dot in step in place: added (and wired to reset) when the key is
+  // overridden, removed when not.
+  function _markDotHost(host, section, key) {
+    host.setAttribute('data-cv2-dot-s', section);
+    host.setAttribute('data-cv2-dot-k', key);
+  }
+
+  function syncOverrideDots(root, doc) {
+    if (!root) return;
+    root.querySelectorAll('[data-cv2-dot-k]').forEach(function (host) {
+      var old = host.querySelector('.cv2-override-dot');
+      if (old) old.parentNode.removeChild(old);
+      var dot = _overrideDotEl(host.getAttribute('data-cv2-dot-s'), host.getAttribute('data-cv2-dot-k'), doc);
+      if (!dot) return;
+      _bindOverrideDot(dot);
+      host.appendChild(dot);
+    });
+  }
+
   function _followLabel(id, key, text) {
     var label = _followEl('label', null, text);
     label.htmlFor = id;
+    _markDotHost(label, 'follow', key);
     var dot = _overrideDotEl('follow', key);
     if (dot) label.appendChild(dot);
     return label;
@@ -3478,6 +3631,114 @@
       'A scope leaves the list, and frees its colour, this long after its last packet (' + wl[0] + '\u2013' + wl[1] + ', default ' + R.DEFAULTS.windowMinutes + ')'));
     sec.appendChild(row('legendRows', 'Scopes listed at most',
       'The most recent ones; the rest show as \u201c+N more\u201d (' + rl[0] + '\u2013' + rl[1] + ', default ' + R.DEFAULTS.legendRows + ')'));
+    return sec;
+  }
+
+  // ── #1303 M6 My Mesh (Home) ──
+  // The viewer's My Mesh values. Built with createElement/textContent and
+  // mounted by _renderPanel into the Display panel's
+  // [data-cv2-my-mesh-mount], before _bindEvents wires the controls
+  // ([data-cv2-my-mesh]) and the override dots. Always offered: any viewer
+  // can have My nodes. doc: the document (a fake in tests).
+  var MY_MESH_CONTROL_STYLE = 'width:100%;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;' +
+    'background:var(--input-bg);color:var(--text);touch-action:manipulation;box-sizing:border-box';
+  function _buildMyMeshSettings(doc) {
+    var R = _myMeshRule();
+    if (!R) return null;
+    var cur = myMeshSettings(_getEffective());
+    var el = function (tag, cls, text) {
+      var n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    var label = function (id, key, text) {
+      var lab = el('label', null, text);
+      lab.setAttribute('for', id);
+      _markDotHost(lab, 'myMesh', key);
+      var d = _overrideDotEl('myMesh', key, doc);
+      if (d) lab.appendChild(d);
+      return lab;
+    };
+    var select = function (key, text, values, hint) {
+      var id = 'cv2-my-mesh-' + key;
+      var f = el('div', 'cust-field');
+      f.appendChild(label(id, key, text));
+      var sel = el('select');
+      sel.setAttribute('id', id);
+      sel.setAttribute('data-cv2-my-mesh', key);
+      sel.setAttribute('style', MY_MESH_CONTROL_STYLE);
+      values.forEach(function (v) {
+        var o = el('option', null, R.LABELS[key][v]);
+        o.setAttribute('value', v);
+        if (cur[key] === v) o.setAttribute('selected', '');
+        sel.appendChild(o);
+      });
+      sel.value = cur[key];
+      f.appendChild(sel);
+      f.appendChild(el('div', 'cust-hint', hint));
+      return f;
+    };
+    var sec = el('div');
+    sec.setAttribute('data-cv2-my-mesh-section', '');
+    var title = el('p', 'cust-section-title', 'My Mesh (Home)');
+    title.style.fontSize = '14px';
+    title.style.margin = '16px 0 8px';
+    var intro = el('p', 'cust-hint', 'How the Home page shows your nodes once you have added some. ' +
+      'A link that names a view or the map still wins. These apply to this browser only.');
+    intro.style.fontSize = '12px';
+    intro.style.marginBottom = '8px';
+    sec.appendChild(title);
+    sec.appendChild(intro);
+    sec.appendChild(select('defaultView', 'Default view', R.VIEWS,
+      'The List needs a screen wider than 768 px; a narrower one shows the cards.'));
+    // The map switch: a 48 px row, the box first.
+    var mapId = 'cv2-my-mesh-mapOpen';
+    var mapRow = el('div', 'cust-field');
+    var mapLab = el('label');
+    mapLab.setAttribute('for', mapId);
+    mapLab.style.display = 'flex';
+    mapLab.style.alignItems = 'center';
+    mapLab.style.gap = '8px';
+    mapLab.style.minHeight = '48px';
+    var box = el('input');
+    box.setAttribute('type', 'checkbox');
+    box.setAttribute('id', mapId);
+    box.setAttribute('data-cv2-my-mesh', 'mapOpen');
+    box.style.width = '24px';
+    box.style.height = '24px';
+    box.checked = !!cur.mapOpen;
+    mapLab.appendChild(box);
+    mapLab.appendChild(el('span', null, 'Open the map panel by default'));
+    _markDotHost(mapLab, 'myMesh', 'mapOpen');
+    var mapDot = _overrideDotEl('myMesh', 'mapOpen', doc);
+    if (mapDot) mapLab.appendChild(mapDot);
+    mapRow.appendChild(mapLab);
+    mapRow.appendChild(el('div', 'cust-hint', 'The map of your nodes and the observers that hear them, above the cards. It loads map tiles when open.'));
+    sec.appendChild(mapRow);
+    sec.appendChild(select('trends', 'Trend windows in the List', R.TRENDS,
+      'The 24-hour and 7-day packet sparklines; the SNR trend goes with the 7 days.'));
+    sec.appendChild(select('skewFloor', 'Mark a skewed clock when it is', R.SKEW_FLOORS,
+      'On the node\u2019s status marker in the List, which also sorts by it. A clock that was never set is never marked.'));
+    var lim = R.LIMITS.scoreFloor;
+    var scoreId = 'cv2-my-mesh-scoreFloor';
+    var r = el('div', 'cust-terrain-row');
+    var left = el('div');
+    left.appendChild(label(scoreId, 'scoreFloor', 'Mark an observer score below'));
+    left.appendChild(el('div', 'cust-hint', 'On the node\u2019s status marker in the List, in % (' + lim[0] + '\u2013' + lim[1] +
+      ', default ' + R.DEFAULTS.scoreFloor + '; 0 marks none).'));
+    var inp = el('input');
+    inp.setAttribute('type', 'number');
+    inp.setAttribute('id', scoreId);
+    inp.setAttribute('min', String(lim[0]));
+    inp.setAttribute('max', String(lim[1]));
+    inp.setAttribute('step', '1');
+    inp.setAttribute('inputmode', 'numeric');
+    inp.setAttribute('data-cv2-my-mesh', 'scoreFloor');
+    inp.value = String(cur.scoreFloor);
+    r.appendChild(left);
+    r.appendChild(inp);
+    sec.appendChild(r);
     return sec;
   }
 
@@ -4354,6 +4615,14 @@
     window.addEventListener('site-admin-changed', function () { _refreshPanel(); });
   }
 
+  function _bindOverrideDot(dot) {
+    dot.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var s = dot.getAttribute('data-reset-s') || null;
+      clearOverride(s, dot.getAttribute('data-reset-k'));
+    });
+  }
+
   function _renderPanel(container) {
     // #1033 E: a hidden tab is not rendered at all, and the open tab falls
     // back to the first visible one (Theme for visitors).
@@ -4371,6 +4640,9 @@
         show('geofilter', _renderGeoFilter) +
         show('export', _renderExport) +
       '</div>';
+    var mmMount = container.querySelector('[data-cv2-my-mesh-mount]');
+    var mmEl = mmMount ? _buildMyMeshSettings(document) : null;
+    if (mmEl) mmMount.appendChild(mmEl);
     var lsMount = container.querySelector('[data-cv2-live-scope-mount]');
     var lsEl = lsMount ? _buildLiveScopeSettings(document) : null;
     if (lsEl) lsMount.appendChild(lsEl);
@@ -4702,6 +4974,23 @@
       });
     });
 
+    // #1303 M6 — My Mesh values. A value back at its default is a cleared
+    // override; a bad one is put back to the last value accepted here (not
+    // SITE_CONFIG, which lags the 300 ms write debounce: PR review). Home
+    // re-reads them on theme-refresh and redraws from data it already has.
+    container.querySelectorAll('[data-cv2-my-mesh]').forEach(function (inp) {
+      var key = inp.dataset.cv2MyMesh;
+      var accepted = key === 'mapOpen' ? inp.checked : inp.value;
+      inp.addEventListener('change', function () {
+        if (!_myMeshRule()) return;
+        var v = key === 'mapOpen' ? !!inp.checked
+          : key === 'scoreFloor' ? (/^[0-9]{1,3}$/.test(inp.value) ? Number(inp.value) : undefined)
+            : inp.value;
+        if (v !== undefined && setMyMeshSetting(key, v)) { accepted = key === 'mapOpen' ? v : inp.value; return; }
+        if (key === 'mapOpen') inp.checked = accepted; else inp.value = accepted;
+      });
+    });
+
     // #737 — oblique photo viewer defaults. A value back at its default is
     // a cleared override; a bad one is put back. The next viewer reads it.
     container.querySelectorAll('[data-cv2-skraafoto]').forEach(function (inp) {
@@ -4791,15 +5080,7 @@
     });
 
     // Override dot reset buttons
-    container.querySelectorAll('.cv2-override-dot').forEach(function (dot) {
-      dot.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var s = dot.dataset.resetS || null;
-        var k = dot.dataset.resetK;
-        if (s === '') s = null;
-        clearOverride(s, k);
-      });
-    });
+    container.querySelectorAll('.cv2-override-dot').forEach(_bindOverrideDot);
 
     // Text/color inputs (unified via data-cv2-field="section.key")
     container.querySelectorAll('[data-cv2-field]').forEach(function (inp) {
@@ -4847,8 +5128,12 @@
             if (el) el.textContent = inp.value;
             window.setInstanceTitle(inp.value);
           }
-          if (section === 'branding' && key === 'logoUrl') {
-            _setBrandLogoUrl(inp.value || '', null);
+          if (section === 'branding' && (key === 'logoUrl' || key === 'logoUrlDark')) {
+            // The typed value, ahead of the debounced write: SITE_CONFIG
+            // still holds the previous one. An empty pair restores the default.
+            var typed = Object.assign({}, (_getEffective() || {}).branding);
+            typed[key] = inp.value;
+            _setBrandLogoUrl(_brandLogoUrlFor(typed, isDarkMode()), null);
           }
           if (section === 'branding' && key === 'faviconUrl') {
             _setFaviconUrl(inp.value);
@@ -5243,8 +5528,8 @@
         if (brandEl) brandEl.textContent = overrides.branding.siteName;
         window.setInstanceTitle(overrides.branding.siteName);
       }
-      if (overrides.branding.logoUrl) {
-        _setBrandLogoUrl(overrides.branding.logoUrl, overrides.branding.siteName || null);
+      if (overrides.branding.logoUrl || overrides.branding.logoUrlDark) {
+        _applyBrandLogo(Object.assign({}, (_getEffective() || {}).branding, overrides.branding));
       }
       if (overrides.branding.faviconUrl) _setFaviconUrl(overrides.branding.faviconUrl);
       // #1518 — re-apply homeUrl override after DOM is ready (handles cold
@@ -5549,6 +5834,12 @@
     liveScopeSettings: liveScopeSettings,
     setLiveScopeSetting: setLiveScopeSetting,
     buildLiveScopeSettings: _buildLiveScopeSettings,
+    // #1303 M6 — exposed for tests; see test-issue-1303-m6-customizer.js.
+    isValidMyMeshSetting: isValidMyMeshSetting,
+    myMeshSettings: myMeshSettings,
+    setMyMeshSetting: setMyMeshSetting,
+    buildMyMeshSettings: _buildMyMeshSettings,
+    syncOverrideDots: syncOverrideDots,
     // #1183 M4 — exposed for tests; see test-issue-1183-m4-score-readonly.js.
     buildObserverScoreSettings: _buildObserverScoreSettings,
     fillObserverScoreSettings: _fillObserverScoreSettings

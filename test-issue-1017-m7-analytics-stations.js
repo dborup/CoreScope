@@ -16,13 +16,20 @@ const path = require('path');
 const vm = require('vm');
 
 const SRC_PATH = path.join(__dirname, 'public', 'analytics-stations.js');
+// The Power list formats Wh and W with AntennaClaims.fmtAmount (the station
+// card's one copy), so the real antenna-claims.js and what it loads with go
+// in first, as index.html orders them.
 const SRC = fs.readFileSync(SRC_PATH, 'utf8');
+const FILES = ['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-photos.js', 'antenna-claims.js']
+  .map((f) => path.join(__dirname, 'public', f)).concat([SRC_PATH]);
 
 function load() {
-  const ctx = { console, Math, JSON, Object, Array, String, Number, isFinite, encodeURIComponent };
+  const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, Date, isFinite, encodeURIComponent, URLSearchParams };
   ctx.window = ctx;
+  ctx.setTimeout = setTimeout;
+  ctx.clearTimeout = clearTimeout;
   vm.createContext(ctx);
-  vm.runInContext(SRC, ctx, { filename: SRC_PATH });
+  for (const f of FILES) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
   return ctx.AnalyticsStations;
 }
 const AS = load();
@@ -121,7 +128,9 @@ test('the power view: totals in class order, roles, and the list with units, das
   eq(v.totals.map((t) => [t.key, t.count]), [['independent', 2], ['rides-through', 1], ['battery-only', 1], ['daylight-only', 1], ['goes-down', 1], ['unknown', 1]]);
   eq(v.bar.map((s) => s.key), ['independent', 'rides-through', 'battery-only', 'daylight-only', 'goes-down', 'unknown']);
   eq(v.roles.map((r) => [r.label, r.total, r.segs.length]), [['Repeaters', 5, 4]]);
-  eq(v.stations[0], { name: 'Roof A', href: '#/nodes/aa', roleLabel: 'Repeater', classKey: 'independent', classLabel: 'Independent', cssVar: '--power-independent', battery: '33.3 Wh', solar: '20.0 W' });
+  eq(v.stations[0], { name: 'Roof A', href: '#/nodes/aa', roleLabel: 'Repeater', classKey: 'independent', classLabel: 'Independent', cssVar: '--power-independent', battery: '33.3 Wh', solar: '20 W' });
+  // rc4 QA F12: the same rule as the station card: no trailing ".0".
+  eq(AS.powerView({ total: 1, totals: { independent: 1 }, stations: [{ pubkey: 'dd', name: 'Big', role: 'repeater', class: 'independent', batteryWh: 3300, solarW: 48.2 }] }).stations.map((x) => [x.battery, x.solar]), [['3300 Wh', '48.2 W']]);
   assert.strictEqual(v.stations[1].solar, '—');
   assert.strictEqual(v.stations[2].name, 'c"<x>'.slice(0, 8), 'a nameless node shows its key');
   assert.strictEqual(v.stations[2].href, '#/nodes/' + encodeURIComponent('c"<x>'));

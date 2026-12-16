@@ -89,7 +89,7 @@ function load() {
   ctx.window.localStorage = ctx.localStorage;
   vm.createContext(ctx);
   let legacy = false;
-  for (const f of ['payload-labels.js', 'packet-helpers.js', 'hop-resolver.js', 'hop-display.js', 'packets.js']) {
+  for (const f of ['payload-labels.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js', 'packets.js']) {
     let src = fs.readFileSync(path.join(PUBLIC, f), 'utf8');
     if (f === 'packets.js' && !/async function resolveHopsForPackets\(/.test(src)) {
       // Before #165: expose the two functions the old initial load used.

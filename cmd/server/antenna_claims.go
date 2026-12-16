@@ -87,11 +87,15 @@ const photoKeep = antennaclaim.PhotoKeep
 // without an administrator (#1007): antennaClaims.autoApproveDetails with
 // detailsEnabled. PhotosEnabled is whether owners can add station photos
 // (#1017 M5): antennaClaims.photos.enabled (on by default) with details.
+// MaxPendingPerNode and MaxApprovedPerNode (#1304 M3, owner Q12) are the
+// resolved per-node photo caps, so the browser never hard-codes them.
 type AntennaClaimConfigResponse struct {
 	Enabled            bool `json:"enabled"`
 	DetailsEnabled     bool `json:"detailsEnabled"`
 	AutoApproveDetails bool `json:"autoApproveDetails"`
 	PhotosEnabled      bool `json:"photosEnabled"`
+	MaxPendingPerNode  int  `json:"maxPendingPerNode"`
+	MaxApprovedPerNode int  `json:"maxApprovedPerNode"`
 	antennaclaim.ClientSettings
 }
 
@@ -511,7 +515,8 @@ func (s *Server) handleAntennaClaimConfig(w http.ResponseWriter, r *http.Request
 	noStore(w)
 	c := s.antennaClaims()
 	writeJSON(w, AntennaClaimConfigResponse{Enabled: c.enabled, DetailsEnabled: c.detailsEnabled, AutoApproveDetails: c.autoDetails,
-		PhotosEnabled: c.photos.enabled, ClientSettings: c.client})
+		PhotosEnabled: c.photos.enabled, MaxPendingPerNode: c.photos.limits.MaxPendingPerNode,
+		MaxApprovedPerNode: c.photos.limits.MaxApprovedPerNode, ClientSettings: c.client})
 }
 
 // GET /api/nodes/{pubkey}/station (#898): the node's approved station

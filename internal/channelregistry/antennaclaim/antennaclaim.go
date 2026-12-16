@@ -264,9 +264,15 @@ type Command struct {
 	// upload window.
 	AccountID  string `json:"accountId,omitempty"`
 	AccountGen int64  `json:"accountGen,omitempty"`
-	// PrimaryOnApprove (#1304 M1, OpPhotoSubmit only): approving this
-	// photo makes it the node's primary photo (first in the order).
+	// PrimaryOnApprove (#1304 M1, OpPhotoSubmit and, #1304 M2,
+	// OpPhotoPrimaryOnApprove only): approving this photo makes it the
+	// node's primary photo (first in the order).
 	PrimaryOnApprove bool `json:"primaryOnApprove,omitempty"`
+	// PhotoIDs (#1304 M2) is, for OpPhotoOrder, the node's approved photos
+	// in the owner's new order and, for OpPhotoApproveNode (#1304 M3 review
+	// F1), the pending photos the administrator saw and approves; any other
+	// pending photo of the node stays pending.
+	PhotoIDs []string `json:"photoIds,omitempty"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -388,11 +394,16 @@ func (c Command) Validate() error {
 	if !validID(c.RequestID) {
 		return ErrInvalidCommand
 	}
-	if (c.AccountID != "" || c.AccountGen != 0) &&
-		(c.Op != OpPhotoSubmit || len(c.AccountID) != ownerAccountIDLen || !validID(c.AccountID) || c.AccountGen < 1) {
+	// The account: optional on a submit (#1145), required on an owner op
+	// (#1304 M2), refused on everything else.
+	if (c.AccountID != "" || c.AccountGen != 0 || PhotoOwnerOp(c.Op)) &&
+		((c.Op != OpPhotoSubmit && !PhotoOwnerOp(c.Op)) || len(c.AccountID) != ownerAccountIDLen || !validID(c.AccountID) || c.AccountGen < 1) {
 		return ErrInvalidCommand
 	}
-	if c.PrimaryOnApprove && c.Op != OpPhotoSubmit {
+	if c.PrimaryOnApprove && c.Op != OpPhotoSubmit && c.Op != OpPhotoPrimaryOnApprove {
+		return ErrInvalidCommand
+	}
+	if c.PhotoIDs != nil && c.Op != OpPhotoOrder && c.Op != OpPhotoApproveNode {
 		return ErrInvalidCommand
 	}
 	switch c.Op {
@@ -415,10 +426,37 @@ func (c Command) Validate() error {
 		if !ValidPhotoID(c.PhotoID) {
 			return ErrInvalidCommand
 		}
+	case OpPhotoOrder:
+		if !ValidPubKey(c.PubKey) || c.PhotoID != "" || !validPhotoIDs(c.PhotoIDs, MaxPhotoMaxApprovedPerNode) {
+			return ErrInvalidCommand
+		}
+	case OpPhotoPrimaryOnApprove, OpPhotoRemove:
+		if !ValidPubKey(c.PubKey) || !ValidPhotoID(c.PhotoID) {
+			return ErrInvalidCommand
+		}
+	case OpPhotoApproveNode:
+		if !ValidPubKey(c.PubKey) || c.PhotoID != "" || !validPhotoIDs(c.PhotoIDs, MaxPhotoMaxPendingPerNode) {
+			return ErrInvalidCommand
+		}
 	default:
 		return ErrInvalidCommand
 	}
 	return nil
+}
+
+// validPhotoIDs accepts 1 to max distinct photo ids.
+func validPhotoIDs(ids []string, max int) bool {
+	if len(ids) < 1 || len(ids) > max {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !ValidPhotoID(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 // validID mirrors channelregistry.ValidID (16–64 lowercase hex), without

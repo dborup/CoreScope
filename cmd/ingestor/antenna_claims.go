@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry"
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
@@ -627,6 +628,14 @@ func (r *antennaClaimRunner) apply(ctx context.Context, data []byte) antennaclai
 		status, err = r.store.approvePhoto(ctx, cmd.PhotoID, r.photos, nowMs)
 	case antennaclaim.OpPhotoReject:
 		status, err = r.store.rejectPhoto(ctx, cmd.PhotoID)
+	case antennaclaim.OpPhotoOrder:
+		status, err = r.store.orderPhotos(ctx, cmd, r.photos, nowMs)
+	case antennaclaim.OpPhotoPrimaryOnApprove:
+		status, err = r.store.setPrimaryOnApprove(ctx, cmd, r.photos)
+	case antennaclaim.OpPhotoRemove:
+		status, err = r.store.removePhoto(ctx, cmd, nowMs)
+	case antennaclaim.OpPhotoApproveNode:
+		status, err = r.store.approveNodePhotos(ctx, cmd.PubKey, cmd.PhotoIDs, r.photos, nowMs)
 	}
 	if err != nil {
 		if cmd.Op == antennaclaim.OpClaim {
@@ -665,6 +674,9 @@ func (r *antennaClaimRunner) Prune(ctx context.Context) {
 		log.Printf("[antenna-claims] queue prune failed: %v", err)
 	}
 	r.store.sweepPhotos(ctx, now, r.photos.limits.UploadWindow)
+	if err := r.store.prunePhotoChanges(ctx, now.Add(-account.LinkHistoryRetentionDays*24*time.Hour).UnixMilli()); err != nil {
+		log.Printf("[antenna-claims] photo change log retention failed: %v", err)
+	}
 }
 
 // Start runs RunOnce every tick and Prune every pruneEvery. The returned func

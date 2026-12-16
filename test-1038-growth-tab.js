@@ -278,24 +278,76 @@ test('xTicks: at most n labels, first and last always among them', () => {
   assert.ok(t.length <= 6 && t[0] === 0 && t[t.length - 1] === 89, JSON.stringify(t));
 });
 
-test('dayTicks: a week or less labels every day; a longer span one label per 70 px, 2 to 6', () => {
-  eq(G.dayTicks(1, 300), [0]);
-  eq(G.dayTicks(5, 300), [0, 1, 2, 3, 4]);
-  eq(G.dayTicks(7, 100), [0, 1, 2, 3, 4, 5, 6]);
-  const t8 = G.dayTicks(8, 300);
-  eq(t8.length, 4);
-  eq([t8[0], t8[3]], [0, 7]);
-  eq(G.dayTicks(90, 100).length, 2);
-  eq(G.dayTicks(90, 1200).length, 6);
+// The day axis (review #1351 N2): every day while the labels fit; else
+// every k-th day, the smallest k whose labels fit, counted back from the
+// newest day, so 8 to 31 days never skip days unevenly.
+const txt = (a) => a.map((t) => t.text);
+const idx = (a) => a.map((t) => t.i);
+// overlaps: label boxes from the module's width bound and each label's
+// anchor. The plot runs from 0 to plotW; a label may reach into the pads
+// (40 px left, under the y labels' rows; 10 px right), not past the SVG.
+function overlaps(labels, span, plotW) {
+  const x = (i) => (span > 1 ? i / (span - 1) * plotW : plotW / 2);
+  const box = labels.map((t) => {
+    const w = G.tickTextWidth(t.text), c = x(t.i);
+    const l = t.anchor === 'start' ? c : t.anchor === 'end' ? c - w : c - w / 2;
+    return [l, l + w];
+  });
+  const bad = [];
+  box.forEach((b, k) => {
+    if (b[0] < -40.01 || b[1] > plotW + 10.01) bad.push('out ' + labels[k].text);
+    if (k && b[0] < box[k - 1][1] + G.TICK_GAP_PX) bad.push(labels[k - 1].text + '|' + labels[k].text);
+  });
+  return bad;
+}
+
+test('dayTickLabels: every day while the labels fit; the month on the first label and the 1st', () => {
+  eq(txt(G.dayTickLabels('2026-12-11', 5, 300)), ['11 Dec', '12', '13', '14', '15']);
+  eq(txt(G.dayTickLabels('2026-11-26', 10, 1150)), ['26 Nov', '27', '28', '29', '30', '1 Dec', '2', '3', '4', '5']);
+  eq(txt(G.dayTickLabels('2026-11-28', 7, 240)), ['28 Nov', '30', '2 Dec', '4']);
+  eq(txt(G.dayTickLabels('2026-12-15', 1, 300)), ['15 Dec']);
+  eq(G.dayTickLabels('2026-12-11', 5, 300).map((t) => t.anchor), ['start', 'middle', 'middle', 'middle', 'end']);
 });
 
-test('dayTickLabels: every day labelled names the month on the first day and on the 1st only', () => {
-  const txt = (a) => a.map((t) => t.text);
-  eq(txt(G.dayTickLabels('2026-12-11', 5, 300)), ['11 Dec', '12', '13', '14', '15']);
-  eq(txt(G.dayTickLabels('2026-11-28', 7, 100)), ['28 Nov', '29', '30', '1 Dec', '2', '3', '4']);
-  eq(txt(G.dayTickLabels('2026-12-15', 1, 300)), ['15 Dec']);
-  // A longer span labels spread days in full.
+test('dayTickLabels: too little room steps evenly from the newest day, the month named where it changes', () => {
+  const l = G.dayTickLabels('2026-11-26', 10, 240);
+  eq(idx(l), [1, 3, 5, 7, 9]);
+  eq(txt(l), ['27 Nov', '29', '1 Dec', '3', '5']);
+  eq(l.map((t) => t.anchor), ['middle', 'middle', 'middle', 'middle', 'end']);
+  eq(txt(G.dayTickLabels('2026-11-20', 14, 240)), ['21 Nov', '23', '25', '27', '29', '1 Dec', '3']);
+  // A step that skips the 1st still names the new month.
+  const l3 = G.dayTickLabels('2026-11-20', 20, 240);
+  eq(idx(l3), [1, 4, 7, 10, 13, 16, 19]);
+  eq(txt(l3), ['21 Nov', '24', '27', '30', '3 Dec', '6', '9']);
+});
+
+test('dayTickLabels: 2 to 31 days at 210 to 1200 px, one even step, the newest day labelled, no overlap', () => {
+  const bad = [];
+  for (let span = 2; span <= 31; span++) {
+    for (let plotW = 210; plotW <= 1200; plotW += 10) {
+      const l = G.dayTickLabels('2026-11-20', span, plotW);
+      const i = idx(l), steps = new Set(i.slice(1).map((v, k) => v - i[k]));
+      const why = [];
+      if (steps.size > 1) why.push('steps ' + [...steps]);
+      if (i[i.length - 1] !== span - 1) why.push('newest day unlabelled');
+      if (l.length < 2) why.push(l.length + ' labels');
+      why.push(...overlaps(l, span, plotW));
+      if (why.length) bad.push(span + 'd@' + plotW + ': ' + why.join(', ') + ' ' + JSON.stringify(txt(l)));
+    }
+  }
+  eq(bad.slice(0, 5), []);
+});
+
+test('dayTickLabels: more than 31 days keeps 2 to 6 dates spread over the span, ends included', () => {
   eq(txt(G.dayTickLabels('2026-09-17', 90, 300)), ['17 Sep', '17 Oct', '15 Nov', '15 Dec']);
+  eq(idx(G.dayTickLabels('2026-09-17', 90, 100)), [0, 89]);
+  eq(G.dayTickLabels('2026-09-17', 90, 1200).length, 6);
+  eq(idx(G.dayTickLabels('2026-11-01', 32, 1150)), [0, 6, 12, 19, 25, 31]);
+});
+
+test('tickTextWidth: a bound on the 11 px tick text, digits narrower than letters', () => {
+  assert.ok(G.tickTextWidth('28') < G.tickTextWidth('Nov'));
+  assert.ok(G.tickTextWidth('28 Nov') >= 36 && G.tickTextWidth('28 Nov') <= 46, String(G.tickTextWidth('28 Nov')));
 });
 
 test('render: a 5-day history labels each of its 5 days on the day axis', async () => {
@@ -504,18 +556,17 @@ test('render: a new mount removes the old mount\'s resize listener', async () =>
 });
 
 // ── 7. wiring, colours, hygiene ──
-test('analytics.js: tab button, render case, URL keys, shared keys kept for the shown tab', () => {
+// Which keys a tab switch, a re-click of the shown tab and a time-window
+// change keep is pinned by behaviour in test-analytics-subtab-deeplinks-205.js
+// (review #1351 F1, N4), on the real analytics.js and url-state.js.
+test('analytics.js: tab button, render case, URL keys', () => {
   const a = fs.readFileSync(path.join(__dirname, 'public/analytics.js'), 'utf8');
   assert.ok(/<button class="tab-btn" data-tab="growth">Growth<\/button>/.test(a));
   assert.ok(/case 'growth': if \(window\.AnalyticsGrowth\) await AnalyticsGrowth\.render\(el, api, function \(\) \{ return _currentTab === 'growth'; \}\); break;/.test(a));
   const m = a.match(/'growth': \[([^\]]*)\]/);
   assert.ok(m, 'no TAB_URL_PARAMS entry');
   eq(m[1].split(',').map((s) => s.trim().replace(/'/g, '')), G.URL_PARAMS.slice());
-  assert.ok(/TAB_URL_PARAMS\[t\]\.forEach\(function \(k\) \{ if \(own\.indexOf\(k\) < 0\) updates\[k\] = ''; \}\);/.test(a), 'the shown tab\'s own keys are cleared');
   assert.ok(/_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation'\) renderTab/.test(a), 'filter change re-renders the tab');
-  assert.ok(/var own = switched \? \[\] : TAB_URL_PARAMS\[_currentTab\] \|\| \[\];/.test(a), 'a tab switch keeps a shared key');
-  assert.ok(/const prevTab = _currentTab;\n\s*_currentTab = btn\.dataset\.tab;/.test(a) && /_updateAnalyticsUrl\(prevTab !== _currentTab\);/.test(a), 'a re-click of the shown tab is no switch');
-  assert.ok(/tw\.addEventListener\('change', function \(\) \{ _updateAnalyticsUrl\(\); /.test(a));
   assert.ok(/if \(_currentTab === 'growth'\) return;/.test(a), 'theme-refresh redraws the tab');
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   const i = html.indexOf('<script src="analytics-growth.js?v=__BUST__"');
