@@ -20,7 +20,8 @@
  *      error Save gives it (N2); the range error leaves the status line
  *      once the battery input changes or Use fills it (N3);
  *   4. desktop 1280x800 in light and dark, and a phone 375x560 in light
- *      and dark from a cold start on Home with real taps: the Use button
+ *      and dark from a cold start on Home with real taps (Claim this node,
+ *      then Set the details, #1306): the Use button
  *      is at least 44 px, nothing scrolls sideways, no page error.
  *
  * Usage:
@@ -104,10 +105,19 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     return { ctx, page, rec, errors };
   }
 
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' ' + SUBMIT + ':visible');
+  }
   async function openBattery(page) {
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
     await page.check('[data-testid="ac-details-set"]');
     await page.check(BOX);
     await page.waitForSelector(BATTERY + ':visible', { timeout: 10000 });
@@ -247,6 +257,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await tap('tr[data-key="' + pk + '"]', 30);
       await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      await openClaimForm(page, (sel) => tap(sel));
       await tap('label:has([data-testid="ac-details-set"])');
       await tap('label:has(' + BOX + ')');
       await page.waitForSelector(BATTERY + ':visible');

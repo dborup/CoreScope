@@ -161,6 +161,8 @@ async function main() {
         // after it renders; a tap aimed before that scroll lands on the
         // hint text instead (CI at 375x560). Tap once the page is still.
         await waitForArrivalScroll(page);
+        // #1306: the code form is folded behind "Claim this node".
+        await tap(SECTION + ' [data-testid="ac-claim-open"]');
         await tap(`${SECTION} label:has([data-testid="ac-mode-set"])`);
         await page.waitForSelector(SECTION + ' [data-testid="ac-height"]:visible');
         await tap(SECTION + ' [data-testid="ac-height"]');

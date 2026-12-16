@@ -44,14 +44,55 @@
 .ac-mah .ac-mah-use { min-height: 44px; min-width: 44px; }
 .ac-row .ac-select { min-height: 44px; flex: 1 1 140px; max-width: 320px; box-sizing: border-box; font-size: 16px; }
 .ac-mode input { width: 18px; height: 18px; margin: 0; }
-/* The public Station block (#898). */
+/* #1306 M1 — the read-only station card (station-card.js) in the public
+   Station block's place: the rows on the left, the cover photo on the
+   right; on a phone a small thumbnail beside the title (owner decision 8). */
 .ac-station { margin: 0 0 10px; font-size: 13px; }
-.ac-station-title { margin: 0 0 4px; font-size: 13px; }
-.ac-station-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; }
-.ac-station-row { display: contents; }
-.ac-station-list dt { color: var(--text-muted); }
-.ac-station-list dd { margin: 0; overflow-wrap: anywhere; }
-.ac-station-note { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
+.sc-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px;
+  grid-template-areas: "head thumb" "rows thumb" "foot thumb" "cav cav";
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1);
+}
+.sc-head { grid-area: head; display: flex; align-items: center; min-width: 0; }
+.sc-title { margin: 0; font-size: 13px; }
+.sc-rows { grid-area: rows; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; align-content: start; }
+.sc-row { display: contents; }
+.sc-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.sc-icon { width: 16px; height: 16px; flex: none; }
+.sc-value { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.sc-thumb {
+  grid-area: thumb; align-self: start; display: block; width: 112px; height: 112px; padding: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); cursor: zoom-in;
+}
+.sc-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sc-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sc-footer { grid-area: foot; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.sc-footer .owner-badge-static:hover { text-decoration: none; }
+/* Not a link here, so no 44 px tap box on a touch screen (style.css). */
+.sc-footer .owner-badge.owner-badge-static { min-height: 24px; }
+.sc-caveat { grid-area: cav; margin: 0; font-size: 12px; color: var(--text-muted); }
+.sc-viewer-line { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); }
+.sc-viewer-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ac-claim-open { min-height: 44px; }
+.ac-claim-form { margin-top: 8px; }
+.ac-claim-form[hidden], .ac-body .ac-claim-open[hidden] { display: none !important; }
+/* The photo gallery: a modal dialog on the card. */
+.sc-gallery {
+  width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; box-sizing: border-box;
+  position: fixed; inset: 0; margin: auto;
+  padding: 0 16px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface-1); color: var(--text); font-size: 13px;
+}
+.sc-gallery::backdrop { background: var(--surface-0); opacity: .75; }
+.sc-gallery-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 8px; background: var(--surface-1); }
+.sc-gallery-title { margin: 0; font-size: 14px; }
+.sc-gallery-close { min-height: 44px; min-width: 44px; }
+@media (max-width: 640px) {
+  .sc-card { grid-template-areas: "head thumb" "rows rows" "foot foot" "cav cav"; }
+  .sc-thumb { width: 56px; height: 56px; min-width: 44px; min-height: 44px; }
+  .sc-rows { grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
+  .sc-value { margin-bottom: 6px; padding-left: 22px; }
+}
 .ac-row .input { min-height: 44px; min-width: 0; flex: 1 1 140px; max-width: 320px; box-sizing: border-box; font-size: 16px; }
 /* #1017 — the Hardware picker: the search box and the select each take a
    full line (an option reads "name · MCU · radio"), the Use offer wraps. */

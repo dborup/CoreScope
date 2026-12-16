@@ -161,6 +161,7 @@ run test-1150-installations.js
 run test-station-photos.js
 run test-1145-owner-photo.js
 run test-1127-owner-badge.js
+run test-1306-station-card.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
