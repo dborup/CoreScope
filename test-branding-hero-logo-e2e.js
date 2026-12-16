@@ -18,6 +18,14 @@
 // theme)" field switches the nav live; no sideways scroll at 1280×800 and
 // at 375×560 touch.
 //
+// PR #1358 review: a deployment without a logo shows the CoreScope SVG at
+// its first paint, before /api/config/theme answers (F1); a slow branded
+// deployment never flashes it; a broken logo is not tried again on every
+// theme toggle (N2); the logo box equals the default SVG box (N3).
+// A branded server stamps data-brand-logo on <html> (cmd/server
+// stampBrandLogo, Go-tested); the branded steps here add the same stamp to
+// the served document, since their branding is injected per test.
+//
 // Usage: BASE_URL=http://localhost:13581 node test-branding-hero-logo-e2e.js
 'use strict';
 const { chromium } = require('playwright');
@@ -43,19 +51,40 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 // <img> ever get is recorded in window.__brandSrcs (flash check).
 async function openPage(browser, opts) {
   const ctx = await browser.newContext(Object.assign({ viewport: { width: 1280, height: 800 } }, opts.context || {}));
-  await ctx.route((url) => url.pathname.startsWith('/e2e-brand/'), (route) => {
-    const body = LOGOS[new URL(route.request().url()).pathname];
-    return body ? route.fulfill({ status: 200, contentType: 'image/svg+xml', body }) : route.fulfill({ status: 404, body: '' });
+  ctx.__logoHits = {};
+  await ctx.route((url) => url.pathname.startsWith('/e2e-brand/'), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    ctx.__logoHits[path] = (ctx.__logoHits[path] || 0) + 1;
+    if (ctx.__logoDelay) await new Promise((r) => setTimeout(r, ctx.__logoDelay));
+    const body = LOGOS[path];
+    try {
+      await (body ? route.fulfill({ status: 200, contentType: 'image/svg+xml', body }) : route.fulfill({ status: 404, body: '' }));
+    } catch (e) { /* context closed */ }
   });
-  if (opts.branding) {
-    await ctx.route((url) => url.pathname === '/api/config/theme', async (route) => {
+  if (opts.logoDelay) ctx.__logoDelay = opts.logoDelay;
+  if (opts.branding && opts.stamp !== false) {
+    await ctx.route((url) => url.pathname === '/' || url.pathname === '/index.html', async (route) => {
       const res = await route.fetch();
-      let body = {};
-      try { body = await res.json(); } catch (e) { body = {}; }
-      body.branding = Object.assign({}, body.branding || {}, opts.branding);
-      // A deployment names its hero heading too (home.heroTitle).
-      body.home = Object.assign({}, body.home || {}, { heroTitle: opts.branding.siteName });
-      await route.fulfill({ response: res, json: body });
+      const html = (await res.text()).replace('<html lang="en">', '<html data-brand-logo lang="en">');
+      await route.fulfill({ response: res, body: html });
+    });
+  }
+  if (opts.branding || opts.themeGate || opts.themeDelay) {
+    // A held or delayed answer may outlive a step's context: errors after
+    // ctx.close() are ignored.
+    await ctx.route((url) => url.pathname === '/api/config/theme', async (route) => {
+      try {
+        if (opts.themeGate) await opts.themeGate;
+        if (opts.themeDelay) await new Promise((r) => setTimeout(r, opts.themeDelay));
+        const res = await route.fetch();
+        if (!opts.branding) return await route.fulfill({ response: res });
+        let body = {};
+        try { body = await res.json(); } catch (e) { body = {}; }
+        body.branding = Object.assign({}, body.branding || {}, opts.branding);
+        // A deployment names its hero heading too (home.heroTitle).
+        body.home = Object.assign({}, body.home || {}, { heroTitle: opts.branding.siteName });
+        await route.fulfill({ response: res, json: body });
+      } catch (e) { /* context closed */ }
     });
   }
   await ctx.addInitScript((o) => {
@@ -80,15 +109,19 @@ async function openPage(browser, opts) {
     }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
     // Was the inline CoreScope hero SVG ever painted (checked every frame
     // for the first 3 s)?
+    // __heroSvgHiddenFrames counts frames in which the SVG is in the hero
+    // but not painted (a pending or brand state), for the N2 retry check.
     window.__heroSvgSeen = false;
+    window.__heroSvgHiddenFrames = 0;
     const t0 = performance.now();
     const tick = () => {
       const el = document.querySelector('.home-hero > svg.home-hero-logo');
       if (el) {
         const cs = getComputedStyle(el);
         if (cs.display !== 'none' && cs.visibility !== 'hidden') window.__heroSvgSeen = true;
+        else window.__heroSvgHiddenFrames++;
       }
-      if (performance.now() - t0 < 3000) requestAnimationFrame(tick);
+      if (performance.now() - t0 < 8000) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   }, { theme: opts.theme || 'light', overrides: opts.overrides || null, myNodes: opts.myNodes || null });
@@ -163,6 +196,75 @@ async function waitBrand(page, src) {
     assert(s.h1 && !s.h1.srOnly && s.h1.w > 1, 'hero heading not visible: ' + JSON.stringify(s.h1));
     assert(s.navTag === 'svg', 'nav brand is ' + s.navTag);
     assert(s.sideScroll <= 0, 'sideways scroll ' + s.sideScroll);
+  });
+
+  await step('default deployment, slow theme answer: the CoreScope SVG shows at first paint (F1)', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const { ctx, page } = await openPage(browser, { themeGate: gate });
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      // The theme answer is held back: the hero must be painted without it.
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.home-hero > svg.home-hero-logo');
+        if (!el) return false;
+        const cs = getComputedStyle(el);
+        return cs.display !== 'none' && cs.visibility !== 'hidden';
+      }, null, { timeout: 4000 }).catch(() => { throw new Error('hero SVG not visible while /api/config/theme is pending'); });
+      const s = await page.evaluate(() => ({
+        stamp: document.documentElement.hasAttribute('data-brand-logo'),
+        init: !!(window._customizerV2 && window._customizerV2.initDone),
+        pending: document.querySelector('.home-hero').classList.contains('home-hero--pending'),
+        hidden: window.__heroSvgHiddenFrames,
+      }));
+      assert(!s.stamp, 'the default server stamped data-brand-logo');
+      assert(!s.init, 'the theme answer was not held back');
+      assert(!s.pending, 'home-hero--pending set without a logo');
+      assert(s.hidden === 0, 'the SVG was hidden in ' + s.hidden + ' frames');
+      release();
+      await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+      const after = await heroState(page);
+      assert(after.svgShown && !after.img, 'hero changed after the theme answer');
+    } finally { release(); await ctx.close(); }
+  });
+
+  await step('branded deployment, slow theme and slow logo: no SVG flash, the logo once loaded (F1)', async () => {
+    const { ctx, page } = await openPage(browser, { branding: BRANDING, theme: 'light', themeDelay: 800, logoDelay: 1500 });
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    const early = await page.waitForFunction(() => {
+      const hero = document.querySelector('.home-hero');
+      return hero && { pending: hero.classList.contains('home-hero--pending'), init: !!(window._customizerV2 && window._customizerV2.initDone) };
+    }).then((h) => h.jsonValue());
+    await waitBrand(page, LIGHT);
+    const s = await heroState(page);
+    await ctx.close();
+    assert(!early.init && early.pending, 'hero not pending before the theme answer: ' + JSON.stringify(early));
+    assert(!s.heroSvgSeen, 'the CoreScope hero SVG was painted before the logo');
+    assert(!s.svgShown && s.img.loaded, 'logo not shown: ' + JSON.stringify(s.img));
+  });
+
+  await step('the logo box equals the default SVG box at 1280×800 and 375×560 (N3)', async () => {
+    for (const context of [
+      { viewport: { width: 1280, height: 800 } },
+      { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true },
+    ]) {
+      const tag = context.viewport.width + '×' + context.viewport.height;
+      const def = await openPage(browser, { context });
+      await def.page.goto(BASE + '/#/home', { waitUntil: 'load' });
+      await def.page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && document.querySelector('.home-hero > svg.home-hero-logo'));
+      await def.page.waitForTimeout(400);
+      const d = await heroState(def.page);
+      await def.ctx.close();
+      const br = await openPage(browser, { branding: BRANDING, theme: 'light', context });
+      await br.page.goto(BASE + '/#/home', { waitUntil: 'load' });
+      await waitBrand(br.page, LIGHT);
+      await br.page.waitForTimeout(400);
+      const b = await heroState(br.page);
+      await br.ctx.close();
+      assert(d.svgBox && d.svgBox.w > 100, tag + ' default SVG box ' + JSON.stringify(d.svgBox));
+      assert(Math.abs(b.img.box.w - d.svgBox.w) <= 1 && Math.abs(b.img.box.h - d.svgBox.h) <= 1,
+        tag + ': logo box ' + JSON.stringify(b.img.box) + ' != SVG box ' + JSON.stringify(d.svgBox));
+    }
   });
 
   for (const vp of [
@@ -256,10 +358,26 @@ async function waitBrand(page, src) {
     assert(/Logo URL \(dark theme\)/.test(label), 'label is ' + label);
   });
 
+  await step('a stored logo override alone (light, slow theme answer): no SVG flash (F1)', async () => {
+    // Light: no data-theme change runs the customizer pipeline before the
+    // theme answer, so only BrandLogo.expected()'s override check keeps the
+    // hero pending here (no server stamp: branding is not injected).
+    const { ctx, page } = await openPage(browser, { overrides: { branding: { logoUrl: LIGHT } }, theme: 'light', themeDelay: 800 });
+    await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+    await waitBrand(page, LIGHT);
+    const s = await heroState(page);
+    await ctx.close();
+    assert(!s.heroSvgSeen, 'the CoreScope hero SVG was painted before the stored logo');
+  });
+
   await step('customizer: the reset dot on a dark logo restores the default nav and hero', async () => {
-    const { ctx, page } = await openPage(browser, { overrides: { branding: { logoUrlDark: DARK } }, theme: 'dark' });
+    // themeDelay: a stored override alone (no server stamp) must also keep
+    // the hero from flashing the SVG while the theme answer is pending.
+    const { ctx, page } = await openPage(browser, { overrides: { branding: { logoUrlDark: DARK } }, theme: 'dark', themeDelay: 600 });
     await page.goto(BASE + '/#/home', { waitUntil: 'load' });
     await waitBrand(page, DARK);
+    const flashed = await page.evaluate(() => window.__heroSvgSeen);
+    assert(!flashed, 'the CoreScope hero SVG was painted before the stored logo');
     await unlockSiteAdmin(page);
     await page.click('#customizeToggle');
     const tab = await page.$('.cust-tab[data-tab="branding"]');
@@ -287,6 +405,55 @@ async function waitBrand(page, src) {
     const s = await heroState(page);
     await ctx.close();
     assert(!s.credit && s.h1 && !s.h1.srOnly, 'hero: ' + JSON.stringify({ credit: s.credit, h1: s.h1 }));
+  });
+
+  await step('a broken logo is not tried again on theme toggles; another theme URL is (N2)', async () => {
+    const MISSING = '/e2e-brand/missing.svg';
+    const { ctx, page } = await openPage(browser, { branding: { siteName: 'Test Mesh', logoUrl: MISSING, logoUrlDark: DARK }, theme: 'light' });
+    await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+    await page.waitForFunction(() => {
+      const svgEl = document.querySelector('.home-hero > svg.home-hero-logo');
+      return window._customizerV2 && window._customizerV2.initDone && svgEl &&
+        getComputedStyle(svgEl).display !== 'none' && !document.querySelector('.home-hero > img.home-hero-logo');
+    }, null, { timeout: 5000 });
+    await page.click('#darkModeToggle');
+    await waitBrand(page, DARK); // the dark URL is a different one: tried
+    await page.waitForTimeout(400);
+    // From here on (dark, the dark logo shown): every hero <img> made for
+    // the broken URL, and every light-theme frame with the SVG not painted.
+    // The nav <img> is not counted: it follows the theme in customize-v2.js.
+    await page.evaluate((missing) => {
+      window.__n2 = { hiddenLight: 0, retries: 0, on: true };
+      const tick = () => {
+        const el = document.querySelector('.home-hero > svg.home-hero-logo');
+        if (el && document.documentElement.getAttribute('data-theme') !== 'dark') {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') window.__n2.hiddenLight++;
+        }
+        if (window.__n2.on) requestAnimationFrame(tick);
+      };
+      new MutationObserver((ms) => {
+        for (const m of ms) {
+          const ts = m.type === 'attributes' ? [m.target] : Array.from(m.addedNodes);
+          for (const n of ts) if (n.nodeType === 1 && n.matches('img.home-hero-logo') && n.getAttribute('src') === missing) window.__n2.retries++;
+        }
+      }).observe(document.querySelector('.home-hero'), { childList: true, attributes: true, subtree: true, attributeFilter: ['src'] });
+      requestAnimationFrame(tick);
+    }, MISSING);
+    await page.click('#darkModeToggle'); // back to light: the broken URL
+    await page.waitForTimeout(500);
+    await page.click('#darkModeToggle'); // dark again: its logo still shows
+    await waitBrand(page, DARK);
+    await page.click('#darkModeToggle'); // light once more
+    await page.waitForTimeout(500);
+    await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+    await page.waitForTimeout(500);
+    const n2 = await page.evaluate(() => { window.__n2.on = false; return Object.assign({}, window.__n2); });
+    const s = await heroState(page);
+    await ctx.close();
+    assert(n2.retries === 0, 'the hero tried the broken logo again ' + n2.retries + ' times');
+    assert(n2.hiddenLight === 0, 'the SVG was hidden in ' + n2.hiddenLight + ' light frames');
+    assert(s.svgShown && !s.img && !s.credit && s.h1 && !s.h1.srOnly, 'hero not on the default: ' + JSON.stringify({ svg: s.svgShown, img: s.img, h1: s.h1 }));
   });
 
   await step('with my nodes, "My Mesh" stays a visible heading under the logo', async () => {

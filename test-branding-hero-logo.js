@@ -6,6 +6,9 @@
  *    logoUrl for both without logoUrlDark, an unsafe URL ignored.
  *  - hero(branding, dark): null without a custom logo (Home keeps the
  *    inline CoreScope SVG, no credit); else { src, alt, creditUrl }.
+ *  - expected(): before the server's branding is in, a custom logo is
+ *    expected only when the server stamped data-brand-logo on <html> or a
+ *    stored override names a safe logo (PR #1358 review F1).
  *  - the customizer's Branding tab has the "Logo URL (dark theme)" field.
  */
 'use strict';
@@ -130,6 +133,46 @@ test('custom logo → src per theme, alt = site name, credit link', () => {
 test('alt falls back to CoreScope without a site name', () => {
   assert.strictEqual(BL.hero({ logoUrl: LIGHT }, false).alt, 'CoreScope');
 });
+
+console.log('expected:');
+{
+  const attrs = new Set();
+  W.document.documentElement.hasAttribute = (n) => attrs.has(n);
+  const store = (v) => { if (v === undefined) W.localStorage.removeItem('cs-theme-overrides'); else W.localStorage.setItem('cs-theme-overrides', typeof v === 'string' ? v : JSON.stringify(v)); };
+  test('ready() is false before init (no server branding yet)', () => {
+    assert.strictEqual(BL.ready(), false);
+  });
+  test('no stamp, no override → no logo expected (the SVG shows at first paint)', () => {
+    store(undefined);
+    assert.strictEqual(BL.expected(), false);
+    store({ branding: { siteName: 'X' } });
+    assert.strictEqual(BL.expected(), false);
+    store({ theme: { accent: '#123456' } });
+    assert.strictEqual(BL.expected(), false);
+  });
+  test('the server stamp data-brand-logo → a logo is expected', () => {
+    store(undefined);
+    attrs.add('data-brand-logo');
+    try { assert.strictEqual(BL.expected(), true); } finally { attrs.delete('data-brand-logo'); }
+  });
+  test('a stored override with a safe logoUrl or logoUrlDark → expected', () => {
+    store({ branding: { logoUrl: LIGHT } });
+    assert.strictEqual(BL.expected(), true);
+    store({ branding: { logoUrlDark: DARK } });
+    assert.strictEqual(BL.expected(), true);
+  });
+  test('an unsafe, blank or non-string override, or broken storage → not expected', () => {
+    for (const b of [{ logoUrl: 'javascript:alert(1)' }, { logoUrl: '' }, { logoUrlDark: 42 }, null]) {
+      store({ branding: b });
+      assert.strictEqual(BL.expected(), false, JSON.stringify(b));
+    }
+    store('{not json');
+    assert.strictEqual(BL.expected(), false);
+    store('null');
+    assert.strictEqual(BL.expected(), false);
+    store(undefined);
+  });
+}
 
 console.log('customizer:');
 test('Branding tab wires branding.logoUrlDark with an override dot', () => {

@@ -7,6 +7,11 @@
   let searchAbort = null; // AbortController for document-level listeners
   let _themeRefreshHandler = null;
   let _brandHandler = null;
+  // Logo URLs that failed to load (404, not an image). Home keeps the
+  // CoreScope SVG for them instead of retrying on every theme toggle or
+  // refresh; an entry is dropped once the branding no longer names it, so
+  // a changed config tries again. At most the two configured URLs.
+  const failedLogos = new Set();
   // #1248: the config-driven markup on screen, so a theme-refresh replaces
   // only what changed (refreshHome).
   let shownChecklist = '';
@@ -190,11 +195,20 @@
   function syncHeroBrand(hero) {
     if (!hero) return;
     const BL = window.BrandLogo;
-    const brand = BL ? BL.hero(window.SITE_CONFIG?.branding, BL.isDark()) : null;
+    const branding = window.SITE_CONFIG?.branding;
+    let brand = BL ? BL.hero(branding, BL.isDark()) : null;
+    if (failedLogos.size) {
+      for (const u of failedLogos) {
+        if (u !== branding?.logoUrl && u !== branding?.logoUrlDark) failedLogos.delete(u);
+      }
+      if (brand && failedLogos.has(brand.src)) brand = null;
+    }
     hero.classList.toggle('home-hero--brand', !!brand);
     // Until the server's branding is in, the logo box stays empty (its
-    // space kept), so a branded deployment never flashes the CoreScope SVG.
-    hero.classList.toggle('home-hero--pending', !!BL && !BL.ready());
+    // space kept) only when a custom logo is expected, so a branded
+    // deployment never flashes the CoreScope SVG and a default one shows
+    // it at its first paint.
+    hero.classList.toggle('home-hero--pending', !!BL && !BL.ready() && BL.expected());
     const h1 = hero.querySelector(':scope > h1');
     if (h1) h1.classList.toggle('sr-only', !!brand && !getMyNodes().length);
     let img = hero.querySelector(':scope > img.home-hero-logo');
@@ -208,14 +222,11 @@
       img = document.createElement('img');
       img.className = 'home-hero-logo home-hero-logo-img';
       // A logo that does not load (404, not an image) gives the hero back
-      // the CoreScope SVG and a visible heading, not a broken-image box.
+      // the CoreScope SVG and a visible heading, not a broken-image box,
+      // and is not tried again while the branding names it (failedLogos).
       img.addEventListener('error', () => {
-        hero.classList.remove('home-hero--brand');
-        const t = hero.querySelector(':scope > h1');
-        if (t) t.classList.remove('sr-only');
-        const c = hero.querySelector(':scope > .home-hero-credit');
-        if (c) c.remove();
-        img.remove();
+        failedLogos.add(img.getAttribute('src'));
+        syncHeroBrand(hero);
       });
       hero.prepend(img);
     }

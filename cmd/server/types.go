@@ -1716,6 +1716,9 @@ type BrandingLogos struct {
 	LogoURLDark string `json:"logoUrlDark,omitempty"`
 }
 
+// Set reports whether either logo is configured.
+func (l BrandingLogos) Set() bool { return l.LogoURL != "" || l.LogoURLDark != "" }
+
 type ThemeResponse struct {
 	Branding   map[string]interface{} `json:"branding"`
 	Theme      map[string]interface{} `json:"theme"`

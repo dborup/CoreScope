@@ -295,6 +295,18 @@
     // The server's branding is in (set by init before its pipeline run, so
     // a theme-changed listener in that run already sees true).
     ready: function () { return _serverDefaults !== null; },
+    // Before ready(): is a custom logo to be expected? The server stamps
+    // data-brand-logo on <html> when its config names one (cmd/server
+    // stampBrandLogo); a viewer's stored override may name one too. Read
+    // synchronously, so Home's first paint either keeps the logo box empty
+    // (a logo is coming) or shows the CoreScope SVG at once (none is).
+    expected: function () {
+      var root = document.documentElement;
+      if (root && root.hasAttribute && root.hasAttribute('data-brand-logo')) return true;
+      var b = null;
+      try { b = (JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}).branding; } catch (e) { b = null; }
+      return !!(_brandLogoUrlFor(b, false) || _brandLogoUrlFor(b, true));
+    },
   };
   function _setFaviconUrl(url) {
     var link = document.querySelector('link[rel="icon"]');
