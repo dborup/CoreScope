@@ -3,7 +3,8 @@
  *
  * Server contract (cmd/server/antenna_claims.go, #789 M2a and M3):
  *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, photosEnabled,
- *        pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
+ *        maxPendingPerNode, maxApprovedPerNode (#1304 M3), pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts,
+ *        adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
  *        installation, installationNote, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
@@ -861,10 +862,12 @@
 
   // One config read per page load; a failed read is retried next time.
   var configPromise = null;
+  var configAnswer = null; // its per-node photo caps (#1304 M3, photoCaps)
   function loadConfig() {
     if (!configPromise) {
       configPromise = request('GET', '/antenna-claims/config').then(function (c) {
         settings = clientSettings(c);
+        configAnswer = c;
         return configFlags(c);
       }, function () {
         configPromise = null;
@@ -2132,7 +2135,8 @@
     }
     open.addEventListener('click', function () {
       if (view.ownerPhoto) return;
-      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
+      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request,
+        createStatusPoller: createStatusPoller, caps: sp().photoCaps(configAnswer) });
       open.hidden = true;
       // The picker opens from this tap: the file input itself, one
       // programmatic click deep as "Choose photo" does it (a click chained
@@ -2162,7 +2166,7 @@
   function mountPhotoUpload(host, requestId) {
     var P = sp();
     if (!P || !host || !ID_RE.test(requestId)) return null;
-    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller });
+    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller, caps: P.photoCaps(configAnswer) });
   }
 
   // trackUploader keeps an owner view's uploader so disposeUploaders can

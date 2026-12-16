@@ -138,8 +138,8 @@ Show the mast, the antenna or the view. Up to eight approved photos are shown pe
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
 1. On the node page, the owner section offers the photo. After **Save** with **Set the details** (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
-2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
-3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
+2. Tap **Choose photos**. You can choose several at once, as many as can still wait for review for the node (five unless the operator set another number); the rest are left out, and the page says so. Check the previews: each is exactly what is sent. A verified owner can tick **Make primary when approved** under one of them.
+3. Tap **Upload photo** (with several: **Upload 3 photos**). The photos are sent one at a time, each with its own progress bar, and the line under each then follows it: waiting for review, then shown. When the site is busy, the upload waits as long as the site asks and then goes on by itself.
 
 For the code steps, see [Setting your node's antenna height](antenna-height-claims.md). You can come back to the claim's link within 7 days to add another photo.
 
