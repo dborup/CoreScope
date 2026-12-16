@@ -1,0 +1,43 @@
+chart-head 22px regular x=  24 y= 56 w= 215 New nodes per month
+bar-value 16px regular x=  55 y=446 w=  41 9,000
+month   15px regular x=  51 y=526 w=  48 Nov 26
+bar-value 16px regular x= 104 y=431 w=  50 12,000
+month   15px regular x= 105 y=526 w=  48 Dec 26
+bar-value 16px regular x= 158 y=417 w=  50 15,000
+month   15px regular x= 161 y=526 w=  45 Jan 27
+bar-value 16px regular x= 212 y=394 w=  50 20,000
+month   15px regular x= 214 y=526 w=  47 Feb 27
+bar-value 16px regular x= 266 y=370 w=  50 25,000
+month   15px regular x= 268 y=526 w=  47 Mar 27
+bar-value 16px regular x= 320 y=347 w=  50 30,000
+month   15px regular x= 323 y=526 w=  44 Apr 27
+bar-value 16px regular x= 374 y=299 w=  50 40,000
+month   15px regular x= 375 y=526 w=  49 May 27
+bar-value 16px regular x= 428 y=252 w=  50 50,000
+month   15px regular x= 431 y=526 w=  45 Jun 27
+bar-value 16px regular x= 482 y=205 w=  50 60,000
+month   15px regular x= 487 y=526 w=  41 Jul 27
+bar-value 16px regular x= 536 y=158 w=  50 70,000
+month   15px regular x= 537 y=526 w=  48 Aug 27
+bar-value 16px regular x= 590 y=111 w=  50 80,000
+month   15px regular x= 591 y=526 w=  48 Sep 27
+bar-value 16px bold    x= 645 y=104 w=  49 81,438
+month   15px bold    x= 646 y=526 w=  46 Oct 27
+layer   22px regular x= 744 y= 56 w= 153 Network growth
+title   40px bold    x= 744 y=124 w= 253 October 2027
+kind    22px regular x= 744 y=158 w=  89 Denmark
+total   64px bold    x= 744 y=236 w= 196 81,438
+total-label 22px regular x= 954 y=236 w= 106 new nodes
+sub     18px regular x= 744 y=266 w= 193 first heard by MeshView
+label   22px regular x= 744 y=326 w= 102 Repeaters
+value   28px bold    x=1090 y=326 w=  86 12,345
+label   22px regular x= 744 y=366 w= 124 Companions
+value   28px bold    x=1090 y=366 w=  86 67,890
+label   22px regular x= 744 y=406 w= 137 Room servers
+value   28px bold    x=1106 y=406 w=  70 1,200
+label   22px regular x= 744 y=446 w=  81 Sensors
+value   28px bold    x=1160 y=446 w=  16 3
+label   22px regular x= 744 y=516 w= 228 Nodes heard on 31 Oct
+value   28px bold    x=1075 y=516 w= 101 123,456
+site    22px bold    x=1039 y=594 w= 137 meshview.dk
+note    17px regular x=  24 y=594 w= 568 More observers also mean more nodes heard: a rise can be new coverage.
