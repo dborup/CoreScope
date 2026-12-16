@@ -197,6 +197,7 @@ run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
 run test-1295-propagation-range.js
+run test-1038-growth-tab.js
 run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
 run test-1188-owners-layout.js
@@ -271,6 +272,7 @@ run test-issue-728-dhm-tile-retry.js
 run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
 run test-tap-when-settled.js
+run test-nav-open-helper.js
 run test-touch-swipe-helper.js
 run test-live-settle.js
 run test-issue-733-dhm-credit.js
