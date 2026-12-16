@@ -114,27 +114,23 @@ test('migration: candidates, merge with dedupe and cap, Not now per account', ()
   assert.strictEqual(M.migrationDismissed(), false, '"Not now" belongs to one account');
 });
 
-test('Home grid: 24 cards, then Show more adds 24', () => {
-  const ctx = load(['my-nodes.js']);
-  const M = ctx.MyNodes;
-  const list = Array.from({ length: 200 }, (_, i) => ({ pubkey: String(i) }));
-  let p = M.gridPage(list, M.GRID_PAGE);
-  assert.strictEqual(M.GRID_PAGE, 24);
-  assert.strictEqual(p.visible.length, 24);
-  assert.strictEqual(p.more, 176);
-  p = M.gridPage(list, 48);
-  assert.strictEqual(p.visible.length, 48);
-  p = M.gridPage(list.slice(0, 10), 0);
-  assert.strictEqual(p.visible.length, 10);
-  assert.strictEqual(p.more, 0);
-});
-
 test('settings export/import carries the browser list only', () => {
   const ctx = load(['my-nodes.js']);
   const M = ctx.MyNodes;
   M.importLocal([{ pubkey: K('a'), name: 'A' }]);
   M.setAccount('abcd1234', [{ pubkey: K('b') }], 200);
   assert.deepStrictEqual(j(M.exportLocal().map((n) => n.pubkey)), [K('a')]);
+});
+
+test('#1332 N3: a padded stored key is found and removed by the trimmed key a card carries', () => {
+  const ctx = load(['my-nodes.js']);
+  const M = ctx.MyNodes;
+  ctx.localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: ' ' + K('a') + ' ', name: 'Pasted' }]));
+  assert.ok(M.has(K('a')), 'has() ignores surrounding whitespace');
+  M.add(K('a').toUpperCase(), 'Again');
+  assert.strictEqual(M.list().length, 1, 'no duplicate');
+  M.remove(K('a'));
+  assert.deepStrictEqual(j(M.list()), [], 'removed');
 });
 
 test('no public file other than my-nodes.js touches meshcore-my-nodes', () => {

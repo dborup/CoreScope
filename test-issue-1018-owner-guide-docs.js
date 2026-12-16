@@ -136,7 +136,8 @@ test('4. photo: shipped UI, the photo follows Save through the link, replace rul
   const s = section(guide, '4. Add a station photo');
   assert.ok(!/arrive with the next release|in advance/i.test(s), '§4 still says the photo UI is not shipped');
   assert.ok(!/does not offer the photo part|Saving through your link \(step 3\)/.test(s), 'the stale known gap is still in §4');
-  assert.ok(/After \*\*Save\*\* with \*\*Set the details\*\* \(step 3\), \*\*Photos of the installation\*\* appears under \*\*Saved\.\*\*/.test(s), 'no photo-after-Save line');
+  // #1306 M2: Edit has no "Set the details" radio; the photo still follows the Save.
+  assert.ok(/after \*\*Save\*\* with station details \(step 3\), \*\*Photos of the installation\*\* appears under \*\*Saved\.\*\*/.test(s), 'no photo-after-Save line');
   // #1304 M1: several photos wait for review at once; nothing is replaced.
   assert.ok(/never replaces a photo still waiting for review\. A node can have up to five waiting at once, also counting those a co-owner sent/.test(s), 'F9 wording (#1304) missing');
   assert.ok(!/replaces the photo still waiting for review/.test(s), 'the pre-#1304 replace rule is still in the guide');

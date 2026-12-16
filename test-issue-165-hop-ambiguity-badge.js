@@ -29,11 +29,12 @@ function load(file, extra) {
     setTimeout, clearTimeout,
   }, extra || {});
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(REPO_ROOT + '/public/' + file, 'utf8'), sandbox);
+  // #1303 M4: file may be a list (hop-resolver.js needs geo-distance.js).
+  [].concat(file).forEach((f) => vm.runInContext(fs.readFileSync(REPO_ROOT + '/public/' + f, 'utf8'), sandbox));
   return sandbox;
 }
 
-const rs = load('hop-resolver.js');
+const rs = load(['geo-distance.js', 'hop-resolver.js']);
 const HopResolver = rs.window.HopResolver;
 const ds = load('hop-display.js');
 const HopDisplay = ds.window.HopDisplay;

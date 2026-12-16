@@ -467,20 +467,23 @@ t('My Mesh loadPlacements: a failed request is an empty Map, never a rejection',
   assert.strictEqual(calls.length, 1);
 });
 
-t('My Mesh: the "Placed from" template line escapes on the same line', () => {
-  const line = homeJs.split('\n').find(l => l.includes('PLACED_FROM_ROW_LABEL') && l.includes('`'));
-  assert.ok(line, 'a template line with the label');
-  assert.match(line, /\$\{escapeHtml\(MyMeshObservers\.PLACED_FROM_ROW_LABEL\)\}/);
-  assert.match(line, /\$\{escapeHtml\(text\)\}/);
-  assert.ok(!/\$\{(?!escapeHtml\()/.test(line), 'every interpolation is escaped: ' + line);
+// #1303 M2: the card is DOM (my-mesh-overview.js): the row is built with
+// textContent, so the names never reach an HTML sink.
+const overviewJs = fs.readFileSync(path.join(__dirname, 'public/my-mesh-overview.js'), 'utf8');
+t('My Mesh: the "Placed from" row is built as text, never as HTML', () => {
+  const fill = overviewJs.slice(overviewJs.indexOf('function fillPlaced'), overviewJs.indexOf('var view = {'));
+  assert.ok(fill.length > 0, 'fillPlaced exists');
+  assert.match(fill, /el\(doc, 'strong', null, deps\.observers\.PLACED_FROM_ROW_LABEL\)/);
+  assert.match(fill, /el\(doc, 'span', 'mnc-observer-placed-names', text\)/);
+  assert.ok(!/innerHTML/.test(fill), 'no HTML sink in the row');
 });
 
 t('My Mesh: the row slot is in the observer panel, only for an approximate observer, after Position', () => {
-  const panel = homeJs.slice(homeJs.indexOf('function observerPanelHtml'), homeJs.indexOf('function fillObserverPositions'));
-  assert.match(panel, /data-mnc-placed-slot hidden/);
-  const tpl = panel.slice(panel.indexOf('return `'));
-  assert.ok(tpl.indexOf('mnc-observer-position') < tpl.indexOf('${placedSlot}') && tpl.indexOf('${placedSlot}') < tpl.indexOf('mnc-observer-score'), 'between the Position and the Score rows');
-  assert.match(panel, /positionState\(observer\) === 'approx'/);
+  const panel = overviewJs.slice(overviewJs.indexOf('function observerPanel'), overviewJs.indexOf('function metric('));
+  assert.match(panel, /setAttribute\('data-mnc-placed-slot', ''\);\s*placed\.hidden = true;/);
+  const pos = panel.indexOf("'mnc-observer-row mnc-observer-position'"), placed = panel.indexOf("'mnc-observer-row mnc-observer-placed'"), score = panel.indexOf("'mnc-observer-row mnc-observer-score'");
+  assert.ok(pos > 0 && pos < placed && placed < score, 'between the Position and the Score rows');
+  assert.match(panel, /positionState\(o\) === 'approx'/);
   assert.match(mmo, /var PLACED_FROM_ROW_LABEL = 'Placed from';/);
 });
 

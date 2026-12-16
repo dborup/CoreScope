@@ -25,59 +25,7 @@ const FILES = ['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-phot
   .map((f) => path.join(PUB, f));
 const HW_ENTRIES = JSON.parse(fs.readFileSync(path.join(__dirname, 'internal', 'channelregistry', 'hardware', 'catalogue.json'), 'utf8')).entries;
 
-// ── A small fake DOM: enough for createElement(NS), attributes, text and
-// events. innerHTML throws, so a builder that uses it fails loudly. ──────
-class Node {
-  constructor(tag, ns) {
-    this.tagName = String(tag).toUpperCase();
-    this.namespaceURI = ns || 'http://www.w3.org/1999/xhtml';
-    this.children = [];
-    this.attrs = {};
-    this.listeners = {};
-    this.hidden = false;
-    this._text = '';
-    this.parentNode = null;
-    this.style = {};
-    const self = this;
-    this.classList = {
-      add: (...c) => { const s = new Set(self.className.split(' ').filter(Boolean)); c.forEach((x) => s.add(x)); self.className = [...s].join(' '); },
-      remove: (...c) => { self.className = self.className.split(' ').filter((x) => x && !c.includes(x)).join(' '); },
-      contains: (c) => self.className.split(' ').includes(c),
-      toggle: (c, on) => { if (on === undefined) on = !self.classList.contains(c); if (on) self.classList.add(c); else self.classList.remove(c); return on; },
-    };
-  }
-  get className() { return this.attrs.class || ''; }
-  set className(v) { this.attrs.class = String(v); }
-  get id() { return this.attrs.id || ''; }
-  set id(v) { this.attrs.id = String(v); }
-  get title() { return this.attrs.title || ''; }
-  set title(v) { this.attrs.title = String(v); }
-  setAttribute(k, v) { this.attrs[k] = String(v); }
-  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-  hasAttribute(k) { return k in this.attrs; }
-  removeAttribute(k) { delete this.attrs[k]; }
-  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
-  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
-  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-  get firstChild() { return this.children[0] || null; }
-  get childNodes() { return this.children; }
-  get textContent() { return this.tagName === '#TEXT' ? this._text : this.children.map((c) => c.textContent).join(''); }
-  set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; if (v !== '' && v != null) { const t = new Node('#text'); t._text = String(v); t.parentNode = this; this.children.push(t); } }
-  set innerHTML(v) { throw new Error('innerHTML used: ' + v); }
-  get innerHTML() { throw new Error('innerHTML read'); }
-  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-  fire(t, ev) { (this.listeners[t] || []).forEach((fn) => fn(Object.assign({ type: t, target: this, preventDefault() {} }, ev || {}))); }
-  showModal() { this.open = true; this.attrs.open = ''; }
-  close() { this.open = false; delete this.attrs.open; this.fire('close'); }
-  focus() {}
-}
-function fakeDom() {
-  return {
-    createElement: (t) => new Node(t),
-    createElementNS: (ns, t) => new Node(t, ns),
-    createTextNode: (t) => { const n = new Node('#text'); n._text = String(t); return n; },
-  };
-}
+const { fakeDom } = require('./tests/station-card-fake-dom');
 
 function load() {
   const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, Date, isFinite, encodeURIComponent, URLSearchParams, document: fakeDom() };

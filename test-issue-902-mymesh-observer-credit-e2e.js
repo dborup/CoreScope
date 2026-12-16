@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
 const ORIGIN = 'http://127.0.0.1:13802';
@@ -52,22 +53,25 @@ async function render(page) {
   await page.goto(ORIGIN + '/');
   await page.addStyleTag({ path: path.join(ROOT, 'style.css') });
   await page.addStyleTag({ path: path.join(ROOT, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'observers.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
-  await page.evaluate(({ health, observers }) => {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'observers.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-settings.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
+  await page.evaluate(({ health, observers, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
+    // #1303 M2: one summary for every card, from the same health fixtures.
+    const summaryEntry = new Function('return ' + summarySource)();
     window.fixturePages = {};
     window.apiCalls = [];
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
-    api = async (route) => {
+    api = async (route, opts) => {
       window.apiCalls.push(route);
       if (route === '/stats') return { totalNodes: 6 };
+      if (route === '/my-mesh/summary') return { generatedAt: new Date().toISOString(), nodes: opts.post.keys.map(k => summaryEntry(k, health['/nodes/' + k + '/health?include=advertIntervals'])) };
       if (route === '/observers') return observers;
       if (route in health) return health[route];
       throw Error('Unexpected API: ' + route);
     };
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(Object.keys(health).map(route => ({ pubkey: route.split('/')[2], name: 'Node' }))));
-  }, { health, observers });
+  }, { health, observers, summarySource: SUMMARY_SOURCE });
   await page.addScriptTag({ path: path.join(ROOT, 'home.js') });
   await page.evaluate(() => window.fixturePages.home.init(document.getElementById('fixture')));
   await page.waitForFunction(n => document.querySelectorAll('.my-node-card').length === n, CASES.length);

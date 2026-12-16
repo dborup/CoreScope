@@ -175,8 +175,12 @@ async function pickAnyPubkey(page) {
   });
 
   await step('clicking a My Mesh card loads health detail panel', async () => {
-    await page.click('.my-node-card');
-    await page.waitForSelector('#homeHealth.visible, .health-banner', { timeout: 8000 });
+    // #1303 M4: the card's centre now holds the "Who hears me" disclosure,
+    // which the card click ignores on purpose, so click the card's name.
+    await page.click('.my-node-card .mnc-header .mnc-name');
+    // #1303 M2: the cards no longer fetch each node's health, so the panel
+    // asks for it on the click and says Loading… until it lands.
+    await page.waitForSelector('#homeHealth.visible .health-banner', { timeout: 8000 });
     const visible = await page.$('.health-banner');
     assert(visible, 'expected .health-banner after card click');
   });

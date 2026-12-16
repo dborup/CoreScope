@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
 const ORIGIN = 'http://127.0.0.1:18740';
@@ -52,13 +53,17 @@ async function render(page, responses, width, height) {
   await page.goto(ORIGIN + '/');
   await page.addStyleTag({ path: path.join(ROOT, 'style.css') });
   await page.addStyleTag({ path: path.join(ROOT, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
-  await page.evaluate((data) => {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-settings.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
+  await page.evaluate(({ data, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
     window.fixturePages = {};
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
-    api = async (route) => {
+    // #1303 M2: one summary for every card, from the same health fixtures;
+    // "View all" and Full health still read the node's health.
+    const summaryEntry = new Function('return ' + summarySource)();
+    api = async (route, opts) => {
       if (route === '/stats') return { totalNodes: 3 };
+      if (route === '/my-mesh/summary') return { generatedAt: new Date().toISOString(), nodes: opts.post.keys.map(k => summaryEntry(k, data['/nodes/' + k + '/health?include=advertIntervals'])) };
       // #262: the grid fetches the bulk observer list once. None of these
       // synthetic nodes is an observer, so the cards keep their #304 shape.
       if (route === '/observers') return { observers: [] };
@@ -67,7 +72,7 @@ async function render(page, responses, width, height) {
     };
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(Object.keys(data).map(route => ({ pubkey: route.split('/')[2], name: 'Node' }))));
-  }, responses);
+  }, { data: responses, summarySource: SUMMARY_SOURCE });
   await page.addScriptTag({ path: path.join(ROOT, 'home.js') });
   await page.evaluate(() => window.fixturePages.home.init(document.getElementById('fixture')));
   await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, Object.keys(responses).length);
@@ -128,9 +133,11 @@ async function render(page, responses, width, height) {
       assert.equal(await cards.nth(2).locator('.mnc-observers').count(), 0);
       assert.equal(await large.locator('.home-spark-bar').count(), 24);
       assert.match(await large.locator('.mnc-spark').innerText(), /Node-associated transmissions.*last 24h/);
-      assert.match(await large.locator('.home-spark-bar').nth(3).getAttribute('aria-label'), /35 node-associated transmissions/);
-      assert.match(await large.locator('.home-spark-bar').nth(3).getAttribute('title'), /35 node-associated transmissions/);
-      assert.match(await large.locator('.home-spark-bar').first().getAttribute('aria-label'), /0 node-associated transmissions/);
+      // #1303 M3: the bars are SVG rects (my-mesh-trends.js); each one's
+      // hover text is its <title>, the chart's label is on the <svg>.
+      assert.match(await large.locator('.home-spark-bar').nth(3).locator('title').textContent(), /35 node-associated transmissions/);
+      assert.match(await large.locator('.home-spark-svg').getAttribute('aria-label'), /last 24 h: \d+ \(peak 35 in an hour\)/);
+      assert.match(await large.locator('.home-spark-bar').first().locator('title').textContent(), /0 node-associated transmissions/);
       assert.equal(await cards.nth(1).locator('.home-spark-bar').count(), 0);
       assert.match(await cards.nth(1).locator('.mnc-spark').innerText(), /unavailable/i);
       assert.equal(await cards.nth(2).locator('.home-spark-bar').count(), 0);
@@ -161,6 +168,8 @@ async function render(page, responses, width, height) {
       await page.mouse.move(0, 0); // keep :hover off the border-colour probe
       const labels = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-lbl').allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim());
       const vals = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-val').allInnerTexts()).map(t => t.trim());
+      // #1303 M2 (PR #1332 review F5): the summary lists the top 5 of the 51
+      // direct observers, and heard.directReceptions keeps the total.
       assert.deepEqual(await labels(0), ['All traffic · 24 h', 'Direct observers', 'Direct SNR · 30 receptions']);
       assert.deepEqual(await vals(0), ['35 +25%', '51', '-3.3 dB']);
       assert.deepEqual(await labels(1), ['All traffic · 24 h', 'Direct observers', 'Direct SNR']);
@@ -255,7 +264,19 @@ async function render(page, responses, width, height) {
       }
       for (const i of [0, 1, 2]) await cards.nth(i).locator('.mnc-evidence summary').click();
 
-      const heights = await cards.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+      // #1303 M4 adds the folded "Who hears me · shortcuts" disclosure to
+      // every card: one line (24 px on a desktop, a 44 px tap target on a
+      // phone, plus its 6 px margin). The #304 bounds below hold for the
+      // rest of the card, and the folded disclosure has its own bound, so it
+      // cannot grow unnoticed (open, it lists at most 5 observers).
+      const reachH = await cards.evaluateAll(els => els.map(el => {
+        const d = el.querySelector('.mnc-reach');
+        if (!d || d.open) return d ? Infinity : 0;
+        return d.getBoundingClientRect().height + parseFloat(getComputedStyle(d).marginBottom);
+      }));
+      const reachMax = width < 500 ? 52 : 32;
+      assert(reachH.every(r => r <= reachMax), `the folded M4 disclosure is too tall: ${reachH} at ${width}px (max ${reachMax})`);
+      const heights = await cards.evaluateAll((els, r) => els.map((el, i) => el.getBoundingClientRect().height - r[i]), reachH);
       // #304 compactness, two independent bounds:
       // 1. Absolute: 350 px, unchanged on Linux. macOS resolves the page's
       //    `-apple-system` font to San Francisco, whose taller rows make the same
@@ -314,7 +335,8 @@ async function render(page, responses, width, height) {
       assert((await dialog.locator('li').allInnerTexts()).includes(CLIP), 'dialog must list the full clipped name');
       await page.keyboard.press('Escape');
       assert.equal(await dialog.isVisible(), false);
-      const h = await cards.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+      // #1303 M4: without the folded disclosure (bounded above).
+      const h = await cards.evaluateAll(els => els.map(el => { const d = el.querySelector('.mnc-reach'); return el.getBoundingClientRect().height - (d ? d.getBoundingClientRect().height + parseFloat(getComputedStyle(d).marginBottom) : 0); }));
       assert(h[3] < 350 && h[4] < 350, `clipped cards too tall: ${h[3]}, ${h[4]} at ${width}px`);
 
       // #351 R1: "clipped" is what the browser rendered, not a character

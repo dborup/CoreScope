@@ -470,6 +470,150 @@
   color: #fff;
 }
 
+/* === My Mesh overview (#1303 M2) ===
+   The summary strip and the attention list above the cards. Theme
+   variables only (no new colours, nothing new in the customizer). Every
+   item is one 44 px tap target; long names wrap instead of widening the
+   page at 375 px. */
+.my-mesh-overview { max-width: 900px; margin: 0 auto 16px; padding: 0 20px; box-sizing: border-box; }
+.my-mesh-overview[hidden] { display: none; }
+.mm-strip {
+  margin: 0 0 12px; padding: 10px 14px; border-radius: 10px;
+  background: var(--surface-1); border: 1px solid var(--border);
+  font: 600 .9rem var(--font); color: var(--text); overflow-wrap: anywhere;
+}
+.mm-strip-heard { font-weight: 400; color: var(--text-muted); }
+/* The List row's attention marker (my-mesh-list.js .mm-row-att). */
+.mm-att-sev-high { color: var(--status-red); }
+.mm-att-sev-medium { color: var(--status-yellow); }
+.mm-att-sev-low { color: var(--text-muted); }
+/* The account page's tier colours (account.css .acct-tier), which pass
+   contrast in both themes. .mm-att-owner is the List row's short badge. */
+.mm-att-owner, .mnc-owner {
+  font-size: .65rem; text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
+  background: var(--surface-1); color: var(--text); border: 1px solid var(--border);
+}
+.mm-att-owner[data-tier="verified"], .mnc-owner[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
+.mm-att-owner[data-tier="self_reported"], .mnc-owner[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+@media (max-width: 640px) {
+  .my-mesh-overview { padding: 0 12px; }
+}
+
+/* === My Mesh card sections and completeness meter (#1303 M5) ===
+   "Your nodes" then "Nodes you watch" span the card grid; the meter sits
+   under an owned card's status line. Theme variables only. */
+.my-nodes-section {
+  grid-column: 1 / -1; margin: 8px 0 -4px; font: 700 1rem var(--font); color: var(--text);
+}
+.my-nodes-section:first-child, .my-nodes-observer-notice + .my-nodes-section { margin-top: 0; }
+/* Review PR#1347 N1: on a narrow card the badges must not squeeze the name
+   to a few letters. The header wraps once the name would go under 8em (the
+   role and remove button move to a second line, right-aligned); the owner
+   badge only shrinks (ellipsis) when even its own line is too narrow. */
+.mnc-header { flex-wrap: wrap; row-gap: 4px; }
+.mnc-header .mnc-name { flex: 1 1 8em; min-width: 8em; }
+.mnc-header-end { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
+.mnc-owner { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mnc-meter { margin: -4px 0 12px; padding-left: 28px; }
+.mnc-meter-head { font-size: .8rem; color: var(--text); }
+.mnc-meter-label { font-weight: 600; }
+.mnc-meter-note { color: var(--text-muted); }
+.mnc-meter-bar {
+  height: 6px; margin: 4px 0 6px; border-radius: 3px; overflow: hidden;
+  background: var(--border); max-width: 240px;
+}
+.mnc-meter-fill { display: block; height: 100%; background: var(--accent-strong); }
+.mnc-meter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mnc-meter-chip {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; box-sizing: border-box;
+  border: 1px dashed var(--border); border-radius: 22px; font: 600 .8rem var(--font);
+  color: var(--link-color); text-decoration: none; background: var(--surface-1);
+}
+.mnc-meter-chip:hover { border-style: solid; }
+.mnc-meter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* === My Mesh List view (#1303 M3) ===
+   The "Overview | List" toggle above the strip and the List table. The
+   List needs a desktop width (Q6): at 768 px and below the toggle is gone
+   and home.js draws the Overview, so nothing here applies to a phone.
+   Theme variables only. */
+.mm-view-toggle { display: inline-flex; margin: 0 0 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mm-view-btn {
+  min-height: 44px; min-width: 88px; padding: 0 16px; border: 0; cursor: pointer;
+  background: var(--surface-1); color: var(--text); font: 600 .85rem var(--font);
+}
+.mm-view-btn + .mm-view-btn { border-left: 1px solid var(--border); }
+.mm-view-btn[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+.mm-view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 768px) {
+  .mm-view-toggle { display: none; }
+}
+.my-nodes-grid[hidden], .my-mesh-list[hidden], .my-mesh-list .my-nodes-observer-notice[hidden] { display: none; }
+.my-mesh-list .my-nodes-observer-notice { margin-bottom: 8px; }
+.my-mesh-overview.is-list { max-width: 1100px; }
+.my-mesh-list { max-width: 1100px; margin: 0 auto; padding: 0 20px 20px; box-sizing: border-box; }
+.mm-list { width: 100%; border-collapse: collapse; font: 400 .85rem var(--font); color: var(--text); }
+.mm-list th {
+  text-align: left; font-weight: 600; color: var(--text-muted); font-size: .75rem;
+  border-bottom: 1px solid var(--border); padding: 0 6px; white-space: nowrap;
+}
+.mm-sort {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px;
+  border: 0; background: none; cursor: pointer; color: inherit; font: inherit;
+}
+.mm-sort-caret { visibility: hidden; }
+.mm-list th.is-sorted { color: var(--text); }
+.mm-list th.is-sorted .mm-sort-caret { visibility: visible; }
+.mm-sort:focus-visible, .mm-row-name:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mm-row { cursor: pointer; border-bottom: 1px solid var(--border); }
+.mm-row:hover { background: var(--surface-1); }
+.mm-row.is-expanded { background: var(--surface-1); }
+.mm-row td { padding: 0 6px; height: 44px; vertical-align: middle; }
+.mm-row .mm-col-status { white-space: nowrap; position: relative; }
+/* The marker is a button: its title names the reasons on hover, and a
+   click or tap opens them just below it (.mm-row-att-pop, owner decision
+   2026-12-16), right of the status column and below the row's bottom edge,
+   so they cover neither their own row's name (also when it wraps, PR #1349
+   review F2) nor another row's marker. 32 px square: a tap target inside
+   the 44 px row. */
+.mm-row-att {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  margin-left: 2px; padding: 0; vertical-align: middle; border: 0; border-radius: 6px;
+  background: none; cursor: pointer; font: inherit;
+}
+.mm-row-att:hover, .mm-row-att[aria-expanded="true"] { background: var(--surface-0); }
+.mm-row-att:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mm-row-att-pop {
+  position: absolute; left: calc(100% - 4px); top: 100%; z-index: 5; width: max-content; max-width: 320px;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1);
+  color: var(--text); font: 400 .8rem var(--font); white-space: normal; overflow-wrap: anywhere;
+  box-shadow: 0 2px 8px var(--shadow); cursor: auto;
+}
+.mm-row-att-pop[hidden] { display: none; }
+.mm-row-name {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 44px; padding: 0;
+  border: 0; background: none; cursor: pointer; text-align: left; color: var(--text); font: 600 .85rem var(--font);
+}
+.mm-row-name-text { overflow-wrap: anywhere; }
+.mm-row .mm-col-role, .mm-row .mm-col-heard, .mm-row .mm-col-score { color: var(--text-muted); white-space: nowrap; }
+.mm-row .mm-col-score { text-align: right; }
+.mm-list th.mm-col-score { text-align: right; }
+/* #1303 M6: the trend windows the viewer turned off (MyMeshSettings). */
+.mm-list.mm-hide-h24 .mm-col-h24,
+.mm-list.mm-hide-d7 .mm-col-d7,
+.mm-list.mm-hide-snr .mm-col-snr { display: none; }
+.mm-spark { display: block; width: 96px; height: 24px; }
+.mm-spark rect { fill: var(--accent); }
+.mm-spark rect.is-zero { fill: var(--border); }
+.mm-spark rect.is-gap, .home-spark-bar.is-gap {
+  fill: none; stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke;
+}
+.mm-snr-line { stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.mm-snr-dot { fill: var(--accent); }
+.mm-spark-na { color: var(--text-muted); }
+.mm-row-detail > td { padding: 8px 0 16px; border-bottom: 1px solid var(--border); }
+.mm-row-detail .my-node-card { max-width: 640px; }
+
 /* My Nodes Grid */
 .my-nodes-grid {
   max-width: 900px;
@@ -516,6 +660,8 @@
 .mnc-remove:hover { background: var(--status-red); color: #fff; }
 
 .mnc-status-text { font-size: .8rem; color: var(--text-muted); margin-bottom: 12px; padding-left: 28px; }
+/* PR #1332 F3: a never-set clock is muted information (colour from roles.js). */
+.mnc-clock { font-size: .8rem; margin: -8px 0 12px; padding-left: 28px; }
 
 /* #262 — observer identity is a SEPARATE property from the mesh role, so the
    OBSERVER badge sits beside the .mnc-role chip instead of replacing it. It
@@ -827,4 +973,52 @@
     min-height: var(--tap-target-min, 44px);
     box-sizing: border-box;
   }
+}
+
+/* === My Mesh "Who hears me" and the map panel (#1303 M4) ===
+   The card's disclosure (folded, so the #304 card height grows by one
+   line), its observer rows and the shortcut chips (#920's node-action-chip,
+   44 px here at every width: the card is a touch surface on a tablet too),
+   and the opt-in map above the cards. Theme variables only. */
+.mnc-reach { font-size: .75rem; line-height: 1.35; color: var(--text-muted); margin: 0 0 6px; }
+.mnc-reach > summary {
+  cursor: pointer; color: var(--link-color); width: fit-content; min-height: 24px;
+  display: flex; align-items: center; padding-right: 8px;
+}
+.mnc-reach > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mnc-hears { list-style: none; margin: 2px 0 6px; padding: 0; display: grid; gap: 4px; }
+.mnc-hear { display: flex; flex-wrap: wrap; gap: 0 .5em; min-width: 0; }
+.mnc-hear-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.mnc-hear-meta { white-space: nowrap; }
+.mnc-hears-note { margin: 0 0 6px; }
+.mnc-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.mnc-tools .node-action-chip { min-height: 44px; min-width: 44px; justify-content: center; }
+/* The global .btn-primary is white on --accent (under 4.5:1); here the
+   chips take the toggle's pressed pair, which passes in both themes. */
+.mnc-tools .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
+.mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
+   target; a desktop pointer keeps the compact 24 px line. */
+@media (max-width: 640px), (pointer: coarse) {
+  .mnc-reach > summary { min-height: 44px; }
+}
+
+.my-mesh-map { max-width: 900px; margin: 0 auto 12px; padding: 0 20px; box-sizing: border-box; }
+.my-mesh-map[hidden], .mm-map-box[hidden] { display: none; }
+.my-mesh-overview.is-list + .my-mesh-map { max-width: 1100px; }
+.mm-map-toggle { min-height: 44px; }
+.mm-map-box { margin-top: 8px; }
+.mm-map-canvas {
+  height: 320px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-1); overflow: hidden;
+}
+.mm-map-note { margin: 6px 0 0; font-size: .75rem; color: var(--text-muted); }
+.mm-map-canvas .mm-map-line { stroke: var(--accent); }
+.mm-map-canvas .mm-map-observer { stroke: var(--surface-0); fill: var(--status-green); }
+.mm-map-canvas .mm-map-node { stroke: var(--surface-0); fill: var(--accent-strong); }
+.mm-map-tip { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .my-mesh-map { padding: 0 12px; }
+  .mm-map-canvas { height: 260px; }
 }

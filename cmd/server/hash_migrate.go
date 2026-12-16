@@ -138,6 +138,7 @@ func migrateContentHashesAsync(store *PacketStore, batchSize int, yieldDuration 
 		store.withLock(func() {
 			held := time.Now()
 			r, m = store.applyContentHashUpdates(updates, metadata)
+			store.txRewriteGen++ // first_seen and observations moved in place
 			hold.record(time.Since(held))
 		})
 		rehashed += r

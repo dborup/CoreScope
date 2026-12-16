@@ -40,6 +40,8 @@ Each card shows:
 
 The **×** on a card removes the node from My Mesh.
 
+Customize → Display → **My Mesh (Home)** sets the view Home opens with, whether the map panel starts open, the List's trend windows and when a skewed clock or a low observer score is marked in the List. See [Customization](customization.md).
+
 ### Full health
 
 Click a card, or **Full health →**, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.

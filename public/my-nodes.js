@@ -44,7 +44,9 @@
     try { s.setItem(key, JSON.stringify(v)); } catch (e) { /* quota or private mode */ }
   }
 
-  function keyOf(pk) { return String(pk || '').toLowerCase(); }
+  // Keys compare without case and without surrounding whitespace, so the
+  // trimmed key a My Mesh card carries finds a padded stored entry (#1332 N3).
+  function keyOf(pk) { return String(pk || '').trim().toLowerCase(); }
 
   // normalize keeps the entries with a pubkey, one per key (first wins),
   // in the {pubkey, name, addedAt} shape; anything that is not a list is [].
@@ -180,18 +182,7 @@
     emit();
   }
 
-  // The Home grid's page (#1018 owner decision 14): every card makes its own
-  // health request, so a long synced list renders GRID_PAGE cards at a time.
-  var GRID_PAGE = 24;
-  function gridPage(nodes, shown) {
-    var n = Math.max(GRID_PAGE, shown | 0);
-    nodes = Array.isArray(nodes) ? nodes : [];
-    return { visible: nodes.slice(0, n), more: Math.max(0, nodes.length - n) };
-  }
-
   root.MyNodes = {
-    GRID_PAGE: GRID_PAGE,
-    gridPage: gridPage,
     LOCAL_KEY: LOCAL_KEY,
     ACCOUNT_KEY: ACCOUNT_KEY,
     list: list,
