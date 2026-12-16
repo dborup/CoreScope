@@ -80,10 +80,13 @@ Both kinds of owner can enter station data in the same way. More about links, co
 
 Once the node is linked, you fill in its station data on the node page. No code and no advert are needed.
 
-1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in.
-2. The owner section says **You own this node**, and its button is **Save**.
-3. Choose **Set the height** and **Set the details**, and fill in what you know. Every field is optional.
-4. Tap **Save**. After a moment the page says **Saved.** and shows the new values in the **Station** block.
+1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in and tap **Edit** in the **Station** card's header.
+2. The fields open in place of the card (on a phone, in a sheet from the bottom of the screen). They say **You own this node**, and start from the values in use.
+3. Fill in or change what you know. Every field is optional.
+4. Tap **Save**. After a moment the page says **Saved.** and the **Station** card shows the new values. **Cancel** throws away what you typed.
+5. To take something away, use **⋯** in the card's header: **Remove height** or **Remove details**. Each asks first.
+
+A link to the node page that ends in `&edit=1` opens **Edit** at once for an owner. Anyone else sees the card. The missing items under **Station details N of 6** on My Mesh are such links: each opens **Edit** at its own field.
 
 ![The owner form on a phone: You own this node, Set the height with 18.5 m](img/owner-guide/owner-station-form-phone.png)
 
@@ -124,7 +127,7 @@ A node can have more than one owner, for example a club. The newest change wins.
 
 ![The change log on a phone: You (admin login), the date, In use, and what changed](img/owner-guide/owner-changelog-phone.png)
 
-- **Change log.** Under the form, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
+- **Change log.** Under the card, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
 - **Co-owners** are never shown by name, key or account. When someone links your node, you get a notice on the account page.
 - **Object.** If you are a verified owner, were there first and do not know a new co-owner, tap **Object** next to them within 30 days. An administrator decides. While an objection is open, that co-owner's changes wait for the administrator.
 - **Probation is off unless the operator turns it on.** When it is on, a new co-owner's changes wait for an administrator for the first hours after joining. Proving the node later does not start it again.
@@ -137,7 +140,7 @@ Show the mast, the antenna or the view. Up to eight approved photos are shown pe
 
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
-1. On the node page, the owner section offers the photo. After **Save** with **Set the details** (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
+1. On the node page, tap **Edit**: a verified owner finds **Upload photo** under the fields. An owner linked with an admin login: after **Save** with station details (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
 2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
 3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
 
@@ -316,5 +319,5 @@ Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `db.go`), the observer fi
 - **No sign-in buttons:** your browser has no Bluetooth or USB access (Safari, Firefox, iPhone). Use the code.
 - **The Bluetooth list is empty:** the MeshCore app still holds your companion, or it runs USB firmware.
 - **"No answer" when linking:** a wrong password, or the node is out of your companion's reach.
-- **No owner form on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
+- **No Edit on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
 - **A value is not shown:** you are on probation, or another owner objected to you. The change log says *Waiting for the administrator*.

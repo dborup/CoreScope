@@ -15,9 +15,10 @@
  *   2. links it on the Account page with the one-click admin login (#1018
  *      M2b) through the fake companion of tests/fake-companion.js: the real
  *      server queues it and the real ingestor links it self-reported;
- *   3. taps "Edit station data" on the owner card: the node page's owner
- *      section says "You own this node", asks for no code, and its button
- *      is Save;
+ *   3. taps "Edit station data" on the owner card: the node page opens
+ *      the station card's Edit (#1306 M2: &edit=1, in place on a desktop,
+ *      a bottom sheet on a phone), which says "You own this node", asks
+ *      for no code, and its button is Save;
  *   4. sets the height and every station detail in one go (antenna, gain,
  *      power, installation, TX power, cable loss, direction, beamwidth,
  *      battery, solar panel, hardware "other" with a model name and a
@@ -203,14 +204,16 @@ async function main() {
       });
 
       const OWNER = '#node-antenna';
-      await step(`${run.label}: "Edit station data" opens the node page's owner form: no code, a Save button`, async () => {
+      // #1306 M2: "Edit station data" opens the station card's Edit at once
+      // (&edit=1): in place on a desktop, in a bottom sheet on a phone.
+      await step(`${run.label}: "Edit station data" opens the node page's Edit: no code, a Save button`, async () => {
         await tap(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-edit-station"]`);
         await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
         // The deep link scrolls the page to the section on its own, 300 ms
         // after it renders; a tap aimed before that scroll lands on the wrong
         // element. Tap once the page is still (tests/e2e-tap.js).
         if (run.phone) await waitForArrivalScroll(page);
-        assert.ok(new RegExp('#/nodes/' + run.rep + '\\?section=node-antenna$').test(page.url()), 'deep link: ' + page.url());
+        assert.ok(new RegExp('#/nodes/' + run.rep + '\\?section=node-antenna&edit=1$').test(page.url()), 'deep link: ' + page.url());
         const hint = await page.locator(OWNER + ' [data-testid="acst-owner-hint"]').textContent();
         assert.ok(/You own this node \(linked by an admin login\)/.test(hint) && /no code/.test(hint), 'hint: ' + hint);
         assert.strictEqual((await page.locator(OWNER + ' [data-testid="ac-submit"]').textContent()).trim(), 'Save');
@@ -271,9 +274,8 @@ async function main() {
         const posts = [];
         const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };
         page.on('request', onReq);
-        await tap(OWNER + ' label:has([data-testid="ac-mode-set"])');
+        // Edit has no Keep/Set radios (#1306 M2): the fields are there.
         await page.fill(OWNER + ' [data-testid="ac-height"]', '18.5');
-        await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
         await page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'yagi');
         await page.fill(OWNER + ' [data-testid="ac-gain"]', '9');
         await tap(OWNER + ' label:has([data-testid="ac-power-solar"])');
@@ -314,9 +316,11 @@ async function main() {
         assert.ok(block.includes(HW_MODEL), 'the hardware model is not shown at once: ' + block);
         // The "Saved." line is in view, not under the bottom nav or the top
         // bar, once the Station block above it has been drawn (review
-        // PR#1095 F7), and the owner photo block too, which waits for the
-        // change log and is drawn last (review PR#1148 round 3, H1).
-        await page.waitForSelector(OWNER + ' [data-testid="ac-owner-photo"]:not([hidden])', { timeout: 15000 });
+        // PR#1095 F7), and the change log under it (review PR#1148 round 3,
+        // H1). The owner photo block is in Edit now (#1306 M2), closed by
+        // Save.
+        await page.waitForSelector(OWNER + ' [data-testid="acst-history"]', { timeout: 15000 });
+        assert.ok(!/[?&]edit=/.test(page.url()), 'Save left Edit in the URL: ' + page.url());
         const seen = await page.waitForFunction((sel) => {
           const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
           const nav = document.querySelector('.bottom-nav');
@@ -441,11 +445,13 @@ async function main() {
           page.on('request', onReq);
           try {
             await page.reload({ waitUntil: 'domcontentloaded' });
-            await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+            // Save dropped &edit=1: Edit opens from the card (#1306 M2).
+            await page.waitForSelector(OWNER + ' [data-testid="station-card-edit"]');
             // The deep link scrolls on its own 300 ms after the page renders
             // (see above): tap once the page is still.
             await waitForArrivalScroll(page);
-            await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+            await tap(OWNER + ' [data-testid="station-card-edit"]');
+            await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
             await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]');
             await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');
             assert.ok(delayed > 0, '/station was not delayed');
@@ -470,8 +476,13 @@ async function main() {
           assert.ok(d && d.gainDbi === 7 && d.txPowerDbm === 22 && d.cableLossDb === 1.5 && d.azimuthDeg === 270 && d.solarW === 20, JSON.stringify(st.body));
         });
 
-        await step(`${run.label}: 44 px controls in the owner section, no sideways scroll`, async () => {
-          await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+        await step(`${run.label}: 44 px controls in the owner section and its Edit sheet, no sideways scroll`, async () => {
+          await page.waitForSelector(OWNER + ' [data-testid="station-card-edit"]');
+          const card = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' [data-testid="station-card"] button')]
+            .filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44).map((b) => b.getAttribute('data-testid')), OWNER);
+          assert.deepStrictEqual(card, [], 'the card\'s buttons under 44 px: ' + card.join(', '));
+          await tap(OWNER + ' [data-testid="station-card-edit"]');
+          await page.waitForSelector(OWNER + ' [data-testid="station-edit-sheet"][open]');
           const small = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' button, ' + sel + ' input[type=radio], ' + sel + ' input[type=checkbox], ' + sel + ' summary')]
             .map((b) => b.closest('label') || b)
             .filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44)

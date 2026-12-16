@@ -29,9 +29,10 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 
 ## 3. Station data
 
-- [ ] **Edit station data** opens the node page. It says **You own this node**, and the button is **Save**.
+- [ ] **Edit station data** opens the node page with **Edit** open (a sheet on a phone). It says **You own this node**, and the button is **Save**.
 - [ ] Fill in every field: height, hardware, antenna type yagi with gain, direction and beamwidth, TX power, cable loss, power solar and battery with sizes, installation, a public contact and an administrator contact. Tap **Save**.
-- [ ] The page says **Saved.** and the **Station** block shows every value at once, the public contact included.
+- [ ] The page says **Saved.** and the **Station** card shows every value at once, the public contact included.
+- [ ] **⋯ → Remove height** asks first; **Cancel** changes nothing, **Yes, remove** takes the height off the card.
 - [ ] The **Change log** lists the change as *You*, **In use**.
 - [ ] With probation on (`probationHours`), a new co-owner's change shows *Waiting for the administrator*.
 - [ ] The administrator contact is not on the node page, not in the change log, and not in the page source.
