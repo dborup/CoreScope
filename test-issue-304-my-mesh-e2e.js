@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
 const ORIGIN = 'http://127.0.0.1:18740';
@@ -52,13 +53,17 @@ async function render(page, responses, width, height) {
   await page.goto(ORIGIN + '/');
   await page.addStyleTag({ path: path.join(ROOT, 'style.css') });
   await page.addStyleTag({ path: path.join(ROOT, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
-  await page.evaluate((data) => {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-overview.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
+  await page.evaluate(({ data, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
     window.fixturePages = {};
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
-    api = async (route) => {
+    // #1303 M2: one summary for every card, from the same health fixtures;
+    // "View all" and Full health still read the node's health.
+    const summaryEntry = new Function('return ' + summarySource)();
+    api = async (route, opts) => {
       if (route === '/stats') return { totalNodes: 3 };
+      if (route === '/my-mesh/summary') return { generatedAt: new Date().toISOString(), nodes: opts.post.keys.map(k => summaryEntry(k, data['/nodes/' + k + '/health?include=advertIntervals'])) };
       // #262: the grid fetches the bulk observer list once. None of these
       // synthetic nodes is an observer, so the cards keep their #304 shape.
       if (route === '/observers') return { observers: [] };
@@ -67,7 +72,7 @@ async function render(page, responses, width, height) {
     };
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(Object.keys(data).map(route => ({ pubkey: route.split('/')[2], name: 'Node' }))));
-  }, responses);
+  }, { data: responses, summarySource: SUMMARY_SOURCE });
   await page.addScriptTag({ path: path.join(ROOT, 'home.js') });
   await page.evaluate(() => window.fixturePages.home.init(document.getElementById('fixture')));
   await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, Object.keys(responses).length);
@@ -161,6 +166,8 @@ async function render(page, responses, width, height) {
       await page.mouse.move(0, 0); // keep :hover off the border-colour probe
       const labels = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-lbl').allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim());
       const vals = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-val').allInnerTexts()).map(t => t.trim());
+      // #1303 M2 (PR #1332 review F5): the summary lists the top 5 of the 51
+      // direct observers, and heard.directReceptions keeps the total.
       assert.deepEqual(await labels(0), ['All traffic · 24 h', 'Direct observers', 'Direct SNR · 30 receptions']);
       assert.deepEqual(await vals(0), ['35 +25%', '51', '-3.3 dB']);
       assert.deepEqual(await labels(1), ['All traffic · 24 h', 'Direct observers', 'Direct SNR']);

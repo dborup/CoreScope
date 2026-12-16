@@ -11,9 +11,6 @@
   let shownChecklist = '';
   let shownFooterLinks = '';
   let _myNodesUnsub = null;
-  // #1018 decision 14: the grid renders MyNodes.GRID_PAGE cards (one health
-  // request each), and "Show more" adds the next page.
-  let gridShown = MyNodes.GRID_PAGE;
   // #1183 M3: the newest My Mesh grid render. The scores fill in after the
   // grid is drawn; an answer for an older render must not touch newer cards.
   let myNodesRenderId = 0;
@@ -75,34 +72,6 @@
   // MeshConfigReady never rejects; a missing one means no client config.
   function recommendedAdvertsConfig() {
     return Promise.resolve(window.MeshConfigReady).then(() => RecommendedAdverts.config(window.MC_RECOMMENDED_ADVERTS_CFG));
-  }
-
-  // #1076: the cards whose advert settings check the user opened. A grid
-  // re-render (MyNodes.onChange, the level toggle) must not close it again.
-  // Keys are My Mesh pubkeys, so the set is bounded by the My Mesh list.
-  const openRecAdverts = new Set();
-  function keepRecAdvertsOpen(grid) {
-    grid.querySelectorAll('.my-node-card').forEach(card => {
-      const d = card.querySelector('.rec-adverts');
-      if (!d) return;
-      const key = card.dataset.key;
-      if (openRecAdverts.has(key)) d.open = true;
-      d.addEventListener('toggle', () => {
-        if (d.open) openRecAdverts.add(key); else openRecAdverts.delete(key);
-        // #1076 M2 nit 2: the toggle event is queued, and a page rebuild
-        // renders the grid twice in quick succession. A close (or open) the
-        // user made just before the next render then lands after that
-        // render restored the old state, on a check no longer on the page.
-        // Carry the user's choice to the check that replaced it.
-        if (!d.isConnected) {
-          const now = currentRecAdverts(key);
-          if (now && now.open !== d.open) now.open = d.open;
-        }
-      });
-    });
-  }
-  function currentRecAdverts(key) {
-    return document.querySelector(`.my-node-card[data-key="${CSS.escape(key)}"] .rec-adverts`);
   }
 
   // #1076 F5: a node claimed from its open health panel was requested
@@ -269,6 +238,7 @@
         <div class="home-area-slot" id="homeAreaSlot"></div>
       </section>
 
+      <section class="my-mesh-overview" id="myMeshOverview" aria-label="My Mesh overview" hidden></section>
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
       <dialog class="mnc-observers-dialog" id="homeObserversDialog" aria-labelledby="homeObserversTitle">
         <div class="mnc-dialog-header"><h2 id="homeObserversTitle"></h2><button type="button" class="mnc-dialog-close" aria-label="Close observer list">Close</button></div>
@@ -420,7 +390,13 @@
     if (observersDialog?.open) observersDialog.close();
     if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
     if (_myNodesUnsub) { _myNodesUnsub(); _myNodesUnsub = null; }
-    gridShown = MyNodes.GRID_PAGE;
+    // #1303: drop the overview bound to this page's grid and any render
+    // still waiting on its requests.
+    overview = null;
+    overviewGrid = null;
+    myNodesRenderId++;
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
     areaGen++;
     lookupSeq++;
     clearTimeout(areaShareTimer);
@@ -705,12 +681,142 @@
     card.hidden = false;
   }
 
-  // ==================== MY NODES DASHBOARD ====================
-  async function loadMyNodes() {
+  // ==================== MY NODES DASHBOARD (#1303 M2) ====================
+  // One render asks for every node at once, so it makes four requests for
+  // any N up to accounts.maxMyNodes (200), where it made N + 3 before
+  // (five when a node is a ≈ observer, see below):
+  //   1. POST /api/my-mesh/summary with all My nodes keys (cached per key
+  //      set for CLIENT_TTL.nodeHealth; WS traffic drops it early);
+  //   2. /observers, the cached observer index (#262);
+  //   3. one bulk clock-skew for the observer scores, only when a node is an
+  //      observer (#1183 M3);
+  //   4. /stats (loadStats).
+  // 5. The ≈ observers' "Placed from" rows add one bulk request (through a
+  //    60 s cache) only when a node is a ≈ observer (#1197 M4).
+  // A key the server would refuse, past accounts.maxMyNodes (413) or not a
+  // 64-hex pubkey (400), is left out of the POST and drawn as its own
+  // failed card, so it cannot fail every other card (review F2). "Show more" and the attention list ask
+  // nothing; Full health and "View all" observers ask for one node's health
+  // after a tap. my-mesh-overview.js draws it all as DOM, reusing each card
+  // whose inputs did not change.
+  let overview = null;       // MyMeshOverview view bound to the current grid
+  let overviewGrid = null;
+  let shownObserverIndex = null;
+  // #1076: the cards whose advert settings check the user opened. It
+  // outlives the overview view, so a Home re-render (the level toggle) does
+  // not close them. Keys are My Mesh pubkeys: bounded by the list.
+  const openRecAdverts = new Set();
+  // #1303 Q7: the server answers advertIntervals pending once its cold-scan
+  // budget per request is spent; ask again (bypassing the cache) this long
+  // after a render that had any. Each retry fills up to the next budget.
+  // At most PENDING_RETRIES in a row (200 keys / 24 scans is 9 requests).
+  const PENDING_RETRY_MS = 5000;
+  const PENDING_RETRIES = 10;
+  let pendingTimer = null;
+  let pendingRetries = 0;
+  // The observer scores of the last render, by observer id (bounded by the
+  // observers). A new render starts from them, so a score item and a
+  // node's score do not vanish and come back while this render's bulk
+  // clock-skew answer is on its way: an unchanged node keeps its attention
+  // item and its List row (PR #1332 review F1/N2). The cards' Score rows
+  // still wait for their own render's answer (setScores).
+  let lastScores = null;
+
+  function loadSummary(keys, bust) {
+    if (!keys.length) return Promise.resolve({ nodes: [] });
+    return api('/my-mesh/summary', { ttl: CLIENT_TTL.nodeHealth, bust: !!bust, post: { keys } });
+  }
+
+  // The server's accounts.maxMyNodes (GET /api/account/config, asked once
+  // per page by account.js), or its default when that is not known. The
+  // config is already in flight at boot; My Mesh waits for it at most
+  // KEY_LIMIT_WAIT_MS, so a slow config cannot hold back the cards.
+  const DEFAULT_MAX_MY_NODES = 200;
+  const KEY_LIMIT_WAIT_MS = 1500;
+  async function myNodesKeyLimit() {
+    let max = 0;
+    try {
+      if (window.Account && typeof Account.maxMyNodes === 'function') {
+        max = await Promise.race([Account.maxMyNodes(), new Promise((r) => setTimeout(() => r(0), KEY_LIMIT_WAIT_MS))]);
+      }
+    } catch { /* the default */ }
+    return max > 0 ? max : DEFAULT_MAX_MY_NODES;
+  }
+
+  // decision 4 / Q4: every tier of the account's links counts as owned.
+  function ownedLink(key) {
+    return window.Account && typeof Account.linkFor === 'function' ? Account.linkFor(key) : null;
+  }
+
+  function overviewDeps() {
+    return {
+      viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity,
+      observers: MyMeshObservers, heardBy: HeardBy, recommended: RecommendedAdverts,
+      position: window.ObserverPosition || null, scoreUI: window.ObserverScoreUI || null,
+      timeAgo, truncate,
+    };
+  }
+
+  // #1303: the My Mesh keys in the URL (watched=1 now; view, map, sort and
+  // node for M3/M4), written with replaceState beside postnr=.
+  function myMeshState() { return MyMeshViewState.fromHash(location.hash, MyNodes.keys()); }
+  function writeMyMeshState(patch) {
+    const hash = String(location.hash || '');
+    if (hash.indexOf('#/home') !== 0) return;
+    const next = MyMeshViewState.hashWith(hash, Object.assign(myMeshState(), patch));
+    if (next === hash) return;
+    try { history.replaceState(history.state, '', next); } catch { /* Safari throttles replaceState */ }
+  }
+
+  function myMeshView(grid) {
+    if (overview && overviewGrid === grid) return overview;
+    overviewGrid = grid;
+    overview = MyMeshOverview.create({
+      grid,
+      overview: document.getElementById('myMeshOverview'),
+      deps: overviewDeps(),
+      watchedOpen: myMeshState().watched,
+      openRec: openRecAdverts,
+      on: {
+        // MyNodes.onChange re-renders, and the empty Home once the last
+        // node is gone (#1033).
+        remove: (key) => removeMyNode(key),
+        open: (key) => loadHealth(key),
+        action: myMeshAction,
+        watched: (open) => writeMyMeshState({ watched: open }),
+      },
+    });
+    return overview;
+  }
+
+  function myMeshAction(action, key, btn) {
+    if (action === 'node') window.location.hash = '#/nodes/' + encodeURIComponent(key);
+    // #262: the MATCHED observer record's own id (observers rows are
+    // upper-case, nodes rows lower-case, #1836), never the re-cased key.
+    if (action === 'observer') {
+      const href = MyMeshObservers.pageHref(MyMeshObservers.match(shownObserverIndex, key));
+      if (href) window.location.hash = href;
+    }
+    if (action === 'health') loadHealth(key);
+    if (action === 'packets') window.location.hash = '#/packets/' + key;
+    if (action === 'observers') showObserversFor(btn, key);
+  }
+
+  // The summary carries the top direct observers only; the full lists are
+  // the node's health, fetched on the tap (the card cache's URL).
+  async function showObserversFor(btn, key) {
+    let heard = HeardBy.lists(null);
+    try { heard = HeardBy.lists(await api(healthPath(key, true), { ttl: CLIENT_TTL.nodeHealth })); } catch { /* an empty list says so */ }
+    if (btn.isConnected) showObservers(btn, heard);
+  }
+
+  async function loadMyNodes(opts) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+    if (!(opts && opts.bust)) pendingRetries = 0;
     const grid = document.getElementById('myNodesGrid');
     if (!grid) return;
-    const page = MyNodes.gridPage(getMyNodes(), gridShown);
-    const myNodes = page.visible;
+    const myNodes = getMyNodes();
 
     // Update hero text dynamically
     const h1 = document.querySelector('.home-hero > h1');
@@ -730,378 +836,49 @@
       // page already shows that state (onboarding prompt present and shown).
       const onboard = document.querySelector('.onboarding-prompt');
       if (!onboard || onboard.style.display === 'none') { renderHome(grid.parentElement); return; }
-      grid.innerHTML = '';
+      grid.replaceChildren();
       return;
     }
 
-    const observerLists = new Map();
-    // #262: a node in My Mesh may ALSO be a registered observer, which is a
-    // separate property from its mesh role. One bulk /observers request per
-    // grid render feeds every card (O(n) index build, O(1) per card) — never
-    // a request per card, never a scan of the list per card. A failed or
-    // unusable response leaves the index unavailable, which the grid reports
-    // explicitly instead of silently dropping the observer identity.
-    const observerIndexPromise = loadObserverIndex();
-    const observerRecords = new Map();
-    // #1183 M3: the observer scores for the Score rows. ONE bulk clock-skew
-    // request (the Observers list's cached call) for every observer card,
-    // started as soon as the index is in, in parallel with the health
-    // requests; none when no card is an observer.
-    // The grid does NOT wait for it (review F1): the Score rows say
-    // Loading… and fill in when the answer lands, like the detail page.
     const renderId = ++myNodesRenderId;
-    const observerScoresPromise = observerIndexPromise.then(idx =>
-      MyMeshObservers.loadScores(api, myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey)).filter(Boolean)))
-      .catch(() => new Map());
-    // #1197 M4: what each estimated observer's position rests on, for its
-    // "Placed from" row. ONE bulk approx-neighbors request (limit 3) for
-    // every ≈ observer card, through the ≈ help's 60 s cache (so the help
-    // on such a card opens from it); none when no card is one. The grid
-    // does not wait for it: the rows appear when the answer lands.
-    const observerPlacementsPromise = observerIndexPromise.then(idx =>
-      MyMeshObservers.loadPlacements(myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey))))
-      .catch(() => new Map());
-    // #1076: the recommended advert settings come with the client config;
-    // read once per grid render, after it has landed (or failed).
-    const recAdvertsCfgPromise = recommendedAdvertsConfig();
+    const view = myMeshView(grid);
+    const keyLimit = await myNodesKeyLimit();
+    if (renderId !== myNodesRenderId || !grid.isConnected) return;
+    const req = MyMeshOverview.requestKeys(myNodes, keyLimit);
+    const [summary, observerIndex, recCfg] = await Promise.all([
+      loadSummary(req.keys, opts && opts.bust).catch(() => null),
+      loadObserverIndex(),
+      // #1076: the recommended advert settings come with the client config.
+      recommendedAdvertsConfig(),
+    ]);
+    if (renderId !== myNodesRenderId || !grid.isConnected) return;
+    shownObserverIndex = observerIndex;
+    const deps = overviewDeps();
+    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit };
+    view.render(MyMeshOverview.buildModel(input, deps));
+    if (summary && Array.isArray(summary.nodes) && summary.nodes.some(n => n && n.pending) && pendingRetries < PENDING_RETRIES) {
+      pendingRetries++;
+      pendingTimer = setTimeout(() => { if (renderId === myNodesRenderId) loadMyNodes({ bust: true }); }, PENDING_RETRY_MS);
+    }
 
-    const cards = await Promise.all(myNodes.map(async (mn) => {
-      // The health request starts BEFORE the observer list is awaited: the
-      // node part of the card never depends on /observers, so a slow or
-      // retrying observer request must not sit in front of it. The no-op
-      // catch only marks the rejection handled while we wait on the index;
-      // the try below still sees the real error.
-      // The 240 s nodeHealth TTL is intentional: it matches node detail's
-      // cadence fetch (CLIENT_TTL.nodeDetail), and WS traffic drops it early.
-      const healthPromise = api(healthPath(mn.pubkey, true), { ttl: CLIENT_TTL.nodeHealth });
-      healthPromise.catch(() => {});
-      const observerIndex = await observerIndexPromise;
-      const observer = MyMeshObservers.match(observerIndex, mn.pubkey);
-      if (observer) observerRecords.set(mn.pubkey, observer);
-      // #902: the observer's own status report is activity evidence too.
-      const observerReportedAt = MyMeshObservers.reportedAt(observerIndex, mn.pubkey);
-      try {
-        const h = await healthPromise;
-        const node = h.node || {};
-        const stats = h.stats || {};
-        // #76: the preview names direct observers; the dialog lists both.
-        const heard = HeardBy.lists(h);
-        const obs = heard.direct;
-        observerLists.set(mn.pubkey, heard);
-
-        // #304 point 3: ONE evidence model drives the badge, its wording and
-        // the disclosure below. It reuses the shared liveness rules (roles.js,
-        // #539) and reports a badge that rests only on an attributed relay
-        // hash prefix as attributed, never as a confident green.
-        const ev = MyMeshActivity.statusEvidence({ node, stats, observerReportedAt });
-        const status = ev.status;
-        const statusAt = ev.statusAt;
-        const statusDot = '<span class="' + ev.cls + '" aria-label="' + escapeAttr(ev.text) +
-          '"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#' + ev.glyph + '"/></svg></span>';
-        const name = node.name || mn.name || truncate(mn.pubkey, 12);
-
-        // #304 points 4 and 5: every headline number states what it covers.
-        // No SNR quality verdict and no verdict colour: the mean describes
-        // the observer links that proved a direct reception, not this node's
-        // signal quality (#76).
-        const snr = MyMeshActivity.snr(stats, obs);
-        const traffic = MyMeshActivity.traffic24h(h.activity24h, node.role);
-        const trend = MyMeshActivity.compare24h(h.activity24h);
-
-        const sparkHtml = buildSparkline(h.activity24h);
-        const isRepeater = String(node.role || '').toLowerCase() === 'repeater';
-        const preview = isRepeater ? obs.slice(0, 3) : obs;
-        const cadenceHtml = isRepeater ? renderMyMeshAdvertIntervals(h.advertIntervals, h.advertRouteBackfill) : '';
-        const recAdvertsHtml = RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, await recAdvertsCfgPromise, node.role, h.advertRouteBackfill));
-        // #351 F2/R1: a name wider than the CSS max-width: 14ch clamp is
-        // clipped with an ellipsis. The full name must stay recoverable on
-        // EVERY card. Each span carries a title (pointer + assistive tech),
-        // and the accessible dialog (keyboard + touch) is offered when the
-        // preview hides names. Otherwise the button starts hidden and
-        // revealClippedObserverButtons() shows it after layout if a name is
-        // actually clipped — glyph width, not character count, decides that.
-        const obsFullName = o => HeardBy.observerName(o);
-        const heardTotal = obs.length + heard.relay.length;
-        const hiddenObservers = heardTotal - preview.length;
-        const observerBtnText = hiddenObservers > 0 ? `View all ${heardTotal} →` : 'Full names →';
-        const directNames = obs.length
-          ? preview.map(o => `<span class="mnc-observer-name" title="${escapeAttr(obsFullName(o))}">${escapeHtml(obsFullName(o))}</span>`).join(', ')
-          : `<span class="text-muted" title="${escapeAttr(HeardBy.EMPTY_DIRECT_TIP)}">none proven</span>`;
-        const relayCount = heard.relay.length ? ` · <span class="mnc-relay-count" title="${escapeAttr(HeardBy.RELAY_TIP)}">${heard.relay.length} via relay</span>` : '';
-
-        return `<div class="my-node-card ${status}${ev.quiet ? ' quiet' : ''} evidence-${ev.source}${observer ? ' is-observer' : ''}" data-key="${mn.pubkey}" tabindex="0" role="button">
-          <div class="mnc-header">
-            <div class="mnc-status">${statusDot}</div>
-            <div class="mnc-name">${escapeHtml(name)}</div>
-            ${observerBadgeHtml(observer, node.role)}
-            <div class="mnc-role">${node.role || '?'}</div>
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove from My Mesh" aria-label="Remove ${escapeAttr(name)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
-          </div>
-          <div class="mnc-status-text">${escapeHtml(ev.text)}${statusAt ? ' · ' + (ev.quiet ? 'last heard ' : '') + timeAgo(statusAt) : ''}</div>
-          ${renderMyMeshEvidence(ev, h.activity24h, stats)}
-          ${observerPanelHtml(observer)}
-          ${observer ? `<div class="mnc-section-lbl">${escapeHtml(MyMeshObservers.NODE_SECTION_LABEL)}</div>` : ''}
-          <div class="mnc-metrics">
-            <div class="mnc-metric" title="${escapeAttr(traffic.tip)}">
-              <div class="mnc-val">${escapeHtml(traffic.value)}${trend.short ? ` <span class="mnc-metric-sub" title="${escapeAttr(trend.text + ' — ' + trend.tip)}">${escapeHtml(trend.short)}</span>` : ''}</div>
-              <div class="mnc-lbl">${escapeHtml(traffic.label)}</div>
-            </div>
-            <div class="mnc-metric" title="${escapeAttr(HeardBy.DIRECT_TIP)}">
-              <div class="mnc-val">${obs.length}</div>
-              <div class="mnc-lbl">Direct observers</div>
-            </div>
-            <div class="mnc-metric" title="${escapeAttr(snr.tip)}">
-              <div class="mnc-val">${escapeHtml(snr.value)}</div>
-              <div class="mnc-lbl">${escapeHtml(snr.label)}</div>
-            </div>
-          </div>
-          ${heardTotal ? `<div class="mnc-observers"><strong title="${escapeAttr(HeardBy.DIRECT_TIP)}">Heard directly by:</strong> ${directNames}${relayCount} <button type="button" class="mnc-btn mnc-view-all" data-action="observers" data-key="${escapeAttr(mn.pubkey)}" aria-label="Show all ${heardTotal} observer names for ${escapeAttr(name)}"${hiddenObservers > 0 ? '' : ' hidden'}>${observerBtnText}</button></div>` : ''}
-          ${cadenceHtml}
-          ${recAdvertsHtml}
-          <div class="mnc-spark">${sparkHtml}</div>
-          <div class="mnc-actions">
-            <button class="mnc-btn" data-action="node" data-key="${escapeAttr(mn.pubkey)}">Node page →</button>
-            ${observerActionHtml(observer, mn.pubkey, name)}
-            <button class="mnc-btn" data-action="health" data-key="${mn.pubkey}">Full health →</button>
-            <button class="mnc-btn" data-action="packets" data-key="${mn.pubkey}">View packets →</button>
-          </div>
-        </div>`;
-      } catch (err) {
-        const is404 = err && err.message && err.message.includes('404');
-        const statusIcon = is404 ? '<span class="status-warn"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg></span>' : '<span class="status-muted"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg></span>';
-        const statusMsg = is404
-          ? 'Waiting for first advert — this node has been seen in channel messages but hasn\u2019t advertised yet'
-          : 'Could not load data';
-        // #262: the observer record comes from the bulk observer list, not
-        // from node health, so a failed health request must not hide the
-        // observer identity, status or reported traffic. The mesh role is
-        // genuinely unknown here, so the badge carries no secondary term.
-        const fallbackName = mn.name || truncate(mn.pubkey, 12);
-        return `<div class="my-node-card silent${observer ? ' is-observer' : ''}" data-key="${mn.pubkey}" tabindex="0" role="button">
-          <div class="mnc-header">
-            <div class="mnc-status">${statusIcon}</div>
-            <div class="mnc-name">${escapeHtml(fallbackName)}</div>
-            ${observerBadgeHtml(observer, null)}
-            <button class="mnc-remove" data-key="${mn.pubkey}" title="Remove" aria-label="Remove ${escapeAttr(fallbackName)} from My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
-          </div>
-          <div class="mnc-status-text">${statusMsg}</div>
-          ${observerPanelHtml(observer)}
-          <div class="mnc-actions">
-            <button class="mnc-btn" data-action="node" data-key="${escapeAttr(mn.pubkey)}">Node page →</button>
-            ${observerActionHtml(observer, mn.pubkey, fallbackName)}
-          </div>
-        </div>`;
-      }
-    }));
-
-    // #262: an unavailable observer list is reported once for the whole
-    // grid. Without it a card would silently look like a non-observer, which
-    // is a false negative the operator cannot see.
-    const observerNotice = (await observerIndexPromise).available ? ''
-      : `<div class="my-nodes-observer-notice" role="status"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> ${escapeHtml(MyMeshObservers.UNAVAILABLE_NOTICE)}</div>`;
-    const moreHtml = page.more
-      ? `<div class="my-nodes-more"><button type="button" class="btn btn-secondary my-nodes-more-btn" id="myNodesMore" data-testid="my-nodes-more">Show more (${page.more} more)</button></div>`
-      : '';
-    grid.innerHTML = observerNotice + cards.join('') + moreHtml;
-    fillObserverPositions(grid, observerRecords);
-    observerScoresPromise.then(scores => {
+    // #1183 M3: ONE bulk clock-skew request scores every observer node (the
+    // attention list needs them all, not only the drawn page); none when no
+    // node is an observer. The cards say Loading… until it lands.
+    const observers = myNodes.map(mn => MyMeshObservers.match(observerIndex, mn.pubkey)).filter(Boolean);
+    MyMeshObservers.loadScores(api, observers).catch(() => new Map()).then(scores => {
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
-      fillObserverScores(grid, observerRecords, scores);
+      view.setScores(scores);
+      lastScores = scores;
+      if (!observers.length) return;
+      input.scores = scores;
+      view.renderOverview(MyMeshOverview.buildModel(input, deps));
     });
-    observerPlacementsPromise.then(sets => {
+    // #1197 M4: what each ≈ observer's position rests on (one bulk request
+    // through the ≈ help's 60 s cache; none when no node is ≈).
+    MyMeshObservers.loadPlacements(observers).catch(() => new Map()).then(sets => {
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
-      fillObserverPlacements(grid, observerRecords, sets);
+      view.setPlacements(sets);
     });
-    keepRecAdvertsOpen(grid);
-    revealClippedObserverButtons(grid);
-    const moreBtn = document.getElementById('myNodesMore');
-    if (moreBtn) moreBtn.addEventListener('click', () => { gridShown += MyNodes.GRID_PAGE; loadMyNodes(); });
-
-    // Wire up remove buttons
-    grid.querySelectorAll('.mnc-remove').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        // MyNodes.onChange re-renders the grid, and the empty Home once the
-        // last node is gone (#1033).
-        removeMyNode(btn.dataset.key);
-      });
-    });
-
-    // Wire up action buttons
-    grid.querySelectorAll('.mnc-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (btn.dataset.action === 'node') window.location.hash = '#/nodes/' + encodeURIComponent(btn.dataset.key);
-        // #262: navigate with the MATCHED observer record's own id, so the
-        // observer page always opens the right device. observers rows are
-        // stored uppercase and nodes rows lowercase (#1836), so the node key
-        // is never re-cased by hand here.
-        if (btn.dataset.action === 'observer') {
-          const href = MyMeshObservers.pageHref(observerRecords.get(btn.dataset.key));
-          if (href) window.location.hash = href;
-        }
-        if (btn.dataset.action === 'health') loadHealth(btn.dataset.key);
-        if (btn.dataset.action === 'packets') window.location.hash = '#/packets/' + btn.dataset.key;
-        if (btn.dataset.action === 'observers') showObservers(btn, observerLists.get(btn.dataset.key) || HeardBy.lists(null));
-      });
-    });
-
-    // Card click → health
-    grid.querySelectorAll('.my-node-card').forEach(card => {
-      const handler = (e) => {
-        // #304: the evidence disclosure is part of the card, so a click on
-        // its summary (or on the text it reveals) must toggle it instead of
-        // navigating to the health panel. #1076: so is the advert settings
-        // check (its summary toggles it, its source link opens a tab).
-        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence') || e.target.closest('.rec-adverts')) return;
-        loadHealth(card.dataset.key);
-      };
-      card.addEventListener('click', handler);
-      card.addEventListener('keydown', (e) => {
-        // #2027 follow-up: a nested action/remove button's own Enter/Space
-        // activation must not be swallowed by the card's preventDefault()
-        // below. Bail out before it runs, the same target check `handler`
-        // already uses for the click case, so the button still fires its
-        // own click via the browser's native keyboard activation.
-        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence') || e.target.closest('.rec-adverts')) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handler(e); }
-      });
-    });
-  }
-
-  // ==================== #262 OBSERVER IDENTITY ON A CARD ====================
-  // All three helpers take the matched observer row (or null) and render
-  // nothing at all for a node that has no observer record, so an ordinary
-  // repeater/room card is byte-for-byte what it was before #262.
-
-  // OBSERVER is the primary badge; the node's mesh role keeps its own
-  // .mnc-role chip right beside it and is never overwritten. The title spells
-  // the pair out ("Observer · Repeater") for pointer and assistive tech.
-  function observerBadgeHtml(observer, nodeRole) {
-    if (!observer) return '';
-    const summary = MyMeshObservers.roleSummary(nodeRole);
-    return `<span class="mnc-badge-observer" title="${escapeAttr(summary)}" aria-label="${escapeAttr(summary)}">${escapeHtml(MyMeshObservers.PRIMARY_BADGE)}</span>`;
-  }
-
-  // Observer-sourced status and traffic, kept in their own labelled block so
-  // nothing here can be read as the node's own activity. Every value states
-  // its source; a missing one renders an em dash rather than a zero.
-  function observerPanelHtml(observer) {
-    if (!observer) return '';
-    const st = MyMeshObservers.status(observer);
-    const dot = `<span class="${st.cls}" aria-hidden="true"><svg class="ph-icon"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg></span>`;
-    const reported = st.reportedAt ? MyMeshObservers.STATUS_REPORTED_PREFIX + timeAgo(st.reportedAt) : '';
-    const lastReport = MyMeshObservers.lastReport(observer);
-    const traffic = MyMeshObservers.traffic(observer);
-    // #1197 M4: a ≈ observer's "Placed from" row, hidden until
-    // fillObserverPlacements has its neighbours (left out when withheld).
-    const P = window.ObserverPosition;
-    const placedSlot = P && P.positionState(observer) === 'approx'
-      ? '<div class="mnc-observer-row mnc-observer-placed" data-mnc-placed-slot hidden></div>' : '';
-    return `<div class="mnc-observer-panel" data-observer-id="${escapeAttr(String(observer.id || ''))}">
-      <div class="mnc-section-lbl">${escapeHtml(MyMeshObservers.OBSERVER_SECTION_LABEL)}</div>
-      <div class="mnc-observer-rows">
-        <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
-        <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
-        <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
-        ${placedSlot}
-        <div class="mnc-observer-row mnc-observer-score"><strong title="${escapeAttr(MyMeshObservers.SCORE_TIP)}">${escapeHtml(MyMeshObservers.SCORE_ROW_LABEL)}</strong> <span data-mnc-score-slot aria-busy="true"><span class="text-muted mnc-observer-score-loading">${escapeHtml(MyMeshObservers.SCORE_LOADING)}</span></span></div>
-      </div>
-      <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
-        <div class="mnc-val">${escapeHtml(traffic.value)}</div>
-        <div class="mnc-lbl">${escapeHtml(traffic.label)}</div>
-      </div>
-    </div>`;
-  }
-
-  // #1182: each observer card's Position (GPS / ≈ estimate / None), built as
-  // DOM by observer-approx.js from the /api/observers record the grid already
-  // fetched once (observerRecords, one Map lookup per card). None and the ≈
-  // chip open the "how to set your position" help; their click and
-  // Enter/Space stop at the button, so the card does not open its health.
-  function fillObserverPositions(grid, records) {
-    const P = window.ObserverPosition;
-    if (!P) return;
-    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
-      const slot = card.querySelector('[data-mnc-position-slot]');
-      const observer = slot && records.get(card.dataset.key);
-      // #1221: the card keeps plain "GPS"; only the Observers pages add the town.
-      if (observer) slot.appendChild(P.positionCell(observer, document, null, { gpsArea: false }));
-    });
-  }
-
-  // #1197 M4: each ≈ observer card's "Placed from A, B, C and N more" row,
-  // once the bulk answer is in (one Map lookup per card). A withheld list,
-  // a failed request or a missing answer leaves the row out.
-  function fillObserverPlacements(grid, records, sets) {
-    const P = window.ObserverPosition;
-    if (!P) return;
-    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
-      const slot = card.querySelector('[data-mnc-placed-slot]');
-      const observer = slot && records.get(card.dataset.key);
-      const text = observer ? P.placedFromText(sets.get(String(observer.id).toLowerCase())) : '';
-      if (!text) return;
-      slot.innerHTML = `<strong>${escapeHtml(MyMeshObservers.PLACED_FROM_ROW_LABEL)}</strong> <span class="mnc-observer-placed-names">${escapeHtml(text)}</span>`;
-      slot.hidden = false;
-    });
-  }
-
-  // #1183 M3: each observer card's Score row, filled in once the scores
-  // are in (the grid is already drawn; the row said Loading… until now):
-  // the Observers list's cell (ObserverScoreUI.cellHtml: the number, the
-  // band and the bar, no observer text), and a click, tap, Enter or Space
-  // opens the same breakdown sheet (openBreakdown). No score, or no score
-  // UI, leaves the dash. The handlers stop at the score, so the card does
-  // not open its health. One Map lookup per card.
-  // The list binds the same cell through its page-level delegation
-  // (observers.js openScoreBreakdown), which sits inside the handlers of
-  // every other row action; the cell, the sheet, the breakdown and the help
-  // are shared, only this few-line binding is per page.
-  // The tip sits on the label, not the row: on a phone a tap inside a
-  // [title] that mentions "score" becomes a toast (mobile-page-actions.js,
-  // #1461) and would never reach the score.
-  function fillObserverScores(grid, records, scores) {
-    const U = window.ObserverScoreUI;
-    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
-      const slot = card.querySelector('[data-mnc-score-slot]');
-      const observer = slot && records.get(card.dataset.key);
-      if (!observer) return;
-      slot.removeAttribute('aria-busy');
-      const result = U && scores && scores.get(observer.id);
-      if (!result) { slot.textContent = MyMeshObservers.UNKNOWN_VALUE; return; }
-      slot.innerHTML = U.cellHtml(result);
-      const el = slot.querySelector('[data-action="obs-score"]');
-      if (!el) return;
-      const key = card.dataset.key;
-      const refind = () => (window.CSS && CSS.escape
-        ? document.querySelector('.my-node-card[data-key="' + CSS.escape(key) + '"] [data-mnc-score-slot] [data-action="obs-score"]')
-        : null);
-      const open = (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        U.openBreakdown(el, observer, result, refind);
-      };
-      el.addEventListener('click', open);
-      el.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') open(e);
-      });
-    });
-  }
-
-  // The direct Observer page action. Only rendered for a matched observer;
-  // the existing Node page action is untouched and always present.
-  function observerActionHtml(observer, pubkey, name) {
-    if (!MyMeshObservers.pageHref(observer)) return '';
-    return `<button class="mnc-btn mnc-observer-page" data-action="observer" data-key="${escapeAttr(pubkey)}" aria-label="Open the observer page for ${escapeAttr(name)}">Observer page →</button>`;
-  }
-
-  // #351 R1: measure after layout. scrollWidth > clientWidth is exactly when
-  // the ellipsis is drawn. All reads happen before any write, so the whole
-  // grid costs one layout pass.
-  function revealClippedObserverButtons(grid) {
-    const clipped = [...grid.querySelectorAll('.mnc-view-all[hidden]')].filter(btn =>
-      [...btn.parentElement.querySelectorAll('.mnc-observer-name')].some(el => el.scrollWidth > el.clientWidth));
-    clipped.forEach(btn => { btn.hidden = false; });
   }
 
   // heard is HeardBy.lists(health): direct observers first, then the relay
@@ -1150,50 +927,6 @@
       row(MyMeshActivity.COMPARE_ROW_LABEL, trend.text, trend.tip) +
       row(hops.label, hops.value, hops.tip) +
       '</details>';
-  }
-
-  function renderMyMeshAdvertIntervals(intervals, backfill) {
-    const row = (label, estimate) => {
-      if (!estimate) return `<div class="mnc-advert-row"><strong>${label}</strong> unavailable</div>`;
-      const samples = Number(estimate.samples);
-      const seconds = Number(estimate.interval_s);
-      let value = 'unavailable';
-      if (estimate.status === 'estimated' && estimate.interval_s != null && Number.isFinite(seconds) && seconds > 0) {
-        value = '≈ ' + RecommendedAdverts.fmtInterval(seconds);
-      } else if (estimate.status === 'too_few') {
-        value = 'not enough adverts';
-      } else if (estimate.status === 'none_observed') {
-        value = 'not observed';
-      } else if (estimate.status === 'irregular') {
-        value = 'irregular';
-      }
-      const count = Number.isInteger(samples) && samples >= 0 ? ` · ${samples} heard` : '';
-      const seen = estimate.last_advert && Number.isFinite(Date.parse(estimate.last_advert))
-        ? ' · last ' + timeAgo(estimate.last_advert) : '';
-      return `<div class="mnc-advert-row"><strong>${label}</strong> ${value}${count}${seen}</div>`;
-    };
-    const provisional = intervals && backfill?.status !== 'complete'
-      ? '<div class="mnc-advert-provisional" title="Route-mask backfill incomplete or unknown; flood and zero-hop classifications may change">Route classes provisional</div>' : '';
-    return `<div class="mnc-advert-cadence" aria-label="Observed repeater advert intervals">` +
-      row('Zero-hop', intervals?.zero_hop) + row('Flood', intervals?.flood) +
-      provisional + '<div class="mnc-advert-note" title="Observed estimate from at most 20 newest adverts per type; missed receptions can skew it. Not the configured timer.">Observed estimate ≠ setting · ≤20/type · missed receptions skew</div></div>';
-  }
-
-  function buildSparkline(activity) {
-    const label = '<div class="home-spark-label">Node-associated transmissions · last 24h</div>';
-    // #304: one shared shape check for the rolling window (MyMeshActivity),
-    // so the sparkline and the 24h traffic count can never disagree about
-    // whether the hourly counts are usable.
-    const buckets = MyMeshActivity.buckets(activity);
-    if (!buckets || activity.complete !== true) return label + '<div class="home-spark-unavailable">Activity unavailable: 24h history incomplete</div>';
-    const max = Math.max(1, ...buckets.map(b => b.count));
-    const bars = buckets.map(b => {
-      const height = Math.max(2, Math.round((b.count / max) * 24));
-      const opacity = b.count > 0 ? 0.4 + (b.count / max) * 0.6 : 0.1;
-      const range = `${new Date(b.start).toLocaleString()} to ${new Date(b.end).toLocaleString()}`;
-      return `<div class="home-spark-bar" role="img" aria-label="${escapeAttr(range)}: ${b.count} node-associated transmissions" title="${escapeAttr(range)}: ${b.count} node-associated transmissions" style="height:${height}px;opacity:${opacity}"></div>`;
-    }).join('');
-    return `${label}<div class="home-spark-bars">${bars}</div>`;
   }
 
   // ==================== STATS ====================

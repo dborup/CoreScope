@@ -12,6 +12,8 @@ const source = fs.readFileSync(path.join(__dirname, 'public/roles.js'), 'utf8');
 const activitySource = fs.readFileSync(path.join(__dirname, 'public/my-mesh-activity.js'), 'utf8');
 // #902: the observer roster helper the blocks use to look up observer credit.
 const observersSource = fs.readFileSync(path.join(__dirname, 'public/my-mesh-observers.js'), 'utf8');
+// #1303 M2: the My Mesh cards take their status from MyMeshAttention.entryOf.
+const attentionSource = fs.readFileSync(path.join(__dirname, 'public/my-mesh-attention.js'), 'utf8');
 const HOUR = 3600000;
 const NOW = Date.UTC(2026, 9, 24, 12);
 let passed = 0;
@@ -25,6 +27,7 @@ async function load(config = {}) {
   vm.runInNewContext(source, ctx);
   vm.runInNewContext(observersSource, ctx);
   vm.runInNewContext(activitySource, ctx);
+  vm.runInNewContext(attentionSource, ctx);
   await ctx.MeshConfigReady;
   return ctx;
 }
@@ -101,7 +104,9 @@ function check(label, fn) {
       r.isQuietHealthRole, r.MyMeshObservers, r.MyMeshObservers.index({ observers: [] }), undefined, key, key);
   }
   const blocks = [
-    ['My Mesh', decision('home.js', 'const ev = MyMeshActivity.statusEvidence({ node, stats, observerReportedAt });', 'const statusDot', 'status')],
+    // #1303 M2: the card's status is entryOf over a summary entry (the role
+    // and the stats), the function the cards and the strip both use.
+    ['My Mesh', (node, stats) => r.MyMeshAttention.entryOf({ key: 'f'.repeat(64), found: true, role: node.role, stats }, {}).status],
     ['Home health', decision('home.js', 'const ev = MyMeshActivity.statusEvidence({ node, stats, observerReportedAt });\n      const heardAt', 'const snr = MyMeshActivity.snr', 'status')],
     ['Favorites', decision('app.js', 'const heardAt = getHealthLastHeard(h.node, h.stats);', 'return \'<a href=', 'status')],
     ['Live', decision('live.js', 'function liveNodeHealthView(', 'async function showNodeDetail', 'liveNodeHealthView(node, stats).status')],
