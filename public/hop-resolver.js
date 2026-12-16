@@ -47,14 +47,13 @@ window.HopResolver = (function() {
     return Math.sqrt((lat1 - lat2) ** 2 + (lon1 - lon2) ** 2);
   }
 
+  // #1303 M4: the shared distance (geo-distance.js); exported below as
+  // HopResolver.haversineKm for the callers that already use it. A bad
+  // coordinate stays NaN here, as before the move (the shared one says
+  // null), so the candidate sorts below never rank it as 0 km away.
   function haversineKm(lat1, lon1, lat2, lon2) {
-    const R = 6371;
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = Math.sin(dLat / 2) ** 2 +
-      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-      Math.sin(dLon / 2) ** 2;
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    const km = window.GeoDistance.haversineKm(lat1, lon1, lat2, lon2);
+    return km == null ? NaN : km;
   }
 
   /**

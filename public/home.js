@@ -239,6 +239,7 @@
       </section>
 
       <section class="my-mesh-overview" id="myMeshOverview" aria-label="My Mesh overview" hidden></section>
+      <section class="my-mesh-map" id="myMeshMap" aria-label="Map of my nodes" hidden></section>
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
       <div class="my-mesh-list" id="myMeshList" hidden></div>
       <dialog class="mnc-observers-dialog" id="homeObserversDialog" aria-labelledby="homeObserversTitle">
@@ -395,6 +396,8 @@
     // still waiting on its requests.
     overview = null;
     overviewGrid = null;
+    // #1303 M4: the map panel's Leaflet map and its theme watch go with it.
+    if (mapPanel) { mapPanel.destroy(); mapPanel = null; }
     unwatchWide();
     myNodesRenderId++;
     clearTimeout(pendingTimer);
@@ -756,6 +759,10 @@
       observers: MyMeshObservers, heardBy: HeardBy, recommended: RecommendedAdverts,
       position: window.ObserverPosition || null, scoreUI: window.ObserverScoreUI || null,
       trends: MyMeshTrends, parts: MyMeshOverview.parts,
+      // #1303 M4: "Who hears me" and the card's shortcut chips (#920).
+      reach: MyMeshReach, geo: GeoDistance,
+      tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
+        ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,
     };
   }
@@ -784,8 +791,8 @@
     wideHandler = null;
   }
 
-  // #1303: the My Mesh keys in the URL (watched, view, sort and node; map
-  // for M4), written with replaceState beside postnr=.
+  // #1303: the My Mesh keys in the URL (watched, view, sort, node and, M4,
+  // map), written with replaceState beside postnr=.
   function myMeshState() { return MyMeshViewState.fromHash(location.hash, MyNodes.keys()); }
   function writeMyMeshState(patch) {
     const hash = String(location.hash || '');
@@ -827,6 +834,40 @@
     return overview;
   }
 
+  // #1303 M4: the opt-in map panel above the cards, one per Home page. It
+  // is made closed (or open for map=1) and makes no Leaflet map until it is
+  // opened; its data is set on every render (MyMeshReach.mapData, O(N x 5)).
+  let mapPanel = null;
+  const COARSE_QUERY = '(pointer: coarse)';
+  function myMeshMapPanel() {
+    const host = document.getElementById('myMeshMap');
+    if (!host) return null;
+    if (mapPanel && host.firstChild) return mapPanel;
+    if (mapPanel) mapPanel.destroy();
+    mapPanel = MyMeshMap.create({
+      host,
+      open: myMeshState().map,
+      deps: {
+        L: window.L, geo: GeoDistance, themeWatch: window.ThemeWatch || null,
+        applyTiles: (map) => (window._applyTilesToNodeMap ? window._applyTilesToNodeMap(map) : null),
+        coarse: () => !!(window.matchMedia && window.matchMedia(COARSE_QUERY).matches),
+      },
+      on: { toggle: (open) => writeMyMeshState({ map: open }) },
+    });
+    return mapPanel;
+  }
+
+  // #772 / #1303 M4: the card's Copy short URL, with the node page's
+  // "Copied!" feedback (text only, the button keeps its icon).
+  function copyShortUrl(key, btn) {
+    const text = btn.querySelector('.mnc-short-url-text');
+    window.copyToClipboard(NodeShare.shortURL(location, key), () => {
+      if (!text) return;
+      text.textContent = 'Copied!';
+      setTimeout(() => { text.textContent = 'Copy short URL'; }, 2000);
+    });
+  }
+
   function myMeshAction(action, key, btn) {
     if (action === 'node') window.location.hash = '#/nodes/' + encodeURIComponent(key);
     // #262: the MATCHED observer record's own id (observers rows are
@@ -838,6 +879,7 @@
     if (action === 'health') loadHealth(key);
     if (action === 'packets') window.location.hash = '#/packets/' + key;
     if (action === 'observers') showObserversFor(btn, key);
+    if (action === 'short-url') copyShortUrl(key, btn);
   }
 
   // The summary carries the top direct observers only; the full lists are
@@ -873,6 +915,9 @@
       // "Claim your first node" come back without a reload. Skipped when the
       // page already shows that state (onboarding prompt present and shown).
       const onboard = document.querySelector('.onboarding-prompt');
+      // #1303 M4: the open map panel goes with the cards (its map and theme
+      // watch would otherwise live on, detached, until Home is left).
+      if (mapPanel) { mapPanel.destroy(); mapPanel = null; }
       if (!onboard || onboard.style.display === 'none') { renderHome(grid.parentElement); return; }
       grid.replaceChildren();
       return;
@@ -893,7 +938,13 @@
     shownObserverIndex = observerIndex;
     const deps = overviewDeps();
     const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit };
-    view.render(MyMeshOverview.buildModel(input, deps));
+    const model = MyMeshOverview.buildModel(input, deps);
+    view.render(model);
+    // #1303 M4: the map panel's nodes, observers and lines, from the same
+    // summary and observer index (no request; the map itself only draws
+    // once it is opened).
+    const panel = myMeshMapPanel();
+    if (panel) panel.setData(MyMeshReach.mapData(model.cards.map(c => ({ key: c.key, name: c.model.name, s: c.model.s })), observerIndex, deps));
     if (summary && Array.isArray(summary.nodes) && summary.nodes.some(n => n && n.pending) && pendingRetries < PENDING_RETRIES) {
       pendingRetries++;
       pendingTimer = setTimeout(() => { if (renderId === myNodesRenderId) loadMyNodes({ bust: true }); }, PENDING_RETRY_MS);

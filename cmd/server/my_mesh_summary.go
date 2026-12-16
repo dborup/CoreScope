@@ -58,6 +58,11 @@ type MyMeshNodeSummary struct {
 	Name        *string `json:"name"`
 	Role        *string `json:"role"`
 	HasPosition bool    `json:"hasPosition"`
+	// Lat and Lon are the node row's position, set only with HasPosition
+	// (#1303 M4: the map panel and "Who hears me" distances need no other
+	// request). The same values GET /api/nodes/{pubkey} shows.
+	Lat *float64 `json:"lat,omitempty"`
+	Lon *float64 `json:"lon,omitempty"`
 	// Stats is GetNodeHealth's stats (lastHeard, lastAdvert and its source,
 	// avgSnr over visible direct observers, avgHops): what
 	// MyMeshActivity.statusEvidence, snr and hops read.
@@ -537,6 +542,10 @@ func (s *Server) myMeshSummary(ctx context.Context, keys []string, now time.Time
 			e.Name, e.Role = &unknownName, &unknownRole
 		}
 		e.HasPosition = row.lat != nil && row.lon != nil && isValidNodePosition(*row.lat, *row.lon)
+		if e.HasPosition {
+			lat, lon := *row.lat, *row.lon
+			e.Lat, e.Lon = &lat, &lon
+		}
 		direct, relay := visibleHeardBy(c.direct, c.relay, hiddenObs)
 		stats := statsOverVisible(c.stats, len(c.direct), direct)
 		e.Stats, e.Activity24h = &stats, &c.activity
@@ -702,6 +711,8 @@ func myMeshSummarySchemas() map[string]*openAPISchema {
 				"name":                nstr(""),
 				"role":                nstr(""),
 				"hasPosition":         boolean("The node row has a valid position."),
+				"lat":                 {Type: "number", Description: "The node's latitude; present only when hasPosition is true (#1303 M4)."},
+				"lon":                 {Type: "number", Description: "The node's longitude; present only when hasPosition is true (#1303 M4)."},
 				"stats":               {Type: "object", Description: "The stats of GET /api/nodes/{pubkey}/health (lastHeard, lastAdvert, lastAdvertSource, avgSnr over the visible direct observers, avgHops, counts)."},
 				"activity24h":         {Type: "object", Description: "The activity24h of GET /api/nodes/{pubkey}/health, built by the same code."},
 				"days7":               openAPIRef("MyMeshDays7"),

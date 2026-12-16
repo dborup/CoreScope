@@ -33,7 +33,7 @@ function load() {
   ctx.window.document = ctx.document;
   ctx.window.getComputedStyle = ctx.getComputedStyle;
   vm.createContext(ctx);
-  for (const f of ['public/roles.js', 'public/hop-resolver.js', 'public/live-follow.js']) {
+  for (const f of ['public/roles.js', 'public/geo-distance.js', 'public/hop-resolver.js', 'public/live-follow.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }

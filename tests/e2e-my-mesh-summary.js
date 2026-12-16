@@ -4,7 +4,8 @@
  * The cards used to read one GET /api/nodes/{pk}/health each; they now read
  * one summary for all. Suites whose fixtures are written as health payloads
  * turn them into summary entries with summaryEntry, the same mapping the
- * server makes (cmd/server/my_mesh_summary.go): the node's name and role,
+ * server makes (cmd/server/my_mesh_summary.go): the node's name, role and
+ * position (lat/lon only with hasPosition),
  * the stats, the 24 h window, the Heard By counts, the direct reception
  * total and top five direct observers, and the advert intervals.
  *
@@ -17,12 +18,16 @@ function summaryEntry(key, h) {
   var node = h.node || {};
   var direct = Array.isArray(h.directObservers) ? h.directObservers : [];
   var relay = Array.isArray(h.relayObservers) ? h.relayObservers : [];
+  var hasPosition = node.lat != null && node.lon != null && !(node.lat === 0 && node.lon === 0);
   return {
     key: key,
     found: true,
     name: node.name == null ? null : node.name,
     role: node.role == null ? null : node.role,
-    hasPosition: node.lat != null && node.lon != null && !(node.lat === 0 && node.lon === 0),
+    hasPosition: hasPosition,
+    // #1303 M4: the node's position, only with hasPosition (as the server).
+    lat: hasPosition ? node.lat : undefined,
+    lon: hasPosition ? node.lon : undefined,
     stats: h.stats || null,
     activity24h: h.activity24h || null,
     days7: null,

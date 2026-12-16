@@ -80,7 +80,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
   // observers.js is loaded for real so the card's status uses the observers
   // page's own classifier (window.observerHealthStatus, #1552/#1563) rather
   // than a threshold invented for the home page.
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js']) {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) {
     await page.addScriptTag({ path: path.join(ROOT, file) });
   }
   await page.evaluate((data) => {
