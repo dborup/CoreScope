@@ -239,6 +239,9 @@ type Server struct {
 	// ownerAnalyticsFlight shares one build between concurrent misses.
 	ownerAnalyticsFlight singleflight.Group
 
+	// nodeTimeline caches GET /api/nodes/timeline (#1038 M5).
+	nodeTimeline nodeTimelineCache
+
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
 	// #1122: estimatedPositions.observers (missing: follows enabled),
@@ -518,6 +521,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/search", s.handleNodeSearch).Methods("GET")
 	r.HandleFunc("/api/nodes/bulk-health", s.handleBulkHealth).Methods("GET")
 	r.HandleFunc("/api/nodes/network-status", s.handleNetworkStatus).Methods("GET")
+	r.HandleFunc("/api/nodes/timeline", s.handleNodeTimeline).Methods("GET") // #1038 M5
 	r.HandleFunc("/api/nodes/{pubkey}/health", s.handleNodeHealth).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/paths", s.handleNodePaths).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/analytics", s.handleNodeAnalytics).Methods("GET")
@@ -2402,6 +2406,21 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			node = resolved
+		} else {
+			// #1038 M5: no nodes row has the prefix; an inactive-only node's
+			// short key (the time machine sends one) opens its inactive page.
+			full, ambiguous, ierr := s.inactiveKeyByPrefix(r.Context(), pubkey)
+			if ierr != nil {
+				writeError(w, 500, ierr.Error())
+				return
+			}
+			if ambiguous {
+				writeError(w, http.StatusConflict, "Ambiguous prefix: multiple nodes match. Use a longer prefix.")
+				return
+			}
+			if full != "" {
+				pubkey = full
+			}
 		}
 	}
 	if node == nil {
