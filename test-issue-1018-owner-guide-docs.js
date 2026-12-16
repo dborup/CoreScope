@@ -174,7 +174,7 @@ test('the checklist: wording fixes (F1, F12, F14)', () => {
 test('4. photo: requirements, downscale, metadata stripped, admin approval, limits', () => {
   const s = section(guide, '4. Add a station photo');
   has(s, ['JPEG', 'PNG', '8 MB', '16 megapixels', '2048 px', '1600 px', /location/i, /camera/i,
-    /administrator/i, /checklist/i, 'eight', 'five', '**primary photo**', '7 days', '**Photos of the installation**', '**Choose photo**', '**Upload photo**',
+    /administrator/i, /checklist/i, 'eight', 'five', '**primary photo**', '7 days', '**Photos of the installation**', '**Choose photos**', '**Upload photo**',
     /faces/i, /number plates/i, '**Keep the photos shown on this node’s page**',
     /location \(GPS\) and camera data are removed before anything is sent/, /without any camera data \(no location/,
     /administrator looks at every photo before it is shown/, /never happens automatically/]);

@@ -61,7 +61,10 @@
  *   and no uncaught page error.
  * #1306 M2: the upload is in the station card's Edit (in place on a
  * desktop, a bottom sheet on a phone); the suite opens the node page with
- * &edit=1, and opens Edit again from the card after a Save closed it.
+ * &edit=1, and opens Edit again from the card after a Save closed it. On
+ * a phone it waits for the deep link's arrival scroll and rests a finger on
+ * the sheet first, which ends the link's 10 s hold on Edit's first field;
+ * the Mast step checks the sheet then stays where it was scrolled.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
  * CHROMIUM_PATH, CHROMIUM_REQUIRE=1, SCREENSHOT_DIR (optional PR shots).
@@ -77,7 +80,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
 const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 const JPEG = require('./tests/jpeg-fixture');
 
 const ROOT = __dirname;
@@ -231,7 +234,7 @@ async function main() {
         await page.waitForTimeout(300);
         await page.locator(OWNER).screenshot({ path: path.join(SHOT_DIR, n + '.png') });
       };
-      return { ctx, page, api, tap, shot };
+      return { ctx, page, api, tap, shot, phone: !!o.phone };
     }
 
     async function signIn(p, me) {
@@ -248,6 +251,21 @@ async function main() {
       await p.page.reload({ waitUntil: 'domcontentloaded' });
       await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
       await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="' + (what || 'ac-owner-photo-open') + '"]', { timeout: 15000 });
+      // The deep link's arrival scroll runs 300 ms after the page renders,
+      // then holds the focused field (Edit's first) in place for 10 s,
+      // until the reader touches, clicks, scrolls a wheel or types
+      // (deep-link-scroll.js, nodes.js). On a phone that field is in the
+      // sheet, so the hold scrolls the sheet back to it, and a button the
+      // tap helper centred lower down (Upload photo) can be scrolled away
+      // before the tap lands (CI after #1348). Wait for the arrival
+      // scroll, then rest a finger on the sheet, as an owner does before
+      // swiping down to the button: that ends the hold.
+      await waitForArrivalScroll(p.page);
+      if (p.phone) {
+        const b = await p.page.locator(OWNER + ' [data-testid="station-edit-sheet"][open]').boundingBox();
+        await p.page.touchscreen.tap(b.x + 6, b.y + 6);
+        await waitForArrivalScroll(p.page);
+      }
     }
 
     // openCard opens the node page with the station card (no Edit).
@@ -413,6 +431,14 @@ async function main() {
           return [kids.findIndex((k) => k.matches('.ac-edit-body')), kids.findIndex((k) => k.matches('[data-testid="ac-owner-photo"]'))];
         }, OWNER);
         assert.ok(order[0] >= 0 && order[1] === order[0] + 1, 'the button sits under the Edit fields: ' + order);
+        // The sheet stays where it was scrolled to the button: the deep
+        // link's hold has let go (openNode), so nothing scrolls it back
+        // under the tap.
+        const openY = () => p.page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().y), OPEN);
+        await p.page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), OPEN);
+        const y0 = await openY();
+        await p.page.waitForTimeout(800);
+        assert.strictEqual(await openY(), y0, 'the sheet was scrolled away from Upload photo');
         await p.shot('1145-1-phone-enabled');
         photoId = await upload(p, REP.mast, 1200, 900);
         await p.shot('1145-2-phone-pending');

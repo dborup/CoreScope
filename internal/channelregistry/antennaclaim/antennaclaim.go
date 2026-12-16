@@ -268,8 +268,10 @@ type Command struct {
 	// OpPhotoPrimaryOnApprove only): approving this photo makes it the
 	// node's primary photo (first in the order).
 	PrimaryOnApprove bool `json:"primaryOnApprove,omitempty"`
-	// PhotoIDs (#1304 M2, OpPhotoOrder only) is the node's approved photos
-	// in the owner's new order.
+	// PhotoIDs (#1304 M2) is, for OpPhotoOrder, the node's approved photos
+	// in the owner's new order and, for OpPhotoApproveNode (#1304 M3 review
+	// F1), the pending photos the administrator saw and approves; any other
+	// pending photo of the node stays pending.
 	PhotoIDs []string `json:"photoIds,omitempty"`
 }
 
@@ -401,7 +403,7 @@ func (c Command) Validate() error {
 	if c.PrimaryOnApprove && c.Op != OpPhotoSubmit && c.Op != OpPhotoPrimaryOnApprove {
 		return ErrInvalidCommand
 	}
-	if c.PhotoIDs != nil && c.Op != OpPhotoOrder {
+	if c.PhotoIDs != nil && c.Op != OpPhotoOrder && c.Op != OpPhotoApproveNode {
 		return ErrInvalidCommand
 	}
 	switch c.Op {
@@ -425,7 +427,7 @@ func (c Command) Validate() error {
 			return ErrInvalidCommand
 		}
 	case OpPhotoOrder:
-		if !ValidPubKey(c.PubKey) || c.PhotoID != "" || !validPhotoOrder(c.PhotoIDs) {
+		if !ValidPubKey(c.PubKey) || c.PhotoID != "" || !validPhotoIDs(c.PhotoIDs, MaxPhotoMaxApprovedPerNode) {
 			return ErrInvalidCommand
 		}
 	case OpPhotoPrimaryOnApprove, OpPhotoRemove:
@@ -433,7 +435,7 @@ func (c Command) Validate() error {
 			return ErrInvalidCommand
 		}
 	case OpPhotoApproveNode:
-		if !ValidPubKey(c.PubKey) || c.PhotoID != "" {
+		if !ValidPubKey(c.PubKey) || c.PhotoID != "" || !validPhotoIDs(c.PhotoIDs, MaxPhotoMaxPendingPerNode) {
 			return ErrInvalidCommand
 		}
 	default:
@@ -442,10 +444,9 @@ func (c Command) Validate() error {
 	return nil
 }
 
-// validPhotoOrder accepts 1 to MaxPhotoMaxApprovedPerNode distinct photo
-// ids.
-func validPhotoOrder(ids []string) bool {
-	if len(ids) < 1 || len(ids) > MaxPhotoMaxApprovedPerNode {
+// validPhotoIDs accepts 1 to max distinct photo ids.
+func validPhotoIDs(ids []string, max int) bool {
+	if len(ids) < 1 || len(ids) > max {
 		return false
 	}
 	seen := make(map[string]bool, len(ids))

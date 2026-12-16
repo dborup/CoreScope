@@ -141,8 +141,8 @@ Show the mast, the antenna or the view. Up to eight approved photos are shown pe
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
 1. On the node page, tap **Edit**: a verified owner finds **Upload photo** under the fields. An owner linked with an admin login: after **Save** with station details (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
-2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
-3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
+2. Tap **Choose photos**. You can choose several at once, as many as can still wait for review for the node (five unless the operator set another number); the rest are left out, and the page says so. Check the previews: each is exactly what is sent. A verified owner can tick **Make primary when approved** under one of them.
+3. Tap **Upload photo** (with several: **Upload 3 photos**). The photos are sent one at a time, each with its own progress bar, and the line under each then follows it: waiting for review, then shown. When the site is busy, the upload waits as long as the site asks and then goes on by itself.
 
 For the code steps, see [Setting your node's antenna height](antenna-height-claims.md). You can come back to the claim's link within 7 days to add another photo.
 
@@ -168,6 +168,15 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 - A ninth approved photo replaces the oldest one, but never the primary photo. A newly approved photo goes last, so the primary photo stays the same.
 - New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
 - A browser that already loaded an approved photo may keep its copy after the photo is removed.
+
+**Your photos (verified owners):** above **Upload photo**, **Your station photos** shows every photo of the node, also those waiting for review. Only the node's owners see this list.
+
+- The star makes a photo the **primary photo**; the arrows move it left or right. This needs no new review, because the photo is already approved.
+- **Make primary when approved** on a waiting photo puts it first once an administrator approves it.
+- The bin removes a photo, approved or waiting. Tap it twice: the first tap asks **Confirm remove**.
+- When the node has all its approved photos, the list says that the next approval replaces the oldest one, never the primary.
+
+**The gallery:** on the node page, a tap on the photo in the **Station** card opens all approved photos. A tap on one opens it large: swipe, or use the arrow keys, to see the next one, and **Close** or Esc to go back. The link of the page then names that photo (`?photo=`), so it can be shared.
 
 ## 5. Where your data shows up
 

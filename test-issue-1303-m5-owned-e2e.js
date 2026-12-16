@@ -136,6 +136,9 @@ async function newCtx(browser, o) {
       if (o.gate && o.gate.held) await o.gate.held;
       return json(r, { pubkey: REAL, entries: [] });
     }
+    // #1304 M3: a verified owner's photo strip in Edit reads the node's
+    // photos (none here), as cmd/server answers with photos on.
+    if (p === '/api/account/nodes/' + REAL + '/photos') return json(r, { photos: [], maxPendingPerNode: 5, maxApprovedPerNode: 8 });
     return r.continue();
   });
   return { ctx, rec };
