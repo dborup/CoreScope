@@ -21,7 +21,7 @@
  *      the height field.
  *   3. Warm SPA visits (review PR#1347 B1): chip, Home nav link, chip;
  *      each field focused; and a node page re-render (theme-refresh) while
- *      /station is held still ends on the focused field.
+ *      the change log is held still ends on the focused photo upload.
  *   4. 360x640 (review PR#1347 N1): "Club room" whole beside its badge.
  *   5. Signed out: no sections, no badge and no meter.
  *
@@ -120,11 +120,11 @@ async function newCtx(browser, o) {
     }
     // The node page's owner section (only after a chip tap).
     if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
-    if (p === '/api/nodes/' + REAL + '/station') {
-      if (o.stationGate) await o.stationGate;
-      return json(r, STATION);
+    if (p === '/api/nodes/' + REAL + '/station') return json(r, STATION);
+    if (p === '/api/account/nodes/' + REAL + '/history') {
+      if (o.historyGate) await o.historyGate;
+      return json(r, { pubkey: REAL, entries: [] });
     }
-    if (p === '/api/account/nodes/' + REAL + '/history') return json(r, { pubkey: REAL, entries: [] });
     return r.continue();
   });
   return { ctx, rec };
@@ -265,25 +265,26 @@ async function main() {
       await ctx.close();
     });
 
-    // Review PR#1347 B1, without the race: /station is held until the node
-    // page has re-rendered (theme-refresh) under the drawn owner section, so
-    // the focus always runs after adopt() moved the form to a new section.
-    await step('1280x800: field= still focuses when the node page re-renders before /station answers', async () => {
+    // Review PR#1347 B1, without the race: the change log (which the photo
+    // block, field=photo's ready, waits for) is held until the node page has
+    // re-rendered (theme-refresh) under the drawn owner form, so the focus
+    // always runs after adopt() moved the form to a new section. (Not
+    // /station: since #1306 the whole owner section waits for it.)
+    await step('1280x800: field= still focuses when the node page re-renders before the photo block is drawn', async () => {
       let release;
-      const stationGate = new Promise((res) => { release = res; });
-      const { ctx } = await newCtx(browser, { account: true, stationGate });
+      const historyGate = new Promise((res) => { release = res; });
+      const { ctx } = await newCtx(browser, { account: true, historyGate });
       const { page, errors } = await newPage(ctx);
       try {
-        await page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=height', { waitUntil: 'domcontentloaded' });
+        await page.goto(BASE + '/#/nodes/' + REAL + '?section=node-antenna&field=photo', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#node-antenna #acHeight', { state: 'attached', timeout: 15000 });
         await page.evaluate(() => { document.getElementById('node-antenna').__e2eFirst = 1; });
         await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
         await page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__e2eFirst && s.querySelector('#acHeight'); },
           null, { timeout: 15000 });
       } finally { release(); }
-      await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement && document.activeElement.id === 'acHeight',
-        null, { timeout: 8000 });
-      eq(await page.locator('input[name="acMode"][value="set"]').isChecked(), true, 'height on Set');
+      await page.waitForFunction(() => !/[?&]field=/.test(location.hash) && document.activeElement &&
+        document.activeElement.getAttribute('data-testid') === 'ac-owner-photo-open', null, { timeout: 8000 });
       eq(errors, [], 'page errors');
       await ctx.close();
     });
