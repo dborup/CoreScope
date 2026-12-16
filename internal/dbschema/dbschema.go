@@ -171,6 +171,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotosV2(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_claim_photos v2: %w", err)
 	}
+	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
+		return fmt.Errorf("ensure node_claim_photo_changes: %w", err)
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
@@ -256,7 +259,8 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem, m == AntennaClaimPhotosV2Item, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimPhotosV2Item, m == AntennaClaimPhotoChangesItem, m == AntennaClaimLinkItem,
+			m == AntennaClaimInstallationsItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -514,6 +518,16 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 					} else {
 						for _, c := range antennaClaimPhotoV2Columns {
 							mustCol("node_claim_photos", c.name)
+						}
+						// #1304 M2: the owner's photo change log,
+						// added after the photo order.
+						pc, err := migrationRecorded(tx, AntennaClaimPhotoChangesMigration)
+						if err != nil {
+							probeFailed(AntennaClaimPhotoChangesItem, err)
+						} else if !pc {
+							missing = append(missing, AntennaClaimPhotoChangesItem)
+						} else {
+							mustTable("node_claim_photo_changes")
 						}
 					}
 				}
@@ -1729,6 +1743,9 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimPhotosV2(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
+	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
+		return err
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
@@ -2483,6 +2500,57 @@ func ensureAntennaClaimPhotosV2(rw *sql.DB, logf Logger) error {
 			_, err := tx.Exec(photoPositionBackfillSQL)
 			return err
 		})
+}
+
+// AntennaClaimPhotoChangesMigration records #1304 M2: the table
+// node_claim_photo_changes, the change log of a verified owner's photo
+// order changes and removals (owner Q6), which the node's station history
+// shows to its owners.
+const AntennaClaimPhotoChangesMigration = "antenna_claim_photo_changes_v1"
+
+// AntennaClaimPhotoChangesItem is AssertReady's item for a photo table the
+// ingestor has not given the change log yet: transient.
+const AntennaClaimPhotoChangesItem = "migration:" + AntennaClaimPhotoChangesMigration
+
+// CreateNodeClaimPhotoChangesSQL is the photo change log (#1304 M2). The
+// ingestor is its only writer: one row per applied order change or
+// removal, keyed by the command's request id, naming who made it (the
+// account and the link it used, as node_antenna_claims does for a link
+// edit) but not the photo, whose files are gone after a removal. The
+// ingestor keeps the newest account.MaxHistoryEntries rows per node and
+// none older than the link history retention.
+const CreateNodeClaimPhotoChangesSQL = `CREATE TABLE IF NOT EXISTS node_claim_photo_changes (
+		change_id TEXT PRIMARY KEY CHECK(length(change_id) BETWEEN 16 AND 64 AND change_id NOT GLOB '*[^0-9a-f]*'),
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		op TEXT NOT NULL CHECK(op IN ('order','remove')),
+		account_id TEXT NOT NULL,
+		link_id TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	)`
+
+// ensureAntennaClaimPhotoChanges creates the photo change log and its
+// index in one transaction and records AntennaClaimPhotoChangesMigration.
+// Idempotent: CREATE … IF NOT EXISTS, and the record is INSERT OR IGNORE.
+func ensureAntennaClaimPhotoChanges(rw *sql.DB) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	for _, q := range []string{
+		CreateNodeClaimPhotoChangesSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photo_changes, a new table bounded per node by the history cap; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_changes_pubkey ON node_claim_photo_changes(pubkey, created_at)`,
+		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoChangesMigration + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // InstallationValues are the installation values the claims table's CHECK
