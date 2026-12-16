@@ -29,6 +29,12 @@
  * the --role-* tokens (style.css) through CSS classes, so a theme change
  * needs no redraw.
  *
+ * Share (#1038 M4): a button under the monthly chart shares the month in
+ * the readout (the newest by default) through window.GrowthShare
+ * (node-share.js): /p?growth=<YYYY-MM>, which previews as a card of that
+ * month, when the server offers it. The card is the whole network, foreign
+ * nodes hidden, whatever the roles and foreign toggle show here.
+ *
  * Customizer, later (AGENTS.md rule 8): the default range (DEFAULT_RANGE)
  * and the default role set (ROLES). */
 (function (root) {
@@ -62,6 +68,7 @@
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var PAD = { l: 40, r: 10, t: 10, b: 24 };
   var NARROW_QUERY = '(max-width: 640px)';
+  var SHARE_FEEDBACK_MS = 1500;
 
   function num(v) { var n = Number(v); return isFinite(n) && n > 0 ? n : 0; }
   function str(v) { return typeof v === 'string' ? v : ''; }
@@ -396,7 +403,8 @@
   // render draws the tab into el from fetchJSON(path, opts), the app's api()
   // in the page. Answers after the user left the tab (current() false) or
   // after a newer request are dropped. deps (tests): doc, win, now, getHash,
-  // setHash, urlState, raf, narrow.
+  // setHash, urlState, raf, narrow, shareURL, shareOrCopy, setTimeout,
+  // clearTimeout.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var doc = deps.doc || root.document;
@@ -407,9 +415,19 @@
     var urlState = deps.urlState || root.URLState;
     var now = deps.now || function () { return Date.now(); };
     var raf = deps.raf || function (fn) { return (root.requestAnimationFrame || setTimeout)(fn); };
+    var shareURL = deps.shareURL || function (month, scope) {
+      return root.GrowthShare ? root.GrowthShare.copyURL(month, scope) : '';
+    };
+    var shareOrCopy = deps.shareOrCopy || function (link, title, done) {
+      if (root.DagiFilter && root.DagiFilter.shareOrCopy) root.DagiFilter.shareOrCopy(link, title, done);
+      else if (root.copyToClipboard) root.copyToClipboard(link, done);
+    };
+    var later = deps.setTimeout || function (fn, ms) { return root.setTimeout(fn, ms); };
+    var cancel = deps.clearTimeout || function (id) { root.clearTimeout(id); };
     var mine = ++mountGen;
     var live = function () { return mine === mountGen && el.isConnected !== false && (!current || current()); };
-    var st = { view: parseView(hashParams(getHash)), data: null, gen: 0, ui: null, rafPending: false };
+    var st = { view: parseView(hashParams(getHash)), data: null, gen: 0, ui: null, rafPending: false,
+      shareMonth: '', shareCopied: false, shareTimer: null };
 
     function writeUrl() {
       if (!urlState || !live()) return;
@@ -507,6 +525,13 @@
     sm.appendChild(ui.monthReadout);
     ui.monthLegend = h('p', 'growth-an-legend');
     sm.appendChild(ui.monthLegend);
+    // #1038 M4: Share hands out the readout's month as a card link.
+    ui.share = h('button', 'growth-an-btn growth-an-share');
+    ui.share.type = 'button';
+    ui.share.hidden = true;
+    ui.share.setAttribute('aria-live', 'polite');
+    ui.share.addEventListener('click', shareMonth);
+    sm.appendChild(ui.share);
     wrap.appendChild(sm);
 
     var notes = h('section', 'growth-an-section growth-an-notes');
@@ -521,6 +546,34 @@
     el.textContent = '';
     el.appendChild(wrap);
     writeUrl();
+
+    // The Share button (#1038 M4): the month in the monthly readout, as
+    // GrowthShare's link (a /p?growth= card link when the server offers
+    // one), shared or copied by shareOrCopy; "Link copied" for a moment.
+    // The whole network only until #1038 M3 adds the area selector.
+    function shareLabel() { return 'Share ' + fmtMonth(st.shareMonth); }
+    function setShareMonth(month) {
+      st.shareMonth = month;
+      ui.share.hidden = !month || st.view.scope !== 'all';
+      if (!st.shareCopied) ui.share.textContent = shareLabel();
+      // A tooltip, not aria-label: the button's text is its name, so
+      // "Link copied" is announced too (aria-live on the button).
+      ui.share.title = month ? 'Share a card of ' + fmtMonth(month) + ', the whole network' : '';
+    }
+    function shareMonth() {
+      if (!st.shareMonth || !live()) return;
+      var link = shareURL(st.shareMonth, st.view.scope);
+      shareOrCopy(link, 'Network growth, ' + fmtMonth(st.shareMonth), function () {
+        if (!live()) return;
+        st.shareCopied = true;
+        ui.share.textContent = 'Link copied';
+        cancel(st.shareTimer);
+        st.shareTimer = later(function () {
+          st.shareCopied = false;
+          if (live()) ui.share.textContent = shareLabel();
+        }, SHARE_FEEDBACK_MS);
+      });
+    }
 
     function syncControls() {
       var v = st.view;
@@ -607,6 +660,7 @@
       ui.monthBox.textContent = '';
       ui.monthReadout.textContent = '';
       ui.monthLegend.textContent = '';
+      setShareMonth('');
       if (m.state === 'noroles') { ui.monthHistory.textContent = 'Observers have no first-heard count. Pick a node role to see new nodes per month.'; return; }
       if (m.state === 'empty') { ui.monthHistory.textContent = 'No node was first heard in this range.'; return; }
       ui.monthHistory.textContent = m.short ? 'First-heard counts start ' + fmtMonth(m.first) + '.' : '';
@@ -640,6 +694,7 @@
       function show(i) {
         ui.monthReadout.textContent = monthReadout(m, i);
         cursor.setAttribute('x', (PAD.l + i * gw).toFixed(1));
+        setShareMonth(m.bars[i].month);
       }
       var pick = function (ev) { var i = pointerIndex(svg, ev, w, n, true); if (i >= 0) show(i); };
       svg.addEventListener('pointerdown', pick);
@@ -681,6 +736,7 @@
       ui.dayHistory.textContent = ''; ui.monthHistory.textContent = '';
       ui.dayReadout.textContent = ''; ui.monthReadout.textContent = '';
       ui.dayLegend.textContent = ''; ui.monthLegend.textContent = '';
+      setShareMonth('');
       ui.status.textContent = '';
       ui.status.appendChild(h('span', 'growth-an-error', 'Could not load the growth data' + (e && e.status === 400 ? ' for this scope.' : '.')));
       var retry = h('button', 'growth-an-btn growth-an-retry', 'Retry');
@@ -714,7 +770,7 @@
 
   root.AnalyticsGrowth = {
     ROLES: ROLES, NODE_ROLES: NODE_ROLES, RANGES: RANGES, DEFAULT_RANGE: DEFAULT_RANGE, FETCH_DAYS: FETCH_DAYS,
-    URL_PARAMS: URL_PARAMS,
+    URL_PARAMS: URL_PARAMS, SHARE_FEEDBACK_MS: SHARE_FEEDBACK_MS,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath, scopeLabel: scopeLabel,
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,

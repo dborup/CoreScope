@@ -3015,7 +3015,9 @@
     var packets = !!PS && typeof PS.offered === 'function' && PS.offered(cfg);
     // #1030 M1: area links preview (no card yet).
     var areas = !!cfg && cfg.areas === true;
-    return nodes || packets || areas ? { nodes: nodes, packets: packets, areas: areas, card: cfg.card } : null;
+    // #1038 M4: growth links (a card of a month).
+    var growth = !!cfg && cfg.growth === true;
+    return nodes || packets || areas || growth ? { nodes: nodes, packets: packets, areas: areas, growth: growth, card: cfg.card } : null;
   }
 
   /** The switch's hint, naming exactly the link types the server previews.
@@ -3029,10 +3031,12 @@
     if (share && share.packets) kinds.push(['a packet link (the packet page and View Path)', 'packet']);
     var areas = !!(share && share.areas);
     if (areas) kinds.push(['an area link (kommune, landsdel or region)', 'map']);
+    if (share && share.growth) kinds.push(['a growth link (Analytics, Growth)', 'Growth tab']); // #1038 M4
     if (kinds.length === 1) {
       if (profiles) return 'Pasted into a chat, the link shows a card of the profile. Off: the plain map link, without a card.';
       if (share.nodes) return 'Pasted into a chat, a node link (repeaters, rooms and sensors) shows a card of the node. Off: the plain node link, without a card.';
       if (share.packets) return 'Pasted into a chat, a packet link (the packet page and View Path) shows a card of the packet\u2019s path. Off: the plain packet link, without a card.';
+      if (share.growth) return 'Pasted into a chat, a growth link (Analytics, Growth) shows a card of the month. Off: the plain Growth tab link, without a card.';
       return 'Pasted into a chat, an area link (kommune, landsdel or region) shows a preview naming the area. Off: the plain map link, without a preview.';
     }
     var list = function (i) {
@@ -3071,7 +3075,7 @@
           '<div class="cust-hint">Set by the operator for every shared card.</div>'
         : '') +
       // Area links alone (#1030 M1) have no card, so no palette line.
-      (profiles || share.nodes || share.packets
+      (profiles || share.nodes || share.packets || share.growth
         ? '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-top:8px">The card is drawn on the server in the operator\u2019s saved palette, not with the colour overrides in this browser.</p>'
         : '');
   }

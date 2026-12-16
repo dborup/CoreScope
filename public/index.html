@@ -51,7 +51,10 @@
        #/packets/<hash>, carrying the hash only when it is exactly 16 hex
        characters (lower-cased), else to the #/packets list. #812 M3: with
        viewPath=1 (exactly) and a full hash it is a View Path link and moves
-       on to #/packets/<hash>?viewPath=1, which opens the View Path modal. -->
+       on to #/packets/<hash>?viewPath=1, which opens the View Path modal.
+       #1038 M4: /p?growth=<YYYY-MM> is a growth share link and moves on to
+       #/analytics?tab=growth, carrying scope only when it is region:<code>
+       or area:<code>. -->
   <script data-share-handoff>
     (function () {
       var path = location.pathname;
@@ -65,6 +68,11 @@
         // #812: a packet link opens the packet page; only a full hash is carried.
         var h = String(src.get('packet')).toLowerCase();
         next += /^[0-9a-f]{16}$/.test(h) ? '#/packets/' + h + (src.get('viewPath') === '1' ? '?viewPath=1' : '') : '#/packets';
+      } else if (src.has('growth')) {
+        // #1038 M4: a growth link opens the Growth tab; only a well-formed
+        // scope is carried (the tab has no month to open).
+        var sc = String(src.get('scope') || '');
+        next += '#/analytics?tab=growth' + (/^(region|area):[0-9]{1,8}$/.test(sc) ? '&scope=' + sc : '');
       } else if (['postnr', 'kommune', 'landsdel', 'dkregion'].some(function (k) { return src.has(k); })) {
         // #1030: an area link opens the map with that area; only a numeric
         // code is carried. The key order is dagi-filter.js PARAMS.

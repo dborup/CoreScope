@@ -23,7 +23,13 @@
  * when the server publishes share.areas (share.areas.enabled), the key is
  * one /p previews, the code is 1-8 digits (the only form
  * /p accepts) and the viewer's switch is on. Otherwise it is the plain
- * #/map?<param>=<code> link, the map being where /p hands off to too. */
+ * #/map?<param>=<code> link, the map being where /p hands off to too.
+ *
+ * Growth share links (#1038 M4), window.GrowthShare, follow the same rules
+ * with the same switch: the Analytics Growth tab's Share button hands out
+ * /p?growth=<YYYY-MM> (a card of that month) only when the server publishes
+ * share.growth (share.growth.enabled) and the viewer's switch is on.
+ * Otherwise it is the plain #/analytics?tab=growth link. */
 (function (global) {
   'use strict';
 
@@ -127,4 +133,36 @@
   }
 
   global.AreaShare = { offered: areasOffered, previewed: areaPreviewed, url: areaURL, copyURL: areaCopyURL };
+
+  // Growth share links (#1038 M4): the month (YYYY-MM) and the optional
+  // scope /p?growth= accepts (growth_card.go); the scope is the growth
+  // endpoint's (analytics-growth.js SCOPE_RE).
+  var GROWTH_MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
+  var GROWTH_SCOPE = /^(region|area):[0-9]{1,8}$/;
+
+  /** growthOffered: the server serves /p?growth= (share.growth is true). */
+  function growthOffered(cfg) {
+    return !!(cfg && cfg.growth === true);
+  }
+
+  /** growthURL: the link for the Growth tab's month and scope ('all' or ''
+   *  for the whole network). Otherwise the plain #/analytics?tab=growth
+   *  link, where /p?growth= hands off to too. */
+  function growthURL(loc, month, scope, cfg, viewer) {
+    var m = String(month == null ? '' : month);
+    var sc = scope == null || scope === 'all' ? '' : String(scope);
+    var origin = String((loc && loc.origin) || '');
+    var scoped = GROWTH_SCOPE.test(sc);
+    if (viewer === true && GROWTH_MONTH.test(m) && (sc === '' || scoped) && growthOffered(cfg)) {
+      return origin + '/p?growth=' + m + (scoped ? '&scope=' + encodeURIComponent(sc) : '');
+    }
+    return origin + '/#/analytics?tab=growth' + (scoped ? '&scope=' + encodeURIComponent(sc) : '');
+  }
+
+  /** growthCopyURL: read at click time, as copyURL. */
+  function growthCopyURL(month, scope) {
+    return growthURL(global.location, month, scope, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
+  }
+
+  global.GrowthShare = { offered: growthOffered, url: growthURL, copyURL: growthCopyURL };
 })(typeof window !== 'undefined' ? window : this);

@@ -9243,6 +9243,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-swatch--room { background: var(--role-room); }
 .growth-an-swatch--sensor { background: var(--role-sensor); }
 .growth-an-swatch--observer { background: var(--role-observer); }
+.growth-an-share { margin-top: 8px; }
+.growth-an-share[hidden] { display: none; }
 .growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .growth-an-status:empty { display: none; }
 .growth-an-error { color: var(--status-red); font-weight: 600; }

@@ -535,6 +535,85 @@ test('style.css: the growth rules colour by the --role-* tokens only, with 44 px
   assert.ok(/min-height: 44px/.test(rules));
 });
 
+// ── 7b. Share (#1038 M4) ──
+function shareHarness(o) {
+  const h = harness(o);
+  h.shared = [];
+  h.deps.shareURL = (month, scope) => 'LINK ' + month + ' ' + scope;
+  h.deps.shareOrCopy = (link, title, done) => { h.shared.push([link, title]); h.done = done; };
+  return h;
+}
+
+test('Share: shares the readout\'s month, the newest by default, as GrowthShare\'s link', async () => {
+  const h = shareHarness();
+  await h.run();
+  const b = h.find('growth-an-share')[0];
+  assert.ok(b && !b.hidden, 'no Share button');
+  eq(b.textContent, 'Share Dec 2026');
+  eq(b.title, 'Share a card of Dec 2026, the whole network');
+  eq(b.getAttribute('aria-label'), null, 'an aria-label would hide "Link copied"');
+  eq(b.getAttribute('aria-live'), 'polite');
+  b.click();
+  eq(h.shared, [['LINK 2026-12 all', 'Network growth, Dec 2026']]);
+  // A tap on another month moves the readout and the button with it.
+  const msvg = h.find('growth-an-svg-months')[0];
+  msvg.getBoundingClientRect = () => ({ left: 0, width: 960 });
+  msvg.fire('pointerdown', { clientX: 40 + 1.5 / 4 * 910 });
+  eq(b.textContent, 'Share Oct 2026');
+  b.click();
+  eq(h.shared[1][0], 'LINK 2026-10 all');
+  await flush();
+  eq(h.requests.length, 1, 'Share made a request');
+});
+
+test('Share: "Link copied" once the copy succeeded, then the label again', async () => {
+  const h = shareHarness();
+  const timers = [];
+  h.deps.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+  h.deps.clearTimeout = () => {};
+  await h.run();
+  const b = h.find('growth-an-share')[0];
+  b.click();
+  eq(b.textContent, 'Share Dec 2026', 'feedback before the copy succeeded');
+  h.done();
+  eq(b.textContent, 'Link copied');
+  eq(timers.length, 1);
+  eq(timers[0][1], G.SHARE_FEEDBACK_MS);
+  // A redraw (a range switch) keeps the feedback.
+  h.find('growth-an-range-btn').find((x) => x.getAttribute('data-range') === '1y').click();
+  eq(b.textContent, 'Link copied');
+  timers[0][0]();
+  eq(b.textContent, 'Share Dec 2026');
+  // A copy that lands after the user left the tab changes nothing.
+  b.click();
+  h.current = false;
+  h.done();
+  eq(b.textContent, 'Share Dec 2026');
+});
+
+test('Share: hidden for a scope (until M3), without months, on observers only and on an error', async () => {
+  let h = shareHarness({ hash: '#/analytics?tab=growth&scope=region:1084' });
+  await h.run();
+  assert.ok(h.find('growth-an-share')[0].hidden, 'shown for a scope');
+  h.find('growth-an-scope-clear')[0].click();
+  await flush(); await flush();
+  assert.ok(!h.find('growth-an-share')[0].hidden, 'hidden for the whole network');
+  h = shareHarness({ answer: () => Promise.resolve(resp({ firstHeardByMonth: [] })) });
+  await h.run();
+  assert.ok(h.find('growth-an-share')[0].hidden, 'shown without months');
+  h = shareHarness({ hash: '#/analytics?tab=growth&role=observer' });
+  await h.run();
+  assert.ok(h.find('growth-an-share')[0].hidden, 'shown for observers only');
+  h = shareHarness({ answer: () => Promise.reject(Object.assign(new Error('x'), { status: 500 })) });
+  await h.run();
+  assert.ok(h.find('growth-an-share')[0].hidden, 'shown after an error');
+});
+
+test('Share: the default shareOrCopy is DagiFilter.shareOrCopy, the link GrowthShare.copyURL', () => {
+  assert.ok(/root\.DagiFilter\.shareOrCopy\(link, title, done\)/.test(SRC));
+  assert.ok(/root\.GrowthShare\.copyURL\(month, scope\)/.test(SRC));
+});
+
 // ── 8. perf ──
 test('perf: both models for 731 days x 5 roles, foreign shown, in under 10 ms each (median of 20)', () => {
   const r = resp({ days: days(731, '2026-12-15', (role, i) => [i, i % 7]), firstHeardByMonth: months(Array.from({ length: 24 }, (_, i) => key(Date.UTC(2025, i, 1)).slice(0, 7))) });

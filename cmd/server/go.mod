@@ -108,13 +108,22 @@ require github.com/meshcore-analyzer/areacard v0.0.0
 
 replace github.com/meshcore-analyzer/areacard => ../../internal/areacard
 
+// internal/growthcard (#1038 M4): the network-growth share-card renderer,
+// served by growth_card.go. growth_card.go formats its preview text with
+// cardkit.FmtCount, so cardkit is a direct requirement too.
+require (
+	github.com/meshcore-analyzer/cardkit v0.0.0
+	github.com/meshcore-analyzer/growthcard v0.0.0
+)
+
+replace github.com/meshcore-analyzer/growthcard => ../../internal/growthcard
+
 require (
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.3.1 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
-	github.com/meshcore-analyzer/cardkit v0.0.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
