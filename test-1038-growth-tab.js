@@ -548,18 +548,17 @@ test('render: a new mount removes the old mount\'s resize listener', async () =>
 });
 
 // ── 7. wiring, colours, hygiene ──
-test('analytics.js: tab button, render case, URL keys, shared keys kept for the shown tab', () => {
+// Which keys a tab switch, a re-click of the shown tab and a time-window
+// change keep is pinned by behaviour in test-analytics-subtab-deeplinks-205.js
+// (review #1351 F1, N4), on the real analytics.js and url-state.js.
+test('analytics.js: tab button, render case, URL keys', () => {
   const a = fs.readFileSync(path.join(__dirname, 'public/analytics.js'), 'utf8');
   assert.ok(/<button class="tab-btn" data-tab="growth">Growth<\/button>/.test(a));
   assert.ok(/case 'growth': if \(window\.AnalyticsGrowth\) await AnalyticsGrowth\.render\(el, api, function \(\) \{ return _currentTab === 'growth'; \}\); break;/.test(a));
   const m = a.match(/'growth': \[([^\]]*)\]/);
   assert.ok(m, 'no TAB_URL_PARAMS entry');
   eq(m[1].split(',').map((s) => s.trim().replace(/'/g, '')), G.URL_PARAMS.slice());
-  assert.ok(/TAB_URL_PARAMS\[t\]\.forEach\(function \(k\) \{ if \(own\.indexOf\(k\) < 0\) updates\[k\] = ''; \}\);/.test(a), 'the shown tab\'s own keys are cleared');
   assert.ok(/_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation'\) renderTab/.test(a), 'filter change re-renders the tab');
-  assert.ok(/var own = switched \? \[\] : TAB_URL_PARAMS\[_currentTab\] \|\| \[\];/.test(a), 'a tab switch keeps a shared key');
-  assert.ok(/const prevTab = _currentTab;\n\s*_currentTab = btn\.dataset\.tab;/.test(a) && /_updateAnalyticsUrl\(prevTab !== _currentTab\);/.test(a), 'a re-click of the shown tab is no switch');
-  assert.ok(/tw\.addEventListener\('change', function \(\) \{ _updateAnalyticsUrl\(\); /.test(a));
   assert.ok(/if \(_currentTab === 'growth'\) return;/.test(a), 'theme-refresh redraws the tab');
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   const i = html.indexOf('<script src="analytics-growth.js?v=__BUST__"');
