@@ -1,4 +1,4 @@
-/* === CoreScope — my-mesh-overview.js (#1303 M2, M3) ===
+/* === CoreScope — my-mesh-overview.js (#1303 M2, M3, M4) ===
  *
  * The My Mesh overview: the summary strip, the attention list (owned items
  * first, watched ones in a collapsed group) and the compact cards, drawn
@@ -25,6 +25,12 @@
  *   - One key the server would refuse (not 64 hex, or past
  *     accounts.maxMyNodes) is left out of the request and drawn as its own
  *     failed card (requestKeys), so it cannot fail every card (review F2).
+ *
+ * M4 adds "Who hears me" to each card: a collapsed disclosure with the top
+ * direct observers (SNR and distance, my-mesh-reach.js) and the node's
+ * shortcuts (Copy short URL, and the Terrain profile / Predicted reach
+ * chips of roles.js nodeToolActions, #920). It asks nothing: the rows come
+ * from the summary and the /observers index, and each chip is a link.
  *
  * The rules (status, attention, order) live in my-mesh-activity.js and
  * my-mesh-attention.js; this file only draws what they return.
@@ -322,6 +328,59 @@
     return box;
   }
 
+  // #1303 M4: "Who hears me" and the shortcuts, folded by default so the
+  // card keeps its #304 height. The chips that need the client config
+  // (Terrain profile, Predicted reach) are mounted once the card is in the
+  // page (mountTools); Copy short URL is here from the start.
+  function reachBlock(doc, c) {
+    var R = c.deps.reach, rows = c.hears;
+    var d = el(doc, 'details', 'mnc-reach');
+    var sum = el(doc, 'summary', null, 'Who hears me' + (rows.length ? ' (' + rows.length + ')' : '') + ' · shortcuts');
+    d.appendChild(sum);
+    if (rows.length) {
+      var ol = el(doc, 'ol', 'mnc-hears');
+      ol.setAttribute('aria-label', 'Direct observers of ' + c.name + ', most receptions first');
+      rows.forEach(function (h) {
+        var li = el(doc, 'li', 'mnc-hear');
+        li.setAttribute('data-observer-id', h.id);
+        li.appendChild(el(doc, 'span', 'mnc-hear-name', h.name));
+        li.appendChild(el(doc, 'span', 'mnc-hear-meta', R.hearerMeta(h, c.deps.geo)));
+        ol.appendChild(li);
+      });
+      d.appendChild(ol);
+      if (c.directCount > rows.length) d.appendChild(el(doc, 'p', 'mnc-hears-note', 'The top ' + rows.length + ' of ' + c.directCount + ' direct observers.'));
+      if (!c.point) d.appendChild(el(doc, 'p', 'mnc-hears-note', 'This node has no position, so no distances.'));
+    } else {
+      d.appendChild(el(doc, 'p', 'mnc-hears-note', 'No direct observer proven yet.'));
+    }
+    var tools = el(doc, 'div', 'mnc-tools');
+    tools.setAttribute('role', 'group');
+    tools.setAttribute('aria-label', 'Shortcuts for ' + c.name);
+    var copy = btn(doc, 'btn-primary node-action-chip mnc-short-url', null, 'short-url', c.key);
+    copy.title = 'Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)';
+    copy.appendChild(icon(doc, 'ph-broadcast'));
+    copy.appendChild(el(doc, 'span', 'mnc-short-url-text', 'Copy short URL'));
+    tools.appendChild(copy);
+    d.appendChild(tools);
+    return d;
+  }
+
+  // The config-gated chips (#920, roles.js nodeToolActions) of a drawn
+  // card: each module builds its own link and gate (a node without a
+  // position gets neither chip); mountConfigAction appends it once the
+  // client config is in. have is the card's entry in the keyed map; it is
+  // mounted once (a rebuilt card is a new entry).
+  function mountTools(have) {
+    var T = have.model.deps.tools, c = have.model;
+    if (have.tooled || !T || !c.found || !have.el.isConnected) return;
+    var row = have.el.querySelector('.mnc-tools');
+    if (!row) return;
+    have.tooled = true;
+    var n = { public_key: c.key.toLowerCase(), name: c.name, role: c.role,
+      lat: c.point ? c.point[0] : null, lon: c.point ? c.point[1] : null };
+    T.actions(n).forEach(function (a) { T.mount(row, a.testid, a.build).catch(function () { /* no chip */ }); });
+  }
+
   function actions(doc, c) {
     var a = el(doc, 'div', 'mnc-actions');
     a.appendChild(btn(doc, 'mnc-btn', 'Node page →', 'node', c.key));
@@ -357,6 +416,9 @@
       direct: direct,
       // PR #1332 F3: a never-set clock, shown muted on the card.
       clock: deps.attention.clockInfo ? deps.attention.clockInfo(entry) : null,
+      // #1303 M4: who hears the node (with distances) and its own position.
+      hears: extras.hears || [],
+      point: deps.reach ? deps.reach.nodePoint(s) : null,
       directCount: Number(heard.directCount) || 0,
       relayCount: Number(heard.relayCount) || 0
     };
@@ -398,7 +460,7 @@
       when(ev.statusAt), when(ev.advertAt), when(ev.relayAt), when(ev.observerReportedAt),
       o, st && st.label, st && when(st.reportedAt), o ? when(O.lastReport(o)) : '',
       when(iv && iv.zero_hop && iv.zero_hop.last_advert), when(iv && iv.flood && iv.flood.last_advert),
-      c.verdict], noClock);
+      c.verdict, c.hears], noClock);
   }
 
   // A card of the model. sig is computed on first read, so only the cards
@@ -472,6 +534,7 @@
     card.appendChild(metrics(doc, c));
     var obs = observersLine(doc, c);
     if (obs) card.appendChild(obs);
+    if (c.deps.reach) card.appendChild(reachBlock(doc, c));
     if (c.role === 'repeater') card.appendChild(cadence(doc, c));
     if (c.verdict) {
       var holder = doc.createElement('div');
@@ -591,7 +654,11 @@
           doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node,
           on: { sort: on.sort, expand: on.expand },
           cardFor: function (key) { return cardFor(key); },
-          afterCard: function (scope) { watchClip(scope); fillSlots(); }
+          afterCard: function (scope) {
+            watchClip(scope);
+            fillSlots();
+            cards.forEach(function (v) { if (!v.tooled && scope.contains(v.el)) mountTools(v); });
+          }
         });
       }
       return list;
@@ -633,11 +700,12 @@
           }
         });
       }
-      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
+      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
       card.addEventListener('click', function (e) {
         var rm = e.target.closest('.mnc-remove');
         if (rm) { e.stopPropagation(); if (on.remove) on.remove(key); return; }
-        var b = e.target.closest('.mnc-btn');
+        // #1303 M4: Copy short URL; the chips are links and need nothing.
+        var b = e.target.closest('.mnc-btn, .mnc-tools button[data-action]');
         if (b) { e.stopPropagation(); if (on.action) on.action(b.getAttribute('data-action'), key, b); return; }
         if (skip(e.target)) return;
         if (on.open) on.open(key);
@@ -802,6 +870,9 @@
         var oldEv = have.el.querySelector('.mnc-evidence');
         var newEv = card.querySelector('.mnc-evidence');
         if (oldEv && newEv && oldEv.open) newEv.open = true;
+        var oldReach = have.el.querySelector('.mnc-reach');
+        var newReach = card.querySelector('.mnc-reach');
+        if (oldReach && newReach && oldReach.open) newReach.open = true;
         unwatchClip(have.el);
         if (have.el.isConnected) have.el.replaceWith(card);
       }
@@ -856,6 +927,7 @@
       // Keyed placement: move a card only when it is not already in place;
       // new cards go in as one fragment.
       place(doc, grid, notice, want);
+      page.visible.forEach(function (c) { mountTools(cards.get(c.key)); });
       if (page.more) {
         if (!more) {
           more = el(doc, 'div', 'my-nodes-more');
@@ -1052,7 +1124,8 @@
       if (!link) watchedCount++;
       entries.push(entry);
       var model = cardModel(entry, s, { ev: entry.evidence, observer: observer, verdict: verdict, failed: failed,
-        loadError: skipped.get(key) || '', keyLimit: input.keyLimit }, deps);
+        loadError: skipped.get(key) || '', keyLimit: input.keyLimit,
+        hears: deps.reach && s.found ? deps.reach.hearers(s, idx, deps) : [] }, deps);
       list.push(cardRef(entry.key, model));
     });
     var attention = deps.attention.build(entries);

@@ -945,3 +945,51 @@
     box-sizing: border-box;
   }
 }
+
+/* === My Mesh "Who hears me" and the map panel (#1303 M4) ===
+   The card's disclosure (folded, so the #304 card height grows by one
+   line), its observer rows and the shortcut chips (#920's node-action-chip,
+   44 px here at every width: the card is a touch surface on a tablet too),
+   and the opt-in map above the cards. Theme variables only. */
+.mnc-reach { font-size: .75rem; line-height: 1.35; color: var(--text-muted); margin: 0 0 6px; }
+.mnc-reach > summary {
+  cursor: pointer; color: var(--link-color); width: fit-content; min-height: 24px;
+  display: flex; align-items: center; padding-right: 8px;
+}
+.mnc-reach > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mnc-hears { list-style: none; margin: 2px 0 6px; padding: 0; display: grid; gap: 4px; }
+.mnc-hear { display: flex; flex-wrap: wrap; gap: 0 .5em; min-width: 0; }
+.mnc-hear-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.mnc-hear-meta { white-space: nowrap; }
+.mnc-hears-note { margin: 0 0 6px; }
+.mnc-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.mnc-tools .node-action-chip { min-height: 44px; min-width: 44px; justify-content: center; }
+/* The global .btn-primary is white on --accent (under 4.5:1); here the
+   chips take the toggle's pressed pair, which passes in both themes. */
+.mnc-tools .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
+.mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
+   target; a desktop pointer keeps the compact 24 px line. */
+@media (max-width: 640px), (pointer: coarse) {
+  .mnc-reach > summary { min-height: 44px; }
+}
+
+.my-mesh-map { max-width: 900px; margin: 0 auto 12px; padding: 0 20px; box-sizing: border-box; }
+.my-mesh-map[hidden], .mm-map-box[hidden] { display: none; }
+.my-mesh-overview.is-list + .my-mesh-map { max-width: 1100px; }
+.mm-map-toggle { min-height: 44px; }
+.mm-map-box { margin-top: 8px; }
+.mm-map-canvas {
+  height: 320px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface-1); overflow: hidden;
+}
+.mm-map-note { margin: 6px 0 0; font-size: .75rem; color: var(--text-muted); }
+.mm-map-canvas .mm-map-line { stroke: var(--accent); }
+.mm-map-canvas .mm-map-observer { stroke: var(--surface-0); fill: var(--status-green); }
+.mm-map-canvas .mm-map-node { stroke: var(--surface-0); fill: var(--accent-strong); }
+.mm-map-tip { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .my-mesh-map { padding: 0 12px; }
+  .mm-map-canvas { height: 260px; }
+}
