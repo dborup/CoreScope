@@ -502,12 +502,12 @@
 .mm-att-name { font-weight: 700; overflow-wrap: anywhere; }
 /* The account page's tier colours (account.css .acct-tier), which pass
    contrast in both themes. */
-.mm-att-owner {
+.mm-att-owner, .mnc-owner {
   font-size: .65rem; text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
   background: var(--surface-1); color: var(--text); border: 1px solid var(--border);
 }
-.mm-att-owner[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
-.mm-att-owner[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+.mm-att-owner[data-tier="verified"], .mnc-owner[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
+.mm-att-owner[data-tier="self_reported"], .mnc-owner[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
 .mm-att-title { color: var(--text-muted); font-size: .8rem; overflow-wrap: anywhere; }
 .mm-watched { margin-top: 4px; }
 .mm-watched-summary {
@@ -525,6 +525,32 @@
 @media (max-width: 640px) {
   .my-mesh-overview { padding: 0 12px; }
 }
+
+/* === My Mesh card sections and completeness meter (#1303 M5) ===
+   "Your nodes" then "Nodes you watch" span the card grid; the meter sits
+   under an owned card's status line. Theme variables only. */
+.my-nodes-section {
+  grid-column: 1 / -1; margin: 8px 0 -4px; font: 700 1rem var(--font); color: var(--text);
+}
+.my-nodes-section:first-child, .my-nodes-observer-notice + .my-nodes-section { margin-top: 0; }
+.mnc-owner { flex-shrink: 0; white-space: nowrap; }
+.mnc-meter { margin: -4px 0 12px; padding-left: 28px; }
+.mnc-meter-head { font-size: .8rem; color: var(--text); }
+.mnc-meter-label { font-weight: 600; }
+.mnc-meter-note { color: var(--text-muted); }
+.mnc-meter-bar {
+  height: 6px; margin: 4px 0 6px; border-radius: 3px; overflow: hidden;
+  background: var(--border); max-width: 240px;
+}
+.mnc-meter-fill { display: block; height: 100%; background: var(--accent-strong); }
+.mnc-meter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mnc-meter-chip {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; box-sizing: border-box;
+  border: 1px dashed var(--border); border-radius: 22px; font: 600 .8rem var(--font);
+  color: var(--link-color); text-decoration: none; background: var(--surface-1);
+}
+.mnc-meter-chip:hover { border-style: solid; }
+.mnc-meter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* === My Mesh List view (#1303 M3) ===
    The "Overview | List" toggle above the strip and the List table. The

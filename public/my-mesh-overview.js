@@ -114,6 +114,8 @@
     st.appendChild(statusEl);
     h.appendChild(st);
     h.appendChild(el(doc, 'div', 'mnc-name', name));
+    // #1303 M5: an owned card says so, with its tier.
+    if (c.section === 'owned') h.appendChild(ownerBadge(doc, c.tier, true));
     if (c.observer) {
       var summary = c.deps.observers.roleSummary(c.found ? c.role : null);
       var badge = el(doc, 'span', 'mnc-badge-observer', c.deps.observers.PRIMARY_BADGE);
@@ -420,7 +422,13 @@
       hears: extras.hears || [],
       point: deps.reach ? deps.reach.nodePoint(s) : null,
       directCount: Number(heard.directCount) || 0,
-      relayCount: Number(heard.relayCount) || 0
+      relayCount: Number(heard.relayCount) || 0,
+      // #1303 M5: the card's section ('owned' | 'watched', null without a
+      // split, set by buildModel), the owner tier, and the completeness
+      // meter (owned cards only; StationCompleteness.compute result).
+      section: null,
+      tier: extras.tier || '',
+      meter: extras.meter || null
     };
   }
 
@@ -460,7 +468,7 @@
       when(ev.statusAt), when(ev.advertAt), when(ev.relayAt), when(ev.observerReportedAt),
       o, st && st.label, st && when(st.reportedAt), o ? when(O.lastReport(o)) : '',
       when(iv && iv.zero_hop && iv.zero_hop.last_advert), when(iv && iv.flood && iv.flood.last_advert),
-      c.verdict, c.hears], noClock);
+      c.verdict, c.hears, c.section, c.tier, c.meter], noClock);
   }
 
   // A card of the model. sig is computed on first read, so only the cards
@@ -498,6 +506,44 @@
     return { keys: keys, skipped: skipped };
   }
 
+  // #1303 M5: "Station details 3 of 6", a bar and one chip per missing
+  // item, each a link to the owner form on the node page at that field.
+  // Owned cards only; gone at 6 of 6 (#1306 decision 4). Never an
+  // attention item (decision 2). Built from the summary: no request.
+  function meterBlock(doc, c) {
+    var C = c.deps.completeness, r = c.meter;
+    if (!C || !C.shown(r)) return null;
+    var box = el(doc, 'div', 'mnc-meter');
+    box.setAttribute('data-testid', 'mnc-meter');
+    var label = 'Station details ' + r.done + ' of ' + r.total;
+    var head = el(doc, 'div', 'mnc-meter-head');
+    head.appendChild(el(doc, 'span', 'mnc-meter-label', label));
+    if (r.stale) head.appendChild(el(doc, 'span', 'mnc-meter-note', ' · the node has moved since they were given'));
+    box.appendChild(head);
+    var bar = el(doc, 'div', 'mnc-meter-bar');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', String(r.total));
+    bar.setAttribute('aria-valuenow', String(r.done));
+    bar.setAttribute('aria-label', label);
+    var fill = el(doc, 'span', 'mnc-meter-fill');
+    fill.style.width = Math.round(100 * r.done / r.total) + '%';
+    bar.appendChild(fill);
+    box.appendChild(bar);
+    var chips = el(doc, 'div', 'mnc-meter-chips');
+    r.missing.forEach(function (k) {
+      var href = C.fieldHash(c.key, k);
+      if (!href) return;
+      var a = el(doc, 'a', 'mnc-meter-chip');
+      a.setAttribute('href', href);
+      a.setAttribute('data-field', k);
+      a.textContent = C.label(k);
+      chips.appendChild(a);
+    });
+    box.appendChild(chips);
+    return box;
+  }
+
   function buildCard(doc, c) {
     var card = el(doc, 'div', 'my-node-card');
     card.setAttribute('data-key', c.key);
@@ -521,6 +567,8 @@
     card.className = 'my-node-card ' + ev.status + (ev.quiet ? ' quiet' : '') + ' evidence-' + ev.source + (c.observer ? ' is-observer' : '');
     card.appendChild(header(doc, c, statusDot(doc, ev), c.name));
     card.appendChild(el(doc, 'div', 'mnc-status-text', ev.text + (ev.statusAt ? ' · ' + (ev.quiet ? 'last heard ' : '') + c.deps.timeAgo(ev.statusAt) : '')));
+    var meter = meterBlock(doc, c);
+    if (meter) card.appendChild(meter);
     if (c.clock) {
       var clk = el(doc, 'div', 'mnc-clock', 'Clock: ' + c.clock.label + (c.clock.text ? ' · ' + c.clock.text : ''));
       clk.style.color = c.clock.color;
@@ -548,8 +596,9 @@
 
   /* ── the strip and the attention list ─────────────────────────────── */
 
-  function ownerBadge(doc, tier) {
-    var b = el(doc, 'span', 'mm-att-owner', 'Owner');
+  function ownerBadge(doc, tier, withTier) {
+    var text = !withTier ? 'Owner' : tier === 'self_reported' ? 'Owner · self-reported' : 'Owner · verified';
+    var b = el(doc, 'span', withTier ? 'mnc-owner' : 'mm-att-owner', text);
     b.title = tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
     b.setAttribute('data-tier', tier);
     return b;
@@ -700,7 +749,7 @@
           }
         });
       }
-      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
+      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
       card.addEventListener('click', function (e) {
         var rm = e.target.closest('.mnc-remove');
         if (rm) { e.stopPropagation(); if (on.remove) on.remove(key); return; }
@@ -897,14 +946,36 @@
       else drawCards(model);
     }
 
+    // #1303 M5: the section titles above the first drawn card of each
+    // section, kept and updated in place like the cards.
+    var heads = {};
+    function sectionHead(name, count) {
+      var h = heads[name];
+      if (!h) {
+        h = heads[name] = el(doc, 'h2', 'my-nodes-section');
+        h.setAttribute('data-section', name);
+        h.setAttribute('data-testid', 'my-nodes-section');
+      }
+      setText(h, (name === 'owned' ? 'Your nodes (' : 'Nodes you watch (') + count + ')');
+      return h;
+    }
+
     function drawCards(model) {
       var page = deps.viewState.page(model.cards, shown);
       var want = [];
       var keep = new Set();
+      var sec = model.sections || {};
+      var headsWanted = {};
       page.visible.forEach(function (c) {
         keep.add(c.key);
+        var name = sec.split ? c.model.section : null;
+        if (name && !headsWanted[name]) {
+          headsWanted[name] = true;
+          want.push(sectionHead(name, sec[name]));
+        }
         want.push(cardOf(c));
       });
+      Object.keys(heads).forEach(function (name) { if (!headsWanted[name] && heads[name].isConnected) heads[name].remove(); });
       // Every drawn card is (re)checked after this render's layout, the
       // reused ones too: a name can clip later without its line resizing.
       want.forEach(watchClip);
@@ -1123,16 +1194,35 @@
       entry.key = keyOf(mn);
       if (!link) watchedCount++;
       entries.push(entry);
+      var C = deps.completeness;
       var model = cardModel(entry, s, { ev: entry.evidence, observer: observer, verdict: verdict, failed: failed,
         loadError: skipped.get(key) || '', keyLimit: input.keyLimit,
-        hears: deps.reach && s.found ? deps.reach.hearers(s, idx, deps) : [] }, deps);
+        hears: deps.reach && s.found ? deps.reach.hearers(s, idx, deps) : [],
+        tier: entry.tier,
+        meter: link && s.found && C ? C.compute(C.fromSummary(s.station)) : null }, deps);
+      model.owned = !!link;
       list.push(cardRef(entry.key, model));
     });
     var attention = deps.attention.build(entries);
+    // #1303 M5: with a split (the viewer owns at least one, Q4) the cards
+    // come in two sections, "Your nodes" then "Nodes you watch", each in
+    // My nodes order. A stable partition: O(N).
+    var sections = { split: !!attention.split, owned: 0, watched: 0 };
+    if (sections.split) {
+      var owned = [], watched = [];
+      list.forEach(function (ref) {
+        ref.model.section = ref.model.owned ? 'owned' : 'watched';
+        (ref.model.owned ? owned : watched).push(ref);
+      });
+      sections.owned = owned.length;
+      sections.watched = watched.length;
+      list = owned.concat(watched);
+    }
     return {
       entries: entries,
       attention: attention,
       cards: list,
+      sections: sections,
       watchedCount: attention.split ? watchedCount : 0,
       observersAvailable: !idx || idx.available !== false
     };

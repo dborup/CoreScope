@@ -797,6 +797,34 @@
     var id = p && p.get('claim');
     return id && ID_RE.test(id) ? id : null;
   }
+  // #1303 M5: a completeness chip on My Mesh (station-completeness.js)
+  // opens the owner form at one field: ?section=node-antenna&field=<key>
+  // (#1306 decision D). FIELD_TARGETS says which part goes to "Set" and
+  // what takes the focus: the first visible candidate. Battery and solar
+  // fall back to their power box while that power is not ticked.
+  var FIELD_TARGETS = {
+    height: { mode: 'acMode', focus: ['#acHeight'] },
+    hardware: { mode: 'acDetailsMode', focus: ['#acHardware', '[data-testid="ac-hardware-search"]'] },
+    antenna: { mode: 'acDetailsMode', focus: ['#acAntennaType'] },
+    battery: { mode: 'acDetailsMode', focus: ['#acBatteryWh', '[data-testid="ac-power-battery"]'] },
+    solar: { mode: 'acDetailsMode', focus: ['#acSolarW', '[data-testid="ac-power-solar"]'] },
+    photo: { photo: true, focus: ['[data-testid="ac-owner-photo-open"]', '[data-testid="ac-owner-photo"] button', '[data-testid="ac-owner-photo"]'] }
+  };
+  function fieldParam(hash) {
+    var p = hashParams(hash);
+    var f = p && p.get('field');
+    return f && Object.prototype.hasOwnProperty.call(FIELD_TARGETS, f) ? f : null;
+  }
+  // withoutField drops field= from a hash, so the form opens there once
+  // (a re-render of the page must not move the focus again).
+  function withoutField(hash) {
+    var parts = String(hash || '').split('?');
+    var p = hashParams(hash);
+    if (!p || !p.has('field')) return String(hash || '');
+    p.delete('field');
+    var q = p.toString();
+    return parts[0] + (q ? '?' + q : '');
+  }
   function claimHash(pubkey, id) {
     return '#/nodes/' + encodeURIComponent(pubkey) + '?section=node-antenna' + (id ? '&claim=' + id : '');
   }
@@ -1270,6 +1298,8 @@
         if (view.savedLine === saved) view.savedLine = null;
       };
       drawn.then(shown, shown);
+      var field = fieldParam(location.hash);
+      if (field) openField(section, view, field, FIELD_TARGETS[field].photo ? drawn : loadStation(n, view));
     });
   }
 
@@ -1746,6 +1776,43 @@
   function settleOwnerHint(body, view, answer) {
     if (view.reviewKnown) return;
     applyOwnerReview(body, view, '', (answer && answer.review) || '');
+  }
+
+  // openField puts the owner form at FIELD_TARGETS[key]: its part on
+  // "Set", then, once ready resolves (the /station pre-fill, the photo
+  // block), the first visible candidate focused and scrolled into view.
+  // The hardware row shows once the catalogue has loaded, so the focus is
+  // tried again for up to FIELD_TRIES × FIELD_RETRY_MS.
+  var FIELD_TRIES = 20, FIELD_RETRY_MS = 100;
+  function openField(section, view, key, ready) {
+    var t = FIELD_TARGETS[key];
+    if (!t) return;
+    if (t.mode) {
+      var r = section.querySelector('input[name="' + t.mode + '"][value="set"]');
+      if (r && !r.checked) {
+        r.checked = true;
+        r.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    var tries = 0;
+    function visible(node) { return !!node && !node.disabled && node.getClientRects().length > 0; }
+    function attempt() {
+      if (!view.alive || !section.isConnected) return;
+      var target = null;
+      for (var i = 0; i < t.focus.length && !target; i++) {
+        var c = section.querySelector(t.focus[i]);
+        if (visible(c)) target = c;
+      }
+      if (!target && ++tries < FIELD_TRIES) { setTimeout(attempt, FIELD_RETRY_MS); return; }
+      if (!target && t.mode) target = section.querySelector('input[name="' + t.mode + '"][value="set"]');
+      // Used once, found or not: a later redraw must not try again.
+      try { history.replaceState(history.state, '', withoutField(location.hash)); } catch (e) { /* Safari throttles replaceState */ }
+      if (!target) return;
+      focusQuietly(target);
+      if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' });
+    }
+    // After the section's own scroll (50 ms after it is drawn).
+    Promise.resolve(ready).then(null, function () {}).then(function () { setTimeout(attempt, 80); });
   }
 
   function renderForm(body, n, view) {
@@ -2591,6 +2658,8 @@
     NAME_BUDGET: NAME_BUDGET,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     clientSettings: clientSettings,
+    fieldParam: fieldParam,
+    withoutField: withoutField,
     parseGain: parseGain,
     powerList: powerList,
     checkContact: checkContact,
