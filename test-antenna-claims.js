@@ -805,6 +805,28 @@ test('#1300 LIION_NOMINAL_V is the one 3.6 V factor', () => {
   assert.strictEqual(AC.BATTERY_WH_HINT, 'Wh, not mAh. For Li-ion: mAh \u00d7 3.6 V \u00f7 1000 \u2248 Wh (13400 mAh \u2248 48.2 Wh).');
 });
 
+// #1302 M2: the catalogue's P1-Pro kit and the #1300 mAh suggestion use one
+// factor (plan D1), so 4 × 3350 mAh is 48.2 Wh in both places, and the kit's
+// numbers are values the form's own Save accepts.
+test('#1302 M2: the P1-Pro kit agrees with LIION_NOMINAL_V and mahSuggestion, and the form accepts its values', () => {
+  const p1 = HW_ENTRIES.find((e) => e.key === 'seeed-sensecap-solar-p1');
+  const pro = p1 && (p1.kits || []).find((k) => k.id === 'p1-pro');
+  assert.ok(pro, 'no p1-pro kit in the catalogue');
+  assert.strictEqual(pro.battery.cellV, AC.LIION_NOMINAL_V);
+  const sg = AC.mahSuggestion(String(pro.battery.cells * pro.battery.cellMah));
+  assert.strictEqual(sg.mah, 13400);
+  assert.strictEqual(sg.wh, pro.batteryWh);
+  for (const k of p1.kits) {
+    const raw = {};
+    if (k.batteryWh != null) raw.batteryWh = String(k.batteryWh);
+    if (k.solarW != null) raw.solarW = String(k.solarW);
+    const want = {};
+    if (k.batteryWh != null) want.batteryWh = k.batteryWh;
+    if (k.solarW != null) want.solarW = k.solarW;
+    eq(AC.parseStationFields(raw), { values: want }, k.id);
+  }
+});
+
 test('#1300 mahSuggestion: above 5000 or with a mAh unit is mAh, and blocks', () => {
   const want = { mah: 13400, wh: 48.2, blocking: true };
   for (const raw of ['13400', ' 13400 ', '13400 mAh', '13400mAh', '13400 MAH', '13 400', '13\u00a0400 mah', '13400,0', '13400.0', 13400]) {

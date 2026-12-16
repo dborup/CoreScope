@@ -1,5 +1,5 @@
 {
-  "version": "645d23de2e8a1aa3",
+  "version": "8a005d7901d4eac3",
   "source": {
     "name": "MeshCore web flasher device list",
     "url": "https://flasher.meshcore.io/config.json"
@@ -548,7 +548,29 @@
       "group": "nrf",
       "mcu": "nrf52840",
       "radio": "SX1262",
-      "repeaterCapable": true
+      "repeaterCapable": true,
+      "kits": [
+        {
+          "id": "p1",
+          "name": "P1 (panel only, bring your own cells)",
+          "solarW": 5,
+          "source": "https://www.seeedstudio.com/SenseCAP-Solar-Node-P1-for-Meshtastic-LoRa-p-6425.html"
+        },
+        {
+          "id": "p1-pro",
+          "name": "P1-Pro (4 × 18650 included)",
+          "batteryWh": 48.2,
+          "solarW": 5,
+          "battery": {
+            "cells": 4,
+            "cellMah": 3350,
+            "cellV": 3.6,
+            "cellVAssumed": true,
+            "cellVSource": "https://wiki.seeedstudio.com/get_started_with_meshtastic_solar_node/"
+          },
+          "source": "https://www.seeedstudio.com/SenseCAP-Solar-Node-P1-Pro-for-Meshcore-p-6741.html"
+        }
+      ]
     },
     {
       "key": "seeed-sensecap-t1000e",

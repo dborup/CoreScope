@@ -23,6 +23,12 @@
  *      and dark from a cold start on Home with real taps (Claim this node,
  *      then Set the details, #1306): the Use button
  *      is at least 44 px, nothing scrolls sideways, no page error.
+ *   5. #1302 M2 (kits in the catalogue, data only): the real /api/hardware
+ *      serves the SenseCAP Solar Node P1's kits (p1: 5 W; p1-pro: 48.2 Wh,
+ *      5 W) and no other entry has kits; picking the P1 still fills
+ *      nothing (the fill is M3); battery and solar go out only on Save and
+ *      exactly as the owner left them, also over values /station
+ *      pre-filled; at 1280x800 and 375x560 touch, light and dark.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1300-1302-battery-e2e.js
@@ -46,6 +52,14 @@ const STATUS = '[data-testid="ac-form-status"]';
 const RANGE = 'Battery capacity must be 0.1 to 5000 Wh, in steps of 0.1.';
 const HINT = 'Wh, not mAh. For Li-ion: mAh × 3.6 V ÷ 1000 ≈ Wh (13400 mAh ≈ 48.2 Wh).';
 const BLOCK_TEXT = '13400 looks like mAh. At 3.6 V that is about 48.2 Wh.';
+// #1302 M2
+const P1 = 'seeed-sensecap-solar-p1';
+const P1_LABEL = 'Seeed Studio SenseCAP Solar Node P1 · nRF52840 · SX1262';
+const PICKER = '[data-testid="ac-hardware-row"]';
+const HW_SELECT = '[data-testid="ac-hardware"]';
+const HW_SEARCH = '[data-testid="ac-hardware-search"]';
+const SOLAR = '[data-testid="ac-solarW"]';
+const SOLAR_BOX = '[data-testid="ac-power-solar"]';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -81,7 +95,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
       r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
-    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => r.fulfill(json({ details: null })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r =>
+      r.fulfill(json(o.station ? { details: o.station, approvedAt: Date.UTC(2026, 11, 1) } : { details: null })));
     await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r => r.fulfill(json({ error: 'Observer not found' }, 404)));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna-claims$/.test(pathOf(u)), r => {
       rec.posts.push(JSON.parse(r.request().postData() || 'null'));
@@ -280,7 +295,129 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     });
   }
 
+  // ── 5. #1302 M2: the kits in the served catalogue; the form unchanged ──
+  // canon compares a POST body without depending on the key order.
+  const canon = (v) => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
+  const WANT_POST = canon([{ details: { power: ['solar', 'battery'], hardware: P1, batteryWh: 30, solarW: 6 } }]);
+  async function servedP1Kits(page) {
+    const cat = await page.evaluate(() => fetch('/api/hardware').then(r => r.json()));
+    const withKits = cat.entries.filter(e => e.kits).map(e => e.key);
+    assert(JSON.stringify(withKits) === JSON.stringify([P1]), 'entries with kits ' + JSON.stringify(withKits));
+    const kits = cat.entries.find(e => e.key === P1).kits;
+    // JSON.stringify writes the p1 kit's missing batteryWh as null.
+    const got = JSON.stringify(kits.map(k => [k.id, k.batteryWh, k.solarW]));
+    assert(got === '[["p1",null,5],["p1-pro",48.2,5]]', 'P1 kits ' + got);
+  }
+  async function pickP1(page, tap) {
+    await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
+    await (tap ? tap(HW_SEARCH) : page.click(HW_SEARCH));
+    await page.keyboard.type('Solar Node P1');
+    await page.waitForFunction((s) => !document.querySelector(s + ' option[value="heltec-v3"]') && !!document.querySelector(s + ' option[value="seeed-sensecap-solar-p1"]'), HW_SELECT);
+    if (tap) await tap(HW_SELECT); // a finger on the native select; its OS picker is not drivable
+    await page.selectOption(HW_SELECT, P1);
+    const label = await page.$eval(HW_SELECT, s => s.options[s.selectedIndex].textContent);
+    assert(label === P1_LABEL, 'option ' + JSON.stringify(label));
+  }
+  // M2 fills nothing: the P1 leaves both fields and both boxes as they were.
+  async function nothingFilled(page) {
+    const st = await page.evaluate(([b, bb, sb, so]) => ({
+      battery: document.querySelector(b).value, solar: document.querySelector(so).value,
+      batteryBox: document.querySelector(bb).checked, solarBox: document.querySelector(sb).checked,
+    }), [BATTERY, BOX, SOLAR_BOX, SOLAR]);
+    assert(JSON.stringify(st) === '{"battery":"","solar":"","batteryBox":false,"solarBox":false}', 'after picking the P1 ' + JSON.stringify(st));
+  }
+
+  for (const theme of ['light', 'dark']) {
+    await step('#1302 M2 desktop 1280x800 ' + theme + ': /api/hardware serves the P1 kits; the P1 fills nothing; typed values go out only on Save', async () => {
+      const vp = { width: 1280, height: 800 };
+      const { ctx, page, rec, errors } = await newCtx({ viewport: vp, theme });
+      await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await servedP1Kits(page);
+      await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
+      await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      await openClaimForm(page);
+      await page.check('[data-testid="ac-details-set"]');
+      await pickP1(page);
+      await nothingFilled(page);
+      await page.check(SOLAR_BOX);
+      await page.check(BOX);
+      await page.fill(BATTERY, '30');
+      await page.fill(SOLAR, '6');
+      assert(rec.posts.length === 0, 'sent before Save: ' + JSON.stringify(rec.posts));
+      assert(await sideways(page) <= 0, 'the node page scrolls sideways');
+      await shot(page, 'kits-m2-1280-' + theme);
+      await page.click(SUBMIT);
+      await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+      assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  await step('#1302 M2: a P1 station\'s 48.2 Wh and 5 W pre-fill; the owner overwrites both, a hardware change keeps them, only Save sends', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ station: { hardware: P1, power: ['solar', 'battery'], batteryWh: 48.2, solarW: 5 } });
+    await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await openClaimForm(page);
+    await page.check('[data-testid="ac-details-set"]');
+    await page.waitForFunction((s) => document.querySelector(s).value === 'seeed-sensecap-solar-p1', HW_SELECT, { timeout: 10000 });
+    assert(await page.inputValue(BATTERY) === '48.2' && await page.inputValue(SOLAR) === '5.0',
+      'pre-fill ' + await page.inputValue(BATTERY) + ' / ' + await page.inputValue(SOLAR));
+    await page.fill(BATTERY, '30');
+    await page.fill(SOLAR, '6');
+    await page.selectOption(HW_SELECT, 'heltec-v3');
+    await page.selectOption(HW_SELECT, P1);
+    assert(await page.inputValue(BATTERY) === '30' && await page.inputValue(SOLAR) === '6',
+      'a hardware change replaced the owner values: ' + await page.inputValue(BATTERY) + ' / ' + await page.inputValue(SOLAR));
+    assert(rec.posts.length === 0, 'sent before Save: ' + JSON.stringify(rec.posts));
+    await page.click(SUBMIT);
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  for (const theme of ['light', 'dark']) {
+    await step('#1302 M2 phone 375x560 ' + theme + ', cold start on Home, real taps: the P1 fills nothing; the typed values go out on Save', async () => {
+      const vp = { width: 375, height: 560 };
+      const { ctx, page, rec, errors } = await newCtx({ viewport: vp, touch: true, theme });
+      const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await servedP1Kits(page);
+      await page.waitForSelector('[data-bottom-nav-tab="more"]', { timeout: 15000 });
+      await tap('[data-bottom-nav-tab="more"]');
+      await tap('[data-bottom-nav-more-route="nodes"]');
+      await page.waitForSelector('tr[data-key]', { timeout: 15000 });
+      const keys = await page.$$eval('tr[data-key]', rs => rs.map(r => r.getAttribute('data-key')));
+      const pk = keys.find(k => positioned.has(k));
+      assert(pk, 'no positioned repeater or room in the list');
+      await tap('tr[data-key="' + pk + '"]', 30);
+      await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
+      await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      await openClaimForm(page, (sel) => tap(sel));
+      await tap('label:has([data-testid="ac-details-set"])');
+      await pickP1(page, (sel) => tap(sel));
+      await nothingFilled(page);
+      await tap('label:has(' + SOLAR_BOX + ')');
+      await tap('label:has(' + BOX + ')');
+      await tap(BATTERY);
+      await page.keyboard.type('30');
+      await tap(SOLAR);
+      await page.keyboard.type('6');
+      assert(rec.posts.length === 0, 'sent before Save: ' + JSON.stringify(rec.posts));
+      const side = await sideways(page);
+      assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
+      await shot(page, 'kits-m2-375-' + theme);
+      await tap(SUBMIT);
+      await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+      assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
   await browser.close();
-  console.log(`\n#1300 M1 E2E: ${passed} passed, ${failed} failed`);
+  console.log(`\n#1300 M1 / #1302 M2 E2E: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
