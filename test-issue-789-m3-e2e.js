@@ -16,8 +16,10 @@
  *   2. node page: the site's current height and its source (owner,
  *      operator, estimate, default with a pending estimate) above the
  *      claim, with the profile's badge, and a note where the viewer's own
- *      settings can change it (review PR#893 F7); the owner badge is drawn in --owner-badge, which is
- *      --success in light and dark until the customizer sets ownerBadge;
+ *      settings can change it (review PR#893 F7); the owner badge's CSS rule
+ *      (.tp-hbadge-owner, checked on a probe since #1306) is --owner-badge,
+ *      which is --success in light and dark until the customizer sets
+ *      ownerBadge;
  *      without an answer (the real server's 503) there is no line;
  *   3. operator settings reach the page: the status polling follows
  *      pollInitialMs/pollBackoff/pollMaxAttempts and stops with "Check
@@ -173,7 +175,38 @@ function profileFor(q) {
     await page.goto(BASE + '/#/nodes/' + pk + (extra || ''), { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    if (!/claim=/.test(extra || '')) await openClaimForm(page);
   }
+  // #1306: on a node with no owner the code form is folded behind
+  // "Claim this node"; tap (a phone's finger) or click it open.
+  async function openClaimForm(page, tap) {
+    const sel = SECTION + ' [data-testid="ac-claim-open"]';
+    await page.waitForSelector(sel);
+    await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+  }
+  // #1306: an owner height is in the station card's Antenna row, not on the
+  // "This site's height" line. ownerRow waits for that row.
+  const OWNER_ROW = SECTION + ' [data-testid="station-card-row"][data-row="antenna"]';
+  async function ownerRow(page) {
+    await page.waitForSelector(OWNER_ROW, { timeout: 10000 });
+    return page.textContent(OWNER_ROW + ' dd');
+  }
+  // ownerBadgeProbe: a detached probe of the path profile's owner height
+  // badge class (.tp-hbadge-owner), its border colour and the theme
+  // variables behind it. Since #1306 the node page draws no owner badge of
+  // its own (the owner height is in the station card), so this checks the
+  // CSS rule, not a rendered badge (review PR#1333 F5).
+  const ownerBadgeProbe = (page) => page.evaluate(() => {
+    const b = document.createElement('span');
+    b.className = 'tp-hbadge tp-hbadge-owner';
+    b.textContent = 'owner';
+    document.body.appendChild(b);
+    const badgeColor = getComputedStyle(b).borderTopColor;
+    b.remove();
+    const cs = getComputedStyle(document.documentElement);
+    return { badgeColor, ownerVar: cs.getPropertyValue('--owner-badge').trim(), successVar: cs.getPropertyValue('--success').trim() };
+  });
   async function currentLine(page) {
     await page.waitForSelector('[data-testid="ac-current"]:visible', { timeout: 10000 });
     return page.evaluate(() => {
@@ -203,13 +236,13 @@ function profileFor(q) {
 
   // ── 2. The current height on the node page ──────────────────────────────
   for (const theme of ['light', 'dark']) {
-    await step(theme + ': the owner height shows with the owner badge in --owner-badge (= --success)', async () => {
+    await step(theme + ': the owner height is in the station card (#1306), not on the line; the .tp-hbadge-owner rule (a probe) is --owner-badge (= --success)', async () => {
       const { ctx, page, errors } = await newCtx({ theme });
       await openNode(page, PK);
-      const c = await currentLine(page);
-      assert(/This site\u2019s height: 18\.5 m/.test(c.text) && /set by the node owner/.test(c.text), c.text);
-      assert(/role heights and Prefer owner heights in Customize/.test(c.viewer || ''), 'no viewer note: ' + c.viewer);
-      assert(c.source === 'owner' && c.badge === 'owner' && /tp-hbadge-owner/.test(c.badgeClass), JSON.stringify(c));
+      const row = await ownerRow(page);
+      assert(row === '18.5 m above ground', 'the card\u2019s Antenna row: ' + row);
+      assert(await page.locator('[data-testid="ac-current"]').isHidden(), 'the "This site\u2019s height" line shows an owner height');
+      const c = await ownerBadgeProbe(page);
       assert(c.ownerVar && c.badgeColor === await rgbOf(page, c.successVar), 'badge ' + c.badgeColor + ' vs --success ' + c.successVar);
       assert(errors.length === 0, errors.join('; '));
       await ctx.close();
@@ -240,10 +273,11 @@ function profileFor(q) {
     await ctx.close();
   });
 
-  await step('a customizer ownerBadge colour reaches the badge', async () => {
+  await step('a customizer ownerBadge colour reaches the .tp-hbadge-owner rule (a detached probe; no owner badge is drawn on the node page)', async () => {
     const { ctx, page } = await newCtx({ overrides: { theme: { ownerBadge: '#123456' } } });
     await openNode(page, PK);
-    const c = await currentLine(page);
+    await ownerRow(page);
+    const c = await ownerBadgeProbe(page);
     assert(c.badgeColor === 'rgb(18, 52, 86)', 'badge colour ' + c.badgeColor);
     await ctx.close();
   });
@@ -361,7 +395,7 @@ function profileFor(q) {
     await step(theme + ': the section is a labelled region, axe is clean, and the focus goes on after Get code and Start over', async () => {
       const { ctx, page } = await newCtx({ theme });
       await openNode(page, PK);
-      await currentLine(page);
+      await ownerRow(page);
       const region = await page.evaluate((s) => { const e = document.querySelector(s); const l = document.getElementById(e.getAttribute('aria-labelledby')); return [e.getAttribute('role'), l && l.textContent]; }, SECTION);
       assert(region[0] === 'region' && region[1] === 'Antenna height (owner)', JSON.stringify(region));
       let v = await axe(page, SECTION);
@@ -385,7 +419,7 @@ function profileFor(q) {
     await step(theme + ': the section is still a labelled region after a theme toggle re-renders it', async () => {
       const { ctx, page, errors } = await newCtx({ theme });
       await openNode(page, PK);
-      await currentLine(page);
+      await ownerRow(page);
       await page.evaluate((s) => { document.querySelector(s).__e2eOld = true; }, SECTION);
       const before = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
       await page.click('#darkModeToggle');
@@ -432,10 +466,10 @@ function profileFor(q) {
     await tapTarget('tr[data-key="' + pk + '"]', 30);
     await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-    const c = await currentLine(page);
-    assert(c.badge === 'owner', 'line ' + JSON.stringify(c));
-    const line = await page.locator('[data-testid="ac-current"]').boundingBox();
-    assert(line.x >= 0 && line.x + line.width <= 375 + 0.5, 'the current height line overflows: ' + JSON.stringify(line));
+    assert(await ownerRow(page) === '18.5 m above ground', 'no owner height in the card');
+    const line = await page.locator(OWNER_ROW + ' dd').boundingBox(); // the row itself is display: contents
+    assert(line.x >= 0 && line.x + line.width <= 375 + 0.5, 'the card\u2019s height row overflows: ' + JSON.stringify(line));
+    await openClaimForm(page, (sel) => tapTarget(sel));
     for (const sel of ['[data-testid="ac-mode-set"]', '[data-testid="ac-mode-clear"]']) {
       const b = await page.locator(sel).locator('xpath=..').boundingBox();
       assert(b && b.height >= 44, sel + ' row ' + JSON.stringify(b));

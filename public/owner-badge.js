@@ -22,11 +22,15 @@
 // server leaves both out without the consent.
 //
 // Every helper returns an HTML string; every server value in it goes through
-// esc() (the name, the date) or encodeURIComponent (the key). No DOM, no
-// network: tested in Node (test-1127-owner-badge.js).
+// esc() (the name, the date) or encodeURIComponent (the key). The one
+// exception is badgeEl (#1306 M1), the station card footer's badge: a DOM
+// builder (createElement + textContent, the icon by a constant sprite id),
+// so no HTML is made from it. No network: tested in Node
+// (test-1127-owner-badge.js, test-1306-station-card.js).
 
 (function (root) {
   var SPRITE = '/icons/phosphor-sprite.svg#';
+  var SVG_NS = 'http://www.w3.org/2000/svg';
   var VERIFIED = 'verified';
   var SELF = 'self_reported';
   var CLAIM_ROLES = { repeater: true, room: true };
@@ -77,12 +81,14 @@
     return '<span class="owner-note" data-testid="owner-note">' + esc(text) + '</span>';
   }
 
-  function icon(n) {
-    return tier(n) === VERIFIED ? 'ph-seal-check' : 'ph-user-check';
+  // iconId is the sprite id of the tier's icon, '' without a tier.
+  function iconId(n) {
+    var t = tier(n);
+    return t === VERIFIED ? 'ph-seal-check' : t === SELF ? 'ph-user-check' : '';
   }
 
   function svg(n) {
-    return '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="' + SPRITE + icon(n) + '"/></svg>';
+    return '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="' + SPRITE + iconId(n) + '"/></svg>';
   }
 
   function key(n) { return encodeURIComponent(String((n && n.public_key) || '')); }
@@ -128,6 +134,32 @@
       esc(label(n) + ': ' + tooltip(n)) + '" data-owner-tier="' + tier(n) + '" data-testid="owner-badge-compact"></span>';
   }
 
+  // badgeEl is the badge as an element, not a link (#1306 M1: the station
+  // card's footer is in the section the header badge links to), or null
+  // without a tier.
+  function badgeEl(n) {
+    var id = iconId(n);
+    if (!id) return null;
+    var doc = root.document;
+    var b = doc.createElement('span');
+    b.className = 'owner-badge owner-badge-static ' + cls(n);
+    b.title = tooltip(n);
+    b.setAttribute('data-owner-tier', tier(n));
+    b.setAttribute('data-testid', 'station-card-badge');
+    var s = doc.createElementNS(SVG_NS, 'svg');
+    s.setAttribute('class', 'ph-icon');
+    s.setAttribute('aria-hidden', 'true');
+    s.setAttribute('focusable', 'false');
+    var use = doc.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', SPRITE + id);
+    s.appendChild(use);
+    b.appendChild(s);
+    var t = doc.createElement('span');
+    t.textContent = label(n);
+    b.appendChild(t);
+    return b;
+  }
+
   // upgradeHint is the owner section's hint on a self-reported link.
   function upgradeHint(n) {
     if (tier(n) !== SELF) return '';
@@ -148,6 +180,8 @@
     ownerContact: ownerContact,
     claimLink: claimLink,
     compact: compact,
-    upgradeHint: upgradeHint
+    upgradeHint: upgradeHint,
+    iconId: iconId,
+    badgeEl: badgeEl
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -51,7 +51,7 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 
 ## 5. What a visitor sees
 
-- [ ] In a private window, signed out, on a phone at 375×560: the node page shows the Station block with every approved value and the photo, and no **You own this node** form and no **Change log**.
+- [ ] In a private window, signed out, on a phone at 375×560: the node page shows the station card with every approved value and the photo, "Is this your node? Sign in to manage it", and no code form, no **You own this node** form and no **Change log**.
 - [ ] The same on a computer, in light and dark theme.
 - [ ] **Predicted reach** for the node starts from your values, marked **(owner)**. A yagi with a direction is drawn as a beam. **Use the owner's values for this node** turns it off.
 - [ ] The terrain profile from your node shows the path loss and margins with your antenna height.

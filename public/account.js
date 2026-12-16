@@ -1348,6 +1348,9 @@
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,
+    // signedIn: boot found a signed-in account (#1306: the node page's
+    // "Sign in to manage it" or "Link it in your account").
+    signedIn: function () { return !!state.account; },
     mountEntry: mountEntry,
     utf8Bytes: utf8Bytes,
     utf8Prefix: utf8Prefix,

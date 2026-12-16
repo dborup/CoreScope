@@ -15,9 +15,12 @@
  *                       (never analytics/areas, even with a tour): 2 reads
  *                       per 60 s, none while hidden; the area part, the
  *                       busiest record and the quiet line (textContent)
+ *   setLoading()        #1327 review F4: the member-loading pill, a
+ *                       role="status" row of the tiles group (textContent)
  *   live.js             the 2 s tick hands the kiosk the area count and
  *                       its last time (the header pill stays whole-mesh);
- *                       the Moments gate of an area kiosk
+ *                       the Moments gate of an area kiosk; the member-
+ *                       loading state reaches the kiosk (#1327 review F4)
  */
 'use strict';
 const fs = require('fs');
@@ -465,6 +468,39 @@ test('a fresh mount of another link carries nothing: the line waits QUIET_MS', a
   other.c.destroy();
 });
 
+section('=== #1327 review F4: the kiosk\'s member-loading pill ===');
+
+test('setLoading(): a role="status" pill in the tiles group, hidden at first; the text by textContent, written once', async () => {
+  const h = harness('kiosk=1&tour=&kommune=0751');
+  await flush();
+  const pill = h.root.find('live-kiosk-loading')[0];
+  assert.ok(pill, 'no loading pill');
+  assert.strictEqual(pill.getAttribute('role'), 'status');
+  assert.ok(h.root.find('live-kiosk-tiles')[0].contains(pill), 'the pill is not in the tiles group');
+  assert.strictEqual(pill.hidden, true);
+  const html = htmlWrites;
+  h.c.setLoading('Loading <b>');
+  h.c.setLoading('Loading <b>');
+  assert.strictEqual(pill.hidden, false);
+  assert.strictEqual(pill.textContent, 'Loading <b>');
+  assert.strictEqual(pill.children[0].textWrites, 1, 'the same text written twice');
+  assert.strictEqual(htmlWrites, html, 'innerHTML');
+  h.c.setLoading('');
+  assert.strictEqual(pill.hidden, true);
+  h.c.destroy();
+  assert.ok(!h.root.contains(pill), 'the pill is still on the page');
+  h.c.setLoading('late'); // after destroy: no throw, nothing shown
+  assert.strictEqual(pill.hidden, true);
+});
+
+test('setLoading(): a kiosk without an area has the pill too (a saved Area filter loads members)', async () => {
+  const h = harness('kiosk=1&tour=AARHUS&every=60', { area: false });
+  await flush();
+  h.c.setLoading('Loading');
+  assert.strictEqual(h.root.find('live-kiosk-loading')[0].hidden, false);
+  h.c.destroy();
+});
+
 section('=== #1040 M2 live.js ===');
 
 const LIVE = read('public/live.js');
@@ -614,6 +650,34 @@ test('Moments reseed: not a kiosk, or no Moments, asks for nothing', async () =>
   assert.strictEqual(off.reseeds(), 0);
   const none = memberSync({ moments: null });
   none.sync(); await none.load(); // no throw
+});
+
+// #1327 review F4: the header chip is display:none in kiosk, so live.js
+// hands the kiosk the short loading text (not the long notice) and '' when done.
+function memberLoading(withKiosk) {
+  const calls = [];
+  const chip = { textContent: '', hidden: true };
+  const ctx = {
+    document: { getElementById: (id) => (id === 'liveMemberLoading' ? chip : null), querySelector: () => null },
+    kiosk: withKiosk ? { setLoading: (t) => calls.push(t) } : null,
+  };
+  vm.createContext(ctx);
+  const consts = LIVE.match(/\n  const FEED_EMPTY_TEXT = .*\n  const FEED_LOADING_TEXT = .*\n  let memberLoadingText = '';\n/);
+  assert.ok(consts, 'live.js: the feed texts moved');
+  vm.runInContext(consts[0].replace(/\bconst |\blet /g, 'var ') + liveFn('renderMemberLoading').replace(/^\s*function/, 'var renderMemberLoading = function') +
+    liveFn('feedEmptyText').replace(/^\s*function/, 'var feedEmptyText = function') +
+    liveFn('syncKioskLoading').replace(/^\s*function/, 'var syncKioskLoading = function'), ctx);
+  return { ctx, chip, calls };
+}
+
+test('renderMemberLoading hands the kiosk the short loading text, then \'\' (#1327 review F4)', () => {
+  const m = memberLoading(true);
+  m.ctx.renderMemberLoading('Packets are shown when the ADVERT sender is in Aarhus.');
+  assert.strictEqual(m.chip.hidden, false, 'the header chip (normal Live) is still written');
+  m.ctx.renderMemberLoading('');
+  assert.deepStrictEqual(m.calls, [m.ctx.FEED_LOADING_TEXT, '']);
+  assert.match(m.calls[0], /^Loading the area.s member nodes/);
+  memberLoading(false).ctx.renderMemberLoading('x'); // no kiosk: no throw
 });
 
 (async () => {

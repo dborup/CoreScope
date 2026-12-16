@@ -112,14 +112,14 @@ func dagiSlotGeometry(li *dagiLayerIndex, key string) dagiSlotGeom {
 	g := dagiSlotGeom{minX: math.Inf(1), minY: math.Inf(1), maxX: math.Inf(-1), maxY: math.Inf(-1)}
 	for _, fi := range li.members(key) {
 		f := &li.features[fi]
-		g.minX, g.minY = math.Min(g.minX, f.minX), math.Min(g.minY, f.minY)
-		g.maxX, g.maxY = math.Max(g.maxX, f.maxX), math.Max(g.maxY, f.maxY)
-		for lo := 0; lo < len(f.segs); lo += dagiGeomChunkSegs {
+		g.minX, g.minY = math.Min(g.minX, f.MinX), math.Min(g.minY, f.MinY)
+		g.maxX, g.maxY = math.Max(g.maxX, f.MaxX), math.Max(g.maxY, f.MaxY)
+		for lo := 0; lo < len(f.Segs); lo += dagiGeomChunkSegs {
 			ch := dagiGeomChunk{minX: math.Inf(1), minY: math.Inf(1), maxX: math.Inf(-1), maxY: math.Inf(-1),
-				segs: f.segs[lo:min(lo+dagiGeomChunkSegs, len(f.segs))]}
+				segs: f.Segs[lo:min(lo+dagiGeomChunkSegs, len(f.Segs))]}
 			for _, s := range ch.segs {
-				ch.minX, ch.maxX = math.Min(ch.minX, math.Min(s.x0, s.x1)), math.Max(ch.maxX, math.Max(s.x0, s.x1))
-				ch.minY, ch.maxY = math.Min(ch.minY, math.Min(s.y0, s.y1)), math.Max(ch.maxY, math.Max(s.y0, s.y1))
+				ch.minX, ch.maxX = math.Min(ch.minX, math.Min(s.X0, s.X1)), math.Max(ch.maxX, math.Max(s.X0, s.X1))
+				ch.minY, ch.maxY = math.Min(ch.minY, math.Min(s.Y0, s.Y1)), math.Max(ch.maxY, math.Max(s.Y0, s.Y1))
 			}
 			g.chunks = append(g.chunks, ch)
 		}
@@ -205,8 +205,8 @@ func (c *dagiGapCandidate) border(g *dagiSlotGeom, best float64) (float64, float
 func (c *dagiGapCandidate) nearestOn(segs []dagiSeg, best, px, py *float64, found *bool) {
 	for _, s := range segs {
 		// In km around c: a = s0 - c, d = s1 - s0.
-		ax, ay := (s.x0-c.x)*c.kx, (s.y0-c.y)*c.ky
-		dx, dy := (s.x1-s.x0)*c.kx, (s.y1-s.y0)*c.ky
+		ax, ay := (s.X0-c.x)*c.kx, (s.Y0-c.y)*c.ky
+		dx, dy := (s.X1-s.X0)*c.kx, (s.Y1-s.Y0)*c.ky
 		t := 0.0
 		if l2 := dx*dx + dy*dy; l2 > 0 {
 			t = math.Max(0, math.Min(1, -(ax*dx+ay*dy)/l2))
@@ -214,7 +214,7 @@ func (c *dagiGapCandidate) nearestOn(segs []dagiSeg, best, px, py *float64, foun
 		ex, ey := ax+t*dx, ay+t*dy
 		if d2 := ex*ex + ey*ey; d2 < *best {
 			*best, *found = d2, true
-			*px, *py = s.x0+t*(s.x1-s.x0), s.y0+t*(s.y1-s.y0)
+			*px, *py = s.X0+t*(s.X1-s.X0), s.Y0+t*(s.Y1-s.Y0)
 		}
 	}
 }
@@ -663,12 +663,12 @@ func dagiSlotPopulations(idx *dagiIndex, t *dagiAreaSlots, p *dagiPopulation) []
 // across its height. Once per kommune per process (the slot table).
 func (f *dagiFeature) insidePoint() (x, y float64, ok bool) {
 	for _, frac := range []float64{0.5013, 0.3011, 0.7019, 0.1009, 0.9007} {
-		y = f.minY + (f.maxY-f.minY)*frac
+		y = f.MinY + (f.MaxY-f.MinY)*frac
 		var xs []float64
-		for i := range f.segs {
-			s := &f.segs[i]
-			if (s.y0 > y) != (s.y1 > y) {
-				xs = append(xs, s.x0+(y-s.y0)*(s.x1-s.x0)/(s.y1-s.y0))
+		for i := range f.Segs {
+			s := &f.Segs[i]
+			if (s.Y0 > y) != (s.Y1 > y) {
+				xs = append(xs, s.X0+(y-s.Y0)*(s.X1-s.X0)/(s.Y1-s.Y0))
 			}
 		}
 		sort.Float64s(xs)
@@ -678,7 +678,7 @@ func (f *dagiFeature) insidePoint() (x, y float64, ok bool) {
 				best, x = w, (xs[i]+xs[i+1])/2
 			}
 		}
-		if best > 0 && f.contains(x, y) {
+		if best > 0 && f.Contains(x, y) {
 			return x, y, true
 		}
 	}

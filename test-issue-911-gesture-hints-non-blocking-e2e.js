@@ -338,7 +338,12 @@ async function middleOf(page, sel) {
       const shown = await hintsShown(page);
       assert(JSON.stringify(shown) === '["edge-drawer"]', 'want only the edge-swipe hint on the node page, shown: ' + shown.join(','));
       await assertNothingSwallowed(page, 'claim section');
-      let p = await middleOf(page, '[data-testid="ac-height"]');
+      // #1306: the code form is folded behind "Claim this node".
+      let p = await middleOf(page, '[data-testid="ac-claim-open"]');
+      await tap(page, p.x, p.y);
+      await page.waitForSelector('[data-testid="ac-height"]:visible', { timeout: 5000 })
+        .catch(() => { throw new Error('the tap on Claim this node did not open the form'); });
+      p = await middleOf(page, '[data-testid="ac-height"]');
       await tap(page, p.x, p.y);
       await page.keyboard.type('18.5');
       assert((await page.inputValue('[data-testid="ac-height"]')) === '18.5', 'the first tap did not focus the height field');
