@@ -761,6 +761,8 @@
       trends: MyMeshTrends, parts: MyMeshOverview.parts,
       // #1303 M4: "Who hears me" and the card's shortcut chips (#920).
       reach: MyMeshReach, geo: GeoDistance,
+      // #1303 M5: the completeness meter on owned cards (shared with #1306 M3).
+      completeness: window.StationCompleteness || null,
       tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
         ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,
