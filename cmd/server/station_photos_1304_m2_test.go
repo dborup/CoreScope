@@ -739,7 +739,8 @@ func TestStationPhotos1304M2_PublicShapeUnchanged(t *testing.T) {
 // one indexed lookup. The admin list at its cap (1000 photos, here 200
 // nodes × 3 approved + 2 pending) stays well under the bound; the median
 // of 5 runs is logged for the PR, and the same test body times the list
-// before #1304 M2 for comparison.
+// before #1304 M2 for comparison. Budget 500 ms (about 110 ms measured),
+// 10 s under -race (about 4.6 s measured).
 func TestAdminPhotos1304M2_ListPerf(t *testing.T) {
 	e, _ := ownerPhotoEnv(t, nil)
 	db := e.srv.db.conn
@@ -783,7 +784,11 @@ func TestAdminPhotos1304M2_ListPerf(t *testing.T) {
 	}
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	t.Logf("admin photo list, 1000 photos / 200 nodes: median %v (min %v, max %v)", times[2], times[0], times[4])
-	if times[2] > 500*time.Millisecond {
-		t.Fatalf("admin photo list took %v (median), want < 500ms", times[2])
+	budget := 500 * time.Millisecond
+	if raceBuild {
+		budget = 10 * time.Second
+	}
+	if times[2] > budget {
+		t.Fatalf("admin photo list took %v (median), want < %v", times[2], budget)
 	}
 }
