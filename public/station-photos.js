@@ -289,16 +289,23 @@
     return next();
   }
 
+  // UPLOAD_TIMEOUT_MS ends one photo's request on a stalled connection
+  // (#1304 M3 review F7): the downscaled JPEG is at most a few hundred KB,
+  // so two minutes is ample even on a slow mobile link.
+  var UPLOAD_TIMEOUT_MS = 120000;
+
   // sendPhoto POSTs blob as a JPEG to /api + path with an XMLHttpRequest,
   // whose upload progress fetch does not give: onProgress(percent or
   // null). Resolves the JSON answer; rejects with an Error carrying the
-  // server's message, the status (0: no answer) and retryAfterMs. track(x)
-  // gets the request, so the uploader can abort it when it goes.
+  // server's message, the status (0: no answer, also after
+  // UPLOAD_TIMEOUT_MS) and retryAfterMs. track(x) gets the request, so the
+  // uploader can abort it when it goes.
   function sendPhoto(path, blob, onProgress, track) {
     return new Promise(function (resolve, reject) {
       var x = new root.XMLHttpRequest();
       if (track) track(x);
       x.open('POST', '/api' + path);
+      x.timeout = UPLOAD_TIMEOUT_MS;
       x.setRequestHeader('Content-Type', OUTPUT_TYPE);
       x.setRequestHeader('Accept', 'application/json');
       // Before send(): a listener added later may miss the events (MDN).
@@ -312,7 +319,7 @@
         err.retryAfterMs = retryAfterMs(x.getResponseHeader('Retry-After'), Date.now());
         reject(err);
       };
-      x.onerror = x.onabort = function () {
+      x.onerror = x.onabort = x.ontimeout = function () {
         var err = new Error('The upload did not reach the site. Check the connection and try again.');
         err.status = 0;
         err.retryAfterMs = null;
@@ -475,7 +482,8 @@
   // opts.request is the page's API call (admin-key.js request),
   // opts.createStatusPoller the claim page's poller. #1304 M3: several
   // photos at once; opts.caps (photoCaps) and opts.pendingNow() (the
-  // node's photos waiting for review, when the page knows them) bound the
+  // node's photos waiting for review: a number, a promise of one while the
+  // page reads them, or null when the page does not know) bound the
   // queue; opts.onStored() runs when the site has stored one.
   var uploaderSeq = 0;
   function mountUploader(host, opts) {
@@ -653,12 +661,36 @@
     }
 
     choose.addEventListener('click', function () { input.click(); });
+    var choice = 0; // the newest choice of files; an older one is dropped
     input.addEventListener('change', function () {
       var files = input.files ? Array.prototype.slice.call(input.files) : [];
       input.value = '';
       if (!files.length || running) return;
+      var mine = ++choice;
+      // #1304 M3 review F5: the page's count may still be on its way (the
+      // strip's first read); the files are queued once it is known.
+      var known = opts.pendingNow ? opts.pendingNow() : null;
+      if (known && typeof known.then === 'function') {
+        choose.disabled = true;
+        setStatus(status, { text: 'Checking how many photos already wait for review…', kind: 'info' });
+      }
+      Promise.resolve(known).then(function (n) {
+        if (mine !== choice || !isAlive() || running) return;
+        choose.disabled = false;
+        queueFiles(files, waitingNow(n));
+      });
+    });
+    // waitingNow is the node's photos waiting for review, for the cap: the
+    // page's count n (the photos the site has stored) plus this uploader's
+    // photos sent but not stored yet; without a count, what this uploader
+    // sent.
+    function waitingNow(n) {
+      if (typeof n !== 'number' || !isFinite(n) || n < 0) return sent;
+      return n + items.filter(function (it) { return it.state === 'queued'; }).length;
+    }
+    function queueFiles(files, waiting) {
       dropItems();
-      var left = caps.maxPendingPerNode - (opts.pendingNow ? opts.pendingNow() : sent);
+      var left = caps.maxPendingPerNode - waiting;
       var plan = queuePlan(files, left);
       var why = capText(plan.take.length, plan.leftOut, caps.maxPendingPerNode);
       capLine.textContent = why;
@@ -668,7 +700,7 @@
       if (!plan.take.length) { setStatus(status, { text: why, kind: 'error' }); return; }
       // One photo is prepared at a time too: a 16 MP decode each.
       plan.take.reduce(function (p, it, k) { return p.then(function () { return isAlive() ? prepare(items[k]) : null; }); }, Promise.resolve());
-    });
+    }
     send.addEventListener('click', function () {
       var batch = sendable();
       if (!batch.length || running) return;
@@ -1079,6 +1111,7 @@
 
   root.MCStationPhotos = {
     MAX_EDGE: MAX_EDGE,
+    UPLOAD_TIMEOUT_MS: UPLOAD_TIMEOUT_MS,
     OUTPUT_TYPE: OUTPUT_TYPE,
     JPEG_QUALITY: JPEG_QUALITY,
     ACCEPT: ACCEPT,

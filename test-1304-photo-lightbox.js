@@ -182,6 +182,35 @@ test('leaving the node page closes the lightbox', () => {
   assert.strictEqual(byTest(e.doc, 'photo-lightbox'), undefined);
 });
 
+// #1304 M3 review F3 (and F4, mutant MC): the lightbox listens for
+// hashchange on window only while it is open. Three open/close cycles, by
+// Close, by Esc (the dialog's close) and by leaving the page, leave no
+// listener behind; an open over an open lightbox closes the first, so one
+// listener and one dialog remain.
+test('no hashchange listener outlives the lightbox, across opens; a second open closes the first', () => {
+  const e = env();
+  assert.strictEqual(e.winEvents.count('hashchange'), 0);
+  for (let k = 0; k < 3; k++) {
+    e.loc.hash = '#/nodes/' + PK + '?section=node-antenna';
+    e.LB.open({ pubkey: PK, photos, index: k, opener: null, fullUrl: full });
+    assert.strictEqual(e.winEvents.count('hashchange'), 1, 'open ' + k);
+    if (k === 0) byTest(e.doc, 'photo-lightbox-close').click();
+    else if (k === 1) byTest(e.doc, 'photo-lightbox').close();
+    else { e.loc.hash = '#/map'; e.winEvents.fire('hashchange'); }
+    assert.strictEqual(e.LB.isOpen(), false, 'closed ' + k);
+    assert.strictEqual(e.winEvents.count('hashchange'), 0, 'listeners after close ' + k);
+  }
+  e.loc.hash = '#/nodes/' + PK;
+  const first = e.LB.open({ pubkey: PK, photos, index: 0, opener: null, fullUrl: full });
+  const second = e.LB.open({ pubkey: PK, photos, index: 1, opener: null, fullUrl: full });
+  assert.strictEqual(first.isOpen(), false, 'the first lightbox is closed');
+  assert.strictEqual(second.isOpen(), true);
+  assert.strictEqual(e.winEvents.count('hashchange'), 1, 'one listener for the open lightbox');
+  assert.strictEqual(e.doc.body.all().filter((x) => x.getAttribute && x.getAttribute('data-testid') === 'photo-lightbox').length, 1);
+  second.close();
+  assert.strictEqual(e.winEvents.count('hashchange'), 0);
+});
+
 // ── station-photos.js: the gallery's thumbnails open the lightbox ────────
 function galleryEnv() {
   const doc = makeDoc();

@@ -258,6 +258,77 @@ test('reloads asked while the list is read (uploads stored) make one more read, 
   assert.strictEqual(strip.pendingCount(), 0);
 });
 
+// #1304 M3 review F5: before the strip's first GET …/photos answers, its
+// count is not 0 but a promise of the count; after a failed read, null.
+function deferredServer(list) {
+  const srv = fakeServer(list);
+  const gets = [];
+  const plain = srv.request;
+  srv.request = (method, p, o) => {
+    if (method !== 'GET') return plain(method, p, o);
+    srv.log.push('GET ' + p);
+    return new Promise((resolve, reject) => gets.push({ resolve: () => resolve(JSON.parse(JSON.stringify(list))), reject }));
+  };
+  srv.gets = gets;
+  return srv;
+}
+
+test('pendingCount: a promise until the first read answers, then the number; null after a failed read', async () => {
+  let srv = deferredServer(photos([ap(A), pe(B), pe(C), pe(D), pe(E)]));
+  let { strip } = mount(srv);
+  const early = strip.pendingCount();
+  assert.ok(early && typeof early.then === 'function', 'not a stale 0 before the list is read: ' + early);
+  let got;
+  early.then((n) => { got = n; });
+  await flush();
+  assert.strictEqual(got, undefined, 'still waiting for the read');
+  srv.gets[0].resolve();
+  await flush(); await flush();
+  assert.strictEqual(got, 4);
+  assert.strictEqual(strip.pendingCount(), 4);
+  // A reload (an upload was stored): a promise again until it answers.
+  strip.reload();
+  const again = strip.pendingCount();
+  assert.ok(again && typeof again.then === 'function');
+  srv.gets[1].resolve();
+  assert.strictEqual(await again, 4);
+
+  srv = deferredServer(photos([]));
+  ({ strip } = mount(srv));
+  const failing = strip.pendingCount();
+  srv.gets[0].reject(Object.assign(new Error('boom'), { status: 500 }));
+  assert.strictEqual(await failing, null, 'unknown, not 0');
+  assert.strictEqual(strip.pendingCount(), null);
+});
+
+test('the uploader waits for the strip’s first read before it applies the cap', async () => {
+  const doc = makeDoc();
+  const po = loadPublic('station-photo-owner.js', { document: doc, setTimeout, clearTimeout }).MCPhotoOwner;
+  const sp = loadPublic('station-photos.js', { document: doc, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } }).MCStationPhotos;
+  const srv = deferredServer(photos([pe(A), pe(B), pe(C), pe(D)])); // 4 of 5 wait
+  const host = doc.createElement('div');
+  host.isConnected = true;
+  const strip = po.mount(host, { pubkey: PK, request: srv.request, createStatusPoller: srv.createStatusPoller });
+  const upHost = doc.createElement('div');
+  const up = sp.mountUploader(upHost, { owner: true, uploadPath: '/account/nodes/' + PK + '/photo', request: srv.request,
+    createStatusPoller: srv.createStatusPoller, caps: sp.photoCaps({ maxPendingPerNode: 5 }), pendingNow: strip.pendingCount });
+  up.el.isConnected = true;
+  const input = byTest(upHost, 'ac-photo-file')[0];
+  // Three photos chosen at once, before the strip's list has come back.
+  input.files = [1, 2, 3].map((i) => ({ name: 'p' + i + '.gif', type: 'image/gif', size: 10 }));
+  input.fire('change');
+  await flush();
+  assert.strictEqual(byTest(upHost, 'ac-photo-item').length, 0, 'nothing queued against an unknown count');
+  assert.ok(/Checking how many photos/.test(byTest(upHost, 'ac-photo-status')[0].textContent));
+  assert.strictEqual(byTest(upHost, 'ac-photo-choose')[0].disabled, true);
+  srv.gets[0].resolve();
+  await flush(); await flush();
+  assert.strictEqual(byTest(upHost, 'ac-photo-item').length, 1, 'the one free place');
+  assert.ok(/2 photos were left out/.test(byTest(upHost, 'ac-photo-cap')[0].textContent), byTest(upHost, 'ac-photo-cap')[0].textContent);
+  assert.strictEqual(byTest(upHost, 'ac-photo-choose')[0].disabled, false);
+  up.destroy();
+});
+
 test('nothing is drawn for a node with no photo, and a destroyed strip sends nothing', async () => {
   const srv = fakeServer(photos([]));
   const { host, strip } = mount(srv);

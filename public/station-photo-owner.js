@@ -167,7 +167,8 @@
 
   // mount draws the strip of node deps.pubkey into host and reads the list.
   // deps = { pubkey, request (admin-key.js request), createStatusPoller,
-  // onChange(model) }. Returns { el, reload, pendingCount, destroy }.
+  // onChange(model) }. Returns { el, reload, pendingCount (a number, a
+  // promise of one while the list is read, or null), destroy }.
   function mount(host, deps) {
     var pk = String(deps.pubkey || '').toLowerCase();
     var base = '/account/nodes/' + encodeURIComponent(pk) + '/photos';
@@ -197,6 +198,8 @@
     var poller = null;
     var reading = false;
     var again = false; // a reload asked while the list is read
+    var known = false; // the list has been read (#1304 M3 review F5)
+    var waiters = [];  // pendingCount() promises waiting for a read
     function isAlive() { return alive && host.isConnected !== false; }
     function go(ev) { state = stripState(state, ev); }
 
@@ -214,6 +217,7 @@
       deps.request('GET', base).then(function (r) {
         if (!isAlive()) return;
         model = ownerModel(r);
+        known = true;
         go({ type: 'loaded' });
         draw();
         if (deps.onChange) deps.onChange(model);
@@ -224,7 +228,25 @@
       }).then(function () {
         reading = false;
         if (again && isAlive()) { again = false; load(); }
+        if (!reading) settleWaiters();
       });
+    }
+    // settleWaiters answers the pendingCount() promises once no read is
+    // out: the count, or null while the list could not be read.
+    function settleWaiters() {
+      var w = waiters;
+      waiters = [];
+      var n = known && isAlive() ? model.pending.length : null;
+      w.forEach(function (f) { f(n); });
+    }
+    // pendingCount is the node's photos waiting for review, for the
+    // uploader's cap: the number once the list is read and no read is out;
+    // while a read is out (the first one, or one after an upload was
+    // stored), a promise of the count it brings; null when the list could
+    // not be read.
+    function pendingCount() {
+      if (reading) return new Promise(function (resolve) { waiters.push(resolve); });
+      return known ? model.pending.length : null;
     }
 
     // send is one write: method and path under base, and the JSON body.
@@ -354,8 +376,8 @@
     return {
       el: box,
       reload: load,
-      pendingCount: function () { return model.pending.length; },
-      destroy: function () { alive = false; if (poller) poller.cancel(); }
+      pendingCount: pendingCount,
+      destroy: function () { alive = false; if (poller) poller.cancel(); settleWaiters(); }
     };
   }
 

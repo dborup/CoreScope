@@ -180,6 +180,7 @@ function fakeXhr(answer) {
         this.upload.onprogress({ lengthComputable: false, loaded: 5, total: 0 });
       }
       if (answer.network) { this.onerror(); return; }
+      if (answer.stall) { this.stalled = true; return; } // no answer: only the timeout ends it
       this.status = answer.status;
       this.responseText = answer.body == null ? '' : JSON.stringify(answer.body);
       this.onload();
@@ -220,6 +221,37 @@ test('sendPhoto rejects with the server error, its status and Retry-After', asyn
   sp = load({ XMLHttpRequest: f.X });
   err = await sp.sendPhoto('/x', {}, null).then(() => null, (e) => e);
   assert.strictEqual(err.status, 0);
+});
+
+// #1304 M3 review F7: a stalled connection ends after the request's
+// timeout, as "no answer" (status 0), which the queue already handles.
+test('sendPhoto sets a timeout before send(); a stalled upload rejects as status 0 when it fires', async () => {
+  const f = fakeXhr({ stall: true });
+  const sp = load({ XMLHttpRequest: f.X });
+  let settled = null;
+  const p = sp.sendPhoto('/x', { size: 1 }, null).then((v) => { settled = { v }; }, (e) => { settled = { e }; });
+  await flush(); await flush();
+  const x = f.made[0];
+  assert.ok(x.stalled, 'the fake answered nothing');
+  assert.strictEqual(settled, null, 'still waiting before the timeout');
+  assert.strictEqual(x.timeout, sp.UPLOAD_TIMEOUT_MS);
+  assert.ok(sp.UPLOAD_TIMEOUT_MS >= 30000 && sp.UPLOAD_TIMEOUT_MS <= 300000, 'timeout ' + sp.UPLOAD_TIMEOUT_MS);
+  assert.strictEqual(typeof x.ontimeout, 'function', 'a timeout handler');
+  x.ontimeout();
+  await p;
+  assert.ok(settled && settled.e, 'rejected');
+  assert.strictEqual(settled.e.status, 0);
+  assert.strictEqual(settled.e.retryAfterMs, null);
+  assert.ok(/did not reach the site/.test(sp.uploadErrorText(settled.e, true)), sp.uploadErrorText(settled.e, true));
+});
+
+test('runQueue ends on a timed-out photo (status 0): the rest are skipped, the queue resolves', async () => {
+  const done = [], failed = [], skipped = [];
+  await SP.runQueue(['a', 'b', 'c'], (it) => it === 'a' ? Promise.resolve({ photoId: '0123456789abcdef' })
+    : Promise.reject(Object.assign(new Error('x'), { status: 0, retryAfterMs: null })), () => Promise.resolve(), {
+    start() {}, done: (it) => done.push(it), pause() {}, fail: (it, e) => failed.push(it + ':' + e.status), skip: (it) => skipped.push(it),
+  }, () => true);
+  eq([done, failed, skipped], [['a'], ['b:0'], ['c']]);
 });
 
 // ── The owner's "Make primary when approved" ─────────────────────────────
