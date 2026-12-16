@@ -621,6 +621,8 @@ function runSubpathDetail(opts) {
     extractFn(NODES, '_applyTilesToNodeMap') +
     '\nwindow._applyTilesToNodeMap = _applyTilesToNodeMap;',
     ctx, { filename: NODES });
+  // #1303 M4: the hop distances come from the shared geo-distance.js.
+  vm.runInContext(fs.readFileSync(path.join('public', 'geo-distance.js'), 'utf8'), ctx, { filename: 'geo-distance.js' });
   for (const k of Object.keys(ctx.window)) if (!(k in ctx)) ctx[k] = ctx.window[k];
   // Stubs for the view helpers renderSubpathDetail() reaches for.
   ctx.esc = (s) => String(s == null ? '' : s);

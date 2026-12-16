@@ -1,8 +1,13 @@
-/* === CoreScope — my-mesh-overview.js (#1303 M2) ===
+/* === CoreScope — my-mesh-overview.js (#1303 M2, M3, M4) ===
  *
- * The My Mesh overview: the summary strip, the attention list (owned items
- * first, watched ones in a collapsed group) and the compact cards, drawn
- * from ONE POST /api/my-mesh/summary answer.
+ * The My Mesh overview: the summary strip and the compact cards, drawn
+ * from ONE POST /api/my-mesh/summary answer. M3 adds the "Overview | List"
+ * toggle above the strip: on a wide screen view=list swaps the cards for
+ * the List view (my-mesh-list.js), drawn from the same model; a List row
+ * expands to this file's own keyed card. The attention rules
+ * (my-mesh-attention.js) show only in the List: its status marker and its
+ * attention sort. The overview's own attention list is gone (owner
+ * decision, 2026-12-16).
  *
  *   - Everything is built with createElement / textContent (or a non-URL
  *     setAttribute). The only HTML strings are the shared, pre-escaped
@@ -14,14 +19,17 @@
  *     Nothing rebuilds the whole grid. "Did not change" is cardSig: what
  *     the card SHOWS, not the raw summary entry, whose window bounds the
  *     server rebuilds from its clock on every answer (review F1).
- *   - The attention items are keyed the same way (key + rule), so an item
- *     keeps its element, and its focus, across renders (review N2).
  *   - Paging is DOM only: the data for every node is already in, so "Show
- *     more" draws the next MyMeshViewState.PAGE cards, and "Show all" the
- *     rest of a long attention group, and neither asks anything.
+ *     more" draws the next MyMeshViewState.PAGE cards and asks nothing.
  *   - One key the server would refuse (not 64 hex, or past
  *     accounts.maxMyNodes) is left out of the request and drawn as its own
  *     failed card (requestKeys), so it cannot fail every card (review F2).
+ *
+ * M4 adds "Who hears me" to each card: a collapsed disclosure with the top
+ * direct observers (SNR and distance, my-mesh-reach.js) and the node's
+ * shortcuts (Copy short URL, and the Terrain profile / Predicted reach
+ * chips of roles.js nodeToolActions, #920). It asks nothing: the rows come
+ * from the summary and the /observers index, and each chip is a link.
  *
  * The rules (status, attention, order) live in my-mesh-activity.js and
  * my-mesh-attention.js; this file only draws what they return.
@@ -31,8 +39,6 @@
 (function (root) {
   var SPRITE = '/icons/phosphor-sprite.svg#';
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  var SEVERITY_LABEL = { high: 'High', medium: 'Medium', low: 'Low' };
-  var SEVERITY_ICON = { high: 'ph-x-circle', medium: 'ph-warning', low: 'ph-info' };
   var KEY_RE = /^[0-9a-f]{64}$/;
 
   function el(doc, tag, cls, text) {
@@ -105,6 +111,8 @@
     st.appendChild(statusEl);
     h.appendChild(st);
     h.appendChild(el(doc, 'div', 'mnc-name', name));
+    // #1303 M5: an owned card says so, with its tier.
+    if (c.section === 'owned') h.appendChild(ownerBadge(doc, c.tier, true));
     if (c.observer) {
       var summary = c.deps.observers.roleSummary(c.found ? c.role : null);
       var badge = el(doc, 'span', 'mnc-badge-observer', c.deps.observers.PRIMARY_BADGE);
@@ -112,13 +120,18 @@
       badge.setAttribute('aria-label', summary);
       h.appendChild(badge);
     }
-    if (c.found) h.appendChild(el(doc, 'div', 'mnc-role', c.role || '?'));
+    // The role and the remove button wrap as one, to the right, so a narrow
+    // card never leaves the (hover-only) remove button alone on a line
+    // (review PR#1347 N1).
+    var end = el(doc, 'div', 'mnc-header-end');
+    if (c.found) end.appendChild(el(doc, 'div', 'mnc-role', c.role || '?'));
     var rm = el(doc, 'button', 'mnc-remove');
     rm.setAttribute('data-key', c.key);
     rm.title = c.found ? 'Remove from My Mesh' : 'Remove';
     rm.setAttribute('aria-label', 'Remove ' + name + ' from My Mesh');
     rm.appendChild(icon(doc, 'ph-x'));
-    h.appendChild(rm);
+    end.appendChild(rm);
+    h.appendChild(end);
     return h;
   }
 
@@ -304,32 +317,72 @@
     return box;
   }
 
+  // #1303 M3: the shared SVG sparkline (my-mesh-trends.js), the one the
+  // List rows draw too. #304: MyMeshActivity.buckets is the shape check of
+  // the 24h count as well, so the two cannot disagree.
   function sparkline(doc, c) {
-    var A = c.deps.activity, act = c.s.activity24h;
+    var g = c.deps.trends.hours(c.s.activity24h, c.deps.activity.buckets);
     var box = el(doc, 'div', 'mnc-spark');
     box.appendChild(el(doc, 'div', 'home-spark-label', 'Node-associated transmissions · last 24h'));
-    // #304: the same shape check as the 24h count, so they cannot disagree.
-    var buckets = A.buckets(act);
-    if (!buckets || act.complete !== true) {
+    if (!g.available) {
       box.appendChild(el(doc, 'div', 'home-spark-unavailable', 'Activity unavailable: 24h history incomplete'));
       return box;
     }
-    var max = 1;
-    buckets.forEach(function (b) { if (b.count > max) max = b.count; });
-    var bars = el(doc, 'div', 'home-spark-bars');
-    buckets.forEach(function (b) {
-      var bar = el(doc, 'div', 'home-spark-bar');
-      var range = new Date(b.start).toLocaleString() + ' to ' + new Date(b.end).toLocaleString();
-      var text = range + ': ' + b.count + ' node-associated transmissions';
-      bar.setAttribute('role', 'img');
-      bar.setAttribute('aria-label', text);
-      bar.title = text;
-      bar.style.height = Math.max(2, Math.round((b.count / max) * 24)) + 'px';
-      bar.style.opacity = String(b.count > 0 ? 0.4 + (b.count / max) * 0.6 : 0.1);
-      bars.appendChild(bar);
-    });
-    box.appendChild(bars);
+    box.appendChild(c.deps.trends.barsSvg(doc, g, { cls: 'home-spark-svg', barClass: 'home-spark-bar', titles: true, stretch: true }));
     return box;
+  }
+
+  // #1303 M4: "Who hears me" and the shortcuts, folded by default so the
+  // card keeps its #304 height. The chips that need the client config
+  // (Terrain profile, Predicted reach) are mounted once the card is in the
+  // page (mountTools); Copy short URL is here from the start.
+  function reachBlock(doc, c) {
+    var R = c.deps.reach, rows = c.hears;
+    var d = el(doc, 'details', 'mnc-reach');
+    var sum = el(doc, 'summary', null, 'Who hears me' + (rows.length ? ' (' + rows.length + ')' : '') + ' · shortcuts');
+    d.appendChild(sum);
+    if (rows.length) {
+      var ol = el(doc, 'ol', 'mnc-hears');
+      ol.setAttribute('aria-label', 'Direct observers of ' + c.name + ', most receptions first');
+      rows.forEach(function (h) {
+        var li = el(doc, 'li', 'mnc-hear');
+        li.setAttribute('data-observer-id', h.id);
+        li.appendChild(el(doc, 'span', 'mnc-hear-name', h.name));
+        li.appendChild(el(doc, 'span', 'mnc-hear-meta', R.hearerMeta(h, c.deps.geo)));
+        ol.appendChild(li);
+      });
+      d.appendChild(ol);
+      if (c.directCount > rows.length) d.appendChild(el(doc, 'p', 'mnc-hears-note', 'The top ' + rows.length + ' of ' + c.directCount + ' direct observers.'));
+      if (!c.point) d.appendChild(el(doc, 'p', 'mnc-hears-note', 'This node has no position, so no distances.'));
+    } else {
+      d.appendChild(el(doc, 'p', 'mnc-hears-note', 'No direct observer proven yet.'));
+    }
+    var tools = el(doc, 'div', 'mnc-tools');
+    tools.setAttribute('role', 'group');
+    tools.setAttribute('aria-label', 'Shortcuts for ' + c.name);
+    var copy = btn(doc, 'btn-primary node-action-chip mnc-short-url', null, 'short-url', c.key);
+    copy.title = 'Short URL using an 8-char pubkey prefix — easier to send over the mesh (issue #772)';
+    copy.appendChild(icon(doc, 'ph-broadcast'));
+    copy.appendChild(el(doc, 'span', 'mnc-short-url-text', 'Copy short URL'));
+    tools.appendChild(copy);
+    d.appendChild(tools);
+    return d;
+  }
+
+  // The config-gated chips (#920, roles.js nodeToolActions) of a drawn
+  // card: each module builds its own link and gate (a node without a
+  // position gets neither chip); mountConfigAction appends it once the
+  // client config is in. have is the card's entry in the keyed map; it is
+  // mounted once (a rebuilt card is a new entry).
+  function mountTools(have) {
+    var T = have.model.deps.tools, c = have.model;
+    if (have.tooled || !T || !c.found || !have.el.isConnected) return;
+    var row = have.el.querySelector('.mnc-tools');
+    if (!row) return;
+    have.tooled = true;
+    var n = { public_key: c.key.toLowerCase(), name: c.name, role: c.role,
+      lat: c.point ? c.point[0] : null, lon: c.point ? c.point[1] : null };
+    T.actions(n).forEach(function (a) { T.mount(row, a.testid, a.build).catch(function () { /* no chip */ }); });
   }
 
   function actions(doc, c) {
@@ -367,8 +420,17 @@
       direct: direct,
       // PR #1332 F3: a never-set clock, shown muted on the card.
       clock: deps.attention.clockInfo ? deps.attention.clockInfo(entry) : null,
+      // #1303 M4: who hears the node (with distances) and its own position.
+      hears: extras.hears || [],
+      point: deps.reach ? deps.reach.nodePoint(s) : null,
       directCount: Number(heard.directCount) || 0,
-      relayCount: Number(heard.relayCount) || 0
+      relayCount: Number(heard.relayCount) || 0,
+      // #1303 M5: the card's section ('owned' | 'watched', null without a
+      // split, set by buildModel), the owner tier, and the completeness
+      // meter (owned cards only; StationCompleteness.compute result).
+      section: null,
+      tier: extras.tier || '',
+      meter: extras.meter || null
     };
   }
 
@@ -394,6 +456,10 @@
     var t = act ? Date.parse(act.windowEnd) : NaN;
     return Number.isFinite(t) ? Math.floor(t / 3600e3) : null;
   }
+  // A summary entry without its server-clock fields, plus its window hour.
+  function stableSig(s) {
+    return JSON.stringify([s || null, hourOf(s && s.activity24h)], noClock);
+  }
   function cardSig(c) {
     var t = c.deps.timeAgo, O = c.deps.observers, ev = c.ev || {}, o = c.observer;
     var s = c.s || {}, iv = s.advertIntervals;
@@ -404,7 +470,7 @@
       when(ev.statusAt), when(ev.advertAt), when(ev.relayAt), when(ev.observerReportedAt),
       o, st && st.label, st && when(st.reportedAt), o ? when(O.lastReport(o)) : '',
       when(iv && iv.zero_hop && iv.zero_hop.last_advert), when(iv && iv.flood && iv.flood.last_advert),
-      c.verdict], noClock);
+      c.verdict, c.hears, c.section, c.tier, c.meter], noClock);
   }
 
   // A card of the model. sig is computed on first read, so only the cards
@@ -442,6 +508,44 @@
     return { keys: keys, skipped: skipped };
   }
 
+  // #1303 M5: "Station details 3 of 6", a bar and one chip per missing
+  // item, each a link to the owner's Edit on the node page at that field.
+  // Owned cards only; gone at 6 of 6 (#1306 decision 4). Never an
+  // attention item (decision 2). Built from the summary: no request.
+  function meterBlock(doc, c) {
+    var C = c.deps.completeness, r = c.meter;
+    if (!C || !C.shown(r)) return null;
+    var box = el(doc, 'div', 'mnc-meter');
+    box.setAttribute('data-testid', 'mnc-meter');
+    var label = 'Station details ' + r.done + ' of ' + r.total;
+    var head = el(doc, 'div', 'mnc-meter-head');
+    head.appendChild(el(doc, 'span', 'mnc-meter-label', label));
+    if (r.stale) head.appendChild(el(doc, 'span', 'mnc-meter-note', ' · the node has moved since they were given'));
+    box.appendChild(head);
+    var bar = el(doc, 'div', 'mnc-meter-bar');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', String(r.total));
+    bar.setAttribute('aria-valuenow', String(r.done));
+    bar.setAttribute('aria-label', label);
+    var fill = el(doc, 'span', 'mnc-meter-fill');
+    fill.style.width = Math.round(100 * r.done / r.total) + '%';
+    bar.appendChild(fill);
+    box.appendChild(bar);
+    var chips = el(doc, 'div', 'mnc-meter-chips');
+    r.missing.forEach(function (k) {
+      var href = C.fieldHash(c.key, k);
+      if (!href) return;
+      var a = el(doc, 'a', 'mnc-meter-chip');
+      a.setAttribute('href', href);
+      a.setAttribute('data-field', k);
+      a.textContent = C.label(k);
+      chips.appendChild(a);
+    });
+    box.appendChild(chips);
+    return box;
+  }
+
   function buildCard(doc, c) {
     var card = el(doc, 'div', 'my-node-card');
     card.setAttribute('data-key', c.key);
@@ -465,6 +569,8 @@
     card.className = 'my-node-card ' + ev.status + (ev.quiet ? ' quiet' : '') + ' evidence-' + ev.source + (c.observer ? ' is-observer' : '');
     card.appendChild(header(doc, c, statusDot(doc, ev), c.name));
     card.appendChild(el(doc, 'div', 'mnc-status-text', ev.text + (ev.statusAt ? ' · ' + (ev.quiet ? 'last heard ' : '') + c.deps.timeAgo(ev.statusAt) : '')));
+    var meter = meterBlock(doc, c);
+    if (meter) card.appendChild(meter);
     if (c.clock) {
       var clk = el(doc, 'div', 'mnc-clock', 'Clock: ' + c.clock.label + (c.clock.text ? ' · ' + c.clock.text : ''));
       clk.style.color = c.clock.color;
@@ -478,6 +584,7 @@
     card.appendChild(metrics(doc, c));
     var obs = observersLine(doc, c);
     if (obs) card.appendChild(obs);
+    if (c.deps.reach) card.appendChild(reachBlock(doc, c));
     if (c.role === 'repeater') card.appendChild(cadence(doc, c));
     if (c.verdict) {
       var holder = doc.createElement('div');
@@ -489,46 +596,21 @@
     return card;
   }
 
-  /* ── the strip and the attention list ─────────────────────────────── */
+  /* ── the strip and the owner badge ─────────────────────────────────── */
 
-  function attentionItem(doc, it) {
-    var li = el(doc, 'li', 'mm-att-item');
-    li.setAttribute('data-key', it.key);
-    li.setAttribute('data-rule', it.rule);
-    li.setAttribute('data-severity', it.severity);
-    var target;
-    if (it.link.kind === 'hash') {
-      target = el(doc, 'a', 'mm-att-link');
-      target.href = it.link.href;
-    } else {
-      target = btn(doc, 'mm-att-link', null, it.link.kind, it.key);
-    }
-    var sev = el(doc, 'span', 'mm-att-sev mm-att-sev-' + it.severity);
-    sev.appendChild(icon(doc, SEVERITY_ICON[it.severity]));
-    sev.appendChild(el(doc, 'span', 'sr-only', SEVERITY_LABEL[it.severity] + ': '));
-    target.appendChild(sev);
-    var body = el(doc, 'span', 'mm-att-body');
-    var head = el(doc, 'span', 'mm-att-head');
-    head.appendChild(el(doc, 'span', 'mm-att-name', it.name));
-    if (it.owned) {
-      var b = el(doc, 'span', 'mm-att-owner', 'Owner');
-      b.title = it.tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
-      b.setAttribute('data-tier', it.tier);
-      head.appendChild(b);
-    }
-    body.appendChild(head);
-    body.appendChild(el(doc, 'span', 'mm-att-title', it.title + ' · ' + it.detail));
-    target.appendChild(body);
-    li.appendChild(target);
-    return li;
+  // withTier: the card's badge ("Owner · verified"); without it the List
+  // row's short "Owner".
+  function ownerBadge(doc, tier, withTier) {
+    var text = !withTier ? 'Owner' : tier === 'self_reported' ? 'Owner · self-reported' : 'Owner · verified';
+    var b = el(doc, 'span', withTier ? 'mnc-owner' : 'mm-att-owner', text);
+    b.title = tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
+    b.setAttribute('data-tier', tier);
+    return b;
   }
 
-  function itemSig(it) {
-    return JSON.stringify([it.severity, it.name, it.owned, it.tier, it.title, it.detail, it.link]);
-  }
   function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
-  // Keyed placement shared by the cards and the attention items: each
+  // Keyed placement of the cards and their section titles: each
   // element moves only when it is not already in place, and a run of new
   // elements goes in as one fragment (built off the document).
   function place(doc, parent, after, els) {
@@ -562,30 +644,49 @@
     var cards = new Map(); // key -> { el, sig }
     var shown = deps.viewState.PAGE;
     var last = null;
-    var watchedOpen = !!opts.watchedOpen;
     // #1076: the rec-advert checks the user opened, by key. The caller owns
     // the set, so it outlives this view (a Home re-render, the level toggle).
     var openRec = opts.openRec || new Set();
     var notice = null, more = null;
-
-    // An attention item's in-page fix: "adverts" opens the card's advert
-    // settings check (drawing the card first when it is past the page);
-    // "observer" is the caller's (the observer page). Hash items are links.
-    overview.addEventListener('click', function (e) {
-      var b = e.target.closest('button.mm-att-link');
-      if (!b) return;
-      var kind = b.getAttribute('data-action'), key = b.getAttribute('data-key');
-      if (kind === 'adverts') {
-        var card = view.reveal(key);
-        var rec = card && card.querySelector('.rec-adverts');
-        if (!rec) return;
-        rec.open = true;
-        openRec.add(key);
-        if (card.scrollIntoView) card.scrollIntoView({ block: 'center' });
-        var sum = rec.querySelector('summary');
-        if (sum) sum.focus({ preventScroll: true });
-      } else if (on.action) on.action(kind, key, b);
-    });
+    // #1303 M3: the view the URL asks for, and whether the screen is wide
+    // enough for the List (Q6); effectiveView combines the two.
+    var state = { view: opts.view === 'list' ? 'list' : 'overview' };
+    var wide = !!opts.wide;
+    var mode = function () { return deps.viewState.effectiveView(state, wide); };
+    var listHost = opts.list || null;
+    var list = null;
+    // #1303 M6: the List columns the viewer's trend windows hide.
+    var hiddenCols = Array.isArray(opts.hidden) ? opts.hidden.slice() : [];
+    var toggle = null;
+    if (listHost && root.MyMeshList) {
+      toggle = el(doc, 'div', 'mm-view-toggle');
+      toggle.setAttribute('role', 'group');
+      toggle.setAttribute('aria-label', 'My Mesh view');
+      [['overview', 'Overview'], ['list', 'List']].forEach(function (v) {
+        var b = btn(doc, 'mm-view-btn', v[1]);
+        b.setAttribute('data-view', v[0]);
+        toggle.appendChild(b);
+      });
+      toggle.addEventListener('click', function (e) {
+        var b = e.target.closest('button.mm-view-btn');
+        if (b) view.setView(b.getAttribute('data-view'));
+      });
+    }
+    function listView() {
+      if (!list) {
+        list = root.MyMeshList.create({
+          doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node, hidden: hiddenCols,
+          on: { sort: on.sort, expand: on.expand },
+          cardFor: function (key) { return cardFor(key); },
+          afterCard: function (scope) {
+            watchClip(scope);
+            fillSlots();
+            cards.forEach(function (v) { if (!v.tooled && scope.contains(v.el)) mountTools(v); });
+          }
+        });
+      }
+      return list;
+    }
 
     function wireCard(card, key) {
       // #1076 M2 nit 2: a toggle queued before a rebuild lands on the old
@@ -604,11 +705,12 @@
           }
         });
       }
-      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
+      var skip = function (t) { return t.closest('.mnc-remove') || t.closest('.mnc-btn') || t.closest('.mnc-evidence') || t.closest('.mnc-reach') || t.closest('.mnc-meter') || t.closest('.rec-adverts') || t.closest('[data-action="obs-score"]'); };
       card.addEventListener('click', function (e) {
         var rm = e.target.closest('.mnc-remove');
         if (rm) { e.stopPropagation(); if (on.remove) on.remove(key); return; }
-        var b = e.target.closest('.mnc-btn');
+        // #1303 M4: Copy short URL; the chips are links and need nothing.
+        var b = e.target.closest('.mnc-btn, .mnc-tools button[data-action]');
         if (b) { e.stopPropagation(); if (on.action) on.action(b.getAttribute('data-action'), key, b); return; }
         if (skip(e.target)) return;
         if (on.open) on.open(key);
@@ -620,68 +722,8 @@
       });
     }
 
-    // The strip and the attention groups are built once and updated in
-    // place; each group's items are keyed by key + rule (review N2), and a
-    // group past PAGE items draws the first PAGE plus "Show all" (DOM only:
-    // a 200-node mesh can have 150+ items, review F4).
+    // The strip is built once and updated in place.
     var ov = null;
-    var attShown = { primary: deps.viewState.PAGE, watched: deps.viewState.PAGE };
-    function group(name) {
-      var ul = el(doc, 'ul', 'mm-att-list');
-      var more = btn(doc, 'btn btn-secondary mm-att-more', null, null, null);
-      more.hidden = true;
-      more.addEventListener('click', function () {
-        var g = ov.groups[name];
-        var first = g.drawn;
-        attShown[name] = Infinity;
-        if (last) drawOverview(last);
-        // The button is gone: focus moves to the first item it revealed.
-        var li = g.ul.children[first];
-        var link = li && li.querySelector('.mm-att-link');
-        if (link) link.focus();
-      });
-      return { ul: ul, more: more, items: new Map(), drawn: 0 };
-    }
-    function syncGroup(g, items, name, groupAttr) {
-      g.ul.setAttribute('data-group', groupAttr);
-      var limit = attShown[name];
-      var keep = new Set(), want = [];
-      for (var i = 0; i < items.length && i < limit; i++) {
-        var it = items[i], id = it.key + '|' + it.rule, sig = itemSig(it);
-        keep.add(id);
-        var have = g.items.get(id);
-        if (!have || have.sig !== sig) {
-          var li = attentionItem(doc, it);
-          if (have) {
-            var hadFocus = have.el.contains(doc.activeElement);
-            if (have.el.isConnected) have.el.replaceWith(li);
-            if (hadFocus) { var a = li.querySelector('.mm-att-link'); if (a) a.focus({ preventScroll: true }); }
-          }
-          have = { el: li, sig: sig };
-          g.items.set(id, have);
-        }
-        want.push(have.el);
-      }
-      // A focused item that is resolved (removed) hands focus to the item
-      // now in its place, or to the group's title.
-      var lostAt = -1;
-      g.items.forEach(function (v, id) {
-        if (keep.has(id)) return;
-        if (lostAt < 0 && v.el.contains(doc.activeElement)) lostAt = Array.prototype.indexOf.call(g.ul.children, v.el);
-        v.el.remove();
-        g.items.delete(id);
-      });
-      place(doc, g.ul, null, want);
-      if (lostAt >= 0) {
-        var next = want[Math.min(lostAt, want.length - 1)];
-        var to = next ? next.querySelector('.mm-att-link') : ov.title;
-        if (to) to.focus({ preventScroll: true });
-      }
-      g.drawn = want.length;
-      var rest = items.length - want.length;
-      g.more.hidden = rest <= 0;
-      if (rest > 0) setText(g.more, 'Show all ' + items.length + ' (' + rest + ' more)');
-    }
     function overviewDom() {
       var box = el(doc, 'div', 'mm-overview-inner');
       var p = el(doc, 'p', 'mm-strip');
@@ -690,79 +732,100 @@
       var heard = el(doc, 'span', 'mm-strip-heard');
       p.append(counts, heard);
       box.appendChild(p);
-      var sec = el(doc, 'div', 'mm-attention');
-      var h = el(doc, 'h2', 'mm-attention-title');
-      h.tabIndex = -1; // focus target when the last focused item goes
-      var primary = group('primary');
-      sec.append(h, primary.ul, primary.more);
-      var d = el(doc, 'details', 'mm-watched');
-      d.open = watchedOpen;
-      var sum = el(doc, 'summary', 'mm-watched-summary');
-      sum.appendChild(icon(doc, 'ph-caret-right', 'mm-watched-caret'));
-      var sumText = el(doc, 'span');
-      sum.appendChild(sumText);
-      d.appendChild(sum);
-      var watched = group('watched');
-      var empty = el(doc, 'p', 'mm-att-empty');
-      d.append(watched.ul, watched.more, empty);
-      d.addEventListener('toggle', function () {
-        if (watchedOpen === d.open) return;
-        watchedOpen = d.open;
-        if (on.watched) on.watched(d.open);
-      });
-      box.appendChild(sec);
-      return { box: box, counts: counts, heard: heard, sec: sec, title: h, details: d, sumText: sumText, empty: empty,
-        groups: { primary: primary, watched: watched } };
+      return { box: box, counts: counts, heard: heard };
     }
 
     function drawOverview(model) {
       var A = deps.attention;
       var strip = A.strip(model.entries);
-      var att = model.attention;
+      var m = mode();
       if (!ov) ov = overviewDom();
       setText(ov.counts, A.stripParts(strip).join(' · '));
       setText(ov.heard, strip.lastHeardAt ? ' · last heard ' + deps.timeAgo(strip.lastHeardAt) : '');
       ov.heard.hidden = !strip.lastHeardAt;
-      var n = att.owned.length;
-      setText(ov.title, att.split
-        ? (n ? 'Your nodes need attention (' + n + ')' : 'Your nodes: nothing needs attention')
-        : (n ? 'Needs attention (' + n + ')' : 'Nothing needs attention'));
-      syncGroup(ov.groups.primary, att.owned, 'primary', att.split ? 'owned' : 'all');
-      ov.groups.primary.ul.hidden = !n;
-      var showWatched = !!(att.split && model.watchedCount);
-      if (showWatched) {
-        setText(ov.sumText, 'Nodes you watch (' + att.watched.length + ')');
-        syncGroup(ov.groups.watched, att.watched, 'watched', 'watched');
-        ov.groups.watched.ul.hidden = !att.watched.length;
-        ov.empty.hidden = !!att.watched.length;
-        if (!att.watched.length) setText(ov.empty, 'Nothing needs attention on the ' + model.watchedCount + ' nodes you watch.');
-        if (!ov.details.isConnected) ov.sec.appendChild(ov.details);
-      } else if (ov.details.isConnected) ov.details.remove();
-      if (overview.firstChild !== ov.box || overview.childNodes.length !== 1) overview.replaceChildren(ov.box);
+      if (toggle) {
+        Array.prototype.forEach.call(toggle.children, function (b) {
+          var pressed = String(b.getAttribute('data-view') === m);
+          if (b.getAttribute('aria-pressed') !== pressed) b.setAttribute('aria-pressed', pressed);
+        });
+      }
+      // The toggle and the strip box stay the same elements, so a tap on
+      // the toggle keeps its focus.
+      var kids = toggle ? [toggle, ov.box] : [ov.box];
+      if (overview.childNodes.length !== kids.length || kids.some(function (k, i) { return overview.childNodes[i] !== k; })) {
+        overview.replaceChildren.apply(overview, kids);
+      }
       overview.hidden = false;
+    }
+
+    // One card, from the keyed map: reused while its inputs are equal.
+    function cardOf(c) {
+      var have = cards.get(c.key);
+      if (have && have.sig === c.sig) return have.el;
+      var card = buildCard(doc, c.model);
+      wireCard(card, c.key);
+      if (have) {
+        // Keep the disclosures the user opened on the card being replaced.
+        var oldEv = have.el.querySelector('.mnc-evidence');
+        var newEv = card.querySelector('.mnc-evidence');
+        if (oldEv && newEv && oldEv.open) newEv.open = true;
+        var oldReach = have.el.querySelector('.mnc-reach');
+        var newReach = card.querySelector('.mnc-reach');
+        if (oldReach && newReach && oldReach.open) newReach.open = true;
+        unwatchClip(have.el);
+        if (have.el.isConnected) have.el.replaceWith(card);
+      }
+      cards.set(c.key, { el: card, sig: c.sig, model: c.model });
+      return card;
+    }
+    // The List's expanded row: the same card element the grid draws.
+    function cardFor(key) {
+      if (!last) return null;
+      for (var i = 0; i < last.cards.length; i++) if (last.cards[i].key === key) return cardOf(last.cards[i]);
+      return null;
+    }
+
+    function drawAll(model) {
+      drawOverview(model);
+      var isList = mode() === 'list';
+      if (listHost) listHost.hidden = !isList;
+      grid.hidden = isList;
+      // The strip widens with the table, so the two line up.
+      overview.classList.toggle('is-list', isList);
+      if (isList) listView().render(model);
+      else drawCards(model);
+    }
+
+    // #1303 M5: the section titles above the first drawn card of each
+    // section, kept and updated in place like the cards.
+    var heads = {};
+    function sectionHead(name, count) {
+      var h = heads[name];
+      if (!h) {
+        h = heads[name] = el(doc, 'h2', 'my-nodes-section');
+        h.setAttribute('data-section', name);
+        h.setAttribute('data-testid', 'my-nodes-section');
+      }
+      setText(h, (name === 'owned' ? 'Your nodes (' : 'Nodes you watch (') + count + ')');
+      return h;
     }
 
     function drawCards(model) {
       var page = deps.viewState.page(model.cards, shown);
       var want = [];
       var keep = new Set();
+      var sec = model.sections || {};
+      var headsWanted = {};
       page.visible.forEach(function (c) {
         keep.add(c.key);
-        var have = cards.get(c.key);
-        if (have && have.sig === c.sig) { want.push(have.el); return; }
-        var card = buildCard(doc, c.model);
-        wireCard(card, c.key);
-        if (have) {
-          // Keep the disclosures the user opened on the card being replaced.
-          var oldEv = have.el.querySelector('.mnc-evidence');
-          var newEv = card.querySelector('.mnc-evidence');
-          if (oldEv && newEv && oldEv.open) newEv.open = true;
-          unwatchClip(have.el);
-          if (have.el.isConnected) have.el.replaceWith(card);
+        var name = sec.split ? c.model.section : null;
+        if (name && !headsWanted[name]) {
+          headsWanted[name] = true;
+          want.push(sectionHead(name, sec[name]));
         }
-        cards.set(c.key, { el: card, sig: c.sig, model: c.model });
-        want.push(card);
+        want.push(cardOf(c));
       });
+      Object.keys(heads).forEach(function (name) { if (!headsWanted[name] && heads[name].isConnected) heads[name].remove(); });
       // Every drawn card is (re)checked after this render's layout, the
       // reused ones too: a name can clip later without its line resizing.
       want.forEach(watchClip);
@@ -785,6 +848,7 @@
       // Keyed placement: move a card only when it is not already in place;
       // new cards go in as one fragment.
       place(doc, grid, notice, want);
+      page.visible.forEach(function (c) { mountTools(cards.get(c.key)); });
       if (page.more) {
         if (!more) {
           more = el(doc, 'div', 'my-nodes-more');
@@ -891,20 +955,37 @@
         // render's answers, which may not know it (review F1).
         scores = null;
         placements = null;
+        drawAll(model);
+      },
+      /** Redraw the strip (e.g. scores landed), and the List rows when the
+       *  List is shown (their Score column and attention marker). */
+      renderOverview: function (model) {
+        last = model;
         drawOverview(model);
-        drawCards(model);
+        if (mode() === 'list') listView().render(model);
       },
-      /** Redraw only the strip and attention list (e.g. scores landed). */
-      renderOverview: function (model) { last = model; drawOverview(model); },
-      /** Make sure key's card is drawn (paging), then return it. */
-      reveal: function (key) {
-        if (!last) return null;
-        var idx = last.cards.findIndex(function (c) { return c.key === key; });
-        if (idx < 0) return null;
-        if (idx >= shown) { shown = Math.ceil((idx + 1) / deps.viewState.PAGE) * deps.viewState.PAGE; drawCards(last); }
-        var c = cards.get(key);
-        return c ? c.el : null;
+      /** #1303 M3: the toggle (and home.js) switch the view. */
+      setView: function (v) {
+        v = v === 'list' ? 'list' : 'overview';
+        if (state.view === v) return;
+        state.view = v;
+        if (on.view) on.view(v);
+        if (last) drawAll(last);
       },
+      /** #1303 M6: the trend columns to hide (MyMeshSettings.hiddenColumns). */
+      setHidden: function (ids) {
+        hiddenCols = Array.isArray(ids) ? ids.slice() : [];
+        if (list) list.setHidden(hiddenCols);
+      },
+      /** The width crossed the List breakpoint. */
+      setWide: function (w) {
+        w = !!w;
+        if (wide === w) return;
+        wide = w;
+        if (last) drawAll(last);
+      },
+      mode: function () { return mode(); },
+      list: function () { return list; },
       card: function (key) { var c = cards.get(key); return c ? c.el : null; },
       setScores: function (m) { scores = m || new Map(); fillSlots(); },
       setPlacements: function (m) { placements = m || new Map(); fillSlots(); },
@@ -923,7 +1004,9 @@
    *   scores: Map(observer id -> score result) or null;
    *   skipped: requestKeys(...).skipped (keys left out of the request);
    *   keyLimit: the max given to requestKeys (for the card's text);
-   *   nowMs: the clock for the status rule (default: now; tests pin it).
+   *   nowMs: the clock for the status rule (default: now; tests pin it);
+   *   floors: the attention floors { skewFloor, scoreFloor } (#1303 M6;
+   *     none: the built-ins).
    * Every node's entry, attention items and card model are derived here
    * once: O(N) with one Map lookup per node.
    */
@@ -935,7 +1018,7 @@
     var skipped = input.skipped || new Map();
     var evDeps = input.nowMs == null ? undefined : { nowMs: input.nowMs };
     var idx = input.observerIndex;
-    var entries = [], list = [], watchedCount = 0;
+    var entries = [], list = [];
     (input.myNodes || []).forEach(function (mn) {
       var key = keyOf(mn).toLowerCase();
       var s = byKey.get(key) || { key: key, found: false };
@@ -953,25 +1036,50 @@
       var loadError = skipped.get(key) || (failed ? 'failed' : '');
       if (loadError) entry.loadError = loadError;
       if (!(s.found && s.name) && !mn.name) entry.name = deps.truncate(keyOf(mn), 12);
-      // The card, its data-key and its attention items keep the key as My
+      // The card, its data-key and its List row keep the key as My
       // nodes stores it (an observer id added upper-case stays so, as the
       // old card had it); lookups above are case-insensitive.
       entry.key = keyOf(mn);
-      if (!link) watchedCount++;
       entries.push(entry);
+      var C = deps.completeness;
       var model = cardModel(entry, s, { ev: entry.evidence, observer: observer, verdict: verdict, failed: failed,
-        loadError: skipped.get(key) || '', keyLimit: input.keyLimit }, deps);
+        loadError: skipped.get(key) || '', keyLimit: input.keyLimit,
+        hears: deps.reach && s.found ? deps.reach.hearers(s, idx, deps) : [],
+        tier: entry.tier,
+        meter: link && s.found && C ? C.compute(C.fromSummary(s.station)) : null }, deps);
+      model.owned = !!link;
       list.push(cardRef(entry.key, model));
     });
-    var attention = deps.attention.build(entries);
+    // #1303 M6: the viewer's floors (MyMeshSettings.floors). The cards do
+    // not read them, so a floor change redraws the List markers only.
+    var attention = deps.attention.build(entries, input.floors);
+    // #1303 M5: with a split (the viewer owns at least one, Q4) the cards
+    // come in two sections, "Your nodes" then "Nodes you watch", each in
+    // My nodes order. A stable partition: O(N).
+    var sections = { split: !!attention.split, owned: 0, watched: 0 };
+    if (sections.split) {
+      var owned = [], watched = [];
+      list.forEach(function (ref) {
+        ref.model.section = ref.model.owned ? 'owned' : 'watched';
+        (ref.model.owned ? owned : watched).push(ref);
+      });
+      sections.owned = owned.length;
+      sections.watched = watched.length;
+      list = owned.concat(watched);
+    }
     return {
       entries: entries,
       attention: attention,
       cards: list,
-      watchedCount: attention.split ? watchedCount : 0,
+      sections: sections,
       observersAvailable: !idx || idx.available !== false
     };
   }
 
-  root.MyMeshOverview = { create: create, buildModel: buildModel, directRows: directRows, snrRows: snrRows, cardSig: cardSig, requestKeys: requestKeys };
+  root.MyMeshOverview = {
+    create: create, buildModel: buildModel, directRows: directRows, snrRows: snrRows, cardSig: cardSig, requestKeys: requestKeys,
+    // #1303 M3: the pieces the List rows share with the cards; stableSig
+    // is cardSig's clock-free summary entry (the rows' reuse, review F1).
+    parts: { el: el, icon: icon, statusDot: statusDot, ownerBadge: ownerBadge, stableSig: stableSig }
+  };
 })(typeof window !== 'undefined' ? window : this);

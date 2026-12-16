@@ -82,7 +82,13 @@ run test-issue-304-my-mesh-metrics.js
 run test-issue-1303-attention.js
 run test-issue-1303-card-sig.js
 run test-issue-1303-view-state.js
+run test-issue-1303-trends.js
+run test-issue-1303-list.js
 run test-issue-1303-api-post.js
+run test-issue-1303-reach.js
+run test-issue-1303-completeness.js
+run test-issue-1303-m6-settings.js
+run test-issue-1303-m6-customizer.js
 run test-issue-254-affinity-debug-toggle.js
 run test-issue-258-column-widths.js
 run test-issue-259-nodes-esc-listener.js
@@ -167,6 +173,7 @@ run test-station-photos.js
 run test-1145-owner-photo.js
 run test-1127-owner-badge.js
 run test-1306-station-card.js
+run test-1306-owner-edit.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js

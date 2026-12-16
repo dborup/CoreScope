@@ -4258,8 +4258,10 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 
 /* #44 — Namespaced home sparkline classes (avoid collision with observers .spark-bar) */
 .home-spark-label { font-size: .65rem; color: var(--text-muted); margin-bottom: 4px; }
-.home-spark-bars { display: flex; align-items: flex-end; gap: 2px; height: 28px; }
-.home-spark-bar { flex: 1; background: var(--accent); border-radius: 1px; min-width: 0; }
+/* #1303 M3: the card's 24 h bars are SVG rects (my-mesh-trends.js). */
+.home-spark-svg { display: block; width: 100%; height: 28px; }
+.home-spark-bar { fill: var(--accent); }
+.home-spark-bar.is-zero { fill: var(--border); }
 
 /* === Bug fixes: #17 #20 #21 #69 === */
 

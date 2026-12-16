@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-/* #1303 M2 E2E: the My Mesh overview — the summary strip, the attention
- * list (owned first, watched in a collapsed group) and the cards — from ONE
- * POST /api/my-mesh/summary.
+/* #1303 M2 E2E: the My Mesh overview — the summary strip and the cards
+ * (owned first, then watched) — from ONE POST /api/my-mesh/summary. The
+ * overview's attention list was dropped by owner decision (2026-12-16):
+ * the attention rules show only as the List view's row markers and sort
+ * (test-issue-1303-m3-list-e2e.js).
  *
  * Against a running server (BASE_URL, default http://localhost:13581) with
  * the summary, the observer list and the account stubbed, plus one pass on
@@ -9,30 +11,25 @@
  *
  *   1. 1280x800 and 375x560 (touch), light and dark: one summary request
  *      and zero /health requests on render; the strip's counts equal the
- *      cards; the owned items in severity order; "Nodes you watch" closed,
- *      opened by a tap (watched=1 written), and its items in order; 44 px
- *      targets; no sideways scroll; markup-laden node and observer names
- *      kept as text; axe (the CI ruleset) on the overview.
- *   2. A cold #/home?watched=1 opens the group; postnr= survives.
- *   3. Attention items lead to their fix: a link to the node's clock
- *      section, and an in-page "advert interval off" that opens the card's
- *      advert settings check.
- *   4. Requests per render: 4 (summary, observers, clock-skew, stats) for
+ *      cards; no attention list, the owned and watched card sections; no
+ *      sideways scroll; markup-laden node and observer names kept as text;
+ *      axe (the CI ruleset) on the overview.
+ *   2. An old link's watched=1 (the dropped list's group) is ignored and
+ *      cleared by the next My Mesh write; postnr= survives.
+ *   3. Requests per render: 4 (summary, observers, clock-skew, stats) for
  *      24 and for 200 nodes; "Show more" asks nothing.
- *   5. Keyed re-render: adding a node touches only the new card
+ *   4. Keyed re-render: adding a node touches only the new card
  *      (MutationObserver count), with the stub AND with the real server,
  *      whose every answer has new window bounds (PR #1332 review F1).
- *   6. Review fixes: a later observer card gets its own score (F1), an
+ *   5. Review fixes: a later observer card gets its own score (F1), an
  *      opened advert check survives the level toggle (F3), and pending
  *      advert intervals are asked for again until filled (F2).
- *   7. PR #1332 review round: 201 local keys send 200 and the 201st card
- *      alone fails (F2a); a key that is not 64 hex fails alone (F2b); a long
- *      attention group pages and "Show all" asks nothing (F4); a focused
- *      attention item keeps focus over a re-render (N2).
- *   8. Perf bound: building and drawing 200 nodes takes < PERF_BOUND_MS,
+ *   6. PR #1332 review round: 201 local keys send 200 and the 201st card
+ *      alone fails (F2a); a key that is not 64 hex fails alone (F2b).
+ *   7. Perf bound: building and drawing 200 nodes takes < PERF_BOUND_MS,
  *      and 200 nodes cost less than RATIO_BOUND x 24 nodes (both draw one
- *      page of cards, so the extra is the model and the attention list).
- *   9. The real fixture summary draws a card per key with no /health call.
+ *      page of cards, so the extra is the model).
+ *   8. The real fixture summary draws a card per key with no /health call.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m2-overview-e2e.js
  */
@@ -47,7 +44,7 @@ const BASE = process.env.BASE_URL || 'http://localhost:13581';
 // throttle, the profile of the slow review VM (374 ms before the fix).
 const PERF_BOUND_MS = 250;
 // 24 and 200 nodes both draw one page of cards: 1.2-1.4 after the fix,
-// 2.2-2.4 when the whole attention list (or every card's sig) is built.
+// 2.2-2.4 when every card's sig is built.
 const RATIO_BOUND = 1.8;
 
 let passed = 0, failed = 0;
@@ -188,8 +185,6 @@ async function tap(page, loc, touch) {
   await loc.scrollIntoViewIfNeeded();
   if (touch) await loc.tap(); else await loc.click();
 }
-const itemsOf = (page, group) => page.$$eval('.mm-att-list[data-group="' + group + '"] .mm-att-item',
-  (li) => li.map((x) => x.getAttribute('data-rule') + ':' + x.getAttribute('data-key').slice(0, 2)));
 
 async function main() {
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
@@ -198,11 +193,11 @@ async function main() {
     for (const vp of [{ name: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, rules: RULES_DESKTOP },
       { name: '375x560', viewport: { width: 375, height: 560 }, touch: true, rules: RULES_MOBILE }]) {
       for (const theme of ['light', 'dark']) {
-        await step(vp.name + ' ' + theme + ': strip, attention, watched group, targets, text-only names, axe', async () => {
+        await step(vp.name + ' ' + theme + ': strip, no attention list, card sections, text-only names, axe', async () => {
           const { ctx, rec } = await newCtx(browser, { viewport: vp.viewport, touch: vp.touch, theme, account: true });
           const { page, errors } = await newPage(ctx);
           await openHome(page);
-          await page.waitForSelector('.mm-watched', { timeout: 15000 }); // the account's links have arrived
+          await page.waitForSelector('.my-nodes-section[data-section="owned"]', { timeout: 15000 }); // the account's links have arrived
           await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });
           // Requests: one summary for all six (the re-render after the
           // account arrived is served from the summary cache), no health.
@@ -220,35 +215,27 @@ async function main() {
             total: cs.length,
           }));
           eq(byClass, { healthy: 4, silent: 1, total: 6 }, 'cards by status');
-          // Owned first, in severity order; watched closed with its count.
-          eq(await page.locator('.mm-attention-title').innerText(), 'Your nodes need attention (2)');
-          eq(await itemsOf(page, 'owned'), ['clock:' + K(2).slice(0, 2), 'position:' + K(1).slice(0, 2)], 'owned order');
-          eq(await page.locator('.mm-att-owner').count(), 2, 'owner badge on each owned item');
-          eq(await page.locator('.mm-watched').evaluate((d) => d.open), false, 'watched starts collapsed');
-          eq(await page.locator('.mm-watched-summary').innerText(), 'Nodes you watch (3)');
-          await tap(page, page.locator('.mm-watched-summary'), vp.touch);
-          await page.waitForFunction(() => location.hash.includes('watched=1'));
-          eq(await page.locator('.mm-watched').evaluate((d) => d.open), true, 'opened by the tap');
-          eq(await itemsOf(page, 'watched'), ['silent:' + K(3).slice(0, 2), 'clock:' + K(5).slice(0, 2), 'adverts:' + K(5).slice(0, 2)], 'watched order');
+          // Owner decision 2026-12-16: no attention list on the overview;
+          // the owned cards come first under their own section title.
+          eq(await page.locator('.mm-attention, .mm-att-item, .mm-watched, .mm-att-more').count(), 0, 'no attention list');
+          eq(await page.$$eval('#myNodesGrid .my-nodes-section', (hs) => hs.map((h) => h.textContent)), ['Your nodes (2)', 'Nodes you watch (4)'], 'card sections');
+          eq(await page.locator('#myNodesGrid .mnc-owner').count(), 2, 'the owner badge on each owned card');
           // F3: K4's never-set clock is a muted line on its card, not an item.
           const clk = page.locator('.my-node-card[data-key="' + K(4) + '"] .mnc-clock');
           eq(await clk.innerText(), 'Clock: No Clock · clock never set', 'muted clock info on the card');
           eq(await clk.evaluate((e) => getComputedStyle(e).color === getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim()
             || e.style.color === 'var(--text-muted)'), true, 'the roles.js muted colour');
-          // 44 px targets.
-          const small = await page.$$eval('.mm-att-link, .mm-watched-summary', (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
-          eq(small, 0, 'targets under 44 px');
           // No sideways scroll.
           const over = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
           assert(over <= 0, 'sideways scroll ' + over + ' px');
           // Markup-laden names are text.
-          const names = await page.$$eval('.mm-att-name', (els) => els.map((e) => e.textContent));
-          assert(names.includes(XSS_NODE), 'node name as text in the list: ' + names.join(' | '));
           eq(await page.locator('.my-node-card[data-key="' + K(1) + '"] .mnc-name').innerText(), XSS_NODE, 'node name as text on the card');
           eq(await page.locator('.my-node-card[data-key="' + K(1) + '"] .mnc-observer-name').innerText(), XSS_OBS, 'observer name as text');
           eq(await page.locator('#myMeshOverview img, #myMeshOverview b, #myNodesGrid img, #myNodesGrid b').count(), 0, 'no injected element');
           eq(await page.evaluate(() => window.__xss || null), null, 'no handler ran');
-          // axe on the new overview.
+          // axe on the new overview, once the route's .page-enter fade (an
+          // opacity animation that blends the toggle toward the page) is done.
+          await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect.getComputedTiming().iterations === Infinity), null, { timeout: 5000 });
           const r = await new AxeBuilder({ page }).include('#myMeshOverview').withRules(vp.rules).analyze();
           eq(r.violations.map((v) => v.id + ' ' + v.nodes.slice(0, 2).map((n) => n.target.join(' ')).join(',')), [], 'axe');
           if (shots) {
@@ -261,33 +248,16 @@ async function main() {
       }
     }
 
-    await step('cold #/home?postnr=8000&watched=1 opens "Nodes you watch" and keeps postnr', async () => {
+    await step('an old #/home?postnr=8000&watched=1 link: watched= is ignored and cleared on the next write, postnr kept', async () => {
       const { ctx } = await newCtx(browser, { account: true });
       const { page, errors } = await newPage(ctx);
       await openHome(page, '#/home?postnr=8000&watched=1');
-      await page.waitForSelector('.mm-watched[open]', { timeout: 15000 });
-      await tap(page, page.locator('.mm-watched-summary'), false);
-      await page.waitForFunction(() => !location.hash.includes('watched='));
-      assert(/postnr=8000/.test(await page.evaluate(() => location.hash)), 'postnr kept');
-      eq(errors, [], 'page errors');
-      await ctx.close();
-    });
-
-    await step('attention items lead to their fix: clock link, in-page advert check (touch)', async () => {
-      const { ctx } = await newCtx(browser, { viewport: { width: 375, height: 560 }, touch: true, account: true });
-      const { page, errors } = await newPage(ctx);
-      await openHome(page, '#/home?watched=1');
-      await page.waitForSelector('.mm-watched[open] .mm-att-item[data-rule="adverts"]', { timeout: 15000 });
-      const rec = page.locator('.my-node-card[data-key="' + K(5) + '"] .rec-adverts');
-      eq(await rec.evaluate((d) => d.open), false, 'the check starts closed');
-      await tap(page, page.locator('.mm-att-item[data-rule="adverts"] .mm-att-link'), true);
-      await page.waitForFunction((k) => document.querySelector('.my-node-card[data-key="' + k + '"] .rec-adverts').open, K(5));
-      const box = await rec.boundingBox();
-      assert(box && box.y < 560 && box.y + box.height > 0, 'the check is on screen: ' + JSON.stringify(box));
-      eq(await rec.getAttribute('data-status'), 'deviation');
-      eq(await page.evaluate(() => location.hash.startsWith('#/home')), true, 'still on Home');
-      await tap(page, page.locator('.mm-att-item[data-rule="clock"][data-key="' + K(2) + '"] .mm-att-link'), true);
-      await page.waitForFunction((k) => location.hash === '#/nodes/' + k + '?section=node-clock-skew', K(2));
+      eq(await page.locator('.mm-watched, .mm-att-item').count(), 0, 'no group to open');
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), false);
+      await page.waitForFunction(() => location.hash.includes('view=list'));
+      const h = await page.evaluate(() => location.hash);
+      assert(!/watched=/.test(h), 'watched= cleared: ' + h);
+      assert(/postnr=8000/.test(h), 'postnr kept: ' + h);
       eq(errors, [], 'page errors');
       await ctx.close();
     });
@@ -426,41 +396,6 @@ async function main() {
       await ctx.close();
     });
 
-    await step('review F4/N2: a long attention group pages ("Show all" asks nothing); a focused item keeps focus over a re-render', async () => {
-      const keys = Array.from({ length: 60 }, (_, i) => (i.toString(16).padStart(4, '0')).repeat(16));
-      const entries = {};
-      keys.forEach((k, i) => { entries[k] = entry(k, 'Silent ' + String(i).padStart(2, '0'), 'repeater', 10 * 86400e3 + i * 1000); });
-      entries[K(2)] = SIX[K(2)];
-      const { ctx, rec } = await newCtx(browser, { local: keys, entries, viewport: { width: 375, height: 560 }, touch: true });
-      const { page, errors } = await newPage(ctx);
-      await openHome(page);
-      const items = () => page.locator('.mm-att-list[data-group="all"] .mm-att-item');
-      eq(await items().count(), 24, 'the first 24 items');
-      eq(await page.locator('.mm-att-more').innerText(), 'Show all 60 (36 more)');
-      const box = await page.locator('.mm-att-more').boundingBox();
-      assert(box.height >= 44, 'Show all is a 44 px target: ' + box.height);
-      const asked = rec.summary.length;
-      await tap(page, page.locator('.mm-att-more'), true);
-      await page.waitForFunction(() => document.querySelectorAll('.mm-att-list[data-group="all"] .mm-att-item').length === 60);
-      eq(await page.locator('.mm-att-more').isVisible(), false, 'the button is gone');
-      eq(await page.evaluate(() => document.activeElement === document.querySelectorAll('.mm-att-list .mm-att-link')[24]), true, 'focus on the first revealed item');
-      eq(rec.summary.length, asked, 'Show all made no request');
-      // N2: focus the 3rd item, add a node (a full re-render), keep focus.
-      await page.locator('.mm-att-link').nth(2).focus();
-      await page.evaluate(() => { window.__focused = document.activeElement; });
-      await page.evaluate((k) => MyNodes.add(k, 'Club room'), K(2));
-      await page.waitForFunction(() => /^Needs attention \(61\)$/.test(document.querySelector('.mm-attention-title').textContent), null, { timeout: 15000 });
-      eq(await page.evaluate(() => document.activeElement === window.__focused && window.__focused.isConnected), true, 'the same item keeps focus');
-      eq(await items().count(), 61, '"Show all" stays in force for the group');
-      // A focused item whose node goes (resolved) hands focus to the item in its place.
-      const gone = await page.evaluate(() => window.__focused.closest('.mm-att-item').getAttribute('data-key'));
-      await page.evaluate((k) => MyNodes.remove(k), gone);
-      await page.waitForFunction(() => /^Needs attention \(60\)$/.test(document.querySelector('.mm-attention-title').textContent), null, { timeout: 15000 });
-      eq(await page.evaluate(() => document.activeElement === document.querySelectorAll('.mm-att-list .mm-att-link')[2]), true, 'focus moved to the next item');
-      eq(errors, [], 'page errors');
-      await ctx.close();
-    });
-
     await step('review F1: an observer added later gets its own score, not the previous render\'s', async () => {
       const { ctx, rec } = await newCtx(browser, { local: [K(1), K(3)] });
       const { page, errors } = await newPage(ctx);
@@ -497,10 +432,11 @@ async function main() {
       await openHome(page);
       const cadence = page.locator('.my-node-card[data-key="' + K(5) + '"] .mnc-advert-cadence');
       assert(/loading…/.test(await cadence.innerText()), 'pending reads loading: ' + await cadence.innerText());
-      eq(await page.locator('.mm-att-item[data-rule="adverts"]').count(), 0, 'no verdict while pending');
+      const deviation = '.my-node-card[data-key="' + K(5) + '"] .rec-adverts[data-status="deviation"]';
+      eq(await page.locator(deviation).count(), 0, 'no verdict while pending');
       await page.waitForFunction((k) => /≈/.test(document.querySelector('.my-node-card[data-key="' + k + '"] .mnc-advert-cadence').textContent), K(5), { timeout: 15000 });
       eq(rec.summary.length, 2, 'one more summary request, past the cache');
-      await page.locator('.mm-att-item[data-rule="adverts"]').waitFor({ timeout: 5000 });
+      await page.locator(deviation).waitFor({ timeout: 5000 });
       await page.waitForTimeout(6000);
       eq(rec.summary.length, 2, 'no further request once nothing is pending');
       eq(errors, [], 'page errors');
@@ -520,6 +456,7 @@ async function main() {
           const deps = {
             viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity, observers: MyMeshObservers,
             heardBy: HeardBy, recommended: RecommendedAdverts, position: window.ObserverPosition, scoreUI: window.ObserverScoreUI,
+            trends: MyMeshTrends, parts: MyMeshOverview.parts, // #1303 M3
             timeAgo: window.timeAgo, truncate: window.truncate,
           };
           const times = [];
