@@ -89,6 +89,19 @@
   function hiddenColumns(trends) { return (HIDDEN_COLUMNS[trends] || []).slice(); }
   /** Equal settings, equal string: Home re-renders only on a change. */
   function signature(s) { return JSON.stringify(KEYS.map(function (k) { return s[k]; })); }
+  /**
+   * changes(before, after) -> what a settings change touches, so Home does
+   * only that work: floors (a model rebuild), trends (a class on the List
+   * table), view (default view or map). No before: everything.
+   */
+  function changes(before, after) {
+    if (!before) return { floors: true, trends: true, view: true };
+    return {
+      floors: before.skewFloor !== after.skewFloor || before.scoreFloor !== after.scoreFloor,
+      trends: before.trends !== after.trends,
+      view: before.defaultView !== after.defaultView || before.mapOpen !== after.mapOpen
+    };
+  }
 
   root.MyMeshSettings = {
     SETTINGS: {
@@ -100,6 +113,7 @@
     viewDefaults: viewDefaults,
     floors: floors,
     hiddenColumns: hiddenColumns,
-    signature: signature
+    signature: signature,
+    changes: changes
   };
 })(typeof window !== 'undefined' ? window : this);

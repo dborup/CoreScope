@@ -137,6 +137,17 @@ test('signature: equal settings give an equal string (Home re-renders only on a 
 
 // ── 2. Attention floors ─────────────────────────────────────────────────────
 
+test('changes(before, after): only a floor change asks for a rebuild (PR #1349 N2)', () => {
+  const base = R.resolve({});
+  eq(S.changes(base, R.resolve({})), { floors: false, trends: false, view: false }, 'nothing changed');
+  eq(S.changes(base, R.resolve({ scoreFloor: 61 })), { floors: true, trends: false, view: false }, 'score floor');
+  eq(S.changes(base, R.resolve({ skewFloor: 'critical' })), { floors: true, trends: false, view: false }, 'clock floor');
+  eq(S.changes(base, R.resolve({ trends: '24h' })), { floors: false, trends: true, view: false }, 'trend-only');
+  eq(S.changes(base, R.resolve({ defaultView: 'list' })), { floors: false, trends: false, view: true }, 'view-only');
+  eq(S.changes(base, R.resolve({ mapOpen: true })), { floors: false, trends: false, view: true }, 'map-only');
+  eq(S.changes(null, base), { floors: true, trends: true, view: true }, 'no previous settings: everything');
+});
+
 test('score floor: at the floor no item, just under it one; 0 turns the rule off; the detail names the floor', () => {
   const rules = (score, floors) => A.itemsOf(entry(node(K('g'), 'repeater', 1000), { score }), floors).map((i) => i.rule);
   eq(rules(59, undefined), ['score'], 'no floors: the built-in 60');

@@ -1009,32 +1009,35 @@
 
   /**
    * refreshMyMesh(): on theme-refresh (every customizer pipeline run, and
-   * once at boot). Nothing happens unless the My Mesh values changed. Then:
+   * once at boot). Nothing happens unless the My Mesh values changed, and
+   * then only the part that changed (MyMeshSettings.changes):
    *   - the floors: the strip, attention list and List rows are rebuilt from
-   *     the last input (renderOverview; the cards do not read the floors);
+   *     the last input (renderOverview; the cards do not read the floors).
+   *     A trend-only or view-only change rebuilds nothing (PR #1349 N2);
    *   - the trend windows: the List columns, a class on the table;
    *   - the default view and map, only when those two changed: applied
    *     while the URL does not name them (myMeshState reads the URL over the
    *     new defaults), so the page and its link stay one state. A floor or
    *     trend change never touches the view or the map (PR review: a toggle
    *     whose URL write Safari throttled away would otherwise snap back).
-   * O(N) for N nodes, no request: buildModel runs on data in memory.
+   * A floor change is O(N) for N nodes, no request: buildModel runs on data
+   * in memory. Any other change is O(1) plus the view or map switch.
    */
   function refreshMyMesh() {
     if (!overview || !overviewGrid || !overviewGrid.isConnected) return;
     const settings = myMeshSettings();
     const sig = MyMeshSettings.signature(settings);
     if (sig === shownMyMeshSig) return;
-    const before = shownMyMeshSettings;
+    const changed = MyMeshSettings.changes(shownMyMeshSettings, settings);
     shownMyMeshSig = sig;
     shownMyMeshSettings = settings;
-    overview.setHidden(MyMeshSettings.hiddenColumns(settings.trends));
-    if (!before || before.defaultView !== settings.defaultView || before.mapOpen !== settings.mapOpen) {
+    if (changed.trends) overview.setHidden(MyMeshSettings.hiddenColumns(settings.trends));
+    if (changed.view) {
       const state = myMeshState(settings);
       overview.setView(state.view);
       if (mapPanel) mapPanel.setOpen(state.map);
     }
-    if (lastMyMeshInput) {
+    if (changed.floors && lastMyMeshInput) {
       lastMyMeshInput.floors = MyMeshSettings.floors(settings);
       overview.renderOverview(MyMeshOverview.buildModel(lastMyMeshInput, overviewDeps()));
     }

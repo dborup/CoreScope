@@ -205,6 +205,13 @@ async function main() {
         eq(await control(page, 'scoreFloor').inputValue(), '60');
         if (shots) await page.locator('[data-cv2-my-mesh-section]').screenshot({ path: shots + '/m6-customizer-1280-' + theme + '.png' });
         const mark = rec.api.length;
+        // PR #1349 N2: count the full rebuilds (buildModel) the changes cause.
+        await page.evaluate(() => {
+          const real = MyMeshOverview.buildModel;
+          window.__mmBuilds = 0;
+          MyMeshOverview.buildModel = function () { window.__mmBuilds++; return real.apply(this, arguments); };
+        });
+        const builds = () => page.evaluate(() => window.__mmBuilds);
 
         await pick(page, 'skewFloor', 'critical', false);
         await page.waitForFunction((k) => {
@@ -213,6 +220,7 @@ async function main() {
         }, K(2), { timeout: 5000 });
         await page.waitForTimeout(500);
         assert(await visible(page, '#myMeshMapBox'), 'a floor change closed the map the viewer opened');
+        eq(await builds(), 1, 'rebuilds for one floor change');
         await pick(page, 'defaultView', 'list', false);
         await page.waitForSelector('#myMeshList table.mm-list', { state: 'visible', timeout: 5000 });
         assert(!(await visible(page, '#myNodesGrid')), 'the cards gave way to the List');
@@ -226,6 +234,7 @@ async function main() {
         // The theme-refresh is debounced (300 ms): give a late request time to show.
         await page.waitForTimeout(800);
         eq(apiSince(rec, mark), [], 'API requests caused by the customizer changes');
+        eq(await builds(), 1, 'rebuilds after view, trend and map changes (none of them reads the floors)');
         eq(await hashOf(page), '#/home', 'a default is not written to the URL');
 
         await closeCustomizer(page, false);
