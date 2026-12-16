@@ -22,15 +22,34 @@ type subscribeClient1363 struct {
 	open    atomic.Bool
 	calls   chan string
 	results chan mqtt.Token
+	fail    func(string, ...interface{})
 }
 
 func (c *subscribeClient1363) IsConnectionOpen() bool { return c.open.Load() }
 func (c *subscribeClient1363) Subscribe(topic string, _ byte, _ mqtt.MessageHandler) mqtt.Token {
-	c.calls <- topic
-	return <-c.results
+	// All scripted tokens are queued before the worker starts. An extra
+	// call must fail immediately, including when its calls queue is full,
+	// rather than hanging Subscribe and the worker's joining cleanup.
+	fail := func(reason string) mqtt.Token {
+		err := errors.New("unexpected Subscribe: " + reason)
+		c.fail("%v", err)
+		c.open.Store(false)
+		return &fakeToken{err: err}
+	}
+	select {
+	case c.calls <- topic:
+	default:
+		return fail("calls queue full")
+	}
+	select {
+	case token := <-c.results:
+		return token
+	default:
+		return fail("no scripted token")
+	}
 }
-func newSubscribeClient1363() *subscribeClient1363 {
-	c := &subscribeClient1363{calls: make(chan string, 20), results: make(chan mqtt.Token, 20)}
+func newSubscribeClient1363(t *testing.T) *subscribeClient1363 {
+	c := &subscribeClient1363{calls: make(chan string, 20), results: make(chan mqtt.Token, 20), fail: t.Errorf}
 	c.open.Store(true)
 	return c
 }
@@ -47,7 +66,7 @@ func awaitSubscribe1363(t *testing.T, c *subscribeClient1363) string {
 
 // Test the production OnConnect path, not a copied acknowledgement check.
 func TestMQTTRejectedSUBACKRetries1363(t *testing.T) {
-	c := newSubscribeClient1363()
+	c := newSubscribeClient1363(t)
 	c.results <- &subackToken1363{result: map[string]byte{"meshcore/#": 0x80}}
 	c.results <- &subackToken1363{result: map[string]byte{"meshcore/#": 0}}
 	setup := prepareMQTTSource(MQTTSource{Broker: "tcp://test.invalid:1883"}, "suback1363")
@@ -82,7 +101,7 @@ func fastSubscriptionSetup1363(t *testing.T, topics []string) (*mqttSourceSetup,
 	setup := prepareMQTTSource(MQTTSource{Broker: "tcp://test.invalid:1883", Topics: topics}, t.Name())
 	setup.subscriptions.policy = mqttSubscriptionPolicy{time.Millisecond, time.Millisecond, 4 * time.Millisecond, time.Millisecond}
 	t.Cleanup(setup.subscriptions.stop)
-	return setup, newSubscribeClient1363()
+	return setup, newSubscribeClient1363(t)
 }
 func awaitWorker1363(t *testing.T, done <-chan struct{}) {
 	t.Helper()
@@ -249,7 +268,7 @@ func TestMQTTSubscriptionsRetryOnlyFailedTopics1363(t *testing.T) {
 
 func TestMQTTSubscriptionErrorsAreMasked1363(t *testing.T) {
 	buf := captureLog118(t)
-	c := newSubscribeClient1363()
+	c := newSubscribeClient1363(t)
 	setup := prepareMQTTSource(MQTTSource{Broker: "tcp://test.invalid:1883", Password: "private-token"}, t.Name())
 	setup.subscriptions.policy = mqttSubscriptionPolicy{time.Millisecond, time.Millisecond, 4 * time.Millisecond, time.Millisecond}
 	t.Cleanup(setup.subscriptions.stop)

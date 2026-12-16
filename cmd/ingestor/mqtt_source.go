@@ -27,8 +27,9 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 	logBroker := brokerForLog(source.Broker)
 	secrets := mqttSourceSecrets(source)
 	opts := buildMQTTOpts(source)
-	// Subscribe's outbound queue wait uses WriteTimeout too (Paho defaults
-	// it to 30s). Bound it so lifecycle cleanup need not wait that long.
+	// buildMQTTOpts already sets a 10s WriteTimeout. Keep Subscribe's
+	// outbound queue wait aligned with the ACK policy (also 10s); Paho's
+	// 30s fallback applies only when WriteTimeout is unset.
 	opts.SetWriteTimeout(defaultMQTTSubscriptionPolicy.ackTimeout)
 	clientID := opts.ClientID
 
@@ -102,6 +103,10 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 		// connection is already open, do not stop its subscription worker
 		// or overwrite its connected status with an old notification.
 		if c != nil && c.IsConnectionOpen() {
+			// Preserve the newer session's health and counters. Consequently
+			// disconnectCount can omit an asynchronously delivered old loss;
+			// retain a sanitized diagnostic instead of marking it disconnected.
+			log.Printf("MQTT [%s] ignored stale ConnectionLost (new connection open) from %s: %s", tag, logBroker, errForLog(err, secrets...))
 			return
 		}
 		setup.subscriptions.stop()

@@ -38,7 +38,7 @@ func (c *staleLostGateClient1363) IsConnectionOpen() bool {
 func TestMQTTStaleLostMustNotAbandonMissingACK1363(t *testing.T) {
 	setup := prepareMQTTSource(MQTTSource{Broker: "tcp://test.invalid:1883"}, t.Name())
 	setup.subscriptions.policy = mqttSubscriptionPolicy{50 * time.Millisecond, time.Millisecond, 4 * time.Millisecond, time.Hour}
-	c := &staleLostGateClient1363{subscribeClient1363: newSubscribeClient1363(), entered: make(chan struct{}), release: make(chan struct{})}
+	c := &staleLostGateClient1363{subscribeClient1363: newSubscribeClient1363(t), entered: make(chan struct{}), release: make(chan struct{})}
 	defer func() {
 		select {
 		case <-c.release:

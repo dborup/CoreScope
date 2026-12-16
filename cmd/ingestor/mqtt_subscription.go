@@ -103,6 +103,12 @@ func mqttSubscriptionResult(token mqtt.Token, topic string) error {
 }
 
 func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, tag string, status *sourceStatusState, secrets []string, policy mqttSubscriptionPolicy, recoverMissingACK func(mqtt.Token) mqttRecoveryResult) {
+	runMQTTSubscriptionsWithWait(ctx, c, topics, tag, status, secrets, policy, recoverMissingACK, waitMQTTSubscription)
+}
+
+// The wait dependency lets tests drive the real retry loop without wall-clock
+// delay assertions. Production always uses waitMQTTSubscription above.
+func runMQTTSubscriptionsWithWait(ctx context.Context, c mqtt.Client, topics []string, tag string, status *sourceStatusState, secrets []string, policy mqttSubscriptionPolicy, recoverMissingACK func(mqtt.Token) mqttRecoveryResult, wait func(context.Context, mqtt.Client, <-chan struct{}, time.Duration, time.Duration) error) {
 	type subscription struct {
 		topic    string
 		token    mqtt.Token
@@ -127,7 +133,7 @@ func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, t
 				sub.token = c.Subscribe(topic, 0, nil)
 			}
 			token := sub.token
-			err := waitMQTTSubscription(ctx, c, token.Done(), policy.ackTimeout, policy.connectionCheck)
+			err := wait(ctx, c, token.Done(), policy.ackTimeout, policy.connectionCheck)
 			if errors.Is(err, context.Canceled) {
 				return
 			}
@@ -160,9 +166,7 @@ func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, t
 				}
 				failed = append(failed, sub)
 				message := fmt.Errorf("subscribe %s: %s", errForLog(errors.New(topic), secrets...), errForLog(err, secrets...))
-				status.errMu.Lock()
-				status.lastError = message.Error()
-				status.errMu.Unlock()
+				status.setLastError(message, secrets...)
 				log.Printf("MQTT [%s] %s; retrying", tag, message)
 			} else {
 				log.Printf("MQTT [%s] subscribed to %s", tag, errForLog(errors.New(topic), secrets...))
@@ -170,12 +174,10 @@ func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, t
 		}
 		pending = failed
 		if len(pending) == 0 {
-			status.errMu.Lock()
-			status.lastError = ""
-			status.errMu.Unlock()
+			status.setLastError(nil)
 			return
 		}
-		if err := waitMQTTSubscription(ctx, c, nil, backoff, policy.connectionCheck); !errors.Is(err, errMQTTSubscriptionTimeout) {
+		if err := wait(ctx, c, nil, backoff, policy.connectionCheck); !errors.Is(err, errMQTTSubscriptionTimeout) {
 			return
 		}
 		backoff = min(backoff*2, policy.retryMax)
