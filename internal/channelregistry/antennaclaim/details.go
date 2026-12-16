@@ -197,10 +197,10 @@ func (d DetailsInput) validateStationFields(mask int) error {
 	if d.BeamwidthDeg != nil && (d.AzimuthDeg == nil || *d.BeamwidthDeg < MinBeamwidthDeg || *d.BeamwidthDeg > MaxBeamwidthDeg) {
 		return ErrDetailsBeamwidth
 	}
-	if d.BatteryWh != nil && (mask&powerBattery == 0 || !onTenths(*d.BatteryWh, 0.1, MaxBatteryWh)) {
+	if d.BatteryWh != nil && (mask&powerBattery == 0 || !ValidBatteryWh(*d.BatteryWh)) {
 		return ErrDetailsBattery
 	}
-	if d.SolarW != nil && (mask&powerSolar == 0 || !onTenths(*d.SolarW, 0.1, MaxSolarW)) {
+	if d.SolarW != nil && (mask&powerSolar == 0 || !ValidSolarW(*d.SolarW)) {
 		return ErrDetailsSolar
 	}
 	return nil
@@ -221,6 +221,18 @@ func Directional(antennaType string) bool {
 // ValidGain accepts MinGainDBi–MaxGainDBi in steps of 0.1 dBi.
 func ValidGain(g float64) bool {
 	return onTenths(g, MinGainDBi, MaxGainDBi)
+}
+
+// ValidBatteryWh accepts 0.1–MaxBatteryWh in steps of 0.1 Wh. The hardware
+// catalogue's kits (#1302) are held to it, so a kit only carries a value an
+// owner can save.
+func ValidBatteryWh(wh float64) bool {
+	return onTenths(wh, 0.1, MaxBatteryWh)
+}
+
+// ValidSolarW accepts 0.1–MaxSolarW in steps of 0.1 W, like ValidBatteryWh.
+func ValidSolarW(w float64) bool {
+	return onTenths(w, 0.1, MaxSolarW)
 }
 
 // onTenths reports whether v is within lo–hi and on the 0.1 grid. A value
