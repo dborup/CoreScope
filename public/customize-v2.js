@@ -1916,6 +1916,8 @@
       // innerHTML would destroy the focused input and collapse the mobile keyboard.
       if (!(_panelEl && _panelEl.contains(document.activeElement))) {
         _refreshPanel();
+      } else {
+        syncOverrideDots(_panelEl, document);
       }
     }, 300);
   }
@@ -3363,9 +3365,32 @@
     return dot;
   }
 
+  // rc4 QA F3: the debounced write does not re-render the panel while a
+  // control in it has focus (the select or box just changed), so a dot
+  // host built with createElement is marked, and syncOverrideDots puts its
+  // dot in step in place: added (and wired to reset) when the key is
+  // overridden, removed when not.
+  function _markDotHost(host, section, key) {
+    host.setAttribute('data-cv2-dot-s', section);
+    host.setAttribute('data-cv2-dot-k', key);
+  }
+
+  function syncOverrideDots(root, doc) {
+    if (!root) return;
+    root.querySelectorAll('[data-cv2-dot-k]').forEach(function (host) {
+      var old = host.querySelector('.cv2-override-dot');
+      if (old) old.parentNode.removeChild(old);
+      var dot = _overrideDotEl(host.getAttribute('data-cv2-dot-s'), host.getAttribute('data-cv2-dot-k'), doc);
+      if (!dot) return;
+      _bindOverrideDot(dot);
+      host.appendChild(dot);
+    });
+  }
+
   function _followLabel(id, key, text) {
     var label = _followEl('label', null, text);
     label.htmlFor = id;
+    _markDotHost(label, 'follow', key);
     var dot = _overrideDotEl('follow', key);
     if (dot) label.appendChild(dot);
     return label;
@@ -3574,6 +3599,7 @@
     var label = function (id, key, text) {
       var lab = el('label', null, text);
       lab.setAttribute('for', id);
+      _markDotHost(lab, 'myMesh', key);
       var d = _overrideDotEl('myMesh', key, doc);
       if (d) lab.appendChild(d);
       return lab;
@@ -3628,6 +3654,7 @@
     box.checked = !!cur.mapOpen;
     mapLab.appendChild(box);
     mapLab.appendChild(el('span', null, 'Open the map panel by default'));
+    _markDotHost(mapLab, 'myMesh', 'mapOpen');
     var mapDot = _overrideDotEl('myMesh', 'mapOpen', doc);
     if (mapDot) mapLab.appendChild(mapDot);
     mapRow.appendChild(mapLab);
@@ -4532,6 +4559,14 @@
     window.addEventListener('site-admin-changed', function () { _refreshPanel(); });
   }
 
+  function _bindOverrideDot(dot) {
+    dot.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var s = dot.getAttribute('data-reset-s') || null;
+      clearOverride(s, dot.getAttribute('data-reset-k'));
+    });
+  }
+
   function _renderPanel(container) {
     // #1033 E: a hidden tab is not rendered at all, and the open tab falls
     // back to the first visible one (Theme for visitors).
@@ -4989,15 +5024,7 @@
     });
 
     // Override dot reset buttons
-    container.querySelectorAll('.cv2-override-dot').forEach(function (dot) {
-      dot.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var s = dot.dataset.resetS || null;
-        var k = dot.dataset.resetK;
-        if (s === '') s = null;
-        clearOverride(s, k);
-      });
-    });
+    container.querySelectorAll('.cv2-override-dot').forEach(_bindOverrideDot);
 
     // Text/color inputs (unified via data-cv2-field="section.key")
     container.querySelectorAll('[data-cv2-field]').forEach(function (inp) {
@@ -5752,6 +5779,7 @@
     myMeshSettings: myMeshSettings,
     setMyMeshSetting: setMyMeshSetting,
     buildMyMeshSettings: _buildMyMeshSettings,
+    syncOverrideDots: syncOverrideDots,
     // #1183 M4 — exposed for tests; see test-issue-1183-m4-score-readonly.js.
     buildObserverScoreSettings: _buildObserverScoreSettings,
     fillObserverScoreSettings: _fillObserverScoreSettings

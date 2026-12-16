@@ -12,6 +12,10 @@
  *   F1  1024x768 touch: the List's attention marker is 44x44 px and every
  *       row stays 44 px tall. 1280x800 mouse: the marker stays 32x32 px,
  *       the rows 44 px (no desktop change).
+ *   F3  1280x800: Customize → Display → My Mesh. Each change to Default
+ *       view, Trends and the map switch shows its reset dot at once, with
+ *       the changed control still focused (no re-render, no reopen); a click
+ *       on a new dot resets that value and removes the dot.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-rc4-qa-touch-targets-e2e.js
  */
@@ -99,12 +103,52 @@ async function listMarker(browser, theme, touch) {
   } finally { await ctx.close(); }
 }
 
+// ── F3 ──
+async function customizerDots(browser, theme) {
+  const { ctx, page, errors } = await newPage(browser, { viewport: { width: 1280, height: 800 }, touch: false, theme });
+  try {
+    await openHome(page);
+    await page.click('#customizeToggle');
+    await page.waitForSelector('.cust-overlay:not(.hidden)', { timeout: 5000 });
+    await page.click('.cust-tab[data-tab="display"]');
+    await page.waitForSelector('[data-cv2-my-mesh-section]', { timeout: 5000 });
+    const dots = () => page.$$eval('[data-cv2-my-mesh-section] .cv2-override-dot', (ds) => ds.map((d) => d.getAttribute('data-reset-k')).sort());
+    const expectDots = async (want, why) => {
+      await page.waitForFunction((w) => {
+        const got = Array.from(document.querySelectorAll('[data-cv2-my-mesh-section] .cv2-override-dot')).map((d) => d.getAttribute('data-reset-k')).sort();
+        return JSON.stringify(got) === JSON.stringify(w);
+      }, want, { timeout: 3000 }).catch(async () => { throw new Error(why + ': dots ' + JSON.stringify(await dots()) + ', want ' + JSON.stringify(want)); });
+    };
+    await expectDots([], 'a cold customizer');
+    const trends = page.locator('[data-cv2-my-mesh="trends"]');
+    await trends.click();
+    await trends.selectOption('24h');
+    await expectDots(['trends'], 'after Trends');
+    await page.locator('[data-cv2-my-mesh="mapOpen"]').click();
+    await expectDots(['mapOpen', 'trends'], 'after the map switch');
+    const view = page.locator('[data-cv2-my-mesh="defaultView"]');
+    await view.click();
+    await view.selectOption('list');
+    await expectDots(['defaultView', 'mapOpen', 'trends'], 'after Default view');
+    // Live, not re-rendered: the control just changed still has the focus.
+    assert(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-cv2-my-mesh') === 'defaultView'), 'focus left the select');
+    // A dot added in place resets its value.
+    await page.click('[data-cv2-my-mesh-section] .cv2-override-dot[data-reset-k="mapOpen"]');
+    await expectDots(['defaultView', 'trends'], 'after the mapOpen dot');
+    assert(!(await page.locator('[data-cv2-my-mesh="mapOpen"]').isChecked()), 'the map switch is back off');
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').myMesh || null);
+    assert(stored && stored.trends === '24h' && stored.defaultView === 'list' && Object.keys(stored).length === 2, 'stored ' + JSON.stringify(stored));
+    assert(!errors.length, errors.join('\n'));
+  } finally { await ctx.close(); }
+}
+
 async function main() {
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   try {
     for (const theme of ['light', 'dark']) {
       await step('F1 ' + theme + ': the List marker is 44 px on touch (1024x768)', () => listMarker(browser, theme, true));
       await step('F1 ' + theme + ': the List marker stays 32 px with a mouse (1280x800)', () => listMarker(browser, theme, false));
+      await step('F3 ' + theme + ': My Mesh reset dots follow each change live (1280x800)', () => customizerDots(browser, theme));
     }
   } finally { await browser.close(); }
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
