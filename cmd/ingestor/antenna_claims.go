@@ -102,12 +102,19 @@ func newAntennaClaimRunner(store *Store, cfg *antennaclaim.Config) *antennaClaim
 	if cfg != nil && cfg.AutoApproveDetails && !cfg.DetailsRequested() {
 		log.Printf("[antenna-claims] WARNING: antennaClaims.autoApproveDetails is set but has no effect without antennaClaims.detailsEnabled")
 	}
+	autoPhotos := cfg.PhotoAutoApproveRequested() && cfg.PhotosRequested()
+	switch {
+	case autoPhotos:
+		log.Printf("[antenna-claims] WARNING: antennaClaims.photos.autoApproveVerified is on: photos uploaded by verified owners are shown without review (GET /api/admin/antenna-claims/photos?auto=1 lists them)")
+	case cfg.PhotoAutoApproveRequested():
+		log.Printf("[antenna-claims] WARNING: antennaClaims.photos.autoApproveVerified is set but has no effect while station photos are off")
+	}
 	return &antennaClaimRunner{
 		store:   store,
 		queue:   channelregistry.NewQueue(antennaclaim.QueueDir(store.path)),
 		limits:  cfg.Limits(),
 		auto:    autoApproval{proven: cfg.AutoApprove(), details: cfg.AutoApproveDetailsOn()},
-		photos:  photoPolicy{on: cfg.PhotosRequested(), limits: cfg.PhotoLimits()},
+		photos:  photoPolicy{on: cfg.PhotosRequested(), limits: cfg.PhotoLimits(), autoApprove: autoPhotos},
 		now:     time.Now,
 		pending: pendingCodes[pendingClaim]{},
 	}
@@ -674,6 +681,9 @@ func (r *antennaClaimRunner) Prune(ctx context.Context) {
 		log.Printf("[antenna-claims] queue prune failed: %v", err)
 	}
 	r.store.sweepPhotos(ctx, now, r.photos.limits.UploadWindow)
+	if err := r.store.pruneAutoApprovals(ctx, now); err != nil {
+		log.Printf("[antenna-claims] photo auto-approval record retention failed: %v", err)
+	}
 	if err := r.store.prunePhotoChanges(ctx, now.Add(-account.LinkHistoryRetentionDays*24*time.Hour).UnixMilli()); err != nil {
 		log.Printf("[antenna-claims] photo change log retention failed: %v", err)
 	}

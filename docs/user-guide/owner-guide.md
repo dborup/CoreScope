@@ -154,7 +154,7 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 
 - **In your browser:** the photo is made at most 2048 px wide or tall and turned the right way up. Its location (GPS) and camera data are removed before anything is sent.
 - **On the site:** it makes a new JPEG, at most 1600 px wide or tall, without any camera data (no location, no camera model, no date). The file you sent is not kept.
-- **Review:** an administrator looks at every photo before it is shown, under a checklist. That never happens automatically.
+- **Review:** an administrator looks at every photo before it is shown, under a checklist. That never happens automatically, unless the operator turns on `photos.autoApproveVerified` (off by default): then a photo a verified owner uploads while signed in is shown at once, and an administrator can still remove it afterwards. Photos sent with a claim's request id, and from self-reported owners, are always reviewed first.
 
 ![The administrator's Photos view: the checklist above the photo, the tick box, Approve and Reject](img/owner-guide/admin-photo-review-desktop.png)
 

@@ -10,9 +10,10 @@ package main
 // caps, moves the directory to PhotoDir/<photoId>/ and inserts the row; it
 // applies the administrator's decisions; and it deletes rows and files.
 //
-// A photo is never approved automatically: OpPhotoSubmit always inserts
-// 'pending', whatever autoApproveProven and autoApproveDetails say, and only
-// OpPhotoApprove moves it on.
+// A photo is not approved automatically: OpPhotoSubmit inserts 'pending',
+// whatever autoApproveProven and autoApproveDetails say, and OpPhotoApprove
+// moves it on. The one exception is antennaClaims.photos.autoApproveVerified
+// (#1304 M4, off by default): see autoApprovable.
 //
 // Several photos per node (#1304 M1): an upload adds a pending photo and
 // never replaces one, up to maxPendingPerNode per node. Approving places
@@ -42,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
@@ -49,6 +51,13 @@ import (
 type photoPolicy struct {
 	on     bool
 	limits antennaclaim.PhotoLimits
+	// #1304 M4: autoApprove is antennaClaims.photos.autoApproveVerified
+	// with photos on. probation is accounts.probationHours and
+	// blacklisted reports a key in nodeBlacklist (nil: none); main
+	// injects both, as for the accounts runner.
+	autoApprove bool
+	probation   time.Duration
+	blacklisted func(pubkey string) bool
 }
 
 // photoRefusal is a photo command refused for a reason the owner or the
@@ -276,6 +285,19 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		cmd.PhotoID, cmd.ClaimID, pubkey, f.FullSHA256, f.ThumbSHA256, size, f.Width, f.Height, created, cmd.PrimaryOnApprove); err != nil {
 		return "", err
 	}
+	status, dropped := antennaclaim.PhotoPending, []string(nil)
+	if p.autoApprove && cmd.AccountID != "" {
+		ok, err := autoApprovable(ctx, tx, cmd, pubkey, p, nowMs)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			if dropped, err = autoApprove(ctx, tx, cmd, pubkey, p.limits.MaxApprovedPerNode, nowMs); err != nil {
+				return "", err
+			}
+			status = antennaclaim.PhotoApproved
+		}
+	}
 	// Move, then commit: a crash in between leaves a directory without a
 	// row, which the sweep removes.
 	stored := s.photoStored(cmd.PhotoID)
@@ -287,7 +309,94 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		os.RemoveAll(stored)
 		return "", err
 	}
-	return antennaclaim.PhotoPending, nil
+	s.unlinkPhotos(dropped)
+	return status, nil
+}
+
+// autoApprovable decides, inside the upload's transaction, whether an
+// owner's upload of node pubkey is approved without an administrator
+// (#1304 M4). The caller has checked the switch and the account route;
+// PhotoOwnerUploadSQL has checked the active verified link at the session
+// generation and the servable claim. It is true only when, besides:
+//   - neither the node nor any companion of the account is in
+//     nodeBlacklist (F16; at most account.HardMaxIdentities rows);
+//   - the link is not on probation and has no open objection (Q9,
+//     mustReview, as for the owner's station edits);
+//   - fewer than maxApprovedPerNode photos of the node were auto-approved
+//     in the last antennaclaim.PhotoAutoApproveWindow (Q9), by the
+//     ingestor's own record, which keeps approvals whose photos are gone.
+//
+// Every query is indexed and reads a handful of rows.
+func autoApprovable(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, pubkey string, p photoPolicy, nowMs int64) (bool, error) {
+	blacklisted := func(k string) bool { return p.blacklisted != nil && p.blacklisted(k) }
+	if blacklisted(pubkey) {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pubkey FROM account_identities WHERE account_id = ? LIMIT ?`, cmd.AccountID, account.HardMaxIdentities)
+	if err != nil {
+		return false, err
+	}
+	var companions []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return false, err
+		}
+		companions = append(companions, k)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, k := range companions {
+		if blacklisted(k) {
+			return false, nil
+		}
+	}
+	link, err := photoOwnerLink(ctx, tx, antennaclaim.Command{AccountID: cmd.AccountID, AccountGen: cmd.AccountGen, PubKey: pubkey})
+	if err == errPhotoOwnerManage {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if review, err := mustReview(ctx, tx, link, p.probation, nowMs); err != nil || review {
+		return false, err
+	}
+	var recent int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_claim_photo_auto_approvals WHERE pubkey = ? AND approved_at > ?`,
+		pubkey, nowMs-antennaclaim.PhotoAutoApproveWindow.Milliseconds()).Scan(&recent); err != nil {
+		return false, err
+	}
+	return recent < p.limits.MaxApprovedPerNode, nil
+}
+
+// autoApprove approves the just-inserted pending photo of cmd inside tx as
+// an administrator's approval would (placeApproved: last in the order, or
+// first with "make primary when approved", evicting at maxApproved), marks
+// it auto_approved and records the approval for the 24 h cap. It returns
+// the evicted ids, to be unlinked after the commit.
+func autoApprove(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, pubkey string, maxApproved int, nowMs int64) ([]string, error) {
+	dropped, err := placeApproved(ctx, tx, cmd.PhotoID, pubkey, cmd.PrimaryOnApprove, maxApproved, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET auto_approved = 1 WHERE photo_id = ?`, cmd.PhotoID); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO node_claim_photo_auto_approvals (photo_id, pubkey, approved_at) VALUES (?, ?, ?)`,
+		cmd.PhotoID, pubkey, nowMs)
+	return dropped, err
+}
+
+// pruneAutoApprovals deletes the auto-approval records older than the
+// cap's window: they no longer count.
+func (s *Store) pruneAutoApprovals(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM node_claim_photo_auto_approvals WHERE approved_at <= ?`,
+		now.Add(-antennaclaim.PhotoAutoApproveWindow).UnixMilli())
+	return err
 }
 
 // approvePhoto applies OpPhotoApprove. Only a pending photo of a claim whose
