@@ -1150,6 +1150,18 @@ func (s *Server) handleConfigTheme(w http.ResponseWriter, r *http.Request) {
 		"siteName": "CoreScope",
 		"tagline":  "Real-time MeshCore LoRa mesh network analyzer",
 	}, s.cfg.Branding, theme.Branding)
+	// logoUrlDark is served only as a non-blank string, trimmed; a number,
+	// an object or blanks would only reach the browser to be refused there.
+	// A string logoUrl is trimmed the same way (other values pass as before).
+	logos := brandingLogos(branding)
+	if _, isStr := branding["logoUrl"].(string); isStr {
+		branding["logoUrl"] = logos.LogoURL
+	}
+	if dark := logos.LogoURLDark; dark != "" {
+		branding["logoUrlDark"] = dark
+	} else {
+		delete(branding, "logoUrlDark")
+	}
 
 	themeColors := mergeMap(themeLightDefaults, s.cfg.Theme, theme.Theme)
 	themeDark := mergeMap(themeDarkDefaults, s.cfg.ThemeDark, theme.ThemeDark)
@@ -4793,6 +4805,16 @@ func normaliseTypeColorsLegacyKeys(m map[string]interface{}) map[string]interfac
 		delete(out, "REQUEST")
 	}
 	return out
+}
+
+// brandingLogos reads the logo keys of a branding map; a value that is not a
+// string, or only blanks, reads as unset.
+func brandingLogos(m map[string]interface{}) BrandingLogos {
+	str := func(k string) string {
+		v, _ := m[k].(string)
+		return strings.TrimSpace(v)
+	}
+	return BrandingLogos{LogoURL: str("logoUrl"), LogoURLDark: str("logoUrlDark")}
 }
 
 func mergeMap(base map[string]interface{}, overlays ...map[string]interface{}) map[string]interface{} {
