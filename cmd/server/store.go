@@ -2561,6 +2561,7 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 
 // QueryPackets returns filtered, paginated packets from memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
+	q.Offset = max(q.Offset, 0)
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full SQLite retention period.
 	s.mu.RLock()
@@ -2620,7 +2621,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
 	}
 	pageSize := q.Limit
-	if start+pageSize > total {
+	if pageSize > total-start {
 		pageSize = total - start
 	}
 
@@ -2645,6 +2646,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
 func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
+	q.Offset = max(q.Offset, 0)
 	s.mu.RLock()
 	oldest := s.oldestLoaded
 	s.mu.RUnlock()
@@ -2754,13 +2756,16 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 // (#470). The SQL runs after it is released, as one batched read per page
 // (fetchResolvedPathsForObsIDs) rather than one per row.
 func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	s.mu.RLock()
-	res := groupedTxsToPage(txs, total, offset, limit)
-	ids := make([]int, len(res.Packets))
-	for i := range ids {
-		ids[i] = headerObservationID(txs[offset+i])
-	}
-	s.mu.RUnlock()
+	offset = max(offset, 0)
+	var res *PacketResult
+	var ids []int
+	s.withRLock(func() {
+		res = groupedTxsToPage(txs, total, offset, limit)
+		ids = make([]int, len(res.Packets))
+		for i := range ids {
+			ids[i] = headerObservationID(txs[offset+i])
+		}
+	})
 	if len(ids) == 0 {
 		return res
 	}
@@ -2789,27 +2794,26 @@ func headerObservationID(tx *StoreTx) int {
 // pagePacketResult returns a window of a PacketResult without re-allocating the slice.
 func pagePacketResult(r *PacketResult, offset, limit int) *PacketResult {
 	total := r.Total
-	if offset >= total {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	offset, end := packetPageBounds(len(r.Packets), offset, limit)
 	return &PacketResult{Packets: r.Packets[offset:end], Total: total}
+}
+
+// packetPageBounds clamps untrusted pagination before slicing. Subtract before
+// adding so even MaxInt limits cannot overflow. Nonpositive limits use the
+// same default as the public packet store queries.
+func packetPageBounds(total, offset, limit int) (int, int) {
+	offset = min(max(offset, 0), total)
+	if limit <= 0 {
+		limit = 50
+	}
+	return offset, offset + min(limit, total-offset)
 }
 
 // groupedTxsToPage builds map representations only for the requested page of sorted StoreTx pointers.
 // This avoids allocating maps for all 30K+ transmissions when only 50 are needed.
 // Caller holds s.mu (it reads the transmissions' observations and header fields, #470).
 func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	if offset >= len(txs) {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
-	}
-	end := offset + limit
-	if end > len(txs) {
-		end = len(txs)
-	}
+	offset, end := packetPageBounds(len(txs), offset, limit)
 	page := txs[offset:end]
 
 	packets := make([]map[string]interface{}, len(page))
@@ -3412,6 +3416,7 @@ func (s *PacketStore) GetTimestamps(since string) []string {
 
 // QueryMultiNodePackets filters packets matching any of the given pubkeys.
 func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int, order, since, until string) *PacketResult {
+	offset = max(offset, 0)
 	if len(pubkeys) == 0 {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: 0}
 	}
@@ -3459,7 +3464,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
 	}
 	pageSize := limit
-	if offset+pageSize > total {
+	if pageSize > total-offset {
 		pageSize = total - offset
 	}
 
