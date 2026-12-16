@@ -682,6 +682,8 @@
     var mode = function () { return deps.viewState.effectiveView(state, wide); };
     var listHost = opts.list || null;
     var list = null;
+    // #1303 M6: the List columns the viewer's trend windows hide.
+    var hiddenCols = Array.isArray(opts.hidden) ? opts.hidden.slice() : [];
     var toggle = null;
     if (listHost && root.MyMeshList) {
       toggle = el(doc, 'div', 'mm-view-toggle');
@@ -700,7 +702,7 @@
     function listView() {
       if (!list) {
         list = root.MyMeshList.create({
-          doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node,
+          doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node, hidden: hiddenCols,
           on: { sort: on.sort, expand: on.expand },
           cardFor: function (key) { return cardFor(key); },
           afterCard: function (scope) {
@@ -1122,6 +1124,11 @@
         if (on.view) on.view(v);
         if (last) drawAll(last);
       },
+      /** #1303 M6: the trend columns to hide (MyMeshSettings.hiddenColumns). */
+      setHidden: function (ids) {
+        hiddenCols = Array.isArray(ids) ? ids.slice() : [];
+        if (list) list.setHidden(hiddenCols);
+      },
       /** The width crossed the List breakpoint. */
       setWide: function (w) {
         w = !!w;
@@ -1158,7 +1165,9 @@
    *   scores: Map(observer id -> score result) or null;
    *   skipped: requestKeys(...).skipped (keys left out of the request);
    *   keyLimit: the max given to requestKeys (for the card's text);
-   *   nowMs: the clock for the status rule (default: now; tests pin it).
+   *   nowMs: the clock for the status rule (default: now; tests pin it);
+   *   floors: the attention floors { skewFloor, scoreFloor } (#1303 M6;
+   *     none: the built-ins).
    * Every node's entry, attention items and card model are derived here
    * once: O(N) with one Map lookup per node.
    */
@@ -1203,7 +1212,9 @@
       model.owned = !!link;
       list.push(cardRef(entry.key, model));
     });
-    var attention = deps.attention.build(entries);
+    // #1303 M6: the viewer's floors (MyMeshSettings.floors). The cards do
+    // not read them, so a floor change redraws the attention list only.
+    var attention = deps.attention.build(entries, input.floors);
     // #1303 M5: with a split (the viewer owns at least one, Q4) the cards
     // come in two sections, "Your nodes" then "Nodes you watch", each in
     // My nodes order. A stable partition: O(N).

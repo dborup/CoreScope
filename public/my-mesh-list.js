@@ -13,6 +13,9 @@
  *     the Overview's own keyed cards (cardFor), so its score and "Placed
  *     from" rows fill the same way and the element is not duplicated.
  *   - Built with createElement / createElementNS + textContent only.
+ *   - #1303 M6: the viewer's trend windows (MyMeshSettings.hiddenColumns)
+ *     hide columns by a class on the table (home.css), so a change in the
+ *     customizer rebuilds no row and asks nothing.
  *
  * Test: node test-issue-1303-list.js (order, row reuse) and
  * test-issue-1303-m3-list-e2e.js (the drawn table).
@@ -75,6 +78,16 @@
 
     var table = el(doc, 'table', 'mm-list');
     table.setAttribute('data-testid', 'my-mesh-list');
+    var hidden = [];
+    /** setHidden(ids): the columns hidden by the viewer's trend windows. */
+    function setHidden(ids) {
+      hidden.forEach(function (id) { table.classList.remove('mm-hide-' + id); });
+      hidden = (Array.isArray(ids) ? ids : []).filter(function (id) {
+        return COLUMNS.some(function (c) { return c.id === id; });
+      });
+      hidden.forEach(function (id) { table.classList.add('mm-hide-' + id); });
+    }
+    setHidden(opts.hidden);
     var caption = el(doc, 'caption', 'sr-only', 'My nodes, one row each. Select a name to show its card.');
     table.appendChild(caption);
     var thead = doc.createElement('thead');
@@ -258,6 +271,7 @@
 
     return {
       render: draw,
+      setHidden: setHidden,
       rowCount: function () { return rows.size; },
       row: function (key) { var r = rows.get(key); return r ? r.tr : null; },
       sort: function () { return sort; },

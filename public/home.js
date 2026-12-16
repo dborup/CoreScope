@@ -162,6 +162,9 @@
       shownChecklist = listHtml;
       wireChecklist(container);
     }
+    // #1303 M6: a My Mesh value changed in the customizer: redrawn from the
+    // data already in hand, no request.
+    refreshMyMesh();
     // #1034 M3: the recruiting card patches its own links (config text).
     const gap = container.querySelector('#homeGapCard');
     if (gap && window.HomeGapCard) window.HomeGapCard.refresh(gap);
@@ -396,6 +399,9 @@
     // still waiting on its requests.
     overview = null;
     overviewGrid = null;
+    lastMyMeshInput = null;
+    shownMyMeshSig = '';
+    shownMyMeshSettings = null;
     // #1303 M4: the map panel's Leaflet map and its theme watch go with it.
     if (mapPanel) { mapPanel.destroy(); mapPanel = null; }
     unwatchWide();
@@ -793,13 +799,29 @@
     wideHandler = null;
   }
 
+  // #1303 M6: the viewer's My Mesh values (Customize → Display → My Mesh).
+  // SITE_CONFIG wins once the customizer's boot pipeline has run; before
+  // it (a cold Home can render first) the stored section applies, so a
+  // customized default view or map is there from the first paint.
+  function storedMyMesh() {
+    try {
+      const c = window._customizerV2;
+      return c && typeof c.readOverrides === 'function' ? c.readOverrides().myMesh : null;
+    } catch { return null; }
+  }
+  function myMeshSettings() { return MyMeshSettings.current(window.SITE_CONFIG, storedMyMesh()); }
+
   // #1303: the My Mesh keys in the URL (watched, view, sort, node and, M4,
-  // map), written with replaceState beside postnr=.
-  function myMeshState() { return MyMeshViewState.fromHash(location.hash, MyNodes.keys()); }
+  // map), written with replaceState beside postnr=. M6: an omitted view= or
+  // map= is the viewer's default, and only what differs from it is written.
+  function myMeshState(settings) {
+    return MyMeshViewState.fromHash(location.hash, MyNodes.keys(), MyMeshSettings.viewDefaults(settings || myMeshSettings()));
+  }
   function writeMyMeshState(patch) {
     const hash = String(location.hash || '');
     if (hash.indexOf('#/home') !== 0) return;
-    const next = MyMeshViewState.hashWith(hash, Object.assign(myMeshState(), patch));
+    const settings = myMeshSettings();
+    const next = MyMeshViewState.hashWith(hash, Object.assign(myMeshState(settings), patch), MyMeshSettings.viewDefaults(settings));
     if (next === hash) return;
     try { history.replaceState(history.state, '', next); } catch { /* Safari throttles replaceState */ }
   }
@@ -807,7 +829,10 @@
   function myMeshView(grid) {
     if (overview && overviewGrid === grid) return overview;
     overviewGrid = grid;
-    const state = myMeshState();
+    const settings = myMeshSettings();
+    const state = myMeshState(settings);
+    shownMyMeshSig = MyMeshSettings.signature(settings);
+    shownMyMeshSettings = settings;
     overview = MyMeshOverview.create({
       grid,
       overview: document.getElementById('myMeshOverview'),
@@ -817,6 +842,7 @@
       view: state.view,
       sort: state.sort,
       node: state.node,
+      hidden: MyMeshSettings.hiddenColumns(settings.trends),
       wide: isWide(),
       openRec: openRecAdverts,
       on: {
@@ -939,7 +965,9 @@
     if (renderId !== myNodesRenderId || !grid.isConnected) return;
     shownObserverIndex = observerIndex;
     const deps = overviewDeps();
-    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit };
+    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit,
+      floors: MyMeshSettings.floors(myMeshSettings()) };
+    lastMyMeshInput = input;
     const model = MyMeshOverview.buildModel(input, deps);
     view.render(model);
     // #1303 M4: the map panel's nodes, observers and lines, from the same
@@ -970,6 +998,46 @@
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
       view.setPlacements(sets);
     });
+  }
+
+  // #1303 M6: the settings the shown My Mesh was drawn with, and the input
+  // of its last render (summary, observer index, scores): a customizer
+  // change redraws from these, without a request.
+  let shownMyMeshSig = '';
+  let shownMyMeshSettings = null;
+  let lastMyMeshInput = null;
+
+  /**
+   * refreshMyMesh(): on theme-refresh (every customizer pipeline run, and
+   * once at boot). Nothing happens unless the My Mesh values changed. Then:
+   *   - the floors: the strip, attention list and List rows are rebuilt from
+   *     the last input (renderOverview; the cards do not read the floors);
+   *   - the trend windows: the List columns, a class on the table;
+   *   - the default view and map, only when those two changed: applied
+   *     while the URL does not name them (myMeshState reads the URL over the
+   *     new defaults), so the page and its link stay one state. A floor or
+   *     trend change never touches the view or the map (PR review: a toggle
+   *     whose URL write Safari throttled away would otherwise snap back).
+   * O(N) for N nodes, no request: buildModel runs on data in memory.
+   */
+  function refreshMyMesh() {
+    if (!overview || !overviewGrid || !overviewGrid.isConnected) return;
+    const settings = myMeshSettings();
+    const sig = MyMeshSettings.signature(settings);
+    if (sig === shownMyMeshSig) return;
+    const before = shownMyMeshSettings;
+    shownMyMeshSig = sig;
+    shownMyMeshSettings = settings;
+    overview.setHidden(MyMeshSettings.hiddenColumns(settings.trends));
+    if (!before || before.defaultView !== settings.defaultView || before.mapOpen !== settings.mapOpen) {
+      const state = myMeshState(settings);
+      overview.setView(state.view);
+      if (mapPanel) mapPanel.setOpen(state.map);
+    }
+    if (lastMyMeshInput) {
+      lastMyMeshInput.floors = MyMeshSettings.floors(settings);
+      overview.renderOverview(MyMeshOverview.buildModel(lastMyMeshInput, overviewDeps()));
+    }
   }
 
   // heard is HeardBy.lists(health): direct observers first, then the relay

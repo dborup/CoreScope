@@ -149,7 +149,16 @@
 
     function closeMap() {
       if (unwatch) { unwatch(); unwatch = null; }
-      if (map) { map.remove(); map = null; }
+      if (map) {
+        // Leaflet 1.9.4 ends an animated zoom from a 250 ms setTimeout that
+        // remove() does not cancel; it then reads the removed map pane
+        // ("_leaflet_pos"). With the flag cleared that callback returns
+        // early (as map.js does). #1303 M6: a customizer change or Reset
+        // All can close the panel at any moment, mid-zoom included.
+        map._animatingZoom = false;
+        map.remove();
+        map = null;
+      }
       group = null;
       tiles = null;
     }

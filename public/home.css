@@ -599,6 +599,10 @@
 .mm-row .mm-col-role, .mm-row .mm-col-heard, .mm-row .mm-col-score { color: var(--text-muted); white-space: nowrap; }
 .mm-row .mm-col-score { text-align: right; }
 .mm-list th.mm-col-score { text-align: right; }
+/* #1303 M6: the trend windows the viewer turned off (MyMeshSettings). */
+.mm-list.mm-hide-h24 .mm-col-h24,
+.mm-list.mm-hide-d7 .mm-col-d7,
+.mm-list.mm-hide-snr .mm-col-snr { display: none; }
 .mm-spark { display: block; width: 96px; height: 24px; }
 .mm-spark rect { fill: var(--accent); }
 .mm-spark rect.is-zero { fill: var(--border); }

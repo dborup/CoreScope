@@ -17,7 +17,10 @@
  *   4. CAST AT THE BOUNDARY. Every number from the payload may arrive as a
  *      string or null; it is cast once in entryOf, never deeper.
  *
- * Thresholds are hardcoded until the customizer milestone (#1303 M6).
+ * The two floors (the clock-skew severity floor and the observer score
+ * floor) are the viewer's, from the customizer (#1303 M6,
+ * MyMeshSettings): build() and itemsOf() take them; none given (or a bad
+ * one) is the built-in below, the M2 behaviour.
  */
 'use strict';
 
@@ -37,8 +40,16 @@
   // information, not a problem.
   var MUTED = 'var(--text-muted)';
   // Observer score floor (Q3: "below a threshold"): under the Observers
-  // list's warn band (ObserverScoreUI.band: < 60 is 'bad').
+  // list's warn band (ObserverScoreUI.band: < 60 is 'bad'). The built-in;
+  // MyMeshSettings.SETTINGS.DEFAULTS.scoreFloor is the same value (a test
+  // pins the two together).
   var SCORE_FLOOR = 60;
+  // #1303 M6: the clock-skew floor. A clock item is listed when its
+  // severity's rank is at least the floor's: 'warning' (the built-in) lists
+  // all four, 'critical' drops the minute-scale ones, 'absurd' keeps only
+  // a clock off by more than 30 days. The item's own severity is unchanged.
+  var SKEW_RANK = { warning: 1, bimodal_clock: 1, critical: 2, absurd: 3 };
+  var SKEW_FLOOR = 'warning';
 
   var SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
   // Within one severity, the rule order of the plan's table.
@@ -115,16 +126,34 @@
       title: TITLES[rule], detail: detail, link: link };
   }
 
-  /** The attention items of one view entry, unordered. */
-  function itemsOf(e) {
+  /**
+   * floorsOf(floors) -> { skew: rank, score: number }: the caller's valid
+   * floors, else the built-ins.
+   */
+  function floorsOf(f) {
+    f = f && typeof f === 'object' ? f : {};
+    var score = f.scoreFloor;
+    return {
+      skew: SKEW_RANK[f.skewFloor] && f.skewFloor !== 'bimodal_clock' ? SKEW_RANK[f.skewFloor] : SKEW_RANK[SKEW_FLOOR],
+      score: typeof score === 'number' && Number.isFinite(score) ? score : SCORE_FLOOR
+    };
+  }
+
+  /**
+   * itemsOf(entry, floors) -> the attention items of one view entry,
+   * unordered. floors (optional): { skewFloor, scoreFloor }
+   * (MyMeshSettings.floors).
+   */
+  function itemsOf(e, floors) {
     var out = [];
     if (!e || !e.found) return out;
+    var fl = floorsOf(floors);
     var k = encodeURIComponent(e.key);
     if (e.status === 'silent') {
       out.push(item(e, 'silent', 'high', 'longer than the ' + (e.role || 'node') + ' threshold', { kind: 'hash', href: '#/nodes/' + k }));
     }
     var skewSev = SKEW_SEVERITY[e.skewSeverity];
-    if (skewSev) {
+    if (skewSev && SKEW_RANK[e.skewSeverity] >= fl.skew) {
       out.push(item(e, 'clock', skewSev, SKEW_TEXT[e.skewSeverity], { kind: 'hash', href: '#/nodes/' + k + '?section=node-clock-skew' }));
     }
     // Only while the operator's recommended-advert check is on: the verdict
@@ -133,8 +162,8 @@
     if (e.advertStatus === 'deviation') {
       out.push(item(e, 'adverts', 'medium', 'differs from the recommended settings', { kind: 'adverts', key: e.key }));
     }
-    if (e.score !== null && e.score < SCORE_FLOOR) {
-      out.push(item(e, 'score', 'medium', 'score ' + Math.round(e.score) + ' % (below ' + SCORE_FLOOR + ' %)', { kind: 'observer', key: e.key }));
+    if (e.score !== null && e.score < fl.score) {
+      out.push(item(e, 'score', 'medium', 'score ' + Math.round(e.score) + ' % (below ' + fl.score + ' %)', { kind: 'observer', key: e.key }));
     }
     if (e.hasPosition === false && POSITION_ROLES[e.role]) {
       out.push(item(e, 'position', 'low', 'no position in its adverts',
@@ -164,17 +193,18 @@
   }
 
   /**
-   * build(entries) -> { split, owned: [items], watched: [items] }.
+   * build(entries, floors) -> { split, owned: [items], watched: [items] }.
+   * floors (optional): the viewer's { skewFloor, scoreFloor } (#1303 M6).
    * split is false when no entry is owned (Q4); then every item is in
    * `owned` (the primary list) and `watched` is empty. Each list is
    * ordered by severity, then rule, name and key, so it is stable.
    */
-  function build(entries) {
+  function build(entries, floors) {
     var list = Array.isArray(entries) ? entries : [];
     var split = list.some(function (e) { return e && e.owned; });
     var owned = [], watched = [];
     for (var i = 0; i < list.length; i++) {
-      var items = itemsOf(list[i]);
+      var items = itemsOf(list[i], floors);
       var into = !split || list[i].owned ? owned : watched;
       for (var j = 0; j < items.length; j++) into.push(items[j]);
     }
@@ -253,6 +283,7 @@
 
   root.MyMeshAttention = {
     SCORE_FLOOR: SCORE_FLOOR,
+    SKEW_FLOOR: SKEW_FLOOR,
     SKEW_SEVERITY: SKEW_SEVERITY,
     TITLES: TITLES,
     entryOf: entryOf,
