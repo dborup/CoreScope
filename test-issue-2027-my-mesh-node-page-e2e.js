@@ -128,7 +128,7 @@ async function newHarness(browser) {
   // assertion depends on, among others `box-sizing: border-box`.
   await page.addStyleTag({ path: path.join(PUB, 'style.css') });
   await page.addStyleTag({ path: path.join(PUB, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-overview.js']) await page.addScriptTag({ path: path.join(PUB, file) });
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js']) await page.addScriptTag({ path: path.join(PUB, file) });
   await page.evaluate((src) => { window.__summaryEntrySource = src; }, SUMMARY_SOURCE);
   await page.evaluate(() => {
     // No nav shell / other pages exist in this fixture, so the real router

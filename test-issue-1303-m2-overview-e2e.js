@@ -520,6 +520,7 @@ async function main() {
           const deps = {
             viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity, observers: MyMeshObservers,
             heardBy: HeardBy, recommended: RecommendedAdverts, position: window.ObserverPosition, scoreUI: window.ObserverScoreUI,
+            trends: MyMeshTrends, parts: MyMeshOverview.parts, // #1303 M3
             timeAgo: window.timeAgo, truncate: window.truncate,
           };
           const times = [];

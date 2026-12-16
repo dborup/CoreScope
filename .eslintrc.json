@@ -47,6 +47,8 @@
     "MyMeshAttention": "readonly",
     "MyMeshViewState": "readonly",
     "MyMeshOverview": "readonly",
+    "MyMeshTrends": "readonly",
+    "MyMeshList": "readonly",
     "MyMeshObservers": "readonly",
     "MyNodes": "readonly",
     "Account": "readonly",

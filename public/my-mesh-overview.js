@@ -1,8 +1,11 @@
-/* === CoreScope — my-mesh-overview.js (#1303 M2) ===
+/* === CoreScope — my-mesh-overview.js (#1303 M2, M3) ===
  *
  * The My Mesh overview: the summary strip, the attention list (owned items
  * first, watched ones in a collapsed group) and the compact cards, drawn
- * from ONE POST /api/my-mesh/summary answer.
+ * from ONE POST /api/my-mesh/summary answer. M3 adds the "Overview | List"
+ * toggle above the strip: on a wide screen view=list swaps the attention
+ * list and the cards for the List view (my-mesh-list.js), drawn from the
+ * same model; a List row expands to this file's own keyed card.
  *
  *   - Everything is built with createElement / textContent (or a non-URL
  *     setAttribute). The only HTML strings are the shared, pre-escaped
@@ -304,31 +307,18 @@
     return box;
   }
 
+  // #1303 M3: the shared SVG sparkline (my-mesh-trends.js), the one the
+  // List rows draw too. #304: MyMeshActivity.buckets is the shape check of
+  // the 24h count as well, so the two cannot disagree.
   function sparkline(doc, c) {
-    var A = c.deps.activity, act = c.s.activity24h;
+    var g = c.deps.trends.hours(c.s.activity24h, c.deps.activity.buckets);
     var box = el(doc, 'div', 'mnc-spark');
     box.appendChild(el(doc, 'div', 'home-spark-label', 'Node-associated transmissions · last 24h'));
-    // #304: the same shape check as the 24h count, so they cannot disagree.
-    var buckets = A.buckets(act);
-    if (!buckets || act.complete !== true) {
+    if (!g.available) {
       box.appendChild(el(doc, 'div', 'home-spark-unavailable', 'Activity unavailable: 24h history incomplete'));
       return box;
     }
-    var max = 1;
-    buckets.forEach(function (b) { if (b.count > max) max = b.count; });
-    var bars = el(doc, 'div', 'home-spark-bars');
-    buckets.forEach(function (b) {
-      var bar = el(doc, 'div', 'home-spark-bar');
-      var range = new Date(b.start).toLocaleString() + ' to ' + new Date(b.end).toLocaleString();
-      var text = range + ': ' + b.count + ' node-associated transmissions';
-      bar.setAttribute('role', 'img');
-      bar.setAttribute('aria-label', text);
-      bar.title = text;
-      bar.style.height = Math.max(2, Math.round((b.count / max) * 24)) + 'px';
-      bar.style.opacity = String(b.count > 0 ? 0.4 + (b.count / max) * 0.6 : 0.1);
-      bars.appendChild(bar);
-    });
-    box.appendChild(bars);
+    box.appendChild(c.deps.trends.barsSvg(doc, g, { cls: 'home-spark-svg', barClass: 'home-spark-bar', titles: true, stretch: true }));
     return box;
   }
 
@@ -393,6 +383,10 @@
   function hourOf(act) {
     var t = act ? Date.parse(act.windowEnd) : NaN;
     return Number.isFinite(t) ? Math.floor(t / 3600e3) : null;
+  }
+  // A summary entry without its server-clock fields, plus its window hour.
+  function stableSig(s) {
+    return JSON.stringify([s || null, hourOf(s && s.activity24h)], noClock);
   }
   function cardSig(c) {
     var t = c.deps.timeAgo, O = c.deps.observers, ev = c.ev || {}, o = c.observer;
@@ -491,6 +485,13 @@
 
   /* ── the strip and the attention list ─────────────────────────────── */
 
+  function ownerBadge(doc, tier) {
+    var b = el(doc, 'span', 'mm-att-owner', 'Owner');
+    b.title = tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
+    b.setAttribute('data-tier', tier);
+    return b;
+  }
+
   function attentionItem(doc, it) {
     var li = el(doc, 'li', 'mm-att-item');
     li.setAttribute('data-key', it.key);
@@ -510,12 +511,7 @@
     var body = el(doc, 'span', 'mm-att-body');
     var head = el(doc, 'span', 'mm-att-head');
     head.appendChild(el(doc, 'span', 'mm-att-name', it.name));
-    if (it.owned) {
-      var b = el(doc, 'span', 'mm-att-owner', 'Owner');
-      b.title = it.tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
-      b.setAttribute('data-tier', it.tier);
-      head.appendChild(b);
-    }
+    if (it.owned) head.appendChild(ownerBadge(doc, it.tier));
     body.appendChild(head);
     body.appendChild(el(doc, 'span', 'mm-att-title', it.title + ' · ' + it.detail));
     target.appendChild(body);
@@ -567,6 +563,39 @@
     // the set, so it outlives this view (a Home re-render, the level toggle).
     var openRec = opts.openRec || new Set();
     var notice = null, more = null;
+    // #1303 M3: the view the URL asks for, and whether the screen is wide
+    // enough for the List (Q6); effectiveView combines the two.
+    var state = { view: opts.view === 'list' ? 'list' : 'overview' };
+    var wide = !!opts.wide;
+    var mode = function () { return deps.viewState.effectiveView(state, wide); };
+    var listHost = opts.list || null;
+    var list = null;
+    var toggle = null;
+    if (listHost && root.MyMeshList) {
+      toggle = el(doc, 'div', 'mm-view-toggle');
+      toggle.setAttribute('role', 'group');
+      toggle.setAttribute('aria-label', 'My Mesh view');
+      [['overview', 'Overview'], ['list', 'List']].forEach(function (v) {
+        var b = btn(doc, 'mm-view-btn', v[1]);
+        b.setAttribute('data-view', v[0]);
+        toggle.appendChild(b);
+      });
+      toggle.addEventListener('click', function (e) {
+        var b = e.target.closest('button.mm-view-btn');
+        if (b) view.setView(b.getAttribute('data-view'));
+      });
+    }
+    function listView() {
+      if (!list) {
+        list = root.MyMeshList.create({
+          doc: doc, host: listHost, deps: deps, sort: opts.sort, node: opts.node,
+          on: { sort: on.sort, expand: on.expand },
+          cardFor: function (key) { return cardFor(key); },
+          afterCard: function (scope) { watchClip(scope); fillSlots(); }
+        });
+      }
+      return list;
+    }
 
     // An attention item's in-page fix: "adverts" opens the card's advert
     // settings check (drawing the card first when it is past the page);
@@ -719,27 +748,82 @@
       var A = deps.attention;
       var strip = A.strip(model.entries);
       var att = model.attention;
+      var m = mode();
       if (!ov) ov = overviewDom();
       setText(ov.counts, A.stripParts(strip).join(' · '));
       setText(ov.heard, strip.lastHeardAt ? ' · last heard ' + deps.timeAgo(strip.lastHeardAt) : '');
       ov.heard.hidden = !strip.lastHeardAt;
-      var n = att.owned.length;
-      setText(ov.title, att.split
-        ? (n ? 'Your nodes need attention (' + n + ')' : 'Your nodes: nothing needs attention')
-        : (n ? 'Needs attention (' + n + ')' : 'Nothing needs attention'));
-      syncGroup(ov.groups.primary, att.owned, 'primary', att.split ? 'owned' : 'all');
-      ov.groups.primary.ul.hidden = !n;
-      var showWatched = !!(att.split && model.watchedCount);
-      if (showWatched) {
-        setText(ov.sumText, 'Nodes you watch (' + att.watched.length + ')');
-        syncGroup(ov.groups.watched, att.watched, 'watched', 'watched');
-        ov.groups.watched.ul.hidden = !att.watched.length;
-        ov.empty.hidden = !!att.watched.length;
-        if (!att.watched.length) setText(ov.empty, 'Nothing needs attention on the ' + model.watchedCount + ' nodes you watch.');
-        if (!ov.details.isConnected) ov.sec.appendChild(ov.details);
-      } else if (ov.details.isConnected) ov.details.remove();
-      if (overview.firstChild !== ov.box || overview.childNodes.length !== 1) overview.replaceChildren(ov.box);
+      if (toggle) {
+        Array.prototype.forEach.call(toggle.children, function (b) {
+          var pressed = String(b.getAttribute('data-view') === m);
+          if (b.getAttribute('aria-pressed') !== pressed) b.setAttribute('aria-pressed', pressed);
+        });
+      }
+      // The List view shows its own attention markers and sorts by them, so
+      // the attention section leaves the overview (it is kept, with its
+      // keyed items, for the way back).
+      if (m === 'list') {
+        if (ov.sec.parentNode) ov.sec.remove();
+      } else {
+        if (ov.sec.parentNode !== ov.box) ov.box.appendChild(ov.sec);
+        var n = att.owned.length;
+        setText(ov.title, att.split
+          ? (n ? 'Your nodes need attention (' + n + ')' : 'Your nodes: nothing needs attention')
+          : (n ? 'Needs attention (' + n + ')' : 'Nothing needs attention'));
+        syncGroup(ov.groups.primary, att.owned, 'primary', att.split ? 'owned' : 'all');
+        ov.groups.primary.ul.hidden = !n;
+        var showWatched = !!(att.split && model.watchedCount);
+        if (showWatched) {
+          setText(ov.sumText, 'Nodes you watch (' + att.watched.length + ')');
+          syncGroup(ov.groups.watched, att.watched, 'watched', 'watched');
+          ov.groups.watched.ul.hidden = !att.watched.length;
+          ov.empty.hidden = !!att.watched.length;
+          if (!att.watched.length) setText(ov.empty, 'Nothing needs attention on the ' + model.watchedCount + ' nodes you watch.');
+          if (!ov.details.isConnected) ov.sec.appendChild(ov.details);
+        } else if (ov.details.parentNode) ov.details.remove();
+      }
+      // The toggle and the strip box stay the same elements, so a tap on
+      // the toggle keeps its focus.
+      var kids = toggle ? [toggle, ov.box] : [ov.box];
+      if (overview.childNodes.length !== kids.length || kids.some(function (k, i) { return overview.childNodes[i] !== k; })) {
+        overview.replaceChildren.apply(overview, kids);
+      }
       overview.hidden = false;
+    }
+
+    // One card, from the keyed map: reused while its inputs are equal.
+    function cardOf(c) {
+      var have = cards.get(c.key);
+      if (have && have.sig === c.sig) return have.el;
+      var card = buildCard(doc, c.model);
+      wireCard(card, c.key);
+      if (have) {
+        // Keep the disclosures the user opened on the card being replaced.
+        var oldEv = have.el.querySelector('.mnc-evidence');
+        var newEv = card.querySelector('.mnc-evidence');
+        if (oldEv && newEv && oldEv.open) newEv.open = true;
+        unwatchClip(have.el);
+        if (have.el.isConnected) have.el.replaceWith(card);
+      }
+      cards.set(c.key, { el: card, sig: c.sig, model: c.model });
+      return card;
+    }
+    // The List's expanded row: the same card element the grid draws.
+    function cardFor(key) {
+      if (!last) return null;
+      for (var i = 0; i < last.cards.length; i++) if (last.cards[i].key === key) return cardOf(last.cards[i]);
+      return null;
+    }
+
+    function drawAll(model) {
+      drawOverview(model);
+      var isList = mode() === 'list';
+      if (listHost) listHost.hidden = !isList;
+      grid.hidden = isList;
+      // The strip widens with the table, so the two line up.
+      overview.classList.toggle('is-list', isList);
+      if (isList) listView().render(model);
+      else drawCards(model);
     }
 
     function drawCards(model) {
@@ -748,20 +832,7 @@
       var keep = new Set();
       page.visible.forEach(function (c) {
         keep.add(c.key);
-        var have = cards.get(c.key);
-        if (have && have.sig === c.sig) { want.push(have.el); return; }
-        var card = buildCard(doc, c.model);
-        wireCard(card, c.key);
-        if (have) {
-          // Keep the disclosures the user opened on the card being replaced.
-          var oldEv = have.el.querySelector('.mnc-evidence');
-          var newEv = card.querySelector('.mnc-evidence');
-          if (oldEv && newEv && oldEv.open) newEv.open = true;
-          unwatchClip(have.el);
-          if (have.el.isConnected) have.el.replaceWith(card);
-        }
-        cards.set(c.key, { el: card, sig: c.sig, model: c.model });
-        want.push(card);
+        want.push(cardOf(c));
       });
       // Every drawn card is (re)checked after this render's layout, the
       // reused ones too: a name can clip later without its line resizing.
@@ -891,11 +962,32 @@
         // render's answers, which may not know it (review F1).
         scores = null;
         placements = null;
-        drawOverview(model);
-        drawCards(model);
+        drawAll(model);
       },
-      /** Redraw only the strip and attention list (e.g. scores landed). */
-      renderOverview: function (model) { last = model; drawOverview(model); },
+      /** Redraw the strip and attention list (e.g. scores landed), and the
+       *  List rows when the List is shown (their Score column). */
+      renderOverview: function (model) {
+        last = model;
+        drawOverview(model);
+        if (mode() === 'list') listView().render(model);
+      },
+      /** #1303 M3: the toggle (and home.js) switch the view. */
+      setView: function (v) {
+        v = v === 'list' ? 'list' : 'overview';
+        if (state.view === v) return;
+        state.view = v;
+        if (on.view) on.view(v);
+        if (last) drawAll(last);
+      },
+      /** The width crossed the List breakpoint. */
+      setWide: function (w) {
+        w = !!w;
+        if (wide === w) return;
+        wide = w;
+        if (last) drawAll(last);
+      },
+      mode: function () { return mode(); },
+      list: function () { return list; },
       /** Make sure key's card is drawn (paging), then return it. */
       reveal: function (key) {
         if (!last) return null;
@@ -973,5 +1065,10 @@
     };
   }
 
-  root.MyMeshOverview = { create: create, buildModel: buildModel, directRows: directRows, snrRows: snrRows, cardSig: cardSig, requestKeys: requestKeys };
+  root.MyMeshOverview = {
+    create: create, buildModel: buildModel, directRows: directRows, snrRows: snrRows, cardSig: cardSig, requestKeys: requestKeys,
+    // #1303 M3: the pieces the List rows share with the cards; stableSig
+    // is cardSig's clock-free summary entry (the rows' reuse, review F1).
+    parts: { el: el, icon: icon, statusDot: statusDot, ownerBadge: ownerBadge, stableSig: stableSig }
+  };
 })(typeof window !== 'undefined' ? window : this);

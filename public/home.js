@@ -240,6 +240,7 @@
 
       <section class="my-mesh-overview" id="myMeshOverview" aria-label="My Mesh overview" hidden></section>
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
+      <div class="my-mesh-list" id="myMeshList" hidden></div>
       <dialog class="mnc-observers-dialog" id="homeObserversDialog" aria-labelledby="homeObserversTitle">
         <div class="mnc-dialog-header"><h2 id="homeObserversTitle"></h2><button type="button" class="mnc-dialog-close" aria-label="Close observer list">Close</button></div>
         <ul class="mnc-dialog-list"></ul>
@@ -394,6 +395,7 @@
     // still waiting on its requests.
     overview = null;
     overviewGrid = null;
+    unwatchWide();
     myNodesRenderId++;
     clearTimeout(pendingTimer);
     pendingTimer = null;
@@ -753,12 +755,37 @@
       viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity,
       observers: MyMeshObservers, heardBy: HeardBy, recommended: RecommendedAdverts,
       position: window.ObserverPosition || null, scoreUI: window.ObserverScoreUI || null,
+      trends: MyMeshTrends, parts: MyMeshOverview.parts,
       timeAgo, truncate,
     };
   }
 
-  // #1303: the My Mesh keys in the URL (watched=1 now; view, map, sort and
-  // node for M3/M4), written with replaceState beside postnr=.
+  // #1303 M3 / Q6: the List view needs a wide screen. One media-query
+  // listener per Home page (removed in destroy), never a resize handler.
+  let wideMql = null;
+  let wideHandler = null;
+  function isWide() {
+    if (!wideMql && window.matchMedia) wideMql = window.matchMedia(MyMeshViewState.WIDE_QUERY);
+    return !!(wideMql && wideMql.matches);
+  }
+  function watchWide(view) {
+    unwatchWide();
+    isWide();
+    if (!wideMql) return;
+    wideHandler = () => view.setWide(wideMql.matches);
+    if (wideMql.addEventListener) wideMql.addEventListener('change', wideHandler);
+    else if (wideMql.addListener) wideMql.addListener(wideHandler);
+  }
+  function unwatchWide() {
+    if (wideMql && wideHandler) {
+      if (wideMql.removeEventListener) wideMql.removeEventListener('change', wideHandler);
+      else if (wideMql.removeListener) wideMql.removeListener(wideHandler);
+    }
+    wideHandler = null;
+  }
+
+  // #1303: the My Mesh keys in the URL (watched, view, sort and node; map
+  // for M4), written with replaceState beside postnr=.
   function myMeshState() { return MyMeshViewState.fromHash(location.hash, MyNodes.keys()); }
   function writeMyMeshState(patch) {
     const hash = String(location.hash || '');
@@ -771,11 +798,17 @@
   function myMeshView(grid) {
     if (overview && overviewGrid === grid) return overview;
     overviewGrid = grid;
+    const state = myMeshState();
     overview = MyMeshOverview.create({
       grid,
       overview: document.getElementById('myMeshOverview'),
+      list: document.getElementById('myMeshList'),
       deps: overviewDeps(),
-      watchedOpen: myMeshState().watched,
+      watchedOpen: state.watched,
+      view: state.view,
+      sort: state.sort,
+      node: state.node,
+      wide: isWide(),
       openRec: openRecAdverts,
       on: {
         // MyNodes.onChange re-renders, and the empty Home once the last
@@ -784,8 +817,13 @@
         open: (key) => loadHealth(key),
         action: myMeshAction,
         watched: (open) => writeMyMeshState({ watched: open }),
+        // #1303 M3: the List view's keys.
+        view: (v) => writeMyMeshState({ view: v }),
+        sort: (s) => writeMyMeshState({ sort: s }),
+        expand: (key) => writeMyMeshState({ node: key }),
       },
     });
+    watchWide(overview);
     return overview;
   }
 
