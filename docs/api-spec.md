@@ -23,6 +23,7 @@
 - [GET /api/nodes/timeline](#get-apinodestimeline)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
 - [GET /api/nodes/:pubkey/health](#get-apinodespubkeyhealth)
+- [POST /api/my-mesh/summary](#post-apimy-meshsummary)
 - [GET /api/nodes/:pubkey/paths](#get-apinodespubkeypaths)
 - [GET /api/nodes/:pubkey/analytics](#get-apinodespubkeyanalytics)
 - [GET /api/nodes/:pubkey/reach](#get-apinodespubkeyreach)
@@ -1068,6 +1069,123 @@ means no defensible estimate, not proof the device's timer is disabled.
 
 ---
 
+## POST /api/my-mesh/summary
+
+Everything the My Mesh page needs for the viewer's My nodes in one request
+(#1303 M1), instead of one `/health` call per card. Read-only: the server
+answers it from memory and a few SELECTs.
+
+### Request
+
+`Content-Type: application/json`, same-origin only (a missing or foreign
+`Origin`, or another content type, answers `403`). The body is one object,
+at most 256 KiB:
+
+```json
+{ "keys": ["<64-hex public key>", "..."] }
+```
+
+Keys are matched in any case and answered in lower case. Duplicates are
+collapsed, first occurrence wins, and the answer keeps request order. An
+empty list is a valid, empty answer.
+
+### Response `200`
+
+```jsonc
+{
+  "nodes": [
+    { "key": "<pubkey>", "found": false },       // unknown or hidden
+    {
+      "key": "<pubkey>", "found": true,
+      "name": "string|null", "role": "string|null", "hasPosition": true,
+      "stats": { ... },          // the stats of /health (lastHeard, lastAdvert, lastAdvertSource, avgSnr, avgHops, counts)
+      "activity24h": { ... },    // the activity24h of /health, built by the same code
+      "days7": {
+        "days": [ { "start": "ISO", "end": "ISO", "count": 0,
+                    "snrMean": 0.0, "snrN": 0, "complete": true } ],   // 7 entries, oldest first
+        "coverageStart": "ISO|null"
+      },
+      "heard": {
+        "directCount": 0, "relayCount": 0,
+        "top": [ { "id": "string", "name": "string", "snr": 0.0, "count": 0,
+                   "lastHeard": "ISO|null", "canRelay": true } ]       // at most 5
+      },
+      "advertIntervals": { ... },        // repeaters and rooms; null otherwise or while pending
+      "advertRouteBackfill": { ... },    // with advertIntervals
+      "pending": true,                   // present only when true
+      "clockSkew": { "severity": "ok", "skewSec": 0.0, "sampleCount": 0 },   // or null
+      "station": { "stale": false, "height": true, "hardware": true, "antenna": true, "power": true,
+                   "powerSolar": false, "powerBattery": true, "batteryWh": false, "solarW": false,
+                   "photo": true, "publicContact": true },  // or null
+      "battery": { "mv": 3700, "status": "ok", "at": "ISO" }                   // or null
+    }
+  ],
+  "generatedAt": "ISO"
+}
+```
+
+- **Not found.** An unknown key and a hidden one (node or observer
+  blacklist, or a recorded or current name with a hidden-name prefix) are
+  both exactly `{"key", "found": false}`, byte for byte. A node seen only in
+  packets, with no node row, is found, with `/health`'s `"Unknown"` name and
+  `"unknown"` role.
+- **`stats`, `activity24h`, Heard By.** The same values `/health` returns at
+  the same instant, from the same code. `heard` holds the counts of both
+  Heard By lists (#76) and the top five direct observers, most packets first;
+  `lastHeard` of a row is the `first_seen` of the newest transmission that
+  observer received directly. Hidden observers are left out of `heard`, and
+  `stats.avgSnr` and the daily SNR are computed without them.
+- **`days7`.** Seven rolling 24-hour days ending at `generatedAt`; the
+  newest one is `activity24h`'s window. `snrMean` is the mean SNR of the
+  day's direct receptions by visible observers (the Heard By rule), `null`
+  without any. `days7` and `activity24h` share one coverage: a day before
+  `coverageStart`, or every day when it is `null`, is incomplete, its count a
+  lower bound and never a quiet day (#304).
+- **`advertIntervals`.** As `/health?include=advertIntervals`, for repeaters
+  and rooms. One request runs at most 24 cold advert-route scans; a node past
+  that budget, or whose scan failed, answers `pending: true` and no
+  intervals, and is filled by a later request.
+- **`clockSkew`.** The node's entry of the fleet clock-skew snapshot
+  (`/api/nodes/clock-skew`); `skewSec` is the recent median, which sets
+  `severity`.
+- **`station`.** Presence flags of the approved owner station as `/station`
+  shows it, never values or contacts. `stale`: the node moved away from where
+  the details were proven, so none is shown and every other flag is false.
+  `null` with station details off or without a position. `antenna`: an
+  antenna type is given; `powerSolar` / `powerBattery`: the named power
+  sources include solar / battery, so the completeness meter asks for the
+  panel's watts and the battery's watt-hours only where they apply
+  (#1303 M5). A claim held for review or still pending is not shown, so
+  its flags stay false.
+- **`battery`.** For a node that is also an observer: its newest battery
+  sample in `observer_metrics` from the last 7 days (the window of
+  `/api/nodes/:pubkey/battery`), with its timestamp `at` and the `/battery`
+  status (`critical` below `batteryThresholds.criticalMv`, `low` below
+  `lowMv`, else `ok`). Without a sample in the window it is `null`, where
+  `/battery` says `unknown`.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400` | the body is not one JSON object with a `keys` array, has other fields, or a key is not 64 hex digits |
+| `403` | not a same-origin JSON request |
+| `405` | any method but `POST` |
+| `413` | more distinct keys than `accounts.maxMyNodes` (default 200), or a body over 256 KiB |
+| `500` | a visibility lookup failed: the server never answers unfiltered |
+
+### Performance
+
+The work is bounded by `accounts.maxMyNodes`. Each node is read under its own
+short read lock, and its in-memory result is cached per node (at most 800
+nodes and about a million timeline records, least recently used first). The
+cache key is a fingerprint of every input of the node: its transmissions and
+their observations, its relay evidence, the prefix map and its last-known
+advert. A new packet of one node rebuilds that node only. The rolling windows
+are rebuilt on every request, so a cached answer equals an uncached one.
+
+---
+
 ## GET /api/nodes/:pubkey/paths
 
 Path analysis for a node — all paths containing this node's prefix.
@@ -1621,7 +1739,9 @@ not flagged and is no neighbour in a visible node's cluster, and
 `totalRealGps`/`evaluated` do not count it. The link history
 `/api/observers/:id/neighbors/:pubkey/metrics` of a hidden neighbour answers
 like a link never reported. Its own `/api/nodes/:pubkey/clock-skew` and
-`/battery` answer `404` like its detail. Counts, histograms and summaries
+`/battery` answer `404` like its detail, and `POST /api/my-mesh/summary`
+answers it as `{"key", "found": false}`, exactly like an unknown key; there
+an `observerBlacklist` key is hidden too. Counts, histograms and summaries
 keep their meaning over all traffic. Cached results are filtered when
 served, so hiding follows the identity's current state there as well; two
 exceptions follow within their 30 s cache: `/api/scope-stats` (filtered
@@ -1661,8 +1781,8 @@ adverts and ANON_REQ packets are not served (they carry its node identity),
 and `/api/packets/:hash/path` leaves out the observation it heard. One
 older rule also applies to it: the Heard By lists (`directObservers`,
 `relayObservers`) of `/api/nodes/:pubkey/health` and
-`/api/nodes/bulk-health` leave out every hidden identity (#76), its observer
-role included. Apart from that, only
+`/api/nodes/bulk-health`, and `heard` of `POST /api/my-mesh/summary`, leave
+out every hidden identity (#76), its observer role included. Apart from that, only
 `observerBlacklist` hides an observer in its observer role
 (owner decision on #1023, 2026-12-03). In `/api/analytics/topology` an
 observer-blacklisted observer's `observers` entry and `perObserverReach` key
@@ -1682,7 +1802,8 @@ of `/analytics`, `recentHashEvidence[].observers` of `/clock-skew`,
 `neighbors[].observers` of `/neighbors`) and `observer_id`/`observer_name` of the packets it heard
 (`/api/packets`, `/api/packets/:hash` and its observations) can still name
 it. The Heard By lists (`directObservers`, `relayObservers`) of `/health`
-and `/api/nodes/bulk-health` leave it out. The ingestor drops every message of a blacklisted observer (packets,
+and `/api/nodes/bulk-health`, and `heard` of `POST /api/my-mesh/summary`,
+leave it out. The ingestor drops every message of a blacklisted observer (packets,
 status and metrics), so all of this concerns data from before it was
 listed.
 

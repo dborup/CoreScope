@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { summaryEntry, summaryFor } = require('./tests/e2e-my-mesh-summary.js');
 
 const publicDir = path.join(__dirname, 'public');
 const NOW = Date.UTC(2026, 9, 24, 12);
@@ -41,6 +42,15 @@ function health(f) {
     },
   };
 }
+// #1303 M2: the cards read one POST /api/my-mesh/summary. Its stats always
+// carry lastHeard (the server fills it from the same sources as the node's
+// last_heard), so the legacy health shape, which lacks the key, maps to the
+// directory time the old card fell back to.
+function summaryOfFixture(f) {
+  const e = summaryEntry(f.key, health(f));
+  if (f.legacy) e.stats = { ...e.stats, lastHeard: node(f).last_heard, lastAdvert: null };
+  return e;
+}
 function json(res, data) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
@@ -48,6 +58,15 @@ function json(res, data) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const pathname = url.pathname;
+  if (pathname === '/api/my-mesh/summary' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      const keys = JSON.parse(body || '{}').keys || [];
+      json(res, summaryFor(keys, Object.fromEntries(fixtures.map(f => [f.key, summaryOfFixture(f)]))));
+    });
+    return;
+  }
   if (pathname === '/api/nodes') return json(res, { nodes: fixtures.map(node), total: fixtures.length, counts: {} });
   if (pathname === '/api/nodes/bulk-health') return json(res, []);
   if (pathname === '/api/nodes/clock-skew') return json(res, []);

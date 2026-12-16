@@ -379,10 +379,12 @@ t('My Mesh: the Position row label and tip are module constants', () => {
   const M = c2.window.MyMeshObservers;
   assert.strictEqual(M.POSITION_ROW_LABEL, 'Position');
   assert.ok(/GPS/.test(M.POSITION_TIP) && /None/.test(M.POSITION_TIP) && /≈/.test(M.POSITION_TIP));
-  const home = fs.readFileSync(path.join(__dirname, 'public/home.js'), 'utf8');
-  assert.match(home, /MyMeshObservers\.POSITION_ROW_LABEL/);
+  // #1303 M2: the card is drawn by my-mesh-overview.js (O = MyMeshObservers).
+  const home = fs.readFileSync(path.join(__dirname, 'public/my-mesh-overview.js'), 'utf8');
+  assert.match(home, /O\.POSITION_ROW_LABEL/);
+  assert.match(home, /var O = c\.deps\.observers/);
   // #1221: the card keeps plain "GPS" (no town), still through the shared helper.
-  assert.match(home, /P\.positionCell\(observer, document, null, \{ gpsArea: false \}\)/, 'the card uses the shared helper');
+  assert.match(home, /P\.positionCell\(o, doc, null, \{ gpsArea: false \}\)/, 'the card uses the shared helper');
 });
 
 t('detail page: one Position card from the shared helper, for every state', () => {

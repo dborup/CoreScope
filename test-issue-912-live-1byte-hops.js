@@ -102,7 +102,7 @@ function loadLive({ withHopFilter = true, storage = {}, operatorDefault } = {}) 
   ctx.window.CustomEvent = function (type, init) { this.type = type; this.detail = init && init.detail; };
   ctx.CustomEvent = ctx.window.CustomEvent;
   vm.createContext(ctx);
-  const files = ['payload-labels.js', 'roles.js', 'live-heard-filter.js', 'packet-helpers.js', 'hop-resolver.js', 'live.js'];
+  const files = ['payload-labels.js', 'roles.js', 'live-heard-filter.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'live.js'];
   if (withHopFilter) files.unshift('hop-filter.js');
   for (const f of files) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });

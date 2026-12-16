@@ -101,6 +101,7 @@ function loadPackets(opts) {
   loadInCtx(ctx, 'public/payload-labels.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/hop-filter.js');
   loadInCtx(ctx, 'public/hop-display.js');
@@ -130,6 +131,7 @@ console.log('\n=== #598 M: HopDisplay renders an inferred hop ===');
   const ctx = makeSandbox();
   // hop-display.js reads the likely threshold from HopResolver (nit 8), and
   // index.html loads the resolver first, so the test does too.
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/hop-display.js');
   const HopDisplay = ctx.window.HopDisplay;
@@ -300,6 +302,7 @@ console.log('\n=== #598 M: HopDisplay renders an inferred hop ===');
 
     // And the rendering follows the resolver's value, not a baked-in 0.7.
     const stub = makeSandbox();
+    loadInCtx(stub, 'public/geo-distance.js');
     loadInCtx(stub, 'public/hop-resolver.js');
     loadInCtx(stub, 'public/hop-display.js');
     const borderline = { hop: 'a0', name: 'EDGE', pubkey: pk('a0'), located: true, unlisted: false,
@@ -812,6 +815,7 @@ test('a frame carried only as a display fallback is not provenance', () => {
 // hand-built entry, which is how the old test missed it.
 test('a hinted node WITHOUT GPS reads as (no GPS), not as geographically inconsistent', () => {
   const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/hop-display.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
@@ -844,6 +848,7 @@ test('a hinted node WITHOUT GPS reads as (no GPS), not as geographically inconsi
 
 test('a hinted node WITH GPS that does not fit is still flagged, through the real model', () => {
   const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/hop-display.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
@@ -1045,6 +1050,7 @@ test('the neighbour graph the inference loads is invisible to resolve()', async 
   ctx.api = ctx.window.api = () => Promise.resolve({
     edges: [{ source: pk('b1'), target: pk('10b'), score: 9 }],
   });
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   ctx.api = ctx.window.api = ctx.api;
@@ -1078,6 +1084,7 @@ test('the neighbour graph the inference loads is invisible to resolve()', async 
 
 test('inferPath reads the path graph, not resolve()\'s', () => {
   const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const R = ctx.window.HopResolver;
   const east = { public_key: pk('10b'), name: 'TEN-EAST', role: 'repeater', lat: 50.27, lon: 5.4 };
@@ -1116,6 +1123,7 @@ await testAsync('the map opening first does not leave the packets page a narrowe
     return Promise.resolve({});
   };
   loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   ctx.api = ctx.window.api = ctx.api;
@@ -1164,6 +1172,7 @@ await testAsync('a Packets -> Live -> Packets round trip gets the full catalogue
     return Promise.resolve({});
   };
   loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   ctx.api = ctx.window.api = ctx.api;
@@ -1202,6 +1211,7 @@ await testAsync('a Packets -> Live -> Packets round trip gets the full catalogue
 
 test('HopResolver counts its init()s so a consumer can tell its index was replaced', () => {
   const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const R = ctx.window.HopResolver;
   const g0 = R.initGeneration();
@@ -1231,6 +1241,7 @@ await testAsync('a failed catalogue load is retried, not cached as done', async 
     return Promise.resolve({ coords: {} });
   };
   loadInCtx(ctx, 'public/app.js');
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   ctx.api = ctx.window.api = ctx.api;

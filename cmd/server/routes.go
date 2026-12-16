@@ -527,6 +527,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/network-status", s.handleNetworkStatus).Methods("GET")
 	r.HandleFunc("/api/nodes/timeline", s.handleNodeTimeline).Methods("GET") // #1038 M5
 	r.HandleFunc("/api/nodes/{pubkey}/health", s.handleNodeHealth).Methods("GET")
+	r.HandleFunc("/api/my-mesh/summary", s.handleMyMeshSummary).Methods("POST")
 	r.HandleFunc("/api/nodes/{pubkey}/paths", s.handleNodePaths).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/analytics", s.handleNodeAnalytics).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/analytics/summary", s.handleNodeAnalyticsSummary).Methods("GET")

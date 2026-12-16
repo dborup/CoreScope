@@ -359,13 +359,15 @@
     });
   }
 
-  var state = { config: null, account: null, boot: null, booted: false };
+  var state = { config: null, account: null, boot: null, booted: false, configP: null };
 
   // boot reads the config and, with accounts on, the account; it resolves
   // once MyNodes holds the right list. Once per page load.
   function boot() {
     if (state.boot) return state.boot;
-    state.boot = call('GET', '/account/config').then(function (cfg) {
+    var configCall = call('GET', '/account/config');
+    state.configP = configCall.then(null, function () { return null; });
+    state.boot = configCall.then(function (cfg) {
       state.config = cfg || {};
       if (!state.config.enabled) { signedOut(); return null; }
       return refreshAccount();
@@ -1336,6 +1338,13 @@
     enabled: function () { return !!(state.config && state.config.enabled); },
     // isOn resolves true once boot knows that owner accounts are switched on.
     isOn: function () { return boot().then(function () { return !!(state.config && state.config.enabled); }); },
+    // #1303 M2 review F2: accounts.maxMyNodes (the summary's key cap) from
+    // the config alone, so My Mesh does not wait for the account itself;
+    // 0 when unknown.
+    maxMyNodes: function () {
+      boot();
+      return state.configP.then(function (cfg) { return (cfg && Number(cfg.maxMyNodes)) || 0; });
+    },
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,

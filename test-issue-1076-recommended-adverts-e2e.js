@@ -70,7 +70,8 @@ const squash = s => String(s || '').replace(/\s+/g, ' ').trim();
 const phone = viewport => viewport.width < 500;
 
 // opts.recAdverts: the nodes.recommendedAdverts block to add (null = the real, off, response).
-// opts.backfillComplete: rewrite advertRouteBackfill.status to "complete" on real health responses.
+// opts.backfillComplete: rewrite advertRouteBackfill.status to "complete" on real health and
+// My Mesh summary responses.
 // opts.withoutK2: leave repeater 02 out of My Mesh (to claim it from its panel).
 async function open(browser, viewport, opts) {
   const ctx = await browser.newContext({ viewport, isMobile: phone(viewport), hasTouch: phone(viewport) });
@@ -116,8 +117,19 @@ async function open(browser, viewport, opts) {
       if (body.advertRouteBackfill) body.advertRouteBackfill.status = 'complete';
       await route.fulfill({ response: res, body: JSON.stringify(body) });
     });
+    // #1303 M2: the cards read the intervals from the one My Mesh summary.
+    await ctx.route('**/api/my-mesh/summary', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      (body.nodes || []).forEach(n => { if (n.advertRouteBackfill) n.advertRouteBackfill.status = 'complete'; });
+      await route.fulfill({ response: res, body: JSON.stringify(body) });
+    });
   }
   const page = await ctx.newPage();
+  // A fixed client clock (#1332 review N2): a card's "… ago" text that ticks
+  // between two renders legitimately rebuilds that card, which would make
+  // the keyed-reuse check below depend on the clock. Timers keep running.
+  await page.clock.setFixedTime(new Date());
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
@@ -128,6 +140,17 @@ async function open(browser, viewport, opts) {
   // The check renders in the same pass as the cadence rows (both wait for
   // the client config), so nothing is left to settle.
   return { ctx, page, errors, card: k => page.locator(`.my-node-card[data-key="${k}"]`) };
+}
+
+// #1303 M2: a re-render reuses a card whose data did not change (keyed DOM),
+// so the same check element stays in place: give the render (served by the
+// summary cache) time to finish, then confirm the element was kept. The
+// carry-over to a REBUILT card is pinned in test-issue-1303-m2-overview-e2e.js
+// (the level toggle).
+async function settledRerender(page) {
+  await page.waitForTimeout(500);
+  const kept = await page.evaluate(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return !!(d && d.__beforeRerender); }, K1);
+  check(kept, 'the unchanged card (and its check) is reused by the re-render');
 }
 
 async function lines(block) {
@@ -219,14 +242,14 @@ async function deviations(browser, viewport) {
   // again; theme-refresh no longer rebuilds Home, #1248) keeps it open.
   await b1.evaluate(el => { el.__beforeRerender = true; });
   await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
-  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await settledRerender(page);
   check(await b1.evaluate(el => el.open), 'an opened check stays open across a page re-render');
   await tapOrClick(viewport, b1.locator('summary'));
   check(await b1.evaluate(el => !el.open), 'a second tap closes it again');
   // #1076 M2 nit 2: and a closed check stays closed across the next re-render.
   await b1.evaluate(el => { el.__beforeRerender = true; });
   await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
-  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await settledRerender(page);
   await page.waitForTimeout(100); // a queued toggle event would land here
   check(await b1.evaluate(el => !el.open), 'a closed check stays closed across a page re-render');
   // A settled close (its toggle event long delivered) must be remembered
@@ -234,7 +257,7 @@ async function deviations(browser, viewport) {
   await page.waitForTimeout(500);
   await b1.evaluate(el => { el.__beforeRerender = true; });
   await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
-  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await settledRerender(page);
   await page.waitForTimeout(300);
   check(await b1.evaluate(el => !el.open), 'a check closed a while ago stays closed when the grid re-renders');
   // The same, made deterministic: the page rebuild renders the grid twice,
@@ -250,7 +273,7 @@ async function deviations(browser, viewport) {
     el.querySelector('summary').addEventListener('click', () => MyNodes.importLocal(MyNodes.exportLocal()), { capture: true, once: true });
   });
   await tapOrClick(viewport, b1.locator('summary'));
-  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await settledRerender(page);
   await page.waitForTimeout(300);
   check(await b1.evaluate(el => !el.open), 'a check closed while the grid re-renders stays closed');
 

@@ -655,6 +655,8 @@
     // #1040 M2: an area kiosk's dagi-area answer, its last packet, its
     // quiet line and the timer that shows the line on time.
     var overview = null, lastAt = null, quietEl = null, quietTextEl = null, quietText = null, quietTimer = null, quietDue = 0;
+    // #1327 review F4: the member-loading pill (setLoading) and its text.
+    var loadingEl = null, loadingTextEl = null, loadingText = '';
     // The quiet line counts from the mount, unless an in-place remount of
     // this link hands over its area state (review F3): then from the old
     // mount's start, with its last packet and its overview, so a quiet
@@ -1014,6 +1016,12 @@
         quietEl.hidden = true;
         quietTextEl = quietEl.appendChild(el('span', 'live-kiosk-quiet-text'));
       }
+      // #1327 review F4: while Live loads an Area/DAGI member set, a row of
+      // the group as the quiet line says so; kiosk hides the header chip.
+      loadingEl = box.appendChild(el('p', 'live-kiosk-loading'));
+      loadingEl.setAttribute('role', 'status');
+      loadingEl.hidden = true;
+      loadingTextEl = loadingEl.appendChild(el('span', 'live-kiosk-loading-text'));
       tiles = { el: box, records: recs, slots: slots, last: {}, recordsHidden: null };
     }
     // put writes a text only when it changed (the rate ticks every 2 s),
@@ -1065,6 +1073,15 @@
       quietTimer = cancel(quietTimer);
       quietDue = due;
       if (due) quietTimer = later(function () { quietTimer = null; quietDue = 0; renderNumbers(); }, Math.max(0, due - now));
+    }
+    // live.js hands in its loading text, '' once the members are in; the
+    // text is written (textContent) only when it changes.
+    function setLoading(text) {
+      text = text ? String(text) : '';
+      if (destroyed || !loadingEl || text === loadingText) return;
+      loadingText = text;
+      loadingTextEl.textContent = text;
+      loadingEl.hidden = !text;
     }
     function setRate(n, last) {
       if (destroyed) return;
@@ -1169,7 +1186,7 @@
       timers.clear();
       idleTimer = overlayTimer = beatTimer = pollTimer = refitTimer = quietTimer = null;
       ui.splice(0).forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
-      overlay = stepEl = labelEl = countEl = progressEl = exitBtn = hud = tiles = quietEl = quietTextEl = null;
+      overlay = stepEl = labelEl = countEl = progressEl = exitBtn = hud = tiles = quietEl = quietTextEl = loadingEl = loadingTextEl = null;
       setIdle(false);
     }
 
@@ -1209,6 +1226,7 @@
       handingOver: handingOver,
       onModeChange: onModeChange,
       setRate: setRate,
+      setLoading: setLoading,
       onMoment: onMoment,
       showArea: showArea,
       // Test seam: counts and state, never the elements.

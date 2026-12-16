@@ -14,6 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { SOURCE: SUMMARY_SOURCE } = require('./tests/e2e-my-mesh-summary.js');
 
 const ROOT = path.join(__dirname, 'public');
 const ORIGIN = 'http://127.0.0.1:13801';
@@ -79,7 +80,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
   // observers.js is loaded for real so the card's status uses the observers
   // page's own classifier (window.observerHealthStatus, #1552/#1563) rather
   // than a threshold invented for the home page.
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js']) {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) {
     await page.addScriptTag({ path: path.join(ROOT, file) });
   }
   await page.evaluate((data) => {
@@ -87,24 +88,28 @@ async function render(page, { observersFail = false, holdObservers = false } = {
     window.fixturePages = {};
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
     window.apiCalls = [];
-    api = async (route) => {
+    const summaryEntry = new Function('return ' + data.summarySource)();
+    const healthOf = (key) => {
+      const h = data.health[key];
+      return h && { node: h.node, stats: h.stats, directObservers: [{ observer_name: 'Rooftop' }], relayObservers: [], recentPackets: [], activity24h: data.activity };
+    };
+    api = async (route, opts) => {
       window.apiCalls.push(route);
       if (route === '/stats') return { totalNodes: 4 };
+      // #1303 M2: one summary for every card.
+      if (route === '/my-mesh/summary') return { generatedAt: new Date().toISOString(), nodes: opts.post.keys.map(k => summaryEntry(k, healthOf(k))) };
       if (route === '/observers') {
         if (data.holdObservers) await new Promise(resolve => { window.releaseObservers = resolve; });
         if (data.observersFail) throw Error('500 observers unavailable');
         return data.observers;
       }
       const m = route.match(/^\/nodes\/([0-9a-f]{64})\/health/);
-      if (m && data.health[m[1]]) {
-        const h = data.health[m[1]];
-        return { node: h.node, stats: h.stats, directObservers: [{ observer_name: 'Rooftop' }], relayObservers: [], recentPackets: [], activity24h: data.activity };
-      }
+      if (m && data.health[m[1]]) return healthOf(m[1]);
       throw Error('Unexpected API: ' + route);
     };
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(data.keys.map(pubkey => ({ pubkey, name: 'Node' }))));
-  }, { observers: observersPayload, health, keys: KEYS, activity: activity(), observersFail, holdObservers });
+  }, { observers: observersPayload, health, keys: KEYS, activity: activity(), observersFail, holdObservers, summarySource: SUMMARY_SOURCE });
   await page.addScriptTag({ path: path.join(ROOT, 'home.js') });
   await page.evaluate(() => window.fixturePages.home.init(document.getElementById('fixture')));
   if (holdObservers) return;
@@ -139,7 +144,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       assert.equal(await roomCard.locator('.mnc-badge-observer').getAttribute('title'), 'Observer · Room');
       assert.equal(await roomCard.locator('.mnc-role').innerText(), 'ROOM');
       // The observer badge must be visually ahead of the mesh-role chip.
-      const order = await obsCard.evaluate(el => [...el.querySelector('.mnc-header').children].map(c => c.className.split(' ')[0]));
+      const order = await obsCard.evaluate(el => [...el.querySelectorAll('.mnc-header > *, .mnc-header-end > *')].map(c => c.className.split(' ')[0]));
       assert.ok(order.indexOf('mnc-badge-observer') < order.indexOf('mnc-role'), `badge order: ${order}`);
       const badgeBox = await obsCard.locator('.mnc-badge-observer').boundingBox();
       assert.ok(badgeBox && badgeBox.width > 0 && badgeBox.height > 0, `badge must be visible at ${width}px`);
@@ -255,11 +260,13 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       assert.equal(await page.evaluate(() => location.hash), '#/observers/' + KEY_ROOM.toUpperCase());
       await page.evaluate(() => { location.hash = ''; });
 
-      // ── a slow /observers must not delay the node health requests ──
-      // The observers response is held open: every card's health request has
-      // to be on the wire anyway, and the cards render once it is released.
+      // ── a slow /observers must not delay the node data request ──
+      // The observers response is held open: the one summary request (#1303
+      // M2: no per-card health request any more) has to be on the wire
+      // anyway, and the cards render once it is released.
       await render(page, { holdObservers: true });
-      await page.waitForFunction(keys => keys.every(k => window.apiCalls.some(c => c.indexOf('/nodes/' + k + '/health') === 0)), KEYS, { timeout: 5000 });
+      await page.waitForFunction(() => window.apiCalls.includes('/my-mesh/summary'), null, { timeout: 5000 });
+      assert.equal(await page.evaluate(() => window.apiCalls.filter(c => /\/health/.test(c)).length), 0, 'no per-card health request');
       await page.evaluate(() => window.releaseObservers());
       await page.waitForFunction(n => document.querySelectorAll('.my-node-card').length === n, KEYS.length);
       assert.equal(await page.locator('.my-node-card.is-observer').count(), 2);
