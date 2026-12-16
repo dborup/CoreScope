@@ -76,9 +76,30 @@ test('the three old copies now give the shared distance (hop-resolver km; route-
   for (const f of ['geo-distance.js', 'hop-resolver.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), c2);
   const want = G.haversineKm(55.6761, 12.5683, 56.1629, 10.2039);
   assert.strictEqual(c2.HopResolver.haversineKm(55.6761, 12.5683, 56.1629, 10.2039), want);
-  // A bad coordinate stays NaN in HopResolver (its sorts rank it last, as
-  // before), where the shared helper says null.
-  assert(Number.isNaN(c2.HopResolver.haversineKm(null, 12, 55, 12)), 'HopResolver keeps NaN for a bad coordinate');
+  // HopResolver keeps the coercion of the copy it replaced (PR #1346 nit 4):
+  // undefined / NaN / 'abc' give NaN (its sorts rank them last), while null
+  // and '' count as 0, as the old arithmetic on the raw arguments did. The
+  // reference is that old formula, verbatim.
+  const oldHop = (lat1, lon1, lat2, lon2) => {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+  for (const bad of [undefined, NaN, 'abc']) {
+    assert(Number.isNaN(c2.HopResolver.haversineKm(bad, 12, 55, 12)), 'HopResolver gives NaN for lat ' + String(bad));
+    assert(Number.isNaN(c2.HopResolver.haversineKm(55, 12, 55, bad)), 'HopResolver gives NaN for lon2 ' + String(bad));
+  }
+  for (const zero of [null, '']) {
+    const got = c2.HopResolver.haversineKm(zero, 12, 55, 12);
+    assert(Math.abs(got - oldHop(zero, 12, 55, 12)) < 1e-9 && Math.abs(got - 6115.7) < 0.1,
+      'HopResolver counts lat ' + JSON.stringify(zero) + ' as 0, as before the move: ' + got);
+    assert(Math.abs(c2.HopResolver.haversineKm(55, 12, 55, zero) - oldHop(55, 12, 55, zero)) < 1e-9, 'lon2 ' + JSON.stringify(zero));
+  }
+  assert.strictEqual(c2.HopResolver.haversineKm('55', '12', 55, 12), 0, 'numeric strings still count');
   // route-render.js exports its wrapper for tests; route-view.js keeps it
   // private, so its body is checked to call the shared one.
   const rr = fs.readFileSync(path.join(__dirname, 'public', 'route-render.js'), 'utf8');
