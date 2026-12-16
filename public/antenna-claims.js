@@ -1092,6 +1092,11 @@
             f.focus({ preventScroll: true });
             if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (_) {}
           }
+          // The page took the old section out before this move, which
+          // reset the sheet's scroll: put Edit's sheet back where the owner
+          // scrolled it (Save, the photo block), not at its top.
+          var ed = view.edit;
+          if (ed && ed.sheet && ed.sheet.open && ed.sheetTop) ed.sheet.scrollTop = ed.sheetTop;
         }
         return true;
       }
@@ -1383,7 +1388,9 @@
   // edit= and the section (replaceState), so a later re-render of the
   // page does not scroll back to it (review PR#1348 N1). No request of
   // its own beyond the edit: the card, the pre-fill and the photo state come
-  // from the /station, /antenna and change-log answers the section has.
+  // from the /station, /antenna and change-log answers the section has; a
+  // verified owner's photo strip reads the node's photo list once per Edit
+  // (#1304 M3: pending photos are not in /station).
   var PHONE_MEDIA = '(max-width: 640px)';
   function onPhone() { return !!(root.matchMedia && root.matchMedia(PHONE_MEDIA).matches); }
 
@@ -1460,7 +1467,8 @@
 
   // openEdit swaps the owner's card for the edit fields (a sheet on a
   // phone) and focuses field (StationCard.EDIT_FIELDS) or the first one.
-  // view.edit = { panel, sheet, station, form, photoHost, field } while open.
+  // view.edit = { panel, sheet, sheetTop, station, form, photoHost, field }
+  // while open.
   function openEdit(station, n, view, field) {
     var SC = sc();
     if (!view.alive || !station || !station.parentNode) return;
@@ -1474,7 +1482,7 @@
     panel.appendChild(head);
     var formHost = el('div', 'ac-edit-body');
     panel.appendChild(formHost);
-    var ed = { panel: panel, sheet: null, station: station, form: null, photoHost: null, field: field || '' };
+    var ed = { panel: panel, sheet: null, sheetTop: 0, station: station, form: null, photoHost: null, field: field || '' };
     view.edit = ed;
     ed.form = renderEditForm(formHost, n, view);
     if (view.detailsEnabled) {
@@ -1501,6 +1509,10 @@
       // A close that a theme-refresh's move reopens at once (adopt()) is
       // not a Cancel.
       dlg.addEventListener('close', function () { if (!dlg.open && view.edit === ed) closeEdit(view, { focus: true }); });
+      // Where the owner scrolled the sheet, for a re-render's move (adopt()):
+      // a node taken out of the page loses its scroll. Read while it is in
+      // the page only.
+      dlg.addEventListener('scroll', function () { if (dlg.isConnected && dlg.open) ed.sheetTop = dlg.scrollTop; }, { passive: true });
       station.parentNode.insertBefore(dlg, station.nextSibling);
       ed.sheet = dlg;
       dlg.showModal();

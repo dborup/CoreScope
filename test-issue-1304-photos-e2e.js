@@ -10,8 +10,11 @@
  * Nothing is written to the server.
  *
  * Asserts:
- *   1. owner, phone 375x560 light, cold start on Home, real taps: Upload
- *      photo, three photos chosen at once, three previews; Make primary when
+ *   0. the owner's strip and "Upload photo" are in the station card's
+ *      Edit (#1306 M2), under its fields: a bottom sheet on a phone, in
+ *      place of the card on a desktop, with &edit=1 in the URL;
+ *   1. owner, phone 375x560 light, cold start on Home, real taps: Edit,
+ *      Upload photo, three photos chosen at once, three previews; Make primary when
  *      approved on the second; Upload 3 photos sends them one at a time
  *      (never two at once), each with its progress bar, the second with
  *      ?primary=1; the strip then lists the three as waiting for review;
@@ -27,7 +30,8 @@
  *      image;
  *   4. owner, phone 375x560 dark, real taps: ★ on the second approved photo
  *      makes it the primary (POST order, the station card's cover follows),
- *      ▶ moves a photo, Remove asks first and sends DELETE;
+ *      ▶ moves a photo, Remove asks first and sends DELETE; Cancel closes
+ *      Edit and drops it from the URL;
  *   5. visitor, phone 375x560 dark, real taps: the card's cover is the
  *      primary; the gallery shows lazy thumbnails, no full image; a tap
  *      opens the lightbox with the full image of that photo and its
@@ -265,6 +269,30 @@ function photoModel(pk, o) {
     await c.page.waitForSelector('tr[data-key="' + pk + '"]', { timeout: 15000 });
     await c.tap('tr[data-key="' + pk + '"]', 30);
   }
+  // openEdit opens the owner's Edit from the station card (#1306 M2, real
+  // tap or click): the photo strip and "Upload photo" live in Edit, under
+  // its fields, in a bottom sheet on a phone (≤ 640 px) and in place of
+  // the card on a desktop. Asserts that placement.
+  async function openEdit(c, phone) {
+    const EDIT = SECTION + ' [data-testid="station-card-edit"]';
+    await c.page.waitForSelector(EDIT, { timeout: 15000 });
+    if (phone) await c.tap(EDIT); else await c.page.click(EDIT);
+    await c.page.waitForSelector(STRIP + ':visible', { timeout: 15000 });
+    const where = await c.page.evaluate(([strip]) => {
+      const s = document.querySelector(strip);
+      const edit = s.closest('[data-testid="ac-edit"]');
+      const block = s.closest('[data-testid="ac-owner-photo"]');
+      const kids = edit ? [...edit.children] : [];
+      const sheet = s.closest('[data-testid="station-edit-sheet"]');
+      const card = document.querySelector('[data-testid="station-card"]');
+      return { inEdit: !!edit, underFields: !!block && kids.indexOf(block) === kids.findIndex((k) => k.matches('.ac-edit-body')) + 1,
+        sheet: !!(sheet && sheet.open), cardHidden: !card || !card.offsetParent, hash: location.hash };
+    }, [STRIP]);
+    assert(where.inEdit && where.underFields, 'the strip sits in Edit, under its fields: ' + JSON.stringify(where));
+    if (phone) assert(where.sheet, 'a phone shows Edit in the sheet: ' + JSON.stringify(where));
+    else assert(!where.sheet && where.cardHidden, 'a desktop shows Edit in place of the card: ' + JSON.stringify(where));
+    assert(/[?&]edit=1/.test(where.hash), 'Edit is in the URL: ' + where.hash);
+  }
   async function shot(page, name) {
     if (!SHOTS) return;
     fs.mkdirSync(SHOTS, { recursive: true });
@@ -303,7 +331,7 @@ function photoModel(pk, o) {
     const c = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light', signedIn: true, photos: [['approved']] });
     const { page, m } = c;
     await coldToNode(c, PK);
-    await page.waitForSelector(STRIP + ':visible', { timeout: 15000 });
+    await openEdit(c, true);
     assert(JSON.stringify(await stripIds(page)) === JSON.stringify(['approved:' + m.photos[0].id]), 'strip ' + await stripIds(page));
     await c.tap(OPEN);
     // The first tap opens the picker in Chromium too; choose by Choose photos.
@@ -353,6 +381,7 @@ function photoModel(pk, o) {
       } });
     const { page, m } = c;
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+    await openEdit(c, false);
     await page.waitForFunction((s) => document.querySelectorAll(s).length === 5, PITEM, { timeout: 15000 });
     assert(/4 of 5 photos wait for review/.test(await page.textContent('[data-testid="ac-owner-photos-note"]')), 'note');
     await page.click(OPEN);
@@ -440,6 +469,7 @@ function photoModel(pk, o) {
     const { page, m } = c;
     const [a, b, d, pend] = m.photos;
     await coldToNode(c, PK);
+    await openEdit(c, true);
     await page.waitForFunction((s) => document.querySelectorAll(s).length === 4, PITEM, { timeout: 15000 });
     const it = (id) => PITEM + '[data-photo-id="' + id + '"]';
     assert(await page.getAttribute(it(a.id) + ' [data-act="primary"]', 'aria-pressed') === 'true', 'A is the primary');
@@ -462,7 +492,11 @@ function photoModel(pk, o) {
     assert(await sideways(page) <= 0, 'sideways scroll');
     await shot(page, 'strip-375-dark');
     // The station card's cover is the new primary (the same rule as the
-    // map popup and the share card: coverPhotoId).
+    // map popup and the share card: coverPhotoId). Cancel closes Edit
+    // (#1306 M2) and drops it from the URL, so the reload shows the card.
+    await c.tap(SECTION + ' [data-testid="ac-edit-cancel"]');
+    await page.waitForSelector(SECTION + ' [data-testid="station-edit-sheet"]', { state: 'detached' });
+    assert(!/[?&]edit=/.test(page.url()), 'Cancel left Edit in the URL: ' + page.url());
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector(THUMB + ' img', { timeout: 15000 });
     assert((await page.getAttribute(THUMB + ' img', 'src')).includes('/photo/' + b.id + '.jpg'), 'the cover is the new primary');

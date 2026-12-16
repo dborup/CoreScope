@@ -30,7 +30,8 @@
  *     2. Edit: on a desktop the card swaps to the fields in place, on a
  *        phone they open in a modal bottom sheet; pre-filled from what is
  *        in force (height 18.5, gain 6.0); no Keep/Set/Remove radios;
- *        &edit=1 in the URL while open;
+ *        &edit=1 in the URL while open; no new request but the verified
+ *        owner's photo strip list, once (#1304 M3);
  *     3. Cancel throws typed values away (the card unchanged, the next Edit
  *        starts from what is in force) and the focus returns to Edit;
  *        &edit and ?section=node-antenna dropped (review PR#1348 N1);
@@ -41,7 +42,7 @@
  *     5. ⋯ → Remove height → Cancel sends nothing; → Remove height → Yes
  *        sends {clear:true} only, the height leaves the card;
  *     6. a theme-refresh re-render while editing keeps the typed values (and
- *        the sheet modal);
+ *        the sheet modal, scrolled where the owner left it);
  *     7. no sideways scroll;
  *   desktop / phone light:
  *     8. #/nodes/{pk}?section=node-antenna&edit=1&field=gain opens Edit
@@ -367,15 +368,19 @@ async function main() {
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll in Edit');
           // Edit asks nothing new: the pre-fill is the answers above; only
           // the observer record (the hardware offer, #1017) once per view,
-          // as the details fields always did.
+          // as the details fields always did, and the photo strip's list.
           // The node page's other panels load on their own time (clock
           // skew, owners): only what the station section asks counts.
           const SECTION_API = /^GET \/api\/(account\/|antenna-claims|hardware|observers\/|nodes\/[0-9a-f]{64}\/(station|antenna|photo))/i;
           const obs = 'GET /api/observers/' + R.pk.toUpperCase();
+          // #1304 M3: a verified owner's photo strip in Edit reads the
+          // node's photo list once (pending photos are not in /station).
+          const strip = 'GET /api/account/nodes/' + R.pk + '/photos';
           const later = p.requests.slice(before).filter((u) => SECTION_API.test(u));
-          const added = later.filter((u) => u !== obs);
+          assert.strictEqual(later.filter((u) => u === strip).length, 1, 'the photo strip\'s list, once: ' + later.join(', '));
+          const added = later.filter((u) => u !== obs && u !== strip);
           assert.deepStrictEqual(added, [], 'Edit asked: ' + added.join(', '));
-          assert.ok(later.length <= 1, 'the observer asked ' + later.length + ' times');
+          assert.ok(later.filter((u) => u === obs).length <= 1, 'the observer asked ' + later.filter((u) => u === obs).length + ' times');
           await p.shot('edit', combo.phone);
         } finally { await p.ctx.close(); }
       });
@@ -420,6 +425,23 @@ async function main() {
           await p.tap(EDIT_BTN);
           await p.page.waitForSelector(PANEL);
           await p.page.fill(SECTION + ' [data-testid="ac-gain"]', '7.5');
+          // The owner scrolled the sheet down (to Save, or the photo block):
+          // the re-render must leave it there, not jump to its top. A jump
+          // put "Upload photo" off screen under a tap (#1145 on CI).
+          const sheetTop = () => p.page.evaluate(() => {
+            const d = document.querySelector('[data-testid="station-edit-sheet"]');
+            return d ? Math.round(d.scrollTop) : null;
+          });
+          let scrolled = null;
+          if (combo.phone) {
+            // Its scroll event comes with the next frame, as a finger's does.
+            scrolled = await p.page.evaluate(() => new Promise((resolve) => {
+              const d = document.querySelector('[data-testid="station-edit-sheet"]');
+              d.addEventListener('scroll', () => requestAnimationFrame(() => resolve(Math.round(d.scrollTop))), { once: true });
+              d.scrollTop = d.scrollHeight;
+            }));
+            assert.ok(scrolled > 100, 'the sheet does not scroll: ' + scrolled);
+          }
           await p.page.evaluate(() => {
             document.getElementById('node-antenna').__before = true;
             window.dispatchEvent(new CustomEvent('theme-refresh'));
@@ -430,7 +452,13 @@ async function main() {
           }, PANEL);
           const s = await state(p);
           assert.strictEqual(s.gain, '7.5', 'the typed gain was lost');
-          if (combo.phone) assert.ok(s.sheet && s.sheet.open && s.sheet.modal, 'the sheet after a theme-refresh: ' + JSON.stringify(s.sheet));
+          if (combo.phone) {
+            assert.ok(s.sheet && s.sheet.open && s.sheet.modal, 'the sheet after a theme-refresh: ' + JSON.stringify(s.sheet));
+            // Read twice across 600 ms: a late focus or reveal could still move it.
+            assert.strictEqual(await sheetTop(), scrolled, 'the re-render moved the sheet\'s scroll');
+            await p.page.waitForTimeout(600);
+            assert.strictEqual(await sheetTop(), scrolled, 'the sheet\'s scroll moved after the re-render');
+          }
           else assert.ok(s.panel.shown && !s.cardShown, 'Edit closed on a theme-refresh');
           assert.strictEqual(p.edits.length, 0);
         } finally { await p.ctx.close(); }
