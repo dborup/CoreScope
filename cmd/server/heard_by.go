@@ -42,6 +42,9 @@ type HeardDirectObserver struct {
 	// after the hidden filter (visibleHeardBy); they are not serialised.
 	snrSum float64
 	snrN   int
+	// lastHeard is the first_seen of the newest transmission this observer
+	// received directly (#1303 M1); not serialised by health.
+	lastHeard string
 }
 
 // HeardRelayObserver is an observer that saw the node's traffic, but no
@@ -162,6 +165,7 @@ type heardByRow struct {
 	last            *StoreTx // last transmission counted in packets
 	packets         int
 	direct          int
+	lastDirect      string // first_seen of the newest direct reception
 	snrSum, rssiSum float64
 	snrN, rssiN     int
 }
@@ -178,6 +182,10 @@ type heardByAccumulator struct {
 	rows   []heardByRow
 	snrSum float64
 	snrN   int
+	// onDirectSNR, when set, sees every SNR that counts towards avgSnr, with
+	// its observer's row (see rowIdentity): the My Mesh summary's daily SNR
+	// (#1303 M1) uses exactly the direct-reception rule of Heard By.
+	onDirectSNR func(row int, snr float64)
 }
 
 func newHeardByAccumulator(pubkey string, pm *prefixMap) *heardByAccumulator {
@@ -231,17 +239,29 @@ func (a *heardByAccumulator) add(tx *StoreTx) {
 			continue
 		}
 		r.direct++
+		if tx.FirstSeen > r.lastDirect {
+			r.lastDirect = tx.FirstSeen
+		}
 		if o.SNR != nil {
 			r.snrSum += *o.SNR
 			r.snrN++
 			a.snrSum += *o.SNR
 			a.snrN++
+			if a.onDirectSNR != nil {
+				a.onDirectSNR(i, *o.SNR)
+			}
 		}
 		if o.RSSI != nil {
 			r.rssiSum += *o.RSSI
 			r.rssiN++
 		}
 	}
+}
+
+// rowIdentity is the observer of row i (onDirectSNR's row), valid until the
+// next reset.
+func (a *heardByAccumulator) rowIdentity(i int) (id, name string) {
+	return a.rows[i].id, a.rows[i].name
 }
 
 func meanOrNil(sum float64, n int) *float64 {
@@ -275,7 +295,7 @@ func (a *heardByAccumulator) lists(canRelay func(id string) *bool) ([]HeardDirec
 		if r.direct > 0 {
 			direct = append(direct, HeardDirectObserver{ObserverID: r.id, ObserverName: r.name, PacketCount: r.direct,
 				AvgSnr: meanOrNil(r.snrSum, r.snrN), AvgRssi: meanOrNil(r.rssiSum, r.rssiN), CanRelay: cr,
-				snrSum: r.snrSum, snrN: r.snrN})
+				snrSum: r.snrSum, snrN: r.snrN, lastHeard: r.lastDirect})
 		} else {
 			relay = append(relay, HeardRelayObserver{ObserverID: r.id, ObserverName: r.name, PacketCount: r.packets, CanRelay: cr})
 		}
@@ -347,9 +367,17 @@ func applyVisibleHeardBy(entry map[string]interface{}, hidden func(id, name stri
 	relay, _ := entry["relayObservers"].([]HeardRelayObserver)
 	visible, relay := visibleHeardBy(direct, relay, hidden)
 	entry["directObservers"], entry["relayObservers"] = visible, relay
-	stats, ok := entry["stats"].(NodeHealthStats)
-	if !ok || len(visible) == len(direct) {
-		return
+	if stats, ok := entry["stats"].(NodeHealthStats); ok {
+		entry["stats"] = statsOverVisible(stats, len(direct), visible)
+	}
+}
+
+// statsOverVisible recomputes stats.avgSnr over the direct rows that stay
+// after the hidden filter, when any went (#76). total is the row count
+// before filtering.
+func statsOverVisible(stats NodeHealthStats, total int, visible []HeardDirectObserver) NodeHealthStats {
+	if len(visible) == total {
+		return stats
 	}
 	var sum float64
 	var n int
@@ -358,5 +386,5 @@ func applyVisibleHeardBy(entry map[string]interface{}, hidden func(id, name stri
 		n += o.snrN
 	}
 	stats.AvgSnr = meanOrNil(sum, n)
-	entry["stats"] = stats
+	return stats
 }
