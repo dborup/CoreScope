@@ -254,6 +254,60 @@
   function _brandUrlOk(url) {
     return typeof window.isSafeImageUrl === 'function' && window.isSafeImageUrl(url);
   }
+  // ── A deployment's own logo per theme (branding M2) ──
+  // branding.logoUrlDark is the logo while the dark theme is on; without it
+  // branding.logoUrl serves both themes. Every URL goes through _brandUrlOk,
+  // so an unsafe one reads as unset. '' means no custom logo.
+  function _brandLogoUrlFor(branding, dark) {
+    var b = branding || {};
+    var ok = function (u) { return typeof u === 'string' && u !== '' && _brandUrlOk(u); };
+    if (dark && ok(b.logoUrlDark)) return b.logoUrlDark;
+    return ok(b.logoUrl) ? b.logoUrl : '';
+  }
+  // The front page hero's view of it: null keeps the inline CoreScope SVG
+  // (and no credit); else the <img> src and alt and the "Powered by
+  // CoreScope" link (window.SOURCE_REPO_URL, nav-drawer.js; '' = no link).
+  function _brandHero(branding, dark) {
+    var src = _brandLogoUrlFor(branding, dark);
+    if (!src) return null;
+    return {
+      src: src,
+      alt: (branding && branding.siteName) || 'CoreScope',
+      creditUrl: typeof window.SOURCE_REPO_URL === 'string' ? window.SOURCE_REPO_URL : '',
+    };
+  }
+  // The nav brand follows the theme: called from the pipeline, which runs
+  // again on every data-theme change, so the toggle switches it live.
+  function _applyBrandLogo(branding) {
+    var b = branding || {};
+    if (!b.logoUrl && !b.logoUrlDark) {
+      // A custom logo was cleared (reset dot, Reset All): restore the default.
+      var node = document.querySelector('.nav-brand .brand-logo');
+      if (node && node.tagName.toLowerCase() === 'img') _setBrandLogoUrl('', b.siteName || null);
+      return;
+    }
+    _setBrandLogoUrl(_brandLogoUrlFor(b, isDarkMode()), b.siteName || null);
+  }
+  window.BrandLogo = {
+    urlFor: _brandLogoUrlFor,
+    hero: _brandHero,
+    isDark: function () { return isDarkMode(); },
+    // The server's branding is in (set by init before its pipeline run, so
+    // a theme-changed listener in that run already sees true).
+    ready: function () { return _serverDefaults !== null; },
+    // Before ready(): is a custom logo to be expected? The server stamps
+    // data-brand-logo on <html> when its config names one (cmd/server
+    // stampBrandLogo); a viewer's stored override may name one too. Read
+    // synchronously, so Home's first paint either keeps the logo box empty
+    // (a logo is coming) or shows the CoreScope SVG at once (none is).
+    expected: function () {
+      var root = document.documentElement;
+      if (root && root.hasAttribute && root.hasAttribute('data-brand-logo')) return true;
+      var b = null;
+      try { b = (JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}).branding; } catch (e) { b = null; }
+      return !!(_brandLogoUrlFor(b, false) || _brandLogoUrlFor(b, true));
+    },
+  };
   function _setFaviconUrl(url) {
     var link = document.querySelector('link[rel="icon"]');
     if (link && url && _brandUrlOk(url)) link.href = url;
@@ -1749,7 +1803,7 @@
         var brandEl = document.querySelector('.brand-text');
         if (brandEl) brandEl.textContent = br.siteName;
       }
-      if (br.logoUrl) _setBrandLogoUrl(br.logoUrl, br.siteName || null);
+      _applyBrandLogo(br);
       if (br.faviconUrl) _setFaviconUrl(br.faviconUrl);
       // #1518 — apply validated homeUrl override to .nav-brand[href].
       // Always call: invalid/empty restores '#/' so a cleared override visibly
@@ -2631,10 +2685,12 @@
     var eff = _getEffective();
     var b = eff.branding || {};
     var logoPreview = b.logoUrl && _brandUrlOk(b.logoUrl) ? '<img class="cust-preview-img" src="' + escAttr(b.logoUrl) + '" alt="Logo preview" onerror="this.style.display=\'none\'">' : '';
+    var logoDarkPreview = b.logoUrlDark && _brandUrlOk(b.logoUrlDark) ? '<img class="cust-preview-img" src="' + escAttr(b.logoUrlDark) + '" alt="Dark theme logo preview" onerror="this.style.display=\'none\'">' : '';
     return '<div class="cust-panel' + (_activeTab === 'branding' ? ' active' : '') + '" data-panel="branding">' +
       '<div class="cust-field"><label>Site Name' + _overrideDot('branding', 'siteName') + '</label><input type="text" data-cv2-field="branding.siteName" value="' + escAttr(b.siteName || '') + '"></div>' +
       '<div class="cust-field"><label>Tagline' + _overrideDot('branding', 'tagline') + '</label><input type="text" data-cv2-field="branding.tagline" value="' + escAttr(b.tagline || '') + '"></div>' +
       '<div class="cust-field"><label>Logo URL' + _overrideDot('branding', 'logoUrl') + '</label><input type="text" data-cv2-field="branding.logoUrl" value="' + escAttr(b.logoUrl || '') + '" placeholder="https://...">' + logoPreview + '</div>' +
+      '<div class="cust-field"><label>Logo URL (dark theme)' + _overrideDot('branding', 'logoUrlDark') + '</label><input type="text" data-cv2-field="branding.logoUrlDark" value="' + escAttr(b.logoUrlDark || '') + '" placeholder="Optional — Logo URL is used for both themes without it">' + logoDarkPreview + '</div>' +
       '<div class="cust-field"><label>Home URL' + _overrideDot('branding', 'homeUrl') + '</label><input type="text" data-cv2-field="branding.homeUrl" value="' + escAttr(b.homeUrl || '') + '" placeholder="https://your-site.example/ or #/"></div>' +
       '<div class="cust-field"><label>Favicon URL' + _overrideDot('branding', 'faviconUrl') + '</label><input type="text" data-cv2-field="branding.faviconUrl" value="' + escAttr(b.faviconUrl || '') + '" placeholder="https://..."></div>' +
     '</div>';
@@ -5072,8 +5128,12 @@
             if (el) el.textContent = inp.value;
             window.setInstanceTitle(inp.value);
           }
-          if (section === 'branding' && key === 'logoUrl') {
-            _setBrandLogoUrl(inp.value || '', null);
+          if (section === 'branding' && (key === 'logoUrl' || key === 'logoUrlDark')) {
+            // The typed value, ahead of the debounced write: SITE_CONFIG
+            // still holds the previous one. An empty pair restores the default.
+            var typed = Object.assign({}, (_getEffective() || {}).branding);
+            typed[key] = inp.value;
+            _setBrandLogoUrl(_brandLogoUrlFor(typed, isDarkMode()), null);
           }
           if (section === 'branding' && key === 'faviconUrl') {
             _setFaviconUrl(inp.value);
@@ -5468,8 +5528,8 @@
         if (brandEl) brandEl.textContent = overrides.branding.siteName;
         window.setInstanceTitle(overrides.branding.siteName);
       }
-      if (overrides.branding.logoUrl) {
-        _setBrandLogoUrl(overrides.branding.logoUrl, overrides.branding.siteName || null);
+      if (overrides.branding.logoUrl || overrides.branding.logoUrlDark) {
+        _applyBrandLogo(Object.assign({}, (_getEffective() || {}).branding, overrides.branding));
       }
       if (overrides.branding.faviconUrl) _setFaviconUrl(overrides.branding.faviconUrl);
       // #1518 — re-apply homeUrl override after DOM is ready (handles cold
