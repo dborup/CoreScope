@@ -16,7 +16,7 @@
  *     ?section=node-antenna (review PR#1348 N2), field= is used once, and
  *     closing drops that section (review PR#1348 N1);
  *   - editButtonKind(count): filled below 6 of 6, quiet at 6 of 6 (and
- *     filled for the M2 stub, no count);
+ *     filled without a count, e.g. no /antenna answer);
  *   - the remove bodies, questions and results of the ⋯ menu's two items;
  *   - ownerActions: the Edit button and the ⋯ menu (aria, Esc, outside
  *     click, one remove per item, no Remove details without details);
@@ -205,7 +205,7 @@ test('editHash: Edit writes &edit=1 at ?section=node-antenna and drops field= (u
 });
 
 // ── the Edit button ───────────────────────────────────────────────────────
-test('editButtonKind: filled below 6 of 6, quiet at 6 of 6; the M2 stub (no count) is filled', () => {
+test('editButtonKind: filled below 6 of 6, quiet at 6 of 6; no count (an answer missing) is filled', () => {
   for (let d = 0; d < 6; d++) assert.strictEqual(SC.editButtonKind({ done: d, total: 6 }), 'filled', d + ' of 6');
   assert.strictEqual(SC.editButtonKind({ done: 6, total: 6 }), 'quiet');
   assert.strictEqual(SC.editButtonKind(null), 'filled');

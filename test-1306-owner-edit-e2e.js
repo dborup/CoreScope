@@ -24,7 +24,7 @@
  * ingestor and back.
  *
  *   1280x800 and 375x560 (touch), light and dark:
- *     1. the owner's card: Edit (pencil, filled: M2 has no count yet) and ⋯
+ *     1. the owner's card: Edit (pencil, filled: 4 of 6, the #1306 M3 meter) and ⋯
  *        in the header; no sign-in line, no code form, no claim button; the
  *        change log a collapsed <details> under the card; 44 px on a phone;
  *     2. Edit: on a desktop the card swaps to the fields in place, on a
