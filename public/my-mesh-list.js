@@ -180,12 +180,28 @@
 
     // The marker whose reasons are open: at most one.
     var openMarker = null;
+    // PR #1349 review F1: a tap or click anywhere outside the open marker
+    // and its reasons closes them. One document listener, bound only while
+    // reasons are open and removed when they close, so a closed List (or a
+    // List that left the page) keeps nothing on the document.
+    function onOutside(e) {
+      var mk = openMarker;
+      if (!mk || !mk.isConnected) { setOpenMarker(null); return; }
+      var t = e.target;
+      if (t && (mk.contains(t) || (mk.nextElementSibling && mk.nextElementSibling.contains(t)))) return;
+      showReasons(mk, false);
+    }
+    function setOpenMarker(mk) {
+      if (mk && !openMarker) doc.addEventListener('pointerdown', onOutside, true);
+      else if (!mk && openMarker) doc.removeEventListener('pointerdown', onOutside, true);
+      openMarker = mk;
+    }
     function showReasons(mk, open) {
       if (open && openMarker && openMarker !== mk) showReasons(openMarker, false);
       var pop = mk.nextElementSibling;
       mk.setAttribute('aria-expanded', String(open));
       if (pop) pop.hidden = !open;
-      if (open) openMarker = mk; else if (openMarker === mk) openMarker = null;
+      if (open) setOpenMarker(mk); else if (openMarker === mk) setOpenMarker(null);
     }
     tbody.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape' || !openMarker) return;
@@ -291,7 +307,7 @@
         if (!tr) {
           tr = buildRow(e, s, worst[e.key], reasons[e.key], obs);
           // A rebuilt row's reasons start closed.
-          if (have && openMarker && have.tr.contains(openMarker)) openMarker = null;
+          if (have && openMarker && have.tr.contains(openMarker)) setOpenMarker(null);
           refocus = !!(have && focused && have.tr.contains(focused));
           if (have && have.tr.isConnected) have.tr.replaceWith(tr);
           rows.set(e.key, { tr: tr, sig: sig });
@@ -310,7 +326,7 @@
       });
       rows.forEach(function (v, k) {
         if (keep.has(k)) return;
-        if (openMarker && v.tr.contains(openMarker)) openMarker = null;
+        if (openMarker && v.tr.contains(openMarker)) setOpenMarker(null);
         if (v.tr.isConnected) v.tr.remove();
         rows.delete(k);
       });

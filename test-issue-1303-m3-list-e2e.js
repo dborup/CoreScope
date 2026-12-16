@@ -389,6 +389,89 @@ async function main() {
       await ctx.close();
     });
 
+    // PR #1349 review F1 + F2. The List needs > 768 px, so the narrowest
+    // touch width with a marker is 800x600 (a phone shows no List: the
+    // 375x560 step below asserts that).
+    for (const vp of [{ width: 800, height: 600 }, { width: 1024, height: 768 }]) {
+      await step(vp.width + 'x' + vp.height + ' (touch): a tap outside closes the reasons; they cover not their own row\'s name; no document listener is left', async () => {
+        const { ctx } = await newCtx(browser, { theme: 'light', viewport: vp, touch: true });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page);
+        await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+        await page.waitForFunction(() => location.hash.includes('view=list'));
+        await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+        const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+        const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+        // The document's own pointerdown listeners, counted through CDP.
+        const cdp = await ctx.newCDPSession(page);
+        const docListeners = async () => {
+          const { result } = await cdp.send('Runtime.evaluate', { expression: 'document' });
+          const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+          await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+          return listeners.filter((l) => l.type === 'pointerdown').length;
+        };
+        const base = await docListeners();
+        const open = async (k) => {
+          await tap(page, marker(k), true);
+          await popOf(k).waitFor({ state: 'visible', timeout: 3000 });
+        };
+        const closed = async (k, why) => {
+          await popOf(k).waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+          eq(await popOf(k).isVisible(), false, why);
+          eq(await marker(k).getAttribute('aria-expanded'), 'false', why + ' (aria-expanded)');
+          eq(await docListeners(), base, why + ': no document listener is left');
+        };
+        // F2: the reasons sit below their own row's name button, also when
+        // the name wraps (K1, the long markup-laden name).
+        for (const k of [K(1), K(2)]) {
+          await open(k);
+          const nb = await page.locator(`tr.mm-row[data-key="${k}"] .mm-row-name`).boundingBox();
+          const pb = await popOf(k).boundingBox();
+          const overlap = Math.max(0, Math.min(nb.x + nb.width, pb.x + pb.width) - Math.max(nb.x, pb.x)) *
+            Math.max(0, Math.min(nb.y + nb.height, pb.y + pb.height) - Math.max(nb.y, pb.y));
+          eq(overlap, 0, 'the reasons of ' + k.slice(0, 4) + ' cover none of its name button (name ' + Math.round(nb.height) + ' px tall, reasons from y=' + Math.round(pb.y) + ')');
+          // F1: a tap on the summary strip closes them.
+          await tap(page, page.locator('#myMeshOverview .mm-strip').first(), true);
+          await closed(k, 'a tap on the summary strip closes the reasons');
+        }
+        // F1: a tap in the page corner closes them.
+        await open(K(2));
+        await page.touchscreen.tap(5, 5);
+        await closed(K(2), 'a tap in the page corner closes the reasons');
+        // F1: a tap on another row's Role cell closes them and expands that row.
+        await open(K(2));
+        await tap(page, page.locator(`tr.mm-row[data-key="${K(5)}"] td.mm-col-role`), true);
+        await closed(K(2), 'a tap on another row closes the reasons');
+        await page.waitForSelector('#myMeshList tr.mm-row-detail', { timeout: 3000 });
+        eq(await page.locator(`tr.mm-row[data-key="${K(5)}"] .mm-row-name`).getAttribute('aria-expanded'), 'true', 'that row still expands');
+        // Escape, a second tap on the marker and a tap on the words still close them.
+        await open(K(2));
+        await page.keyboard.press('Escape');
+        await closed(K(2), 'Escape closes the reasons');
+        await open(K(2));
+        await tap(page, marker(K(2)), true);
+        await closed(K(2), 'a second tap on the marker closes the reasons');
+        await open(K(2));
+        await tap(page, popOf(K(2)), true);
+        await closed(K(2), 'a tap on the words closes the reasons');
+        // Open, then re-sort (rows move) and leave the page: nothing stays bound.
+        await open(K(2));
+        eq(await docListeners(), base + 1, 'one document listener while the reasons are open');
+        await tap(page, page.locator('#myMeshList button.mm-sort[data-sort="name"]'), true);
+        await page.waitForFunction(() => document.querySelector('#myMeshList th.mm-col-name.is-sorted'));
+        await page.touchscreen.tap(5, 5);
+        await closed(K(2), 'after a re-sort a tap outside still closes the reasons');
+        await open(K(2));
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForFunction(() => !document.querySelector('#myMeshList tr.mm-row'), null, { timeout: 5000 });
+        await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+        eq(await docListeners(), base, 'the first pointerdown after leaving Home unbinds the listener of a List that is gone');
+        assert(await sideways(page) <= 0, 'no sideways scroll');
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+
     for (const theme of ['light', 'dark']) {
       await step('375x560 ' + theme + ' (touch): no toggle; a cold view=list link shows the Overview and keeps its keys', async () => {
         const { ctx, rec } = await newCtx(browser, { theme, viewport: { width: 375, height: 560 }, touch: true });

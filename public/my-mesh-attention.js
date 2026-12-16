@@ -293,7 +293,6 @@
 
   root.MyMeshAttention = {
     SCORE_FLOOR: SCORE_FLOOR,
-    SKEW_FLOOR: SKEW_FLOOR,
     SKEW_SEVERITY: SKEW_SEVERITY,
     entryOf: entryOf,
     itemsOf: itemsOf,
