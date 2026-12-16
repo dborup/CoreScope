@@ -1092,24 +1092,39 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 // queueWrite charges cmd to its account's window, then to the global one,
 // and queues it; a refusal or a failed enqueue gives both charges back.
 func (a *accountService) queueWrite(w http.ResponseWriter, cmd account.Command) bool {
-	tooMany := func(wait time.Duration) bool {
-		setRetryAfter(w, wait)
-		writeError(w, http.StatusTooManyRequests, "too many account changes right now, please try again later")
+	refund, ok := a.chargeWrite(w, cmd.AccountID)
+	if !ok {
 		return false
 	}
-	if ok, wait := a.acctWrites.allowKey(cmd.AccountID); !ok {
-		return tooMany(wait)
-	}
-	if ok, wait := a.writes.allow(a.now(), a.limits.WritesPerHour); !ok {
-		a.acctWrites.refundKey(cmd.AccountID)
-		return tooMany(wait)
-	}
 	if !a.enqueue(w, cmd) {
-		a.writes.refund()
-		a.acctWrites.refundKey(cmd.AccountID)
+		refund()
 		return false
 	}
 	return true
+}
+
+// chargeWrite charges one write of account aid to its window, then to the
+// global one; a refusal answers 429 with Retry-After and charges nothing.
+// refund gives both charges back, for a write that is not queued after
+// all. queueWrite and the owner photo ops (#1304 M2, queued in the claim
+// queue) share it, so every owner write counts against the same windows.
+func (a *accountService) chargeWrite(w http.ResponseWriter, aid string) (refund func(), ok bool) {
+	tooMany := func(wait time.Duration) (func(), bool) {
+		setRetryAfter(w, wait)
+		writeError(w, http.StatusTooManyRequests, "too many account changes right now, please try again later")
+		return nil, false
+	}
+	if ok, wait := a.acctWrites.allowKey(aid); !ok {
+		return tooMany(wait)
+	}
+	if ok, wait := a.writes.allow(a.now(), a.limits.WritesPerHour); !ok {
+		a.acctWrites.refundKey(aid)
+		return tooMany(wait)
+	}
+	return func() {
+		a.writes.refund()
+		a.acctWrites.refundKey(aid)
+	}, true
 }
 
 // revocationCap bounds the revocations table: one entry per queued

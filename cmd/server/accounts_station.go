@@ -70,11 +70,14 @@ type AccountStationHistoryEntry struct {
 // Review and ReviewUntil say whether this account's edits wait for the
 // administrator now (probation ends at ReviewUntil; an objection has no end
 // date).
+// PhotoChanges (#1304 M2, owner Q6) are the owners' photo order changes
+// and removals, newest first, labelled like the entries.
 type AccountStationHistoryResponse struct {
-	PubKey      string                       `json:"pubkey"`
-	Entries     []AccountStationHistoryEntry `json:"entries"`
-	Review      string                       `json:"review,omitempty"`
-	ReviewUntil *int64                       `json:"reviewUntil,omitempty"`
+	PubKey       string                       `json:"pubkey"`
+	Entries      []AccountStationHistoryEntry `json:"entries"`
+	PhotoChanges []AccountPhotoChange         `json:"photoChanges"`
+	Review       string                       `json:"review,omitempty"`
+	ReviewUntil  *int64                       `json:"reviewUntil,omitempty"`
 }
 
 // History labels.
@@ -260,12 +263,13 @@ func (s *Server) handleAccountStationHistory(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, resp)
 }
 
-// readStationHistory is three indexed reads: the node's active links (for
-// the co-owner labels, at most HardMaxOwnersPerNode), the link tiers of the
-// edits, and the node's last MaxHistoryEntries decided claim rows.
+// readStationHistory is four indexed reads: the node's active links (for
+// the co-owner labels, at most HardMaxOwnersPerNode), the node's photo
+// change log (#1304 M2), the link tiers of the edits, and the node's last
+// MaxHistoryEntries decided claim rows.
 func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string) (AccountStationHistoryResponse, error) {
 	a := s.accountsSvc()
-	resp := AccountStationHistoryResponse{PubKey: pk, Entries: []AccountStationHistoryEntry{}}
+	resp := AccountStationHistoryResponse{PubKey: pk, Entries: []AccountStationHistoryEntry{}, PhotoChanges: []AccountPhotoChange{}}
 	var err error
 	if resp.Review, resp.ReviewUntil, err = a.reviewOf(ctx, linkID); err != nil {
 		return resp, err
@@ -291,6 +295,9 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return resp, err
+	}
+	if resp.PhotoChanges, err = readPhotoChanges(ctx, a.db, aid, pk, labels); err != nil {
 		return resp, err
 	}
 	hr, err := a.db.QueryContext(ctx, `SELECT COALESCE(c.proven_at, c.created_at), c.status, COALESCE(c.via, ''), COALESCE(c.account_id, ''),
