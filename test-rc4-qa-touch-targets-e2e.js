@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/* v0.2.13-rc4 QA fixes E2E: touch targets, the closed drawer's shadow and
+ * the customizer's live reset dots.
+ *
+ * Against a running server (BASE_URL, default http://localhost:13581) on the
+ * CI-prepared fixture, nothing stubbed but the client config's recommended
+ * advert settings (so the cards carry the "Advert settings" check, as on a
+ * server that enables it). My Mesh holds the two seed-245 repeaters, whose
+ * advert intervals differ from that setting (a List attention marker).
+ * Signed out. Light and dark:
+ *
+ *   F1  1024x768 touch: the List's attention marker is 44x44 px and every
+ *       row stays 44 px tall. 1280x800 mouse: the marker stays 32x32 px,
+ *       the rows 44 px (no desktop change).
+ *
+ * Usage: BASE_URL=http://localhost:13581 node test-rc4-qa-touch-targets-e2e.js
+ */
+'use strict';
+const { chromium } = require('playwright');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const K1 = '245e2e0000000000000000000000000000000000000000000000000000000001';
+const K2 = '245e2e0000000000000000000000000000000000000000000000000000000002';
+const REC = { enabled: true, zeroHopIntervalMinutes: 240, floodIntervalHours: 47, minObservations: 3, tolerancePercent: 10, sourceName: 'Example guide' };
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+
+async function newPage(browser, o) {
+  const touch = !!o.touch;
+  const ctx = await browser.newContext({ viewport: o.viewport, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
+  await ctx.addInitScript(([theme, keys]) => {
+    try {
+      if (!sessionStorage.getItem('e2e-init')) {
+        sessionStorage.setItem('e2e-init', '1');
+        localStorage.setItem('meshcore-my-nodes', JSON.stringify(keys.map((k) => ({ pubkey: k, name: '', addedAt: '2026-12-01T00:00:00Z' }))));
+        localStorage.setItem('meshcore-theme', theme);
+        localStorage.setItem('meshcore-user-level', 'experienced');
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      }
+    } catch (_) {}
+    // The client config's theme fires theme-changed, and 300 ms later a
+    // theme-refresh that redraws Home: a tap waits until that has settled.
+    window.__lastThemeChange = 0;
+    window.addEventListener('theme-changed', () => { window.__lastThemeChange = performance.now(); });
+    const apply = () => document.documentElement && document.documentElement.setAttribute('data-theme', theme);
+    apply();
+    document.addEventListener('DOMContentLoaded', apply);
+  }, [o.theme, [K1, K2]]);
+  await ctx.route('**/api/config/client', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.nodes = Object.assign({}, body.nodes, { recommendedAdverts: REC });
+    await route.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  return { ctx, page, errors };
+}
+async function openHome(page, hash) {
+  await page.goto(BASE + '/' + (hash || '#/home'), { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
+}
+async function boxes(page, sel) {
+  return page.$$eval(sel, (els) => els.filter((e) => e.getClientRects().length).map((e) => {
+    const r = e.getBoundingClientRect();
+    return { t: (e.textContent || e.getAttribute('aria-label') || '').trim().slice(0, 30), w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 };
+  }));
+}
+
+// ── F1 ──
+async function listMarker(browser, theme, touch) {
+  const viewport = touch ? { width: 1024, height: 768 } : { width: 1280, height: 800 };
+  const { ctx, page, errors } = await newPage(browser, { viewport, touch, theme });
+  try {
+    await openHome(page, '#/home?view=list');
+    await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 15000 });
+    const att = await boxes(page, '#myMeshList .mm-row-att');
+    assert(att.length >= 1, 'no attention marker');
+    if (touch) att.forEach((b) => assert(b.w >= 44 && b.h >= 44, 'marker ' + b.w + 'x' + b.h + ' on touch'));
+    else att.forEach((b) => assert(b.w === 32 && b.h === 32, 'marker ' + b.w + 'x' + b.h + ' with a mouse, want 32x32'));
+    // The 44 px row (44.5 with its border) does not grow for the marker.
+    const rows = await boxes(page, '#myMeshList tr.mm-row');
+    assert(rows.length === 2, 'rows: ' + rows.length);
+    rows.forEach((r) => assert(r.h >= 44 && r.h <= 45, 'a row is ' + r.h + ' px tall, want 44 (+ border)'));
+    if (touch) {
+      // A real tap near the marker's corner opens its reasons.
+      const m = page.locator('#myMeshList .mm-row-att').first();
+      const r = await m.boundingBox();
+      await page.touchscreen.tap(r.x + 3, r.y + 3);
+      await page.waitForSelector('#myMeshList .mm-row-att[aria-expanded="true"]', { timeout: 3000 });
+    }
+    assert(!errors.length, errors.join('\n'));
+  } finally { await ctx.close(); }
+}
+
+async function main() {
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  try {
+    for (const theme of ['light', 'dark']) {
+      await step('F1 ' + theme + ': the List marker is 44 px on touch (1024x768)', () => listMarker(browser, theme, true));
+      await step('F1 ' + theme + ': the List marker stays 32 px with a mouse (1280x800)', () => listMarker(browser, theme, false));
+    }
+  } finally { await browser.close(); }
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
