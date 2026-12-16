@@ -121,12 +121,12 @@ func build(src inputs, p params) (*buildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	foRings, err := loadForeignRings(src.Foreign)
+	fl, err := loadForeignLand(src.Foreign)
 	if err != nil {
 		return nil, err
 	}
 	g := newGrid(p.CellKm)
-	m, corridors, err := classify(g, dkRings, foRings, p)
+	m, corridors, err := classify(g, dkRings, fl, p)
 	if err != nil {
 		return nil, err
 	}
@@ -211,27 +211,12 @@ func (m *cellMasks) pinEdgeVertices(dkRings [][][2]float64) map[[2]float64]bool 
 }
 
 // classify builds the region and the in/out constraints.
-func classify(g grid, dkRings, foRings [][][2]float64, p params) (*cellMasks, int, error) {
+func classify(g grid, dkRings [][][2]float64, fl foreignLand, p params) (*cellMasks, int, error) {
 	n := g.nx * g.ny
 	cells := func(km float64) float32 { return float32(km / g.cellKm) }
 
-	// Danish land: every cell whose centre is in a kommune or that a
-	// kommune border passes through.
-	dk := make([]bool, n)
-	g.fillEvenOdd(dkRings, dk)
-	g.markEdges(dkRings, dk)
-	g.markNear(dkRings, pinClearance, dk)
-
-	// Foreign land, never over Danish land.
-	fo := make([]bool, n)
-	g.fillEvenOdd(foRings, fo)
-	dropBorderBoxSlivers(g, fo)
-	for _, fi := range foreignIslands {
-		g.fillEvenOdd([][][2]float64{fi.ring()}, fo)
-	}
-	for c := range fo {
-		fo[c] = fo[c] && !dk[c]
-	}
+	dk := danishMask(g, dkRings)
+	fo := foreignMask(g, fl, dk)
 
 	dDK := g.edt(dk)
 	dFO := g.edt(fo)
@@ -273,23 +258,46 @@ func classify(g grid, dkRings, foRings [][][2]float64, p params) (*cellMasks, in
 // routeCells is the coarse routing grid's cell size, in raster cells.
 const routeCells = 10
 
-// areacardBorderBox is the box in which scripts/gen-areacard-land.py
-// counts Natural Earth's Denmark minus DAGI Denmark as foreign land, so
-// the DAGI land border has German land right up to it. Natural Earth's
-// coarse Danish coast leaves slivers of that in Danish sea (off Als,
-// Kegnæs, in Flensborg Fjord). Real German land there is one component
-// that reaches outside the box (Sylt and Föhr cross its edges too).
-var areacardBorderBox = [4]float64{54.70, 8.30, 54.95, 9.95} // lat0, lon0, lat1, lon1
+// danishMask is Danish land: every cell whose centre is in a kommune or
+// that a kommune border passes through, and every cell within
+// pinClearance of a kommune vertex.
+func danishMask(g grid, dkRings [][][2]float64) []bool {
+	dk := make([]bool, g.nx*g.ny)
+	g.fillEvenOdd(dkRings, dk)
+	g.markEdges(dkRings, dk)
+	g.markNear(dkRings, pinClearance, dk)
+	return dk
+}
+
+// foreignMask is foreign land: Natural Earth without the border box's
+// slivers, plus foreignIslands, never over Danish land (dk).
+func foreignMask(g grid, fl foreignLand, dk []bool) []bool {
+	fo := make([]bool, g.nx*g.ny)
+	g.fillEvenOdd(fl.Rings, fo)
+	dropBorderBoxSlivers(g, fo, fl.BorderBox)
+	for _, fi := range foreignIslands {
+		g.fillEvenOdd([][][2]float64{fi.ring()}, fo)
+	}
+	for c := range fo {
+		fo[c] = fo[c] && !dk[c]
+	}
+	return fo
+}
 
 // dropBorderBoxSlivers clears every foreign component that lies wholly
-// inside areacardBorderBox.
-func dropBorderBoxSlivers(g grid, fo []bool) {
+// inside b ([lat0, lon0, lat1, lon1], neighbour_land.txt's border_box).
+// In that box scripts/gen-areacard-land.py counts Natural Earth's Denmark
+// minus DAGI Denmark as foreign land, so the DAGI land border has German
+// land right up to it. Natural Earth's coarse Danish coast leaves slivers
+// of that in Danish sea (off Als, Kegnæs, in Flensborg Fjord). Real
+// German land there is one component that reaches outside the box (Sylt
+// and Föhr cross its edges too).
+func dropBorderBoxSlivers(g grid, fo []bool, b [4]float64) {
 	lab, sizes := g.components(fo)
 	inside := make([]bool, len(sizes))
 	for id := range inside {
 		inside[id] = true
 	}
-	b := areacardBorderBox
 	const slack = 0.01
 	for c, l := range lab {
 		if l == 0 || !inside[l] {

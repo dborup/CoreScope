@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"sync"
 	"testing"
 
 	"github.com/meshcore-analyzer/geofilter"
@@ -117,17 +116,12 @@ var foreignPoints = []namedPoint{
 
 const outPath = "../out/dk-polygon.json"
 
-// generated runs the generator once for the whole test binary.
-var generated = sync.OnceValues(func() ([]byte, error) { return generate(defaultInputs()) })
-
-func mustGenerate(t *testing.T) []byte {
-	t.Helper()
-	b, err := generated()
-	if err != nil {
-		t.Fatalf("generate: %v", err)
-	}
-	return b
-}
+// regenEnv turns on the one test that runs the generator. A run peaks at
+// about 2.5 GB and takes from about 5 s (24-CPU workstation) to 70-90 s
+// (4-vCPU VM, GitHub runner), so plain `go test` (and CI) only checks the
+// checked-in file; run DK_POLYGON_REGEN=1 go test ./... after changing
+// the generator or its inputs.
+const regenEnv = "DK_POLYGON_REGEN"
 
 func readOutput(t *testing.T) polygonFile {
 	t.Helper()
@@ -155,9 +149,9 @@ func loadKommuneRings(t *testing.T) [][][2]float64 {
 	return rings
 }
 
-// inDagi is the even-odd test over every kommune ring: the kommuner do not
-// overlap, so a shared border counts twice and cancels.
-func inDagi(lat, lon float64, rings [][][2]float64) bool {
+// inRings is the even-odd test over every ring. For DAGI: the kommuner do
+// not overlap, so a shared border counts twice and cancels.
+func inRings(lat, lon float64, rings [][][2]float64) bool {
 	in := false
 	for _, r := range rings {
 		if geofilter.PointInPolygon(lat, lon, r) {
@@ -189,14 +183,14 @@ func distToRingsKm(lat, lon float64, rings [][][2]float64) float64 {
 func TestFixturesAgainstDagi(t *testing.T) {
 	rings := loadKommuneRings(t)
 	for _, p := range danishPoints {
-		if !inDagi(p.Lat, p.Lon, rings) {
+		if !inRings(p.Lat, p.Lon, rings) {
 			if d := distToRingsKm(p.Lat, p.Lon, rings); d > 0.5 {
 				t.Errorf("Danish fixture %s (%.4f, %.4f) is %.2f km from DAGI land", p.Name, p.Lat, p.Lon, d)
 			}
 		}
 	}
 	for _, p := range foreignPoints {
-		if inDagi(p.Lat, p.Lon, rings) {
+		if inRings(p.Lat, p.Lon, rings) {
 			t.Errorf("foreign fixture %s (%.4f, %.4f) is in a DAGI kommune", p.Name, p.Lat, p.Lon)
 			continue
 		}
@@ -268,22 +262,35 @@ func TestPointCountAndShape(t *testing.T) {
 	}
 }
 
-// (e) the output is deterministic and the checked-in file is current.
+// (e) the checked-in file is current: one fresh run writes it byte for
+// byte. The file came from another process, so this also checks that the
+// output is deterministic. Slow; only with DK_POLYGON_REGEN=1.
 func TestDeterministicAndCurrent(t *testing.T) {
-	a := mustGenerate(t)
-	b, err := generate(defaultInputs())
+	if os.Getenv(regenEnv) != "1" {
+		t.Skipf("set %s=1 to regenerate (5-90 s, 2.5 GB) and compare", regenEnv)
+	}
+	got, err := generate(defaultInputs())
 	if err != nil {
 		t.Fatalf("generate: %v", err)
-	}
-	if !bytes.Equal(a, b) {
-		t.Fatalf("two runs differ")
 	}
 	cur, err := os.ReadFile(outPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", outPath, err)
 	}
-	if !bytes.Equal(a, cur) {
+	if !bytes.Equal(got, cur) {
 		t.Errorf("%s is stale: run cd scripts/dk-polygon && go run .", outPath)
+	}
+}
+
+// The checked-in file is in the generator's own format, so a hand edit
+// that changes its layout or precision shows up without a regeneration.
+func TestCheckedInIsCanonical(t *testing.T) {
+	cur, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", outPath, err)
+	}
+	if got := formatPolygon(readOutput(t).Polygon); !bytes.Equal(got, cur) {
+		t.Errorf("%s is not as formatPolygon writes it: run cd scripts/dk-polygon && go run .", outPath)
 	}
 }
 
@@ -293,11 +300,11 @@ func TestDeterministicAndCurrent(t *testing.T) {
 func TestCoastalMargin(t *testing.T) {
 	pf := readOutput(t)
 	rings := loadKommuneRings(t)
-	foreign, err := loadForeignRings(defaultInputs().Foreign)
+	foreign, err := loadForeignLand(defaultInputs().Foreign)
 	if err != nil {
 		t.Fatalf("load foreign land: %v", err)
 	}
-	fidx := newEdgeIndex(foreign, 0.1)
+	fidx := newEdgeIndex(foreign.Rings, 0.1)
 	ridx := newEdgeIndex([][][2]float64{pf.Polygon}, 0.1)
 	worst, worstAt := math.Inf(1), [2]float64{}
 	for _, r := range rings {
@@ -317,26 +324,158 @@ func TestCoastalMargin(t *testing.T) {
 	t.Logf("smallest coastal margin away from foreign land: %.3f km", worst)
 }
 
-// No margin at the land border: every ring vertex in the border strip
-// lies within 0.2 km of DAGI land, so German land next to the border
-// stays outside.
-func TestLandBorderFollowsDagi(t *testing.T) {
-	pf := readOutput(t)
-	rings := loadKommuneRings(t)
-	n := 0
-	for _, p := range pf.Polygon {
-		if p[0] < 54.78 || p[0] > 54.92 || p[1] < 8.70 || p[1] > 9.41 {
-			continue
+// borderStrip is the stretch of the DK–DE land border, [lat0, lon0,
+// lat1, lon1]: from the Wadden Sea dike to Flensborg Fjord.
+var borderStrip = [4]float64{54.78, 8.70, 54.92, 9.41}
+
+// ringsNear keeps the rings whose bounding box comes within padDeg of
+// box. For a point in box, even-odd over them is even-odd over all rings,
+// and the distance to them is the distance to all rings up to padDeg.
+func ringsNear(rings [][][2]float64, box [4]float64, padDeg float64) [][][2]float64 {
+	var out [][][2]float64
+	for _, r := range rings {
+		lat0, lon0, lat1, lon1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+		for _, v := range r {
+			lat0, lat1 = math.Min(lat0, v[0]), math.Max(lat1, v[0])
+			lon0, lon1 = math.Min(lon0, v[1]), math.Max(lon1, v[1])
 		}
-		n++
-		if inDagi(p[0], p[1], rings) {
-			continue
-		}
-		if d := distToRingsKm(p[0], p[1], rings); d > 0.2 {
-			t.Errorf("border vertex (%.5f, %.5f) is %.3f km into Germany", p[0], p[1], d)
+		if lat1 >= box[0]-padDeg && lat0 <= box[2]+padDeg && lon1 >= box[1]-padDeg && lon0 <= box[3]+padDeg {
+			out = append(out, r)
 		}
 	}
-	if n < 10 {
-		t.Errorf("only %d ring vertices along the land border", n)
+	return out
+}
+
+// edgeSamples returns points along every edge of the closed ring, at most
+// stepKm apart, that lie in box.
+func edgeSamples(ring [][2]float64, box [4]float64, stepKm float64) [][2]float64 {
+	in := func(p [2]float64) bool { return p[0] >= box[0] && p[0] <= box[2] && p[1] >= box[1] && p[1] <= box[3] }
+	var out [][2]float64
+	for k := range ring {
+		a, b := ring[k], ring[(k+1)%len(ring)]
+		if math.Max(a[0], b[0]) < box[0] || math.Min(a[0], b[0]) > box[2] ||
+			math.Max(a[1], b[1]) < box[1] || math.Min(a[1], b[1]) > box[3] {
+			continue
+		}
+		kmLon := kmPerDegLat * math.Cos((a[0]+b[0])/2*math.Pi/180)
+		lenKm := math.Hypot((b[0]-a[0])*kmPerDegLat, (b[1]-a[1])*kmLon)
+		n := int(math.Ceil(lenKm/stepKm)) + 1
+		for s := 0; s < n; s++ { // b is the next edge's first sample
+			t := float64(s) / float64(n)
+			p := [2]float64{a[0] + t*(b[0]-a[0]), a[1] + t*(b[1]-a[1])}
+			if in(p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// No margin at the land border, and no more than 0.2 km into Germany:
+// every point of the ring in the border strip, sampled every 10 m along
+// its edges, that lies on German land (neighbour_land.txt, clipped to the
+// DAGI land border) is within 0.2 km of DAGI land. Vertices alone are not
+// enough: a chord between two vertices on the border can cut a corner of
+// Germany.
+func TestLandBorderFollowsDagi(t *testing.T) {
+	pf := readOutput(t)
+	dk := ringsNear(loadKommuneRings(t), borderStrip, 0.05)
+	fl, err := loadForeignLand(defaultInputs().Foreign)
+	if err != nil {
+		t.Fatalf("load foreign land: %v", err)
+	}
+	fo := ringsNear(fl.Rings, borderStrip, 0)
+	samples := edgeSamples(pf.Polygon, borderStrip, 0.01)
+	german, bad := 0, 0
+	worst, worstAt := 0.0, [2]float64{}
+	for _, p := range samples {
+		if inRings(p[0], p[1], dk) || !inRings(p[0], p[1], fo) {
+			continue
+		}
+		german++
+		d := distToRingsKm(p[0], p[1], dk)
+		if d > worst {
+			worst, worstAt = d, p
+		}
+		if d > 0.2 {
+			bad++
+			if bad <= 10 {
+				t.Errorf("ring point (%.5f, %.5f) is %.3f km into Germany", p[0], p[1], d)
+			}
+		}
+	}
+	if bad > 0 {
+		t.Errorf("%d of %d ring samples on German land are more than 0.2 km into it", bad, german)
+	}
+	if len(samples) < 2000 || german < 1000 {
+		t.Errorf("only %d ring samples along the land border, %d on German land", len(samples), german)
+	}
+	t.Logf("%d ring samples along the land border, %d on German land; deepest %.3f km at (%.5f, %.5f)",
+		len(samples), german, worst, worstAt[0], worstAt[1])
+}
+
+// The border box comes from neighbour_land.txt's header, so a rerun of
+// gen-areacard-land.py with another box cannot drift from it. The want
+// below is the header's box today: if it changes, regenerate (the
+// slivers dropped change with it) and update want.
+func TestBorderBoxFromHeader(t *testing.T) {
+	fl, err := loadForeignLand(defaultInputs().Foreign)
+	if err != nil {
+		t.Fatalf("load foreign land: %v", err)
+	}
+	if want := [4]float64{54.70, 8.30, 54.95, 9.95}; fl.BorderBox != want {
+		t.Errorf("border box %v, want %v (header border_box=8.3,54.7,9.95,54.95)", fl.BorderBox, want)
+	}
+	for _, bad := range []string{"", "8.3,54.7,9.95", "8.3,54.7,x,54.95", "9.95,54.7,8.3,54.95", "8.3,54.95,9.95,54.7"} {
+		if b, err := parseBorderBox(bad); err == nil {
+			t.Errorf("parseBorderBox(%q) = %v, want an error", bad, b)
+		}
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"no box":  "# extent=4,52.8,17.5,59.5\nring 1,1 2,1 2,2\n",
+		"two box": "# border_box=1,1,2,2\n# border_box=1,1,2,2\nring 1,1 2,1 2,2\n",
+	} {
+		path := dir + "/land.txt"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadForeignLand(path); err == nil {
+			t.Errorf("%s: loadForeignLand accepted it", name)
+		}
+	}
+}
+
+// Ven and Hallands Väderö are foreign land in the raster. Natural Earth
+// lacks both, so only the hand-made ellipses (foreignIslands) make them
+// so, and with them the median line against Ven in the Øresund.
+func TestForeignIslandsAreForeign(t *testing.T) {
+	g := newGrid(0.25) // coarse: the islands are kilometres across
+	fl, err := loadForeignLand(defaultInputs().Foreign)
+	if err != nil {
+		t.Fatalf("load foreign land: %v", err)
+	}
+	fo := foreignMask(g, fl, danishMask(g, loadKommuneRings(t)))
+	// points on each island: its centre and offsets (km north, km east)
+	// well inside its coast
+	islands := []struct {
+		Name     string
+		Lat, Lon float64
+		Offsets  [][2]float64
+	}{
+		{"Ven", 55.9080, 12.6920, [][2]float64{{0, 0}, {1.5, 0}, {-1.5, 0}, {0, 0.7}, {0, -0.7}}},
+		{"Hallands Väderö", 56.4470, 12.5600, [][2]float64{{0, 0}, {0.5, 0}, {-0.5, 0}, {0, 0.5}, {0, -0.5}}},
+	}
+	for _, is := range islands {
+		for _, o := range is.Offsets {
+			p := [2]float64{is.Lat + o[0]/kmPerDegLat, is.Lon + o[1]/(kmPerDegLat*math.Cos(is.Lat*math.Pi/180))}
+			if inRings(p[0], p[1], fl.Rings) {
+				t.Errorf("%s (%.4f, %.4f) is in Natural Earth now: the ellipse may be redundant", is.Name, p[0], p[1])
+			}
+			x, y := g.xy(p)
+			if !fo[int(math.Floor(y))*g.nx+int(math.Floor(x))] {
+				t.Errorf("%s (%.4f, %.4f) is not foreign land", is.Name, p[0], p[1])
+			}
+		}
 	}
 }
