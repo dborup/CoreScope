@@ -59,6 +59,9 @@
  *     8. the node page has no owner photo block and asks nothing of
  *        /api/account/nodes/;
  *   and no uncaught page error.
+ * #1306 M2: the upload is in the station card's Edit (in place on a
+ * desktop, a bottom sheet on a phone); the suite opens the node page with
+ * &edit=1, and opens Edit again from the card after a Save closed it.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
  * CHROMIUM_PATH, CHROMIUM_REQUIRE=1, SCREENSHOT_DIR (optional PR shots).
@@ -236,12 +239,28 @@ async function main() {
       await signInSigned(p.api, me); // #1170 M2: the account is seeded
     }
 
+    // openNode opens the node page with the owner's Edit open (#1306 M2:
+    // &edit=1; the photo block is in Edit, a bottom sheet on a phone).
     async function openNode(p, rep, what) {
       // A cold start: the account (and its links) is read once per page
       // load, and a hash change alone is no load.
-      await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+      await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna&edit=1', { waitUntil: 'domcontentloaded' });
       await p.page.reload({ waitUntil: 'domcontentloaded' });
       await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
+      await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="' + (what || 'ac-owner-photo-open') + '"]', { timeout: 15000 });
+    }
+
+    // openCard opens the node page with the station card (no Edit).
+    async function openCard(p, rep) {
+      await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+      await p.page.reload({ waitUntil: 'domcontentloaded' });
+      await p.page.waitForSelector(OWNER + ' [data-testid="station-card-edit"]', { timeout: 30000 });
+    }
+
+    // reopenEdit opens Edit from the card again after a Save closed it.
+    async function reopenEdit(p, what) {
+      await p.page.waitForSelector(OWNER + ' [data-testid="station-card-edit"]', { timeout: 30000 });
+      await p.tap(OWNER + ' [data-testid="station-card-edit"]');
       await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="' + (what || 'ac-owner-photo-open') + '"]', { timeout: 15000 });
     }
 
@@ -333,6 +352,9 @@ async function main() {
     async function upload(p, rep, w, h) {
       const jpeg = await JPEG.makeJpeg(p.page, w, h, 0.9);
       const posted = p.page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/(account\/nodes|antenna-claims\/requests)\/[^/]+\/photo$/.test(r.url()), { timeout: 30000 });
+      // A failed tap below must not leave this promise unhandled: that ends
+      // node before the stack's cleanup and leaves the server running.
+      posted.catch(() => {});
       const chooser = p.page.waitForEvent('filechooser', { timeout: 10000 });
       chooser.catch(() => {});
       await p.tap(OPEN);
@@ -361,7 +383,7 @@ async function main() {
       assert.strictEqual(ok.status, 202, JSON.stringify(ok));
       // The server's claim snapshot lives 30 s.
       await waitFor('the approved photo on /station', async () => ((await p.api('GET', '/nodes/' + rep.pk + '/station')).body.photos || []).some((x) => x.id === photoId), 45000);
-      await openNode(p, rep);
+      await openCard(p, rep);
       await p.page.waitForSelector(THUMBS, { timeout: 15000 });
       const src = await p.page.getAttribute(THUMBS, 'src');
       assert.ok(src.includes('/api/nodes/' + rep.pk + '/photo/' + photoId + '.jpg'), 'thumbnail ' + src);
@@ -385,11 +407,12 @@ async function main() {
         assert.strictEqual((await p.page.textContent(OPEN)).trim(), 'Upload photo');
         assert.strictEqual(await p.page.$(REASON), null, 'a reason next to an enabled button');
         assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'the "Saved." upload without a Save');
+        // #1306 M2: the upload is in Edit, under its fields.
         const order = await p.page.evaluate((o) => {
-          const kids = [...document.querySelector(o).children];
-          return [kids.findIndex((k) => k.matches('[data-testid="ac-station"]')), kids.findIndex((k) => k.matches('[data-testid="ac-owner-photo"]'))];
+          const kids = [...document.querySelector(o + ' [data-testid="ac-edit"]').children];
+          return [kids.findIndex((k) => k.matches('.ac-edit-body')), kids.findIndex((k) => k.matches('[data-testid="ac-owner-photo"]'))];
         }, OWNER);
-        assert.ok(order[0] >= 0 && order[1] === order[0] + 1, 'the button sits under the Station block: ' + order);
+        assert.ok(order[0] >= 0 && order[1] === order[0] + 1, 'the button sits under the Edit fields: ' + order);
         await p.shot('1145-1-phone-enabled');
         photoId = await upload(p, REP.mast, 1200, 900);
         await p.shot('1145-2-phone-pending');
@@ -448,7 +471,6 @@ async function main() {
         await openNode(p, REP.held);
         assert.ok(await p.page.isEnabled(OPEN), 'details in force and nothing waiting: the permanent button is enabled');
         await hintWaits(p, 'objection');
-        await p.tap(OWNER + ' label:has([data-testid="ac-details-set"])');
         await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'roof');
         await noScrollAnchoring(p);
@@ -457,18 +479,23 @@ async function main() {
         heldId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.held.pk}' AND request_id != '${REP.held.details}' ORDER BY created_at DESC LIMIT 1`);
         assert.ok(/^[0-9a-f]{16}$/.test(heldId), 'the new edit: ' + heldId);
         assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${heldId}'`), 'proven,0', 'the edit waits for review');
-        await expectHeld(p, heldId, 'in the page');
+        // Save closed Edit (#1306 M2): the line first, then Edit again.
         await savedLineInView(p, 'held, after Save');
+        await reopenEdit(p, 'ac-owner-photo-note');
+        await expectHeld(p, heldId, 'in the page');
         await p.shot('1145-4b-phone-review');
       });
 
       await step('375x560: Held — away and back without a reload (a tap on Home, then Back): still the note and the upload for the held edit (review PR#1148 G1)', async () => {
         assert.ok(heldId, 'no held edit from the step before');
         await p.page.evaluate(() => { window.__e2e1145NoReload = true; });
+        // Edit is a modal sheet on a phone (#1306 M2): close it to leave.
+        await p.tap(OWNER + ' [data-testid="ac-edit-cancel"]');
+        await p.page.waitForSelector(OWNER + ' [data-testid="station-edit-sheet"]', { state: 'detached' });
         await p.tap('.bottom-nav [data-route="home"]');
         await p.page.waitForFunction(() => /^#\/home/.test(location.hash) && !document.querySelector('#node-antenna'), null, { timeout: 15000 });
         await p.page.goBack();
-        await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
+        await reopenEdit(p, 'ac-owner-photo-note');
         assert.ok(await p.page.evaluate(() => window.__e2e1145NoReload === true), 'the page reloaded');
         await expectHeld(p, heldId, 'after Home and Back');
       });
@@ -564,7 +591,6 @@ async function main() {
         assert.ok(await p.page.isDisabled(OPEN));
         await hintWaits(p, 'probation');
         assert.strictEqual((await p.page.textContent(REASON)).trim(), 'Save station details first.');
-        await p.tap(OWNER + ' label:has([data-testid="ac-details-set"])');
         await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
         await noScrollAnchoring(p);
@@ -572,8 +598,9 @@ async function main() {
         await p.page.waitForFunction((sel) => /^Sent to the administrator\. You joined a node that already had an owner/.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
         probId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.prob.pk}' ORDER BY created_at DESC LIMIT 1`);
         assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${probId}'`), 'proven,0', 'the edit waits for review');
-        await expectHeld(p, probId, 'probation, in the page');
         await savedLineInView(p, 'probation, after Save');
+        await reopenEdit(p, 'ac-owner-photo-note');
+        await expectHeld(p, probId, 'probation, in the page');
       });
 
       await step('375x560: Probation — after a reload: the note and the upload for the held edit, not "Save station details first." (review PR#1148 G1 C1, N2)', async () => {
@@ -603,11 +630,12 @@ async function main() {
         link(owners.desk, REP.desk, 'verified');
         await openNode(p, REP.desk);
         assert.ok(await p.page.isDisabled(OPEN), 'enabled without station details');
-        await p.page.click(OWNER + ' label:has([data-testid="ac-details-set"])');
         await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
         await p.page.click(OWNER + ' [data-testid="ac-submit"]');
         await p.page.waitForFunction((sel) => /^Saved\./.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
+        // Save closed Edit (#1306 M2): Edit again, the button enabled at once.
+        await reopenEdit(p);
         await p.page.waitForSelector(OPEN + ':enabled', { timeout: 15000 });
         assert.strictEqual(await p.page.$(REASON), null);
         assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'a second upload under "Saved."');

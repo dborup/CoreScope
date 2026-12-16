@@ -291,6 +291,13 @@
     });
   }
 
+  // editStationHref is the node page's owner section with Edit open
+  // (#1306 M2: &edit=1); the key is encoded, so no markup and no scheme
+  // can reach the hash link.
+  function editStationHref(pubkey) {
+    return '#/nodes/' + encodeURIComponent(String(pubkey)) + '?section=node-antenna&edit=1';
+  }
+
   function ownerCard(l, deps, line) {
     var li = el('li', 'acct-owner-card');
     li.setAttribute('data-testid', 'account-owner-card');
@@ -316,10 +323,9 @@
     }
     var actions = el('div', 'acct-actions');
     // #1018 M2d: the owner edits the station data on the node page, with
-    // no code and no advert.
+    // no code and no advert; Edit opens there at once (#1306 M2).
     var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
-    var key = encodeURIComponent(l.pubkey); // a hex key, encoded: no markup and no scheme can reach the hash link
-    edit.setAttribute('href', '#/nodes/' + key + '?section=node-antenna');
+    edit.setAttribute('href', editStationHref(l.pubkey));
     edit.setAttribute('data-testid', 'account-edit-station');
     actions.appendChild(edit);
     if (visibilityOffered(l)) actions.appendChild(visibilityControl(l, deps, line));
@@ -708,6 +714,7 @@
     cliLines: cliLines,
     cliNameProblem: cliNameProblem,
     rosterSummary: rosterSummary,
+    editStationHref: editStationHref,
     noticeText: noticeText,
     objectionValid: objectionValid,
     pendingUsable: pendingUsable,

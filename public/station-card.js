@@ -26,6 +26,14 @@
 // built from the /station and /antenna answers the section already has.
 // Every value reaches the page through textContent; icons are <use> of the
 // sprite by a constant id. Tested in Node (test-1306-station-card.js).
+//
+// #1306 M2, the owner's tools: the Edit button (pencil) and the ⋯ menu
+// (Remove height, Remove details) in the card header (ownerActions), the
+// empty owner card (emptyModel), the Edit button's look (editButtonKind) and
+// the &edit=1[&field=] deep link (editParams, editHash). The section
+// (antenna-claims.js) decides who gets them: an owner linked to the node
+// through their account, nobody else. Tested in Node
+// (test-1306-owner-edit.js).
 
 (function (root) {
   var SPRITE = '/icons/phosphor-sprite.svg#';
@@ -123,6 +131,57 @@
     return antennaStatus === 404 || stationStatus === 404;
   }
 
+  // ── The owner's Edit (#1306 M2) ───────────────────────────────────────────
+  // EDIT_FIELDS are the fields &field= can open Edit at (the M3 chips use
+  // them too); anything else opens Edit at its first field.
+  var EDIT_FIELDS = ['height', 'hardware', 'antenna', 'gain', 'battery', 'solar', 'contact', 'photo'];
+
+  // editButtonKind is the Edit button's look for the station's completeness
+  // {done, total}: 'filled' while details are missing, 'quiet' once all
+  // are given (owner decision 3). Without a count (the M2 stub, until the
+  // M3 meter) it is 'filled'.
+  function editButtonKind(c) {
+    var ok = c && typeof c.done === 'number' && typeof c.total === 'number' && c.total > 0;
+    return ok && c.done >= c.total ? 'quiet' : 'filled';
+  }
+
+  function splitHash(hash) {
+    var s = String(hash == null ? '' : hash);
+    var i = s.indexOf('?');
+    return { path: i < 0 ? s : s.slice(0, i), query: i < 0 ? '' : s.slice(i + 1) };
+  }
+
+  // editParams reads the deep link: {edit, field}. edit is &edit=1 only;
+  // field is one of EDIT_FIELDS, and only with edit.
+  function editParams(hash) {
+    var p;
+    try { p = new URLSearchParams(splitHash(hash).query); } catch (e) { return { edit: false, field: '' }; }
+    var edit = p.get('edit') === '1';
+    var f = p.get('field') || '';
+    return { edit: edit, field: edit && EDIT_FIELDS.indexOf(f) >= 0 ? f : '' };
+  }
+
+  // editHash is hash with Edit open (on: &edit=1 and a known field) or
+  // closed (both dropped); every other parameter is kept as it was.
+  function editHash(hash, on, field) {
+    var h = splitHash(hash);
+    var p = new URLSearchParams(h.query);
+    p.delete('edit');
+    p.delete('field');
+    if (on) {
+      p.set('edit', '1');
+      if (EDIT_FIELDS.indexOf(field) >= 0) p.set('field', field);
+    }
+    var q = p.toString();
+    return h.path + (q ? '?' + q : '');
+  }
+
+  // emptyModel is the owner's card for a node with nothing given yet: the
+  // header with Edit and ⋯, one muted line, no footer (nobody gave data).
+  function emptyModel() {
+    return { rows: [], cover: null, photos: [], footer: null, empty: true };
+  }
+
   // ── DOM ─────────────────────────────────────────────────────────────────
   function el(tag, cls, text) {
     var e = root.document.createElement(tag);
@@ -170,13 +229,92 @@
     return dlg;
   }
 
-  // renderCard fills host with the card of model m (cardModel). deps =
-  // { pubkey, node, badgeEl, photoUrl, renderPhotos }.
+  // ownerActions builds the owner's tools for the card header (#1306 M2):
+  // Edit (a pencil; filled or quiet, editButtonKind) and ⋯, a menu button
+  // with Remove height and, where the site has station details, Remove
+  // details. o = { kind, detailsEnabled, onEdit(), onRemove(part) }; part
+  // is 'height' or 'details'. The menu closes on a choice, on Esc (which
+  // then stays in the menu: the node page's own Esc goes back to the list)
+  // and on a tap outside; the arrows move between its items. Returns
+  // { el, edit, more, menu }.
+  function ownerActions(o) {
+    var doc = root.document;
+    var box = el('div', 'sc-actions');
+    var edit = el('button', 'btn ' + (o.kind === 'quiet' ? 'btn-secondary' : 'btn-primary') + ' sc-edit');
+    edit.setAttribute('type', 'button');
+    edit.setAttribute('data-testid', 'station-card-edit');
+    edit.setAttribute('data-kind', o.kind === 'quiet' ? 'quiet' : 'filled');
+    edit.appendChild(icon('ph-pencil-simple'));
+    edit.appendChild(el('span', null, 'Edit'));
+    edit.addEventListener('click', function () { o.onEdit(); });
+    var more = el('button', 'btn btn-secondary sc-more');
+    more.setAttribute('type', 'button');
+    more.setAttribute('data-testid', 'station-card-more');
+    more.setAttribute('aria-label', 'More station actions');
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.setAttribute('aria-controls', 'scMoreMenu');
+    more.appendChild(icon('ph-dots-three'));
+    var menu = el('div', 'sc-menu');
+    menu.id = 'scMoreMenu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'More station actions');
+    menu.setAttribute('data-testid', 'station-card-menu');
+    menu.hidden = true;
+    var items = [['height', 'Remove height']];
+    if (o.detailsEnabled) items.push(['details', 'Remove details']);
+    var buttons = items.map(function (it) {
+      var b = el('button', 'sc-menu-item', it[1]);
+      b.setAttribute('type', 'button');
+      b.setAttribute('role', 'menuitem');
+      b.setAttribute('tabindex', '-1');
+      b.setAttribute('data-testid', 'station-card-remove-' + it[0]);
+      b.addEventListener('click', function () { close(false); o.onRemove(it[0]); });
+      menu.appendChild(b);
+      return b;
+    });
+    function outside(e) { if (!box.contains(e.target)) close(false); }
+    function open() {
+      menu.hidden = false;
+      more.setAttribute('aria-expanded', 'true');
+      doc.addEventListener('click', outside);
+      if (buttons[0]) buttons[0].focus();
+    }
+    function close(focusMore) {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      more.setAttribute('aria-expanded', 'false');
+      doc.removeEventListener('click', outside);
+      if (focusMore) more.focus();
+    }
+    more.addEventListener('click', function () { if (menu.hidden) open(); else close(false); });
+    menu.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(true); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      var i = buttons.indexOf(e.target);
+      var next = buttons[(i + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length];
+      if (next) next.focus();
+    });
+    more.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !menu.hidden) { e.stopPropagation(); e.preventDefault(); close(true); }
+    });
+    box.appendChild(edit);
+    box.appendChild(more);
+    box.appendChild(menu);
+    return { el: box, edit: edit, more: more, menu: menu };
+  }
+
+  // renderCard fills host with the card of model m (cardModel, or
+  // emptyModel for an owner). deps = { pubkey, node, badgeEl, photoUrl,
+  // renderPhotos, actions }: actions is the owner's ownerActions().el, put
+  // in the header; a visitor's card has none.
   function renderCard(host, m, deps) {
     var card = el('div', 'sc-card');
     card.setAttribute('data-testid', 'station-card');
     var head = el('div', 'sc-head');
     head.appendChild(el('h5', 'sc-title', 'Station'));
+    if (deps.actions) head.appendChild(deps.actions);
     card.appendChild(head);
     var thumbUrl = m.cover && deps.photoUrl ? deps.photoUrl(deps.pubkey, m.cover.id, 'thumb') : '';
     if (thumbUrl) {
@@ -218,6 +356,15 @@
       });
       card.appendChild(dl);
     }
+    if (m.empty) {
+      var none = el('p', 'sc-empty', 'Nothing is given for this station yet. Add the height and the station details with Edit.');
+      none.setAttribute('data-testid', 'station-card-empty');
+      card.appendChild(none);
+    }
+    if (!m.footer) {
+      host.appendChild(card);
+      return card;
+    }
     var foot = el('p', 'sc-footer');
     foot.setAttribute('data-testid', 'station-card-footer');
     foot.appendChild(el('span', 'sc-footer-text', m.footer.text));
@@ -241,6 +388,12 @@
     viewerLine: viewerLine,
     claimForm: claimForm,
     answersHidden: answersHidden,
+    EDIT_FIELDS: EDIT_FIELDS,
+    editButtonKind: editButtonKind,
+    editParams: editParams,
+    editHash: editHash,
+    emptyModel: emptyModel,
+    ownerActions: ownerActions,
     renderCard: renderCard
   };
 })(typeof window !== 'undefined' ? window : this);
