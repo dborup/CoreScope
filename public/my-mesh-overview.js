@@ -512,7 +512,7 @@
   }
 
   // #1303 M5: "Station details 3 of 6", a bar and one chip per missing
-  // item, each a link to the owner form on the node page at that field.
+  // item, each a link to the owner's Edit on the node page at that field.
   // Owned cards only; gone at 6 of 6 (#1306 decision 4). Never an
   // attention item (decision 2). Built from the summary: no request.
   function meterBlock(doc, c) {

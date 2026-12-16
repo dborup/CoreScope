@@ -1372,7 +1372,11 @@
   // The permanent photo upload (#1145) is in Edit. The change log stays a
   // collapsed <details> under the card. #/nodes/{pk}?section=node-antenna
   // &edit=1[&field=…] opens Edit for the owner (a non-owner sees the card);
-  // opening writes it, Cancel and Save drop it (replaceState). No request of
+  // a My Mesh completeness chip is that link (#1306 decision D,
+  // StationCompleteness.fieldHash). Opening writes ?section=node-antenna
+  // &edit=1 and drops field=, which is used once; Cancel and Save drop
+  // edit= and the section (replaceState), so a later re-render of the
+  // page does not scroll back to it (review PR#1348 N1). No request of
   // its own beyond the edit: the card, the pre-fill and the photo state come
   // from the /station, /antenna and change-log answers the section has.
   var PHONE_MEDIA = '(max-width: 640px)';
@@ -1499,7 +1503,7 @@
       station.parentNode.insertBefore(panel, station.nextSibling);
       station.hidden = true;
     }
-    history.replaceState(null, '', SC.editHash(location.hash, true, field));
+    history.replaceState(null, '', SC.editHash(location.hash, true));
     var shown = ed.form.activate();
     focusEditField(ed, field);
     shown.then(function () { refocusEditField(view, ed); });
@@ -1526,11 +1530,17 @@
   }
 
   // focusEditField focuses an Edit field by its deep-link name, or the
-  // first field, and remembers it (ed.focused).
+  // first field, and remembers it (ed.focused). Photo is the photo block:
+  // its first enabled button, or the block itself while the upload is off
+  // (it says why); the first field until the block is drawn.
   function focusEditField(ed, field) {
     ed.field = field || '';
     var t = null;
-    if (field === 'photo' && ed.photoHost) t = ed.photoHost.querySelector('button:not([disabled])');
+    var ph = field === 'photo' && ed.photoHost && !ed.photoHost.hidden ? ed.photoHost : null;
+    if (ph) {
+      t = ph.querySelector('button:not([disabled])');
+      if (!t) { ph.setAttribute('tabindex', '-1'); t = ph; }
+    }
     if (!t) t = ed.form.fieldFor(field) || ed.form.first;
     ed.focused = t;
     if (t && t.focus) t.focus();

@@ -132,8 +132,9 @@
   }
 
   // ── The owner's Edit (#1306 M2) ───────────────────────────────────────────
-  // EDIT_FIELDS are the fields &field= can open Edit at (the M3 chips use
-  // them too); anything else opens Edit at its first field.
+  // EDIT_FIELDS are the fields &field= can open Edit at: every My Mesh
+  // completeness chip (StationCompleteness.ITEMS, #1303 M5) and gain and
+  // contact; anything else opens Edit at its first field.
   var EDIT_FIELDS = ['height', 'hardware', 'antenna', 'gain', 'battery', 'solar', 'contact', 'photo'];
   // EDIT_SECTION is the node page section Edit is in: a link to Edit
   // anchors there (review PR#1348 N2).
@@ -164,10 +165,13 @@
     return { edit: edit, field: edit && EDIT_FIELDS.indexOf(f) >= 0 ? f : '' };
   }
 
-  // editHash is hash with Edit open (on: &edit=1 and a known field, and
-  // the owner section as the anchor, ?section=node-antenna) or closed (edit
-  // and field dropped); every other parameter is kept as it was.
-  function editHash(hash, on, field) {
+  // editHash is hash with Edit open (on: &edit=1, with the owner section
+  // as the anchor, ?section=node-antenna) or closed (edit and that section
+  // dropped, so a later re-render of the node page does not scroll back to
+  // it, review PR#1348 N1). field= is dropped either way: the link opens
+  // Edit at it once, and a re-render must not move the focus again. Every
+  // other parameter is kept as it was.
+  function editHash(hash, on) {
     var h = splitHash(hash);
     var p = new URLSearchParams(h.query);
     p.delete('edit');
@@ -175,7 +179,8 @@
     if (on) {
       p.set('section', EDIT_SECTION);
       p.set('edit', '1');
-      if (EDIT_FIELDS.indexOf(field) >= 0) p.set('field', field);
+    } else if (p.get('section') === EDIT_SECTION) {
+      p.delete('section');
     }
     var q = p.toString();
     return h.path + (q ? '?' + q : '');

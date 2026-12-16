@@ -33,10 +33,11 @@
  *        &edit=1 in the URL while open;
  *     3. Cancel throws typed values away (the card unchanged, the next Edit
  *        starts from what is in force) and the focus returns to Edit;
+ *        &edit and ?section=node-antenna dropped (review PR#1348 N1);
  *        on a phone Esc closes the sheet the same way, and only the sheet;
  *     4. change the gain and Save: one POST with the full details set and no
  *        height (unchanged), the card shows the new gain with no reload,
- *        "Saved." under it, &edit dropped;
+ *        "Saved." under it, &edit and the section dropped;
  *     5. ⋯ → Remove height → Cancel sends nothing; → Remove height → Yes
  *        sends {clear:true} only, the height leaves the card;
  *     6. a theme-refresh re-render while editing keeps the typed values (and
@@ -44,11 +45,16 @@
  *     7. no sideways scroll;
  *   desktop / phone light:
  *     8. #/nodes/{pk}?section=node-antenna&edit=1&field=gain opens Edit
- *        with the gain focused, for the owner only: signed out and a
- *        signed-in stranger see the read-only card with no Edit, no ⋯ and
- *        no edit fields; every &field= still has the focus 1.5 s after
+ *        with the gain focused, for the owner only, and drops field= (used
+ *        once; the My Mesh chips are this link, #1303 M5): signed out and
+ *        a signed-in stranger see the read-only card with no Edit, no ⋯
+ *        and no edit fields; every &field= still has the focus 1.5 s after
  *        the load-time re-render (theme-changed, sent once Edit is open)
  *        (battery and solar: the Wh and W inputs) (review PR#1348 F1, N1);
+ *     8b. Edit opened from #/nodes/{pk} writes ?section=node-antenna; after
+ *        Cancel, and after Save, a re-render (theme-refresh) leaves the
+ *        page where the reader put it (review PR#1348 N1 of the delta
+ *        review);
  *     9. ⋯ → Remove details → Yes sends {clearDetails:true} only;
  *    10. an owner of a node with nothing given: the empty card with Edit;
  *        height and antenna type saved make the card's rows;
@@ -387,20 +393,21 @@ async function main() {
           let s = await state(p);
           assert.ok(s.cardShown && gainRow(s).includes('6.0 dBi'), 'the card after Cancel: ' + gainRow(s));
           assert.strictEqual(s.active, 'station-card-edit', 'the focus is not back on Edit');
-          assert.ok(!/[?&](edit|field)=/.test(s.hash), 'Cancel left &edit in the URL: ' + s.hash);
+          assert.ok(!/[?&](edit|field|section)=/.test(s.hash), 'Cancel left &edit or the section in the URL: ' + s.hash);
           assert.strictEqual(p.edits.length, 0, 'Cancel sent an edit');
           await p.tap(EDIT_BTN);
           await p.page.waitForSelector(PANEL);
           s = await state(p);
           assert.strictEqual(s.gain, '6.0', 'the next Edit kept the cancelled value');
           if (combo.phone) {
-            const hash = s.hash;
             await p.page.keyboard.press('Escape');
             await p.page.waitForSelector(SHEET, { state: 'detached' });
             s = await state(p);
             assert.ok(s.cardShown && s.panel === null, 'Esc did not close the sheet');
             assert.strictEqual(s.active, 'station-card-edit', 'the focus is not back on Edit after Esc');
-            assert.ok(s.hash.startsWith(hash.split('&edit')[0]) && /#\/nodes\//.test(s.hash), 'Esc left the node page: ' + s.hash);
+            // The node page, with &edit and the section dropped as on Cancel
+            // (not the list: nodes.js's own Esc).
+            assert.strictEqual(s.hash, '#/nodes/' + R.pk, 'Esc left the node page');
           }
         } finally { await p.ctx.close(); }
       });
@@ -451,7 +458,7 @@ async function main() {
             { t: 'omni', g: 8.5, p: ['solar', 'battery'], w: 33.3, s: 20, i: 'mast' }, 'not the full details set');
           assert.ok(gainRow(s).includes('8.5 dBi') && gainRow(s).includes('18.5 m above ground'), gainRow(s));
           assert.ok(s.cardShown && s.panel === null && s.sheet === null, 'Edit still open after Save');
-          assert.ok(!/[?&]edit=/.test(s.hash), 'Save left &edit in the URL: ' + s.hash);
+          assert.ok(!/[?&](edit|section)=/.test(s.hash), 'Save left &edit or the section in the URL: ' + s.hash);
           assert.ok(s.edit && s.edit.shown, 'no Edit after Save');
           await p.shot('saved');
         } finally { await p.ctx.close(); }
@@ -510,6 +517,7 @@ async function main() {
           await owner.page.waitForSelector(PANEL);
           await owner.page.waitForFunction(() => (document.activeElement || {}).getAttribute && document.activeElement.getAttribute('data-testid') === 'ac-gain');
           const s = await state(owner);
+          assert.ok(/[?&]section=node-antenna&edit=1$/.test(s.hash), 'field= is used once: ' + s.hash);
           if (combo.phone) assert.ok(s.sheet && s.sheet.modal, 'phone: the deep link did not open the sheet');
           else assert.ok(s.panel.shown && !s.cardShown, 'desktop: the deep link did not open Edit in place');
           await owner.shot('deep-link', combo.phone);
@@ -569,6 +577,50 @@ async function main() {
         } finally { await p.ctx.close(); }
       });
     }
+
+    // Review PR#1348 (delta) N1: Edit writes ?section=node-antenna; once it
+    // closes, a later re-render of the node page (theme-refresh) must not
+    // take the #1106 ?section= scroll as a new arrival and scroll back to
+    // the section. Run on a page opened without the section, scrolled to
+    // the top after Cancel and after Save.
+    await step('desktop-light: after Cancel and after Save, a re-render does not scroll back to the section', async () => {
+      const p = await newPage(COMBOS[0]);
+      const top = () => p.page.evaluate(() => document.getElementById('nodeFullBody').scrollTop);
+      const rerenderAtTop = async (what) => {
+        await p.page.waitForTimeout(300);
+        const far = await p.page.evaluate((sel) => {
+          const b = document.getElementById('nodeFullBody');
+          b.scrollTop = 0;
+          document.getElementById('node-antenna').__before = true;
+          window.dispatchEvent(new CustomEvent('theme-refresh'));
+          return document.querySelector(sel).getBoundingClientRect().top - b.getBoundingClientRect().top > b.clientHeight;
+        }, SECTION);
+        assert.ok(far, what + ': the section is in view at the top, so the step proves nothing');
+        await p.page.waitForFunction(() => { const s = document.getElementById('node-antenna'); return s && !s.__before && !s.hidden; });
+        await p.page.waitForTimeout(1500);
+        assert.ok((await top()) <= 3, what + ': the re-render scrolled the page to ' + (await top()) + ' px; hash ' + (await state(p)).hash);
+      };
+      try {
+        await signIn(p, 'owner');
+        await p.page.goto(base + '/#/nodes/' + REP.deep.pk, { waitUntil: 'domcontentloaded' });
+        await p.page.reload({ waitUntil: 'domcontentloaded' });
+        await p.page.waitForSelector(EDIT_BTN);
+        await p.page.click(EDIT_BTN);
+        await p.page.waitForSelector(PANEL);
+        assert.ok(/[?&]section=node-antenna&edit=1$/.test((await state(p)).hash), 'Edit did not write the section');
+        await p.page.click(SECTION + ' [data-testid="ac-edit-cancel"]');
+        await p.page.waitForSelector(PANEL, { state: 'detached' });
+        await rerenderAtTop('Cancel');
+        await p.page.click(EDIT_BTN);
+        await p.page.waitForSelector(PANEL);
+        await p.page.waitForFunction((sel) => (document.querySelector(sel) || {}).value === '6.0', SECTION + ' [data-testid="ac-gain"]');
+        await p.page.fill(SECTION + ' [data-testid="ac-gain"]', '6.5');
+        await p.page.click(SECTION + ' [data-testid="ac-submit"]');
+        await p.page.waitForFunction((sel) => /^Saved\./.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), SECTION, { timeout: 30000 });
+        await rerenderAtTop('Save');
+        assert.strictEqual(p.edits.length, 1, 'edits: ' + JSON.stringify(p.edits));
+      } finally { await p.ctx.close(); }
+    });
 
     await step('desktop-light: ⋯ → Remove details → Yes sends {clearDetails:true} only; the height stays', async () => {
       const p = await newPage(COMBOS[0]);

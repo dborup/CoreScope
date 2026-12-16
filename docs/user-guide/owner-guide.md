@@ -86,7 +86,7 @@ Once the node is linked, you fill in its station data on the node page. No code 
 4. Tap **Save**. After a moment the page says **Saved.** and the **Station** card shows the new values. **Cancel** throws away what you typed.
 5. To take something away, use **⋯** in the card's header: **Remove height** or **Remove details**. Each asks first.
 
-A link to the node page that ends in `&edit=1` opens **Edit** at once for an owner. Anyone else sees the card.
+A link to the node page that ends in `&edit=1` opens **Edit** at once for an owner. Anyone else sees the card. The missing items under **Station details N of 6** on My Mesh are such links: each opens **Edit** at its own field.
 
 ![The owner form on a phone: You own this node, Set the height with 18.5 m](img/owner-guide/owner-station-form-phone.png)
 

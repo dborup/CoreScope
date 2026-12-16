@@ -11,9 +11,10 @@
  *     ⋯ menu; nothing to save is refused;
  *   - editBefore(station, antenna): what the form starts from (the owner's
  *     height only, and whether details are in force);
- *   - editParams(hash) / editHash(hash, on, field): the &edit=1 and
- *     &field= deep link, read and written, other parameters kept; Edit
- *     anchors at ?section=node-antenna (review PR#1348 N2);
+ *   - editParams(hash) / editHash(hash, on): the &edit=1 and &field=
+ *     deep link, read and written, other parameters kept; Edit anchors at
+ *     ?section=node-antenna (review PR#1348 N2), field= is used once, and
+ *     closing drops that section (review PR#1348 N1);
  *   - editButtonKind(count): filled below 6 of 6, quiet at 6 of 6 (and
  *     filled for the M2 stub, no count);
  *   - the remove bodies, questions and results of the ⋯ menu's two items;
@@ -181,22 +182,26 @@ test('editParams: &edit=1 opens Edit, &field= names a known field only', () => {
   }
 });
 
-test('editHash: Edit writes &edit=1 (and the field) at ?section=node-antenna; Cancel and Save drop both; the rest is kept', () => {
+test('editHash: Edit writes &edit=1 at ?section=node-antenna and drops field= (used once); Cancel and Save drop edit= and that section; the rest is kept', () => {
   const h = '#/nodes/' + PK + '?section=node-antenna';
-  assert.strictEqual(SC.editHash(h, true, ''), h + '&edit=1');
-  assert.strictEqual(SC.editHash(h, true, 'battery'), h + '&edit=1&field=battery');
-  assert.strictEqual(SC.editHash(h, true, 'bogus'), h + '&edit=1');
-  assert.strictEqual(SC.editHash(h + '&edit=1&field=battery', false), h);
-  assert.strictEqual(SC.editHash(h + '&edit=1', true, ''), h + '&edit=1', 'not twice');
+  const bare = '#/nodes/' + PK;
+  assert.strictEqual(SC.editHash(h, true), h + '&edit=1');
+  assert.strictEqual(SC.editHash(h + '&edit=1&field=battery', true), h + '&edit=1', 'field= is used once');
+  assert.strictEqual(SC.editHash(h + '&edit=1', true), h + '&edit=1', 'not twice');
   // Review PR#1348 N2: Edit opened from a URL without the anchor writes it.
-  assert.strictEqual(SC.editHash('#/nodes/' + PK, true, ''), '#/nodes/' + PK + '?section=node-antenna&edit=1');
-  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?x=y', true, 'gain'), '#/nodes/' + PK + '?x=y&section=node-antenna&edit=1&field=gain');
-  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?section=node-packets', true, ''), '#/nodes/' + PK + '?section=node-antenna&edit=1', 'Edit is in the owner section');
-  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?edit=1', false), '#/nodes/' + PK);
-  assert.strictEqual(SC.editHash('#/nodes/' + PK + '?edit=1&section=node-antenna&x=y', false), '#/nodes/' + PK + '?section=node-antenna&x=y');
+  assert.strictEqual(SC.editHash(bare, true), bare + '?section=node-antenna&edit=1');
+  assert.strictEqual(SC.editHash(bare + '?x=y', true), bare + '?x=y&section=node-antenna&edit=1');
+  assert.strictEqual(SC.editHash(bare + '?section=node-packets', true), bare + '?section=node-antenna&edit=1', 'Edit is in the owner section');
+  // Review PR#1348 N1: closed, the section Edit wrote goes too, so a later
+  // re-render of the node page does not scroll back to it.
+  assert.strictEqual(SC.editHash(h + '&edit=1&field=battery', false), bare);
+  assert.strictEqual(SC.editHash(h + '&edit=1', false), bare);
+  assert.strictEqual(SC.editHash(bare + '?edit=1', false), bare);
+  assert.strictEqual(SC.editHash(bare + '?edit=1&section=node-antenna&x=y', false), bare + '?x=y');
+  assert.strictEqual(SC.editHash(bare + '?section=node-packets&edit=1', false), bare + '?section=node-packets', 'another section is not Edit\'s');
   // Round trip.
-  eq(SC.editParams(SC.editHash(h, true, 'solar')), { edit: true, field: 'solar' });
-  eq(SC.editParams(SC.editHash(SC.editHash(h, true, 'solar'), false)), { edit: false, field: '' });
+  eq(SC.editParams(SC.editHash(h + '&edit=1&field=solar', true)), { edit: true, field: '' });
+  eq(SC.editParams(SC.editHash(SC.editHash(h, true), false)), { edit: false, field: '' });
 });
 
 // ── the Edit button ───────────────────────────────────────────────────────

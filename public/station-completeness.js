@@ -98,13 +98,14 @@
   function label(key) { return isField(key) ? KEYS[key].label : ''; }
 
   /**
-   * fieldHash(pubkey, key): where a missing item is given, the owner form
-   * on the node page opened at that field (#1306 decision D: the
-   * node-antenna section with field=). '' for an unknown field.
+   * fieldHash(pubkey, key): where a missing item is given, the owner's
+   * Edit on the node page opened at that field (#1306 decision D: the
+   * node-antenna section with &edit=1&field=, StationCard.editParams).
+   * '' for an unknown field.
    */
   function fieldHash(pubkey, key) {
     if (!isField(key)) return '';
-    return '#/nodes/' + encodeURIComponent(String(pubkey || '')) + '?section=node-antenna&field=' + key;
+    return '#/nodes/' + encodeURIComponent(String(pubkey || '')) + '?section=node-antenna&edit=1&field=' + key;
   }
 
   root.StationCompleteness = {
