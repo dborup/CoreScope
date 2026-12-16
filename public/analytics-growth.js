@@ -309,20 +309,64 @@
     return out;
   }
 
-  // dayTicks: the day axis labels every day of a week or less (a 5-day
-  // history skipped one with 4 spread labels); a longer span gets one label
-  // per 70 px, 2 to 6.
-  function dayTicks(span, plotW) {
-    return xTicks(span, span <= 7 ? span : Math.max(2, Math.min(6, Math.floor(plotW / 70))));
+  // The day axis (review #1351 N2) labels every day while the labels fit,
+  // else every k-th day for the smallest k whose labels fit, counted back
+  // from the newest day: the labelled days are evenly spaced and the latest
+  // is among them. Past DAY_STEP_MAX_SPAN (a month) the axis reads in
+  // dates, not days: 2 to 6 spread over the span, one per 70 px.
+  var DAY_STEP_MAX_SPAN = 31;
+  var TICK_FONT_PX = 11;      // .growth-an-tick font-size in style.css
+  var TICK_GAP_PX = 3;
+  // tickTextWidth is an upper bound on a tick label's width at 11 px, from
+  // the widest common UI sans (DejaVu Sans: digits 0.64 em, space 0.32 em,
+  // the month names' letters at most 0.72 em on average). A narrower font
+  // only leaves more room.
+  function tickTextWidth(t) {
+    var w = 0;
+    for (var i = 0; i < t.length; i++) {
+      var c = t.charAt(i);
+      w += c === ' ' ? 0.32 : c >= '0' && c <= '9' ? 0.64 : 0.72;
+    }
+    return w * TICK_FONT_PX;
   }
-  // dayTickLabels: [{ i, text }] for the day axis from day key `from`. When
-  // every day is labelled, only the first day and the 1st of a month name
-  // the month ("11 Dec", "12", …), so 7 labels fit a 320 px phone.
+  // stepLabels: [{ i, text, anchor }] for every k-th day back from the
+  // newest. The month is named on the first label and wherever it changes.
+  function stepLabels(from, span, k) {
+    var out = [], prevMonth = '';
+    for (var i = (span - 1) % k; i < span; i += k) {
+      var dk = dayKey(dayMs(from) + i * DAY_MS);
+      out.push({ i: i, text: dk.slice(0, 7) === prevMonth ? String(+dk.slice(8, 10)) : fmtDayShort(dk),
+        anchor: i === 0 ? 'start' : i === span - 1 ? 'end' : 'middle' });
+      prevMonth = dk.slice(0, 7);
+    }
+    return out;
+  }
+  // labelsFit: no two labels closer than TICK_GAP_PX, none past the SVG
+  // (a label may reach into the pads: under the y labels' rows on the left).
+  function labelsFit(labels, span, plotW) {
+    var right = -PAD.l;
+    for (var k = 0; k < labels.length; k++) {
+      var t = labels[k], w = tickTextWidth(t.text), c = t.i / (span - 1) * plotW;
+      var l = t.anchor === 'start' ? c : t.anchor === 'end' ? c - w : c - w / 2;
+      if (l < right || l + w > plotW + PAD.r) return false;
+      right = l + w + TICK_GAP_PX;
+    }
+    return true;
+  }
+  // dayTickLabels: [{ i, text, anchor }] for the day axis from day key
+  // `from` over span days drawn across plotW px.
   function dayTickLabels(from, span, plotW) {
-    var ticks = dayTicks(span, plotW), every = span > 1 && ticks.length === span;
+    if (span <= 1) return [{ i: 0, text: fmtDayShort(from), anchor: 'middle' }];
+    if (span <= DAY_STEP_MAX_SPAN) {
+      for (var k = 1; k < span; k++) {
+        var labels = stepLabels(from, span, k);
+        if (labels.length < 2) break;
+        if (labelsFit(labels, span, plotW)) return labels;
+      }
+    }
+    var ticks = xTicks(span, Math.max(2, Math.min(6, Math.floor(plotW / 70))));
     return ticks.map(function (i, k) {
-      var dk = dayKey(dayMs(from) + i * DAY_MS), d = +dk.slice(8, 10);
-      return { i: i, text: every && k > 0 && d !== 1 ? String(d) : fmtDayShort(dk) };
+      return { i: i, text: fmtDayShort(dayKey(dayMs(from) + i * DAY_MS)), anchor: k === 0 ? 'start' : k === ticks.length - 1 ? 'end' : 'middle' };
     });
   }
 
@@ -568,10 +612,7 @@
       var y = chartFrame(doc, svg, w, hgt, m.max);
       var plotW = w - PAD.l - PAD.r;
       var x = function (i) { return m.span > 1 ? PAD.l + i / (m.span - 1) * plotW : PAD.l + plotW / 2; };
-      dayTickLabels(m.from, m.span, plotW).forEach(function (t, k, all) {
-        var anchor = all.length === 1 ? 'middle' : k === 0 ? 'start' : k === all.length - 1 ? 'end' : 'middle';
-        xLabel(doc, svg, x(t.i), hgt, t.text, anchor);
-      });
+      dayTickLabels(m.from, m.span, plotW).forEach(function (t) { xLabel(doc, svg, x(t.i), hgt, t.text, t.anchor); });
       m.series.forEach(function (s) {
         var d = segments(s.points).map(function (seg) {
           var p = 'M' + x(seg[0].x).toFixed(1) + ' ' + y(seg[0].v).toFixed(1);
@@ -719,7 +760,7 @@
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
     historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,
-    niceTicks: niceTicks, xTicks: xTicks, dayTicks: dayTicks, dayTickLabels: dayTickLabels,
+    niceTicks: niceTicks, xTicks: xTicks, dayTickLabels: dayTickLabels, tickTextWidth: tickTextWidth, TICK_GAP_PX: TICK_GAP_PX,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

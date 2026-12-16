@@ -25,6 +25,9 @@
  *      tab (RF Health, Growth) keeping its keys, a shared one included;
  *   4. the short history: "History starts <date>" (the fixture's first day), only its 5 days drawn
  *      (no padded zeros), each of them labelled on the day axis, one month of bars;
+ *   4b. 12 days (#1351 N2): at 1280x800 every day labelled, at 375x560 an
+ *      even step that ends on the newest day; no two labels overlap and
+ *      none leaves the chart, on the real glyph boxes;
  *   5. perf: render() for 90 days x 5 roles with foreign shown, timed in
  *      the page (median of 15), printed for the PR.
  *
@@ -71,6 +74,7 @@ function growth(days, months) {
 }
 const LONG = growth(makeDays(95, 50), makeMonths(10));
 const SHORT = growth(makeDays(5), makeMonths(1));
+const TWELVE = growth(makeDays(12), makeMonths(1));
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -331,6 +335,34 @@ async function step(name, fn) {
       assert.ok((await page.textContent('.growth-an-months-sec .growth-an-history')).startsWith('First-heard counts start '));
       assert.ok(await sideways(page) <= 0);
       await shot(page, 'short-' + vp.label);
+      assert.deepStrictEqual(errors, []);
+      await ctx.close();
+    });
+  }
+
+  // 12 days (review #1351 N2): every day where the labels fit, else an even
+  // step back from the newest day; measured on the real glyphs.
+  for (const vp of [{ label: '1280x800', viewport: { width: 1280, height: 800 }, every: true }, { label: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
+    await step('12-day history ' + vp.label + ': day labels evenly stepped, the newest labelled, no overlap', async () => {
+      const { ctx, page, errors } = await newCtx(Object.assign({ answer: TWELVE }, vp));
+      await page.goto(BASE + '/#/analytics?tab=growth&range=30d', { waitUntil: 'domcontentloaded' });
+      await drawn(page);
+      // The day labels are the ticks on the bottom row; the y labels end at the plot's left.
+      const ticks = await page.$$eval('.growth-an-svg-days .growth-an-tick', (els) => {
+        const svg = document.querySelector('.growth-an-svg-days').getBoundingClientRect();
+        const rows = els.map((e) => ({ e, b: e.getBoundingClientRect() }));
+        const bottom = Math.max(...rows.map((r) => r.b.bottom));
+        return rows.filter((r) => r.b.bottom === bottom).map((r) => ({ t: r.e.textContent, x: +r.e.getAttribute('x'), l: r.b.left - svg.left, r: r.b.right - svg.left, w: svg.width }));
+      });
+      const last = TWELVE.days[TWELVE.days.length - 1].day;
+      assert.ok(new RegExp('^' + +last.slice(8, 10) + '( [A-Z][a-z]{2})?$').test(ticks[ticks.length - 1].t), 'newest day ' + last + ' unlabelled: ' + JSON.stringify(ticks.map((t) => t.t)));
+      if (vp.every) assert.strictEqual(ticks.length, 12, 'every day at 1280: ' + JSON.stringify(ticks.map((t) => t.t)));
+      else assert.ok(ticks.length >= 2 && ticks.length < 12, JSON.stringify(ticks.map((t) => t.t)));
+      const steps = new Set(ticks.slice(1).map((t, k) => Math.round(t.x - ticks[k].x)));
+      assert.ok(steps.size === 1 || Math.max(...steps) - Math.min(...steps) <= 1, 'uneven steps: ' + [...steps]);
+      for (let i = 1; i < ticks.length; i++) assert.ok(ticks[i].l >= ticks[i - 1].r, 'labels overlap: ' + JSON.stringify(ticks));
+      assert.ok(ticks[0].l >= 0 && ticks[ticks.length - 1].r <= ticks[0].w, 'a label past the chart: ' + JSON.stringify(ticks));
+      await shot(page, 'twelve-' + vp.label);
       assert.deepStrictEqual(errors, []);
       await ctx.close();
     });
