@@ -324,8 +324,10 @@
     var actions = el('div', 'acct-actions');
     // #1018 M2d: the owner edits the station data on the node page, with
     // no code and no advert; Edit opens there at once (#1306 M2).
+    // editStationHref encodes the key: the link is always #/nodes/….
+    var href = editStationHref(l.pubkey);
     var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
-    edit.setAttribute('href', editStationHref(l.pubkey));
+    edit.setAttribute('href', href);
     edit.setAttribute('data-testid', 'account-edit-station');
     actions.appendChild(edit);
     if (visibilityOffered(l)) actions.appendChild(visibilityControl(l, deps, line));
