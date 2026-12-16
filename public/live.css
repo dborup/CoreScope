@@ -770,9 +770,6 @@ body.kiosk .live-page { --vcr-bar-height: 0px; }
 body.kiosk #liveMap .leaflet-bottom { bottom: max(var(--kiosk-safe-inset), env(safe-area-inset-bottom, 0px)); }
 body.kiosk #liveMap .leaflet-right { right: max(var(--kiosk-safe-inset), env(safe-area-inset-right, 0px)); }
 body.kiosk #liveMap .leaflet-control-attribution { font-size: calc(11px * var(--kiosk-scale)); }
-/* The closed nav drawer sits off-screen left, but its shadow reached ~20px
-   into the picture; kiosk has no way to open it. */
-body.kiosk .nav-drawer:not(.is-open) { box-shadow: none; }
 /* No top nav, no bottom nav: the page is the whole viewport from the first
    paint, before live.js measures it (the base rule keeps 52px for the nav). */
 body.kiosk:has(.live-page) #app:has(.live-page),

@@ -17,6 +17,9 @@
  *       evidence" and "Advert settings" summaries are at least 44 px tall
  *       (the ✕ 44 px wide too); a real tap on the ✕'s edge still hits it.
  *       1280x800 mouse: the buttons and summaries stay under 44 px.
+ *   F9  1024x768 and 1280x800, Home and Packets: the closed nav drawer has
+ *       no box-shadow, and no drawer pixel reaches the viewport; open, it
+ *       has its shadow; closed again (after the slide), none.
  *   F3  1280x800: Customize → Display → My Mesh. Each change to Default
  *       view, Trends and the map switch shows its reset dot at once, with
  *       the changed control still focused (no re-render, no reopen); a click
@@ -150,6 +153,32 @@ async function cardControls(browser, theme, viewport, touch) {
   } finally { await ctx.close(); }
 }
 
+// ── F9 ──
+async function drawerShadow(browser, theme, viewport, touch) {
+  const { ctx, page, errors } = await newPage(browser, { viewport, touch, theme });
+  try {
+    for (const hash of ['#/home', '#/packets']) {
+      await page.goto(BASE + '/' + hash, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.nav-drawer', { state: 'attached', timeout: 10000 });
+      const closed = await page.$eval('.nav-drawer', (d) => {
+        const r = d.getBoundingClientRect();
+        return { shadow: getComputedStyle(d).boxShadow, right: r.right, open: d.classList.contains('is-open') };
+      });
+      assert(!closed.open, 'drawer open at load');
+      assert(closed.shadow === 'none', hash + ': the closed drawer has box-shadow ' + closed.shadow);
+      assert(closed.right <= 0, hash + ': the closed drawer reaches x=' + closed.right);
+    }
+    await page.evaluate(() => window.__navDrawer.open());
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.nav-drawer')).boxShadow !== 'none', null, { timeout: 2000 });
+    await page.evaluate(() => window.__navDrawer.close());
+    await page.waitForFunction(() => {
+      const d = document.querySelector('.nav-drawer');
+      return d.getBoundingClientRect().right <= 0 && getComputedStyle(d).boxShadow === 'none';
+    }, null, { timeout: 3000 });
+    assert(!errors.length, errors.join('\n'));
+  } finally { await ctx.close(); }
+}
+
 // ── F3 ──
 async function customizerDots(browser, theme) {
   const { ctx, page, errors } = await newPage(browser, { viewport: { width: 1280, height: 800 }, touch: false, theme });
@@ -198,6 +227,8 @@ async function main() {
       await step('F4 ' + theme + ': card controls 44 px on a phone (375x560 touch), a corner tap hits the ✕', () => cardControls(browser, theme, { width: 375, height: 560 }, true));
       await step('F4 ' + theme + ': card controls 44 px on a tablet (1024x768 touch)', () => cardControls(browser, theme, { width: 1024, height: 768 }, true));
       await step('F4 ' + theme + ': card controls unchanged with a mouse (1280x800)', () => cardControls(browser, theme, { width: 1280, height: 800 }, false));
+      await step('F9 ' + theme + ': no shadow from the closed drawer (1024x768 touch)', () => drawerShadow(browser, theme, { width: 1024, height: 768 }, true));
+      await step('F9 ' + theme + ': no shadow from the closed drawer (1280x800)', () => drawerShadow(browser, theme, { width: 1280, height: 800 }, false));
       await step('F3 ' + theme + ': My Mesh reset dots follow each change live (1280x800)', () => customizerDots(browser, theme));
     }
   } finally { await browser.close(); }
