@@ -53,7 +53,7 @@ async function render(page, responses, width, height) {
   await page.goto(ORIGIN + '/');
   await page.addStyleTag({ path: path.join(ROOT, 'style.css') });
   await page.addStyleTag({ path: path.join(ROOT, 'home.css') });
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'url-state.js', 'my-mesh-settings.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) await page.addScriptTag({ path: path.join(ROOT, file) });
   await page.evaluate(({ data, summarySource }) => {
     window.removeEventListener('hashchange', navigate);
     window.fixturePages = {};
