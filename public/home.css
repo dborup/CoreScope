@@ -533,7 +533,14 @@
   grid-column: 1 / -1; margin: 8px 0 -4px; font: 700 1rem var(--font); color: var(--text);
 }
 .my-nodes-section:first-child, .my-nodes-observer-notice + .my-nodes-section { margin-top: 0; }
-.mnc-owner { flex-shrink: 0; white-space: nowrap; }
+/* Review PR#1347 N1: on a narrow card the badges must not squeeze the name
+   to a few letters. The header wraps once the name would go under 8em (the
+   role and remove button move to a second line, right-aligned); the owner
+   badge only shrinks (ellipsis) when even its own line is too narrow. */
+.mnc-header { flex-wrap: wrap; row-gap: 4px; }
+.mnc-header .mnc-name { flex: 1 1 8em; min-width: 8em; }
+.mnc-header-end { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
+.mnc-owner { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mnc-meter { margin: -4px 0 12px; padding-left: 28px; }
 .mnc-meter-head { font-size: .8rem; color: var(--text); }
 .mnc-meter-label { font-weight: 600; }

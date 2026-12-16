@@ -33,7 +33,13 @@ for (const f of ['roles.js', 'heard-by.js', 'my-mesh-observers.js', 'recommended
 }
 const C = ctx.StationCompleteness;
 const O = ctx.MyMeshOverview;
-const eq = (a, b, m) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, m);
+// Never pass an undefined message: Node 26 rejects it (ERR_INVALID_ARG_TYPE)
+// instead of printing the diff (review PR#1347 N2).
+const eq = (a, b, m) => {
+  const got = JSON.parse(JSON.stringify(a));
+  if (m === undefined) assert.deepStrictEqual(got, b);
+  else assert.deepStrictEqual(got, b, m);
+};
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -129,8 +135,11 @@ test('fieldHash: the node page owner form at that field; key encoded; unknown fi
 console.log('\n=== #1303 M5: Owned / Watched card sections in buildModel ===');
 
 const key = (c) => c.repeat(64);
+// One clock reading: the card signature includes the summary entry, so a
+// lastHeard read per model() made the "stable" check flaky (1 ms apart).
+const HEARD = new Date(Date.now() - 60e3).toISOString();
 const node = (k, extra) => Object.assign({ key: k, found: true, name: 'N ' + k.slice(0, 2), role: 'repeater', hasPosition: true,
-  stats: { lastHeard: new Date(Date.now() - 60e3).toISOString() }, heard: {} }, extra);
+  stats: { lastHeard: HEARD }, heard: {} }, extra);
 const deps = {
   attention: ctx.MyMeshAttention, activity: ctx.MyMeshActivity, observers: ctx.MyMeshObservers, recommended: ctx.RecommendedAdverts,
   completeness: C, truncate: (s, n) => String(s).slice(0, n), timeAgo: () => '1m ago',

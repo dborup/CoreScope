@@ -123,13 +123,18 @@
       badge.setAttribute('aria-label', summary);
       h.appendChild(badge);
     }
-    if (c.found) h.appendChild(el(doc, 'div', 'mnc-role', c.role || '?'));
+    // The role and the remove button wrap as one, to the right, so a narrow
+    // card never leaves the (hover-only) remove button alone on a line
+    // (review PR#1347 N1).
+    var end = el(doc, 'div', 'mnc-header-end');
+    if (c.found) end.appendChild(el(doc, 'div', 'mnc-role', c.role || '?'));
     var rm = el(doc, 'button', 'mnc-remove');
     rm.setAttribute('data-key', c.key);
     rm.title = c.found ? 'Remove from My Mesh' : 'Remove';
     rm.setAttribute('aria-label', 'Remove ' + name + ' from My Mesh');
     rm.appendChild(icon(doc, 'ph-x'));
-    h.appendChild(rm);
+    end.appendChild(rm);
+    h.appendChild(end);
     return h;
   }
 

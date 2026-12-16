@@ -144,7 +144,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       assert.equal(await roomCard.locator('.mnc-badge-observer').getAttribute('title'), 'Observer · Room');
       assert.equal(await roomCard.locator('.mnc-role').innerText(), 'ROOM');
       // The observer badge must be visually ahead of the mesh-role chip.
-      const order = await obsCard.evaluate(el => [...el.querySelector('.mnc-header').children].map(c => c.className.split(' ')[0]));
+      const order = await obsCard.evaluate(el => [...el.querySelectorAll('.mnc-header > *, .mnc-header-end > *')].map(c => c.className.split(' ')[0]));
       assert.ok(order.indexOf('mnc-badge-observer') < order.indexOf('mnc-role'), `badge order: ${order}`);
       const badgeBox = await obsCard.locator('.mnc-badge-observer').boundingBox();
       assert.ok(badgeBox && badgeBox.width > 0 && badgeBox.height > 0, `badge must be visible at ${width}px`);

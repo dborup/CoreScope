@@ -1299,7 +1299,7 @@
       };
       drawn.then(shown, shown);
       var field = fieldParam(location.hash);
-      if (field) openField(section, view, field, FIELD_TARGETS[field].photo ? drawn : loadStation(n, view));
+      if (field) openField(view, field, FIELD_TARGETS[field].photo ? drawn : loadStation(n, view));
     });
   }
 
@@ -1784,11 +1784,15 @@
   // The hardware row shows once the catalogue has loaded, so the focus is
   // tried again for up to FIELD_TRIES × FIELD_RETRY_MS.
   var FIELD_TRIES = 20, FIELD_RETRY_MS = 100;
-  function openField(section, view, key, ready) {
+  // The node page may re-render while ready is pending (theme-refresh, a
+  // warm SPA visit): adopt() then moves the form into a new section, so the
+  // focus reads view.section each time, never the section first drawn
+  // (review PR#1347 B1).
+  function openField(view, key, ready) {
     var t = FIELD_TARGETS[key];
     if (!t) return;
     if (t.mode) {
-      var r = section.querySelector('input[name="' + t.mode + '"][value="set"]');
+      var r = view.section.querySelector('input[name="' + t.mode + '"][value="set"]');
       if (r && !r.checked) {
         r.checked = true;
         r.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1797,8 +1801,8 @@
     var tries = 0;
     function visible(node) { return !!node && !node.disabled && node.getClientRects().length > 0; }
     function attempt() {
-      if (!view.alive || !section.isConnected) return;
-      var target = null;
+      if (!view.alive || !view.section.isConnected) return;
+      var section = view.section, target = null;
       for (var i = 0; i < t.focus.length && !target; i++) {
         var c = section.querySelector(t.focus[i]);
         if (visible(c)) target = c;
