@@ -69,19 +69,20 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 			topics = []string{"meshcore/#"}
 		}
 		setup.subscriptions.start(func(ctx context.Context) {
-			runMQTTSubscriptions(ctx, c, topics, tag, status, secrets, setup.subscriptions.policy, func(token mqtt.Token) bool {
-				// A callback/shutdown holding this lock is joining this worker.
-				// Never wait on it: that newer lifecycle event wins.
+			runMQTTSubscriptions(ctx, c, topics, tag, status, secrets, setup.subscriptions.policy, func(token mqtt.Token) mqttRecoveryResult {
+				// Never wait on a lock whose holder may be joining us. It
+				// might also be a stale ignored notification, so contention
+				// alone does not retire this worker.
 				if !setup.sessionMu.TryLock() {
-					return true
+					return mqttRecoveryRetry
 				}
 				defer setup.sessionMu.Unlock()
 				if ctx.Err() != nil || setup.stopped || !c.IsConnectionOpen() {
-					return true
+					return mqttRecoveryRetired
 				}
 				select {
 				case <-token.Done():
-					return false
+					return mqttRecoveryACKCompleted
 				default:
 				}
 				log.Printf("MQTT [%s] subscription acknowledgement still missing; reconnecting", tag)
@@ -89,7 +90,7 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 				// Do not leave the source marked connected if re-dial fails.
 				status.MarkDisconnect(time.Now(), errMQTTSubscriptionTimeout, secrets...)
 				setup.reconnect(c)
-				return true
+				return mqttRecoveryRetired
 			})
 		})
 	})

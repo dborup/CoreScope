@@ -48,6 +48,16 @@ func (s *mqttSubscriptionLoop) start(run func(context.Context)) {
 
 var errMQTTSubscriptionTimeout = errors.New("subscription acknowledgement timed out")
 
+// A busy lifecycle lock alone cannot tell us whether this worker has been
+// replaced: a stale ConnectionLost callback may simply ignore its event.
+type mqttRecoveryResult uint8
+
+const (
+	mqttRecoveryRetired mqttRecoveryResult = iota
+	mqttRecoveryRetry
+	mqttRecoveryACKCompleted
+)
+
 func waitMQTTSubscription(ctx context.Context, c mqtt.Client, done <-chan struct{}, delay time.Duration, check time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -92,7 +102,7 @@ func mqttSubscriptionResult(token mqtt.Token, topic string) error {
 	return nil
 }
 
-func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, tag string, status *sourceStatusState, secrets []string, policy mqttSubscriptionPolicy, recoverMissingACK func(mqtt.Token) bool) {
+func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, tag string, status *sourceStatusState, secrets []string, policy mqttSubscriptionPolicy, recoverMissingACK func(mqtt.Token) mqttRecoveryResult) {
 	type subscription struct {
 		topic    string
 		token    mqtt.Token
@@ -132,11 +142,16 @@ func runMQTTSubscriptions(ctx context.Context, c mqtt.Client, topics []string, t
 				if sub.timeouts >= 2 {
 					// Two bounded waits, without allocating a second pending
 					// Paho token. Reconnect clears the unacknowledged session.
-					if recoverMissingACK(token) {
+					switch recoverMissingACK(token) {
+					case mqttRecoveryRetired:
 						return
+					case mqttRecoveryACKCompleted:
+						// Only this outcome permits reading the completed token.
+						err = mqttSubscriptionResult(token, topic)
+					case mqttRecoveryRetry:
+						// Retain the outstanding token and timed-out state; retry
+						// after backoff without allocating another Paho token.
 					}
-					// An ACK won the deadline race under the session guard.
-					err = mqttSubscriptionResult(token, topic)
 				}
 			}
 			if err != nil {
