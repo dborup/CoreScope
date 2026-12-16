@@ -306,7 +306,8 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     // A tap on the photo opens the Station block.
     await tapWhenSettled(page, PHOTO);
     await page.waitForFunction((pk) => location.hash === '#/nodes/' + pk + '?section=node-antenna', A.public_key, { timeout: 10000 });
-    await page.waitForSelector('[data-testid="ac-station"] [data-testid="ac-photos"]', { timeout: 15000 });
+    // #1306: the station card shows the cover photo as its thumbnail.
+    await page.waitForSelector('[data-testid="ac-station"] [data-testid="station-card-thumb"] img[src$="/photo/' + NEW + '.jpg?size=thumb"]', { timeout: 15000 });
     await page.waitForFunction(() => {
       const r = document.querySelector('[data-testid="ac-station"]').getBoundingClientRect();
       return r.top >= 0 && r.top < window.innerHeight - 60;

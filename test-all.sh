@@ -149,6 +149,7 @@ run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
 run test-1040-kiosk-area.js
 run test-1040-kiosk-area-numbers.js
+run test-1038-map-timemachine.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -169,6 +170,7 @@ run test-1150-installations.js
 run test-station-photos.js
 run test-1145-owner-photo.js
 run test-1127-owner-badge.js
+run test-1306-station-card.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js

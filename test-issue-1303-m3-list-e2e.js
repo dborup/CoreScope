@@ -123,7 +123,7 @@ async function newCtx(browser, o) {
     apply();
     document.addEventListener('DOMContentLoaded', apply);
   }, [o.theme || 'light', o.local || null]);
-  const rec = { summary: 0, health: 0, observers: 0, skew: 0, stats: 0, approx: 0, other: [] };
+  const rec = { summary: 0, health: 0, observers: 0, skew: 0, stats: 0, approx: 0, other: [], last: new Map(), replay: false, replayed: [] };
   const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   await ctx.route((u) => pathOf(u).startsWith('/api/'), async (r) => {
     const req = r.request();
@@ -138,7 +138,19 @@ async function newCtx(browser, o) {
       else if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
       else rec.other.push(p + new URL(req.url()).search);
       if (p.startsWith('/api/account')) return r.fulfill({ status: 404, body: '' });
-      return r.continue();
+      if (!REPLAYED.has(p)) return r.continue();
+      // review F1: the last real answer of each endpoint the List renders
+      // from is kept, so a step can replay it (see replayOf).
+      const id = p + new URL(req.url()).search;
+      if (rec.replay && rec.last.has(id)) {
+        const body = replayOf(p, rec.last.get(id), req);
+        if (p === '/api/my-mesh/summary') rec.replayed.push(body.nodes.length);
+        return json(r, body);
+      }
+      const resp = await r.fetch();
+      const body = await resp.text();
+      if (resp.ok()) rec.last.set(id, body);
+      return r.fulfill({ response: resp, body });
     }
     if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), SIX)); }
     if (o.observersFail && p === '/api/observers') return r.fulfill({ status: 500, body: 'down' });
@@ -154,6 +166,31 @@ async function newCtx(browser, o) {
     return r.continue();
   });
   return { ctx, rec };
+}
+// The real-data endpoints a List render reads (review F1).
+const REPLAYED = new Set(['/api/my-mesh/summary', '/api/observers', '/api/observers/clock-skew', '/api/observers/approx-neighbors', '/api/stats']);
+// The server-clock fields (MyMeshOverview's CLOCK_KEYS).
+const CLOCK_FIELDS = new Set(['windowStart', 'windowEnd', 'start', 'end', 'generatedAt']);
+// Moves an ISO time 1 s, within its hour: the List keys a row to the hour
+// of its 24 h window, and a new hour honestly rebuilds it.
+function nudge(v) {
+  const t = Date.parse(v);
+  if (!Number.isFinite(t)) return v;
+  const h = Math.floor(t / 3600e3);
+  return new Date(Math.floor((t + 1000) / 3600e3) === h ? t + 1000 : t - 1000).toISOString();
+}
+// review F1: a replayed answer. The summary is the last real one for the
+// keys posted now, with every server-clock field moved (what a fresh real
+// answer always does); everything else is the last real answer as is. Real
+// counts that move between two live answers (a packet crossing a bucket
+// edge) honestly rebuild their row, so a live second answer cannot pin
+// "no row rebuilt" (the flake in the review).
+function replayOf(p, text, req) {
+  const body = JSON.parse(text);
+  if (p !== '/api/my-mesh/summary') return body;
+  const want = new Set(postedKeys(req));
+  body.nodes = (body.nodes || []).filter((n) => want.has(n.key));
+  return JSON.parse(JSON.stringify(body, (k, v) => (CLOCK_FIELDS.has(k) && typeof v === 'string' ? nudge(v) : v)));
 }
 async function newPage(ctx) {
   const page = await ctx.newPage();
@@ -387,14 +424,17 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('#myMeshList tr.mm-row-detail'));
       await page.waitForTimeout(300);
       eq({ ...rec, other: rec.other.length }, before, 'the interactions asked nothing');
-      // PR #1332 F1 in the List: a fresh real answer (new window bounds on
-      // every node) after a node is removed keeps every other row.
+      // PR #1332 F1 in the List: a fresh answer after a node is removed,
+      // with new window bounds on every node and the same real data (the
+      // last real answers replayed, review F1), keeps every other row.
       await page.evaluate(() => document.querySelectorAll('#myMeshList tr.mm-row').forEach((r) => { r.__mark = 1; }));
       const gone = keys[keys.length - 1];
+      rec.replay = true;
       await page.evaluate((k) => MyNodes.remove(k), gone);
       await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 199, null, { timeout: 20000 });
       await page.waitForTimeout(500);
       eq(rec.summary, before.summary + 1, 'one fresh summary');
+      eq(rec.replayed, [199], 'the fresh summary is the last real one for the 199 kept nodes, with moved clock fields');
       eq(await page.$$eval('#myMeshList tr.mm-row', (rs) => rs.filter((r) => !r.__mark).length), 0, 'no row rebuilt by the new answer');
       eq(errors, [], 'page errors');
       await ctx.close();
@@ -413,8 +453,11 @@ async function main() {
         const deps = {
           viewState: MyMeshViewState, attention: MyMeshAttention, activity: MyMeshActivity, observers: MyMeshObservers,
           heardBy: HeardBy, recommended: RecommendedAdverts, position: window.ObserverPosition, scoreUI: window.ObserverScoreUI,
-          trends: MyMeshTrends, parts: MyMeshOverview.parts, timeAgo: window.timeAgo, truncate: window.truncate,
+          trends: MyMeshTrends, timeAgo: window.timeAgo, truncate: window.truncate,
+          // re-review finding 3: count the per-entry signatures.
+          parts: Object.assign({}, MyMeshOverview.parts, { stableSig: (x) => { sigs++; return MyMeshOverview.parts.stableSig(x); } }),
         };
+        let sigs = 0;
         const build = [], sort = [];
         for (let run = 0; run < 5; run++) {
           const host = document.createElement('div');
@@ -433,10 +476,14 @@ async function main() {
           build.push(performance.now() - t);
           const rows = list.querySelectorAll('tr.mm-row').length;
           const firstBefore = list.querySelector('tr.mm-row .mm-row-name-text').textContent;
+          const sigsDrawn = sigs;
           t = performance.now();
           list.querySelector('.mm-sort[data-sort="name"]').click();
           void host.offsetHeight;
           sort.push(performance.now() - t);
+          if (sigsDrawn !== 200) return { error: 'signatures on the first draw: ' + sigsDrawn };
+          if (sigs !== sigsDrawn) return { error: 'a sort recomputed ' + (sigs - sigsDrawn) + ' summary signatures (re-review finding 3)' };
+          sigs = 0;
           const names = Array.from(list.querySelectorAll('tr.mm-row .mm-row-name-text'), (e) => e.textContent);
           host.remove();
           if (rows !== 200) return { error: 'rows ' + rows };

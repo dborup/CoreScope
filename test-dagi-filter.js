@@ -709,7 +709,7 @@ test('rows are made per layer on first use: the open tab first, the rest on a se
 // pages, and no dataset link (dataforsyningen.dk has no DAGI page).
 test('credit: the asset\'s own source block gives the live Licence and Terms links only', async () => {
   const fs = require('fs');
-  const asset = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'cmd/server/dagi/dagi-kommune.json'), 'utf8'));
+  const asset = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'internal/dagi/dagi/dagi-kommune.json'), 'utf8'));
   const src = { owner: asset.owner, dataset: asset.dataset, license: asset.license,
     licenseUrl: asset.licenseUrl, termsUrl: asset.termsUrl, datasetUrl: asset.datasetUrl };
   assert.strictEqual(asset.termsUrl, 'https://dataforsyningen.dk/terms');

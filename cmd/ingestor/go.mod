@@ -71,3 +71,7 @@ replace github.com/meshcore-analyzer/pprofbind => ../../internal/pprofbind
 require github.com/meshcore-analyzer/configkey v0.0.0
 
 replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
+
+require github.com/meshcore-analyzer/dagi v0.0.0
+
+replace github.com/meshcore-analyzer/dagi => ../../internal/dagi

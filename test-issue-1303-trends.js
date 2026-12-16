@@ -18,7 +18,16 @@ let dtfMade = 0;
 const CountingIntl = Object.assign(Object.create(Intl), {
   DateTimeFormat: function (...a) { dtfMade++; return new Intl.DateTimeFormat(...a); },
 });
-const ctx = { console, Date, Math, Number, JSON, Intl: CountingIntl };
+// Date counts its locale formatting calls (PR #1336 re-review finding 4):
+// toLocaleDateString with options builds its formatter inside V8, out of
+// reach of the counting Intl, so the uncached form is caught here.
+let localeCalls = 0;
+class CountingDate extends Date {
+  toLocaleDateString(...a) { localeCalls++; return super.toLocaleDateString(...a); }
+  toLocaleString(...a) { localeCalls++; return super.toLocaleString(...a); }
+  toLocaleTimeString(...a) { localeCalls++; return super.toLocaleTimeString(...a); }
+}
+const ctx = { console, Date: CountingDate, Math, Number, JSON, Intl: CountingIntl };
 ctx.window = ctx;
 vm.createContext(ctx);
 for (const f of ['my-mesh-activity.js', 'my-mesh-trends.js']) {
@@ -234,9 +243,10 @@ test('barsSvg: titles off (the dense List rows) draws no per-bar title', () => {
 
 test('day labels: one cached Intl.DateTimeFormat for every call, same text as toLocaleDateString (review 2)', () => {
   const d = days7([{}, {}, {}, {}, {}, {}, {}].map((x, i) => ({ count: i, complete: true, snrMean: i, snrN: 1 })));
-  const before = dtfMade;
+  const before = dtfMade, calls = localeCalls;
   for (let i = 0; i < 50; i++) { T.days(d); T.snr(d); }
   assert.ok(dtfMade - before <= 1, 'formatters built: ' + (dtfMade - before));
+  assert.strictEqual(localeCalls - calls, 0, 'per-call toLocale*String (a formatter each): ' + (localeCalls - calls));
   const want = new Date(d.days[2].start).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   assert.ok(T.days(d).bars[2].label.startsWith(want + ': '), T.days(d).bars[2].label + ' vs ' + want);
 });

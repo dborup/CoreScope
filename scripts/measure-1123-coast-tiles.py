@@ -6,7 +6,7 @@ root (needs numpy):
 
     python3 scripts/measure-1123-coast-tiles.py . > shares.md
 
-Land proxy: cmd/server/dagi/dagi-region.json (DAGI regions, 60 m
+Land proxy: internal/dagi/dagi/dagi-region.json (DAGI regions, 60 m
 Douglas-Peucker, islets >= 1000 m2; lakes lie inside the regions). The
 DHM package embeds no Danish land polygon: internal/dhm/foreign_land.txt
 is foreign land with Danish land AND sea subtracted, so it has no Danish
@@ -68,7 +68,7 @@ def ring_edges(lons, lats):
     return np.stack([x, y, np.roll(x, -1), np.roll(y, -1)], axis=1)
 
 # --- DAGI land
-d = json.load(open(f"{REPO}/cmd/server/dagi/dagi-region.json"))
+d = json.load(open(f"{REPO}/internal/dagi/dagi/dagi-region.json"))
 q = d['quantum']; E = []
 for f in d['features']:
     for r in f['rings']:
