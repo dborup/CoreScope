@@ -357,6 +357,7 @@ run test-hash-stats-sort-226.js
 run test-analytics-sorting-236.js
 run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
+run test-branding-hero-logo.js
 run test-live-region-filter.js
 run test-issue-416-region-quick-picks.js
 run test-issue-1033-region-toggle.js
