@@ -87,7 +87,8 @@
 
   // stationPhotos is the approved photos a /station answer shows: well
   // formed, each id once, at most MAX_LISTED, none when the details are
-  // stale or missing.
+  // stale or missing. The gallery's order (#1304 M3): the primary
+  // (coverPhotoId) first, then the owner's order as the server sends it.
   function stationPhotos(r) {
     var out = [];
     if (!r || !r.details || typeof r.details !== 'object' || r.stale || !Array.isArray(r.photos)) return out;
@@ -98,6 +99,9 @@
       if (!posInt(p.width) || !posInt(p.height)) continue;
       seen[p.id] = true;
       out.push(p);
+    }
+    for (var k = 1; k < out.length; k++) {
+      if (out[k].id === r.coverPhotoId) { out.unshift(out.splice(k, 1)[0]); break; }
     }
     return out;
   }
@@ -715,34 +719,54 @@
     };
   }
 
+  // photoCaption is a gallery photo's line: who confirmed it, and when.
+  function photoCaption(p) {
+    return 'Confirmed by the owner' + (p && p.approvedAt ? ', ' + fmtDate(p.approvedAt) : '');
+  }
+
   // renderPhotos is the node page's thumbnails of the approved photos: each
   // a lazy image with its size set (no jump), linked to the full image, so
   // a page asks one thumbnail per photo and the full image only on a tap.
+  // #1304 M3: the tap opens the lightbox (station-photo-lightbox.js) at
+  // that photo; a click for a new tab still follows the link.
   function renderPhotos(pubkey, photos) {
     var box = el('div', 'ac-photos');
     box.setAttribute('data-testid', 'ac-photos');
-    photos.forEach(function (p) {
-      var thumb = photoUrl(pubkey, p.id, 'thumb'), full = photoUrl(pubkey, p.id);
-      if (!thumb) return;
+    var shown = photos.filter(function (p) { return !!photoUrl(pubkey, p.id, 'thumb'); });
+    shown.forEach(function (p, i) {
       var fig = el('figure', 'ac-photo-fig');
       var a = el('a', 'ac-photo');
-      a.href = full;
+      a.href = photoUrl(pubkey, p.id);
       a.target = '_blank';
       a.rel = 'noopener';
-      a.setAttribute('aria-label', 'Installation photo, full size');
+      a.setAttribute('aria-label', 'Installation photo ' + (i + 1) + ' of ' + shown.length + ', full size');
+      a.addEventListener('click', function (e) {
+        var LB = root.MCPhotoLightbox;
+        if (!LB || e.button > 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        LB.open({ pubkey: pubkey, photos: shown, index: i, opener: a, fullUrl: photoUrl, caption: photoCaption });
+      });
       var img = el('img');
       img.loading = 'lazy';
       img.decoding = 'async';
       img.width = p.width;
       img.height = p.height;
       img.alt = 'Installation photo';
-      img.src = thumb;
+      img.src = photoUrl(pubkey, p.id, 'thumb');
       a.appendChild(img);
       fig.appendChild(a);
-      fig.appendChild(el('figcaption', 'ac-photo-caption', 'Confirmed by the owner' + (p.approvedAt ? ', ' + fmtDate(p.approvedAt) : '')));
+      fig.appendChild(el('figcaption', 'ac-photo-caption', photoCaption(p)));
       box.appendChild(fig);
     });
-    return box.childNodes.length ? box : null;
+    return shown.length ? box : null;
+  }
+
+  // openPhotoLink (#1304 M3) opens the lightbox at the photo the deep link
+  // #/nodes/{pk}?photo={id} names, when it is one of photos (the node's
+  // shown, approved photos). True when it opened.
+  function openPhotoLink(pubkey, photos, hash) {
+    var LB = root.MCPhotoLightbox;
+    return !!LB && LB.openFromHash(pubkey, photos, hash, photoUrl, photoCaption);
   }
 
   // renderPopupPhoto (#1146) is the Map popup's thumbnail: a link to href
@@ -944,6 +968,7 @@
     downscale: downscale,
     mountUploader: mountUploader,
     renderPhotos: renderPhotos,
+    openPhotoLink: openPhotoLink,
     renderChecklist: renderChecklist,
     renderAdminRow: renderAdminRow
   };

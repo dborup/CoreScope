@@ -1212,6 +1212,8 @@
       photoUrl: P ? P.photoUrl : null, renderPhotos: P ? P.renderPhotos : null
     });
     block.hidden = false;
+    // #1304 M3: #/nodes/{pk}?photo={id} opens that photo, when it is shown.
+    if (P && P.openPhotoLink) P.openPhotoLink(n.public_key, m.photos, location.hash);
   }
 
   var NO_POSITION = 'This node sends no position in its adverts, so nothing can be claimed for it.';

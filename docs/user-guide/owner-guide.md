@@ -173,6 +173,8 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 - The bin removes a photo, approved or waiting. Tap it twice: the first tap asks **Confirm remove**.
 - When the node has all its approved photos, the list says that the next approval replaces the oldest one, never the primary.
 
+**The gallery:** on the node page, a tap on the photo in the **Station** card opens all approved photos. A tap on one opens it large: swipe, or use the arrow keys, to see the next one, and **Close** or Esc to go back. The link of the page then names that photo (`?photo=`), so it can be shared.
+
 ## 5. Where your data shows up
 
 ### The station card on the node page

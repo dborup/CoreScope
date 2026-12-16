@@ -44,3 +44,29 @@
 .ac-owner-pbtn:disabled { opacity: 0.5; cursor: not-allowed; }
 .ac-owner-pbtn[aria-pressed="true"]:disabled { opacity: 1; cursor: default; }
 .ac-owner-ppoa { font-size: 12px; }
+
+/* The public gallery's lightbox: one photo at full size, a modal dialog. */
+.pl-lightbox {
+  position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+  width: min(1100px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); padding: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-1); color: var(--text);
+}
+.pl-lightbox[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.pl-lightbox::backdrop { background: var(--surface-0); opacity: .9; }
+.pl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; font-size: 13px; }
+.pl-close { min-width: 44px; min-height: 44px; }
+.pl-stage {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0;
+  margin: 0; padding: 0 8px 8px; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none;
+}
+.pl-img {
+  display: block; width: 100%; height: auto; max-height: calc(100dvh - 140px); object-fit: contain;
+  border-radius: var(--radius-sm); background: var(--surface-2); -webkit-user-drag: none;
+}
+.pl-caption { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
+.pl-prev, .pl-next {
+  position: absolute; top: 50%; transform: translateY(-50%); min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 24px; line-height: 1;
+}
+.pl-prev { left: 8px; }
+.pl-next { right: 8px; }
+.pl-prev[hidden], .pl-next[hidden] { display: none; }
