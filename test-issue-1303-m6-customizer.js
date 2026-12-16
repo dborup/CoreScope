@@ -141,7 +141,18 @@ function fakeDoc() {
   function el(tag) {
     return {
       tagName: tag.toUpperCase(), children: [], attrs: {}, style: {}, className: '', textContent: '', dataset: {},
-      appendChild(c) { this.children.push(c); return c; },
+      appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+      removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; },
+      // The two selector forms the dot sync uses: [attr] and .class.
+      querySelectorAll(sel) {
+        const m = /^\[([\w-]+)\]$/.exec(sel), cls = /^\.([\w-]+)$/.exec(sel), out = [];
+        if (!m && !cls) throw new Error('fakeDoc selector: ' + sel);
+        this.children.forEach((ch) => walk(ch, (n) => {
+          if (m ? n.attrs && m[1] in n.attrs : String(n.className).split(' ').indexOf(cls[1]) >= 0) out.push(n);
+        }));
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
       setAttribute(n, v) { this.attrs[n] = String(v); },
       getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; },
       addEventListener() {},
@@ -180,6 +191,41 @@ test('the block: createElement only; a select per enum, a checkbox, a bounded nu
   eq(texts.filter((t) => /status marker in the List/.test(t)).length, 2, 'both floor hints name the List marker');
   assert.ok(root.attrs['data-cv2-my-mesh-section'] !== undefined, 'section hook');
   assert.strictEqual(load({ noRule: true }).api.buildMyMeshSettings(fakeDoc()), null, 'shown without the module');
+});
+
+// rc4 QA F3: after two changes the section showed one reset dot until the
+// customizer was reopened. The debounced write skips the full re-render
+// while a control in the panel has focus (the select or box just changed),
+// so the dots are put in step in place.
+function dotKeys(root) {
+  const out = [];
+  walk(root, (n) => { if (n.className === 'cv2-override-dot') out.push(n.attrs['data-reset-k']); });
+  return out.sort();
+}
+
+test('F3: syncOverrideDots puts each My Mesh dot in step after a change, without a re-render', () => {
+  const c = load();
+  c.api.init({});
+  c.api.setMyMeshSetting('defaultView', 'list');
+  const doc = fakeDoc();
+  const root = c.api.buildMyMeshSettings(doc);
+  eq(dotKeys(root), ['defaultView'], 'one change, one dot');
+  const controls = [];
+  walk(root, (n) => { if (n.attrs && n.attrs['data-cv2-my-mesh']) controls.push(n); });
+  // Two more changes while the block stays mounted (the panel kept focus).
+  assert.strictEqual(c.api.setMyMeshSetting('trends', '24h'), true);
+  assert.strictEqual(c.api.setMyMeshSetting('mapOpen', true), true);
+  eq(dotKeys(root), ['defaultView'], 'precondition: a stale block');
+  c.api.syncOverrideDots(root, doc);
+  eq(dotKeys(root), ['defaultView', 'mapOpen', 'trends'], 'three overrides, three dots');
+  // A value set back to its default loses its dot; nothing is doubled.
+  c.api.setMyMeshSetting('defaultView', 'overview');
+  c.api.syncOverrideDots(root, doc);
+  c.api.syncOverrideDots(root, doc);
+  eq(dotKeys(root), ['mapOpen', 'trends'], 'a default has no dot, a second sync adds none');
+  const after = [];
+  walk(root, (n) => { if (n.attrs && n.attrs['data-cv2-my-mesh']) after.push(n); });
+  assert.ok(after.length === controls.length && after.every((n, i) => n === controls[i]), 'the controls were rebuilt (focus lost)');
 });
 
 // ── 6. Docs ─────────────────────────────────────────────────────────────────

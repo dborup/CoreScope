@@ -170,10 +170,15 @@ run test-hardware.js
 run test-antenna-claims.js
 run test-1150-installations.js
 run test-station-photos.js
+run test-1304-photo-upload.js
+run test-1304-photo-owner.js
+run test-1304-photo-lightbox.js
+run test-1304-photo-admin.js
 run test-1145-owner-photo.js
 run test-1127-owner-badge.js
 run test-1306-station-card.js
 run test-1306-owner-edit.js
+run test-1306-completeness-meter.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
@@ -192,6 +197,7 @@ run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
 run test-1295-propagation-range.js
+run test-1038-growth-tab.js
 run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
 run test-1188-owners-layout.js
@@ -266,6 +272,7 @@ run test-issue-728-dhm-tile-retry.js
 run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
 run test-tap-when-settled.js
+run test-nav-open-helper.js
 run test-touch-swipe-helper.js
 run test-live-settle.js
 run test-issue-733-dhm-credit.js
@@ -360,6 +367,7 @@ run test-hash-stats-sort-226.js
 run test-analytics-sorting-236.js
 run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
+run test-branding-hero-logo.js
 run test-live-region-filter.js
 run test-issue-416-region-quick-picks.js
 run test-issue-1033-region-toggle.js

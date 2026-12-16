@@ -77,6 +77,14 @@ type AccountPhotoOrderRequest struct {
 	Order []string `json:"order"`
 }
 
+// AdminNodePhotosApproveRequest is the body of POST
+// /api/admin/antenna-claims/nodes/{pubkey}/photos/approve (#1304 M3 review
+// F1): the pending photos of the node the review page showed. Only those
+// are approved; a photo uploaded after the page was drawn stays pending.
+type AdminNodePhotosApproveRequest struct {
+	PhotoIDs []string `json:"photoIds"`
+}
+
 // AccountPhotoPrimaryRequest is the body of POST
 // …/photos/{photoId}/primary-on-approve.
 type AccountPhotoPrimaryRequest struct {
@@ -389,11 +397,12 @@ func (s *Server) requireNodePhoto(w http.ResponseWriter, r *http.Request, pk, id
 	return true
 }
 
-// POST /api/admin/antenna-claims/nodes/{pubkey}/photos/approve — every
-// pending photo of the node whose claim is servable, in one command (Q10).
-// Photos on, the node visible (a hidden node answers 404, as approve does
-// for its photo), and at least one photo that approval would show; the
-// ingestor decides again.
+// POST /api/admin/antenna-claims/nodes/{pubkey}/photos/approve — the
+// pending photos the review page showed ({photoIds}), whose claim is
+// servable, in one command (Q10; #1304 M3 review F1). Photos on, the node
+// visible (a hidden node answers 404, as approve does for its photo), and
+// at least one of those photos still pending and one that approval would
+// show; the ingestor decides again.
 func (s *Server) handleAdminNodePhotosApprove(w http.ResponseWriter, r *http.Request) {
 	c := s.antennaClaims()
 	noStore(w)
@@ -406,6 +415,16 @@ func (s *Server) handleAdminNodePhotosApprove(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusForbidden, "station photos are disabled")
 		return
 	}
+	var body AdminNodePhotosApproveRequest
+	if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxAccountBodyBytes), &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	cmd := antennaclaim.Command{RequestID: channelregistry.NewID(), Op: antennaclaim.OpPhotoApproveNode, PubKey: pk, PhotoIDs: body.PhotoIDs, CreatedAt: c.now().UnixMilli()}
+	if cmd.Validate() != nil {
+		writeError(w, http.StatusBadRequest, "photoIds must list 1 to 10 distinct photo ids")
+		return
+	}
 	hidden, err := s.isIdentityHidden(r.Context(), pk)
 	if err != nil {
 		log.Printf("[antenna-claims] approve all photos of %s…: %v", pk[:8], err)
@@ -416,7 +435,7 @@ func (s *Server) handleAdminNodePhotosApprove(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	pending, servable, err := c.pendingNodePhotos(r.Context(), pk)
+	pending, servable, err := c.pendingNodePhotos(r.Context(), pk, cmd.PhotoIDs)
 	if err != nil {
 		log.Printf("[antenna-claims] approve all photos of %s…: %v", pk[:8], err)
 		writeError(w, http.StatusInternalServerError, "could not read the photos")
@@ -424,13 +443,12 @@ func (s *Server) handleAdminNodePhotosApprove(w http.ResponseWriter, r *http.Req
 	}
 	switch {
 	case pending == 0:
-		writeError(w, http.StatusConflict, "no photo of this node waits for review")
+		writeError(w, http.StatusConflict, antennaclaim.NoShownPhotoPendingRefusal)
 		return
 	case servable == 0:
 		writeError(w, http.StatusConflict, "approve the claim before its photo: a photo is shown only with approved station details")
 		return
 	}
-	cmd := antennaclaim.Command{RequestID: channelregistry.NewID(), Op: antennaclaim.OpPhotoApproveNode, PubKey: pk, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		return
 	}
@@ -439,15 +457,22 @@ func (s *Server) handleAdminNodePhotosApprove(w http.ResponseWriter, r *http.Req
 	json.NewEncoder(w).Encode(AntennaClaimAcceptedResponse{RequestID: cmd.RequestID})
 }
 
-// pendingNodePhotos counts node pk's pending photos and those of them whose
-// claim is servable (antennaclaim.PhotoServableSQL): one indexed read.
-func (c *antennaClaimService) pendingNodePhotos(ctx context.Context, pk string) (pending, servable int, err error) {
-	if c.db == nil {
+// pendingNodePhotos counts which of ids are pending photos of node pk, and
+// those of them whose claim is servable (antennaclaim.PhotoServableSQL):
+// one indexed read; ids is 1 to MaxPhotoMaxPendingPerNode ids (Validate).
+func (c *antennaClaimService) pendingNodePhotos(ctx context.Context, pk string, ids []string) (pending, servable int, err error) {
+	if c.db == nil || len(ids) == 0 {
 		return 0, 0, nil
+	}
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, pk)
+	for _, id := range ids {
+		args = append(args, id)
 	}
 	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM node_antenna_claims
 		WHERE request_id = p.request_id AND `+antennaclaim.PhotoServableSQL+`)), 0)
-		FROM node_claim_photos p WHERE p.pubkey = ? AND p.status = 'pending'`, pk).Scan(&pending, &servable)
+		FROM node_claim_photos p WHERE p.pubkey = ? AND p.status = 'pending'
+		AND p.photo_id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...).Scan(&pending, &servable)
 	if isMissingPhotoTable(err) {
 		return 0, 0, nil
 	}

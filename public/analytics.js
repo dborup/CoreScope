@@ -247,6 +247,8 @@
                  Placed after Clock Health (clock-skew posture is shown per-role
                  inside this tab) and before Prefix Tool (utility tabs trail). -->
             <button class="tab-btn" data-tab="roles">Roles</button>
+            <!-- #1038 M2 — how the network grows over time, next to Roles. -->
+            <button class="tab-btn" data-tab="growth">Growth</button>
             <button class="tab-btn" data-tab="advert-intervals">Advert Intervals</button>
             <button class="tab-btn" data-tab="scopes">Scopes</button>
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
@@ -273,7 +275,12 @@
     const analyticsTabs = document.getElementById('analyticsTabs');
     initTabBar(analyticsTabs);
     // #749 — keep analytics tab + window in URL for deep-linking.
-    function _updateAnalyticsUrl() {
+    // switched: another tab was just opened, so every other tab's keys go,
+    // a key it shares included (Growth's range would otherwise open RF Health
+    // on an unknown range). Otherwise (the time window changed, or the shown
+    // tab was clicked again) the shown tab's own keys stay, a shared one
+    // included.
+    function _updateAnalyticsUrl(switched) {
       if (!window.URLState) return;
       var twElNow = document.getElementById('analyticsTimeWindow');
       var updates = {
@@ -282,9 +289,11 @@
       };
       // Drop any subview-specific keys that don't belong to the active tab
       // so switching tabs gives a clean URL.
+      // #1038 M2: Growth shares range with RF Health and scope with Scopes.
+      var own = switched ? [] : TAB_URL_PARAMS[_currentTab] || [];
       Object.keys(TAB_URL_PARAMS).forEach(function (t) {
         if (t === _currentTab) return;
-        TAB_URL_PARAMS[t].forEach(function (k) { updates[k] = ''; });
+        TAB_URL_PARAMS[t].forEach(function (k) { if (own.indexOf(k) < 0) updates[k] = ''; });
       });
       var newHash = URLState.updateHashParams(updates, location.hash);
       if (newHash !== location.hash) history.replaceState(null, '', newHash);
@@ -295,6 +304,7 @@
       if (!btn) return;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      const prevTab = _currentTab;
       _currentTab = btn.dataset.tab;
       setAreaFilterVisibility(_currentTab);
       _updateDagiNotice();
@@ -307,7 +317,7 @@
       if (_currentTab !== 'dagi-areas' && window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave();
       if (_currentTab !== 'distance') _leaveDistanceTab();
       if (_currentTab !== 'advert-intervals') _aiLeave();
-      _updateAnalyticsUrl();
+      _updateAnalyticsUrl(prevTab !== _currentTab);
       renderTab(_currentTab);
     });
 
@@ -429,6 +439,8 @@
       // map swaps tiles through ThemeWatch; a redraw would only drop the
       // selected opening's lists and the map's zoom.
       if (_currentTab === 'propagation') return;
+      // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
+      if (_currentTab === 'growth') return;
       renderTab(_currentTab);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -453,8 +465,8 @@
   function reloadForFilters() {
     loadAnalytics();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
-    // network-wide Propagation tab (#1111 M2b): no refetch.
-    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
+    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -559,6 +571,10 @@
     // #1111 M2b — the Propagation tab's window, opening, list, link, noise
     // and phone map (public/analytics-propagation.js URL_PARAMS).
     'propagation': ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap'],
+    // #1038 M2 — the Growth tab's roles, range, scope and foreign toggle
+    // (public/analytics-growth.js URL_PARAMS); range and scope are shared
+    // with RF Health and Scopes, so a tab switch keeps the shown tab's own.
+    'growth': ['role', 'range', 'scope', 'foreign'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -749,6 +765,8 @@
       case 'owners': if (window.AnalyticsOwners) await AnalyticsOwners.render(el, api, function () { return _currentTab === 'owners'; }); break;
       // #1111 M2b — public/analytics-propagation.js, one /analytics/propagation per window or opening.
       case 'propagation': if (window.AnalyticsPropagation) await AnalyticsPropagation.render(el, api, function () { return _currentTab === 'propagation'; }); break;
+      // #1038 M2 — public/analytics-growth.js, one /analytics/growth per visit and scope.
+      case 'growth': if (window.AnalyticsGrowth) await AnalyticsGrowth.render(el, api, function () { return _currentTab === 'growth'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {

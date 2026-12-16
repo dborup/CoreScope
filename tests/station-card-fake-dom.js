@@ -1,5 +1,6 @@
 /* tests/station-card-fake-dom.js — the small fake DOM of the #1306 station
- * card unit tests (test-1306-station-card.js, test-1306-owner-edit.js): enough
+ * card unit tests (test-1306-station-card.js, test-1306-owner-edit.js,
+ * test-1306-completeness-meter.js): enough
  * for createElement(NS), attributes, text, events and a modal <dialog>.
  * innerHTML throws, so a builder that uses it fails loudly. The document
  * itself takes listeners (an open menu's outside-click), and fire() lets an

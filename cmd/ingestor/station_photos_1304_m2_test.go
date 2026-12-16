@@ -58,11 +58,13 @@ func (r *claimRig) primaryOnApprove(id string, on bool) antennaclaim.Result {
 	return r.ownerOp(antennaclaim.OpPhotoPrimaryOnApprove, ownerAID, 1, func(c *antennaclaim.Command) { c.PhotoID, c.PrimaryOnApprove = id, on })
 }
 
-func (r *claimRig) approveNode(pk string) antennaclaim.Result {
+// approveNode is the administrator's "Approve all for this node" for the
+// pending photos shown (#1304 M3 review F1).
+func (r *claimRig) approveNode(pk string, shown ...string) antennaclaim.Result {
 	r.t.Helper()
 	r.ts++
 	id := fmt.Sprintf("d%015x", r.ts)
-	r.enqueue(antennaclaim.Command{RequestID: id, Op: antennaclaim.OpPhotoApproveNode, PubKey: pk})
+	r.enqueue(antennaclaim.Command{RequestID: id, Op: antennaclaim.OpPhotoApproveNode, PubKey: pk, PhotoIDs: shown})
 	r.runner.RunOnce(context.Background())
 	r.clock = r.clock.Add(time.Second)
 	return r.result(id)
@@ -368,7 +370,7 @@ func TestPhoto1304M2_PhotosOff(t *testing.T) {
 	if res := r.primaryOnApprove(photo3, true); res.Error != errPhotosDisabled.Error() {
 		t.Fatalf("flag: %+v", res)
 	}
-	if res := r.approveNode(r.pk); res.Error != errPhotosDisabled.Error() {
+	if res := r.approveNode(r.pk, photo3); res.Error != errPhotosDisabled.Error() {
 		t.Fatalf("approve all: %+v", res)
 	}
 	if res := r.removeAs(photo1); res.Status != antennaclaim.PhotoRemoved {
@@ -392,7 +394,7 @@ func TestPhoto1304M2_ApproveNodeCapAndPrimary(t *testing.T) {
 		t.Fatalf("upload 4: %+v", res)
 	}
 	r.mustUpload(photo5)
-	res := r.approveNode(r.pk)
+	res := r.approveNode(r.pk, photo3, photo4, photo5)
 	if res.Status != antennaclaim.PhotoApproved || res.Error != "" {
 		t.Fatalf("approve all: %+v", res)
 	}
@@ -405,7 +407,7 @@ func TestPhoto1304M2_ApproveNodeCapAndPrimary(t *testing.T) {
 		t.Fatalf("%d still pending", n)
 	}
 	// Nothing left to approve.
-	if res := r.approveNode(r.pk); res.Error != errNoPendingPhotos.Error() {
+	if res := r.approveNode(r.pk, photo3, photo4, photo5); res.Error != errNoPendingPhotos.Error() {
 		t.Fatalf("approve all again: %+v", res)
 	}
 }
@@ -437,7 +439,9 @@ func TestPhoto1304M2_ApproveNodeServableAndOneNode(t *testing.T) {
 			t.Fatalf("upload to the other node: %+v", res)
 		}
 	})
-	if res := r.approveNode(r.pk); res.Status != antennaclaim.PhotoApproved {
+	// photo4 (another node's) is named too: it is not this node's, so it
+	// stays pending.
+	if res := r.approveNode(r.pk, photo2, photo3, photo4); res.Status != antennaclaim.PhotoApproved {
 		t.Fatalf("approve all: %+v", res)
 	}
 	if got := strings.Join(r.approvedOrder(), ","); got != photo1+","+photo2 {
@@ -450,10 +454,10 @@ func TestPhoto1304M2_ApproveNodeServableAndOneNode(t *testing.T) {
 		t.Fatalf("the other node's photo: %+v", p)
 	}
 	// Only a photo that cannot be shown yet: the claim's refusal.
-	if res := r.approveNode(r.pk); res.Error != errPhotoNotServed.Error() {
+	if res := r.approveNode(r.pk, photo3); res.Error != errPhotoNotServed.Error() {
 		t.Fatalf("approve all with only a held photo: %+v", res)
 	}
-	if res := r.approveNode(other); res.Status != antennaclaim.PhotoApproved {
+	if res := r.approveNode(other, photo4); res.Status != antennaclaim.PhotoApproved {
 		t.Fatalf("approve all of the other node: %+v", res)
 	}
 }
@@ -510,7 +514,7 @@ func TestPhoto1304M2_ApproveNodeEvictsInUploadOrder(t *testing.T) {
 	const a, p1, p2, p3, p4 = "a0000000000000a0", "f1000000000000f1", "e2000000000000e2", "d3000000000000d3", "c4000000000000c4"
 	r := ownedWithApproved(t, cap3, a)
 	r.mustUpload(p1, p2, p3, p4)
-	if res := r.approveNode(r.pk); res.Status != antennaclaim.PhotoApproved {
+	if res := r.approveNode(r.pk, p4, p3, p2, p1); res.Status != antennaclaim.PhotoApproved {
 		t.Fatalf("approve all: %+v", res)
 	}
 	if got := strings.Join(r.approvedOrder(), ","); got != a+","+p3+","+p4 {

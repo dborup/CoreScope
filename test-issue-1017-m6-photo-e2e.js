@@ -439,11 +439,13 @@ async function main() {
       await shot(page, 'node-375-dark');
       const target = links + '[href$="' + second + '.jpg"]';
       await page.locator(target).evaluate(e => e.scrollIntoView({ block: 'center' }));
-      const popup = page.waitForEvent('popup');
+      // #1304 M3: the tap opens the lightbox at that photo, full size,
+      // from the real public route.
       await tapWhenSettled(page, target);
-      const full = await popup;
-      await full.waitForLoadState('domcontentloaded');
-      assert(pathOf(full.url()) === '/api/nodes/' + PK + '/photo/' + second + '.jpg', 'opened ' + full.url());
+      const img = '[data-testid="photo-lightbox"][open] [data-testid="photo-lightbox-img"]';
+      await page.waitForFunction((s) => { const i = document.querySelector(s); return i && i.complete && i.naturalWidth > 0; }, img, { timeout: 20000 });
+      const src = await page.getAttribute(img, 'src');
+      assert(pathOf(new URL(src, base).href) === '/api/nodes/' + PK + '/photo/' + second + '.jpg', 'opened ' + src);
     });
 
     await step('admin: Remove takes the approved photo off the node page; its public URL answers 404', async () => {

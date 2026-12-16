@@ -34,6 +34,11 @@
 // (antenna-claims.js) decides who gets them: an owner linked to the node
 // through their account, nobody else. Tested in Node
 // (test-1306-owner-edit.js).
+//
+// #1306 M3, the owner's completeness meter: renderCard puts it under the
+// header (deps.meter, StationCompleteness.meterEl, the one count My Mesh
+// shows too) and editButtonKind turns Edit quiet at 6 of 6. Tested in Node
+// (test-1306-completeness-meter.js).
 
 (function (root) {
   var SPRITE = '/icons/phosphor-sprite.svg#';
@@ -58,21 +63,22 @@
   }
 
   // ownerHeight is the /antenna answer's height when the owner gave it
-  // ("18.5 m above ground"), otherwise '': an estimate, an operator height
+  // ("18.5 m above ground", without a trailing ".0" by fmtAmount, which is
+  // AntennaClaims.fmtAmount), otherwise '': an estimate, an operator height
   // or a role default is the site's, not the owner's (those stay on the
   // "This site's height" line).
-  function ownerHeight(a) {
+  function ownerHeight(a, fmtAmount) {
     if (!a || a.antennaSource !== 'owner' || typeof a.antennaM !== 'number' || !isFinite(a.antennaM)) return '';
-    return a.antennaM.toFixed(1).replace(/\.0$/, '') + ' m above ground';
+    return fmtAmount(a.antennaM) + ' m above ground';
   }
 
   // cardModel is the card for a /station answer, an /antenna answer, the
   // hardware catalogue and the node: { rows: [{key, icon, label, value}],
   // cover, photos, footer: {tier, approvedAt, text, caveat} }, or null when
-  // there is nothing to show. deps = { stationView, coverPhoto, tier,
-  // caveat, dateText } (AntennaClaims.stationView, MCStationPhotos.popupPhoto,
-  // OwnerBadge.tier, OwnerBadge.tooltip and Account.dateText, the date
-  // format the gallery's captions use too).
+  // there is nothing to show. deps = { stationView, fmtAmount, coverPhoto,
+  // tier, caveat, dateText } (AntennaClaims.stationView and .fmtAmount,
+  // MCStationPhotos.popupPhoto, OwnerBadge.tier, OwnerBadge.tooltip and
+  // Account.dateText, the date format the gallery's captions use too).
   function cardModel(station, antenna, entries, node, deps) {
     var sv = deps.stationView(station, entries);
     var parts = {};
@@ -80,7 +86,7 @@
       var k = groupOf(r[0]);
       if (k) (parts[k] = parts[k] || []).push(r[1]);
     });
-    var h = ownerHeight(antenna);
+    var h = ownerHeight(antenna, deps.fmtAmount);
     if (h) (parts.antenna = parts.antenna || []).push(h);
     var rows = [];
     ROWS.forEach(function (r) {
@@ -141,9 +147,9 @@
   var EDIT_SECTION = 'node-antenna';
 
   // editButtonKind is the Edit button's look for the station's completeness
-  // {done, total}: 'filled' while details are missing, 'quiet' once all
-  // are given (owner decision 3). Without a count (the M2 stub, until the
-  // M3 meter) it is 'filled'.
+  // {done, total} (StationCompleteness.compute, #1306 M3): 'filled' while
+  // details are missing, 'quiet' once all are given (owner decision 3).
+  // Without a count (an answer the count needs is missing) it is 'filled'.
   function editButtonKind(c) {
     var ok = c && typeof c.done === 'number' && typeof c.total === 'number' && c.total > 0;
     return ok && c.done >= c.total ? 'quiet' : 'filled';
@@ -317,8 +323,10 @@
 
   // renderCard fills host with the card of model m (cardModel, or
   // emptyModel for an owner). deps = { pubkey, node, badgeEl, photoUrl,
-  // renderPhotos, actions }: actions is the owner's ownerActions().el, put
-  // in the header; a visitor's card has none.
+  // renderPhotos, actions, meter }: actions is the owner's
+  // ownerActions().el, put in the header, and meter the owner's
+  // completeness meter (StationCompleteness.meterEl, #1306 M3), right under
+  // it; a visitor's card has neither.
   function renderCard(host, m, deps) {
     var card = el('div', 'sc-card');
     card.setAttribute('data-testid', 'station-card');
@@ -326,6 +334,10 @@
     head.appendChild(el('h5', 'sc-title', 'Station'));
     if (deps.actions) head.appendChild(deps.actions);
     card.appendChild(head);
+    if (deps.meter) {
+      card.classList.add('sc-has-meter');
+      card.appendChild(deps.meter);
+    }
     var thumbUrl = m.cover && deps.photoUrl ? deps.photoUrl(deps.pubkey, m.cover.id, 'thumb') : '';
     if (thumbUrl) {
       var thumb = el('button', 'sc-thumb');
