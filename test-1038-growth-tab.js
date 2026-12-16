@@ -78,7 +78,7 @@ const view = (o) => Object.assign(G.parseView({}), o || {});
 
 // ── 1. the view in the URL ──
 test('parseView: defaults; every role, 90 days, the whole network, foreign hidden', () => {
-  eq(G.parseView({}), { roles: ROLES, range: '90d', scope: 'all', foreign: false });
+  eq(G.parseView({}), { roles: ROLES, range: '90d', scope: 'all', foreign: false, areas: 'region' });
   eq(G.DEFAULT_RANGE, '90d');
   eq(G.RANGES.map((r) => r.key), ['30d', '90d', '1y', 'all']);
 });
@@ -102,10 +102,11 @@ test('parseView: range, scope and foreign take known values only', () => {
 });
 
 test('viewParams: defaults are left out; a role subset is written in the canonical order', () => {
-  eq(G.viewParams(view()), { role: '', range: '', scope: '', foreign: '' });
+  eq(G.viewParams(view()), { role: '', range: '', scope: '', foreign: '', areas: '' });
   eq(G.viewParams(view({ roles: ['companion', 'repeater'], range: 'all', scope: 'area:0101', foreign: true })),
-    { role: 'repeater,companion', range: 'all', scope: 'area:0101', foreign: '1' });
-  eq(G.URL_PARAMS, ['role', 'range', 'scope', 'foreign']);
+    { role: 'repeater,companion', range: 'all', scope: 'area:0101', foreign: '1', areas: '' });
+  // #1038 M3 adds areas (test-1038-growth-area.js).
+  eq(G.URL_PARAMS, ['role', 'range', 'scope', 'foreign', 'areas']);
 });
 
 // ── 2. the one request ──
@@ -335,7 +336,14 @@ function harness(o) {
     } },
     raf: (fn) => { fn(); return 1; },
   };
-  h.fetch = (p, opts) => { h.requests.push([p, opts]); return h.answer(p); };
+  // #1038 M3's one areas request per visit is test-1038-growth-area.js's:
+  // here requests are the charts' (/analytics/growth?…) only.
+  h.areaRequests = [];
+  h.fetch = (p, opts) => {
+    if (p.indexOf('/analytics/growth/areas') === 0) { h.areaRequests.push([p, opts]); return Promise.resolve({ available: false }); }
+    h.requests.push([p, opts]);
+    return h.answer(p);
+  };
   h.run = () => G.render(el, h.fetch, () => h.current, h.deps).then(flush);
   h.find = (cls) => el.find(cls);
   h.params = () => Object.fromEntries(new URLSearchParams(h.hash.split('?')[1] || ''));
