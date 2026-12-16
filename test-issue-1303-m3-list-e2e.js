@@ -15,6 +15,13 @@
  *      one summary request per load and no /health; markup-laden names as
  *      text; no sideways scroll; axe on the toggle and the table; Overview
  *      again by a click.
+ *      The row's attention marker names its reasons (owner decision
+ *      2026-12-16): its title and label on hover, and a click opens them in
+ *      place without expanding the row or changing the URL.
+ *   1b. 1024x768 (touch, the narrowest width with the List): a tap on a
+ *      marker opens its reasons in place, a second tap (or one on the
+ *      words) closes them, a tap on another marker moves them; no row
+ *      expands, the URL stays.
  *   2. 375x560 (touch), light and dark: no toggle, and a cold
  *      #/home?view=list&sort=name shows the Overview; the keys stay in the
  *      URL; no sideways scroll.
@@ -246,7 +253,24 @@ async function main() {
         eq(await rowKeys(page), [K(2), K(1), K(3), K(5), K(4), K(6)], 'attention order: owned first');
         eq(await page.locator('#myMeshList tr.mm-row .mm-att-owner').count(), 2, 'owned rows show the owner badge');
         eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'other');
-        eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-att`).getAttribute('title'), '1 item needs attention, worst high');
+        // Owner decision 2026-12-16: the marker names the reasons.
+        const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+        const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+        await marker(K(2)).hover();
+        eq(await marker(K(2)).getAttribute('title'), 'Clock skewed: clock off by hours or days', 'the hover tooltip names the reason');
+        eq(await marker(K(2)).getAttribute('aria-label'), '1 item needs attention, worst high: Clock skewed: clock off by hours or days');
+        eq(await marker(K(1)).getAttribute('title'), 'Position missing: no position in its adverts');
+        eq(await popOf(K(2)).isVisible(), false, 'the reasons start closed');
+        const hashBefore = await hashOf(page);
+        await tap(page, marker(K(2)), false);
+        await popOf(K(2)).waitFor({ state: 'visible', timeout: 3000 });
+        eq(await popOf(K(2)).innerText(), 'Clock skewed: clock off by hours or days');
+        eq(await marker(K(2)).getAttribute('aria-expanded'), 'true');
+        eq(await hashOf(page), hashBefore, 'a click on the marker leaves the URL');
+        eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'a click on the marker expands no row');
+        await page.keyboard.press('Escape');
+        await popOf(K(2)).waitFor({ state: 'hidden', timeout: 3000 });
+        eq(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('mm-row-att')), true, 'Escape keeps focus on the marker');
         // Sparklines from the summary.
         const row = (k) => page.locator(`tr.mm-row[data-key="${k}"]`);
         eq(await row(K(5)).locator('.mm-col-h24 rect').count(), 24, '24 hourly bars');
@@ -318,6 +342,53 @@ async function main() {
       });
     }
 
+    await step('1024x768 (touch): a tap on a marker opens its reasons in place; no row expands, the URL stays', async () => {
+      const { ctx, rec } = await newCtx(browser, { theme: 'light', viewport: { width: 1024, height: 768 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+      await page.waitForFunction(() => location.hash.includes('view=list'));
+      await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+      const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+      const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+      const h = await hashOf(page);
+      // The marker is a real tap target: its centre is the marker itself.
+      const box = await marker(K(2)).boundingBox();
+      assert(box.width >= 32 && box.height >= 32, 'marker is ' + box.width + 'x' + box.height);
+      await tap(page, marker(K(2)), true);
+      await popOf(K(2)).waitFor({ state: 'visible', timeout: 3000 });
+      eq(await popOf(K(2)).innerText(), 'Clock skewed: clock off by hours or days');
+      // The open reasons are on top: nothing covers their centre.
+      eq(await popOf(K(2)).evaluate((p) => { const r = p.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at && p.contains(at); }), true, 'the reasons are not covered');
+      eq(await hashOf(page), h, 'the tap leaves the URL');
+      eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'the tap expands no row');
+      eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-name`).getAttribute('aria-expanded'), 'false');
+      // A tap on another marker moves the reasons there.
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'visible', timeout: 3000 });
+      eq(await popOf(K(2)).isVisible(), false, 'one marker open at a time');
+      eq(await popOf(K(1)).innerText(), 'Position missing: no position in its adverts');
+      // A tap on the open reasons closes them and expands no row.
+      await tap(page, popOf(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'a tap on the reasons expands no row');
+      eq(await marker(K(1)).getAttribute('aria-expanded'), 'false');
+      // A second tap on the marker closes them too.
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'visible', timeout: 3000 });
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await hashOf(page), h, 'still the same URL');
+      assert(await sideways(page) <= 0, 'no sideways scroll');
+      if (shots) {
+        await tap(page, marker(K(2)), true);
+        await page.screenshot({ path: shots + '/m3-marker-1024x768-touch.png', fullPage: false });
+      }
+      eq(rec.health, 0, '/health requests');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
     for (const theme of ['light', 'dark']) {
       await step('375x560 ' + theme + ' (touch): no toggle; a cold view=list link shows the Overview and keeps its keys', async () => {
         const { ctx, rec } = await newCtx(browser, { theme, viewport: { width: 375, height: 560 }, touch: true });
@@ -326,6 +397,7 @@ async function main() {
         await page.waitForSelector('#myNodesGrid .my-node-card', { timeout: 15000 });
         eq(await page.locator('.mm-view-toggle').isVisible(), false, 'no toggle on a phone');
         eq(await page.locator('#myMeshList').isVisible(), false, 'no List');
+        eq(await page.locator('.mm-row-att:visible').count(), 0, 'no List marker on a phone (the List needs > 768 px)');
         eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item, .mm-watched').count(), 0, 'the Overview has no attention list');
         const h = await hashOf(page);
         assert(/view=list/.test(h) && /sort=name/.test(h), 'the keys stay for a desktop: ' + h);

@@ -2,10 +2,11 @@
  *
  * The My Mesh attention rules and summary strip, as pure functions over the
  * POST /api/my-mesh/summary entries. No DOM, no request: the List view
- * (my-mesh-list.js) draws the items as each row's status marker and sorts
- * by them, my-mesh-overview.js draws the strip, and
- * test-issue-1303-attention.js runs it in Node. (The overview's own
- * attention list was dropped by owner decision, 2026-12-16.)
+ * (my-mesh-list.js) draws the items as each row's status marker, whose
+ * tooltip names them (reasonsByKey), and sorts by them; my-mesh-overview.js
+ * draws the strip, and test-issue-1303-attention.js runs it in Node. (The
+ * overview's own attention list was dropped by owner decision, 2026-12-16;
+ * the marker names the reasons by owner decision, the same day.)
  *
  *   1. ONE STATUS RULE. A node's status (healthy / degraded / silent) is
  *      MyMeshActivity.statusEvidence, the rule the cards' badges use, so the
@@ -124,9 +125,11 @@
     };
   }
 
+  // An item carries only what the List reads: the key and severity (the
+  // marker and the attention sort), the rule (the order) and the words of
+  // the marker's tooltip.
   function item(e, rule, severity, detail) {
-    return { key: e.key, name: e.name, owned: e.owned, tier: e.tier, rule: rule, severity: severity,
-      title: TITLES[rule], detail: detail };
+    return { key: e.key, rule: rule, severity: severity, title: TITLES[rule], detail: detail };
   }
 
   /**
@@ -189,7 +192,6 @@
   function compare(a, b) {
     return (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) ||
       (RULE_RANK[a.rule] - RULE_RANK[b.rule]) ||
-      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
       (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   }
 
@@ -198,7 +200,7 @@
    * floors (optional): the viewer's { skewFloor, scoreFloor } (#1303 M6).
    * split is false when no entry is owned (Q4); then every item is in
    * `owned` (the primary list) and `watched` is empty. Each list is
-   * ordered by severity, then rule, name and key, so it is stable.
+   * ordered by severity, then rule and key, so it is stable.
    */
   function build(entries, floors) {
     var list = Array.isArray(entries) ? entries : [];
@@ -275,10 +277,17 @@
     return out;
   }
 
-  /** countByKey(build()) -> { key: number of items } (the row's marker). */
-  function countByKey(att) {
+  /**
+   * reasonsByKey(build()) -> { key: ['Clock skewed: clock off by hours or
+   * days', ...] }: the words of each node's items, worst first (the order
+   * of build()), for the List row marker's tooltip and label (owner
+   * decision 2026-12-16).
+   */
+  function reasonsByKey(att) {
     var out = {};
-    eachItem(att, function (it) { out[it.key] = (out[it.key] || 0) + 1; });
+    eachItem(att, function (it) {
+      (out[it.key] || (out[it.key] = [])).push(it.title + (it.detail ? ': ' + it.detail : ''));
+    });
     return out;
   }
 
@@ -286,7 +295,6 @@
     SCORE_FLOOR: SCORE_FLOOR,
     SKEW_FLOOR: SKEW_FLOOR,
     SKEW_SEVERITY: SKEW_SEVERITY,
-    TITLES: TITLES,
     entryOf: entryOf,
     itemsOf: itemsOf,
     clockInfo: clockInfo,
@@ -294,6 +302,6 @@
     strip: strip,
     stripParts: stripParts,
     worstByKey: worstByKey,
-    countByKey: countByKey
+    reasonsByKey: reasonsByKey
   };
 })(typeof window !== 'undefined' ? window : this);

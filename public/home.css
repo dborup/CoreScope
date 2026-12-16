@@ -569,8 +569,25 @@
 .mm-row:hover { background: var(--surface-1); }
 .mm-row.is-expanded { background: var(--surface-1); }
 .mm-row td { padding: 0 6px; height: 44px; vertical-align: middle; }
-.mm-row .mm-col-status { white-space: nowrap; }
-.mm-row-att { display: inline-flex; margin-left: 4px; vertical-align: middle; }
+.mm-row .mm-col-status { white-space: nowrap; position: relative; }
+/* The marker is a button: its title names the reasons on hover, and a
+   click or tap opens them just below it (.mm-row-att-pop, owner decision
+   2026-12-16), right of the status column so they cover neither their
+   row nor another row's marker. 32 px square: a tap target inside the 44 px row. */
+.mm-row-att {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  margin-left: 2px; padding: 0; vertical-align: middle; border: 0; border-radius: 6px;
+  background: none; cursor: pointer; font: inherit;
+}
+.mm-row-att:hover, .mm-row-att[aria-expanded="true"] { background: var(--surface-0); }
+.mm-row-att:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mm-row-att-pop {
+  position: absolute; left: calc(100% - 4px); top: calc(100% - 8px); z-index: 5; width: max-content; max-width: 320px;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1);
+  color: var(--text); font: 400 .8rem var(--font); white-space: normal; overflow-wrap: anywhere;
+  box-shadow: 0 2px 8px var(--shadow); cursor: auto;
+}
+.mm-row-att-pop[hidden] { display: none; }
 .mm-row-name {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 44px; padding: 0;
   border: 0; background: none; cursor: pointer; text-align: left; color: var(--text); font: 600 .85rem var(--font);

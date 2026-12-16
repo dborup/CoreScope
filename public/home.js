@@ -706,7 +706,7 @@
   //    60 s cache) only when a node is a ≈ observer (#1197 M4).
   // A key the server would refuse, past accounts.maxMyNodes (413) or not a
   // 64-hex pubkey (400), is left out of the POST and drawn as its own
-  // failed card, so it cannot fail every other card (review F2). "Show more" and the attention list ask
+  // failed card, so it cannot fail every other card (review F2). "Show more" and the List row markers ask
   // nothing; Full health and "View all" observers ask for one node's health
   // after a tap. my-mesh-overview.js draws it all as DOM, reusing each card
   // whose inputs did not change.
@@ -979,7 +979,7 @@
     }
 
     // #1183 M3: ONE bulk clock-skew request scores every observer node (the
-    // attention list needs them all, not only the drawn page); none when no
+    // List's attention markers need them all, not only the drawn page); none when no
     // node is an observer. The cards say Loading… until it lands.
     const observers = myNodes.map(mn => MyMeshObservers.match(observerIndex, mn.pubkey)).filter(Boolean);
     MyMeshObservers.loadScores(api, observers).catch(() => new Map()).then(scores => {
@@ -1009,7 +1009,7 @@
    * refreshMyMesh(): on theme-refresh (every customizer pipeline run, and
    * once at boot). Nothing happens unless the My Mesh values changed, and
    * then only the part that changed (MyMeshSettings.changes):
-   *   - the floors: the strip, attention list and List rows are rebuilt from
+   *   - the floors: the strip and the List rows' markers are rebuilt from
    *     the last input (renderOverview; the cards do not read the floors).
    *     A trend-only or view-only change rebuilds nothing (PR #1349 N2);
    *   - the trend windows: the List columns, a class on the table;

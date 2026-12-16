@@ -12,6 +12,11 @@
  *   - A row expands in place to the node's full card. The card comes from
  *     the Overview's own keyed cards (cardFor), so its score and "Placed
  *     from" rows fill the same way and the element is not duplicated.
+ *   - The status cell's attention marker names the reasons (owner decision
+ *     2026-12-16): its title and label list the items' "title: detail",
+ *     and a click or tap opens the same words below it, in place (no
+ *     navigation, no row toggle). Escape, a second tap or a tap on the
+ *     words closes it.
  *   - Built with createElement / createElementNS + textContent only.
  *   - #1303 M6: the viewer's trend windows (MyMeshSettings.hiddenColumns)
  *     hide columns by a class on the table (home.css), so a change in the
@@ -55,16 +60,33 @@
   }
 
   /**
-   * rowSig(entry, stableSummary, worst, items, observer, heardText) ->
+   * rowSig(entry, stableSummary, worst, reasons, observer, heardText) ->
    * equal when the row can be reused. stableSummary is
    * MyMeshOverview.parts.stableSig(summary node): the entry without the
    * window bounds the server rebuilds from its clock on every answer
-   * (PR #1332 review F1); heardText is the "Last heard" text the row shows.
+   * (PR #1332 review F1); reasons are the marker's words (reasonsByKey);
+   * heardText is the "Last heard" text the row shows.
    */
-  function rowSig(e, s, worst, items, observer, heardText) {
+  function rowSig(e, s, worst, reasons, observer, heardText) {
     var ev = e.evidence;
     return JSON.stringify([e.name, e.role, e.found, e.status, e.statusAt, e.quiet, e.score, e.owned, e.tier,
-      ev ? [ev.cls, ev.glyph, ev.text] : null, worst || '', items || 0, s || null, !!observer, heardText || '']);
+      ev ? [ev.cls, ev.glyph, ev.text] : null, worst || '', reasons || [], s || null, !!observer, heardText || '']);
+  }
+
+  /**
+   * markerText(reasons, worst) -> { title, label } of a row's attention
+   * marker, or null with no reason. title is the reasons alone ("Clock
+   * skewed: clock off by hours or days · Observer score low: …"); label
+   * adds how many and how bad, for a screen reader.
+   */
+  function markerText(reasons, worst) {
+    if (!Array.isArray(reasons) || !reasons.length) return null;
+    var title = reasons.join(' · ');
+    var n = reasons.length;
+    return {
+      title: title,
+      label: (n === 1 ? '1 item needs' : n + ' items need') + ' attention, worst ' + (SEVERITY_LABEL[worst] || worst) + ': ' + title
+    };
   }
 
   function create(opts) {
@@ -145,9 +167,31 @@
     });
     tbody.addEventListener('click', function (e) {
       if (e.target.closest('.mm-row-detail')) return; // the card handles its own taps
+      // The attention marker opens its reasons in place: no row toggle.
+      var mk = e.target.closest('button.mm-row-att');
+      if (mk) { showReasons(mk, mk.getAttribute('aria-expanded') !== 'true'); return; }
+      // A tap on the open reasons closes them (no row toggle either).
+      var pop = e.target.closest('.mm-row-att-pop');
+      if (pop) { if (pop.previousElementSibling) showReasons(pop.previousElementSibling, false); return; }
       var tr = e.target.closest('tr.mm-row');
       if (!tr) return;
       toggle(tr.getAttribute('data-key'));
+    });
+
+    // The marker whose reasons are open: at most one.
+    var openMarker = null;
+    function showReasons(mk, open) {
+      if (open && openMarker && openMarker !== mk) showReasons(openMarker, false);
+      var pop = mk.nextElementSibling;
+      mk.setAttribute('aria-expanded', String(open));
+      if (pop) pop.hidden = !open;
+      if (open) openMarker = mk; else if (openMarker === mk) openMarker = null;
+    }
+    tbody.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || !openMarker) return;
+      var mk = openMarker;
+      showReasons(mk, false);
+      if (mk.isConnected) mk.focus({ preventScroll: true });
     });
 
     function toggle(key) {
@@ -166,7 +210,7 @@
       }
     }
 
-    function buildRow(e, s, worst, items, observer) {
+    function buildRow(e, s, worst, reasons, observer) {
       var tr = el(doc, 'tr', 'mm-row');
       tr.setAttribute('data-key', e.key);
       var cells = {};
@@ -181,13 +225,20 @@
         u.appendChild(icon(doc, 'ph-broadcast'));
         st.appendChild(u);
       }
-      if (items) {
-        var text = items + (items === 1 ? ' item needs' : ' items need') + ' attention, worst ' + SEVERITY_LABEL[worst];
-        var m = el(doc, 'span', 'mm-row-att mm-att-sev-' + worst);
-        m.title = text;
+      var mt = markerText(reasons, worst);
+      if (mt) {
+        var m = el(doc, 'button', 'mm-row-att mm-att-sev-' + worst);
+        m.type = 'button';
+        m.title = mt.title;
+        m.setAttribute('aria-label', mt.label);
+        m.setAttribute('aria-expanded', 'false');
+        m.setAttribute('aria-controls', 'mm-att-pop-' + e.key);
         m.appendChild(icon(doc, SEVERITY_ICON[worst]));
-        m.appendChild(el(doc, 'span', 'sr-only', text));
         st.appendChild(m);
+        var pop = el(doc, 'span', 'mm-row-att-pop', mt.title);
+        pop.id = 'mm-att-pop-' + e.key;
+        pop.hidden = true;
+        st.appendChild(pop);
       }
       // Name: the row's toggle.
       var nb = el(doc, 'button', 'mm-row-name');
@@ -217,7 +268,7 @@
     function draw(model) {
       last = model;
       var att = model.attention;
-      var worst = deps.attention.worstByKey(att), counts = deps.attention.countByKey(att);
+      var worst = deps.attention.worstByKey(att), reasons = deps.attention.reasonsByKey(att);
       var sOf = new Map(), obsOf = new Map();
       model.cards.forEach(function (c) { sOf.set(c.key, c.model.s); obsOf.set(c.key, !!c.model.observer); });
       var ordered = order(model.entries, att, sort, deps);
@@ -233,12 +284,14 @@
       ordered.forEach(function (e) {
         var s = sOf.get(e.key) || NO_SUMMARY;
         var obs = obsOf.get(e.key);
-        var sig = rowSig(e, stableSigOf(s), worst[e.key], counts[e.key], obs, e.statusAt ? deps.timeAgo(e.statusAt) : '');
+        var sig = rowSig(e, stableSigOf(s), worst[e.key], reasons[e.key], obs, e.statusAt ? deps.timeAgo(e.statusAt) : '');
         var have = rows.get(e.key);
         var tr = have && have.sig === sig ? have.tr : null;
         var refocus = false;
         if (!tr) {
-          tr = buildRow(e, s, worst[e.key], counts[e.key], obs);
+          tr = buildRow(e, s, worst[e.key], reasons[e.key], obs);
+          // A rebuilt row's reasons start closed.
+          if (have && openMarker && have.tr.contains(openMarker)) openMarker = null;
           refocus = !!(have && focused && have.tr.contains(focused));
           if (have && have.tr.isConnected) have.tr.replaceWith(tr);
           rows.set(e.key, { tr: tr, sig: sig });
@@ -255,7 +308,12 @@
         want.push(tr);
         if (open) want.push(detail);
       });
-      rows.forEach(function (v, k) { if (!keep.has(k)) { if (v.tr.isConnected) v.tr.remove(); rows.delete(k); } });
+      rows.forEach(function (v, k) {
+        if (keep.has(k)) return;
+        if (openMarker && v.tr.contains(openMarker)) openMarker = null;
+        if (v.tr.isConnected) v.tr.remove();
+        rows.delete(k);
+      });
       if (expanded) {
         var card = opts.cardFor(expanded);
         if (card && detailCell.firstChild !== card) detailCell.replaceChildren(card);
@@ -290,5 +348,5 @@
     };
   }
 
-  root.MyMeshList = { COLUMNS: COLUMNS, order: order, rowSig: rowSig, matchKey: matchKey, create: create };
+  root.MyMeshList = { COLUMNS: COLUMNS, order: order, rowSig: rowSig, markerText: markerText, matchKey: matchKey, create: create };
 })(typeof window !== 'undefined' ? window : this);

@@ -16,6 +16,9 @@
  *      default drops the key from the URL. Export holds the section; Reset
  *      All brings the M2–M5 defaults back live (both clocks marked in the
  *      List again); importing the exported file restores them.
+ *   1b. PR #1349 N4: at 1280x800 with K3 an observer, a change of the
+ *      score floor alone (to just above its score, then just below it)
+ *      marks and then unmarks K3's List row, one rebuild each, no request.
  *   2. 375x560 (touch), light and dark: More → Customize → Display by taps;
  *      the map switch and the floor apply live without a request (the floor
  *      only marks List rows, so on a phone it is a rebuild with nothing
@@ -74,6 +77,8 @@ const NODES = {
 const KEYS = [1, 2, 3].map(K);
 const LINKS = [{ pubkey: K(1), tier: 'verified' }];
 const CHANGED = { defaultView: 'list', mapOpen: true, trends: '24h', skewFloor: 'critical' };
+// PR #1349 N4: K3 as an observer, so it has a score (only with o.observer).
+const OBSERVER = { id: K(3).toUpperCase(), name: 'Hill obs', last_seen: iso(30e3), first_seen: iso(30 * 86400e3), packet_count: 100, packetsLastHour: 3, lat: 56.3, lon: 10.2, hasPosition: true, nodeRole: 'repeater' };
 
 async function newCtx(browser, o) {
   const touch = !!o.touch;
@@ -103,7 +108,7 @@ async function newCtx(browser, o) {
     rec.api.push(p);
     if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), NODES)); }
     if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
-    if (p === '/api/observers') return json(r, { observers: [] });
+    if (p === '/api/observers') return json(r, { observers: o.observer ? [OBSERVER] : [] });
     if (p === '/api/account/config') return json(r, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
     if (p === '/api/account') {
       return json(r, { identityPrefix: 'c1c1c1c1', identityName: 'Owner', signedInAt: NOW,
@@ -297,6 +302,40 @@ async function main() {
         await ctx.close();
       });
     }
+
+    await step('1280x800: a score-floor change alone re-marks a List row (PR #1349 N4)', async () => {
+      const { ctx, rec } = await newCtx(browser, { theme: 'light', observer: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), false);
+      await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 3, null, { timeout: 5000 });
+      const row = '#myMeshList tr.mm-row[data-key="' + K(3) + '"]';
+      await page.waitForFunction((sel) => /^\d+$/.test(document.querySelector(sel + ' .mm-col-score').textContent), row, { timeout: 15000 });
+      const score = Number(await page.locator(row + ' .mm-col-score').innerText());
+      assert(score > 1 && score < 100, 'K3 needs a score the floors can bracket: ' + score);
+      await openTab(page, 'display', false);
+      const input = control(page, 'scoreFloor');
+      await input.scrollIntoViewIfNeeded();
+      const builds = await spyBuilds(page);
+      const mark = rec.api.length;
+      const setFloor = async (v, want) => {
+        const before = await builds();
+        await input.fill(String(v));
+        await input.evaluate((e) => e.blur());
+        await page.waitForFunction((n) => window.__mmBuilds > n, before, { timeout: 5000 });
+        await page.waitForTimeout(500);
+        eq(await builds(), before + 1, 'one rebuild for the score floor ' + v);
+        return (await markedRows(page)).includes(K(3)) === want;
+      };
+      assert(await setFloor(score + 1, true), 'the floor just above its score marks K3');
+      eq(await page.locator(row + ' .mm-row-att').getAttribute('title'),
+        'Observer score low: score ' + score + ' % (below ' + (score + 1) + ' %)', 'the marker names the score');
+      // The cell shows the rounded score: one below it is under the raw score.
+      assert(await setFloor(score - 1, false), 'the floor just below its score unmarks K3');
+      eq(apiSince(rec, mark), [], 'API requests caused by the score floor');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
 
     for (const theme of ['light', 'dark']) {
       await step('375x560 touch ' + theme + ': taps, live map and floor without a request, the List default stays Overview, reload', async () => {

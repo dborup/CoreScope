@@ -12,7 +12,7 @@
  *   1. 1280x800 and 375x560 (touch), light and dark: "Your nodes (3)" then
  *      "Nodes you watch (3)", the cards in that order; the owner badge with
  *      its tier on owned cards only; the meter values and chips (6 of 6 has
- *      none, watched cards have none); no completeness attention item; one
+ *      none, watched cards have none); no attention list on the overview; one
  *      summary request, no /health and no per-node request; 44 px chips; no
  *      sideways scroll; a markup-laden name kept as text; axe on the new
  *      parts. Then a tap on the Battery chip lands on the node page with
@@ -226,7 +226,7 @@ async function main() {
     for (const vp of [{ name: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, rules: RULES_DESKTOP },
       { name: '375x560', viewport: { width: 375, height: 560 }, touch: true, rules: RULES_MOBILE }]) {
       for (const theme of ['light', 'dark']) {
-        await step(vp.name + ' ' + theme + ': sections, badges, meter, no attention item, chips, axe; Battery chip lands on the Wh field', async () => {
+        await step(vp.name + ' ' + theme + ': sections, badges, meter, no attention list, chips, axe; Battery chip lands on the Wh field', async () => {
           const { ctx, rec } = await newCtx(browser, { viewport: vp.viewport, touch: vp.touch, theme, account: true });
           const { page, errors } = await newPage(ctx);
           await openHome(page, true);

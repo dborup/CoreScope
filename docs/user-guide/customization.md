@@ -82,7 +82,7 @@ Always shown:
 - **Live Map**: how the Live page replays one packet when you follow it (speed, length, and how long it waits for late reports).
 - **Live kiosk**: text size and screen-edge margin for a TV or wall screen showing the Live page in kiosk mode.
 - **Live scope legend**: how long a scope stays listed on the Live page, and how many are listed at most.
-- **My Mesh (Home)**: the view Home opens with (**Overview** or **List**), whether the map panel starts open, which trend windows the List shows (24 hours, 7 days or both), and when a skewed clock or a low observer score is marked on a node's status in the List (the List's default sort puts marked nodes first). A link that names a view or the map still wins. A change shows on Home at once.
+- **My Mesh (Home)**: the view Home opens with (**Overview** or **List**), whether the map panel starts open, which trend windows the List shows (24 hours, 7 days or both), and when a skewed clock or a low observer score is marked on a node's status in the List (the List's default sort puts marked nodes first; point at a mark, or tap it, to see the reasons). A link that names a view or the map still wins. A change shows on Home at once.
 - **Observer score**: read-only, see [below](#observer-score-display-tab).
 
 Shown only where the server offers the feature:
