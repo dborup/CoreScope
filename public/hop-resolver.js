@@ -48,11 +48,14 @@ window.HopResolver = (function() {
   }
 
   // #1303 M4: the shared distance (geo-distance.js); exported below as
-  // HopResolver.haversineKm for the callers that already use it. A bad
-  // coordinate stays NaN here, as before the move (the shared one says
-  // null), so the candidate sorts below never rank it as 0 km away.
+  // HopResolver.haversineKm for the callers that already use it. It keeps
+  // the coercion of the copy it replaced, which did arithmetic on the raw
+  // arguments: each one goes through Number() first, so null and '' count
+  // as 0 (null,12 -> 55,12 is about 6116 km, as before), while undefined,
+  // NaN and a non-numeric string give NaN (the shared one says null there),
+  // so the candidate sorts below never rank such a point as 0 km away.
   function haversineKm(lat1, lon1, lat2, lon2) {
-    const km = window.GeoDistance.haversineKm(lat1, lon1, lat2, lon2);
+    const km = window.GeoDistance.haversineKm(Number(lat1), Number(lon1), Number(lat2), Number(lon2));
     return km == null ? NaN : km;
   }
 
