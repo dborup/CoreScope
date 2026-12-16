@@ -64,7 +64,7 @@ type Node struct {
 	// Lat and Lon are the node's position when HasPos (else 0): the nodes
 	// row's, or the inactive_nodes row's when the nodes row has none, as
 	// the map's time machine (#1339) places a node. A row has a position
-	// when lat and lon are both non-NULL and neither is 0 (the map's rule).
+	// when lat and lon are both non-NULL and HasPosition.
 	Lat, Lon float64
 	HasPos   bool
 	// Foreign is the ingest flag (foreign_advert) of the nodes row, else
@@ -105,9 +105,21 @@ func (d Directory) Add(r Row) {
 	if r.Current || !n.current {
 		n.Role, n.Foreign, n.current = Role(r.Role), r.Foreign, r.Current
 	}
-	if r.HasPos && r.Lat != 0 && r.Lon != 0 && (r.Current || !n.HasPos) {
+	if r.HasPos && HasPosition(r.Lat, r.Lon) && (r.Current || !n.HasPos) {
 		n.Lat, n.Lon, n.HasPos = r.Lat, r.Lon, true
 	}
+}
+
+// HasPosition is the position rule of the node tables (#1038), for a row
+// whose lat and lon are both non-NULL: neither is 0 (the map's rule,
+// !n.lat || !n.lon) and both are in range (|lat| <= 90, |lon| <= 180; NaN
+// fails). The growth fold (Directory.Add) and the map's time machine
+// (#1339) both read it, so a stored lat 95 or lon 200 (a legacy or
+// hand-edited row; the decoder rejects them) is no position on either:
+// the other row's position is used, else the node has none. Every
+// position it accepts is one dagi.IsForeign decides (dagi.ValidPosition).
+func HasPosition(lat, lon float64) bool {
+	return lat != 0 && lon != 0 && math.Abs(lat) <= 90 && math.Abs(lon) <= 180
 }
 
 // ForeignBy is the node's side of the foreign split (#1038): its position

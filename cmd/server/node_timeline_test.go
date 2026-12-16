@@ -354,7 +354,7 @@ func TestNodeTimelineInactiveNodesIncluded(t *testing.T) {
 
 // Foreign is where the node is, not the ingest flag: a position in no
 // Danish kommune (the embedded DAGI index, #740), and more than
-// timelineCoastKm from one, is foreign. foreign_advert is set only when an
+// dagi.DanishCoastKm from one, is foreign. foreign_advert is set only when an
 // advert fell outside the geofilter at ingest, so older and in-filter
 // foreign nodes never carry it; here it is set the wrong way round on
 // purpose and must not decide.
@@ -419,15 +419,20 @@ func TestNodeTimelineForeignOnTheStoredPosition(t *testing.T) {
 	if idx == nil {
 		t.Fatal("DAGI index not loaded")
 	}
+	// danish is the shared rule (dagi.IsForeign) the build decides by.
+	danish := func(lat, lon float64) bool {
+		foreign, decided := idx.isForeign(lat, lon)
+		return decided && !foreign
+	}
 	// boundary bisects lon at a fixed lat between a Danish west end and a
 	// foreign east end, to 1e-9 degrees.
 	boundary := func(lat, west, east float64) (float64, bool) {
-		if !idx.timelineDanish(lat, west) || idx.timelineDanish(lat, east) {
+		if !danish(lat, west) || danish(lat, east) {
 			return 0, false
 		}
 		for east-west > 1e-9 {
 			mid := (west + east) / 2
-			if idx.timelineDanish(lat, mid) {
+			if danish(lat, mid) {
 				west = mid
 			} else {
 				east = mid
@@ -445,8 +450,8 @@ func TestNodeTimelineForeignOnTheStoredPosition(t *testing.T) {
 		}
 		for _, d := range []float64{1e-7, -1e-7} {
 			raw := point{lat, b + d}
-			rawDanish := idx.timelineDanish(raw.lat, raw.lon)
-			roundedDanish := idx.timelineDanish(raw.lat, timelineRound(raw.lon))
+			rawDanish := danish(raw.lat, raw.lon)
+			roundedDanish := danish(raw.lat, timelineRound(raw.lon))
 			switch {
 			case !rawDanish && roundedDanish && foreignRoundsDanish == nil:
 				foreignRoundsDanish = &raw
