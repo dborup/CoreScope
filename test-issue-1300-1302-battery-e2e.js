@@ -34,7 +34,8 @@
  *      each, ticks Battery and Solar, and Save sends power solar+battery,
  *      48.2 and 5; a switch to the P1 kit clears the battery and its box;
  *      30 Wh typed first stays, only solar fills; Heltec V3 has no Kit
- *      row; the observer's "Use" offers the row and fills nothing; a
+ *      row; the observer's "Use" offers the row and fills nothing, also
+ *      for a one-kit entry (review I1 on PR #1353); a
  *      /station pre-fill shows the row and is never overwritten; the search
  *      "P1-Pro" lands on the P1 with the kit chosen; the signed-in owner's
  *      Edit (#1306, account routes answered by Playwright) fills and saves
@@ -828,6 +829,24 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.click(SUBMIT);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(canon(rec.posts) === canon([{ details: { power: ['solar', 'battery'], hardware: 'test-one-kit-board', batteryWh: 25.9, solarW: 3 } }]), JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // Review I1 on PR #1353 (plan M3 on #1300): the observer's "Use" offers
+  // the Kit row and never fills by itself, also for a one-kit entry.
+  await step('#1302 M3: the observer\'s Use on a one-kit entry leaves the kit unchosen and the fields empty', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ extraHardware: [ONE_KIT], observer: { hardware: ONE_KIT.key, model: 'One Kit' } });
+    await openDetails(page);
+    await page.waitForSelector('[data-testid="ac-hardware-use"]:visible', { timeout: 10000 });
+    await page.click('[data-testid="ac-hardware-use"]');
+    assert(await page.inputValue(HW_SELECT) === ONE_KIT.key, 'Use did not select the entry');
+    const s = await st(page);
+    assert(s === JSON.stringify({ row: true, kits: ['only', ''], kit: null, battery: '', solar: '', batteryBox: false, solarBox: false, batteryNote: '', solarNote: '' }), 'Use ' + s);
+    assert(await page.$eval(SUMMARY, e => e.hidden), 'a summary after Use');
+    await page.click(SUBMIT);
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(canon(rec.posts) === canon([{ details: { hardware: ONE_KIT.key } }]), JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });

@@ -547,6 +547,14 @@
     return out;
   }
 
+  // kitOnEntry is the kit id chosen with a newly selected entry, '' for
+  // none (plan D4 and M3 on #1300): the owner's own pick ('pick') of an
+  // entry with exactly one kit chooses it; the observer's Use ('use')
+  // offers the Kit row and never chooses, so it never fills by itself.
+  function kitOnEntry(kitList, how) {
+    return how === 'pick' && kitList && kitList.length === 1 ? kitList[0].id : '';
+  }
+
   // keptValues is the admin row's text for the M3 values a claim sets.
   function keptValues(d) {
     var out = [];
@@ -1577,10 +1585,11 @@
   // through Use for an empty field only. Without a catalogue the row stays
   // hidden and a pre-filled key is kept as it was.
   // #1302 M3: an entry with kits gets a Kit row of radios, nothing chosen
-  // until the owner picks (one kit is chosen with its entry, and a search
-  // that names a kit, "P1-Pro", lands on its entry with the kit chosen).
-  // onKit(kit or null) hears every choice: a kit, "Neither / modified", or
-  // other hardware. The /station pre-fill shows the row and chooses nothing.
+  // until the owner picks (one kit is chosen with an entry the owner picks,
+  // and a search that names a kit, "P1-Pro", lands on its entry with the
+  // kit chosen). onKit(kit or null) hears every choice: a kit, "Neither /
+  // modified", or other hardware. The /station pre-fill and the observer's
+  // Use show the row and choose nothing (review I1 on PR #1353).
   var SEARCH_DEBOUNCE_MS = 100;
   var KIT_NONE = 'Neither / modified';
   function hardwarePicker(n, view, onKit) {
@@ -1720,19 +1729,23 @@
         kitFromSearch();
       }, SEARCH_DEBOUNCE_MS);
     });
-    // Another entry: its kits, nothing chosen unless it has just one; what
-    // the last kit filled in follows (onKit).
+    // Another entry: its kits, nothing chosen unless the owner picked an
+    // entry with just one (kitOnEntry); what the last kit filled in
+    // follows (onKit).
+    var viaUse = false;
     sel.addEventListener('change', function () {
       sync();
       drawKits();
-      if (kitList.length === 1) chooseKit(kitList[0].id);
+      var id = kitOnEntry(kitList, viaUse ? 'use' : 'pick');
+      if (id) chooseKit(id);
       else if (onKit) onKit(null);
     });
     use.addEventListener('click', function () {
       if (!entries || !offerKey || sel.value) return; // only an empty field
       search.value = '';
       rebuild(offerKey);
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      viaUse = true;
+      try { sel.dispatchEvent(new Event('change', { bubbles: true })); } finally { viaUse = false; }
       sel.focus();
     });
     return {
@@ -2887,6 +2900,7 @@
     parseStationFields: parseStationFields,
     stationFieldsShown: stationFieldsShown,
     applyKit: applyKit,
+    kitOnEntry: kitOnEntry,
     STATION_FIELDS: STATION_FIELDS,
     LIION_NOMINAL_V: LIION_NOMINAL_V,
     BATTERY_WH_HINT: BATTERY_WH_HINT,

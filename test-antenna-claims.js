@@ -1042,6 +1042,23 @@ test('#1302 M3 applyKit: the note text comes from noteOf, asked only for the fil
   eq(bare.set, { batteryWh: '48.2', solarW: '5.0' });
 });
 
+// Review I1 on PR #1353 (plan D4 and M3 on #1300): only the owner's own
+// choice of a one-kit entry chooses its kit; the observer's "Use" offers
+// the Kit row and never fills by itself.
+test('#1302 M3 kitOnEntry: a one-kit entry the owner picks chooses its kit; "Use" chooses none', () => {
+  const ONE = [{ id: 'only', batteryWh: 25.9, solarW: 3 }];
+  eq(AC.kitOnEntry(ONE, 'pick'), 'only');
+  eq(AC.kitOnEntry(ONE, 'use'), '');
+  eq(AC.kitOnEntry(P1_KITS, 'pick'), '');
+  eq(AC.kitOnEntry(P1_KITS, 'use'), '');
+  eq(AC.kitOnEntry([], 'pick'), '');
+  // "Use" on the one-kit entry with empty fields: nothing chosen, so the
+  // form hears no kit and fills nothing.
+  const r = applyKit(kitState(), null);
+  eq(r.set, {});
+  eq(r.tick, {});
+});
+
 // ── #1017 M6: station photos ─────────────────────────────────────────────
 const PHOTO = { id: '0123456789abcdef', width: 1600, height: 1200, approvedAt: Date.UTC(2026, 11, 1) };
 
