@@ -694,7 +694,9 @@ Foreign `x` is by position:
 
 - `x` is `1` when the node's stored position (not the rounded `la`/`lo`) is
   in no Danish kommune of the embedded DAGI boundaries and more than 0.5 km
-  from one. The 0.5 km keeps a Danish
+  from one. This is the same rule (`dagi.IsForeign`) that the growth series
+  (`GET /api/analytics/growth`) and the ingestor's daily snapshot use to split
+  domestic from foreign. The 0.5 km keeps a Danish
   node on a pier, a small islet or just off the simplified coast Danish. It
   also means a German node less than 0.5 km south of the land border counts
   as Danish. The nearest Swedish shore is about 4 km away.
@@ -703,8 +705,10 @@ Foreign `x` is by position:
   outside the geofilter at ingest, so it misses older and in-filter foreign
   nodes.
 
-Left out: nodes without a position (NULL or 0, as the map treats it) or
-without any date, and hidden identities (both blacklists, hidden-name
+Left out: nodes without a position or without any date. A row has no
+position when its lat or lon is NULL or 0 (as the map treats it), or out of
+range (|lat| > 90 or |lon| > 180). The growth series fold the rows by the same
+rule. Also left out: hidden identities (both blacklists, hidden-name
 prefixes, hidden adverts).
 
 Cached for 5 minutes per visibility generation (a blacklist or hidden-prefix
@@ -2805,8 +2809,8 @@ SQLite:
   margin keeps piers, islets and the simplified coast Danish, and the nearest
   Swedish shore is about 4 km out). A node in both node tables takes its
   `nodes` row's position, else its `inactive_nodes` row's (a position is
-  non-NULL with neither coordinate 0, the map's rule), as the map time
-  machine does. An observer takes its node's position. Only an identity
+  non-NULL with neither coordinate 0, the map's rule, and in range:
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
   without a usable position, or a server/ingestor with DAGI off, falls back
   to the ingest flag `foreign_advert`, which marks nodes whose advert fell
   outside the geofilter and misses older and in-filter foreign nodes.

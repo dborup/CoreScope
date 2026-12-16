@@ -164,6 +164,33 @@ func TestIsForeign(t *testing.T) {
 	}
 }
 
+// #1338 review P3: a point off Christiansø, in no kommune but within the
+// cap, is Danish. Christiansø (0411) is kommune feature 0, so this is the
+// case where the nearest search returns index 0: a test of "< 0" alone,
+// which "<= 0" would fail.
+func TestIsForeignNearFeatureZero(t *testing.T) {
+	p, err := DefaultPlaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := p.kommune.Features[0].Code; code != "0411" {
+		t.Fatalf("kommune feature 0 is %s, want 0411 (Christiansø)", code)
+	}
+	const lat, lon = 55.3140, 15.1860
+	x, y := lon/p.quantum, lat/p.quantum
+	if i := p.kommune.Find(x, y); i >= 0 {
+		t.Fatalf("(%v, %v) is in kommune %s, want the sea off Christiansø", lat, lon, p.kommune.Features[i].Code)
+	}
+	if i := p.kommune.Grid.Nearest(lat, lon, x, y, DanishCoastKm, p.quantum,
+		func(i int32) *Shape { return &p.kommune.Features[i].Shape },
+		func(a, b int32) bool { return a < b }); i != 0 {
+		t.Fatalf("nearest kommune within the cap: %d, want 0", i)
+	}
+	if foreign, decided := p.IsForeign(lat, lon); foreign || !decided {
+		t.Errorf("(%v, %v): foreign %v, decided %v, want Danish", lat, lon, foreign, decided)
+	}
+}
+
 // The cap is DanishCoastKm: on parallels off Kronborg, Copenhagen and Ærø
 // the answer turns where the nearest kommune border is 0.5 km away.
 func TestIsForeignCapIsHalfAKilometre(t *testing.T) {
@@ -212,9 +239,9 @@ func TestIsForeignUndecided(t *testing.T) {
 	}
 }
 
-// Nearest finds the feature within the cap, by distance and then
+// Grid.Nearest finds the feature within the cap, by distance and then
 // precedence, and nothing beyond it.
-func TestLayerNearest(t *testing.T) {
+func TestGridNearest(t *testing.T) {
 	// Two 1000-unit squares (quantum 1e-5: about 1.1 km at the equator),
 	// with a gap of 100 units between them.
 	a := AssetFeature{Code: "a", AreaM2: 1, Rings: [][]int64{{0, 0, 1000, 0, 0, 1000, -1000, 0}}}
@@ -225,7 +252,12 @@ func TestLayerNearest(t *testing.T) {
 	}
 	const q = 1e-5
 	at := func(x, y, capKm float64) string {
-		i := l.Nearest(y*q, x*q, x, y, capKm, q)
+		i := l.Grid.Nearest(y*q, x*q, x, y, capKm, q,
+			func(i int32) *Shape { return &l.Features[i].Shape },
+			func(a, b int32) bool {
+				fa, fb := &l.Features[a], &l.Features[b]
+				return Precedes(fa.AreaM2, fa.Code, fb.AreaM2, fb.Code)
+			})
 		if i < 0 {
 			return ""
 		}

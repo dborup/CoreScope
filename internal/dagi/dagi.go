@@ -435,17 +435,6 @@ func (g *Grid) Nearest(lat, lon, x, y, capKm, quantum float64, shape func(i int3
 	return best
 }
 
-// Nearest is the feature whose border is nearest (x, y) and at most capKm
-// away (Grid.Nearest over the layer's features).
-func (l *Layer) Nearest(lat, lon, x, y, capKm, quantum float64) int32 {
-	return l.Grid.Nearest(lat, lon, x, y, capKm, quantum,
-		func(i int32) *Shape { return &l.Features[i].Shape },
-		func(a, b int32) bool {
-			fa, fb := &l.Features[a], &l.Features[b]
-			return Precedes(fa.AreaM2, fa.Code, fb.AreaM2, fb.Code)
-		})
-}
-
 // DanishCoastKm is how far outside every Danish kommune a position may lie
 // and still count as Danish (#1038): it keeps a node on a pier, a small
 // islet or a little off the simplified coast Danish, while the nearest
