@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the DAGI boundary assets in cmd/server/dagi/ (#740 M1).
+"""Build the DAGI boundary assets in internal/dagi/dagi/ (#740 M1).
 
 DAGI (Danmarks Administrative Geografiske Inddeling) is Klimadatastyrelsen's
 register of Danish administrative areas. CoreScope uses four of its entities
@@ -63,7 +63,7 @@ Construction, per layer group:
     internal/dhm does; they differ by under a metre) and quantised to
     1e-5 degrees (at most 0.56 m north-south, 0.32 m east-west in Denmark).
 
-Output, one JSON file per layer, cmd/server/dagi/dagi-<layer>.json: a header
+Output, one JSON file per layer, internal/dagi/dagi/dagi-<layer>.json: a header
 (source, credit, licence, tolerance, measured deviation) and features
 [{code, name, ...attributes, rings}], each ring one flat array of integers in
 1e-5 degrees, [lon0, lat0, dlon1, dlat1, ...]: the first vertex absolute,
@@ -76,7 +76,7 @@ simplification are here, so the build needs no GDAL, shapely or pyproj.
 Run once a year, or on a known boundary change:
 
     python3 scripts/build-dagi.py ~/CoreScope/.agent-in/dagi \\
-        --downloaded 2026-11-26 --out cmd/server/dagi
+        --downloaded 2026-11-26 --out internal/dagi/dagi
 
 then update the asset checksums pinned in cmd/server/dagi_asset_test.go
 (the test prints them) and run `cd cmd/server && go test -run Dagi`.
@@ -1695,12 +1695,15 @@ def self_test_clip():
     assert abs(rings_area_m2(holed) / rings_area_m2(holed[:1]) - 0.96) < 1e-3
 
 
+# The embedded asset directory (internal/dagi, #1038 M1): the default --out.
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "dagi", "dagi")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("src", nargs="?", help="directory with the four DAGI GPKG files")
     ap.add_argument("--downloaded", help="download date of the GPKG files, YYYY-MM-DD")
-    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                  "..", "cmd", "server", "dagi"))
+    ap.add_argument("--out", default=ASSET_DIR)
     ap.add_argument("--tolerance-admin", type=float, default=TOLERANCE_M["admin"])
     ap.add_argument("--tolerance-postnummer", type=float, default=TOLERANCE_M["postnummer"])
     ap.add_argument("--self-test", action="store_true")

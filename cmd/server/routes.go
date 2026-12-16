@@ -36,6 +36,9 @@ type Server struct {
 	// accessLog is the HTTP access log (#1283); nil when it is off.
 	accessLog *accessLogger
 
+	// growth caches GET /api/analytics/growth (#1038, network_growth.go).
+	growth growthCache
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub
@@ -433,6 +436,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
 	r.HandleFunc("/api/analytics/owners/trend", s.handleOwnerTrend).Methods("GET")   // #1114 M4
+	r.HandleFunc("/api/analytics/growth", s.handleAnalyticsGrowth).Methods("GET")    // #1038 M1
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
