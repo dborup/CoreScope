@@ -38,9 +38,12 @@
  *      for a one-kit entry (review I1 on PR #1353); a
  *      /station pre-fill shows the row and is never overwritten; the search
  *      "P1-Pro" lands on the P1 with the kit chosen; the signed-in owner's
- *      Edit (#1306, account routes answered by Playwright) fills and saves
- *      the same; at 1280x800 light and dark, and at 375x560 touch light and
- *      dark from a cold start with real taps: 44 px kit rows, the note in
+ *      Edit (#1306, account routes answered by Playwright; since #1348 the
+ *      station card's Edit, a bottom sheet on a phone) fills and saves the
+ *      same; after a Save the owner's Edit waits for the new /station
+ *      answer (review N1 on PR #1353); at 1280x800 light and dark, and at
+ *      375x560 touch light and dark from a cold start with real taps (the
+ *      owner's sheet also at 360x640): 44 px kit rows, the note in
  *      --text-muted, no sideways scroll, no page error.
  *
  * Usage:
@@ -532,7 +535,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(c.got === c.want, 'note colour ' + JSON.stringify(c));
   }
   // #1306 M2 / #1348: the owner sees the station card first; Edit opens
-  // the owner's form (its hint line) in place.
+  // the owner's form (its hint line) in place, a bottom sheet on a phone.
+  // It has the details fields at once: no Keep/Set choice.
   async function openOwnerEdit(page, tapFn) {
     const edit = '[data-testid="station-card-edit"]';
     await page.waitForSelector(edit + ':visible', { timeout: 15000 });
@@ -542,9 +546,11 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   async function openDetails(page, o) {
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-    if (!(o && o.owner)) await openClaimForm(page);
-    else await openOwnerEdit(page);
-    await page.check('[data-testid="ac-details-set"]');
+    if (o && o.owner) await openOwnerEdit(page);
+    else {
+      await openClaimForm(page);
+      await page.check('[data-testid="ac-details-set"]');
+    }
     await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
   }
 
@@ -710,27 +716,37 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
 
   // Review N2 on PR #1353: on a phone the Kit row says what the tapped kit
   // filled in, in view, for the claim form and the owner's Edit (#1306).
-  // tapLow scrolls a row to just above the bottom nav and taps its middle
-  // there with a finger, once the summary under it is out of view.
+  // tapLow scrolls a row to just above what covers the bottom of the
+  // screen and taps its middle there with a finger, once the summary under
+  // it is out of view. On the page that is the bottom nav; in the owner's
+  // Edit sheet (#1306 M2) it is the sheet's sticky Save/Cancel bar, and the
+  // sheet is what scrolls. A sheet already scrolled to its top cannot put
+  // the row any lower (360x640: the rows and the summary fit above the
+  // bar); the tap then goes where the row is.
   async function tapLow(page, sel) {
     const at = await page.$eval(sel, (l, s) => {
-      const nav = document.querySelector('.bottom-nav');
-      const navTop = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : window.innerHeight;
+      const sheet = l.closest('dialog');
+      const nav = sheet ? sheet.querySelector('.ac-edit-actions') : document.querySelector('.bottom-nav');
+      const cover = () => (nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : window.innerHeight);
       l.scrollIntoView({ block: 'end', behavior: 'instant' });
-      window.scrollBy({ top: window.innerHeight - navTop + 4, behavior: 'instant' });
+      (sheet || window).scrollBy({ top: l.getBoundingClientRect().bottom - (cover() - 4), behavior: 'instant' });
+      const navTop = cover();
       const r = l.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
       const hit = document.elementFromPoint(x, y);
       const sum = document.querySelector(s).getBoundingClientRect();
-      return { x, y, onRow: !!hit && l.contains(hit), rowBottom: r.bottom, navTop, summaryTop: sum.top };
+      const atTop = !!sheet && sheet.scrollTop === 0;
+      return { sheet: !!sheet, atTop, x, y, onRow: !!hit && l.contains(hit), rowBottom: r.bottom, navTop, summaryTop: sum.top };
     }, SUMMARY);
-    assert(at.onRow && at.rowBottom <= at.navTop && at.summaryTop >= at.navTop, 'tapLow precondition ' + JSON.stringify(at));
+    assert(at.onRow && at.rowBottom <= at.navTop && (at.summaryTop >= at.navTop || at.atTop), 'tapLow precondition ' + JSON.stringify(at));
     await page.waitForTimeout(600); // apart from the previous tap (double-tap window)
     await page.touchscreen.tap(at.x, at.y);
   }
   for (const c of [
     { vp: { width: 360, height: 640 }, owner: false, theme: 'light' },
+    { vp: { width: 375, height: 560 }, owner: true, theme: 'light' },
     { vp: { width: 375, height: 560 }, owner: true, theme: 'dark' },
     { vp: { width: 360, height: 640 }, owner: true, theme: 'light' },
+    { vp: { width: 360, height: 640 }, owner: true, theme: 'dark' },
   ]) {
     const what = c.owner ? 'the owner\'s Edit' : 'the claim form';
     await step('#1302 M3 phone ' + c.vp.width + 'x' + c.vp.height + ' ' + c.theme + ', ' + what + ', real taps: the Kit row shows what the kit filled in, in view; Battery and its note filled', async () => {
@@ -738,9 +754,13 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
       await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-      if (c.owner) await openOwnerEdit(page, (sel) => tap(sel));
-      else await openClaimForm(page, (sel) => tap(sel));
-      await tap('label:has([data-testid="ac-details-set"])');
+      if (c.owner) {
+        await openOwnerEdit(page, (sel) => tap(sel));
+        assert(await page.locator('[data-testid="station-edit-sheet"][open] ' + PICKER).count() === 1, 'the owner\'s Edit is not the phone sheet');
+      } else {
+        await openClaimForm(page, (sel) => tap(sel));
+        await tap('label:has([data-testid="ac-details-set"])');
+      }
       await pickP1(page, (sel) => tap(sel));
       await tap('label:has(' + KIT('p1-pro') + ')');
       await summaryShown(page, PRO_SUMMARY);
@@ -776,37 +796,33 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     });
   }
 
-  // Review N1 on PR #1353: a /station answer that comes after the owner
-  // chose a kit keeps the kit's values and ticks. The window is the form
-  // drawn again after an owner Save (view.station is cleared, the GET goes
-  // out again); here that GET is held until the kit is chosen.
-  await step('#1302 M3: a late /station answer after the owner chose the P1-Pro keeps 48.2, 5.0 and both ticks', async () => {
+  // Review N1 on PR #1353: a /station answer that comes after a kit was
+  // chosen must keep the kit's values and ticks (detailsFields' prefill
+  // skips kitAuto / powerAuto). Since #1348 no form reaches that window:
+  // the section shows only once the first /station has answered, and the
+  // owner's Edit is on the station card, drawn again after a Save only once
+  // the new /station GET (view.station is cleared) has answered. Pinned
+  // here: no Edit while that GET is out.
+  const LATE = { hardware: P1, power: ['solar'], batteryWh: 100, solarW: 20 };
+  await step('#1302 M3: after an owner Save, Edit waits for the new /station answer; then the P1-Pro keeps its pre-fill', async () => {
     const { ctx, page, rec, errors } = await newCtx({ owner: true, holdStationAfter: 1 });
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await openOwnerEdit(page);
-    // A first Save (a new height, details kept) draws the form again.
-    await page.check('[data-testid="ac-mode-set"]');
+    // A first Save (a new height) draws the section again.
     await page.fill('[data-testid="ac-height"]', '20');
     await page.click(SUBMIT);
     await waitFor(() => rec.owner.length === 1, 'the first Save');
     await waitFor(() => rec.held.length >= 1, 'a /station GET after the Save');
-    await page.waitForSelector(SECTION + ' [data-testid="ac-details-set"]', { timeout: 10000 });
-    assert(rec.held.length >= 1, 'no /station GET after the Save: ' + rec.stationGets);
-    await page.check('[data-testid="ac-details-set"]');
-    await pickP1(page);
+    await page.waitForSelector(STATUS + ':has-text("Saved")', { timeout: 10000 });
+    await page.waitForTimeout(300);
+    assert(await page.locator('[data-testid="station-card-edit"]').count() === 0, 'Edit is there before /station answered');
+    assert(await page.locator(PICKER).count() === 0, 'an edit form before /station answered');
+    rec.releaseStation(LATE);
+    await openOwnerEdit(page);
+    await page.waitForFunction((x) => document.querySelector(x).value === '20.0', SOLAR, { timeout: 10000 });
     await page.check(KIT('p1-pro'));
-    let s = await st(page);
-    assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'before /station ' + s);
-    // The answer has other values and no battery in its power row.
-    rec.releaseStation({ hardware: P1, power: ['solar'], batteryWh: 100, solarW: 20 });
-    await page.waitForSelector('[data-testid="ac-station"]:visible', { timeout: 10000 });
-    await page.waitForTimeout(200);
-    s = await st(page);
-    assert(s === JSON.stringify({ row: true, kits: ['p1', 'p1-pro', ''], kit: 'p1-pro', battery: '48.2', solar: '5.0', batteryBox: true, solarBox: true, batteryNote: PRO_BAT_NOTE, solarNote: PRO_SOL_NOTE }), 'after /station ' + s);
-    await page.click(SUBMIT);
-    await waitFor(() => rec.owner.length === 2, 'the second Save');
-    const last = rec.owner[rec.owner.length - 1];
-    assert(canon([{ details: last && last.details }]) === WANT_PRO, JSON.stringify(rec.owner));
+    const f = await formState(page);
+    assert(f.kit === 'p1-pro' && f.solar === '20.0' && f.solarBox && f.solarNote === '', 'P1-Pro over the pre-fill ' + JSON.stringify(f));
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });
