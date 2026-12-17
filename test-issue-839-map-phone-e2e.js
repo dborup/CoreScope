@@ -51,6 +51,7 @@ const path = require('path');
 const vm = require('vm');
 const { touchSwipe, TOUCH_SLOP_PX } = require('./tests/e2e-touch-swipe');
 const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
+const { waitForMapReady } = require('./tests/e2e-map-phone-settle');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13839';
 const PNG_1X1 = Buffer.from(
@@ -207,9 +208,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function gotoMap(page, extra, zoom) {
     await page.goto(`${BASE}/#/map?lat=${JELLING.lat}&lon=${JELLING.lon}&zoom=${zoom || 15}${extra || ''}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.leaflet-control-layers-toggle', { timeout: 20000 });
-    await page.evaluate(() => window.MeshConfigReady).catch(() => {});
     await page.waitForSelector('.leaflet-control-layers-overlays label[data-overlay-id="masts-interference"]', { state: 'attached', timeout: 10000 });
-    await page.waitForTimeout(1200);
+    await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 20000 });
+    await waitForMapReady(page);
   }
   async function center(page, sel) {
     const b = await page.locator(sel).first().boundingBox();
@@ -377,17 +378,16 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   // ── 2. finding 2: the antenna-site popup ─────────────────────────────────
   async function openSite(page, touch) {
-    await page.waitForFunction(() => (window.__mcMaps || []).some((m) => m._mcMasts && m._mcMasts.stats && !m._mcMasts.stats().pending), null, { timeout: 10000 }).catch(() => {});
-    await page.waitForTimeout(800);
+    await waitForMapReady(page, { site: SITE });
     const p = await page.evaluate(({ lat, lon }) => {
-      const m = (window.__mcMaps || []).filter((x) => x._mcMasts).pop();
+      const m = window.__mc_map;
       const pt = m.latLngToContainerPoint([lat, lon]);
       const r = m.getContainer().getBoundingClientRect();
       return { x: r.left + pt.x, y: r.top + pt.y };
     }, SITE);
     if (touch) await tapAt(page, p); else await page.mouse.click(p.x, p.y);
     await page.waitForSelector('.mc-masts-popup', { timeout: 4000 });
-    await page.waitForTimeout(700); // the auto-pan
+    await waitForMapReady(page, { popup: '.mc-masts-popup' });
   }
   // Rectangles of the map's buttons and panels that the popup `pop` must
   // not cover: Leaflet's controls, the gear and its panel, the ruler.
@@ -415,11 +415,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   // fraction (fx, fy) of the map: a stand-in for a viewer's pan.
   async function placeSite(page, fx, fy) {
     await page.evaluate(({ lat, lon, fx, fy }) => {
-      const m = (window.__mcMaps || []).filter((x) => x._mcMasts).pop();
+      const m = window.__mc_map;
       const pt = m.latLngToContainerPoint([lat, lon]), sz = m.getSize();
       m.panBy([pt.x - fx * sz.x, pt.y - fy * sz.y], { animate: false });
     }, { lat: SITE.lat, lon: SITE.lon, fx, fy });
-    await page.waitForTimeout(600);
+    // The following openSite() waits for the current-view loader and the
+    // attached marker after this pan, not for a fixed number of milliseconds.
   }
   const SPOTS = [
     { name: 'on the left', fx: 0.15, fy: 0.6 },
@@ -469,7 +470,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         }, spot);
         await tapAt(page, at);
         await page.waitForSelector('.mc-heritage-popup', { timeout: 4000 });
-        await page.waitForTimeout(700); // the auto-pan
+        await waitForMapReady(page, { popup: '.mc-heritage-popup' });
         const g = await popupGeometry(page, '.mc-heritage-popup');
         assert(g.covered.length === 0, 'the popup is under ' + g.covered.join(', ') + ': ' + JSON.stringify(g.wrap));
         assert(g.wrap.t >= g.map.t, 'the popup starts above the map');
@@ -553,7 +554,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await page.waitForTimeout(600);
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.leaflet-control-layers-overlays label[data-overlay-id="dhm-surface"]', { state: 'attached', timeout: 20000 });
-      await page.waitForTimeout(1200);
+      await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 20000 });
+      await waitForMapReady(page);
       const after = await page.evaluate(() => {
         const m = (window.__mcMaps || []).filter((x) => x._mcSurfaceLayer).pop();
         return {
