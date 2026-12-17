@@ -26,8 +26,9 @@
  *      (no two checks closer than the first backoff step, 2 s); a name
  *      longer than the budget with the code inside it says so;
  *   5. a reload of the deep link restores the claim and its code;
- *   6. 429 says try later (#1306 M4: the stepper has no "Remove my height";
- *      an owner removes it through the ⋯ menu);
+ *   6. 429 says try later and leaves step 2 ready to retry Get code; a
+ *      second successful request reaches step 3 (#1306 M4: the stepper has
+ *      no "Remove my height"; an owner removes it through the ⋯ menu);
  *   7. polling gives up after its attempts, with a text that fits the last
  *      status (proven: waiting for review); "Check again" resumes it;
  *   7b. leaving the node page stops the view; coming back to the claim's
@@ -87,7 +88,8 @@ function pathOf(url) { return new URL(url).pathname; }
 
   // newCtx answers the antenna-claim API. o.off leaves the real server's
   // config in place; o.statuses is the request status sequence (the last
-  // one repeats); o.submit is the POST answer; o.admin is the admin store.
+  // one repeats); o.submits overrides successive POST answers; o.admin is
+  // the admin store.
   async function newCtx(o) {
     o = o || {};
     const ctx = await browser.newContext({
@@ -102,7 +104,7 @@ function pathOf(url) { return new URL(url).pathname; }
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna-claims$/.test(pathOf(u)), async (r) => {
       const req = r.request();
       rec.posts.push(JSON.parse(req.postData() || 'null'));
-      const s = o.submit || { status: 202, body: {
+      const s = (o.submits || [])[rec.posts.length - 1] || { status: 202, body: {
         requestId: REQ_ID, code: CODE, expiresAt: Date.now() + 86400000, nameBudgetBytes: 23,
         suggestedName: repeater.name.slice(0, 16).trim() + ' ' + CODE } };
       await r.fulfill({ status: s.status, contentType: 'application/json', body: JSON.stringify(s.body) });
@@ -332,17 +334,32 @@ function pathOf(url) { return new URL(url).pathname; }
     await ctx.close();
   });
 
-  await step('429 says try later; the claim offers no "Remove my height" (#1306 M4)', async () => {
-    const { ctx, page, rec } = await newCtx({ submit: { status: 429, body: { error: 'too many claims right now, please try again later' } } });
-    await openNode(page, PK, '?section=node-antenna');
-    await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-    await openClaimForm(page);
-    assert(await page.locator(SECTION + ' input[type="radio"]').count() === 0, 'a Keep/Set/Remove radio in the claim');
-    await page.fill('[data-testid="ac-height"]', '12');
-    await getCode(page);
-    await page.waitForFunction(() => /Too many claims/.test(document.getElementById('acFormStatus').textContent));
-    assert(JSON.stringify(rec.posts) === '[{"heightM":12}]', 'posted ' + JSON.stringify(rec.posts));
-    await ctx.close();
+  await step('429 says try later at step 2, permits Get code again, and offers no "Remove my height" (#1306 M4)', async () => {
+    const { ctx, page, rec } = await newCtx({ submits: [{ status: 429, body: { error: 'too many claims right now, please try again later' } }] });
+    try {
+      await openNode(page, PK, '?section=node-antenna');
+      await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+      await openClaimForm(page);
+      assert(await page.locator(SECTION + ' input[type="radio"]').count() === 0, 'a Keep/Set/Remove radio in the claim');
+      await page.fill('[data-testid="ac-height"]', '12');
+      await getCode(page);
+      await page.waitForFunction(() => {
+        const status = document.getElementById('acFormStatus');
+        return status && /Too many claims/.test(status.textContent) && !status.hasAttribute('data-busy');
+      });
+      assert(JSON.stringify(rec.posts) === '[{"heightM":12}]', 'posted ' + JSON.stringify(rec.posts));
+      const stepper = page.locator(SECTION + ' [data-testid="ac-stepper"]');
+      assert(await stepper.getAttribute('data-step') === '2', '429 must stay at step 2');
+      for (const id of ['ac-back', 'ac-submit', 'ac-cancel']) {
+        const control = stepper.locator('[data-testid="' + id + '"]');
+        assert(await control.isVisible() && await control.isEnabled(), id + ' is not available after refusal');
+      }
+      await stepper.locator('[data-testid="ac-submit"]').click();
+      await stepper.locator('[data-testid="ac-code"]').waitFor();
+      assert(await stepper.getAttribute('data-step') === '3', 'retry must reach step 3');
+      assert(await stepper.locator('[data-testid="ac-code"]').textContent() === CODE, 'retry did not show the code');
+      assert(JSON.stringify(rec.posts) === '[{"heightM":12},{"heightM":12}]', 'retry posted ' + JSON.stringify(rec.posts));
+    } finally { await ctx.close(); }
   });
 
   await step('polling is bounded: it gives up with a fitting text, and "Check again" resumes', async () => {
