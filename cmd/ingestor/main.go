@@ -157,11 +157,9 @@ func main() {
 	// admin decisions; this process stores them and proves claims at advert
 	// ingest. Runs whether or not public claims are enabled, so decisions on
 	// existing claims still apply.
-	antennaClaims := newAntennaClaimRunner(store, cfg.AntennaClaims)
 	// #1304 M4: photo auto-approval skips blacklisted nodes and companions
 	// and links on probation, as the accounts runner and station edits do.
-	antennaClaims.photos.blacklisted = cfg.IsNodeBlacklisted
-	antennaClaims.photos.probation = cfg.Accounts.Limits().Probation
+	antennaClaims := newIngestorAntennaClaimRunner(store, cfg)
 	antennaClaims.RunOnce(context.Background())
 	store.antennaClaims = antennaClaims
 	stopAntennaClaims := antennaClaims.Start(2*time.Second, time.Hour)

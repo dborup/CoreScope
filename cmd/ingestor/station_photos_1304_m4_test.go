@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
@@ -46,13 +48,21 @@ func autoOn(mod func(*antennaclaim.PhotoConfig)) *antennaclaim.Config {
 }
 
 // verifiedOwnerRig is the common start: details in force and a verified
-// owner (ownerAID, generation 1).
+// owner (ownerAID, generation 1), with guards wired that block nothing.
 func verifiedOwnerRig(t *testing.T, cfg *antennaclaim.Config) *claimRig {
 	t.Helper()
 	r := newClaimRig(t, cfg)
+	r.runner.photos.guards = &photoGuards{blacklisted: func(string) bool { return false }}
+	r.verifiedOwner()
+	return r
+}
+
+// verifiedOwner puts details in force and adds a verified owner (ownerAID,
+// generation 1).
+func (r *claimRig) verifiedOwner() {
+	r.t.Helper()
 	r.approvedDetails(claimA, claimCode, nil)
 	r.ownerAccount(ownerAID, 1, "verified", "active")
-	return r
 }
 
 // ownerUploadPrimary is ownerUpload with "make primary when approved".
@@ -136,7 +146,7 @@ func TestPhoto1304M4_EachConditionAloneKeepsPending(t *testing.T) {
 		}, refuse: errPhotoOwner},
 		"4 node blacklisted": {setup: func(r *claimRig) {
 			pk := r.pk
-			r.runner.photos.blacklisted = func(k string) bool { return strings.EqualFold(k, pk) }
+			r.runner.photos.guards.blacklisted = func(k string) bool { return strings.EqualFold(k, pk) }
 		}},
 		"4 companion blacklisted": {setup: func(r *claimRig) {
 			companion := strings.Repeat("ce", 32)
@@ -144,12 +154,12 @@ func TestPhoto1304M4_EachConditionAloneKeepsPending(t *testing.T) {
 				VALUES (?, ?, ?, 1)`, strings.Repeat("5", 32), ownerAID, companion); err != nil {
 				r.t.Fatal(err)
 			}
-			r.runner.photos.blacklisted = func(k string) bool { return k == companion }
+			r.runner.photos.guards.blacklisted = func(k string) bool { return k == companion }
 		}},
 		"5 probation": {setup: func(r *claimRig) {
 			r.ownerAccount(otherAID, 1, "verified", "active") // made at 1, before this owner joined
 			r.store.db.Exec(`UPDATE account_node_links SET created_at = ? WHERE account_id = ?`, r.clock.Add(-time.Hour).UnixMilli(), ownerAID)
-			r.runner.photos.probation = 72 * time.Hour
+			r.runner.photos.guards.probation = 72 * time.Hour
 		}},
 		"5 open objection": {setup: func(r *claimRig) {
 			r.ownerAccount(otherAID, 1, "verified", "active")
@@ -316,6 +326,89 @@ func TestPhoto1304M4_CapsStillRefuse(t *testing.T) {
 	})
 }
 
+// The guards fail closed (review of #1376, F1): a runner whose blacklist
+// or guards were never wired auto-approves nothing, where it would
+// otherwise skip F16 and Q9.
+func TestPhoto1304M4_UnwiredGuardsFailClosed(t *testing.T) {
+	for name, guards := range map[string]*photoGuards{
+		"no guards":    nil,
+		"no blacklist": {probation: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := verifiedOwnerRig(t, autoOn(nil))
+			r.runner.photos.guards = guards
+			if res := r.ownerUpload(photo1, claimA, ownerAID, 1); res.Status != antennaclaim.PhotoPending {
+				t.Fatalf("result %+v, want pending", res)
+			}
+			r.wantPendingM4(name, photo1)
+		})
+	}
+	// newAntennaClaimRunner alone wires no guards: only the ingestor's
+	// constructor does.
+	if g := newAntennaClaimRunner(&Store{path: filepath.Join(t.TempDir(), "test.db")}, autoOn(nil)).photos.guards; g != nil {
+		t.Fatalf("newAntennaClaimRunner wired guards %+v", g)
+	}
+}
+
+// The runner main starts takes nodeBlacklist and accounts.probationHours
+// from the ingestor config (review of #1376, F1): each keeps a verified
+// owner's upload pending through that constructor, and with neither the
+// upload is auto-approved.
+func TestPhoto1304M4_IngestorConfigWiresGuards(t *testing.T) {
+	pub, _ := testKey(1)
+	pk := hex.EncodeToString(pub)
+	hours := 72
+	for name, tc := range map[string]struct {
+		cfg   func() *Config // a fresh Config: it holds a sync.Once
+		setup func(r *claimRig)
+		want  string
+	}{
+		"neither": {cfg: func() *Config { return &Config{} }, want: antennaclaim.PhotoApproved},
+		"nodeBlacklist": {cfg: func() *Config {
+			return &Config{NodeBlacklist: []string{" " + strings.ToUpper(pk) + " "}}
+		}, want: antennaclaim.PhotoPending},
+		"companion in nodeBlacklist": {cfg: func() *Config {
+			return &Config{NodeBlacklist: []string{strings.Repeat("ce", 32)}}
+		}, setup: func(r *claimRig) {
+			if _, err := r.store.db.Exec(`INSERT INTO account_identities (identity_id, account_id, pubkey, added_at)
+				VALUES (?, ?, ?, 1)`, strings.Repeat("5", 32), ownerAID, strings.Repeat("ce", 32)); err != nil {
+				r.t.Fatal(err)
+			}
+		}, want: antennaclaim.PhotoPending},
+		"accounts.probationHours": {cfg: func() *Config {
+			return &Config{Accounts: &account.Config{ProbationHours: &hours}}
+		}, setup: func(r *claimRig) {
+			r.ownerAccount(otherAID, 1, "verified", "active") // made at 1, before this owner joined
+			r.store.db.Exec(`UPDATE account_node_links SET created_at = ? WHERE account_id = ?`, r.clock.Add(-time.Hour).UnixMilli(), ownerAID)
+		}, want: antennaclaim.PhotoPending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := tc.cfg()
+			cfg.AntennaClaims = autoOn(nil)
+			r := newClaimRig(t, cfg.AntennaClaims)
+			r.runner = newIngestorAntennaClaimRunner(r.store, cfg)
+			r.runner.now = func() time.Time { return r.clock }
+			r.store.antennaClaims = r.runner
+			if r.pk != pk {
+				t.Fatalf("rig key %s, want %s", r.pk, pk)
+			}
+			r.verifiedOwner()
+			if tc.setup != nil {
+				tc.setup(r)
+			}
+			res := r.ownerUpload(photo1, claimA, ownerAID, 1)
+			if res.Status != tc.want {
+				t.Fatalf("result %+v, want %s", res, tc.want)
+			}
+			if tc.want == antennaclaim.PhotoPending {
+				r.wantPendingM4(name, photo1)
+			} else if p := r.rowM4(photo1); !p.auto {
+				t.Fatalf("row %+v, want auto-approved", p)
+			}
+		})
+	}
+}
+
 // With the switch off nothing changes: the same owner upload stores exactly
 // the row it stored before M4, and none of the auto-approve checks run
 // (the blacklist is never consulted).
@@ -328,7 +421,7 @@ func TestPhoto1304M4_SwitchOffUnchanged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := verifiedOwnerRig(t, cfg)
-			r.runner.photos.blacklisted = func(string) bool { t.Fatal("the blacklist was consulted with the switch off"); return true }
+			r.runner.photos.guards.blacklisted = func(string) bool { t.Fatal("the blacklist was consulted with the switch off"); return true }
 			if r.runner.photos.autoApprove {
 				t.Fatal("auto-approve resolved on")
 			}

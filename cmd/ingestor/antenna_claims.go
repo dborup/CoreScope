@@ -120,6 +120,16 @@ func newAntennaClaimRunner(store *Store, cfg *antennaclaim.Config) *antennaClaim
 	}
 }
 
+// newIngestorAntennaClaimRunner is the runner main starts: the
+// antennaClaims runner with the photo auto-approval guards taken from the
+// rest of the ingestor config (#1304 M4: nodeBlacklist for F16,
+// accounts.probationHours for Q9), as for the accounts runner.
+func newIngestorAntennaClaimRunner(store *Store, cfg *Config) *antennaClaimRunner {
+	r := newAntennaClaimRunner(store, cfg.AntennaClaims)
+	r.photos.guards = &photoGuards{blacklisted: cfg.IsNodeBlacklisted, probation: cfg.Accounts.Limits().Probation}
+	return r
+}
+
 func (r *antennaClaimRunner) pendingCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

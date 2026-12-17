@@ -52,12 +52,19 @@ type photoPolicy struct {
 	on     bool
 	limits antennaclaim.PhotoLimits
 	// #1304 M4: autoApprove is antennaClaims.photos.autoApproveVerified
-	// with photos on. probation is accounts.probationHours and
-	// blacklisted reports a key in nodeBlacklist (nil: none); main
-	// injects both, as for the accounts runner.
+	// with photos on. guards come from the rest of the ingestor config
+	// (newIngestorAntennaClaimRunner); while they are not wired nothing is
+	// auto-approved.
 	autoApprove bool
-	probation   time.Duration
-	blacklisted func(pubkey string) bool
+	guards      *photoGuards
+}
+
+// photoGuards are the auto-approval checks configured outside
+// antennaClaims (#1304 M4, F16 and Q9). They fail closed: a nil
+// *photoGuards or a nil blacklisted keeps every upload pending.
+type photoGuards struct {
+	blacklisted func(pubkey string) bool // nodeBlacklist
+	probation   time.Duration            // accounts.probationHours; 0 is off
 }
 
 // photoRefusal is a photo command refused for a reason the owner or the
@@ -326,9 +333,14 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 //     in the last antennaclaim.PhotoAutoApproveWindow (Q9), by the
 //     ingestor's own record, which keeps approvals whose photos are gone.
 //
-// Every query is indexed and reads a handful of rows.
+// Guards that are not wired (p.guards or its blacklist nil) fail closed:
+// false. Every query is indexed and reads a handful of rows.
 func autoApprovable(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, pubkey string, p photoPolicy, nowMs int64) (bool, error) {
-	blacklisted := func(k string) bool { return p.blacklisted != nil && p.blacklisted(k) }
+	g := p.guards
+	if g == nil || g.blacklisted == nil {
+		return false, nil
+	}
+	blacklisted := g.blacklisted
 	if blacklisted(pubkey) {
 		return false, nil
 	}
@@ -362,7 +374,7 @@ func autoApprovable(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, p
 	if err != nil {
 		return false, err
 	}
-	if review, err := mustReview(ctx, tx, link, p.probation, nowMs); err != nil || review {
+	if review, err := mustReview(ctx, tx, link, g.probation, nowMs); err != nil || review {
 		return false, err
 	}
 	var recent int
