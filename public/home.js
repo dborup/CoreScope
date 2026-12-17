@@ -6,6 +6,12 @@
   let miniMap = null;
   let searchAbort = null; // AbortController for document-level listeners
   let _themeRefreshHandler = null;
+  let _brandHandler = null;
+  // Logo URLs that failed to load (404, not an image). Home keeps the
+  // CoreScope SVG for them instead of retrying on every theme toggle or
+  // refresh; an entry is dropped once the branding no longer names it, so
+  // a changed config tries again. At most the two configured URLs.
+  const failedLogos = new Set();
   // #1248: the config-driven markup on screen, so a theme-refresh replaces
   // only what changed (refreshHome).
   let shownChecklist = '';
@@ -102,6 +108,11 @@
     }
     _themeRefreshHandler = function() { refreshHome(container); };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
+    // theme-changed comes straight from the customizer pipeline, which runs
+    // on every data-theme change: the hero logo switches with the toggle in
+    // the same frame (theme-refresh comes 300 ms later).
+    _brandHandler = function() { syncHeroBrand(container.querySelector('.home-hero')); };
+    window.addEventListener('theme-changed', _brandHandler);
   }
 
   function showChooser(container) {
@@ -155,6 +166,7 @@
       setText(hero.querySelector(':scope > h1'), heroTitle(homeCfg));
       setText(hero.querySelector(':scope > p'), heroSubtitle(homeCfg));
     }
+    syncHeroBrand(hero);
     const list = container.querySelector('.home-checklist');
     const listHtml = checklistSection(homeCfg);
     if (list && listHtml !== shownChecklist) {
@@ -176,6 +188,70 @@
     }
   }
   function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+
+  // Branding M2: a deployment's own logo (branding.logoUrl, logoUrlDark
+  // while dark; window.BrandLogo in customize-v2.js checks the URLs) takes
+  // the inline CoreScope SVG's place, with a small "Powered by CoreScope"
+  // line under it. The site-name <h1> then stays for screen readers only;
+  // "My Mesh" (with nodes) stays visible. Without a custom logo nothing
+  // changes. Built with createElement/setAttribute, never an HTML string.
+  function syncHeroBrand(hero) {
+    if (!hero) return;
+    const BL = window.BrandLogo;
+    const branding = window.SITE_CONFIG?.branding;
+    let brand = BL ? BL.hero(branding, BL.isDark()) : null;
+    if (failedLogos.size) {
+      for (const u of failedLogos) {
+        if (u !== branding?.logoUrl && u !== branding?.logoUrlDark) failedLogos.delete(u);
+      }
+      if (brand && failedLogos.has(brand.src)) brand = null;
+    }
+    hero.classList.toggle('home-hero--brand', !!brand);
+    // Until the server's branding is in, the logo box stays empty (its
+    // space kept) only when a custom logo is expected, so a branded
+    // deployment never flashes the CoreScope SVG and a default one shows
+    // it at its first paint.
+    hero.classList.toggle('home-hero--pending', !!BL && !BL.ready() && BL.expected());
+    const h1 = hero.querySelector(':scope > h1');
+    if (h1) h1.classList.toggle('sr-only', !!brand && !getMyNodes().length);
+    let img = hero.querySelector(':scope > img.home-hero-logo');
+    let credit = hero.querySelector(':scope > .home-hero-credit');
+    if (!brand) {
+      if (img) img.remove();
+      if (credit) credit.remove();
+      return;
+    }
+    if (!img) {
+      img = document.createElement('img');
+      img.className = 'home-hero-logo home-hero-logo-img';
+      // A logo that does not load (404, not an image) gives the hero back
+      // the CoreScope SVG and a visible heading, not a broken-image box,
+      // and is not tried again while the branding names it (failedLogos).
+      img.addEventListener('error', () => {
+        failedLogos.add(img.getAttribute('src'));
+        syncHeroBrand(hero);
+      });
+      hero.prepend(img);
+    }
+    if (img.getAttribute('src') !== brand.src) img.setAttribute('src', brand.src);
+    if (img.getAttribute('alt') !== brand.alt) img.setAttribute('alt', brand.alt);
+    if (!credit) {
+      credit = document.createElement('div');
+      credit.className = 'home-hero-credit';
+      img.after(credit);
+    }
+    const link = credit.querySelector('a');
+    if (brand.creditUrl && (!link || link.getAttribute('href') !== brand.creditUrl)) {
+      const a = document.createElement('a');
+      a.setAttribute('href', brand.creditUrl);
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener');
+      a.textContent = 'Powered by CoreScope';
+      credit.replaceChildren(a);
+    } else if (!brand.creditUrl && credit.textContent !== 'Powered by CoreScope') {
+      credit.textContent = 'Powered by CoreScope';
+    }
+  }
   function siteName() { return window.SITE_CONFIG?.branding?.siteName || 'CoreScope'; }
   function chooserTitle() { return 'Welcome to ' + siteName(); }
   function heroTitle(homeCfg) { return homeCfg?.heroTitle || siteName(); }
@@ -279,6 +355,7 @@
         </div>
       </section>
     `;
+    syncHeroBrand(container.querySelector('.home-hero'));
 
     document.getElementById('toggleLevel')?.addEventListener('click', (e) => {
       e.preventDefault();
@@ -394,6 +471,7 @@
     const observersDialog = document.getElementById('homeObserversDialog');
     if (observersDialog?.open) observersDialog.close();
     if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
+    if (_brandHandler) { window.removeEventListener('theme-changed', _brandHandler); _brandHandler = null; }
     if (_myNodesUnsub) { _myNodesUnsub(); _myNodesUnsub = null; }
     // #1303: drop the overview bound to this page's grid and any render
     // still waiting on its requests.
@@ -930,6 +1008,7 @@
     if (myNodes.length) {
       if (h1) h1.textContent = 'My Mesh';
       if (heroP) heroP.textContent = 'Your nodes at a glance. Add more by searching below.';
+      syncHeroBrand(document.querySelector('.home-hero'));
       // Hide onboarding prompt
       const onboard = document.querySelector('.onboarding-prompt');
       if (onboard) onboard.style.display = 'none';

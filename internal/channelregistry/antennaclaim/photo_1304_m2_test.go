@@ -21,7 +21,7 @@ func TestPhoto1304M2_CommandValidate(t *testing.T) {
 		"primary-on-approve on":   {RequestID: "bbbbbbbbbbbbbbbb", Op: OpPhotoPrimaryOnApprove, PubKey: pk, PhotoID: photo, PrimaryOnApprove: true, AccountID: aid, AccountGen: 1},
 		"primary-on-approve off":  {RequestID: "bbbbbbbbbbbbbbbb", Op: OpPhotoPrimaryOnApprove, PubKey: pk, PhotoID: photo, AccountID: aid, AccountGen: 1},
 		"remove":                  {RequestID: "bbbbbbbbbbbbbbbb", Op: OpPhotoRemove, PubKey: pk, PhotoID: photo, AccountID: aid, AccountGen: 1},
-		"approve all of one node": {RequestID: "bbbbbbbbbbbbbbbb", Op: OpPhotoApproveNode, PubKey: pk},
+		"approve all of one node": {RequestID: "bbbbbbbbbbbbbbbb", Op: OpPhotoApproveNode, PubKey: pk, PhotoIDs: []string{photo, other}},
 	}
 	for name, c := range ok {
 		if err := c.Validate(); err != nil {
@@ -39,6 +39,14 @@ func TestPhoto1304M2_CommandValidate(t *testing.T) {
 		c.PhotoIDs = tenIDs(MaxPhotoMaxApprovedPerNode)
 		if err := c.Validate(); err != nil {
 			t.Errorf("order of %d refused: %v", MaxPhotoMaxApprovedPerNode, err)
+		}
+	}
+	// #1304 M3 review F1: approve-all carries the shown pending photos, at
+	// most the pending bound.
+	if c := ok["approve all of one node"]; true {
+		c.PhotoIDs = tenIDs(MaxPhotoMaxPendingPerNode)
+		if err := c.Validate(); err != nil {
+			t.Errorf("approve all of %d refused: %v", MaxPhotoMaxPendingPerNode, err)
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -67,7 +75,10 @@ func TestPhoto1304M2_CommandValidate(t *testing.T) {
 		"approve all with an account":   {"approve all of one node", func(c *Command) { c.AccountID, c.AccountGen = aid, 1 }},
 		"approve all without node":      {"approve all of one node", func(c *Command) { c.PubKey = "" }},
 		"approve all with a photo":      {"approve all of one node", func(c *Command) { c.PhotoID = photo }},
-		"approve all with an order":     {"approve all of one node", func(c *Command) { c.PhotoIDs = []string{photo} }},
+		"approve all without ids":       {"approve all of one node", func(c *Command) { c.PhotoIDs = nil }},
+		"approve all with a duplicate":  {"approve all of one node", func(c *Command) { c.PhotoIDs = []string{photo, photo} }},
+		"approve all with a bad id":     {"approve all of one node", func(c *Command) { c.PhotoIDs = []string{"../../etc/passwd"} }},
+		"approve all over the bound":    {"approve all of one node", func(c *Command) { c.PhotoIDs = tenIDs(MaxPhotoMaxPendingPerNode + 1) }},
 		"approve all with primary flag": {"approve all of one node", func(c *Command) { c.PrimaryOnApprove = true }},
 	} {
 		c := ok[tc.base]

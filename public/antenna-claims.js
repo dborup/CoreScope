@@ -3,7 +3,8 @@
  *
  * Server contract (cmd/server/antenna_claims.go, #789 M2a and M3):
  *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, photosEnabled,
- *        pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
+ *        maxPendingPerNode, maxApprovedPerNode (#1304 M3), pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts,
+ *        adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
  *        installation, installationNote, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
@@ -347,8 +348,8 @@
       if (p.length) power.push(p.join(' + '));
     }
     if (full) {
-      if (isNum(d.batteryWh)) power.push(fmtOne(d.batteryWh) + ' Wh battery');
-      if (isNum(d.solarW)) power.push(fmtOne(d.solarW) + ' W solar panel');
+      if (isNum(d.batteryWh)) power.push(fmtAmount(d.batteryWh) + ' Wh battery');
+      if (isNum(d.solarW)) power.push(fmtAmount(d.solarW) + ' W solar panel');
     }
     if (power.length) out.push(['Power', power.join(SEP)]);
     var inst = labelOf(INSTALLATIONS, d.installation);
@@ -364,6 +365,14 @@
   function fmtOne(v) {
     var s = v.toFixed(1);
     return s === '-0.0' ? '0.0' : s;
+  }
+
+  // fmtAmount is an amount on the 0.1 grid (Wh, W, m) without a trailing
+  // ".0": "3300", "48.2" (rc4 QA F12). Number() also turns "-0.0" into 0.
+  // The one copy: the station card (station-card.js) and the Analytics
+  // Stations tab (analytics-stations.js) call it through AntennaClaims.
+  function fmtAmount(v) {
+    return String(Number(v.toFixed(1)));
   }
 
   // compassPoint is the eight-point compass name of a whole number of
@@ -908,10 +917,12 @@
 
   // One config read per page load; a failed read is retried next time.
   var configPromise = null;
+  var configAnswer = null; // its per-node photo caps (#1304 M3, photoCaps)
   function loadConfig() {
     if (!configPromise) {
       configPromise = request('GET', '/antenna-claims/config').then(function (c) {
         settings = clientSettings(c);
+        configAnswer = c;
         return configFlags(c);
       }, function () {
         configPromise = null;
@@ -1089,6 +1100,11 @@
             f.focus({ preventScroll: true });
             if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (_) {}
           }
+          // The page took the old section out before this move, which
+          // reset the sheet's scroll: put Edit's sheet back where the owner
+          // scrolled it (Save, the photo block), not at its top.
+          var ed = view.edit;
+          if (ed && ed.sheet && ed.sheet.open && ed.sheetTop) ed.sheet.scrollTop = ed.sheetTop;
         }
         return true;
       }
@@ -1252,23 +1268,30 @@
   // for everyone from the /station and /antenna answers: the owner's
   // values and height, the cover photo and who gave them. Hidden when there
   // is nothing to show. owner (#1306 M2, the viewer's account is linked to
-  // the node) = { actions() }: the card gets Edit and ⋯ in its header, and
-  // an owner gets the card with nothing given yet too.
+  // the node) = { actions(count), meter(count) }: the card gets Edit and ⋯
+  // in its header and the completeness meter under it (#1306 M3), and an
+  // owner gets the card with nothing given yet too. count is the ONE
+  // completeness count (StationCompleteness, as on My Mesh), read from the
+  // same two answers: no request of its own.
   function renderStation(block, n, r, a, entries, owner) {
-    var SC = sc(), OB = root.OwnerBadge, P = sp();
+    var SC = sc(), OB = root.OwnerBadge, P = sp(), C = root.StationCompleteness;
     block.textContent = '';
     var m = SC && OB ? SC.cardModel(r, a, entries, n, {
-      stationView: stationView, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
+      stationView: stationView, fmtAmount: fmtAmount, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
       dateText: root.Account ? root.Account.dateText : null
     }) : null;
     if (!m && owner && SC) m = SC.emptyModel();
     if (!m) { block.hidden = true; return; }
+    var count = owner && C ? C.compute(C.fromNodePage(r, a)) : null;
     SC.renderCard(block, m, {
       pubkey: n.public_key, node: n, badgeEl: OB ? OB.badgeEl : null,
       photoUrl: P ? P.photoUrl : null, renderPhotos: P ? P.renderPhotos : null,
-      actions: owner ? owner.actions() : null
+      actions: owner ? owner.actions(count) : null,
+      meter: owner ? owner.meter(count) : null
     });
     block.hidden = false;
+    // #1304 M3: #/nodes/{pk}?photo={id} opens that photo, when it is shown.
+    if (P && P.openPhotoLink) P.openPhotoLink(n.public_key, m.photos, location.hash);
   }
 
   var NO_POSITION = 'This node sends no position in its adverts, so nothing can be claimed for it.';
@@ -1378,7 +1401,9 @@
   // edit= and the section (replaceState), so a later re-render of the
   // page does not scroll back to it (review PR#1348 N1). No request of
   // its own beyond the edit: the card, the pre-fill and the photo state come
-  // from the /station, /antenna and change-log answers the section has.
+  // from the /station, /antenna and change-log answers the section has; a
+  // verified owner's photo strip reads the node's photo list once per Edit
+  // (#1304 M3: pending photos are not in /station).
   var PHONE_MEDIA = '(max-width: 640px)';
   function onPhone() { return !!(root.matchMedia && root.matchMedia(PHONE_MEDIA).matches); }
 
@@ -1431,14 +1456,24 @@
       return ownerPhotoState(link, rs[0], view, AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null);
     });
     var owner = {
-      actions: function () {
-        // M2 has no completeness count yet (the M3 meter): Edit is filled.
-        var a = SC.ownerActions({ kind: SC.editButtonKind(null), detailsEnabled: !!view.detailsEnabled,
+      // Edit is filled while details are missing and quiet at 6 of 6
+      // (decision 3); filled while the count is not known.
+      actions: function (count) {
+        var a = SC.ownerActions({ kind: SC.editButtonKind(count), detailsEnabled: !!view.detailsEnabled,
           onEdit: function () { openEdit(station, n, view, ''); },
           onRemove: function (part) { askRemovePart(confirm, line, n, view, part); } });
         view.editButton = a.edit;
         view.moreButton = a.more;
         return a.el;
+      },
+      // #1306 M3: "Station details 4 of 6", the bar and a chip per missing
+      // item, gone at 6 of 6 (decision 4). A chip is the My Mesh chip's
+      // link (&edit=1&field=); a plain click opens Edit at that field here,
+      // with the deep link's focus (openEdit), without reloading the page.
+      meter: function (count) {
+        var C = root.StationCompleteness;
+        return C ? C.meterEl(document, count, n.public_key, { cls: 'sc-meter',
+          onChip: function (field) { openEdit(station, n, view, field); } }) : null;
       }
     };
     drawStation(owner).then(function () {
@@ -1455,7 +1490,8 @@
 
   // openEdit swaps the owner's card for the edit fields (a sheet on a
   // phone) and focuses field (StationCard.EDIT_FIELDS) or the first one.
-  // view.edit = { panel, sheet, station, form, photoHost, field } while open.
+  // view.edit = { panel, sheet, sheetTop, station, form, photoHost, field }
+  // while open.
   function openEdit(station, n, view, field) {
     var SC = sc();
     if (!view.alive || !station || !station.parentNode) return;
@@ -1469,7 +1505,7 @@
     panel.appendChild(head);
     var formHost = el('div', 'ac-edit-body');
     panel.appendChild(formHost);
-    var ed = { panel: panel, sheet: null, station: station, form: null, photoHost: null, field: field || '' };
+    var ed = { panel: panel, sheet: null, sheetTop: 0, station: station, form: null, photoHost: null, field: field || '' };
     view.edit = ed;
     ed.form = renderEditForm(formHost, n, view);
     if (view.detailsEnabled) {
@@ -1496,6 +1532,10 @@
       // A close that a theme-refresh's move reopens at once (adopt()) is
       // not a Cancel.
       dlg.addEventListener('close', function () { if (!dlg.open && view.edit === ed) closeEdit(view, { focus: true }); });
+      // Where the owner scrolled the sheet, for a re-render's move (adopt()):
+      // a node taken out of the page loses its scroll. Read while it is in
+      // the page only.
+      dlg.addEventListener('scroll', function () { if (dlg.isConnected && dlg.open) ed.sheetTop = dlg.scrollTop; }, { passive: true });
       station.parentNode.insertBefore(dlg, station.nextSibling);
       ed.sheet = dlg;
       dlg.showModal();
@@ -2429,6 +2469,23 @@
     return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
   }
 
+  // ownerStripShown (#1304 M3): the photo strip (station-photo-owner.js)
+  // is for the account's own verified link to the node, while photos are
+  // on: the owner routes answer 403 for a self-reported link (owner Q6),
+  // and a visitor has no link, so never asks them.
+  function ownerStripShown(link, cfg) {
+    return !!(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
+  }
+
+  // mountOwnerStrip puts a verified owner's photo strip at the top of host.
+  function mountOwnerStrip(host, n, view) {
+    var PO = root.MCPhotoOwner;
+    if (!PO || !ownerStripShown(view.link, view)) return;
+    var box = el('div', 'ac-owner-strip-host');
+    host.appendChild(box);
+    view.ownerStrip = PO.mount(box, { pubkey: n.public_key, request: request, createStatusPoller: createStatusPoller });
+  }
+
   // renderOwnerPhoto fills host with the owner's photo upload: "Upload
   // photo", which opens the uploader and its file picker in one tap, or the
   // button disabled with its reason, or, while the owner's edit waits for
@@ -2440,6 +2497,7 @@
     host.textContent = '';
     host.hidden = !state.show || !sp();
     if (host.hidden) return;
+    mountOwnerStrip(host, n, view);
     if (state.note) {
       // The same edit already has its upload under "Sent to the
       // administrator" (an owner without a verified link, just saved).
@@ -2469,7 +2527,12 @@
     }
     open.addEventListener('click', function () {
       if (view.ownerPhoto) return;
-      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
+      // #1304 M3: the strip knows what already waits for review, and reads
+      // the list again once the site has stored an upload.
+      var strip = view.ownerStrip;
+      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request,
+        createStatusPoller: createStatusPoller, caps: sp().photoCaps(configAnswer),
+        pendingNow: strip ? strip.pendingCount : null, onStored: strip ? strip.reload : null });
       open.hidden = true;
       // The picker opens from this tap: the file input itself, one
       // programmatic click deep as "Choose photo" does it (a click chained
@@ -2481,7 +2544,9 @@
   }
   function disposeOwnerPhoto(view) {
     if (view.ownerPhoto) view.ownerPhoto.destroy();
+    if (view.ownerStrip) view.ownerStrip.destroy();
     view.ownerPhoto = null;
+    view.ownerStrip = null;
   }
 
   // photoUploadOffered: the claim view offers a photo upload once the claim
@@ -2499,7 +2564,7 @@
   function mountPhotoUpload(host, requestId) {
     var P = sp();
     if (!P || !host || !ID_RE.test(requestId)) return null;
-    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller });
+    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller, caps: P.photoCaps(configAnswer) });
   }
 
   // trackUploader keeps an owner view's uploader so disposeUploaders can
@@ -2888,12 +2953,18 @@
       if (P && parent && !old) parent.insertBefore(P.renderChecklist(), list);
       if (!photos.length || !P) list.appendChild(el('li', 'ac-empty', 'No photos to review or shown.'));
       if (P) {
-        photos.forEach(function (p) {
-          list.appendChild(P.renderAdminRow(p, {
-            loadImage: function (id) { return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id), { admin: true, blob: true }); },
+        // #1304 M3: grouped by node (one Map pass), each image a thumbnail.
+        var maxApproved = P.photoCaps(configAnswer).maxApprovedPerNode;
+        P.groupByNode(photos).forEach(function (g) {
+          list.appendChild(P.renderAdminGroup(g, {
+            loadImage: function (id, size) {
+              return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id) + (size === 'thumb' ? '?size=thumb' : ''), { admin: true, blob: true });
+            },
             track: function (f) { if (admin) admin.disposers.push(f); else f(); },
             nodeHref: function (pk) { return PUBKEY_RE.test(pk) ? claimHash(pk, null) : ''; },
-            onDecide: decidePhoto
+            onDecide: decidePhoto,
+            onDecideNode: decideNodePhotos,
+            maxApproved: maxApproved
           }));
         });
       }
@@ -2918,6 +2989,29 @@
       var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
       if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(p.id, text + ' The list is refreshed.', 'error'); });
       else showDecision(p.id, text, 'error');
+    });
+  }
+
+  // decideNodePhotos approves the pending photos ids of group g's node that
+  // the list showed and the administrator ticked, in one command (#1304 M2,
+  // owner Q10; M3 review F1: never a photo that arrived after the list was
+  // drawn); its result goes into the row of the node's first waiting
+  // photo, or above the list once that row is gone.
+  function decideNodePhotos(g, groupEl, ids) {
+    var first = g.photos.filter(function (p) { return p.status === 'pending'; })[0];
+    var buttons = groupEl.querySelectorAll('button');
+    Array.prototype.forEach.call(buttons, function (b) { b.disabled = true; });
+    admin.deciding = { id: first && first.id, text: 'the checked photos of ' + (g.name || 'the node') + ' approved', claim: null };
+    showDecision(first && first.id, 'Approving the checked photos of the node…', 'info');
+    request('POST', '/admin/antenna-claims/nodes/' + encodeURIComponent(g.pubkey) + '/photos/approve', { admin: true, body: { photoIds: ids } }).then(function (res) {
+      if (!admin) return;
+      admin.poller.start(res.requestId);
+    }, function (err) {
+      Array.prototype.forEach.call(buttons, function (b) { b.disabled = false; });
+      if (err && (err.status === 401 || err.status === 403) && err.message !== 'station photos are disabled') { onAdminError(err); return; }
+      var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
+      if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(first && first.id, text + ' The list is refreshed.', 'error'); });
+      else showDecision(first && first.id, text, 'error');
     });
   }
 
@@ -3070,6 +3164,7 @@
     ownerHintFor: ownerHintFor,
     ownerPhotoPath: ownerPhotoPath,
     savedPhotoOffered: savedPhotoOffered,
+    ownerStripShown: ownerStripShown,
     mountPhotoUpload: mountPhotoUpload,
     trackUploader: trackUploader,
     disposeUploaders: disposeUploaders,
@@ -3089,6 +3184,7 @@
     decisionsFor: decisionsFor,
     decisionError: decisionError,
     mountOwnerSection: mountOwnerSection,
-    renderAdminRow: renderAdminRow
+    renderAdminRow: renderAdminRow,
+    fmtAmount: fmtAmount
   };
 })(typeof window !== 'undefined' ? window : this);

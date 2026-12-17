@@ -329,7 +329,7 @@ async function main() {
             ['hardware', 'Hardware', 'Heltec v3 · ESP32-S3 · SX1262'],
             ['antenna', 'Antenna', 'Omni · 6.0 dBi · 18.5 m above ground'],
             ['radio', 'Radio', '22.0 dBm at the antenna port · cable loss 1.5 dB · ≈ 26.5 dBm EIRP'],
-            ['power', 'Power', 'Solar + Battery · 33.3 Wh battery · 20.0 W solar panel'],
+            ['power', 'Power', 'Solar + Battery · 33.3 Wh battery · 20 W solar panel'],
             ['installation', 'Installation', 'Mast'],
             ['contact', 'Owner contact', CONTACT],
           ]);

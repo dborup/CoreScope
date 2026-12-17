@@ -635,7 +635,7 @@ func (r *antennaClaimRunner) apply(ctx context.Context, data []byte) antennaclai
 	case antennaclaim.OpPhotoRemove:
 		status, err = r.store.removePhoto(ctx, cmd, nowMs)
 	case antennaclaim.OpPhotoApproveNode:
-		status, err = r.store.approveNodePhotos(ctx, cmd.PubKey, r.photos, nowMs)
+		status, err = r.store.approveNodePhotos(ctx, cmd.PubKey, cmd.PhotoIDs, r.photos, nowMs)
 	}
 	if err != nil {
 		if cmd.Op == antennaclaim.OpClaim {

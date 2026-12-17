@@ -134,6 +134,8 @@ type Server struct {
 	packetCards *packetCards
 	// #1030 M2: the DAGI area share card; nil unless share.areas.enabled.
 	areaCards *areaCards
+	// #1038 M4: the network-growth share card; nil unless share.growth.enabled.
+	growthCards *growthCards
 	// masts is the #724 antenna sites proxy; nil while map.masts is off
 	// (the endpoint then answers 404).
 	masts *mastsProxy
@@ -309,6 +311,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 	s.initNodeCards()
 	s.initPacketCards()
 	s.initAreaCards()
+	s.initGrowthCards()
 	s.heritage = newHeritageQueryFromConfig(cfg)
 	s.skraafoto = newSkraafotoProxyFromConfig(cfg)
 	return s
@@ -541,7 +544,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/neighbors", s.handleNodeNeighbors).Methods("GET")
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
-	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET") // #1030 M2
+	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2
+	r.HandleFunc("/api/analytics/growth/{month}/card.png", s.handleGrowthCard).Methods("GET") // #1038 M4
 	// Keep specific sub-routes (…/reach, …/rx-coverage) registered BEFORE the
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
@@ -1150,6 +1154,18 @@ func (s *Server) handleConfigTheme(w http.ResponseWriter, r *http.Request) {
 		"siteName": "CoreScope",
 		"tagline":  "Real-time MeshCore LoRa mesh network analyzer",
 	}, s.cfg.Branding, theme.Branding)
+	// logoUrlDark is served only as a non-blank string, trimmed; a number,
+	// an object or blanks would only reach the browser to be refused there.
+	// A string logoUrl is trimmed the same way (other values pass as before).
+	logos := brandingLogosFrom(func(k string) any { return branding[k] })
+	if _, isStr := branding["logoUrl"].(string); isStr {
+		branding["logoUrl"] = logos.LogoURL
+	}
+	if dark := logos.LogoURLDark; dark != "" {
+		branding["logoUrlDark"] = dark
+	} else {
+		delete(branding, "logoUrlDark")
+	}
 
 	themeColors := mergeMap(themeLightDefaults, s.cfg.Theme, theme.Theme)
 	themeDark := mergeMap(themeDarkDefaults, s.cfg.ThemeDark, theme.ThemeDark)
@@ -4793,6 +4809,13 @@ func normaliseTypeColorsLegacyKeys(m map[string]interface{}) map[string]interfac
 		delete(out, "REQUEST")
 	}
 	return out
+}
+
+// brandingLogosFrom reads the logo keys of a branding config through get
+// (the raw value of one key, nil when unset); a value that is not a string,
+// or only blanks, reads as unset.
+func brandingLogosFrom(get func(string) any) BrandingLogos {
+	return BrandingLogos{LogoURL: ogString(get("logoUrl")), LogoURLDark: ogString(get("logoUrlDark"))}
 }
 
 func mergeMap(base map[string]interface{}, overlays ...map[string]interface{}) map[string]interface{} {
