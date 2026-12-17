@@ -85,6 +85,10 @@ type growthCards struct {
 	limiter *ipRateLimiter
 	render  func(growthcard.GrowthCardInput, growthcard.Options) ([]byte, error)
 	now     func() time.Time
+
+	// timelapse is the timelapse GIF's state (#1038 M6,
+	// growth_timelapse.go), under the same switch.
+	timelapse *growthTimelapse
 }
 
 // growthCardKey is a card's identity: the scope, the month and what the
@@ -95,8 +99,8 @@ type growthCardKey struct {
 
 func (k growthCardKey) String() string { return k.Scope + "|" + k.Month + "|" + k.V }
 
-// initGrowthCards sets s.growthCards from the config: nil unless
-// share.growth.enabled. The limiter and the render slots are the other
+// initGrowthCards sets s.growthCards (and the timelapse GIF's state, #1038
+// M6) from the config: nil unless share.growth.enabled. The limiter and the render slots are the other
 // cards' (sharedCardBudget), the palette the area card's.
 func (s *Server) initGrowthCards() {
 	s.growthCards = nil
@@ -112,6 +116,7 @@ func (s *Server) initGrowthCards() {
 	}
 	c.limiter, c.admit = s.sharedCardBudget(set)
 	c.pal, c.palFP = s.areaCardPalette(set.card, "growth card")
+	c.timelapse = s.newGrowthTimelapse(set.card)
 	s.growthCards = c
 }
 

@@ -218,61 +218,11 @@ type nodeTimelineRow struct {
 
 // buildNodeTimeline reads both tables and builds the response.
 func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error) {
-	if s.db == nil || s.db.conn == nil {
-		return nil, fmt.Errorf("node timeline: no database")
-	}
-	current, err := readNodeTimelineRows(s.db.conn, "nodes")
+	current, inactive, err := s.readNodeTimelineTables()
 	if err != nil {
 		return nil, err
 	}
-	var inactive map[string]nodeTimelineRow
-	var n int
-	if err := s.db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
-		return nil, fmt.Errorf("node timeline: %w", err)
-	}
-	if n > 0 {
-		if inactive, err = readNodeTimelineRows(s.db.conn, "inactive_nodes"); err != nil {
-			return nil, err
-		}
-	}
-	hidden := s.hiddenIdentities()
-	entries := make([]nodeTimelineEntry, 0, len(current)+len(inactive))
-	add := func(pk string, cur, old *nodeTimelineRow) {
-		if e, ok := mergeNodeTimeline(pk, cur, old); ok && !hidden.hidesIdentity(pk, e.Name) {
-			entries = append(entries, e)
-		}
-	}
-	for pk := range current {
-		cur := current[pk]
-		var old *nodeTimelineRow
-		if o, ok := inactive[pk]; ok {
-			old = &o
-		}
-		add(pk, &cur, old)
-	}
-	for pk := range inactive {
-		if _, ok := current[pk]; ok {
-			continue
-		}
-		old := inactive[pk]
-		add(pk, nil, &old)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := &entries[i], &entries[j]
-		if a.First != b.First {
-			return a.First < b.First
-		}
-		return a.Key < b.Key
-	})
-
-	// Foreign by position; the ingest flag only without DAGI.
-	if idx := s.dagiIndex(); idx != nil {
-		start := time.Now()
-		timelineForeign(idx, entries)
-		if nodeTimelineForeignHook != nil {
-			nodeTimelineForeignHook(time.Since(start))
-		}
-	}
+	entries := s.nodeTimelineEntries(current, inactive)
 
 	// Unique across both tables: the short-URL lookup falls back to
 	// inactive_nodes (inactiveKeyByPrefix), so an inactive-only node sends a
@@ -316,6 +266,73 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 		}
 	}
 	return resp, nil
+}
+
+// readNodeTimelineTables reads nodes and inactive_nodes (when the table
+// exists), each keyed by lower-case key.
+func (s *Server) readNodeTimelineTables() (current, inactive map[string]nodeTimelineRow, err error) {
+	if s.db == nil || s.db.conn == nil {
+		return nil, nil, fmt.Errorf("node timeline: no database")
+	}
+	if current, err = readNodeTimelineRows(s.db.conn, "nodes"); err != nil {
+		return nil, nil, err
+	}
+	var n int
+	if err := s.db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
+		return nil, nil, fmt.Errorf("node timeline: %w", err)
+	}
+	if n > 0 {
+		if inactive, err = readNodeTimelineRows(s.db.conn, "inactive_nodes"); err != nil {
+			return nil, nil, err
+		}
+	}
+	return current, inactive, nil
+}
+
+// nodeTimelineEntries is one entry per key of the two tables that has a
+// position and a date and is not a hidden identity, sorted by first heard,
+// then key, with its foreign flag decided (the file comment's rules). The
+// timelapse GIF (#1038 M6, growth_timelapse.go) draws the same entries.
+func (s *Server) nodeTimelineEntries(current, inactive map[string]nodeTimelineRow) []nodeTimelineEntry {
+	hidden := s.hiddenIdentities()
+	entries := make([]nodeTimelineEntry, 0, len(current)+len(inactive))
+	add := func(pk string, cur, old *nodeTimelineRow) {
+		if e, ok := mergeNodeTimeline(pk, cur, old); ok && !hidden.hidesIdentity(pk, e.Name) {
+			entries = append(entries, e)
+		}
+	}
+	for pk := range current {
+		cur := current[pk]
+		var old *nodeTimelineRow
+		if o, ok := inactive[pk]; ok {
+			old = &o
+		}
+		add(pk, &cur, old)
+	}
+	for pk := range inactive {
+		if _, ok := current[pk]; ok {
+			continue
+		}
+		old := inactive[pk]
+		add(pk, nil, &old)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := &entries[i], &entries[j]
+		if a.First != b.First {
+			return a.First < b.First
+		}
+		return a.Key < b.Key
+	})
+
+	// Foreign by position; the ingest flag only without DAGI.
+	if idx := s.dagiIndex(); idx != nil {
+		start := time.Now()
+		timelineForeign(idx, entries)
+		if nodeTimelineForeignHook != nil {
+			nodeTimelineForeignHook(time.Since(start))
+		}
+	}
+	return entries
 }
 
 // timelineForeign decides each entry's foreign flag by the shared rule

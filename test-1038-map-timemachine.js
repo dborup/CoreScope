@@ -982,6 +982,70 @@ test('on a phone the legend is closed behind a Legend button in the header, and 
   assert.strictEqual(w.panel().one('tm-legend-btn').hidden, true);
 });
 
+section('=== #1038 M6: Download timelapse ===');
+
+test('Download timelapse: a 44 px icon link in the header, the GIF of the step and foreign toggle', async () => {
+  const today = D('2026-12-15');
+  const asked = [];
+  const h = harness(synthetic(200, 3, today), {
+    timelapseURL: (st) => { asked.push(plain(st)); return '/gif?step=' + st.step + (st.foreign ? '&foreign=1' : ''); },
+  });
+  h.tm.open({ cursor: D('2026-12-31'), speed: 'month', play: false, foreign: false });
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  assert.strictEqual(a.tagName, 'A');
+  assert.strictEqual(a.parentNode, h.panel().one('tm-head'), 'in the header row: no extra height');
+  assert.strictEqual(a.hidden, false);
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=month');
+  assert.strictEqual(a.getAttribute('download'), '', 'downloads under the server\'s file name');
+  assert.strictEqual(a.getAttribute('aria-label'), 'Download timelapse');
+  assert.strictEqual(a.getAttribute('title'), 'Download timelapse (GIF)');
+  assert.strictEqual(a.getAttribute('data-testid'), 'tm-gif');
+  assert.strictEqual(htmlWrites, 0, 'no innerHTML');
+  // The step follows the speed (a day step has no GIF: week), the foreign
+  // toggle follows the checkbox.
+  const speed = (v) => h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === v).fire('click');
+  speed('week');
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  speed('day');
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  const box = h.panel().one('tm-foreign').children.find((c) => c.tagName === 'INPUT');
+  box.checked = true;
+  box.fire('change');
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=week&foreign=1');
+  speed('month');
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=month&foreign=1');
+  assert.ok(asked.every((st) => Object.keys(st).sort().join() === 'foreign,step'), JSON.stringify(asked));
+});
+
+test('Download timelapse: hidden while the server does not offer it, and without the option', async () => {
+  const today = D('2026-12-15');
+  let offered = false;
+  const h = harness(synthetic(50, 4, today), { timelapseURL: () => (offered ? '/gif?step=week' : '') });
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  assert.strictEqual(a.hidden, true);
+  assert.strictEqual(a.getAttribute('href'), null);
+  // The share config arrives later: the next change shows it.
+  offered = true;
+  h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'week').fire('click');
+  assert.strictEqual(a.hidden, false);
+  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  const w = harness(synthetic(50, 4, today));
+  w.tm.open(null);
+  await flush();
+  w.frame();
+  assert.strictEqual(w.panel().one('tm-gif').hidden, true);
+});
+
+test('map.js hands the time machine GrowthShare\'s timelapse link', () => {
+  const src = read('public/map.js');
+  assert.ok(/timelapseURL: function \(st\) \{[^}]*GrowthShare\.timelapseLink\('all', st\.step, st\.foreign\)/.test(src), 'map.js does not pass timelapseURL');
+});
+
 (async () => {
   for (const t of queue) {
     if (t.title) { console.log('\n' + t.title); continue; }

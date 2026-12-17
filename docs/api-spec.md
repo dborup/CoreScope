@@ -51,6 +51,7 @@
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
+- [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
@@ -3010,6 +3011,52 @@ SQLite:
 |--------|------|
 | `400`  | Unknown `scope`, region or kommune code (or DAGI off with a region/area scope), unknown `role`, malformed date, `from` after `to`, or a range over 731 days |
 | `500`  | The database could not be read |
+
+---
+
+## GET /api/analytics/growth/timelapse.gif
+
+The map time machine as an animated GIF, for posts and newsletters (#1038 M6).
+Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
+
+- **Frames:** 1080×1080, one per ISO week (`step=week`, the default) or
+  calendar month (`step=month`), from the step that holds the first
+  first-heard node to the step that holds today (UTC), at most the newest 104.
+  150 ms per frame, the last held for 3 s, looping forever.
+- **Each frame:** the outline of Denmark (every DAGI region), or of the
+  scope's region or kommune, a dot per node active in the step in its role
+  colour, the nodes first heard in the step larger and brighter, a header with
+  the step ("Week 47 · Nov 2026" or "Nov 2026") and "N active · M new", and a
+  footer with the site name and "first heard by MeshView". *Active* is the time
+  machine's: first heard by the step's end and last heard in or after it (new
+  ones included).
+- **Nodes:** those of `GET /api/nodes/timeline` (`nodes` ∪ `inactive_nodes`):
+  hidden identities and nodes without a position are left out; foreign nodes
+  (`dagi.IsForeign`) only with `foreign=1`. A scope keeps the nodes the growth
+  series place in it.
+
+### Query parameters
+
+| Param | Values | Default |
+|-------|--------|---------|
+| `scope` | `all`, `region:<regionskode>`, `area:<kommunekode>` | the whole network |
+| `step` | `week`, `month` | `week` |
+| `foreign` | `1` | foreign nodes left out |
+
+Each is read only when given once. An unknown or crafted value falls back to
+the default, and unknown keys are ignored.
+
+### Response
+
+`200 image/gif`, at most 4 MB. `Content-Disposition: inline;
+filename="network-growth[-<kind>-<code>]-<step>[-foreign].gif"` (built from
+the parsed values). `Cache-Control: public, max-age=3600`. `X-CoreScope-Card`
+is `hit`, `miss` or `refused`.
+
+The server renders a GIF once per scope, step, foreign, UTC day and visibility
+(16 GIFs, LRU). A GIF not in the cache is charged to the share cards' per-client
+budget (`429` past it) and drawn in their render slots (`503` with
+`Retry-After` while they are full).
 
 ---
 

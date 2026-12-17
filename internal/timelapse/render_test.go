@@ -1,0 +1,422 @@
+package timelapse
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/gif"
+	"math"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/cardkit"
+)
+
+// decode reads a rendered GIF back with the standard library's decoder.
+func decode(t testing.TB, b []byte) *gif.GIF {
+	t.Helper()
+	g, err := gif.DecodeAll(bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("the GIF does not decode: %v", err)
+	}
+	return g
+}
+
+// compose is every frame as a viewer sees it: each drawn over the ones
+// before, its transparent pixels showing what is under them.
+func compose(t testing.TB, g *gif.GIF) []*image.Paletted {
+	t.Helper()
+	pal := g.Config.ColorModel.(color.Palette)
+	canvas := image.NewPaletted(image.Rect(0, 0, g.Config.Width, g.Config.Height), pal)
+	out := make([]*image.Paletted, len(g.Image))
+	for k, fr := range g.Image {
+		for y := fr.Rect.Min.Y; y < fr.Rect.Max.Y; y++ {
+			for x := fr.Rect.Min.X; x < fr.Rect.Max.X; x++ {
+				if i := fr.ColorIndexAt(x, y); k == 0 || i != transparent {
+					canvas.SetColorIndex(x, y, i)
+				}
+			}
+		}
+		out[k] = image.NewPaletted(canvas.Rect, pal)
+		copy(out[k].Pix, canvas.Pix)
+	}
+	return out
+}
+
+// fxLive is n nodes over the 20 weeks to 17 December 2026 on Denmark.
+func fxLive(t testing.TB, n int, s Step) Input {
+	today := day(t, "2026-12-17")
+	return Input{Scope: "Denmark", Step: s, Today: today, Land: fxDenmark(t), Nodes: fxNodes(n, today-140, today)}
+}
+
+// Frame count and timing: one frame per step, 150 ms each, the last held
+// for 3 s, looping forever, 1080 px square, at most 64 colours, each frame
+// left in place for the next.
+func TestGIFFramesAndTiming(t *testing.T) {
+	for _, c := range []struct {
+		step   Step
+		frames int
+	}{{Week, 7}, {Month, 2}} {
+		in := fxSchedule(t, c.step)
+		in.Land = fxDenmark(t)
+		b, err := Render(in, Options{Site: "meshview.dk"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := decode(t, b)
+		if len(g.Image) != c.frames {
+			t.Fatalf("step %d: %d frames, want %d", c.step, len(g.Image), c.frames)
+		}
+		for k, d := range g.Delay {
+			want := FrameDelay
+			if k == c.frames-1 {
+				want = HoldDelay
+			}
+			if d != want {
+				t.Errorf("step %d frame %d: delay %d, want %d", c.step, k, d, want)
+			}
+			if g.Disposal[k] != gif.DisposalNone {
+				t.Errorf("frame %d disposal %d, want DisposalNone", k, g.Disposal[k])
+			}
+		}
+		if FrameDelay != 15 || HoldDelay != 300 {
+			t.Errorf("delays %d/%d hundredths, want 150 ms and 3 s", FrameDelay, HoldDelay)
+		}
+		if g.LoopCount != 0 {
+			t.Errorf("LoopCount %d, want 0 (forever)", g.LoopCount)
+		}
+		if g.Config.Width != Size || g.Config.Height != Size || Size != 1080 {
+			t.Errorf("%dx%d, want 1080x1080", g.Config.Width, g.Config.Height)
+		}
+		if n := len(g.Config.ColorModel.(color.Palette)); n > 64 {
+			t.Errorf("%d colours, want at most 64", n)
+		}
+		if g.Image[0].Rect != image.Rect(0, 0, Size, Size) {
+			t.Errorf("frame 0 covers %v, want the whole frame", g.Image[0].Rect)
+		}
+	}
+}
+
+// Every frame the viewer sees is exactly the frame drawn from nothing: the
+// incremental redraw (only changed cells, only changed pixels written)
+// never leaves a stale pixel or misses one.
+func TestIncrementalFramesMatchAFullRedraw(t *testing.T) {
+	for _, s := range []Step{Week, Month} {
+		in := fxLive(t, 900, s)
+		opt := Options{Site: "meshview.dk"}
+		b, tr, err := render(in, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := compose(t, decode(t, b))
+		// scratch recomputes every state and pixel, so one reference
+		// renderer draws every frame from nothing.
+		ref, err := newRenderer(in, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k := range seen {
+			ref.scratch(k)
+			if !bytes.Equal(ref.idx.Pix, seen[k].Pix) {
+				n := 0
+				for i := range ref.idx.Pix {
+					if ref.idx.Pix[i] != seen[k].Pix[i] {
+						n++
+					}
+				}
+				t.Errorf("step %d frame %d: %d pixels differ from a full redraw", s, k, n)
+			}
+			if k > 0 && tr.frames[k].nodes >= len(in.Nodes) {
+				t.Errorf("step %d frame %d visited %d of %d nodes: not incremental", s, k, tr.frames[k].nodes, len(in.Nodes))
+			}
+		}
+	}
+}
+
+// The walk is O(n + frames): over a whole render each node is visited at
+// most three times (first heard in two steps, last heard in one).
+func TestFrameWalkVisitsEachNodeAFewTimes(t *testing.T) {
+	in := fxLive(t, 3000, Week)
+	_, tr, err := render(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, f := range tr.frames[1:] {
+		total += f.nodes
+	}
+	if total > 3*len(in.Nodes) {
+		t.Errorf("%d node visits after frame 0 for %d nodes, want at most 3n", total, len(in.Nodes))
+	}
+}
+
+func rgbAt(img *image.RGBA, x, y int) color.NRGBA {
+	c := img.RGBAAt(x, y)
+	return color.NRGBA{c.R, c.G, c.B, 255}
+}
+
+// A node first heard in the step is drawn larger (a ring in the text
+// colour around its role colour) and on top of an older dot at the same
+// place; an active one is a smaller, dimmer dot.
+func TestNewDotsAreLargerAndOnTop(t *testing.T) {
+	today := day(t, "2026-12-17")
+	pos := denmarkPos(0)
+	other := denmarkPos(5)
+	in := Input{Step: Week, Today: today, Land: fxDenmark(t), Nodes: []Node{
+		{Pos: pos, Role: "repeater", First: today - 60, Last: today},
+		{Pos: other, Role: "companion", First: today - 60, Last: today},
+		{Pos: pos, Role: "room", First: today - 1, Last: today},
+	}}
+	pal := DefaultPalette(true)
+	r, err := newRenderer(in, Options{Palette: &pal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.scratch(len(r.frames) - 1)
+	x, y := int(r.px[2]), int(r.py[2])
+	if got := rgbAt(r.cur, x, y); got != pal.Room {
+		t.Errorf("the new dot's centre is %v, want the room colour %v on top", got, pal.Room)
+	}
+	if got := rgbAt(r.cur, x+newRing-1, y); got != cardkit.Opaque(pal.Text) {
+		t.Errorf("the new dot's ring is %v, want the text colour", got)
+	}
+	ox, oy := int(r.px[1]), int(r.py[1])
+	if got, want := rgbAt(r.cur, ox, oy), over(pal.Companion, rgbAt(r.base, ox, oy), activeTint); got != want {
+		t.Errorf("the active dot is %v, want the dimmed companion colour %v", got, want)
+	}
+	if got := rgbAt(r.cur, ox+activeR+2, oy); got != rgbAt(r.base, ox+activeR+2, oy) {
+		t.Errorf("the active dot reaches %d px: it should be smaller than a new one", activeR+2)
+	}
+}
+
+// The header names the step and the counts of every frame, as Schedule
+// says; the fixed text names the scope, the site and "first heard".
+func TestHeaderAndFooterText(t *testing.T) {
+	in := fxLive(t, 300, Week)
+	_, tr, err := render(in, Options{Site: "meshview.dk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr, _ := Schedule(in)
+	if len(tr.frames) != len(fr) {
+		t.Fatalf("%d traced frames, %d scheduled", len(tr.frames), len(fr))
+	}
+	for k, f := range fr {
+		runs := tr.frames[k].runs
+		if len(runs) != 2 || runs[0].Text != Label(Week, f.Lo) || runs[1].Text != Counter(f) {
+			t.Errorf("frame %d header %+v, want %q / %q", k, runs, Label(Week, f.Lo), Counter(f))
+		}
+		for _, r := range runs {
+			if r.X < safeMargin || r.X+r.W > Size-safeMargin {
+				t.Errorf("frame %d: %q is outside the safe margin", k, r.Text)
+			}
+		}
+	}
+	got := map[string]string{}
+	for _, r := range tr.static {
+		got[r.Role] = r.Text
+	}
+	if got["layer"] != "Network growth · Denmark" || got["site"] != "meshview.dk" || got["note"] != FirstHeard {
+		t.Errorf("fixed text %v", got)
+	}
+}
+
+// landBox is the box of map pixels in the background colour (the land).
+func landBox(r *renderer) image.Rectangle {
+	bg := cardkit.Opaque(r.pal.Background)
+	var box image.Rectangle
+	for y := mapRect.Min.Y; y < mapRect.Max.Y; y++ {
+		for x := mapRect.Min.X; x < mapRect.Max.X; x++ {
+			if rgbAt(r.base, x, y) == bg {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box
+}
+
+// The map is fitted to the land it is given: Denmark's regions, or one
+// kommune filling the map; without land it is Denmark's box, sea only.
+func TestOutlineFitsTheScope(t *testing.T) {
+	inner := mapRect.Inset(mapPad)
+	lemvig, name := fxKommune(t, "0665")
+	for _, c := range []struct {
+		name string
+		land Input
+	}{
+		{"denmark", Input{Scope: "Denmark", Land: fxDenmark(t)}},
+		{"kommune", Input{Scope: name, Land: lemvig}},
+	} {
+		c.land.Today = day(t, "2026-12-17")
+		r, err := newRenderer(c.land, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		box := landBox(r)
+		if box.Empty() || !box.In(inner.Inset(-2)) {
+			t.Errorf("%s: land %v, want inside %v", c.name, box, inner)
+		}
+		if box.Dx() < inner.Dx()-8 && box.Dy() < inner.Dy()-8 {
+			t.Errorf("%s: land %v does not fill %v either way", c.name, box, inner)
+		}
+	}
+	r, err := newRenderer(Input{Today: day(t, "2026-12-17")}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box := landBox(r); !box.Empty() {
+		t.Errorf("no land given, yet land drawn at %v", box)
+	}
+}
+
+// A node whose position is off the map is counted but never drawn.
+func TestNodesOffTheMapAreCountedNotDrawn(t *testing.T) {
+	today := day(t, "2026-12-17")
+	lemvig, name := fxKommune(t, "0665")
+	in := Input{Scope: name, Step: Month, Today: today, Land: lemvig, Nodes: []Node{
+		{Pos: denmarkPos(0), Role: "repeater", First: today - 3, Last: today}, // Copenhagen
+	}}
+	r, err := newRenderer(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.shown[0] {
+		t.Error("a Copenhagen node is drawn on Lemvig's map")
+	}
+	r.scratch(0)
+	m := 4 * Size
+	if !bytes.Equal(r.cur.Pix[m*mapRect.Min.Y:m*mapRect.Max.Y], r.base.Pix[m*mapRect.Min.Y:m*mapRect.Max.Y]) {
+		t.Error("the map has a dot, want none")
+	}
+	if r.frames[0].Active != 1 || r.frames[0].New != 1 {
+		t.Errorf("counter %+v, want the node counted", r.frames[0])
+	}
+}
+
+func TestDeterministic(t *testing.T) {
+	in := fxLive(t, 500, Week)
+	a, err := Render(in, Options{Site: "meshview.dk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := Render(in, Options{Site: "meshview.dk"})
+	if !bytes.Equal(a, b) {
+		t.Error("two renders of one input differ")
+	}
+}
+
+// fxBudget is the plan's budget input: 3,000 nodes over 33 weeks.
+func fxBudget(t testing.TB) Input {
+	today := day(t, "2026-12-17")
+	return Input{Scope: "Denmark", Step: Week, Today: today, Land: fxDenmark(t), Nodes: fxNodes(3000, today-7*32, today)}
+}
+
+// The size bound: the budget input, and the longest GIF (MaxFrames weekly
+// frames of 3,000 nodes), stay under MaxBytes (4 MB).
+func TestGIFSizeBound(t *testing.T) {
+	if raceEnabled {
+		t.Skip("slow under -race; CI runs it in the step without -race")
+	}
+	long := fxBudget(t)
+	long.Nodes = fxNodes(3000, long.Today-7*(MaxFrames+20), long.Today)
+	for name, in := range map[string]Input{"33 weeks": fxBudget(t), "MaxFrames weeks": long} {
+		b, err := Render(in, Options{Site: "meshview.dk"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := decode(t, b)
+		t.Logf("%s: %d frames, %d bytes (%.2f MB)", name, len(g.Image), len(b), float64(len(b))/(1<<20))
+		if len(b) > MaxBytes {
+			t.Errorf("%s: %d bytes, more than MaxBytes %d", name, len(b), MaxBytes)
+		}
+	}
+}
+
+// The time budget (#1038 M6 plan): under 2 s for 33 weekly frames of
+// 3,000 nodes on a CI runner. Best of 3, without -race.
+const budgetLimit = 2 * time.Second
+
+func TestRenderWithinBudget(t *testing.T) {
+	if raceEnabled {
+		t.Skip("timing is meaningless under -race")
+	}
+	in := fxBudget(t)
+	if fr, _ := Schedule(in); len(fr) != 33 {
+		t.Fatalf("the budget input has %d frames, want 33", len(fr))
+	}
+	var times []time.Duration
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		if _, err := Render(in, Options{Site: "meshview.dk"}); err != nil {
+			t.Fatal(err)
+		}
+		times = append(times, time.Since(start))
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	if times[0] > budgetLimit {
+		t.Errorf("33 weekly frames of 3,000 nodes: %v per GIF, limit %v", times[0], budgetLimit)
+	} else {
+		t.Logf("33 weekly frames of 3,000 nodes: %v per GIF (best of 3; limit %v)", times[0], budgetLimit)
+	}
+}
+
+// BenchmarkRender is the perf proof: the budget input, and the longest GIF.
+//
+//	go test -run '^$' -bench Render -benchmem
+func BenchmarkRender(b *testing.B) {
+	long := fxBudget(b)
+	long.Nodes = fxNodes(3000, long.Today-7*(MaxFrames+20), long.Today)
+	for _, c := range []struct {
+		name string
+		in   Input
+	}{{"3000-nodes-33-weeks", fxBudget(b)}, {"3000-nodes-104-weeks", long}} {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var size int
+			for i := 0; i < b.N; i++ {
+				out, err := Render(c.in, Options{Site: "meshview.dk"})
+				if err != nil {
+					b.Fatal(err)
+				}
+				size = len(out)
+			}
+			b.ReportMetric(math.Round(float64(size)/1024), "KiB/gif")
+		})
+	}
+}
+
+// A stamped dot has cardkit Disc's pixels exactly, also over a coloured
+// background and clipped to a cell.
+func TestStampIsDisc(t *testing.T) {
+	c := color.NRGBA{0xD5, 0x5E, 0x00, activeTint}
+	for _, m := range []mask{activeMask, ringMask, coreMask} {
+		a := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		ca := cardkit.Canvas{Img: a}
+		ca.Clear(a.Rect, color.NRGBA{15, 15, 35, 255})
+		b := image.NewRGBA(a.Rect)
+		copy(b.Pix, a.Pix)
+		ca.Disc(30, 31, m.r, c)
+		stamp(&cardkit.Canvas{Img: b}, m, 30, 31, c)
+		if !bytes.Equal(a.Pix, b.Pix) {
+			t.Errorf("radius %d: the stamp differs from Disc", m.r)
+		}
+		clip := image.Rect(28, 20, 60, 32)
+		d := image.NewRGBA(a.Rect)
+		ca.Clear(a.Rect, color.NRGBA{15, 15, 35, 255})
+		copy(d.Pix, a.Pix)
+		stamp(&cardkit.Canvas{Img: d.SubImage(clip).(*image.RGBA)}, m, 30, 31, c)
+		ca.Disc(30, 31, m.r, c)
+		for y := 0; y < 64; y++ {
+			for x := 0; x < 64; x++ {
+				in := image.Pt(x, y).In(clip)
+				if want := a.RGBAAt(x, y); in && d.RGBAAt(x, y) != want {
+					t.Fatalf("radius %d: clipped stamp differs at %d,%d", m.r, x, y)
+				}
+				if !in && d.RGBAAt(x, y) != (color.RGBA{15, 15, 35, 255}) {
+					t.Fatalf("radius %d: clipped stamp drew outside the clip at %d,%d", m.r, x, y)
+				}
+			}
+		}
+	}
+}

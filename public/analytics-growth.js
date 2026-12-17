@@ -39,6 +39,10 @@
  * the --role-* tokens (style.css) through CSS classes, so a theme change
  * needs no redraw.
  *
+ * Download timelapse (#1038 M6), beside Share: a link to the timelapse GIF
+ * (window.GrowthShare.timelapseLink) of the charts' scope and the foreign
+ * toggle, by week; shown while the server offers it (share.growth).
+ *
  * Share (#1038 M4): a button under the monthly chart shares the month in
  * the readout (the newest by default) through window.GrowthShare
  * (node-share.js): /p?growth=<YYYY-MM>, which previews as a card of that
@@ -601,7 +605,7 @@
   // in the page. Answers after the user left the tab (current() false) or
   // after a newer request are dropped. deps (tests): doc, win, now, getHash,
   // setHash, urlState, raf, narrow, names ({ready, label}: the area names),
-  // shareURL, shareOrCopy, setTimeout, clearTimeout.
+  // shareURL, shareOrCopy, timelapseURL, setTimeout, clearTimeout.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var doc = deps.doc || root.document;
@@ -614,6 +618,9 @@
     var raf = deps.raf || function (fn) { return (root.requestAnimationFrame || setTimeout)(fn); };
     var shareURL = deps.shareURL || function (month, scope) {
       return root.GrowthShare ? root.GrowthShare.copyURL(month, scope) : '';
+    };
+    var timelapseURL = deps.timelapseURL || function (scope, step, foreign) {
+      return root.GrowthShare ? root.GrowthShare.timelapseLink(scope, step, foreign) : '';
     };
     var shareOrCopy = deps.shareOrCopy || function (link, title, done) {
       if (root.DagiFilter && root.DagiFilter.shareOrCopy) root.DagiFilter.shareOrCopy(link, title, done);
@@ -730,7 +737,14 @@
     ui.share.hidden = true;
     ui.share.setAttribute('aria-live', 'polite');
     ui.share.addEventListener('click', shareMonth);
-    sm.appendChild(ui.share);
+    var shareRow = h('div', 'growth-an-share-row');
+    shareRow.appendChild(ui.share);
+    // #1038 M6: the timelapse GIF of the charts' scope, a download link.
+    ui.timelapse = h('a', 'growth-an-btn growth-an-timelapse', 'Download timelapse');
+    ui.timelapse.setAttribute('download', '');
+    ui.timelapse.hidden = true;
+    shareRow.appendChild(ui.timelapse);
+    sm.appendChild(shareRow);
     wrap.appendChild(sm);
 
     // ── per area (#1038 M3) ──
@@ -841,6 +855,20 @@
       ui.scopeText.textContent = 'Scope: ' + scopeLabel(v.scope, names.label);
       ui.scopeRow.hidden = v.scope === 'all';
       syncAreaScope();
+      syncTimelapse();
+    }
+
+    // syncTimelapse: Download timelapse follows the charts' scope and the
+    // foreign toggle, by week (the tab has no step); hidden while the
+    // server does not offer the GIF (share.growth).
+    function syncTimelapse() {
+      var v = st.view;
+      var href = timelapseURL(v.scope, 'week', v.foreign);
+      ui.timelapse.hidden = !href;
+      if (href) ui.timelapse.setAttribute('href', href);
+      else ui.timelapse.removeAttribute('href');
+      ui.timelapse.title = 'A GIF of the network growing week by week, ' +
+        (v.scope === 'all' ? 'the whole network' : scopeLabel(v.scope, names.label));
     }
 
     // syncAreaScope: "Show the charts for X" only while the charts show
