@@ -75,6 +75,78 @@ func TestChannelHashGate1364(t *testing.T) {
 	}
 }
 
+func TestBuiltinPublicChannelHashGateGolden1364(t *testing.T) {
+	keys := builtinChannelKeys()
+	const publicPSK = "8b3387e9c5cdea6ac9e5edbaa115cd72"
+	if got := keys["Public"]; got != publicPSK {
+		t.Fatalf("builtin Public PSK = %q, want firmware default %s", got, publicPSK)
+	}
+	key, err := hex.DecodeString(keys["Public"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash := sha256.Sum256(key); hash[0] != 0x11 {
+		t.Fatalf("builtin Public wire hash = %02x, want 11", hash[0])
+	}
+
+	// Frozen synthetic wire vectors, not captured user traffic. Source of the
+	// format and Public PSK: MeshCore firmware 0ec908371c9e3e6c9244edff323990cfcf794a88,
+	// examples/companion_radio/MyMesh.cpp (PUBLIC_GROUP_PSK), BaseChatMesh.cpp
+	// (addChannel/sendGroupMessage/sendGroupData), Mesh.cpp (createGroupDatagram)
+	// and Utils.cpp (encryptThenMAC). Generated independently with Node/OpenSSL:
+	// AES-128-ECB, zero-pad to 16 bytes, then HMAC-SHA256(ciphertext) keyed by
+	// PSK || 16 zero bytes, truncated to 2 bytes. No decoder/test encryption
+	// helper runs here. TXT plaintext: 00f1536500 || "PublicGolden: hello mesh";
+	// DATA plaintext: 341204deadbeef (type 0x1234, length 4, blob deadbeef).
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"GRP_TXT", "150011ec740086d5c3495d25db7f76495e0a3d5bee4a39e6043e3c99aea0ea65be798c7c22"},
+		{"GRP_DATA", "1900110fc097ea76ad2273141602d4b221821a78af"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame, err := hex.DecodeString(tc.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if frame[2] != 0x11 {
+				t.Fatal("golden envelope must carry Public hash 11")
+			}
+			decoded, err := DecodePacket(tc.raw, keys, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := decoded.Payload
+			if p.DecryptionStatus != "decrypted" || p.Channel != "Public" || p.ChannelHash != 0x11 || p.Error != "" {
+				t.Fatalf("valid builtin Public envelope: %+v", p)
+			}
+			if tc.name == "GRP_TXT" {
+				if p.Type != "CHAN" || p.Sender != "PublicGolden" || p.Text != "PublicGolden: hello mesh" || p.SenderTimestamp != 1700000000 {
+					t.Fatalf("golden Public text plaintext changed: %+v", p)
+				}
+			} else if p.Type != "GRP_DATA" || p.DataType == nil || *p.DataType != 0x1234 || p.DataLen == nil || *p.DataLen != 4 || p.DecryptedBlob != "deadbeef" {
+				t.Fatalf("golden Public data plaintext changed: %+v", p)
+			}
+
+			// Change only the envelope hash, retaining the golden MAC and
+			// ciphertext that decrypted above with the actual builtin key.
+			frame[2] ^= 1
+			wrong, err := DecodePacket(hex.EncodeToString(frame), keys, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p = wrong.Payload
+			if p.DecryptionStatus != "decryption_failed" || p.Channel != "" || p.Text != "" || p.Sender != "" || p.DecryptedBlob != "" {
+				t.Fatalf("wrong-hash builtin Public envelope accepted: %+v", p)
+			}
+			if p.ChannelHash != 0x10 || p.MAC != hex.EncodeToString(frame[3:5]) || p.EncryptedData != hex.EncodeToString(frame[5:]) {
+				t.Fatalf("wrong-hash envelope did not retain original MAC/ciphertext: %+v", p)
+			}
+		})
+	}
+}
+
 func TestChannelHashCollision1364(t *testing.T) {
 	const key = "2cc3d22840e086105ad73443da2cacb8"
 	k, _ := hex.DecodeString(key)
