@@ -871,8 +871,8 @@
         dates.get(date).events.push(event);
       });
       if (!dates.size) return;
-      var layer = h('div', 'growth-an-event-layer');
-      var entries = h('ul', 'growth-an-events');
+      var entries = h('div', 'growth-an-event-groups');
+      entries.setAttribute('role', 'group');
       entries.setAttribute('aria-label', 'Media milestones');
       function select(group) {
         groups.forEach(function (g) {
@@ -889,12 +889,15 @@
           var button = h('button', 'growth-an-event-button');
           button.type = 'button';
           button.style.left = (center / w * 100) + '%';
-          group = { center: center, rows: [], labels: [], button: button };
+          var articles = h('ul', 'growth-an-events');
+          group = { center: center, rows: [], labels: [], button: button, articles: articles };
           groups.push(group);
           ['click', 'focus', 'pointerenter'].forEach(function (type) {
             button.addEventListener(type, function () { select(group); });
           });
-          layer.appendChild(button);
+          // Keep the marker immediately before its links in native tab order.
+          entries.appendChild(button);
+          entries.appendChild(articles);
         }
         line.addEventListener('pointerenter', function () { select(group); });
         point.events.forEach(function (event) {
@@ -905,18 +908,18 @@
             if (url.protocol === 'https:' && !url.username && !url.password) {
               article = h('a', '', event.label);
               article.setAttribute('href', url.href);
+              article.addEventListener('focus', function () { select(group); });
               article.setAttribute('target', '_blank');
               article.setAttribute('rel', 'noopener noreferrer');
             }
           } catch (_) { /* an event can have no link */ }
           row.appendChild(article || h('span', '', event.label));
-          entries.appendChild(row);
+          group.articles.appendChild(row);
           group.rows.push(row);
           group.labels.push(fmtDay(event.date) + ' · ' + event.label);
         });
         group.button.setAttribute('aria-label', group.labels.join('; '));
       });
-      box.appendChild(layer);
       box.appendChild(entries);
     }
 

@@ -135,6 +135,53 @@ async function step(name, fn) {
     assert.deepStrictEqual(r.violations.map((v) => v.id + ': ' + v.nodes.map((n) => n.target.join(' ')).join(', ')), []);
   }
 
+  await step('Desktop keyboard visits every marker and article in both directions', async () => {
+    const { ctx, page } = await newCtx({ viewport: { width: 1280, height: 800 } });
+    try {
+      const first = key(yesterday - 70 * DAY), last = key(yesterday - 10 * DAY);
+      const events = [[first, 'A'], [first, 'B'], [last, 'C'], [last, 'D']].map(([date, label]) => ({
+        date, label, url: 'https://example.org/' + label,
+      }));
+      await page.route('**/api/config/client', async route => {
+        const cfg = await (await route.fetch()).json();
+        cfg.growth = { events };
+        await route.fulfill({ json: cfg });
+      });
+      await page.goto(BASE + '/#/analytics?tab=growth', {waitUntil:'domcontentloaded'});
+      await drawn(page);
+      const box = page.locator('.growth-an-chart').first();
+      const markers = box.locator('.growth-an-event-button');
+      await markers.first().waitFor();
+      assert.strictEqual(await markers.count(), 2);
+      const targets = [markers.first(), box.locator('a').nth(0), box.locator('a').nth(1),
+        markers.last(), box.locator('a').nth(2), box.locator('a').nth(3)];
+      async function expectFocus(target) {
+        assert.ok(await target.evaluate(node => node === document.activeElement), 'focus on ' + await target.evaluate(node => node.getAttribute('aria-label') || node.textContent));
+        assert.ok(await target.isVisible());
+        const rect = await target.boundingBox();
+        assert.ok(rect && rect.width > 1 && rect.height > 1, 'focus target visible at full size');
+      }
+      await markers.first().focus();
+      for (const target of targets.slice(1)) {
+        await page.keyboard.press('Tab');
+        await expectFocus(target);
+      }
+      await page.keyboard.press('Tab'); // leave the chart; re-enter in reverse
+      for (const target of targets.slice().reverse()) {
+        await page.keyboard.press('Shift+Tab');
+        await expectFocus(target);
+      }
+      await page.keyboard.press('Tab');
+      await ctx.route('https://example.org/**', route => route.fulfill({body:'Article fixture'}));
+      const popup = page.waitForEvent('popup');
+      await page.keyboard.press('Enter');
+      const opened = await popup;
+      await opened.waitForURL(events[0].url);
+      assert.strictEqual(opened.url(), events[0].url);
+      await opened.close();
+    } finally { await ctx.close(); }
+  });
+
   for (const touch of [false, true]) {
     await step('Media milestone markers, article links and calendar positions on ' + (touch ? 'phone' : 'desktop'), async () => {
       const viewport = touch ? { width: 375, height: 560 } : { width: 1280, height: 800 };
