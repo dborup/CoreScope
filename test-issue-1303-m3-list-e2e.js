@@ -15,6 +15,18 @@
  *      one summary request per load and no /health; markup-laden names as
  *      text; no sideways scroll; axe on the toggle and the table; Overview
  *      again by a click.
+ *      The row's attention marker names its reasons (owner decision
+ *      2026-12-16): its title and label on hover, and a click opens them in
+ *      place without expanding the row or changing the URL.
+ *   1b. 1024x768 (touch, the narrowest width with the List): a tap on a
+ *      marker opens its reasons in place, a second tap (or one on the
+ *      words) closes them, a tap on another marker moves them; no row
+ *      expands, the URL stays.
+ *   1c. 800x600 and 1024x768 (touch, PR #1349 review F1/F2): a tap outside
+ *      closes the reasons, which cover none of their own row's name; the
+ *      document's pointerdown listener exists only while they are open.
+ *      At 1024x768 (review N1): a row rebuilt or removed with its reasons
+ *      open leaves no document listener either.
  *   2. 375x560 (touch), light and dark: no toggle, and a cold
  *      #/home?view=list&sort=name shows the Overview; the keys stay in the
  *      URL; no sideways scroll.
@@ -154,6 +166,9 @@ async function newCtx(browser, o) {
     }
     if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), SIX)); }
     if (o.observersFail && p === '/api/observers') return r.fulfill({ status: 500, body: 'down' });
+    // A My nodes remove sends this (account.js sendMyNodes); no requestId,
+    // so no account re-read follows.
+    if (p === '/api/account/my-nodes' && req.method() === 'POST') { rec.writes = (rec.writes || 0) + 1; return json(r, {}); }
     if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
     else rec.other.push(p + new URL(req.url()).search);
     if (p === '/api/observers') return json(r, { observers: [] });
@@ -205,9 +220,9 @@ async function newPage(ctx) {
 async function openHome(page, hash) {
   await page.goto(BASE + '/' + (hash || '#/home'), { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#myMeshOverview:not([hidden]) .mm-strip', { timeout: 15000 });
-  // The account's links have arrived when the owner badge shows (in the
-  // attention list or on a List row).
-  await page.waitForSelector('.mm-att-owner', { timeout: 15000 });
+  // The account's links have arrived when the owner badge shows (above
+  // the owned cards, or on a List row).
+  await page.waitForSelector('.mnc-owner, .mm-att-owner', { timeout: 15000 });
 }
 async function tap(page, loc, touch) {
   await loc.scrollIntoViewIfNeeded();
@@ -234,7 +249,9 @@ async function main() {
         await page.waitForFunction(() => location.hash.includes('view=list'));
         assert(await page.locator('#myMeshList').isVisible(), 'the List shows');
         assert(!(await page.locator('#myNodesGrid').isVisible()), 'the cards are hidden');
-        eq(await page.locator('#myMeshOverview .mm-attention').count(), 0, 'the attention list gives way to the rows\' markers');
+        // Owner decision 2026-12-16: the overview has no attention list in
+        // either view; the List's row markers are the only one.
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item').count(), 0, 'no attention list beside the List');
         assert(await page.locator('#myMeshOverview .mm-strip').isVisible(), 'the strip stays');
         eq(await page.$$eval('.mm-view-btn', (bs) => bs.map((b) => b.getAttribute('aria-pressed'))), ['false', 'true']);
         // Attention order (owner decision, PR #1336 finding 5): the owned
@@ -244,7 +261,24 @@ async function main() {
         eq(await rowKeys(page), [K(2), K(1), K(3), K(5), K(4), K(6)], 'attention order: owned first');
         eq(await page.locator('#myMeshList tr.mm-row .mm-att-owner').count(), 2, 'owned rows show the owner badge');
         eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'other');
-        eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-att`).getAttribute('title'), '1 item needs attention, worst high');
+        // Owner decision 2026-12-16: the marker names the reasons.
+        const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+        const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+        await marker(K(2)).hover();
+        eq(await marker(K(2)).getAttribute('title'), 'Clock skewed: clock off by hours or days', 'the hover tooltip names the reason');
+        eq(await marker(K(2)).getAttribute('aria-label'), '1 item needs attention, worst high: Clock skewed: clock off by hours or days');
+        eq(await marker(K(1)).getAttribute('title'), 'Position missing: no position in its adverts');
+        eq(await popOf(K(2)).isVisible(), false, 'the reasons start closed');
+        const hashBefore = await hashOf(page);
+        await tap(page, marker(K(2)), false);
+        await popOf(K(2)).waitFor({ state: 'visible', timeout: 3000 });
+        eq(await popOf(K(2)).innerText(), 'Clock skewed: clock off by hours or days');
+        eq(await marker(K(2)).getAttribute('aria-expanded'), 'true');
+        eq(await hashOf(page), hashBefore, 'a click on the marker leaves the URL');
+        eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'a click on the marker expands no row');
+        await page.keyboard.press('Escape');
+        await popOf(K(2)).waitFor({ state: 'hidden', timeout: 3000 });
+        eq(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('mm-row-att')), true, 'Escape keeps focus on the marker');
         // Sparklines from the summary.
         const row = (k) => page.locator(`tr.mm-row[data-key="${k}"]`);
         eq(await row(K(5)).locator('.mm-col-h24 rect').count(), 24, '24 hourly bars');
@@ -305,7 +339,7 @@ async function main() {
         await page.waitForFunction(() => !location.hash.includes('view='));
         assert(await page.locator('#myNodesGrid').isVisible(), 'the cards are back');
         eq(await page.locator('#myNodesGrid .my-node-card').count(), 6, 'every card, K5\'s included');
-        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the attention list is back');
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item, .mm-watched').count(), 0, 'the Overview has no attention list');
         // Requests: one summary per load (two loads), never a health call.
         eq(rec.summary, 2, 'summary requests (one per load)');
         eq(rec.health, 0, '/health requests');
@@ -316,6 +350,198 @@ async function main() {
       });
     }
 
+    await step('1024x768 (touch): a tap on a marker opens its reasons in place; no row expands, the URL stays', async () => {
+      const { ctx, rec } = await newCtx(browser, { theme: 'light', viewport: { width: 1024, height: 768 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+      await page.waitForFunction(() => location.hash.includes('view=list'));
+      await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+      const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+      const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+      const h = await hashOf(page);
+      // The marker is a real tap target: its centre is the marker itself.
+      const box = await marker(K(2)).boundingBox();
+      assert(box.width >= 32 && box.height >= 32, 'marker is ' + box.width + 'x' + box.height);
+      await tap(page, marker(K(2)), true);
+      await popOf(K(2)).waitFor({ state: 'visible', timeout: 3000 });
+      eq(await popOf(K(2)).innerText(), 'Clock skewed: clock off by hours or days');
+      // The open reasons are on top: nothing covers their centre.
+      eq(await popOf(K(2)).evaluate((p) => { const r = p.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at && p.contains(at); }), true, 'the reasons are not covered');
+      eq(await hashOf(page), h, 'the tap leaves the URL');
+      eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'the tap expands no row');
+      eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-name`).getAttribute('aria-expanded'), 'false');
+      // A tap on another marker moves the reasons there.
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'visible', timeout: 3000 });
+      eq(await popOf(K(2)).isVisible(), false, 'one marker open at a time');
+      eq(await popOf(K(1)).innerText(), 'Position missing: no position in its adverts');
+      // A tap on the open reasons closes them and expands no row.
+      await tap(page, popOf(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'a tap on the reasons expands no row');
+      eq(await marker(K(1)).getAttribute('aria-expanded'), 'false');
+      // A second tap on the marker closes them too.
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'visible', timeout: 3000 });
+      await tap(page, marker(K(1)), true);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await hashOf(page), h, 'still the same URL');
+      assert(await sideways(page) <= 0, 'no sideways scroll');
+      if (shots) {
+        await tap(page, marker(K(2)), true);
+        await page.screenshot({ path: shots + '/m3-marker-1024x768-touch.png', fullPage: false });
+      }
+      eq(rec.health, 0, '/health requests');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    // PR #1349 review F1 + F2. The List needs > 768 px, so the narrowest
+    // touch width with a marker is 800x600 (a phone shows no List: the
+    // 375x560 step below asserts that).
+    for (const vp of [{ width: 800, height: 600 }, { width: 1024, height: 768 }]) {
+      await step(vp.width + 'x' + vp.height + ' (touch): a tap outside closes the reasons; they cover not their own row\'s name; no document listener is left', async () => {
+        const { ctx } = await newCtx(browser, { theme: 'light', viewport: vp, touch: true });
+        const { page, errors } = await newPage(ctx);
+        await openHome(page);
+        await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+        await page.waitForFunction(() => location.hash.includes('view=list'));
+        await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+        const marker = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att`);
+        const popOf = (k) => page.locator(`tr.mm-row[data-key="${k}"] .mm-row-att-pop`);
+        // The document's own pointerdown listeners, counted through CDP.
+        const cdp = await ctx.newCDPSession(page);
+        const docListeners = async () => {
+          const { result } = await cdp.send('Runtime.evaluate', { expression: 'document' });
+          const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+          await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+          return listeners.filter((l) => l.type === 'pointerdown').length;
+        };
+        const base = await docListeners();
+        const open = async (k) => {
+          await tap(page, marker(k), true);
+          await popOf(k).waitFor({ state: 'visible', timeout: 3000 });
+        };
+        const closed = async (k, why) => {
+          await popOf(k).waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+          eq(await popOf(k).isVisible(), false, why);
+          eq(await marker(k).getAttribute('aria-expanded'), 'false', why + ' (aria-expanded)');
+          eq(await docListeners(), base, why + ': no document listener is left');
+        };
+        // F2: the reasons sit below their own row's name button, also when
+        // the name wraps (K1, the long markup-laden name).
+        for (const k of [K(1), K(2)]) {
+          await open(k);
+          const nb = await page.locator(`tr.mm-row[data-key="${k}"] .mm-row-name`).boundingBox();
+          const pb = await popOf(k).boundingBox();
+          const overlap = Math.max(0, Math.min(nb.x + nb.width, pb.x + pb.width) - Math.max(nb.x, pb.x)) *
+            Math.max(0, Math.min(nb.y + nb.height, pb.y + pb.height) - Math.max(nb.y, pb.y));
+          eq(overlap, 0, 'the reasons of ' + k.slice(0, 4) + ' cover none of its name button (name ' + Math.round(nb.height) + ' px tall, reasons from y=' + Math.round(pb.y) + ')');
+          // F1: a tap on the summary strip closes them.
+          await tap(page, page.locator('#myMeshOverview .mm-strip').first(), true);
+          await closed(k, 'a tap on the summary strip closes the reasons');
+        }
+        // F1: a tap in the page corner closes them.
+        await open(K(2));
+        await page.touchscreen.tap(5, 5);
+        await closed(K(2), 'a tap in the page corner closes the reasons');
+        // F1: a tap on another row's Role cell closes them and expands that row.
+        await open(K(2));
+        await tap(page, page.locator(`tr.mm-row[data-key="${K(5)}"] td.mm-col-role`), true);
+        await closed(K(2), 'a tap on another row closes the reasons');
+        await page.waitForSelector('#myMeshList tr.mm-row-detail', { timeout: 3000 });
+        eq(await page.locator(`tr.mm-row[data-key="${K(5)}"] .mm-row-name`).getAttribute('aria-expanded'), 'true', 'that row still expands');
+        // Escape, a second tap on the marker and a tap on the words still close them.
+        await open(K(2));
+        await page.keyboard.press('Escape');
+        await closed(K(2), 'Escape closes the reasons');
+        await open(K(2));
+        await tap(page, marker(K(2)), true);
+        await closed(K(2), 'a second tap on the marker closes the reasons');
+        await open(K(2));
+        await tap(page, popOf(K(2)), true);
+        await closed(K(2), 'a tap on the words closes the reasons');
+        // Open, then re-sort (rows move) and leave the page: nothing stays bound.
+        await open(K(2));
+        eq(await docListeners(), base + 1, 'one document listener while the reasons are open');
+        await tap(page, page.locator('#myMeshList button.mm-sort[data-sort="name"]'), true);
+        await page.waitForFunction(() => document.querySelector('#myMeshList th.mm-col-name.is-sorted'));
+        await page.touchscreen.tap(5, 5);
+        await closed(K(2), 'after a re-sort a tap outside still closes the reasons');
+        await open(K(2));
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForFunction(() => !document.querySelector('#myMeshList tr.mm-row'), null, { timeout: 5000 });
+        await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+        eq(await docListeners(), base, 'the first pointerdown after leaving Home unbinds the listener of a List that is gone');
+        assert(await sideways(page) <= 0, 'no sideways scroll');
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+
+    // PR #1349 review N1: a row rebuilt (my-mesh-list.js, "A rebuilt row's
+    // reasons start closed") or removed while it holds the open marker
+    // clears it through setOpenMarker(null), so the document listener goes
+    // with it. Both are real paths: a floor change from the customizer
+    // (another tab, Reset All) rebuilds the row; a remove from the node page
+    // in another tab drops it.
+    await step('1024x768 (touch): a row rebuilt or removed with its reasons open leaves no document listener', async () => {
+      const { ctx, rec } = await newCtx(browser, { theme: 'light', viewport: { width: 1024, height: 768 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+      await page.waitForFunction(() => location.hash.includes('view=list'));
+      await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+      const row = (k) => page.locator(`#myMeshList tr.mm-row[data-key="${k}"]`);
+      const marker = (k) => row(k).locator('.mm-row-att');
+      const popOf = (k) => row(k).locator('.mm-row-att-pop');
+      const cdp = await ctx.newCDPSession(page);
+      const docListeners = async () => {
+        const { result } = await cdp.send('Runtime.evaluate', { expression: 'document' });
+        const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+        await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+        return listeners.filter((l) => l.type === 'pointerdown').length;
+      };
+      const base = await docListeners();
+      const open = async (k) => {
+        await tap(page, marker(k), true);
+        await popOf(k).waitFor({ state: 'visible', timeout: 3000 });
+        eq(await docListeners(), base + 1, 'one document listener while the reasons of ' + k.slice(0, 4) + ' are open');
+      };
+      // Rebuilt: K2's only item is a critical clock; the "absurd" floor drops
+      // it, so K2's row is rebuilt without a marker (no request: the model is
+      // rebuilt from the last input, as the customizer's pipeline does).
+      await open(K(2));
+      const summaries = rec.summary;
+      await page.evaluate((k) => {
+        document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`).__old = 1;
+        window.SITE_CONFIG = window.SITE_CONFIG || {};
+        window.SITE_CONFIG.myMesh = Object.assign({}, window.SITE_CONFIG.myMesh, { skewFloor: 'absurd' });
+        window.dispatchEvent(new Event('theme-refresh'));
+      }, K(2));
+      await page.waitForFunction((k) => { const r = document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`); return r && !r.__old; }, K(2), { timeout: 3000 });
+      eq(await marker(K(2)).count(), 0, 'the rebuilt row has no marker under the absurd floor');
+      eq(await page.locator('#myMeshList .mm-row-att[aria-expanded="true"]').count(), 0, 'no reasons are open after the rebuild');
+      eq(await docListeners(), base, 'the rebuilt row took the document listener with it');
+      eq(rec.summary, summaries, 'the rebuild asks nothing');
+      // The List still opens and closes another marker cleanly.
+      await open(K(1));
+      await page.touchscreen.tap(5, 5);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await docListeners(), base, 'a tap outside after the rebuild leaves no listener');
+      // Removed: K1 leaves My nodes with its reasons open.
+      await open(K(1));
+      await page.evaluate((k) => MyNodes.remove(k), K(1));
+      await page.waitForFunction((k) => !document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`), K(1), { timeout: 5000 });
+      assert(await page.locator('#myMeshList tr.mm-row').count() > 0, 'the other rows stay');
+      eq(await docListeners(), base, 'the removed row took the document listener with it');
+      eq(await page.locator('#myMeshList .mm-row-att[aria-expanded="true"]').count(), 0, 'no reasons are open after the remove');
+      eq(rec.writes, 1, 'the remove is one account write');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
     for (const theme of ['light', 'dark']) {
       await step('375x560 ' + theme + ' (touch): no toggle; a cold view=list link shows the Overview and keeps its keys', async () => {
         const { ctx, rec } = await newCtx(browser, { theme, viewport: { width: 375, height: 560 }, touch: true });
@@ -324,13 +550,15 @@ async function main() {
         await page.waitForSelector('#myNodesGrid .my-node-card', { timeout: 15000 });
         eq(await page.locator('.mm-view-toggle').isVisible(), false, 'no toggle on a phone');
         eq(await page.locator('#myMeshList').isVisible(), false, 'no List');
-        assert(await page.locator('#myMeshOverview .mm-attention').isVisible(), 'the Overview\'s attention list');
+        eq(await page.locator('.mm-row-att:visible').count(), 0, 'no List marker on a phone (the List needs > 768 px)');
+        eq(await page.locator('#myMeshOverview .mm-attention, #myMeshOverview .mm-att-item, .mm-watched').count(), 0, 'the Overview has no attention list');
         const h = await hashOf(page);
         assert(/view=list/.test(h) && /sort=name/.test(h), 'the keys stay for a desktop: ' + h);
-        // A real tap still works on the Overview (the watched group).
-        await tap(page, page.locator('.mm-watched-summary'), true);
-        await page.waitForFunction(() => location.hash.includes('watched=1'));
-        assert(/view=list/.test(await hashOf(page)), 'view=list kept beside watched=1');
+        // A real tap still works on the Overview (a card's evidence).
+        const ev = page.locator('#myNodesGrid .my-node-card .mnc-evidence').first();
+        await tap(page, ev.locator('summary'), true);
+        await page.waitForFunction(() => document.querySelector('#myNodesGrid .my-node-card .mnc-evidence').open);
+        eq(await hashOf(page), h, 'the tap leaves the keys');
         assert(await sideways(page) <= 0, 'no sideways scroll');
         if (shots) await page.screenshot({ path: shots + '/m3-phone-375x560-' + theme + '.png', fullPage: false });
         eq(rec.summary, 1, 'one summary request');

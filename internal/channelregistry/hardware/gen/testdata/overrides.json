@@ -2,7 +2,9 @@
   "makers": {"acme": "Acme"},
   "devices": {
     "Heltec v3": {"key": "heltec-v3", "variant": "heltec_v3", "mcu": "esp32-s3", "radio": "SX1262", "aliases": ["Heltec V3"]},
-    "RAK WisBlock / WisMesh (RAK 4631)": {"key": "rak-4631", "variant": "rak4631", "mcu": "nrf52840", "radio": "SX1262"},
+    "RAK WisBlock / WisMesh (RAK 4631)": {"key": "rak-4631", "variant": "rak4631", "mcu": "nrf52840", "radio": "SX1262",
+      "kits": [{"id": "solar-kit", "name": "Solar kit (1 × 3200 mAh)", "cells": 1, "cellMah": 3200, "cellV": 3.6,
+        "cellVSource": "https://example.org/cell", "solarW": 2.5, "source": "https://example.org/kit"}]},
     "Acme Pager S3": {"key": "acme-pager-s3"}
   }
 }

@@ -76,7 +76,7 @@ func TestGen1017_FixtureToCatalogue(t *testing.T) {
 			RepeaterCapable: true, Aliases: []string{"Heltec V3"}},
 		// a room server counts as repeater capable.
 		{Key: "rak-4631", Name: "RAK WisBlock / WisMesh (RAK 4631)", Maker: "RAK Wireless", Group: "nrf", MCU: "nrf52840",
-			Radio: "SX1262", RepeaterCapable: true},
+			Radio: "SX1262", RepeaterCapable: true, Kits: []hardware.Kit{fixtureKit1302()}},
 		{Key: "other", Name: hardware.OtherName, Group: "other", RepeaterCapable: true},
 	}
 	if !reflect.DeepEqual(c.Entries, want) {

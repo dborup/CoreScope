@@ -80,6 +80,36 @@ type Entry struct {
 	// Retired: the flasher no longer lists the device. Its key stays valid.
 	Retired bool     `json:"retired,omitempty"`
 	Aliases []string `json:"aliases,omitempty"` // observer model strings, matched by Match
+	// Kits are what ships in the box with a variant of the device (#1302):
+	// only vendor-stated parts, each kit with its source. Most entries have
+	// none, and then no "kits" key.
+	Kits []Kit `json:"kits,omitempty"`
+}
+
+// Kit is one variant's in-box battery and solar panel (#1302), e.g. the
+// SenseCAP Solar Node P1-Pro, which is the P1 with four 18650 cells. A kit
+// is never a hardware key: the claim stores only the numbers.
+type Kit struct {
+	ID   string `json:"id"`   // slug, unique within the entry
+	Name string `json:"name"` // display name of the variant
+	// BatteryWh is derived by the generator from Battery (cells × mAh × V
+	// ÷ 1000, on the 0.1 grid); nil without a battery in the box.
+	BatteryWh *float64    `json:"batteryWh,omitempty"`
+	SolarW    *float64    `json:"solarW,omitempty"` // nil without a panel in the box
+	Battery   *KitBattery `json:"battery,omitempty"`
+	Source    string      `json:"source"` // https vendor page stating the parts
+}
+
+// KitBattery is how a kit's BatteryWh was derived, for the note the form
+// shows (#1302 M3).
+type KitBattery struct {
+	Cells   int     `json:"cells"`
+	CellMah int     `json:"cellMah"`
+	CellV   float64 `json:"cellV"`
+	// CellVAssumed: the vendor states the cells but not their voltage for
+	// this kit; CellVSource is where CellV comes from.
+	CellVAssumed bool   `json:"cellVAssumed,omitempty"`
+	CellVSource  string `json:"cellVSource"`
 }
 
 // Source credits where the catalogue comes from.
@@ -106,7 +136,7 @@ func ContentVersion(src Source, entries []Entry) string {
 		Entries []Entry `json:"entries"`
 	}{src, entries})
 	if err != nil {
-		panic(err) // plain structs of strings and bools
+		panic(err) // plain structs of strings, numbers and bools
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])

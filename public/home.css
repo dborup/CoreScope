@@ -42,6 +42,32 @@
      the rest of the UI on light AND dark themes. No baked background
      rect — the SVG is transparent and sits on .home-hero's surface. */
 }
+/* Branding M2: a deployment's own logo (an <img>, home.js syncHeroBrand)
+   takes the inline SVG's place in the same 4:1 box, scaled to fit, with a
+   muted "Powered by CoreScope" line under it. */
+.home-hero--brand > svg.home-hero-logo { display: none; }
+.home-hero--pending > svg.home-hero-logo { visibility: hidden; }
+.home-hero-logo-img {
+  aspect-ratio: 4 / 1;
+  object-fit: contain;
+  margin-bottom: 4px;
+}
+.home-hero-credit {
+  margin: 0 0 12px;
+  font-size: .72rem;
+  color: var(--text-muted);
+}
+.home-hero-credit a {
+  display: inline-block;
+  padding: 4px 8px;
+  color: inherit;
+  text-decoration: none;
+}
+@media (pointer: coarse) {
+  .home-hero-credit a { min-height: 44px; display: inline-flex; align-items: center; }
+}
+.home-hero-credit a:hover,
+.home-hero-credit a:focus-visible { color: var(--link-color); text-decoration: underline; }
 .home-hero > h1 {
   font: 700 1.5rem/1.2 var(--font);
   color: var(--text);
@@ -483,45 +509,18 @@
   font: 600 .9rem var(--font); color: var(--text); overflow-wrap: anywhere;
 }
 .mm-strip-heard { font-weight: 400; color: var(--text-muted); }
-.mm-attention-title { font: 700 1rem var(--font); color: var(--text); margin: 0 0 8px; }
-.mm-att-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
-.mm-att-link {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; box-sizing: border-box;
-  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--surface-1); color: var(--text); font: 400 .85rem var(--font);
-  text-align: left; text-decoration: none; cursor: pointer;
-}
-.mm-att-link:hover { border-color: var(--accent); }
-.mm-att-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mm-att-sev { flex-shrink: 0; display: inline-flex; }
+/* The List row's attention marker (my-mesh-list.js .mm-row-att). */
 .mm-att-sev-high { color: var(--status-red); }
 .mm-att-sev-medium { color: var(--status-yellow); }
 .mm-att-sev-low { color: var(--text-muted); }
-.mm-att-body { display: flex; flex-direction: column; min-width: 0; }
-.mm-att-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.mm-att-name { font-weight: 700; overflow-wrap: anywhere; }
 /* The account page's tier colours (account.css .acct-tier), which pass
-   contrast in both themes. */
+   contrast in both themes. .mm-att-owner is the List row's short badge. */
 .mm-att-owner, .mnc-owner {
   font-size: .65rem; text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
   background: var(--surface-1); color: var(--text); border: 1px solid var(--border);
 }
 .mm-att-owner[data-tier="verified"], .mnc-owner[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
 .mm-att-owner[data-tier="self_reported"], .mnc-owner[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
-.mm-att-title { color: var(--text-muted); font-size: .8rem; overflow-wrap: anywhere; }
-.mm-watched { margin-top: 4px; }
-.mm-watched-summary {
-  min-height: 44px; display: flex; align-items: center; cursor: pointer;
-  font: 600 .9rem var(--font); color: var(--link-color); width: fit-content; padding-right: 8px;
-}
-.mm-watched-summary { gap: 6px; }
-.mm-watched-caret { transition: transform .15s; }
-.mm-watched[open] .mm-watched-caret { transform: rotate(90deg); }
-.mm-watched-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mm-att-empty { margin: 0 0 8px; font-size: .8rem; color: var(--text-muted); }
-/* #1303 M2 review F4: a long group draws one page; this shows the rest. */
-.mm-att-more { min-height: 44px; margin: 0 0 8px; }
-.mm-att-more[hidden] { display: none; }
 @media (max-width: 640px) {
   .my-mesh-overview { padding: 0 12px; }
 }
@@ -598,8 +597,31 @@
 .mm-row:hover { background: var(--surface-1); }
 .mm-row.is-expanded { background: var(--surface-1); }
 .mm-row td { padding: 0 6px; height: 44px; vertical-align: middle; }
-.mm-row .mm-col-status { white-space: nowrap; }
-.mm-row-att { display: inline-flex; margin-left: 4px; vertical-align: middle; }
+.mm-row .mm-col-status { white-space: nowrap; position: relative; }
+/* The marker is a button: its title names the reasons on hover, and a
+   click or tap opens them just below it (.mm-row-att-pop, owner decision
+   2026-12-16), right of the status column and below the row's bottom edge,
+   so they cover neither their own row's name (also when it wraps, PR #1349
+   review F2) nor another row's marker. 32 px square with a mouse; 44 px on
+   a touch screen (rc4 QA F1: the List shows from 769 px, so a landscape
+   tablet taps it). Both fit the 44 px row, whose cells have no padding. */
+.mm-row-att {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  margin-left: 2px; padding: 0; vertical-align: middle; border: 0; border-radius: 6px;
+  background: none; cursor: pointer; font: inherit;
+}
+.mm-row-att:hover, .mm-row-att[aria-expanded="true"] { background: var(--surface-0); }
+.mm-row-att:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .mm-row-att { width: 44px; height: 44px; }
+}
+.mm-row-att-pop {
+  position: absolute; left: calc(100% - 4px); top: 100%; z-index: 5; width: max-content; max-width: 320px;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1);
+  color: var(--text); font: 400 .8rem var(--font); white-space: normal; overflow-wrap: anywhere;
+  box-shadow: 0 2px 8px var(--shadow); cursor: auto;
+}
+.mm-row-att-pop[hidden] { display: none; }
 .mm-row-name {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 44px; padding: 0;
   border: 0; background: none; cursor: pointer; text-align: left; color: var(--text); font: 600 .85rem var(--font);
@@ -608,6 +630,10 @@
 .mm-row .mm-col-role, .mm-row .mm-col-heard, .mm-row .mm-col-score { color: var(--text-muted); white-space: nowrap; }
 .mm-row .mm-col-score { text-align: right; }
 .mm-list th.mm-col-score { text-align: right; }
+/* #1303 M6: the trend windows the viewer turned off (MyMeshSettings). */
+.mm-list.mm-hide-h24 .mm-col-h24,
+.mm-list.mm-hide-d7 .mm-col-d7,
+.mm-list.mm-hide-snr .mm-col-snr { display: none; }
 .mm-spark { display: block; width: 96px; height: 24px; }
 .mm-spark rect { fill: var(--accent); }
 .mm-spark rect.is-zero { fill: var(--border); }
@@ -819,14 +845,6 @@
      squeeze the status rows below their own text width. */
   .mnc-observer-panel { grid-template-columns: 1fr; }
   .mnc-observer-metric { text-align: left; margin-top: 4px; }
-  /* Review PR#1148 J4 — "Node page →" is a 44 px touch target on a phone.
-     Only the hit area grows (an invisible box around the button), never the
-     card: a taller button pushed the observer card over the #262 height cap. */
-  .mnc-actions .mnc-btn[data-action="node"] { position: relative; }
-  .mnc-actions .mnc-btn[data-action="node"]::before {
-    content: ""; position: absolute; left: 0; right: 0; top: 50%;
-    height: 44px; transform: translateY(-50%);
-  }
 }
 
 /* === Find your area (#1039 M1) ===
@@ -1005,9 +1023,30 @@
 .mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
 .mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
-   target; a desktop pointer keeps the compact 24 px line. */
+   target; a desktop pointer keeps the compact 24 px line. rc4 QA F4: the
+   card's other controls get a 44 px hit area too: the action buttons (Node
+   page, Full health, View packets, View all), the Status evidence and Advert
+   settings summaries (44 px tall) and the remove (x) button (44x44). Only
+   the hit area grows, an invisible box centred on the control, never the
+   card: a taller control pushes the cards over the #262 and #304 height caps
+   (as J4 found for "Node page"). No `display` here, so [hidden] still hides
+   a button (PR #1382 review F-1). */
 @media (max-width: 640px), (pointer: coarse) {
   .mnc-reach > summary { min-height: 44px; }
+  .mnc-btn,
+  .mnc-evidence > summary,
+  .rec-adverts > summary,
+  .mnc-remove { position: relative; }
+  .mnc-btn::before,
+  .mnc-evidence > summary::before,
+  .rec-adverts > summary::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%;
+    height: 44px; transform: translateY(-50%);
+  }
+  .mnc-remove::before {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 44px; height: 44px; transform: translate(-50%, -50%);
+  }
 }
 
 .my-mesh-map { max-width: 900px; margin: 0 auto 12px; padding: 0 20px; box-sizing: border-box; }

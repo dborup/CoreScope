@@ -159,6 +159,19 @@
 .ac-hardware-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px; font-size: 13px; }
 .ac-hardware-offer-text { min-width: 0; overflow-wrap: anywhere; }
 .ac-hardware-offer .ac-hardware-use { min-height: 44px; min-width: 44px; }
+/* #1302 M3 — the Kit row under the hardware select: radios with 44 px
+   rows (.ac-mode), a long kit name wraps; the note under a filled value. */
+.ac-kit { border: 0; padding: 0; margin: 6px 0; min-width: 0; }
+.ac-kit > .ac-label { padding: 0; }
+.ac-kit .ac-mode { min-width: 44px; overflow-wrap: anywhere; }
+.ac-kit-note { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+/* What the kit filled in, under its rows; scrolled into view clear of the
+   fixed bars after a choice (review N2 on PR #1353). */
+.ac-kit-summary {
+  margin: 4px 0 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere;
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
 
 .ac-status, .ac-name-check {
   font-size: 13px;

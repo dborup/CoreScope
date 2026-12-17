@@ -14,12 +14,12 @@ import (
 
 // Hub manages WebSocket clients and broadcasts.
 type Hub struct {
-	mu             sync.RWMutex
-	clients        map[*Client]bool
-	upgrader       websocket.Upgrader
-	allowedOrigins []string   // exact-match allowlist for /ws CheckOrigin (see SetAllowedOrigins)
-	limits         *wsLimiter // #1794: per-IP caps and deny list; nil allows everything
-	pingInterval   time.Duration // writePump tick: protocol ping + app heartbeat (#117)
+	mu              sync.RWMutex
+	clients         map[*Client]bool
+	upgrader        websocket.Upgrader
+	allowedOrigins  []string         // exact-match allowlist for /ws CheckOrigin (see SetAllowedOrigins)
+	limits          *wsLimiter       // #1794: per-IP caps and deny list; nil allows everything
+	pingInterval    time.Duration    // writePump tick: protocol ping + app heartbeat (#117)
 	history         *wsClientHistory // connection-count history for the Perf page
 	historyInterval time.Duration    // sampler interval; 0 until StartHistorySampler
 }
@@ -88,8 +88,8 @@ var wsHeartbeat = []byte(`{"type":"heartbeat"}`)
 
 // Client is a single WebSocket connection.
 type Client struct {
-	conn     *websocket.Conn
-	send     chan []byte
+	conn      *websocket.Conn
+	send      chan []byte
 	closeOnce sync.Once
 	// release returns this connection's slot to the per-IP concurrent cap
 	// (#1794) and the global ceiling (#369). Always non-nil so Unregister
@@ -344,19 +344,7 @@ func NewPoller(db *DB, hub *Hub, interval time.Duration) *Poller {
 }
 
 func (p *Poller) Start() {
-	lastID := p.db.GetMaxTransmissionID()
-	lastObsID := p.db.GetMaxObservationID()
-	// If the store already loaded data, use its max IDs as a floor.
-	// This prevents replaying the entire DB when the DB query fails
-	// (e.g., corrupted DB returns 0 from COALESCE).
-	if p.store != nil {
-		if storeMax := p.store.MaxTransmissionID(); storeMax > lastID {
-			lastID = storeMax
-		}
-		if storeMaxObs := p.store.MaxObservationID(); storeMaxObs > lastObsID {
-			lastObsID = storeMaxObs
-		}
-	}
+	lastID, lastObsID := p.initialCursors()
 	log.Printf("[poller] starting from transmission ID %d, obs ID %d, interval %v", lastID, lastObsID, p.interval)
 
 	ticker := time.NewTicker(p.interval)
@@ -434,20 +422,7 @@ func (p *Poller) pollStore(lastID, lastObsID int) (int, int) {
 		lastID = newMax
 	}
 	// Ingest new observations for existing transmissions (fixes #174)
-	nextObsID := lastObsID
-	if err := p.db.conn.QueryRow(`
-		SELECT COALESCE(MAX(id), ?) FROM (
-			SELECT id FROM observations
-			WHERE id > ?
-			ORDER BY id ASC
-			LIMIT 500
-		)`, lastObsID, lastObsID).Scan(&nextObsID); err != nil {
-		nextObsID = lastObsID
-	}
-	newObs := p.store.IngestNewObservations(lastObsID, 500)
-	if nextObsID > lastObsID {
-		lastObsID = nextObsID
-	}
+	newObs, lastObsID := p.store.IngestNewObservations(lastObsID, 500)
 	// #89: route bits that reached existing transmissions without a new
 	// observation id (an upserted observation row), from the change log.
 	p.store.RefreshRouteMaskChanges()

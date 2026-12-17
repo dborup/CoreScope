@@ -64,7 +64,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
 const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 const JPEG = require('./tests/jpeg-fixture');
 
 const ROOT = __dirname;
@@ -262,12 +262,17 @@ async function main() {
 
     // openNode opens the node page from a cold start: the account (and its
     // links) is read once per page load, and a hash change alone is no
-    // load (after a sign-in on #/home).
+    // load (after a sign-in on #/home). The ?section= link scrolls the page
+    // to the owner section by itself, smoothly, about when the card shows;
+    // a tap aimed before that scroll ended landed on the card above "Claim
+    // this node" (#1396, CI at 375x560: the form never opened). So no step
+    // taps until that arrival scroll has finished, as a reader would.
     async function openNode(p, rep) {
       await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
       await p.page.reload({ waitUntil: 'domcontentloaded' });
       await p.page.waitForSelector(SECTION + ':not([hidden])');
       await p.page.waitForSelector(CARD);
+      await waitForArrivalScroll(p.page);
     }
 
     // dayText: the confirmed day in the app's own date format
@@ -330,7 +335,7 @@ async function main() {
             ['hardware', 'Hardware', 'Heltec v3 · ESP32-S3 · SX1262'],
             ['antenna', 'Antenna', 'Omni · 6.0 dBi · 18.5 m above ground'],
             ['radio', 'Radio', '22.0 dBm at the antenna port · cable loss 1.5 dB · ≈ 26.5 dBm EIRP'],
-            ['power', 'Power', 'Solar + Battery · 33.3 Wh battery · 20.0 W solar panel'],
+            ['power', 'Power', 'Solar + Battery · 33.3 Wh battery · 20 W solar panel'],
             ['installation', 'Installation', 'Mast'],
             ['contact', 'Owner contact', CONTACT],
           ]);

@@ -533,13 +533,14 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     hold = new Promise((res) => { release = res; });
     await page.click('.ac-filter[data-filter="photos"]');
     await loaded();
-    const held = page.waitForRequest(r => r.url().endsWith(rows[1].id));
+    // #1304 M3: the row asks the thumbnail (?size=thumb): match the path.
+    const held = page.waitForRequest(r => pathOf(r.url()).endsWith(rows[1].id));
     await page.locator('.ac-photo-item[data-photo-id="' + rows[1].id + '"]').scrollIntoViewIfNeeded();
     await held;
     await page.click('.ac-toolbar button:has-text("Lock")');
     await page.waitForSelector('[data-testid="ac-admin-key"]');
     await gone('Lock');
-    const late = page.waitForResponse(r => r.url().endsWith(rows[1].id));
+    const late = page.waitForResponse(r => pathOf(r.url()).endsWith(rows[1].id));
     release();
     await late;
     await page.waitForTimeout(300);

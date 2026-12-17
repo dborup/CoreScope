@@ -9220,3 +9220,84 @@ path.map-link-leader { stroke: var(--accent); }
  * own colour, so it reads apart from a selected area's solid outline
  * (--geo-filter-color) when both are on the map. */
 path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }
+
+/* #1038 M2 growth */
+/* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
+   swatches use the --role-* tokens, so light and dark need no rule of their
+   own; foreign nodes are the same colour, dashed (lines) or faded (bars). */
+.growth-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.growth-an-intro, .growth-an-scope-notice, .growth-an-note, .growth-an-legend, .growth-an-history { color: var(--text-muted); font-size: 13px; margin: 0; }
+.growth-an-scope-notice { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px; }
+.growth-an-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; }
+.growth-an-scope[hidden] { display: none; }
+.growth-an-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.growth-an-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.growth-an-btn { min-height: 44px; min-width: 44px; justify-content: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; }
+.growth-an-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
+.growth-an-role-btn.active { background: var(--input-bg, var(--card-bg)); color: var(--text); border-color: var(--text); font-weight: 600; }
+.growth-an-role-btn:not(.active) { color: var(--text-muted); }
+.growth-an-role-btn:not(.active) .growth-an-swatch { opacity: 0.3; }
+.growth-an-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.growth-an-swatch--repeater { background: var(--role-repeater); }
+.growth-an-swatch--companion { background: var(--role-companion); }
+.growth-an-swatch--room { background: var(--role-room); }
+.growth-an-swatch--sensor { background: var(--role-sensor); }
+.growth-an-swatch--observer { background: var(--role-observer); }
+.growth-an-share { margin-top: 8px; }
+.growth-an-share[hidden] { display: none; }
+.growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.growth-an-status:empty { display: none; }
+.growth-an-error { color: var(--status-red); font-weight: 600; }
+.growth-an-section { min-width: 0; }
+.growth-an-h { margin: 0 0 4px; font-size: 15px; }
+.growth-an-sub { font-weight: 400; color: var(--text-muted); }
+.growth-an-chart { width: 100%; min-width: 0; overflow: hidden; }
+.growth-an-svg { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
+.growth-an-grid { stroke: var(--border); stroke-dasharray: 2 3; }
+.growth-an-tick { fill: var(--text-muted); font-size: 11px; }
+.growth-an-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.growth-an-line-foreign { stroke-dasharray: 5 4; stroke-width: 1.5; }
+.growth-an-line--repeater { stroke: var(--role-repeater); }
+.growth-an-line--companion { stroke: var(--role-companion); }
+.growth-an-line--room { stroke: var(--role-room); }
+.growth-an-line--sensor { stroke: var(--role-sensor); }
+.growth-an-line--observer { stroke: var(--role-observer); }
+.growth-an-bar--repeater { fill: var(--role-repeater); }
+.growth-an-bar--companion { fill: var(--role-companion); }
+.growth-an-bar--room { fill: var(--role-room); }
+.growth-an-bar--sensor { fill: var(--role-sensor); }
+.growth-an-bar-foreign { fill-opacity: 0.4; }
+.growth-an-cursor { stroke: var(--text-muted); stroke-width: 1; }
+.growth-an-band { fill: var(--text-muted); fill-opacity: 0.06; }
+.growth-an-readout { margin: 4px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.growth-an-note[hidden] { display: none; }
+.growth-an-notes { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--border); }
+/* /#1038 M2 growth */
+/* #1038 M3 growth areas */
+/* The per-area table: it scrolls sideways in its own box (a year of months
+   is wider than a phone), the area names stay put while it does, and the
+   picked area is the --selected-bg row. */
+.growth-an-area-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 8px; }
+.growth-an-area-label { font-size: 13px; font-weight: 600; }
+.growth-an-area-select { min-height: 44px; min-width: 12em; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 14px; }
+.growth-an-area-select[hidden], .growth-an-area-scope[hidden] { display: none; }
+.growth-an-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+.growth-an-table-wrap:empty { display: none; }
+.growth-an-table-wrap:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.growth-an-area-table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.growth-an-area-table th, .growth-an-area-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.growth-an-area-table thead th { color: var(--text-muted); font-weight: 600; text-align: right; }
+.growth-an-area-table th.growth-an-area-name { position: sticky; left: 0; z-index: 1; text-align: left; font-weight: 600;
+  background: var(--card-bg); max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
+.growth-an-area-table td { text-align: right; }
+.growth-an-area-zero { color: var(--text-muted); }
+.growth-an-area-table .growth-an-area-total { font-weight: 700; }
+.growth-an-area-row--sel, .growth-an-area-row--sel th.growth-an-area-name { background: var(--selected-bg); }
+/* #1379 review N3: how far a picked row is scrolled in clear of the top bar and the phone's bottom nav (read by revealArea in analytics-growth.js). */
+.growth-an-area-table th.growth-an-area-name { scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
+.growth-an-area-credit { font-size: 12px; color: var(--text-muted); }
+.growth-an-area-credit:empty { display: none; }
+/* /#1038 M3 growth areas */

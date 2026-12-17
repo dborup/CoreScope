@@ -34,11 +34,14 @@
   z-index: 1300;
   background: var(--nav-bg);
   border-right: 1px solid var(--border);
-  box-shadow: 4px 0 32px rgba(0, 0, 0, 0.45);
+  /* rc4 QA F9: the shadow only while open. Closed, the drawer sits at
+     translateX(-100%), but a 32 px blur still reached ~20 px into every page
+     at the left edge. On close it goes once the slide-out has finished. */
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   transform: translateX(-100%);
-  transition: transform 250ms ease;
+  transition: transform 250ms ease, box-shadow 0s linear 250ms;
   overflow: hidden;
   /* Prevent the off-screen drawer from creating a scrollable region */
   overscroll-behavior: contain;
@@ -46,6 +49,8 @@
 
 .nav-drawer.is-open {
   transform: translateX(0);
+  box-shadow: 4px 0 32px rgba(0, 0, 0, 0.45);
+  transition: transform 250ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {

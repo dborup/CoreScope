@@ -164,6 +164,111 @@ test('optionLabel: the picker reads "Other / not listed" for other, the label ot
   assert.strictEqual(HW.optionLabel(byKey('heltec-v3')), 'Heltec v3 · ESP32-S3 · SX1262');
 });
 
+// ── kits (#1302 M2) ───────────────────────────────────────────────────────
+// The real catalogue carries the in-box battery and panel of the SenseCAP
+// Solar Node P1 as kits (plan D2/D3 on #1300). M2 is data only: the helpers
+// treat the P1 exactly as before, and nothing reads the kits yet (M3).
+const P1 = 'seeed-sensecap-solar-p1';
+test('kits: the P1 serves p1 (5 W, no battery) and p1-pro (48.2 Wh, 5 W); no other entry has kits', () => {
+  const p1 = byKey(P1);
+  assert.ok(p1 && Array.isArray(p1.kits), 'the P1 has no kits');
+  eq(p1.kits.map((k) => k.id), ['p1', 'p1-pro']);
+  const [panel, pro] = p1.kits;
+  assert.strictEqual(panel.solarW, 5);
+  assert.ok(!('batteryWh' in panel) && !('battery' in panel), 'the p1 kit names a battery: ' + JSON.stringify(panel));
+  assert.strictEqual(pro.batteryWh, 48.2);
+  assert.strictEqual(pro.solarW, 5);
+  eq(pro.battery, { cells: 4, cellMah: 3350, cellV: 3.6, cellVAssumed: true,
+    cellVSource: 'https://wiki.seeedstudio.com/get_started_with_meshtastic_solar_node/' });
+  for (const k of p1.kits) assert.ok(/^https:\/\/[a-z0-9.-]+\//.test(k.source), k.id + ' source ' + k.source);
+  eq(ENTRIES.filter((e) => e.kits).map((e) => e.key), [P1]);
+  assert.ok(ENTRIES.filter((e) => e.key !== P1).every((e) => !('kits' in e)), 'an entry without kits serves a kits key');
+});
+
+test('kits: each batteryWh is cells × mAh × V ÷ 1000 on the 0.1 grid, within the form\'s 0.1–5000 Wh and 0.1–500 W', () => {
+  for (const e of ENTRIES) {
+    for (const k of e.kits || []) {
+      if (k.battery) {
+        const b = k.battery;
+        assert.strictEqual(k.batteryWh, Math.round(b.cells * b.cellMah * b.cellV / 100) / 10, e.key + '/' + k.id);
+        assert.ok(k.batteryWh >= 0.1 && k.batteryWh <= 5000, e.key + '/' + k.id + ' ' + k.batteryWh);
+      }
+      if (k.solarW != null) assert.ok(k.solarW >= 0.1 && k.solarW <= 500, e.key + '/' + k.id + ' ' + k.solarW);
+    }
+  }
+});
+
+test('kits: the P1 is labelled, offered, found and grouped exactly as without kits', () => {
+  const p1 = byKey(P1);
+  const bare = Object.assign({}, p1);
+  delete bare.kits;
+  assert.strictEqual(HW.label(p1), 'Seeed Studio SenseCAP Solar Node P1 · nRF52840 · SX1262');
+  assert.strictEqual(HW.label(p1), HW.label(bare));
+  assert.strictEqual(HW.optionLabel(p1), HW.optionLabel(bare));
+  assert.ok(keys(HW.pickable(ENTRIES)).includes(P1), 'the P1 is not offered');
+  eq(keys(HW.filter(ENTRIES, 'solar node p1')), [P1, 'other']);
+  const nrf = HW.groups(HW.pickable(ENTRIES)).find((g) => g.key === 'nrf');
+  assert.ok(keys(nrf.entries).includes(P1), 'the P1 left the nRF52 group');
+});
+
+// ── kits in the form (#1302 M3) ───────────────────────────────────────────
+// kits(), kitNote() and searchKit() on the real catalogue: the claim form's
+// Kit row, its note, and the search that lands on the P1 with the P1-Pro
+// kit (plan D4/D6 on #1300).
+test('kits(): the entry\'s kits, or [] for none, a bad value or no entry', () => {
+  eq(HW.kits(byKey(P1)).map((k) => k.id), ['p1', 'p1-pro']);
+  eq(HW.kits(byKey('heltec-v3')), []);
+  eq(HW.kits(null), []);
+  eq(HW.kits({ key: 'x', kits: 'p1' }), []);
+  eq(HW.kits({ key: 'x', kits: [null, { name: 'no id' }, { id: 'ok', name: 'Ok' }] }).map((k) => k.id), ['ok']);
+});
+
+test('kitNote(): what the kit filled in, from its battery and panel, per field', () => {
+  const [panel, pro] = byKey(P1).kits;
+  assert.strictEqual(HW.kitNote(pro), 'Filled in from the P1-Pro spec (4 × 3350 mAh at 3.6 V, 5 W panel). Change it if you modified the node.');
+  assert.strictEqual(HW.kitNote(pro, 'batteryWh'), 'Filled in from the P1-Pro spec (4 × 3350 mAh at 3.6 V). Change it if you modified the node.');
+  assert.strictEqual(HW.kitNote(pro, 'solarW'), 'Filled in from the P1-Pro spec (5 W panel). Change it if you modified the node.');
+  assert.strictEqual(HW.kitNote(panel), 'Filled in from the P1 spec (5 W panel). Change it if you modified the node.');
+  assert.strictEqual(HW.kitNote(panel, 'solarW'), HW.kitNote(panel));
+  assert.strictEqual(HW.kitNote(panel, 'batteryWh'), '');
+  assert.strictEqual(HW.kitNote(null), '');
+  assert.strictEqual(HW.kitNote({ id: 'x', name: 'X' }), '');
+  // A kit name without a bracket is used whole.
+  assert.strictEqual(HW.kitNote({ id: 'x', name: 'Solar Kit', solarW: 2.5 }), 'Filled in from the Solar Kit spec (2.5 W panel). Change it if you modified the node.');
+});
+
+test('kitSummary(): the values the kit filled in, for the fields named, as the inputs show them', () => {
+  const [panel, pro] = byKey(P1).kits;
+  assert.strictEqual(HW.kitSummary(pro, ['batteryWh', 'solarW']), 'Battery 48.2 Wh and solar panel 5.0 W filled in below from the P1-Pro spec.');
+  assert.strictEqual(HW.kitSummary(pro, ['solarW']), 'Solar panel 5.0 W filled in below from the P1-Pro spec.');
+  assert.strictEqual(HW.kitSummary(pro, ['batteryWh']), 'Battery 48.2 Wh filled in below from the P1-Pro spec.');
+  // The P1 has no battery: nothing for it.
+  assert.strictEqual(HW.kitSummary(panel, ['batteryWh']), '');
+  assert.strictEqual(HW.kitSummary(panel, ['batteryWh', 'solarW']), 'Solar panel 5.0 W filled in below from the P1 spec.');
+  assert.strictEqual(HW.kitSummary(pro, []), '');
+  assert.strictEqual(HW.kitSummary(pro), '');
+  assert.strictEqual(HW.kitSummary(null, ['solarW']), '');
+  assert.strictEqual(HW.kitSummary({ id: 'kit-x', solarW: 2.5 }, ['solarW']), 'Solar panel 2.5 W filled in below from the kit-x spec.');
+});
+
+test('filter: the kit names are searched, so "p1-pro" and "P1 Pro" find the P1 only', () => {
+  for (const q of ['p1-pro', 'P1-Pro', 'P1 Pro', 'p1 pro', 'sensecap p1-pro', '18650']) {
+    eq(keys(HW.filter(ENTRIES, q)), [P1, 'other'], q);
+  }
+});
+
+test('searchKit(): the kit a search names beyond the entry itself, or null', () => {
+  const p1 = byKey(P1);
+  for (const q of ['p1-pro', 'P1-Pro', 'P1 Pro', 'pro', 'sensecap 18650']) assert.strictEqual((HW.searchKit(p1, q) || {}).id, 'p1-pro', q);
+  assert.strictEqual((HW.searchKit(p1, 'panel only') || {}).id, 'p1');
+  // The entry's own words name no kit: both kits match, or none is needed.
+  for (const q of ['', '  ', 'Solar Node P1', 'p1', 'sensecap', 'nrf52']) assert.strictEqual(HW.searchKit(p1, q), null, q);
+  // A word the kit names do not have either: no kit.
+  assert.strictEqual(HW.searchKit(p1, 'p1-pro heltec'), null);
+  assert.strictEqual(HW.searchKit(byKey('heltec-v3'), 'p1-pro'), null);
+  assert.strictEqual(HW.searchKit(null, 'p1-pro'), null);
+});
+
 // ── load ──────────────────────────────────────────────────────────────────
 test('load: one GET /api/hardware per page, shared; a failure is retried next time and resolves null', async () => {
   const calls = [];

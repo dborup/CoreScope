@@ -10,9 +10,10 @@ package main
 // caps, moves the directory to PhotoDir/<photoId>/ and inserts the row; it
 // applies the administrator's decisions; and it deletes rows and files.
 //
-// A photo is never approved automatically: OpPhotoSubmit always inserts
-// 'pending', whatever autoApproveProven and autoApproveDetails say, and only
-// OpPhotoApprove moves it on.
+// A photo is not approved automatically: OpPhotoSubmit inserts 'pending',
+// whatever autoApproveProven and autoApproveDetails say, and OpPhotoApprove
+// moves it on. The one exception is antennaClaims.photos.autoApproveVerified
+// (#1304 M4, off by default): see autoApprovable.
 //
 // Several photos per node (#1304 M1): an upload adds a pending photo and
 // never replaces one, up to maxPendingPerNode per node. Approving places
@@ -42,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
@@ -49,6 +51,20 @@ import (
 type photoPolicy struct {
 	on     bool
 	limits antennaclaim.PhotoLimits
+	// #1304 M4: autoApprove is antennaClaims.photos.autoApproveVerified
+	// with photos on. guards come from the rest of the ingestor config
+	// (newIngestorAntennaClaimRunner); while they are not wired nothing is
+	// auto-approved.
+	autoApprove bool
+	guards      *photoGuards
+}
+
+// photoGuards are the auto-approval checks configured outside
+// antennaClaims (#1304 M4, F16 and Q9). They fail closed: a nil
+// *photoGuards or a nil blacklisted keeps every upload pending.
+type photoGuards struct {
+	blacklisted func(pubkey string) bool // nodeBlacklist
+	probation   time.Duration            // accounts.probationHours; 0 is off
 }
 
 // photoRefusal is a photo command refused for a reason the owner or the
@@ -74,6 +90,10 @@ var (
 	errPhotoStoreFull  = photoRefusal("photo storage is full")
 	errPhotoNotFound   = photoRefusal("photo not found")
 	errPhotoNotPending = photoRefusal("photo is not waiting for review")
+	// #1304 M2: the owner and administrator photo ops.
+	errPhotoOwnerManage = photoRefusal("only a verified owner of the node can change its photos")
+	errPhotoOrderSet    = photoRefusal("the order must name each approved photo of the node exactly once")
+	errNoPendingPhotos  = photoRefusal(antennaclaim.NoShownPhotoPendingRefusal)
 )
 
 // errPhotosPendingNode (#1304 Q4) refuses an upload at the per-node pending
@@ -272,6 +292,19 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		cmd.PhotoID, cmd.ClaimID, pubkey, f.FullSHA256, f.ThumbSHA256, size, f.Width, f.Height, created, cmd.PrimaryOnApprove); err != nil {
 		return "", err
 	}
+	status, dropped := antennaclaim.PhotoPending, []string(nil)
+	if p.autoApprove && cmd.AccountID != "" {
+		ok, err := autoApprovable(ctx, tx, cmd, pubkey, p, nowMs)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			if dropped, err = autoApprove(ctx, tx, cmd, pubkey, p.limits.MaxApprovedPerNode, nowMs); err != nil {
+				return "", err
+			}
+			status = antennaclaim.PhotoApproved
+		}
+	}
 	// Move, then commit: a crash in between leaves a directory without a
 	// row, which the sweep removes.
 	stored := s.photoStored(cmd.PhotoID)
@@ -283,7 +316,99 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		os.RemoveAll(stored)
 		return "", err
 	}
-	return antennaclaim.PhotoPending, nil
+	s.unlinkPhotos(dropped)
+	return status, nil
+}
+
+// autoApprovable decides, inside the upload's transaction, whether an
+// owner's upload of node pubkey is approved without an administrator
+// (#1304 M4). The caller has checked the switch and the account route;
+// PhotoOwnerUploadSQL has checked the active verified link at the session
+// generation and the servable claim. It is true only when, besides:
+//   - neither the node nor any companion of the account is in
+//     nodeBlacklist (F16; at most account.HardMaxIdentities rows);
+//   - the link is not on probation and has no open objection (Q9,
+//     mustReview, as for the owner's station edits);
+//   - fewer than maxApprovedPerNode photos of the node were auto-approved
+//     in the last antennaclaim.PhotoAutoApproveWindow (Q9), by the
+//     ingestor's own record, which keeps approvals whose photos are gone.
+//
+// Guards that are not wired (p.guards or its blacklist nil) fail closed:
+// false. Every query is indexed and reads a handful of rows.
+func autoApprovable(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, pubkey string, p photoPolicy, nowMs int64) (bool, error) {
+	g := p.guards
+	if g == nil || g.blacklisted == nil {
+		return false, nil
+	}
+	blacklisted := g.blacklisted
+	if blacklisted(pubkey) {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pubkey FROM account_identities WHERE account_id = ? LIMIT ?`, cmd.AccountID, account.HardMaxIdentities)
+	if err != nil {
+		return false, err
+	}
+	var companions []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return false, err
+		}
+		companions = append(companions, k)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, k := range companions {
+		if blacklisted(k) {
+			return false, nil
+		}
+	}
+	link, err := photoOwnerLink(ctx, tx, antennaclaim.Command{AccountID: cmd.AccountID, AccountGen: cmd.AccountGen, PubKey: pubkey})
+	if err == errPhotoOwnerManage {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if review, err := mustReview(ctx, tx, link, g.probation, nowMs); err != nil || review {
+		return false, err
+	}
+	var recent int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_claim_photo_auto_approvals WHERE pubkey = ? AND approved_at > ?`,
+		pubkey, nowMs-antennaclaim.PhotoAutoApproveWindow.Milliseconds()).Scan(&recent); err != nil {
+		return false, err
+	}
+	return recent < p.limits.MaxApprovedPerNode, nil
+}
+
+// autoApprove approves the just-inserted pending photo of cmd inside tx as
+// an administrator's approval would (placeApproved: last in the order, or
+// first with "make primary when approved", evicting at maxApproved), marks
+// it auto_approved and records the approval for the 24 h cap. It returns
+// the evicted ids, to be unlinked after the commit.
+func autoApprove(ctx context.Context, tx *sql.Tx, cmd antennaclaim.Command, pubkey string, maxApproved int, nowMs int64) ([]string, error) {
+	dropped, err := placeApproved(ctx, tx, cmd.PhotoID, pubkey, cmd.PrimaryOnApprove, maxApproved, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET auto_approved = 1 WHERE photo_id = ?`, cmd.PhotoID); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO node_claim_photo_auto_approvals (photo_id, pubkey, approved_at) VALUES (?, ?, ?)`,
+		cmd.PhotoID, pubkey, nowMs)
+	return dropped, err
+}
+
+// pruneAutoApprovals deletes the auto-approval records older than the
+// cap's window: they no longer count.
+func (s *Store) pruneAutoApprovals(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM node_claim_photo_auto_approvals WHERE approved_at <= ?`,
+		now.Add(-antennaclaim.PhotoAutoApproveWindow).UnixMilli())
+	return err
 }
 
 // approvePhoto applies OpPhotoApprove. Only a pending photo of a claim whose
@@ -319,18 +444,8 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	if !servable {
 		return "", errPhotoNotServed
 	}
-	dropped, err := evictForApproval(ctx, tx, pubkey, p.limits.MaxApprovedPerNode)
+	dropped, err := placeApproved(ctx, tx, id, pubkey, makePrimary, p.limits.MaxApprovedPerNode, nowMs)
 	if err != nil {
-		return "", err
-	}
-	// Placed after the eviction, so the new photo goes last (or first)
-	// among those that stay.
-	place := `COALESCE((SELECT MAX(position) + 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
-	if makePrimary {
-		place = `COALESCE((SELECT MIN(position) - 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET status = 'approved', reviewed_at = ?2, position = `+place+`
-		WHERE photo_id = ?3 AND status = 'pending'`, pubkey, nowMs, id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -340,10 +455,38 @@ func (s *Store) approvePhoto(ctx context.Context, id string, p photoPolicy, nowM
 	return antennaclaim.PhotoApproved, nil
 }
 
+// placeApproved approves the pending photo id of node pubkey inside tx:
+// it first evicts what one more approval would push over maxApproved
+// (evictForApproval), then places the photo last in the node's order, or
+// first when makePrimary. It returns the evicted ids, to be unlinked after
+// the commit. approvePhoto and approveNodePhotos (#1304 M2) share it, so
+// approving all of a node's photos places and evicts exactly as approving
+// them one by one in the same order.
+func placeApproved(ctx context.Context, tx *sql.Tx, id, pubkey string, makePrimary bool, maxApproved int, nowMs int64) ([]string, error) {
+	dropped, err := evictForApproval(ctx, tx, pubkey, maxApproved)
+	if err != nil {
+		return nil, err
+	}
+	// Placed after the eviction, so the new photo goes last (or first)
+	// among those that stay.
+	place := `COALESCE((SELECT MAX(position) + 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
+	if makePrimary {
+		place = `COALESCE((SELECT MIN(position) - 1 FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'), 0)`
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE node_claim_photos SET status = 'approved', reviewed_at = ?2, position = `+place+`
+		WHERE photo_id = ?3 AND status = 'pending'`, pubkey, nowMs, id); err != nil {
+		return nil, err
+	}
+	return dropped, nil
+}
+
 // evictForApproval deletes, inside tx, the approved photos of node pubkey
 // that one more approval would push over maxApproved: the oldest by
 // approval first, the node's primary (the first in
 // antennaclaim.PhotoOrderSQL) last, so it goes only when maxApproved is 1.
+// Photos approved together (one approve-all, #1304 M2) share an approval
+// time; among them the earliest upload goes first, as approving them one
+// by one in upload order would.
 // It returns the deleted ids, to be unlinked after the commit. A node
 // holds at most MaxPhotoMaxApprovedPerNode approved rows, so this reads a
 // handful of rows through the (pubkey, status) index.
@@ -361,7 +504,7 @@ func evictForApproval(ctx context.Context, tx *sql.Tx, pubkey string, maxApprove
 		WHERE pubkey = ?1 AND status = 'approved'
 		ORDER BY photo_id = (SELECT photo_id FROM node_claim_photos WHERE pubkey = ?1 AND status = 'approved'
 			ORDER BY `+antennaclaim.PhotoOrderSQL("")+` LIMIT 1),
-			reviewed_at, photo_id
+			reviewed_at, created_at, photo_id
 		LIMIT ?2)`, pubkey, excess)
 }
 

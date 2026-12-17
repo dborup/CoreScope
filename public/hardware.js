@@ -5,7 +5,12 @@
  * Server contract (cmd/server/hardware_route.go, #1017 M1):
  *   GET /api/hardware → {version, source: {name, url}, entries: [{key, name,
  *       maker, group: esp|nrf|other, mcu?, radio?, repeaterCapable,
- *       retired?, aliases?}]}   (ETag + Cache-Control: max-age=86400)
+ *       retired?, aliases?, kits?}]}   (ETag + Cache-Control: max-age=86400)
+ *   kits (#1302): [{id, name, batteryWh?, solarW?, battery?: {cells,
+ *       cellMah, cellV, cellVAssumed?, cellVSource}, source}], only on
+ *       entries with an in-box battery or panel. The claim form's Kit row
+ *       reads them through kits(), kitNote(), kitSummary() and searchKit()
+ *       (#1302 M3).
  * The list lives in Go only (internal/channelregistry/hardware); this file
  * keeps no copy of it. The helpers take the entries as a parameter, so
  * test-hardware.js runs them in Node on the real catalogue.
@@ -70,10 +75,77 @@
     return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' ').trim();
   }
 
-  // haystack is everything a search matches: name, maker, the MCU as stored
-  // and as shown, the radio and the observer model strings (aliases).
-  function haystack(e) {
+  // kits is an entry's kits (#1302): what ships in the box with a variant
+  // of the device, each {id, name, batteryWh?, solarW?, battery?, source}.
+  // [] for an entry without kits; a kit without an id is left out.
+  function kits(e) {
+    if (!e || !Array.isArray(e.kits)) return [];
+    return e.kits.filter(function (k) { return k && typeof k === 'object' && str(k.id) !== ''; });
+  }
+
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  // kitNote is the claim form's note next to a value a kit filled in: the
+  // kit's short name (its name up to the bracket) and where the number comes
+  // from. With field 'batteryWh' or 'solarW' only that part; '' when the kit
+  // has nothing for it.
+  function kitNote(kit, field) {
+    if (!kit || typeof kit !== 'object') return '';
+    var parts = [];
+    var b = kit.battery;
+    if (field !== 'solarW' && num(kit.batteryWh) !== null && b && num(b.cells) && num(b.cellMah) && num(b.cellV)) {
+      parts.push(b.cells + ' \u00d7 ' + b.cellMah + ' mAh at ' + b.cellV + ' V');
+    }
+    if (field !== 'batteryWh' && num(kit.solarW) !== null) parts.push(kit.solarW + ' W panel');
+    if (!parts.length) return '';
+    return 'Filled in from the ' + kitShortName(kit) + ' spec (' + parts.join(', ') + '). Change it if you modified the node.';
+  }
+
+  // kitShortName is a kit's name up to the bracket, or its id.
+  function kitShortName(kit) { return str(kit.name).replace(/\s*\(.*$/, '') || str(kit.id); }
+
+  // kitSummary is the claim form's line in the Kit row (#1302 M3, review
+  // N2 on PR #1353): the values the kit filled in, for the fields named
+  // ('batteryWh', 'solarW'), as the inputs show them, so a phone sees them
+  // next to the kit it tapped. '' when none of them has a value.
+  function kitSummary(kit, fields) {
+    if (!kit || typeof kit !== 'object' || !Array.isArray(fields)) return '';
+    var parts = [];
+    if (fields.indexOf('batteryWh') >= 0 && num(kit.batteryWh) !== null) parts.push('battery ' + kit.batteryWh.toFixed(1) + ' Wh');
+    if (fields.indexOf('solarW') >= 0 && num(kit.solarW) !== null) parts.push('solar panel ' + kit.solarW.toFixed(1) + ' W');
+    if (!parts.length) return '';
+    var s = parts.join(' and ');
+    return s.charAt(0).toUpperCase() + s.slice(1) + ' filled in below from the ' + kitShortName(kit) + ' spec.';
+  }
+
+  function baseHaystack(e) {
     return norm([e.name, e.maker, e.mcu, mcuLabel(e.mcu), FAMILY[e.group], e.radio].concat(Array.isArray(e.aliases) ? e.aliases : []).join(' | '));
+  }
+
+  // haystack is everything a search matches: name, maker, the MCU as stored
+  // and as shown, the radio, the observer model strings (aliases) and the
+  // kit names (#1302 D6: "P1-Pro" finds the P1).
+  function haystack(e) {
+    return norm([baseHaystack(e)].concat(kits(e).map(function (k) { return str(k.name); })).join(' | '));
+  }
+
+  function words(q) { return norm(q).split(' ').filter(Boolean); }
+  function hasAll(h, ws) {
+    for (var i = 0; i < ws.length; i++) if (h.indexOf(ws[i]) < 0) return false;
+    return true;
+  }
+
+  // searchKit is the kit a search q names beyond the entry itself: some
+  // word is only in kit names, and exactly one kit matches every word with
+  // the entry. null otherwise, so "Solar Node P1" picks no kit and
+  // "P1-Pro" the P1-Pro.
+  function searchKit(e, q) {
+    var ws = words(q);
+    if (!e || !ws.length) return null;
+    var base = baseHaystack(e);
+    if (hasAll(base, ws)) return null;
+    var hit = kits(e).filter(function (k) { return hasAll(base + ' | ' + norm(k.name), ws); });
+    return hit.length === 1 ? hit[0] : null;
   }
 
   // filter keeps the entries matching every word of q, case-folded, in
@@ -81,14 +153,11 @@
   // offers it. An empty q keeps everything.
   function filter(entries, q) {
     if (!Array.isArray(entries)) return [];
-    var words = norm(q).split(' ').filter(Boolean);
-    if (!words.length) return entries.slice();
+    var ws = words(q);
+    if (!ws.length) return entries.slice();
     return entries.filter(function (e) {
       if (!e) return false;
-      if (e.key === OTHER) return true;
-      var h = haystack(e);
-      for (var i = 0; i < words.length; i++) if (h.indexOf(words[i]) < 0) return false;
-      return true;
+      return e.key === OTHER || hasAll(haystack(e), ws);
     });
   }
 
@@ -140,6 +209,10 @@
     pickable: pickable,
     filter: filter,
     groups: groups,
+    kits: kits,
+    kitNote: kitNote,
+    kitSummary: kitSummary,
+    searchKit: searchKit,
     load: load
   };
 })(typeof window !== 'undefined' ? window : this);
