@@ -913,6 +913,15 @@ type ShareConfig struct {
 	// Areas is the DAGI area share link (#1030): /p?kommune=,
 	// /p?landsdel=, /p?dkregion=.
 	Areas ShareAreasConfig `json:"areas"`
+	// Growth is the network-growth share card (#1038 M4):
+	// /p?growth=<YYYY-MM> and GET /api/analytics/growth/{month}/card.png.
+	Growth ShareGrowthConfig `json:"growth"`
+}
+
+// ShareGrowthConfig is config.json `share.growth` (#1038 M4). Off unless
+// Enabled. The card's theme is map.dhm.profile.card's.
+type ShareGrowthConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // ShareAreasConfig is config.json `share.areas` (#1030 M1). Off unless
@@ -1283,6 +1292,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
+	c.Share.Growth.Enabled = keys.On("share", "growth", "enabled")
 	c.AntennaClaims.ApplyGates(keys.On)
 	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)

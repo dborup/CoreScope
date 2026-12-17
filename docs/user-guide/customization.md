@@ -134,6 +134,12 @@ hint names them too. Nothing on the site copies an area link yet; a
 hand-made `/p?kommune=<code>` link previews the area's name. See
 [Share previews for area links](../share-previews.md#area-links).
 
+When the server shares growth cards (`share.growth.enabled`), the same
+switch decides what **Share** on Analytics → Growth hands out: a
+`/p?growth=<YYYY-MM>` link that shows a card of the month, or the plain
+Growth link. See
+[Share previews for growth links](../share-previews.md#growth-links).
+
 ### Danish Areas (Display tab)
 
 Shown only where the server has DAGI on: **Show the Danish area filter**

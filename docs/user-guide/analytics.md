@@ -352,6 +352,7 @@ How the network grows over time. The tab is network-wide: the Region, Area, Denm
 - Point at or tap a chart to read the numbers of that day or month under it.
 - More observers also mean more nodes heard, so a rise can be new coverage, not only new nodes. Companions are only heard near an observer, so their curve also follows observer coverage.
 - The address keeps the view: `role=` (for example `repeater,companion`), `range=`, `foreign=1`, and `scope=region:<code>` or `scope=area:<code>` for one Danish region or municipality.
+- **Share <month>** under the monthly chart shares the month in the readout as a card for chats, newsletters and Facebook: its new nodes by role, the nodes heard on its newest snapshot day and the months before it as bars, foreign nodes not counted. It hands out `/p?growth=<YYYY-MM>` when the server offers growth cards (`share.growth.enabled`), otherwise the plain Growth link. See [Share previews for growth links](../share-previews.md#growth-links).
 
 ## Advert Intervals
 

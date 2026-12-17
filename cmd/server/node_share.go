@@ -644,9 +644,10 @@ func nodeCardQueryOK(q url.Values) bool {
 type ShareClientConfig struct {
 	Nodes   bool                 `json:"nodes"`
 	Packets bool                 `json:"packets,omitempty"`
-	Areas   bool                 `json:"areas,omitempty"` // #1030: /p area links preview
-	Roles   []string             `json:"roles,omitempty"` // nodecard.CardedRoles
-	Card    *DHMCardClientConfig `json:"card"`            // map.dhm.profile.card's theme and names
+	Areas   bool                 `json:"areas,omitempty"`  // #1030: /p area links preview
+	Growth  bool                 `json:"growth,omitempty"` // #1038 M4: /p?growth= links preview
+	Roles   []string             `json:"roles,omitempty"`  // nodecard.CardedRoles
+	Card    *DHMCardClientConfig `json:"card"`             // map.dhm.profile.card's theme and names
 }
 
 func (s *Server) shareClientConfig() *ShareClientConfig {
@@ -664,9 +665,13 @@ func (s *Server) shareClientConfig() *ShareClientConfig {
 		if s.areaCards != nil {
 			sc.Card = cardClientConfig(s.areaCards.look)
 		}
+	case s.growthCards != nil:
+		// #1038 M4: growth links alone.
+		sc = &ShareClientConfig{Card: cardClientConfig(s.growthCards.look)}
 	default:
 		return nil
 	}
 	sc.Areas = a
+	sc.Growth = s.growthCards != nil
 	return sc
 }
