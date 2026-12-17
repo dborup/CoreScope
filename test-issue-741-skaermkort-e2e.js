@@ -76,6 +76,7 @@
 const { chromium } = require('playwright');
 const zlib = require('zlib');
 const path = require('path');
+const { trackMapTraffic, waitForTileMapReady } = require('./tests/e2e-skaermkort-settle');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13741';
 const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
@@ -249,6 +250,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       } catch (_) {}
     }, { theme, storage });
     const page = await ctx.newPage();
+    trackMapTraffic(page);
     page.on('console', m => {
       if (m.type() === 'warning') rec.warnings.push(m.text());
       if (m.type() === 'error') rec.errors.push(m.text());
@@ -257,15 +259,19 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     return { ctx, page, rec };
   }
 
-  async function settle(page) {
+  // Keep the original observation windows and count boundaries for
+  // no-request/churn/performance checks. Positive rendering checks can opt
+  // out: wait on the current map and completed image/API responses instead.
+  async function settle(page, observeMs = 900) {
+    if (observeMs === 0) return waitForTileMapReady(page);
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(observeMs);
   }
-  async function gotoMap(page, hash, view = DK_VIEW) {
+  async function gotoMap(page, hash, view = DK_VIEW, observeMs = 900) {
     await page.goto(`${BASE}/${hash}?lat=${view.lat}&lon=${view.lon}&zoom=${view.zoom}`, { waitUntil: 'domcontentloaded' });
-    await settle(page);
+    await settle(page, observeMs);
   }
   async function offeredIds(page) {
     return page.$$eval('.leaflet-control-layers-base label[data-tile-id]', ls => ls.map(l => l.getAttribute('data-tile-id')));
@@ -276,17 +282,19 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       return l ? l.getAttribute('data-tile-id') : null;
     });
   }
-  async function selectBase(page, id) {
+  async function selectBase(page, id, observeMs = 900) {
     await page.evaluate((tid) => {
       const input = document.querySelector('.leaflet-control-layers-base label[data-tile-id="' + tid + '"] input');
       if (!input) throw new Error('no base layer ' + tid);
       input.click();
     }, id);
-    await page.waitForTimeout(900);
+    if (observeMs === 0) return waitForTileMapReady(page);
+    await page.waitForTimeout(observeMs);
   }
-  async function setTheme(page, theme) {
+  async function setTheme(page, theme, observeMs = 900) {
     await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
-    await page.waitForTimeout(900);
+    if (observeMs === 0) return waitForTileMapReady(page);
+    await page.waitForTimeout(observeMs);
   }
   async function state(page, wmsBase = WMS_BASE) {
     return page.evaluate((base) => {
@@ -529,9 +537,8 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     await step(`${p.name}: picking Skærmkort loads 512 px EPSG:3857 GetMap tiles with the exact credit; Auto stops them`, async () => {
       const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
-        await gotoMap(page, p.hash);
-        await selectBase(page, 'dataforsyningen-skaermkort');
-        await page.waitForTimeout(600);
+        await gotoMap(page, p.hash, DK_VIEW, 0);
+        await selectBase(page, 'dataforsyningen-skaermkort', 0);
         assert(rec.wms.length > 0, 'no GetMap request');
         const s = await state(page);
         for (const u of rec.wms) {
@@ -563,10 +570,10 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   await step('Map: grå and dæmpet request their own layers', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
     try {
-      await gotoMap(page, '#/map');
+      await gotoMap(page, '#/map', DK_VIEW, 0);
       for (const [id, layer] of [['dataforsyningen-skaermkort-graa', 'dtk_skaermkort_graa'], ['dataforsyningen-skaermkort-daempet', 'dtk_skaermkort_daempet']]) {
         rec.wms.length = 0;
-        await selectBase(page, id);
+        await selectBase(page, id, 0);
         assert(rec.wms.length > 0, id + ': no request');
         for (const u of rec.wms) checkGetMap(u, layer);
         checkCredit(await state(page), id);
@@ -602,8 +609,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       storage: { 'mc-terrain-dhm': '1' },
     });
     try {
-      await gotoMap(page, '#/map');
-      await page.waitForTimeout(600);
+      await gotoMap(page, '#/map', DK_VIEW, 0);
       const s = await state(page);
       assert(rec.wms.length > 0 && s.wmsTiles > 0, 'no Skærmkort tiles');
       assert(rec.terrain.length > 0 && s.terrainTiles > 0, 'no terrain tiles');
@@ -618,7 +624,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     await step(`${p.name}: Auto swaps Skærmkort (light) and OSM (dark) on a theme switch, both ways, with the credit`, async () => {
       const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet', providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
-        await gotoMap(page, p.hash);
+        await gotoMap(page, p.hash, DK_VIEW, 0);
         let s = await state(page);
         assert(s.wmsTiles > 0, 'light: no Skærmkort tiles');
         checkCredit(s, 'light');
@@ -635,7 +641,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
         await pan(page, 250, 0);
         assert(rec.wms.length === n, 'dark: Skærmkort still requested');
 
-        await setTheme(page, 'light');
+        await setTheme(page, 'light', 0);
         s = await state(page);
         assert(rec.wms.length > n && s.wmsTiles > 0, 'light again: Skærmkort not back');
         assert(s.osmImgs === 0, 'light again: OSM tiles left: ' + s.osmImgs);
@@ -662,7 +668,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       const darkOpts = await page.$$eval('#cv2-dark-tile-provider option', os => os.map(o => o.value));
       assert(darkOpts.includes('dataforsyningen-skaermkort-graa-dark'), 'dark option missing: ' + darkOpts.join(','));
       await page.selectOption('#cv2-light-tile-provider', 'dataforsyningen-skaermkort-graa');
-      await page.waitForTimeout(1200);
+      await waitForTileMapReady(page);
       assert(await page.evaluate(() => localStorage.getItem('mc-light-tile-provider')) === 'dataforsyningen-skaermkort-graa', 'not stored');
       assert(rec.wms.length > 0, 'the Map did not switch in place');
       for (const u of rec.wms) checkGetMap(u, 'dtk_skaermkort_graa');
@@ -670,12 +676,12 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
       rec.wms.length = 0;
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await settle(page);
+      await settle(page, 0);
       assert(rec.wms.length > 0, 'Map did not load Skærmkort after a reload');
       checkCredit(await state(page), 'after reload');
 
       rec.wms.length = 0;
-      await gotoMap(page, '#/live');
+      await gotoMap(page, '#/live', DK_VIEW, 0);
       assert(rec.wms.length > 0, 'Live did not load Skærmkort');
       for (const u of rec.wms) checkGetMap(u, 'dtk_skaermkort_graa');
     } finally { await ctx.close(); }
@@ -685,7 +691,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   await step('Phone 375x560: pick Skærmkort in the layer control; it survives a theme switch, a rebuild and SPA navigation; a reload of the bare #/map is Auto', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, viewport: { width: 375, height: 560 }, phone: true });
     try {
-      await gotoMap(page, '#/map');
+      await gotoMap(page, '#/map', DK_VIEW, 0);
       for (const b of await page.$$('text=Got it')) { try { await b.tap(); } catch (_) {} }
       await page.waitForTimeout(300);
       // The control is collapsed on a phone: tap it open, tap the style.
@@ -696,7 +702,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       const box = await label.boundingBox();
       assert(box && box.x >= 0 && box.x + box.width <= 375 && box.height > 0, 'label not on screen: ' + JSON.stringify(box));
       await label.tap();
-      await page.waitForTimeout(1200);
+      await waitForTileMapReady(page);
       assert(await checkedId(page) === 'dataforsyningen-skaermkort-daempet', 'not selected: ' + await checkedId(page));
       assert(rec.wms.length > 0, 'no GetMap request after the tap');
       for (const u of rec.wms) checkGetMap(u, 'dtk_skaermkort_daempet');
@@ -727,7 +733,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
       // A rebuild of the control, as when the config lands late.
       await page.evaluate(() => window.MC_initTileRegistry(true));
-      await page.waitForTimeout(900);
+      await waitForTileMapReady(page);
       assert(await checkedId(page) === 'dataforsyningen-skaermkort-daempet', 'rebuild: ' + await checkedId(page));
       s = await state(page);
       assert(s.wmsTiles > 0, 'rebuild: no tiles');
@@ -743,7 +749,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       await page.waitForTimeout(800);
       rec.wms.length = 0;
       await page.tap('.bottom-nav a[href="#/map"]');
-      await settle(page);
+      await settle(page, 0);
       assert(await checkedId(page) === 'dataforsyningen-skaermkort-daempet', 'SPA navigation: ' + await checkedId(page));
       s = await state(page);
       assert(s.wmsTiles > 0 && s.wmsTiles === s.wmsImgs, 'SPA navigation: tiles ' + s.wmsTiles + '/' + s.wmsImgs);
@@ -756,7 +762,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(/[?&]base=dataforsyningen-skaermkort-daempet(&|$)/.test(await page.evaluate(() => location.hash)),
         'the pick is not in the address: ' + await page.evaluate(() => location.hash));
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await settle(page);
+      await settle(page, 0);
       assert(await checkedId(page) === 'dataforsyningen-skaermkort-daempet', 'reload of the linked address: ' + await checkedId(page));
       // The same page without the link starts from Auto: the pick is not persisted.
       await page.evaluate(() => { location.hash = '#/map'; });
@@ -874,10 +880,9 @@ function checkGetMap(url, layer, base = WMS_BASE) {
         // across the switch (#859: it is also offered in the dark list).
         const { ctx, page, rec } = await newCtx({ tiles: naturOn(), theme: 'light' });
         try {
-          await gotoMap(page, p.hash);
-          await selectBase(page, NATUR_ID);
-          if (theme === 'dark') { await setTheme(page, 'dark'); await page.waitForTimeout(600); }
-          await page.waitForTimeout(600);
+          await gotoMap(page, p.hash, DK_VIEW, 0);
+          await selectBase(page, NATUR_ID, 0);
+          if (theme === 'dark') await setTheme(page, 'dark', 0);
           assert(rec.wms.length > 0, 'no GetMap request');
           for (const u of rec.wms) {
             const g = checkGetMap(u, NATUR_LAYER, NATUR_BASE);
@@ -980,7 +985,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   await step('M2 phone 375x560 from a cold start: pick Natur in the layer control; it survives a theme switch and SPA navigation to Live and back, with the credit visible', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: naturOn(), viewport: { width: 375, height: 560 }, phone: true });
     try {
-      await gotoMap(page, '#/map');
+      await gotoMap(page, '#/map', DK_VIEW, 0);
       for (const b of await page.$$('text=Got it')) { try { await b.tap(); } catch (_) {} }
       await page.waitForTimeout(300);
       await page.tap('.leaflet-control-layers-toggle');
@@ -990,7 +995,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       const box = await label.boundingBox();
       assert(box && box.x >= 0 && box.x + box.width <= 375 && box.height > 0, 'label not on screen: ' + JSON.stringify(box));
       await label.tap();
-      await page.waitForTimeout(1200);
+      await waitForTileMapReady(page);
       assert(await checkedId(page) === NATUR_ID, 'not selected: ' + await checkedId(page));
       assert(rec.wms.length > 0, 'no GetMap request after the tap');
       for (const u of rec.wms) checkGetMap(u, NATUR_LAYER, NATUR_BASE);
@@ -1038,7 +1043,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
         rec.wms.length = 0;
         await n.go();
         await page.waitForFunction((h) => location.hash.indexOf(h) === 0, n.hash, { timeout: 5000 });
-        await settle(page);
+        await settle(page, n.inDk ? 0 : 900);
         assert(await checkedId(page) === NATUR_ID, n.name + ': ' + await checkedId(page));
         s = await state(page, NATUR_BASE);
         assert(s.filter === 'none', n.name + ': filter ' + s.filter);
