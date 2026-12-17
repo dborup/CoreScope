@@ -1658,7 +1658,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(visible) == 0 {
-			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryInt(r, "offset", 0)})
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryOffset(r)})
 			return
 		}
 		cleaned = visible
@@ -1671,13 +1671,13 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if s.store != nil {
 			result = s.store.QueryMultiNodePackets(cleaned,
-				lim, queryInt(r, "offset", 0),
+				lim, queryOffset(r),
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		} else {
 			var hidden *hiddenPredicate
 			if hidden, err = s.hiddenRows(); err == nil {
 				result, err = s.db.QueryMultiNodePacketsHidden(cleaned,
-					lim, queryInt(r, "offset", 0),
+					lim, queryOffset(r),
 					order, r.URL.Query().Get("since"), r.URL.Query().Get("until"), hidden.sqlKeys())
 			}
 		}
@@ -1686,7 +1686,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Limit = lim
-		result.Offset = queryInt(r, "offset", 0)
+		result.Offset = queryOffset(r)
 		writeJSON(w, result)
 		return
 	}
@@ -1694,7 +1694,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	q := PacketQuery{
 		ExcludeTypes:       excludeTypes,
 		Limit:              queryLimit(r, 50, s.cfg.ListLimits.PacketsMax),
-		Offset:             queryInt(r, "offset", 0),
+		Offset:             queryOffset(r),
 		Observer:           r.URL.Query().Get("observer"),
 		Hash:               r.URL.Query().Get("hash"),
 		Since:              r.URL.Query().Get("since"),
@@ -2154,7 +2154,7 @@ func (f nodeListPostFilters) active() bool {
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	requestedLimit := queryLimit(r, 50, s.cfg.ListLimits.NodesMax)
-	requestedOffset := queryInt(r, "offset", 0)
+	requestedOffset := queryOffset(r)
 	role, search, before := q.Get("role"), q.Get("search"), q.Get("before")
 	lastHeard, sortBy, region := q.Get("lastHeard"), q.Get("sortBy"), q.Get("region")
 
@@ -4038,7 +4038,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	limit := queryLimit(r, 100, s.cfg.ListLimits.ChannelMessagesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
@@ -4774,6 +4774,12 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// queryOffset preserves the existing malformed-value default and clamps
+// negative offsets to the first page, consistently for SQL and store paths.
+func queryOffset(r *http.Request) int {
+	return max(queryInt(r, "offset", 0), 0)
 }
 
 func queryInt(r *http.Request, key string, def int) int {
