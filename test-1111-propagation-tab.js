@@ -85,22 +85,22 @@ function resp(o) {
 
 // ── 1. deep-link view ──
 test('parseView: defaults, known values, crafted values fall back', () => {
-  eq(P.parseView({}), { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false });
-  eq(P.parseView({ pwin: '14d', popen: '2026-12-02T00', plist: 'persistent', pedge: A + '-' + B, pnoise: 'hide', pmap: '1' }),
-    { win: '14d', open: '2026-12-02T00', list: 'persistent', edge: A + '-' + B, noise: 'hide', map: true });
+  eq(P.parseView({}), { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false, sort: 'packets', nodes: [] });
+  eq(P.parseView({ pwin: '14d', popen: '2026-12-02T00', plist: 'persistent', pedge: A + '-' + B, pnoise: 'hide', pmap: '1', sort: 'km', nodes: [B, A, B].join(',') }),
+    { win: '14d', open: '2026-12-02T00', list: 'persistent', edge: A + '-' + B, noise: 'hide', map: true, sort: 'km', nodes: [A, B] });
   const bad = P.parseView({ pwin: '7d"><img src=x>', popen: '2026-12-02T00"]', plist: '__proto__', pedge: A.toUpperCase() + '-' + B,
     pnoise: 'HIDE', pmap: 'true' });
-  eq(bad, { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false });
+  eq(bad, { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false, sort: 'packets', nodes: [] });
   eq(P.parseView({ pwin: 'constructor', popen: '2026-12-02T00:00:00Z', pedge: A + '-' + B + '-' + C, plist: 'toString' }).win, '7d');
   eq(P.parseView({ pedge: A + B }).edge, '');
   eq(P.parseView(null).list, 'top');
 });
 
 test('viewParams: defaults are left out; a round trip keeps the view', () => {
-  eq(P.viewParams(P.parseView({})), { pwin: '', popen: '', plist: '', pedge: '', pnoise: '', pmap: '' });
-  const v = { win: '24h', open: '2026-12-02T00', list: 'suspect', edge: A + '-' + B, noise: 'hide', map: true };
+  eq(P.viewParams(P.parseView({})), { pwin: '', popen: '', plist: '', pedge: '', pnoise: '', pmap: '', sort: '', nodes: '' });
+  const v = { win: '24h', open: '2026-12-02T00', list: 'suspect', edge: A + '-' + B, noise: 'hide', map: true, sort: 'km', nodes: [A, B] };
   const p = P.viewParams(v);
-  eq(p, { pwin: '24h', popen: '2026-12-02T00', plist: 'suspect', pedge: A + '-' + B, pnoise: 'hide', pmap: '1' });
+  eq(p, { pwin: '24h', popen: '2026-12-02T00', plist: 'suspect', pedge: A + '-' + B, pnoise: 'hide', pmap: '1', sort: 'km', nodes: A + ',' + B });
   eq(P.parseView(p), v);
   eq(Object.keys(p), P.URL_PARAMS.slice());
 });
@@ -367,6 +367,107 @@ test('render: one request opens the tab; status, timeline, cards, rows and the m
   eq(h.hash, '#/analytics?tab=propagation');
   eq(h.liveTimers(), 1);
   eq(h.timers[0].ms, P.REFRESH_MS);
+});
+
+test('full-key hash filters drop malformed values and cap before canonical ordering', () => {
+  const keys = Array.from({ length: 22 }, (_, i) => i.toString(16).padStart(64, '0')).reverse();
+  const view = P.parseView({ sort: 'unknown', nodes: ['<tag>', keys[0], keys[0].toUpperCase(), ...keys].join(',') });
+  eq(view.sort, 'packets');
+  eq(view.nodes, keys.slice(0, 20).sort());
+});
+
+test('picker reuses a single directory, filters both active opening and whole window', async () => {
+  const h = harness();
+  let loads = 0;
+  let saved = [A, B];
+  h.deps.myNodes = { list: () => saved.map(pubkey => ({ pubkey })) };
+  h.deps.fetchAllNodes = async () => {
+    loads++;
+    return { nodes: [
+      { public_key: A, name: 'First', role: 'repeater' },
+      { public_key: B, name: 'Companion', role: 'companion' },
+      { public_key: C, name: 'Other', role: 'repeater' },
+    ] };
+  };
+  await h.run();
+  eq(loads, 0);
+  h.find('prop-an-card')[0].click();
+  await flush();
+  const range = h.requests[1];
+  h.find('prop-an-mine')[0].click();
+  await flush();
+  eq(h.requests.slice(2), [range + '&nodes=' + A]);
+  eq(h.params().nodes, A);
+  const sort = h.find('prop-an-sort')[0];
+  sort.value = 'km';
+  sort.fire('change');
+  await flush();
+  eq(h.requests.slice(3), [range + '&sort=km&nodes=' + A]);
+  h.find('prop-an-clear')[0].click();
+  await flush();
+  eq(h.requests.slice(4), ['/analytics/propagation?hours=168&sort=km&nodes=' + A]);
+  const search = h.find('prop-an-search')[0];
+  search.value = 'cc';
+  search.fire('input');
+  await flush();
+  eq(h.text('prop-an-result'), ['Other · ' + C.slice(0, 12)]);
+  h.find('prop-an-result')[0].click();
+  await flush();
+  eq(h.params().nodes, A + ',' + C);
+  h.find('prop-an-chip')[0].click();
+  await flush();
+  eq(h.params().nodes, C);
+  saved = [B];
+  h.find('prop-an-mine')[0].click();
+  await flush();
+  eq(h.params().nodes, C);
+  assert.ok(h.el.textContent.includes('No saved repeaters'));
+  eq(loads, 1);
+});
+
+test('filtered empty lists preserve the network-wide opening status', async () => {
+  const h = harness({ hash: '#/analytics?tab=propagation&nodes=' + F,
+    data: resp({ topEdges: [], suspectEdges: [], persistentEdges: [] }) });
+  await h.run();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
+  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+});
+
+test('picker reports incomplete directory for saved nodes and manual search', async () => {
+  const h = harness();
+  let saved = B;
+  h.deps.myNodes = { list: () => [{ pubkey: saved }] };
+  h.deps.fetchAllNodes = async () => ({ nodes: [{ public_key: A, name: 'First', role: 'repeater' }], truncated: true });
+  await h.run();
+  h.find('prop-an-mine')[0].click(); await flush();
+  assert.ok(h.el.textContent.includes('No saved repeaters found in the loaded directory.'));
+  saved = A;
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(h.params().nodes, A);
+  assert.ok(h.el.textContent.includes('Only part of the repeater directory is loaded.'));
+  h.find('prop-an-mine')[0].click(); await flush();
+  assert.ok(h.el.textContent.includes('These repeaters are already selected.'));
+  const search = h.find('prop-an-search')[0];
+  search.value = 'missing'; search.fire('input'); await flush();
+  assert.ok(h.el.textContent.includes('No matches in the loaded directory.'));
+  eq(h.requests.length, 2);
+});
+
+test('late window rejection cannot replace a newer sort selection', async () => {
+  let rejectOld;
+  const h = harness({ answers: {
+    '/analytics/propagation?hours=168&sort=km': () => new Promise((_, reject) => { rejectOld = reject; }),
+  } });
+  await h.run();
+  const sort = h.find('prop-an-sort')[0];
+  sort.value = 'km'; sort.fire('change'); await flush();
+  await h.fireTimer();
+  eq(h.requests.length, 2, 'refresh must not displace the pending user request');
+  sort.value = 'packets'; sort.fire('change'); await flush();
+  rejectOld(new Error('slow old request')); await flush();
+  eq(h.find('prop-an-error').length, 0);
+  eq(h.find('prop-an-row').length, 2);
+  eq(h.params(), { tab: 'propagation' });
 });
 
 test('render: clicking an opening makes exactly one from/to request and shows its own lists', async () => {

@@ -172,7 +172,13 @@ async function main() {
     }
   }
   const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
-  const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(SHOTS, '1111-' + name + '.png'), fullPage: true }); } };
+  const shot = async (page, name) => {
+    if (!SHOTS) return;
+    await page.waitForTimeout(400);
+    // Chromium's full-page capture resets coarse pointer emulation, changing subsequent phone interactions.
+    const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+    await page.screenshot({ path: path.join(SHOTS, '1111-' + name + '.png'), fullPage: !touch });
+  };
   const rowKeys = (page) => page.$$eval('.prop-an-row', (rs) => rs.map((r) => r.getAttribute('data-edge')));
   const rowNames = (page) => page.$$eval('.prop-an-row .prop-an-row-names', (rs) => rs.map((r) => r.textContent));
   const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
@@ -267,6 +273,96 @@ async function main() {
         assert.deepEqual(errors, []);
         await ctx.close();
       });
+    }
+
+    // #1229: real saved nodes, the bulk node directory and the seeded links API.
+    for (const width of [1280, 375]) {
+      for (const theme of ['light', 'dark']) {
+        await step(width + ' ' + theme + ': sort and filter propagation links, reload and highlight the filtered map', async () => {
+          const touch = width === 375;
+          const ctx = await newCtx({ viewport: { width, height: 812 }, touch, theme });
+          try {
+            const { page, errors, props } = await newPage(ctx);
+            page.setDefaultTimeout(10000);
+            const activate = (loc) => touch ? loc.tap() : loc.click();
+            const ownEdge = api.topEdges.find(e => e.to.name === 'E2E 1111 East 1');
+            const pickedEdge = api.topEdges.find(e => e.from.name === 'E2E 1111 Lolland 0');
+            const own = ownEdge.to.publicKey, picked = pickedEdge.from.publicKey;
+            const directory = await (await fetch(A.base + '/api/nodes?role=companion&geoFilter=0&limit=1')).json();
+            const companion = directory.nodes[0];
+            assert.equal(companion.role, 'companion');
+            await ctx.addInitScript(saved => localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved)), [
+              { pubkey: own, name: ownEdge.to.name }, { pubkey: companion.public_key, name: companion.name },
+            ]);
+            await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
+            await shown(page);
+            const sort = page.locator('.prop-an-sort');
+            assert.equal(await sort.inputValue(), 'packets');
+            assert.deepEqual(await rowKeys(page), api.topEdges.map(ekey));
+            // Sort independently of the server response order. The seed includes short busy links.
+            const ranked = api.topEdges.slice().sort((a, b) => b.km - a.km || b.packets - a.packets || ekey(a).localeCompare(ekey(b)));
+            assert.notDeepEqual(ranked.map(ekey), api.topEdges.map(ekey));
+            async function expectRows(expected) {
+              await page.waitForFunction(keys => {
+                const rows = [...document.querySelectorAll('.prop-an-row')];
+                return rows.length === keys.length && rows.every((r, i) => r.dataset.edge === keys[i]);
+              }, expected);
+            }
+            const chips = page.locator('.prop-an-chip');
+            const chipKeys = () => chips.evaluateAll(els => els.map(e => e.dataset.key).sort());
+            await sort.selectOption({ label: 'Longest first' });
+            await expectRows(ranked.map(ekey));
+            assert.equal((await hashParams(page)).sort, 'km');
+            assert.equal(new URLSearchParams(props[1]).get('sort'), 'km');
+            assert.equal(props.length, 2, 'one request for changing sort');
+            await activate(page.locator('.prop-an-mine'));
+            await expectRows([ekey(ownEdge)]);
+            assert.deepEqual(await chipKeys(), [own]);
+            assert.equal((await hashParams(page)).nodes, own);
+            assert.equal(new URLSearchParams(props[2]).get('nodes'), own);
+            assert.equal(props.length, 3, 'one request for My nodes');
+            const search = page.locator('.prop-an-search');
+            await search.fill(touch ? picked.slice(0, 8) : 'Lolland 0');
+            await activate(page.locator('.prop-an-result').filter({ hasText: pickedEdge.from.name }));
+            const keys = [own, picked].sort();
+            const filtered = ranked.filter(e => [ownEdge, pickedEdge].includes(e)).map(ekey);
+            await expectRows(filtered);
+            assert.deepEqual(await chipKeys(), keys);
+            assert.equal((await hashParams(page)).nodes, keys.join(','));
+            assert.equal(new URLSearchParams(props[3]).get('nodes'), keys.join(','));
+            assert.equal(props.length, 4, 'one request for the searched repeater');
+            assert(await sideways(page) <= 0, 'sideways scroll with two chips');
+            await shot(page, '1229-controls-' + width + '-' + theme);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await expectRows(filtered);
+            assert.deepEqual(await chipKeys(), keys);
+            assert.equal(await sort.inputValue(), 'km');
+            await activate(page.locator('.prop-an-chip[data-key="' + own + '"]'));
+            await expectRows([ekey(pickedEdge)]);
+            assert.deepEqual(await chipKeys(), [picked]);
+            assert.equal((await hashParams(page)).nodes, picked);
+            await activate(page.locator('.prop-an-row .prop-an-show'));
+            await page.waitForSelector('.prop-an-map path.prop-an-edge-selected');
+            assert.equal(await page.locator('.prop-an-map path.prop-an-edge').count(), 1);
+            assert.equal((await hashParams(page)).pedge, ekey(pickedEdge));
+            assert(await sideways(page) <= 0, 'sideways scroll with the filtered map open');
+            await shot(page, '1229-filter-' + width + '-' + theme);
+            // This opening has no Lolland links. The current filters must reach its from/to request.
+            const beforeOpening = props.length;
+            await activate(page.locator('.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]'));
+            await page.waitForFunction(() => /Showing the links heard/.test(document.querySelector('.prop-an-selected').textContent));
+            assert.deepEqual(await rowKeys(page), []);
+            assert.equal(await page.locator('.prop-an-map path.prop-an-edge').count(), 0);
+            assert.equal(props.length, beforeOpening + 1);
+            const range = new URLSearchParams(props[beforeOpening]);
+            assert.equal(range.get('from'), opening2h.start);
+            assert.equal(range.get('to'), opening2h.end);
+            assert.equal(range.get('sort'), 'km');
+            assert.equal(range.get('nodes'), picked);
+            assert.deepEqual(errors, []);
+          } finally { await ctx.close(); }
+        });
+      }
     }
 
     // ── 3. Deep links ──
