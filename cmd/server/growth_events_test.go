@@ -70,3 +70,33 @@ func TestGrowthEventsLimitsAndClient(t *testing.T) {
 		})
 	}
 }
+
+func TestGrowthEventConfigHTTPSPorts(t *testing.T) {
+	tests := []struct {
+		authority string
+		valid     bool
+	}{
+		{"news.example", true},
+		{"news.example:443", true},
+		{"[2001:db8::1]", true},
+		{"[2001:db8::1]:8443", true},
+		{"news.example:65535", true},
+		{"news.example:65536", false},
+		{"[2001:db8::1]:999999999999999999999", false},
+		{"news.example:invalid", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.authority, func(t *testing.T) {
+			article := "https://" + tc.authority + "/article"
+			cfg, logged := loadConfigLogged(t, fmt.Sprintf(`{"growth":{"events":[{"date":"2026-07-27","label":"News","url":%q}]}}`, article))
+			const warning = "WARN: invalid growth.events[0] skipped"
+			if tc.valid {
+				if len(cfg.Growth.Events) != 1 || cfg.Growth.Events[0].URL != article || strings.Contains(logged, warning) {
+					t.Fatalf("valid article rejected or changed: %+v", cfg.Growth.Events)
+				}
+			} else if len(cfg.Growth.Events) != 0 || !strings.Contains(logged, warning) {
+				t.Fatalf("invalid article should be skipped with a warning: %+v", cfg.Growth.Events)
+			}
+		})
+	}
+}

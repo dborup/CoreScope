@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -70,7 +71,14 @@ func (e *GrowthEvent) valid() bool {
 		return false
 	}
 	u, err := url.Parse(e.URL)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		_, err := strconv.ParseUint(port, 10, 16)
+		return err == nil
+	}
+	return true
 }
 
 func (c *Config) growthClientConfig() *GrowthConfig {
