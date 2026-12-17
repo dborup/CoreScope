@@ -93,6 +93,9 @@ func (s *Server) registerShareRoutes(router *mux.Router, doc *indexDoc) {
 	if s.areaCards != nil {
 		s.areaCards.site = doc.og.publicHost()
 	}
+	if s.growthCards != nil {
+		s.growthCards.site = doc.og.publicHost()
+	}
 	router.HandleFunc(sharePath, s.handleShareProfile(doc)).Methods("GET", "HEAD")
 	router.HandleFunc(sharePath+"/", handleShareSlash).Methods("GET", "HEAD")
 }
@@ -118,6 +121,11 @@ func (s *Server) handleShareProfile(doc *indexDoc) http.HandlerFunc {
 		// #812 M2: a packet hash makes it a packet page (packet_share.go).
 		if _, ok := r.URL.Query()["packet"]; ok {
 			s.handleSharePacket(doc, w, r)
+			return
+		}
+		// #1038 M4: a growth month makes it a growth page (growth_card.go).
+		if _, ok := r.URL.Query()["growth"]; ok {
+			s.handleShareGrowth(doc, w, r)
 			return
 		}
 		// #1030: a DAGI key makes it an area page (area_share.go).

@@ -1,0 +1,17 @@
+chart-head 22px regular x=  24 y= 56 w= 215 New nodes per month
+bar-value 16px bold    x= 656 y=104 w=  27 159
+month   15px bold    x= 644 y=526 w=  50 May 26
+layer   22px regular x= 744 y= 56 w= 153 Network growth
+title   40px bold    x= 744 y=124 w= 178 May 2026
+kind    22px regular x= 744 y=158 w=  89 Denmark
+total   64px bold    x= 744 y=236 w= 107 159
+total-label 22px regular x= 865 y=236 w= 106 new nodes
+sub     18px regular x= 744 y=266 w= 193 first heard by MeshView
+label   22px regular x= 744 y=326 w= 102 Repeaters
+value   28px bold    x=1129 y=326 w=  47 149
+label   22px regular x= 744 y=366 w= 124 Companions
+value   28px bold    x=1145 y=366 w=  31 10
+label   22px regular x= 744 y=406 w= 137 Room servers
+value   28px bold    x=1160 y=406 w=  16 0
+site    22px bold    x=1039 y=594 w= 137 meshview.dk
+note    17px regular x=  24 y=594 w= 568 More observers also mean more nodes heard: a rise can be new coverage.

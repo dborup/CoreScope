@@ -58,6 +58,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -176,32 +177,51 @@ func (r growthRequest) key() string {
 	return r.scope() + "|" + r.role + "|" + r.from + "|" + r.to
 }
 
+// errGrowthScopeUnknown is parseGrowthScope's error for a well-formed
+// scope whose code DAGI does not know (the share card answers it 404, the
+// API 400).
+var errGrowthScopeUnknown = errors.New("unknown growth scope")
+
+// parseGrowthScope is the scope rule of the growth endpoint and the growth
+// share card (#1038 M4): "" or all is every node; region:<regionskode> and
+// area:<kommunekode> must name a feature of the DAGI index (idx nil: DAGI off
+// or its asset missing, so no region or area scope). It returns the
+// netgrowth scope kind and the code ("" for all).
+func parseGrowthScope(sc string, idx *dagiIndex) (kind, id string, err error) {
+	if sc == "" || sc == netgrowth.ScopeAll {
+		return netgrowth.ScopeAll, "", nil
+	}
+	kind, id, ok := strings.Cut(sc, ":")
+	var layer DagiLayer
+	switch kind {
+	case netgrowth.ScopeRegion:
+		layer = DagiRegion
+	case netgrowth.ScopeArea:
+		layer = DagiKommune
+	default:
+		ok = false
+	}
+	if !ok || !isAreaCode(id) {
+		return "", "", fmt.Errorf("scope must be all, region:<regionskode> or area:<kommunekode>")
+	}
+	if idx == nil {
+		return "", "", fmt.Errorf("%w: %s %q", errGrowthScopeUnknown, kind, id)
+	}
+	if _, known := idx.layers[layer].byCode[id]; !known {
+		return "", "", fmt.Errorf("%w: %s %q", errGrowthScopeUnknown, kind, id)
+	}
+	return kind, id, nil
+}
+
 // parseGrowthRequest checks the query against the DAGI index (idx nil: no
 // region or area scope: DAGI off or its asset missing) at now.
 func parseGrowthRequest(q url.Values, idx *dagiIndex, now time.Time) (growthRequest, error) {
 	req := growthRequest{kind: netgrowth.ScopeAll}
-	if sc := q.Get("scope"); sc != "" && sc != netgrowth.ScopeAll {
-		kind, id, ok := strings.Cut(sc, ":")
-		var layer DagiLayer
-		switch kind {
-		case netgrowth.ScopeRegion:
-			layer = DagiRegion
-		case netgrowth.ScopeArea:
-			layer = DagiKommune
-		default:
-			ok = false
-		}
-		if !ok || id == "" || len(id) > areaCodeMaxLen {
-			return req, fmt.Errorf("scope must be all, region:<regionskode> or area:<kommunekode>")
-		}
-		if idx == nil {
-			return req, fmt.Errorf("unknown %s %q", kind, id)
-		}
-		if _, known := idx.layers[layer].byCode[id]; !known {
-			return req, fmt.Errorf("unknown %s %q", kind, id)
-		}
-		req.kind, req.id = kind, id
+	kind, id, err := parseGrowthScope(q.Get("scope"), idx)
+	if err != nil {
+		return req, err
 	}
+	req.kind, req.id = kind, id
 	if role := q.Get("role"); role != "" {
 		known := false
 		for _, r := range netgrowth.Roles {

@@ -222,6 +222,7 @@ const (
 	paramSession  = "needs a session; the SQL is scoped to the account"
 	paramAdminKey = "needs the API key; the server-made id is on no public route"
 	paramPhotoPub = "approved photo, whose id /api/nodes/{pubkey}/station publishes"
+	paramMonth    = "a public calendar month (YYYY-MM)"
 )
 
 // publicParamRoutes are every other route with a path parameter: its id is
@@ -231,6 +232,7 @@ var publicParamRoutes = map[string]string{
 	"GET /api/map/dhm/ortho/{z}/{x}/{y}":                           paramGeo,
 	"GET /api/skraafoto/preview/{collection}/{item}":               paramGeo,
 	"GET /api/dagi/{layer}/{code}/card.png":                        paramGeo,
+	"GET /api/analytics/growth/{month}/card.png":                   paramMonth, // #1038 M4
 	"GET /api/ping-scores/{hash}/path":                             paramMeshID,
 	"GET /api/packets/{id}":                                        paramMeshID,
 	"GET /api/packets/{hash}/path":                                 paramMeshID,
