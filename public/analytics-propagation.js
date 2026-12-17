@@ -559,7 +559,7 @@
       view: parseView(hashParams(getHash)),
       data: null,        // the window's answer (timeline, openings)
       range: null,       // the selected opening's answer (lists, map)
-      gen: 0, rangeGen: 0, windowPath: '',
+      gen: 0, rangeGen: 0, windowPath: '', windowWin: '',
       directory: null, truncated: false, names: new Map(), pickerGen: 0,
       map: null, layerByKey: Object.create(null), rowByKey: Object.create(null),
       cardByKey: Object.create(null), edgeByKey: Object.create(null), bands: [], timer: null, ui: null,
@@ -591,6 +591,7 @@
       }).then(function (d) {
         if (my !== st.gen || !live()) return null;
         st.windowPath = path;
+        st.windowWin = st.view.win;
         return d;
       }, function (err) {
         if (my === st.gen && live()) throw err;
@@ -865,8 +866,6 @@
       }
       patch.edge = '';
       setView(patch);
-      ++st.gen;
-      ++st.rangeGen;
       st.range = null;
       drawChips();
       drawLists(false);
@@ -1183,13 +1182,25 @@
       if (key === st.view.win || !windowOf(key)) return;
       setView({ win: key, open: '', edge: '' });
       st.range = null;
-      ++st.rangeGen;
       return loadWindow();
     }
 
-    function loadWindow() {
-      drawWindowButtons();
+    // A user action owns both data requests and both busy indicators. In
+    // particular, choosing an opening supersedes an in-flight window
+    // refresh before that refresh can start a competing opening request.
+    function beginDataAction() {
+      ++st.gen;
+      ++st.rangeGen;
+      st.ui.wrap.removeAttribute('aria-busy');
       st.ui.rows.removeAttribute('aria-busy');
+    }
+
+    function loadWindow() {
+      beginDataAction();
+      drawWindowButtons();
+      Object.keys(st.cardByKey).forEach(function (k) {
+        st.cardByKey[k].disabled = st.windowWin !== st.view.win;
+      });
       st.ui.wrap.setAttribute('aria-busy', 'true');
       return fetchWindow().then(function (d) {
         if (!d) return;
@@ -1203,10 +1214,10 @@
     // (a small opening's links can miss a window's top 50); '' clears.
     function selectOpening(key) {
       var o = key ? findOpening(obj(st.data).openings, key) : null;
-      if (key && !o) return Promise.resolve();
+      if (key && (!o || st.windowWin !== st.view.win)) return Promise.resolve();
+      beginDataAction();
       setView({ open: o ? key : '', edge: '' });
       st.range = null;
-      ++st.rangeGen;
       Object.keys(st.cardByKey).forEach(function (k) {
         var on = k === st.view.open, b = st.cardByKey[k];
         b.classList.toggle('selected', on);
@@ -1219,7 +1230,6 @@
         r.setAttribute('class', 'prop-an-band' + (on ? ' prop-an-band-selected' : ''));
       });
       if (!o) {
-        st.ui.rows.removeAttribute('aria-busy');
         if (st.windowPath !== requestPath(st.view)) return loadWindow();
         drawLists(true);
         return Promise.resolve();

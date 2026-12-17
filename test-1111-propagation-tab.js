@@ -646,6 +646,103 @@ test('render: a refresh keeps a selected opening (one window and one from/to req
   eq(h.params().popen, P.openingKey(r.openings[0]));
 });
 
+test('a refresh already fetching the window yields to a newly selected opening', async () => {
+  const opening = resp().openings[0];
+  const key = P.openingKey(opening), range = P.rangePath(opening);
+  const win = '/analytics/propagation?hours=168';
+  let finishWindow, finishOpening;
+  const answers = {};
+  const h = harness({ answers });
+  await h.run();
+  answers[win] = () => new Promise(resolve => { finishWindow = resolve; });
+  answers[range] = () => new Promise(resolve => { finishOpening = resolve; });
+  await h.fireTimer();
+  h.find('prop-an-card').find(c => c.getAttribute('data-open') === key).click();
+  await flush();
+  const rows = h.find('prop-an-rows')[0];
+  eq(rows.getAttribute('aria-busy'), 'true');
+  finishWindow(resp());
+  await flush();
+  eq(h.requests, [win, win, range], 'the refresh started a competing opening request');
+  finishOpening(resp({ topEdges: [edge(D, F)] }));
+  await flush();
+  eq(rows.getAttribute('aria-busy'), null);
+  eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + F]);
+  delete answers[win];
+  delete answers[range];
+  await h.fireTimer();
+  eq(h.requests.slice(3), [win, range], 'the next refresh ran normally');
+});
+
+test('sorting an opening supersedes a pending whole-window sort and releases its busy state', async () => {
+  const opening = resp().openings[0], key = P.openingKey(opening), range = P.rangePath(opening);
+  const win = '/analytics/propagation?hours=168';
+  let finishWindow;
+  const answers = { [win + '&sort=km']: () => new Promise(resolve => { finishWindow = resolve; }) };
+  const h = harness({ answers });
+  await h.run();
+  const sort = h.find('prop-an-sort')[0];
+  sort.value = 'km'; sort.fire('change'); await flush();
+  const wrap = h.find('prop-an')[0];
+  eq(wrap.getAttribute('aria-busy'), 'true');
+  h.find('prop-an-card').find(c => c.getAttribute('data-open') === key).click();
+  await flush();
+  sort.value = 'packets'; sort.fire('change'); await flush();
+  finishWindow(resp()); await flush();
+  eq(h.requests, [win, win + '&sort=km', range + '&sort=km', range]);
+  eq(wrap.getAttribute('aria-busy'), null);
+  eq(h.find('prop-an-rows')[0].getAttribute('aria-busy'), null);
+  eq(h.params().sort, undefined);
+  eq(h.params().popen, key);
+  await h.fireTimer();
+  eq(h.requests.slice(4), [win, range]);
+});
+
+test('a previous window’s opening cannot replace a pending new window', async () => {
+  const opening = resp().openings[0], key = P.openingKey(opening);
+  let finishWindow;
+  const h = harness({ answers: {
+    '/analytics/propagation?hours=24': () => new Promise(resolve => { finishWindow = resolve; }),
+  } });
+  await h.run();
+  const oldCard = h.find('prop-an-card').find(c => c.getAttribute('data-open') === key);
+  h.find('prop-an-win-btn').find(b => b.getAttribute('data-win') === '24h').click();
+  eq(oldCard.disabled, true);
+  // A queued click on the previous timeline can still arrive.
+  h.find('prop-an-svg')[0].fire('click', { target: { getAttribute: () => key } });
+  await flush();
+  eq(h.requests.length, 2);
+  eq(h.params().popen, undefined);
+  finishWindow(resp({ openings: [] }));
+  await flush();
+  eq(h.find('prop-an-card').length, 0);
+  eq(h.find('prop-an')[0].getAttribute('aria-busy'), null);
+});
+
+test('a pending background opening cannot overwrite a clear or a window change', async () => {
+  const opening = resp().openings[0], key = P.openingKey(opening);
+  const range = P.rangePath(opening);
+  for (const changeWindow of [false, true]) {
+    const answers = {};
+    let finishOpening;
+    const h = harness({ answers, hash: '#/analytics?tab=propagation&popen=' + key });
+    await h.run();
+    answers[range] = () => new Promise(resolve => { finishOpening = resolve; });
+    await h.fireTimer();
+    if (changeWindow) h.find('prop-an-win-btn').find(b => b.getAttribute('data-win') === '24h').click();
+    else h.find('prop-an-clear')[0].click();
+    await flush();
+    finishOpening(resp({ topEdges: [edge(D, F)] }));
+    await flush();
+    eq(h.params().popen, undefined);
+    eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [A + '-' + B, A + '-' + C]);
+    eq(h.find('prop-an-rows')[0].getAttribute('aria-busy'), null);
+    const before = h.requests.length;
+    await h.fireTimer();
+    eq(h.requests.slice(before), ['/analytics/propagation?hours=' + (changeWindow ? 24 : 168)]);
+  }
+});
+
 test('render: a refresh keeps the user\'s pan and zoom; only a selection moves the map (#1202 N3)', async () => {
   const h = harness({ hash: '#/analytics?tab=propagation&pedge=' + A + '-' + B });
   await h.run();
