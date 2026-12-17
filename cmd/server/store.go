@@ -671,6 +671,8 @@ type PacketStore struct {
 	// up (#509, loadReheardTransmissions). Same goroutine contract as
 	// loadWindowTotalInDB.
 	loadStartObsID int64
+	// Immutable pre-load poll watermarks; published before FirstChunkReady.
+	pollStart atomic.Pointer[pollCursors]
 
 	// Async hash migration state: set after migrateContentHashesAsync completes.
 	hashMigrationComplete atomic.Bool
@@ -995,6 +997,9 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 // When maxMemoryMB > 0, loads only the newest N transmissions that fit
 // within the memory budget, avoiding OOM on large databases.
 func (s *PacketStore) Load() error {
+	if err := s.capturePollCursors(); err != nil {
+		return err
+	}
 	// #89: the change-log watermark is read before any row is loaded, and
 	// before s.mu (a refresh takes routeMaskChangesMu, then s.mu).
 	s.initRouteMaskChangeCursor()
@@ -3606,7 +3611,8 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			scanArgs2 = append(scanArgs2, &routeMask)
 		}
 		if err := rows.Scan(scanArgs2...); err != nil {
-			continue
+			log.Printf("[store] ingest scan error: %v", err)
+			return nil, sinceID
 		}
 
 		if txID != lastTxID {
@@ -3645,6 +3651,10 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		tempRows = append(tempRows, tr)
 	}
 
+	if err := rows.Err(); err != nil {
+		log.Printf("[store] ingest rows error: %v", err)
+		return nil, sinceID
+	}
 	if len(tempRows) == 0 {
 		return nil, sinceID
 	}
@@ -3664,8 +3674,11 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	defer s.mu.Unlock()
 
 	newMaxID := sinceID
-	broadcastTxs := make(map[int]*StoreTx) // track new transmissions for broadcast
-	hasNewNodes := false                   // track genuinely new node pubkeys
+	broadcastTxs := make(map[int]*StoreTx) // new or genuinely updated transmissions
+	createdTxs := make(map[*StoreTx]bool)
+	freshObsIDs := make(map[int]bool)
+	updatedOldPaths := make(map[*StoreTx]string)
+	hasNewNodes := false // track genuinely new node pubkeys
 	var broadcastOrder []int
 
 	// Hoist getCachedNodesAndPM() once before the observation loop to avoid
@@ -3702,6 +3715,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				ScopeName:   r.scopeName,
 			}
 			s.byHash[r.hash] = tx
+			createdTxs[tx] = true
 			s.mergeRouteMaskOrQueue(tx, r.routeMask)
 			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
 			s.byTxID[r.txID] = tx
@@ -3732,6 +3746,19 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			if dup {
 				continue
 			}
+			// A chunk may already have loaded this transmission while the
+			// poller replays from the pre-load cursor. Only new observations
+			// make it eligible for another broadcast, never the replay alone.
+			if !createdTxs[tx] {
+				if _, ok := updatedOldPaths[tx]; !ok {
+					updatedOldPaths[tx] = tx.PathJSON
+				}
+				if _, ok := broadcastTxs[r.txID]; !ok {
+					broadcastTxs[r.txID] = tx
+					broadcastOrder = append(broadcastOrder, r.txID)
+				}
+			}
+			freshObsIDs[oid] = true
 
 			obs := &StoreObs{
 				ID:             oid,
@@ -3792,7 +3819,11 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 
 	// Incrementally update the path-hop index with new transmissions
 	for _, tx := range broadcastTxs {
-		addTxToPathHopIndex(s.byPathHop, tx)
+		if createdTxs[tx] {
+			addTxToPathHopIndex(s.byPathHop, tx)
+		} else if old := updatedOldPaths[tx]; old != tx.PathJSON {
+			s.reindexTxPath(tx, old)
+		}
 	}
 	if len(broadcastTxs) > 0 {
 		s.invalidateRelayStatsCache()
@@ -3814,6 +3845,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		// tx via setContext (#1197 perf fix).
 		resolveHop, setContext := s.hopResolverPerTx(pm)
 		for _, tx := range broadcastTxs {
+			if !createdTxs[tx] {
+				continue // existing records are replaced below, not appended
+			}
 			// Per-tx context (sender + observer + unambiguous-prefix anchors)
 			// so resolveWithContext tiers 1 and 2 light up. See #1197.
 			setContext(buildHopContextPubkeys(tx, pm))
@@ -3825,6 +3859,15 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				s.distPaths = append(s.distPaths, *txPath)
 			}
 		}
+	}
+	var changedExisting []*StoreTx
+	for tx, old := range updatedOldPaths {
+		if tx.PathJSON != old {
+			changedExisting = append(changedExisting, tx)
+		}
+	}
+	if len(changedExisting) > 0 {
+		s.updateDistanceIndexForTxs(changedExisting, pathNodeSnapshot{allNodes, cachedPM})
 	}
 
 	// Build broadcast maps (same shape as Node.js WS broadcast), one per observation.
@@ -3859,6 +3902,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			}
 		}
 		for _, obs := range tx.Observations {
+			if !freshObsIDs[obs.ID] {
+				continue
+			}
 			// Build the nested packet object (packets.js checks m.data.packet)
 			pkt := map[string]interface{}{
 				"id":                tx.ID,
@@ -3924,7 +3970,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	// data instead of wiping everything on every cycle (fixes #375).
 	if len(result) > 0 {
 		inv := cacheInvalidation{
-			hasNewTransmissions: len(broadcastTxs) > 0,
+			hasNewTransmissions: len(createdTxs) > 0,
 			hasNewNodes:         hasNewNodes,
 		}
 		for _, tx := range broadcastTxs {
@@ -3958,7 +4004,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 // IngestNewObservations loads new observations for transmissions already in the
 // store. This catches observations that arrive after IngestNewFromDB has already
 // advanced past the transmission's ID (fixes #174).
-func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]interface{} {
+// The returned cursor belongs to this exact read batch (not the loaded maximum).
+// Any query, Scan or iteration failure leaves it at sinceObsID and merges nothing.
+func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string]interface{}, int) {
 	if limit <= 0 {
 		limit = 500
 	}
@@ -4006,7 +4054,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 	rows, err := s.db.conn.Query(querySQL, sinceObsID, limit)
 	if err != nil {
 		log.Printf("[store] ingest observations query error: %v", err)
-		return nil
+		return nil, sinceObsID
 	}
 	defer rows.Close()
 	if s.ingestAfterQueryHook != nil {
@@ -4048,7 +4096,8 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 			scanArgs3 = append(scanArgs3, &routeMask)
 		}
 		if err := rows.Scan(scanArgs3...); err != nil {
-			continue
+			log.Printf("[store] ingest observations scan error: %v", err)
+			return nil, sinceObsID
 		}
 
 		obsRows = append(obsRows, obsRow{
@@ -4070,9 +4119,16 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 		})
 	}
 
-	if len(obsRows) == 0 {
-		return nil
+	if err := rows.Err(); err != nil {
+		log.Printf("[store] ingest observations rows error: %v", err)
+		return nil, sinceObsID
 	}
+	if len(obsRows) == 0 {
+		return nil, sinceObsID
+	}
+	// Advance over all successfully read rows, including already loaded or
+	// intentionally non-resident transmissions, not only rows newly merged.
+	newMaxObsID := obsRows[len(obsRows)-1].obsID
 	rows.Close()
 	metadata := s.snapshotPathNodes()
 	pm := metadata.pm
@@ -4286,7 +4342,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 	_ = pm
 	_ = graphRef
 
-	return broadcastMaps
+	return broadcastMaps, newMaxObsID
 }
 
 // reindexTxPath moves tx in the path-hop index after its best
