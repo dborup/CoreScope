@@ -563,6 +563,54 @@
       batteryWh: !!power.battery, solarW: !!power.solar };
   }
 
+  // KIT_FIELDS are the inputs a hardware kit fills (#1302), each with the
+  // power box that shows it.
+  var KIT_FIELDS = [['batteryWh', 'battery'], ['solarW', 'solar']];
+
+  // applyKit is the details form's rule for a chosen kit (#1302 M3, plan D4
+  // on #1300); kit null is "Neither / modified" or hardware without kits.
+  // state: {values, touched, auto} per field (the raw input, whether the
+  // owner changed it, whether a kit filled it and nobody changed it since),
+  // {power, powerAuto} per box (ticked, ticked by a kit) and powerTouched
+  // (the owner changed the power row). Only an auto or an empty, untouched
+  // field takes the kit's value, or is cleared without one; a box is ticked
+  // for a filled value, and an auto tick taken back with its value, only
+  // while powerTouched is false. noteOf(kit, field) is the note text for a
+  // filled field (MCHardware.kitNote on the page); without it no note.
+  // → {set, tick} (only the changes), {notes, auto} per field and
+  // {powerAuto} per box: the form's next state.
+  function applyKit(state, kit, noteOf) {
+    var out = { set: {}, tick: {}, notes: {}, auto: {}, powerAuto: {} };
+    KIT_FIELDS.forEach(function (fb) {
+      var f = fb[0], box = fb[1];
+      var cur = String(state.values[f] == null ? '' : state.values[f]);
+      var wasAuto = !!state.auto[f] && !state.touched[f];
+      var free = wasAuto || (!state.touched[f] && cur.trim() === '');
+      var v = kit && isNum(kit[f]) ? kit[f] : null;
+      var auto = free && v !== null;
+      if (free) {
+        var nv = v === null ? '' : v.toFixed(1);
+        if (nv !== cur) out.set[f] = nv;
+      }
+      out.auto[f] = auto;
+      out.notes[f] = auto && noteOf ? noteOf(kit, f) : '';
+      out.powerAuto[box] = false;
+      if (state.powerTouched) return;
+      if (auto) {
+        if (!state.power[box]) { out.tick[box] = true; out.powerAuto[box] = true; } else out.powerAuto[box] = !!state.powerAuto[box];
+      } else if (wasAuto && state.powerAuto[box] && state.power[box]) out.tick[box] = false;
+    });
+    return out;
+  }
+
+  // kitOnEntry is the kit id chosen with a newly selected entry, '' for
+  // none (plan D4 and M3 on #1300): the owner's own pick ('pick') of an
+  // entry with exactly one kit chooses it; the observer's Use ('use')
+  // offers the Kit row and never chooses, so it never fills by itself.
+  function kitOnEntry(kitList, how) {
+    return how === 'pick' && kitList && kitList.length === 1 ? kitList[0].id : '';
+  }
+
   // keptValues is the admin row's text for the M3 values a claim sets.
   function keptValues(d) {
     var out = [];
@@ -1977,8 +2025,15 @@
   // node's observer record once per view, whose reported model is offered
   // through Use for an empty field only. Without a catalogue the row stays
   // hidden and a pre-filled key is kept as it was.
+  // #1302 M3: an entry with kits gets a Kit row of radios, nothing chosen
+  // until the owner picks (one kit is chosen with an entry the owner picks,
+  // and a search that names a kit, "P1-Pro", lands on its entry with the
+  // kit chosen). onKit(kit or null) hears every choice: a kit, "Neither /
+  // modified", or other hardware. The /station pre-fill and the observer's
+  // Use show the row and choose nothing (review I1 on PR #1353).
   var SEARCH_DEBOUNCE_MS = 100;
-  function hardwarePicker(n, view) {
+  var KIT_NONE = 'Neither / modified';
+  function hardwarePicker(n, view, onKit) {
     var box = el('div', 'ac-hardware');
     box.setAttribute('data-testid', 'ac-hardware-row');
     box.hidden = true;
@@ -2000,6 +2055,22 @@
     row.appendChild(search);
     row.appendChild(sel);
     box.appendChild(row);
+    var kitSet = el('fieldset', 'ac-fieldset ac-kit');
+    kitSet.setAttribute('data-testid', 'ac-kit-row');
+    kitSet.hidden = true;
+    kitSet.appendChild(el('legend', 'ac-label', 'Kit'));
+    var kitModes = el('div', 'ac-modes ac-kit-modes');
+    kitModes.setAttribute('role', 'radiogroup');
+    kitModes.setAttribute('aria-label', 'Kit');
+    kitSet.appendChild(kitModes);
+    // What the chosen kit filled in, next to the rows a phone tapped: the
+    // fields themselves are further down the form (review N2 on PR #1353).
+    var kitSum = el('p', 'ac-kit-summary');
+    kitSum.setAttribute('data-testid', 'ac-kit-summary');
+    kitSum.setAttribute('aria-live', 'polite');
+    kitSum.hidden = true;
+    kitSet.appendChild(kitSum);
+    box.appendChild(kitSet);
     var offer = el('p', 'ac-hardware-offer');
     offer.setAttribute('data-testid', 'ac-hardware-offer');
     offer.hidden = true;
@@ -2015,9 +2086,61 @@
     box.appendChild(modelRow);
 
     var entries = null, pending = '', offerKey = '', started = false, timer = null, shown = Promise.resolve();
+    var kitList = [], kitRadios = [];
     function sync() {
       modelRow.hidden = sel.value !== HW_OTHER;
       offer.hidden = !offerKey || !!sel.value;
+    }
+    // drawKits shows the Kit row for the selected entry, nothing chosen.
+    function drawKits() {
+      var H = hw();
+      kitList = entries && sel.value ? H.kits(H.find(entries, sel.value)) : [];
+      kitModes.textContent = '';
+      kitRadios = [];
+      kitList.map(function (k) { return [k.id, k.name]; }).concat(kitList.length ? [['', KIT_NONE]] : []).forEach(function (o) {
+        var l = el('label', 'ac-mode');
+        var r = el('input');
+        r.type = 'radio'; r.name = 'acKit'; r.value = o[0];
+        r.setAttribute('data-testid', 'ac-kit-' + (o[0] || 'none'));
+        l.appendChild(r);
+        l.appendChild(document.createTextNode(' ' + o[1]));
+        kitModes.appendChild(l);
+        kitRadios.push(r);
+      });
+      kitSet.hidden = !kitList.length;
+    }
+    function kitById(id) {
+      for (var i = 0; i < kitList.length; i++) if (kitList[i].id === id) return kitList[i];
+      return null;
+    }
+    // chooseKit ticks a kit's radio as the owner would, so the form hears it.
+    function chooseKit(id) {
+      for (var i = 0; i < kitRadios.length; i++) {
+        if (kitRadios[i].value !== id || kitRadios[i].checked) continue;
+        kitRadios[i].checked = true;
+        kitRadios[i].dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    kitModes.addEventListener('change', function (e) {
+      if (e.target && e.target.name === 'acKit' && e.target.checked && onKit) onKit(kitById(e.target.value));
+    });
+    // A search that leaves one entry and names one of its kits chooses both,
+    // once: typing on in the same search does not undo the owner's later
+    // choice of another kit.
+    var searchChose = '';
+    function kitFromSearch() {
+      var H = hw();
+      var found = H.filter(H.pickable(entries, sel.value), search.value).filter(function (x) { return x.key !== HW_OTHER; });
+      var kit = found.length === 1 && H.searchKit(found[0], search.value);
+      var tag = kit ? found[0].key + '/' + kit.id : '';
+      if (tag === searchChose) return;
+      searchChose = tag;
+      if (!kit) return;
+      if (sel.value !== found[0].key) {
+        sel.value = found[0].key;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      chooseKit(kit.id);
     }
     // rebuild fills the select for the current search, keeping cur (the
     // selected key) in the list: at most 61 options plus a retired value.
@@ -2040,14 +2163,30 @@
     }
     search.addEventListener('input', function () {
       clearTimeout(timer);
-      timer = setTimeout(function () { timer = null; if (entries) rebuild(sel.value); }, SEARCH_DEBOUNCE_MS);
+      timer = setTimeout(function () {
+        timer = null;
+        if (!entries) return;
+        rebuild(sel.value);
+        kitFromSearch();
+      }, SEARCH_DEBOUNCE_MS);
     });
-    sel.addEventListener('change', sync);
+    // Another entry: its kits, nothing chosen unless the owner picked an
+    // entry with just one (kitOnEntry); what the last kit filled in
+    // follows (onKit).
+    var viaUse = false;
+    sel.addEventListener('change', function () {
+      sync();
+      drawKits();
+      var id = kitOnEntry(kitList, viaUse ? 'use' : 'pick');
+      if (id) chooseKit(id);
+      else if (onKit) onKit(null);
+    });
     use.addEventListener('click', function () {
       if (!entries || !offerKey || sel.value) return; // only an empty field
       search.value = '';
       rebuild(offerKey);
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      viaUse = true;
+      try { sel.dispatchEvent(new Event('change', { bubbles: true })); } finally { viaUse = false; }
       sel.focus();
     });
     return {
@@ -2056,7 +2195,7 @@
       set: function (key, m) {
         pending = key || '';
         model.value = m || '';
-        if (entries) rebuild(pending);
+        if (entries) { rebuild(pending); drawKits(); }
       },
       // activate loads the list; it returns a promise of the picker shown.
       activate: function () {
@@ -2069,6 +2208,7 @@
           entries = list;
           box.hidden = false;
           rebuild(sel.value || pending);
+          drawKits();
           loadObserver(n, view).then(function (obs) {
             var o = view.alive && observerPrefill(obs, entries);
             if (!o) return;
@@ -2077,6 +2217,13 @@
             sync();
           });
         });
+      },
+      // kitSummary shows text under the Kit rows ('' hides it); with
+      // show, scrolled into view clear of the fixed bars.
+      kitSummary: function (text, show) {
+        kitSum.textContent = text;
+        kitSum.hidden = !text;
+        if (show) reveal(kitSum);
       },
       // read: the visible fields only; the model under `other` only.
       read: function () {
@@ -2126,7 +2273,7 @@
   function detailsFields(n, view) {
     var wrap = el('div', 'ac-details');
     wrap.setAttribute('data-testid', 'ac-details-fields');
-    var hwp = hardwarePicker(n, view);
+    var hwp = hardwarePicker(n, view, function (kit) { kitChosen(kit); });
     wrap.appendChild(hwp.el);
     var type = selectOf(ANTENNA_TYPES, 'ac-antenna-type');
     wrap.appendChild(field('Antenna type', type, null, 'acAntennaType'));
@@ -2155,7 +2302,7 @@
     // where the server's rules let it apply.
     var radio = el('fieldset', 'ac-fieldset ac-radio');
     radio.appendChild(el('legend', 'ac-label', 'Radio and power (optional)'));
-    var sfInputs = {}, sfRows = {}, syncMah = null;
+    var sfInputs = {}, sfRows = {}, syncMah = null, kitNotes = {};
     STATION_FIELDS.forEach(function (f) {
       var inp = textInput('ac-' + f[0], { inputmode: f[3] < 0 ? 'text' : (f[5] === 1 ? 'numeric' : 'decimal'), placeholder: f[6] });
       inp.className = 'input ac-num';
@@ -2165,6 +2312,18 @@
       if (battery) {
         row.appendChild(row.querySelector('.ac-field-hint')); // under the input
         syncMah = mahOffer(row, inp);
+      }
+      if (f[0] === 'batteryWh' || f[0] === 'solarW') {
+        // #1302 M3: where a value the kit filled in comes from, right under it.
+        var note = el('p', 'ac-kit-note');
+        note.id = id + 'Kit';
+        note.hidden = true;
+        note.setAttribute('data-testid', 'ac-kit-note-' + f[0]);
+        row.insertBefore(note, inp.nextSibling);
+        inp.setAttribute('aria-describedby', ((inp.getAttribute('aria-describedby') || '') + ' ' + note.id).trim());
+        kitNotes[f[0]] = note;
+        // The owner's edit makes the value theirs: the note goes.
+        inp.addEventListener('input', function () { kitAuto[f[0]] = false; note.hidden = true; note.textContent = ''; });
       }
       sfInputs[f[0]] = inp;
       sfRows[f[0]] = row;
@@ -2216,6 +2375,44 @@
     function untouched(inp) { return touched.indexOf(inp) < 0; }
     wrap.addEventListener('input', touch);
     wrap.addEventListener('change', touch);
+    // An edited value or a power box (both fire input) can change what
+    // the Kit row's summary lists.
+    wrap.addEventListener('input', function () { syncKitSummary(false); });
+
+    // #1302 M3: a kit fills battery and solar by applyKit's rules; the
+    // values and ticks it made stay "auto" until the owner changes them.
+    var kitAuto = { batteryWh: false, solarW: false }, powerAuto = { battery: false, solar: false };
+    var curKit = null;
+    // syncKitSummary lists, in the Kit row, the kit's values still shown
+    // as filled: auto, with their box ticked.
+    function syncKitSummary(show) {
+      var H = hw();
+      var shownAuto = KIT_FIELDS.filter(function (fb) { return kitAuto[fb[0]] && powerBoxes[fb[1]].checked; }).map(function (fb) { return fb[0]; });
+      hwp.kitSummary(H && curKit ? H.kitSummary(curKit, shownAuto) : '', show);
+    }
+    function kitChosen(kit) {
+      var st = { values: {}, touched: {}, auto: kitAuto, power: {}, powerAuto: powerAuto,
+        powerTouched: POWER.some(function (p) { return !untouched(powerBoxes[p[0]]); }) };
+      KIT_FIELDS.forEach(function (fb) {
+        st.values[fb[0]] = sfInputs[fb[0]].value;
+        st.touched[fb[0]] = !untouched(sfInputs[fb[0]]);
+        st.power[fb[1]] = powerBoxes[fb[1]].checked;
+      });
+      var H = hw();
+      var r = applyKit(st, kit, H && H.kitNote);
+      curKit = kit;
+      Object.keys(r.set).forEach(function (f) { sfInputs[f].value = r.set[f]; });
+      Object.keys(r.tick).forEach(function (b) { powerBoxes[b].checked = r.tick[b]; });
+      kitAuto = r.auto;
+      powerAuto = r.powerAuto;
+      KIT_FIELDS.forEach(function (fb) {
+        kitNotes[fb[0]].textContent = r.notes[fb[0]];
+        kitNotes[fb[0]].hidden = !r.notes[fb[0]];
+      });
+      syncMah();
+      syncShown();
+      syncKitSummary(true);
+    }
     var prefilled = loadStation(n, view).then(function (r) {
       // Keep the node's photos unless the owner unticks the box; until
       // /station answers, or when it fails, the photos are kept, since an
@@ -2228,13 +2425,14 @@
       var pf = stationPrefill(r);
       if (untouched(type)) type.value = pf.antennaType;
       if (untouched(gain)) gain.value = pf.gainRaw;
-      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]])) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
+      // A kit's fill and ticks made before /station answered stay (#1302).
+      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]]) && !powerAuto[p[0]]) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
       if (untouched(inst.select) && untouched(inst.note)) inst.set(pf.installation, pf.installationNote);
       if (untouched(pub)) pub.value = pf.contactPublic;
       if (untouched(hwp.focus.hardware) && untouched(hwp.focus.hardwareModel)) hwp.set(pf.hardware, pf.hardwareModel);
       var kept = keptStationFields(r);
       STATION_FIELDS.forEach(function (f) {
-        if (!untouched(sfInputs[f[0]])) return;
+        if (!untouched(sfInputs[f[0]]) || kitAuto[f[0]]) return;
         var v = kept[f[0]];
         sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
       });
@@ -3134,6 +3332,8 @@
     keptStationFields: keptStationFields,
     parseStationFields: parseStationFields,
     stationFieldsShown: stationFieldsShown,
+    applyKit: applyKit,
+    kitOnEntry: kitOnEntry,
     STATION_FIELDS: STATION_FIELDS,
     LIION_NOMINAL_V: LIION_NOMINAL_V,
     BATTERY_WH_HINT: BATTERY_WH_HINT,
