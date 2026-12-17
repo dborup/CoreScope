@@ -12,6 +12,8 @@
  *     "Your nodes", watched cards after under "Nodes you watch", the meter
  *     on owned cards only, and no split and no meter when the viewer owns
  *     nothing (Q4).
+ *   - the chip link: public/station-card.js reads it as the owner's Edit
+ *     at that field (#1306 decision D) and drops field= once used.
  *
  * Run: node test-issue-1303-completeness.js
  */
@@ -122,10 +124,10 @@ test('flags are cast at the boundary: only true counts ("true", 1 do not)', () =
   eq(C.compute(C.fromSummary(s)).missing, ['height', 'hardware', 'photo']);
 });
 
-test('fieldHash: the node page owner form at that field; key encoded; unknown field refused', () => {
+test('fieldHash: the owner\'s Edit on the node page at that field; key encoded; unknown field refused', () => {
   const pk = 'ab'.repeat(32);
-  assert.strictEqual(C.fieldHash(pk, 'battery'), '#/nodes/' + pk + '?section=node-antenna&field=battery');
-  assert.strictEqual(C.fieldHash('a b<', 'photo'), '#/nodes/a%20b%3C?section=node-antenna&field=photo');
+  assert.strictEqual(C.fieldHash(pk, 'battery'), '#/nodes/' + pk + '?section=node-antenna&edit=1&field=battery');
+  assert.strictEqual(C.fieldHash('a b<', 'photo'), '#/nodes/a%20b%3C?section=node-antenna&edit=1&field=photo');
   assert.strictEqual(C.fieldHash(pk, 'contact'), '');
   assert.strictEqual(C.fieldHash(pk, 'constructor'), '');
   ALL.forEach((k) => assert.strictEqual(C.isField(k), true, k));
@@ -197,28 +199,24 @@ test('the card signature changes with the meter and the section, so a changed ca
   assert.strictEqual(a.cards[0].sig, model({ [key('a')]: { tier: 'verified' } }).cards[0].sig, 'stable');
 });
 
-console.log('\n=== #1303 M5: the node page opens the owner form at field= ===');
+console.log('\n=== #1303 M5 / #1306 M2: a chip opens the owner\'s Edit at its field ===');
 
-// The real antenna-claims.js, loaded as test-antenna-claims.js loads it.
-const ac = { console, Promise, Math, JSON, Object, Array, String, Number, encodeURIComponent, URLSearchParams, setTimeout, clearTimeout };
-ac.window = ac;
-vm.createContext(ac);
-['antenna-height.js', 'admin-key.js', 'hardware.js', 'station-photos.js', 'antenna-claims.js'].forEach((f) =>
-  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ac, { filename: f }));
-const AC = ac.AntennaClaims;
+// The real station-card.js, which reads the deep link the chip writes.
+const sc = { console, Object, Array, String, Number, URLSearchParams };
+sc.window = sc;
+vm.createContext(sc);
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'station-card.js'), 'utf8'), sc, { filename: 'station-card.js' });
+const SC = sc.StationCard;
 
-test('fieldParam reads every meter item from the chip link, and nothing else', () => {
+test('every chip link opens Edit at its own field (StationCard.editParams, #1306 decision D)', () => {
   const pk = 'ab'.repeat(32);
-  ALL.forEach((k) => assert.strictEqual(AC.fieldParam(C.fieldHash(pk, k)), k, k));
-  ['', '#/nodes/x?section=node-antenna', '#/nodes/x?field=contactAdmin', '#/nodes/x?field=toString', '#/nodes/x?field=__proto__']
-    .forEach((h) => assert.strictEqual(AC.fieldParam(h), null, h));
+  ALL.forEach((k) => eq(SC.editParams(C.fieldHash(pk, k)), { edit: true, field: k }, k));
+  ALL.forEach((k) => assert.ok(SC.EDIT_FIELDS.indexOf(k) >= 0, k + ' is not an Edit field'));
 });
 
-test('withoutField drops field= once used and keeps the rest of the link', () => {
-  assert.strictEqual(AC.withoutField('#/nodes/ab?section=node-antenna&field=battery'), '#/nodes/ab?section=node-antenna');
-  assert.strictEqual(AC.withoutField('#/nodes/ab?field=photo'), '#/nodes/ab');
-  assert.strictEqual(AC.withoutField('#/nodes/ab?section=node-antenna&claim=X&field=height'), '#/nodes/ab?section=node-antenna&claim=X');
-  assert.strictEqual(AC.withoutField('#/nodes/ab?section=node-antenna'), '#/nodes/ab?section=node-antenna');
+test('a chip link is used once: Edit drops field= and keeps the rest', () => {
+  const pk = 'ab'.repeat(32);
+  ALL.forEach((k) => assert.strictEqual(SC.editHash(C.fieldHash(pk, k), true), '#/nodes/' + pk + '?section=node-antenna&edit=1', k));
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

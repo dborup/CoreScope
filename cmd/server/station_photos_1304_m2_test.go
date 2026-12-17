@@ -587,13 +587,14 @@ func TestOwnerPhotos1304M2_HistoryPhotoChanges(t *testing.T) {
 func TestAdminPhotos1304M2_ApproveNode(t *testing.T) {
 	m := newPhotoMgmtEnv(t, nil)
 	path := func(pk string) string { return "/api/admin/antenna-claims/nodes/" + pk + "/photos/approve" }
-	if w := m.req("POST", path(m.mine), ""); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+	ids := func(id ...string) string { b, _ := json.Marshal(AdminNodePhotosApproveRequest{PhotoIDs: id}); return string(b) }
+	if w := m.req("POST", path(m.mine), ids(m2PhotoC)); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
 		t.Fatalf("without the key: %d", w.Code)
 	}
 	if n := len(m.claimQueued()); n != 0 {
 		t.Fatalf("queued without the key: %d", n)
 	}
-	w := m.req("POST", path(m.mine), "", adminKey)
+	w := m.req("POST", path(m.mine), ids(m2PhotoC), adminKey)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("approve all: %d %s", w.Code, w.Body)
 	}
@@ -601,7 +602,7 @@ func TestAdminPhotos1304M2_ApproveNode(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &acc)
 	cmds := m.claimQueued()
 	if len(cmds) != 1 || cmds[0].Op != antennaclaim.OpPhotoApproveNode || cmds[0].PubKey != m.mine || cmds[0].RequestID != acc.RequestID ||
-		cmds[0].AccountID != "" || cmds[0].Validate() != nil {
+		cmds[0].AccountID != "" || cmds[0].Validate() != nil || len(cmds[0].PhotoIDs) != 1 || cmds[0].PhotoIDs[0] != m2PhotoC {
 		t.Fatalf("queued %+v", cmds)
 	}
 	// Nothing pending: 409.
@@ -609,7 +610,7 @@ func TestAdminPhotos1304M2_ApproveNode(t *testing.T) {
 	m.addPlacedNode(lonely, "Lonely", true)
 	m.station(stationRow("c000000000000003", lonely))
 	m.store("f1f1f1f1f1f1f1f1", "c000000000000003", lonely, antennaclaim.PhotoApproved)
-	if w := m.req("POST", path(lonely), "", adminKey); w.Code != http.StatusConflict {
+	if w := m.req("POST", path(lonely), ids("f1f1f1f1f1f1f1f1"), adminKey); w.Code != http.StatusConflict {
 		t.Fatalf("nothing pending: %d %s", w.Code, w.Body)
 	}
 	// Only a photo of details that are not in force: 409.
@@ -619,21 +620,21 @@ func TestAdminPhotos1304M2_ApproveNode(t *testing.T) {
 	r.status, r.dIn = antennaclaim.StatusProven, false
 	m.station(r)
 	m.store("f2f2f2f2f2f2f2f2", "c000000000000004", held, antennaclaim.PhotoPending)
-	if w := m.req("POST", path(held), "", adminKey); w.Code != http.StatusConflict {
+	if w := m.req("POST", path(held), ids("f2f2f2f2f2f2f2f2"), adminKey); w.Code != http.StatusConflict {
 		t.Fatalf("not servable: %d %s", w.Code, w.Body)
 	}
-	if w := m.req("POST", path("zz"), "", adminKey); w.Code != http.StatusBadRequest {
+	if w := m.req("POST", path("zz"), ids(m2PhotoC), adminKey); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad key: %d", w.Code)
 	}
 	m.srv.cfg.SetNodeBlacklist([]string{m.theirs})
-	if w := m.req("POST", path(m.theirs), "", adminKey); w.Code != http.StatusNotFound {
+	if w := m.req("POST", path(m.theirs), ids(m2PhotoE), adminKey); w.Code != http.StatusNotFound {
 		t.Fatalf("hidden node: %d %s", w.Code, w.Body)
 	}
 	if n := len(m.claimQueued()); n != 1 {
 		t.Fatalf("refusals queued: %d", n)
 	}
 	off := newPhotoMgmtEnv(t, func(c *antennaclaim.Config) { no := false; c.Photos = &antennaclaim.PhotoConfig{Enabled: &no} })
-	if w := off.req("POST", path(off.mine), "", adminKey); w.Code != http.StatusForbidden {
+	if w := off.req("POST", path(off.mine), ids(m2PhotoC), adminKey); w.Code != http.StatusForbidden {
 		t.Fatalf("photos off: %d", w.Code)
 	}
 }

@@ -22,6 +22,11 @@
  *      marker opens its reasons in place, a second tap (or one on the
  *      words) closes them, a tap on another marker moves them; no row
  *      expands, the URL stays.
+ *   1c. 800x600 and 1024x768 (touch, PR #1349 review F1/F2): a tap outside
+ *      closes the reasons, which cover none of their own row's name; the
+ *      document's pointerdown listener exists only while they are open.
+ *      At 1024x768 (review N1): a row rebuilt or removed with its reasons
+ *      open leaves no document listener either.
  *   2. 375x560 (touch), light and dark: no toggle, and a cold
  *      #/home?view=list&sort=name shows the Overview; the keys stay in the
  *      URL; no sideways scroll.
@@ -161,6 +166,9 @@ async function newCtx(browser, o) {
     }
     if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), SIX)); }
     if (o.observersFail && p === '/api/observers') return r.fulfill({ status: 500, body: 'down' });
+    // A My nodes remove sends this (account.js sendMyNodes); no requestId,
+    // so no account re-read follows.
+    if (p === '/api/account/my-nodes' && req.method() === 'POST') { rec.writes = (rec.writes || 0) + 1; return json(r, {}); }
     if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
     else rec.other.push(p + new URL(req.url()).search);
     if (p === '/api/observers') return json(r, { observers: [] });
@@ -471,6 +479,68 @@ async function main() {
         await ctx.close();
       });
     }
+
+    // PR #1349 review N1: a row rebuilt (my-mesh-list.js, "A rebuilt row's
+    // reasons start closed") or removed while it holds the open marker
+    // clears it through setOpenMarker(null), so the document listener goes
+    // with it. Both are real paths: a floor change from the customizer
+    // (another tab, Reset All) rebuilds the row; a remove from the node page
+    // in another tab drops it.
+    await step('1024x768 (touch): a row rebuilt or removed with its reasons open leaves no document listener', async () => {
+      const { ctx, rec } = await newCtx(browser, { theme: 'light', viewport: { width: 1024, height: 768 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await tap(page, page.locator('.mm-view-btn[data-view="list"]'), true);
+      await page.waitForFunction(() => location.hash.includes('view=list'));
+      await page.waitForSelector('#myMeshList tr.mm-row .mm-row-att', { timeout: 5000 });
+      const row = (k) => page.locator(`#myMeshList tr.mm-row[data-key="${k}"]`);
+      const marker = (k) => row(k).locator('.mm-row-att');
+      const popOf = (k) => row(k).locator('.mm-row-att-pop');
+      const cdp = await ctx.newCDPSession(page);
+      const docListeners = async () => {
+        const { result } = await cdp.send('Runtime.evaluate', { expression: 'document' });
+        const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+        await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+        return listeners.filter((l) => l.type === 'pointerdown').length;
+      };
+      const base = await docListeners();
+      const open = async (k) => {
+        await tap(page, marker(k), true);
+        await popOf(k).waitFor({ state: 'visible', timeout: 3000 });
+        eq(await docListeners(), base + 1, 'one document listener while the reasons of ' + k.slice(0, 4) + ' are open');
+      };
+      // Rebuilt: K2's only item is a critical clock; the "absurd" floor drops
+      // it, so K2's row is rebuilt without a marker (no request: the model is
+      // rebuilt from the last input, as the customizer's pipeline does).
+      await open(K(2));
+      const summaries = rec.summary;
+      await page.evaluate((k) => {
+        document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`).__old = 1;
+        window.SITE_CONFIG = window.SITE_CONFIG || {};
+        window.SITE_CONFIG.myMesh = Object.assign({}, window.SITE_CONFIG.myMesh, { skewFloor: 'absurd' });
+        window.dispatchEvent(new Event('theme-refresh'));
+      }, K(2));
+      await page.waitForFunction((k) => { const r = document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`); return r && !r.__old; }, K(2), { timeout: 3000 });
+      eq(await marker(K(2)).count(), 0, 'the rebuilt row has no marker under the absurd floor');
+      eq(await page.locator('#myMeshList .mm-row-att[aria-expanded="true"]').count(), 0, 'no reasons are open after the rebuild');
+      eq(await docListeners(), base, 'the rebuilt row took the document listener with it');
+      eq(rec.summary, summaries, 'the rebuild asks nothing');
+      // The List still opens and closes another marker cleanly.
+      await open(K(1));
+      await page.touchscreen.tap(5, 5);
+      await popOf(K(1)).waitFor({ state: 'hidden', timeout: 3000 });
+      eq(await docListeners(), base, 'a tap outside after the rebuild leaves no listener');
+      // Removed: K1 leaves My nodes with its reasons open.
+      await open(K(1));
+      await page.evaluate((k) => MyNodes.remove(k), K(1));
+      await page.waitForFunction((k) => !document.querySelector(`#myMeshList tr.mm-row[data-key="${k}"]`), K(1), { timeout: 5000 });
+      assert(await page.locator('#myMeshList tr.mm-row').count() > 0, 'the other rows stay');
+      eq(await docListeners(), base, 'the removed row took the document listener with it');
+      eq(await page.locator('#myMeshList .mm-row-att[aria-expanded="true"]').count(), 0, 'no reasons are open after the remove');
+      eq(rec.writes, 1, 'the remove is one account write');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
 
     for (const theme of ['light', 'dark']) {
       await step('375x560 ' + theme + ' (touch): no toggle; a cold view=list link shows the Overview and keeps its keys', async () => {

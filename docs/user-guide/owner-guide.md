@@ -80,10 +80,15 @@ Both kinds of owner can enter station data in the same way. More about links, co
 
 Once the node is linked, you fill in its station data on the node page. No code and no advert are needed.
 
-1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in.
-2. The owner section says **You own this node**, and its button is **Save**.
-3. Choose **Set the height** and **Set the details**, and fill in what you know. Every field is optional.
-4. Tap **Save**. After a moment the page says **Saved.** and shows the new values in the **Station** block.
+1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in and tap **Edit** in the **Station** card's header.
+2. The fields open in place of the card (on a phone, in a sheet from the bottom of the screen). They say **You own this node**, and start from the values in use.
+3. Fill in or change what you know. Every field is optional.
+4. Tap **Save**. After a moment the page says **Saved.** and the **Station** card shows the new values. **Cancel** throws away what you typed.
+5. To take something away, use **⋯** in the card's header: **Remove height** or **Remove details**. Each asks first.
+
+A link to the node page that ends in `&edit=1` opens **Edit** at once for an owner. Anyone else sees the card. The missing items under **Station details N of 6** on My Mesh are such links: each opens **Edit** at its own field.
+
+While something is missing, you also see **Station details N of 6** in the **Station** card itself, right under its header, with a bar and one chip for each missing item: the antenna height, hardware, antenna type, battery size, solar panel or a photo. Battery and solar count only when the station's power includes them. Tap a chip to open **Edit** at that field. The count is the same as on My Mesh. Once all six are given, the bar and the chips are gone and **Edit** turns into a quiet button. Only the node's owners see the meter; visitors see the card alone. On a site that has no terrain heights, the node page shows no meter (it cannot read your height there), but My Mesh still does.
 
 ![The owner form on a phone: You own this node, Set the height with 18.5 m](img/owner-guide/owner-station-form-phone.png)
 
@@ -124,7 +129,7 @@ A node can have more than one owner, for example a club. The newest change wins.
 
 ![The change log on a phone: You (admin login), the date, In use, and what changed](img/owner-guide/owner-changelog-phone.png)
 
-- **Change log.** Under the form, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
+- **Change log.** Under the card, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
 - **Co-owners** are never shown by name, key or account. When someone links your node, you get a notice on the account page.
 - **Object.** If you are a verified owner, were there first and do not know a new co-owner, tap **Object** next to them within 30 days. An administrator decides. While an objection is open, that co-owner's changes wait for the administrator.
 - **Probation is off unless the operator turns it on.** When it is on, a new co-owner's changes wait for an administrator for the first hours after joining. Proving the node later does not start it again.
@@ -137,9 +142,9 @@ Show the mast, the antenna or the view. Up to eight approved photos are shown pe
 
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
-1. On the node page, the owner section offers the photo. After **Save** with **Set the details** (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
-2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
-3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
+1. On the node page, tap **Edit**: a verified owner finds **Upload photo** under the fields. An owner linked with an admin login: after **Save** with station details (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
+2. Tap **Choose photos**. You can choose several at once, as many as can still wait for review for the node (five unless the operator set another number); the rest are left out, and the page says so. Check the previews: each is exactly what is sent. A verified owner can tick **Make primary when approved** under one of them.
+3. Tap **Upload photo** (with several: **Upload 3 photos**). The photos are sent one at a time, each with its own progress bar, and the line under each then follows it: waiting for review, then shown. When the site is busy, the upload waits as long as the site asks and then goes on by itself.
 
 For the code steps, see [Setting your node's antenna height](antenna-height-claims.md). You can come back to the claim's link within 7 days to add another photo.
 
@@ -165,6 +170,15 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 - A ninth approved photo replaces the oldest one, but never the primary photo. A newly approved photo goes last, so the primary photo stays the same.
 - New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
 - A browser that already loaded an approved photo may keep its copy after the photo is removed.
+
+**Your photos (verified owners):** above **Upload photo**, **Your station photos** shows every photo of the node, also those waiting for review. Only the node's owners see this list.
+
+- The star makes a photo the **primary photo**; the arrows move it left or right. This needs no new review, because the photo is already approved.
+- **Make primary when approved** on a waiting photo puts it first once an administrator approves it.
+- The bin removes a photo, approved or waiting. Tap it twice: the first tap asks **Confirm remove**.
+- When the node has all its approved photos, the list says that the next approval replaces the oldest one, never the primary.
+
+**The gallery:** on the node page, a tap on the photo in the **Station** card opens all approved photos. A tap on one opens it large: swipe, or use the arrow keys, to see the next one, and **Close** or Esc to go back. The link of the page then names that photo (`?photo=`), so it can be shared.
 
 ## 5. Where your data shows up
 
@@ -316,5 +330,5 @@ Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `db.go`), the observer fi
 - **No sign-in buttons:** your browser has no Bluetooth or USB access (Safari, Firefox, iPhone). Use the code.
 - **The Bluetooth list is empty:** the MeshCore app still holds your companion, or it runs USB firmware.
 - **"No answer" when linking:** a wrong password, or the node is out of your companion's reach.
-- **No owner form on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
+- **No Edit on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
 - **A value is not shown:** you are on probation, or another owner objected to you. The change log says *Waiting for the administrator*.

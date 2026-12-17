@@ -77,7 +77,7 @@ var (
 	// #1304 M2: the owner and administrator photo ops.
 	errPhotoOwnerManage = photoRefusal("only a verified owner of the node can change its photos")
 	errPhotoOrderSet    = photoRefusal("the order must name each approved photo of the node exactly once")
-	errNoPendingPhotos  = photoRefusal("no photo of this node waits for review")
+	errNoPendingPhotos  = photoRefusal(antennaclaim.NoShownPhotoPendingRefusal)
 )
 
 // errPhotosPendingNode (#1304 Q4) refuses an upload at the per-node pending

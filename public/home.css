@@ -42,6 +42,32 @@
      the rest of the UI on light AND dark themes. No baked background
      rect — the SVG is transparent and sits on .home-hero's surface. */
 }
+/* Branding M2: a deployment's own logo (an <img>, home.js syncHeroBrand)
+   takes the inline SVG's place in the same 4:1 box, scaled to fit, with a
+   muted "Powered by CoreScope" line under it. */
+.home-hero--brand > svg.home-hero-logo { display: none; }
+.home-hero--pending > svg.home-hero-logo { visibility: hidden; }
+.home-hero-logo-img {
+  aspect-ratio: 4 / 1;
+  object-fit: contain;
+  margin-bottom: 4px;
+}
+.home-hero-credit {
+  margin: 0 0 12px;
+  font-size: .72rem;
+  color: var(--text-muted);
+}
+.home-hero-credit a {
+  display: inline-block;
+  padding: 4px 8px;
+  color: inherit;
+  text-decoration: none;
+}
+@media (pointer: coarse) {
+  .home-hero-credit a { min-height: 44px; display: inline-flex; align-items: center; }
+}
+.home-hero-credit a:hover,
+.home-hero-credit a:focus-visible { color: var(--link-color); text-decoration: underline; }
 .home-hero > h1 {
   font: 700 1.5rem/1.2 var(--font);
   color: var(--text);
@@ -515,22 +541,24 @@
 .mnc-header-end { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
 .mnc-owner { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mnc-meter { margin: -4px 0 12px; padding-left: 28px; }
-.mnc-meter-head { font-size: .8rem; color: var(--text); }
-.mnc-meter-label { font-weight: 600; }
-.mnc-meter-note { color: var(--text-muted); }
-.mnc-meter-bar {
+/* The meter's look (StationCompleteness.meterEl), shared with the node
+   page's station card (.sc-meter, #1306 M3; its place: antenna-claims.css). */
+.mnc-meter-head, .sc-meter-head { font-size: .8rem; color: var(--text); }
+.mnc-meter-label, .sc-meter-label { font-weight: 600; }
+.mnc-meter-note, .sc-meter-note { color: var(--text-muted); }
+.mnc-meter-bar, .sc-meter-bar {
   height: 6px; margin: 4px 0 6px; border-radius: 3px; overflow: hidden;
   background: var(--border); max-width: 240px;
 }
-.mnc-meter-fill { display: block; height: 100%; background: var(--accent-strong); }
-.mnc-meter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.mnc-meter-chip {
+.mnc-meter-fill, .sc-meter-fill { display: block; height: 100%; background: var(--accent-strong); }
+.mnc-meter-chips, .sc-meter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mnc-meter-chip, .sc-meter-chip {
   display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; box-sizing: border-box;
   border: 1px dashed var(--border); border-radius: 22px; font: 600 .8rem var(--font);
   color: var(--link-color); text-decoration: none; background: var(--surface-1);
 }
-.mnc-meter-chip:hover { border-style: solid; }
-.mnc-meter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mnc-meter-chip:hover, .sc-meter-chip:hover { border-style: solid; }
+.mnc-meter-chip:focus-visible, .sc-meter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* === My Mesh List view (#1303 M3) ===
    The "Overview | List" toggle above the strip and the List table. The
@@ -574,8 +602,9 @@
    click or tap opens them just below it (.mm-row-att-pop, owner decision
    2026-12-16), right of the status column and below the row's bottom edge,
    so they cover neither their own row's name (also when it wraps, PR #1349
-   review F2) nor another row's marker. 32 px square: a tap target inside
-   the 44 px row. */
+   review F2) nor another row's marker. 32 px square with a mouse; 44 px on
+   a touch screen (rc4 QA F1: the List shows from 769 px, so a landscape
+   tablet taps it). Both fit the 44 px row, whose cells have no padding. */
 .mm-row-att {
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
   margin-left: 2px; padding: 0; vertical-align: middle; border: 0; border-radius: 6px;
@@ -583,6 +612,9 @@
 }
 .mm-row-att:hover, .mm-row-att[aria-expanded="true"] { background: var(--surface-0); }
 .mm-row-att:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .mm-row-att { width: 44px; height: 44px; }
+}
 .mm-row-att-pop {
   position: absolute; left: calc(100% - 4px); top: 100%; z-index: 5; width: max-content; max-width: 320px;
   padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1);
@@ -813,14 +845,6 @@
      squeeze the status rows below their own text width. */
   .mnc-observer-panel { grid-template-columns: 1fr; }
   .mnc-observer-metric { text-align: left; margin-top: 4px; }
-  /* Review PR#1148 J4 — "Node page →" is a 44 px touch target on a phone.
-     Only the hit area grows (an invisible box around the button), never the
-     card: a taller button pushed the observer card over the #262 height cap. */
-  .mnc-actions .mnc-btn[data-action="node"] { position: relative; }
-  .mnc-actions .mnc-btn[data-action="node"]::before {
-    content: ""; position: absolute; left: 0; right: 0; top: 50%;
-    height: 44px; transform: translateY(-50%);
-  }
 }
 
 /* === Find your area (#1039 M1) ===
@@ -999,9 +1023,30 @@
 .mnc-tools .btn-primary:hover { background: var(--accent-hover); color: var(--text-on-accent); }
 .mnc-tools .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A phone width or any touch screen (a 768 px tablet too) gets the 44 px
-   target; a desktop pointer keeps the compact 24 px line. */
+   target; a desktop pointer keeps the compact 24 px line. rc4 QA F4: the
+   card's other controls get a 44 px hit area too: the action buttons (Node
+   page, Full health, View packets, View all), the Status evidence and Advert
+   settings summaries (44 px tall) and the remove (x) button (44x44). Only
+   the hit area grows, an invisible box centred on the control, never the
+   card: a taller control pushes the cards over the #262 and #304 height caps
+   (as J4 found for "Node page"). No `display` here, so [hidden] still hides
+   a button (PR #1382 review F-1). */
 @media (max-width: 640px), (pointer: coarse) {
   .mnc-reach > summary { min-height: 44px; }
+  .mnc-btn,
+  .mnc-evidence > summary,
+  .rec-adverts > summary,
+  .mnc-remove { position: relative; }
+  .mnc-btn::before,
+  .mnc-evidence > summary::before,
+  .rec-adverts > summary::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%;
+    height: 44px; transform: translateY(-50%);
+  }
+  .mnc-remove::before {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 44px; height: 44px; transform: translate(-50%, -50%);
+  }
 }
 
 .my-mesh-map { max-width: 900px; margin: 0 auto 12px; padding: 0 20px; box-sizing: border-box; }
