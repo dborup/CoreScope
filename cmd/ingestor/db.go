@@ -132,6 +132,9 @@ type Store struct {
 	// run's window, so at most networkDailyMaxDays entries. Kept for the
 	// process only, so a restart looks at them once more.
 	networkDailyEmpty emptyDays
+	// observerDailyEmpty is the same for the daily observer summary
+	// (#1397 M5), at most observerDailyMaxDays entries.
+	observerDailyEmpty emptyDays
 
 	// neighborGraph holds the in-memory NeighborGraph snapshot used
 	// by the context-aware resolver (#1560). Rebuilt on startup and
