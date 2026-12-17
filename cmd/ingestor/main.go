@@ -203,11 +203,13 @@ func main() {
 
 	// Connect to each MQTT source
 	var clients []mqtt.Client
+	var sourceSetups []*mqttSourceSetup
 	connectedCount := 0
 	tags := mqttSourceTags(sources)
 	for i, source := range sources {
 		tag := tags[i]
 		setup := prepareMQTTSource(source, tag)
+		sourceSetups = append(sourceSetups, setup)
 		opts, status, liveness := setup.opts, setup.status, setup.liveness
 		connectTimeout := source.ConnectTimeoutOrDefault()
 		log.Printf("MQTT [%s] connect timeout: %ds", tag, connectTimeout)
@@ -275,6 +277,9 @@ func main() {
 	// zero active connections.
 	if connectedCount == 0 {
 		// Clean up any timed-out clients still retrying
+		for _, setup := range sourceSetups {
+			setup.stopSubscriptions()
+		}
 		for _, c := range clients {
 			c.Disconnect(0)
 		}
@@ -603,6 +608,9 @@ func main() {
 	stopWatchdog()
 	stopPeerNodes()
 	store.LogStats() // final stats on shutdown
+	for _, setup := range sourceSetups {
+		setup.stopSubscriptions()
+	}
 	for _, c := range clients {
 		c.Disconnect(5000) // 5s to allow in-flight messages to drain
 	}
