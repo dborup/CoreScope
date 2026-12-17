@@ -574,7 +574,8 @@
     // #1038 M2 — the Growth tab's roles, range, scope and foreign toggle
     // (public/analytics-growth.js URL_PARAMS); range and scope are shared
     // with RF Health and Scopes, so a tab switch keeps the shown tab's own.
-    'growth': ['role', 'range', 'scope', 'foreign'],
+    // #1038 M3 — areas: the per-area table's level or area.
+    'growth': ['role', 'range', 'scope', 'foreign', 'areas'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,

@@ -107,7 +107,9 @@ async function step(name, fn) {
     page.on('pageerror', (e) => errors.push(String(e)));
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
     let answer = o.answer || LONG;
-    await page.route('**/api/analytics/growth**', (route) => {
+    // The charts' request only: #1038 M3's areas request (/growth/areas) is
+    // test-1038-growth-area-e2e.js's and goes to the server.
+    await page.route((u) => u.pathname === '/api/analytics/growth', (route) => {
       requests.push(new URL(route.request().url()).search);
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
     });
@@ -145,7 +147,7 @@ async function step(name, fn) {
       await page.evaluate(() => {
         const orig = window.api;
         window.__growthCalls = 0;
-        window.api = function (p) { if (/^\/analytics\/growth/.test(String(p))) window.__growthCalls++; return orig.apply(this, arguments); };
+        window.api = function (p) { if (/^\/analytics\/growth\?/.test(String(p))) window.__growthCalls++; return orig.apply(this, arguments); };
       });
       await page.click('.tab-btn[data-tab="growth"]');
       await drawn(page);
@@ -281,7 +283,8 @@ async function step(name, fn) {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await drawn(page);
     assert.ok(/scope=area%3A0101$/.test(requests[requests.length - 1]), requests[requests.length - 1]);
-    assert.ok((await page.textContent('.growth-an-scope')).includes('Area 0101'));
+    // #1038 M3 (#1351 F4): the scope row names the kommune, not its code.
+    await page.waitForFunction(() => document.querySelector('.growth-an-scope-text').textContent === 'Scope: København (kommune)');
     await page.click('.growth-an-scope-clear');
     await drawn(page);
     assert.ok(!/scope=/.test(requests[requests.length - 1]));

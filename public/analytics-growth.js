@@ -20,9 +20,19 @@
  * api() cache (CACHE_TTL_MS); the server caches it until the next snapshot.
  *
  * Deep links: #/analytics?tab=growth&role=<role>[,<role>…]&range=30d|90d|1y|all
- * &scope=all|region:<code>|area:<code>&foreign=1. Values are only compared
- * with === or matched by shape; they never go into a selector or markup.
- * M3 adds the area selector; here a scope arrives by deep link only.
+ * &scope=all|region:<code>|area:<code>&foreign=1&areas=region|area|
+ * region:<code>|area:<code>. Values are only compared with === or matched
+ * by shape; they never go into a selector or markup.
+ *
+ * Per area (#1038 M3): a table of the new repeaters per month in every DAGI
+ * region or kommune, sorted by growth (the range's total), from one more
+ * request per visit (GET /api/analytics/growth/areas, every area at once).
+ * The selector (`areas`) picks the level and an area; a pick makes no
+ * request and, within a level, only moves the highlight. "Show the charts
+ * for <area>" sets the charts' scope, M2's one request per scope. Names are
+ * DagiFilter's labels (the Danish area filter's config, loaded once per
+ * page session), so neither the table nor the scope row shows a raw code
+ * once they are in.
  *
  * The models are pure and tested in Node (test-1038-growth-tab.js); render()
  * builds elements with textContent only, never HTML from data. Colours are
@@ -59,9 +69,15 @@
   var DEFAULT_RANGE = '90d';
   // The server's longest range (growthMaxDays): fetched once, cut here.
   var FETCH_DAYS = 731;
-  var URL_PARAMS = ['role', 'range', 'scope', 'foreign'];
+  var URL_PARAMS = ['role', 'range', 'scope', 'foreign', 'areas'];
   var CACHE_TTL_MS = 5 * 60 * 1000;
   var SCOPE_RE = /^(region|area):[0-9]{1,10}$/;
+  // The per-area table's level, or one area of it (#1038 M3).
+  var AREAS_RE = /^(region|area)(?::([0-9]{1,10}))?$/;
+  var DEFAULT_AREAS = 'region';
+  // The table counts repeaters (#1038 plan, M3: "new repeaters per month
+  // per area"); the server takes any node role.
+  var AREA_ROLE = 'repeater';
   var DAY_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
   var MONTH_RE = /^([0-9]{4})-([0-9]{2})$/;
   var DAY_MS = 86400000;
@@ -118,6 +134,7 @@
       range: rangeOf(p.range) ? p.range : DEFAULT_RANGE,
       scope: SCOPE_RE.test(scope) ? scope : 'all',
       foreign: p.foreign === '1',
+      areas: AREAS_RE.test(str(p.areas)) ? p.areas : DEFAULT_AREAS,
     };
   }
 
@@ -129,6 +146,7 @@
       range: v.range === DEFAULT_RANGE ? '' : v.range,
       scope: v.scope === 'all' ? '' : v.scope,
       foreign: v.foreign ? '1' : '',
+      areas: v.areas === DEFAULT_AREAS ? '' : v.areas,
     };
   }
 
@@ -142,10 +160,23 @@
     return p;
   }
 
-  function scopeLabel(scope) {
+  // areaName is DagiFilter's label of a region or kommune (label(level,
+  // code), '' before the names are loaded), else the code.
+  function areaName(level, code, label) {
+    var n = typeof label === 'function' ? str(label(level, code)) : '';
+    return n || (level === 'region' ? 'Region ' : 'Kommune ') + code;
+  }
+
+  // scopeLabel names the charts' scope (#1351 review F4: no raw code once
+  // the names are in). A kommune says so, unless its label already
+  // explains itself (Christiansø).
+  function scopeLabel(scope, label) {
     var m = SCOPE_RE.exec(str(scope));
     if (!m) return 'The whole network';
-    return (m[1] === 'region' ? 'Region ' : 'Area ') + scope.slice(m[1].length + 1);
+    var code = scope.slice(m[1].length + 1);
+    var n = typeof label === 'function' ? str(label(m[1], code)) : '';
+    if (!n) return areaName(m[1], code);
+    return m[1] === 'area' && !/\)$/.test(n) ? n + ' (kommune)' : n;
   }
 
   function shownRoles(view, pool) {
@@ -286,6 +317,131 @@
       b.roles.map(function (r) { return roleCount(r.domestic, r.role); }).join(', ') + ' first heard';
     if (m.foreign) s += '; foreign: ' + b.roles.map(function (r) { return roleCount(r.foreign, r.role); }).join(', ');
     return s;
+  }
+
+  // ── new repeaters per area (#1038 M3) ────────────────────────────────
+
+  // byName orders area names as the Danish area filter does
+  // (DagiFilter.compareNames: Danish collation), one collator reused.
+  var collator = null;
+  function byName(a, b) {
+    if (collator === null) {
+      try { collator = typeof Intl !== 'undefined' ? new Intl.Collator('da') : false; } catch (e) { collator = false; }
+    }
+    return collator ? collator.compare(a, b) : a < b ? -1 : a > b ? 1 : 0;
+  }
+  // nameRank: each name's place in Danish order. A collator compare is
+  // slow (about 1 µs, 8 in a vm), so each name set is sorted once and kept
+  // (the names change once per page session): a pick, a range or a level
+  // switch then sorts by number. At most 4 sets are kept.
+  var ranks = {}, rankKeys = [];
+  function nameRank(names) {
+    var key = names.join('\n');
+    if (!ranks[key]) {
+      var rank = {};
+      names.slice().sort(byName).forEach(function (n, i) { if (!(n in rank)) rank[n] = i; });
+      if (rankKeys.push(key) > 4) delete ranks[rankKeys.shift()];
+      ranks[key] = rank;
+    }
+    return ranks[key];
+  }
+
+  function areasPath() { return '/analytics/growth/areas?role=' + AREA_ROLE; }
+
+  // monthsFrom lists the month keys from a to b, both included.
+  function monthsFrom(a, b) {
+    var out = [];
+    var y = +a.slice(0, 4), m = +a.slice(5, 7);
+    for (var k = a; k <= b && out.length < 1200; ) {
+      out.push(k);
+      m++; if (m > 12) { m = 1; y++; }
+      k = y + '-' + (m < 10 ? '0' : '') + m;
+    }
+    return out;
+  }
+
+  // areaCounts is one area's {month: count} from the server's sparse
+  // months, foreign added only when shown. A month that counts nothing
+  // shown (only hidden foreign nodes) has no key, so it starts no history.
+  function areaCounts(months, foreign) {
+    var by = {};
+    list(months).forEach(function (m) {
+      m = obj(m);
+      var n = num(m.domestic) + (foreign ? num(m.foreign) : 0);
+      if (n && monthOk(m.month)) by[m.month] = (by[m.month] || 0) + n;
+    });
+    return by;
+  }
+
+  // areaModel: the table for the view's level (`areas`), every area listed,
+  // with its new repeaters per month of the range (counted back from now,
+  // as the monthly chart; the current month "so far"), sorted by growth:
+  // the range's total, then the name in Danish order. A history younger
+  // than the range starts at its first month (any area or unplaced node of
+  // the answer). label(level, code) is DagiFilter's name. O(areas × months).
+  function areaModel(resp, view, nowMs, label) {
+    var r = obj(resp);
+    var m = AREAS_RE.exec(str(view.areas)) || AREAS_RE.exec(DEFAULT_AREAS);
+    var level = m[1];
+    var areas = list(level === 'region' ? r.regions : r.areas).filter(function (a) { return typeof obj(a).code === 'string'; });
+    if (r.available === false || !areas.length) return { state: 'unavailable', level: level };
+    var counts = areas.map(function (a) { return areaCounts(a.months, view.foreign); });
+    var unplaced = areaCounts(r.unplaced, view.foreign);
+    var first = '';
+    counts.concat([unplaced]).forEach(function (by) {
+      Object.keys(by).forEach(function (k) { if (!first || k < first) first = k; });
+    });
+    var today = Math.floor(nowMs / DAY_MS) * DAY_MS;
+    var cur = dayKey(today).slice(0, 7);
+    var rng = rangeOf(view.range) || rangeOf(DEFAULT_RANGE);
+    var startMonth = rng.days ? dayKey(today - (rng.days - 1) * DAY_MS).slice(0, 7) : (first || cur);
+    var short = !!first && first > startMonth;
+    var months = monthsFrom(short ? first : first ? startMonth : cur, cur);
+    var rows = areas.map(function (a, i) {
+      var by = counts[i], total = 0;
+      var c = months.map(function (k) { var n = by[k] || 0; total += n; return n; });
+      return { code: a.code, name: areaName(level, a.code, label), counts: c, total: total };
+    });
+    var rank = nameRank(rows.map(function (r) { return r.name; }));
+    rows.sort(function (a, b) { return b.total - a.total || rank[a.name] - rank[b.name] || (a.code < b.code ? -1 : 1); });
+    var lost = 0;
+    months.forEach(function (k) { lost += unplaced[k] || 0; });
+    return areaPick({
+      state: 'ok', level: level, first: first, short: short, empty: !first,
+      months: months.map(function (k) { return { month: k, partial: k === cur }; }),
+      rows: rows, unplaced: lost,
+    }, view.areas);
+  }
+
+  // areaPick is model m with the area that `areas` names selected (a copy;
+  // m is kept): selected is its code when m lists it, unknown when `areas`
+  // names an area m does not list. O(rows), so a pick within a level
+  // reuses the model.
+  function areaPick(m, areas) {
+    var a = AREAS_RE.exec(str(areas)), want = a && a[1] === m.level ? a[2] || '' : '';
+    var out = {};
+    Object.keys(m).forEach(function (k) { out[k] = m[k]; });
+    out.selected = '';
+    for (var i = 0; want && i < m.rows.length; i++) if (m.rows[i].code === want) out.selected = want;
+    out.unknown = !!want && !out.selected;
+    return out;
+  }
+
+  // areaSentence: the selected area's last whole month of the range and
+  // this month so far ("Region Nordjylland got 14 new repeaters in Nov
+  // 2026"), '' with none selected.
+  function areaSentence(m) {
+    if (!m || m.state !== 'ok' || !m.selected) return '';
+    var row = null;
+    for (var i = 0; i < m.rows.length; i++) if (m.rows[i].code === m.selected) row = m.rows[i];
+    var n = m.months.length, last = m.months[n - 1];
+    var sofar = last.partial ? row.counts[n - 1] : null;
+    var whole = last.partial ? n - 2 : n - 1;
+    var l = ROLE_LABEL[AREA_ROLE], fh = ' (first heard by MeshView)';
+    var news = function (k) { return plural(k, 'new ' + l[0], 'new ' + l[1]); };
+    if (whole < 0) return row.name + ': ' + news(sofar) + ' so far in ' + fmtMonth(last.month) + fh + '.';
+    var s = row.name + ' got ' + news(row.counts[whole]) + ' in ' + fmtMonth(m.months[whole].month) + fh;
+    return s + (sofar != null ? '; ' + sofar + ' so far in ' + fmtMonth(last.month) : '') + '.';
   }
 
   // ── axes ──────────────────────────────────────────────────────────────
@@ -444,8 +600,8 @@
   // render draws the tab into el from fetchJSON(path, opts), the app's api()
   // in the page. Answers after the user left the tab (current() false) or
   // after a newer request are dropped. deps (tests): doc, win, now, getHash,
-  // setHash, urlState, raf, narrow, shareURL, shareOrCopy, setTimeout,
-  // clearTimeout.
+  // setHash, urlState, raf, narrow, names ({ready, label}: the area names),
+  // shareURL, shareOrCopy, setTimeout, clearTimeout.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var doc = deps.doc || root.document;
@@ -465,9 +621,11 @@
     };
     var later = deps.setTimeout || function (fn, ms) { return root.setTimeout(fn, ms); };
     var cancel = deps.clearTimeout || function (id) { root.clearTimeout(id); };
+    var names = deps.names || dagiNames();
     var mine = ++mountGen;
     var live = function () { return mine === mountGen && el.isConnected !== false && (!current || current()); };
     var st = { view: parseView(hashParams(getHash)), data: null, gen: 0, ui: null, rafPending: false,
+      areas: null, areasGen: 0, namesGen: 0, areaKey: '', area: null, areaScope: '', selectKey: '',
       shareMonth: '', shareCopied: false, shareTimer: null };
 
     function writeUrl() {
@@ -575,6 +733,56 @@
     sm.appendChild(ui.share);
     wrap.appendChild(sm);
 
+    // ── per area (#1038 M3) ──
+    var sa = h('section', 'growth-an-section growth-an-areas-sec');
+    var ah = h('h3', 'growth-an-h', 'New repeaters per area');
+    ah.appendChild(h('span', 'growth-an-sub', ' — first heard by MeshView'));
+    sa.appendChild(ah);
+    var actl = h('div', 'growth-an-area-controls');
+    var albl = h('label', 'growth-an-area-label', 'Areas');
+    albl.setAttribute('for', 'growthAreaSelect');
+    actl.appendChild(albl);
+    ui.areaSelect = h('select', 'growth-an-area-select');
+    ui.areaSelect.id = 'growthAreaSelect';
+    ui.areaSelect.addEventListener('change', function () {
+      if (!AREAS_RE.test(str(ui.areaSelect.value))) return;
+      st.view.areas = ui.areaSelect.value;
+      writeUrl();
+      drawAreas();
+      revealArea();
+    });
+    actl.appendChild(ui.areaSelect);
+    ui.areaScope = h('button', 'growth-an-btn growth-an-area-scope');
+    ui.areaScope.type = 'button';
+    ui.areaScope.hidden = true;
+    ui.areaScope.addEventListener('click', function () {
+      var m = AREAS_RE.exec(st.view.areas);
+      if (!m || !m[2]) return;
+      st.view.scope = m[1] + ':' + m[2];
+      writeUrl();
+      load();
+    });
+    actl.appendChild(ui.areaScope);
+    sa.appendChild(actl);
+    ui.areaStatus = h('div', 'growth-an-status growth-an-area-status');
+    ui.areaStatus.setAttribute('role', 'status');
+    sa.appendChild(ui.areaStatus);
+    ui.areaSentence = h('p', 'growth-an-readout growth-an-area-sentence');
+    ui.areaSentence.setAttribute('aria-live', 'polite');
+    sa.appendChild(ui.areaSentence);
+    ui.areaHistory = h('p', 'growth-an-history');
+    sa.appendChild(ui.areaHistory);
+    ui.areaWrap = h('div', 'growth-an-table-wrap');
+    ui.areaWrap.setAttribute('role', 'region');
+    ui.areaWrap.setAttribute('aria-label', 'New repeaters per area and month');
+    ui.areaWrap.tabIndex = 0;
+    sa.appendChild(ui.areaWrap);
+    ui.areaNote = h('p', 'growth-an-legend growth-an-area-note');
+    sa.appendChild(ui.areaNote);
+    ui.areaCredit = h('div', 'growth-an-area-credit');
+    sa.appendChild(ui.areaCredit);
+    wrap.appendChild(sa);
+
     var notes = h('section', 'growth-an-section growth-an-notes');
     notes.appendChild(h('p', 'growth-an-note', 'More observers also mean more nodes heard: a rise can be new coverage, not only new nodes. "First heard" is when MeshView first heard a node, not when it was installed.'));
     notes.appendChild(h('p', 'growth-an-note', 'Companions are only heard near an observer, so their curve also follows observer coverage.'));
@@ -630,15 +838,24 @@
       });
       ui.foreign.setAttribute('aria-pressed', v.foreign ? 'true' : 'false');
       ui.foreign.classList.toggle('active', v.foreign);
-      ui.scopeText.textContent = 'Scope: ' + scopeLabel(v.scope);
+      ui.scopeText.textContent = 'Scope: ' + scopeLabel(v.scope, names.label);
       ui.scopeRow.hidden = v.scope === 'all';
+      syncAreaScope();
+    }
+
+    // syncAreaScope: "Show the charts for X" only while the charts show
+    // something else. It follows the scope at once (in load(), before the
+    // answer), so a used button never stays up while the charts load.
+    function syncAreaScope() {
+      ui.areaScope.hidden = !st.areaScope || st.areaScope === st.view.scope;
     }
 
     function chartWidth(box) {
       var w = Math.round(num(box.clientWidth));
       return w > 0 ? Math.max(260, w) : 960;
     }
-    function chartHeight() { return (deps.narrow != null ? deps.narrow : media(NARROW_QUERY)) ? 200 : 240; }
+    function narrow() { return deps.narrow != null ? deps.narrow : media(NARROW_QUERY); }
+    function chartHeight() { return narrow() ? 200 : 240; }
 
     function drawDays() {
       var m = dailyModel(st.data, st.view);
@@ -745,8 +962,162 @@
       ui.monthLegend.textContent = legend;
     }
 
+    // fillAreaSelect: the level choices and every area of the answer by
+    // name, built again only for a new answer or the names; the view's
+    // value selected.
+    function fillAreaSelect() {
+      var sel = ui.areaSelect, r = obj(st.areas);
+      var key = st.areasGen + '|' + st.namesGen;
+      if (key === st.selectKey) { sel.value = st.view.areas; return; }
+      st.selectKey = key;
+      sel.textContent = '';
+      var opt = function (parent, value, text) {
+        var o = h('option', null, text);
+        o.value = value;
+        parent.appendChild(o);
+      };
+      opt(sel, 'region', 'All regions');
+      opt(sel, 'area', 'All kommuner');
+      [['region', r.regions, 'Regions'], ['area', r.areas, 'Kommuner']].forEach(function (g) {
+        var grp = h('optgroup');
+        grp.setAttribute('label', g[2]);
+        list(g[1]).filter(function (a) { return typeof obj(a).code === 'string'; })
+          .map(function (a) { return { code: a.code, name: areaName(g[0], a.code, names.label) }; })
+          .sort(function (a, b) { return byName(a.name, b.name); }) // on a level or names change only
+          .forEach(function (a) { opt(grp, g[0] + ':' + a.code, a.name); });
+        sel.appendChild(grp);
+      });
+      sel.value = st.view.areas;
+    }
+
+    // areaTable builds the table of model m: one row per area, one column
+    // per month and the total.
+    function areaTable(m) {
+      var t = h('table', 'growth-an-area-table');
+      var cap = h('caption', 'sr-only', 'New repeaters per ' + (m.level === 'region' ? 'region' : 'kommune') + ' and month, most growth first');
+      t.appendChild(cap);
+      var hr = h('tr');
+      var corner = h('th', 'growth-an-area-name', m.level === 'region' ? 'Region' : 'Kommune');
+      corner.setAttribute('scope', 'col');
+      hr.appendChild(corner);
+      m.months.forEach(function (mo) {
+        var th = h('th', 'growth-an-area-month', fmtMonthShort(mo.month) + (mo.partial ? '*' : ''));
+        th.setAttribute('scope', 'col');
+        th.title = fmtMonth(mo.month) + (mo.partial ? ' (so far)' : '');
+        hr.appendChild(th);
+      });
+      var tot = h('th', 'growth-an-area-total', 'Total');
+      tot.setAttribute('scope', 'col');
+      hr.appendChild(tot);
+      var head = h('thead');
+      head.appendChild(hr);
+      t.appendChild(head);
+      var body = h('tbody');
+      ui.areaRows = {};
+      m.rows.forEach(function (r) {
+        var tr = h('tr', 'growth-an-area-row');
+        tr.setAttribute('data-code', r.code);
+        var th = h('th', 'growth-an-area-name', r.name);
+        th.setAttribute('scope', 'row');
+        tr.appendChild(th);
+        r.counts.forEach(function (n) { tr.appendChild(h('td', n ? 'growth-an-area-n' : 'growth-an-area-n growth-an-area-zero', String(n))); });
+        tr.appendChild(h('td', 'growth-an-area-total', String(r.total)));
+        body.appendChild(tr);
+        ui.areaRows[r.code] = tr;
+      });
+      t.appendChild(body);
+      return t;
+    }
+
+    // areaSelection moves the highlight, the sentence and "Show the charts"
+    // to the view's area: no rebuild.
+    function areaSelection(m) {
+      var prev = ui.areaSel;
+      if (prev) { prev.classList.remove('growth-an-area-row--sel'); prev.removeAttribute('aria-current'); }
+      var tr = m.selected ? ui.areaRows[m.selected] : null;
+      if (tr) { tr.classList.add('growth-an-area-row--sel'); tr.setAttribute('aria-current', 'true'); }
+      ui.areaSel = tr;
+      ui.areaSentence.textContent = areaSentence(m);
+      var scope = m.selected ? m.level + ':' + m.selected : '';
+      st.areaScope = scope;
+      syncAreaScope();
+      if (scope) {
+        var row = ui.areaRows[m.selected];
+        ui.areaScope.textContent = 'Show the charts for ' + (row ? row.firstChild.textContent : m.selected);
+      }
+    }
+
+    // drawAreas: the model and the table again when the level, the range,
+    // foreign, the answer or the names changed; a pick within a level only
+    // moves the selection (areaPick, O(rows)).
+    function drawAreas() {
+      if (!st.areas) return;
+      var lv = AREAS_RE.exec(st.view.areas);
+      // The day: the range's first month moves with it, not only the current one.
+      var key = [lv ? lv[1] : '', st.view.range, st.view.foreign, st.areasGen, st.namesGen, dayKey(now())].join('|');
+      var fresh = key !== st.areaKey || !st.area;
+      var m = fresh ? areaModel(st.areas, st.view, now(), names.label) : areaPick(st.area, st.view.areas);
+      if (m.unknown) {
+        st.view.areas = m.level; // an unknown area: its level, and out of the URL
+        writeUrl();
+      }
+      ui.areaSelect.hidden = m.state !== 'ok';
+      if (m.state !== 'ok') {
+        ui.areaWrap.textContent = ''; ui.areaSentence.textContent = ''; ui.areaNote.textContent = '';
+        ui.areaHistory.textContent = 'This server has no Danish areas (DAGI is off), so there is no per-area table.';
+        st.areaScope = '';
+        syncAreaScope();
+        st.areaKey = '';
+        st.area = null;
+        return;
+      }
+      if (fresh) {
+        st.areaKey = key;
+        st.area = m;
+        fillAreaSelect();
+        ui.areaSel = null;
+        ui.areaWrap.textContent = '';
+        ui.areaWrap.appendChild(areaTable(m));
+        ui.areaHistory.textContent = m.empty ? 'No repeater was first heard in an area yet.'
+          : m.short ? 'First-heard counts start ' + fmtMonth(m.first) + '.' : '';
+        var note = 'Sorted by the most new repeaters in the range.';
+        if (m.unplaced) note += ' ' + plural(m.unplaced, 'repeater', 'repeaters') + ' first heard in this range ' + (m.unplaced === 1 ? 'is' : 'are') + ' in no kommune (no usable position' + (st.view.foreign ? ', or abroad' : '') + '), so the areas add up to less than the whole network.';
+        if (m.months[m.months.length - 1].partial) note += ' * this month so far.';
+        ui.areaNote.textContent = note;
+        ui.areaCredit.textContent = '';
+        var credit = names.credit && names.credit();
+        if (credit) ui.areaCredit.appendChild(credit);
+      } else {
+        ui.areaSelect.value = st.view.areas;
+      }
+      areaSelection(m);
+    }
+
+    // revealArea: on a phone the picked area's row can be far below the
+    // fold (99 kommuner); a pick scrolls the page just far enough to show it
+    // clear of the top bar and the bottom nav (the name cell's scroll
+    // margins in style.css). Measured, not scrollIntoView: Chromium kept
+    // the margin for a row mid-table but not near the table's end (it sits
+    // in its own sideways scroll box), so the last rows landed under the
+    // bottom nav. Only a pick: a load or a deep link leaves the page.
+    function revealArea() {
+      var tr = ui.areaSel;
+      if (!tr || !narrow() || typeof win.scrollBy !== 'function') return;
+      var cell = tr.firstChild || tr;
+      if (typeof cell.getBoundingClientRect !== 'function') return;
+      var r = cell.getBoundingClientRect();
+      var cs = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(cell) : null;
+      var top = cs ? num(parseFloat(cs.scrollMarginTop)) : 0;
+      var bottom = cs ? num(parseFloat(cs.scrollMarginBottom)) : 0;
+      var vh = num(win.innerHeight);
+      if (!vh) return;
+      var dy = r.top < top ? r.top - top : r.bottom > vh - bottom ? r.bottom - (vh - bottom) : 0;
+      if (dy) win.scrollBy(0, Math.round(dy));
+    }
+
     function draw() {
       syncControls();
+      drawAreas();
       if (!st.data) return;
       drawDays();
       drawMonths();
@@ -783,14 +1154,39 @@
       ui.status.appendChild(retry);
     }
 
+    // ask is the tab's one way to the server (the app's api(), cached).
+    function ask(path) {
+      return Promise.resolve().then(function () { return fetchJSON(path, { ttl: CACHE_TTL_MS }); });
+    }
+
+    // loadAreas: every area's counts, once per visit (a pick asks nothing).
+    function loadAreas() {
+      var my = ++st.areasGen;
+      ui.areaStatus.textContent = 'Loading…';
+      return ask(areasPath()).then(function (d) {
+        if (my !== st.areasGen || !live()) return;
+        ui.areaStatus.textContent = '';
+        st.areas = obj(d);
+        drawAreas();
+      }, function () {
+        if (my !== st.areasGen || !live()) return;
+        st.areas = null;
+        ui.areaWrap.textContent = ''; ui.areaSentence.textContent = ''; ui.areaNote.textContent = ''; ui.areaHistory.textContent = '';
+        ui.areaStatus.textContent = '';
+        ui.areaStatus.appendChild(h('span', 'growth-an-error', 'Could not load the areas.'));
+        var retry = h('button', 'growth-an-btn growth-an-area-retry', 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', function () { loadAreas(); });
+        ui.areaStatus.appendChild(retry);
+      });
+    }
+
     function load() {
       var my = ++st.gen;
       syncControls();
       wrap.setAttribute('aria-busy', 'true');
       ui.status.textContent = 'Loading…';
-      return Promise.resolve().then(function () {
-        return fetchJSON(requestPath(st.view.scope, now()), { ttl: CACHE_TTL_MS });
-      }).then(function (d) {
+      return ask(requestPath(st.view.scope, now())).then(function (d) {
         if (my !== st.gen || !live()) return;
         wrap.removeAttribute('aria-busy');
         ui.status.textContent = '';
@@ -803,13 +1199,36 @@
       });
     }
 
+    // The names come once per page session (DagiFilter's config); when they
+    // are in, the table, the selector and the scope row are named again.
+    Promise.resolve().then(names.ready).then(function () {
+      if (!live()) return;
+      st.namesGen++;
+      syncControls();
+      drawAreas();
+    }, function () { /* no names: the codes stay */ });
+    loadAreas();
     return load();
+  }
+
+  // dagiNames: the region and kommune names of the Danish area filter
+  // (DagiFilter.labelFor, the Areas (DAGI) tab's rule), its config fetched
+  // once per page session; without DagiFilter there are no names.
+  function dagiNames() {
+    var D = root.DagiFilter;
+    if (!D || typeof D.labelFor !== 'function') return { ready: function () { return Promise.resolve(); }, label: function () { return ''; } };
+    return {
+      ready: function () { return D.enabled(); },
+      label: function (level, code) { return D.labelFor(level === 'region' ? 'dkregion' : 'kommune', code); },
+      credit: function () { return typeof D.creditElement === 'function' ? D.creditElement() : null; },
+    };
   }
 
   root.AnalyticsGrowth = {
     ROLES: ROLES, NODE_ROLES: NODE_ROLES, RANGES: RANGES, DEFAULT_RANGE: DEFAULT_RANGE, FETCH_DAYS: FETCH_DAYS,
     URL_PARAMS: URL_PARAMS, SHARE_FEEDBACK_MS: SHARE_FEEDBACK_MS,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath, scopeLabel: scopeLabel,
+    areasPath: areasPath, areaModel: areaModel, areaPick: areaPick, areaSentence: areaSentence, areaName: areaName,
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
     historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,

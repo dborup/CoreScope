@@ -198,6 +198,7 @@ run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
 run test-1295-propagation-range.js
 run test-1038-growth-tab.js
+run test-1038-growth-area.js
 run test-1038-growth-share.js
 run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js

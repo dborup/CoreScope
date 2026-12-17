@@ -62,6 +62,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,6 +130,33 @@ type GrowthResponse struct {
 	LastSnapshot      string        `json:"lastSnapshot,omitempty"`
 	Days              []GrowthDay   `json:"days"`
 	FirstHeardByMonth []GrowthMonth `json:"firstHeardByMonth"`
+}
+
+// GrowthAreaMonth is one month's first-heard count in one area (#1038 M3).
+type GrowthAreaMonth struct {
+	Month    string `json:"month"`
+	Domestic int    `json:"domestic"`
+	Foreign  int    `json:"foreign"`
+}
+
+// GrowthArea is one DAGI region or kommune: its months with a first-heard
+// node of the role, oldest first (a month without one is left out).
+type GrowthArea struct {
+	Code   string            `json:"code"`
+	Months []GrowthAreaMonth `json:"months"`
+}
+
+// GrowthAreasResponse is GET /api/analytics/growth/areas (#1038 M3).
+type GrowthAreasResponse struct {
+	Role string `json:"role"`
+	// Available is false when DAGI is off: no areas, every node unplaced.
+	Available bool `json:"available"`
+	// Regions and Areas list every DAGI region and kommune, in code order.
+	Regions []GrowthArea `json:"regions"`
+	Areas   []GrowthArea `json:"areas"`
+	// Unplaced is the nodes of the role in no kommune (no usable position,
+	// or abroad), per month.
+	Unplaced []GrowthAreaMonth `json:"unplaced"`
 }
 
 // growthRequest is a parsed request.
@@ -270,7 +298,10 @@ type growthCache struct {
 	valid     bool
 	nodes     []growthFirstHeard
 	responses map[string]*GrowthResponse
-	builds    singleflight.Group // first-heard table builds, by generation
+	// areaResponses is GET /api/analytics/growth/areas by role and month
+	// (#1038 M3).
+	areaResponses map[string]*GrowthAreasResponse
+	builds        singleflight.Group // first-heard table builds, by generation
 }
 
 // growthTableExists reports whether the ingestor has created the snapshot
@@ -515,43 +546,72 @@ func (s *Server) growthDays(ctx context.Context, req growthRequest) ([]GrowthDay
 	return days, rows.Err()
 }
 
-// computeGrowth answers req at now, from the cache when the generation has
-// not moved.
-func (s *Server) computeGrowth(ctx context.Context, req growthRequest, now time.Time) (*GrowthResponse, error) {
-	gen, last, err := s.growthGeneration(ctx)
+// growthTable is the current generation, its newest snapshot day and its
+// first-heard table: the cached one, or one build shared by every cold
+// request of the generation. cached runs under the cache lock while the
+// cached generation is the current one; true (hit) means it found the
+// answer already cached, and no table is returned.
+func (s *Server) growthTable(ctx context.Context, cached func(c *growthCache) bool) (gen growthGen, last string, nodes []growthFirstHeard, hit bool, err error) {
+	gen, last, err = s.growthGeneration(ctx)
 	if err != nil {
-		return nil, err
+		return gen, last, nil, false, err
 	}
 	c := &s.growth
 	c.mu.Lock()
 	if c.valid && c.gen == gen {
-		if r := c.responses[req.key()]; r != nil {
+		if cached(c) {
 			c.mu.Unlock()
-			return r, nil
+			return gen, last, nil, true, nil
 		}
-	}
-	var nodes []growthFirstHeard
-	if c.valid && c.gen == gen {
 		nodes = c.nodes
 	}
 	c.mu.Unlock()
-
-	if nodes == nil {
-		// One build per generation however many cold requests arrive; it
-		// runs without the first caller's cancellation, since others wait
-		// on it.
-		v, err, _ := c.builds.Do(fmt.Sprintf("%+v", gen), func() (any, error) {
-			if growthBuildHook != nil {
-				growthBuildHook()
-			}
-			return s.growthFirstHeardTable(context.WithoutCancel(ctx))
-		})
-		if err != nil {
-			return nil, err
-		}
-		nodes = v.([]growthFirstHeard)
+	if nodes != nil {
+		return gen, last, nodes, false, nil
 	}
-	resp := &GrowthResponse{Scope: req.scope(), Role: req.role, From: req.from, To: req.to,
+	// One build per generation however many cold requests arrive; it runs
+	// without the first caller's cancellation, since others wait on it.
+	v, err, _ := c.builds.Do(fmt.Sprintf("%+v", gen), func() (any, error) {
+		if growthBuildHook != nil {
+			growthBuildHook()
+		}
+		return s.growthFirstHeardTable(context.WithoutCancel(ctx))
+	})
+	if err != nil {
+		return gen, last, nil, false, err
+	}
+	return gen, last, v.([]growthFirstHeard), false, nil
+}
+
+// store runs put under the cache lock when an answer computed under
+// gen from nodes may be cached: unless a newer generation is cached. A new
+// generation drops every cached answer first.
+func (c *growthCache) store(gen growthGen, nodes []growthFirstHeard, put func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.valid && gen.olderThan(c.gen) {
+		return // a newer generation is cached: do not reset it
+	}
+	if !c.valid || c.gen != gen {
+		c.gen, c.valid, c.nodes = gen, true, nodes
+		c.responses = make(map[string]*GrowthResponse)
+		c.areaResponses = make(map[string]*GrowthAreasResponse)
+	}
+	put()
+}
+
+// computeGrowth answers req at now, from the cache when the generation has
+// not moved.
+func (s *Server) computeGrowth(ctx context.Context, req growthRequest, now time.Time) (*GrowthResponse, error) {
+	var resp *GrowthResponse
+	gen, last, nodes, hit, err := s.growthTable(ctx, func(c *growthCache) bool {
+		resp = c.responses[req.key()]
+		return resp != nil
+	})
+	if err != nil || hit {
+		return resp, err
+	}
+	resp = &GrowthResponse{Scope: req.scope(), Role: req.role, From: req.from, To: req.to,
 		Available: gen.available, LastSnapshot: last, Days: []GrowthDay{}}
 	if gen.available {
 		if resp.Days, err = s.growthDays(ctx, req); err != nil {
@@ -559,19 +619,11 @@ func (s *Server) computeGrowth(ctx context.Context, req growthRequest, now time.
 		}
 	}
 	resp.FirstHeardByMonth = growthMonths(nodes, req, now)
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.valid && gen.olderThan(c.gen) {
-		return resp, nil // a newer generation is cached: do not reset it
-	}
-	if !c.valid || c.gen != gen {
-		c.gen, c.valid, c.nodes = gen, true, nodes
-		c.responses = make(map[string]*GrowthResponse)
-	}
-	if len(c.responses) < growthCacheMaxEntries {
-		c.responses[req.key()] = resp
-	}
+	s.growth.store(gen, nodes, func() {
+		if len(s.growth.responses) < growthCacheMaxEntries {
+			s.growth.responses[req.key()] = resp
+		}
+	})
 	return resp, nil
 }
 
@@ -584,6 +636,124 @@ func (s *Server) handleAnalyticsGrowth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.computeGrowth(r.Context(), req, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "growth unavailable")
+		return
+	}
+	writeJSON(w, resp)
+}
+
+// growthAreas splits the first-heard table's nodes of role by area (idx
+// nil: DAGI off, no areas) at now: every region and kommune in code order,
+// each with its months that have a node (oldest first, at most
+// growthMaxMonths back, none after now's), and the nodes in no kommune.
+// The counts are growthMonths' for an area scope, months without a node
+// left out. O(nodes + areas × months).
+func growthAreas(nodes []growthFirstHeard, idx *dagiIndex, role string, now time.Time) *GrowthAreasResponse {
+	resp := &GrowthAreasResponse{Role: role, Available: idx != nil, Regions: []GrowthArea{}, Areas: []GrowthArea{}, Unplaced: []GrowthAreaMonth{}}
+	cur := now.UTC()
+	end := time.Date(cur.Year(), cur.Month(), 1, 0, 0, 0, 0, time.UTC)
+	newest, oldest := end.Format("2006-01"), end.AddDate(0, -(growthMaxMonths-1), 0).Format("2006-01")
+	type slot struct{ domestic, foreign int }
+	regions, kommuner, unplaced := map[string]map[string]*slot{}, map[string]map[string]*slot{}, map[string]*slot{}
+	add := func(by map[string]*slot, month string, foreign bool) {
+		c := by[month]
+		if c == nil {
+			c = &slot{}
+			by[month] = c
+		}
+		if foreign {
+			c.foreign++
+		} else {
+			c.domestic++
+		}
+	}
+	addIn := func(m map[string]map[string]*slot, code, month string, foreign bool) {
+		by := m[code]
+		if by == nil {
+			by = map[string]*slot{}
+			m[code] = by
+		}
+		add(by, month, foreign)
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.role != role || n.month < oldest || n.month > newest {
+			continue
+		}
+		if n.region != "" {
+			addIn(regions, n.region, n.month, n.foreign)
+		}
+		if n.kommune != "" {
+			addIn(kommuner, n.kommune, n.month, n.foreign)
+		} else {
+			add(unplaced, n.month, n.foreign)
+		}
+	}
+	months := func(by map[string]*slot) []GrowthAreaMonth {
+		out := make([]GrowthAreaMonth, 0, len(by))
+		for m, c := range by {
+			out = append(out, GrowthAreaMonth{Month: m, Domestic: c.domestic, Foreign: c.foreign})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Month < out[j].Month })
+		return out
+	}
+	list := func(l DagiLayer, m map[string]map[string]*slot) []GrowthArea {
+		li := &idx.layers[l]
+		out := make([]GrowthArea, 0, len(li.byCode))
+		for code := range li.byCode {
+			out = append(out, GrowthArea{Code: code, Months: months(m[code])})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+		return out
+	}
+	if idx != nil {
+		resp.Regions, resp.Areas = list(DagiRegion, regions), list(DagiKommune, kommuner)
+	}
+	resp.Unplaced = months(unplaced)
+	return resp
+}
+
+// computeGrowthAreas answers role at now, from the cache when the
+// generation has not moved.
+func (s *Server) computeGrowthAreas(ctx context.Context, role string, now time.Time) (*GrowthAreasResponse, error) {
+	// The answer's window ends at now's month, so the month is in the key:
+	// it rolls over even while the generation does not move.
+	key := role + "|" + now.UTC().Format("2006-01")
+	var resp *GrowthAreasResponse
+	gen, _, nodes, hit, err := s.growthTable(ctx, func(c *growthCache) bool {
+		resp = c.areaResponses[key]
+		return resp != nil
+	})
+	if err != nil || hit {
+		return resp, err
+	}
+	resp = growthAreas(nodes, s.dagiIndex(), role, now)
+	s.growth.store(gen, nodes, func() {
+		if len(s.growth.areaResponses) < growthCacheMaxEntries {
+			s.growth.areaResponses[key] = resp
+		}
+	})
+	return resp, nil
+}
+
+// handleAnalyticsGrowthAreas serves GET /api/analytics/growth/areas
+// ?role=<node role> (default repeater): every area's first-heard counts in
+// one answer, for the Growth tab's per-area table (#1038 M3).
+func (s *Server) handleAnalyticsGrowthAreas(w http.ResponseWriter, r *http.Request) {
+	role := r.URL.Query().Get("role")
+	if role == "" {
+		role = "repeater"
+	}
+	known := false
+	for _, nr := range netgrowth.NodeRoles {
+		known = known || nr == role
+	}
+	if !known {
+		writeError(w, http.StatusBadRequest, "role must be one of "+strings.Join(netgrowth.NodeRoles, ", "))
+		return
+	}
+	resp, err := s.computeGrowthAreas(r.Context(), role, growthNow())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "growth unavailable")
 		return
