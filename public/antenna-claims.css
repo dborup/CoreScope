@@ -84,7 +84,9 @@
 .ac-stepper-step[aria-current="step"] .ac-stepper-num { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); }
 .ac-stepper-step.is-done .ac-stepper-num { border-color: var(--accent); color: var(--text); }
 .ac-step-actions .btn { min-height: 44px; }
-.ac-signin-link { display: inline-flex; align-items: center; min-height: 44px; }
+/* Give the sign-in link its own touch-target row: a tall inline-flex box in
+   the middle of prose distorts the line containing the explanation. */
+.ac-signin-link { display: flex; width: fit-content; align-items: center; min-height: 44px; }
 .ac-next-edit-link { display: inline-flex; align-items: center; min-height: 44px; }
 /* The photo gallery: a modal dialog on the card. */
 .sc-gallery {

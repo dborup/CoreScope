@@ -318,6 +318,19 @@ async function main() {
       const cur = ind && ind.querySelector('[aria-current="step"]');
       const hint = q('ac-signin-hint');
       const link = hint && hint.querySelector('a');
+      let hintLayout = null;
+      if (link) {
+        // The text after the link is a text node, so measure its rendered
+        // lines, not its parent paragraph's box.
+        const copy = [...hint.childNodes].find(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+        const range = document.createRange();
+        if (copy) range.selectNodeContents(copy);
+        const lines = [...range.getClientRects()].filter(r => r.width > 0);
+        const a = link.getBoundingClientRect(), p = hint.getBoundingClientRect();
+        hintLayout = { height: a.height,
+          ownLine: lines.length > 0 && lines.every(r => r.top >= a.bottom - 1),
+          inside: a.left >= p.left - 1 && a.right <= p.right + 1 && lines.every(r => r.left >= p.left - 1 && r.right <= p.right + 1) };
+      }
       const open = q('ac-claim-open');
       const status = q('ac-form-status');
       return {
@@ -331,6 +344,7 @@ async function main() {
         details: vis(q('ac-details-fields')),
         radios: sec.querySelectorAll('input[type="radio"]').length,
         hint: hint ? { shown: vis(hint), href: link && link.getAttribute('href'), text: hint.textContent } : null,
+        hintLayout,
         summary: q('ac-summary') ? q('ac-summary').textContent : '',
         buttons: ['ac-back', 'ac-next', 'ac-submit', 'ac-cancel'].filter((id) => vis(q(id))),
         status: status ? status.textContent : '',
@@ -380,6 +394,8 @@ async function main() {
           assert.ok(s.heightShown && !s.details, 'height only: ' + JSON.stringify(s));
           assert.strictEqual(s.radios, 0, 'a Keep/Set/Remove radio');
           assert.ok(s.hint && s.hint.shown && s.hint.href === '#/account' && /Sign in first to add the station details and a photo later/.test(s.hint.text), JSON.stringify(s.hint));
+          assert.ok(s.hintLayout && s.hintLayout.height >= 44 && s.hintLayout.ownLine && s.hintLayout.inside,
+            'sign-in link needs its own 44 px line without overflow: ' + JSON.stringify(s.hintLayout));
           assert.deepStrictEqual(s.buttons, ['ac-next', 'ac-cancel']);
           if (combo.phone) assert.deepStrictEqual(s.small, [], 'under 44 px on a phone');
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll ' + s.scrollW + ' > ' + s.innerW);
