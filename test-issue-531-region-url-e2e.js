@@ -13,8 +13,9 @@
  *      makes the same API requests as a load with SJC already saved.
  *   2. SPA navigation into each of those views with ?region=SJC: the same, one
  *      region-dependent request (no second load), same count as the baseline
- *      (#556: each step waits for the API to go quiet, not only a fixed
- *      settle window, so no view's late requests land in another count).
+ *      (#556: each step waits for API bodies and the quiet interval; the
+ *      count checks retain their negative observation window so no view's
+ *      late requests land in another count).
  *   3. Comma lists (trimmed, repeats dropped) and unknown codes, fresh and in
  *      the app; Packets keeps no URL handling of its own (its old setSelected
  *      would save the unknown code again); a link equal to the saved
@@ -48,9 +49,14 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { trackApiRequests, apiIdle } = require('./tests/e2e-region-settle');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
-const SETTLE_MS = 2000;
+const COUNT_WINDOW = { observeMs: 2000 };
+// Section 2 previously waited 2s and then at least 1s of API quiet.
+// Keep all 3s for the negative count checks, with any later activity still
+// extending the wait. Preliminary navigation needs readiness, not this floor.
+const SPA_COUNT_WINDOW = { observeMs: 3000 };
 // #556: SLOW_API=<base|page>:<path>:<ms> delays that API's responses in
 // section 2's baseline or page under test, as a loaded machine does, so a
 // view finishes loading late. Reproduces the count flake on demand, e.g.
@@ -125,11 +131,8 @@ async function openPage(saved, slow) {
   const page = await ctx.newPage();
   page.__errors = [];
   page.on('pageerror', (e) => page.__errors.push(e.message));
-  page.__reqs = [];
-  page.__open = new Set();
-  page.on('request', (r) => { if (r.url().includes('/api/')) { page.__reqs.push(r.url()); page.__open.add(r); } });
-  page.on('requestfinished', (r) => page.__open.delete(r));
-  page.on('requestfailed', (r) => page.__open.delete(r));
+  page.__api = trackApiRequests(page);
+  page.__reqs = page.__api.urls;
   return page;
 }
 const mark = (page) => page.__reqs.length;
@@ -171,21 +174,6 @@ function apiCounts(page, from) {
   return counts;
 }
 
-// #556: until no /api/ request is open and none started for QUIET_MS (at
-// most 20s). A fixed settle window alone is not enough on a loaded machine:
-// a view's later requests (Packets' hops and filters after /api/packets,
-// Live's after its node list) then fall on either side of it.
-const QUIET_MS = 1000;
-async function apiIdle(page) {
-  const deadline = Date.now() + 20000;
-  let n = page.__reqs.length, quietFrom = Date.now();
-  while (Date.now() < deadline) {
-    await page.waitForTimeout(100);
-    if (page.__reqs.length !== n || page.__open.size > 0) { n = page.__reqs.length; quietFrom = Date.now(); continue; }
-    if (Date.now() - quietFrom >= QUIET_MS) return;
-  }
-}
-
 async function goHash(page, hash) {
   await page.evaluate((h) => { location.hash = h; }, hash);
 }
@@ -219,7 +207,8 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       const base = await openPage(['SJC']);
       await base.goto(`${BASE}/#/${v.name}`, { waitUntil: 'domcontentloaded' });
       await firstRequest(base, 0, v.api);
-      await base.waitForTimeout(SETTLE_MS);
+      await shown(base, v.control);
+      await apiIdle(base, COUNT_WINDOW);
       const want = apiCounts(base, 0);
       await base.context().close();
 
@@ -229,7 +218,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       eq(regionOf(first), 'SJC', 'first ' + v.api + ' region');
       eq(await shown(page, v.control), ['SJC'], 'control');
       eq(await saved(page), ['SJC'], 'saved selection');
-      await page.waitForTimeout(SETTLE_MS);
+      await apiIdle(page, COUNT_WINDOW);
       eq(apiCounts(page, 0), want, 'API calls vs a load with SJC saved');
       eq(page.__errors, [], 'page errors');
       await page.context().close();
@@ -243,28 +232,27 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       const base = await openPage(['SJC'], slowFor('base'));
       await base.goto(`${BASE}/#/${from}`, { waitUntil: 'domcontentloaded' });
       await firstRequest(base, 0, view(from).api);
-      await base.waitForTimeout(SETTLE_MS);
+      await shown(base, view(from).control);
       await apiIdle(base);
       let m = mark(base);
       await goHash(base, `#/${v.name}`);
       await firstRequest(base, m, v.api);
-      await base.waitForTimeout(SETTLE_MS);
-      await apiIdle(base);
+      await shown(base, v.control);
+      await apiIdle(base, SPA_COUNT_WINDOW);
       const want = apiCounts(base, m);
       await base.context().close();
 
       const page = await openPage(['SFO'], slowFor('page'));
       await page.goto(`${BASE}/#/${from}`, { waitUntil: 'domcontentloaded' });
       await firstRequest(page, 0, view(from).api);
-      await page.waitForTimeout(SETTLE_MS);
+      await shown(page, view(from).control);
       await apiIdle(page);
       m = mark(page);
       await goHash(page, `#/${v.name}?region=SJC`);
       const first = await firstRequest(page, m, v.api);
       eq(regionOf(first), 'SJC', 'first ' + v.api + ' region');
       eq(await shown(page, v.control), ['SJC'], 'control');
-      await page.waitForTimeout(SETTLE_MS);
-      await apiIdle(page);
+      await apiIdle(page, SPA_COUNT_WINDOW);
       eq(since(page, m, v.api).map(regionOf), since(page, m, v.api).map(() => 'SJC'), 'every request after the link');
       eq(apiCounts(page, m), want, 'API calls vs navigating with SJC saved');
       eq(page.__errors, [], 'page errors');
@@ -286,7 +274,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     await page.goto(`${BASE}/#/nodes?region=XXX`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/nodes\?/);
     eq(await shown(page, 'nodesRegionFilter'), 'ALL', 'control');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     const reqs = since(page, 0, /\/api\/nodes\?/);
     eq(regionOf(reqs[reqs.length - 1]), null, 'last /api/nodes region');
     eq(await saved(page), null, 'saved selection');
@@ -297,11 +285,13 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/packets\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'packetsRegionFilter');
+    await apiIdle(page);
     const m = mark(page);
     await goHash(page, '#/nodes?region=SJC,XXX');
     await firstRequest(page, m, /\/api\/nodes\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'nodesRegionFilter');
+    await apiIdle(page, COUNT_WINDOW);
     eq(since(page, m, /\/api\/nodes\?/).map(regionOf), ['SJC'], '/api/nodes regions');
     eq(await saved(page), ['SJC'], 'saved selection');
     await page.context().close();
@@ -311,12 +301,13 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/nodes\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'nodesRegionFilter');
+    await apiIdle(page);
     const m = mark(page);
     await goHash(page, '#/packets?region=SJC,XXX');
     eq(regionOf(await firstRequest(page, m, /\/api\/packets\?/)), 'SJC', 'first /api/packets region');
     eq(await shown(page, 'packetsRegionFilter'), ['SJC'], 'control');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     eq(await saved(page), ['SJC'], 'saved selection');
     const hash = await page.evaluate(() => location.hash);
     eq(new URLSearchParams(hash.split('?')[1] || '').get('region'), 'SJC', 'region in the packets URL ' + hash);
@@ -327,11 +318,13 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SJC']);
     await page.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/packets\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'packetsRegionFilter');
+    await apiIdle(page);
     const m = mark(page);
     await goHash(page, '#/nodes?region=SJC');
     await firstRequest(page, m, /\/api\/nodes\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'nodesRegionFilter');
+    await apiIdle(page, COUNT_WINDOW);
     eq(since(page, m, /\/api\/nodes\?/).map(regionOf), ['SJC'], '/api/nodes regions');
     await page.context().close();
   });
@@ -340,7 +333,8 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
   await test('10 navigations across the views: one region listener per view, area count stable, none on Home', async () => {
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(500);
+    await page.waitForSelector('#app .home-chooser', { state: 'attached', timeout: 15000 });
+    await apiIdle(page);
     const seen = {};
     const log = [];
     for (let i = 0; i < 10; i++) {
@@ -349,7 +343,9 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       // view's own (freshly rendered) control rather than on a request.
       await goHash(page, `#/${v.name}`);
       await shown(page, v.control);
-      await page.waitForTimeout(600); // Live's init resumes past its awaits
+      // Wait for the init's API continuations, not for the desired listener
+      // count (which would mask a regression in listener registration).
+      await apiIdle(page);
       const n = await listeners(page);
       log.push(v.name + ' ' + n.region + '/' + n.area);
       assert(n.region === 1, `region listeners on ${v.name} (nav ${i + 1}): ${n.region}; ${log.join(', ')}`);
@@ -357,7 +353,8 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       else seen[v.name] = n;
     }
     await goHash(page, '#/home');
-    await page.waitForTimeout(500);
+    await page.waitForSelector('#app .home-chooser', { state: 'attached', timeout: 15000 });
+    await apiIdle(page);
     eq(await listeners(page), { region: 0, area: 0 }, 'listeners on Home; ' + log.join(', '));
     eq(page.__errors, [], 'page errors');
     await page.context().close();
@@ -368,17 +365,18 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/packets`, { waitUntil: 'domcontentloaded' });
     await firstRequest(page, 0, /\/api\/packets\?/);
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'packetsRegionFilter');
+    await apiIdle(page);
     let m = mark(page);
     await goHash(page, '#/nodes');
     await firstRequest(page, m, /\/api\/nodes\?/);
     await shown(page, 'nodesRegionFilter');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     m = mark(page);
     await page.click('#nodesRegionFilter [data-region="OAK"]');
     const req = await firstRequest(page, m, /\/api\/nodes\?/);
     eq(regionOf(req).split(',').sort(), ['OAK', 'SFO'], 'nodes reload region');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     eq(since(page, m, /\/api\/packets\?/), [], '/api/packets requests after the click');
     const hash = await page.evaluate(() => location.hash);
     assert(hash.startsWith('#/nodes'), 'URL rewritten to ' + hash);
@@ -390,11 +388,13 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes?region=SJC`, { waitUntil: 'domcontentloaded' });
     eq(regionOf(await firstRequest(page, 0, /\/api\/nodes\?/)), 'SJC', 'first /api/nodes');
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'nodesRegionFilter');
+    await apiIdle(page);
     let m = mark(page);
     await goHash(page, '#/channels?region=OAK');
     eq(regionOf(await firstRequest(page, m, /\/api\/channels(\?|$)/)), 'OAK', 'channels');
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'chRegionFilter');
+    await apiIdle(page);
     // The entries' responses may come from the client API cache, so check
     // the selection the view loads with and any request it does make.
     m = mark(page);
@@ -402,13 +402,13 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control after back');
     eq(await page.evaluate(() => location.hash), '#/nodes?region=SJC', 'hash after back');
     eq(await page.evaluate(() => RegionFilter.getRegionParam()), 'SJC', 'selection after back');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     since(page, m, /\/api\/nodes\?/).forEach((u) => eq(regionOf(u), 'SJC', '/api/nodes after back'));
     m = mark(page);
     await page.goForward();
     eq(await shown(page, 'chRegionFilter'), ['OAK'], 'control after forward');
     eq(await page.evaluate(() => RegionFilter.getRegionParam()), 'OAK', 'selection after forward');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     since(page, m, /\/api\/channels(\?|$)/).forEach((u) => eq(regionOf(u), 'OAK', '/api/channels after forward'));
     await page.context().close();
   });
@@ -428,7 +428,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       const page = await openPage(['SFO']);
       await page.goto(`${BASE}/${link}`, { waitUntil: 'domcontentloaded' });
       eq(await shown(page, v.control), ['SJC'], 'control from the link');
-      await page.waitForTimeout(SETTLE_MS);
+      await apiIdle(page);
       await switchRegion(page, v.control, 'SJC', 'OAK');
       eq(await hashRegions(page), ['OAK'], 'hash region after the switch');
       const hash = await page.evaluate(() => location.hash);
@@ -438,7 +438,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
         eq(new URLSearchParams(hash.split('?')[1]).get(k), val, v.extra + ' kept in ' + hash);
       }
       eq(await saved(page), ['OAK'], 'saved selection');
-      await page.waitForTimeout(SETTLE_MS);
+      await apiIdle(page);
       const r = mark(page);
       await page.reload({ waitUntil: 'domcontentloaded' });
       if (v.api) eq(regionOf(await firstRequest(page, r, v.api)), 'OAK', 'first request after reload');
@@ -453,21 +453,22 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes?region=SJC`, { waitUntil: 'domcontentloaded' });
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await switchRegion(page, 'nodesRegionFilter', 'SJC', 'OAK');
     // Checked last, so a failure first shows what the user sees after Back.
     const afterSwitch = await page.evaluate(() => location.hash);
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     let m = mark(page);
     await goHash(page, '#/channels');
     eq(regionOf(await firstRequest(page, m, view('channels').api)), 'OAK', 'channels');
-    await page.waitForTimeout(SETTLE_MS);
+    await shown(page, 'chRegionFilter');
+    await apiIdle(page);
     m = mark(page);
     await page.goBack();
     eq(await shown(page, 'nodesRegionFilter'), ['OAK'], 'control after back');
     eq(await page.evaluate(() => RegionFilter.getRegionParam()), 'OAK', 'selection after back');
     eq(await saved(page), ['OAK'], 'saved after back');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     since(page, m, /\/api\/nodes\?/).forEach((u) => eq(regionOf(u), 'OAK', '/api/nodes after back'));
     await page.reload({ waitUntil: 'domcontentloaded' });
     eq(await shown(page, 'nodesRegionFilter'), ['OAK'], 'control after reload');
@@ -479,22 +480,22 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes?region=SJC`, { waitUntil: 'domcontentloaded' });
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await goHash(page, '#/channels');
     eq(await shown(page, 'chRegionFilter'), ['SJC'], 'channels control');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await switchRegion(page, 'chRegionFilter', 'SJC', 'OAK');
     // #1033: the Channels URL carries the selection, so a copied link or a
     // reload keeps it.
     eq(await page.evaluate(() => location.hash), '#/channels?region=OAK', 'channels hash follows the selection');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     let m = mark(page);
     await page.goBack();
     eq(await page.evaluate(() => location.hash), '#/nodes?region=SJC', 'hash after back');
     eq(await shown(page, 'nodesRegionFilter'), ['OAK'], 'control after back');
     eq(await page.evaluate(() => RegionFilter.getRegionParam()), 'OAK', 'selection after back');
     eq(await saved(page), ['OAK'], 'saved after back');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page, COUNT_WINDOW);
     since(page, m, /\/api\/nodes\?/).forEach((u) => eq(regionOf(u), 'OAK', '/api/nodes after back'));
     await page.goForward();
     eq(await shown(page, 'chRegionFilter'), ['OAK'], 'control after forward');
@@ -516,15 +517,15 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       route.fulfill({ contentType: 'application/json', body: JSON.stringify([{ name: 'Bay', codes: ['OAK', 'SFO'] }]) }));
     await page.goto(`${BASE}/#/nodes?region=SJC`, { waitUntil: 'domcontentloaded' });
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await goHash(page, '#/channels');
     eq(await shown(page, 'chRegionFilter'), ['SJC'], 'channels control');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     const sel = '#chRegionFilter [data-region-group="0"]';
     await page.waitForSelector(sel, { state: 'attached', timeout: 15000 });
     await page.evaluate((q) => document.querySelector(q).click(), sel);
     eq((await shown(page, 'chRegionFilter')).slice().sort(), ['OAK', 'SFO'], 'channels control after the group');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await page.goBack();
     eq(await page.evaluate(() => location.hash), '#/nodes?region=SJC', 'hash after back');
     eq((await shown(page, 'nodesRegionFilter')).slice().sort(), ['OAK', 'SFO'], 'control after back');
@@ -546,7 +547,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     const page = await openPage(['SFO']);
     await page.goto(`${BASE}/#/nodes?keep=1&region=SJC`, { waitUntil: 'domcontentloaded' });
     eq(await shown(page, 'nodesRegionFilter'), ['SJC'], 'control from the link');
-    await page.waitForTimeout(SETTLE_MS);
+    await apiIdle(page);
     await pick(page, 'nodesRegionFilter', '__all__');
     eq(await page.evaluate(() => location.hash), '#/nodes?keep=1', 'hash after All');
     await goHash(page, '#/channels');
@@ -566,7 +567,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
       await page.goto(`${BASE}/#/${v}?region=${all}`, { waitUntil: 'domcontentloaded' });
       await firstRequest(page, 0, view(v).api);
       eq(await shown(page, view(v).control), 'ALL', 'control');
-      await page.waitForTimeout(SETTLE_MS);
+      await apiIdle(page, COUNT_WINDOW);
       eq(since(page, 0, view(v).api).map(regionOf), [null], view(v).api + ' regions');
       eq(await saved(page), null, 'saved selection');
       await page.context().close();
