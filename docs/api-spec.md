@@ -3521,6 +3521,8 @@ Returns `[]` when no areas are configured.
 
 Client-side configuration values.
 
+When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
+
 ### Response `200`
 
 ```jsonc

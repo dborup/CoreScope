@@ -135,6 +135,42 @@ async function step(name, fn) {
     assert.deepStrictEqual(r.violations.map((v) => v.id + ': ' + v.nodes.map((n) => n.target.join(' ')).join(', ')), []);
   }
 
+  for (const touch of [false, true]) {
+    await step('Media milestone markers, article links and calendar positions on ' + (touch ? 'phone' : 'desktop'), async () => {
+      const viewport = touch ? { width: 375, height: 560 } : { width: 1280, height: 800 };
+      const { ctx, page } = await newCtx({ viewport, touch });
+      try {
+        const date = key(yesterday - 44 * DAY);
+        await page.route('**/api/config/client', async route => {
+          const response = await route.fetch();
+          const cfg = await response.json();
+          cfg.growth = { events: [{ date, label: '<Article>', url: 'https://example.org/article' }] };
+          await route.fulfill({ json: cfg });
+        });
+        await page.goto(BASE + '/#/analytics?tab=growth', {waitUntil:'domcontentloaded'});
+        await drawn(page);
+        const box = page.locator('.growth-an-chart').first();
+        const button = box.getByRole('button', {name: /<Article>/});
+        const link = box.getByRole('link', {name: '<Article>'});
+        if (touch) {
+          await link.waitFor({state:'visible'});
+          await button.tap();
+          assert.ok((await button.boundingBox()).width >= 44);
+        } else {
+          await button.waitFor();
+          assert.ok(!await link.isVisible());
+          await button.hover();
+          await link.waitFor({state:'visible'});
+          await button.focus();
+        }
+        assert.strictEqual(await link.getAttribute('href'), 'https://example.org/article');
+        assert.strictEqual(await link.getAttribute('target'), '_blank');
+        assert.ok(await sideways(page) <= 1);
+        await shot(page, 'milestones-' + (touch ? 'phone' : 'desktop'));
+      } finally { await ctx.close(); }
+    });
+  }
+
   // ── 1. desktop ──
   for (const theme of ['light', 'dark']) {
     await step('1280x800 ' + theme + ': cold start, clicks, one request, switching makes none', async () => {

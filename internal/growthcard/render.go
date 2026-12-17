@@ -230,7 +230,7 @@ func render(in GrowthCardInput, opt Options) (*image.RGBA, *trace, error) {
 	img := image.NewRGBA(image.Rect(0, 0, Width, Height))
 	r := &renderer{cv: cardkit.Canvas{Img: img}, fs: fs, pal: pal, tr: &trace{}}
 	r.cv.Clear(img.Rect, cardkit.Opaque(pal.Background))
-	r.chart(in.Trend)
+	r.chart(in.Trend, in.Milestone)
 	r.panel(in)
 	r.footer(opt)
 	return img, r.tr, nil
@@ -258,9 +258,13 @@ func tint(c color.NRGBA, a uint8) color.NRGBA {
 	return c
 }
 
-func (r *renderer) chart(trend []Bar) {
+func (r *renderer) chart(trend []Bar, milestone string) {
 	muted, text := cardkit.Opaque(r.pal.TextMuted), cardkit.Opaque(r.pal.Text)
 	r.text("chart-head", ChartHeading, safeMargin, chartHeadBaseline, chartHeadSize, false, muted)
+	if milestone != "" {
+		caption := r.fs.Fit(r.fs.DrawableName(milestone), subSize, false, plotRight-safeMargin)
+		r.text("milestone", caption, safeMargin, chartHeadBaseline+26, subSize, false, text)
+	}
 	r.cv.HLine(plotLeft, plotRight, plotBottom, 1, 0, cardkit.Opaque(r.pal.Border))
 	max := 0
 	for _, b := range trend {
