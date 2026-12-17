@@ -538,10 +538,19 @@
     return '<div class="owner-line">' + html + '</div>';
   }
 
+  // The claim line sits in the header, above the reader. Once boot has
+  // settled it is set in the caller's task (#1396): a re-render puts the
+  // reader's scrollTop back at its end, and a line shown a microtask later
+  // grew the page above them, so scroll anchoring moved the page under a
+  // finger already aimed at a control (as mountConfigAction, roles.js).
   function showOwnerClaim(scope) {
     var line = scope && scope.querySelector('.owner-claim-line');
     var acc = window.Account;
     if (!line || !acc || typeof acc.boot !== 'function') return;
+    if (typeof acc.booted === 'function' && acc.booted()) {
+      if (acc.enabled()) line.hidden = false;
+      return;
+    }
     Promise.resolve(acc.boot()).then(function () {
       if (line.isConnected && acc.enabled()) line.hidden = false;
     }).catch(function () { /* no claim link */ });

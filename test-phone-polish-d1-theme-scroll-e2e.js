@@ -26,6 +26,17 @@
  * the re-render, and assert scrollTop and the position of the text at the
  * middle of the screen are unchanged. Desktop 1280x800 is a guard.
  *
+ * #1396: the same jump, from the header's "Is this your node? Claim it"
+ * line (owner-claim-line) on a repeater or room without an owner while
+ * owner accounts are on. The page renders it hidden and showOwnerClaim
+ * (nodes.js) showed it only after Account.boot() resolved, a microtask
+ * after the re-render's scrollTop restore, so the page under the reader
+ * moved by the line's height on every re-render, including the load-time
+ * one: a phone tap aimed just before it landed 48 px below its control
+ * (test-issue-1300-1302-battery-e2e.js, the owner's Edit). Once boot has
+ * settled, the line is set in the render's own task. The third case turns
+ * accounts on (signed out) and opens such a node.
+ *
  * Usage: BASE_URL=http://localhost:13581 node test-phone-polish-d1-theme-scroll-e2e.js
  */
 'use strict';
@@ -55,6 +66,13 @@ async function offerConfigActions(page) {
     cfg.coverage = Object.assign({}, cfg.coverage || {}, { enabled: true });
     await route.fulfill({ response: res, json: cfg });
   });
+}
+
+// #1396: owner accounts on, the reader signed out (the shapes of
+// cmd/server/accounts.go), so the header offers the claim line.
+async function accountsOn(page) {
+  await page.route('**/api/account/config', (route) => route.fulfill({ json: { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 } }));
+  await page.route(/\/api\/account(\?.*)?$/, (route) => route.fulfill({ status: 401, json: { error: 'not signed in' } }));
 }
 
 // Counts theme-refresh events in window.__themeRefreshes.
@@ -92,9 +110,10 @@ function place(page) {
 
 // A node with a position (so the config actions apply) whose page can
 // scroll past TARGET_SCROLL on this screen. Returns its pubkey or null.
-async function openLongNode(page) {
+// claimable: a repeater or room (the roles the claim line is offered on).
+async function openLongNode(page, claimable) {
   const res = await page.request.get(`${BASE}/api/nodes?limit=60`);
-  const nodes = ((await res.json()).nodes || []).filter((n) => n.lat && n.lon);
+  const nodes = ((await res.json()).nodes || []).filter((n) => n.lat && n.lon && (!claimable || n.role === 'repeater' || n.role === 'room'));
   for (const n of nodes.slice(0, 12)) {
     await page.goto(`${BASE}/#/nodes/${n.public_key}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.__themeRefreshes > 0, null, { timeout: 15000 });
@@ -149,7 +168,8 @@ async function switchTheme(page, phone) {
   return page.evaluate(() => document.documentElement.getAttribute('data-theme'));
 }
 
-async function run(viewport, phone) {
+async function run(viewport, phone, o) {
+  o = o || {};
   const ctx = await browser.newContext(phone
     ? { viewport, hasTouch: true, isMobile: true }
     : { viewport });
@@ -158,9 +178,19 @@ async function run(viewport, phone) {
   page.on('pageerror', (e) => errors.push(String(e)));
   try {
     await offerConfigActions(page);
+    if (o.claimLine) await accountsOn(page);
     await page.addInitScript(countRefreshes);
-    const pk = await openLongNode(page);
+    const pk = await openLongNode(page, o.claimLine);
     assert(pk, 'no fixture node with a position has a page long enough to scroll past ' + TARGET_SCROLL + ' px');
+    if (o.claimLine) {
+      // The jump is the claim line's height: without the line shown, this
+      // case could not tell the fix from the bug.
+      const h = await page.evaluate(() => {
+        const l = document.querySelector('#nodeFullBody .owner-claim-line');
+        return l && !l.hidden ? l.getBoundingClientRect().height : 0;
+      });
+      assert(h > 0, 'no claim line in the header of ' + pk + ', so this case cannot see the bug');
+    }
     // The bug needs the config chips to make the action row taller (on a
     // phone they wrap it). If they did not (other font metrics), this
     // suite could not tell the fix from the bug, so it says so.
@@ -219,6 +249,7 @@ async function run(viewport, phone) {
 
   await test('375x560 touch: More → theme toggle (light → dark → light) keeps scrollTop and the line at mid-screen', () => run({ width: 375, height: 560 }, true));
   await test('1280x800 desktop guard: the top-nav toggle keeps the place too', () => run({ width: 1280, height: 800 }, false));
+  await test('#1396 375x560 touch, owner accounts on: the header\'s claim line does not move the page on the re-render', () => run({ width: 375, height: 560 }, true, { claimLine: true }));
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed\n`);
