@@ -164,6 +164,53 @@ test('optionLabel: the picker reads "Other / not listed" for other, the label ot
   assert.strictEqual(HW.optionLabel(byKey('heltec-v3')), 'Heltec v3 · ESP32-S3 · SX1262');
 });
 
+// ── kits (#1302 M2) ───────────────────────────────────────────────────────
+// The real catalogue carries the in-box battery and panel of the SenseCAP
+// Solar Node P1 as kits (plan D2/D3 on #1300). M2 is data only: the helpers
+// treat the P1 exactly as before, and nothing reads the kits yet (M3).
+const P1 = 'seeed-sensecap-solar-p1';
+test('kits: the P1 serves p1 (5 W, no battery) and p1-pro (48.2 Wh, 5 W); no other entry has kits', () => {
+  const p1 = byKey(P1);
+  assert.ok(p1 && Array.isArray(p1.kits), 'the P1 has no kits');
+  eq(p1.kits.map((k) => k.id), ['p1', 'p1-pro']);
+  const [panel, pro] = p1.kits;
+  assert.strictEqual(panel.solarW, 5);
+  assert.ok(!('batteryWh' in panel) && !('battery' in panel), 'the p1 kit names a battery: ' + JSON.stringify(panel));
+  assert.strictEqual(pro.batteryWh, 48.2);
+  assert.strictEqual(pro.solarW, 5);
+  eq(pro.battery, { cells: 4, cellMah: 3350, cellV: 3.6, cellVAssumed: true,
+    cellVSource: 'https://wiki.seeedstudio.com/get_started_with_meshtastic_solar_node/' });
+  for (const k of p1.kits) assert.ok(/^https:\/\/[a-z0-9.-]+\//.test(k.source), k.id + ' source ' + k.source);
+  eq(ENTRIES.filter((e) => e.kits).map((e) => e.key), [P1]);
+  assert.ok(ENTRIES.filter((e) => e.key !== P1).every((e) => !('kits' in e)), 'an entry without kits serves a kits key');
+});
+
+test('kits: each batteryWh is cells × mAh × V ÷ 1000 on the 0.1 grid, within the form\'s 0.1–5000 Wh and 0.1–500 W', () => {
+  for (const e of ENTRIES) {
+    for (const k of e.kits || []) {
+      if (k.battery) {
+        const b = k.battery;
+        assert.strictEqual(k.batteryWh, Math.round(b.cells * b.cellMah * b.cellV / 100) / 10, e.key + '/' + k.id);
+        assert.ok(k.batteryWh >= 0.1 && k.batteryWh <= 5000, e.key + '/' + k.id + ' ' + k.batteryWh);
+      }
+      if (k.solarW != null) assert.ok(k.solarW >= 0.1 && k.solarW <= 500, e.key + '/' + k.id + ' ' + k.solarW);
+    }
+  }
+});
+
+test('kits: the P1 is labelled, offered, found and grouped exactly as without kits', () => {
+  const p1 = byKey(P1);
+  const bare = Object.assign({}, p1);
+  delete bare.kits;
+  assert.strictEqual(HW.label(p1), 'Seeed Studio SenseCAP Solar Node P1 · nRF52840 · SX1262');
+  assert.strictEqual(HW.label(p1), HW.label(bare));
+  assert.strictEqual(HW.optionLabel(p1), HW.optionLabel(bare));
+  assert.ok(keys(HW.pickable(ENTRIES)).includes(P1), 'the P1 is not offered');
+  eq(keys(HW.filter(ENTRIES, 'solar node p1')), [P1, 'other']);
+  const nrf = HW.groups(HW.pickable(ENTRIES)).find((g) => g.key === 'nrf');
+  assert.ok(keys(nrf.entries).includes(P1), 'the P1 left the nRF52 group');
+});
+
 // ── load ──────────────────────────────────────────────────────────────────
 test('load: one GET /api/hardware per page, shared; a failure is retried next time and resolves null', async () => {
   const calls = [];

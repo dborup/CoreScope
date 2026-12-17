@@ -5,7 +5,10 @@
  * Server contract (cmd/server/hardware_route.go, #1017 M1):
  *   GET /api/hardware → {version, source: {name, url}, entries: [{key, name,
  *       maker, group: esp|nrf|other, mcu?, radio?, repeaterCapable,
- *       retired?, aliases?}]}   (ETag + Cache-Control: max-age=86400)
+ *       retired?, aliases?, kits?}]}   (ETag + Cache-Control: max-age=86400)
+ *   kits (#1302): [{id, name, batteryWh?, solarW?, battery?: {cells,
+ *       cellMah, cellV, cellVAssumed?, cellVSource}, source}], only on
+ *       entries with an in-box battery or panel; nothing here reads them yet.
  * The list lives in Go only (internal/channelregistry/hardware); this file
  * keeps no copy of it. The helpers take the entries as a parameter, so
  * test-hardware.js runs them in Node on the real catalogue.
