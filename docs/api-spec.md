@@ -1391,7 +1391,7 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
 {
   "node": { "pubkey": string, "name": string, "role": string,
             "lat": number | null, "lon": number | null, "first_seen": string (ISO) },
-  "window": { "days": number, "since": string (ISO) },
+  "window": { "days": number, "since": string (ISO), "truncated": boolean },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time distinct neighbours over valid neighbor_edges rows (see /api/reach-rank)
@@ -1454,9 +1454,16 @@ so no rank gap or total reveals it.
   snapshot — so a cached body always reflects the current blacklist/prefix
   state and always matches `/api/reach-rank` for the same
   `rank_snapshot_at`.
-- **Scan cap:** the windowed path scan is hard-capped at **200,000** rows. A node
-  with more matching observations in the window is truncated (counts become a
-  representative sample rather than exhaustive).
+- **Scan cap.** The server processes up to **200,000** matching observations.
+  `window.truncated` is true only when an additional matching row exists.
+  `days` and `since` describe the requested window. The scan has no time
+  ordering, so a truncated report has no known coverage start or end.
+  Reported directions are supported by the processed evidence. Additional
+  observations could reveal more links, observers or reverse directions,
+  increase counts, and change link ordering or average SNR. Request fewer
+  days for a smaller window. The all-time degree and rank come independently
+  from the shared edge snapshot and still match `/api/reach-rank` at the
+  same snapshot time.
 
 ### Response `400`
 

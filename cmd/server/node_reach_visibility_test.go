@@ -659,6 +659,8 @@ func TestNodeReach_FilteringLeavesRankFieldsUnchanged(t *testing.T) {
 // /api/reach-rank together, on the same fixture config (hidName is
 // name-hidden, blNode is node-blacklisted).
 func TestNodeReach_HiddenNeighbourCountedNotListedOrRanked(t *testing.T) {
+	defer func(original int) { reachScanRowLimit = original }(reachScanRowLimit)
+	reachScanRowLimit = 8 // nine matching observations; rank uses a separate snapshot
 	f := newReachVisibilityDB(t)
 	for _, pair := range [][2]string{{f.n, f.hidName}, {f.n, f.visible}, {f.n, f.blNode}} {
 		a, b := pair[0], pair[1]
@@ -672,6 +674,9 @@ func TestNodeReach_HiddenNeighbourCountedNotListedOrRanked(t *testing.T) {
 
 	// (a) + (c): n's own Reach page.
 	_, resp, body := f.get(t, f.n)
+	if !resp.Window.Truncated {
+		t.Fatal("expected a truncated observation window after visibility filtering")
+	}
 	for _, l := range resp.Links {
 		if l.Pubkey == f.hidName || l.Pubkey == f.blNode {
 			t.Fatalf("hidden/blacklisted neighbour listed in links: %+v", l)

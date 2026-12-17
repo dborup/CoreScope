@@ -231,6 +231,70 @@ func TestNodeReach_ZeroReach(t *testing.T) {
 	}
 }
 
+// The scan limit counts matching SQL rows before attribution. Read the wire
+// field through a pointer so an absent false flag also fails this contract.
+func TestNodeReach_WindowTruncation(t *testing.T) {
+	defer func(original int) { reachScanRowLimit = original }(reachScanRowLimit)
+	reachScanRowLimit = 2
+	for _, tc := range []struct {
+		name       string
+		matches    int
+		invalidSNR bool
+		wantRelay  int
+	}{
+		{"empty", 0, false, 0},
+		{"below", 1, false, 1},
+		{"exact", 2, false, 2},
+		{"above", 3, false, 2},
+		{"above with discarded rows", 3, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, pk := newReachIntegrationDB(t, `["CCDD"]`) // nonmatching row
+			defer db.conn.Close()
+			for i := 0; i < tc.matches; i++ {
+				mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, snr, path_json, timestamp)
+					VALUES (1, 1, -7, '["AABB","01FA"]', unixepoch())`)
+			}
+			if tc.invalidSNR {
+				mustExecDB(t, db, `UPDATE observations SET snr = 'invalid'`)
+			}
+			// A matching observation outside the window must not trip the cap.
+			mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp)
+				VALUES (1, 1, '["01FA"]', 1)`)
+			cfg := &Config{}
+			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
+			path := "/api/nodes/" + pk + "/reach?days=7"
+			for _, request := range []string{"cold", "cached"} {
+				rr := serveReach(srv, path)
+				var wire struct {
+					Window struct {
+						Days      int    `json:"days"`
+						Since     string `json:"since"`
+						Truncated *bool  `json:"truncated"`
+					} `json:"window"`
+					Importance      NodeReachImportance `json:"importance"`
+					DirectObservers []NodeReachObserver `json:"direct_observers"`
+				}
+				if rr.Code != http.StatusOK {
+					t.Fatalf("%s response: %s", request, rr.Body.String())
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &wire); err != nil {
+					t.Fatal(err)
+				}
+				if wire.Window.Truncated == nil || *wire.Window.Truncated != (tc.matches > reachScanRowLimit) {
+					t.Errorf("%s window.truncated incorrect for %d matches: %s", request, tc.matches, rr.Body.String())
+				}
+				if wire.Window.Days != 7 || wire.Window.Since == "" || wire.Importance.RelayObservations != tc.wantRelay {
+					t.Errorf("%s requested window or attributed row count incorrect: %+v", request, wire)
+				}
+				if tc.wantRelay > 0 && (len(wire.DirectObservers) != 1 || wire.DirectObservers[0].Count != tc.wantRelay) {
+					t.Errorf("%s direct observer counts: %+v", request, wire.DirectObservers)
+				}
+			}
+		})
+	}
+}
+
 func TestNodeReach_ShapeAndClamp(t *testing.T) {
 	resetReachState(t)
 	db := setupTestDBv2(t)
