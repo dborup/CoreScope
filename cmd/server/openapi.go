@@ -1402,9 +1402,11 @@ func componentSchemas() map[string]interface{} {
 		"NodeListResponse": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"nodes":  map[string]interface{}{"type": "array", "items": schemaRef("Node")},
-				"total":  map[string]interface{}{"type": "integer", "description": "Total nodes matching the query after filtering."},
-				"counts": map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "integer"}, "description": "Per-role node counts."},
+				"nodes":      map[string]interface{}{"type": "array", "items": schemaRef("Node")},
+				"total":      map[string]interface{}{"type": "integer", "description": "Matching node count; under post-filtering, the count for the returned page."},
+				"limit":      &openAPISchema{Type: "integer", Description: "Effective page size after applying the configured nodesMax cap."},
+				"nextOffset": &openAPISchema{Type: "integer", Description: "Database offset for the next page, including rows skipped by post-filtering."},
+				"counts":     map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "integer"}, "description": "Per-role node counts."},
 			},
 		},
 		"NodeDetailResponse": map[string]interface{}{

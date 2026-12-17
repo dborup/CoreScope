@@ -74,7 +74,7 @@ async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   requiredFile('CORESCOPE_MIGRATE_BIN');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1111-'));
-  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY], retention: { packetDays: 30 } });
+  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY], listLimits: { nodesMax: 5 }, retention: { packetDays: 30 } });
   // The plain fixture: a seed that inserts nothing.
   const emptySeed = path.join(tmp, 'empty.sql');
   fs.writeFileSync(emptySeed, 'SELECT 1;\n');
@@ -285,15 +285,22 @@ async function main() {
             const { page, errors, props } = await newPage(ctx);
             page.setDefaultTimeout(10000);
             const activate = (loc) => touch ? loc.tap() : loc.click();
-            const ownEdge = api.topEdges.find(e => e.to.name === 'E2E 1111 East 1');
+            const first = await (await fetch(A.base + '/api/nodes?role=repeater&geoFilter=0&limit=500')).json();
+            assert.equal(first.limit, 5);
+            assert.equal(first.nodes.length, 5);
+            const firstKeys = new Set(first.nodes.map(n => n.public_key));
+            const ownEdge = api.topEdges.find(e => e.to.name.includes('E2E 1111 East') && !firstKeys.has(e.to.publicKey));
+            assert(ownEdge, 'saved repeater must fall beyond the clamped first page');
             const pickedEdge = api.topEdges.find(e => e.from.name === 'E2E 1111 Lolland 0');
             const own = ownEdge.to.publicKey, picked = pickedEdge.from.publicKey;
             const directory = await (await fetch(A.base + '/api/nodes?role=companion&geoFilter=0&limit=1')).json();
             const companion = directory.nodes[0];
             assert.equal(companion.role, 'companion');
-            await ctx.addInitScript(saved => localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved)), [
-              { pubkey: own, name: ownEdge.to.name }, { pubkey: companion.public_key, name: companion.name },
-            ]);
+            const saved = [{ pubkey: own, name: ownEdge.to.name }, { pubkey: companion.public_key, name: companion.name }];
+            const useAccount = theme === 'dark';
+            // In account mode the browser list deliberately contains a different repeater.
+            await ctx.addInitScript(nodes => localStorage.setItem('meshcore-my-nodes', JSON.stringify(nodes)),
+              useAccount ? [{ pubkey: picked, name: pickedEdge.from.name }] : saved);
             await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
             await shown(page);
             const sort = page.locator('.prop-an-sort');
@@ -315,6 +322,7 @@ async function main() {
             assert.equal((await hashParams(page)).sort, 'km');
             assert.equal(new URLSearchParams(props[1]).get('sort'), 'km');
             assert.equal(props.length, 2, 'one request for changing sort');
+            if (useAccount) await page.evaluate(nodes => window.MyNodes.setAccount('abcd1234', nodes, 20), saved);
             await activate(page.locator('.prop-an-mine'));
             await expectRows([ekey(ownEdge)]);
             assert.deepEqual(await chipKeys(), [own]);
