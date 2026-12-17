@@ -479,24 +479,115 @@ async function assertRouteMounted(page, route) {
   }
 }
 
-async function runRoute(page, route, theme, rules, AxeBuilder) {
-  const url = `${BASE}/#${route}`;
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  // Give the SPA a moment to render. We deliberately do NOT
-  // wait for network idle because /live + /map keep sockets open.
-  await page.waitForTimeout(1500);
+// A quiet interval is only the last condition: a mounted shell alone is not
+// data-ready. API response bodies, loading placeholders and fonts must finish
+// first. WebSockets and external map tiles never participate in this gate.
+function routeReadyState(state, pending) {
+  return state.mounted && !state.loading && state.fonts && pending === 0 && state.quietMs >= 250;
+}
 
-  // Quick sanity: confirm body is visible and theme attr matches
-  const themeAttr = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
-  if (themeAttr !== theme) {
-    // Try toggling explicitly if the SPA reset it (shouldn't happen, but be safe)
-    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
-    await page.waitForTimeout(200);
+async function waitForPaint(page, deadline) {
+  let timer;
+  try {
+    await Promise.race([
+      page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('paint readiness timed out')), Math.max(1, deadline - Date.now()));
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+async function prepareRoute(page, route, theme, timeout = 30000) {
+  const deadline = Date.now() + timeout;
+  const pending = new Set();
+  const failures = new Map();
+  let lastNetwork = Date.now();
+  const started = (request) => {
+    const url = new URL(request.url());
+    if (url.origin === BASE_ORIGIN && url.pathname.startsWith('/api/')) {
+      pending.add(request);
+      lastNetwork = Date.now();
+    }
+  };
+  const finished = (request) => {
+    if (pending.delete(request)) lastNetwork = Date.now();
+  };
+  const failed = (request) => {
+    if (pending.has(request)) failures.set(request.url(), 'network failure');
+    finished(request);
+  };
+  const response = (res) => {
+    if (!pending.has(res.request())) return;
+    // Session probes may intentionally return 401/403. A server error is
+    // never evidence that the audited data rendered successfully.
+    if (res.status() >= 500) failures.set(res.url(), `HTTP ${res.status()}`);
+    else if (res.ok()) failures.delete(res.url());
+  };
+  page.on('request', started);
+  page.on('requestfinished', finished);
+  page.on('requestfailed', failed);
+  page.on('response', response);
+  await page.addInitScript(() => {
+    window.__axeLastMutation = performance.now();
+    window.__axeReadyObserver = new MutationObserver(() => { window.__axeLastMutation = performance.now(); });
+    window.__axeReadyObserver.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  try {
+    const url = `${BASE}/#${route}`;
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    const themeAttr = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    if (themeAttr !== theme) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+    }
+    let state;
+    let painted = false;
+    do {
+      state = await page.evaluate(({ route, theme, expectedTab }) => {
+        const container = document.querySelector('#appRoot, main, #app, [role="main"]');
+        const visible = (el) => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+        const tab = expectedTab && document.querySelector(`.tab-btn[data-tab="${expectedTab}"]`);
+        const mounted = !!container && container.children.length > 0
+          && location.hash.includes(route.split('?')[0])
+          && (!expectedTab || !!tab && tab.classList.contains('active'))
+          && document.documentElement.getAttribute('data-theme') === theme;
+        const loading = !!container && Array.from(container.querySelectorAll('.spinner, [aria-busy="true"], [role="progressbar"], [role="status"], #distanceBuilding, div, p, span'))
+          .some(el => visible(el) && (el.matches('.spinner, [aria-busy="true"], [role="progressbar"], #distanceBuilding')
+            || el.matches('[role="status"]') && /^Analytics are still loading/.test(el.textContent.trim())
+            || el.children.length === 0 && /^loading(?:\s|[.…])/i.test(el.textContent.trim())));
+        return { mounted, loading, fonts: !document.fonts || document.fonts.status === 'loaded',
+          quietMs: performance.now() - window.__axeLastMutation };
+      }, { route, theme, expectedTab: analyticsTabOf(route) });
+      state.quietMs = Math.min(state.quietMs, Date.now() - lastNetwork);
+      if (failures.size && pending.size === 0 && !state.loading) {
+        throw new Error(`tab=${route} API readiness failed: ${JSON.stringify([...failures])}`);
+      }
+      if (routeReadyState(state, pending.size)) {
+        if (painted) break;
+        await waitForPaint(page, deadline);
+        painted = true;
+        continue; // Recheck mutations and new API requests caused by the frames.
+      }
+      painted = false;
+      if (Date.now() >= deadline) throw new Error(`tab=${route} render readiness timed out: ${JSON.stringify({ ...state, pending: pending.size })}`);
+      await page.waitForTimeout(50);
+    } while (true);
+    // Keep the existing independent mount assertion immediately before scanning.
+    await assertRouteMounted(page, route);
+  } finally {
+    page.off('request', started);
+    page.off('requestfinished', finished);
+    page.off('requestfailed', failed);
+    page.off('response', response);
+    await page.evaluate(() => {
+      if (window.__axeReadyObserver) window.__axeReadyObserver.disconnect();
+      delete window.__axeReadyObserver;
+    }).catch(() => {}); // A closed/crashed page must not mask the real failure.
   }
+}
 
-  // #1706 finding 2: mount assertion BEFORE axe to prevent false-clean.
-  await assertRouteMounted(page, route);
-
+async function runRoute(page, route, theme, rules, AxeBuilder) {
+  await prepareRoute(page, route, theme);
   const axe = new AxeBuilder({ page }).withRules(rules);
   const result = await axe.analyze();
   return result;
@@ -628,6 +719,9 @@ if (require.main === module) {
 // Allow consumers (e.g. a CI unit-test step) to import the parser helpers
 // without launching a browser.
 module.exports = {
+  routeReadyState,
+  prepareRoute,
+  runRoute,
   parseAllowlistYaml,
   loadAllowlist,
   getAllowlistConfig,

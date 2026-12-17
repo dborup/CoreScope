@@ -433,3 +433,13 @@ for (const e of entries) {
   }
 }
 console.log(`PASS: a11y-axe-1668 selftest — routes=${mod.ROUTES.length} themes=${mod.THEMES.length} allowlist=${entries.length}`);
+
+// Render readiness must not turn a delayed, incomplete page into a clean scan.
+assert.strictEqual(typeof mod.routeReadyState, 'function');
+const ready = { mounted: true, loading: false, fonts: true, quietMs: 250 };
+assert.strictEqual(mod.routeReadyState(ready, 0), true);
+for (const state of [
+  { ...ready, mounted: false }, { ...ready, loading: true },
+  { ...ready, fonts: false }, { ...ready, quietMs: 249 },
+]) assert.strictEqual(mod.routeReadyState(state, 0), false);
+assert.strictEqual(mod.routeReadyState(ready, 1), false, 'pending response body prevents scan');
