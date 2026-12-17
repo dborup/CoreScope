@@ -224,7 +224,7 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		propBuild(&resp, &snap, jd, s.hiddenRowPredicate(), w)
+		propBuild(&resp, &snap, jd, s.hiddenRowPredicate(), w, propLinkSelection{})
 	}()
 	select {
 	case <-done:
