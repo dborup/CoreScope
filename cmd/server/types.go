@@ -823,7 +823,8 @@ type ObservationResp struct {
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
 	// Score is the firmware's packet score, 0-1000 (#371), null when the
-	// observer's software sent none (#1397).
+	// observer's software sent none or sends a constant one (#1397,
+	// observation_score_filter.go).
 	Score        *int        `json:"score"`
 	PathJSON     interface{} `json:"path_json"`
 	ResolvedPath interface{} `json:"resolved_path,omitempty"`

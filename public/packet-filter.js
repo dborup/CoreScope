@@ -497,7 +497,7 @@
     { name: 'size',          desc: 'Total packet size in bytes' },
     { name: 'snr',           desc: 'Signal-to-noise ratio (dB)' },
     { name: 'rssi',          desc: 'Received signal strength (dBm)' },
-    { name: 'score',         desc: 'Firmware packet score, 0-1000 (none from older observer software)' },
+    { name: 'score',         desc: 'Firmware packet score, 0-1000, per observation (packet detail and observations; list rows have none yet). None from older observer software or meshcore-ha' },
     { name: 'margin',        desc: 'Link margin (dB): SNR minus the SF threshold, no length penalty' },
     { name: 'hops',          desc: 'Number of hops in the path' },
     { name: 'observer',      desc: 'Observer station name' },

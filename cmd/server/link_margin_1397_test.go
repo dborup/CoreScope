@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -145,9 +146,17 @@ func checkScores1397(t *testing.T, got map[string]interface{}) {
 
 func storeServer1397(t *testing.T) *mux.Router {
 	t.Helper()
+	_, router := storeServerSeeded1397(t, seedScore1397)
+	return router
+}
+
+// storeServerSeeded1397 is a server with a loaded store over the test data
+// plus seed, which runs before the store loads.
+func storeServerSeeded1397(t *testing.T, seed func(*testing.T, *DB)) (*Server, *mux.Router) {
+	t.Helper()
 	db := setupTestDB(t)
 	seedTestData(t, db)
-	seedScore1397(t, db)
+	seed(t, db)
 	cfg := &Config{Port: 3000}
 	srv := NewServer(db, cfg, NewHub())
 	store := NewPacketStore(db, nil)
@@ -161,11 +170,20 @@ func storeServer1397(t *testing.T) *mux.Router {
 	srv.store = store
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
-	return router
+	return srv, router
 }
 
 func getJSON1397(t *testing.T, router *mux.Router, method, url, body string) map[string]interface{} {
 	t.Helper()
+	out, err := fetchJSON1397(router, method, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// fetchJSON1397 is getJSON1397 without the test: safe in a goroutine.
+func fetchJSON1397(router *mux.Router, method, url, body string) (map[string]interface{}, error) {
 	req := httptest.NewRequest(method, url, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -173,13 +191,13 @@ func getJSON1397(t *testing.T, router *mux.Router, method, url, body string) map
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("%s %s: status %d: %s", method, url, w.Code, w.Body.String())
+		return nil, fmt.Errorf("%s %s: status %d: %s", method, url, w.Code, w.Body.String())
 	}
 	var out map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
 // Packet detail from the in-memory store: every observation carries its
@@ -221,4 +239,220 @@ func TestPacketDetailDBFallbackCarriesScore_1397(t *testing.T) {
 		t.Fatalf("observations = %v, want 2", d["observations"])
 	}
 	checkScores1397(t, scoresByObserver1397(t, obs))
+}
+
+// --- PR #1398 review F1: meshcore-ha's constant score is served as missing.
+
+func TestConstantScoreObserverIDs_1397(t *testing.T) {
+	str := func(s string) *string { return &s }
+	observers := []ObserverResp{
+		{ID: "HA1", ClientVersion: str("meshcore-dev/meshcore-ha:2.4.0")},
+		{ID: "ha2", ClientVersion: str("  MeshCore-Dev/MeshCore-HA:2.5.1")},
+		{ID: "ha3", ClientVersion: str("meshcore/meshcore-dev/meshcore-ha:2.4.0")},
+		{ID: "ha4", ClientVersion: "meshcore-dev/meshcore-ha"},
+		{ID: "mqtt", ClientVersion: str("meshcoretomqtt/1.1.0.0-31aad7d")},
+		{ID: "pymc", ClientVersion: str("pyMC_repeater/1.0.8.dev49")},
+		{ID: "other-dev", ClientVersion: str("meshcore-dev/meshcore-cli:1.0")},
+		{ID: "ha-mid", ClientVersion: str("x meshcore-dev/meshcore-ha:2.4.0")},
+		{ID: "nil-ptr", ClientVersion: (*string)(nil)},
+		{ID: "none", ClientVersion: nil},
+		{ID: "empty", ClientVersion: str("")},
+	}
+	got := constantScoreObserverIDs(observers)
+	want := map[string]struct{}{"ha1": {}, "ha2": {}, "ha3": {}, "ha4": {}}
+	if len(got) != len(want) {
+		t.Fatalf("constant-score observers = %v, want %v", got, want)
+	}
+	for id := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("%s missing from %v", id, got)
+		}
+	}
+}
+
+func TestObservationScoreFilterKeeps_1397(t *testing.T) {
+	var zero observationScoreFilter
+	if !zero.keeps("anything") || !zero.keeps(nil) {
+		t.Error("the zero filter must keep every score")
+	}
+	f := observationScoreFilter{constant: map[string]struct{}{"ha1": {}}}
+	if f.keeps("HA1") || f.keeps("ha1") {
+		t.Error("a constant-score observer's score must be dropped, whatever the ID's case")
+	}
+	if !f.keeps("obs1") || !f.keeps(nil) {
+		t.Error("other observers keep their score")
+	}
+	all := observationScoreFilter{dropAll: true}
+	if all.keeps("obs1") {
+		t.Error("dropAll must drop every score")
+	}
+}
+
+// seedConstantScore1397: obs2 runs meshcore-ha and its observation of tx 1
+// carries the constant 1000; obs1 (meshcoretomqtt) carries a real 1000, which
+// stays: the filter goes by the observer's software, not by the value.
+func seedConstantScore1397(t *testing.T, db *DB) {
+	t.Helper()
+	for _, q := range []string{
+		`UPDATE observers SET client_version = 'meshcore-dev/meshcore-ha:2.4.0' WHERE id = 'obs2'`,
+		`UPDATE observers SET client_version = 'meshcoretomqtt/1.1.0.0-31aad7d' WHERE id = 'obs1'`,
+		`UPDATE observations SET score = 1000 WHERE id IN (1, 2)`,
+	} {
+		if _, err := db.conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// checkConstantScore1397: obs1's score stays, obs2's is null; both keep
+// their SNR and RSSI, so the margin (computed from the SNR) still shows.
+// It reports with Errorf only, so goroutines may call it.
+func checkConstantScore1397(t *testing.T, obs []interface{}) {
+	t.Helper()
+	if len(obs) != 2 {
+		t.Errorf("observations = %v, want 2", obs)
+		return
+	}
+	got := map[string]interface{}{}
+	for _, o := range obs {
+		m, _ := o.(map[string]interface{})
+		v, present := m["score"]
+		if !present {
+			t.Errorf("observation %v has no score key (want a number or null)", m)
+			return
+		}
+		id, _ := m["observer_id"].(string)
+		got[id] = v
+	}
+	if got["obs1"] != float64(1000) {
+		t.Errorf("obs1 (meshcoretomqtt) score = %v, want 1000", got["obs1"])
+	}
+	if v, ok := got["obs2"]; !ok || v != nil {
+		t.Errorf("obs2 (meshcore-ha) score = %v (present %v), want null", v, ok)
+	}
+	for _, o := range obs {
+		m := o.(map[string]interface{})
+		if m["observer_id"] == "obs2" && (m["snr"] != float64(8) || m["rssi"] != float64(-95)) {
+			t.Errorf("obs2 snr/rssi = %v/%v, want 8/-95 (kept)", m["snr"], m["rssi"])
+		}
+	}
+}
+
+// Packet detail and the batch endpoint from the store: one roster fill for
+// both requests (the observers cache), no query per observation.
+func TestConstantScoreObserverNullInDetailAndBatch_1397(t *testing.T) {
+	srv, router := storeServerSeeded1397(t, seedConstantScore1397)
+	d := getJSON1397(t, router, "GET", "/api/packets/1", "")
+	obs, _ := d["observations"].([]interface{})
+	checkConstantScore1397(t, obs)
+
+	hash := d["packet"].(map[string]interface{})["hash"].(string)
+	b := getJSON1397(t, router, "POST", "/api/packets/observations", `{"hashes":["`+hash+`"]}`)
+	bobs, _ := b["results"].(map[string]interface{})[hash].([]interface{})
+	checkConstantScore1397(t, bobs)
+
+	if n := srv.observersCacheV2.fillCount.Load(); n != 1 {
+		t.Errorf("observer roster filled %d times for two requests, want 1 (the cached entry)", n)
+	}
+	// /api/observers is served from the same entry.
+	getJSON1397(t, router, "GET", "/api/observers", "")
+	if n := srv.observersCacheV2.fillCount.Load(); n != 1 {
+		t.Errorf("observer roster filled %d times after /api/observers, want 1", n)
+	}
+}
+
+// The DB fallback (the store has pruned the packet) agrees.
+func TestConstantScoreObserverNullInDBFallback_1397(t *testing.T) {
+	db := setupTestDB(t)
+	seedTestData(t, db)
+	seedConstantScore1397(t, db)
+	srv := NewServer(db, &Config{Port: 3000}, NewHub())
+	router := mux.NewRouter()
+	srv.RegisterRoutes(router)
+	d := getJSON1397(t, router, "GET", "/api/packets/abc123def4567890", "")
+	obs, _ := d["observations"].([]interface{})
+	checkConstantScore1397(t, obs)
+}
+
+// An observer that switches to meshcore-ha is picked up at the next roster
+// fill (the cache TTL), not before; the stored entry is never changed.
+func TestConstantScoreFollowsRosterRefill_1397(t *testing.T) {
+	srv, router := storeServerSeeded1397(t, seedScore1397)
+	d := getJSON1397(t, router, "GET", "/api/packets/1", "")
+	checkScores1397(t, scoresByObserver1397(t, d["observations"].([]interface{})))
+	if _, err := srv.db.conn.Exec(`UPDATE observers SET client_version = 'meshcore-dev/meshcore-ha:2.4.0' WHERE id = 'obs1'`); err != nil {
+		t.Fatal(err)
+	}
+	// Expire the entry: the next request refills the roster.
+	e, _ := srv.loadObserversCache()
+	stale := *e
+	stale.at = time.Now().Add(-time.Hour)
+	srv.observersCacheV2.ptr.Store(&stale)
+	d = getJSON1397(t, router, "GET", "/api/packets/1", "")
+	got := scoresByObserver1397(t, d["observations"].([]interface{}))
+	if v, ok := got["obs1"]; !ok || v != nil {
+		t.Errorf("obs1 now on meshcore-ha: score = %v, want null", v)
+	}
+}
+
+// Concurrent detail, batch and /api/observers requests across roster
+// refills share the immutable entry (run with -race).
+func TestConstantScoreConcurrentRequests_1397(t *testing.T) {
+	srv, router := storeServerSeeded1397(t, seedConstantScore1397)
+	d := getJSON1397(t, router, "GET", "/api/packets/1", "")
+	hash := d["packet"].(map[string]interface{})["hash"].(string)
+	done := make(chan struct{})
+	for g := 0; g < 8; g++ {
+		go func(g int) {
+			defer func() { done <- struct{}{} }()
+			for i := 0; i < 20; i++ {
+				switch (g + i) % 4 {
+				case 0:
+					d, err := fetchJSON1397(router, "GET", "/api/packets/1", "")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					obs, _ := d["observations"].([]interface{})
+					checkConstantScore1397(t, obs)
+				case 1:
+					b, err := fetchJSON1397(router, "POST", "/api/packets/observations", `{"hashes":["`+hash+`"]}`)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					res, _ := b["results"].(map[string]interface{})
+					obs, _ := res[hash].([]interface{})
+					checkConstantScore1397(t, obs)
+				case 2:
+					if _, err := fetchJSON1397(router, "GET", "/api/observers", ""); err != nil {
+						t.Error(err)
+						return
+					}
+				case 3:
+					if e, ok := srv.loadObserversCache(); ok {
+						stale := *e
+						stale.at = time.Now().Add(-time.Hour)
+						srv.observersCacheV2.ptr.Store(&stale)
+					}
+				}
+			}
+		}(g)
+	}
+	for g := 0; g < 8; g++ {
+		<-done
+	}
+}
+
+// A batch for hashes with no observations reads no roster.
+func TestBatchWithoutObservationsReadsNoRoster_1397(t *testing.T) {
+	srv, router := storeServerSeeded1397(t, seedConstantScore1397)
+	b := getJSON1397(t, router, "POST", "/api/packets/observations", `{"hashes":["0000000000000000"]}`)
+	res, _ := b["results"].(map[string]interface{})
+	if obs, _ := res["0000000000000000"].([]interface{}); len(obs) != 0 {
+		t.Fatalf("observations for an unknown hash = %v, want none", obs)
+	}
+	if n := srv.observersCacheV2.fillCount.Load(); n != 0 {
+		t.Errorf("observer roster filled %d times for a batch without observations, want 0", n)
+	}
 }

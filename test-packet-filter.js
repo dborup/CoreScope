@@ -387,6 +387,12 @@ test('#1397: score and margin are in FIELDS (autocomplete and help)', () => {
   const byName = {};
   PF.FIELDS.forEach(f => { byName[f.name] = f.desc; });
   assert(byName.score && /0.1000/.test(byName.score), 'score desc: ' + byName.score);
+  // PR #1398 review F3: the list rows have no score yet, so the help says
+  // where it applies; meshcore-ha's constant score is served as none (F1).
+  assert(/per observation/.test(byName.score) && /list rows have none/.test(byName.score), 'score desc: ' + byName.score);
+  assert(/meshcore-ha/.test(byName.score), 'score desc: ' + byName.score);
+  const scoreSugg = PF.suggest('sco', 3).suggestions.find(s => s.value === 'score');
+  assert(scoreSugg && scoreSugg.desc === byName.score, 'autocomplete shows the score desc: ' + JSON.stringify(scoreSugg));
   assert(byName.margin && /SNR/.test(byName.margin) && /dB/.test(byName.margin), 'margin desc: ' + byName.margin);
   const sugg = PF.suggest('mar', 3).suggestions.map(s => s.value);
   assert(sugg.indexOf('margin') !== -1, 'suggest("mar") = ' + sugg);

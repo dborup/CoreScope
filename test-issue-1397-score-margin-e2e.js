@@ -2,19 +2,24 @@
  * #1397 M1 — score and margin in the packet view and the packet filter.
  * On its own Go server through the #1055 harness (tests/e2e-1055-live.js),
  * seeded with test-fixtures/seed-1397-score-margin.sql: one packet heard by
- * four observers, with score 571 / none / 0 / none and SNR 5.25 / -8.5 / -12 /
- * none (the file header lists the margins).
+ * five observers, with score 571 / none / 0 / none / 1000 and SNR 5.25 / -8.5 /
+ * -12 / none / -3 (the file header lists the margins). The fifth observer runs
+ * meshcore-ha, whose constant 1000 is not a real score (PR #1398 review F1).
  *
  *   1. API: /api/packets/{id} gives every observation a score (null when the
- *      observer sent none); /api/config/client linkMargin is SF8, -10 dB.
- *   2. 1280x800 (mouse) and 375x560 (touch, real taps), light and dark:
+ *      observer sent none or runs meshcore-ha); /api/config/client linkMargin
+ *      is SF8, -10 dB.
+ *   2. 1280x800 (mouse), 375x560 (touch, real taps; light and dark) and
+ *      360x640 (touch, light; review F2):
  *      #/packets/{hash} shows "Score / margin" for the shown observation,
  *      571 / +15.3 dB vs SF8; the observations table has Score and Margin
  *      columns with every value and a dash where it is missing, the Margin
  *      header names the SF8 threshold; picking the no-score observation
  *      shows — / +1.5 dB, the below-limit one 0 / -2.0 dB, the one without
- *      SNR — / — with no SF note. Nothing scrolls sideways, the table stays
- *      inside its panel, no page error.
+ *      SNR — / — with no SF note, the meshcore-ha one — / +7.0 dB. Nothing
+ *      scrolls sideways: on a phone .mobile-sheet-content has scrollWidth <=
+ *      clientWidth and the table stays inside its content box (not in its
+ *      right padding); the table stays inside its panel; no page error.
  *   3. The packet filter, 1280x800 typed and 375x560 deep-linked
  *      (#/packets?filter=…): margin > 15 && margin < 16 keeps the row,
  *      margin < 3 hides it.
@@ -41,6 +46,7 @@ const SEED = 'test-fixtures/seed-1397-score-margin.sql';
 const TX_ID = 1397000;
 const DESK = { width: 1280, height: 800 };
 const PHONE = { width: 375, height: 560 };
+const NARROW = { width: 360, height: 640 };
 const DM = '[data-testid="detail-score-margin"]';
 // observer name → [score cell, margin cell] at SF8.
 const WANT_SF8 = {
@@ -48,6 +54,7 @@ const WANT_SF8 = {
   'GY889 Repeater': ['—', '+1.5 dB'],
   'DUBLIN Observer': ['0', '-2.0 dB'],
   'DntnMarina Rptr mrymesh.net': ['—', '—'],
+  'Kings Island Control': ['—', '+7.0 dB'],
 };
 
 let passed = 0, failed = 0;
@@ -123,7 +130,11 @@ async function obsTable(page) {
     }));
     const panel = t.closest('.detail-observations').getBoundingClientRect();
     const box = t.getBoundingClientRect();
-    return { heads, marginTitle, rows, tableRight: box.right, panelRight: panel.right,
+    // The phone's detail sheet: its scroll box and its content box's right edge.
+    const sc = t.closest('.mobile-sheet-content');
+    const sheet = sc && { scrollW: sc.scrollWidth, clientW: sc.clientWidth,
+      contentRight: sc.getBoundingClientRect().left + sc.clientLeft + sc.clientWidth - parseFloat(getComputedStyle(sc).paddingRight) };
+    return { heads, marginTitle, rows, tableRight: box.right, panelRight: panel.right, sheet,
       scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth };
   });
 }
@@ -150,14 +161,19 @@ async function detailFlow(page, base, theme, touch, vp) {
   const t = await obsTable(page);
   assert.deepEqual(t.heads, ['Observer', 'Hops', 'SNR', 'RSSI', 'Score', 'Margin', 'Time']);
   assert.equal(t.marginTitle, 'Margin: SNR minus the SF8 threshold (-10 dB)');
-  assert.equal(t.rows.length, 4, JSON.stringify(t.rows));
+  assert.equal(t.rows.length, 5, JSON.stringify(t.rows));
   for (const r of t.rows) {
     assert(WANT_SF8[r.observer], 'unexpected observer ' + r.observer);
     assert.deepEqual([r.score, r.margin], WANT_SF8[r.observer], r.observer);
   }
   assert(t.scrollW <= t.innerW, 'page scrolls sideways: ' + t.scrollW + ' > ' + t.innerW);
   assert(t.tableRight <= t.panelRight + 0.5, 'table ' + t.tableRight + ' past its panel ' + t.panelRight);
-  await shot(page, (touch ? 'phone-' : 'desk-') + theme + '-detail');
+  if (touch) {
+    assert(t.sheet, vp.width + ': the detail is not in the mobile sheet');
+    assert(t.sheet.scrollW <= t.sheet.clientW, vp.width + ': the sheet scrolls sideways: ' + JSON.stringify(t.sheet));
+    assert(t.tableRight <= t.sheet.contentRight + 0.5, vp.width + ': table ' + t.tableRight + ' in the sheet\'s right padding (content ends at ' + t.sheet.contentRight + ')');
+  }
+  await shot(page, (touch ? 'phone' + vp.width + '-' : 'desk-') + theme + '-detail');
 
   const byObs = Object.fromEntries(t.rows.map(r => [r.observer, r.id]));
   await pickObservation(page, byObs['GY889 Repeater'], touch);
@@ -166,7 +182,9 @@ async function detailFlow(page, base, theme, touch, vp) {
   await waitDm(page, '0 / -2.0 dB vs SF8');
   await pickObservation(page, byObs['DntnMarina Rptr mrymesh.net'], touch);
   await waitDm(page, '— / —');
-  await shot(page, (touch ? 'phone-' : 'desk-') + theme + '-no-snr');
+  await shot(page, (touch ? 'phone' + vp.width + '-' : 'desk-') + theme + '-no-snr');
+  await pickObservation(page, byObs['Kings Island Control'], touch);
+  await waitDm(page, '— / +7.0 dB vs SF8');
   const after = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   assert(after[0] <= after[1], vp.width + ': page scrolls sideways after picking: ' + after);
   assert.deepEqual(page._errors, []);
@@ -236,10 +254,16 @@ async function main() {
     await step('API: every observation has a score key; linkMargin is SF8, -10 dB', async () => {
       const d = await getJSON(srv.base, '/api/packets/' + TX_ID);
       const got = Object.fromEntries(d.observations.map(o => [o.observer_name, 'score' in o ? o.score : '<absent>']));
-      assert.deepEqual(got, { 'Kennedy Repeater': 571, 'GY889 Repeater': null, 'DUBLIN Observer': 0, 'DntnMarina Rptr mrymesh.net': null });
+      assert.deepEqual(got, { 'Kennedy Repeater': 571, 'GY889 Repeater': null, 'DUBLIN Observer': 0, 'DntnMarina Rptr mrymesh.net': null, 'Kings Island Control': null });
+      const ha = d.observations.find(o => o.observer_name === 'Kings Island Control');
+      assert.deepEqual([ha.snr, ha.rssi], [-3, -110], 'meshcore-ha keeps its SNR and RSSI');
+      const b = await fetch(srv.base + '/api/packets/observations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hashes: [d.packet.hash] }) });
+      assert.equal(b.status, 200);
+      const batch = (await b.json()).results[d.packet.hash];
+      assert.deepEqual(Object.fromEntries(batch.map(o => [o.observer_name, o.score])), got, 'the batch endpoint agrees');
       assert.deepEqual((await getJSON(srv.base, '/api/config/client')).linkMargin, { sf: 8, snrThresholdDb: -10 });
     });
-    for (const [vp, touch, theme] of [[DESK, false, 'light'], [PHONE, true, 'light'], [DESK, false, 'dark'], [PHONE, true, 'dark']]) {
+    for (const [vp, touch, theme] of [[DESK, false, 'light'], [PHONE, true, 'light'], [NARROW, true, 'light'], [DESK, false, 'dark'], [PHONE, true, 'dark']]) {
       await step(vp.width + 'x' + vp.height + (touch ? ' touch ' : ' ') + theme + ': Score / margin and the observations table', async () => {
         const page = await newPage(browser, theme, vp, touch);
         try { await detailFlow(page, srv.base, theme, touch, vp); }
