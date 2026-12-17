@@ -11,8 +11,12 @@ vm.createContext(ctx);
 // window.PayloadLabels is missing. Pre-load the canonical module so the
 // test exercises the production code path.
 vm.runInContext(labelsCode, ctx);
+// #1397: the margin field reads public/link-margin.js, which index.html
+// loads before packet-filter.js.
+vm.runInContext(fs.readFileSync('public/link-margin.js', 'utf8'), ctx);
 vm.runInContext(code, ctx);
 const PF = ctx.window.PacketFilter;
+const LM = ctx.window.LinkMargin;
 
 let pass = 0, fail = 0;
 function test(name, fn) {
@@ -301,6 +305,97 @@ test('#1800: routed_through listed in FIELDS suggestions', () => {
 test('#1800: path_prefixes alias resolves like path', () => {
   const prefixPkt = { ...pkt, path_json: '["a3","7f"]' };
   assert(PF.compile('path_prefixes contains "a3"').filter(prefixPkt));
+});
+
+// --- #1397 M1: score and margin ---
+// score is the firmware's packet score (0-1000) of the row's observation;
+// margin is its SNR minus the configured SF's threshold
+// (/api/config/client linkMargin, held by public/link-margin.js).
+LM.configure({ sf: 8, snrThresholdDb: -10 });
+const scored = { ...pkt, snr: -8, score: 120 };   // margin 2 dB
+const strong = { ...pkt, snr: 8.5, score: 571 };  // margin 18.5 dB
+const noScore = { ...pkt, snr: -8 };              // older observer software: no score key
+const nullScore = { ...pkt, snr: -8, score: null };
+const noSnr = { ...pkt, snr: null, score: 120 };
+const noSnrKey = (() => { const p = { ...pkt, score: 120 }; delete p.snr; return p; })();
+
+test('#1397: score < 300 matches a low score', () => {
+  assert(PF.compile('score < 300').filter(scored));
+  assert(!PF.compile('score < 300').filter(strong));
+});
+test('#1397: score comparisons and equality', () => {
+  assert(PF.compile('score >= 571').filter(strong));
+  assert(PF.compile('score == 571').filter(strong));
+  assert(!PF.compile('score == 571').filter(scored));
+  assert(PF.compile('score > 100 && score <= 120').filter(scored));
+});
+test('#1397: score 0 is a score, not a missing one', () => {
+  assert(PF.compile('score < 300').filter({ ...pkt, score: 0 }));
+  assert(PF.compile('score == 0').filter({ ...pkt, score: 0 }));
+});
+test('#1397: score as a numeric string is cast', () => {
+  assert(PF.compile('score < 300').filter({ ...pkt, score: '120' }));
+  assert(PF.compile('score == 120').filter({ ...pkt, score: '120' }));
+});
+test('#1397: no score (key absent or null) matches no comparison', () => {
+  ['score < 300', 'score > 300', 'score == 0', 'score != 0', 'score <= 1000', 'score >= 0'].forEach(e => {
+    assert(!PF.compile(e).filter(noScore), e + ' on a packet without score');
+    assert(!PF.compile(e).filter(nullScore), e + ' on score null');
+  });
+});
+test('#1397: no score: !(score < 300) is true, as for snr', () => {
+  assert(PF.compile('!(score < 300)').filter(noScore));
+  assert(PF.compile('!(snr > 5)').filter(nullSnrPkt));
+});
+test('#1397: margin < 3 matches a weak link', () => {
+  assert(PF.compile('margin < 3').filter(scored));
+  assert(!PF.compile('margin < 3').filter(strong));
+});
+test('#1397: margin is SNR minus the SF8 threshold, no length penalty', () => {
+  assert(PF.compile('margin > 18.4 && margin < 18.6').filter(strong));
+  // A long packet has the same margin: the score's length penalty is not in it.
+  assert(PF.compile('margin > 18.4 && margin < 18.6').filter({ ...strong, raw_hex: 'aa'.repeat(200) }));
+  assert(PF.compile('margin < 0').filter({ ...pkt, snr: -12 }));
+  assert(PF.compile('margin == 0').filter({ ...pkt, snr: -10 }));
+});
+test('#1397: margin follows the configured SF', () => {
+  LM.configure({ sf: 10, snrThresholdDb: -15 });
+  try {
+    assert(PF.compile('margin > 6.9 && margin < 7.1').filter(scored), 'SF10: -8 - (-15) = 7');
+  } finally { LM.configure({ sf: 8, snrThresholdDb: -10 }); }
+});
+test('#1397: no SNR (null or absent) means no margin', () => {
+  ['margin < 3', 'margin > -100', 'margin == 0'].forEach(e => {
+    assert(!PF.compile(e).filter(noSnr), e + ' on snr null');
+    assert(!PF.compile(e).filter(noSnrKey), e + ' on no snr key');
+  });
+});
+test('#1397: no threshold (config not loaded, or SF6) means no margin', () => {
+  try {
+    LM.configure(null);
+    assert(!PF.compile('margin < 3').filter(scored), 'unconfigured');
+    LM.configure({ sf: 6, snrThresholdDb: null });
+    assert(!PF.compile('margin < 3').filter(scored), 'SF6');
+    assert(!PF.compile('margin > -100').filter(scored), 'SF6');
+  } finally { LM.configure({ sf: 8, snrThresholdDb: -10 }); }
+});
+test('#1397: score without SNR still filters on score', () => {
+  assert(PF.compile('score < 300').filter(noSnr));
+  assert(PF.compile('score < 300 && !(margin < 3)').filter(noSnr));
+});
+test('#1397: score and margin are in FIELDS (autocomplete and help)', () => {
+  const byName = {};
+  PF.FIELDS.forEach(f => { byName[f.name] = f.desc; });
+  assert(byName.score && /0.1000/.test(byName.score), 'score desc: ' + byName.score);
+  assert(byName.margin && /SNR/.test(byName.margin) && /dB/.test(byName.margin), 'margin desc: ' + byName.margin);
+  const sugg = PF.suggest('mar', 3).suggestions.map(s => s.value);
+  assert(sugg.indexOf('margin') !== -1, 'suggest("mar") = ' + sugg);
+});
+test('#1397: index.html loads link-margin.js before packet-filter.js and roles.js', () => {
+  const html = fs.readFileSync('public/index.html', 'utf8');
+  const lm = html.indexOf('src="link-margin.js'), pf = html.indexOf('src="packet-filter.js'), roles = html.indexOf('src="roles.js');
+  assert(lm !== -1, 'link-margin.js not in index.html');
+  assert(lm < pf && lm < roles, 'link-margin.js must load before packet-filter.js and roles.js');
 });
 
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);

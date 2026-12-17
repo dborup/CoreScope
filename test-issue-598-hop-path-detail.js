@@ -99,6 +99,7 @@ function loadPackets(opts) {
   opts = opts || {};
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/geo-distance.js');

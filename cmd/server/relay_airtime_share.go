@@ -57,11 +57,24 @@ func defaultLoRaPreset() lora.Preset {
 // fall back silently as before (the operator opted out of overriding
 // that param).
 func (s *PacketStore) resolveLoRaPreset() lora.Preset {
+	if s == nil {
+		return defaultLoRaPreset()
+	}
+	return resolveLoRaPresetConfig(s.config, log.Printf)
+}
+
+// resolveLoRaPresetConfig is resolveLoRaPreset for a config. warn, when not
+// nil, logs an out-of-range field; the link margin's client config (#1397)
+// passes nil so a bad value is not logged on every page load.
+func resolveLoRaPresetConfig(c *Config, warn func(string, ...interface{})) lora.Preset {
 	p := defaultLoRaPreset()
-	if s == nil || s.config == nil || s.config.Analytics == nil || s.config.Analytics.LoRaPreset == nil {
+	if c == nil || c.Analytics == nil || c.Analytics.LoRaPreset == nil {
 		return p
 	}
-	cfg := s.config.Analytics.LoRaPreset
+	if warn == nil {
+		warn = func(string, ...interface{}) {}
+	}
+	cfg := c.Analytics.LoRaPreset
 	if cfg.FreqHz > 0 {
 		p.FreqHz = cfg.FreqHz
 	}
@@ -73,14 +86,14 @@ func (s *PacketStore) resolveLoRaPreset() lora.Preset {
 			p.SF = cfg.SF
 			p.Preamble = lora.PreambleForSF(cfg.SF)
 		} else {
-			log.Printf("[analytics.loraPreset] WARN: sf=%d out of range [6,12], using default sf=%d", cfg.SF, p.SF)
+			warn("[analytics.loraPreset] WARN: sf=%d out of range [6,12], using default sf=%d", cfg.SF, p.SF)
 		}
 	}
 	if cfg.CR != 0 {
 		if cfg.CR >= 5 && cfg.CR <= 8 {
 			p.CR = cfg.CR
 		} else {
-			log.Printf("[analytics.loraPreset] WARN: cr=%d out of range [5,8], using default cr=%d", cfg.CR, p.CR)
+			warn("[analytics.loraPreset] WARN: cr=%d out of range [5,8], using default cr=%d", cfg.CR, p.CR)
 		}
 	}
 	return p

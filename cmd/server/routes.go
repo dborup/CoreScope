@@ -866,6 +866,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ObserverScoreSet:    s.cfg.observerScoreSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
 }
 
@@ -4930,6 +4931,9 @@ func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
 		obs.ObserverIATA = m["observer_iata"]
 		obs.SNR = m["snr"]
 		obs.RSSI = m["rssi"]
+		if v, ok := m["score"].(int); ok {
+			obs.Score = &v
+		}
 		obs.PathJSON = m["path_json"]
 		obs.ResolvedPath = m["resolved_path"]
 		obs.Direction = m["direction"]

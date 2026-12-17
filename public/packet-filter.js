@@ -34,6 +34,16 @@
   // Use window globals if available (they may have more types)
   function getRT() { return window.ROUTE_TYPES || ROUTE_TYPES; }
 
+  // #1397: score and margin go through public/link-margin.js, the one place
+  // the margin is computed (index.html loads it first; test-packet-filter.js
+  // checks that order). Looked up per call: the threshold arrives with
+  // /api/config/client after this file has run. Missing module: no margin.
+  function linkMargin() {
+    if (typeof window !== 'undefined' && window.LinkMargin) return window.LinkMargin;
+    if (typeof module !== 'undefined' && module.exports && typeof require === 'function') return require('./link-margin.js');
+    return null;
+  }
+
   // ── Lexer ──────────────────────────────────────────────────────────────────
   var TK = {
     FIELD: 'FIELD', OP: 'OP', STRING: 'STRING', NUMBER: 'NUMBER', BOOL: 'BOOL',
@@ -278,6 +288,11 @@
     if (field === 'size') return packet.raw_hex ? packet.raw_hex.length / 2 : 0;
     if (field === 'snr') return packet.snr;
     if (field === 'rssi') return packet.rssi;
+    if (field === 'score' || field === 'margin') {
+      var lm = linkMargin();
+      if (!lm) return null;
+      return field === 'score' ? lm.scoreOf(packet.score) : lm.marginForSnr(packet.snr);
+    }
     if (field === 'hops') {
       try { return JSON.parse(packet.path_json || '[]').length; } catch(e) { return 0; }
     }
@@ -482,6 +497,8 @@
     { name: 'size',          desc: 'Total packet size in bytes' },
     { name: 'snr',           desc: 'Signal-to-noise ratio (dB)' },
     { name: 'rssi',          desc: 'Received signal strength (dBm)' },
+    { name: 'score',         desc: 'Firmware packet score, 0-1000 (none from older observer software)' },
+    { name: 'margin',        desc: 'Link margin (dB): SNR minus the SF threshold, no length penalty' },
     { name: 'hops',          desc: 'Number of hops in the path' },
     { name: 'observer',      desc: 'Observer station name' },
     { name: 'observer_id',   desc: 'Observer pubkey/id' },
