@@ -281,10 +281,16 @@
       return;
     }
 
+    var truncated = d.window.truncated === true;
+    var scanNote = truncated ? '<div class="nq-partial" role="status"><strong>Partial results.</strong> ' +
+      'The scan limit was reached. Counts cover only the observations scanned. Other links or the reverse direction of a one-way link may be missing. ' +
+      'The all-time neighbour count and rank come from a separate network snapshot.' +
+      (days > 1 ? ' Try a shorter period.' : '') + '</div>' : '';
+
     var statsHtml = headerHtml(n, nodeName, days) +
       '<div class="nq-body">' +
       positionHtml(imp) +
-      '<div class="nq-group-h">Last ' + d.window.days + ' days</div>' +
+      '<div class="nq-group-h">Last ' + d.window.days + ' days</div>' + scanNote +
       '<div class="analytics-stats">' +
       statCard('Links', d.links.length, 'Neighbours seen this window',
         'Distinct direct neighbours seen in paths this window (any direction).') +
@@ -298,10 +304,11 @@
 
     // Identifiable, but no path adjacency observed in this window.
     if (!d.links.length) {
+      var emptyMessage = truncated ? 'No RF links were found in the observations scanned.' :
+        'No observed RF links in the last ' + d.window.days +
+        ' days — this node advertises but hasn’t been seen relaying traffic (or no observers captured it). Try a longer window.';
       container.innerHTML = '<div id="nq-report">' + statsHtml +
-        '<div class="nq-empty">No observed RF links in the last ' + d.window.days +
-        ' days — this node advertises but hasn’t been seen relaying traffic (or no observers captured it). Try a longer window.</div>' +
-        '</div></div>';
+        '<div class="nq-empty">' + emptyMessage + '</div></div></div>';
       wireTimeRange(container, pubkey);
       return;
     }
