@@ -193,13 +193,17 @@ async function main() {
       await step(`${run.label}: a node WITH a position offers no "Remove my station data"`, async () => {
         await page.goto(nodeUrl, { waitUntil: 'domcontentloaded' });
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+        // #1306 M2: the owner's card has Edit and ⋯ (Remove height, Remove
+        // details) instead of the no-position node's single removal.
+        await page.waitForSelector(OWNER + ' [data-testid="station-card-edit"]');
+        assert.strictEqual(await page.locator(OWNER + ' [data-testid="station-card-more"]').count(), 1, 'no ⋯ for the owner');
         assert.strictEqual(await page.locator('[data-testid="acst-remove"]').count(), 0);
       });
 
       // Review PR#1095 L1: Save tapped before /station answers kept only
       // what was typed. Save now waits for /station, so the approved values
-      // are in the body.
+      // are in the body. #1306 M2: Edit (here the deep link &edit=1) is drawn
+      // once /station answers, pre-filled with it; there is no Set radio.
       await step(`${run.label}: Save tapped before a slow /station answers still keeps the approved values (L1)`, async () => {
         const STATION = new RegExp('/api/nodes/' + run.rep + '/station$');
         const slow = async (r) => {
@@ -212,13 +216,13 @@ async function main() {
         const onReq = (r) => { if (r.method() === 'POST' && r.url().endsWith('/station')) posts.push(r.postData() || ''); };
         page.on('request', onReq);
         try {
+          await page.goto(nodeUrl + '&edit=1', { waitUntil: 'domcontentloaded' });
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
           // The deep link scrolls the page to the section on its own, 300 ms after
           // it renders; a tap aimed before that scroll lands on the wrong
           // element. Tap once the page is still (tests/e2e-tap.js).
           if (run.phone) await waitForArrivalScroll(page);
-          await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
           await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]').catch(() => page.click(OWNER + ' [data-testid="ac-gain"]'));
           await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');
           await tap(OWNER + ' [data-testid="ac-submit"]');

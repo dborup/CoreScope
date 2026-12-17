@@ -40,13 +40,12 @@
     }, ms);
   }
 
+  // Whole kilometres between two {lat, lon} points, or null; the distance
+  // itself is the shared one (geo-distance.js, #1303 M4).
   function haversineKm(a, b) {
     if (a == null || b == null || a.lat == null || b.lat == null) return null;
-    var R = 6371, dLat = (b.lat - a.lat) * Math.PI / 180;
-    var dLon = (b.lon - a.lon) * Math.PI / 180;
-    var la1 = a.lat * Math.PI / 180, la2 = b.lat * Math.PI / 180;
-    var h = Math.sin(dLat/2)**2 + Math.cos(la1)*Math.cos(la2)*Math.sin(dLon/2)**2;
-    return Math.round(R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1-h)));
+    var km = window.GeoDistance.haversineKm(a.lat, a.lon, b.lat, b.lon);
+    return km == null ? null : Math.round(km);
   }
 
   // Sequence ramp (5 stops). Read from CSS vars so cb-presets.js can override

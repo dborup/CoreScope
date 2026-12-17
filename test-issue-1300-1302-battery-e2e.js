@@ -531,11 +531,19 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     });
     assert(c.got === c.want, 'note colour ' + JSON.stringify(c));
   }
+  // #1306 M2 / #1348: the owner sees the station card first; Edit opens
+  // the owner's form (its hint line) in place.
+  async function openOwnerEdit(page, tapFn) {
+    const edit = '[data-testid="station-card-edit"]';
+    await page.waitForSelector(edit + ':visible', { timeout: 15000 });
+    if (tapFn) await tapFn(edit); else await page.click(edit);
+    await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+  }
   async function openDetails(page, o) {
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     if (!(o && o.owner)) await openClaimForm(page);
-    else await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+    else await openOwnerEdit(page);
     await page.check('[data-testid="ac-details-set"]');
     await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
   }
@@ -730,7 +738,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
       await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-      if (c.owner) await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+      if (c.owner) await openOwnerEdit(page, (sel) => tap(sel));
       else await openClaimForm(page, (sel) => tap(sel));
       await tap('label:has([data-testid="ac-details-set"])');
       await pickP1(page, (sel) => tap(sel));
@@ -775,7 +783,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   await step('#1302 M3: a late /station answer after the owner chose the P1-Pro keeps 48.2, 5.0 and both ticks', async () => {
     const { ctx, page, rec, errors } = await newCtx({ owner: true, holdStationAfter: 1 });
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector(SECTION + ' [data-testid="acst-owner-hint"]', { timeout: 15000 });
+    await openOwnerEdit(page);
     // A first Save (a new height, details kept) draws the form again.
     await page.check('[data-testid="ac-mode-set"]');
     await page.fill('[data-testid="ac-height"]', '20');

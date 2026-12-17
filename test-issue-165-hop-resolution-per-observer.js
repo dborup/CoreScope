@@ -85,7 +85,7 @@ function loadPackets(nodes, observers, coords) {
   };
   ctx.window.localStorage = ctx.localStorage;
   vm.createContext(ctx);
-  for (const f of ['payload-labels.js', 'packet-helpers.js', 'hop-resolver.js', 'hop-display.js', 'hop-filter.js', 'packets.js']) {
+  for (const f of ['payload-labels.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js', 'hop-filter.js', 'packets.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }

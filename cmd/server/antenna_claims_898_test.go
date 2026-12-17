@@ -441,9 +441,11 @@ func TestAntennaClaims898_NoPerPartDecisionRoute(t *testing.T) {
 		tpl, err := route.GetPathTemplate()
 		switch {
 		case err != nil:
-		case strings.HasPrefix(tpl, "/api/admin/antenna-claims/photos"):
+		case strings.HasPrefix(tpl, "/api/admin/antenna-claims/photos"),
+			strings.HasPrefix(tpl, "/api/admin/antenna-claims/nodes/") && strings.Contains(tpl, "/photos/"):
 			// #1017 M5: station photos are their own resource, decided
-			// photo by photo; they decide no part of a claim.
+			// photo by photo (#1304 M2: or all of one node's at once);
+			// they decide no part of a claim.
 			photos = append(photos, tpl)
 		case strings.HasPrefix(tpl, "/api/admin/antenna-claims/"):
 			got = append(got, tpl)
@@ -456,7 +458,7 @@ func TestAntennaClaims898_NoPerPartDecisionRoute(t *testing.T) {
 		t.Fatalf("admin decision routes %v, want exactly %v", got, want)
 	}
 	sort.Strings(photos)
-	wantPhotos := []string{"/api/admin/antenna-claims/photos", "/api/admin/antenna-claims/photos/{photoId}",
+	wantPhotos := []string{"/api/admin/antenna-claims/nodes/{pubkey}/photos/approve", "/api/admin/antenna-claims/photos", "/api/admin/antenna-claims/photos/{photoId}",
 		"/api/admin/antenna-claims/photos/{photoId}/approve", "/api/admin/antenna-claims/photos/{photoId}/reject"}
 	if !reflect.DeepEqual(photos, wantPhotos) {
 		t.Fatalf("admin photo routes %v, want exactly %v", photos, wantPhotos)

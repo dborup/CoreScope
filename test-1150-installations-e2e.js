@@ -11,7 +11,7 @@
  *   1. signs in with a signed challenge and links the repeater with the
  *      one-click admin login (tests/fake-companion.js), as in
  *      test-1018-m2d-station-e2e.js;
- *   2. opens the owner form: the Installation select has "Not given" and
+ *   2. opens the owner's Edit (#1306 M2): the Installation select has "Not given" and
  *      5 groups with 13 options, and the note field is hidden;
  *   3. chooses Attic and taps Save: the Station block shows
  *      "Attic / under the roof";
@@ -177,15 +177,15 @@ async function main() {
       await page.waitForSelector(OWNER + ' [data-testid="ac-station"]:not([hidden])');
       return page.locator(OWNER + ' [data-testid="ac-station"]').textContent();
     };
-    // openForm reopens the node page's owner form with details on Set.
+    // openForm reopens the node page's owner Edit (#1306 M2: &edit=1, a
+    // bottom sheet at this phone size; no Keep/Set radios).
     const openForm = async () => {
-      await page.goto(base + '/#/nodes/' + REP + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+      await page.goto(base + '/#/nodes/' + REP + '?section=node-antenna&edit=1', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
       // The deep link scrolls the page to the section on its own, 300 ms
       // after it renders; a tap aimed before that scroll lands on the wrong
       // element. Tap once the page is still (tests/e2e-tap.js).
       await waitForArrivalScroll(page);
-      await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(SELECT + ':visible');
     };
 
@@ -207,6 +207,7 @@ async function main() {
       await tap('[data-testid="account-oneclick-done"]');
       await page.waitForSelector(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
       await tap(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
+      // "Edit station data" opens Edit at once (#1306 M2).
       await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
       // The deep link scrolls the page to the section on its own, 300 ms
       // after it renders; a tap aimed before that scroll lands on the wrong
@@ -215,7 +216,6 @@ async function main() {
     });
 
     await step('the Installation select: Not given, then 5 groups with 13 options; the note is hidden', async () => {
-      await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(SELECT + ':visible');
       const shape = await page.evaluate((sel) => {
         const s = document.querySelector(sel);

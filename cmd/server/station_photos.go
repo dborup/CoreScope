@@ -99,6 +99,13 @@ type AdminClaimPhoto struct {
 	Height      int    `json:"height"`
 	CreatedAt   int64  `json:"createdAt"`
 	ReviewedAt  *int64 `json:"reviewedAt,omitempty"`
+	// #1304 M2: the photo's place in its node's order (meaningful once
+	// approved), whether it is the node's primary photo (the first
+	// approved one, antennaclaim.PhotoOrderSQL), and whether nobody
+	// reviewed its approval (#1304 M4).
+	Position     int  `json:"position"`
+	Primary      bool `json:"primary,omitempty"`
+	AutoApproved bool `json:"autoApproved,omitempty"`
 }
 
 // AdminClaimPhotoListResponse is GET /api/admin/antenna-claims/photos.
@@ -438,7 +445,7 @@ func (p *photoService) uploadHeaders(w http.ResponseWriter, r *http.Request) (st
 // uploadStationPhoto is the tail both upload routes share once they know
 // the claim: the per-IP budget, a decode slot, then acceptStationPhoto.
 // target carries the claim id and, for an owner (#1145), the account and
-// its session generation.
+// its session generation, and (#1304 M2) "make primary when approved".
 func (s *Server) uploadStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) {
 	p := &s.antennaClaims().photos
 	if ok, wait := p.perIP.allow(r); !ok {
@@ -506,7 +513,8 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, targ
 		FullBytes: len(out.full), ThumbBytes: len(out.thumb), Width: out.width, Height: out.height,
 		ThumbWidth: out.thumbWidth, ThumbHeight: out.thumbH}
 	cmd := antennaclaim.Command{RequestID: photoID, Op: antennaclaim.OpPhotoSubmit, PhotoID: photoID,
-		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, Photo: &files, CreatedAt: c.now().UnixMilli()}
+		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, PrimaryOnApprove: target.PrimaryOnApprove,
+		Photo: &files, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		removePhotoInbox(p.root, photoID)
 		return http.StatusServiceUnavailable, "", none, true
@@ -533,8 +541,13 @@ type photoRow struct {
 	detailsInForce bool
 }
 
-const photoSelect = `SELECT p.photo_id, p.request_id, p.pubkey, p.status, p.bytes, p.width, p.height, p.created_at, p.reviewed_at,
-	COALESCE(n.name, ''), COALESCE(n.role, ''), c.status, c.details_op = 'set' AND c.status = 'approved' AND c.details_in_force = 1
+// photoSelect reads a stored photo. Primary (#1304 M2) is one indexed
+// lookup per row of the node's first approved photo, over at most
+// MaxPhotoMaxApprovedPerNode rows of the (pubkey, status) index.
+var photoSelect = `SELECT p.photo_id, p.request_id, p.pubkey, p.status, p.bytes, p.width, p.height, p.created_at, p.reviewed_at,
+	COALESCE(n.name, ''), COALESCE(n.role, ''), c.status, c.details_op = 'set' AND c.status = 'approved' AND c.details_in_force = 1,
+	p.position, p.auto_approved, p.status = 'approved' AND p.photo_id = (SELECT q.photo_id FROM node_claim_photos q
+		WHERE q.pubkey = p.pubkey AND q.status = 'approved' ORDER BY ` + antennaclaim.PhotoOrderSQL("q") + ` LIMIT 1)
 	FROM node_claim_photos p JOIN node_antenna_claims c ON c.request_id = p.request_id
 	LEFT JOIN nodes n ON n.public_key = p.pubkey`
 
@@ -542,7 +555,7 @@ func scanPhoto(sc interface{ Scan(...interface{}) error }) (photoRow, error) {
 	var r photoRow
 	var reviewed sql.NullInt64
 	err := sc.Scan(&r.ID, &r.ClaimID, &r.PubKey, &r.Status, &r.Bytes, &r.Width, &r.Height, &r.CreatedAt, &reviewed,
-		&r.Name, &r.Role, &r.ClaimStatus, &r.Servable)
+		&r.Name, &r.Role, &r.ClaimStatus, &r.Servable, &r.Position, &r.AutoApproved, &r.Primary)
 	r.ReviewedAt = claimInt(reviewed)
 	return r, err
 }

@@ -310,6 +310,78 @@ links and the viewer's switch is on, and otherwise the plain
 (`navigator.share`) the button opens it; everywhere else it copies the
 link and shows a check for 1.5 s. It makes no request until it is pressed.
 
+## Growth links
+
+A month of network growth can be shared as a card, for a newsletter or a
+Facebook post (#1038 M4). When growth sharing is on,
+`/p?growth=<YYYY-MM>` answers link-preview crawlers with that month's
+numbers, for example *Network growth in Denmark, November 2026 on MeshView*
+and *338 new nodes first heard by MeshView: 266 repeaters, 66 companions,
+6 room servers · 1,234 nodes heard on 30 Nov · Foreign nodes not counted ·
+More observers also mean more nodes heard*. Opened in a browser, the link
+goes to Analytics → Growth (`#/analytics?tab=growth`).
+
+- **Keys.** `growth` once, a UTC month `YYYY-MM`. An optional `scope` is
+  the growth endpoint's: `all`, `region:<code>` or `area:<kommunekode>`
+  (the Growth tab shares the whole network until it gets its area selector;
+  the card already takes a scope). `v=` and the click-tracking keys are
+  ignored; any other key is refused with 400.
+- **Months.** From the first month anyone was heard up to the current one,
+  which is drawn *so far*. A month before that, after the current one or
+  more than 120 months back answers with the site's own preview and a 404;
+  a month that is not `YYYY-MM`, 400.
+
+### What the card shows
+
+`GET /api/analytics/growth/{month}/card.png` (`?scope=` as on the link),
+1200×630:
+
+- **The month's new nodes**, first heard by MeshView, as a total and by
+  role: repeaters, companions, room servers, and sensors when there are any.
+  "First heard" is when MeshView first heard a node, not when it was
+  installed.
+- **Nodes heard on the month's newest snapshotted day.** A month without a
+  daily snapshot has no such line, never a zero.
+- **New nodes per month as bars**, up to a year back, the month itself in
+  the accent colour. A shorter history has fewer bars; nothing is padded.
+- **The footer:** "More observers also mean more nodes heard: a rise can be
+  new coverage", and the site name.
+
+Foreign nodes are not counted, as the Growth tab hides them by default, and
+hidden nodes (`nodeBlacklist`, `observerBlacklist`, `hiddenNamePrefixes`)
+are in no count. The numbers are the Growth tab's
+(`GET /api/analytics/growth`); the card's colours are the area card's.
+
+### What it costs
+
+The page and the card read the Growth tab's own answer
+(`GET /api/analytics/growth` for its 731 days), which the server caches
+until the next daily snapshot: one request per scope, whatever month is
+asked. A card not in the cache is drawn in the render slots the other cards
+share and charged to the same per-client budget,
+`map.dhm.profile.rateLimitPerMin`. A card takes about 8 ms (Apple M-series
+laptop) and is at most 96 KiB. The cache holds 64 cards for 10 minutes,
+keyed by what they show, so new numbers are a new image URL.
+
+### Turning it off
+
+- **Operator.** `share.growth.enabled` in `config.json` is `false` by
+  default. With it off, `/p?growth=` serves the site's own preview with 200
+  and the card is 404.
+- **Viewer.** The customizer's **Copy link shares a preview** switch covers
+  growth links too.
+
+### The Share button
+
+Under the **New nodes per month** chart, **Share <month>** shares the month
+in the readout: the newest at first, or the one you pointed at or tapped.
+It hands out `/p?growth=<YYYY-MM>` when the server offers growth cards and
+the viewer's switch is on, and the plain `#/analytics?tab=growth` link
+otherwise. The card shows the whole network with foreign nodes hidden,
+whatever roles and foreign toggle the tab shows. On a touch device with the
+share sheet the button opens it; elsewhere it copies the link and says
+"Link copied" for 1.5 s. It makes no request.
+
 ## Privacy: what the image URL carries
 
 The `og:image` URL holds the same endpoints and radio parameters as the

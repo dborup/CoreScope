@@ -80,7 +80,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
   // observers.js is loaded for real so the card's status uses the observers
   // page's own classifier (window.observerHealthStatus, #1552/#1563) rather
   // than a threshold invented for the home page.
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js', 'url-state.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-overview.js']) {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js', 'url-state.js', 'my-mesh-settings.js', 'my-mesh-attention.js', 'my-mesh-view-state.js', 'my-mesh-trends.js', 'my-mesh-overview.js', 'my-mesh-list.js', 'geo-distance.js', 'my-mesh-reach.js', 'my-mesh-map.js']) {
     await page.addScriptTag({ path: path.join(ROOT, file) });
   }
   await page.evaluate((data) => {
@@ -144,7 +144,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       assert.equal(await roomCard.locator('.mnc-badge-observer').getAttribute('title'), 'Observer · Room');
       assert.equal(await roomCard.locator('.mnc-role').innerText(), 'ROOM');
       // The observer badge must be visually ahead of the mesh-role chip.
-      const order = await obsCard.evaluate(el => [...el.querySelector('.mnc-header').children].map(c => c.className.split(' ')[0]));
+      const order = await obsCard.evaluate(el => [...el.querySelectorAll('.mnc-header > *, .mnc-header-end > *')].map(c => c.className.split(' ')[0]));
       assert.ok(order.indexOf('mnc-badge-observer') < order.indexOf('mnc-role'), `badge order: ${order}`);
       const badgeBox = await obsCard.locator('.mnc-badge-observer').boundingBox();
       assert.ok(badgeBox && badgeBox.width > 0 && badgeBox.height > 0, `badge must be visible at ${width}px`);

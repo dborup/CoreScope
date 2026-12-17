@@ -648,6 +648,7 @@ console.log('\n=== hop-resolver.js ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -720,6 +721,7 @@ console.log('\n=== resolveFromServer (hop-resolver.js) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -807,6 +809,7 @@ console.log('\n=== haversineKm (hop-resolver.js) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -841,6 +844,7 @@ console.log('\n=== pickByAffinity neighbor-graph scoring (#874) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
