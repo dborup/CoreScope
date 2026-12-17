@@ -63,7 +63,9 @@ func benchReachDB(b *testing.B, nObs, matchEvery int, lowerHops bool) *DB {
 	if err := tx.Commit(); err != nil {
 		b.Fatal(err)
 	}
-	return &DB{conn: conn}
+	db := &DB{conn: conn}
+	db.isV3Flag.forceTrue()
+	return db
 }
 
 // BenchmarkNodeReachScan measures the windowed scan + path-decode at increasing

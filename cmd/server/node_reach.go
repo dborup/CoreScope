@@ -853,11 +853,15 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 		likes = append(likes, "o.path_json LIKE ?")
 		args = append(args, "%\""+tok+"\"%")
 	}
-	q := `SELECT LOWER(COALESCE(obs.id,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
+	observerID, observerJoin := "o.observer_id", ""
+	if s.db.isV3() {
+		observerID, observerJoin = "obs.id", "LEFT JOIN observers obs ON obs.rowid = o.observer_idx"
+	}
+	q := `SELECT LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
-	      LEFT JOIN observers obs ON obs.rowid = o.observer_idx
-	      WHERE o.timestamp >= ? AND (` + strings.Join(likes, " OR ") + `)
+	      ` + observerJoin + `
+	      WHERE ` + s.db.observationEpochSQL() + ` >= ? AND (` + strings.Join(likes, " OR ") + `)
 	      LIMIT ?`
 	args = append(args, reachScanRowLimit+1)
 	rows, err := s.db.conn.QueryContext(ctx, q, args...)

@@ -34,7 +34,9 @@ func newReachScanTestDB(t *testing.T) *DB {
 			t.Fatal(err)
 		}
 	}
-	return &DB{conn: conn}
+	db := &DB{conn: conn}
+	db.isV3Flag.forceTrue()
+	return db
 }
 
 // resolver that only resolves the exact tokens it's told are unique.
@@ -171,6 +173,23 @@ func TestReliableTokens_CompanionNotMisattributed(t *testing.T) {
 	// Sanity: the relay itself still resolves to its own prefix.
 	if !reliableTokens(relay.PublicKey, pm)["AA11"] {
 		t.Fatalf("relay should keep its own AA11 token")
+	}
+}
+
+func TestScanReachRows_V2InclusiveCutoff(t *testing.T) {
+	db := setupTestDBv2(t)
+	defer db.conn.Close()
+	mustExecDB(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen) VALUES (1, '', 't1', '')`)
+	mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_id, path_json, timestamp) VALUES
+		(1, 'old', '["01FA"]', '2026-01-01T00:00:59Z'),
+		(1, 'old', '["01FA"]', unixepoch('2026-01-01T00:00:59Z')),
+		(1, 'at', '["01FA"]', '2026-01-01T00:01:00Z'),
+		(1, 'at', '["01FA"]', unixepoch('2026-01-01T00:01:00Z'))`)
+	srv := &Server{db: db}
+	cutoff := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC).Unix()
+	rows, truncated, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, cutoff)
+	if err != nil || truncated || len(rows) != 2 || rows[0].observerPK != "at" || rows[1].observerPK != "at" {
+		t.Fatalf("inclusive cutoff: rows=%+v truncated=%v err=%v", rows, truncated, err)
 	}
 }
 

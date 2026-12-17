@@ -295,27 +295,64 @@ func TestNodeReach_WindowTruncation(t *testing.T) {
 	}
 }
 
+// V2 identifies the observer on the observation itself. Databases in this
+// format contain both ISO timestamps and integer Unix seconds.
+func TestNodeReach_V2WindowTruncation(t *testing.T) {
+	defer func(original int) { reachScanRowLimit = original }(reachScanRowLimit)
+	reachScanRowLimit = 2
+	now := time.Now().UTC()
+	stale := now.Add(-8 * 24 * time.Hour)
+	target, observer := pk64("01fa"), pk64("abcd")
+	for _, tc := range []struct {
+		name      string
+		matches   []any
+		count     int
+		truncated bool
+	}{
+		{"empty", nil, 0, false},
+		{"below", []any{now.Format(time.RFC3339)}, 1, false},
+		{"exact", []any{now.Unix(), now.Format(time.RFC3339)}, 2, false},
+		{"above", []any{now.Unix(), now.Format(time.RFC3339), now.Unix()}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDBv2(t)
+			defer db.conn.Close()
+			if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'Target', 'repeater')`, target); err != nil {
+				t.Fatal(err)
+			}
+			mustExecDB(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type) VALUES (1, '', 't1', '', 5)`)
+			for _, timestamp := range append([]any{stale.Unix(), stale.Format(time.RFC3339)}, tc.matches...) {
+				if _, err := db.conn.Exec(`INSERT INTO observations (transmission_id, observer_id, path_json, timestamp)
+					VALUES (1, ?, '["01FA"]', ?)`, strings.ToUpper(observer), timestamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &Config{}
+			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
+			rr := serveReach(srv, "/api/nodes/"+target+"/reach?days=7")
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			var resp NodeReachResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Window.Truncated != tc.truncated || resp.Importance.RelayObservations != tc.count {
+				t.Fatalf("truncated=%v relay=%d, want %v and %d", resp.Window.Truncated, resp.Importance.RelayObservations, tc.truncated, tc.count)
+			}
+			if tc.count > 0 && (len(resp.DirectObservers) != 1 || resp.DirectObservers[0].Pubkey != observer || resp.DirectObservers[0].Count != tc.count) {
+				t.Fatalf("direct observer attribution: %+v", resp.DirectObservers)
+			}
+		})
+	}
+}
+
 func TestNodeReach_ShapeAndClamp(t *testing.T) {
 	resetReachState(t)
 	db := setupTestDBv2(t)
 	const pk = "01fa326b475800a31105abcb9e4cac000b3e5d9e2b5ba0739981ce8d5f3a6754"
 	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
 		VALUES ('`+pk+`', 'BE-Test', 'repeater', 50.9, 5.4, '2026-06-07T00:00:00Z', '2026-06-01T00:00:00Z', 3)`)
-	// scanReachRows joins observations on observer_idx; the v2 schema's
-	// observations table lacks that column. Previously the scan error was
-	// swallowed (issue #1631) and the test still saw empty arrays. With the
-	// fix that returns 500, we rebuild observations to the observer_idx
-	// shape (empty — no rows needed for shape/clamp assertions).
-	mustExecDB(t, db, `DROP TABLE observations`)
-	// PREFLIGHT: async=true reason="test-only in-memory schema rebuild; not a production migration"
-	mustExecDB(t, db, `CREATE TABLE observations (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		transmission_id INTEGER,
-		observer_idx INTEGER,
-		snr REAL,
-		path_json TEXT,
-		timestamp INTEGER
-	)`)
 
 	cfg := &Config{}
 	srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
