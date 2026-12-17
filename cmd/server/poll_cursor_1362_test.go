@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -258,5 +259,91 @@ func TestPollCursor1362_TransmissionScanFailureRetriesWholeBatch(t *testing.T) {
 	maps, next = s.IngestNewFromDB(1, 100)
 	if next != 3 || len(maps) != 2 {
 		t.Fatalf("retry = %d, %d rows", next, len(maps))
+	}
+}
+
+func TestPollCursor1362_TransmissionIteratorFailureRetriesWholeBatch(t *testing.T) {
+	db := rmChangesDB(t, 1, 2, "110000")
+	s := NewPacketStore(db, nil)
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for id := 2; id <= 3; id++ {
+		rmInsertTx(t, db, id, fmt.Sprintf("iterator-%d", id), 1, 2, time.Now().UTC().Format(time.RFC3339))
+		rmInsertObs(t, db, id, id, 1, fmt.Sprintf(`["%02X"]`, id), "110000", time.Now().Unix())
+	}
+	// Satisfy the production join's ORDER BY without a sorter evaluating
+	// every projection up front. The probe below proves this really yields
+	// transmission 2 before failing while stepping transmission 3.
+	rmExec(t, db, `CREATE INDEX iterator_obs_order_1362 ON observations(transmission_id, timestamp DESC)`)
+	rmExec(t, db, `ALTER TABLE transmissions RENAME TO real_transmissions`)
+	rmExec(t, db, `CREATE VIEW transmissions AS SELECT id, raw_hex, hash, first_seen, route_type,
+		CASE WHEN id = 3 THEN abs(-9223372036854775808) ELSE payload_type END AS payload_type,
+		payload_version, decoded_json, route_mask FROM real_transmissions`)
+	cols := db.ingestCols()
+	if !db.isV3() || !cols.obsRawHex || !cols.resolvedPath || cols.scopeName || !cols.routeMask {
+		t.Fatal("fixture no longer matches the ordered production query probed below")
+	}
+	// Keep the full projection and both joins: a simpler SELECT can choose
+	// a different query plan and would not prove the poller's precondition.
+	probe, err := db.conn.Query(`SELECT t.id, t.raw_hex, t.hash, t.first_seen, t.route_type,
+		t.payload_type, t.payload_version, t.decoded_json,
+		o.id, obs.id, obs.name, COALESCE(obs.iata, ''), o.direction,
+		o.snr, o.rssi, o.score, o.path_json, strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch'),
+		o.raw_hex, o.resolved_path, t.route_mask
+		FROM transmissions t
+		LEFT JOIN observations o ON o.transmission_id = t.id
+		LEFT JOIN observers obs ON obs.rowid = o.observer_idx
+		WHERE t.id > ? ORDER BY t.id ASC, o.timestamp DESC`, 1)
+	if err != nil {
+		t.Fatalf("setup failed before iteration: %v", err)
+	}
+	defer probe.Close()
+	if !probe.Next() {
+		t.Fatalf("setup did not yield the first valid transmission: %v", probe.Err())
+	}
+	names, err := probe.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make([]interface{}, len(names))
+	for i := range values {
+		values[i] = new(interface{})
+	}
+	var id, payloadType int
+	values[0], values[5] = &id, &payloadType
+	if err := probe.Scan(values...); err != nil || id != 2 || payloadType != 4 {
+		t.Fatalf("setup first transmission = %d/type %d, scan error=%v", id, payloadType, err)
+	}
+	if probe.Next() || probe.Err() == nil || !strings.Contains(probe.Err().Error(), "integer overflow") {
+		t.Fatalf("setup did not fail while stepping the next transmission: %v", probe.Err())
+	}
+	probe.Close()
+	maps, next := s.IngestNewFromDB(1, 100)
+	if next != 1 || len(maps) != 0 {
+		t.Fatalf("failed iterator partially consumed: cursor=%d rows=%d", next, len(maps))
+	}
+	s.mu.RLock()
+	unchanged := s.maxTxID == 1 && s.maxObsID == 1 && len(s.packets) == 1 && s.totalObs == 1 &&
+		len(s.byHash) == 1 && len(s.byTxID) == 1 && len(s.byObsID) == 1 &&
+		len(s.byObserver["obs-a"]) == 1 && len(s.byPayloadType[4]) == 1 &&
+		len(s.byPathHop["02"]) == 0 && len(s.byPathHop["03"]) == 0
+	s.mu.RUnlock()
+	if !unchanged {
+		t.Fatal("failed transmission iterator partially merged into store or indexes")
+	}
+	rmExec(t, db, `DROP VIEW transmissions`)
+	rmExec(t, db, `ALTER TABLE real_transmissions RENAME TO transmissions`)
+	maps, next = s.IngestNewFromDB(1, 100)
+	if next != 3 || len(maps) != 2 || s.MaxTransmissionID() != 3 || s.MaxObservationID() != 3 {
+		t.Fatalf("repaired retry lost transmissions: cursor=%d rows=%d maxTx=%d maxObs=%d", next, len(maps), s.MaxTransmissionID(), s.MaxObservationID())
+	}
+	maps, next = s.IngestNewFromDB(1, 100) // replay the same old cursor
+	s.mu.RLock()
+	idempotent := len(s.packets) == 3 && s.totalObs == 3 && len(s.byHash) == 3 && len(s.byTxID) == 3 &&
+		len(s.byObsID) == 3 && len(s.byObserver["obs-a"]) == 3 && len(s.byPayloadType[4]) == 3
+	s.mu.RUnlock()
+	if next != 3 || len(maps) != 0 || !idempotent {
+		t.Fatalf("reread duplicated transmissions/observations: cursor=%d rows=%d indexes unchanged=%v", next, len(maps), idempotent)
 	}
 }
