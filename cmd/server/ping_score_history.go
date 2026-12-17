@@ -34,12 +34,14 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // pingScoreHistorySchemaVersion is the schema version THIS code understands
@@ -373,6 +375,13 @@ func createFreshPingScoreHistoryStore(path string) (*PingScoreHistoryStore, erro
 func openExistingPingScoreHistoryStore(path string) (*PingScoreHistoryStore, error) {
 	roConn, err := openPingScoreHistoryConn(path, false)
 	if err != nil {
+		// modernc.org/sqlite from v1.40 runs the DSN's _pragma on connect,
+		// so a file that is no database, or a damaged one, already fails
+		// the Ping here rather than integrity_check below: the same
+		// corrupt-file outcome.
+		if isSQLiteCorrupt(err) {
+			return nil, &PingScoreHistoryCorruptError{Path: path, Detail: err.Error()}
+		}
 		return nil, fmt.Errorf("ping score history store: open %s read-only for inspection: %w", path, err)
 	}
 
@@ -472,6 +481,17 @@ func openPingScoreHistoryConn(path string, writable bool) (*sql.DB, error) {
 		return nil, err
 	}
 	return conn, nil
+}
+
+// isSQLiteCorrupt reports a SQLite "not a database" (26) or "database disk
+// image is malformed" (11) error, extended codes included.
+func isSQLiteCorrupt(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	code := se.Code() & 0xff
+	return code == sqlite3.SQLITE_NOTADB || code == sqlite3.SQLITE_CORRUPT
 }
 
 // checkPingScoreHistoryIntegrity runs PRAGMA integrity_check against conn
