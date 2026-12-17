@@ -893,6 +893,7 @@ type NodeListResponse struct {
 	Nodes  []map[string]interface{} `json:"nodes"`
 	Total  int                      `json:"total"`
 	Counts map[string]int           `json:"counts"`
+	Limit  int                      `json:"limit"` // effective page size after the configured cap
 	// NextOffset is the ?offset= of the next page (#1057). Offsets count
 	// DB rows, so under a post-filter (area, DAGI, geo, blacklist, hidden)
 	// it can be past offset+len(nodes); a pager must follow it rather than

@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2125,7 +2126,7 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 // ctx's error when ctx ends while the request waits for a judgement.
 func (s *PacketStore) GetPropagationCtx(ctx context.Context, hours int) (PropagationResponse, error) {
 	resp, w := propNewResponse(hours, s.propMaxHours(), s.propNow())
-	return s.propServe(ctx, resp, w)
+	return s.propServe(ctx, resp, w, propLinkSelection{})
 }
 
 // GetPropagationRange answers a from/to request: the UTC hours [fromHour,
@@ -2139,10 +2140,10 @@ func (s *PacketStore) GetPropagationRange(fromHour, toHour int32) PropagationRes
 // GetPropagationRangeCtx is GetPropagationRange for a request context.
 func (s *PacketStore) GetPropagationRangeCtx(ctx context.Context, fromHour, toHour int32) (PropagationResponse, error) {
 	resp, w := propNewRangeResponse(fromHour, toHour, s.propMaxHours(), s.propNow())
-	return s.propServe(ctx, resp, w)
+	return s.propServe(ctx, resp, w, propLinkSelection{})
 }
 
-func (s *PacketStore) propServe(ctx context.Context, resp PropagationResponse, w propWindow) (PropagationResponse, error) {
+func (s *PacketStore) propServe(ctx context.Context, resp PropagationResponse, w propWindow, links propLinkSelection) (PropagationResponse, error) {
 	if s.prop == nil {
 		propFillHours(resp.Buckets, w.fromHour)
 		return resp, nil
@@ -2153,8 +2154,35 @@ func (s *PacketStore) propServe(ctx context.Context, resp PropagationResponse, w
 	if err != nil {
 		return resp, err
 	}
-	propBuild(&resp, &snap, jd, hidden, w)
+	propBuild(&resp, &snap, jd, hidden, w, links)
 	return resp, nil
+}
+
+const propLinkNodeLimit = 20
+
+// propLinkSelection affects only the three edge lists. Classification and
+// opening detection use all the evidence normally available to them.
+type propLinkSelection struct {
+	longestFirst bool
+	nodes        map[propNodeKey]struct{}
+}
+
+func propParseLinkSelection(order, csv string) propLinkSelection {
+	selection := propLinkSelection{longestFirst: order == "km"}
+	for token := range strings.SplitSeq(csv, ",") {
+		key, valid := propRawKey(token)
+		if !valid {
+			continue
+		}
+		if selection.nodes == nil {
+			selection.nodes = make(map[propNodeKey]struct{})
+		}
+		selection.nodes[key] = struct{}{}
+		if len(selection.nodes) == propLinkNodeLimit {
+			break
+		}
+	}
+	return selection
 }
 
 // propEdgeView is one listed candidate of a request.
@@ -2169,7 +2197,7 @@ type propEdgeView struct {
 // propBuild fills resp from a snapshot and the verdicts judged for it. It
 // takes no lock: the per-edge hour walk, the hidden check, the endpoint
 // lookups, sorting and formatting all read the snapshot and jd only.
-func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow) {
+func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow, links propLinkSelection) {
 	resp.TrackedEdges = snap.tracked
 	resp.EvictedEdges = snap.evicted
 	resp.Judgement.TruncatedEdges = jd.stats.truncated
@@ -2240,18 +2268,25 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 	propHubCollapse(resp.Buckets, byHour, r)
 	resp.Openings = propOpenings(resp.Buckets, views, byHour)
 
+	if len(links.nodes) > 0 {
+		views = slices.DeleteFunc(views, func(v propEdgeView) bool {
+			_, from := links.nodes[v.e.k.a]
+			_, to := links.nodes[v.e.k.b]
+			return !from && !to
+		})
+	}
 	sort.Slice(views, func(i, j int) bool {
 		a, b := views[i].e, views[j].e
+		if links.longestFirst && a.km != b.km {
+			return a.km > b.km
+		}
 		if a.packets != b.packets {
 			return a.packets > b.packets
 		}
 		if a.km != b.km {
 			return a.km > b.km
 		}
-		if a.k.a != b.k.a {
-			return string(a.k.a[:]) < string(b.k.a[:])
-		}
-		return string(a.k.b[:]) < string(b.k.b[:])
+		return a.k.less(&b.k)
 	})
 	for i := range views {
 		v := &views[i]
@@ -2517,30 +2552,33 @@ func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Reque
 		store = &PacketStore{}
 	}
 	q := r.URL.Query()
+	maxHours, now := store.propMaxHours(), store.propNow()
+	var resp PropagationResponse
+	var window propWindow
 	if q.Has("from") || q.Has("to") {
 		if q.Has("hours") {
 			writeError(w, http.StatusBadRequest, "use either hours or from/to")
 			return
 		}
-		from, to, msg := propParseRange(q.Get("from"), q.Get("to"), store.propMaxHours(), store.propNow())
+		from, to, msg := propParseRange(q.Get("from"), q.Get("to"), maxHours, now)
 		if msg != "" {
 			writeError(w, http.StatusBadRequest, msg)
 			return
 		}
-		resp, err := store.GetPropagationRangeCtx(r.Context(), from, to)
-		propWriteResponse(w, resp, err)
-		return
-	}
-	hours := propDefaultHours
-	if v := q.Get("hours"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "hours must be an integer")
-			return
+		resp, window = propNewRangeResponse(from, to, maxHours, now)
+	} else {
+		hours := propDefaultHours
+		if v := q.Get("hours"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "hours must be an integer")
+				return
+			}
+			hours = n
 		}
-		hours = n
+		resp, window = propNewResponse(hours, maxHours, now)
 	}
-	resp, err := store.GetPropagationCtx(r.Context(), hours)
+	resp, err := store.propServe(r.Context(), resp, window, propParseLinkSelection(q.Get("sort"), q.Get("nodes")))
 	propWriteResponse(w, resp, err)
 }
 
