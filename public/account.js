@@ -1336,6 +1336,9 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    // booted: boot() has settled once on this page, so enabled() is known
+    // now (#1396: a re-render sets what depends on it in its own task).
+    booted: function () { return state.booted; },
     // isOn resolves true once boot knows that owner accounts are switched on.
     isOn: function () { return boot().then(function () { return !!(state.config && state.config.enabled); }); },
     // #1303 M2 review F2: accounts.maxMyNodes (the summary's key cap) from

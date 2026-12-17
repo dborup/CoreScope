@@ -276,8 +276,24 @@
       creditUrl: typeof window.SOURCE_REPO_URL === 'string' ? window.SOURCE_REPO_URL : '',
     };
   }
-  // The nav brand follows the theme: called from the pipeline, which runs
-  // again on every data-theme change, so the toggle switches it live.
+  // The nav bar keeps its own background (--nav-bg), which is dark in both
+  // built-in themes. So the nav logo follows that background, not the page
+  // theme: a dark nav shows the logo made for a dark background in light
+  // mode too. An unreadable --nav-bg falls back to the page theme. Pure
+  // (navBg string, pageDark boolean) so it is testable.
+  function _navIsDark(navBg, pageDark) {
+    var C = window.MCContrast;
+    var l = C && typeof C.luminance === 'function' ? C.luminance(navBg) : null;
+    return l == null ? !!pageDark : l < 0.18;
+  }
+  function _navBgDark() {
+    var v = '';
+    try { v = getComputedStyle(document.documentElement).getPropertyValue('--nav-bg'); } catch (e) { v = ''; }
+    return _navIsDark(v, isDarkMode());
+  }
+  // The nav brand follows the nav background: called from the pipeline,
+  // which runs again on every data-theme change and after applyCSS (a
+  // customized --nav-bg), so the toggle and the nav colour switch it live.
   function _applyBrandLogo(branding) {
     var b = branding || {};
     if (!b.logoUrl && !b.logoUrlDark) {
@@ -286,10 +302,11 @@
       if (node && node.tagName.toLowerCase() === 'img') _setBrandLogoUrl('', b.siteName || null);
       return;
     }
-    _setBrandLogoUrl(_brandLogoUrlFor(b, isDarkMode()), b.siteName || null);
+    _setBrandLogoUrl(_brandLogoUrlFor(b, _navBgDark()), b.siteName || null);
   }
   window.BrandLogo = {
     urlFor: _brandLogoUrlFor,
+    navIsDark: _navIsDark,
     hero: _brandHero,
     isDark: function () { return isDarkMode(); },
     // The server's branding is in (set by init before its pipeline run, so
@@ -5137,7 +5154,7 @@
             // still holds the previous one. An empty pair restores the default.
             var typed = Object.assign({}, (_getEffective() || {}).branding);
             typed[key] = inp.value;
-            _setBrandLogoUrl(_brandLogoUrlFor(typed, isDarkMode()), null);
+            _setBrandLogoUrl(_brandLogoUrlFor(typed, _navBgDark()), null);
           }
           if (section === 'branding' && key === 'faviconUrl') {
             _setFaviconUrl(inp.value);
