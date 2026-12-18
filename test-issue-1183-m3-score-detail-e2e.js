@@ -288,11 +288,31 @@ async function myMesh(page, base, theme, touch) {
       const orig = window.api;
       window.__mmCalls = null;
       window.api = function (p) { if (window.__mmCalls) window.__mmCalls.push(p); return orig.apply(this, arguments); };
-      location.hash = '#/channels';
+      // The persistent navigation link yields to the new page's heading.
+      document.querySelector('.nav-link[data-route="home"]').focus();
+      location.hash = '#/tools';
     });
-    await page.waitForTimeout(500);
-    await page.evaluate(() => { window.__mmCalls = []; location.hash = '#/home'; });
-    await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, '.my-node-card [data-mnc-score-slot] .obs-score', { timeout: 30000 });
+    await page.waitForSelector('.tools-landing > h2:focus', { timeout: 5000 });
+    await page.evaluate(() => {
+      // Hold just the frames queued by this hashchange. A warm Home can
+      // resolve its cached scores before the router's heading-focus frame.
+      const raf = window.requestAnimationFrame.bind(window);
+      const pending = [];
+      let released = false;
+      window.requestAnimationFrame = cb => raf(time => {
+        if (released) cb(time);
+        else pending.push(cb);
+      });
+      window.__releaseHomeFrame = () => new Promise(resolve => {
+        released = true;
+        window.requestAnimationFrame = raf;
+        pending.forEach(cb => raf(cb));
+        raf(resolve);
+      });
+      window.__mmCalls = [];
+      location.hash = '#/home';
+    });
+    await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, '.my-node-card [data-mnc-score-slot] .obs-score', { timeout: 30000, polling: 20 });
     const calls = await page.evaluate(() => window.__mmCalls);
     assert.equal(calls.filter(p => p === '/observers/clock-skew').length, 1, 'one clock-skew api() call per render: ' + JSON.stringify(calls));
     assert.deepEqual(calls.filter(p => /^\/observers\/[0-9a-fA-F]{8,}/.test(p)), [], 'no per-observer api() call');
@@ -301,6 +321,9 @@ async function myMesh(page, base, theme, touch) {
   if (!touch) {
     await routeFocused(page);
     await page.focus(mmScore(NEVER));
+    await page.evaluate(() => window.__releaseHomeFrame());
+    assert.ok(await page.locator(mmScore(NEVER)).evaluate(el => el === document.activeElement),
+      'the pending route frame preserves focus on the score');
     await page.keyboard.press('Enter');
     await page.waitForSelector(BD + '[open]', { timeout: 5000 });
     assert.equal(await page.$eval(BD, d => d.querySelector('.obs-score-total').textContent), '50 %');

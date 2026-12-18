@@ -1513,6 +1513,7 @@ registerPage('tools-landing', {
 });
 
 let currentPage = null;
+let routeFocusFrame = null;
 
 function closeNav() {
   document.querySelector('.nav-links')?.classList.remove('open');
@@ -1530,6 +1531,10 @@ function closeMoreMenu() {
 }
 
 function navigate() {
+  if (routeFocusFrame !== null) {
+    cancelAnimationFrame(routeFocusFrame);
+    routeFocusFrame = null;
+  }
   closeNav();
 
   // Backward-compat redirect: #/traces/<hash> → #/tools/trace/<hash> (issue #944).
@@ -1674,6 +1679,7 @@ function navigate() {
     document.body.classList.toggle('embed', shouldEmbedRoute(basePage, hashSearch));
   } catch (_) { /* DOM may be missing in some test contexts */ }
   if (pages[basePage]?.init) {
+    const previousFocus = document.activeElement;
     const t0 = performance.now();
     pages[basePage].init(app, routeParam);
     const ms = performance.now() - t0;
@@ -1688,7 +1694,12 @@ function navigate() {
       try { window.TableResponsive.sweep(); } catch (_) {}
     }
     // #630-7: SPA focus management — move focus to first heading or main content
-    requestAnimationFrame(function() {
+    routeFocusFrame = requestAnimationFrame(function() {
+      routeFocusFrame = null;
+      // A warm page can receive keyboard focus before this frame runs.
+      // Keep that choice; an unchanged navigation link still yields to the heading.
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== previousFocus) return;
       var heading = app.querySelector('h1, h2, h3, [role="heading"]');
       if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
       else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }

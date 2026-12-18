@@ -383,6 +383,17 @@ async function deepLinks(browser) {
     assert(timeline.length === 1 && errors.length === 0, `${qs}: one request, no errors`);
     await ctx.close();
   }
+  const article = await newPage(browser, 375, 560, true, 'light', true);
+  try {
+    await article.page.route('**/api/config/client', async route => {
+      const cfg = await (await route.fetch()).json();
+      cfg.growth = { events: [{ date: '2026-09-15', label: '<Press coverage>' }] };
+      await route.fulfill({ json: cfg });
+    });
+    await article.page.goto(BASE + '/#/map?time=2026-09-16&speed=week', {waitUntil:'domcontentloaded'});
+    const expected = '14–20 Sep 2026 · <Press coverage>';
+    assert(await waitText(article.page, '[data-testid="tm-date"]', expected) === expected, 'event in the selected ISO week');
+  } finally { await article.ctx.close(); }
   // play=1 plays from the link.
   const { ctx, page } = await newPage(browser, 1280, 800, false, 'light', true);
   await page.goto(BASE + '/#/map?time=2026-07&play=1', { waitUntil: 'domcontentloaded' });

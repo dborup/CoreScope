@@ -413,17 +413,22 @@ async function main() {
       const { ctx } = await newCtx(browser, { account: true, links });
       const { page, errors } = await newPage(ctx);
       await openHome(page, true);
+      // Make focus and scroll completion observably separate, as they can
+      // be during the node page's smooth deep-link alignment in CI.
+      await page.addStyleTag({ content: '#nodeFullBody { scroll-behavior: smooth; }' });
       await tapChip(page, 'photo', false);
-      await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-testid') === 'ac-owner-photo',
-        null, { timeout: 8000 });
+      await page.waitForFunction(() => {
+        const block = document.activeElement;
+        if (!block || block.getAttribute('data-testid') !== 'ac-owner-photo') return false;
+        const r = block.getBoundingClientRect();
+        const pane = document.getElementById('nodeFullBody').getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.height > 0 && r.top >= Math.max(0, pane.top) && r.bottom <= Math.min(innerHeight, pane.bottom) && block.contains(hit);
+      }, null, { timeout: 8000 });
       await assertEditOpen(page, false);
-      const block = await page.evaluate(() => {
-        const a = document.activeElement;
-        const r = a.getBoundingClientRect();
-        return { off: !!a.querySelector('[data-testid="ac-owner-photo-open"][disabled]'),
-          reason: (a.querySelector('[data-testid="ac-owner-photo-reason"]') || {}).textContent || '', inView: r.top >= 0 && r.top < innerHeight };
-      });
-      assert(block.off && block.reason.length > 10 && block.inView, 'photo block ' + JSON.stringify(block));
+      const photo = page.locator('[data-testid="ac-owner-photo"]');
+      assert(await photo.locator('[data-testid="ac-owner-photo-open"]').isDisabled(), 'photo upload is disabled');
+      assert((await photo.locator('[data-testid="ac-owner-photo-reason"]').innerText()).trim().length > 10, 'disabled upload explains why');
       eq(errors, [], 'page errors');
       await ctx.close();
     });
