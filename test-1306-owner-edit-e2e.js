@@ -80,7 +80,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
 const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -284,6 +284,11 @@ async function main() {
       await p.page.waitForSelector(SECTION + ':not([hidden])');
       // Attached, not visible: a deep link to Edit swaps the card out.
       await p.page.waitForSelector(CARD, { state: 'attached' });
+      // On a phone the ?section= deep link realigns the section once more
+      // after it shows (deep-link-scroll.js). A tap during that scroll hits
+      // whatever moved under the finger, the card instead of Edit (#1388 on
+      // CI and under 6x CPU throttling), so let the arrival scroll settle.
+      if (p.o.phone) await waitForArrivalScroll(p.page);
     }
 
     const state = (p) => p.page.evaluate((s) => {
