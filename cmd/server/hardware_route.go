@@ -34,7 +34,7 @@ func hardwareCatalogueBody() []byte {
 		c := hardware.Get()
 		b, err := json.Marshal(HardwareCatalogueResponse{Version: c.Version, Source: c.Source, Entries: c.Entries})
 		if err != nil {
-			panic(err) // plain structs of strings and bools
+			panic(err) // plain structs of strings, numbers and bools
 		}
 		hardwareBody = append(b, '\n')
 		hardwareETag = `"` + c.Version + `"`

@@ -22,7 +22,9 @@ package main
 // Public: GET /api/nodes/{pubkey}/photo/{photoId}.jpg serves an approved
 // photo of approved, in-force, non-stale station details of a visible node
 // while photos are on, with an immutable cache (the URL changes with the
-// photo). Every other case answers the same 404 as an unknown node.
+// photo), or a one-day cache for a photo auto-approved without review
+// (#1304 M4, Q13). Every other case answers the same 404 as an unknown
+// node.
 //
 // Hidden identities (#743): the owner's status and the admin list leave a
 // hidden node's photos out, and approve refuses them, as for claims. The
@@ -64,6 +66,10 @@ const (
 	// photoCacheControl: a photo's URL names its id, and a photo's bytes
 	// never change, so the browser and CDNs may keep it.
 	photoCacheControl = "public, max-age=31536000, immutable"
+	// photoAutoCacheControl (#1304 Q13) is an auto-approved photo's:
+	// nobody reviewed it, so an administrator's removal must leave the
+	// browser and CDN caches within a day.
+	photoAutoCacheControl = "public, max-age=86400"
 )
 
 // StationPhotoUploadResponse is the 202 body of an accepted upload: the
@@ -99,6 +105,14 @@ type AdminClaimPhoto struct {
 	Height      int    `json:"height"`
 	CreatedAt   int64  `json:"createdAt"`
 	ReviewedAt  *int64 `json:"reviewedAt,omitempty"`
+	// #1304 M2: the photo's place in its node's order (meaningful once
+	// approved), whether it is the node's primary photo (the first
+	// approved one, antennaclaim.PhotoOrderSQL: the owner list's primary
+	// and /station's coverPhotoId too, see AccountNodePhoto), and whether
+	// nobody reviewed its approval (#1304 M4).
+	Position     int  `json:"position"`
+	Primary      bool `json:"primary,omitempty"`
+	AutoApproved bool `json:"autoApproved,omitempty"`
 }
 
 // AdminClaimPhotoListResponse is GET /api/admin/antenna-claims/photos.
@@ -155,7 +169,7 @@ func (c *antennaClaimService) approvedPhotos(ctx context.Context) map[string]own
 // the order the ingestor's eviction uses), and its first entry is marked
 // Primary.
 func (c *antennaClaimService) readApprovedPhotos(ctx context.Context) (map[string]ownerPhotos, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT p.pubkey, p.photo_id, p.width, p.height, p.reviewed_at, c.proof_lat, c.proof_lon
+	rows, err := c.db.QueryContext(ctx, `SELECT p.pubkey, p.photo_id, p.width, p.height, p.reviewed_at, p.auto_approved, c.proof_lat, c.proof_lon
 		FROM node_claim_photos p JOIN node_antenna_claims c ON c.request_id = p.request_id
 		WHERE p.status = 'approved' AND c.status = 'approved' AND c.details_op = 'set' AND c.details_in_force = 1
 		  AND c.proof_lat IS NOT NULL AND c.proof_lon IS NOT NULL
@@ -174,7 +188,7 @@ func (c *antennaClaimService) readApprovedPhotos(ctx context.Context) (map[strin
 		lat, lon float64
 	)
 	for rows.Next() {
-		if err := rows.Scan(&pk, &ph.ID, &ph.Width, &ph.Height, &ph.ApprovedAt, &lat, &lon); err != nil {
+		if err := rows.Scan(&pk, &ph.ID, &ph.Width, &ph.Height, &ph.ApprovedAt, &ph.AutoApproved, &lat, &lon); err != nil {
 			return nil, err
 		}
 		pk = strings.ToLower(pk)
@@ -438,7 +452,7 @@ func (p *photoService) uploadHeaders(w http.ResponseWriter, r *http.Request) (st
 // uploadStationPhoto is the tail both upload routes share once they know
 // the claim: the per-IP budget, a decode slot, then acceptStationPhoto.
 // target carries the claim id and, for an owner (#1145), the account and
-// its session generation.
+// its session generation, and (#1304 M2) "make primary when approved".
 func (s *Server) uploadStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) {
 	p := &s.antennaClaims().photos
 	if ok, wait := p.perIP.allow(r); !ok {
@@ -506,7 +520,8 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, targ
 		FullBytes: len(out.full), ThumbBytes: len(out.thumb), Width: out.width, Height: out.height,
 		ThumbWidth: out.thumbWidth, ThumbHeight: out.thumbH}
 	cmd := antennaclaim.Command{RequestID: photoID, Op: antennaclaim.OpPhotoSubmit, PhotoID: photoID,
-		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, Photo: &files, CreatedAt: c.now().UnixMilli()}
+		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, PrimaryOnApprove: target.PrimaryOnApprove,
+		Photo: &files, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		removePhotoInbox(p.root, photoID)
 		return http.StatusServiceUnavailable, "", none, true
@@ -533,8 +548,13 @@ type photoRow struct {
 	detailsInForce bool
 }
 
-const photoSelect = `SELECT p.photo_id, p.request_id, p.pubkey, p.status, p.bytes, p.width, p.height, p.created_at, p.reviewed_at,
-	COALESCE(n.name, ''), COALESCE(n.role, ''), c.status, c.details_op = 'set' AND c.status = 'approved' AND c.details_in_force = 1
+// photoSelect reads a stored photo. Primary (#1304 M2) is one indexed
+// lookup per row of the node's first approved photo, over at most
+// MaxPhotoMaxApprovedPerNode rows of the (pubkey, status) index.
+var photoSelect = `SELECT p.photo_id, p.request_id, p.pubkey, p.status, p.bytes, p.width, p.height, p.created_at, p.reviewed_at,
+	COALESCE(n.name, ''), COALESCE(n.role, ''), c.status, c.details_op = 'set' AND c.status = 'approved' AND c.details_in_force = 1,
+	p.position, p.auto_approved, p.status = 'approved' AND p.photo_id = (SELECT q.photo_id FROM node_claim_photos q
+		WHERE q.pubkey = p.pubkey AND q.status = 'approved' ORDER BY ` + antennaclaim.PhotoOrderSQL("q") + ` LIMIT 1)
 	FROM node_claim_photos p JOIN node_antenna_claims c ON c.request_id = p.request_id
 	LEFT JOIN nodes n ON n.public_key = p.pubkey`
 
@@ -542,7 +562,7 @@ func scanPhoto(sc interface{ Scan(...interface{}) error }) (photoRow, error) {
 	var r photoRow
 	var reviewed sql.NullInt64
 	err := sc.Scan(&r.ID, &r.ClaimID, &r.PubKey, &r.Status, &r.Bytes, &r.Width, &r.Height, &r.CreatedAt, &reviewed,
-		&r.Name, &r.Role, &r.ClaimStatus, &r.Servable)
+		&r.Name, &r.Role, &r.ClaimStatus, &r.Servable, &r.Position, &r.AutoApproved, &r.Primary)
 	r.ReviewedAt = claimInt(reviewed)
 	return r, err
 }
@@ -633,9 +653,14 @@ func (s *Server) handleStationPhotoPublic(w http.ResponseWriter, r *http.Request
 		notFound()
 		return
 	}
-	found := false
+	found, cache := false, photoCacheControl
 	for _, ph := range c.nodePhotos(r.Context(), pk, end.pt) {
-		found = found || ph.ID == id
+		if ph.ID == id {
+			found = true
+			if ph.AutoApproved {
+				cache = photoAutoCacheControl
+			}
+		}
 	}
 	if !found {
 		notFound()
@@ -646,12 +671,14 @@ func (s *Server) handleStationPhotoPublic(w http.ResponseWriter, r *http.Request
 		notFound()
 		return
 	}
-	servePhotoFile(w, r, f, size, `"`+id+"-"+strings.TrimSuffix(name, ".jpg")+`"`, photoCacheControl)
+	servePhotoFile(w, r, f, size, `"`+id+"-"+strings.TrimSuffix(name, ".jpg")+`"`, cache)
 }
 
 // ── Admin routes ──────────────────────────────────────────────────────────
 
-// GET /api/admin/antenna-claims/photos?status=pending|approved
+// GET /api/admin/antenna-claims/photos?status=pending|approved&auto=1 —
+// auto=1 (#1304 M4) lists only the auto-approved photos, newest approval
+// first: the "Recently auto-approved" list.
 func (s *Server) handleAdminStationPhotos(w http.ResponseWriter, r *http.Request) {
 	c := s.antennaClaims()
 	noStore(w)
@@ -660,17 +687,27 @@ func (s *Server) handleAdminStationPhotos(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "status must be pending or approved")
 		return
 	}
+	auto := r.URL.Query().Get("auto")
+	if auto != "" && auto != "1" {
+		writeError(w, http.StatusBadRequest, "auto must be 1")
+		return
+	}
 	resp := AdminClaimPhotoListResponse{Photos: []AdminClaimPhoto{}, Enabled: c.photos.enabled}
 	if c.db == nil {
 		writeJSON(w, resp)
 		return
 	}
-	q, args := photoSelect, []interface{}{}
+	q, args := photoSelect+` WHERE 1`, []interface{}{}
 	if status != "" {
-		q += ` WHERE p.status = ?`
+		q += ` AND p.status = ?`
 		args = append(args, status)
 	}
-	q += ` ORDER BY p.created_at DESC, p.photo_id LIMIT ?`
+	order := ` ORDER BY p.created_at DESC, p.photo_id LIMIT ?`
+	if auto != "" {
+		q += ` AND p.auto_approved = 1`
+		order = ` ORDER BY p.reviewed_at DESC, p.photo_id LIMIT ?`
+	}
+	q += order
 	args = append(args, maxAdminPhotosListed)
 	rows, err := c.db.QueryContext(r.Context(), q, args...)
 	if isMissingPhotoTable(err) {

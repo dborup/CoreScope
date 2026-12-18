@@ -36,6 +36,9 @@ type Server struct {
 	// accessLog is the HTTP access log (#1283); nil when it is off.
 	accessLog *accessLogger
 
+	// growth caches GET /api/analytics/growth (#1038, network_growth.go).
+	growth growthCache
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub
@@ -131,6 +134,8 @@ type Server struct {
 	packetCards *packetCards
 	// #1030 M2: the DAGI area share card; nil unless share.areas.enabled.
 	areaCards *areaCards
+	// #1038 M4: the network-growth share card; nil unless share.growth.enabled.
+	growthCards *growthCards
 	// masts is the #724 antenna sites proxy; nil while map.masts is off
 	// (the endpoint then answers 404).
 	masts *mastsProxy
@@ -239,6 +244,9 @@ type Server struct {
 	// ownerAnalyticsFlight shares one build between concurrent misses.
 	ownerAnalyticsFlight singleflight.Group
 
+	// nodeTimeline caches GET /api/nodes/timeline (#1038 M5).
+	nodeTimeline nodeTimelineCache
+
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
 	// #1122: estimatedPositions.observers (missing: follows enabled),
@@ -303,6 +311,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 	s.initNodeCards()
 	s.initPacketCards()
 	s.initAreaCards()
+	s.initGrowthCards()
 	s.heritage = newHeritageQueryFromConfig(cfg)
 	s.skraafoto = newSkraafotoProxyFromConfig(cfg)
 	return s
@@ -427,9 +436,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-area/nodes", s.handleAnalyticsDagiAreaNodes).Methods("GET") // #1230
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
-	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
-	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
-	r.HandleFunc("/api/analytics/owners/trend", s.handleOwnerTrend).Methods("GET")   // #1114 M4
+	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET")         // #1017 M7
+	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")             // #1114 M1
+	r.HandleFunc("/api/analytics/owners/trend", s.handleOwnerTrend).Methods("GET")           // #1114 M4
+	r.HandleFunc("/api/analytics/growth", s.handleAnalyticsGrowth).Methods("GET")            // #1038 M1
+	r.HandleFunc("/api/analytics/growth/areas", s.handleAnalyticsGrowthAreas).Methods("GET") // #1038 M3
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
@@ -484,6 +495,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}", capability(s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage)))).Methods("GET")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove)))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", capability(s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject)))).Methods("POST")
+	// #1304 M2: approve every pending photo of one node.
+	r.Handle("/api/admin/antenna-claims/nodes/{pubkey}/photos/approve", s.requireAPIKey(http.HandlerFunc(s.handleAdminNodePhotosApprove))).Methods("POST")
 	// capability(): {id} is the claim's request id, the capability of
 	// /api/antenna-claims/requests/{requestId} and its /photo upload (#1297).
 	r.Handle("/api/admin/antenna-claims/{id}/approve", capability(s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove)))).Methods("POST")
@@ -518,7 +531,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/search", s.handleNodeSearch).Methods("GET")
 	r.HandleFunc("/api/nodes/bulk-health", s.handleBulkHealth).Methods("GET")
 	r.HandleFunc("/api/nodes/network-status", s.handleNetworkStatus).Methods("GET")
+	r.HandleFunc("/api/nodes/timeline", s.handleNodeTimeline).Methods("GET") // #1038 M5
 	r.HandleFunc("/api/nodes/{pubkey}/health", s.handleNodeHealth).Methods("GET")
+	r.HandleFunc("/api/my-mesh/summary", s.handleMyMeshSummary).Methods("POST")
 	r.HandleFunc("/api/nodes/{pubkey}/paths", s.handleNodePaths).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/analytics", s.handleNodeAnalytics).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/analytics/summary", s.handleNodeAnalyticsSummary).Methods("GET")
@@ -530,7 +545,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/neighbors", s.handleNodeNeighbors).Methods("GET")
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
-	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET") // #1030 M2
+	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2
+	r.HandleFunc("/api/analytics/growth/{month}/card.png", s.handleGrowthCard).Methods("GET") // #1038 M4
 	// Keep specific sub-routes (…/reach, …/rx-coverage) registered BEFORE the
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
@@ -632,6 +648,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
 	// #1145: a verified owner's station photo, with no upload window.
 	r.HandleFunc("/api/account/nodes/{pubkey}/photo", s.handleAccountStationPhoto).Methods("POST")
+	// #1304 M2: a verified owner manages the node's photos.
+	r.HandleFunc("/api/account/nodes/{pubkey}/photos", s.handleAccountPhotos).Methods("GET")
+	r.HandleFunc("/api/account/nodes/{pubkey}/photos/order", s.handleAccountPhotoOrder).Methods("POST")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{file}", capability(http.HandlerFunc(s.handleAccountPhotoImage))).Methods("GET")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}/primary-on-approve", capability(http.HandlerFunc(s.handleAccountPhotoPrimaryOnApprove))).Methods("POST")
+	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}", capability(http.HandlerFunc(s.handleAccountPhotoRemove))).Methods("DELETE")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
@@ -1135,6 +1157,18 @@ func (s *Server) handleConfigTheme(w http.ResponseWriter, r *http.Request) {
 		"siteName": "CoreScope",
 		"tagline":  "Real-time MeshCore LoRa mesh network analyzer",
 	}, s.cfg.Branding, theme.Branding)
+	// logoUrlDark is served only as a non-blank string, trimmed; a number,
+	// an object or blanks would only reach the browser to be refused there.
+	// A string logoUrl is trimmed the same way (other values pass as before).
+	logos := brandingLogosFrom(func(k string) any { return branding[k] })
+	if _, isStr := branding["logoUrl"].(string); isStr {
+		branding["logoUrl"] = logos.LogoURL
+	}
+	if dark := logos.LogoURLDark; dark != "" {
+		branding["logoUrlDark"] = dark
+	} else {
+		delete(branding, "logoUrlDark")
+	}
 
 	themeColors := mergeMap(themeLightDefaults, s.cfg.Theme, theme.Theme)
 	themeDark := mergeMap(themeDarkDefaults, s.cfg.ThemeDark, theme.ThemeDark)
@@ -1628,7 +1662,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(visible) == 0 {
-			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryInt(r, "offset", 0)})
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryOffset(r)})
 			return
 		}
 		cleaned = visible
@@ -1641,13 +1675,13 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if s.store != nil {
 			result = s.store.QueryMultiNodePackets(cleaned,
-				lim, queryInt(r, "offset", 0),
+				lim, queryOffset(r),
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		} else {
 			var hidden *hiddenPredicate
 			if hidden, err = s.hiddenRows(); err == nil {
 				result, err = s.db.QueryMultiNodePacketsHidden(cleaned,
-					lim, queryInt(r, "offset", 0),
+					lim, queryOffset(r),
 					order, r.URL.Query().Get("since"), r.URL.Query().Get("until"), hidden.sqlKeys())
 			}
 		}
@@ -1656,7 +1690,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Limit = lim
-		result.Offset = queryInt(r, "offset", 0)
+		result.Offset = queryOffset(r)
 		writeJSON(w, result)
 		return
 	}
@@ -1664,7 +1698,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	q := PacketQuery{
 		ExcludeTypes:       excludeTypes,
 		Limit:              queryLimit(r, 50, s.cfg.ListLimits.PacketsMax),
-		Offset:             queryInt(r, "offset", 0),
+		Offset:             queryOffset(r),
 		Observer:           r.URL.Query().Get("observer"),
 		Hash:               r.URL.Query().Get("hash"),
 		Since:              r.URL.Query().Get("since"),
@@ -2124,7 +2158,7 @@ func (f nodeListPostFilters) active() bool {
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	requestedLimit := queryLimit(r, 50, s.cfg.ListLimits.NodesMax)
-	requestedOffset := queryInt(r, "offset", 0)
+	requestedOffset := queryOffset(r)
 	role, search, before := q.Get("role"), q.Get("search"), q.Get("before")
 	lastHeard, sortBy, region := q.Get("lastHeard"), q.Get("sortBy"), q.Get("region")
 
@@ -2405,6 +2439,21 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			node = resolved
+		} else {
+			// #1038 M5: no nodes row has the prefix; an inactive-only node's
+			// short key (the time machine sends one) opens its inactive page.
+			full, ambiguous, ierr := s.inactiveKeyByPrefix(r.Context(), pubkey)
+			if ierr != nil {
+				writeError(w, 500, ierr.Error())
+				return
+			}
+			if ambiguous {
+				writeError(w, http.StatusConflict, "Ambiguous prefix: multiple nodes match. Use a longer prefix.")
+				return
+			}
+			if full != "" {
+				pubkey = full
+			}
 		}
 	}
 	if node == nil {
@@ -3993,7 +4042,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	limit := queryLimit(r, 100, s.cfg.ListLimits.ChannelMessagesMax)
-	offset := queryInt(r, "offset", 0)
+	offset := queryOffset(r)
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
@@ -4741,6 +4790,12 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// queryOffset preserves the existing malformed-value default and clamps
+// negative offsets to the first page, consistently for SQL and store paths.
+func queryOffset(r *http.Request) int {
+	return max(queryInt(r, "offset", 0), 0)
+}
+
 func queryInt(r *http.Request, key string, def int) int {
 	v := r.URL.Query().Get(key)
 	if v == "" {
@@ -4774,6 +4829,13 @@ func normaliseTypeColorsLegacyKeys(m map[string]interface{}) map[string]interfac
 		delete(out, "REQUEST")
 	}
 	return out
+}
+
+// brandingLogosFrom reads the logo keys of a branding config through get
+// (the raw value of one key, nil when unset); a value that is not a string,
+// or only blanks, reads as unset.
+func brandingLogosFrom(get func(string) any) BrandingLogos {
+	return BrandingLogos{LogoURL: ogString(get("logoUrl")), LogoURLDark: ogString(get("logoUrlDark"))}
 }
 
 func mergeMap(base map[string]interface{}, overlays ...map[string]interface{}) map[string]interface{} {

@@ -27,6 +27,7 @@ COPY internal/pprofbind/ ../../internal/pprofbind/
 COPY internal/mbcapqueue/ ../../internal/mbcapqueue/
 COPY internal/lora/ ../../internal/lora/
 COPY internal/regions/ ../../internal/regions/
+COPY internal/dagi/ ../../internal/dagi/
 COPY internal/channelregistry/ ../../internal/channelregistry/
 COPY internal/configkey/ ../../internal/configkey/
 COPY internal/dhm/ ../../internal/dhm/
@@ -36,6 +37,7 @@ COPY internal/profilecard/ ../../internal/profilecard/
 COPY internal/nodecard/ ../../internal/nodecard/
 COPY internal/packetcard/ ../../internal/packetcard/
 COPY internal/areacard/ ../../internal/areacard/
+COPY internal/growthcard/ ../../internal/growthcard/
 COPY internal/copdem/ ../../internal/copdem/
 COPY internal/heritage/ ../../internal/heritage/
 COPY internal/buildings/ ../../internal/buildings/
@@ -60,6 +62,7 @@ COPY internal/brokerurl/ ../../internal/brokerurl/
 COPY internal/pprofbind/ ../../internal/pprofbind/
 COPY internal/mbcapqueue/ ../../internal/mbcapqueue/
 COPY internal/regions/ ../../internal/regions/
+COPY internal/dagi/ ../../internal/dagi/
 COPY internal/channelregistry/ ../../internal/channelregistry/
 COPY internal/configkey/ ../../internal/configkey/
 RUN go mod download

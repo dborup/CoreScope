@@ -3,7 +3,8 @@
  *
  * Server contract (cmd/server/antenna_claims.go, #789 M2a and M3):
  *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, photosEnabled,
- *        pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
+ *        maxPendingPerNode, maxApprovedPerNode (#1304 M3), pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts,
+ *        adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
  *        installation, installationNote, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
@@ -252,6 +253,53 @@
     return { body: body };
   }
 
+  // ── The owner's Edit (#1306 M2) ─────────────────────────────────────────
+  // Edit has no Keep/Set/Remove radios: the fields start from what is in
+  // force, and Save sends the height only when it changed, with the full
+  // details set (a details set replaces every value). Removing is the ⋯
+  // menu's job (owner decision 2), so Edit never sends a clear.
+  var EDIT_NOTHING = 'Nothing to save yet: fill in the antenna height or a station detail.';
+  var EDIT_EMPTY_HEIGHT = 'Fill in the antenna height. To take it away, use ⋯ → Remove height.';
+  var EDIT_EMPTY_DETAILS = 'Fill in at least one station detail. To take them away, use ⋯ → Remove details.';
+
+  // editBefore is what Edit starts from, from the /station and /antenna
+  // answers: {heightM, heightRaw, hadDetails}. The height is the owner's
+  // only (an estimate, an operator height or a role default is the site's
+  // and is not pre-filled); stale details are not in force.
+  function editBefore(station, antenna) {
+    var h = antenna && antenna.antennaSource === 'owner' && isNum(antenna.antennaM) ? Math.round(antenna.antennaM * 10) / 10 : null;
+    var d = station && !station.stale && station.details;
+    return { heightM: h, heightRaw: h == null ? '' : h.toFixed(1).replace(/\.0$/, ''), hadDetails: !!(d && typeof d === 'object') };
+  }
+
+  // editBody is the owner's Save: before is editBefore's, form = {heightRaw,
+  // details: detailsFields().read(), or null where the site has no station
+  // details} → { body } or { error, field }, through buildClaimBody (the
+  // one body builder). The height goes only when it changed; an emptied
+  // one, or details emptied while some are in force, point at the ⋯ menu.
+  // No details in force and none filled in sends the height alone.
+  function editBody(before, form) {
+    before = before || {};
+    form = form || {};
+    var raw = String(form.heightRaw == null ? '' : form.heightRaw).trim();
+    var height = { op: 'keep' };
+    if (!raw) {
+      if (before.heightM != null) return { error: EDIT_EMPTY_HEIGHT, field: 'height' };
+    } else {
+      var ph = parseHeight(raw);
+      if (ph.error) return { error: ph.error, field: 'height' };
+      if (ph.heightM !== before.heightM) height = { op: 'set', raw: raw };
+    }
+    var details = form.details ? Object.assign({}, form.details, { op: 'set' }) : { op: 'keep' };
+    var built = buildClaimBody({ height: height, details: details });
+    if (built.error && built.field === 'details') {
+      if (before.hadDetails) return { error: EDIT_EMPTY_DETAILS, field: 'details' };
+      built = buildClaimBody({ height: height, details: { op: 'keep' } });
+    }
+    if (built.error && built.field === 'mode') return { error: EDIT_NOTHING, field: 'height' };
+    return built;
+  }
+
   // partsOf reads which parts a claim carries from a POST body, a stored
   // claim or an admin row: '' (not carried), 'set' or 'clear'. A stored
   // claim from before #898 has {clear} for its one height part.
@@ -300,8 +348,8 @@
       if (p.length) power.push(p.join(' + '));
     }
     if (full) {
-      if (isNum(d.batteryWh)) power.push(fmtOne(d.batteryWh) + ' Wh battery');
-      if (isNum(d.solarW)) power.push(fmtOne(d.solarW) + ' W solar panel');
+      if (isNum(d.batteryWh)) power.push(fmtAmount(d.batteryWh) + ' Wh battery');
+      if (isNum(d.solarW)) power.push(fmtAmount(d.solarW) + ' W solar panel');
     }
     if (power.length) out.push(['Power', power.join(SEP)]);
     var inst = labelOf(INSTALLATIONS, d.installation);
@@ -317,6 +365,14 @@
   function fmtOne(v) {
     var s = v.toFixed(1);
     return s === '-0.0' ? '0.0' : s;
+  }
+
+  // fmtAmount is an amount on the 0.1 grid (Wh, W, m) without a trailing
+  // ".0": "3300", "48.2" (rc4 QA F12). Number() also turns "-0.0" into 0.
+  // The one copy: the station card (station-card.js) and the Analytics
+  // Stations tab (analytics-stations.js) call it through AntennaClaims.
+  function fmtAmount(v) {
+    return String(Number(v.toFixed(1)));
   }
 
   // compassPoint is the eight-point compass name of a whole number of
@@ -505,6 +561,54 @@
     power = power || {};
     return { txPowerDbm: true, cableLossDb: true, azimuthDeg: directional, beamwidthDeg: directional,
       batteryWh: !!power.battery, solarW: !!power.solar };
+  }
+
+  // KIT_FIELDS are the inputs a hardware kit fills (#1302), each with the
+  // power box that shows it.
+  var KIT_FIELDS = [['batteryWh', 'battery'], ['solarW', 'solar']];
+
+  // applyKit is the details form's rule for a chosen kit (#1302 M3, plan D4
+  // on #1300); kit null is "Neither / modified" or hardware without kits.
+  // state: {values, touched, auto} per field (the raw input, whether the
+  // owner changed it, whether a kit filled it and nobody changed it since),
+  // {power, powerAuto} per box (ticked, ticked by a kit) and powerTouched
+  // (the owner changed the power row). Only an auto or an empty, untouched
+  // field takes the kit's value, or is cleared without one; a box is ticked
+  // for a filled value, and an auto tick taken back with its value, only
+  // while powerTouched is false. noteOf(kit, field) is the note text for a
+  // filled field (MCHardware.kitNote on the page); without it no note.
+  // → {set, tick} (only the changes), {notes, auto} per field and
+  // {powerAuto} per box: the form's next state.
+  function applyKit(state, kit, noteOf) {
+    var out = { set: {}, tick: {}, notes: {}, auto: {}, powerAuto: {} };
+    KIT_FIELDS.forEach(function (fb) {
+      var f = fb[0], box = fb[1];
+      var cur = String(state.values[f] == null ? '' : state.values[f]);
+      var wasAuto = !!state.auto[f] && !state.touched[f];
+      var free = wasAuto || (!state.touched[f] && cur.trim() === '');
+      var v = kit && isNum(kit[f]) ? kit[f] : null;
+      var auto = free && v !== null;
+      if (free) {
+        var nv = v === null ? '' : v.toFixed(1);
+        if (nv !== cur) out.set[f] = nv;
+      }
+      out.auto[f] = auto;
+      out.notes[f] = auto && noteOf ? noteOf(kit, f) : '';
+      out.powerAuto[box] = false;
+      if (state.powerTouched) return;
+      if (auto) {
+        if (!state.power[box]) { out.tick[box] = true; out.powerAuto[box] = true; } else out.powerAuto[box] = !!state.powerAuto[box];
+      } else if (wasAuto && state.powerAuto[box] && state.power[box]) out.tick[box] = false;
+    });
+    return out;
+  }
+
+  // kitOnEntry is the kit id chosen with a newly selected entry, '' for
+  // none (plan D4 and M3 on #1300): the owner's own pick ('pick') of an
+  // entry with exactly one kit chooses it; the observer's Use ('use')
+  // offers the Kit row and never chooses, so it never fills by itself.
+  function kitOnEntry(kitList, how) {
+    return how === 'pick' && kitList && kitList.length === 1 ? kitList[0].id : '';
   }
 
   // keptValues is the admin row's text for the M3 values a claim sets.
@@ -861,10 +965,12 @@
 
   // One config read per page load; a failed read is retried next time.
   var configPromise = null;
+  var configAnswer = null; // its per-node photo caps (#1304 M3, photoCaps)
   function loadConfig() {
     if (!configPromise) {
       configPromise = request('GET', '/antenna-claims/config').then(function (c) {
         settings = clientSettings(c);
+        configAnswer = c;
         return configFlags(c);
       }, function () {
         configPromise = null;
@@ -1008,24 +1114,45 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
-      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); disposeOwnerPhoto(view); },
+      destroy: function () {
+        view.alive = false;
+        if (view.poller) view.poller.cancel();
+        closeEdit(view, { keepHash: true });
+        disposeUploaders(view);
+        disposeOwnerPhoto(view);
+      },
       adopt: function (next) {
         if (!view.alive) return false;
         var old = view.section;
         view.section = next;
         trackFocus(view, next);
         if (view.rendered) {
+          // The focused field, read before the move: showModal() below
+          // focuses the sheet's first field, which trackFocus would take
+          // for it (review PR#1348 F1).
+          var f = view.focused;
+          // A moved open modal <dialog> (the station card's gallery) leaves
+          // the top layer but stays open: no backdrop, the page behind it
+          // takes clicks and Esc no longer closes it (review PR#1333 F1).
+          // Close it before the move and open it modal again after.
+          var modals = Array.prototype.filter.call(old.querySelectorAll('dialog'), function (d) { return d.open; });
+          modals.forEach(function (d) { d.close(); });
           while (old.firstChild) next.appendChild(old.firstChild);
           markSection(next);
           next.hidden = false;
+          modals.forEach(function (d) { if (d.isConnected) d.showModal(); });
           // The page's re-render detached the focused field, which blurs it:
           // typing goes nowhere and a phone keyboard closes (#868 N9).
-          var f = view.focused;
-          if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body)) {
+          if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body || modals.length)) {
             var sel = typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
             f.focus({ preventScroll: true });
             if (sel) try { f.setSelectionRange(sel[0], sel[1]); } catch (_) {}
           }
+          // The page took the old section out before this move, which
+          // reset the sheet's scroll: put Edit's sheet back where the owner
+          // scrolled it (Save, the photo block), not at its top.
+          var ed = view.edit;
+          if (ed && ed.sheet && ed.sheet.open && ed.sheetTop) ed.sheet.scrollTop = ed.sheetTop;
         }
         return true;
       }
@@ -1040,9 +1167,16 @@
     });
     loadConfig().then(function (cfg) {
       if (!alive() || !cfg.enabled) return;
-      var target = view.section;
       view.detailsEnabled = cfg.detailsEnabled;
       view.photosEnabled = cfg.photosEnabled;
+      // #1306: a positioned node is asked /antenna and /station (each once
+      // per view, as before) before the section shows; their #743 404 (a
+      // hidden identity, #1023) keeps the whole section out, the claim form
+      // included.
+      return hasPosition(n) ? Promise.all([loadAntenna(n, view), loadStation(n, view)]) : null;
+    }).then(function (probed) {
+      if (probed === undefined || !alive() || answersHidden(view)) return;
+      var target = view.section;
       renderOwnerSection(target, n, view);
       view.rendered = true;
       target.hidden = false;
@@ -1085,10 +1219,13 @@
 
   // renderCurrent fills the site's height line once the server answers;
   // without an answer (terrain profile off, an error) the line stays out.
+  // An owner height is in the station card instead (#1306), so the line
+  // is the site's own height only: an estimate, an operator height or a
+  // role default.
   function renderCurrent(line, n, view) {
-    request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(function (r) {
+    loadAntenna(n, view).then(function (r) {
       var cur = currentHeight(r, root.TerrainProfile);
-      if (!cur || !view.alive) return;
+      if (!cur || !view.alive || cur.source === 'owner') return;
       line.textContent = '';
       line.appendChild(el('span', 'ac-current-label', CURRENT_LABEL));
       line.appendChild(el('strong', 'ac-current-value', cur.height));
@@ -1132,12 +1269,40 @@
   // loadStation asks GET /station once per view (with station details on)
   // and keeps the answer for the Station block and the form's pre-fill;
   // Start over and a theme refresh reuse it. Null without an answer.
+  // The status of a refused answer is kept (view.stationStatus) for the
+  // hidden-identity rule (#1306).
   function loadStation(n, view) {
     if (!view.detailsEnabled) return Promise.resolve(null);
     if (!view.station) {
-      view.station = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/station').then(null, function () { return null; });
+      view.stationStatus = 0;
+      view.station = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/station').then(null, function (err) {
+        view.stationStatus = (err && err.status) || 0;
+        return null;
+      });
     }
     return view.station;
+  }
+
+  // loadAntenna asks GET /antenna once per view, for the height line and
+  // the station card (#1306); a save clears it like view.station. Null
+  // without an answer; the status of a refused one is view.antennaStatus.
+  function loadAntenna(n, view) {
+    if (!view.antenna) {
+      view.antennaStatus = 0;
+      view.antenna = request('GET', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna').then(null, function (err) {
+        view.antennaStatus = (err && err.status) || 0;
+        return null;
+      });
+    }
+    return view.antenna;
+  }
+
+  function sc() { return root.StationCard || null; }
+
+  // answersHidden: /antenna or /station answered the #743 404 (#1306).
+  function answersHidden(view) {
+    var SC = sc();
+    return !!SC && SC.answersHidden(view.antennaStatus, view.stationStatus);
   }
 
   // loadObserver asks GET /api/observers/{pk} once per view, for the
@@ -1147,28 +1312,34 @@
     return view.observer;
   }
 
-  // renderStation fills the read-only Station block, for everyone, once
-  // /station answers with details. Every value goes in through textContent;
-  // the approved photos (#1017 M6) are lazy thumbnails of node pubkey.
-  function renderStation(block, r, entries, pubkey) {
-    var sv = stationView(r, entries);
+  // renderStation fills the read-only station card (#1306, station-card.js)
+  // for everyone from the /station and /antenna answers: the owner's
+  // values and height, the cover photo and who gave them. Hidden when there
+  // is nothing to show. owner (#1306 M2, the viewer's account is linked to
+  // the node) = { actions(count), meter(count) }: the card gets Edit and ⋯
+  // in its header and the completeness meter under it (#1306 M3), and an
+  // owner gets the card with nothing given yet too. count is the ONE
+  // completeness count (StationCompleteness, as on My Mesh), read from the
+  // same two answers: no request of its own.
+  function renderStation(block, n, r, a, entries, owner) {
+    var SC = sc(), OB = root.OwnerBadge, P = sp(), C = root.StationCompleteness;
     block.textContent = '';
-    if (!sv) { block.hidden = true; return; }
-    block.appendChild(el('h5', 'ac-station-title', 'Station'));
-    var dl = el('dl', 'ac-station-list');
-    sv.rows.forEach(function (row) {
-      var item = el('div', 'ac-station-row');
-      item.appendChild(el('dt', null, row[0]));
-      var dd = el('dd', null, row[1]);
-      if (row[0] === 'Owner contact') dd.setAttribute('data-testid', 'ac-station-contact');
-      item.appendChild(dd);
-      dl.appendChild(item);
+    var m = SC && OB ? SC.cardModel(r, a, entries, n, {
+      stationView: stationView, fmtAmount: fmtAmount, coverPhoto: P ? P.popupPhoto : null, tier: OB.tier, caveat: OB.tooltip,
+      dateText: root.Account ? root.Account.dateText : null
+    }) : null;
+    if (!m && owner && SC) m = SC.emptyModel();
+    if (!m) { block.hidden = true; return; }
+    var count = owner && C ? C.compute(C.fromNodePage(r, a)) : null;
+    SC.renderCard(block, m, {
+      pubkey: n.public_key, node: n, badgeEl: OB ? OB.badgeEl : null,
+      photoUrl: P ? P.photoUrl : null, renderPhotos: P ? P.renderPhotos : null,
+      actions: owner ? owner.actions(count) : null,
+      meter: owner ? owner.meter(count) : null
     });
-    if (sv.rows.length) block.appendChild(dl);
-    var pics = sv.photos.length && sp() ? sp().renderPhotos(pubkey, sv.photos) : null;
-    if (pics) block.appendChild(pics);
-    block.appendChild(el('p', 'ac-station-note', 'Given by the node owner' + (sv.approvedAt ? ', confirmed ' + fmtTime(sv.approvedAt) : '') + '.'));
     block.hidden = false;
+    // #1304 M3: #/nodes/{pk}?photo={id} opens that photo, when it is shown.
+    if (P && P.openPhotoLink) P.openPhotoLink(n.public_key, m.photos, location.hash);
   }
 
   var NO_POSITION = 'This node sends no position in its adverts, so nothing can be claimed for it.';
@@ -1184,11 +1355,13 @@
   }
 
   function renderOwnerSection(section, n, view) {
+    // A Save or a removal draws the section again: Edit (the sheet too)
+    // closes first.
+    closeEdit(view, null);
     disposeOwnerPhoto(view);
     view.savedLineClaim = null;
     view.savedLine = null;
     section.textContent = '';
-    var photoHost = null;
     markSection(section);
     var title = el('h4', null, view.detailsEnabled ? 'Antenna and station (owner)' : 'Antenna height (owner)');
     title.id = 'antennaClaimTitle';
@@ -1199,35 +1372,36 @@
     current.hidden = true;
     section.appendChild(current);
     if (hasPos) renderCurrent(current, n, view);
-    if (hasPos && view.detailsEnabled) {
-      var station = el('div', 'ac-station');
+    // #1306: the station card, for everyone (the owner height too, so also
+    // without station details). Drawn once the viewer is known: an owner's
+    // card has Edit and ⋯ (#1306 M2).
+    var station = null;
+    if (hasPos) {
+      station = el('div', 'ac-station');
       station.setAttribute('data-testid', 'ac-station');
       station.hidden = true;
       section.appendChild(station);
-      // #1145: the owner's photo upload sits under the Station block, drawn
-      // once the account's link is known.
-      photoHost = el('div', 'ac-owner-photo');
-      photoHost.setAttribute('data-testid', 'ac-owner-photo');
-      photoHost.hidden = true;
-      section.appendChild(photoHost);
-      loadStation(n, view).then(function (r) {
+    }
+    function drawStation(owner) {
+      return Promise.all([loadStation(n, view), loadAntenna(n, view)]).then(function (rs) {
         // The catalogue only when the details name hardware (#1017): +0
         // requests on a node page without it.
         var H = hw();
-        var ready = stationHardwareKey(r) && H ? H.load() : Promise.resolve(null);
+        var ready = stationHardwareKey(rs[0]) && H ? H.load() : Promise.resolve(null);
         return ready.then(function (entries) {
-          if (!view.alive) return;
-          renderStation(station, r, entries, n.public_key);
-          // The Station block above it has grown: show the "Saved." line
-          // again if it was pushed under the bottom nav (review PR#1095 F7).
-          if (view.savedLine) reveal(view.savedLine);
+          if (!view.alive || !station.isConnected) return;
+          renderStation(station, n, rs[0], rs[1], entries, owner);
         });
       });
     }
     var body = el('div', 'ac-body');
     section.appendChild(body);
     var id = claimParam(location.hash);
-    if (id) { renderClaim(body, n, view, id, recall(id)); return; }
+    if (id) {
+      if (hasPos) drawStation(null);
+      renderClaim(body, n, view, id, recall(id));
+      return;
+    }
     if (!hasPos) {
       body.appendChild(el('p', 'text-muted', NO_POSITION));
       // An owner can still withdraw what they gave for the node (review
@@ -1239,38 +1413,446 @@
       return;
     }
     // An owner linked to this node through their account (#1018 M2d)
-    // saves without a code; everyone else gets the claim form.
+    // edits the card in place, without a code (#1306 M2). Anyone else
+    // (#1306): no code form on a node with a verified owner, the code form
+    // behind "Claim this node" otherwise, and a sign-in line on a node that
+    // has an owner.
     var AS = root.AccountStation;
-    if (!AS) { renderForm(body, n, view); return; }
-    AS.ownerLink(n.public_key).then(function (link) {
+    var viewer = AS && AS.viewer ? AS.viewer(n.public_key) : Promise.resolve({ accountsOn: false, signedIn: false, link: null });
+    viewer.then(function (v) {
       if (!view.alive || !body.isConnected) return;
+      var link = v.link || null;
       view.link = link;
-      renderForm(body, n, view);
-      if (!link) return;
-      var hist = el('div', 'acst-history-host');
-      hist.hidden = true;
-      section.appendChild(hist);
-      var H = hw();
-      var history = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
-        return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text, review) {
-          applyOwnerReview(body, view, text, review);
-        });
-      }).then(function (h) { settleOwnerHint(body, view, h); return h; });
-      // The photo block waits for the change log too: an edit of the
-      // owner's that waits for review is read from it (review PR#1148 G1).
-      // It is drawn above the form last, so the "Saved." line is shown
-      // again after it, once (review PR#1148 round 3, H1).
-      var drawn = !photoHost ? history : Promise.all([loadStation(n, view), history]).then(function (rs) {
-        var held = AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null;
-        if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, rs[0], view, held));
-      });
-      var saved = view.savedLine; // this drawing's, set by renderForm
-      var shown = function () {
-        if (view.alive && saved && saved.isConnected) reveal(saved);
-        if (view.savedLine === saved) view.savedLine = null;
-      };
-      drawn.then(shown, shown);
+      if (!link) {
+        drawStation(null);
+        renderEntry(body, n, view, v);
+        return;
+      }
+      renderOwner(station, body, n, view, drawStation);
     });
+  }
+
+  // ── The owner's card: Edit in place and the ⋯ menu (#1306 M2) ────────────
+  // An owner linked to the node through their account gets Edit (pencil)
+  // and ⋯ in the card header. Edit swaps the card for the edit fields in
+  // place; on a phone (≤ 640 px, the site's phone breakpoint) the same
+  // fields open in a bottom sheet, a modal <dialog> (focus trap and Esc for
+  // free). Save sends one edit through the account link (AccountStation.save)
+  // and draws the section again; Cancel throws the typed values away. ⋯
+  // holds Remove height and Remove details, each with an inline confirm.
+  // The permanent photo upload (#1145) is in Edit. The change log stays a
+  // collapsed <details> under the card. #/nodes/{pk}?section=node-antenna
+  // &edit=1[&field=…] opens Edit for the owner (a non-owner sees the card);
+  // a My Mesh completeness chip is that link (#1306 decision D,
+  // StationCompleteness.fieldHash). Opening writes ?section=node-antenna
+  // &edit=1 and drops field=, which is used once; Cancel and Save drop
+  // edit= and the section (replaceState), so a later re-render of the
+  // page does not scroll back to it (review PR#1348 N1). No request of
+  // its own beyond the edit: the card, the pre-fill and the photo state come
+  // from the /station, /antenna and change-log answers the section has; a
+  // verified owner's photo strip reads the node's photo list once per Edit
+  // (#1304 M3: pending photos are not in /station).
+  var PHONE_MEDIA = '(max-width: 640px)';
+  function onPhone() { return !!(root.matchMedia && root.matchMedia(PHONE_MEDIA).matches); }
+
+  function renderOwner(station, body, n, view, drawStation) {
+    var SC = sc(), AS = root.AccountStation;
+    var link = view.link;
+    // The ⋯ removal's confirm, then the line for what a Save or a removal
+    // did ("Saved." after the section is drawn again).
+    var confirm = el('div', 'acst-remove-box sc-confirm');
+    confirm.setAttribute('data-testid', 'station-card-confirm');
+    confirm.hidden = true;
+    body.appendChild(confirm);
+    var line = el('div', 'ac-status acst-line');
+    line.id = 'acOwnerStatus';
+    line.setAttribute('role', 'status');
+    line.setAttribute('aria-live', 'polite');
+    line.setAttribute('data-testid', 'ac-form-status');
+    body.appendChild(line);
+    if (view.flash) {
+      setStatus(line, view.flash);
+      view.flash = null;
+      view.savedLine = line;
+      // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
+      // station details and photos are on, so its request id is a claim id
+      // the photo upload takes: an owner without the permanent upload (not
+      // verified) adds a photo right under the "Saved." line.
+      if (view.savedClaimId && savedPhotoOffered(link, view)) {
+        var up = el('div', 'ac-photo-host');
+        up.setAttribute('data-testid', 'ac-owner-photo-host');
+        up.setAttribute('data-claim-id', view.savedClaimId);
+        body.appendChild(up);
+        trackUploader(view, mountPhotoUpload(up, view.savedClaimId));
+        // Edit's photo block does not offer the same edit a second time.
+        view.savedLineClaim = view.savedClaimId;
+      }
+      view.savedClaimId = null;
+    }
+    var hist = el('div', 'acst-history-host');
+    hist.hidden = true;
+    body.parentNode.appendChild(hist);
+    var H = hw();
+    var log = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
+      return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text, review) {
+        applyOwnerReview(view.section, view, text, review);
+      });
+    }).then(function (h) { settleOwnerHint(view.section, view, h); return h; });
+    // The photo block in Edit waits for the change log too: an edit of an
+    // owner's that waits for review is read from it (review PR#1148 G1).
+    view.photoState = !view.detailsEnabled ? Promise.resolve(null) : Promise.all([loadStation(n, view), log]).then(function (rs) {
+      return ownerPhotoState(link, rs[0], view, AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null);
+    });
+    var owner = {
+      // Edit is filled while details are missing and quiet at 6 of 6
+      // (decision 3); filled while the count is not known.
+      actions: function (count) {
+        var a = SC.ownerActions({ kind: SC.editButtonKind(count), detailsEnabled: !!view.detailsEnabled,
+          onEdit: function () { openEdit(station, n, view, ''); },
+          onRemove: function (part) { askRemovePart(confirm, line, n, view, part); } });
+        view.editButton = a.edit;
+        view.moreButton = a.more;
+        return a.el;
+      },
+      // #1306 M3: "Station details 4 of 6", the bar and a chip per missing
+      // item, gone at 6 of 6 (decision 4). A chip is the My Mesh chip's
+      // link (&edit=1&field=); a plain click opens Edit at that field here,
+      // with the deep link's focus (openEdit), without reloading the page.
+      meter: function (count) {
+        var C = root.StationCompleteness;
+        return C ? C.meterEl(document, count, n.public_key, { cls: 'sc-meter',
+          onChip: function (field) { openEdit(station, n, view, field); } }) : null;
+      }
+    };
+    drawStation(owner).then(function () {
+      if (!view.alive || !body.isConnected) return;
+      var ep = SC.editParams(location.hash);
+      if (ep.edit) openEdit(station, n, view, ep.field);
+      else if (view.focusEdit && view.editButton && lostFocus()) view.editButton.focus({ preventScroll: true });
+      view.focusEdit = false;
+      // The card above it has grown: show the "Saved." line again if it was
+      // pushed under the bottom nav (review PR#1095 F7).
+      if (view.savedLine && view.savedLine.isConnected) reveal(view.savedLine);
+    });
+  }
+
+  // openEdit swaps the owner's card for the edit fields (a sheet on a
+  // phone) and focuses field (StationCard.EDIT_FIELDS) or the first one.
+  // view.edit = { panel, sheet, sheetTop, station, form, photoHost, field }
+  // while open.
+  function openEdit(station, n, view, field) {
+    var SC = sc();
+    if (!view.alive || !station || !station.parentNode) return;
+    if (view.edit) { focusEditField(view.edit, field); return; }
+    var panel = el('div', 'ac-edit');
+    panel.setAttribute('data-testid', 'ac-edit');
+    panel.setAttribute('role', 'group');
+    panel.setAttribute('aria-labelledby', 'acEditTitle');
+    var head = el('h5', 'ac-edit-title', 'Edit station');
+    head.id = 'acEditTitle';
+    panel.appendChild(head);
+    var formHost = el('div', 'ac-edit-body');
+    panel.appendChild(formHost);
+    var ed = { panel: panel, sheet: null, sheetTop: 0, station: station, form: null, photoHost: null, field: field || '' };
+    view.edit = ed;
+    ed.form = renderEditForm(formHost, n, view);
+    if (view.detailsEnabled) {
+      // #1145: the owner's photo upload, drawn once the change log is read.
+      var photoHost = el('div', 'ac-owner-photo');
+      photoHost.setAttribute('data-testid', 'ac-owner-photo');
+      photoHost.hidden = true;
+      panel.appendChild(photoHost);
+      ed.photoHost = photoHost;
+      (view.photoState || Promise.resolve(null)).then(function (state) {
+        if (!state || view.edit !== ed || !view.alive) return;
+        renderOwnerPhoto(photoHost, n, view, state);
+        refocusEditField(view, ed);
+      });
+    }
+    if (onPhone()) {
+      var dlg = el('dialog', 'sc-sheet');
+      dlg.setAttribute('data-testid', 'station-edit-sheet');
+      dlg.setAttribute('aria-labelledby', 'acEditTitle');
+      dlg.appendChild(panel);
+      // Esc closes the sheet (native: a cancel, then close); it must not
+      // also reach the node page's own Esc (back to the list, nodes.js).
+      dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+      // A close that a theme-refresh's move reopens at once (adopt()) is
+      // not a Cancel.
+      dlg.addEventListener('close', function () { if (!dlg.open && view.edit === ed) closeEdit(view, { focus: true }); });
+      // Where the owner scrolled the sheet, for a re-render's move (adopt()):
+      // a node taken out of the page loses its scroll. Read while it is in
+      // the page only.
+      dlg.addEventListener('scroll', function () { if (dlg.isConnected && dlg.open) ed.sheetTop = dlg.scrollTop; }, { passive: true });
+      station.parentNode.insertBefore(dlg, station.nextSibling);
+      ed.sheet = dlg;
+      dlg.showModal();
+    } else {
+      station.parentNode.insertBefore(panel, station.nextSibling);
+      station.hidden = true;
+    }
+    history.replaceState(null, '', SC.editHash(location.hash, true));
+    var shown = ed.form.activate();
+    focusEditField(ed, field);
+    shown.then(function () { refocusEditField(view, ed); });
+  }
+
+  // closeEdit puts the card back and throws the edit fields away (Cancel
+  // restores the values: the next Edit starts from what is in force).
+  // o.focus gives the focus back to Edit; o.keepHash leaves the URL alone.
+  function closeEdit(view, o) {
+    var ed = view.edit;
+    if (!ed) return;
+    view.edit = null;
+    disposeOwnerPhoto(view);
+    if (ed.sheet) {
+      if (ed.sheet.open) ed.sheet.close();
+      ed.sheet.remove();
+    } else {
+      ed.panel.remove();
+      ed.station.hidden = false;
+    }
+    var SC = sc();
+    if (!(o && o.keepHash) && SC) history.replaceState(null, '', SC.editHash(location.hash, false));
+    if (o && o.focus && view.editButton && view.editButton.isConnected) view.editButton.focus();
+  }
+
+  // focusEditField focuses an Edit field by its deep-link name, or the
+  // first field, and remembers it (ed.focused). Photo is the photo block:
+  // its first enabled button, or the block itself while the upload is off
+  // (it says why); the first field until the block is drawn.
+  function focusEditField(ed, field) {
+    ed.field = field || '';
+    var t = null;
+    var ph = field === 'photo' && ed.photoHost && !ed.photoHost.hidden ? ed.photoHost : null;
+    if (ph) {
+      t = ph.querySelector('button:not([disabled])');
+      if (!t) { ph.setAttribute('tabindex', '-1'); t = ph; }
+    }
+    if (!t) t = ed.form.fieldFor(field) || ed.form.first;
+    ed.focused = t;
+    if (t && t.focus) t.focus();
+  }
+
+  // refocusEditField moves the focus to the asked-for field once a field
+  // that shows late is there: the photo button, the hardware picker, and
+  // the Wh and W inputs, which show once /station has ticked that power
+  // (review PR#1348 N1). Only while the focus is where Edit put it: a field
+  // the owner went to keeps it.
+  function refocusEditField(view, ed) {
+    if (view.edit !== ed || !ed.field || document.activeElement !== ed.focused) return;
+    focusEditField(ed, ed.field);
+  }
+
+  // renderEditForm fills host with the owner's edit fields: the hint, the
+  // review line, the height and (with station details on) today's details
+  // fields, pre-filled from what is in force, then Save and Cancel. Returns
+  // { activate, fieldFor(name), first }.
+  function renderEditForm(host, n, view) {
+    var AS = root.AccountStation;
+    var hint = el('p', 'ac-hint acst-owner-hint', ownerHintFor(view));
+    hint.setAttribute('data-testid', 'acst-owner-hint');
+    host.appendChild(hint);
+    var review = el('p', 'acst-review', view.reviewText || '');
+    review.setAttribute('data-testid', 'acst-review');
+    review.hidden = !view.reviewText;
+    host.appendChild(review);
+    var form = el('form', 'ac-form ac-edit-form');
+    form.noValidate = true;
+    var input = textInput('ac-height', { inputmode: 'decimal', placeholder: '18.5' });
+    input.className = 'input ac-height';
+    form.appendChild(field('Antenna height above ground (m)', input,
+      '0 to ' + maxHeight() + ' m, in steps of 0.1. To take it away, use \u22ef \u2192 Remove height.', 'acHeight'));
+    input.setAttribute('aria-describedby', 'acHeightHint acEditStatus');
+    var fields = view.detailsEnabled ? detailsFields(n, view) : null;
+    if (fields) form.appendChild(fields.el);
+    var actions = el('div', 'ac-row ac-submit-row ac-edit-actions');
+    var save = el('button', 'btn btn-primary ac-submit', 'Save');
+    save.type = 'submit';
+    save.setAttribute('data-testid', 'ac-submit');
+    var cancel = button('Cancel', 'btn btn-secondary ac-edit-cancel', { 'data-testid': 'ac-edit-cancel' });
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+    form.appendChild(actions);
+    var status = el('div', 'ac-status');
+    status.id = 'acEditStatus';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('data-testid', 'ac-edit-status');
+    form.appendChild(status);
+    host.appendChild(form);
+    // The owner's height in force, unless the owner has typed already.
+    var typed = false;
+    input.addEventListener('input', function () { typed = true; });
+    var before = Promise.all([loadStation(n, view), loadAntenna(n, view)]).then(function (rs) { return editBefore(rs[0], rs[1]); });
+    before.then(function (b) { if (!typed && view.alive) input.value = b.heightRaw; });
+
+    function fieldFor(name) {
+      var f = fields && fields.focus;
+      var shown = function (x) { return x && !x.closest('[hidden]'); };
+      if (name === 'height') return input;
+      if (!f) return null;
+      if (name === 'hardware') return shown(f.hardware) ? f.hardware : null;
+      if (name === 'antenna') return f.details;
+      if (name === 'gain') return f.gain;
+      if (name === 'contact') return f.contactPublic;
+      // The battery and solar inputs show only with that power ticked.
+      if (name === 'battery') return shown(f.batteryWh) ? f.batteryWh : fields.power.battery;
+      if (name === 'solar') return shown(f.solarW) ? f.solarW : fields.power.solar;
+      return null;
+    }
+    function fieldInput(name) { return name === 'height' ? input : fields && fields.focus[name]; }
+    // An error about one field leaves the line once that field changes.
+    form.addEventListener('input', function (e) {
+      var f = status.getAttribute('data-field');
+      if (f && status.getAttribute('data-kind') === 'error' && e.target === fieldInput(f)) setStatus(status, { text: '', kind: 'info' });
+    });
+    cancel.addEventListener('click', function () { closeEdit(view, { focus: true }); });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (status.hasAttribute('data-busy')) return;
+      save.disabled = true;
+      cancel.disabled = true;
+      status.setAttribute('data-busy', '');
+      setStatus(status, { text: 'Saving\u2026', kind: 'info' });
+      // The body is built once /station has answered: the inputs are
+      // pre-filled from it by then, and a details set replaces every value
+      // (review PR#1095 L1).
+      before.then(function (b) {
+        var built = editBody(b, { heightRaw: input.value, details: fields ? fields.read() : null });
+        if (built.error) {
+          setStatus(status, { text: built.error, kind: 'error', field: built.field });
+          var f = fieldInput(built.field);
+          if (f) f.focus();
+          return;
+        }
+        var claim = built.body;
+        return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
+          if (!view.alive) return;
+          view.station = null;
+          view.antenna = null;
+          view.flash = AS.savedText(res.review);
+          view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
+          view.focusEdit = true;
+          // An edit that waits for review is in the change log the section
+          // reads again: the photo block takes it from there (review
+          // PR#1148 G1).
+          renderOwnerSection(view.section, n, view);
+        });
+      }).then(null, function (err) {
+        if (view.alive && status.isConnected) setStatus(status, { text: err.message, kind: 'error' });
+      }).then(function () {
+        status.removeAttribute('data-busy');
+        if (save.isConnected) { save.disabled = false; cancel.disabled = false; }
+      });
+    });
+    return {
+      // activate starts the hardware list; it returns a promise of the
+      // late fields shown (the hardware picker, the pre-filled power).
+      activate: function () {
+        if (!fields) return Promise.resolve();
+        var done = function () {};
+        return Promise.all([fields.activate(), fields.prefilled]).then(done, done);
+      },
+      fieldFor: fieldFor,
+      first: input
+    };
+  }
+
+  // askRemovePart is the ⋯ menu's inline confirm for one part ('height' or
+  // 'details'): Yes sends the clear-only edit through the account link and
+  // draws the section again with what it did on the owner's line; Cancel
+  // sends nothing.
+  function askRemovePart(box, line, n, view, part) {
+    var AS = root.AccountStation;
+    box.textContent = '';
+    box.setAttribute('data-part', part);
+    var q = el('p', 'ac-hint', AS.removePartAsk(part));
+    q.id = 'acRemoveAsk';
+    box.appendChild(q);
+    var yes = button('Yes, remove', 'btn btn-primary', { 'data-testid': 'station-card-confirm-yes', 'aria-describedby': 'acRemoveAsk' });
+    var no = button('Cancel', 'btn btn-secondary', { 'data-testid': 'station-card-confirm-no' });
+    var row = el('div', 'ac-row ac-submit-row');
+    row.appendChild(yes);
+    row.appendChild(no);
+    box.appendChild(row);
+    var status = el('div', 'ac-status');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('data-testid', 'station-card-confirm-status');
+    box.appendChild(status);
+    box.hidden = false;
+    setStatus(line, { text: '', kind: 'info' });
+    yes.focus();
+    no.addEventListener('click', function () {
+      box.hidden = true;
+      box.textContent = '';
+      if (view.moreButton && view.moreButton.isConnected) view.moreButton.focus();
+    });
+    yes.addEventListener('click', function () {
+      yes.disabled = true;
+      no.disabled = true;
+      setStatus(status, { text: 'Removing\u2026', kind: 'info' });
+      AS.save(n.public_key, AS.removePartBody(part), function () { return view.alive; }).then(function (res) {
+        if (!view.alive) return;
+        view.station = null;
+        view.antenna = null;
+        view.flash = AS.removePartText(part, res.review);
+        view.focusEdit = true;
+        renderOwnerSection(view.section, n, view);
+      }, function (err) {
+        if (!view.alive) return;
+        yes.disabled = false;
+        no.disabled = false;
+        setStatus(status, { text: err.message, kind: 'error' });
+      });
+    });
+  }
+
+  // renderEntry is the section's end for a viewer who does not own the
+  // node (#1306): the "Is this your node?" line on a node with an owner,
+  // and the code form folded behind "Claim this node" unless the owner is
+  // verified. The form is built on the first open; view.openClaim (Start
+  // over) opens it at once.
+  function renderEntry(body, n, view, viewer) {
+    var SC = sc(), OB = root.OwnerBadge;
+    var tierOf = OB ? OB.tier : function () { return ''; };
+    var mode = SC ? SC.claimForm(n, null, tierOf) : 'folded';
+    var line = SC && OB ? SC.viewerLine(n, viewer, { tier: OB.tier, claimHref: OB.claimHref }) : null;
+    if (line) {
+      var p = el('p', 'sc-viewer-line', line.text + ' ');
+      p.setAttribute('data-testid', 'station-card-viewer');
+      var a = el('a', 'sc-viewer-link', line.linkText);
+      a.href = line.href;
+      p.appendChild(a);
+      body.appendChild(p);
+    }
+    var open = !!view.openClaim;
+    view.openClaim = false;
+    if (mode === 'none') {
+      // Start over took the focused button away: go on from the line.
+      if (open) focusQuietly(body.querySelector('.sc-viewer-line') || body);
+      return;
+    }
+    var toggle = button('Claim this node', 'btn btn-secondary ac-claim-open', {
+      'data-testid': 'ac-claim-open', 'aria-expanded': 'false', 'aria-controls': 'acClaimForm'
+    });
+    var host = el('div', 'ac-claim-form');
+    host.id = 'acClaimForm';
+    host.hidden = true;
+    body.appendChild(toggle);
+    body.appendChild(host);
+    var built = false;
+    function setOpen(on) {
+      if (on && !built) { built = true; renderForm(host, n, view); }
+      host.hidden = !on;
+      toggle.setAttribute('aria-expanded', String(on));
+    }
+    toggle.addEventListener('click', function () { setOpen(host.hidden); });
+    if (open) {
+      setOpen(true);
+      focusQuietly(host.querySelector('#acHeight:not(:disabled)') || host.querySelector('input[name="acMode"]:checked'));
+    }
   }
 
   // renderRemove adds "Remove my station data" for an owner of a node
@@ -1314,6 +1896,7 @@
       AS.save(n.public_key, AS.removeBody(!!view.detailsEnabled), function () { return view.alive; }).then(function (res) {
         if (!view.alive) return;
         view.station = null;
+        view.antenna = null;
         confirmRow.hidden = true;
         ask.hidden = true;
         setStatus(status, AS.removedText(res.review));
@@ -1442,8 +2025,15 @@
   // node's observer record once per view, whose reported model is offered
   // through Use for an empty field only. Without a catalogue the row stays
   // hidden and a pre-filled key is kept as it was.
+  // #1302 M3: an entry with kits gets a Kit row of radios, nothing chosen
+  // until the owner picks (one kit is chosen with an entry the owner picks,
+  // and a search that names a kit, "P1-Pro", lands on its entry with the
+  // kit chosen). onKit(kit or null) hears every choice: a kit, "Neither /
+  // modified", or other hardware. The /station pre-fill and the observer's
+  // Use show the row and choose nothing (review I1 on PR #1353).
   var SEARCH_DEBOUNCE_MS = 100;
-  function hardwarePicker(n, view) {
+  var KIT_NONE = 'Neither / modified';
+  function hardwarePicker(n, view, onKit) {
     var box = el('div', 'ac-hardware');
     box.setAttribute('data-testid', 'ac-hardware-row');
     box.hidden = true;
@@ -1465,6 +2055,22 @@
     row.appendChild(search);
     row.appendChild(sel);
     box.appendChild(row);
+    var kitSet = el('fieldset', 'ac-fieldset ac-kit');
+    kitSet.setAttribute('data-testid', 'ac-kit-row');
+    kitSet.hidden = true;
+    kitSet.appendChild(el('legend', 'ac-label', 'Kit'));
+    var kitModes = el('div', 'ac-modes ac-kit-modes');
+    kitModes.setAttribute('role', 'radiogroup');
+    kitModes.setAttribute('aria-label', 'Kit');
+    kitSet.appendChild(kitModes);
+    // What the chosen kit filled in, next to the rows a phone tapped: the
+    // fields themselves are further down the form (review N2 on PR #1353).
+    var kitSum = el('p', 'ac-kit-summary');
+    kitSum.setAttribute('data-testid', 'ac-kit-summary');
+    kitSum.setAttribute('aria-live', 'polite');
+    kitSum.hidden = true;
+    kitSet.appendChild(kitSum);
+    box.appendChild(kitSet);
     var offer = el('p', 'ac-hardware-offer');
     offer.setAttribute('data-testid', 'ac-hardware-offer');
     offer.hidden = true;
@@ -1479,10 +2085,62 @@
     modelRow.hidden = true;
     box.appendChild(modelRow);
 
-    var entries = null, pending = '', offerKey = '', started = false, timer = null;
+    var entries = null, pending = '', offerKey = '', started = false, timer = null, shown = Promise.resolve();
+    var kitList = [], kitRadios = [];
     function sync() {
       modelRow.hidden = sel.value !== HW_OTHER;
       offer.hidden = !offerKey || !!sel.value;
+    }
+    // drawKits shows the Kit row for the selected entry, nothing chosen.
+    function drawKits() {
+      var H = hw();
+      kitList = entries && sel.value ? H.kits(H.find(entries, sel.value)) : [];
+      kitModes.textContent = '';
+      kitRadios = [];
+      kitList.map(function (k) { return [k.id, k.name]; }).concat(kitList.length ? [['', KIT_NONE]] : []).forEach(function (o) {
+        var l = el('label', 'ac-mode');
+        var r = el('input');
+        r.type = 'radio'; r.name = 'acKit'; r.value = o[0];
+        r.setAttribute('data-testid', 'ac-kit-' + (o[0] || 'none'));
+        l.appendChild(r);
+        l.appendChild(document.createTextNode(' ' + o[1]));
+        kitModes.appendChild(l);
+        kitRadios.push(r);
+      });
+      kitSet.hidden = !kitList.length;
+    }
+    function kitById(id) {
+      for (var i = 0; i < kitList.length; i++) if (kitList[i].id === id) return kitList[i];
+      return null;
+    }
+    // chooseKit ticks a kit's radio as the owner would, so the form hears it.
+    function chooseKit(id) {
+      for (var i = 0; i < kitRadios.length; i++) {
+        if (kitRadios[i].value !== id || kitRadios[i].checked) continue;
+        kitRadios[i].checked = true;
+        kitRadios[i].dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    kitModes.addEventListener('change', function (e) {
+      if (e.target && e.target.name === 'acKit' && e.target.checked && onKit) onKit(kitById(e.target.value));
+    });
+    // A search that leaves one entry and names one of its kits chooses both,
+    // once: typing on in the same search does not undo the owner's later
+    // choice of another kit.
+    var searchChose = '';
+    function kitFromSearch() {
+      var H = hw();
+      var found = H.filter(H.pickable(entries, sel.value), search.value).filter(function (x) { return x.key !== HW_OTHER; });
+      var kit = found.length === 1 && H.searchKit(found[0], search.value);
+      var tag = kit ? found[0].key + '/' + kit.id : '';
+      if (tag === searchChose) return;
+      searchChose = tag;
+      if (!kit) return;
+      if (sel.value !== found[0].key) {
+        sel.value = found[0].key;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      chooseKit(kit.id);
     }
     // rebuild fills the select for the current search, keeping cur (the
     // selected key) in the list: at most 61 options plus a retired value.
@@ -1505,14 +2163,30 @@
     }
     search.addEventListener('input', function () {
       clearTimeout(timer);
-      timer = setTimeout(function () { timer = null; if (entries) rebuild(sel.value); }, SEARCH_DEBOUNCE_MS);
+      timer = setTimeout(function () {
+        timer = null;
+        if (!entries) return;
+        rebuild(sel.value);
+        kitFromSearch();
+      }, SEARCH_DEBOUNCE_MS);
     });
-    sel.addEventListener('change', sync);
+    // Another entry: its kits, nothing chosen unless the owner picked an
+    // entry with just one (kitOnEntry); what the last kit filled in
+    // follows (onKit).
+    var viaUse = false;
+    sel.addEventListener('change', function () {
+      sync();
+      drawKits();
+      var id = kitOnEntry(kitList, viaUse ? 'use' : 'pick');
+      if (id) chooseKit(id);
+      else if (onKit) onKit(null);
+    });
     use.addEventListener('click', function () {
       if (!entries || !offerKey || sel.value) return; // only an empty field
       search.value = '';
       rebuild(offerKey);
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      viaUse = true;
+      try { sel.dispatchEvent(new Event('change', { bubbles: true })); } finally { viaUse = false; }
       sel.focus();
     });
     return {
@@ -1521,19 +2195,21 @@
       set: function (key, m) {
         pending = key || '';
         model.value = m || '';
-        if (entries) rebuild(pending);
+        if (entries) { rebuild(pending); drawKits(); }
       },
+      // activate loads the list; it returns a promise of the picker shown.
       activate: function () {
         var H = hw();
-        if (started || !H) return;
+        if (started || !H) return shown;
         started = true;
-        H.load().then(function (list) {
+        shown = H.load().then(function (list) {
           if (!view.alive) return;
           if (!list) { started = false; return; }
           entries = list;
           box.hidden = false;
           rebuild(sel.value || pending);
-          return loadObserver(n, view).then(function (obs) {
+          drawKits();
+          loadObserver(n, view).then(function (obs) {
             var o = view.alive && observerPrefill(obs, entries);
             if (!o) return;
             offerKey = o.key;
@@ -1541,6 +2217,13 @@
             sync();
           });
         });
+      },
+      // kitSummary shows text under the Kit rows ('' hides it); with
+      // show, scrolled into view clear of the fixed bars.
+      kitSummary: function (text, show) {
+        kitSum.textContent = text;
+        kitSum.hidden = !text;
+        if (show) reveal(kitSum);
       },
       // read: the visible fields only; the model under `other` only.
       read: function () {
@@ -1590,7 +2273,7 @@
   function detailsFields(n, view) {
     var wrap = el('div', 'ac-details');
     wrap.setAttribute('data-testid', 'ac-details-fields');
-    var hwp = hardwarePicker(n, view);
+    var hwp = hardwarePicker(n, view, function (kit) { kitChosen(kit); });
     wrap.appendChild(hwp.el);
     var type = selectOf(ANTENNA_TYPES, 'ac-antenna-type');
     wrap.appendChild(field('Antenna type', type, null, 'acAntennaType'));
@@ -1619,7 +2302,7 @@
     // where the server's rules let it apply.
     var radio = el('fieldset', 'ac-fieldset ac-radio');
     radio.appendChild(el('legend', 'ac-label', 'Radio and power (optional)'));
-    var sfInputs = {}, sfRows = {}, syncMah = null;
+    var sfInputs = {}, sfRows = {}, syncMah = null, kitNotes = {};
     STATION_FIELDS.forEach(function (f) {
       var inp = textInput('ac-' + f[0], { inputmode: f[3] < 0 ? 'text' : (f[5] === 1 ? 'numeric' : 'decimal'), placeholder: f[6] });
       inp.className = 'input ac-num';
@@ -1629,6 +2312,18 @@
       if (battery) {
         row.appendChild(row.querySelector('.ac-field-hint')); // under the input
         syncMah = mahOffer(row, inp);
+      }
+      if (f[0] === 'batteryWh' || f[0] === 'solarW') {
+        // #1302 M3: where a value the kit filled in comes from, right under it.
+        var note = el('p', 'ac-kit-note');
+        note.id = id + 'Kit';
+        note.hidden = true;
+        note.setAttribute('data-testid', 'ac-kit-note-' + f[0]);
+        row.insertBefore(note, inp.nextSibling);
+        inp.setAttribute('aria-describedby', ((inp.getAttribute('aria-describedby') || '') + ' ' + note.id).trim());
+        kitNotes[f[0]] = note;
+        // The owner's edit makes the value theirs: the note goes.
+        inp.addEventListener('input', function () { kitAuto[f[0]] = false; note.hidden = true; note.textContent = ''; });
       }
       sfInputs[f[0]] = inp;
       sfRows[f[0]] = row;
@@ -1680,7 +2375,45 @@
     function untouched(inp) { return touched.indexOf(inp) < 0; }
     wrap.addEventListener('input', touch);
     wrap.addEventListener('change', touch);
-    loadStation(n, view).then(function (r) {
+    // An edited value or a power box (both fire input) can change what
+    // the Kit row's summary lists.
+    wrap.addEventListener('input', function () { syncKitSummary(false); });
+
+    // #1302 M3: a kit fills battery and solar by applyKit's rules; the
+    // values and ticks it made stay "auto" until the owner changes them.
+    var kitAuto = { batteryWh: false, solarW: false }, powerAuto = { battery: false, solar: false };
+    var curKit = null;
+    // syncKitSummary lists, in the Kit row, the kit's values still shown
+    // as filled: auto, with their box ticked.
+    function syncKitSummary(show) {
+      var H = hw();
+      var shownAuto = KIT_FIELDS.filter(function (fb) { return kitAuto[fb[0]] && powerBoxes[fb[1]].checked; }).map(function (fb) { return fb[0]; });
+      hwp.kitSummary(H && curKit ? H.kitSummary(curKit, shownAuto) : '', show);
+    }
+    function kitChosen(kit) {
+      var st = { values: {}, touched: {}, auto: kitAuto, power: {}, powerAuto: powerAuto,
+        powerTouched: POWER.some(function (p) { return !untouched(powerBoxes[p[0]]); }) };
+      KIT_FIELDS.forEach(function (fb) {
+        st.values[fb[0]] = sfInputs[fb[0]].value;
+        st.touched[fb[0]] = !untouched(sfInputs[fb[0]]);
+        st.power[fb[1]] = powerBoxes[fb[1]].checked;
+      });
+      var H = hw();
+      var r = applyKit(st, kit, H && H.kitNote);
+      curKit = kit;
+      Object.keys(r.set).forEach(function (f) { sfInputs[f].value = r.set[f]; });
+      Object.keys(r.tick).forEach(function (b) { powerBoxes[b].checked = r.tick[b]; });
+      kitAuto = r.auto;
+      powerAuto = r.powerAuto;
+      KIT_FIELDS.forEach(function (fb) {
+        kitNotes[fb[0]].textContent = r.notes[fb[0]];
+        kitNotes[fb[0]].hidden = !r.notes[fb[0]];
+      });
+      syncMah();
+      syncShown();
+      syncKitSummary(true);
+    }
+    var prefilled = loadStation(n, view).then(function (r) {
       // Keep the node's photos unless the owner unticks the box; until
       // /station answers, or when it fails, the photos are kept, since an
       // unknown photo count must not delete them (review PR#1102 F6).
@@ -1692,13 +2425,14 @@
       var pf = stationPrefill(r);
       if (untouched(type)) type.value = pf.antennaType;
       if (untouched(gain)) gain.value = pf.gainRaw;
-      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]])) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
+      // A kit's fill and ticks made before /station answered stay (#1302).
+      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]]) && !powerAuto[p[0]]) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
       if (untouched(inst.select) && untouched(inst.note)) inst.set(pf.installation, pf.installationNote);
       if (untouched(pub)) pub.value = pf.contactPublic;
       if (untouched(hwp.focus.hardware) && untouched(hwp.focus.hardwareModel)) hwp.set(pf.hardware, pf.hardwareModel);
       var kept = keptStationFields(r);
       STATION_FIELDS.forEach(function (f) {
-        if (!untouched(sfInputs[f[0]])) return;
+        if (!untouched(sfInputs[f[0]]) || kitAuto[f[0]]) return;
         var v = kept[f[0]];
         sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
       });
@@ -1718,6 +2452,8 @@
           keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, inst.read(), hwp.read());
       },
       activate: hwp.activate,
+      prefilled: prefilled,
+      power: powerBoxes,
       focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel,
         installationNote: inst.note }, sfInputs)
     };
@@ -1735,6 +2471,9 @@
   function applyOwnerReview(body, view, text, review) {
     view.reviewKnown = true;
     view.review = review;
+    // Edit's panel is built later, on Edit (#1306 M2): it reads the line
+    // from here.
+    view.reviewText = text || '';
     var line = body.querySelector('.acst-review');
     if (line) { line.textContent = text; line.hidden = !text; }
     var hint = body.querySelector('.acst-owner-hint');
@@ -1748,20 +2487,14 @@
     applyOwnerReview(body, view, '', (answer && answer.review) || '');
   }
 
+  // renderForm is the code claim's form (#789/#898), for a viewer who does
+  // not own the node: Keep/Set/Remove per part, then Get code. The owner
+  // edits the card instead (renderEditForm, #1306 M2).
   function renderForm(body, n, view) {
     disposeUploaders(view);
     body.textContent = '';
     var details = !!view.detailsEnabled;
-    var link = view.link || null;
-    if (link) {
-      var hint = el('p', 'ac-hint acst-owner-hint', ownerHintFor(view));
-      hint.setAttribute('data-testid', 'acst-owner-hint');
-      body.appendChild(hint);
-      var review = el('p', 'acst-review');
-      review.setAttribute('data-testid', 'acst-review');
-      review.hidden = true;
-      body.appendChild(review);
-    } else body.appendChild(el('p', 'ac-hint', details
+    body.appendChild(el('p', 'ac-hint', details
       ? 'Own this node? Tell this site how high its antenna is and how the station is built. Terrain profiles use the height instead of an estimate; the station details are shown on this page. ' +
         'You prove you control the node by putting a short code into its name and sending an advert. One code covers everything you change here.'
       : 'Own this node? Tell this site how high its antenna is. Terrain profiles use it instead of an estimate. ' +
@@ -1799,7 +2532,7 @@
       form.appendChild(detailModes.fieldset);
     }
     var actions = el('div', 'ac-row ac-submit-row');
-    var submit = el('button', 'btn btn-primary ac-submit', link ? 'Save' : 'Get code');
+    var submit = el('button', 'btn btn-primary ac-submit', 'Get code');
     submit.type = 'submit';
     submit.setAttribute('data-testid', 'ac-submit');
     actions.appendChild(submit);
@@ -1841,34 +2574,6 @@
       var f = status.getAttribute('data-field');
       if (f && status.getAttribute('data-kind') === 'error' && e.target === fieldInput(f)) setStatus(status, { text: '', kind: 'info' });
     });
-    if (view.flash) {
-      setStatus(status, view.flash);
-      status.setAttribute('data-testid', 'ac-form-status');
-      view.flash = null;
-      // The section was drawn again: on a phone the line can end up under
-      // the bottom nav (review PR#1095 F7).
-      reveal(status);
-      // Drawn again once the blocks above it are (renderOwnerSection).
-      view.savedLine = status;
-      // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
-      // station details and photos are on, so its request id is a claim id
-      // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
-      // the owner can add a photo right under the "Saved." line. Without
-      // station-photos.js the host stays empty.
-      // A verified owner has the upload under the Station block instead
-      // (#1145): the permanent one, or the one for their edit that waits
-      // for review (review PR#1148 F1/G1).
-      if (view.savedClaimId && savedPhotoOffered(link, view)) {
-        var photoHost = el('div', 'ac-photo-host');
-        photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
-        photoHost.setAttribute('data-claim-id', view.savedClaimId);
-        status.parentNode.insertBefore(photoHost, status.nextSibling);
-        trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
-        // The Station block does not offer the same edit a second time.
-        view.savedLineClaim = view.savedClaimId;
-      }
-      view.savedClaimId = null;
-    }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var built = buildClaimBody(choice());
@@ -1879,7 +2584,6 @@
         return;
       }
       var claim = built.body;
-      if (link) { saveAsOwner(); return; }
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Asking for a code…', kind: 'info' });
@@ -1907,40 +2611,6 @@
         setStatus(status, { text: msg, kind: 'error' });
       }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
     });
-
-    // saveAsOwner sends the edit through the account link and, once the
-    // ingestor applied it, draws the section again: the height line, the
-    // Station block and the change log then show the new values.
-    function saveAsOwner() {
-      var AS = root.AccountStation;
-      submit.disabled = true;
-      status.setAttribute('data-busy', '');
-      setStatus(status, { text: 'Saving\u2026', kind: 'info' });
-      loadStation(n, view).then(function () {
-        // The body is built only now: the inputs are pre-filled from
-        // /station by this point, and a details set replaces every value,
-        // so a Save tapped before the answer must not drop the approved
-        // ones (review PR#1095 L1).
-        var built2 = buildClaimBody(choice());
-        if (built2.error) {
-          setStatus(status, { text: built2.error, kind: 'error', field: built2.field });
-          return;
-        }
-        var claim = built2.body;
-        return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
-          if (!view.alive) return;
-          view.station = null;
-          view.flash = AS.savedText(res.review);
-          view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
-          // An edit that waits for review is in the change log the section
-          // reads again: the photo block takes it from there, after a
-          // reload too (review PR#1148 G1).
-          renderOwnerSection(view.section, n, view);
-        });
-      }).then(null, function (err) {
-        if (view.alive && status.isConnected) setStatus(status, { text: err.message, kind: 'error' });
-      }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
-    }
   }
 
   // ownerPhotoClaim is the claim id an owner's saved edit offers a photo
@@ -1997,6 +2667,23 @@
     return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
   }
 
+  // ownerStripShown (#1304 M3): the photo strip (station-photo-owner.js)
+  // is for the account's own verified link to the node, while photos are
+  // on: the owner routes answer 403 for a self-reported link (owner Q6),
+  // and a visitor has no link, so never asks them.
+  function ownerStripShown(link, cfg) {
+    return !!(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
+  }
+
+  // mountOwnerStrip puts a verified owner's photo strip at the top of host.
+  function mountOwnerStrip(host, n, view) {
+    var PO = root.MCPhotoOwner;
+    if (!PO || !ownerStripShown(view.link, view)) return;
+    var box = el('div', 'ac-owner-strip-host');
+    host.appendChild(box);
+    view.ownerStrip = PO.mount(box, { pubkey: n.public_key, request: request, createStatusPoller: createStatusPoller });
+  }
+
   // renderOwnerPhoto fills host with the owner's photo upload: "Upload
   // photo", which opens the uploader and its file picker in one tap, or the
   // button disabled with its reason, or, while the owner's edit waits for
@@ -2008,6 +2695,7 @@
     host.textContent = '';
     host.hidden = !state.show || !sp();
     if (host.hidden) return;
+    mountOwnerStrip(host, n, view);
     if (state.note) {
       // The same edit already has its upload under "Sent to the
       // administrator" (an owner without a verified link, just saved).
@@ -2037,7 +2725,12 @@
     }
     open.addEventListener('click', function () {
       if (view.ownerPhoto) return;
-      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
+      // #1304 M3: the strip knows what already waits for review, and reads
+      // the list again once the site has stored an upload.
+      var strip = view.ownerStrip;
+      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request,
+        createStatusPoller: createStatusPoller, caps: sp().photoCaps(configAnswer),
+        pendingNow: strip ? strip.pendingCount : null, onStored: strip ? strip.reload : null });
       open.hidden = true;
       // The picker opens from this tap: the file input itself, one
       // programmatic click deep as "Choose photo" does it (a click chained
@@ -2049,7 +2742,9 @@
   }
   function disposeOwnerPhoto(view) {
     if (view.ownerPhoto) view.ownerPhoto.destroy();
+    if (view.ownerStrip) view.ownerStrip.destroy();
     view.ownerPhoto = null;
+    view.ownerStrip = null;
   }
 
   // photoUploadOffered: the claim view offers a photo upload once the claim
@@ -2067,7 +2762,7 @@
   function mountPhotoUpload(host, requestId) {
     var P = sp();
     if (!P || !host || !ID_RE.test(requestId)) return null;
-    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller });
+    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller, caps: P.photoCaps(configAnswer) });
   }
 
   // trackUploader keeps an owner view's uploader so disposeUploaders can
@@ -2160,8 +2855,10 @@
       disposeUploaders(view);
       history.replaceState(null, '', claimHash(n.public_key, null));
       if (hasPosition(n)) {
-        renderForm(body, n, view);
-        focusQuietly(body.querySelector('#acHeight:not(:disabled)') || body.querySelector('input[name="acMode"]:checked'));
+        // #1306: the section again, so the viewer's form is decided once,
+        // in one place; the claim form opens with the focus in it.
+        view.openClaim = true;
+        renderOwnerSection(view.section, n, view);
       } else { body.textContent = ''; body.appendChild(el('p', 'text-muted', NO_POSITION)); }
     });
     view.poller.start(id);
@@ -2454,12 +3151,18 @@
       if (P && parent && !old) parent.insertBefore(P.renderChecklist(), list);
       if (!photos.length || !P) list.appendChild(el('li', 'ac-empty', 'No photos to review or shown.'));
       if (P) {
-        photos.forEach(function (p) {
-          list.appendChild(P.renderAdminRow(p, {
-            loadImage: function (id) { return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id), { admin: true, blob: true }); },
+        // #1304 M3: grouped by node (one Map pass), each image a thumbnail.
+        var maxApproved = P.photoCaps(configAnswer).maxApprovedPerNode;
+        P.groupByNode(photos).forEach(function (g) {
+          list.appendChild(P.renderAdminGroup(g, {
+            loadImage: function (id, size) {
+              return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id) + (size === 'thumb' ? '?size=thumb' : ''), { admin: true, blob: true });
+            },
             track: function (f) { if (admin) admin.disposers.push(f); else f(); },
             nodeHref: function (pk) { return PUBKEY_RE.test(pk) ? claimHash(pk, null) : ''; },
-            onDecide: decidePhoto
+            onDecide: decidePhoto,
+            onDecideNode: decideNodePhotos,
+            maxApproved: maxApproved
           }));
         });
       }
@@ -2484,6 +3187,29 @@
       var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
       if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(p.id, text + ' The list is refreshed.', 'error'); });
       else showDecision(p.id, text, 'error');
+    });
+  }
+
+  // decideNodePhotos approves the pending photos ids of group g's node that
+  // the list showed and the administrator ticked, in one command (#1304 M2,
+  // owner Q10; M3 review F1: never a photo that arrived after the list was
+  // drawn); its result goes into the row of the node's first waiting
+  // photo, or above the list once that row is gone.
+  function decideNodePhotos(g, groupEl, ids) {
+    var first = g.photos.filter(function (p) { return p.status === 'pending'; })[0];
+    var buttons = groupEl.querySelectorAll('button');
+    Array.prototype.forEach.call(buttons, function (b) { b.disabled = true; });
+    admin.deciding = { id: first && first.id, text: 'the checked photos of ' + (g.name || 'the node') + ' approved', claim: null };
+    showDecision(first && first.id, 'Approving the checked photos of the node…', 'info');
+    request('POST', '/admin/antenna-claims/nodes/' + encodeURIComponent(g.pubkey) + '/photos/approve', { admin: true, body: { photoIds: ids } }).then(function (res) {
+      if (!admin) return;
+      admin.poller.start(res.requestId);
+    }, function (err) {
+      Array.prototype.forEach.call(buttons, function (b) { b.disabled = false; });
+      if (err && (err.status === 401 || err.status === 403) && err.message !== 'station photos are disabled') { onAdminError(err); return; }
+      var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
+      if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(first && first.id, text + ' The list is refreshed.', 'error'); });
+      else showDecision(first && first.id, text, 'error');
     });
   }
 
@@ -2595,6 +3321,8 @@
     powerList: powerList,
     checkContact: checkContact,
     buildClaimBody: buildClaimBody,
+    editBefore: editBefore,
+    editBody: editBody,
     partsOf: partsOf,
     describeClaim: describeClaim,
     stationView: stationView,
@@ -2604,6 +3332,8 @@
     keptStationFields: keptStationFields,
     parseStationFields: parseStationFields,
     stationFieldsShown: stationFieldsShown,
+    applyKit: applyKit,
+    kitOnEntry: kitOnEntry,
     STATION_FIELDS: STATION_FIELDS,
     LIION_NOMINAL_V: LIION_NOMINAL_V,
     BATTERY_WH_HINT: BATTERY_WH_HINT,
@@ -2634,6 +3364,7 @@
     ownerHintFor: ownerHintFor,
     ownerPhotoPath: ownerPhotoPath,
     savedPhotoOffered: savedPhotoOffered,
+    ownerStripShown: ownerStripShown,
     mountPhotoUpload: mountPhotoUpload,
     trackUploader: trackUploader,
     disposeUploaders: disposeUploaders,
@@ -2653,6 +3384,7 @@
     decisionsFor: decisionsFor,
     decisionError: decisionError,
     mountOwnerSection: mountOwnerSection,
-    renderAdminRow: renderAdminRow
+    renderAdminRow: renderAdminRow,
+    fmtAmount: fmtAmount
   };
 })(typeof window !== 'undefined' ? window : this);

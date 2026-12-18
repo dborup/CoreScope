@@ -31,6 +31,8 @@ vm.runInContext(src, ctx, { filename: 'my-mesh-activity.js' });
 const MMA = ctx.MyMeshActivity;
 
 const homeJs = fs.readFileSync(path.join(__dirname, 'public', 'home.js'), 'utf8');
+// #1303 M2: the cards are drawn by my-mesh-overview.js; home.js keeps the panel.
+const overviewJs = fs.readFileSync(path.join(__dirname, 'public', 'my-mesh-overview.js'), 'utf8');
 const homeCss = fs.readFileSync(path.join(__dirname, 'public', 'home.css'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
 
@@ -296,8 +298,9 @@ test('the cross-reference still appears when the window is unavailable or incomp
 });
 
 test('home.js threads the node role into traffic24h so the note can apply', () => {
-  assert.strictEqual((homeJs.match(/MyMeshActivity\.traffic24h\(h\.activity24h, node\.role\)/g) || []).length, 2,
-    'both the My Mesh card list and the full-health panel must pass node.role');
+  assert.strictEqual((homeJs.match(/MyMeshActivity\.traffic24h\(h\.activity24h, node\.role\)/g) || []).length, 1,
+    'the full-health panel must pass node.role');
+  assert.ok(/A\.traffic24h\(c\.s\.activity24h, c\.role\)/.test(overviewJs), 'the My Mesh card must pass the role (my-mesh-overview.js)');
 });
 
 function windowTextOf(a) { return MMA.windowText(a).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
@@ -394,18 +397,23 @@ test('the card adds no API request of its own', () => {
   // opt-in after "+ Add to My Mesh" in an open panel (a user action, once).
   // #1039 M1 adds the seventh, not the card's: Find your area's one
   // dagi-area lookup per postnummer the user asks for.
-  assert.strictEqual(calls.length, 7, 'exactly the pre-#304 call sites: node search, observers, card health, stats, panel health, plus #1076 panel claim and #1039 Find your area');
+  // #1303 M2: the per-card health call became the one My Mesh summary, and
+  // "View all" observers reads the node's health after the tap (the eighth).
+  assert.strictEqual(calls.length, 8, 'exactly: node search, observers, My Mesh summary, stats, panel health, #1076 panel claim, #1039 Find your area, View all observers');
+  assert.ok(!/\bapi\(|fetch\(/.test(overviewJs), 'the card drawing makes no request');
   assert.strictEqual((homeJs.match(/\bapi\(HomeArea\.requestPath\(/g) || []).length, 1, 'the #1039 call site is the area lookup');
   assert.ok(!/api\([^)]*activity|api\([^)]*previous/.test(homeJs), 'no separate activity request');
 });
 
 test('the evidence disclosure is keyboard and touch reachable, and does not navigate', () => {
-  assert.ok(/<details class="mnc-evidence"/.test(homeJs), 'the evidence block must be a native disclosure');
-  assert.ok(/<summary/.test(homeJs), 'and must have a summary');
+  assert.ok(/'details', 'mnc-evidence'/.test(overviewJs), 'the evidence block must be a native disclosure');
+  assert.ok(/'summary'/.test(overviewJs), 'and must have a summary');
   // The card is a role=button that opens health on click/Enter/Space. The
   // disclosure must be excluded from that, or opening it would navigate.
-  assert.ok(/closest\('\.mnc-evidence'\)/.test(homeJs), 'the card activation handlers must ignore the disclosure');
-  assert.strictEqual((homeJs.match(/closest\('\.mnc-evidence'\)/g) || []).length, 2, 'both the click and the keydown path');
+  assert.ok(/closest\('\.mnc-evidence'\)/.test(overviewJs), 'the card activation handlers must ignore the disclosure');
+  // One `skip` test, used by both the click and the keydown path.
+  assert.ok(/var skip = function \(t\) \{[^\n]*closest\('\.mnc-evidence'\)/.test(overviewJs), 'the shared skip test');
+  assert.strictEqual((overviewJs.match(/if \(skip\(e\.target\)\) return;/g) || []).length, 2, 'both the click and the keydown path');
 });
 
 test('home.css styles the new #304 chrome with theme variables only', () => {

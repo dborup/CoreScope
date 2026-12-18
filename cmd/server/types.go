@@ -1715,6 +1715,18 @@ type ResolveHopsResponse struct {
 
 // ─── Config ────────────────────────────────────────────────────────────────────
 
+// BrandingLogos is the typed view of the logo keys in config.json `branding`
+// (theme.json overrides them). Branding itself is still an open map (#1383);
+// a new branding key gets a named field here. LogoURLDark is the logo shown
+// while the dark theme is on; without it LogoURL serves both themes.
+type BrandingLogos struct {
+	LogoURL     string `json:"logoUrl,omitempty"`
+	LogoURLDark string `json:"logoUrlDark,omitempty"`
+}
+
+// Set reports whether either logo is configured.
+func (l BrandingLogos) Set() bool { return l.LogoURL != "" || l.LogoURLDark != "" }
+
 type ThemeResponse struct {
 	Branding   map[string]interface{} `json:"branding"`
 	Theme      map[string]interface{} `json:"theme"`

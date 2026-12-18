@@ -76,6 +76,37 @@
     return detailsEnabled ? { clear: true, clearDetails: true } : { clear: true };
   }
 
+  // REMOVE_PARTS are the ⋯ menu's two removals on the station card (#1306
+  // M2): [the clear-only body, the confirm question, the line once done].
+  // Each clears its own part only.
+  var REMOVE_PARTS = {
+    height: [{ clear: true }, 'Terrain profiles then use this site\u2019s own height. Remove the antenna height you gave for this node?',
+      'Your antenna height was removed.'],
+    details: [{ clearDetails: true }, 'Their photos go from this node\u2019s page too. Remove the station details you gave for this node?',
+      'Your station details were removed.']
+  };
+  function removePart(part) { return Object.prototype.hasOwnProperty.call(REMOVE_PARTS, part) ? REMOVE_PARTS[part] : null; }
+
+  // removePartBody is the edit of one ⋯ removal, or null for anything else.
+  function removePartBody(part) {
+    var r = removePart(part);
+    return r ? Object.assign({}, r[0]) : null;
+  }
+
+  // removePartAsk is the confirm step's question, or ''.
+  function removePartAsk(part) {
+    var r = removePart(part);
+    return r ? r[1] : '';
+  }
+
+  // removePartText is the line after one ⋯ removal was applied, or sent
+  // for review (review is the POST answer's, as savedText).
+  function removePartText(part, review) {
+    if (review) return { text: 'Sent to the administrator. ' + reviewText(review, null), kind: 'info' };
+    var r = removePart(part);
+    return { text: r ? r[2] : 'Removed.', kind: 'success' };
+  }
+
   // removedText is the line after a removal was applied (or sent for review).
   function removedText(review) {
     if (review) return { text: 'Sent to the administrator. ' + reviewText(review, null), kind: 'info' };
@@ -165,9 +196,20 @@
   // out, accounts off, or not an owner. No request beyond the account's
   // own boot (one per page load).
   function ownerLink(pubkey) {
+    return viewer(pubkey).then(function (v) { return v.link; });
+  }
+
+  // viewer resolves with what the node page's owner section needs to know
+  // about the viewer (#1306): {accountsOn, signedIn, link}, link as
+  // ownerLink. No request beyond the account's own boot.
+  function viewer(pubkey) {
     var A = acct();
-    if (!A || typeof A.boot !== 'function' || typeof A.linkFor !== 'function') return Promise.resolve(null);
-    return A.boot().then(function () { return A.enabled() ? A.linkFor(pubkey) : null; }, function () { return null; });
+    var none = { accountsOn: false, signedIn: false, link: null };
+    if (!A || typeof A.boot !== 'function' || typeof A.linkFor !== 'function') return Promise.resolve(none);
+    return A.boot().then(function () {
+      if (!A.enabled()) return none;
+      return { accountsOn: true, signedIn: typeof A.signedIn === 'function' ? A.signedIn() : false, link: A.linkFor(pubkey) };
+    }, function () { return none; });
   }
 
   // save sends the edit and resolves once the ingestor applied it with
@@ -239,11 +281,15 @@
     savedText: savedText,
     removeBody: removeBody,
     removedText: removedText,
+    removePartBody: removePartBody,
+    removePartAsk: removePartAsk,
+    removePartText: removePartText,
     saveError: saveError,
     entryWhat: entryWhat,
     historyRows: historyRows,
     heldDetailsEdit: heldDetailsEdit,
     ownerLink: ownerLink,
+    viewer: viewer,
     save: save,
     mountHistory: mountHistory
   };

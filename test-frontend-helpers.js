@@ -681,6 +681,7 @@ console.log('\n=== hop-resolver.js ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -753,6 +754,7 @@ console.log('\n=== resolveFromServer (hop-resolver.js) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -840,6 +842,7 @@ console.log('\n=== haversineKm (hop-resolver.js) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -874,6 +877,7 @@ console.log('\n=== pickByAffinity neighbor-graph scoring (#874) ===');
 {
   const ctx = makeSandbox();
   ctx.IATA_COORDS_GEO = {};
+  loadInCtx(ctx, 'public/geo-distance.js');
   loadInCtx(ctx, 'public/hop-resolver.js');
   const HR = ctx.window.HopResolver;
 
@@ -8367,7 +8371,8 @@ console.log('\n=== observer-approx.js: GPS postnummer town (#1221) ===');
 
   test('#1221 opts.gpsArea === false keeps plain "GPS" (the home card)', () => {
     assert.strictEqual(P.positionCell(gpsAt, doc, null, { gpsArea: false }).textContent, 'GPS');
-    const home = fs.readFileSync('public/home.js', 'utf8');
-    assert.match(home, /P\.positionCell\(observer, document, null, \{ gpsArea: false \}\)/);
+    // #1303 M2: the home card is drawn by my-mesh-overview.js.
+    const home = fs.readFileSync('public/my-mesh-overview.js', 'utf8');
+    assert.match(home, /P\.positionCell\(o, doc, null, \{ gpsArea: false \}\)/);
   });
 }

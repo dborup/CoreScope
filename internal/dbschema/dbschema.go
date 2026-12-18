@@ -171,6 +171,12 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotosV2(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_claim_photos v2: %w", err)
 	}
+	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
+		return fmt.Errorf("ensure node_claim_photo_changes: %w", err)
+	}
+	if err := ensureAntennaClaimPhotoAutoApprovals(rw); err != nil {
+		return fmt.Errorf("ensure node_claim_photo_auto_approvals: %w", err)
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
@@ -182,6 +188,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	}
 	if err := EnsureOwnerSnapshots(rw); err != nil {
 		return fmt.Errorf("ensure owner_daily_snapshots: %w", err)
+	}
+	if err := EnsureNetworkDaily(rw); err != nil {
+		return fmt.Errorf("ensure network_daily: %w", err)
 	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
@@ -253,7 +262,8 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem, m == AntennaClaimPhotosV2Item, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimPhotosV2Item, m == AntennaClaimPhotoChangesItem, m == AntennaClaimLinkItem,
+			m == AntennaClaimInstallationsItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -511,6 +521,16 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 					} else {
 						for _, c := range antennaClaimPhotoV2Columns {
 							mustCol("node_claim_photos", c.name)
+						}
+						// #1304 M2: the owner's photo change log,
+						// added after the photo order.
+						pc, err := migrationRecorded(tx, AntennaClaimPhotoChangesMigration)
+						if err != nil {
+							probeFailed(AntennaClaimPhotoChangesItem, err)
+						} else if !pc {
+							missing = append(missing, AntennaClaimPhotoChangesItem)
+						} else {
+							mustTable("node_claim_photo_changes")
 						}
 					}
 				}
@@ -1726,6 +1746,9 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimPhotosV2(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
+	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
+		return err
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
@@ -2077,6 +2100,48 @@ func EnsureOwnerSnapshots(rw *sql.DB) error {
 		day TEXT PRIMARY KEY CHECK(length(day) = 10),
 		taken_at INTEGER NOT NULL,
 		` + strings.Join(cols, ",\n\t\t") + `
+	) WITHOUT ROWID`)
+	return err
+}
+
+// EnsureNetworkDaily creates the daily network snapshot (#1038 M1), written
+// by the ingestor only and kept for good (no retention: it is the archive
+// of the network's size).
+//
+// The roles and scope kinds are internal/channelregistry/netgrowth's
+// (Roles, Scope*); the CHECKs below list the same values.
+//
+//   - network_daily: one row per UTC day (YYYY-MM-DD), scope, role and
+//     is_foreign (the nodes' foreign_advert flag; FOREIGN is an SQLite
+//     keyword, so the plan's "foreign" column is is_foreign), with active
+//     (identities heard that day) and new_heard (identities first heard that
+//     day, over nodes and inactive_nodes). A row exists only where a count is
+//     above zero; the server reads a missing role as zero for a day that
+//     network_daily_days lists. The key starts with day, so the ingestor's
+//     per-day rewrite is a range delete; idx_network_daily_scope serves the
+//     server's reads by scope and day range.
+//   - network_daily_days: one row per day that was snapshotted, with when
+//     (taken_at, unix ms) and whether the day was rebuilt later from the
+//     retained packets (backfilled) rather than taken right after it closed.
+//
+// Both are WITHOUT ROWID and small: a few hundred network_daily rows a day
+// (at most about 1,100: 5 roles x 2 x (1 + 5 regions + 99 kommuner)).
+func EnsureNetworkDaily(rw *sql.DB) error {
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS network_daily (
+		day TEXT NOT NULL CHECK(length(day) = 10),
+		scope_kind TEXT NOT NULL CHECK(scope_kind IN ('all', 'region', 'area')),
+		scope_id TEXT NOT NULL,
+		role TEXT NOT NULL CHECK(role IN ('repeater', 'companion', 'room', 'sensor', 'observer')),
+		is_foreign INTEGER NOT NULL CHECK(is_foreign IN (0, 1)),
+		active INTEGER NOT NULL DEFAULT 0 CHECK(active >= 0),
+		new_heard INTEGER NOT NULL DEFAULT 0 CHECK(new_heard >= 0),
+		PRIMARY KEY (day, scope_kind, scope_id, role, is_foreign)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS idx_network_daily_scope ON network_daily(scope_kind, scope_id, day);
+	CREATE TABLE IF NOT EXISTS network_daily_days (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		backfilled INTEGER NOT NULL DEFAULT 0 CHECK(backfilled IN (0, 1))
 	) WITHOUT ROWID`)
 	return err
 }
@@ -2438,6 +2503,100 @@ func ensureAntennaClaimPhotosV2(rw *sql.DB, logf Logger) error {
 			_, err := tx.Exec(photoPositionBackfillSQL)
 			return err
 		})
+}
+
+// AntennaClaimPhotoChangesMigration records #1304 M2: the table
+// node_claim_photo_changes, the change log of a verified owner's photo
+// order changes and removals (owner Q6), which the node's station history
+// shows to its owners.
+const AntennaClaimPhotoChangesMigration = "antenna_claim_photo_changes_v1"
+
+// AntennaClaimPhotoChangesItem is AssertReady's item for a photo table the
+// ingestor has not given the change log yet: transient.
+const AntennaClaimPhotoChangesItem = "migration:" + AntennaClaimPhotoChangesMigration
+
+// CreateNodeClaimPhotoChangesSQL is the photo change log (#1304 M2). The
+// ingestor is its only writer: one row per applied order change or
+// removal, keyed by the command's request id, naming who made it (the
+// account and the link it used, as node_antenna_claims does for a link
+// edit) but not the photo, whose files are gone after a removal. The
+// ingestor keeps the newest account.MaxHistoryEntries rows per node and
+// none older than the link history retention.
+const CreateNodeClaimPhotoChangesSQL = `CREATE TABLE IF NOT EXISTS node_claim_photo_changes (
+		change_id TEXT PRIMARY KEY CHECK(length(change_id) BETWEEN 16 AND 64 AND change_id NOT GLOB '*[^0-9a-f]*'),
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		op TEXT NOT NULL CHECK(op IN ('order','remove')),
+		account_id TEXT NOT NULL,
+		link_id TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	)`
+
+// ensureAntennaClaimPhotoChanges creates the photo change log and its
+// index in one transaction and records AntennaClaimPhotoChangesMigration.
+// Idempotent: CREATE … IF NOT EXISTS, and the record is INSERT OR IGNORE.
+func ensureAntennaClaimPhotoChanges(rw *sql.DB) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	for _, q := range []string{
+		CreateNodeClaimPhotoChangesSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photo_changes, a new table bounded per node by the history cap; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_changes_pubkey ON node_claim_photo_changes(pubkey, created_at)`,
+		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoChangesMigration + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AntennaClaimPhotoAutoApprovalsMigration records #1304 M4: the table
+// node_claim_photo_auto_approvals, the ingestor's own record of the photos
+// it auto-approved, for the per-node 24 h auto-approve cap (owner Q9).
+const AntennaClaimPhotoAutoApprovalsMigration = "antenna_claim_photo_auto_approvals_v1"
+
+// CreateNodeClaimPhotoAutoApprovalsSQL is that record (#1304 M4). The
+// ingestor is its only reader and writer: one row per auto-approval,
+// written in the approval's transaction and kept when the photo is later
+// removed, rejected or evicted, so the cap counts approvals, not the
+// photos still there. Rows older than the cap's window are pruned, so the
+// table holds at most maxApprovedPerNode rows per node. The server never
+// reads it, so AssertReady does not wait for it.
+const CreateNodeClaimPhotoAutoApprovalsSQL = `CREATE TABLE IF NOT EXISTS node_claim_photo_auto_approvals (
+		photo_id TEXT PRIMARY KEY CHECK(length(photo_id) = 16 AND photo_id NOT GLOB '*[^0-9a-f]*'),
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		approved_at INTEGER NOT NULL
+	)`
+
+// ensureAntennaClaimPhotoAutoApprovals creates the auto-approval record and
+// its index in one transaction and records
+// AntennaClaimPhotoAutoApprovalsMigration. Idempotent.
+func ensureAntennaClaimPhotoAutoApprovals(rw *sql.DB) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	for _, q := range []string{
+		CreateNodeClaimPhotoAutoApprovalsSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photo_auto_approvals, a new table bounded per node by the auto-approve cap; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_auto_approvals_pubkey ON node_claim_photo_auto_approvals(pubkey, approved_at)`,
+		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoAutoApprovalsMigration + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // InstallationValues are the installation values the claims table's CHECK

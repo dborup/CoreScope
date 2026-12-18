@@ -104,6 +104,7 @@ function noticeCtx(o) {
     liveNoticeGeneration: 0,
     memberScopes: o.scopes || null,
     areaRule: 'from', // #1055 M3: Live's default rule
+    kiosk: null, // #1327 review F4: renderMemberLoading also tells a kiosk
   };
   ctx.window = ctx;
   if (o.dagi !== undefined) {
@@ -118,7 +119,7 @@ function noticeCtx(o) {
   // renderLiveScopeNotice's slice runs on to renderMemberLoading, so it
   // declares the FEED_* texts and memberLoadingText that sit between them.
   vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
-    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('setLiveScopeWhyOpen') +
+    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('syncKioskLoading') + liveFn('setLiveScopeWhyOpen') +
     liveFn('renderAreaRule') + liveFn('revealLiveScopeAfterPick'), ctx);
   return {
     ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls,

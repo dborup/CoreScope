@@ -2,8 +2,10 @@ package antennaclaim
 
 // Station photos (#1017 M5): an owner adds up to MaxApprovedPerNode photos
 // of the installation to a claim that sets station details. Photos are
-// never approved automatically, whatever the switches say: only an
-// administrator's decision shows one.
+// not approved automatically, whatever autoApproveProven and
+// autoApproveDetails say: an administrator's decision shows one. The one
+// exception is the operator's own photo switch autoApproveVerified (#1304
+// M4, off by default): see PhotoConfig.
 //
 // Several photos per node (#1304 M1): a node holds up to MaxPendingPerNode
 // photos waiting for review, each reviewed on its own; a new upload adds
@@ -44,18 +46,52 @@ func PhotoDir(dbPath string) string {
 
 // Photo operations, in the claim queue. OpPhotoSubmit's request id is the
 // photo id, so the owner polls one id.
+//
+// #1304 M2: a verified owner manages the node's photos with the three
+// owner ops (PhotoOwnerOp), each carrying the account, its session
+// generation and the node (PubKey); the ingestor re-checks the link
+// (PhotoOwnerLinkSQL). The administrator approves the pending photos of
+// one node that the review page showed with OpPhotoApproveNode.
 const (
 	OpPhotoSubmit  = "photo-submit"  // server: files are in the inbox
 	OpPhotoApprove = "photo-approve" // admin: pending → approved
 	OpPhotoReject  = "photo-reject"  // admin: pending or approved → deleted
+	// OpPhotoOrder: PhotoIDs are exactly the node's approved photos, in
+	// the new order; the first becomes the primary. "Set primary" is the
+	// order with that photo first.
+	OpPhotoOrder = "photo-order"
+	// OpPhotoPrimaryOnApprove sets "make primary when approved"
+	// (PrimaryOnApprove) on the node's pending photo PhotoID.
+	OpPhotoPrimaryOnApprove = "photo-primary-on-approve"
+	// OpPhotoRemove deletes the node's pending or approved photo PhotoID,
+	// row and files.
+	OpPhotoRemove = "photo-remove"
+	// OpPhotoApproveNode (admin) approves the pending photos PhotoIDs of
+	// node PubKey whose claim is servable, in upload order: the photos the
+	// administrator saw. Any other pending photo stays pending.
+	OpPhotoApproveNode = "photo-approve-node"
 )
 
+// NoShownPhotoPendingRefusal is the refusal of OpPhotoApproveNode when none
+// of its PhotoIDs is a pending photo of the node any more: the server's 409
+// and the ingestor's answer.
+const NoShownPhotoPendingRefusal = "none of the photos shown waits for review any more"
+
+// PhotoOwnerOp reports whether op is one of a verified owner's photo
+// management ops (#1304 M2).
+func PhotoOwnerOp(op string) bool {
+	return op == OpPhotoOrder || op == OpPhotoPrimaryOnApprove || op == OpPhotoRemove
+}
+
 // Photo statuses, as stored in node_claim_photos.status. A rejected photo
-// is deleted; PhotoRejected is only a command result.
+// is deleted; PhotoRejected is only a command result, as are PhotoOrdered
+// and PhotoRemoved (#1304 M2, an owner's order change and removal).
 const (
 	PhotoPending  = "pending"
 	PhotoApproved = "approved"
 	PhotoRejected = "rejected"
+	PhotoOrdered  = "ordered"
+	PhotoRemoved  = "removed"
 )
 
 // PhotoStatuses lists the stored photo statuses.
@@ -92,6 +128,27 @@ func PhotoOrderSQL(alias string) string {
 		alias += "."
 	}
 	return alias + "position, " + alias + "reviewed_at, " + alias + "photo_id"
+}
+
+// PhotoOrderMatches reports whether order names exactly the photos in
+// approved, each once, in any order: what an owner's OpPhotoOrder must
+// send (#1304 M2). The server's 409 and the ingestor's refusal both use
+// it, so they agree.
+func PhotoOrderMatches(order, approved []string) bool {
+	if len(order) != len(approved) {
+		return false
+	}
+	left := make(map[string]bool, len(approved))
+	for _, id := range approved {
+		left[id] = true
+	}
+	for _, id := range order {
+		if !left[id] {
+			return false
+		}
+		delete(left, id)
+	}
+	return true
 }
 
 // ValidPhotoID accepts a photo id: exactly 16 lowercase hex characters, as
@@ -135,6 +192,9 @@ type StationPhoto struct {
 	// Primary (#1304 M1) marks the first photo in the owner's order, the
 	// one coverPhotoId names; absent on the others.
 	Primary bool `json:"primary,omitempty"`
+	// AutoApproved (#1304 M4) marks an approval nobody reviewed. Never
+	// serialised: the server only uses it for the image's cache lifetime.
+	AutoApproved bool `json:"-"`
 }
 
 // PhotoLiveSQL is true for a claim whose photos may exist: one that sets
@@ -161,8 +221,20 @@ const PhotoUploadSQL = `(` + PhotoLiveSQL + ` AND proven_at IS NOT NULL AND prov
 const PhotoOwnerUploadSQL = `(` + PhotoServableSQL + ` AND EXISTS(SELECT 1 FROM account_node_links l
 	JOIN accounts a ON a.account_id = l.account_id
 	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = node_antenna_claims.pubkey
-	  AND l.status = 'active' AND l.tier = 'verified')
+	  AND ` + photoOwnerLinkWhere + `)
 	AND NOT EXISTS(SELECT 1 FROM node_antenna_claims h WHERE h.pubkey = node_antenna_claims.pubkey AND ` + ownerDetailsHeldWhere + `))`
+
+// photoOwnerLinkWhere is who may add and manage a node's photos as an
+// owner: a link l that is active and verified (#1145; #1304 Q6, any
+// verified co-owner, never a self-reported one).
+const photoOwnerLinkWhere = `l.status = 'active' AND l.tier = 'verified'`
+
+// PhotoOwnerLinkSQL (#1304 M2) is the ingestor's check of an owner op:
+// the link through which account ?1, at session generation ?2, owns node
+// ?3 by photoOwnerLinkWhere. No row refuses the op. It is the owner part
+// of PhotoOwnerUploadSQL; the management ops need no details in force.
+const PhotoOwnerLinkSQL = `SELECT l.link_id FROM account_node_links l JOIN accounts a ON a.account_id = l.account_id
+	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = ? AND ` + photoOwnerLinkWhere
 
 // ownerDetailsHeldWhere (review PR#1148 G1) is true for a claim row h that
 // sets or clears station details and waits for the administrator: proven,
@@ -226,6 +298,25 @@ type PhotoConfig struct {
 	MaxMegapixels       int   `json:"maxMegapixels,omitempty"`
 	UploadsPerHourPerIP int   `json:"uploadsPerHourPerIP,omitempty"`
 	UploadWindowDays    int   `json:"uploadWindowDays,omitempty"`
+	// AutoApproveVerified (#1304 M4) approves, without an administrator, an
+	// upload by a verified owner through the account route, unless the
+	// node or a companion of the account is blacklisted, the link is on
+	// probation or has an open objection, or maxApprovedPerNode photos
+	// of the node were auto-approved in the last PhotoAutoApproveWindow
+	// (cmd/ingestor). Off by default; read by its exact spelling only
+	// (ApplyPhotoGate). Every cap still applies first.
+	AutoApproveVerified bool `json:"autoApproveVerified,omitempty"`
+}
+
+// PhotoAutoApproveWindow is the window of the per-node auto-approve cap
+// (#1304 Q9): at most maxApprovedPerNode auto-approvals per node in it.
+const PhotoAutoApproveWindow = 24 * time.Hour
+
+// PhotoAutoApproveRequested reports whether the operator switched
+// autoApproveVerified on. It takes effect only while photos are on
+// (PhotosRequested). Safe on a nil *Config.
+func (c *Config) PhotoAutoApproveRequested() bool {
+	return c != nil && c.Photos != nil && c.Photos.AutoApproveVerified
 }
 
 // PhotoLimits are the resolved photo limits.
@@ -276,21 +367,25 @@ func (c *Config) PhotosRequested() bool {
 	return c.Photos == nil || c.Photos.Enabled == nil || *c.Photos.Enabled
 }
 
-// ApplyPhotoGate sets antennaClaims.photos.enabled from get, which returns
-// the JSON boolean at a path of canonical, exact-case keys or nil when it is
-// missing (configkey.Doc.Bool). The gate is on by default, so only a
-// canonical false turns it off; `Enabled: false` is ignored like the other
-// gates' case variants (#884).
+// ApplyPhotoGate sets antennaClaims.photos.enabled and (#1304 M4)
+// autoApproveVerified from get, which returns the JSON boolean at a path of
+// canonical, exact-case keys or nil when it is missing (configkey.Doc.Bool).
+// The photo gate is on by default, so only a canonical false turns it off;
+// the auto-approve switch is off by default, so only a canonical true turns
+// it on. `Enabled: false` or `AutoApproveVerified: true` are ignored like
+// the other gates' case variants (#884).
 func (c *Config) ApplyPhotoGate(get func(path ...string) *bool) {
 	if c == nil {
 		return
 	}
 	b := get("antennaClaims", "photos", "enabled")
+	auto := get("antennaClaims", "photos", "autoApproveVerified")
 	if c.Photos == nil {
-		if b == nil {
+		if b == nil && (auto == nil || !*auto) {
 			return
 		}
 		c.Photos = &PhotoConfig{}
 	}
 	c.Photos.Enabled = b
+	c.Photos.AutoApproveVerified = auto != nil && *auto
 }

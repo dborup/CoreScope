@@ -333,6 +333,9 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// the end of this function) so probes do NOT see ready=true after a
 	// failed load.
 	defer s.signalFirstChunk()
+	if err := s.capturePollCursors(); err != nil {
+		return err
+	}
 
 	t0 := time.Now()
 

@@ -44,14 +44,104 @@
 .ac-mah .ac-mah-use { min-height: 44px; min-width: 44px; }
 .ac-row .ac-select { min-height: 44px; flex: 1 1 140px; max-width: 320px; box-sizing: border-box; font-size: 16px; }
 .ac-mode input { width: 18px; height: 18px; margin: 0; }
-/* The public Station block (#898). */
+/* #1306 M1 — the read-only station card (station-card.js) in the public
+   Station block's place: the rows on the left, the cover photo on the
+   right; on a phone a small thumbnail beside the title (owner decision 8). */
 .ac-station { margin: 0 0 10px; font-size: 13px; }
-.ac-station-title { margin: 0 0 4px; font-size: 13px; }
-.ac-station-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; }
-.ac-station-row { display: contents; }
-.ac-station-list dt { color: var(--text-muted); }
-.ac-station-list dd { margin: 0; overflow-wrap: anywhere; }
-.ac-station-note { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
+.sc-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px;
+  grid-template-areas: "head thumb" "rows thumb" "foot thumb" "cav cav";
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1);
+}
+.sc-head { grid-area: head; display: flex; align-items: center; min-width: 0; }
+.sc-title { margin: 0; font-size: 13px; }
+.sc-rows { grid-area: rows; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; align-content: start; }
+.sc-row { display: contents; }
+.sc-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.sc-icon { width: 16px; height: 16px; flex: none; }
+.sc-value { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.sc-thumb {
+  grid-area: thumb; align-self: start; display: block; width: 112px; height: 112px; padding: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); cursor: zoom-in;
+}
+.sc-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sc-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sc-footer { grid-area: foot; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.sc-footer .owner-badge-static:hover { text-decoration: none; }
+/* Not a link here, so no 44 px tap box on a touch screen (style.css). */
+.sc-footer .owner-badge.owner-badge-static { min-height: 24px; }
+.sc-caveat { grid-area: cav; margin: 0; font-size: 12px; color: var(--text-muted); }
+.sc-viewer-line { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); }
+.sc-viewer-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ac-claim-open { min-height: 44px; }
+.ac-claim-form { margin-top: 8px; }
+.ac-claim-form[hidden], .ac-body .ac-claim-open[hidden] { display: none !important; }
+/* The photo gallery: a modal dialog on the card. */
+.sc-gallery {
+  width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; box-sizing: border-box;
+  position: fixed; inset: 0; margin: auto;
+  padding: 0 16px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface-1); color: var(--text); font-size: 13px;
+}
+.sc-gallery::backdrop { background: var(--surface-0); opacity: .75; }
+.sc-gallery-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 8px; background: var(--surface-1); }
+.sc-gallery-title { margin: 0; font-size: 14px; }
+.sc-gallery-close { min-height: 44px; min-width: 44px; }
+/* #1306 M2 — the owner's Edit (pencil) and ⋯ in the card header, the ⋯
+   menu, the empty owner card, Edit in place on a desktop and the bottom
+   sheet on a phone. */
+.sc-head { position: relative; gap: 8px; }
+.sc-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; position: relative; }
+.sc-actions[hidden], .sc-menu[hidden], .sc-confirm[hidden], .ac-edit [hidden] { display: none !important; }
+.sc-edit, .sc-more { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; }
+.sc-more { min-width: 32px; padding-left: 6px; padding-right: 6px; }
+.sc-card .btn-primary, .ac-edit .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.sc-card .btn-primary:hover:not(:disabled), .ac-edit .btn-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(0.9); }
+.sc-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 180px; padding: 4px 0;
+  display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-1); box-shadow: 0 4px 16px var(--shadow);
+}
+.sc-menu-item {
+  min-height: 36px; padding: 6px 14px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px;
+  text-align: left; cursor: pointer;
+}
+.sc-menu-item:hover, .sc-menu-item:focus-visible { background: var(--surface-2); outline: none; }
+.sc-empty { grid-area: rows; margin: 0; color: var(--text-muted); }
+/* #1306 M3 — the owner's completeness meter, under the card header (the
+   bar and chips look as on My Mesh: home.css). Only a card with a meter
+   gets its grid row, so a visitor's card keeps its spacing. */
+.sc-card.sc-has-meter { grid-template-areas: "head thumb" "meter thumb" "rows thumb" "foot thumb" "cav cav"; }
+.sc-meter { grid-area: meter; min-width: 0; margin: 2px 0 4px; }
+.sc-confirm { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--warning); border-radius: var(--radius-sm); }
+.sc-confirm .ac-hint { margin: 0; }
+.ac-edit { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--surface-1); font-size: 13px; }
+.ac-edit-title { margin: 0 0 6px; font-size: 13px; }
+.ac-edit .ac-owner-photo { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); }
+.ac-edit-actions .btn { min-height: 44px; }
+.sc-sheet {
+  position: fixed; inset: auto 0 0 0; margin: 0; width: 100%; max-width: 100%; max-height: 90dvh; overflow: auto;
+  box-sizing: border-box; padding: 0; border: 1px solid var(--border); border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--surface-1); color: var(--text);
+}
+.sc-sheet::backdrop { background: var(--surface-0); opacity: .75; }
+.sc-sheet .ac-edit { margin: 0; border: 0; border-radius: 0; padding: 12px 16px 0; }
+.sc-sheet .ac-edit-title { font-size: 15px; }
+/* Save and Cancel stay in reach at the bottom of a long sheet. */
+.sc-sheet .ac-edit-actions {
+  position: sticky; bottom: 0; z-index: 1; margin: 8px -16px 0; padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--surface-1); border-top: 1px solid var(--border);
+}
+@media (max-width: 640px) {
+  .sc-edit, .sc-more { min-height: 44px; }
+  .sc-more { min-width: 44px; }
+  .sc-menu-item { min-height: 44px; }
+  .sc-card { grid-template-areas: "head thumb" "rows rows" "foot foot" "cav cav"; }
+  .sc-card.sc-has-meter { grid-template-areas: "head thumb" "meter meter" "rows rows" "foot foot" "cav cav"; }
+  .sc-thumb { width: 56px; height: 56px; min-width: 44px; min-height: 44px; }
+  .sc-rows { grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
+  .sc-value { margin-bottom: 6px; padding-left: 22px; }
+}
 .ac-row .input { min-height: 44px; min-width: 0; flex: 1 1 140px; max-width: 320px; box-sizing: border-box; font-size: 16px; }
 /* #1017 — the Hardware picker: the search box and the select each take a
    full line (an option reads "name · MCU · radio"), the Use offer wraps. */
@@ -59,6 +149,19 @@
 .ac-hardware-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px; font-size: 13px; }
 .ac-hardware-offer-text { min-width: 0; overflow-wrap: anywhere; }
 .ac-hardware-offer .ac-hardware-use { min-height: 44px; min-width: 44px; }
+/* #1302 M3 — the Kit row under the hardware select: radios with 44 px
+   rows (.ac-mode), a long kit name wraps; the note under a filled value. */
+.ac-kit { border: 0; padding: 0; margin: 6px 0; min-width: 0; }
+.ac-kit > .ac-label { padding: 0; }
+.ac-kit .ac-mode { min-width: 44px; overflow-wrap: anywhere; }
+.ac-kit-note { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+/* What the kit filled in, under its rows; scrolled into view clear of the
+   fixed bars after a choice (review N2 on PR #1353). */
+.ac-kit-summary {
+  margin: 4px 0 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere;
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
 
 .ac-status, .ac-name-check {
   font-size: 13px;

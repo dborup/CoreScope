@@ -99,46 +99,63 @@ func (k areaCardKey) String() string { return k.Layer.String() + "|" + k.Code + 
 
 // initAreaCards sets s.areaCards from the config: nil unless
 // share.areas.enabled. The per-IP limiter and the render slots are the
-// terrain card's, else the node card's, else the packet card's, so every
-// card type draws from one budget; call it again after replacing those.
+// other cards' (sharedCardBudget); call it again after replacing those.
 func (s *Server) initAreaCards() {
 	s.areaCards = nil
 	if s.cfg == nil || !s.cfg.Share.Areas.Enabled {
 		return
 	}
-	var set terrainSettings
-	if s.terrain != nil {
-		set = s.terrain.set
-	} else {
-		set = resolveTerrainSettings(s.cfg.DHM.Profile, log.Printf)
-	}
+	set := s.cardSettingsFor()
 	c := &areaCards{
 		look:   set.card,
 		cache:  dhm.NewCache[areaCardKey](areaCardCacheEntries, areaCardCacheEntries*areaCardBytesPerEntry, areaCardCacheTTL),
 		render: areacard.Render,
 		now:    time.Now,
 	}
+	c.limiter, c.admit = s.sharedCardBudget(set)
+	c.pal, c.palFP = s.areaCardPalette(set.card, "area card")
+	s.areaCards = c
+}
+
+// cardSettingsFor is the card look and budget settings every share card
+// reads: the terrain profiler's when it exists, else map.dhm.profile's.
+func (s *Server) cardSettingsFor() terrainSettings {
+	if s.terrain != nil {
+		return s.terrain.set
+	}
+	return resolveTerrainSettings(s.cfg.DHM.Profile, log.Printf)
+}
+
+// sharedCardBudget is the per-IP limiter and the render slots of the cards
+// built before: the terrain card's, else the node, packet or area card's,
+// so every card type draws from one budget; a new pair only for the first.
+func (s *Server) sharedCardBudget(set terrainSettings) (*ipRateLimiter, *dhm.Admission) {
 	switch {
 	case s.terrain != nil && s.terrain.card != nil:
-		c.limiter, c.admit = s.terrain.limiter, s.terrain.card.admit
+		return s.terrain.limiter, s.terrain.card.admit
 	case s.nodeCards != nil:
-		c.limiter, c.admit = s.nodeCards.limiter, s.nodeCards.admit
+		return s.nodeCards.limiter, s.nodeCards.admit
 	case s.packetCards != nil:
-		c.limiter, c.admit = s.packetCards.limiter, s.packetCards.admit
-	default:
-		c.limiter = newIPRateLimiter("share", "map.dhm.profile.rateLimitPerMin", set.rateLimitPerMin, parseCIDRListQuiet(s.cfg.WSTrustedProxies()), log.Printf)
-		c.admit = dhm.NewAdmission(cardRenderSlots())
+		return s.packetCards.limiter, s.packetCards.admit
+	case s.areaCards != nil:
+		return s.areaCards.limiter, s.areaCards.admit
 	}
-	// Read once, like the other cards' palettes and the og: tags.
+	return newIPRateLimiter("share", "map.dhm.profile.rateLimitPerMin", set.rateLimitPerMin, parseCIDRListQuiet(s.cfg.WSTrustedProxies()), log.Printf),
+		dhm.NewAdmission(cardRenderSlots())
+}
+
+// areaCardPalette is the area card's palette (the growth card's too,
+// #1038 M4) from theme.json and the card look, read once like the other
+// cards' palettes and the og: tags, and its fingerprint for v. who names
+// the card in the log line of a colour it cannot read.
+func (s *Server) areaCardPalette(look cardSettings, who string) (areacard.Palette, string) {
 	light, dark := cardThemeSections(s.cfg, LoadTheme("."))
-	pal, bad := areacard.ResolveTheme(light, dark, set.card.dark)
+	pal, bad := areacard.ResolveTheme(light, dark, look.dark)
 	for _, k := range bad {
-		log.Printf("[share] area card: theme colour %q is not a colour the card can read; using the default", k)
+		log.Printf("[share] %s: theme colour %q is not a colour the card can read; using the default", who, k)
 	}
-	c.pal = pal
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%+v", pal)))
-	c.palFP = hex.EncodeToString(sum[:8])
-	s.areaCards = c
+	return pal, hex.EncodeToString(sum[:8])
 }
 
 // basemap is the land behind the cards, built once from idx's regions.

@@ -107,8 +107,20 @@
   // DEEP_LINK_HOLD_MS is a constant for now (rule 8: customizer later).
   const DEEP_LINK_HOLD_MS = 10000;
   let deepLinkScroll = null;
+  // A field inside the linked section that has the focus (the owner form's
+  // field= link, #1303 M5) is what the hold keeps in place, by its label
+  // when it has one: otherwise the hold put the section top back and the
+  // field the link opened ended up below the fold (review PR#1347 S1).
+  // Nothing in the section has the focus on a plain ?section= link, and
+  // the reader's own tap or key ends the hold, so that link still holds
+  // the section top.
+  function deepLinkTarget(section, active) {
+    if (!section || !active || active === section || !section.contains(active)) return section;
+    const label = active.labels && active.labels[0];
+    return label && section.contains(label) ? label : active;
+  }
   function scheduleDeepLinkScroll(key, sectionId) {
-    const find = () => ({ box: document.getElementById('nodeFullBody'), el: document.getElementById(sectionId) });
+    const find = () => ({ box: document.getElementById('nodeFullBody'), el: deepLinkTarget(document.getElementById(sectionId), document.activeElement) });
     if (!window.DeepLinkScroll) {
       setTimeout(() => { const el = find().el; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
       return;
@@ -526,10 +538,19 @@
     return '<div class="owner-line">' + html + '</div>';
   }
 
+  // The claim line sits in the header, above the reader. Once boot has
+  // settled it is set in the caller's task (#1396): a re-render puts the
+  // reader's scrollTop back at its end, and a line shown a microtask later
+  // grew the page above them, so scroll anchoring moved the page under a
+  // finger already aimed at a control (as mountConfigAction, roles.js).
   function showOwnerClaim(scope) {
     var line = scope && scope.querySelector('.owner-claim-line');
     var acc = window.Account;
     if (!line || !acc || typeof acc.boot !== 'function') return;
+    if (typeof acc.booted === 'function' && acc.booted()) {
+      if (acc.enabled()) line.hidden = false;
+      return;
+    }
     Promise.resolve(acc.boot()).then(function () {
       if (line.isConnected && acc.enabled()) line.hidden = false;
     }).catch(function () { /* no claim link */ });
@@ -1055,6 +1076,8 @@
     const observer = notFound && notFound.observer;
     if (!inactive && !observer) return null;
     const name = (inactive && inactive.name) || (observer && observer.name) || '';
+    // #1038 M5: a short key (a prefix) resolves to the row's full key.
+    const key = (inactive && inactive.public_key) || pubkey || '';
     const when = (iso) => '<span title="' + escapeHtml(timeAgo(iso)) + '">' + escapeHtml(formatAbsoluteTimestamp(iso)) + '</span>';
     const rows = [];
     let headline, explanation;
@@ -1077,7 +1100,7 @@
     const html =
       '<div class="node-full-card" style="padding:24px;margin:16px auto;max-width:560px">' +
         '<div style="font-size:18px;font-weight:600;margin-bottom:8px;text-align:center">' + headline + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px;text-align:center">' + escapeHtml(pubkey || '') + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px;text-align:center">' + escapeHtml(key) + '</div>' +
         '<p style="color:var(--text-muted);margin:0 0 12px">' + explanation + '</p>' +
         '<dl style="margin:0 0 16px;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
           rows.map(r => '<dt>' + r[0] + '</dt><dd style="margin:0">' + r[1] + '</dd>').join('') +
@@ -1087,7 +1110,7 @@
           '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
         '</div>' +
       '</div>';
-    return { title: name || (pubkey || '').slice(0, 12) + '…', html };
+    return { title: name || key.slice(0, 12) + '…', html };
   }
 
   // #382: help for the "Total Packets" count. The text depends on what the cell
@@ -1400,7 +1423,7 @@
 
       // Copy short URL — issue #772. Uses an 8-char pubkey prefix; the
       // backend resolves it to the canonical pubkey when unambiguous.
-      const shortUrl = location.origin + '/#/nodes/' + n.public_key.slice(0, 8);
+      const shortUrl = window.NodeShare.shortURL(location, n.public_key);
       document.getElementById('copyShortUrlBtn')?.addEventListener('click', () => {
         const btn = document.getElementById('copyShortUrlBtn');
         window.copyToClipboard(shortUrl, () => {

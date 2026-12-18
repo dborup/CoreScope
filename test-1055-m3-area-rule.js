@@ -323,6 +323,7 @@ function liveCtx(o) {
     memberLoadingText: '', liveNoticeGeneration: 0, liveTimeouts: new Set(),
     areaRule: o.rule || 'from',
     kioskOn: !!o.kiosk,
+    kiosk: null, // #1327 review F4: renderMemberLoading also tells a kiosk
     liveLater: () => ({}), clearTimeout() {},
     addEventListener() {}, removeEventListener() {},
     setLiveHashParam: (k, v) => hashWrites.push([k, v]),
@@ -336,7 +337,7 @@ function liveCtx(o) {
     'var FEED_EMPTY_TEXT = "", FEED_LOADING_TEXT = "";' +
     liveFn('syncLiveMemberScopes') + liveFn('scheduleMemberRetry') + liveFn('liveMemberScopesReady') +
     liveFn('resetMemberRetry') + liveFn('passesLiveMemberFilters') + liveFn('liveScopeSelection') +
-    liveFn('renderLiveScopeNotice') + liveFn('renderMemberLoading') + liveFn('feedEmptyText') +
+    liveFn('renderLiveScopeNotice') + liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('syncKioskLoading') +
     liveFn('setLiveScopeWhyOpen') + liveFn('renderAreaRule') + liveFn('setLiveAreaRule'), ctx);
   return { ctx, els, requests, hashWrites };
 }

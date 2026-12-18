@@ -58,7 +58,8 @@ func legacyInstallClaimsDB(t *testing.T, quoted bool) *sql.DB {
 	}
 	noLog := func(string, ...interface{}) {}
 	for _, f := range []func(*sql.DB, Logger) error{ensureAntennaClaimParts, ensureAntennaClaimHardware,
-		ensureAntennaClaimStationFields, ensureAntennaClaimPhotos, ensureAntennaClaimPhotosV2, ensureAntennaClaimLinkColumns} {
+		ensureAntennaClaimStationFields, ensureAntennaClaimPhotos, ensureAntennaClaimPhotosV2,
+		func(db *sql.DB, _ Logger) error { return ensureAntennaClaimPhotoChanges(db) }, ensureAntennaClaimLinkColumns} {
 		if err := f(db, noLog); err != nil {
 			t.Fatal(err)
 		}

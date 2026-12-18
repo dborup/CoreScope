@@ -20,8 +20,10 @@
 - [GET /api/nodes/search](#get-apinodessearch)
 - [GET /api/nodes/bulk-health](#get-apinodesbulk-health)
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
+- [GET /api/nodes/timeline](#get-apinodestimeline)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
 - [GET /api/nodes/:pubkey/health](#get-apinodespubkeyhealth)
+- [POST /api/my-mesh/summary](#post-apimy-meshsummary)
 - [GET /api/nodes/:pubkey/paths](#get-apinodespubkeypaths)
 - [GET /api/nodes/:pubkey/analytics](#get-apinodespubkeyanalytics)
 - [GET /api/nodes/:pubkey/reach](#get-apinodespubkeyreach)
@@ -48,6 +50,7 @@
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
+- [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
@@ -651,6 +654,85 @@ Aggregate network health status counts.
 
 ---
 
+## GET /api/nodes/timeline
+
+\#1038 M5: the map time machine's one bulk read. Each node with a position,
+over `nodes` and `inactive_nodes`, with the UTC day it was first and last
+heard. The client scrubs through time on this response; it requests nothing
+per step.
+
+### Response `200`
+
+Columnar: one array per field, and entry `i` of every array is node `i`.
+Nodes are sorted by `f`, then full key. An empty network gives empty arrays,
+never `null`.
+
+```jsonc
+{
+  "today":       number,    // current UTC day number (days since 1970-01-01)
+  "generatedAt": string,    // RFC 3339
+  "k":  [string],           // key: see below
+  "n":  [string],           // name ("" when unknown)
+  "r":  [string],           // role, lower case (repeater, companion, room, sensor, ...)
+  "la": [number],           // latitude, 4 decimals (about 11 m)
+  "lo": [number],           // longitude, 4 decimals
+  "f":  [number],           // UTC day number of first_seen
+  "l":  [number],           // UTC day number of last_seen; l >= f
+  "x":  [0 | 1]             // 1 when the node is outside Denmark
+}
+```
+
+The key `k`:
+
+- It is the shortest prefix of at least 8 hex characters that no other row
+  of `nodes` or `inactive_nodes` shares. Hidden and unpositioned rows count
+  too, so `GET /api/nodes/{k}` (the #772 short URL) always resolves to this
+  node and never answers `409`.
+- A node only in `inactive_nodes` resolves through that lookup's
+  `inactive_nodes` fallback, to its inactive node page (`404` with
+  `inactive_node`, #199).
+
+What the days mean:
+
+- `f` is when MeshView **first heard** the node, not when it was installed.
+  More observers and MQTT sources also make nodes appear.
+- `l` is `last_seen`, the same value `/api/nodes` serves as `last_heard`. The
+  ingestor updates it on adverts and direct upserts, so a node that only
+  relays can look silent earlier than it was.
+- A key in both tables (a node that went silent and came back) is one entry:
+  the earlier `f`, the later `l`, and the current row's name, role and
+  position (the inactive row's position when the current row has none). A
+  missing date falls back to the other one; `l` is never before `f`.
+
+Foreign `x` is by position:
+
+- `x` is `1` when the node's stored position (not the rounded `la`/`lo`) is
+  in no Danish kommune of the embedded DAGI boundaries and more than 0.5 km
+  from one. This is the same rule (`dagi.IsForeign`) that the growth series
+  (`GET /api/analytics/growth`) and the ingestor's daily snapshot use to split
+  domestic from foreign. The 0.5 km keeps a Danish
+  node on a pier, a small islet or just off the simplified coast Danish. It
+  also means a German node less than 0.5 km south of the land border counts
+  as Danish. The nearest Swedish shore is about 4 km away.
+- With DAGI off (`dagi.enabled: false`, or the asset does not load) the ingest
+  flag `foreign_advert` is used instead. It is set only when an advert fell
+  outside the geofilter at ingest, so it misses older and in-filter foreign
+  nodes.
+
+Left out: nodes without a position or without any date. A row has no
+position when its lat or lon is NULL or 0 (as the map treats it), or out of
+range (|lat| > 90 or |lon| > 180). The growth series fold the rows by the same
+rule. Also left out: hidden identities (both blacklists, hidden-name
+prefixes, hidden adverts).
+
+Cached for 5 minutes per visibility generation (a blacklist or hidden-prefix
+change is never served from an older entry). For a realistic 5,100-node
+network (random keys) it is about 370 KB raw and 92 KB gzipped, whether 10%
+or 70% of the nodes are only in `inactive_nodes`. The earlier row format
+with full keys was about 290 KB gzipped on the same set.
+
+---
+
 ## GET /api/nodes/:pubkey
 
 Node detail page data.
@@ -659,7 +741,12 @@ Node detail page data.
 
 | Param    | Type   | Description          |
 |----------|--------|----------------------|
-| `pubkey` | string | Node public key (hex)|
+| `pubkey` | string | Node public key (hex), or a prefix of at least 8 hex characters (the #772 short URL) |
+
+A prefix resolves to the one `nodes` row whose key starts with it. When no
+`nodes` row matches, it resolves to the one `inactive_nodes` row that does,
+and the answer is that key's `404` with `inactive_node` (#199, #1038 M5).
+Two matching rows in the table searched answer `409`.
 
 ### Query Parameters
 
@@ -992,6 +1079,123 @@ means no defensible estimate, not proof the device's timer is disabled.
 ```json
 { "error": "Not found" }
 ```
+
+---
+
+## POST /api/my-mesh/summary
+
+Everything the My Mesh page needs for the viewer's My nodes in one request
+(#1303 M1), instead of one `/health` call per card. Read-only: the server
+answers it from memory and a few SELECTs.
+
+### Request
+
+`Content-Type: application/json`, same-origin only (a missing or foreign
+`Origin`, or another content type, answers `403`). The body is one object,
+at most 256 KiB:
+
+```json
+{ "keys": ["<64-hex public key>", "..."] }
+```
+
+Keys are matched in any case and answered in lower case. Duplicates are
+collapsed, first occurrence wins, and the answer keeps request order. An
+empty list is a valid, empty answer.
+
+### Response `200`
+
+```jsonc
+{
+  "nodes": [
+    { "key": "<pubkey>", "found": false },       // unknown or hidden
+    {
+      "key": "<pubkey>", "found": true,
+      "name": "string|null", "role": "string|null", "hasPosition": true,
+      "stats": { ... },          // the stats of /health (lastHeard, lastAdvert, lastAdvertSource, avgSnr, avgHops, counts)
+      "activity24h": { ... },    // the activity24h of /health, built by the same code
+      "days7": {
+        "days": [ { "start": "ISO", "end": "ISO", "count": 0,
+                    "snrMean": 0.0, "snrN": 0, "complete": true } ],   // 7 entries, oldest first
+        "coverageStart": "ISO|null"
+      },
+      "heard": {
+        "directCount": 0, "relayCount": 0,
+        "top": [ { "id": "string", "name": "string", "snr": 0.0, "count": 0,
+                   "lastHeard": "ISO|null", "canRelay": true } ]       // at most 5
+      },
+      "advertIntervals": { ... },        // repeaters and rooms; null otherwise or while pending
+      "advertRouteBackfill": { ... },    // with advertIntervals
+      "pending": true,                   // present only when true
+      "clockSkew": { "severity": "ok", "skewSec": 0.0, "sampleCount": 0 },   // or null
+      "station": { "stale": false, "height": true, "hardware": true, "antenna": true, "power": true,
+                   "powerSolar": false, "powerBattery": true, "batteryWh": false, "solarW": false,
+                   "photo": true, "publicContact": true },  // or null
+      "battery": { "mv": 3700, "status": "ok", "at": "ISO" }                   // or null
+    }
+  ],
+  "generatedAt": "ISO"
+}
+```
+
+- **Not found.** An unknown key and a hidden one (node or observer
+  blacklist, or a recorded or current name with a hidden-name prefix) are
+  both exactly `{"key", "found": false}`, byte for byte. A node seen only in
+  packets, with no node row, is found, with `/health`'s `"Unknown"` name and
+  `"unknown"` role.
+- **`stats`, `activity24h`, Heard By.** The same values `/health` returns at
+  the same instant, from the same code. `heard` holds the counts of both
+  Heard By lists (#76) and the top five direct observers, most packets first;
+  `lastHeard` of a row is the `first_seen` of the newest transmission that
+  observer received directly. Hidden observers are left out of `heard`, and
+  `stats.avgSnr` and the daily SNR are computed without them.
+- **`days7`.** Seven rolling 24-hour days ending at `generatedAt`; the
+  newest one is `activity24h`'s window. `snrMean` is the mean SNR of the
+  day's direct receptions by visible observers (the Heard By rule), `null`
+  without any. `days7` and `activity24h` share one coverage: a day before
+  `coverageStart`, or every day when it is `null`, is incomplete, its count a
+  lower bound and never a quiet day (#304).
+- **`advertIntervals`.** As `/health?include=advertIntervals`, for repeaters
+  and rooms. One request runs at most 24 cold advert-route scans; a node past
+  that budget, or whose scan failed, answers `pending: true` and no
+  intervals, and is filled by a later request.
+- **`clockSkew`.** The node's entry of the fleet clock-skew snapshot
+  (`/api/nodes/clock-skew`); `skewSec` is the recent median, which sets
+  `severity`.
+- **`station`.** Presence flags of the approved owner station as `/station`
+  shows it, never values or contacts. `stale`: the node moved away from where
+  the details were proven, so none is shown and every other flag is false.
+  `null` with station details off or without a position. `antenna`: an
+  antenna type is given; `powerSolar` / `powerBattery`: the named power
+  sources include solar / battery, so the completeness meter asks for the
+  panel's watts and the battery's watt-hours only where they apply
+  (#1303 M5). A claim held for review or still pending is not shown, so
+  its flags stay false.
+- **`battery`.** For a node that is also an observer: its newest battery
+  sample in `observer_metrics` from the last 7 days (the window of
+  `/api/nodes/:pubkey/battery`), with its timestamp `at` and the `/battery`
+  status (`critical` below `batteryThresholds.criticalMv`, `low` below
+  `lowMv`, else `ok`). Without a sample in the window it is `null`, where
+  `/battery` says `unknown`.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400` | the body is not one JSON object with a `keys` array, has other fields, or a key is not 64 hex digits |
+| `403` | not a same-origin JSON request |
+| `405` | any method but `POST` |
+| `413` | more distinct keys than `accounts.maxMyNodes` (default 200), or a body over 256 KiB |
+| `500` | a visibility lookup failed: the server never answers unfiltered |
+
+### Performance
+
+The work is bounded by `accounts.maxMyNodes`. Each node is read under its own
+short read lock, and its in-memory result is cached per node (at most 800
+nodes and about a million timeline records, least recently used first). The
+cache key is a fingerprint of every input of the node: its transmissions and
+their observations, its relay evidence, the prefix map and its last-known
+advert. A new packet of one node rebuilds that node only. The rolling windows
+are rebuilt on every request, so a cached answer equals an uncached one.
 
 ---
 
@@ -1548,7 +1752,9 @@ not flagged and is no neighbour in a visible node's cluster, and
 `totalRealGps`/`evaluated` do not count it. The link history
 `/api/observers/:id/neighbors/:pubkey/metrics` of a hidden neighbour answers
 like a link never reported. Its own `/api/nodes/:pubkey/clock-skew` and
-`/battery` answer `404` like its detail. Counts, histograms and summaries
+`/battery` answer `404` like its detail, and `POST /api/my-mesh/summary`
+answers it as `{"key", "found": false}`, exactly like an unknown key; there
+an `observerBlacklist` key is hidden too. Counts, histograms and summaries
 keep their meaning over all traffic. Cached results are filtered when
 served, so hiding follows the identity's current state there as well; two
 exceptions follow within their 30 s cache: `/api/scope-stats` (filtered
@@ -1588,8 +1794,8 @@ adverts and ANON_REQ packets are not served (they carry its node identity),
 and `/api/packets/:hash/path` leaves out the observation it heard. One
 older rule also applies to it: the Heard By lists (`directObservers`,
 `relayObservers`) of `/api/nodes/:pubkey/health` and
-`/api/nodes/bulk-health` leave out every hidden identity (#76), its observer
-role included. Apart from that, only
+`/api/nodes/bulk-health`, and `heard` of `POST /api/my-mesh/summary`, leave
+out every hidden identity (#76), its observer role included. Apart from that, only
 `observerBlacklist` hides an observer in its observer role
 (owner decision on #1023, 2026-12-03). In `/api/analytics/topology` an
 observer-blacklisted observer's `observers` entry and `perObserverReach` key
@@ -1609,7 +1815,8 @@ of `/analytics`, `recentHashEvidence[].observers` of `/clock-skew`,
 `neighbors[].observers` of `/neighbors`) and `observer_id`/`observer_name` of the packets it heard
 (`/api/packets`, `/api/packets/:hash` and its observations) can still name
 it. The Heard By lists (`directObservers`, `relayObservers`) of `/health`
-and `/api/nodes/bulk-health` leave it out. The ingestor drops every message of a blacklisted observer (packets,
+and `/api/nodes/bulk-health`, and `heard` of `POST /api/my-mesh/summary`,
+leave it out. The ingestor drops every message of a blacklisted observer (packets,
 status and metrics), so all of this concerns data from before it was
 listed.
 
@@ -2748,6 +2955,119 @@ are observed interval estimates, not confirmed firmware settings.
 | `409`  | `snapshot=` is not the published snapshot: `{ "error": string, "generated_at": string }` |
 | `500`  | Identity metadata could not be read (fail closed) |
 | `503`  | No snapshot published yet (warming up) |
+
+---
+
+## GET /api/analytics/growth
+
+How the network grows over time (#1038 M1). Two series, both read-only from
+SQLite:
+
+- **`days`: the daily network snapshot.** After each UTC day closes the
+  ingestor counts, per role, the identities heard that day and writes them to
+  `network_daily` (it runs hourly and writes every closed day that has no
+  snapshot yet). A node is *active* on a day when it was heard at all: its own
+  advert, or a relay hop that resolves to it alone (flood routes with hop
+  bytes only; an ambiguous prefix counts for nobody). An observer is active
+  when it reported a packet. *New* is an identity whose earliest `first_seen`
+  over `nodes` and `inactive_nodes` falls on that day (a node pruned and heard
+  again is not new). Every count is split domestic and foreign (see
+  **Foreign**). A day without a snapshot is left out (no data, not zero); a
+  role with no row on a snapshot day is zero. A closed day without any
+  observation gets no snapshot; the ingestor remembers it while it runs and
+  does not scan it again until it restarts.
+- **Backfill.** `backfilled: true` marks a day the ingestor computed later
+  than the run right after it closed: on its first run every closed day fully
+  inside `retention.packetDays` that has observations (at most 400 days), and
+  later any day it missed while it was down. Those days are counted from the
+  retained packets with the node directory of the day the run took place
+  (role, position and hidden names as they are then), so read them as
+  approximate.
+- **Foreign.** An identity is foreign when its position lies in no DAGI
+  kommune and more than 0.5 km from one (the map time machine's rule; the
+  margin keeps piers, islets and the simplified coast Danish, and the nearest
+  Swedish shore is about 4 km out). A node in both node tables takes its
+  `nodes` row's position, else its `inactive_nodes` row's (a position is
+  non-NULL with neither coordinate 0, the map's rule, and in range:
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
+  without a usable position, or a server/ingestor with DAGI off, falls back
+  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
+  outside the geofilter and misses older and in-filter foreign nodes.
+- **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
+  `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
+  by MeshView", not when it was installed), per node role, domestic and
+  foreign apart (the same rule). Every month from the first to the current one
+  is listed, zeros included, at most 120 months back. Observers are not in it.
+  The series is rebuilt with each new snapshot (or a visibility change), not
+  with the node tables, so a node first heard this month appears once the
+  next snapshot is written.
+- **Scope.** `all` is every identity; `region:<regionskode>` and
+  `area:<kommunekode>` the identities whose position lies in that DAGI region
+  or kommune (the DAGI lookup of the region/kommune filters; an observer is
+  placed by its node's position). Nodes without a usable position count in
+  `all` only.
+- **Visibility.** Hidden identities (`nodeBlacklist`, `observerBlacklist`,
+  `hiddenNamePrefixes` on the node, its inactive name or its observer name)
+  are in no count. The ingestor applies the rule when it takes the snapshot,
+  so a later config change does not rewrite old days.
+- **Missing table.** Until the ingestor has created the tables the answer is
+  `available: false` with no `days`; `firstHeardByMonth` is still served.
+- **Cost.** Cached until the next snapshot or a visibility change (at most
+  256 cached answers). Each request probes the snapshot generation with one
+  aggregate over `network_daily_days`. A miss reads the scope's rows of the
+  range over the `(scope_kind, scope_id, day)` index and aggregates the
+  first-heard table, built once per generation from both node tables
+  (concurrent cold requests share one build).
+- **Customizer later:** the default range (90 days) and the longest range
+  (731 days) are hardcoded.
+
+### Query Parameters
+
+| Param   | Type   | Default            | Description |
+|---------|--------|--------------------|-------------|
+| `scope` | string | `all`              | `all`, `region:<regionskode>` (e.g. `region:1081`) or `area:<kommunekode>` (e.g. `area:0851`); region and area need DAGI on |
+| `role`  | string | —                  | Only this role: `repeater`, `companion`, `room`, `sensor` or `observer` |
+| `from`  | string | `to` minus 89 days | First UTC day, `YYYY-MM-DD` |
+| `to`    | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 731 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "scope": "all" | "region:1081" | "area:0851",
+  "role": string,                  // only with role=
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "lastSnapshot": "YYYY-MM-DD",    // newest snapshotted day; absent with none
+  "days": [                        // snapshotted days of [from, to], oldest first
+    {
+      "day": "YYYY-MM-DD",
+      "backfilled": boolean,
+      "roles": [                   // every role (or only role=), in this order:
+                                   // repeater, companion, room, sensor, observer
+        { "role": string, "active": number, "activeForeign": number,
+          "newHeard": number, "newHeardForeign": number }
+      ]
+    }
+  ],
+  "firstHeardByMonth": [           // every month from the first to now's
+    {
+      "month": "YYYY-MM",
+      "roles": [                   // repeater, companion, room, sensor (or only role=)
+        { "role": string, "domestic": number, "foreign": number }
+      ]
+    }
+  ]
+}
+```
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Unknown `scope`, region or kommune code (or DAGI off with a region/area scope), unknown `role`, malformed date, `from` after `to`, or a range over 731 days |
+| `500`  | The database could not be read |
 
 ---
 

@@ -4302,8 +4302,10 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 
 /* #44 — Namespaced home sparkline classes (avoid collision with observers .spark-bar) */
 .home-spark-label { font-size: .65rem; color: var(--text-muted); margin-bottom: 4px; }
-.home-spark-bars { display: flex; align-items: flex-end; gap: 2px; height: 28px; }
-.home-spark-bar { flex: 1; background: var(--accent); border-radius: 1px; min-width: 0; }
+/* #1303 M3: the card's 24 h bars are SVG rects (my-mesh-trends.js). */
+.home-spark-svg { display: block; width: 100%; height: 28px; }
+.home-spark-bar { fill: var(--accent); }
+.home-spark-bar.is-zero { fill: var(--border); }
 
 /* === Bug fixes: #17 #20 #21 #69 === */
 
@@ -7372,6 +7374,136 @@ body.embed .warmup-pills { display: none !important; }
   #mapSidePane ~ .map-reach-toggle,
   #mapSidePane.expanded ~ .map-reach-toggle { right: 10px; }
 }
+/* === #1038 M5: map time machine (public/map-timemachine.js) ============
+ * While it is open (#map-wrap.tm-active) the map's own markers, their
+ * labels, the heat map and (clustering off) the offset lines and
+ * true-position dots of displaced markers are hidden; the time machine
+ * draws on its own canvas pane. Its button is a Leaflet control placed
+ * beside the zoom buttons, not under them: a taller left column would
+ * leave a tall popup no room on a short phone (#839 finding 2,
+ * MapChromeFit). The panel sits bottom left above the map credit, below
+ * the Map Controls panel (z-index 1000), so it never covers a map
+ * control. Touch targets are 44px; a mouse gets smaller ones. */
+#map-wrap.tm-active .leaflet-marker-pane,
+#map-wrap.tm-active .leaflet-shadow-pane,
+#map-wrap.tm-active .leaflet-tooltip-pane,
+#map-wrap.tm-active .leaflet-heatmap-layer,
+#map-wrap.tm-active .mc-offset-indicator { visibility: hidden; }
+.leaflet-bar.tm-toggle-bar { border: 1px solid var(--border); box-shadow: 0 2px 6px var(--shadow); }
+/* Hidden while the Path profile picks or is open (one map tool at a time,
+ * map.js initTimeMachine): it would widen the strip the profile keeps a
+ * fitted path clear of (#839 §2, §3). */
+#map-wrap:has(.leaflet-container.tp-picking) .tm-toggle-bar,
+#map-wrap:has(.tp-panel.is-open) .tm-toggle-bar { display: none; }
+/* Beside the 48px zoom bar (its border and the 10px control margins). */
+.leaflet-top.leaflet-left .leaflet-control.tm-toggle-bar { position: absolute; top: 0; left: 52px; }
+.tm-toggle {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+.tm-toggle:hover { background: var(--row-hover); }
+.tm-toggle:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-toggle.active { background: var(--selected-bg); color: var(--accent, var(--link-color)); }
+.tm-panel {
+  position: absolute;
+  left: 10px;
+  bottom: calc(6px + var(--map-credit-height, 16px));
+  z-index: 999;
+  width: 390px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 140px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 4px 10px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.tm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tm-title { margin: 0; font-size: var(--fs-md, 1rem); }
+.tm-close, .tm-play {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+.tm-play { border-color: var(--border); border-radius: 999px; background: var(--card-bg); }
+.tm-play[aria-pressed="true"] { background: var(--selected-bg); }
+.tm-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+.tm-date { font-weight: 600; }
+.tm-counter { color: var(--text-muted); }
+.tm-slider { display: block; width: 100%; min-height: 32px; margin: 2px 0; accent-color: var(--accent, var(--link-color)); }
+.tm-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.tm-speed { display: flex; }
+.tm-speed-btn {
+  min-height: 44px;
+  min-width: 48px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tm-speed-btn + .tm-speed-btn { border-left: 0; }
+.tm-speed-btn:first-child { border-radius: 6px 0 0 6px; }
+.tm-speed-btn:last-child { border-radius: 0 6px 6px 0; }
+.tm-speed-btn.active { background: var(--selected-bg); font-weight: 600; }
+.tm-foreign { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
+.tm-foreign input { width: 20px; height: 20px; margin: 0; }
+.tm-close:focus-visible, .tm-play:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-status { margin: 4px 0 0; }
+.tm-status[hidden] { display: none; }
+.tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
+/* The legend: two compact rows under the counter (roles; new and fading).
+ * On a phone its button sits in the header row, so it costs no height
+ * until opened. */
+.tm-legend { margin: 2px 0 0; font-size: 0.85em; }
+.tm-legend[hidden] { display: none; }
+.tm-legend-row { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0; padding: 0; list-style: none; }
+.tm-legend-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.tm-legend-swatch { width: 14px; height: 14px; flex: none; }
+.tm-legend-btn {
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tm-legend-btn[hidden] { display: none; }
+.tm-legend-btn[aria-expanded="true"] { background: var(--selected-bg); }
+.tm-legend-btn:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+@media (pointer: fine) {
+  .tm-close, .tm-play { min-width: 32px; min-height: 32px; }
+  .tm-speed-btn, .tm-foreign, .tm-legend-btn { min-height: 32px; }
+}
+.tm-popup-body { display: grid; gap: 2px; }
+.tm-popup-role { color: var(--text-muted); text-transform: capitalize; }
+
 .leaflet-container.reach-picking { cursor: crosshair; }
 .reach-layer { image-rendering: auto; }
 .reach-centre-dot { fill: var(--reach-centre); stroke: var(--card-bg); }
@@ -9132,3 +9264,84 @@ path.map-link-leader { stroke: var(--accent); }
  * own colour, so it reads apart from a selected area's solid outline
  * (--geo-filter-color) when both are on the map. */
 path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }
+
+/* #1038 M2 growth */
+/* The Analytics Growth tab (public/analytics-growth.js). Lines, bars and
+   swatches use the --role-* tokens, so light and dark need no rule of their
+   own; foreign nodes are the same colour, dashed (lines) or faded (bars). */
+.growth-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.growth-an-intro, .growth-an-scope-notice, .growth-an-note, .growth-an-legend, .growth-an-history { color: var(--text-muted); font-size: 13px; margin: 0; }
+.growth-an-scope-notice { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px; }
+.growth-an-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; }
+.growth-an-scope[hidden] { display: none; }
+.growth-an-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.growth-an-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.growth-an-btn { min-height: 44px; min-width: 44px; justify-content: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; }
+.growth-an-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
+.growth-an-role-btn.active { background: var(--input-bg, var(--card-bg)); color: var(--text); border-color: var(--text); font-weight: 600; }
+.growth-an-role-btn:not(.active) { color: var(--text-muted); }
+.growth-an-role-btn:not(.active) .growth-an-swatch { opacity: 0.3; }
+.growth-an-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.growth-an-swatch--repeater { background: var(--role-repeater); }
+.growth-an-swatch--companion { background: var(--role-companion); }
+.growth-an-swatch--room { background: var(--role-room); }
+.growth-an-swatch--sensor { background: var(--role-sensor); }
+.growth-an-swatch--observer { background: var(--role-observer); }
+.growth-an-share { margin-top: 8px; }
+.growth-an-share[hidden] { display: none; }
+.growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.growth-an-status:empty { display: none; }
+.growth-an-error { color: var(--status-red); font-weight: 600; }
+.growth-an-section { min-width: 0; }
+.growth-an-h { margin: 0 0 4px; font-size: 15px; }
+.growth-an-sub { font-weight: 400; color: var(--text-muted); }
+.growth-an-chart { width: 100%; min-width: 0; overflow: hidden; }
+.growth-an-svg { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
+.growth-an-grid { stroke: var(--border); stroke-dasharray: 2 3; }
+.growth-an-tick { fill: var(--text-muted); font-size: 11px; }
+.growth-an-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.growth-an-line-foreign { stroke-dasharray: 5 4; stroke-width: 1.5; }
+.growth-an-line--repeater { stroke: var(--role-repeater); }
+.growth-an-line--companion { stroke: var(--role-companion); }
+.growth-an-line--room { stroke: var(--role-room); }
+.growth-an-line--sensor { stroke: var(--role-sensor); }
+.growth-an-line--observer { stroke: var(--role-observer); }
+.growth-an-bar--repeater { fill: var(--role-repeater); }
+.growth-an-bar--companion { fill: var(--role-companion); }
+.growth-an-bar--room { fill: var(--role-room); }
+.growth-an-bar--sensor { fill: var(--role-sensor); }
+.growth-an-bar-foreign { fill-opacity: 0.4; }
+.growth-an-cursor { stroke: var(--text-muted); stroke-width: 1; }
+.growth-an-band { fill: var(--text-muted); fill-opacity: 0.06; }
+.growth-an-readout { margin: 4px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.growth-an-note[hidden] { display: none; }
+.growth-an-notes { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--border); }
+/* /#1038 M2 growth */
+/* #1038 M3 growth areas */
+/* The per-area table: it scrolls sideways in its own box (a year of months
+   is wider than a phone), the area names stay put while it does, and the
+   picked area is the --selected-bg row. */
+.growth-an-area-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 8px; }
+.growth-an-area-label { font-size: 13px; font-weight: 600; }
+.growth-an-area-select { min-height: 44px; min-width: 12em; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 14px; }
+.growth-an-area-select[hidden], .growth-an-area-scope[hidden] { display: none; }
+.growth-an-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+.growth-an-table-wrap:empty { display: none; }
+.growth-an-table-wrap:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.growth-an-area-table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.growth-an-area-table th, .growth-an-area-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.growth-an-area-table thead th { color: var(--text-muted); font-weight: 600; text-align: right; }
+.growth-an-area-table th.growth-an-area-name { position: sticky; left: 0; z-index: 1; text-align: left; font-weight: 600;
+  background: var(--card-bg); max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
+.growth-an-area-table td { text-align: right; }
+.growth-an-area-zero { color: var(--text-muted); }
+.growth-an-area-table .growth-an-area-total { font-weight: 700; }
+.growth-an-area-row--sel, .growth-an-area-row--sel th.growth-an-area-name { background: var(--selected-bg); }
+/* #1379 review N3: how far a picked row is scrolled in clear of the top bar and the phone's bottom nav (read by revealArea in analytics-growth.js). */
+.growth-an-area-table th.growth-an-area-name { scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
+.growth-an-area-credit { font-size: 12px; color: var(--text-muted); }
+.growth-an-area-credit:empty { display: none; }
+/* /#1038 M3 growth areas */

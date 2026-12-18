@@ -23,7 +23,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/channelregistry/hardware"
 )
 
@@ -79,6 +82,23 @@ type Override struct {
 	MCU     string   `json:"mcu,omitempty"`
 	Radio   string   `json:"radio,omitempty"`
 	Aliases []string `json:"aliases,omitempty"`
+	// Kits are the in-box battery and panel of the device's variants
+	// (#1302); see the README's Kits rules.
+	Kits []KitOverride `json:"kits,omitempty"`
+}
+
+// KitOverride is one reviewed kit. The battery is given as its cells, and
+// the generator derives the served batteryWh from them.
+type KitOverride struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Cells        int      `json:"cells,omitempty"`
+	CellMah      int      `json:"cellMah,omitempty"`
+	CellV        float64  `json:"cellV,omitempty"`
+	CellVAssumed bool     `json:"cellVAssumed,omitempty"`
+	CellVSource  string   `json:"cellVSource,omitempty"`
+	SolarW       *float64 `json:"solarW,omitempty"`
+	Source       string   `json:"source"`
 }
 
 // Trim reduces the flasher's config.json to a Snapshot.
@@ -262,6 +282,7 @@ func Generate(s Snapshot, o Overrides, prev *hardware.Catalogue) (hardware.Catal
 				{"repeaterCapable", fmt.Sprint(p.RepeaterCapable), fmt.Sprint(e.RepeaterCapable)},
 				{"retired", fmt.Sprint(p.Retired), fmt.Sprint(e.Retired)},
 				{"aliases", strings.Join(p.Aliases, "|"), strings.Join(e.Aliases, "|")},
+				{"kits", kitsSummary(p.Kits), kitsSummary(e.Kits)},
 			} {
 				if c.from != c.to && !(c.field == "retired" && e.Retired) { // a retirement is listed under retired
 					d.Changed = append(d.Changed, fmt.Sprintf("%s: %s %s → %s", k, c.field, c.from, c.to))
@@ -323,7 +344,86 @@ func buildEntry(dev SnapshotDevice, ov Override, flasherMakers, extraMakers map[
 			e.RepeaterCapable = true
 		}
 	}
+	kits, err := buildKits(ov.Kits)
+	if err != nil {
+		return e, err
+	}
+	e.Kits = kits
 	return e, nil
+}
+
+// buildKits checks the reviewed kits and derives each battery's Wh. A kit
+// must carry only what an owner could save (antennaclaim's bounds), and
+// every number needs its https source.
+func buildKits(in []KitOverride) ([]hardware.Kit, error) {
+	var out []hardware.Kit
+	seen := map[string]bool{}
+	for _, k := range in {
+		if !keyRe.MatchString(k.ID) || len(k.ID) > hardware.MaxKeyBytes {
+			return nil, fmt.Errorf("kit id %q must be a slug of at most %d bytes", k.ID, hardware.MaxKeyBytes)
+		}
+		if seen[k.ID] {
+			return nil, fmt.Errorf("duplicate kit id %q", k.ID)
+		}
+		seen[k.ID] = true
+		if strings.TrimSpace(k.Name) == "" {
+			return nil, fmt.Errorf("kit %q: empty name", k.ID)
+		}
+		if !httpsURL(k.Source) {
+			return nil, fmt.Errorf("kit %q: source %q must be an https URL of the vendor page", k.ID, k.Source)
+		}
+		kit := hardware.Kit{ID: k.ID, Name: k.Name, Source: k.Source}
+		hasBattery := k.Cells != 0 || k.CellMah != 0 || k.CellV != 0 || k.CellVAssumed || k.CellVSource != ""
+		if hasBattery {
+			if k.Cells <= 0 || k.CellMah <= 0 || !(k.CellV > 0) {
+				return nil, fmt.Errorf("kit %q: a battery needs cells, cellMah and cellV above 0", k.ID)
+			}
+			if !httpsURL(k.CellVSource) {
+				return nil, fmt.Errorf("kit %q: cellVSource %q must be an https URL", k.ID, k.CellVSource)
+			}
+			wh := math.Round(float64(k.Cells)*float64(k.CellMah)*k.CellV/100) / 10
+			if !antennaclaim.ValidBatteryWh(wh) {
+				return nil, fmt.Errorf("kit %q: batteryWh %v is outside what an owner can save (0.1 to %v Wh)", k.ID, wh, antennaclaim.MaxBatteryWh)
+			}
+			kit.BatteryWh = &wh
+			kit.Battery = &hardware.KitBattery{Cells: k.Cells, CellMah: k.CellMah, CellV: k.CellV,
+				CellVAssumed: k.CellVAssumed, CellVSource: k.CellVSource}
+		}
+		if k.SolarW != nil {
+			if !antennaclaim.ValidSolarW(*k.SolarW) {
+				return nil, fmt.Errorf("kit %q: solarW %v is outside what an owner can save (0.1 to %v W)", k.ID, *k.SolarW, antennaclaim.MaxSolarW)
+			}
+			w := *k.SolarW
+			kit.SolarW = &w
+		}
+		if kit.BatteryWh == nil && kit.SolarW == nil {
+			return nil, fmt.Errorf("kit %q: needs a battery or a solar panel in the box", k.ID)
+		}
+		out = append(out, kit)
+	}
+	return out, nil
+}
+
+func httpsURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+// kitsSummary is the review diff's text of an entry's kits, e.g.
+// "p1 (5 W)|p1-pro (48.2 Wh, 5 W)".
+func kitsSummary(kits []hardware.Kit) string {
+	parts := make([]string, 0, len(kits))
+	for _, k := range kits {
+		var v []string
+		if k.BatteryWh != nil {
+			v = append(v, fmt.Sprintf("%v Wh", *k.BatteryWh))
+		}
+		if k.SolarW != nil {
+			v = append(v, fmt.Sprintf("%v W", *k.SolarW))
+		}
+		parts = append(parts, k.ID+" ("+strings.Join(v, ", ")+")")
+	}
+	return strings.Join(parts, "|")
 }
 
 // CheckSnapshot compares the vendored snapshot with a fetched one, device

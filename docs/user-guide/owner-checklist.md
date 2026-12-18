@@ -29,9 +29,10 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 
 ## 3. Station data
 
-- [ ] **Edit station data** opens the node page. It says **You own this node**, and the button is **Save**.
+- [ ] **Edit station data** opens the node page with **Edit** open (a sheet on a phone). It says **You own this node**, and the button is **Save**.
 - [ ] Fill in every field: height, hardware, antenna type yagi with gain, direction and beamwidth, TX power, cable loss, power solar and battery with sizes, installation, a public contact and an administrator contact. Tap **Save**.
-- [ ] The page says **Saved.** and the **Station** block shows every value at once, the public contact included.
+- [ ] The page says **Saved.** and the **Station** card shows every value at once, the public contact included.
+- [ ] **⋯ → Remove height** asks first; **Cancel** changes nothing, **Yes, remove** takes the height off the card.
 - [ ] The **Change log** lists the change as *You*, **In use**.
 - [ ] With probation on (`probationHours`), a new co-owner's change shows *Waiting for the administrator*.
 - [ ] The administrator contact is not on the node page, not in the change log, and not in the page source.
@@ -51,7 +52,7 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 
 ## 5. What a visitor sees
 
-- [ ] In a private window, signed out, on a phone at 375×560: the node page shows the Station block with every approved value and the photo, and no **You own this node** form and no **Change log**.
+- [ ] In a private window, signed out, on a phone at 375×560: the node page shows the station card with every approved value and the photo, "Is this your node? Sign in to manage it", and no code form, no **You own this node** form and no **Change log**.
 - [ ] The same on a computer, in light and dark theme.
 - [ ] **Predicted reach** for the node starts from your values, marked **(owner)**. A yagi with a direction is drawn as a beam. **Use the owner's values for this node** turns it off.
 - [ ] The terrain profile from your node shows the path loss and margins with your antenna height.

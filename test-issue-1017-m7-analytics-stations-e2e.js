@@ -205,8 +205,8 @@ const json = (body) => ({ status: 200, contentType: 'application/json', body: JS
     assert(JSON.stringify(legend) === JSON.stringify(['independent:Independent 2', 'rides-through:Rides through 1', 'battery-only:Battery only 1',
       'daylight-only:Daylight only 1', 'goes-down:Goes down 1', 'unknown:Unknown 1']), JSON.stringify(legend));
     const list = await page.$$eval('.st-an-stations tbody tr', (rs) => rs.map((r) => [r.dataset.class, r.querySelector('a').getAttribute('href'), Array.from(r.cells).slice(1).map((c) => c.textContent).join('|')]));
-    assert(list.length === 7 && list[1][0] === 'independent' && list[1][1] === '#/nodes/' + 'a'.repeat(64) && list[1][2] === 'Independent|33.3 Wh|20.0 W', JSON.stringify(list[1]));
-    assert(list[2][2] === 'Rides through|50.0 Wh|—', JSON.stringify(list[2]));
+    assert(list.length === 7 && list[1][0] === 'independent' && list[1][1] === '#/nodes/' + 'a'.repeat(64) && list[1][2] === 'Independent|33.3 Wh|20 W', JSON.stringify(list[1]));
+    assert(list[2][2] === 'Rides through|50 Wh|—', JSON.stringify(list[2]));
     assert(/no runtime estimate/.test(await page.$eval('.st-an-intro', (p) => p.textContent)), 'no runtime note');
     await page.click('.tab-btn[data-tab="hardware"]');
     await shown(page, 'hardware');

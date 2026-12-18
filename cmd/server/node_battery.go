@@ -33,6 +33,29 @@ func (c *Config) CriticalBatteryMv() int {
 	return 3000
 }
 
+// batteryStatusDays is /battery's default window: a node without a sample in
+// it is "unknown". The My Mesh summary uses the same window (#1303 M1).
+const batteryStatusDays = 7
+
+// batteryWindowStart is the since bound of a days-long window ending at now,
+// in observer_metrics' timestamp form.
+func batteryWindowStart(now time.Time, days int) string {
+	return now.UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+}
+
+// batteryStatus judges a voltage by the configured thresholds:
+// "critical" below CriticalBatteryMv, "low" below LowBatteryMv, else "ok".
+// /battery and the My Mesh summary both use it.
+func batteryStatus(cfg *Config, mv int) string {
+	switch {
+	case mv < cfg.CriticalBatteryMv():
+		return "critical"
+	case mv < cfg.LowBatteryMv():
+		return "low"
+	}
+	return "ok"
+}
+
 // NodeBatterySample is a single (timestamp, battery_mv) point.
 type NodeBatterySample struct {
 	Timestamp string `json:"timestamp"`
@@ -108,11 +131,11 @@ func (s *Server) handleNodeBattery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	days := 7
+	days := batteryStatusDays
 	if d, _ := strconv.Atoi(r.URL.Query().Get("days")); d > 0 && d <= 365 {
 		days = d
 	}
-	since := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+	since := batteryWindowStart(time.Now(), days)
 
 	samples, err := s.db.GetNodeBatteryHistory(pubkey, since)
 	if err != nil {
@@ -133,14 +156,7 @@ func (s *Server) handleNodeBattery(w http.ResponseWriter, r *http.Request) {
 		mv := samples[n-1].BatteryMv
 		latestMv = mv
 		latestTs = samples[n-1].Timestamp
-		switch {
-		case mv < crit:
-			status = "critical"
-		case mv < low:
-			status = "low"
-		default:
-			status = "ok"
-		}
+		status = batteryStatus(s.cfg, mv)
 	}
 
 	writeJSON(w, map[string]interface{}{

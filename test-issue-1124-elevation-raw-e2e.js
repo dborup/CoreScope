@@ -35,7 +35,12 @@
  *      tiles (`complete`) stay; zoom churn with slow tiles ends every
  *      loading round (#1141 N3); removing the layer leaves no array; a
  *      layer made without the shared retry keeps its own late-decode
- *      guard (#1141 N4);
+ *      guard (#1141 N4). These steps wait on the map's and the layer's
+ *      own events (zoomend, isLoading(), the held decodes settling), not
+ *      on wall-clock sleeps: Leaflet drops a setZoom made while a zoom
+ *      animation runs, so timed zooms left the map at the wrong zoom on a
+ *      loaded runner (#1355). A forced step calls those waits inside a
+ *      zoom animation: they hold only after that zoom's zoomend (#1356);
  *   6. a DHM placeholder (1x1) is a loaded tile retried once by the shared
  *      #728 N3 retry, then painted: two requests per tile (#1141 F4, F5);
  *   7. 375x560 touch, flag on, cold start: one tap on the toggle draws
@@ -408,15 +413,98 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
       });
 
-      // An animated zoom, as a pinch or the +/- buttons make. (Without
-      // animation Leaflet fires viewprereset and unloads every tile.)
-      const zoomTo = (z) => page.evaluate((z) => new Promise((res, rej) => {
-        const m = window.__mc_map;
-        if (m.getZoom() === z) { res(); return; }
-        const t = setTimeout(() => rej(new Error('no zoomend for z' + z)), 5000);
-        m.once('zoomend', () => { clearTimeout(t); res(); });
-        m.setZoom(z, { animate: true });
-      }), z);
+      // Two page-side helpers, installed once on the page so that a step
+      // can also call them inside a zoom animation (see the forced step).
+      //
+      // __mcZoomTo(z): an animated zoom, as a pinch or the +/- buttons make.
+      // (Without animation Leaflet fires viewprereset and unloads every
+      // tile.) Resolves on the zoom's zoomend. Leaflet ignores a setZoom
+      // made while a zoom animation runs (Map._tryAnimatedZoom), so a zoom
+      // must never be fired on a timer: on a loaded runner it lands inside
+      // the previous animation and the map stays where it was (#1355). A
+      // dropped zoom fails here instead of in a later step. The animation
+      // check comes first: Leaflet sets the map's zoom to the target when
+      // the animation starts, so getZoom() === z alone does not mean the
+      // zoom to z has ended (#1356 N2).
+      //
+      // __mcSettled(z): the settled condition every step below waits on.
+      // The map is at z and not animating, and the layer has no loading
+      // round open. Without the animation check it holds in the middle of
+      // a zoom to z, once the round of the tiles that zoom left has ended:
+      // the new tiles are asked for only at zoomend, so the cache was read
+      // while a new round opened ("churn N: 6 cached for 51 live tiles",
+      // #1356 N3).
+      const ensureHelpers = () => page.evaluate(() => {
+        if (window.__mcZoomTo) return;
+        const layer = () => window.__mcLayer || window.__mc_map._mcElevationLayer;
+        window.__mcSettled = (z) => {
+          const m = window.__mc_map;
+          return m.getZoom() === z && !m._animatingZoom && !layer().isLoading();
+        };
+        window.__mcZoomTo = (z) => new Promise((res, rej) => {
+          const m = window.__mc_map;
+          const awaitEnd = () => {
+            const t = setTimeout(() => rej(new Error('no zoomend for z' + z + ' (still z' + m.getZoom() + ')')), 15000);
+            m.once('zoomend', () => {
+              clearTimeout(t);
+              if (m.getZoom() === z) res(); else rej(new Error('zoomend at z' + m.getZoom() + ', not z' + z));
+            });
+          };
+          if (m._animatingZoom) {
+            // The running zoom is this one: wait for its end, not resolve
+            // now. Another target would be dropped by Leaflet.
+            if (m._animateToZoom === z) { awaitEnd(); return; }
+            rej(new Error('z' + z + ' asked for while a zoom animation to z' + m._animateToZoom + ' runs'));
+            return;
+          }
+          if (m.getZoom() === z) { res(); return; }
+          awaitEnd();
+          m.setZoom(z, { animate: true });
+        });
+      });
+      const zoomTo = async (z) => {
+        await ensureHelpers();
+        await page.evaluate((z) => window.__mcZoomTo(z), z);
+      };
+      // Waits until __mcSettled(z) (by default z13, where every step below
+      // starts and ends).
+      const settledAt = async (z, timeout) => {
+        await ensureHelpers();
+        return page.waitForFunction((z) => window.__mcSettled(z), z, { timeout: timeout || 20000 }).then(() => true, () => false);
+      };
+      // Holds every decode of the layer until releaseDecodes(); counts the
+      // released ones that have settled (resolved or rejected).
+      const holdDecodes = () => page.evaluate(() => {
+        const l = window.__mcLayer || window.__mc_map._mcElevationLayer, decode = l._mcDecode;
+        window.__mcDecodes = [];
+        window.__mcDecodesReleased = 0;
+        window.__mcDecodesSettled = 0;
+        l._mcDecode = function (blob) {
+          const self = this;
+          return new Promise(res => window.__mcDecodes.push(() => {
+            const p = decode.call(self, blob);
+            const settle = () => { window.__mcDecodesSettled++; };
+            p.then(settle, settle);
+            res(p);
+          }));
+        };
+      });
+      // Lets the held decodes run, restores the layer's own decode and
+      // waits until every released decode has settled (the tile's load
+      // chain runs in the same microtask checkpoint) and no round is open.
+      async function releaseDecodes() {
+        await page.evaluate(() => {
+          const l = window.__mcLayer || window.__mc_map._mcElevationLayer;
+          delete l._mcDecode;
+          const rs = window.__mcDecodes.splice(0);
+          window.__mcDecodesReleased += rs.length;
+          rs.forEach(r => r());
+        });
+        const settled = await page.waitForFunction(() => window.__mcDecodesSettled === window.__mcDecodesReleased,
+          null, { timeout: 20000 }).then(() => true, () => false);
+        assert(settled, 'held decodes never settled: ' + JSON.stringify(await page.evaluate(() => [window.__mcDecodesSettled, window.__mcDecodesReleased])));
+        assert(await settledAt(13), 'not settled at z13 after the held decodes settled');
+      }
       // Zooms to 12 while z12 is loading (heldCount(): how many z12 loads
       // the test holds), then back to 13: TileLayer._abortLoading drops the
       // z12 tiles with tileabort (not tileunload) while they load.
@@ -454,7 +542,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           assert(a.gone === n, `${a.gone}/${n} aborted tiles marked gone`);
           assert(a.fetches >= n && a.aborted === a.fetches, `${a.aborted}/${a.fetches} fetches aborted`);
         } finally { rec.hold = null; rec.release(); }
-        await page.waitForTimeout(1500);
+        assert(await settledAt(13), 'not settled at z13 after the held fetches were released');
         const s = await liveAndCached();
         assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
@@ -462,38 +550,74 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
 
       await step('memory: a zoom drops tiles whose decode is in flight: no array kept, no tileerror', async () => {
-        await page.evaluate(() => {
-          const l = window.__mc_map._mcElevationLayer, decode = l._mcDecode;
-          window.__mcDecodes = [];
-          l._mcDecode = function (blob) {
-            const self = this;
-            return new Promise(res => window.__mcDecodes.push(() => res(decode.call(self, blob))));
-          };
-        });
-        await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
-        await page.evaluate(() => {
-          window.__mcDecodes.splice(0).forEach(r => r());
-          delete window.__mc_map._mcElevationLayer._mcDecode;
-        });
-        await page.waitForTimeout(1500);
+        await holdDecodes();
+        try {
+          await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
+        } catch (e) { await releaseDecodes().catch(() => {}); throw e; }
+        await releaseDecodes();
         const s = await liveAndCached();
         assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
         assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
       });
 
+      // #1356 N2 and N3, forced: the helpers called inside a zoom
+      // animation, in the window the old churn wait passed in. z12 loads
+      // (its tiles held), then an animated zoom back to z13 leaves z12:
+      // its tiles are aborted and their round ends as the animation starts,
+      // while Leaflet has already set the map's zoom to 13
+      // (Map._animateZoom). A microtask after `zoomanim` is in that window.
+      await step('helpers inside an animated zoom: not settled, and zoomTo to the same zoom waits for its zoomend (#1356 N2, N3)', async () => {
+        assert(await settledAt(13), 'not settled at z13 before the step');
+        rec.hold = (u) => bboxZoom(u) === 12;
+        let r;
+        try {
+          await zoomTo(12);
+          assert(await page.evaluate(() => window.__mc_map._mcElevationLayer.isLoading()), 'z12 is not loading when it is left');
+          r = await page.evaluate(() => new Promise((res) => {
+            const m = window.__mc_map, l = m._mcElevationLayer;
+            let ends = 0;
+            const onEnd = () => { ends++; };
+            const done = (x) => { m.off('zoomend', onEnd); res(x); };
+            m.on('zoomend', onEnd);
+            m.once('zoomanim', () => queueMicrotask(() => {
+              const mid = { animating: !!m._animatingZoom, zoom: m.getZoom(), loading: l.isLoading(), settled: window.__mcSettled(13), ends };
+              const other = window.__mcZoomTo(12).then(() => 'resolved', e => e.message);
+              window.__mcZoomTo(13).then(
+                () => { const at = { endsAtResolve: ends, animatingAtResolve: !!m._animatingZoom }; other.then(o => done(Object.assign({ mid, other: o }, at))); },
+                e => done({ mid, error: e.message }));
+            }));
+            m.setZoom(13, { animate: true });
+          }));
+        } finally { rec.hold = null; rec.release(); }
+        // The N3 window: inside the animation, the map says z13 and the
+        // round of the left z12 tiles is over.
+        assert(r.mid.animating && r.mid.zoom === 13 && !r.mid.loading && r.mid.ends === 0, 'not in the N3 window: ' + JSON.stringify(r.mid));
+        assert(!r.mid.settled, 'settled at z13 in the middle of the zoom to z13');
+        assert(!r.error, r.error);
+        assert(r.endsAtResolve === 1 && !r.animatingAtResolve, `zoomTo(13) resolved before that zoom's zoomend: ${JSON.stringify(r)}`);
+        assert(/asked for while a zoom animation to z13 runs/.test(r.other), 'zoomTo(12) during the zoom to z13: ' + r.other);
+        assert(await settledAt(13), 'not settled at z13 after the step');
+      });
+
       // #1141 N3, the review's setup: zoom churn 13>12>11>12>13 three
-      // times, 200 ms tiles, 120 ms between zooms. Tiles of a zoom left
-      // while loading are aborted; when the last pending tile leaves that
-      // way, Leaflet alone never ends the loading round (isLoading() stays
-      // true, no `load`). Each churn must end with the layer settled.
+      // times, with slow tiles. Tiles of a zoom left while loading are
+      // aborted; when the last pending tile leaves that way, Leaflet alone
+      // never ends the loading round (isLoading() stays true, no `load`).
+      // Each churn must end with the layer settled.
+      // Each zoom waits for its zoomend (zoomTo): a zoom fired on a timer
+      // inside the previous animation is dropped by Leaflet, and on a
+      // loaded runner that left the map at z11 or z12 (#1355). So that
+      // every zoom is still left while loading, whatever the runner's
+      // speed, the tiles of the zooms passed through (z12, z11) are held,
+      // not just slow; z13's answer 200 ms late.
       await step('zoom churn with slow tiles: every loading round ends (isLoading() false, a load for each loading); cache = live', async () => {
         rec.delayMs = 200;
         try {
           for (let run = 1; run <= 3; run++) {
             // Leaflet fires `loading` when a round starts and `load` when it
             // ends; a latched round is a `loading` with no `load`.
-            const idle = await page.waitForFunction(() => !window.__mc_map._mcElevationLayer.isLoading(), null, { timeout: 10000 }).then(() => true, () => false);
+            const idle = await settledAt(13, 10000);
             assert(idle, `churn ${run}: still loading before it starts: an earlier loading round never ended`);
             await page.evaluate(() => {
               const l = window.__mc_map._mcElevationLayer;
@@ -504,20 +628,30 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
                 l.on('load', () => { window.__mcRounds.load++; });
               }
             });
-            for (const z of [12, 11, 12, 13]) {
-              await page.evaluate((z) => window.__mc_map.setZoom(z, { animate: true }), z);
-              await page.waitForTimeout(120);
-            }
+            rec.hold = (u) => bboxZoom(u) !== 13;
+            try {
+              for (const z of [12, 11, 12]) {
+                await zoomTo(z);
+                const loading = await page.evaluate(() => window.__mc_map._mcElevationLayer.isLoading());
+                assert(loading, `churn ${run}: z${z} is not loading when it is left`);
+              }
+              await zoomTo(13);
+            } finally { rec.hold = null; rec.release(); }
+            // The settled condition of every step, plus a `load` for each
+            // `loading`: the cache is read only once z13's own round is over.
             const done = await page.waitForFunction(() => {
-              const l = window.__mc_map._mcElevationLayer, r = window.__mcRounds;
-              return window.__mc_map.getZoom() === 13 && !l.isLoading() && r.loading > 0 && r.load === r.loading;
+              const r = window.__mcRounds;
+              return window.__mcSettled(13) && r.loading > 0 && r.load === r.loading;
             }, null, { timeout: 10000 }).then(() => true, () => false);
             const st = await page.evaluate(() => {
               const l = window.__mc_map._mcElevationLayer, ts = Object.values(l._tiles);
-              return { loading: l.isLoading(), rounds: window.__mcRounds, live: ts.length, unloaded: ts.filter(t => !t.loaded).length };
+              return { zoom: window.__mc_map.getZoom(), animating: !!window.__mc_map._animatingZoom, loading: l.isLoading(), rounds: window.__mcRounds, live: ts.length, unloaded: ts.filter(t => !t.loaded).length };
             });
             assert(done, `churn ${run}: a loading round never ended: ${JSON.stringify(st)}`);
-            await page.waitForTimeout(600);
+            // Settled: every live tile has loaded, and a loaded tile is
+            // cached before Leaflet counts it, so cache = live now. Read
+            // mid-animation instead, this failed as "churn N: 6 cached for
+            // 51 live tiles" (#1356 N3).
             const s = await liveAndCached();
             assert(sameKeys(s), `churn ${run}: ${s.cached.length} cached for ${s.live.length} live tiles`);
             assert(s.errors === 0, `churn ${run}: ${s.errors} tileerror`);
@@ -540,6 +674,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       // map-tile-providers wrapper, keeps no array of a tile dropped while
       // its decode is in flight.
       await step('standalone layer (no shared retry): a zoom drops tiles whose decode is in flight: no array kept', async () => {
+        // The step zooms 13>12>13; an earlier step left elsewhere would make
+        // its z12 tiles load before the decodes are held (#1355).
+        const z0 = await page.evaluate(() => window.__mc_map.getZoom());
+        assert(z0 === 13, `starts at z${z0}, not z13`);
         await page.evaluate(() => {
           const app = window.__mc_map._mcElevationLayer, R = window.ElevationRaw;
           const l = R.layer(app._url, Object.assign({}, app.wmsParams, app.options), app._mcLut);
@@ -553,20 +691,11 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           return ts.length >= 40 && !l.isLoading() && ts.every(t => t.el._mcKey && l._mcCache.map.has(t.el._mcKey));
         }, null, { timeout: 20000 });
         assert(!(await page.evaluate(() => (window.__mcLayer._events.tileunload || []).length > 1)), 'a second tileunload handler: not standalone');
-        await page.evaluate(() => {
-          const l = window.__mcLayer, decode = l._mcDecode;
-          window.__mcDecodes = [];
-          l._mcDecode = function (blob) {
-            const self = this;
-            return new Promise(res => window.__mcDecodes.push(() => res(decode.call(self, blob))));
-          };
-        });
-        await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
-        await page.evaluate(() => {
-          window.__mcDecodes.splice(0).forEach(r => r());
-          delete window.__mcLayer._mcDecode;
-        });
-        await page.waitForTimeout(1500);
+        await holdDecodes();
+        try {
+          await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
+        } catch (e) { await releaseDecodes().catch(() => {}); throw e; }
+        await releaseDecodes();
         const s = await liveAndCached();
         assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
         assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);

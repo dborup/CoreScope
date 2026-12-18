@@ -7,7 +7,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/meshcore-analyzer/geofilter v0.0.0
 	github.com/meshcore-analyzer/sigvalidate v0.0.0
-	modernc.org/sqlite v1.34.5
+	modernc.org/sqlite v1.40.1
 )
 
 replace github.com/meshcore-analyzer/geofilter => ../../internal/geofilter
@@ -43,9 +43,9 @@ require (
 	golang.org/x/image v0.23.0 // indirect
 	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.42.0 // indirect
-	modernc.org/libc v1.55.3 // indirect
-	modernc.org/mathutil v1.6.0 // indirect
-	modernc.org/memory v1.8.0 // indirect
+	modernc.org/libc v1.66.10 // indirect
+	modernc.org/mathutil v1.7.1 // indirect
+	modernc.org/memory v1.11.0 // indirect
 )
 
 require github.com/meshcore-analyzer/prunequeue v0.0.0
@@ -108,17 +108,27 @@ require github.com/meshcore-analyzer/areacard v0.0.0
 
 replace github.com/meshcore-analyzer/areacard => ../../internal/areacard
 
+// internal/growthcard (#1038 M4): the network-growth share-card renderer,
+// served by growth_card.go. growth_card.go formats its preview text with
+// cardkit.FmtCount, so cardkit is a direct requirement too.
+require (
+	github.com/meshcore-analyzer/cardkit v0.0.0
+	github.com/meshcore-analyzer/growthcard v0.0.0
+)
+
+replace github.com/meshcore-analyzer/growthcard => ../../internal/growthcard
+
 require (
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.3.1 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
-	github.com/meshcore-analyzer/cardkit v0.0.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
+	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
 )
 
 replace github.com/meshcore-analyzer/cardkit => ../../internal/cardkit
@@ -151,3 +161,7 @@ replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
 require github.com/meshcore-analyzer/scopeguide v0.0.0
 
 replace github.com/meshcore-analyzer/scopeguide => ../../internal/scopeguide
+
+require github.com/meshcore-analyzer/dagi v0.0.0
+
+replace github.com/meshcore-analyzer/dagi => ../../internal/dagi

@@ -833,8 +833,31 @@ func newIndexDoc(root string, og *ogMeta) *indexDoc {
 	}
 	bustValue := fmt.Sprintf("%d", time.Now().Unix())
 	busted := strings.ReplaceAll(string(rawHTML), "__BUST__", bustValue)
+	if og.brandLogo {
+		busted = stampBrandLogo(busted)
+	}
 	log.Printf("[static] cache-bust value: %s", bustValue)
 	return &indexDoc{og: og, prepared: []byte(og.prepare(busted)), profile: busted}
+}
+
+// stampBrandLogo marks the <html> element with data-brand-logo: the
+// deployment has a logo of its own. Home reads it synchronously at its first
+// paint (public/customize-v2.js BrandLogo.expected) and keeps the hero's logo
+// box empty until the branding answer is in, instead of flashing the
+// CoreScope SVG; without it the SVG shows at once. Read at startup like the
+// Open Graph tags, so a theme.json edit takes effect on restart.
+func stampBrandLogo(doc string) string {
+	for i := 0; ; {
+		j := strings.Index(doc[i:], "<html")
+		if j < 0 {
+			return doc
+		}
+		at := i + j + len("<html")
+		if at < len(doc) && (doc[at] == ' ' || doc[at] == '>' || doc[at] == '\n' || doc[at] == '\t') {
+			return doc[:at] + " data-brand-logo" + doc[at:]
+		}
+		i = at
+	}
 }
 
 // serveSite writes the site document with the given status.

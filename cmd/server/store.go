@@ -460,6 +460,13 @@ type PacketStore struct {
 	// len(nodes).
 	lastKnownAdverts atomic.Pointer[map[string]LastKnownAdvert]
 
+	// myMeshCores is the My Mesh summary's per-node result cache (#1303 M1,
+	// my_mesh_summary_cache.go). txRewriteGen, guarded by mu, is part of its
+	// key: bumped by every write that rewrites a transmission in place
+	// without changing what the fingerprint folds (the content-hash merge).
+	myMeshCores  myMeshCoreCache
+	txRewriteGen uint64
+
 	// Cached relay stats batch result — recomputed at most once every 300s
 	// or when byPathHop changes (see invalidateRelayStatsCache).
 	relayStatsCacheMu     sync.Mutex
@@ -668,6 +675,8 @@ type PacketStore struct {
 	// up (#509, loadReheardTransmissions). Same goroutine contract as
 	// loadWindowTotalInDB.
 	loadStartObsID int64
+	// Immutable pre-load poll watermarks; published before FirstChunkReady.
+	pollStart atomic.Pointer[pollCursors]
 
 	// Async hash migration state: set after migrateContentHashesAsync completes.
 	hashMigrationComplete atomic.Bool
@@ -993,6 +1002,9 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 // When maxMemoryMB > 0, loads only the newest N transmissions that fit
 // within the memory budget, avoiding OOM on large databases.
 func (s *PacketStore) Load() error {
+	if err := s.capturePollCursors(); err != nil {
+		return err
+	}
 	// #89: the change-log watermark is read before any row is loaded, and
 	// before s.mu (a refresh takes routeMaskChangesMu, then s.mu).
 	s.initRouteMaskChangeCursor()
@@ -2563,8 +2575,11 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 	}
 }
 
+const defaultPacketQueryLimit = 50
+
 // QueryPackets returns filtered, paginated packets from memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
+	q.Offset = max(q.Offset, 0)
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full SQLite retention period.
 	s.mu.RLock()
@@ -2594,7 +2609,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	if q.Limit <= 0 {
-		q.Limit = 50
+		q.Limit = defaultPacketQueryLimit
 	}
 	if q.Order == "" {
 		q.Order = "DESC"
@@ -2624,7 +2639,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
 	}
 	pageSize := q.Limit
-	if start+pageSize > total {
+	if pageSize > total-start {
 		pageSize = total - start
 	}
 
@@ -2649,6 +2664,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
 func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
+	q.Offset = max(q.Offset, 0)
 	s.mu.RLock()
 	oldest := s.oldestLoaded
 	s.mu.RUnlock()
@@ -2672,7 +2688,7 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 
 	if q.Limit <= 0 {
-		q.Limit = 50
+		q.Limit = defaultPacketQueryLimit
 	}
 
 	// Cache key covers all filter dimensions. Empty key = no filters.
@@ -2758,13 +2774,16 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 // (#470). The SQL runs after it is released, as one batched read per page
 // (fetchResolvedPathsForObsIDs) rather than one per row.
 func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	s.mu.RLock()
-	res := groupedTxsToPage(txs, total, offset, limit)
-	ids := make([]int, len(res.Packets))
-	for i := range ids {
-		ids[i] = headerObservationID(txs[offset+i])
-	}
-	s.mu.RUnlock()
+	var res *PacketResult
+	var ids []int
+	s.withRLock(func() {
+		var start int
+		res, start = groupedTxsToPage(txs, total, offset, limit)
+		ids = make([]int, len(res.Packets))
+		for i := range ids {
+			ids[i] = headerObservationID(txs[start+i])
+		}
+	})
 	if len(ids) == 0 {
 		return res
 	}
@@ -2793,27 +2812,27 @@ func headerObservationID(tx *StoreTx) int {
 // pagePacketResult returns a window of a PacketResult without re-allocating the slice.
 func pagePacketResult(r *PacketResult, offset, limit int) *PacketResult {
 	total := r.Total
-	if offset >= total {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	offset, end := packetPageBounds(len(r.Packets), offset, limit)
 	return &PacketResult{Packets: r.Packets[offset:end], Total: total}
+}
+
+// packetPageBounds clamps untrusted pagination before slicing. Subtract before
+// adding so even MaxInt limits cannot overflow. Nonpositive limits use the
+// same default as the public packet store queries.
+func packetPageBounds(total, offset, limit int) (int, int) {
+	offset = min(max(offset, 0), total)
+	if limit <= 0 {
+		limit = defaultPacketQueryLimit
+	}
+	return offset, offset + min(limit, total-offset)
 }
 
 // groupedTxsToPage builds map representations only for the requested page of sorted StoreTx pointers.
 // This avoids allocating maps for all 30K+ transmissions when only 50 are needed.
+// It returns the clamped start so observation IDs use the very same page bounds.
 // Caller holds s.mu (it reads the transmissions' observations and header fields, #470).
-func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) *PacketResult {
-	if offset >= len(txs) {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
-	}
-	end := offset + limit
-	if end > len(txs) {
-		end = len(txs)
-	}
+func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, int) {
+	offset, end := packetPageBounds(len(txs), offset, limit)
 	page := txs[offset:end]
 
 	packets := make([]map[string]interface{}, len(page))
@@ -2847,7 +2866,7 @@ func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) *PacketResult {
 		packets[i] = m
 	}
 
-	return &PacketResult{Packets: packets, Total: total}
+	return &PacketResult{Packets: packets, Total: total}, offset
 }
 
 // storeTxDistinctIatas (#1189 R2) returns a sorted, deduped list of observer
@@ -3416,11 +3435,12 @@ func (s *PacketStore) GetTimestamps(since string) []string {
 
 // QueryMultiNodePackets filters packets matching any of the given pubkeys.
 func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int, order, since, until string) *PacketResult {
+	offset = max(offset, 0)
 	if len(pubkeys) == 0 {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: 0}
 	}
 	if limit <= 0 {
-		limit = 50
+		limit = defaultPacketQueryLimit
 	}
 
 	resolved := make([]string, len(pubkeys))
@@ -3463,7 +3483,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
 	}
 	pageSize := limit
-	if offset+pageSize > total {
+	if pageSize > total-offset {
 		pageSize = total - offset
 	}
 
@@ -3602,7 +3622,8 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			scanArgs2 = append(scanArgs2, &routeMask)
 		}
 		if err := rows.Scan(scanArgs2...); err != nil {
-			continue
+			log.Printf("[store] ingest scan error: %v", err)
+			return nil, sinceID
 		}
 
 		if txID != lastTxID {
@@ -3641,6 +3662,10 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		tempRows = append(tempRows, tr)
 	}
 
+	if err := rows.Err(); err != nil {
+		log.Printf("[store] ingest rows error: %v", err)
+		return nil, sinceID
+	}
 	if len(tempRows) == 0 {
 		return nil, sinceID
 	}
@@ -3660,8 +3685,11 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	defer s.mu.Unlock()
 
 	newMaxID := sinceID
-	broadcastTxs := make(map[int]*StoreTx) // track new transmissions for broadcast
-	hasNewNodes := false                   // track genuinely new node pubkeys
+	broadcastTxs := make(map[int]*StoreTx) // new or genuinely updated transmissions
+	createdTxs := make(map[*StoreTx]bool)
+	freshObsIDs := make(map[int]bool)
+	updatedOldPaths := make(map[*StoreTx]string)
+	hasNewNodes := false // track genuinely new node pubkeys
 	var broadcastOrder []int
 
 	// Hoist getCachedNodesAndPM() once before the observation loop to avoid
@@ -3698,6 +3726,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				ScopeName:   r.scopeName,
 			}
 			s.byHash[r.hash] = tx
+			createdTxs[tx] = true
 			s.mergeRouteMaskOrQueue(tx, r.routeMask)
 			s.packets = append(s.packets, tx) // oldest-first; new items go to tail
 			s.byTxID[r.txID] = tx
@@ -3728,6 +3757,19 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			if dup {
 				continue
 			}
+			// A chunk may already have loaded this transmission while the
+			// poller replays from the pre-load cursor. Only new observations
+			// make it eligible for another broadcast, never the replay alone.
+			if !createdTxs[tx] {
+				if _, ok := updatedOldPaths[tx]; !ok {
+					updatedOldPaths[tx] = tx.PathJSON
+				}
+				if _, ok := broadcastTxs[r.txID]; !ok {
+					broadcastTxs[r.txID] = tx
+					broadcastOrder = append(broadcastOrder, r.txID)
+				}
+			}
+			freshObsIDs[oid] = true
 
 			obs := &StoreObs{
 				ID:             oid,
@@ -3789,7 +3831,11 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 
 	// Incrementally update the path-hop index with new transmissions
 	for _, tx := range broadcastTxs {
-		addTxToPathHopIndex(s.byPathHop, tx)
+		if createdTxs[tx] {
+			addTxToPathHopIndex(s.byPathHop, tx)
+		} else if old := updatedOldPaths[tx]; old != tx.PathJSON {
+			s.reindexTxPath(tx, old)
+		}
 	}
 	if len(broadcastTxs) > 0 {
 		s.invalidateRelayStatsCache()
@@ -3811,6 +3857,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		// tx via setContext (#1197 perf fix).
 		resolveHop, setContext := s.hopResolverPerTx(pm)
 		for _, tx := range broadcastTxs {
+			if !createdTxs[tx] {
+				continue // existing records are replaced below, not appended
+			}
 			// Per-tx context (sender + observer + unambiguous-prefix anchors)
 			// so resolveWithContext tiers 1 and 2 light up. See #1197.
 			setContext(buildHopContextPubkeys(tx, pm))
@@ -3822,6 +3871,15 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				s.distPaths = append(s.distPaths, *txPath)
 			}
 		}
+	}
+	var changedExisting []*StoreTx
+	for tx, old := range updatedOldPaths {
+		if tx.PathJSON != old {
+			changedExisting = append(changedExisting, tx)
+		}
+	}
+	if len(changedExisting) > 0 {
+		s.updateDistanceIndexForTxs(changedExisting, pathNodeSnapshot{allNodes, cachedPM})
 	}
 
 	// Build broadcast maps (same shape as Node.js WS broadcast), one per observation.
@@ -3856,6 +3914,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			}
 		}
 		for _, obs := range tx.Observations {
+			if !freshObsIDs[obs.ID] {
+				continue
+			}
 			// Build the nested packet object (packets.js checks m.data.packet)
 			pkt := map[string]interface{}{
 				"id":                tx.ID,
@@ -3921,7 +3982,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	// data instead of wiping everything on every cycle (fixes #375).
 	if len(result) > 0 {
 		inv := cacheInvalidation{
-			hasNewTransmissions: len(broadcastTxs) > 0,
+			hasNewTransmissions: len(createdTxs) > 0,
 			hasNewNodes:         hasNewNodes,
 		}
 		for _, tx := range broadcastTxs {
@@ -3955,7 +4016,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 // IngestNewObservations loads new observations for transmissions already in the
 // store. This catches observations that arrive after IngestNewFromDB has already
 // advanced past the transmission's ID (fixes #174).
-func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]interface{} {
+// The returned cursor belongs to this exact read batch (not the loaded maximum).
+// Any query, Scan or iteration failure leaves it at sinceObsID and merges nothing.
+func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string]interface{}, int) {
 	if limit <= 0 {
 		limit = 500
 	}
@@ -4003,7 +4066,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 	rows, err := s.db.conn.Query(querySQL, sinceObsID, limit)
 	if err != nil {
 		log.Printf("[store] ingest observations query error: %v", err)
-		return nil
+		return nil, sinceObsID
 	}
 	defer rows.Close()
 	if s.ingestAfterQueryHook != nil {
@@ -4045,7 +4108,8 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 			scanArgs3 = append(scanArgs3, &routeMask)
 		}
 		if err := rows.Scan(scanArgs3...); err != nil {
-			continue
+			log.Printf("[store] ingest observations scan error: %v", err)
+			return nil, sinceObsID
 		}
 
 		obsRows = append(obsRows, obsRow{
@@ -4067,9 +4131,16 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 		})
 	}
 
-	if len(obsRows) == 0 {
-		return nil
+	if err := rows.Err(); err != nil {
+		log.Printf("[store] ingest observations rows error: %v", err)
+		return nil, sinceObsID
 	}
+	if len(obsRows) == 0 {
+		return nil, sinceObsID
+	}
+	// Advance over all successfully read rows, including already loaded or
+	// intentionally non-resident transmissions, not only rows newly merged.
+	newMaxObsID := obsRows[len(obsRows)-1].obsID
 	rows.Close()
 	metadata := s.snapshotPathNodes()
 	pm := metadata.pm
@@ -4284,7 +4355,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 	_ = pm
 	_ = graphRef
 
-	return broadcastMaps
+	return broadcastMaps, newMaxObsID
 }
 
 // reindexTxPath moves tx in the path-hop index after its best
@@ -10867,78 +10938,21 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 	}
 
 	_, pm := s.getCachedNodesAndPM()
-	nonRelaySet := map[string]struct{}{}
-	seenSet := map[string]struct{}{}
-	if s.db != nil && s.db.conn != nil {
-		if pks, err := s.db.GetNonRelayObserverPubkeys(); err == nil {
-			for _, pk := range pks {
-				nonRelaySet[strings.ToLower(pk)] = struct{}{}
-			}
-		}
-		if pks, err := s.db.GetCanRelaySeenObserverPubkeys(); err == nil {
-			for _, pk := range pks {
-				seenSet[strings.ToLower(pk)] = struct{}{}
-			}
-		}
-	}
+	canRelay := s.observerCanRelay()
 
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	packets := s.byNode[pubkey]
-	activityKey := strings.ToLower(pubkey)
-	todayStart := now.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
-	activity := newNodeActivity24h(now, s.nodeActivityCoverageStartLocked(now))
-
-	var packetsToday int
-	var lastHeard, lastAdvert string
-	heard := newHeardByAccumulator(pubkey, pm)
-	totalObservations := 0
-
-	for _, pkt := range packets {
-		activity.add(pkt)
-		totalObservations += pkt.ObservationCount
-		if pkt.FirstSeen > todayStart {
-			packetsToday++
-		}
-		updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
-		heard.add(pkt)
-	}
-	s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, make(map[int]struct{}))
 	// #848: an advert older than the window comes from SQLite. The snapshot is
 	// keyed by nodes.public_key, which the DB row carries.
 	knownKey := pubkey
 	if pk, _ := node["public_key"].(string); pk != "" {
 		knownKey = pk
 	}
-	advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, s.LastKnownAdverts()[knownKey].LastAdvert)
-
-	// Issue #1290: surface listener/repeater hint on node detail by
-	// looking up can_relay for each observer that heard this node.
-	// One-shot fetch of the non-relay set keeps this O(observers) on
-	// rare events; nil on error degrades to "neither badge" client-side.
-	// Issue #1290: keep this set lowercase to match the convention used
-	// by the resolver (cmd/server/store.go pm.nonRelay) and by
-	// GetNonRelayObserverPubkeys (which already returns LOWER(id)).
-	// Two case conventions on the same upstream string would be a
-	// latent regression waiting for any refactor that touches the
-	// observer-id normalization layer.
-	// PR #1624 MAJOR-2: tri-state badge needs to distinguish "confirmed
-	// repeater" (seen=1, can_relay=1) from "unknown" (seen=0). Build
-	// the set of observers we have NO repeat-field record for so the
-	// badge is nil/omitted for them — matches nodes.js:679 tri-state.
-	direct, relay := heard.lists(func(id string) *bool {
-		idLower := strings.ToLower(id)
-		if _, seen := seenSet[idLower]; !seen {
-			return nil // unknown: no repeat field ever
-		}
-		_, isListener := nonRelaySet[idLower]
-		canRelay := !isListener
-		return &canRelay
-	})
-
-	avgHops, _ := avgHopsOf(packets)
+	core := s.nodeHealthCoreLocked(pubkey, knownKey, now, pm, newHeardByAccumulator(pubkey, pm),
+		s.LastKnownAdverts(), make(map[int]struct{}), canRelay, nil)
 
 	// Recent packets (up to 20, newest first — read from tail of oldest-first slice)
 	recentLimit := 20
@@ -10958,17 +10972,99 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 
 	return map[string]interface{}{
 		"node":            node,
-		"directObservers": direct,
-		"relayObservers":  relay,
-		"stats": NodeHealthStats{
+		"directObservers": core.direct,
+		"relayObservers":  core.relay,
+		"stats":           core.stats,
+		"recentPackets":   recentPackets,
+		"activity24h":     core.activity,
+	}, nil
+}
+
+// nodeHealthCore is the per-node part of GetNodeHealth that the My Mesh
+// summary (#1303 M1) shares, so the two cannot drift apart.
+type nodeHealthCore struct {
+	stats    NodeHealthStats
+	activity NodeActivity24h
+	direct   []HeardDirectObserver
+	relay    []HeardRelayObserver
+}
+
+// nodeHealthCoreLocked walks pubkey's byNode slice once: the 24 h activity,
+// the stats and the Heard By lists. heard is reset here, so a bulk caller can
+// reuse one accumulator; relaySeen is request-local scratch (cleared by
+// updateIndexedRelayActivityLocked). visit, when set, sees every transmission
+// just before heard does. knownKey keys the #848 last-known-advert snapshot.
+// The caller holds s.mu (read).
+func (s *PacketStore) nodeHealthCoreLocked(pubkey, knownKey string, now time.Time, pm *prefixMap, heard *heardByAccumulator,
+	lastKnown map[string]LastKnownAdvert, relaySeen map[int]struct{}, canRelay func(id string) *bool, visit func(*StoreTx)) nodeHealthCore {
+	packets := s.byNode[pubkey]
+	activityKey := strings.ToLower(pubkey)
+	todayStart := now.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
+	activity := newNodeActivity24h(now, s.nodeActivityCoverageStartLocked(now))
+
+	var packetsToday int
+	var lastHeard, lastAdvert string
+	heard.reset(pubkey)
+	totalObservations := 0
+
+	for _, pkt := range packets {
+		activity.add(pkt)
+		totalObservations += pkt.ObservationCount
+		if pkt.FirstSeen > todayStart {
+			packetsToday++
+		}
+		updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
+		if visit != nil {
+			visit(pkt)
+		}
+		heard.add(pkt)
+	}
+	s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, relaySeen)
+	advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, lastKnown[knownKey].LastAdvert)
+	direct, relay := heard.lists(canRelay)
+	avgHops, _ := avgHopsOf(packets)
+	return nodeHealthCore{
+		stats: NodeHealthStats{
 			TotalTransmissions: len(packets), TotalObservations: totalObservations,
 			TotalPackets: len(packets), PacketsToday: packetsToday, AvgSnr: heard.avgSnr(),
 			AvgHops: &avgHops, LastHeard: timestampPointer(lastHeard), LastAdvert: timestampPointer(lastAdvert),
 			LastAdvertSource: advertSource,
 		},
-		"recentPackets": recentPackets,
-		"activity24h":   activity,
-	}, nil
+		activity: activity,
+		direct:   direct,
+		relay:    relay,
+	}
+}
+
+// observerCanRelay reads the two observer-wide relay sets once and returns
+// the tri-state Heard By badge lookup (#1290, PR #1624 MAJOR-2): nil for an
+// observer with no repeat-field record, otherwise whether it can relay.
+// Both sets are lowercase, matching pm.nonRelay and GetNonRelayObserverPubkeys
+// (which already returns LOWER(id)). A failed read degrades to "unknown".
+func (s *PacketStore) observerCanRelay() func(id string) *bool {
+	nonRelaySet := map[string]struct{}{}
+	seenSet := map[string]struct{}{}
+	if s.db != nil && s.db.conn != nil {
+		if pks, err := s.db.GetNonRelayObserverPubkeys(); err == nil {
+			for _, pk := range pks {
+				nonRelaySet[strings.ToLower(pk)] = struct{}{}
+			}
+		}
+		if pks, err := s.db.GetCanRelaySeenObserverPubkeys(); err == nil {
+			for _, pk := range pks {
+				seenSet[strings.ToLower(pk)] = struct{}{}
+			}
+		}
+	}
+	return func(id string) *bool {
+		idLower := strings.ToLower(id)
+		if _, seen := seenSet[idLower]; !seen {
+			return nil // unknown: no repeat field ever
+		}
+		_, isListener := nonRelaySet[idLower]
+		canRelay := !isListener
+		return &canRelay
+	}
 }
 
 // avgHopsOf is the health stats' avgHops: the rounded mean path length of

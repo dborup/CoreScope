@@ -1,5 +1,6 @@
 'use strict';
-/* Shared by the #1030 area-share E2E suites (M2 card, M4 postnummer): a
+/* Shared by the #1030 area-share E2E suites (M2 card, M4 postnummer) and
+ * the #1038 M4 growth card suite: a
  * real Go server of their own on a migrated copy of the E2E fixture with
  * share.areas.enabled set, and the crawler-side helpers. Nothing leaves the
  * machine. */
@@ -45,15 +46,16 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
-// startServer runs serverBin in dir with share.areas.enabled = shareOn.
-async function startServer(serverBin, dir, shareOn, portBase) {
+// startServer runs serverBin in dir with share.areas.enabled = shareOn;
+// share adds other share blocks (#1038 M4: { growth: { enabled: true } }).
+async function startServer(serverBin, dir, shareOn, portBase, share) {
   fs.mkdirSync(dir, { recursive: true });
   const db = path.join(dir, 'fixture.db');
   fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     mqtt: { brokers: [] },
-    share: { areas: { enabled: shareOn } },
+    share: Object.assign({ areas: { enabled: shareOn } }, share || {}),
   }));
   const port = await freePort(portBase);
   const base = 'http://127.0.0.1:' + port;

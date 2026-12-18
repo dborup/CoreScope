@@ -173,6 +173,13 @@ const NOT_FOUND = {
     assert.ok(v.html.indexOf('href="#/observers/' + encodeURIComponent(OBS_ID) + '"') !== -1, 'observer link missing');
   });
 
+  // #1038 M5: the time machine links an inactive-only node by its short key;
+  // the server resolves the prefix, and the card shows the full key it found.
+  await test('opened by a short key: the card shows the full key of the inactive row', async () => {
+    const v = view(PK.slice(0, 11), NOT_FOUND);
+    assert.ok(v.html.indexOf('>' + PK + '</div>') !== -1, 'full key missing from the card');
+  });
+
   await test('unknown key: no view, so the generic "Node not found" stays', async () => {
     assert.strictEqual(view(PK, { error: 'Not found' }), null);
     assert.strictEqual(view(PK, undefined), null);

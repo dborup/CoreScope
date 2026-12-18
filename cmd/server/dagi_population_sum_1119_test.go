@@ -25,8 +25,8 @@ func kommuneParents1119(t *testing.T, idx *dagiIndex) (landsdel, region map[stri
 		found := false
 		for i := 0; i < n && !found; i++ {
 			for j := 0; j < n && !found; j++ {
-				x := f.minX + (f.maxX-f.minX)*(float64(j)+0.5)/n
-				y := f.minY + (f.maxY-f.minY)*(float64(i)+0.5)/n
+				x := f.MinX + (f.MaxX-f.MinX)*(float64(j)+0.5)/n
+				y := f.MinY + (f.MaxY-f.MinY)*(float64(i)+0.5)/n
 				if kl.find(x, y) != int32(fi) {
 					continue
 				}
