@@ -1351,6 +1351,9 @@
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,
+    // refresh reads the account again (#1306 M4: once the node page's claim
+    // has linked a node, linkFor knows the new link without a reload).
+    refresh: refreshAccount,
     // signedIn: boot found a signed-in account (#1306: the node page's
     // "Sign in to manage it" or "Link it in your account").
     signedIn: function () { return !!state.account; },

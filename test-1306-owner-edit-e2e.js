@@ -43,6 +43,8 @@
  *        sends {clear:true} only, the height leaves the card;
  *     6. a theme-refresh re-render while editing keeps the typed values (and
  *        the sheet modal, scrolled where the owner left it);
+ *     6b. on a phone, a re-render before the native scroll event keeps the
+ *        new scroll position too, both down from the top and up to zero;
  *     7. no sideways scroll;
  *   desktop / phone light:
  *     8. #/nodes/{pk}?section=node-antenna&edit=1&field=gain opens Edit
@@ -78,7 +80,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
 const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -282,6 +284,11 @@ async function main() {
       await p.page.waitForSelector(SECTION + ':not([hidden])');
       // Attached, not visible: a deep link to Edit swaps the card out.
       await p.page.waitForSelector(CARD, { state: 'attached' });
+      // On a phone the ?section= deep link realigns the section once more
+      // after it shows (deep-link-scroll.js). A tap during that scroll hits
+      // whatever moved under the finger, the card instead of Edit (#1388 on
+      // CI and under 6x CPU throttling), so let the arrival scroll settle.
+      if (p.o.phone) await waitForArrivalScroll(p.page);
     }
 
     const state = (p) => p.page.evaluate((s) => {
@@ -460,6 +467,82 @@ async function main() {
             assert.strictEqual(await sheetTop(), scrolled, 'the sheet\'s scroll moved after the re-render');
           }
           else assert.ok(s.panel.shown && !s.cardShown, 'Edit closed on a theme-refresh');
+          assert.strictEqual(p.edits.length, 0);
+        } finally { await p.ctx.close(); }
+      });
+
+      if (combo.phone) await step(combo.label + ': a theme-refresh before the native scroll event keeps the new sheet scroll in both directions', async () => {
+        const p = await newPage(combo);
+        try {
+          await signIn(p, 'owner');
+          await openNode(p, R);
+          await p.tap(EDIT_BTN);
+          await p.page.waitForSelector(PANEL);
+          await p.page.fill(SECTION + ' [data-testid="ac-gain"]', '7.5');
+
+          // Start at a known top, with the old scroll event delivered.
+          // Waiting two frames is a bounded event-ordering barrier, not a
+          // wait for a particular scroll value to turn good.
+          await p.page.evaluate((sel) => {
+            const d = document.querySelector(sel);
+            d.scrollTop = 0;
+            window.__ownerSheetScrollSetup = false;
+            requestAnimationFrame(() => requestAnimationFrame(() => { window.__ownerSheetScrollSetup = true; }));
+          }, SHEET);
+          await p.page.waitForFunction(() => window.__ownerSheetScrollSetup === true, null, { timeout: 5000 });
+
+          const readRace = (waitForReplacement) => {
+            const r = window.__ownerSheetScrollRace;
+            const section = document.getElementById('node-antenna');
+            if (waitForReplacement && (!section || section === r.old)) return null;
+            const d = section && section.querySelector('[data-testid="station-edit-sheet"]');
+            const gain = d && d.querySelector('[data-testid="ac-gain"]');
+            return { scroll: d ? Math.round(d.scrollTop) : null, sameDialog: d === r.dialog,
+              oldConnected: r.old.isConnected, beforeEvents: r.beforeEvents,
+              modal: !!(d && d.isConnected && d.open && d.matches(':modal')),
+              gain: gain && gain.value, gainFocused: !!gain && document.activeElement === gain };
+          };
+          // The node's detail answers are already cached from openNode.
+          // Set the scroll and dispatch the real theme event in one task:
+          // its re-render can replace the section in microtasks before the
+          // pending native scroll event. Do not synthesize that event.
+          for (const toBottom of [true, false]) {
+            const assigned = await p.page.evaluate(({ sel, toBottom }) => {
+              const d = document.querySelector(sel), old = document.getElementById('node-antenna');
+              const r = { dialog: d, old, beforeEvents: 0 };
+              r.observe = () => { if (old.isConnected) r.beforeEvents++; };
+              d.addEventListener('scroll', r.observe);
+              const previous = Math.round(d.scrollTop);
+              d.scrollTop = toBottom ? d.scrollHeight : 0;
+              const target = Math.round(d.scrollTop);
+              window.__ownerSheetScrollRace = r;
+              window.dispatchEvent(new CustomEvent('theme-refresh'));
+              return { previous, target };
+            }, { sel: SHEET, toBottom });
+            if (toBottom) assert.ok(assigned.previous === 0 && assigned.target > 100, 'scroll down did not take effect: ' + JSON.stringify(assigned));
+            else assert.ok(assigned.previous > 100 && assigned.target === 0, 'scroll back to zero did not take effect: ' + JSON.stringify(assigned));
+
+            // Only wait for a new section; a wrong/missing sheet or a bad
+            // scroll result must fail the assertions, not be polled away.
+            const result = await p.page.waitForFunction(readRace, true, { timeout: 5000 });
+            const first = await result.jsonValue();
+            await result.dispose();
+            const check = (s) => {
+              assert.ok(s.sameDialog && !s.oldConnected && s.modal, 'not a real modal adoption: ' + JSON.stringify(s));
+              assert.strictEqual(s.beforeEvents, 0, 'native scroll event ran before the section was replaced');
+              assert.strictEqual(s.scroll, assigned.target, 'scroll lost before first event: ' + JSON.stringify(s));
+              assert.strictEqual(s.gain, '7.5', 'the typed gain was lost');
+              assert.ok(s.gainFocused, 'the gain lost its focus');
+            };
+            check(first);
+            await p.page.waitForTimeout(600); // the same late-focus/reveal check as above
+            check(await p.page.evaluate(readRace, false));
+            await p.page.evaluate(() => {
+              const r = window.__ownerSheetScrollRace;
+              r.dialog.removeEventListener('scroll', r.observe);
+              delete window.__ownerSheetScrollRace;
+            });
+          }
           assert.strictEqual(p.edits.length, 0);
         } finally { await p.ctx.close(); }
       });
