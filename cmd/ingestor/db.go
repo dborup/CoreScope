@@ -132,8 +132,10 @@ type Store struct {
 	// without any observation (#1038 F3): day key → struct{}, pruned to the
 	// run's window, so at most networkDailyMaxDays entries. Kept for the
 	// process only, so a restart looks at them once more.
-	networkDailyEmptyMu sync.Mutex
-	networkDailyEmpty   map[string]struct{}
+	networkDailyEmpty emptyDays
+	// observerDailyEmpty is the same for the daily observer summary
+	// (#1397 M5), at most observerDailyMaxDays entries.
+	observerDailyEmpty emptyDays
 
 	// neighborGraph holds the in-memory NeighborGraph snapshot used
 	// by the context-aware resolver (#1560). Rebuilt on startup and
