@@ -824,11 +824,15 @@ type ObservationResp struct {
 	ObserverIATA   interface{} `json:"observer_iata"`
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
-	PathJSON       interface{} `json:"path_json"`
-	ResolvedPath   interface{} `json:"resolved_path,omitempty"`
-	Direction      interface{} `json:"direction,omitempty"`
-	RawHex         interface{} `json:"raw_hex,omitempty"`
-	Timestamp      interface{} `json:"timestamp"`
+	// Score is the firmware's packet score, 0-1000 (#371), null when the
+	// observer's software sent none or sends a constant one (#1397,
+	// observation_score_filter.go).
+	Score        *int        `json:"score"`
+	PathJSON     interface{} `json:"path_json"`
+	ResolvedPath interface{} `json:"resolved_path,omitempty"`
+	Direction    interface{} `json:"direction,omitempty"`
+	RawHex       interface{} `json:"raw_hex,omitempty"`
+	Timestamp    interface{} `json:"timestamp"`
 }
 
 type GroupedPacketResp struct {
@@ -1869,6 +1873,9 @@ type ClientConfigResponse struct {
 	// recruiting card (#1034 M3) decides from it whether to show, again
 	// without the 29 KB /api/config/dagi.
 	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
+	// LinkMargin (#1397, always present) is the SF the link margin assumes
+	// and its SNR threshold; the browser's margin is SNR minus it.
+	LinkMargin LinkMarginClientConfig `json:"linkMargin"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

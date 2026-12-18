@@ -1255,6 +1255,17 @@
     return hopCacheGet(h);
   }
 
+  // #1397 M1: the shown observation's firmware score and its link margin
+  // (SNR minus the configured SF's threshold, public/link-margin.js). Both are
+  // numbers formatted by LinkMargin, never node-controlled text.
+  function scoreMarginDetailHtml(score, snr) {
+    const LM = window.LinkMargin;
+    const margin = LM.marginForSnr(snr);
+    const sfNote = margin != null ? ` <span class="text-muted">vs SF${LM.sf()}</span>` : '';
+    return `<dt title="Firmware packet score (0-1000) and ${escapeHtml(LM.explain().replace(/^Margin: /, 'link margin: '))}">Score / margin</dt>` +
+      `<dd data-testid="detail-score-margin">${LM.formatScore(score)} / ${LM.formatMargin(margin)}${sfNote}</dd>`;
+  }
+
   // An observation owns its canonical path, including when the field is
   // absent. Object-spread alone would inherit the parent packet's certainty.
   function observationPacket(p, o) {
@@ -4330,6 +4341,7 @@
         <dt>Observer</dt><dd>${escapeHtml(obsNameOnly(effectivePkt.observer_id))}${obsIataBadge(effectivePkt)}</dd>
         ${locationHtml ? `<dt>Location</dt><dd>${locationHtml}</dd>` : ''}
         <dt>SNR / RSSI</dt><dd>${snr != null ? snr + ' dB' : '—'} / ${rssi != null ? rssi + ' dBm' : '—'}</dd>
+        ${scoreMarginDetailHtml(effectivePkt.score, snr)}
         <dt>Route Type</dt><dd>${routeTypeName(pkt.route_type)}</dd>
         ${scopeDetailHtml(pkt)}
         ${hashSizeDetailHtml(hashSize)}
@@ -4359,21 +4371,25 @@
         <div style="font-weight:600;margin-bottom:6px">Observations (${observations.length})</div>
         <table class="detail-obs-table" style="width:100%;border-collapse:collapse;font-size:0.9em">
           <thead><tr style="border-bottom:1px solid var(--border)">
-            <th style="padding:4px 6px;text-align:left">Observer</th>
-            <th style="padding:4px 6px;text-align:left">Hops</th>
-            <th style="padding:4px 6px;text-align:left">SNR</th>
-            <th style="padding:4px 6px;text-align:left">RSSI</th>
-            <th style="padding:4px 6px;text-align:left">Time</th>
+            <th>Observer</th>
+            <th>Hops</th>
+            <th>SNR</th>
+            <th>RSSI</th>
+            <th title="Firmware packet score, 0-1000">Score</th>
+            <th title="${escapeHtml(window.LinkMargin.explain())}">Margin</th>
+            <th>Time</th>
           </tr></thead>
           <tbody>${observations.map(o => {
             const oPath = getParsedPath(o);
             const isCurrent = currentObs && String(o.id) === String(currentObs.id);
             return `<tr class="detail-obs-row${isCurrent ? ' observation-current' : ''}" data-obs-id="${o.id}" style="cursor:pointer;${isCurrent ? 'background:var(--accent-bg, rgba(0,122,255,0.1))' : ''}" title="Click to view this observation">
-              <td style="padding:4px 6px">${escapeHtml(obsNameOnly(o.observer_id))}${obsIataBadge(o)}</td>
-              <td style="padding:4px 6px">${oPath.length}</td>
-              <td style="padding:4px 6px">${o.snr != null ? o.snr + ' dB' : '—'}</td>
-              <td style="padding:4px 6px">${o.rssi != null ? o.rssi + ' dBm' : '—'}</td>
-              <td style="padding:4px 6px">${renderTimestampCell(o.timestamp)}</td>
+              <td>${escapeHtml(obsNameOnly(o.observer_id))}${obsIataBadge(o)}</td>
+              <td>${oPath.length}</td>
+              <td>${o.snr != null ? o.snr + ' dB' : '—'}</td>
+              <td>${o.rssi != null ? o.rssi + ' dBm' : '—'}</td>
+              <td data-col="score">${window.LinkMargin.formatScore(o.score)}</td>
+              <td data-col="margin">${window.LinkMargin.formatMargin(window.LinkMargin.marginForSnr(o.snr))}</td>
+              <td>${renderTimestampCell(o.timestamp)}</td>
             </tr>`;
           }).join('')}</tbody>
         </table>
