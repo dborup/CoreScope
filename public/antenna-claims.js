@@ -1211,9 +1211,10 @@
 
   // ── Owner section on the node page ─────────────────────────────────────
   // mountOwnerSection fills `section` (hidden until the feature is known to
-  // be on) for node n and returns the view ({ pubkey, destroy }). The node
-  // page rebuilds all its sections on some events (theme-refresh); passing
-  // the previous view of the same node moves its content — typed values,
+  // be on) for node n and returns the view ({ pubkey, captureEditScroll,
+  // destroy, adopt }). The node page rebuilds all its sections on some
+  // events (theme-refresh); passing the previous view of the same node
+  // moves its content — typed values,
   // the code and the running poller — into the new section instead of
   // starting over. A view of another node is destroyed.
   function mountOwnerSection(section, n, prev) {
@@ -1224,6 +1225,13 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
+      // Capture before the page detaches the old section, not just on a
+      // scroll event: a cached theme-refresh can render before the next
+      // frame delivers that event. A detached dialog loses its scrollTop.
+      captureEditScroll: function () {
+        var ed = view.edit;
+        if (view.alive && ed && ed.sheet && ed.sheet.isConnected && ed.sheet.open) ed.sheetTop = ed.sheet.scrollTop;
+      },
       destroy: function () {
         view.alive = false;
         if (view.poller) view.poller.cancel();
@@ -1262,7 +1270,7 @@
           // reset the sheet's scroll: put Edit's sheet back where the owner
           // scrolled it (Save, the photo block), not at its top.
           var ed = view.edit;
-          if (ed && ed.sheet && ed.sheet.open && ed.sheetTop) ed.sheet.scrollTop = ed.sheetTop;
+          if (ed && ed.sheet && ed.sheet.open) ed.sheet.scrollTop = ed.sheetTop;
         }
         return true;
       }
