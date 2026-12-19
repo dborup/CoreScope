@@ -96,6 +96,7 @@ type Store struct {
 
 	sampleIntervalSec int
 	backfillWg        sync.WaitGroup
+	vacuumMu          sync.Mutex // coalesce overlapping maintenance passes, never blocks ingest
 
 	// antennaClaims proves owner antenna-height claims at advert ingest
 	// (#789 M2a); nil: no claims are matched. Set before ingest starts.
@@ -1939,10 +1940,7 @@ func (s *Store) CheckAutoVacuum(cfg *Config) {
 // RunIncrementalVacuum returns free pages to the OS (#919).
 // Safe to call on auto_vacuum=NONE databases (noop).
 func (s *Store) RunIncrementalVacuum(pages int) {
-	// Tagged for /api/perf writer-lock visibility (#1340).
-	if _, err := s.instrumentedExec("vacuum", fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages)); err != nil {
-		log.Printf("[vacuum] incremental_vacuum error: %v", err)
-	}
+	s.RunIncrementalVacuumContext(context.Background(), pages)
 }
 
 // Checkpoint runs a WAL checkpoint (TRUNCATE mode).
@@ -3247,29 +3245,34 @@ func (s *Store) WriterExec(component, query string, args ...interface{}) (sql.Re
 // WriterTx wraps Begin → fn → Commit under component tagging.
 // hold_ms covers the whole tx so a slow body counts against its owner.
 func (s *Store) WriterTx(component string, fn func(*sql.Tx) error) error {
+	_, err := s.timedWriterTx(context.Background(), component, fn)
+	return err
+}
+
+// timedWriterTx preserves WriterTx attribution while exposing the actual
+// writerMu hold (including BEGIN/COMMIT, excluding queue wait) to maintenance.
+func (s *Store) timedWriterTx(ctx context.Context, component string, fn func(*sql.Tx) error) (hold time.Duration, err error) {
 	waitStart := time.Now()
 	writerMu.Lock()
 	wait := time.Since(waitStart)
 	holdStart := time.Now()
-	tx, err := s.db.Begin()
+	phase := "BEGIN"
+	defer func() {
+		hold = time.Since(holdStart)
+		writerMu.Unlock()
+		recordWriterTiming(component, wait, hold, phase)
+	}()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		hold := time.Since(holdStart)
-		writerMu.Unlock()
-		recordWriterTiming(component, wait, hold, "BEGIN")
-		return err
+		return 0, err
 	}
+	defer tx.Rollback()
+	phase = "tx-body"
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		hold := time.Since(holdStart)
-		writerMu.Unlock()
-		recordWriterTiming(component, wait, hold, "tx-body")
-		return err
+		return 0, err
 	}
-	err = tx.Commit()
-	hold := time.Since(holdStart)
-	writerMu.Unlock()
-	recordWriterTiming(component, wait, hold, "COMMIT")
-	return err
+	phase = "COMMIT"
+	return 0, tx.Commit()
 }
 
 // Wrap helpers below tag existing call sites with the canonical
