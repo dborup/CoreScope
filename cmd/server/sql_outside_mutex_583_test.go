@@ -137,8 +137,8 @@ func TestRegionObsErrorIsNotCached_583(t *testing.T) {
 	seedTestData(t, db)
 	store := NewPacketStore(db, nil)
 	mustExec583(t, db, `ALTER TABLE observers RENAME TO observers_away`)
-	if got := store.resolveRegionObservers("SJC"); got != nil {
-		t.Fatalf("lookup with a failing query = %v, want nil", got)
+	if got, err := store.resolveRegionObserversResult("SJC"); got == nil || len(got) != 0 || err == nil {
+		t.Fatalf("lookup with a failing query = %v, %v; want explicit empty with error", got, err)
 	}
 	mustExec583(t, db, `ALTER TABLE observers_away RENAME TO observers`)
 	if got := regionIDs583(store.resolveRegionObservers("SJC")); got != "obs1" {
@@ -151,13 +151,13 @@ func TestRegionObsSuccessIsCached_583(t *testing.T) {
 	db := setupTestDB(t)
 	seedTestData(t, db)
 	store := NewPacketStore(db, nil)
-	if got := store.resolveRegionObservers("ZZZ"); got != nil {
-		t.Fatalf("ZZZ = %v, want nil", got)
+	if got := store.resolveRegionObservers("ZZZ"); got == nil || len(got) != 0 {
+		t.Fatalf("ZZZ = %v, want explicit empty", got)
 	}
 	store.resolveRegionObservers("SJC")
 	mustExec583(t, db, `INSERT INTO observers (id, name, iata) VALUES ('obsZ', 'Z', 'ZZZ'), ('obsS', 'S', 'SJC')`)
-	if got := store.resolveRegionObservers("ZZZ"); got != nil {
-		t.Fatalf("cached empty ZZZ = %v, want nil until the TTL runs out", got)
+	if got := store.resolveRegionObservers("ZZZ"); got == nil || len(got) != 0 {
+		t.Fatalf("cached empty ZZZ = %v, want explicit empty until the TTL runs out", got)
 	}
 	if got := regionIDs583(store.resolveRegionObservers("SJC")); got != "obs1" {
 		t.Fatalf("cached SJC = %q, want obs1 until the TTL runs out", got)
