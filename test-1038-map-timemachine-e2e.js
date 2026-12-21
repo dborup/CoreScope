@@ -32,6 +32,8 @@
  *     step; on a phone it is closed behind a Legend button in the header
  *     and, opened, still covers no map control.
  * Deep links: time=YYYY-MM, YYYY-MM-DD, speed=week, foreign=1, play=1.
+ * While playing, navigating to another map deep link during a pan disposes
+ * the old canvas paths and pending redraws before the renderer is removed.
  * One case runs against the real endpoint (the CI fixture) for its
  * columnar shape; the fixture's nodes are in California, so all of them
  * are foreign (outside every Danish kommune) and show only with Foreign on.
@@ -397,6 +399,73 @@ async function deepLinks(browser) {
   await ctx.close();
 }
 
+// #1414: a playback tick has queued a real Leaflet canvas redraw. Ending
+// an animated pan at map removal can cause another, synchronous redraw.
+// The old canvas must already be detached when the map stops that pan.
+async function playbackNavigation(browser) {
+  console.log('\n--- playing while navigating between map links ---');
+  const { ctx, page, errors } = await newPage(browser, 1280, 800, false, 'dark', false);
+  try {
+    const history = Object.assign({ today: HISTORY.today, generatedAt: HISTORY.generatedAt }, columns(
+      Array.from({ length: 25 }, (_, i) => ({
+        k: i.toString(16).padStart(8, '0'), n: 'TM May ' + i, r: 'repeater',
+        la: 56.15 + (i % 6) * 0.02, lo: 10.9 + Math.floor(i / 6) * 0.04,
+        f: day('2026-05-01') + i, l: HISTORY.today,
+      }))));
+    await page.route('**/api/nodes/timeline', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(history) }));
+    const link = (zoom) => `#/map?lat=56.2&lon=11.0&zoom=${zoom}&time=2026-05-05&play=1`;
+    await page.goto(BASE + '/' + link(7), { waitUntil: 'domcontentloaded' });
+    const ready = (zoom) => page.waitForFunction((z) => {
+      const m = window.__mc_map;
+      if (!m || m === window.__tmOldMap || m.getZoom() !== z) return false;
+      let n = 0;
+      m.eachLayer((l) => { if (l.tmIdx != null) n++; });
+      return n > 0 && document.querySelector('[data-testid="tm-play"]')?.getAttribute('aria-pressed') === 'true';
+    }, zoom, { timeout: 15000 });
+    await ready(7);
+    await page.evaluate(() => {
+      // Observe the actual Leaflet calls without replacing their behaviour.
+      window.__tmDisposals = [];
+      const proto = L.Canvas.prototype;
+      const destroy = proto._destroyContainer;
+      proto._destroyContainer = function (...args) {
+        if (this.options.pane === 'tmPane') window.__tmDisposals.push(Object.keys(this._layers).length);
+        return destroy.apply(this, args);
+      };
+    });
+    for (const zoom of [6, 7, 6]) {
+      const pending = await page.evaluate((target) => new Promise((resolve, reject) => {
+        const date = () => document.querySelector('[data-testid="tm-date"]').textContent;
+        const start = performance.now(), oldDate = date();
+        function tick() {
+          if (date() !== oldDate) {
+            const m = window.__tmOldMap = window.__mc_map;
+            let renderer;
+            m.eachLayer((l) => { if (l instanceof L.Canvas && l.options.pane === 'tmPane') renderer = l; });
+            // Schedule a genuine animated pan, still in progress when the
+            // hash changes. This is not a mocked renderer or injected error.
+            m.panBy([24, 0], { animate: true, duration: 1 });
+            const state = { redraw: !!renderer?._redrawRequest, pan: !!m._panAnim?._inProgress };
+            location.hash = target;
+            resolve(state);
+          } else if (performance.now() - start > 5000) reject(new Error('play did not advance'));
+          else requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      }), link(zoom));
+      assert(pending.redraw && pending.pan, `navigation to zoom ${zoom}: pending playback redraw and animated pan`);
+      await ready(zoom);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert(await tmMarkers(page) > 0 && /play=1/.test(await hash(page)), `navigation to zoom ${zoom}: new map and playing share link`);
+    }
+    const disposals = await page.evaluate(() => window.__tmDisposals);
+    assert(disposals.length === 3 && disposals.every((n) => n === 0), `all three retired canvases removed after their paths (${disposals})`);
+    assert(errors.length === 0, `navigation emitted no page errors (${errors.join(' | ')})`);
+  } finally {
+    await ctx.close();
+  }
+}
+
 // With clustering off the map draws an offset line and a true-position dot
 // for each displaced marker (deconflictLabels): today's layout, which must
 // not show through the historical view.
@@ -577,6 +646,7 @@ async function realEndpoint(browser) {
       await walk(browser, 375, 560, true, theme);
     }
     await deepLinks(browser);
+    await playbackNavigation(browser);
     await offsetIndicators(browser);
     await otherTools(browser);
     await realEndpoint(browser);
