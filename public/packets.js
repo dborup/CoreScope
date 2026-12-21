@@ -4070,6 +4070,10 @@
   }
 
   async function renderDetail(panel, data, chosenObsId) {
+    // The latest render of a panel wins: one that waited longer than a later
+    // pick must not overwrite it (checked before the HTML is written).
+    const renderToken = {};
+    detailRenders.set(panel, renderToken);
     const pkt = data.packet;
     const observations = data.observations || [];
 
@@ -4171,8 +4175,6 @@
     // The neighbour graph is evidence, not a prerequisite, and is NOT awaited:
     // until the first one lands the pane renders without it, and the inferred
     // hop rows are redrawn in place when it does (end of this function).
-    const renderToken = {};
-    detailRenders.set(panel, renderToken);
     let pathEntries = null, aggregateEntries = null, inferFor = null, graphLanding = null;
     if (pathHops.length) {
       try {
@@ -4328,6 +4330,7 @@
       ? `<div class="detail-srcdst">${escapeHtml(srcLabel || '?')} <span class="arrow">→</span> ${escapeHtml(dstLabel || (decoded.channel ? (String(decoded.channel).startsWith('#') ? decoded.channel : '#' + decoded.channel) : '?'))}</div>`
       : '';
 
+    if (detailRenders.get(panel) !== renderToken) return;
     panel.innerHTML = `
       ${anomalyBanner}
       <div class="detail-title">
