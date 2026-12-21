@@ -9164,6 +9164,8 @@ p.scope-check-note { margin: 6px 0 0; }
 .prop-an-noise-input { width: 20px; height: 20px; }
 .prop-an-totals-note { margin: 4px 0 8px; }
 .prop-an-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+/* The links of the previous selection, until the new answer draws. */
+.prop-an[aria-busy="true"] .prop-an-rows, .prop-an[aria-busy="true"] .prop-an-map, .prop-an-rows[aria-busy="true"] { opacity: 0.6; }
 .prop-an-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
 .prop-an-row.selected { border-color: var(--prop-edge-selected); background: var(--selected-bg); }
 .prop-an-row-names { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }

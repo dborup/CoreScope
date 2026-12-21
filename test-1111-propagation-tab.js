@@ -470,6 +470,132 @@ test('late window rejection cannot replace a newer sort selection', async () => 
   eq(h.params(), { tab: 'propagation' });
 });
 
+// #1412 review: links that are not loaded are never shown as an empty list.
+const EMPTY = { topEdges: [], suspectEdges: [], persistentEdges: [] };
+function noFalseEmpty(h) {
+  eq(h.find('prop-an-no-links').length, 0, 'an empty-list sentence without an answer');
+  assert.ok(!h.text('prop-an-list-btn').some((t) => /\(0\)/.test(t)), 'a (0) count without an answer: ' + h.text('prop-an-list-btn'));
+}
+
+test('a pending sort or repeater change keeps the shown links, their counts and the map, marked busy', async () => {
+  const win = '/analytics/propagation?hours=168';
+  let finish;
+  const pending = () => new Promise((resolve) => { finish = resolve; });
+  const h = harness({ answers: { [win + '&sort=km']: pending, [win + '&sort=km&nodes=' + A]: pending, [win + '&sort=km&nodes=' + F]: pending } });
+  let saved = A;
+  h.deps.myNodes = { list: () => [{ pubkey: saved }] };
+  h.deps.fetchAllNodes = async () => ({ nodes: [A, F].map((k) => ({ public_key: k, name: 'N', role: 'repeater' })) });
+  await h.run();
+  const wrap = h.find('prop-an')[0], map = h.maps[0], cleared = map.cleared;
+  const rows = () => h.find('prop-an-row').map((r) => r.getAttribute('data-edge'));
+  const kept = () => {
+    eq(wrap.getAttribute('aria-busy'), 'true');
+    eq(rows(), [A + '-' + B, A + '-' + C]);
+    eq(h.text('prop-an-list-btn'), ['Openings (2)', 'Suspect (1)', 'Persistent (1)']);
+    eq(map.edges.length, 3);
+    noFalseEmpty(h);
+  };
+  const sort = h.find('prop-an-sort')[0];
+  sort.value = 'km'; sort.fire('change'); await flush();
+  kept();
+  eq(map.cleared, cleared, 'the map was redrawn before the answer');
+  // A second change while the first is pending.
+  h.find('prop-an-mine')[0].click(); await flush();
+  kept();
+  // The list and noise controls work on the shown links.
+  const pick = (key) => h.find('prop-an-list-btn').find((b) => b.getAttribute('data-list') === key).click();
+  pick('persistent');
+  eq(rows(), [D + '-' + E]);
+  pick('top');
+  kept();
+  const noise = h.find('prop-an-noise-input')[0];
+  noise.checked = true; noise.fire('change');
+  eq(rows(), [A + '-' + B]);
+  noFalseEmpty(h);
+  noise.checked = false; noise.fire('change');
+  kept();
+  // The answer draws; a real empty one says so.
+  finish(resp({ topEdges: [edge(A, C)], suspectEdges: [], persistentEdges: [] })); await flush();
+  eq(wrap.getAttribute('aria-busy'), null);
+  eq(rows(), [A + '-' + C]);
+  eq(map.edges.length, 1);
+  saved = F;
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(rows(), [A + '-' + C]);
+  finish(resp(EMPTY)); await flush();
+  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+  eq(h.text('prop-an-list-btn'), ['Openings (0)', 'Suspect (0)', 'Persistent (0)']);
+  eq(map.edges.length, 0);
+  // From an empty list the next answer is announced as loading, not as empty.
+  h.find('prop-an-chip')[0].click(); await flush();
+  eq(h.text('prop-an-links-pending'), ['Loading links…']);
+  noFalseEmpty(h);
+  finish(resp()); await flush();
+  eq(rows().length, 2);
+  eq(h.find('prop-an-links-pending').length, 0);
+});
+
+test('list and noise clicks during a pending window change work on the shown links', async () => {
+  let finish;
+  const h = harness({ answers: { '/analytics/propagation?hours=24': () => new Promise((resolve) => { finish = resolve; }) } });
+  await h.run();
+  h.find('prop-an-win-btn').find((b) => b.getAttribute('data-win') === '24h').click(); await flush();
+  h.find('prop-an-list-btn').find((b) => b.getAttribute('data-list') === 'suspect').click();
+  eq(h.find('prop-an-row').map((r) => r.getAttribute('data-edge')), [A + '-' + C]);
+  noFalseEmpty(h);
+  finish(resp(EMPTY)); await flush();
+  eq(h.text('prop-an-no-links'), ['No suspect links in this window.']);
+});
+
+test('an opening that fails after a sort or repeater change shows no empty list and no zero counts', async () => {
+  const win = '/analytics/propagation?hours=168';
+  const opening = resp().openings[0], range = P.rangePath(opening);
+  let finish;
+  const pending = () => new Promise((resolve) => { finish = resolve; });
+  const answers = { [range + '&nodes=' + A]: new Error('HTTP 500') };
+  const h = harness({ answers });
+  h.deps.myNodes = { list: () => [{ pubkey: A }] };
+  h.deps.fetchAllNodes = async () => ({ nodes: [{ public_key: A, name: 'N', role: 'repeater' }] });
+  await h.run();
+  h.find('prop-an-card').find((c) => c.getAttribute('data-open') === P.openingKey(opening)).click(); await flush();
+  eq(h.find('prop-an-row').length, 1);
+  h.find('prop-an-mine')[0].click(); await flush();
+  const failed = () => {
+    assert.ok(/^Could not load that opening\.Show/.test(h.text('prop-an-selected')[0]), h.text('prop-an-selected')[0]);
+    eq(h.find('prop-an-rows')[0].getAttribute('aria-busy'), null);
+    eq(h.find('prop-an-row').length, 0);
+    eq(h.text('prop-an-links-pending'), ['The links are not loaded.']);
+    eq(h.text('prop-an-list-btn'), ['Openings', 'Suspect', 'Persistent']);
+    eq(h.maps[0].edges.length, 0);
+    noFalseEmpty(h);
+  };
+  failed();
+  h.find('prop-an-list-btn')[1].click();
+  failed();
+  h.find('prop-an-list-btn')[0].click();
+  // Leaving the failed opening loads the window: said as loading.
+  answers[win + '&nodes=' + A] = pending;
+  h.find('prop-an-clear')[0].click(); await flush();
+  eq(h.text('prop-an-links-pending'), ['Loading links…']);
+  eq(h.find('prop-an-selected')[0].hidden, true);
+  noFalseEmpty(h);
+  finish(resp(EMPTY)); await flush();
+  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+  eq(h.text('prop-an-list-btn'), ['Openings (0)', 'Suspect (0)', 'Persistent (0)']);
+});
+
+test('a link picked while a new answer loads is dropped when the answer lacks it', async () => {
+  let finish;
+  const h = harness({ answers: { '/analytics/propagation?hours=168&sort=km': () => new Promise((resolve) => { finish = resolve; }) } });
+  await h.run();
+  const sort = h.find('prop-an-sort')[0];
+  sort.value = 'km'; sort.fire('change'); await flush();
+  h.find('prop-an-show')[0].click();
+  eq(h.params().pedge, A + '-' + B);
+  finish(resp({ topEdges: [edge(A, C)], suspectEdges: [], persistentEdges: [] })); await flush();
+  eq(h.params(), { sort: 'km', tab: 'propagation' });
+});
+
 test('render: clicking an opening makes exactly one from/to request and shows its own lists', async () => {
   const h = harness();
   await h.run();

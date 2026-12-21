@@ -38,6 +38,9 @@
  *      runs the status reads "Loading history… (N of 30 days)" (A's own
  *      answer with history.loading set, as the walk of this small DB ends
  *      in milliseconds). B offers at most 14 days.
+ *   8. not loaded is not empty (#1412), 1280x800 and 375x560 touch: while a
+ *      sort is pending the links, counts and map stay, dimmed; an opening
+ *      that fails shows no empty-list sentence and no (0) counts.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -371,6 +374,68 @@ async function main() {
           } finally { await ctx.close(); }
         });
       }
+    }
+
+    // #1412 review: links that are not loaded are not shown as an empty list.
+    // The answers are the server's own, held back or replaced by a 500.
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
+      await step(viewport.width + 'x' + viewport.height + ': a pending sort keeps the links, a failed opening shows no empty list', async () => {
+        const touch = viewport.width === 375;
+        const ctx = await newCtx({ viewport, touch });
+        try {
+          const { page, errors } = await newPage(ctx);
+          page.setDefaultTimeout(10000);
+          const held = [];
+          let failOpening = false;
+          await page.route((u) => u.pathname === '/api/analytics/propagation', async (route) => {
+            const q = new URL(route.request().url()).searchParams;
+            if (failOpening && q.get('from')) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"stub"}' });
+            if (q.get('sort') === 'km' && !q.get('from')) await new Promise((resolve) => held.push(resolve));
+            return route.continue();
+          });
+          const lists = () => page.evaluate(() => ({
+            busy: !!document.querySelector('.prop-an[aria-busy]'),
+            opacity: getComputedStyle(document.querySelector('.prop-an-rows')).opacity,
+            empty: [...document.querySelectorAll('.prop-an-rows .prop-an-empty')].map((e) => e.textContent),
+            buttons: [...document.querySelectorAll('.prop-an-list-btn')].map((b) => b.textContent),
+            lines: document.querySelectorAll('.prop-an-map path.prop-an-edge').length,
+            selected: document.querySelector('.prop-an-selected').textContent,
+          }));
+          await page.goto(A.base + '/#/analytics?tab=propagation&pmap=1', { waitUntil: 'domcontentloaded' });
+          await shown(page);
+          await page.waitForSelector('.prop-an-map path.prop-an-edge');
+          const before = await lists(), keys = await rowKeys(page);
+          assert(keys.length && before.lines, JSON.stringify(before));
+          const sort = page.locator('.prop-an-sort');
+          await sort.selectOption('km');
+          await page.waitForSelector('.prop-an[aria-busy]');
+          assert.deepEqual(await lists(), Object.assign({}, before, { busy: true, opacity: '0.6' }));
+          assert.deepEqual(await rowKeys(page), keys);
+          await shot(page, '1412-pending-' + viewport.width);
+          for (let n = 0; !held.length && n < 100; n++) await page.waitForTimeout(50);
+          held.shift()();
+          await shown(page);
+          assert.notDeepEqual(await rowKeys(page), keys, 'the answer was not drawn');
+          assert.equal((await lists()).opacity, '1');
+          // The opening loads, then fails for the other sort.
+          const card = page.locator('.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]');
+          await (touch ? card.tap() : card.click());
+          await page.waitForFunction(() => /Showing the links heard/.test(document.querySelector('.prop-an-selected').textContent));
+          failOpening = true;
+          await sort.selectOption('packets');
+          await page.waitForSelector('.prop-an-selected .prop-an-error');
+          const failed = await lists();
+          assert(failed.selected.startsWith('Could not load that opening.'), failed.selected);
+          assert.deepEqual([failed.empty, failed.buttons, failed.lines], [['The links are not loaded.'], ['Openings', 'Suspect', 'Persistent'], 0]);
+          assert(await sideways(page) <= 0, 'sideways scroll');
+          await shot(page, '1412-failed-' + viewport.width);
+          const clear = page.locator('.prop-an-clear');
+          await (touch ? clear.tap() : clear.click());
+          await page.waitForFunction((n) => document.querySelectorAll('.prop-an-row').length === n, keys.length);
+          assert.deepEqual(await rowKeys(page), keys);
+          assert.deepEqual(errors, []);
+        } finally { await ctx.close(); }
+      });
     }
 
     // ── 3. Deep links ──

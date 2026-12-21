@@ -559,6 +559,7 @@
       view: parseView(hashParams(getHash)),
       data: null,        // the window's answer (timeline, openings)
       range: null,       // the selected opening's answer (lists, map)
+      shown: null,       // the answer the lists and map were last drawn from
       gen: 0, rangeGen: 0, windowPath: '', windowWin: '',
       directory: null, truncated: false, names: new Map(), pickerGen: 0,
       map: null, layerByKey: Object.create(null), rowByKey: Object.create(null),
@@ -577,9 +578,17 @@
       writeUrl();
     }
 
+    // busy: a user action waits for its answer.
+    function busy() { return !!st.ui && !!(st.ui.wrap.getAttribute('aria-busy') || st.ui.rows.getAttribute('aria-busy')); }
+
     // The answer the lists and map show: the opening's own while one is
-    // selected and loaded, else the window's.
-    function listData() { return st.view.open && st.range ? st.range : (st.windowPath === requestPath(st.view) ? st.data : null); }
+    // selected and loaded, else the window's. While a new one loads they keep
+    // the last one. null: not loaded, which is not the same as no links.
+    function listData() {
+      if (busy()) return st.shown;
+      if (st.view.open && st.range) return st.range;
+      return st.windowPath === requestPath(st.view) ? st.data : null;
+    }
 
     // fetchWindow: bust skips the cached answer (a refresh while the
     // server is still loading its history).
@@ -837,7 +846,7 @@
       if (ui.search.disabled && !ui.message.textContent) ui.message.textContent = 'Up to ' + MAX_NODES + ' repeaters can be selected.';
       if (!st.view.nodes.length) return;
       var names = new Map();
-      mergeEdges(listData()).forEach(function (e) {
+      mergeEdges(listData() || st.shown).forEach(function (e) {
         [e.from, e.to].forEach(function (end) { if (end.name) names.set(endKey(end), end.name); });
       });
       st.view.nodes.forEach(function (key) {
@@ -866,9 +875,7 @@
       }
       patch.edge = '';
       setView(patch);
-      st.range = null;
       drawChips();
-      drawLists(false);
       if (st.view.open) {
         drawStatus();
         return selectOpening(st.view.open);
@@ -1003,7 +1010,9 @@
       st.ui.listBtns.forEach(function (b) {
         var key = b.getAttribute('data-list');
         var on = key === st.view.list;
-        b.textContent = listOf(key).label + ' (' + listEdges(d, key, st.view.noise).length + ')';
+        var n = listEdges(d, key, st.view.noise).length;
+        // 0 only from an answer to the current selection.
+        b.textContent = listOf(key).label + (n || (d && !busy()) ? ' (' + n + ')' : '');
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
         b.classList.toggle('active', on);
       });
@@ -1022,7 +1031,12 @@
       box.textContent = '';
       st.rowByKey = Object.create(null);
       var d = listData();
+      st.shown = d;
       var rows = listEdges(d, st.view.list, st.view.noise);
+      if (!rows.length && (!d || busy())) {
+        box.appendChild(h('li', 'prop-an-empty prop-an-links-pending', busy() ? 'Loading links…' : 'The links are not loaded.'));
+        return;
+      }
       if (!rows.length) {
         var none = st.view.list === 'top' ? 'No long links in this window.' :
           (st.view.list === 'suspect' ? 'No suspect links in this window.' : 'No persistent links in this window.');
@@ -1195,17 +1209,32 @@
       st.ui.rows.removeAttribute('aria-busy');
     }
 
+    // showBusy marks a data request on box. The shown links stay until the
+    // answer draws; an empty list says that links are loading.
+    function showBusy(box) {
+      box.setAttribute('aria-busy', 'true');
+      drawSelected();
+      drawListButtons();
+      if (!Object.keys(st.rowByKey).length) drawRows();
+    }
+
+    // A link picked from the previous answer may be missing in the new one.
+    function dropMissingEdge() {
+      if (st.view.edge && !findEdge(listData(), st.view.edge)) setView({ edge: '' });
+    }
+
     function loadWindow() {
       beginDataAction();
       drawWindowButtons();
       Object.keys(st.cardByKey).forEach(function (k) {
         st.cardByKey[k].disabled = st.windowWin !== st.view.win;
       });
-      st.ui.wrap.setAttribute('aria-busy', 'true');
+      showBusy(st.ui.wrap);
       return fetchWindow().then(function (d) {
         if (!d) return;
         st.ui.wrap.removeAttribute('aria-busy');
         st.data = d;
+        dropMissingEdge();
         drawAll();
       }, loadFailed);
     }
@@ -1234,18 +1263,19 @@
         drawLists(true);
         return Promise.resolve();
       }
-      drawSelected();
-      st.ui.rows.setAttribute('aria-busy', 'true');
+      showBusy(st.ui.rows);
       return fetchRange(o).then(function (d) {
         if (!d) return;
         st.ui.rows.removeAttribute('aria-busy');
         st.range = d;
+        dropMissingEdge();
         drawChips();
         drawLists(true);
       }, function () {
         if (!live()) return;
         st.ui.rows.removeAttribute('aria-busy');
-        // The window's lists stay; the line says the opening failed.
+        // The window's lists show if they are loaded for this selection;
+        // the line says the opening failed.
         drawListButtons();
         drawRows();
         drawMap(true);
@@ -1337,7 +1367,7 @@
       var hidden = doc && doc.visibilityState === 'hidden';
       // An interaction already owns the next draw. A timer must not take its
       // request generation and strand the controls in a loading state.
-      if (hidden || st.ui.wrap.getAttribute('aria-busy') || st.ui.rows.getAttribute('aria-busy')) { schedule(); return; }
+      if (hidden || busy()) { schedule(); return; }
       fetchWindow(historyLoading(st.data)).then(function (d) {
         if (!d) return;
         st.data = d;
@@ -1382,7 +1412,7 @@
           else writeUrl();
         });
       }
-      if (st.view.edge && !findEdge(d, st.view.edge)) { st.view.edge = ''; writeUrl(); }
+      dropMissingEdge();
       drawLists(true);
     }, loadFailed);
   }
