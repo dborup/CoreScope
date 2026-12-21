@@ -307,7 +307,7 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     await goHash(page, '#/packets?region=SJC,XXX');
     eq(regionOf(await firstRequest(page, m, /\/api\/packets\?/)), 'SJC', 'first /api/packets region');
     eq(await shown(page, 'packetsRegionFilter'), ['SJC'], 'control');
-    await apiIdle(page);
+    await apiIdle(page, COUNT_WINDOW);
     eq(await saved(page), ['SJC'], 'saved selection');
     const hash = await page.evaluate(() => location.hash);
     eq(new URLSearchParams(hash.split('?')[1] || '').get('region'), 'SJC', 'region in the packets URL ' + hash);
