@@ -652,7 +652,7 @@ type SlowQuery struct {
 type HealthPerfStats struct {
 	TotalRequests int         `json:"totalRequests"`
 	AvgMs         float64     `json:"avgMs"`
-	SlowQueries   int         `json:"slowQueries"`
+	SlowQueries   int         `json:"slowQueries"` // all instrumented API requests >100ms since perf reset
 	RecentSlow    []SlowQuery `json:"recentSlow"`
 }
 
@@ -693,7 +693,7 @@ type PerfPacketStoreStats struct {
 	TotalLoaded            int                `json:"totalLoaded"`
 	TotalObservations      int                `json:"totalObservations"`
 	Evicted                int                `json:"evicted"`
-	Inserts                int64              `json:"inserts"`
+	Inserts                int64              `json:"inserts"` // new transmissions admitted by live ingestion since store startup
 	Queries                int64              `json:"queries"`
 	InMemory               int                `json:"inMemory"`
 	SqliteOnly             bool               `json:"sqliteOnly"`
@@ -732,20 +732,21 @@ type SqliteStats struct {
 	DbSizeMB   float64          `json:"dbSizeMB"`
 	WalSizeMB  float64          `json:"walSizeMB"`
 	FreelistMB float64          `json:"freelistMB"`
-	WalPages   *WalPages        `json:"walPages"`
+	WalPages   *WalPages        `json:"walPages"` // nil: checkpoint counters unavailable on the read-only server
 	Rows       *SqliteRowCounts `json:"rows"`
 }
 
 type PerfResponse struct {
-	Uptime        int                           `json:"uptime"`
-	TotalRequests int64                         `json:"totalRequests"`
-	AvgMs         float64                       `json:"avgMs"`
-	Endpoints     map[string]*EndpointStatsResp `json:"endpoints"`
-	SlowQueries   []SlowQuery                   `json:"slowQueries"`
-	Cache         PerfCacheStats                `json:"cache"`
-	PacketStore   *PerfPacketStoreStats         `json:"packetStore"`
-	Sqlite        *SqliteStats                  `json:"sqlite"`
-	GoRuntime     *GoRuntimeStats               `json:"goRuntime,omitempty"`
+	Uptime         int                           `json:"uptime"`
+	TotalRequests  int64                         `json:"totalRequests"`
+	AvgMs          float64                       `json:"avgMs"`
+	Endpoints      map[string]*EndpointStatsResp `json:"endpoints"`
+	SlowQueryCount int                           `json:"slowQueryCount"` // all instrumented API requests >100ms since perf reset, not the retained sample
+	SlowQueries    []SlowQuery                   `json:"slowQueries"`
+	Cache          PerfCacheStats                `json:"cache"`
+	PacketStore    *PerfPacketStoreStats         `json:"packetStore"`
+	Sqlite         *SqliteStats                  `json:"sqlite"`
+	GoRuntime      *GoRuntimeStats               `json:"goRuntime,omitempty"`
 	// MemoryBreakdown is populated only for /api/perf?mem=1 (an O(tx+obs)
 	// walk, opt-in so the normal hot endpoint stays cheap). It sizes the
 	// flood-forward multiplication (store memory diagnostics) and where the

@@ -1383,6 +1383,9 @@
           }
         }
       },
+      "slowQueryCount": {
+        "type": "number"
+      },
       "slowQueries": {
         "type": "array",
         "elementShape": {
@@ -1491,7 +1494,7 @@
             "type": "number"
           },
           "walPages": {
-            "type": "object",
+            "type": "nullable_object",
             "keys": {
               "total": {
                 "type": "number"

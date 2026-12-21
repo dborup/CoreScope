@@ -265,6 +265,7 @@ type PerfStats struct {
 	TotalMs     float64
 	Endpoints   map[string]*EndpointPerf
 	SlowQueries []SlowQuery
+	SlowCount   int // full count since reset; SlowQueries retains a bounded sample
 	StartedAt   time.Time
 }
 
@@ -730,7 +731,8 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		tracked := &perfResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(tracked, r)
 		ms := float64(time.Since(start).Microseconds()) / 1000.0
 
 		// Normalize key outside lock (no shared state needed)
@@ -762,11 +764,12 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 			ep.Recent = ep.Recent[1:]
 		}
 		if ms > 100 {
+			s.perfStats.SlowCount++
 			slow := SlowQuery{
 				Path:   normalizeSlowPath(key, r.URL.Path),
 				Ms:     round(ms, 1),
 				Time:   time.Now().UTC().Format(time.RFC3339),
-				Status: 200,
+				Status: tracked.Status(),
 			}
 			s.perfStats.SlowQueries = append(s.perfStats.SlowQueries, slow)
 			if len(s.perfStats.SlowQueries) > 50 {
@@ -1329,7 +1332,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	perfRequests := s.perfStats.Requests
 	perfTotalMs := s.perfStats.TotalMs
-	perfSlowCount := len(s.perfStats.SlowQueries)
+	perfSlowCount := s.perfStats.SlowCount
 	s.perfStats.mu.Unlock()
 
 	writeJSON(w, HealthResponse{
@@ -1516,6 +1519,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 	uptimeSec := int(time.Since(s.perfStats.StartedAt).Seconds())
 	totalRequests := s.perfStats.Requests
 	totalMs := s.perfStats.TotalMs
+	slowCount := s.perfStats.SlowCount
 	slowQueries := make([]SlowQuery, 0)
 	sliceEnd := s.perfStats.SlowQueries
 	if len(sliceEnd) > 20 {
@@ -1599,6 +1603,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 		TotalRequests:       totalRequests,
 		AvgMs:               safeAvg(totalMs, float64(totalRequests)),
 		Endpoints:           summary,
+		SlowQueryCount:      slowCount,
 		SlowQueries:         slowQueries,
 		Cache:               perfCS,
 		PacketStore:         pktStoreStats,
@@ -1630,6 +1635,7 @@ func (s *Server) handlePerfReset(w http.ResponseWriter, r *http.Request) {
 	s.perfStats.TotalMs = 0
 	s.perfStats.Endpoints = make(map[string]*EndpointPerf)
 	s.perfStats.SlowQueries = make([]SlowQuery, 0)
+	s.perfStats.SlowCount = 0
 	s.perfStats.StartedAt = time.Now()
 	s.perfStats.mu.Unlock()
 	writeJSON(w, OkResp{Ok: true})

@@ -689,60 +689,20 @@ func (db *DB) GetStats() (*Stats, error) {
 
 // GetDBSizeStats returns SQLite file sizes and row counts (matching Node.js /api/perf sqlite shape).
 func (db *DB) GetDBSizeStats() map[string]interface{} {
-	result := map[string]interface{}{}
-
-	// DB file size
-	var dbSizeMB float64
-	if db.path != "" && db.path != ":memory:" {
-		if info, err := os.Stat(db.path); err == nil {
-			dbSizeMB = math.Round(float64(info.Size())/1048576*10) / 10
-		}
+	// Retain the legacy shape while sharing the read-only measurement path.
+	stats := db.GetDBSizeStatsTyped()
+	return map[string]interface{}{
+		"dbSizeMB":   stats.DbSizeMB,
+		"walSizeMB":  stats.WalSizeMB,
+		"freelistMB": stats.FreelistMB,
+		"walPages":   nil,
+		"rows": map[string]int{
+			"transmissions": stats.Rows.Transmissions,
+			"observations":  stats.Rows.Observations,
+			"nodes":         stats.Rows.Nodes,
+			"observers":     stats.Rows.Observers,
+		},
 	}
-	result["dbSizeMB"] = dbSizeMB
-
-	// WAL file size
-	var walSizeMB float64
-	if db.path != "" && db.path != ":memory:" {
-		if info, err := os.Stat(db.path + "-wal"); err == nil {
-			walSizeMB = math.Round(float64(info.Size())/1048576*10) / 10
-		}
-	}
-	result["walSizeMB"] = walSizeMB
-
-	// Freelist size via PRAGMA (matches Node.js: page_size * freelist_count)
-	var pageSize, freelistCount int64
-	db.conn.QueryRow("PRAGMA page_size").Scan(&pageSize)
-	db.conn.QueryRow("PRAGMA freelist_count").Scan(&freelistCount)
-	freelistMB := math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
-	result["freelistMB"] = freelistMB
-
-	// WAL checkpoint info (matches Node.js: PRAGMA wal_checkpoint(PASSIVE))
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result["walPages"] = map[string]interface{}{
-			"total":        walLog,
-			"checkpointed": walCheckpointed,
-			"busy":         walBusy,
-		}
-	} else {
-		result["walPages"] = map[string]interface{}{
-			"total":        0,
-			"checkpointed": 0,
-			"busy":         0,
-		}
-	}
-
-	// Row counts per table
-	rows := map[string]int{}
-	for _, table := range []string{"transmissions", "observations", "nodes", "observers"} {
-		var count int
-		db.conn.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count)
-		rows[table] = count
-	}
-	result["rows"] = rows
-
-	return result
 }
 
 // GetDBSizeStatsTyped returns SQLite file sizes and row counts as a typed struct.
@@ -766,17 +726,9 @@ func (db *DB) GetDBSizeStatsTyped() SqliteStats {
 	db.conn.QueryRow("PRAGMA freelist_count").Scan(&freelistCount)
 	result.FreelistMB = math.Round(float64(pageSize*freelistCount)/1048576*10) / 10
 
-	var walBusy, walLog, walCheckpointed int
-	err := db.conn.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&walBusy, &walLog, &walCheckpointed)
-	if err == nil {
-		result.WalPages = &WalPages{
-			Total:        walLog,
-			Checkpointed: walCheckpointed,
-			Busy:         walBusy,
-		}
-	} else {
-		result.WalPages = &WalPages{}
-	}
+	// A checkpoint, even PASSIVE, is writer maintenance and not a diagnostic
+	// read (#1374). The read-only server cannot measure checkpoint counters;
+	// leave WalPages nil rather than attempting a write or inventing zeros.
 
 	rows := &SqliteRowCounts{}
 	for _, table := range []string{"transmissions", "observations", "nodes", "observers"} {
