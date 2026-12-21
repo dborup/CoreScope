@@ -3,8 +3,9 @@ package main
 // #1397 M5: the daily per-observer summary. After each UTC day closes the
 // ingestor writes observer_daily: per observer that reported that day, how
 // many observations it reported, how many carried the firmware's packet
-// score, the median SNR, the median margin at the network SF and the median
-// threshold its radio scored with (inferred from the score), with its spread.
+// score, the median SNR, how often a weak packet scored 1000, the median
+// margin at the network SF and the median threshold its radio scored with
+// (inferred from the score), with its spread.
 // The packets go after retention.packetDays; these rows stay, so the score
 // history of an observer outlives them. The server only reads them
 // (GET /api/observers/{id}/daily, GET /api/observers/daily). The plan is in
@@ -16,6 +17,12 @@ package main
 //     row is gone, counts nowhere;
 //   - observations is the day's count; scored those with a score; the SNR
 //     median is over those with an SNR;
+//   - low_snr_count is those with a score and an SNR below 0 dB, and
+//     low_snr_score_1000 those of them with a score of 1000. An observer
+//     whose software fills in 1000 on every packet (meshcore-ha, #1397 M0
+//     addendum) has the two equal; a radio at SF8 cannot score 1000 below
+//     0 dB. A radio scoring as if at SF10 or above can, on a short frame just
+//     below 0 dB, so read the share, not a single hit;
 //   - the margin is SNR - threshold[sf] (firmware snr_threshold[]), sf being
 //     the network's (config analytics.loraPreset.sf, the server's preset;
 //     lora.DefaultSF without one) and stored with the row, so a later change
@@ -40,6 +47,11 @@ package main
 // for the process. A rewrite of a day replaces its rows, so a rerun is
 // idempotent.
 //
+// Limit: a written day is final. An observation that arrives after its day
+// was written (an observer that was offline and delivers its buffer late,
+// with the time it received the packet) is in the packets but never in that
+// day's row; nothing rebuilds a day that has its observer_daily_days row.
+//
 // Cost (TestObserverDailyTiming1397 and BenchmarkSummariseObserverDay1397
 // measure it): the observers table is read once per run. A day reads its
 // observations in 144 ten-minute range scans over idx_observations_timestamp
@@ -48,7 +60,7 @@ package main
 // most two appends, so the pass is O(observations of the day). The medians
 // sort each observer's samples once. The write is one WriterTx per day: a
 // range delete and one insert per observer that reported, so the write lock
-// is held for well under a millisecond; the backfill pauses between days.
+// is held for milliseconds; the backfill pauses between days.
 //
 // Config for the customizer later (AGENTS.md rule 8): none of its own; the
 // backfill cap and the pause are constants, the SF is the analytics preset's.
@@ -97,6 +109,7 @@ func newObserverDailyConfig(cfg *Config) observerDailyConfig {
 // odAcc is one observer's samples of a day.
 type odAcc struct {
 	observations, scored int
+	lowSNR, lowSNR1000   int // scored with SNR < 0 dB; of them, score 1000
 	snr, threshold       []float64
 }
 
@@ -104,6 +117,7 @@ type odAcc struct {
 type observerDayRow struct {
 	observerID                                    string
 	observations, scored, snrCount, thrCount      int
+	lowSNR, lowSNR1000                            int
 	snrMedian, marginMedian, thrMedian, thrSpread sql.NullFloat64
 }
 
@@ -181,6 +195,12 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 				continue
 			}
 			a.snr = append(a.snr, snr.Float64)
+			if score.Valid && snr.Float64 < 0 {
+				a.lowSNR++
+				if score.Float64 == 1000 {
+					a.lowSNR1000++
+				}
+			}
 			if score.Valid && hexLen.Valid {
 				if thr, ok := lora.InferThreshold(snr.Float64, score.Float64, int(hexLen.Int64/2)); ok {
 					a.threshold = append(a.threshold, thr)
@@ -221,7 +241,7 @@ func summariseObserverDay(accs map[string]*odAcc, sf int) []observerDayRow {
 	out := make([]observerDayRow, 0, len(accs))
 	for id, a := range accs {
 		r := observerDayRow{observerID: id, observations: a.observations, scored: a.scored,
-			snrCount: len(a.snr), thrCount: len(a.threshold)}
+			snrCount: len(a.snr), lowSNR: a.lowSNR, lowSNR1000: a.lowSNR1000, thrCount: len(a.threshold)}
 		if len(a.snr) > 0 {
 			med, _, _ := medianIQR(a.snr)
 			r.snrMedian = round2(med)
@@ -247,15 +267,16 @@ func (s *Store) writeObserverDay(day string, rows []observerDayRow, sf int, take
 		if _, err := tx.Exec(`DELETE FROM observer_daily WHERE day = ?`, day); err != nil {
 			return err
 		}
-		stmt, err := tx.Prepare(`INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median, sf,
-			margin_median, threshold_count, threshold_median, threshold_spread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		stmt, err := tx.Prepare(`INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median,
+			low_snr_count, low_snr_score_1000, sf, margin_median, threshold_count, threshold_median, threshold_spread)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for _, r := range rows {
-			if _, err := stmt.Exec(day, r.observerID, r.observations, r.scored, r.snrCount, r.snrMedian, sf,
-				r.marginMedian, r.thrCount, r.thrMedian, r.thrSpread); err != nil {
+			if _, err := stmt.Exec(day, r.observerID, r.observations, r.scored, r.snrCount, r.snrMedian,
+				r.lowSNR, r.lowSNR1000, sf, r.marginMedian, r.thrCount, r.thrMedian, r.thrSpread); err != nil {
 				return err
 			}
 		}

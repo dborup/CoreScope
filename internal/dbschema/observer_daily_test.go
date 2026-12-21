@@ -11,8 +11,8 @@ func TestEnsureObserverDaily1397(t *testing.T) {
 			t.Fatalf("Apply %d: %v", i, err)
 		}
 	}
-	for _, c := range []string{"day", "observer_id", "observations", "scored", "snr_count", "snr_median", "sf",
-		"margin_median", "threshold_count", "threshold_median", "threshold_spread"} {
+	for _, c := range []string{"day", "observer_id", "observations", "scored", "snr_count", "snr_median",
+		"low_snr_count", "low_snr_score_1000", "sf", "margin_median", "threshold_count", "threshold_median", "threshold_spread"} {
 		if has, err := TableHasColumn(db, "observer_daily", c); err != nil || !has {
 			t.Fatalf("observer_daily.%s: has=%v err=%v", c, has, err)
 		}
@@ -26,13 +26,17 @@ func TestEnsureObserverDaily1397(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_observer_daily_observer'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("idx_observer_daily_observer: n=%d err=%v", n, err)
 	}
-	ok := `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median, sf, margin_median, threshold_count, threshold_median, threshold_spread)
-		VALUES ('2026-12-14', 'aa', 10, 8, 10, -3.5, 8, 6.5, 5, -10.1, 0.4)`
+	ok := `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median, low_snr_count, low_snr_score_1000, sf, margin_median, threshold_count, threshold_median, threshold_spread)
+		VALUES ('2026-12-14', 'aa', 10, 8, 10, -3.5, 6, 6, 8, 6.5, 5, -10.1, 0.4)`
 	if _, err := db.Exec(ok); err != nil {
 		t.Fatalf("a full row: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO observer_daily (day, observer_id, observations, sf) VALUES ('2026-12-14', 'bb', 3, 8)`); err != nil {
 		t.Fatalf("a row without SNR or score: %v", err)
+	}
+	var low, low1000 int
+	if err := db.QueryRow(`SELECT low_snr_count, low_snr_score_1000 FROM observer_daily WHERE observer_id = 'bb'`).Scan(&low, &low1000); err != nil || low != 0 || low1000 != 0 {
+		t.Fatalf("low-SNR defaults: %d, %d, err=%v; want 0, 0", low, low1000, err)
 	}
 	for name, q := range map[string]string{
 		"a duplicate key":          ok,
@@ -41,6 +45,10 @@ func TestEnsureObserverDaily1397(t *testing.T) {
 		"no observations":          `INSERT INTO observer_daily (day, observer_id, observations, sf) VALUES ('2026-12-14', 'cc', 0, 8)`,
 		"more scored than seen":    `INSERT INTO observer_daily (day, observer_id, observations, scored, sf) VALUES ('2026-12-14', 'cc', 2, 3, 8)`,
 		"more SNRs than seen":      `INSERT INTO observer_daily (day, observer_id, observations, snr_count, sf) VALUES ('2026-12-14', 'cc', 2, 3, 8)`,
+		"more low SNRs than SNRs":  `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, low_snr_count, sf) VALUES ('2026-12-14', 'cc', 5, 5, 2, 3, 8)`,
+		"more 1000s than low SNRs": `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, low_snr_count, low_snr_score_1000, sf) VALUES ('2026-12-14', 'cc', 5, 5, 5, 2, 3, 8)`,
+		"a negative low SNR count": `INSERT INTO observer_daily (day, observer_id, observations, sf, low_snr_count, low_snr_score_1000) VALUES ('2026-12-14', 'cc', 1, 8, -1, -1)`,
+		"a negative 1000 count":    `INSERT INTO observer_daily (day, observer_id, observations, sf, low_snr_score_1000) VALUES ('2026-12-14', 'cc', 1, 8, -1)`,
 		"more inverted than score": `INSERT INTO observer_daily (day, observer_id, observations, scored, threshold_count, sf) VALUES ('2026-12-14', 'cc', 5, 2, 3, 8)`,
 		"an sf of 13":              `INSERT INTO observer_daily (day, observer_id, observations, sf) VALUES ('2026-12-14', 'cc', 1, 13)`,
 		"a negative spread":        `INSERT INTO observer_daily (day, observer_id, observations, sf, threshold_spread) VALUES ('2026-12-14', 'cc', 1, 8, -1)`,

@@ -43,16 +43,17 @@ func odDay(t *testing.T, srv *Server, day string, backfilled bool) {
 	mustExec(t, srv.db, `INSERT INTO observer_daily_days (day, taken_at, backfilled) VALUES (?, 1, ?)`, day, backfilled)
 }
 
-// odRow inserts a full row: thresholds from base, NULL medians when n is 0.
+// odRow inserts a full row: thresholds from base, NULL medians when n is 0,
+// and for n >= 2 n-1 low-SNR observations, n-2 of them scored 1000.
 func odRow(t *testing.T, srv *Server, day, id string, n int, base float64) {
 	t.Helper()
 	var snr, margin, thr, spread any
 	if n > 0 {
 		snr, margin, thr, spread = base, base+10, -10+base/100, 0.25
 	}
-	mustExec(t, srv.db, `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median, sf, margin_median,
-		threshold_count, threshold_median, threshold_spread) VALUES (?, ?, ?, ?, ?, ?, 8, ?, ?, ?, ?)`,
-		day, id, max(n, 1), n, n, snr, margin, n, thr, spread)
+	mustExec(t, srv.db, `INSERT INTO observer_daily (day, observer_id, observations, scored, snr_count, snr_median, low_snr_count, low_snr_score_1000, sf, margin_median,
+		threshold_count, threshold_median, threshold_spread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 8, ?, ?, ?, ?)`,
+		day, id, max(n, 1), n, n, snr, max(n-1, 0), max(n-2, 0), margin, n, thr, spread)
 }
 
 func odGet[T any](t *testing.T, router *mux.Router, path string, wantCode int) T {
@@ -97,7 +98,7 @@ func TestObserverDailyOne1397(t *testing.T) {
 		t.Fatalf("days %s", got)
 	}
 	d := resp.Days[1]
-	if d.Scored != 7 || d.SNRCount != 7 || d.SF != 8 || d.ThresholdCount != 7 ||
+	if d.Scored != 7 || d.SNRCount != 7 || d.LowSNRCount != 6 || d.LowSNRScore1000 != 5 || d.SF != 8 || d.ThresholdCount != 7 ||
 		d.SNRMedian == nil || *d.SNRMedian != -2.5 || d.MarginMedian == nil || *d.MarginMedian != 7.5 ||
 		d.ThresholdMedian == nil || *d.ThresholdMedian != -10.025 || d.ThresholdSpread == nil || *d.ThresholdSpread != 0.25 {
 		t.Fatalf("2026-12-14 %+v", d)
@@ -106,10 +107,11 @@ func TestObserverDailyOne1397(t *testing.T) {
 		t.Fatalf("2026-12-12 medians %+v, want null", e)
 	}
 
-	// The JSON spells an empty median as null.
+	// The JSON spells an empty median as null and an empty count as 0.
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/observers/"+odObsX+"/daily?from=2026-12-12&to=2026-12-12", nil))
-	if !strings.Contains(w.Body.String(), `"snrMedian":null`) || !strings.Contains(w.Body.String(), `"thresholdSpread":null`) {
+	if !strings.Contains(w.Body.String(), `"snrMedian":null`) || !strings.Contains(w.Body.String(), `"thresholdSpread":null`) ||
+		!strings.Contains(w.Body.String(), `"lowSnrCount":0,"lowSnrScore1000":0`) {
 		t.Fatalf("body %s", w.Body)
 	}
 
@@ -147,7 +149,7 @@ func TestObserverDailyBulk1397(t *testing.T) {
 	if y.ObserverID != odObsY || odDays(y.Days) != "2026-12-13/false/2 2026-12-14/false/3" {
 		t.Fatalf("y %+v", y)
 	}
-	if *y.Days[1].SNRMedian != 4 {
+	if *y.Days[1].SNRMedian != 4 || y.Days[1].LowSNRCount != 2 || y.Days[1].LowSNRScore1000 != 1 {
 		t.Fatalf("y day %+v", y.Days[1])
 	}
 }

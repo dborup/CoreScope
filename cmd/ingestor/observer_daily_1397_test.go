@@ -87,13 +87,14 @@ func (f *odFixture) run(now time.Time, oc observerDailyConfig) DailyRunResult {
 // odRow is one observer_daily row as read back.
 type odRow struct {
 	observations, scored, snrCount, sf, thrCount  int
+	lowSNR, lowSNR1000                            int
 	snrMedian, marginMedian, thrMedian, thrSpread sql.NullFloat64
 }
 
 func (f *odFixture) rows() map[string]odRow {
 	f.t.Helper()
 	rs, err := f.s.db.Query(`SELECT day, observer_id, observations, scored, snr_count, snr_median, sf, margin_median,
-		threshold_count, threshold_median, threshold_spread FROM observer_daily`)
+		threshold_count, threshold_median, threshold_spread, low_snr_count, low_snr_score_1000 FROM observer_daily`)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func (f *odFixture) rows() map[string]odRow {
 		var day, id string
 		var r odRow
 		if err := rs.Scan(&day, &id, &r.observations, &r.scored, &r.snrCount, &r.snrMedian, &r.sf, &r.marginMedian,
-			&r.thrCount, &r.thrMedian, &r.thrSpread); err != nil {
+			&r.thrCount, &r.thrMedian, &r.thrSpread, &r.lowSNR, &r.lowSNR1000); err != nil {
 			f.t.Fatal(err)
 		}
 		out[day+" "+id] = r
@@ -203,6 +204,57 @@ func TestObserverDailySummary1397(t *testing.T) {
 	}
 	if d := f.days(); len(d) != 1 || d["2026-12-14"] {
 		t.Fatalf("days %v, want 2026-12-14 not backfilled", d)
+	}
+}
+
+// The low-SNR counts (M0 addendum): low_snr_count is the observations with a
+// score and SNR < 0 dB, low_snr_score_1000 those of them scored exactly 1000.
+// An uploader that fills in 1000 on every packet shows as all of them; a real
+// radio at the network SF scores 1000 on none.
+func TestObserverDailyLowSNRCounts1397(t *testing.T) {
+	const day = "2026-12-14"
+	type sample struct {
+		snr, score any
+		plen       int
+	}
+	radio := func(snr float64, sf, plen int) sample {
+		return sample{snr, math.Trunc(lora.PacketScore(snr, sf, plen) * 1000), plen}
+	}
+	for _, c := range []struct {
+		name               string
+		samples            []sample
+		scored, snrCount   int
+		lowSNR, lowSNR1000 int
+	}{
+		{"a constant 1000 at -11 dB", []sample{
+			{-11.0, 1000.0, 40}, {-11.0, 1000.0, 60}, {-11.0, 1000.0, 80}, {-11.0, 1000.0, 100}, {-11.0, 1000.0, 120},
+		}, 5, 5, 5, 5},
+		{"a real SF8 radio", []sample{
+			radio(-11, 8, 40), // below the threshold: 0
+			radio(-7, 8, 40), radio(-3, 8, 60), radio(-0.25, 8, 20),
+			radio(12, 8, 20), // clamped to 1000, but not at a low SNR
+		}, 5, 5, 4, 0},
+		{"0 dB is not low", []sample{{0.0, 1000.0, 40}, {-0.25, 1000.0, 40}, {0.25, 1000.0, 40}}, 3, 3, 1, 1},
+		{"only exactly 1000 counts", []sample{{-5.0, 999.0, 40}, {-5.0, 1000.0, 40}}, 2, 2, 2, 1},
+		{"no score", []sample{{-11.0, nil, 40}, {-4.0, nil, 40}}, 0, 2, 0, 0},
+		{"a score without an SNR", []sample{{nil, 1000.0, 40}}, 1, 0, 0, 0},
+		{"a frame is not needed", []sample{{-11.0, 1000.0, 0}}, 1, 1, 1, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newODFixture(t)
+			a := f.observer(odKeyA)
+			for i, s := range c.samples {
+				f.obs(fmt.Sprintf("%sT10:%02d:00Z", day, i), a, s.snr, s.score, s.plen)
+			}
+			f.run(ndNow, odSF8)
+			r := f.rows()[day+" "+odKeyA]
+			if r.observations != len(c.samples) || r.scored != c.scored || r.snrCount != c.snrCount {
+				t.Fatalf("counts %+v", r)
+			}
+			if r.lowSNR != c.lowSNR || r.lowSNR1000 != c.lowSNR1000 {
+				t.Errorf("low SNR %d, of them 1000 %d; want %d, %d", r.lowSNR, r.lowSNR1000, c.lowSNR, c.lowSNR1000)
+			}
+		})
 	}
 }
 

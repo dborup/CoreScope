@@ -10,13 +10,16 @@ package main
 //
 // The rows are the ingestor's (observer_daily, cmd/ingestor/
 // observer_daily.go): per UTC day the observer reported in, its observation
-// count, those with a score and with an SNR, the median SNR, the median
-// margin at the network SF stored with the row, and the median threshold
-// inferred from the score with its interquartile range. A day without a
-// row is left out; backfilled is the day's observer_daily_days flag.
+// count, those with a score and with an SNR, the median SNR, those scored
+// with an SNR below 0 dB and how many of them scored 1000, the median margin
+// at the network SF stored with the row, and the median threshold inferred
+// from the score with its interquartile range. A day without a row is left
+// out; backfilled is the day's observer_daily_days flag.
 //
 // Blacklisted observers (observerBlacklist) are not served: 404 for one,
-// left out of the bulk answer, as on GET /api/observers. A missing table (a
+// left out of the bulk answer, as on GET /api/observers. Inactive observers
+// (observers.inactive) are kept, unlike on GET /api/observers: the rows are
+// the history, and the observer did report on those days. A missing table (a
 // server running against a database the new ingestor has not migrated yet)
 // answers available: false with no days; a table once seen is remembered.
 //
@@ -67,6 +70,8 @@ type ObserverDailyDay struct {
 	Scored          int      `json:"scored"`
 	SNRCount        int      `json:"snrCount"`
 	SNRMedian       *float64 `json:"snrMedian"`
+	LowSNRCount     int      `json:"lowSnrCount"`     // with a score and SNR < 0 dB
+	LowSNRScore1000 int      `json:"lowSnrScore1000"` // of them, score 1000
 	SF              int      `json:"sf"`
 	MarginMedian    *float64 `json:"marginMedian"`
 	ThresholdCount  int      `json:"thresholdCount"`
@@ -157,7 +162,7 @@ func (c *observerDailyCache) store(gen observerDailyGen, key string, b []byte) {
 }
 
 const observerDailySelect = `SELECT d.observer_id, d.day, COALESCE(k.backfilled, 0) != 0, d.observations, d.scored, d.snr_count,
-	d.snr_median, d.sf, d.margin_median, d.threshold_count, d.threshold_median, d.threshold_spread
+	d.snr_median, d.low_snr_count, d.low_snr_score_1000, d.sf, d.margin_median, d.threshold_count, d.threshold_median, d.threshold_spread
 	FROM observer_daily d LEFT JOIN observer_daily_days k ON k.day = d.day `
 
 // readObserverDaily runs observerDailySelect with where and calls add for
@@ -179,7 +184,7 @@ func readObserverDaily(ctx context.Context, db *sql.DB, where string, add func(i
 		var d ObserverDailyDay
 		var snr, margin, thr, spread sql.NullFloat64
 		if err := rows.Scan(&id, &d.Day, &d.Backfilled, &d.Observations, &d.Scored, &d.SNRCount,
-			&snr, &d.SF, &margin, &d.ThresholdCount, &thr, &spread); err != nil {
+			&snr, &d.LowSNRCount, &d.LowSNRScore1000, &d.SF, &margin, &d.ThresholdCount, &thr, &spread); err != nil {
 			return err
 		}
 		d.SNRMedian, d.MarginMedian, d.ThresholdMedian, d.ThresholdSpread = nullable(snr), nullable(margin), nullable(thr), nullable(spread)
