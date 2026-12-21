@@ -76,7 +76,7 @@ async function main() {
       // The page can be inspected while its API is blocked; readiness must
       // remain pending even though a valid heading and route already exist.
       await page.locator('h1').waitFor();
-      // Deliberately exceed the 250ms readiness quiet window while the
+      // Deliberately exceed the 450ms readiness quiet window while the
       // response is held. Removing pending-request tracking must fail here.
       await page.waitForTimeout(600);
       assert.strictEqual(scanned, false);
@@ -136,6 +136,14 @@ async function main() {
       assert.strictEqual(await page.locator('h1').innerText(), 'Painted data');
       await page.close();
     });
+    await check('a debounced theme-refresh re-render finishes before scanning', async () => {
+      // app.js: theme-changed starts a 300 ms timer; its theme-refresh then
+      // re-renders the page. Nothing mutates or loads in between.
+      const page = await pageFor(shell + '<script>setTimeout(()=>{document.querySelector("h1").textContent="Refreshed"},300)</script>', () => {});
+      await prepareRoute(page, '/nodes', 'dark', 5000);
+      assert.strictEqual(await page.locator('h1').innerText(), 'Refreshed');
+      await page.close();
+    });
     await check('theme is corrected before scanning and axe errors propagate', async () => {
       const page = await pageFor(shell, () => {});
       class Axe {
@@ -150,7 +158,7 @@ async function main() {
     });
     await check('stalled animation frames fail within the readiness budget', async () => {
       const page = await pageFor(shell + '<script>window.requestAnimationFrame=()=>0</script>', () => {});
-      await assert.rejects(prepareRoute(page, '/nodes', 'dark', 600), /paint readiness timed out/);
+      await assert.rejects(prepareRoute(page, '/nodes', 'dark', 2000), /paint readiness timed out/);
       assert.strictEqual(page.listenerCount('requestfinished'), 0);
       assert.strictEqual(await page.evaluate(() => window.__axeReadyObserver), undefined);
       await page.close();

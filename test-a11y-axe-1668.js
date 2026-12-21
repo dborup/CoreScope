@@ -482,8 +482,11 @@ async function assertRouteMounted(page, route) {
 // A quiet interval is only the last condition: a mounted shell alone is not
 // data-ready. API response bodies, loading placeholders and fonts must finish
 // first. WebSockets and external map tiles never participate in this gate.
+// The interval must outlast app.js's 300 ms theme-changed debounce: the boot
+// theme pipeline starts it, and the theme-refresh it ends in re-renders pages.
+const READY_QUIET_MS = 450;
 function routeReadyState(state, pending) {
-  return state.mounted && !state.loading && state.fonts && pending === 0 && state.quietMs >= 250;
+  return state.mounted && !state.loading && state.fonts && pending === 0 && state.quietMs >= READY_QUIET_MS;
 }
 
 async function waitForPaint(page, deadline) {
