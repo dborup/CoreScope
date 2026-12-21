@@ -167,6 +167,9 @@ type Server struct {
 	// to prevent thundering-herd SQL stampedes. Issue #1481 P0-3 +
 	// #1483 follow-up (singleflight + monotonic time).
 	observersCacheV2 observersCacheField
+	// constantScores: observers whose score is a constant (#1397,
+	// observation_score_filter.go).
+	constantScores constantScoreCache
 
 	// Cached default-shape /api/analytics/neighbor-graph response,
 	// recomputed every 5 min in a background goroutine. Issue #1481 P0-1.
@@ -1900,7 +1903,7 @@ func (s *Server) handleBatchObservations(w http.ResponseWriter, r *http.Request)
 
 	results := make(map[string][]ObservationResp, len(body.Hashes))
 	if s.store != nil {
-		// #1397: the roster is read once, and only when there is a score
+		// #1397: the filter is read once, and only when there is a score
 		// to filter.
 		var scores observationScoreFilter
 		scoresRead := false
@@ -2034,7 +2037,7 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 		pathHops = []interface{}{}
 	}
 
-	var scores observationScoreFilter // #1397: the roster only when there are observations
+	var scores observationScoreFilter // #1397: read only when there are observations
 	if len(observations) > 0 {
 		scores = s.observationScoreFilter()
 	}
@@ -4157,8 +4160,7 @@ func (s *Server) observersDefaultEntry() (*observersCacheEntry, error) {
 			return nil, herr
 		}
 		s.observersCacheV2.fillCount.Add(1)
-		entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch,
-			constantScore: constantScoreObserverIDs(resp.Observers)}
+		entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
 		s.observersCacheV2.ptr.Store(entry)
 		return entry, nil
 	})

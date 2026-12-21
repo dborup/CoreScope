@@ -15,6 +15,10 @@
 --            constant score is served as null, PR #1398 review F1)
 -- The server rehashes the transmission on load; the suite finds it by id.
 
+-- rowid 4 gets a name without a break point, as real observers have: the
+-- observations table must still fit a phone (PR #1398 review N1).
+UPDATE observers SET name = 'DK_7000_OZ3Z_Observer' WHERE rowid = 4;
+
 INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash)
   VALUES (1397000, '150171aabb13970000112233445566778899', '1397000000000001',
           strftime('%Y-%m-%dT%H:%M:%SZ','now','-5 minutes'), 1, 5, 0,

@@ -4124,6 +4124,10 @@
     // so hop 0 is anchored on the same point in both.
     const senderPos = await senderPosition(decoded);
 
+    // #1397: a cold link can get here before /api/config/client, and the
+    // margin needs its SF threshold. Bounded; settled at once on a warm page.
+    if (window.meshConfigReadyWithin) await window.meshConfigReadyWithin(2000);
+
     // #1868 — CONTROL DISCOVER_RESP carries a responder pubkey (full 32B or
     // 8B prefix) with no name attached. /api/nodes/{pubkey} already handles
     // prefix resolution server-side (issue #772's short-URL fallback), so

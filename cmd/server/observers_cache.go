@@ -48,10 +48,6 @@ type observersCacheEntry struct {
 	// hidden identity's further packets move only the snapshot's epoch,
 	// which the counts do not depend on.
 	hiddenKeyEpoch uint64
-	// constantScore is the lower-cased IDs of the observers whose software
-	// sends a constant score (#1397, observation_score_filter.go), built
-	// with the entry so packet detail reads it without a query.
-	constantScore map[string]struct{}
 }
 
 // observersCacheField bundles the atomic pointer with the singleflight

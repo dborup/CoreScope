@@ -10,7 +10,8 @@
  *      observer sent none or runs meshcore-ha); /api/config/client linkMargin
  *      is SF8, -10 dB.
  *   2. 1280x800 (mouse), 375x560 (touch, real taps; light and dark) and
- *      360x640 (touch, light; review F2):
+ *      360x640 and 390x664 (touch, light; review F2 and N1; one observer's
+ *      name has no break point):
  *      #/packets/{hash} shows "Score / margin" for the shown observation,
  *      571 / +15.3 dB vs SF8; the observations table has Score and Margin
  *      columns with every value and a dash where it is missing, the Margin
@@ -47,13 +48,14 @@ const TX_ID = 1397000;
 const DESK = { width: 1280, height: 800 };
 const PHONE = { width: 375, height: 560 };
 const NARROW = { width: 360, height: 640 };
+const MID = { width: 390, height: 664 };
 const DM = '[data-testid="detail-score-margin"]';
 // observer name → [score cell, margin cell] at SF8.
 const WANT_SF8 = {
   'Kennedy Repeater': ['571', '+15.3 dB'],
   'GY889 Repeater': ['—', '+1.5 dB'],
   'DUBLIN Observer': ['0', '-2.0 dB'],
-  'DntnMarina Rptr mrymesh.net': ['—', '—'],
+  'DK_7000_OZ3Z_Observer': ['—', '—'],
   'Kings Island Control': ['—', '+7.0 dB'],
 };
 
@@ -139,6 +141,24 @@ async function obsTable(page) {
   });
 }
 
+// The client config arrives after the packet: the detail waits for it, so the
+// margin is there without picking an observation again (PR #1398 review N4).
+async function coldConfig(page, base) {
+  const hash = await seededHash(base);
+  let answered = false;
+  await page.route('**/api/config/client', async (route) => {
+    const response = await route.fetch();
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    answered = true;
+    await route.fulfill({ response });
+  });
+  await page.goto(base + '/#/packets/' + hash);
+  await page.waitForSelector(DM, { state: 'attached', timeout: 15000 });
+  assert(answered, 'the detail was drawn before the client config');
+  await waitDm(page, '571 / +15.3 dB vs SF8');
+  assert.deepEqual(page._errors, []);
+}
+
 async function pickObservation(page, id, touch) {
   const sel = '.detail-obs-row[data-obs-id="' + id + '"]';
   if (touch) {
@@ -180,7 +200,7 @@ async function detailFlow(page, base, theme, touch, vp) {
   await waitDm(page, '— / +1.5 dB vs SF8');
   await pickObservation(page, byObs['DUBLIN Observer'], touch);
   await waitDm(page, '0 / -2.0 dB vs SF8');
-  await pickObservation(page, byObs['DntnMarina Rptr mrymesh.net'], touch);
+  await pickObservation(page, byObs['DK_7000_OZ3Z_Observer'], touch);
   await waitDm(page, '— / —');
   await shot(page, (touch ? 'phone' + vp.width + '-' : 'desk-') + theme + '-no-snr');
   await pickObservation(page, byObs['Kings Island Control'], touch);
@@ -254,7 +274,7 @@ async function main() {
     await step('API: every observation has a score key; linkMargin is SF8, -10 dB', async () => {
       const d = await getJSON(srv.base, '/api/packets/' + TX_ID);
       const got = Object.fromEntries(d.observations.map(o => [o.observer_name, 'score' in o ? o.score : '<absent>']));
-      assert.deepEqual(got, { 'Kennedy Repeater': 571, 'GY889 Repeater': null, 'DUBLIN Observer': 0, 'DntnMarina Rptr mrymesh.net': null, 'Kings Island Control': null });
+      assert.deepEqual(got, { 'Kennedy Repeater': 571, 'GY889 Repeater': null, 'DUBLIN Observer': 0, 'DK_7000_OZ3Z_Observer': null, 'Kings Island Control': null });
       const ha = d.observations.find(o => o.observer_name === 'Kings Island Control');
       assert.deepEqual([ha.snr, ha.rssi], [-3, -110], 'meshcore-ha keeps its SNR and RSSI');
       const b = await fetch(srv.base + '/api/packets/observations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hashes: [d.packet.hash] }) });
@@ -263,13 +283,18 @@ async function main() {
       assert.deepEqual(Object.fromEntries(batch.map(o => [o.observer_name, o.score])), got, 'the batch endpoint agrees');
       assert.deepEqual((await getJSON(srv.base, '/api/config/client')).linkMargin, { sf: 8, snrThresholdDb: -10 });
     });
-    for (const [vp, touch, theme] of [[DESK, false, 'light'], [PHONE, true, 'light'], [NARROW, true, 'light'], [DESK, false, 'dark'], [PHONE, true, 'dark']]) {
+    for (const [vp, touch, theme] of [[DESK, false, 'light'], [PHONE, true, 'light'], [NARROW, true, 'light'], [MID, true, 'light'], [DESK, false, 'dark'], [PHONE, true, 'dark']]) {
       await step(vp.width + 'x' + vp.height + (touch ? ' touch ' : ' ') + theme + ': Score / margin and the observations table', async () => {
         const page = await newPage(browser, theme, vp, touch);
         try { await detailFlow(page, srv.base, theme, touch, vp); }
         finally { await page.context().close(); }
       });
     }
+    await step('1280x800: a client config that arrives late still gives the margin', async () => {
+      const page = await newPage(browser, 'light', DESK, false);
+      try { await coldConfig(page, srv.base); }
+      finally { await page.context().close(); }
+    });
     await step('1280x800: typed filter margin > 15 && margin < 16 keeps the row, margin < 3 hides it', async () => {
       const page = await newPage(browser, 'light', DESK, false);
       try { await filterTyped(page, srv.base); }
