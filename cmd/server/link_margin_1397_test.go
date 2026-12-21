@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/meshcore-analyzer/lora"
 )
 
 // #1397 M1: the packet score and the link margin.
@@ -19,17 +20,17 @@ import (
 // (packetScoreInt): SF7 −7.5 … SF12 −20 dB, and packetScoreInt returns 0 for
 // any SF below 7, so SF6 has no threshold.
 
-func TestSnrThresholdDbMatchesFirmwareTable_1397(t *testing.T) {
+func TestSNRThresholdMatchesFirmwareTable_1397(t *testing.T) {
 	want := map[int]float64{7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20}
 	for sf, w := range want {
-		got, ok := snrThresholdDb(sf)
+		got, ok := lora.SNRThreshold(sf)
 		if !ok || got != w {
-			t.Errorf("snrThresholdDb(%d) = %v, %v; want %v, true", sf, got, ok, w)
+			t.Errorf("SNRThreshold(%d) = %v, %v; want %v, true", sf, got, ok, w)
 		}
 	}
 	for _, sf := range []int{-1, 0, 5, 6, 13, 99} {
-		if got, ok := snrThresholdDb(sf); ok {
-			t.Errorf("snrThresholdDb(%d) = %v, true; want no threshold", sf, got)
+		if got, ok := lora.SNRThreshold(sf); ok {
+			t.Errorf("SNRThreshold(%d) = %v, true; want no threshold", sf, got)
 		}
 	}
 }

@@ -38,9 +38,9 @@ func defaultLoRaPreset() lora.Preset {
 	return lora.Preset{
 		FreqHz:   869.6e6,
 		BWkHz:    62.5,
-		SF:       8,
+		SF:       lora.DefaultSF,
 		CR:       5,
-		Preamble: lora.PreambleForSF(8),
+		Preamble: lora.PreambleForSF(lora.DefaultSF),
 	}
 }
 

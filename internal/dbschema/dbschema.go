@@ -189,6 +189,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := EnsureNetworkDaily(rw); err != nil {
 		return fmt.Errorf("ensure network_daily: %w", err)
 	}
+	if err := EnsureObserverDaily(rw); err != nil {
+		return fmt.Errorf("ensure observer_daily: %w", err)
+	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
 	}
@@ -2136,6 +2139,58 @@ func EnsureNetworkDaily(rw *sql.DB) error {
 	) WITHOUT ROWID;
 	CREATE INDEX IF NOT EXISTS idx_network_daily_scope ON network_daily(scope_kind, scope_id, day);
 	CREATE TABLE IF NOT EXISTS network_daily_days (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		backfilled INTEGER NOT NULL DEFAULT 0 CHECK(backfilled IN (0, 1))
+	) WITHOUT ROWID`)
+	return err
+}
+
+// EnsureObserverDaily creates the daily per-observer summary (#1397 M5),
+// written by the ingestor only and kept for good (no retention: it is the
+// score history that outlives the packets).
+//
+//   - observer_daily: one row per UTC day (YYYY-MM-DD) and observer
+//     (observers.id, lower case) that reported an observation that day.
+//     observations is that day's count; scored those with a score; snr_count
+//     those with an SNR, whose median is snr_median. low_snr_count is those
+//     with a score and an SNR below 0 dB, low_snr_score_1000 those of them
+//     whose score is 1000: about all of them for an observer whose software
+//     fills in a constant score, about none for a radio's own. sf is the
+//     network SF the row was computed with (the config's
+//     analytics.loraPreset.sf), and margin_median is snr_median -
+//     threshold[sf] (NULL for an sf without a firmware threshold).
+//     threshold_count is the observations the score formula could be inverted
+//     for (0 < score < 1000, length penalty above 0.05; lora.InferThreshold),
+//     threshold_median their median inferred threshold and threshold_spread
+//     its interquartile range, in dB. The medians are NULL without a sample.
+//     The key starts with day, so the ingestor's per-day rewrite is a range
+//     delete; idx_observer_daily_observer serves the server's reads of one
+//     observer's history.
+//   - observer_daily_days: one row per day that was summarised, with when
+//     (taken_at, unix ms) and whether the day was rebuilt later from the
+//     retained packets (backfilled) rather than taken right after it closed.
+//
+// Both are WITHOUT ROWID and small: one row a day per reporting observer.
+func EnsureObserverDaily(rw *sql.DB) error {
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS observer_daily (
+		day TEXT NOT NULL CHECK(length(day) = 10),
+		observer_id TEXT NOT NULL CHECK(length(observer_id) > 0),
+		observations INTEGER NOT NULL CHECK(observations > 0),
+		scored INTEGER NOT NULL DEFAULT 0 CHECK(scored >= 0 AND scored <= observations),
+		snr_count INTEGER NOT NULL DEFAULT 0 CHECK(snr_count >= 0 AND snr_count <= observations),
+		snr_median REAL,
+		low_snr_count INTEGER NOT NULL DEFAULT 0 CHECK(low_snr_count >= 0 AND low_snr_count <= snr_count),
+		low_snr_score_1000 INTEGER NOT NULL DEFAULT 0 CHECK(low_snr_score_1000 >= 0 AND low_snr_score_1000 <= low_snr_count),
+		sf INTEGER NOT NULL CHECK(sf BETWEEN 6 AND 12),
+		margin_median REAL,
+		threshold_count INTEGER NOT NULL DEFAULT 0 CHECK(threshold_count >= 0 AND threshold_count <= scored),
+		threshold_median REAL,
+		threshold_spread REAL CHECK(threshold_spread IS NULL OR threshold_spread >= 0),
+		PRIMARY KEY (day, observer_id)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS idx_observer_daily_observer ON observer_daily(observer_id, day);
+	CREATE TABLE IF NOT EXISTS observer_daily_days (
 		day TEXT PRIMARY KEY CHECK(length(day) = 10),
 		taken_at INTEGER NOT NULL,
 		backfilled INTEGER NOT NULL DEFAULT 0 CHECK(backfilled IN (0, 1))
