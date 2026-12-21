@@ -2122,9 +2122,9 @@ ingestor writes one row per observer that reported that day to
   so judge the share over many packets.
 - **`backfilled: true`** marks a day computed later from the retained packets
   rather than right after it closed.
-- **A written day is final.** An observation that arrives after its day was
-  written (an observer that was offline and delivers its buffer late) is never
-  counted.
+- **The day** is the UTC day the server received the observation. A buffer that
+  an offline observer delivers late counts on the day it arrives.
+- **SNR limits.** An SNR outside ±100 dB counts as missing.
 - **Visibility.** A blacklisted observer (`observerBlacklist`) answers `404`.
 - **Missing table.** Until the ingestor has created the tables the answer is
   `available: false` with no `days`.

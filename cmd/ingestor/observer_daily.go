@@ -15,6 +15,9 @@ package main
 //   - the observer is the observation's observer_idx, keyed by its observers
 //     row's id in lower case; an observation without one, or whose observers
 //     row is gone, counts nowhere;
+//   - an SNR outside +-observerDailyMaxAbsSNR dB counts as missing: ingest
+//     stores what the observer sent, and one absurd number must not overflow
+//     a median or stop the day's write;
 //   - observations is the day's count; scored those with a score; the SNR
 //     median is over those with an SNR;
 //   - low_snr_count is those with a score and an SNR below 0 dB, and
@@ -47,10 +50,10 @@ package main
 // for the process. A rewrite of a day replaces its rows, so a rerun is
 // idempotent.
 //
-// Limit: a written day is final. An observation that arrives after its day
-// was written (an observer that was offline and delivers its buffer late,
-// with the time it received the packet) is in the packets but never in that
-// day's row; nothing rebuilds a day that has its observer_daily_days row.
+// Limit: a day is the day the ingestor stored the observation (#1370), not
+// the observer's receive time. A buffer that an offline observer delivers
+// late counts on the day it arrives. A written day is therefore complete, and
+// nothing rebuilds one that has its observer_daily_days row.
 //
 // Cost (TestObserverDailyTiming1397 and BenchmarkSummariseObserverDay1397
 // measure it): the observers table is read once per run. A day reads its
@@ -86,6 +89,10 @@ const observerDailyMaxDays = 400
 
 // observerDailyMaxObservers bounds the read of the observers table.
 const observerDailyMaxObservers = 100000
+
+// observerDailyMaxAbsSNR is the largest SNR magnitude, in dB, the summary
+// believes. LoRa radios report about -30 to +20.
+const observerDailyMaxAbsSNR = 100
 
 // observerDailySliceSec is the span of one observation read: each read
 // holds the ingestor's one connection, so it is kept to about 2,000 rows at
@@ -191,7 +198,7 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 			if score.Valid {
 				a.scored++
 			}
-			if !snr.Valid || math.IsNaN(snr.Float64) || math.IsInf(snr.Float64, 0) {
+			if !snr.Valid || !(math.Abs(snr.Float64) <= observerDailyMaxAbsSNR) { // NaN fails too
 				continue
 			}
 			a.snr = append(a.snr, snr.Float64)

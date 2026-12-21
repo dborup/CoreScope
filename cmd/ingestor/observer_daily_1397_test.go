@@ -258,6 +258,33 @@ func TestObserverDailyLowSNRCounts1397(t *testing.T) {
 	}
 }
 
+// Ingest stores the SNR an observer sent, however absurd. Such a value counts
+// as missing: it must neither overflow a median nor fail a CHECK, which would
+// stop the pass for every observer and every older day.
+func TestObserverDailyAbsurdSNR1397(t *testing.T) {
+	f := newODFixture(t)
+	a, b := f.observer(odKeyA), f.observer(odKeyB)
+	f.obs("2026-12-13T10:00:00Z", b, -3.0, nil, 40) // an older day
+	for i, snr := range []float64{-1e308, 1e308, 1e308, 1e307, 100.25, -100.25} {
+		f.obs(fmt.Sprintf("2026-12-14T10:%02d:00Z", i), a, snr, 500.0, 40)
+	}
+	f.obs("2026-12-14T11:00:00Z", b, 100.0, nil, 40)
+	f.obs("2026-12-14T11:01:00Z", b, -100.0, nil, 40)
+	f.run(ndNow, odSF8)
+	rows := f.rows()
+	r, ok := rows["2026-12-14 "+odKeyA]
+	if !ok || r.observations != 6 || r.scored != 6 || r.snrCount != 0 || r.lowSNR != 0 || r.thrCount != 0 ||
+		r.snrMedian.Valid || r.marginMedian.Valid || r.thrMedian.Valid || r.thrSpread.Valid {
+		t.Errorf("absurd SNRs: row %+v (present %v), want 6 observations and no SNR", r, ok)
+	}
+	if r := rows["2026-12-14 "+odKeyB]; r.snrCount != 2 || !near(r.snrMedian, 0, 0) {
+		t.Errorf("+-100 dB: row %+v, want both counted", r)
+	}
+	if _, ok := rows["2026-12-13 "+odKeyB]; !ok {
+		t.Error("the older day was not written")
+	}
+}
+
 // The margin follows the configured network SF, which is stored with the
 // row; an SF without a firmware threshold leaves the margin NULL.
 func TestObserverDailyNetworkSF1397(t *testing.T) {
