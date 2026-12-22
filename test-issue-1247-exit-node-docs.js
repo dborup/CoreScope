@@ -8,7 +8,17 @@
  * (public/exit-node-hint.js DEFAULTS); the three must agree, and both guides
  * must quote them. A changed default makes this test red until the guides
  * follow. The UI labels the owner guide quotes must exist in public/, and
- * the links of both guides must resolve.
+ * the links of both guides must resolve. The owner guide's two deep links
+ * (#/observers?role=exitnode, #/observers?sort=role) and the two status
+ * values it tells an owner to send ("role": "" and "role": "exitnode") are
+ * pinned as exact strings, and the links are checked against public/.
+ *
+ * What this test does NOT guard: the behaviour prose. The order of the
+ * sources (device, then rule, then hint), what a missing or null `role`
+ * does, and when the hint applies are checked by hand against the code
+ * (cmd/ingestor/main.go extractObserverMeta, cmd/server/observer_role.go,
+ * cmd/server/exit_node_hint.go); a sentence that gets them wrong stays green
+ * here.
  *
  * Usage: node test-issue-1247-exit-node-docs.js
  */
@@ -101,9 +111,9 @@ test('the owner guide quotes the defaults', () => {
   const s = section(OWNER, 'Exit node');
   [
     '`' + goDefaults.prefix + '` by default',
-    'over the last ' + goDefaults.windowDays + ' days',
-    'at least ' + goDefaults.minLoginsHeardByOthers + ' login',
-    'at least ' + goDefaults.minSessionReqPerDay + ' session requests a day',
+    'over the last ' + goDefaults.windowDays + ' days (the default window)',
+    'at least ' + goDefaults.minLoginsHeardByOthers + ' login: another observer heard',
+    'at least ' + goDefaults.minSessionReqPerDay + ' requests a day to the nodes it logged in to',
     'at least ' + goDefaults.minActiveHours + ' of the 24 hours of the day',
   ].forEach((k) => assert.ok(s.includes(k), 'missing ' + JSON.stringify(k)));
   // The guide names one role; it must be the default one.
@@ -125,6 +135,19 @@ test('the configuration guide quotes the defaults, in its JSON and its table', (
     assert.ok(s.includes(row), 'no table row ' + JSON.stringify(row));
   });
   assert.ok(s.includes('Days of traffic counted, 1–' + goDefaults.maxWindowDays), 'windowDays range');
+});
+
+test('the owner guide pins the deep links and the role values an owner sends', () => {
+  const s = section(OWNER, 'Exit node');
+  [
+    '`#/observers?role=exitnode`',
+    '`#/observers?sort=role`',
+    'send `"role": ""`',
+    'send `"role": "exitnode"`',
+  ].forEach((k) => assert.ok(s.includes(k), 'missing ' + JSON.stringify(k)));
+  // The links lead where the UI puts them.
+  assert.ok(read('public/observer-role.js').includes('href="#/observers?role=exitnode"'), 'public/observer-role.js has no ?role=exitnode link');
+  assert.ok(read('public/observers.js').includes('data-sort-key="role"'), 'public/observers.js has no role sort key');
 });
 
 test('the UI labels the owner guide quotes exist in public/', () => {
