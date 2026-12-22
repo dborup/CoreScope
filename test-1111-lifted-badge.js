@@ -229,6 +229,50 @@ test('a request in flight is shared, and a badge mounted meanwhile waits for it'
   a.destroy(); b.destroy();
 });
 
+test('a request that never answers counts as failed: Map and Live hide, and polling goes on', async () => {
+  B._reset();
+  const e = env();
+  const ok = e.opts();
+  let hang = false;
+  const signals = [];
+  const opts = Object.assign({}, ok, { fetch: (u, init) => { const r = ok.fetch(u, init); signals.push(init.signal); return hang ? new Promise(() => {}) : r; } });
+  const map = B.mount(e.host(), opts);
+  await flush(); await flush();
+  assert.ok(visible(map.el));
+  eq(e.clock.pending(), 1, 'the time limit is gone with the answer');
+  hang = true;
+  await e.run(10 * MIN);
+  eq(e.calls.length, 2);
+  const live = B.mount(e.host(), opts);
+  await e.run(B.TIMEOUT_MS - 1);
+  assert.ok(visible(map.el), 'the last answer stays while the next may come');
+  await e.run(1);
+  assert.ok(map.el.hidden && live.el.hidden, 'both hide at the time limit');
+  assert.ok(signals[1].aborted && !signals[0].aborted, 'the request is given up');
+  hang = false;
+  await e.run(10 * MIN - B.TIMEOUT_MS);
+  eq(e.calls.length, 3, 'the next poll is 10 minutes after the hung one');
+  assert.ok(visible(map.el) && visible(live.el));
+  map.destroy(); live.destroy();
+});
+
+test('back after more than two polls: the old answer is hidden until the new one comes', async () => {
+  for (const [away, shown] of [[19 * MIN, true], [20 * MIN, false]]) {
+    B._reset();
+    const e = env();
+    const ok = e.opts();
+    let hang = false;
+    const m = B.mount(e.host(), Object.assign({}, ok, { fetch: (u, i) => { const r = ok.fetch(u, i); return hang ? new Promise(() => {}) : r; } }));
+    await flush(); await flush();
+    await e.setHidden(true);
+    await e.run(away);
+    hang = true;
+    await e.setHidden(false);
+    eq(visible(m.el), shown, away / MIN + ' minutes away');
+    m.destroy();
+  }
+});
+
 // ---- 4. wiring and styles ----
 
 test('wiring: index.html, eslint, the Map mount line, Live mount and destroy', () => {

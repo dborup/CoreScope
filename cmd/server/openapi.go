@@ -1000,7 +1000,7 @@ func propagationSchemas() map[string]*openAPISchema {
 			Type: "object",
 			Properties: map[string]*openAPISchema{
 				"lifted":        {Type: "boolean", Description: "True only when state is lifted."},
-				"state":         {Type: "string", Enum: []string{"lifted", "normal", "unknown"}, Description: "unknown until windowMinutes of live ingest are held, and while ingest is stale; the badge shows only for lifted."},
+				"state":         {Type: "string", Enum: []string{"lifted", "normal", "unknown"}, Description: "unknown until windowMinutes of live ingest are held, while ingest is stale, and while the history load that persistent edges are judged on still runs; the badge shows only for lifted."},
 				"windowMinutes": count("Length of the sliding window, minutes."),
 				"packets":       count("X: transmissions first seen in the window counted over a long edge that is neither persistent nor hidden."),
 				"hubEdges":      count("Yh: distinct such edges after the hub collapse."),

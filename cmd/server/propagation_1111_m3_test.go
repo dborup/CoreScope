@@ -237,6 +237,8 @@ func TestPropagationNow_PersistentAndHiddenExcluded_1111(t *testing.T) {
 	at := f.now.Add(-time.Minute)
 	f.edges(at, 2, propM2aPair(0, 0), propM2aPair(0, 1), propM2aPair(0, 2))
 	f.edges(at, 4, [2]string{"E100", "E200"}, [2]string{"F100", "F200"})
+	// the same two edges again in another slot: still not counted
+	f.edges(at.Add(-2*propNowSlotMinutes*time.Minute), 4, [2]string{"E100", "E200"}, [2]string{"F100", "F200"})
 	// one transmission over pair 3 and the persistent edge: counts once
 	f.live(f.tx(at, propM3Path("A003", "B003"), propM3Path("E100", "E200")))
 	f.edges(at, 1, propM2aPair(0, 3))
@@ -254,6 +256,40 @@ func TestPropagationNow_PersistentAndHiddenExcluded_1111(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(js)), strings.ToLower(k)) {
 			t.Fatalf("response names a node (%s): %s", k, js)
 		}
+	}
+}
+
+// An edge the LRU cap evicted has no hour history left to judge
+// persistence on: neither it nor its transmissions count.
+func TestPropagationNow_EvictedEdgeNotCounted_1111(t *testing.T) {
+	f := propM3Store(t, propM2aNodes(0, 5))
+	f.warm()
+	f.edges(f.now.Add(-time.Minute), 2, propM2aPair(0, 0), propM2aPair(0, 1), propM2aPair(0, 2), propM2aPair(0, 3), propM2aPair(0, 4))
+	if got := f.eval(); got.Packets != 10 || got.HubEdges != 5 || got.State != "lifted" {
+		t.Fatalf("before the eviction: %+v", got)
+	}
+	pair := propM2aPair(0, 4)
+	f.s.prop.mu.Lock()
+	delete(f.s.prop.edges, propM3EdgeKey(f, pair[0], pair[1]))
+	f.s.prop.mu.Unlock()
+	if got := f.eval(); got.Packets != 8 || got.HubEdges != 4 || got.State != "normal" {
+		t.Fatalf("an evicted edge counted: %+v", got)
+	}
+}
+
+// While the history walk runs, persistent edges are not known yet: the
+// answer is unknown however much live ingest is held.
+func TestPropagationNow_UnknownWhileHistoryLoads_1111(t *testing.T) {
+	f := propM3Store(t, propM2aNodes(0, 5))
+	f.warm()
+	f.edges(f.now.Add(-time.Minute), 2, propM2aPair(0, 0), propM2aPair(0, 1), propM2aPair(0, 2), propM2aPair(0, 3), propM2aPair(0, 4))
+	f.s.prop.hist.loading.Store(true)
+	if got := f.eval(); got.State != "unknown" || got.Lifted || got.Packets != 10 || got.HubEdges != 5 {
+		t.Fatalf("while loading: %+v", got)
+	}
+	f.s.prop.hist.loading.Store(false)
+	if got := f.eval(); got.State != "lifted" {
+		t.Fatalf("loaded: %+v", got)
 	}
 }
 

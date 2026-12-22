@@ -63,8 +63,9 @@ async function open(browser, o) {
   const h = { ctx, state: o.state || 'lifted', requests: 0, errors: [] };
   await ctx.route(NOW, async (route) => {
     h.requests++;
+    if (h.state === 'hang') return; // never answered
     if (h.state === 'error') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' });
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(h.state)) });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(h.state, o.edges)) });
   });
   if (o.tools) {
     // The Map's path profile and predicted reach, as their suites offer them.
@@ -80,6 +81,8 @@ async function open(browser, o) {
   }
   await ctx.addInitScript(() => {
     window.__hidden1111 = false;
+    // The first-visit tips lie over the map for a while; they are not controls.
+    ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__hidden1111 });
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window.__hidden1111 ? 'hidden' : 'visible') });
   });
@@ -144,7 +147,7 @@ const geometry = (page) => page.evaluate(() => {
   };
 });
 
-async function checkBadge(h, where, wantLabel) {
+async function checkBadge(h, where, wantLabel, links = 12) {
   assert(await shown(h.page), where + ': badge not shown');
   const g = await geometry(h.page);
   assert(g.tag === 'A' && g.href === HREF, where + ': not a link to the tab: ' + g.tag + ' ' + g.href);
@@ -152,7 +155,7 @@ async function checkBadge(h, where, wantLabel) {
   assert(g.inView, where + ': badge outside the viewport ' + JSON.stringify(g.rect));
   assert(g.topmost, where + ': badge is covered at its centre');
   assert(g.label === wantLabel && !g.cut, where + ': label "' + g.label + '"' + (g.cut ? ' is cut off' : ''));
-  assert(/12 long links/.test(g.aria), where + ': aria-label ' + g.aria);
+  assert(g.aria.includes(' ' + links + ' long links'), where + ': aria-label ' + g.aria);
   assert(g.hits.length === 0, where + ': badge overlaps ' + g.hits.join(', ') + ' at ' + JSON.stringify(g.rect));
   if (SHOTS) await h.page.screenshot({ path: path.join(SHOTS, where.replace(/[^a-z0-9]+/gi, '-') + '.png') });
 }
@@ -230,6 +233,41 @@ async function tapOrClick(h, touch, selector) {
         });
       }
     }
+
+    for (const w of [360, 375]) {
+      for (const edges of [134, 1234]) {
+        await step(`Map ${w} px: a count of ${edges} is not cut off, also with the time machine open`, async () => {
+          const h = await open(browser, { w, h: 640, touch: true, tools: true, edges });
+          await gotoPage(h, '#/map');
+          await h.page.waitForSelector('.prop-badge:not([hidden])', { timeout: 10000 });
+          await h.page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 10000 });
+          await h.page.waitForSelector('[data-testid="map-profile-toggle"]', { state: 'visible', timeout: 10000 });
+          await checkBadge(h, `map ${w} ${edges} links`, `Lifted · ${edges} links`, edges);
+          await h.page.tap('[data-testid="tm-toggle"]');
+          await h.page.waitForSelector('[data-testid="tm-panel"]', { state: 'visible', timeout: 10000 });
+          await h.page.waitForTimeout(300);
+          await checkBadge(h, `map ${w} ${edges} links time machine`, `Lifted · ${edges} links`, edges);
+          await h.ctx.close();
+        });
+      }
+    }
+
+    await step('a request that never answers hides the badge, and the next poll brings it back', async () => {
+      const h = await open(browser, { w: 375, h: 560, touch: true, clock: true });
+      await gotoPage(h, '#/map');
+      await h.settle();
+      assert(await shown(h.page), 'lifted at first');
+      h.state = 'hang';
+      await h.page.clock.runFor(10 * 60000 + 31000);
+      await h.settle();
+      assert(h.requests === 2, 'the second request went out, saw ' + h.requests);
+      assert(!(await shown(h.page)), 'still lifted from the old answer');
+      h.state = 'lifted';
+      await h.page.clock.runFor(10 * 60000);
+      await h.settle();
+      assert(h.requests === 3 && await shown(h.page), 'polling went on, requests ' + h.requests);
+      await h.ctx.close();
+    });
 
     await step('normal, unknown and a failing request: no badge on Map or Live', async () => {
       for (const state of ['normal', 'unknown', 'error']) {

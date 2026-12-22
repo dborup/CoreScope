@@ -28,8 +28,9 @@ import (
 // a background fill or the history walk: the badge is about the last hour
 // as this process heard it. State is unknown until propNowHeldSeconds of
 // live ingest are held, again after a poll that could not be classified
-// (no complete node snapshot) or a pause of propNowStaleSeconds, and while
-// nothing has been ingested for propNowStaleSeconds.
+// (no complete node snapshot) or a pause of propNowStaleSeconds, while
+// nothing has been ingested for propNowStaleSeconds, and while the history
+// walk still runs (persistent edges are not known before it ends).
 //
 // Ingest cost: a few compares per live poll, and per new (transmission,
 // long edge) pair a scan of the slot's edge prefixes (at most
@@ -332,10 +333,12 @@ func (s *PacketStore) propNowComputeAt(now time.Time) PropagationNowResponse {
 	if s.prop == nil {
 		return resp
 	}
+	// Read before the snapshot: a walk that ends in between is in it only in part.
+	loading := s.prop.hist.loading.Load()
 	sn := s.prop.nowSnapshot(propNowSlotOf(now.Unix()))
 	resp.Packets, resp.HubEdges = sn.count(s.hiddenRowPredicate(), now)
 	switch {
-	case !sn.held(now.Unix()):
+	case !sn.held(now.Unix()) || loading:
 	case propIsLifted(resp.Packets, resp.HubEdges):
 		resp.State, resp.Lifted = propNowLifted, true
 	default:

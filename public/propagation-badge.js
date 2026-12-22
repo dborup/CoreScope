@@ -9,7 +9,8 @@
  * Requests: one per POLL_MS at most, shared by every mounted badge (Map and
  * Live answer from the same result), and none while the page is hidden; a
  * page that becomes visible again with an answer older than POLL_MS asks
- * once. Nothing here reacts to WebSocket traffic. The server caches the
+ * once. A request without an answer after TIMEOUT_MS counts as failed, and
+ * an answer older than two polls is not shown while the next is awaited. Nothing here reacts to WebSocket traffic. The server caches the
  * answer for 60 s, so every client is answered from one computation.
  *
  * Every number comes from the response; the thresholds are the server's.
@@ -28,6 +29,7 @@
   var URL = '/api/analytics/propagation/now';
   var HREF = '#/analytics?tab=propagation&pwin=24h';
   var POLL_MS = 10 * 60 * 1000;
+  var TIMEOUT_MS = 30 * 1000;
 
   // The last answer, when it was asked for, and the request in flight:
   // shared by every badge of the page.
@@ -60,15 +62,22 @@
   }
 
   // load asks the server once; a second badge asking meanwhile shares it.
-  // A failed request hides the badge until the next poll.
+  // A failed request, or one that never answers, hides the badge until the
+  // next poll.
   function load(d) {
     if (shared.inflight) return shared.inflight;
     shared.at = d.now();
-    shared.inflight = Promise.resolve()
-      .then(function () { return d.fetch(URL, { cache: 'no-store' }); })
+    var abort = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = null;
+    var late = new Promise(function (resolve) {
+      timer = d.setTimeout(function () { resolve(null); if (abort) abort.abort(); }, TIMEOUT_MS);
+    });
+    var answer = Promise.resolve()
+      .then(function () { return d.fetch(URL, { cache: 'no-store', signal: abort ? abort.signal : undefined }); })
       .then(function (r) { return r && r.ok ? r.json() : null; })
-      .catch(function () { return null; })
-      .then(function (j) { shared.resp = j; shared.inflight = null; });
+      .catch(function () { return null; });
+    shared.inflight = Promise.race([answer, late])
+      .then(function (j) { d.clearTimeout(timer); shared.resp = j; shared.inflight = null; });
     return shared.inflight;
   }
 
@@ -139,6 +148,7 @@
         arm();
         return;
       }
+      if (d.now() - shared.at >= 2 * POLL_MS) el.hidden = true;
       load(d).then(function () {
         if (!alive()) return;
         apply(el, view(shared.resp));
@@ -163,5 +173,5 @@
   // _reset forgets the shared answer (tests).
   function _reset() { shared = { resp: null, at: 0, inflight: null }; }
 
-  window.PropagationBadge = { mount: mount, view: view, URL: URL, HREF: HREF, POLL_MS: POLL_MS, _reset: _reset };
+  window.PropagationBadge = { mount: mount, view: view, URL: URL, HREF: HREF, POLL_MS: POLL_MS, TIMEOUT_MS: TIMEOUT_MS, _reset: _reset };
 })();

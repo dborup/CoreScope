@@ -3273,7 +3273,8 @@ visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
   `hubEdges >= minHubEdges`, otherwise `normal`. It is `unknown` (and
   `lifted` false) until 60 minutes of live ingest are held: after a start,
   after a live poll that could not be classified, and after a pause of
-  `staleMinutes`; and while nothing was ingested for `staleMinutes`. Only
+  `staleMinutes`; while nothing was ingested for `staleMinutes`; and while
+  the history that persistent edges are judged on is still loading. Only
   observations ingested live count, never the startup load or the history
   walk. The counts are given in every state.
 - No node is named. Served from memory and cached for 60 seconds.

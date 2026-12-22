@@ -9319,7 +9319,8 @@ p.scope-check-note { margin: 6px 0 0; }
 .has-map-popup .prop-badge--map,
 #map-wrap:has(> .map-profile-hint:not([hidden])) .prop-badge--map { visibility: hidden; } /* the path profile's hint takes the same spot */
 @media (max-width: 640px) {
-  .prop-badge--map { max-width: calc(100% - 232px); gap: 6px; padding: 0 10px 0 8px; font-size: 12px; }
+  /* centred in the room between the buttons, not on the map: at 360 px that is the difference between "134 links" and a cut-off count */
+  .prop-badge--map { left: 118px; right: 52px; width: fit-content; margin: 0 auto; transform: none; gap: 6px; padding: 0 10px 0 8px; font-size: 12px; }
   .prop-badge--map .prop-badge-text { display: none; }
   .prop-badge--map .prop-badge-short { display: inline; }
 }
