@@ -488,6 +488,15 @@ func (db *DB) nodeSelectCols() string {
 	return cols
 }
 
+// observationEpochSQL normalizes observations aliased as o. Keep the v3
+// timestamp column bare so its index can serve time-window predicates.
+func (db *DB) observationEpochSQL() string {
+	if db.isV3() {
+		return "o.timestamp"
+	}
+	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
+}
+
 // transmissionBaseSQL returns the SELECT columns and JOIN clause for transmission-centric queries.
 func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 	if db.isV3() {
