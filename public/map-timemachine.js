@@ -68,6 +68,9 @@
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var NOTE = 'First heard by MeshView: more observers also make nodes appear.';
   var SPEED_LABEL = { day: 'Day', week: 'Week', month: 'Month' };
+  // #1460: the map roles the timelapse GIF's link reads (GrowthShare drops
+  // observers, which are no node type in the GIF, and says so).
+  var GIF_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
   var LINK_KEYS = { time: 1, speed: 1, play: 1, foreign: 1 };
   // The legend: roles in the static map legend's order (roles.js
   // ROLE_LABELS); a role the data has beyond these follows, by name. Its
@@ -412,9 +415,12 @@
    *   roleColor(r)     the role's colour (ROLE_COLORS)
    *   roleLabel(r)     the role's legend label (ROLE_LABELS)
    *   writeLink(st)    the deep link changed (null: closed)
- *   timelapseURL(q)  #1038 M6: the timelapse GIF's link for {step: 'week' |
- *                    'month', foreign}, '' when not offered (the Download
- *                    timelapse link is hidden then)
+ *   timelapseLink(q) #1038 M6, #1460: the timelapse GIF's button for
+ *                    {step: 'day' | 'week' | 'month', foreign, roles (the
+ *                    map's ticked roles of GIF_ROLES)}: null when not
+ *                    offered (the Download timelapse link is hidden), else
+ *                    {href, title, reason}; href '' is off, with the reason
+ *                    shown under the panel's header
    *   onOpen, onClose  the mode opened / closed (the map hides its markers)
    *   now, setTimeout, clearTimeout   injectable clock (tests) */
   function create(opts) {
@@ -500,6 +506,12 @@
       head.appendChild(ui.gif);
       head.appendChild(close);
       panel.appendChild(head);
+      // #1460: why the GIF is off (no node type ticked), visible on touch.
+      ui.gifNote = el(doc, 'p', 'tm-gif-note');
+      ui.gifNote.setAttribute('id', 'tm-gif-note-' + (++legendSeq));
+      ui.gifNote.setAttribute('data-testid', 'tm-gif-note');
+      ui.gifNote.hidden = true;
+      panel.appendChild(ui.gifNote);
 
       var now1 = el(doc, 'div', 'tm-now');
       ui.date = el(doc, 'span', 'tm-date');
@@ -647,12 +659,16 @@
       ui.play.disabled = ui.slider.disabled = !range;
       syncGif();
     }
-    // syncGif: the GIF has week and month steps; a day step gets weeks.
+    // syncGif (#1460): the GIF of this step, the foreign toggle and the
+    // map's ticked roles; hidden while not offered, off with its reason
+    // shown when no node type is ticked (GrowthShare.showTimelapse, the
+    // Growth tab's too).
     function syncGif() {
-      var href = opts.timelapseURL ? opts.timelapseURL({ step: st.speed === 'month' ? 'month' : 'week', foreign: st.foreign }) : '';
-      ui.gif.hidden = !href;
-      if (href) ui.gif.setAttribute('href', href);
-      else ui.gif.removeAttribute('href');
+      var roles = GIF_ROLES.filter(function (r) { return !opts.roleEnabled || opts.roleEnabled(r); });
+      var link = opts.timelapseLink ? opts.timelapseLink({ step: st.speed, foreign: st.foreign, roles: roles }) : null;
+      var gs = root.GrowthShare;
+      if (gs && gs.showTimelapse) gs.showTimelapse(ui.gif, ui.gifNote, link);
+      else ui.gif.hidden = ui.gifNote.hidden = true;
     }
     function syncReadout() {
       if (!range || !panel) return;
@@ -762,8 +778,10 @@
       refilter();
       writeLinkNow();
     }
-    // refilter: the role filter or the foreign toggle changed.
+    // refilter: the role filter or the foreign toggle changed. The GIF's
+    // link follows the roles at once, also while the history loads.
     function refilter() {
+      if (panel) syncGif();
       if (!isOpen || !data || !period) return;
       rebuildIndex();
       diffAll(data, include, states, period, FADE_DAYS, onChange);

@@ -994,14 +994,31 @@ test('on a phone the legend is closed behind a Legend button in the header, and 
   assert.strictEqual(w.panel().one('tm-legend-btn').hidden, true);
 });
 
-section('=== #1038 M6: Download timelapse ===');
+section('=== #1038 M6 and #1460: Download timelapse ===');
 
-test('Download timelapse: a 44 px icon link in the header, the GIF of the step and foreign toggle', async () => {
-  const today = D('2026-12-15');
+// The real link builder (public/node-share.js), on its own window.
+function realShare(cfg) {
+  const window = { location: { origin: 'https://mesh.example', pathname: '/' }, MC_SHARE_CFG: cfg === undefined ? { growth: true } : cfg };
+  vm.runInContext(read('public/node-share.js'), vm.createContext({ window, URLSearchParams, encodeURIComponent, console }), { filename: 'node-share.js' });
+  return window;
+}
+const GIF = 'https://mesh.example/api/analytics/growth/timelapse.gif';
+// gifHarness: the time machine with map.js's timelapseLink option over the
+// real builder; asked records each query the time machine made.
+function gifHarness(resp, cfg) {
+  const share = realShare(cfg);
   const asked = [];
-  const h = harness(synthetic(200, 3, today), {
-    timelapseURL: (st) => { asked.push(plain(st)); return '/gif?step=' + st.step + (st.foreign ? '&foreign=1' : ''); },
-  });
+  const h = harness(resp, {
+    timelapseLink: (q) => { asked.push(plain(q)); return share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles }); },
+  }, { GrowthShare: share.GrowthShare });
+  h.share = share;
+  h.asked = asked;
+  return h;
+}
+
+test('Download timelapse: a 44 px icon link in the header, the GIF of the step, the ticked roles and foreign (#1460)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(200, 3, today));
   h.tm.open({ cursor: D('2026-12-31'), speed: 'month', play: false, foreign: false });
   await flush();
   h.frame();
@@ -1009,32 +1026,91 @@ test('Download timelapse: a 44 px icon link in the header, the GIF of the step a
   assert.strictEqual(a.tagName, 'A');
   assert.strictEqual(a.parentNode, h.panel().one('tm-head'), 'in the header row: no extra height');
   assert.strictEqual(a.hidden, false);
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=month');
+  // The harness's map has no observer filter: every node type ticked.
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month');
   assert.strictEqual(a.getAttribute('download'), '', 'downloads under the server\'s file name');
   assert.strictEqual(a.getAttribute('aria-label'), 'Download timelapse');
-  assert.strictEqual(a.getAttribute('title'), 'Download timelapse (GIF)');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the network, month by month (observers are not in the GIF)');
   assert.strictEqual(a.getAttribute('data-testid'), 'tm-gif');
   assert.strictEqual(htmlWrites, 0, 'no innerHTML');
-  // The step follows the speed (a day step has no GIF: week), the foreign
-  // toggle follows the checkbox.
   const speed = (v) => h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === v).fire('click');
   speed('week');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=week');
+  // #1460: a day step is a day GIF, the last 104 days.
   speed('day');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the network, day by day, the last 104 days (observers are not in the GIF)');
   const box = h.panel().one('tm-foreign').children.find((c) => c.tagName === 'INPUT');
   box.checked = true;
   box.fire('change');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week&foreign=1');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day&foreign=1');
   speed('month');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=month&foreign=1');
-  assert.ok(asked.every((st) => Object.keys(st).sort().join() === 'foreign,step'), JSON.stringify(asked));
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month&foreign=1');
+  // A role unticked on the map while the panel is open: the link follows.
+  h.filters.observer = false;
+  h.filters.companion = false;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=repeater,room,sensor&step=month&foreign=1');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the repeaters, rooms and sensors, month by month, foreign nodes included');
+  h.filters.companion = true;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month&foreign=1');
+  assert.ok(h.asked.every((q) => Object.keys(q).sort().join() === 'foreign,roles,step'), JSON.stringify(h.asked));
+});
+
+test('Download timelapse: the link follows a role changed before the history has loaded (#1460)', async () => {
+  const today = D('2026-12-15');
+  let release;
+  const share = realShare();
+  const resp = synthetic(50, 4, today);
+  const g = harness(resp, {
+    fetchData: () => new Promise((r) => { release = () => r(resp); }),
+    timelapseLink: (q) => share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles }),
+  }, { GrowthShare: share.GrowthShare });
+  g.tm.open(null);
+  await flush();
+  const a = g.panel().one('tm-gif');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month');
+  g.filters.repeater = false;
+  g.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=companion,room,sensor&step=month', 'the link waited for the history');
+  release();
+  await flush();
+  g.frame();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=companion,room,sensor&step=month');
+});
+
+test('Download timelapse: no node type ticked: off, says why, stays in the tab order (#1460)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(50, 4, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  const note = h.panel().one('tm-gif-note');
+  assert.strictEqual(note.hidden, true);
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) h.filters[r] = false;
+  h.filters.observer = true;
+  h.tm.refilter();
+  assert.strictEqual(a.hidden, false, 'hidden instead of off');
+  assert.strictEqual(a.getAttribute('href'), null);
+  assert.strictEqual(a.getAttribute('aria-disabled'), 'true');
+  assert.strictEqual(a.getAttribute('role'), 'link');
+  assert.strictEqual(a.getAttribute('tabindex'), '0');
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent, 'Choose a node type: observers are not in the GIF.');
+  assert.strictEqual(a.getAttribute('aria-describedby'), note.getAttribute('id'));
+  assert.strictEqual(a.getAttribute('title'), note.textContent);
+  h.filters.room = true;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=room&step=month');
+  for (const k of ['aria-disabled', 'role', 'tabindex', 'aria-describedby']) assert.strictEqual(a.getAttribute(k), null, k);
+  assert.strictEqual(note.hidden, true);
 });
 
 test('Download timelapse: hidden while the server does not offer it, and without the option', async () => {
   const today = D('2026-12-15');
-  let offered = false;
-  const h = harness(synthetic(50, 4, today), { timelapseURL: () => (offered ? '/gif?step=week' : '') });
+  const h = gifHarness(synthetic(50, 4, today), null);
   h.tm.open(null);
   await flush();
   h.frame();
@@ -1042,20 +1118,22 @@ test('Download timelapse: hidden while the server does not offer it, and without
   assert.strictEqual(a.hidden, true);
   assert.strictEqual(a.getAttribute('href'), null);
   // The share config arrives later: the next change shows it.
-  offered = true;
+  h.share.MC_SHARE_CFG = { growth: true };
   h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'week').fire('click');
   assert.strictEqual(a.hidden, false);
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=week');
   const w = harness(synthetic(50, 4, today));
   w.tm.open(null);
   await flush();
   w.frame();
   assert.strictEqual(w.panel().one('tm-gif').hidden, true);
+  assert.strictEqual(w.panel().one('tm-gif-note').hidden, true);
 });
 
-test('map.js hands the time machine GrowthShare\'s timelapse link', () => {
+test('map.js hands the time machine GrowthShare\'s timelapse link of the step, foreign and roles; the button state is GrowthShare\'s', () => {
+  assert.ok(!/aria-disabled/.test(read('public/map-timemachine.js')), 'the off state is set in the time machine, not in GrowthShare.showTimelapse');
   const src = read('public/map.js');
-  assert.ok(/timelapseURL: function \(st\) \{[^}]*GrowthShare\.timelapseLink\('all', st\.step, st\.foreign\)/.test(src), 'map.js does not pass timelapseURL');
+  assert.ok(/timelapseLink: function \(q\) \{[^}]*GrowthShare\.timelapseLink\(\{ scope: 'all', step: q\.step, foreign: q\.foreign, roles: q\.roles \}\)/.test(src), 'map.js does not pass timelapseLink');
 });
 
 (async () => {
