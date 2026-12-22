@@ -4009,6 +4009,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	// longer persist resolved_path here — the ingestor (which already
 	// sees every observation) owns that write too.
 	_ = broadcastRP // resolved path is still computed in-memory (above) for live broadcast; no SQL write.
+	// Count only transmissions newly admitted by this live ingest, not
+	// startup loads, overlapping polls or observation-only updates (#1374).
+	atomic.AddInt64(&s.insertCount, int64(len(createdTxs)))
 
 	return result, newMaxID
 }

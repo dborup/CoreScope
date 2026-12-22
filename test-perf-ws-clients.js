@@ -70,6 +70,35 @@ const PERF_FIXTURE = () => ({
 (async () => {
   console.log('perf.js — WS client history');
 
+  await test('#1374: overview renders the full slow count, not the retained sample', async () => {
+    const sb = makeSandbox();
+    const perf = PERF_FIXTURE();
+    perf.slowQueryCount = 55;
+    perf.slowQueries = [{ time: new Date(T0).toISOString(), path: '/api/test', ms: 150, status: 429 }];
+    sb.ctx.fetch = (url) => url === '/api/health'
+      ? Promise.reject(new Error('no health'))
+      : Promise.resolve({ ok: true, json: () => Promise.resolve(url === '/api/perf' ? perf : {}) });
+    sb.ctx.pages.perf.init({ set innerHTML(v) {} });
+    await flush();
+    assert.match(sb.getOverviewHtml(), /perf-num">55<\/div><div class="perf-label">Slow \(&gt;100ms\)/);
+    assert.match(sb.getHtml(), /<td>429<\/td>/, 'sample preserves its HTTP status');
+  });
+
+  await test('#1374: unavailable WAL checkpoint measurement is distinct from zero', async () => {
+    for (const [walPages, expected] of [[null, 'Unavailable'], [{ total: 0, checkpointed: 0, busy: 0 }, '0']]) {
+      const sb = makeSandbox();
+      const perf = PERF_FIXTURE();
+      perf.sqlite = { dbSizeMB: 1, walSizeMB: 0.6, freelistMB: 0, rows: {}, walPages };
+      sb.ctx.fetch = (url) => url === '/api/health'
+        ? Promise.reject(new Error('no health'))
+        : Promise.resolve({ ok: true, json: () => Promise.resolve(url === '/api/perf' ? perf : {}) });
+      sb.ctx.pages.perf.init({ set innerHTML(v) {} });
+      await flush();
+      assert.match(sb.getHtml(), /0\.6MB<\/div><div class="perf-label">WAL Size/);
+      assert.ok(sb.getHtml().includes(`${expected}</div><div class="perf-label">WAL Checkpoint Busy`), 'checkpoint unavailable and zero must be distinct');
+    }
+  });
+
   await test('buildWSClientChart: scales to the peak and keeps points inside the box', () => {
     const { ctx } = makeSandbox();
     const c = ctx.window.buildWSClientChart(mk(5, i => i * 10), 400, 100);
