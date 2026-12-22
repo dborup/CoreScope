@@ -1,0 +1,10 @@
+static
+layer   26px regular x=  24 y=  48 w= 412 Network growth · Lemvig Kommune
+site    26px bold    x= 894 y=1050 w= 162 meshview.dk
+note    24px regular x=  24 y=1050 w= 365 Nodes as first heard by MeshView
+first
+period  52px bold    x=  24 y= 114 w= 231 May 2026
+counter 30px regular x=  24 y= 156 w= 209 1 active · 1 new
+last
+period  52px bold    x=  24 y= 114 w= 226 Dec 2026
+counter 30px regular x=  24 y= 156 w= 226 91 active · 9 new

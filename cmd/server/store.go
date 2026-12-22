@@ -125,6 +125,9 @@ type StoreObs struct {
 	// advertEvidence. It takes two more padding bytes, so StoreObs stays
 	// 168 bytes.
 	advertEv advertEvidence
+	// #1335: cumulative route evidence after this observation. Uses
+	// the four remaining padding bytes (StoreObs stays 168 bytes).
+	requestPath requestPath
 }
 
 // tsCache holds tsCacheNotParsed until the first ParsedTime call, then one
@@ -366,8 +369,8 @@ type PacketStore struct {
 
 	// Full server config — needed for Areas map in resolveAreaNodes.
 	config *Config
-	// exitHint counts the #1282 exit-node hint's traffic at ingest (its own
-	// lock; nil when the hint is off). main.go replaces the default one
+	// exitHint counts #1282 observer and #1335 destination traffic at ingest (its own
+	// lock; nil when both are off). main.go replaces the default one
 	// with the config's before Load.
 	exitHint *exitHintCounter
 	// Cached node list + prefix map (rebuilt on demand, shared across analytics)
@@ -935,7 +938,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 		byObsID:       make(map[int]*StoreObs, 65536),
 		byObserver:    make(map[string][]*StoreObs),
 		obsStrPool:    newObsStringPool(),
-		exitHint:      newExitHintCounter(defaultExitNodeHintConfig()),
+		exitHint:      newTrafficCounter(nil),
 		byNode:        make(map[string][]*StoreTx),
 		byPathHop:     make(map[string][]*StoreTx),
 		nodeTxIDs:     newNodeTxIndex(),
@@ -1260,8 +1263,8 @@ func (s *PacketStore) Load() error {
 				ObserverIATA:   om.observerIATA,
 				Direction:      om.direction,
 				sharedStrs:     om.shared,
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi, direction.String),
+				RSSI:           obsRSSI(rssi, direction.String),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -1582,8 +1585,8 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				ObserverIATA:   om.observerIATA,
 				Direction:      om.direction,
 				sharedStrs:     om.shared,
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi, direction.String),
+				RSSI:           obsRSSI(rssi, direction.String),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -3651,8 +3654,8 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			resolvedPath: decodePersistedRelayPath(nullStrVal(resolvedPath)), // outside s.mu
 			scopeName:    nullStrVal(scopeName),
 			routeMask:    routeMask,
-			snr:          nullFloatPtr(snrVal),
-			rssi:         nullFloatPtr(rssiVal),
+			snr:          obsSNR(snrVal, rssiVal, direction.String),
+			rssi:         obsRSSI(rssiVal, direction.String),
 			score:        nullIntPtr(scoreVal),
 		}
 		if obsIDVal.Valid {
@@ -4123,8 +4126,8 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 			// under the store lock.
 			strs: s.obsStrPool.internObs(nullStrVal(observerID), nullStrVal(observerName),
 				nullStrVal(observerIATA), nullStrVal(direction)),
-			snr:          nullFloatPtr(snr),
-			rssi:         nullFloatPtr(rssi),
+			snr:          obsSNR(snr, rssi, direction.String),
+			rssi:         obsRSSI(rssi, direction.String),
 			score:        nullIntPtr(score),
 			pathJSON:     nullStrVal(pathJSON),
 			rawHex:       nullStrVal(obsRawHex),

@@ -557,8 +557,8 @@ func (db *DB) scanTransmissionRow(rows *sql.Rows) map[string]interface{} {
 		"observer_id":       nullStr(observerID),
 		"observer_name":     nullStr(observerName),
 		"observer_iata":     nullStr(observerIATA),
-		"snr":               nullFloat(snr),
-		"rssi":              nullFloat(rssi),
+		"snr":               floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
+		"rssi":              floatPtrOrNil(obsRSSI(rssi, direction.String)),
 		"path_json":         nullStr(pathJSON),
 		"direction":         nullStr(direction),
 	}
@@ -924,7 +924,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			COALESCE((SELECT COUNT(DISTINCT oi.observer_idx) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
 			COALESCE((SELECT MAX(strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', oi.timestamp, 'unixepoch')) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
 			obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.snr, o.rssi, o.path_json, `+groupedRPCol+`,
+			o.snr, o.rssi, o.direction, o.path_json, `+groupedRPCol+`,
 			COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON obi.rowid = oi.observer_idx WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas`+groupedScopeCol+`
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
@@ -939,7 +939,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			COALESCE((SELECT COUNT(DISTINCT oi.observer_id) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
 			COALESCE((SELECT MAX(oi.timestamp) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
 			o.observer_id, o.observer_name, COALESCE(obs2.iata, '') AS observer_iata,
-			o.snr, o.rssi, o.path_json, `+groupedRPCol+`,
+			o.snr, o.rssi, o.direction, o.path_json, `+groupedRPCol+`,
 			COALESCE((SELECT GROUP_CONCAT(DISTINCT obi.iata) FROM observations oi JOIN observers obi ON obi.id = oi.observer_id WHERE oi.transmission_id = t.id AND obi.iata IS NOT NULL AND obi.iata != ''), '') AS distinct_iatas`+groupedScopeCol+`
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
@@ -962,7 +962,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 
 	packets := make([]map[string]interface{}, 0)
 	for rows.Next() {
-		var hash, firstSeen, rawHex, decodedJSON, latest, observerID, observerName, observerIATA, pathJSON, resolvedPath, distinctIatasCSV sql.NullString
+		var hash, firstSeen, rawHex, decodedJSON, latest, observerID, observerName, observerIATA, direction, pathJSON, resolvedPath, distinctIatasCSV sql.NullString
 		var payloadType, routeType sql.NullInt64
 		var count, observerCount int
 		var snr, rssi sql.NullFloat64
@@ -970,7 +970,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 
 		scanArgs := []interface{}{&hash, &firstSeen, &rawHex, &decodedJSON, &payloadType, &routeType,
 			&count, &observerCount, &latest,
-			&observerID, &observerName, &observerIATA, &snr, &rssi, &pathJSON, &resolvedPath, &distinctIatasCSV}
+			&observerID, &observerName, &observerIATA, &snr, &rssi, &direction, &pathJSON, &resolvedPath, &distinctIatasCSV}
 		if db.hasScopeName() {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -994,8 +994,8 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			"route_type":        nullInt(routeType),
 			"raw_hex":           nullStr(rawHex),
 			"decoded_json":      nullStr(decodedJSON),
-			"snr":               nullFloat(snr),
-			"rssi":              nullFloat(rssi),
+			"snr":               floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
+			"rssi":              floatPtrOrNil(obsRSSI(rssi, direction.String)),
 			"scope_name":        nullStr(scopeName),
 		}
 		// #165 — the displayed observation's resolved_path, as the in-memory
@@ -1629,8 +1629,8 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_id":     nullStr(observerID),
 			"observer_name":   nullStr(observerName),
 			"observer_iata":   nullStr(observerIATA),
-			"snr":             nullFloat(snr),
-			"rssi":            nullFloat(rssi),
+			"snr":             floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
+			"rssi":            floatPtrOrNil(obsRSSI(rssi, direction.String)),
 			"score":           nullInt(score),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
@@ -2407,7 +2407,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	if db.isV3() {
 		querySQL = `SELECT obs.id AS observer_id, obs.name AS observer_name,
 			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
-			o.snr, o.rssi, o.path_json
+			o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
@@ -2416,7 +2416,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	} else {
 		querySQL = `SELECT o.observer_id, o.observer_name,
 			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
-			o.snr, o.rssi, o.path_json
+			o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.hash = ?
@@ -2429,15 +2429,15 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	defer rows.Close()
 	var traces []map[string]interface{}
 	for rows.Next() {
-		var obsID, obsName, ts, pathJSON sql.NullString
+		var obsID, obsName, ts, direction, pathJSON sql.NullString
 		var snr, rssi sql.NullFloat64
-		rows.Scan(&obsID, &obsName, &ts, &snr, &rssi, &pathJSON)
+		rows.Scan(&obsID, &obsName, &ts, &snr, &rssi, &direction, &pathJSON)
 		traces = append(traces, map[string]interface{}{
 			"observer":      nullStr(obsID),
 			"observer_name": nullStr(obsName),
 			"time":          nullStr(ts),
-			"snr":           nullFloat(snr),
-			"rssi":          nullFloat(rssi),
+			"snr":           floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
+			"rssi":          floatPtrOrNil(obsRSSI(rssi, direction.String)),
 			"path_json":     nullStr(pathJSON),
 		})
 	}
@@ -3161,13 +3161,13 @@ func (db *DB) getVisiblePacketPath(hash string, maxEdgeKm float64, estimatesEnab
 	}
 	var querySQL string
 	if db.isV3() {
-		querySQL = `SELECT obs.rowid, obs.id, obs.name, obs.iata, o.path_json, o.resolved_path, o.snr, o.timestamp, t.id, o.id
+		querySQL = `SELECT obs.rowid, obs.id, obs.name, obs.iata, o.path_json, o.resolved_path, o.snr, o.rssi, o.direction, o.timestamp, t.id, o.id
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE t.hash = ?`
 	} else {
-		querySQL = `SELECT o.observer_id, o.observer_id, o.observer_name, NULL, o.path_json, o.resolved_path, o.snr, o.timestamp, t.id, o.id
+		querySQL = `SELECT o.observer_id, o.observer_id, o.observer_name, NULL, o.path_json, o.resolved_path, o.snr, o.rssi, o.direction, o.timestamp, t.id, o.id
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.hash = ?`
@@ -3180,18 +3180,18 @@ func (db *DB) getVisiblePacketPath(hash string, maxEdgeKm float64, estimatesEnab
 
 	red := newPacketPathReduction()
 	for rows.Next() {
-		var obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON sql.NullString
-		var snr sql.NullFloat64
+		var obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, direction sql.NullString
+		var snr, rssi sql.NullFloat64
 		var ts sql.NullInt64
 		var rowTxID sql.NullInt64
 		var obsID int64
-		if err := rows.Scan(&obsKey, &obsPubkey, &obsName, &obsIATA, &pathJSON, &resolvedPathJSON, &snr, &ts, &rowTxID, &obsID); err != nil {
+		if err := rows.Scan(&obsKey, &obsPubkey, &obsName, &obsIATA, &pathJSON, &resolvedPathJSON, &snr, &rssi, &direction, &ts, &rowTxID, &obsID); err != nil {
 			continue
 		}
 		if rowTxID.Valid {
 			red.txID = rowTxID.Int64
 		}
-		branch, key, ok := parsePacketPathObsRow(obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, snr, ts, obsID)
+		branch, key, ok := parsePacketPathObsRow(obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, measuredSNR(snr, rssi, direction.String), ts, obsID)
 		if !ok {
 			continue
 		}
@@ -3992,7 +3992,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 	var obsSQL string
 	if db.isV3() {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				obs.id, obs.name, o.snr, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
+				obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
@@ -4000,7 +4000,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 			ORDER BY o.id ASC`
 	} else {
 		obsSQL = `SELECT o.id, t.id, t.hash, t.decoded_json, t.first_seen, substr(t.raw_hex, 1, 12),
-				o.observer_id, o.observer_name, o.snr, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
+				o.observer_id, o.observer_name, o.snr, o.rssi, o.direction, o.path_json, o.timestamp, t.route_type` + scopeCol + resolvedPathCol + `
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.id IN (` + strings.Join(idPlaceholders, ",") + `)
@@ -4048,12 +4048,12 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 
 	for rows.Next() {
 		var pktID, txID int
-		var pktHash, dj, fs, rawHexHead, obsID, obsName, pathJSON, resolvedPathJSON sql.NullString
-		var snr sql.NullFloat64
+		var pktHash, dj, fs, rawHexHead, obsID, obsName, direction, pathJSON, resolvedPathJSON sql.NullString
+		var snr, rssi sql.NullFloat64
 		var obsTs sql.NullInt64
 		var routeType sql.NullInt64
 		var scopeName sql.NullString
-		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &pathJSON, &obsTs, &routeType}
+		scanArgs := []interface{}{&pktID, &txID, &pktHash, &dj, &fs, &rawHexHead, &obsID, &obsName, &snr, &rssi, &direction, &pathJSON, &obsTs, &routeType}
 		if db.hasScopeName() {
 			scanArgs = append(scanArgs, &scopeName)
 		}
@@ -4063,6 +4063,7 @@ func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, r
 		if err := rows.Scan(scanArgs...); err != nil {
 			return nil, 0, err
 		}
+		snr = measuredSNR(snr, rssi, direction.String) // #1371
 		if !dj.Valid {
 			continue
 		}
@@ -6610,7 +6611,7 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 	// but averaged across every observation (any observer) in that bucket.
 	sigBucketExpr := strings.ReplaceAll(bucketExpr, "first_seen", "t.first_seen")
 	sigQuery := fmt.Sprintf(`
-		SELECT %s AS bucket, AVG(o.snr) AS avg_snr, AVG(o.rssi) AS avg_rssi, COUNT(*) AS cnt
+		SELECT %s AS bucket, AVG(`+measuredSNRSQL("o.")+`) AS avg_snr, AVG(`+measuredRSSISQL("o.")+`) AS avg_rssi, COUNT(*) AS cnt
 		FROM observations o
 		JOIN transmissions t ON t.id = o.transmission_id
 		WHERE t.channel_hash = ? AND t.payload_type = 5 AND t.first_seen >= ?
@@ -6635,7 +6636,7 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 
 	var avgSNR, avgRSSI sql.NullFloat64
 	if err := db.conn.QueryRow(`
-		SELECT AVG(o.snr), AVG(o.rssi)
+		SELECT AVG(`+measuredSNRSQL("o.")+`), AVG(`+measuredRSSISQL("o.")+`)
 		FROM observations o
 		JOIN transmissions t ON t.id = o.transmission_id
 		WHERE t.channel_hash = ? AND t.payload_type = 5 AND t.first_seen >= ?
@@ -6954,13 +6955,13 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 	var obsQuery string
 	if db.isV3() {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.path_json
+			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.path_json
+			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
@@ -6983,8 +6984,8 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 		var txID int64
 		var observerName sql.NullString
 		var snr, rssi sql.NullFloat64
-		var pathJSON sql.NullString
-		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &pathJSON); err != nil {
+		var direction, pathJSON sql.NullString
+		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
 			continue
 		}
 		idx, ok := txIndex[txID]
@@ -6994,8 +6995,10 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 		agg := aggs[idx]
 		agg.observations = append(agg.observations, WardrivingMessageObservation{
 			ObserverName: observerName.String,
-			SNR:          snr.Float64,
-			RSSI:         rssi.Float64,
+			// #1371: as measured; the response has no null, so no reading
+			// stays 0 as a NULL column always did.
+			SNR:  measuredSNR(snr, rssi, direction.String).Float64,
+			RSSI: measuredRSSI(rssi, direction.String).Float64,
 		})
 		if pathJSON.Valid && pathJSON.String != "" {
 			var path []string

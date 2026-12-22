@@ -320,6 +320,11 @@ jobs:
           # -race and runs once more without it, as the other cards'.
           (cd internal/growthcard && go test -race ./...)
           (cd internal/growthcard && go test -count=1 -run 'TestRenderWithinBudget|TestCardSizeBound' -v ./... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|per card|largest card')
+          # internal/timelapse (#1038 M6): the network-growth timelapse GIF
+          # renderer, served by cmd/server; its time budget skips under -race
+          # and runs once more without it, with the size bound, as the cards'.
+          (cd internal/timelapse && go test -race ./...)
+          (cd internal/timelapse && go test -count=1 -run 'TestRenderWithinBudget|TestGIFSizeBound' -v ./... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|per GIF|frames,')
           # internal/heritage (#723 M2): protection-zone WFS client, parser and
           # nearest-zone maths, tested against a fake WFS.
           (cd internal/heritage && go test -race ./...)

@@ -268,3 +268,44 @@ func TestMediaMilestoneDrawnInsideChartHeader(t *testing.T) {
 	}
 	t.Fatal("missing milestone in rendered card")
 }
+
+// A 40-character label is valid (docs/growth-events.md); the day prefix must
+// not push it into the name cap (#1417).
+func TestMilestoneKeepsFullLabelWithDayPrefix(t *testing.T) {
+	in := fxNovember()
+	label := strings.Repeat("i", 40)
+	in.Milestone = "28 Nov · " + label
+	_, tr, err := render(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range tr.runs {
+		if run.Role == "milestone" {
+			if run.Text != in.Milestone {
+				t.Fatalf("label cut: got %q, want %q", run.Text, in.Milestone)
+			}
+			return
+		}
+	}
+	t.Fatal("missing milestone in rendered card")
+}
+
+// A valid 40-character label can still be wider than the card: Fit, not the
+// rune cap, keeps the caption inside it (#1417).
+func TestMilestoneWideLabelFitsCard(t *testing.T) {
+	in := fxNovember()
+	in.Milestone = "28 Nov · " + strings.Repeat("W", 40)
+	_, tr, err := render(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range tr.runs {
+		if run.Role == "milestone" {
+			if run.W > plotRight-safeMargin || run.X+run.W > plotRight || !strings.HasSuffix(run.Text, "…") {
+				t.Fatalf("caption not fitted to the card: %+v", run)
+			}
+			return
+		}
+	}
+	t.Fatal("missing milestone in rendered card")
+}

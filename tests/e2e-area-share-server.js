@@ -47,12 +47,18 @@ async function stop(child) {
 }
 
 // startServer runs serverBin in dir with share.areas.enabled = shareOn;
-// share adds other share blocks (#1038 M4: { growth: { enabled: true } }).
-async function startServer(serverBin, dir, shareOn, portBase, share) {
+// share adds other share blocks (#1038 M4: { growth: { enabled: true } });
+// seed, when given, is SQL files (paths from the repo root) applied in order
+// to the migrated copy (#1038 M6), as tests/e2e-1055-live.js does.
+async function startServer(serverBin, dir, shareOn, portBase, share, seed) {
   fs.mkdirSync(dir, { recursive: true });
   const db = path.join(dir, 'fixture.db');
   fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
+  for (const f of [].concat(seed || [])) {
+    execFileSync('sqlite3', ['-cmd', '.timeout 5000', db],
+      { input: fs.readFileSync(path.join(ROOT, f)), stdio: ['pipe', 'pipe', 'pipe'] });
+  }
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     mqtt: { brokers: [] },
     share: Object.assign({ areas: { enabled: shareOn } }, share || {}),
