@@ -244,7 +244,9 @@
       who = 'the ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]);
     }
     var parts = ['A GIF of ' + who, TL_STEP_WORDS[p.step]];
-    if (p.step === 'day' && (p.range === 'all' || p.range === '1y')) parts.push('the last ' + TL_MAX_FRAMES + ' days');
+    // sel.days (a page that knows the history's length): 104 or fewer fit.
+    var fits = Number(sel && sel.days) > 0 && Number(sel.days) <= TL_MAX_FRAMES;
+    if (p.step === 'day' && (p.range === 'all' || p.range === '1y') && !fits) parts.push('the last ' + TL_MAX_FRAMES + ' days');
     else if (p.range !== 'all') parts.push(TL_RANGE_WORDS[p.range]);
     if (p.scope && sel.scopeName) parts.push(String(sel.scopeName));
     if (p.foreign) parts.push('foreign nodes included');

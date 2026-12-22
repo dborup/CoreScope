@@ -417,8 +417,8 @@
    *   writeLink(st)    the deep link changed (null: closed)
  *   timelapseLink(q) #1038 M6, #1460: the timelapse GIF's button for
  *                    {step: 'day' | 'week' | 'month', foreign, roles (the
- *                    map's ticked roles of GIF_ROLES), days (the history's
- *                    length, 0 until it loads)}: null when not offered
+ *                    map's ticked roles of GIF_ROLES), days (from the first
+ *                    node the GIF shows, 0 until the history loads)}: null when not offered
  *                    (the Download timelapse link is hidden), else {href,
  *                    title, reason, hint}; href '' is off, with the reason
  *                    shown under the panel's header, as is a hint
@@ -660,13 +660,25 @@
       ui.play.disabled = ui.slider.disabled = !range;
       syncGif();
     }
+    // gifDays: the days from the first node the GIF keeps (its types, and
+    // foreign ones only when asked) to today: the server starts there too.
+    // O(n), once per user action.
+    function gifDays(roles) {
+      if (!data) return 0;
+      var first = data.today;
+      for (var i = 0; i < data.n; i++) {
+        if (data.first[i] < first && (st.foreign || !data.foreign[i]) &&
+            data.role[i] !== 'observer' && roles.indexOf(data.role[i]) >= 0) first = data.first[i];
+      }
+      return data.today - first + 1;
+    }
     // syncGif (#1460): the GIF of this step, the foreign toggle and the
     // map's ticked roles; hidden while not offered, off with its reason
     // shown when no node type is ticked (GrowthShare.showTimelapse, the
     // Growth tab's too).
     function syncGif() {
       var roles = GIF_ROLES.filter(function (r) { return !opts.roleEnabled || opts.roleEnabled(r); });
-      var days = data ? data.today - data.minDay + 1 : 0;
+      var days = gifDays(roles);
       var link = opts.timelapseLink ? opts.timelapseLink({ step: st.speed, foreign: st.foreign, roles: roles, days: days }) : null;
       var gs = root.GrowthShare;
       if (gs && gs.showTimelapse) gs.showTimelapse(ui.gif, ui.gifNote, link);

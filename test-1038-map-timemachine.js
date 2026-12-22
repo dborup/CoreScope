@@ -1149,6 +1149,34 @@ test('Download timelapse: by day, a line names the GIF\'s last 104 days when the
   assert.strictEqual(s.panel().one('tm-gif').getAttribute('aria-describedby'), null);
 });
 
+// The server cuts after its own filter, so the line counts from the first
+// node the GIF keeps, not from the whole history's.
+test('Download timelapse: the 104 days line follows the ticked types and foreign (#1466)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(response([
+    node('a', 'repeater', today - 300, today), node('b', 'sensor', today - 80, today),
+    node('c', 'observer', today - 400, today), node('d', 'sensor', today - 200, today, { x: 1 }),
+  ], today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif'), note = h.panel().one('tm-gif-note');
+  h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'day').fire('click');
+  const last = () => h.asked[h.asked.length - 1].days;
+  assert.strictEqual(last(), 301, 'the repeater, not the older observer');
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  h.filters.repeater = false;
+  h.tm.refilter();
+  assert.strictEqual(last(), 81);
+  assert.strictEqual(note.hidden, true, 'the sensors fit');
+  assert.ok(!/104/.test(a.getAttribute('title')), a.getAttribute('title'));
+  const box = h.panel().one('tm-foreign').children.find((c) => c.tagName === 'INPUT');
+  box.checked = true;
+  box.fire('change');
+  assert.strictEqual(last(), 201, 'the older foreign sensor counts now');
+  assert.strictEqual(note.hidden, false);
+});
+
 test('Download timelapse: hidden while the server does not offer it, and without the option', async () => {
   const today = D('2026-12-15');
   const h = gifHarness(synthetic(50, 4, today), null);

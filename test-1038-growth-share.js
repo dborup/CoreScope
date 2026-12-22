@@ -236,6 +236,8 @@ test('#1460 timelapseTitle: names what you get, short and in English', () => {
   assert.strictEqual(t({ step: 'week', range: '1y', roles: ['room', 'repeater', 'observer'] }), 'A GIF of the repeaters and rooms, week by week, the last year (observers are not in the GIF)');
   assert.strictEqual(t({ step: 'day', range: 'all', roles: ['companion', 'room', 'sensor'] }), 'A GIF of the companions, rooms and sensors, day by day, the last 104 days');
   assert.strictEqual(t({ step: 'day', range: '1y' }), 'A GIF of the network, day by day, the last 104 days');
+  assert.strictEqual(t({ step: 'day', days: 105 }), 'A GIF of the network, day by day, the last 104 days');
+  assert.strictEqual(t({ step: 'day', days: 104 }), 'A GIF of the network, day by day', 'the whole history fits');
   assert.strictEqual(t({ step: 'month', foreign: true }), 'A GIF of the network, month by month, foreign nodes included');
   assert.strictEqual(t({ scope: 'region:1081', scopeName: 'Region Nordjylland', step: 'day', range: '30d', foreign: true }), 'A GIF of the network, day by day, the last 30 days, Region Nordjylland');
   assert.strictEqual(t({ scope: 'all', scopeName: 'ignored', step: 'week', roles: ['repeater', 'companion', 'room', 'sensor', 'observer'] }), 'A GIF of the network, week by week (observers are not in the GIF)');
