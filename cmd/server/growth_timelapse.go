@@ -62,8 +62,10 @@ const (
 	timelapseCacheBytes   = 32 << 20
 	// The key holds the UTC day, so a day is the longest an entry can be
 	// right; the TTL lets yesterday's entries go.
-	timelapseCacheTTL     = 24 * time.Hour
-	timelapseCacheControl = "public, max-age=3600"
+	timelapseCacheTTL = 24 * time.Hour
+	// timelapseCacheControl is the share cards': a browser or proxy keeps a
+	// GIF no longer than a card, so a node hidden since leaves both together.
+	timelapseCacheControl = growthCardCacheControl
 	// timelapseRenderTimeout bounds a render that runs on after its caller
 	// left (about a second at 3,000 nodes on a slow VM).
 	timelapseRenderTimeout = 60 * time.Second

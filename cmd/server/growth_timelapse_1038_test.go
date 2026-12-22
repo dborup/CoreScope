@@ -301,8 +301,10 @@ func TestGrowthTimelapse_Cache_1038(t *testing.T) {
 		t.Errorf("%d renders, want 2", n)
 	}
 	rec := w.get("")
-	if cc := rec.Header().Get("Cache-Control"); cc != timelapseCacheControl {
-		t.Errorf("Cache-Control %q", cc)
+	// Downstream caches keep a GIF no longer than the share cards (a node
+	// hidden since must not stay drawn there for an hour).
+	if cc := rec.Header().Get("Cache-Control"); cc != growthCardCacheControl {
+		t.Errorf("Cache-Control %q, want the share cards' %q", cc, growthCardCacheControl)
 	}
 	old := growthNow
 	growthNow = func() time.Time { return time.Date(2026, 12, 16, 0, 30, 0, 0, time.UTC) }

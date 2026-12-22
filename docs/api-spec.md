@@ -3228,7 +3228,7 @@ the default, and unknown keys are ignored.
 
 `200 image/gif`, at most 4 MB. `Content-Disposition: inline;
 filename="network-growth[-<kind>-<code>]-<step>[-foreign].gif"` (built from
-the parsed values). `Cache-Control: public, max-age=3600`. `X-CoreScope-Card`
+the parsed values). `Cache-Control: public, max-age=600` (the share cards'). `X-CoreScope-Card`
 is `hit`, `miss` or `refused`.
 
 The server renders a GIF once per scope, step, foreign, UTC day and visibility
