@@ -12,8 +12,10 @@
  * reads a real, unstubbed list.
  *
  * Asserts, at 1280x800 and at 375x560 with touch:
- *   1. a cold node-page link hides the weak rows: heading "Neighbors (4 of 7)",
- *      a note that names the 2 hidden resolved neighbours, "Include 3 weak";
+ *   1. a cold node-page link hides the weak rows (ambiguous or unknown hops
+ *      seen at most twice; owner decision on review F4): heading
+ *      "Neighbors (4 of 7)", a note naming 1 ambiguous and 2 unknown hidden,
+ *      "Include 3 weak"; a known node seen once stays visible;
  *   2. an ambiguous hop reads "ambiguous: 2 possible" and expands to its
  *      candidates, linked to their node pages; a hop with no match reads
  *      "unknown node" with its prefix; the confidence column is kept; on
@@ -68,11 +70,13 @@ const LIST = { node: PK, total_observations: 0, neighbors: [
   row({ prefix: 'c0', ambiguous: true, count: 20, score: 0.5, candidates: [
     { pubkey: CAND_1, name: 'DntnMarina Rptr mrymesh', role: 'repeater' },
     { pubkey: CAND_2, name: 'Tyler-R', role: 'repeater' }] }),
-  row({ pubkey: PK_WEAK, prefix: 'ec', name: 'N6IJ Repeater', role: 'repeater', count: 6, score: 0.3 }),
   row({ prefix: 'be12', ambiguous: true, unresolved: true, count: 5, score: 0.2 }),
-  row({ pubkey: CAND_1, prefix: '4596', name: 'WeakOne', role: 'repeater', count: 2, score: 0.02 }),
-  row({ pubkey: CAND_2, prefix: '61', name: 'WeakTwo', role: 'repeater', count: 1, score: 0.01 }),
+  // A known node seen once: always shown (owner decision, F4).
+  row({ pubkey: PK_WEAK, prefix: 'ec', name: 'OnceSeen', role: 'repeater', count: 1, score: 0.01 }),
+  row({ prefix: 'c1', ambiguous: true, count: 2, score: 0.02, candidates: [
+    { pubkey: CAND_1, name: 'WeakCandA', role: 'repeater' }, { pubkey: CAND_2, name: 'WeakCandB', role: 'repeater' }] }),
   row({ prefix: 'cafe01', ambiguous: true, unresolved: true, count: 1, score: 0.01 }),
+  row({ prefix: 'cafe02', ambiguous: true, unresolved: true, count: 2, score: 0.02 }),
 ] };
 // 7 visible rows (more than the pane's 5) and 2 weak ones.
 const PANE_LIST = { node: PK_PANE, total_observations: 0, neighbors: [
@@ -94,7 +98,8 @@ const ONE_WEAK = { node: PK_ONE, total_observations: 1, neighbors: [
     { pubkey: CAND_2, name: 'Crayons Hill', role: 'repeater' }] }),
 ] };
 const ALL_WEAK = { node: PK_WEAK, total_observations: 3, neighbors: [
-  row({ pubkey: PK, prefix: '5b', name: 'PL@G 1W RAK Repeater', role: 'repeater', count: 2, score: 0.02 }),
+  row({ prefix: '5b', ambiguous: true, count: 2, score: 0.02, candidates: [
+    { pubkey: PK, name: 'PL@G 1W RAK Repeater', role: 'repeater' }, { pubkey: CAND_1, name: 'Other', role: 'repeater' }] }),
   row({ prefix: 'dd01', ambiguous: true, unresolved: true, count: 1, score: 0.01 }),
 ] };
 
@@ -198,8 +203,10 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       const s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (4 of 7)');
       assert.deepEqual(s.kinds.slice().sort(), ['ambiguous', 'resolved', 'resolved', 'unknown']);
-      assert(!s.names.some(n => /Weak|cafe01/.test(n)), s.names.join(' | '));
-      assert(/^3 weak neighbors hidden: 2 resolved, 1 unknown/.test(s.note), s.note);
+      assert(s.names.includes('OnceSeen'), 'a known node seen once stays visible: ' + s.names.join(' | '));
+      assert(!s.names.some(n => /^(c1|cafe01|cafe02) /.test(n)), s.names.join(' | '));
+      assert(/^3 weak neighbors hidden: 1 ambiguous, 2 unknown \(weak means not tied to one known node and seen at most twice\)/.test(s.note), s.note);
+      assert(!/resolved|score/.test(s.note), s.note);
       assert.equal(s.toggle, 'Include 3 weak');
       assert(!(await page.textContent('#fullNeighborsContent')).includes('(unknown)'));
     });
@@ -279,7 +286,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       const s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (0 of 2)');
       assert(!s.table, 'no table');
-      assert(/^All 2 neighbors are weak, so they are hidden: 1 resolved, 1 unknown/.test(s.note), s.note);
+      assert(/^All 2 neighbors are weak, so they are hidden: 1 ambiguous, 1 unknown/.test(s.note), s.note);
       assert.equal(s.toggle, 'Include 2 weak');
       if (phone) await noOverflow(page);
     });

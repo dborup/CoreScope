@@ -132,7 +132,7 @@ The nodes this node exchanges packets with directly, worked out from the paths o
 
 **Map** opens the neighbour on the map. In the side pane a long list shows its first 5 rows, with **Show N more** for the rest.
 
-**Weak links are hidden at first.** A link with a score under 0.05 that was seen at most twice is often a damaged packet rather than a real neighbour, so it is left out of the list. The heading then counts both, for example **Neighbors (8 of 55)**, and a line under the list says how many weak links are hidden and of which kind (resolved, ambiguous or unknown). **Include 47 weak** brings them back, and **Hide 47 weak** hides them again. When every link is weak, the list says so instead of looking empty.
+**Weak links are hidden at first.** An ambiguous or unknown link that was seen at most twice is often a damaged packet rather than a real neighbour, so it is left out of the list. A link to a known node is always shown, however rarely it was seen. When links are hidden, the heading counts both, for example **Neighbors (8 of 55)**, and a line under the list says how many weak links are hidden and of which kind (ambiguous or unknown). **Include 47 weak** brings them back, and **Hide 47 weak** hides them again. When every link is weak, the list says so instead of looking empty.
 
 Showing all links adds `neighbors=all` to the page address, so a link to the page or the side pane keeps that view, for example `#/nodes/<public key>?section=node-neighbors&neighbors=all`.
 

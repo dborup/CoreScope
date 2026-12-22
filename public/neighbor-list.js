@@ -9,11 +9,14 @@
  *   - unknown:   no pubkey and no visible candidate (unresolved=true): the
  *                prefix matches no node, or only hidden ones.
  *
- * A weak row (score under WEAK_SCORE_MAX and at most WEAK_OBS_MAX
- * observations) is hidden behind "Include N weak", which ?neighbors=all on
- * the hash deep-links. The two limits are hardcoded for now and belong in
- * the customizer later (AGENTS.md rule 8). The whole rule is
- * isWeakNeighbor: change it there and nowhere else.
+ * A weak row is an ambiguous or unknown hop seen at most WEAK_OBS_MAX
+ * times. A resolved neighbour (a known node, named or not) is never weak.
+ * The score plays no part: at 2 observations it is at most 0.02, so a
+ * score limit could never decide (owner decision on #1340 M2, review F4).
+ * Weak rows are hidden behind "Include N weak", which ?neighbors=all on the
+ * hash deep-links. The limit is hardcoded for now and belongs in the
+ * customizer later (AGENTS.md rule 8). The whole rule is isWeakNeighbor:
+ * change it there and nowhere else.
  *
  * Pure functions only: no DOM, no globals, no requests. The HTML helper takes
  * its escape function as a parameter.
@@ -21,11 +24,10 @@
 (function (root) {
   'use strict';
 
-  var WEAK_SCORE_MAX = 0.05; // a row is weak when its score is under this…
-  var WEAK_OBS_MAX = 2;      // …and it was seen at most this many times
+  var WEAK_OBS_MAX = 2; // an unresolved hop seen at most this many times is weak
   var SHOW_ALL_PARAM = 'neighbors';
   var SHOW_ALL_VALUE = 'all';
-  var KINDS = ['resolved', 'ambiguous', 'unknown'];
+  var WEAK_KINDS = ['ambiguous', 'unknown']; // the kinds a weak row can be
 
   function shortKey(pk) { return String(pk || '').slice(0, 8); }
 
@@ -52,13 +54,14 @@
     return Number(v);
   }
 
-  // The hide rule, in this one place. A row with a missing or non-numeric
-  // score or count is never weak: nothing is hidden on data we cannot read.
+  // The hide rule, in this one place: an ambiguous or unknown hop seen at
+  // most WEAK_OBS_MAX times. A known node is always shown, and a row with a
+  // missing or non-numeric count is never weak: nothing is hidden on data
+  // we cannot read.
   function isWeakNeighbor(nb) {
-    if (!nb) return false;
-    var score = readNumber(nb.score);
+    if (!nb || classifyNeighbor(nb).kind === 'resolved') return false;
     var count = readNumber(nb.count);
-    return isFinite(score) && isFinite(count) && score < WEAK_SCORE_MAX && count <= WEAK_OBS_MAX;
+    return isFinite(count) && count <= WEAK_OBS_MAX;
   }
 
   // partitionNeighbors → { rows, total, weak, hiddenCount, hiddenByKind, weakByKind, showAll }
@@ -66,7 +69,7 @@
   function partitionNeighbors(list, showAll) {
     list = Array.isArray(list) ? list : [];
     var rows = [];
-    var weakByKind = { resolved: 0, ambiguous: 0, unknown: 0 };
+    var weakByKind = { ambiguous: 0, unknown: 0 };
     var weak = 0;
     for (var i = 0; i < list.length; i++) {
       var nb = list[i];
@@ -77,7 +80,7 @@
       }
       rows.push(nb);
     }
-    var none = { resolved: 0, ambiguous: 0, unknown: 0 };
+    var none = { ambiguous: 0, unknown: 0 };
     return {
       rows: rows,
       total: list.length,
@@ -103,8 +106,8 @@
 
   function kindBreakdown(byKind) {
     var parts = [];
-    for (var i = 0; i < KINDS.length; i++) {
-      if (byKind[KINDS[i]]) parts.push(byKind[KINDS[i]] + ' ' + KINDS[i]);
+    for (var i = 0; i < WEAK_KINDS.length; i++) {
+      if (byKind[WEAK_KINDS[i]]) parts.push(byKind[WEAK_KINDS[i]] + ' ' + WEAK_KINDS[i]);
     }
     return parts.join(', ');
   }
@@ -114,7 +117,7 @@
     return 'Neighbors (' + part.total + ')';
   }
 
-  var RULE_TEXT = 'weak means a score under ' + WEAK_SCORE_MAX + ' and at most ' + WEAK_OBS_MAX + ' observations';
+  var RULE_TEXT = 'weak means not tied to one known node and seen at most twice';
 
   function hiddenNoteText(part) {
     if (!part.weak) return '';
@@ -178,7 +181,6 @@
   }
 
   root.NeighborList = {
-    WEAK_SCORE_MAX: WEAK_SCORE_MAX,
     WEAK_OBS_MAX: WEAK_OBS_MAX,
     SHOW_ALL_PARAM: SHOW_ALL_PARAM,
     SHOW_ALL_VALUE: SHOW_ALL_VALUE,

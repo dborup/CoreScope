@@ -8,11 +8,12 @@
  *   ("unknown node", with its prefix). An ambiguous entry whose candidates the
  *   server removed (hidden or blacklisted) is "unknown node", never
  *   "ambiguous: 0 possible", and no candidate without a key is listed;
- * - isWeakNeighbor: score under WEAK_SCORE_MAX AND at most WEAK_OBS_MAX
- *   observations, with the boundaries, and missing data is never weak;
+ * - isWeakNeighbor (owner decision on review F4): an ambiguous or unknown
+ *   hop seen at most WEAK_OBS_MAX times; a resolved neighbour is never weak,
+ *   however rarely seen; the score plays no part; missing data is never weak;
  * - partitionNeighbors / headingText / hiddenNoteText: what is hidden, the
- *   heading's "V of T", the note that names how many resolved rows are
- *   hidden, and the all-weak case that explains the empty list;
+ *   heading's "V of T", the note that names the hidden rows per kind, and
+ *   the all-weak case that explains the empty list;
  * - showAllFromHash / hashWithShowAll: the deep link (?neighbors=all) keeps
  *   every other hash param;
  * - nameCellHtml escapes names that come from the air, and the candidates
@@ -57,9 +58,9 @@ const unknown = (o) => Object.assign({ pubkey: null, prefix: 'be12', name: null,
 
 console.log('\n=== #1340 M2: classification ===');
 
-test('named constants: score 0.05, 2 observations, ?neighbors=all', () => {
-  assert.strictEqual(NL.WEAK_SCORE_MAX, 0.05);
+test('named constants: 2 observations, ?neighbors=all; no score limit', () => {
   assert.strictEqual(NL.WEAK_OBS_MAX, 2);
+  assert.strictEqual(NL.WEAK_SCORE_MAX, undefined, 'the score limit is gone (F4)');
   assert.strictEqual(NL.SHOW_ALL_PARAM, 'neighbors');
   assert.strictEqual(NL.SHOW_ALL_VALUE, 'all');
 });
@@ -119,43 +120,50 @@ test('a candidate without a key is never listed or counted', () => {
 
 console.log('\n=== #1340 M2: hide rule ===');
 
-test('weak = score under 0.05 AND at most 2 observations', () => {
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.049, count: 2 }), true);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 1 }), true);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0, count: 0 }), true);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.05, count: 1 }), false, 'score 0.05 is not under 0.05');
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 3 }), false, '3 observations is not weak');
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.9, count: 1 }), false);
+test('a resolved neighbour is never weak, however rarely seen (owner decision, F4)', () => {
+  assert.strictEqual(NL.isWeakNeighbor(resolved({ score: 0.01, count: 1 })), false);
+  assert.strictEqual(NL.isWeakNeighbor(resolved({ score: 0, count: 0 })), false);
+  assert.strictEqual(NL.isWeakNeighbor(resolved({ name: null, score: 0.01, count: 1 })), false, 'a known node without a name');
 });
 
-test('missing or non-numeric data is never weak (nothing hidden on bad data)', () => {
-  assert.strictEqual(NL.isWeakNeighbor({ count: 1 }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 'x', count: 1 }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: null, count: 1 }), false);
-  assert.strictEqual(NL.isWeakNeighbor(null), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: '0.01', count: '2' }), true, 'strings from JSON are cast');
+test('an ambiguous or unknown hop seen at most twice is weak; 3 is not', () => {
+  for (const make of [ambiguous, unknown]) {
+    assert.strictEqual(NL.isWeakNeighbor(make({ count: 0 })), true);
+    assert.strictEqual(NL.isWeakNeighbor(make({ count: 1 })), true);
+    assert.strictEqual(NL.isWeakNeighbor(make({ count: 2 })), true);
+    assert.strictEqual(NL.isWeakNeighbor(make({ count: 3 })), false, '3 observations is not weak');
+  }
+  // An ambiguous hop whose candidates were all hidden reads unknown, and is weak by the same limit.
+  assert.strictEqual(NL.isWeakNeighbor(ambiguous({ candidates: [], unresolved: true, count: 2 })), true);
+});
+
+test('the score never decides', () => {
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ score: 0.9, count: 1 })), true, 'a high score does not save a 1-sighting hop');
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ score: 0, count: 3 })), false, 'a zero score does not hide a 3-sighting hop');
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ score: undefined, count: 1 })), true, 'a missing score does not matter');
 });
 
 test('a missing or non-numeric count is never weak (review F5, mutant M9)', () => {
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01 }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: null }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: '' }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 'x' }), false);
-  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 0 }), true, '0 observations is a number');
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ count: undefined })), false);
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ count: null })), false);
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ count: '' })), false);
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ count: 'x' })), false);
+  assert.strictEqual(NL.isWeakNeighbor(unknown({ count: '2' })), true, 'a string from JSON is cast');
+  assert.strictEqual(NL.isWeakNeighbor(null), false);
 });
 
-test('partition hides weak rows of every kind and counts them per kind', () => {
-  const list = [resolved(), resolved({ score: 0.02, count: 2 }), ambiguous({ score: 0.01, count: 1 }), unknown({ score: 0.01, count: 1 }), unknown()];
+test('partition hides weak ambiguous and unknown rows, never resolved ones', () => {
+  const list = [resolved(), resolved({ score: 0.02, count: 1 }), ambiguous({ count: 1 }), unknown({ count: 2 }), unknown()];
   const p = NL.partitionNeighbors(list, false);
   assert.strictEqual(p.total, 5);
-  assert.strictEqual(p.weak, 3);
-  assert.strictEqual(p.hiddenCount, 3);
-  assert.deepStrictEqual(Array.from(p.rows), [list[0], list[4]]);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(p.hiddenByKind)), { resolved: 1, ambiguous: 1, unknown: 1 });
+  assert.strictEqual(p.weak, 2);
+  assert.strictEqual(p.hiddenCount, 2);
+  assert.deepStrictEqual(Array.from(p.rows), [list[0], list[1], list[4]]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(p.hiddenByKind)), { ambiguous: 1, unknown: 1 });
 });
 
 test('show all keeps every row in order and hides nothing', () => {
-  const list = [resolved({ score: 0.01, count: 1 }), unknown()];
+  const list = [unknown({ count: 1 }), resolved({ count: 1 })];
   const p = NL.partitionNeighbors(list, true);
   assert.deepStrictEqual(Array.from(p.rows), list);
   assert.strictEqual(p.hiddenCount, 0);
@@ -177,34 +185,33 @@ test('heading: "Neighbors (T)" when nothing is hidden', () => {
 });
 
 test('heading: "Neighbors (V of T)" when rows are hidden; "(T)" again with show all', () => {
-  const list = [resolved(), resolved({ score: 0.01, count: 1 }), unknown({ score: 0.01, count: 2 })];
-  assert.strictEqual(NL.headingText(NL.partitionNeighbors(list, false)), 'Neighbors (1 of 3)');
+  const list = [resolved(), resolved({ count: 1 }), unknown({ count: 2 })];
+  assert.strictEqual(NL.headingText(NL.partitionNeighbors(list, false)), 'Neighbors (2 of 3)');
   assert.strictEqual(NL.headingText(NL.partitionNeighbors(list, true)), 'Neighbors (3)');
 });
 
-test('the note names the hidden resolved neighbours and the rule', () => {
-  const list = [resolved(), resolved({ score: 0.01, count: 1 }), resolved({ score: 0.02, count: 2 }), unknown({ score: 0.01, count: 2 })];
+test('the note names the hidden kinds and the rule, and never "resolved"', () => {
+  const list = [resolved(), resolved({ count: 1 }), ambiguous({ count: 2 }), unknown({ count: 1 }), unknown({ count: 2 })];
   const note = NL.hiddenNoteText(NL.partitionNeighbors(list, false));
-  assert(/3 weak neighbors hidden/.test(note), note);
-  assert(/2 resolved, 1 unknown/.test(note), note);
-  assert(/score under 0\.05/.test(note) && /at most 2 observations/.test(note), note);
+  assert(/^3 weak neighbors hidden: 1 ambiguous, 2 unknown/.test(note), note);
+  assert(/seen at most twice/.test(note), note);
+  assert(!/resolved|score/.test(note), note);
 });
 
-test('all rows weak: the note explains the empty list', () => {
-  const list = [resolved({ score: 0.01, count: 1 }), ambiguous({ score: 0.02, count: 2 })];
+test('only unknown and ambiguous rows, all weak: the note explains the empty list', () => {
+  const list = [unknown({ count: 1 }), ambiguous({ count: 2 })];
   const p = NL.partitionNeighbors(list, false);
   assert.strictEqual(p.rows.length, 0);
   const note = NL.hiddenNoteText(p);
-  assert(/^All 2 neighbors are weak/.test(note), note);
-  assert(/1 resolved, 1 ambiguous/.test(note), note);
+  assert(/^All 2 neighbors are weak, so they are hidden: 1 ambiguous, 1 unknown/.test(note), note);
   assert.strictEqual(NL.headingText(p), 'Neighbors (0 of 2)');
 });
 
 test('one neighbor, weak: correct grammar (review F7)', () => {
-  const note = NL.hiddenNoteText(NL.partitionNeighbors([ambiguous({ score: 0.01, count: 1 })], false));
+  const note = NL.hiddenNoteText(NL.partitionNeighbors([ambiguous({ count: 1 })], false));
   assert(/^The only neighbor is weak, so it is hidden: 1 ambiguous \(/.test(note), note);
   assert(!/All 1|are weak/.test(note), note);
-  assert(/^1 weak neighbor hidden:/.test(NL.hiddenNoteText(NL.partitionNeighbors([resolved(), unknown({ score: 0.01, count: 1 })], false))));
+  assert(/^1 weak neighbor hidden:/.test(NL.hiddenNoteText(NL.partitionNeighbors([resolved(), unknown({ count: 1 })], false))));
 });
 
 test('no weak rows: no note and no toggle', () => {
@@ -214,7 +221,7 @@ test('no weak rows: no note and no toggle', () => {
 });
 
 test('toggle: "Include N weak" when hidden, "Hide N weak" when shown (review F2)', () => {
-  const list = [resolved(), resolved({ score: 0.01, count: 1 }), unknown({ score: 0.01, count: 2 })];
+  const list = [resolved(), ambiguous({ count: 1 }), unknown({ count: 2 })];
   assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, false)), 'Include 2 weak');
   assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, true)), 'Hide 2 weak');
 });
@@ -343,7 +350,8 @@ function loadNodes(hash) {
 
 const SAMPLE = { node: PK_A, total_observations: 30, neighbors: [
   resolved(), ambiguous(), unknown(),
-  resolved({ pubkey: PK_B, name: 'WeakRes', score: 0.02, count: 2 }),
+  resolved({ pubkey: PK_B, name: 'OnceRes', score: 0.01, count: 1 }),
+  ambiguous({ prefix: 'c1', count: 2 }),
   unknown({ prefix: 'cafe01', score: 0.01, count: 1 }),
 ] };
 
@@ -353,7 +361,7 @@ test('nodes.js rows: kinds, labels and the confidence column', () => {
   const { w } = loadNodes();
   assert.strictEqual(typeof w._nodesRenderNeighborRows, 'function', 'nodes.js exposes _nodesRenderNeighborRows');
   const html = w._nodesRenderNeighborRows(SAMPLE.neighbors, 0);
-  assert.strictEqual((html.match(/<tr /g) || []).length, 5, html);
+  assert.strictEqual((html.match(/<tr /g) || []).length, 6, html);
   assert(html.includes('data-kind="resolved"') && html.includes('data-kind="ambiguous"') && html.includes('data-kind="unknown"'), html);
   assert(html.includes('ambiguous: 2 possible'), html);
   assert(html.includes('unknown node'), html);
@@ -367,10 +375,11 @@ test('render: weak rows hidden, heading "V of T", note and toggle; no request', 
   const { ctx, w, els } = loadNodes('#/nodes/' + PK_A + '?section=node-neighbors');
   els.c = fakeEl(); els['#h'] = fakeEl();
   w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h');
-  assert.strictEqual(els['#h'].textContent, 'Neighbors (3 of 5)');
+  assert.strictEqual(els['#h'].textContent, 'Neighbors (4 of 6)');
   const html = els.c.innerHTML;
-  assert(!html.includes('WeakRes') && !html.includes('cafe01'), 'weak rows hidden');
-  assert(html.includes('2 weak neighbors hidden') && html.includes('1 resolved, 1 unknown'), html);
+  assert(html.includes('OnceRes'), 'a resolved neighbour seen once stays visible');
+  assert(!html.includes('cafe01') && !html.includes('>c1<'), 'weak hops hidden');
+  assert(html.includes('2 weak neighbors hidden: 1 ambiguous, 1 unknown'), html);
   assert(/class="[^"]*neighbor-weak-toggle[^"]*"[^>]*>Include 2 weak</.test(html), html);
   assert.strictEqual(ctx.apiCalls, 0);
 });
@@ -379,15 +388,15 @@ test('render: ?neighbors=all shows every row and offers to hide the weak ones', 
   const { w, els } = loadNodes('#/nodes/' + PK_A + '?section=node-neighbors&neighbors=all');
   els.c = fakeEl(); els['#h'] = fakeEl();
   w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h');
-  assert.strictEqual(els['#h'].textContent, 'Neighbors (5)');
-  assert(els.c.innerHTML.includes('WeakRes') && els.c.innerHTML.includes('cafe01'));
+  assert.strictEqual(els['#h'].textContent, 'Neighbors (6)');
+  assert(els.c.innerHTML.includes('OnceRes') && els.c.innerHTML.includes('cafe01') && els.c.innerHTML.includes('>c1<'));
   assert(/Hide 2 weak</.test(els.c.innerHTML), els.c.innerHTML);
 });
 
 test('render: all rows weak is explained, not an empty table', () => {
   const { w, els } = loadNodes('#/nodes/' + PK_A);
   els.c = fakeEl(); els['#h'] = fakeEl();
-  w._nodesRenderNeighborData({ neighbors: [resolved({ score: 0.01, count: 1 }), unknown({ score: 0.01, count: 2 })] }, 'c', 0, '#h');
+  w._nodesRenderNeighborData({ neighbors: [ambiguous({ count: 1 }), unknown({ score: 0.01, count: 2 })] }, 'c', 0, '#h');
   assert.strictEqual(els['#h'].textContent, 'Neighbors (0 of 2)');
   assert(els.c.innerHTML.includes('All 2 neighbors are weak'), els.c.innerHTML);
   assert(!els.c.innerHTML.includes('<table'), 'no empty table');
