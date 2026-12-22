@@ -125,6 +125,9 @@ type StoreObs struct {
 	// advertEvidence. It takes two more padding bytes, so StoreObs stays
 	// 168 bytes.
 	advertEv advertEvidence
+	// #1335: cumulative route evidence after this observation. Uses
+	// the four remaining padding bytes (StoreObs stays 168 bytes).
+	requestPath requestPath
 }
 
 // tsCache holds tsCacheNotParsed until the first ParsedTime call, then one
@@ -366,8 +369,8 @@ type PacketStore struct {
 
 	// Full server config — needed for Areas map in resolveAreaNodes.
 	config *Config
-	// exitHint counts the #1282 exit-node hint's traffic at ingest (its own
-	// lock; nil when the hint is off). main.go replaces the default one
+	// exitHint counts #1282 observer and #1335 destination traffic at ingest (its own
+	// lock; nil when both are off). main.go replaces the default one
 	// with the config's before Load.
 	exitHint *exitHintCounter
 	// Cached node list + prefix map (rebuilt on demand, shared across analytics)
@@ -935,7 +938,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 		byObsID:       make(map[int]*StoreObs, 65536),
 		byObserver:    make(map[string][]*StoreObs),
 		obsStrPool:    newObsStringPool(),
-		exitHint:      newExitHintCounter(defaultExitNodeHintConfig()),
+		exitHint:      newTrafficCounter(nil),
 		byNode:        make(map[string][]*StoreTx),
 		byPathHop:     make(map[string][]*StoreTx),
 		nodeTxIDs:     newNodeTxIndex(),

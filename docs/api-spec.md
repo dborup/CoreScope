@@ -22,6 +22,7 @@
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
 - [GET /api/nodes/timeline](#get-apinodestimeline)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
+- [GET /api/nodes/:pubkey/requests](#get-apinodespubkeyrequests)
 - [GET /api/nodes/:pubkey/health](#get-apinodespubkeyhealth)
 - [POST /api/my-mesh/summary](#post-apimy-meshsummary)
 - [GET /api/nodes/:pubkey/paths](#get-apinodespubkeypaths)
@@ -503,6 +504,20 @@ Resets instrumented API request performance counters (including the full slow-re
 
 Paginated node list with filtering.
 
+The node list, search and detail endpoints return three related fields (#1342).
+
+- `foreign` retains the historical `foreign_advert` ingest flag.
+- `foreign_geo` classifies the current stored position before rounding or
+  estimation. It is true outside the selected boundary.
+- `foreign_source` identifies that boundary in priority order. `dagi` uses
+  Danish municipalities with a 0.5 km margin. If disabled or unavailable,
+  the rule tries the named `homeArea` geometry, then `geofilter` (the
+  configured `geo_filter`). With no usable boundary or no valid position
+  (NULL, zero coordinate or out of range), `flag` copies `foreign`.
+
+The geographic classification does not change packet admission, node-list
+filters, historical database flags, the map timeline or Growth totals in M1.
+
 ### Query Parameters
 
 | Param      | Type   | Default      | Description                                        |
@@ -946,6 +961,107 @@ The firmware settings it maps to (MeshCore `src/helpers/CommonCLI.cpp`):
 ```json
 { "error": "Not found" }
 ```
+
+---
+
+## GET /api/nodes/:pubkey/requests
+
+Public request statistics for a repeater, room server or sensor (#1335).
+A full public key selects a node. REQ and ANON_REQ carry only the first
+byte of the receiver's key. RESPONSE carries the first byte of the sender.
+Every node with the same byte therefore gets the same totals. `ambiguous`
+is true even when a hidden node cannot be included in `sharedPrefix`.
+Valid keys known only from blacklists, pending hidden adverts, inactive
+nodes, observers or nodes with unreadable metadata also mark a byte as
+ambiguous. They never add a name or key to the list.
+
+### Response `200`
+
+```jsonc
+{
+  "prefix": "11", "windowDays": 1, "coverageHours": 24,
+  "requests": 120, "requestsPerDay": 120,
+  "logins": 2, "loginsPerDay": 2,
+  "responses": 110, "responsesPerDay": 110,
+  "flood": 30, "direct": 90, "floodShare": 0.25,
+  "relays": 60, "airtimeMsPerDay": 42000,
+  "percentile": 80,
+  "ambiguous": false, "sharedPrefix": [],
+  "distinctRequesters": 2, "incomplete": false,
+  "requesters": [
+    { "prefix": "ab", "requests": 100, "requestsPerDay": 100,
+      "floodShare": 0.3, "airtimeMsPerDay": 36000,
+      "pubkey": "<full key>", "name": "Example", "knownExit": false,
+      "matchedBy": "login-prefix" },
+    { "prefix": "cd", "requests": 20 }
+  ]
+}
+```
+
+- The rolling window includes the current UTC hour and the preceding
+  `24 × windowDays − 1` hours. Each transmission counts once by first
+  observation time. Later observations can refine route evidence only for
+  transmissions already counted. All daily rates divide by the full window, so partial
+  history after startup can give lower rates. Logins count ANON_REQ
+  transmissions, including self-uploads. Responses need no matching REQ.
+  `coverageHours` counts included UTC hourly buckets whose starts are at
+  or after the store's verified startup-history edge (including the current
+  in-progress hour). A partially loaded oldest hour is excluded, even if it
+  contains traffic; quiet hours with proven coverage are included. Zero means
+  no bucket start is proven, not that no traffic was seen. The counters
+  outlive packet-store evictions. This is coverage of the server's loaded
+  history, not proof that all radio traffic was heard or a different rate
+  divisor.
+  Like the exit hint, these counts use the first two hex digits of stored
+  hashes and accept the legacy login field `ephemeralPubKey` in place of
+  `srcPubKey`.
+- Flood, direct, relay and airtime figures cover REQs. Flood includes
+  transport flood and any mixed transmission with flood evidence. Direct
+  includes transport direct. Unknown routes count in requests only.
+  `floodShare` divides by all requests, or returns zero with no requests.
+  Observed relays are the longest flood path plus the difference between
+  the longest and shortest direct paths for each transmission. Flood
+  appends hops, direct removes them. Multiple observers can hear the same
+  relay. This estimate cannot count unseen paths or every branch of a flood.
+  Estimated airtime uses LoRa TimeOnAir with `analytics.loraPreset` and
+  the stored frame length, once for the sender and once per observed relay.
+  Missing frame lengths contribute no airtime.
+- `percentile` is the percentage of visible repeaters with strictly fewer
+  requests, zero if there are none. `sharedPrefix` lists other visible
+  nodes with the same byte as objects with `pubkey`, `name` and `role`.
+- `distinctRequesters` counts REQ sender bytes. The top ten sort by request
+  count descending, then byte ascending. A row is just the prefix and count
+  unless it reaches `listRequestersFromPerDay` and a visible named node
+  logged in from that byte to the same destination byte in this window.
+  The start of the entire window must be covered, and no REQ from that
+  sender byte in the window may precede the candidate key's earliest
+  matching login. Otherwise the row is anonymous. A previously established
+  session could be responsible for those requests. Every returned identity
+  has `matchedBy: "login-prefix"`, a probable association, not proof of
+  who sent an individual REQ: an observer cannot authenticate the login's
+  sender key.
+- For multiple logged-in keys the row has `sharedPrefix: true` and a
+  `candidates` array of visible identities with `pubkey`, `name` and
+  `knownExit` and `matchedBy` in place of a single identity. Candidates whose
+  login timing does not fit are omitted; remaining candidates still share
+  the prefix, even when only one can be shown. If no candidate fits, return
+  only the prefix and count. The rate belongs to the whole prefix.
+  `knownExit` uses the observer's reported role, firmware rule or
+  exit hint in that order. Both blacklists and hidden names apply on every
+  request, including when the aggregate comes from the 30-second cache.
+- Each hour stores at most 256 destination totals, 2,048 requester and
+  destination byte pairs, and 512 login key and destination pairs. At
+  most ten login candidates are retained per listed prefix. If a limit
+  drops evidence, `incomplete` is true for that destination, the ranking
+  can be partial and all requester names are withheld. Totals and distinct
+  sender counts still include every valid REQ.
+
+The `repeaterRequestStats` configuration defaults to `enabled: true`,
+`windowDays: 7` (whole days from 1 to 14), and
+`listRequestersFromPerDay: 100` (non-negative). It works independently
+of `exitNodeHint`. Changes require a server restart. A disabled endpoint,
+hidden or unknown node, invalid key or unsupported role returns `404`.
+Unavailable node or visibility data returns `503`.
 
 ---
 
@@ -3157,14 +3273,16 @@ SQLite:
   Swedish shore is about 4 km out). A node in both node tables takes its
   `nodes` row's position, else its `inactive_nodes` row's (a position is
   non-NULL with neither coordinate 0, the map's rule, and in range:
-  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
-  without a usable position, or a server/ingestor with DAGI off, falls back
-  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
-  outside the geofilter and misses older and in-filter foreign nodes.
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position.
+  Daily snapshots use embedded DAGI when available. First-heard totals use
+  it when enabled and available on the server. Without a usable position
+  or applicable DAGI data, both use the ingest flag `foreign_advert`.
+  The separate `foreign_geo` result on node endpoints does not change
+  these totals in M1.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and
-  foreign apart (the same rule). Every month from the first to the current one
+  foreign apart. Every month from the first to the current one
   is listed, zeros included, at most 120 months back. Observers are not in it.
   The series is rebuilt with each new snapshot (or a visibility change), not
   with the node tables, so a node first heard this month appears once the
