@@ -24,12 +24,8 @@
 .ac-mode { display: inline-flex; align-items: center; min-height: 44px; gap: 6px; cursor: pointer; font-size: 13px; }
 .ac-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
 .ac-label { font-size: 13px; font-weight: 600; flex-basis: 100%; }
-.ac-label.ac-disabled { color: var(--text-muted); }
-/* #898 — the height and station-details parts of one claim. */
+/* #898 — a fieldset in the station-details fields (power, radio). */
 .ac-fieldset { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 0 0 8px; padding: 4px 10px 6px; min-width: 0; }
-.ac-fieldset-plain { border: 0; padding: 0; }
-.ac-fieldset-plain > .ac-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.ac-legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
 .ac-details [hidden], .ac-form [hidden] { display: none !important; }
 .ac-power { border: 0; padding: 0; margin: 6px 0; min-width: 0; }
 .ac-power > .ac-label { padding: 0; }
@@ -76,6 +72,22 @@
 .ac-claim-open { min-height: 44px; }
 .ac-claim-form { margin-top: 8px; }
 .ac-claim-form[hidden], .ac-body .ac-claim-open[hidden] { display: none !important; }
+/* #1306 M4 — the "Claim this node" stepper: the step indicator, then the
+   step's fields and its Back / Next or Get code / Cancel row. */
+.ac-stepper-steps { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 0 0 10px; padding: 0; font-size: 12px; color: var(--text-muted); }
+.ac-stepper-step { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ac-stepper-num {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px;
+  border: 1px solid var(--border); border-radius: 50%; font-weight: 600; background: var(--surface-1); color: var(--text-muted);
+}
+.ac-stepper-step[aria-current="step"] { color: var(--text); font-weight: 600; }
+.ac-stepper-step[aria-current="step"] .ac-stepper-num { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); }
+.ac-stepper-step.is-done .ac-stepper-num { border-color: var(--accent); color: var(--text); }
+.ac-step-actions .btn { min-height: 44px; }
+/* Give the sign-in link its own touch-target row: a tall inline-flex box in
+   the middle of prose distorts the line containing the explanation. */
+.ac-signin-link { display: flex; width: fit-content; align-items: center; min-height: 44px; }
+.ac-next-edit-link { display: inline-flex; align-items: center; min-height: 44px; }
 /* The photo gallery: a modal dialog on the card. */
 .sc-gallery {
   width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; box-sizing: border-box;
