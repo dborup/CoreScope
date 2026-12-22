@@ -670,6 +670,18 @@
     }
     return iata ? `<span class="badge-iata">${escapeHtml(iata)}</span>` : '';
   }
+  // The packets in a batch of WS messages. A live packet names its observer but
+  // not the observer's region, which the API rows carry: add it here, so the
+  // region filter tests live rows and an expanded group's header too (#1461).
+  function livePackets(msgs) {
+    return msgs
+      .filter(m => m.type === 'packet' && m.data?.packet)
+      .map(m => {
+        const p = m.data.packet;
+        const o = !p.observer_iata && p.observer_id ? observerMap.get(p.observer_id) : null;
+        return o && o.iata ? {...p, observer_iata: o.iata} : p;
+      });
+  }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
   function obsNameOnly(id) {
@@ -1699,9 +1711,7 @@
         if (btn) btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ' + pauseBuffer.length;
         return;
       }
-      const newPkts = msgs
-        .filter(m => m.type === 'packet' && m.data?.packet)
-        .map(m => m.data.packet);
+      const newPkts = livePackets(msgs);
       if (!newPkts.length) return;
 
       // Check if new packets pass current filters
@@ -1776,6 +1786,7 @@
                 latest: p.timestamp,
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
+                observer_iata: p.observer_iata,
                 path_json: p.path_json,
                 resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
@@ -4962,11 +4973,15 @@
       });
     }
 
-    // Update header row to match first sorted child
+    // Update header row to match first sorted child. Copy every field the
+    // row and the filter read from the shown observation, region and score
+    // included, so `iata == "SJC"` tests the observer the row shows (#1461).
     const first = group._children[0];
     if (first) {
       group.observer_id = first.observer_id;
       group.observer_name = first.observer_name;
+      group.observer_iata = first.observer_iata;
+      group.score = first.score;
       group.snr = first.snr;
       group.rssi = first.rssi;
       group.path_json = first.path_json;
@@ -5057,6 +5072,7 @@
       hashSizeDetailHtml,
       scopeDetailHtml,
       sortGroupChildren,
+      livePackets,
       getPathHopCount,
       renderDecodedPacket,
       kv,
