@@ -119,6 +119,8 @@ test('the owner guide quotes the defaults', () => {
   // The guide names one role; it must be the default one.
   assert.deepStrictEqual(goDefaults.roles, ['companion'], 'the default roles changed; update "own node is a companion"');
   assert.ok(s.includes("the observer's own node is a companion"), 'missing the node role condition');
+  assert.ok(s.includes('Customize → Display → Exit-node hint'), 'missing browser limit controls');
+  assert.match(s, /limits set in this browser/i, 'explain the local limits notice');
 });
 
 test('the configuration guide quotes the defaults, in its JSON and its table', () => {
