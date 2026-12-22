@@ -1,11 +1,15 @@
 // Package timelapse draws the network-growth timelapse GIF (#1038 M6): the
 // map time machine (M5) as an animated GIF for a post or a newsletter. One
-// square frame per week or month, from the first first-heard node to
-// today: the outline of Denmark (or of the scope's area), a dot per node
-// active in that step in its role colour, the nodes first heard in it
-// larger and brighter, a header with the step and a counter, and a footer
-// with the site name. Only the nodes whose centre falls inside the map
-// frame are drawn and counted (PR #1442 owner decision): a node outside it,
+// square frame per day, week or month, from the first first-heard node (or
+// the range's first day, #1460) to today: the outline of Denmark (or of the
+// scope's area), a dot per node active in that step in its role colour,
+// the nodes first heard in it larger and brighter, a header with the
+// choice (node types, period; Selection), the step, a counter and the
+// article milestones of the last MilestoneFrames steps, and a footer with
+// the site name. Each frame carries its numbers as a GIF comment
+// (frameComment), and a GIF over MaxBytes is ErrTooBig, never sent. Only
+// the nodes whose centre falls inside the map frame are drawn and counted
+// (PR #1442 owner decision): a node outside it,
 // a foreign node far from the scope's outline, say, is in neither the
 // picture nor the counter, and the first frame does not start at it.
 //
@@ -68,6 +72,16 @@ const (
 	cell = 32 // the redraw grid
 
 	headPad = 12 // past a header line's advance width (glyph overhang)
+
+	// The milestones (#1460): up to two lines in the header's free column,
+	// right of the widest step and counter, on their baselines, each after
+	// a dot in the accent colour.
+	markSize  = 24
+	markGap   = 32 // between the widest step or counter and the column
+	markDot   = 6  // the dot's radius
+	markDotW  = 2*markDot + 10
+	markLines = 2
+	markRunes = 40 // growth.events' label limit
 )
 
 // Fixed text.
@@ -103,6 +117,7 @@ type textRun struct {
 // frameTrace is what one frame did, for the tests.
 type frameTrace struct {
 	runs  []textRun       // the header's dynamic text
+	marks []textRun       // the milestone labels shown (#1460)
 	cells int             // redrawn cells (0 in frame 0, which draws all)
 	rect  image.Rectangle // the changed rectangle written
 	nodes int             // nodes visited
@@ -132,8 +147,11 @@ type renderer struct {
 	state  []uint8
 	grid   [][]int32 // node ids by the cell of their centre
 	gcols  int
-	byLast []int32 // node ids by last heard (Nodes are by first heard)
-	firsts []int   // Nodes' first heard, sorted
+	byLast []int32         // node ids by last heard (Nodes are by first heard)
+	firsts []int           // Nodes' first heard, sorted
+	cut    bool            // only the newest MaxFrames steps are shown
+	marks  [][]string      // per frame, the milestone labels shown, oldest first
+	markR  image.Rectangle // the milestone column (empty: no milestone shown)
 	tr     *trace
 }
 
@@ -161,18 +179,24 @@ func render(ctx context.Context, in Input, opt Options) ([]byte, *trace, error) 
 		if k == len(r.frames)-1 {
 			delay = HoldDelay
 		}
+		g.comment(frameComment(k, r.frames[k]))
 		if k == 0 {
 			r.scratch(0)
 			if err := g.frame(r.idx, delay, true); err != nil {
 				return nil, nil, err
 			}
-			continue
+		} else {
+			img := r.step(k)
+			if err := g.frame(img, delay, false); err != nil {
+				return nil, nil, err
+			}
+			r.clearDelta()
 		}
-		img := r.step(k)
-		if err := g.frame(img, delay, false); err != nil {
-			return nil, nil, err
+		// The size budget (#1460), with the trailer's byte: stop at once
+		// rather than draw frames that cannot be sent.
+		if g.size()+1 > maxBytes {
+			return nil, nil, ErrTooBig
 		}
-		r.clearDelta()
 	}
 	return g.bytes(), r.tr, nil
 }
@@ -188,7 +212,7 @@ func newRenderer(in Input, opt Options) (*renderer, error) {
 		land = nil
 	}
 	in.Nodes = framed(proj, in.Nodes)
-	frames, err := Schedule(in)
+	frames, cut, err := schedule(in)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +231,7 @@ func newRenderer(in Input, opt Options) (*renderer, error) {
 	in.Nodes = nodes
 	cp := colours(&pal)
 	r := &renderer{
-		in: in, frames: frames, pal: pal, fs: fs,
+		in: in, frames: frames, pal: pal, fs: fs, cut: cut,
 		base:  image.NewRGBA(image.Rect(0, 0, Size, Size)),
 		cur:   image.NewRGBA(image.Rect(0, 0, Size, Size)),
 		q:     newQuantizer(cp),
@@ -216,6 +240,7 @@ func newRenderer(in Input, opt Options) (*renderer, error) {
 		tr:    &trace{},
 		row:   make([]uint8, Size),
 	}
+	r.planMarks()
 	r.drawBase(proj, land, opt)
 	r.baseIx = make([]uint8, Size*Size)
 	for o := range r.baseIx {
@@ -263,12 +288,8 @@ func (r *renderer) drawBase(proj areacard.Projection, land []areacard.Ring, opt 
 	cv.HLine(0, Size, footerTop, 1, 0, border)
 	muted, text := cardkit.Opaque(p.TextMuted), cardkit.Opaque(p.Text)
 	w := Size - 2*safeMargin
-	layer := LayerLabel
-	if s := r.fs.DrawableName(r.in.Scope); s != "" {
-		layer += " · " + s
-	}
 	runs := &r.tr.static
-	r.text(&cv, runs, "layer", r.fs.Fit(layer, layerSize, false, w), safeMargin, layerBaseline, layerSize, false, muted)
+	r.text(&cv, runs, "layer", r.layer(w), safeMargin, layerBaseline, layerSize, false, muted)
 	right := Size - safeMargin
 	if site := r.fs.DrawableName(opt.Site); site != "" {
 		site = r.fs.Fit(site, siteSize, true, 420)
@@ -277,6 +298,112 @@ func (r *renderer) drawBase(proj areacard.Projection, land []areacard.Ring, opt 
 		right -= sw + siteGap
 	}
 	r.text(&cv, runs, "note", r.fs.Fit(FirstHeard, footSize, false, right-safeMargin), safeMargin, footBaseline, footSize, false, muted)
+}
+
+// layer is the header's first line: "Network growth · <scope>", and the
+// choice (#1460, Selection) after it. The scope is cut to make room, never
+// the choice. Without a choice it is the line as before #1460.
+func (r *renderer) layer(w int) string {
+	layer := LayerLabel
+	scope := r.fs.DrawableName(r.in.Scope)
+	sel := Selection(r.in, r.cut)
+	if sel == "" {
+		if scope != "" {
+			layer += " · " + scope
+		}
+		return r.fs.Fit(layer, layerSize, false, w)
+	}
+	tail := " · " + sel
+	if scope != "" {
+		room := w - r.fs.Measure(LayerLabel+" · "+tail, layerSize, false)
+		if s := r.fs.Fit(scope, layerSize, false, room); s != "" {
+			layer += " · " + s
+		}
+	}
+	return r.fs.Fit(layer+tail, layerSize, false, w)
+}
+
+// headTexts is frame f's step and counter as the header draws them.
+func (r *renderer) headTexts(f Frame) (period, counter string) {
+	w := Size - 2*safeMargin
+	return r.fs.Fit(Label(r.in.Step, f.Lo), periodSize, true, w), r.fs.Fit(Counter(f), counterSize, false, w)
+}
+
+// planMarks decides, once, which milestone labels each frame shows
+// (#1460): a milestone whose date is in the frames, in the range and not
+// after Today shows from the frame that holds it for MilestoneFrames
+// frames; a frame shows the newest markLines of them, oldest first. Each
+// label is cut once to the column right of the widest step and counter,
+// so it never moves or overlaps them. O(frames + milestones).
+func (r *renderer) planMarks() {
+	fr := r.frames
+	if len(r.in.Milestones) == 0 || len(fr) == 0 {
+		return
+	}
+	lo, hi := fr[0].Lo, min(fr[len(fr)-1].Hi, r.in.Today)
+	if r.in.Range > 0 {
+		lo = max(lo, rangeStart(r.in))
+	}
+	headW := 0
+	for _, f := range fr {
+		p, c := r.headTexts(f)
+		headW = max(headW, r.fs.Measure(p, periodSize, true), r.fs.Measure(c, counterSize, false))
+	}
+	x0 := safeMargin + headW + markGap
+	colW := Size - safeMargin - x0 - markDotW
+	ms := append([]Milestone(nil), r.in.Milestones...)
+	sort.SliceStable(ms, func(a, b int) bool { return ms[a].Day < ms[b].Day })
+	marks := make([][]string, len(fr))
+	shown := false
+	for _, m := range ms {
+		if m.Day < lo || m.Day > hi {
+			continue
+		}
+		text := r.fs.DrawableText(m.Label, markRunes)
+		if text = r.fs.Fit(text, markSize, false, colW); text == "" {
+			continue
+		}
+		j := sort.Search(len(fr), func(k int) bool { return fr[k].Hi >= m.Day })
+		for k := j; k < min(j+MilestoneFrames, len(fr)); k++ {
+			marks[k] = append(marks[k], text)
+			if n := len(marks[k]); n > markLines {
+				marks[k] = marks[k][n-markLines:]
+			}
+		}
+		shown = true
+	}
+	if !shown {
+		return
+	}
+	r.marks = marks
+	r.markR = image.Rect(x0, dynRect.Min.Y, Size, headerBottom)
+}
+
+// drawMarks draws frame k's milestone labels into the column, cleared,
+// right-aligned at the safe margin, each after an accent dot.
+func (r *renderer) drawMarks(cv *cardkit.Canvas, k int) []textRun {
+	cv.Clear(r.markR, cardkit.Opaque(r.pal.Background))
+	var runs []textRun
+	for i, text := range r.marks[k] {
+		y := []int{periodBaseline, counterBaseline}[i]
+		x := Size - safeMargin - r.fs.Measure(text, markSize, false)
+		cv.Disc(x-markDotW+markDot, y-markSize*3/10, markDot, cardkit.Opaque(r.pal.Accent))
+		r.text(cv, &runs, "milestone", text, x, y, markSize, false, cardkit.Opaque(r.pal.Text))
+	}
+	return runs
+}
+
+// sameMarks reports whether frames a and b show the same labels.
+func (r *renderer) sameMarks(a, b int) bool {
+	if len(r.marks[a]) != len(r.marks[b]) {
+		return false
+	}
+	for i := range r.marks[a] {
+		if r.marks[a][i] != r.marks[b][i] {
+			return false
+		}
+	}
+	return true
 }
 
 // snapRing projects r with every vertex snapped to the half-pixel grid,
@@ -447,22 +574,30 @@ func (r *renderer) dots(cv *cardkit.Canvas, ids []int32) {
 // header draws frame k's step and counter onto the current frame and
 // returns the strip it redrew: from the left margin to past the wider of
 // this frame's and the last frame's text (the rest of the header never
-// changes).
-func (r *renderer) header(k int) image.Rectangle {
+// changes); and the milestone column when it redrew that (#1460): always
+// when full (a frame from nothing), else when the labels changed.
+func (r *renderer) header(k int, full bool) (strip, marks image.Rectangle) {
 	cv := cardkit.Canvas{Img: r.cur}
 	f := r.frames[k]
-	w := Size - 2*safeMargin
-	period := r.fs.Fit(Label(r.in.Step, f.Lo), periodSize, true, w)
-	counter := r.fs.Fit(Counter(f), counterSize, false, w)
+	period, counter := r.headTexts(f)
 	textW := max(r.fs.Measure(period, periodSize, true), r.fs.Measure(counter, counterSize, false))
-	strip := image.Rect(dynRect.Min.X, dynRect.Min.Y, min(safeMargin+max(textW, r.headW)+headPad, dynRect.Max.X), dynRect.Max.Y)
+	strip = image.Rect(dynRect.Min.X, dynRect.Min.Y, min(safeMargin+max(textW, r.headW)+headPad, dynRect.Max.X), dynRect.Max.Y)
 	r.headW = textW
 	cv.Clear(strip, cardkit.Opaque(r.pal.Background))
 	var runs []textRun
 	r.text(&cv, &runs, "period", period, safeMargin, periodBaseline, periodSize, true, cardkit.Opaque(r.pal.Text))
 	r.text(&cv, &runs, "counter", counter, safeMargin, counterBaseline, counterSize, false, cardkit.Opaque(r.pal.Accent))
-	r.tr.frames = append(r.tr.frames, frameTrace{runs: runs})
-	return strip
+	ft := frameTrace{runs: runs}
+	if r.marks != nil {
+		if full || !r.sameMarks(k, k-1) {
+			ft.marks = r.drawMarks(&cv, k)
+			marks = r.markR
+		} else {
+			ft.marks = r.tr.frames[len(r.tr.frames)-1].marks
+		}
+	}
+	r.tr.frames = append(r.tr.frames, ft)
+	return strip, marks
 }
 
 // scratch draws frame k from nothing: every node's state, every dot, the
@@ -478,7 +613,7 @@ func (r *renderer) scratch(k int) {
 	copy(r.cur.Pix, r.base.Pix)
 	mc := cardkit.Canvas{Img: r.cur.SubImage(mapRect).(*image.RGBA)}
 	r.dots(&mc, all)
-	r.header(k)
+	r.header(k, true)
 	ft := &r.tr.frames[len(r.tr.frames)-1]
 	ft.rect, ft.nodes = r.idx.Rect, len(r.in.Nodes)
 	for y := 0; y < Size; y++ {
@@ -535,7 +670,8 @@ func (r *renderer) step(k int) *image.Paletted {
 		r.redraw(cr)
 		rect = rect.Union(r.quantize(cr))
 	}
-	rect = rect.Union(r.quantize(r.header(k)))
+	strip, marks := r.header(k, false)
+	rect = rect.Union(r.quantize(strip)).Union(r.quantize(marks))
 	ft := &r.tr.frames[len(r.tr.frames)-1]
 	ft.cells, ft.nodes = len(cells), visited
 	if rect.Empty() {

@@ -16,7 +16,22 @@ const (
 	Week Step = iota
 	// Month is a calendar month (UTC).
 	Month
+	// Day is one UTC day (#1460).
+	Day
 )
+
+// Milestone is one article milestone (#1460): the caller's validated
+// growth.events entry, its date as a UTC day number and its label. There
+// is no field for its link: the GIF has none.
+type Milestone struct {
+	Day   int
+	Label string
+}
+
+// MilestoneFrames is how many frames a milestone's label stays: from the
+// frame that holds its date. One in the last frames is shown until the
+// end, where the last frame is held for HoldDelay.
+const MilestoneFrames = 5
 
 // Node is one node the timelapse may draw. The caller (cmd/server, #1038
 // M6) builds the list from the map time machine's timeline (M5) and has
@@ -51,7 +66,22 @@ type Input struct {
 	// this order among equals (the caller sorts them by first heard, then
 	// key). New dots are drawn over the rest.
 	Nodes []Node
+	// Roles names the node roles the caller kept (#1460), for the header
+	// only: the caller has already left out the nodes of the other roles.
+	// Nil, or every one of NodeRoles, is every role and adds nothing.
+	Roles []string
+	// Range is how many days the GIF covers, ending Today (#1460): the
+	// first frame is the step that holds the range's first day, or the
+	// earliest first heard when that is later. 0 is the whole history.
+	Range int
+	// Milestones are the article milestones, by date (#1460). One whose
+	// date is outside the frames, before the range or after Today, is not
+	// shown.
+	Milestones []Milestone
 }
+
+// NodeRoles are the roles Roles may name, in the header's order.
+var NodeRoles = []string{"repeater", "companion", "room", "sensor"}
 
 // DefaultBox is the map without a land outline (DAGI off): Denmark's
 // bounding box.
@@ -132,12 +162,22 @@ const (
 // already on the map.
 const MaxFrames = 104
 
-// MaxBytes is the size budget of one GIF (#1038 M6 plan), enforced by
-// TestGIFSizeBound at 3,000 nodes, not at run time: the size grows with the
-// nodes drawn (about 0.9 MB at 3,000 nodes over MaxFrames weeks, 3.7 MB at
-// 30,000). cmd/server sizes its cache in it.
+// MaxBytes is the size budget of one GIF (#1038 M6 plan): TestGIFSizeBound
+// keeps the plan's inputs under it at 3,000 nodes (about 0.9 MB over
+// MaxFrames weeks or days), and since #1460 Render refuses a GIF over it
+// (ErrTooBig), so a larger network is a clean refusal, never a broken
+// file. cmd/server sizes its cache in it.
 const MaxBytes = 4 << 20
 
+// maxBytes is the budget Render enforces (#1460): a render that would
+// pass it stops with ErrTooBig; a var for tests.
+var maxBytes = MaxBytes
+
+// ErrTooBig is Render's error for a GIF over the size budget: no GIF,
+// rather than a cut-off file.
+var ErrTooBig = errors.New("timelapse: over the size budget")
+
 // ErrInput is Render's error for an input it cannot draw: an unknown step,
-// a node whose Last is before its First, or a day out of range.
+// a node whose Last is before its First, a day out of range, or a negative
+// Range.
 var ErrInput = errors.New("timelapse: bad input")

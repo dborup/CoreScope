@@ -283,10 +283,11 @@ func TestGrowthTimelapse_Scope_1038(t *testing.T) {
 
 // Crafted step and foreign values fall back to the defaults (week, foreign
 // off); unknown keys are ignored. Nothing from the request is echoed.
+// (#1460: step=day is a step now; the crafted "Day" still falls back.)
 func TestGrowthTimelapse_ParamsFallBack_1038(t *testing.T) {
 	w := newTimelapseWorld(t, cfg1038M6(), true)
 	seedTimelapse1038(w)
-	for _, q := range []string{"?step=day", "?step=MONTH", "?step=month&step=month", "?foreign=yes", "?foreign=1&foreign=1", "?x=<script>", "?step=" + strings.Repeat("m", 100)} {
+	for _, q := range []string{"?step=Day", "?step=MONTH", "?step=month&step=month", "?foreign=yes", "?foreign=1&foreign=1", "?x=<script>", "?step=" + strings.Repeat("m", 100)} {
 		rec := w.get(q)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d", q, rec.Code)
