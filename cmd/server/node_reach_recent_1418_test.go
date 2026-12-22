@@ -206,12 +206,12 @@ func newReach1418ScanDB(t *testing.T, v3 bool, matches int) (*DB, *sql.DB, *reac
 		// Mixed legacy timestamps, including an offset whose spelling doesn't
 		// sort by chronological time. Legacy order/predicate must be unchanged.
 		if _, err := writer.Exec(`CREATE TABLE transmissions (id INTEGER PRIMARY KEY, from_pubkey TEXT, payload_type INTEGER);
-			CREATE TABLE observations (id INTEGER PRIMARY KEY, transmission_id INTEGER, observer_id TEXT, path_json TEXT, timestamp, snr REAL);
+			CREATE TABLE observations (id INTEGER PRIMARY KEY, transmission_id INTEGER, observer_id TEXT, path_json TEXT, timestamp, snr REAL, direction TEXT, rssi REAL);
 			INSERT INTO transmissions VALUES (1,'',5);
 			INSERT INTO observations VALUES
-			(1,1,'OLD','["01FA"]','2026-01-01T01:00:00+01:00',-1),
-			(2,1,'MID','["01FA"]',unixepoch('2026-01-01T00:01:00Z'),-2),
-			(3,1,'NEW','["01FA"]','2026-01-01T00:02:00Z',-3)`); err != nil {
+			(1,1,'OLD','["01FA"]','2026-01-01T01:00:00+01:00',-1,'rx',-90),
+			(2,1,'MID','["01FA"]',unixepoch('2026-01-01T00:01:00Z'),-2,'rx',-91),
+			(3,1,'NEW','["01FA"]','2026-01-01T00:02:00Z',-3,'rx',-92)`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -284,6 +284,27 @@ func TestScanReachRows_RetryUsesNewSnapshot(t *testing.T) {
 	rows, selection, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
 	if err != nil || len(c.queries) != 2 || selection.truncated || selection.newestFirst || len(rows) != 2 || rows[0].snr != -19 || rows[1].snr != -7 {
 		t.Fatalf("retry must return only the second snapshot (including its now-false truncation): rows=%+v selection=%+v scans=%d err=%v", rows, selection, len(c.queries), err)
+	}
+}
+
+// A retry shorter than the first scan leaves no discarded row behind its
+// length: the shared array would keep that row's path alive.
+func TestScanReachRows_ShorterRetryKeepsNoOldRows(t *testing.T) {
+	defer func(orig int) { reachScanRowLimit = orig }(reachScanRowLimit)
+	reachScanRowLimit = 2
+	db, writer, c, _ := newReach1418ScanDB(t, true, 3)
+	c.beforeRetry = func() error {
+		_, err := writer.Exec(`DELETE FROM observations WHERE id IN (10,11)`)
+		return err
+	}
+	rows, _, err := (&Server{db: db}).scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
+	if err != nil || len(c.queries) != 2 || len(rows) != 1 || cap(rows) < 2 {
+		t.Fatalf("rows=%d cap=%d scans=%d err=%v, want 1 row in an array of at least 2", len(rows), cap(rows), len(c.queries), err)
+	}
+	for i, r := range rows[len(rows):cap(rows)] {
+		if !reflect.ValueOf(r).IsZero() {
+			t.Errorf("array slot %d still holds a discarded row: %+v", len(rows)+i, r)
+		}
 	}
 }
 

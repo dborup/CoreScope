@@ -111,7 +111,7 @@ func attributeDirections(rows []pathRow, ourTokens map[string]bool, ourPK string
 
 // reliableTokens returns the uppercase hex prefixes (1, 2, 3 byte) of pubkey
 // that are UNIQUE among relay-capable nodes in pm AND resolve to pubkey itself.
-// 1-byte prefixes almost always collide and are excluded. The self-check matters
+// 1-byte prefixes almost always collide and are then excluded. The self-check matters
 // for non-relay targets (companion/sensor): pm only holds path-capable roles, so
 // a companion's prefix could otherwise be "unique" while pointing at an unrelated
 // relay — which would then credit that relay's traffic to the companion.
@@ -846,7 +846,14 @@ type reachScanSelection struct {
 // Only then repeat the bounded query newest first; the first scan is solely
 // the trigger, never evidence to mix into the retry. Each query has its own
 // SQLite read snapshot, so the retry's rows AND truncation flag are final
-// (retention may even make the retry uncapped). V2's mixed legacy timestamp
+// (retention may even make the retry uncapped).
+//
+// The first scan must stay unordered: SQLite steps to the next rowid without a
+// new b-tree search only in ascending order, so always reading newest first
+// makes ordinary requests 19-38 % slower on data inserted in time order. The
+// price is paid by capped requests: about 2x the time when matches are spread
+// evenly, up to 4x when they are mostly in the old end of the window, because
+// the retry must walk past the quiet recent part first. V2's mixed legacy timestamp
 // formats keep the existing unordered selection rather than sorting the
 // whole window by a normalized expression. (#1418)
 //
