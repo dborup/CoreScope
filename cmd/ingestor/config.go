@@ -51,11 +51,19 @@ type MQTTLegacy struct {
 	Topic  string `json:"topic"`
 }
 
+// DagiConfig mirrors the server's geographic classification switch.
+type DagiConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
 // Config holds the ingestor configuration, compatible with the Node.js config.json format.
 type Config struct {
-	DBPath      string       `json:"dbPath"`
-	MQTT        *MQTTLegacy  `json:"mqtt,omitempty"`
-	MQTTSources []MQTTSource `json:"mqttSources,omitempty"`
+	HomeArea    string                      `json:"homeArea,omitempty"`
+	Areas       map[string]geofilter.Config `json:"areas,omitempty"`
+	Dagi        *DagiConfig                 `json:"dagi,omitempty"`
+	DBPath      string                      `json:"dbPath"`
+	MQTT        *MQTTLegacy                 `json:"mqtt,omitempty"`
+	MQTTSources []MQTTSource                `json:"mqttSources,omitempty"`
 	// sourcesDefaulted records that MQTTSources came from LoadConfig's
 	// built-in mqtt://localhost:1883 fallback rather than from config.json,
 	// the legacy mqtt block or MQTT_BROKER. CheckBrokerSources needs the

@@ -34,7 +34,7 @@ package main
 //     dagi.DanishCoastKm (0.5 km) from one. foreign_advert (#730), the ingest
 //     flag set when an advert fell outside the geofilter, which older and
 //     in-filter foreign nodes never carry, decides only for a node without a
-//     real position, or when DAGI does not load;
+//     real position or when DAGI, homeArea and geo_filter are unavailable;
 //   - hidden identities (nodeBlacklist, observerBlacklist, hiddenNamePrefixes
 //     over the node, inactive and observer names: ownertrend.Visibility, the
 //     owner snapshot's rule) are in no count, and so are roles other than
@@ -77,6 +77,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/netgrowth"
 	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/dagi"
+	"github.com/meshcore-analyzer/geofilter"
 )
 
 const networkDailyComponent = "network-daily"
@@ -97,6 +98,7 @@ type networkDailyConfig struct {
 	vis        ownertrend.Visibility
 	packetDays int
 	places     *dagi.Places // nil: scope all only
+	foreign    *geofilter.ForeignCache
 }
 
 // newNetworkDailyConfig reads it from the ingestor's config. A DAGI asset
@@ -111,6 +113,15 @@ func newNetworkDailyConfig(cfg *Config) networkDailyConfig {
 	} else {
 		nc.places = p
 	}
+	rule := geofilter.ForeignRule{Filter: cfg.GeoFilter}
+	if area, ok := cfg.Areas[cfg.HomeArea]; cfg.HomeArea != "" && ok {
+		area.BufferKm = 0
+		rule.Home = &area
+	}
+	if nc.places != nil && (cfg.Dagi == nil || cfg.Dagi.Enabled == nil || *cfg.Dagi.Enabled) {
+		rule.DAGI = nc.places.IsForeign
+	}
+	nc.foreign = geofilter.NewForeignCache(rule)
 	return nc
 }
 
@@ -209,16 +220,20 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		return p.Kommune, p.Region
 	}
 
-	var isForeign func(lat, lon float64) (bool, bool)
-	if nc.places != nil {
-		isForeign = nc.places.IsForeign
+	cache := nc.foreign
+	if cache == nil {
+		var rule geofilter.ForeignRule
+		if nc.places != nil {
+			rule.DAGI = nc.places.IsForeign
+		}
+		cache = geofilter.NewForeignCache(rule)
 	}
 	dir := &ndDirectory{nodes: make(map[string]*ndIdentity, len(raw)), observers: make(map[int64]*ndIdentity, len(observers))}
 	for pk, n := range raw {
 		if n.Role == "" || hidden(pk, n) {
 			continue
 		}
-		id := &ndIdentity{role: n.Role, foreign: n.ForeignBy(isForeign), firstDay: n.FirstDay}
+		id := &ndIdentity{role: n.Role, foreign: cache.Lookup(pk, n.Lat, n.Lon, n.Foreign).Foreign, firstDay: n.FirstDay}
 		id.kommune, id.region = place(n)
 		dir.nodes[pk] = id
 	}
@@ -229,7 +244,7 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		}
 		id := &ndIdentity{role: "observer", firstDay: o.first}
 		if n != nil {
-			id.foreign = n.ForeignBy(isForeign)
+			id.foreign = cache.Lookup(o.key, n.Lat, n.Lon, n.Foreign).Foreign
 			id.kommune, id.region = place(n)
 		}
 		dir.observers[o.rowid] = id
