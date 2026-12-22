@@ -13,16 +13,18 @@ The layer is offered on sites where the operator has switched it on. It covers D
 
 The layer is **on by default**. It has two rows in the **Denmark** group of the layer list (the layer button under the zoom buttons):
 
-- **Antenna sites (mast, tower or rooftop)** shows each site as a small dot. The sites appear from zoom 13 (the operator may set a closer limit); further out there are too many of them.
+- **Antenna sites (mast, tower or rooftop)** shows each site as a small mast symbol: a lattice mast with an antenna and two radio waves on top. It is teal by default (light cyan in dark mode) and keeps the same size at every zoom. The sites appear from zoom 13 (the operator may set a closer limit); further out there are too many of them.
 - **Nearby transmitters (interference)** is off by default. It draws a larger ring around each site that has a 700, 800 or 900 MHz entry. These mobile bands lie closest to the 868 MHz band that MeshCore uses here.
 
-Untick **Antenna sites** to hide the dots.
+Untick **Antenna sites** to hide the symbols.
 
-The dots can look like node markers at first glance. Node markers have the shapes listed in the [Map guide](map.md#markers). An antenna site is always a small round dot with no label.
+While the sites are shown, the **Node Types** section of the [Map Controls](map.md#node-types) has an extra row under the roles: the same mast symbol, **Antenna sites** and the zoom they appear from, for example "(zoom 13+)". The row goes away when you untick the layer.
+
+Node markers have the shapes listed in the [Map guide](map.md#markers). An antenna site is open line work, not one of those shapes, and has no label. Its colour can be changed in [Customize → Colours](customization.md#colours), under **Antenna sites map layer**.
 
 ## Site popup
 
-Click (or tap) a dot to open its popup:
+Click (or tap) a mast symbol to open its popup:
 
 - **Antenna site**, with the address and the station name or names.
 - **A table** with one row per entry: **Technology** (for example LTE or 5G-NR), **Band (MHz)**, **Service** and **Commissioned** (the date it went into use).

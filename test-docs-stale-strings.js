@@ -49,6 +49,12 @@ const STALE = {
   'docs/user-guide/getting-started.md': [
     [/SNR, hops/i, 'the My Mesh card shows All traffic · 24 h, Direct observers and Direct SNR; hops are only in Full health'],
   ],
+  // #1275: a site is drawn as a mast symbol (masts-layer.js GLYPH), with a
+  // row in the Node Types legend (map.js renderMastsLegend). The guide
+  // needs no "dot" at all, so the word alone is the check.
+  'docs/user-guide/antenna-sites.md': [
+    [/\bdots?\b/i, 'an antenna site is a mast symbol, not a dot (masts-layer.js GLYPH, drawGlyph)'],
+  ],
 };
 
 // Returns "line N: text" for every line of md that matches re.
@@ -94,6 +100,22 @@ test('the region checks catch the text from before #1267', () => {
   assert.deepStrictEqual(res.map((re) => hits(md, re).length), [1, 1, 1]);
   // The pill bar keeps its gesture: a click from All shows only that region.
   assert.deepStrictEqual(res.map((re) => hits('From **All**, a click on a region shows only that region.', re).length), [0, 0, 0]);
+});
+
+test('the antenna-site check catches the text from before #1275 and skips the new', () => {
+  const re = STALE['docs/user-guide/antenna-sites.md'][0][0];
+  for (const line of [
+    '- **Antenna sites (mast, tower or rooftop)** shows each site as a small dot. The sites appear from zoom 13.',
+    'Untick **Antenna sites** to hide the dots.',
+    'An antenna site is always a small round dot with no label.',
+    'Click (or tap) a dot to open its popup:',
+  ]) assert.deepStrictEqual(hits(line, re), ['line 1: ' + line], line);
+  for (const line of [
+    '- **Antenna sites (mast, tower or rooftop)** shows each site as a small mast symbol: a lattice mast with an antenna and two radio waves on top.',
+    'Untick **Antenna sites** to hide the symbols.',
+    'Click (or tap) a mast symbol to open its popup:',
+    'A link goes to mastedatabasen.dk.',
+  ]) assert.deepStrictEqual(hits(line, re), [], line);
 });
 
 for (const [file, patterns] of Object.entries(STALE)) {
