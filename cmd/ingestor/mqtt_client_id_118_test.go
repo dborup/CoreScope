@@ -187,11 +187,12 @@ func TestLegacyMQTTConfigGetsGeneratedClientID_118(t *testing.T) {
 // ── loopback broker: the ID actually sent, across reconnects ──
 
 type idBroker struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	ids   []string
-	conns []net.Conn
-	wg    sync.WaitGroup
+	ln          net.Listener
+	mu          sync.Mutex
+	ids         []string
+	conns       []net.Conn
+	wg          sync.WaitGroup
+	subackCodes func([]string) []byte // optional fault injection; protected by mu
 }
 
 func newIDBroker(t *testing.T) *idBroker {
@@ -253,6 +254,11 @@ func (b *idBroker) serve(c net.Conn) {
 			ack := packets.NewControlPacket(packets.Suback).(*packets.SubackPacket)
 			ack.MessageID = p.MessageID
 			ack.ReturnCodes = make([]byte, len(p.Topics))
+			b.mu.Lock()
+			if b.subackCodes != nil {
+				ack.ReturnCodes = b.subackCodes(p.Topics)
+			}
+			b.mu.Unlock()
 			ack.Write(c)
 		case *packets.DisconnectPacket:
 			return

@@ -174,6 +174,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
 		return fmt.Errorf("ensure node_claim_photo_changes: %w", err)
 	}
+	if err := ensureAntennaClaimPhotoAutoApprovals(rw); err != nil {
+		return fmt.Errorf("ensure node_claim_photo_auto_approvals: %w", err)
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
@@ -2600,6 +2603,49 @@ func ensureAntennaClaimPhotoChanges(rw *sql.DB) error {
 		// PREFLIGHT: async=false reason="index on node_claim_photo_changes, a new table bounded per node by the history cap; no scan of existing data"
 		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_changes_pubkey ON node_claim_photo_changes(pubkey, created_at)`,
 		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoChangesMigration + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AntennaClaimPhotoAutoApprovalsMigration records #1304 M4: the table
+// node_claim_photo_auto_approvals, the ingestor's own record of the photos
+// it auto-approved, for the per-node 24 h auto-approve cap (owner Q9).
+const AntennaClaimPhotoAutoApprovalsMigration = "antenna_claim_photo_auto_approvals_v1"
+
+// CreateNodeClaimPhotoAutoApprovalsSQL is that record (#1304 M4). The
+// ingestor is its only reader and writer: one row per auto-approval,
+// written in the approval's transaction and kept when the photo is later
+// removed, rejected or evicted, so the cap counts approvals, not the
+// photos still there. Rows older than the cap's window are pruned, so the
+// table holds at most maxApprovedPerNode rows per node. The server never
+// reads it, so AssertReady does not wait for it.
+const CreateNodeClaimPhotoAutoApprovalsSQL = `CREATE TABLE IF NOT EXISTS node_claim_photo_auto_approvals (
+		photo_id TEXT PRIMARY KEY CHECK(length(photo_id) = 16 AND photo_id NOT GLOB '*[^0-9a-f]*'),
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		approved_at INTEGER NOT NULL
+	)`
+
+// ensureAntennaClaimPhotoAutoApprovals creates the auto-approval record and
+// its index in one transaction and records
+// AntennaClaimPhotoAutoApprovalsMigration. Idempotent.
+func ensureAntennaClaimPhotoAutoApprovals(rw *sql.DB) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	for _, q := range []string{
+		CreateNodeClaimPhotoAutoApprovalsSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photo_auto_approvals, a new table bounded per node by the auto-approve cap; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_auto_approvals_pubkey ON node_claim_photo_auto_approvals(pubkey, approved_at)`,
+		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoAutoApprovalsMigration + `')`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err

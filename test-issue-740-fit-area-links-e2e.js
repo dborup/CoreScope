@@ -235,7 +235,11 @@ const moved = (a, b) => Math.abs(a.lat - b.lat) > 1e-6 || Math.abs(a.lng - b.lng
 /** A node reload and the outline checkbox off and on, through their own
  *  change handlers (the controls may be folded away on a phone). */
 async function refresh(page, live) {
-  const before = await page.evaluate(() => performance.getEntriesByType('resource').filter((e) => /\/api\/nodes\?/.test(e.name)).length);
+  // Watch the request itself, not performance.getEntriesByType('resource'):
+  // the resource-timing buffer holds 250 entries by default and a busy Live
+  // page fills it, after which a new /api/nodes? request is never recorded
+  // (the count stayed at 250 on CI and locally once #1282 added a script).
+  const reload = page.waitForRequest((r) => /\/api\/nodes\?/.test(r.url()), { timeout: 15000 });
   await page.evaluate(([isLive, key]) => {
     const fire = (el) => el.dispatchEvent(new Event('change', { bubbles: true }));
     if (isLive) {
@@ -250,7 +254,7 @@ async function refresh(page, live) {
     cb.checked = true; fire(cb);
     void key;
   }, [live, OUTLINE_KEY]);
-  await page.waitForFunction((n) => performance.getEntriesByType('resource').filter((e) => /\/api\/nodes\?/.test(e.name)).length > n, before, { timeout: 15000 });
+  await reload;
   if (!live) await mapLoaded(page);
   await delay(1500);
 }

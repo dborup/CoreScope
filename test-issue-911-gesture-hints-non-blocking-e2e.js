@@ -347,6 +347,11 @@ async function middleOf(page, sel) {
       await tap(page, p.x, p.y);
       await page.keyboard.type('18.5');
       assert((await page.inputValue('[data-testid="ac-height"]')) === '18.5', 'the first tap did not focus the height field');
+      // #1306 M4: Next (step 1 → 2), then Get code.
+      p = await middleOf(page, '[data-testid="ac-next"]');
+      await tap(page, p.x, p.y);
+      await page.waitForSelector('[data-testid="ac-submit"]:visible', { timeout: 5000 })
+        .catch(() => { throw new Error('the tap on Next did not open step 2'); });
       p = await middleOf(page, '[data-testid="ac-submit"]');
       await tap(page, p.x, p.y);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 5000 });

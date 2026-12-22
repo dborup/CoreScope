@@ -27,6 +27,7 @@
     "DagiOutline": "readonly",
     "DragManager": "readonly",
     "EXTERNAL_URLS": "readonly",
+    "ExitNodeHint": "readonly",
     "FAV_KEY": "readonly",
     "FilterUX": "readonly",
     "GestureHints": "readonly",

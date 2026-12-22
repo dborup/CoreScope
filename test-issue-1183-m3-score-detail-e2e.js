@@ -102,6 +102,19 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, '1183-m3-' + name + '.png') });
 }
 
+// routeFocused waits for the router's own focus after a route change: one
+// animation frame after the page's init, app.js (#630-7) moves the focus to
+// the page's first heading. My Mesh draws its cards in init from the cached
+// answers, so they can be there before that frame; a focus set then was
+// taken by the heading and the Enter that followed went to it (#1396, CI:
+// the breakdown never opened). A reader's key comes after that frame.
+async function routeFocused(page) {
+  await page.waitForFunction(() => {
+    const h = document.querySelector('#app h1, #app h2, #app h3, #app [role="heading"]');
+    return !!h && document.activeElement === h;
+  }, null, { timeout: 10000 });
+}
+
 async function press(page, sel, touch) {
   if (touch) {
     await page.$eval(sel, b => b.scrollIntoView({ block: 'center' }));
@@ -286,6 +299,7 @@ async function myMesh(page, base, theme, touch) {
   }
 
   if (!touch) {
+    await routeFocused(page);
     await page.focus(mmScore(NEVER));
     await page.keyboard.press('Enter');
     await page.waitForSelector(BD + '[open]', { timeout: 5000 });
