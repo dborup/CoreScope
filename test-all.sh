@@ -367,6 +367,7 @@ run test-883-version-autoreload.js
 run test-packet-filter-time.js
 run test-packets.js
 run test-confidence-indicator.js
+run test-issue-1340-neighbor-list.js
 run test-1659-analytics-warmup.js
 run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js

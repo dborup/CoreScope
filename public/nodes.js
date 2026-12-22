@@ -269,7 +269,10 @@
   // node, so a reload keeps the pane's own params (?adverts=, #2073).
   function paneHash(pubkey) {
     var q = buildNodesQuery(activeTab, search);
-    return '#/nodes' + q + (q ? '&' : '?') + 'node=' + encodeURIComponent(pubkey);
+    var h = '#/nodes' + q + (q ? '&' : '?') + 'node=' + encodeURIComponent(pubkey);
+    // #1340 M2: the pane's neighbour view (?neighbors=all) outlives a list
+    // tab, sort or search change.
+    return NeighborList.showAllFromHash(location.hash) ? NeighborList.hashWithShowAll(h, true) : h;
   }
 
   // #1033 E: the node status row while estimated positions are off.
@@ -658,10 +661,11 @@
     var items = limit ? sorted.slice(0, limit) : sorted;
     return items.map(function(nb) {
       var conf = getConfidenceIndicator(nb);
-      var name = nb.name || (nb.prefix + '… (unknown)');
-      var nameHtml = nb.pubkey
-        ? '<a href="#/nodes/' + encodeURIComponent(nb.pubkey) + '">' + escapeHtml(name) + '</a>'
-        : '<span class="text-muted">' + escapeHtml(name) + '</span>';
+      // #1340 M2: resolved / "ambiguous: N possible" / "unknown node", one
+      // shared helper (neighbor-list.js) for the page and the side pane.
+      var kind = NeighborList.classifyNeighbor(nb).kind;
+      var name = NeighborList.neighborLabel(nb);
+      var nameHtml = NeighborList.nameCellHtml(nb, escapeHtml);
       var role = nb.role || '—';
       var roleBadge = nb.role
         ? '<span class="badge" style="' + (ROLE_COLORS[nb.role] ? ((window.aaBadgeStyle && window.aaBadgeStyle(ROLE_COLORS[nb.role])) || 'background:' + ROLE_COLORS[nb.role] + ';color:#fff') : 'background:var(--surface-2);color:var(--text)') + ';font-size:10px">' + escapeHtml(role) + '</span>'
@@ -678,13 +682,13 @@
       var distanceCell = nb.distance_km != null
         ? formatDistance(Number(nb.distance_km))
         : '<span class="text-muted">—</span>';
-      var showOnMap = nb.pubkey
+      var showOnMap = kind === 'resolved'
         ? ' <button class="btn-link neighbor-show-map" data-pubkey="' + escapeHtml(nb.pubkey) + '" style="font-size:11px;padding:1px 6px;white-space:nowrap"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-pin"/></svg> Map</button>'
         : '';
       var lastSeenVal = nb.last_seen ? new Date(nb.last_seen).getTime() : 0;
       var distanceVal = nb.distance_km != null ? Number(nb.distance_km) : '';
-      return '<tr>' +
-        '<td data-value="' + escapeHtml(name.toLowerCase()) + '" style="font-weight:600">' + nameHtml + '</td>' +
+      return '<tr data-kind="' + kind + '">' +
+        '<td data-value="' + escapeHtml(name.toLowerCase()) + '"' + (kind === 'resolved' ? '' : ' class="nb-name-wrap"') + ' style="font-weight:600">' + nameHtml + '</td>' +
         '<td data-value="' + escapeHtml(role.toLowerCase()) + '">' + roleBadge + '</td>' +
         '<td data-value="' + Number(nb.score || 0) + '" title="' + escapeHtml(scoreTitle) + '">' + Number(nb.score).toFixed(2) + '</td>' +
         '<td data-value="' + (nb.count || 0) + '">' + nb.count + '</td>' +
@@ -736,27 +740,31 @@
     });
   }
 
+  // #1340 M2: weak rows (NeighborList.isWeakNeighbor) are hidden unless the
+  // hash carries ?neighbors=all, so a re-render (theme-refresh, the pane
+  // opened again) and a shared link show the same rows.
   function renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey) {
     var el = document.getElementById(containerId);
     if (!el) return;
+    var h = headerSelector ? document.querySelector(headerSelector) : null;
     if (!data || !data.neighbors || !data.neighbors.length) {
       el.innerHTML = '<div class="text-muted" style="padding:8px">No neighbor data available yet. Neighbor relationships are built from observed packet paths over time.</div>';
-      if (headerSelector) {
-        var h = document.querySelector(headerSelector);
-        if (h) h.textContent = 'Neighbors (0)';
-      }
+      if (h) h.textContent = 'Neighbors (0)';
       return;
     }
-    if (headerSelector) {
-      var h = document.querySelector(headerSelector);
-      if (h) h.textContent = 'Neighbors (' + data.neighbors.length + ')';
-    }
-    var html = renderNeighborTable(data.neighbors, limit);
-    if (limit && data.neighbors.length > limit) {
-      html += '<div style="margin-top:6px;text-align:right"><button class="btn-link show-all-neighbors-btn" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">Show all ' + data.neighbors.length + ' neighbors <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></button></div>';
-    } else if (!limit && data.neighbors.length > 5) {
+    var part = NeighborList.partitionNeighbors(data.neighbors, NeighborList.showAllFromHash(location.hash));
+    if (h) h.textContent = NeighborList.headingText(part);
+    var rows = part.rows;
+    var html = rows.length ? renderNeighborTable(rows, limit) : '';
+    if (limit && rows.length > limit) {
+      html += '<div style="margin-top:6px;text-align:right"><button class="btn-link show-all-neighbors-btn" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">Show all ' + rows.length + ' neighbors <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></button></div>';
+    } else if (!limit && rows.length > 5) {
       // Collapse toggle when expanded (#855)
       html += '<div style="margin-top:6px;text-align:right"><button class="btn-link collapse-neighbors-btn" style="font-size:12px;cursor:pointer;background:none;border:none;color:var(--link-color);padding:0">Show fewer <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-up"/></svg></button></div>';
+    }
+    if (part.weak) {
+      html += '<div class="neighbor-weak-note text-muted">' + escapeHtml(NeighborList.hiddenNoteText(part)) +
+        ' <button type="button" class="btn-link neighbor-weak-toggle" aria-pressed="' + part.showAll + '">' + escapeHtml(NeighborList.toggleLabel(part)) + '</button></div>';
     }
     el.innerHTML = html;
 
@@ -774,6 +782,15 @@
         renderNeighborData(data, containerId, 5, headerSelector, null);
       });
     }
+    // #1340 M2: weak rows on/off. replaceState (no hashchange, no re-init);
+    // the re-render reads the URL like every other render.
+    var weakBtn = el.querySelector('.neighbor-weak-toggle');
+    if (weakBtn) {
+      weakBtn.addEventListener('click', function() {
+        history.replaceState(null, '', NeighborList.hashWithShowAll(location.hash, !part.showAll));
+        renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
+      });
+    }
 
     // Initialize TableSort on neighbor table
     var neighborTable = el.querySelector('.neighbor-sort-table');
@@ -784,13 +801,18 @@
       });
     }
 
-    // Wire up "Show on Map" buttons via event delegation
-    el.addEventListener('click', function(e) {
-      var btn = e.target.closest('.neighbor-show-map');
-      if (!btn) return;
-      var pk = btn.getAttribute('data-pubkey');
-      if (pk) location.hash = '#/map?node=' + encodeURIComponent(pk);
-    });
+    // Wire up "Show on Map" buttons via event delegation. Once per
+    // container: the expand/collapse/weak re-renders reuse it and used to
+    // stack one listener per render.
+    if (!el._neighborMapWired) {
+      el._neighborMapWired = true;
+      el.addEventListener('click', function(e) {
+        var btn = e.target.closest('.neighbor-show-map');
+        if (!btn) return;
+        var pk = btn.getAttribute('data-pubkey');
+        if (pk) location.hash = '#/map?node=' + encodeURIComponent(pk);
+      });
+    }
   }
 
   // ─── End neighbor helpers ─────────────────────────────────────────────────
@@ -2769,6 +2791,9 @@
   window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
   window._nodesRenderAffinityDebugCard = renderAffinityDebugCard;
+  window._nodesRenderNeighborRows = renderNeighborRows;
+  window._nodesRenderNeighborData = renderNeighborData;
+  window._nodesPaneHash = paneHash;
   window._nodesToggleAffinityDebug = toggleAffinityDebug;
   window._nodesOnFullBodyClick = onFullBodyClick;
 
