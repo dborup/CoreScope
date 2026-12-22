@@ -810,9 +810,12 @@ function favDropdownPosition(toggleRect, navRect, viewportWidth) {
 // never deleted for the user: older versions copied account nodes in, and
 // those cannot be told from stars set by hand.
 const FAV_KEY = 'meshcore-favorites';
-// Account nodes whose star was clicked off on this page load. Kept in memory
-// only (storing them would leave the account's keys behind again).
-const favHiddenAccountKeys = new Set();
+// Account nodes whose star was clicked off on this page load, each with
+// whether that click also removed a stored star: turning the star on again
+// puts that one back. Kept in memory only (storing them would leave the
+// account's keys behind again), and only for the account they belong to.
+const favHiddenAccountKeys = new Map();
+let favHiddenAccount = '';
 let favHiddenRev = 0;
 let favCache = { raw: undefined, acct: null, rev: -1, list: [], set: new Set() };
 function parseFavorites(raw) {
@@ -825,7 +828,10 @@ function getStoredFavorites() {
 }
 const NO_ACCOUNT_KEYS = Object.freeze([]);
 function accountFavoriteKeys() {
-  return (typeof MyNodes !== 'undefined' && MyNodes.accountKeys) ? MyNodes.accountKeys() : NO_ACCOUNT_KEYS;
+  if (typeof MyNodes === 'undefined' || !MyNodes.accountKeys) return NO_ACCOUNT_KEYS;
+  const id = MyNodes.accountId();
+  if (id !== favHiddenAccount) { favHiddenAccount = id; favHiddenAccountKeys.clear(); favHiddenRev++; }
+  return MyNodes.accountKeys();
 }
 // favState is cached on the stored string and the account's key array, so
 // the nodes table (one isFavorite per row) parses nothing per row, while a
@@ -849,11 +855,12 @@ function toggleFavorite(pubkey) {
   const idx = favs.indexOf(pubkey);
   if (wasOn) {
     if (idx >= 0) { favs.splice(idx, 1); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
-    if (isAccountNode) { favHiddenAccountKeys.add(pubkey); favHiddenRev++; }
+    if (isAccountNode) { favHiddenAccountKeys.set(pubkey, idx >= 0); favHiddenRev++; }
     return false;
   }
-  if (isAccountNode) { favHiddenAccountKeys.delete(pubkey); favHiddenRev++; }
-  else if (idx < 0) { favs.push(pubkey); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+  const store = !isAccountNode || favHiddenAccountKeys.get(pubkey) === true;
+  if (favHiddenAccountKeys.delete(pubkey)) favHiddenRev++;
+  if (store && idx < 0) { favs.push(pubkey); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
   return true; // now favorited
 }
 function favStarIconHtml(on) {

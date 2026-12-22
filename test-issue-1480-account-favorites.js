@@ -185,6 +185,52 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     assert.deepEqual(stored(env), [H], 'the user removed it, so the stored copy goes');
   });
 
+  await check('a stored star on an account node survives a click off and on again', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B]);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(env.ctx.toggleFavorite(A), false);
+      assert.deepEqual(stored(env), [H]);
+      assert.equal(env.ctx.toggleFavorite(A), true);
+      assert.deepEqual(stored(env), [H, A], 'the star the user had is stored again');
+    }
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    assert.equal(env.ctx.toggleFavorite(B), true);
+    assert.deepEqual(stored(env), [H, A], 'B was never stored and is not now');
+    await signOut(env);
+    assert.equal(env.ctx.isFavorite(A), true);
+    assert.equal(env.ctx.isFavorite(B), false);
+  });
+
+  await check('a star clicked off belongs to that account: the next account starts with its own', async () => {
+    const env = makeCtx();
+    await signIn(env, [A]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    await signOut(env); // no favorite is read while signed out
+    env.routes.account = { status: 200, body: { identityPrefix: 'ffffffff', myNodes: [{ pubkey: A, name: 'n' }], limits: { maxMyNodes: 50 } } };
+    await env.ctx.Account.refresh();
+    assert.equal(env.ctx.MyNodes.accountId(), 'ffffffff');
+    assert.equal(env.ctx.isFavorite(A), true);
+  });
+
+  await check('the same account getting one more node keeps a star clicked off', async () => {
+    const env = makeCtx();
+    await signIn(env, [A]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    env.routes.account.body = { identityPrefix: 'a1b2c3d4', myNodes: [A, B].map(pk => ({ pubkey: pk, name: 'n' })), limits: { maxMyNodes: 50 } };
+    await env.ctx.Account.refresh();
+    assert.equal(env.ctx.isFavorite(B), true);
+    assert.equal(env.ctx.isFavorite(A), false);
+  });
+
+  await check('a caller that changes the list from getFavorites changes nothing else', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    env.ctx.getFavorites().push(X);
+    assert.deepEqual([...env.ctx.getFavorites()], [H]);
+  });
+
   await check('signed out, the browser\'s own My Mesh list is still copied to favorites (as today)', async () => {
     const env = makeCtx();
     env.store['meshcore-my-nodes'] = JSON.stringify([{ pubkey: L, name: 'L' }]);
