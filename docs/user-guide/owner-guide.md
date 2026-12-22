@@ -268,6 +268,20 @@ The uploader's IATA code (for example `CPH`) is a region, not a position. It nev
 
 Sources: MeshCore `docs/cli_commands.md` ("View or change this node's latitude/longitude", "Send a flood advert", "View or change the GPS advert policy"), `docs/faq.md` (config.meshcore.io, the 12-hour advert), `src/helpers/CommonCLI.cpp` (`set advert.loc`, available on every repeater and room server build) and `src/helpers/CompanionNodePrefs.h` (`advert_loc_policy = 0`, no location in a companion's adverts), checked at MeshCore commit `a292187`.
 
+## Score data
+
+Each packet an observer reports can carry the radio's packet **score** (0–1000). The radio computes it from the SNR and the threshold of the spreading factor (SF) it scores for. The **Score data** section on the observer's page (`#/observers/<id>?section=score-data` opens it) checks that score over the last 7 closed days (UTC), and says which applies:
+
+- **Score fits SF8** (the network's SF): the score works out as expected.
+- **Score fits SF10, not SF8**: probably an LR1110, LR1121 or LR2021 radio. Their firmware scores as if at SF10; a firmware fix is pending (meshcore-dev/MeshCore#4125).
+- **Score looks constant**: the score does not come from the radio. The Home Assistant integration (meshcore-ha) sends 1000 on every packet. Other software that does the same can be spotted on an SF7, SF8 or SF9 network: nearly every packet below 0 dB SNR has a score of 1000, and almost none has a score between 0 and 1000. An LR11x0 radio, which scores as if at SF10, can look the same when it hears only short packets. At SF10 and above a radio's own score can reach 1000 below 0 dB, so there only meshcore-ha is named.
+- **Score threshold changed**: the threshold measured from the score moved during the window by more than 2 dB, over two or more days on each side. A new radio or new firmware moves it by one SF step (2.5 dB) or more; a smaller move is treated as day-to-day noise. Probably a new radio or new firmware. The section shows both values and the day it changed. The check gives a verdict again once fewer than two days from before the change are left in the window.
+- **No score sent**: the observer's software does not send one.
+- **Not enough data to tell**: fewer than 3 days or 200 observations in the window, or too few scores between 0 and 1000.
+- **Score fits no SF clearly**: the section shows the threshold it measured.
+
+It is a hint about the score data, not about how well the observer hears, and it does not change the observer score below. SNR and the link margin in the packet view do not depend on it.
+
 ## Observer score
 
 The **Observers** page has a **Score** column: 100 % means the observer is set up well. Click or tap a score for its breakdown. Each item that cost points opens its own help. `#/observers?sort=score&dir=asc` lists the lowest scores first.
