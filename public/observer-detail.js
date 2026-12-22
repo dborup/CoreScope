@@ -174,6 +174,9 @@ window.ObserverDetailNaiveBanner = {
       // The page does not wait for the slow bulk summary (#497): the TX/RX
       // cards start as dashes and are filled in below.
       renderDetail(obs, window.ObserverAirtime.lookup());
+      // #1329 F2: the hint section evaluates against the operator's
+      // thresholds, so it waits for /api/config/client.
+      const hintP = fillExitHintSection(obs, generation);
       loadAirtimeCards(loadId);
       skewP.then(function(arr) {
         if (generation !== detailGeneration) return;
@@ -197,7 +200,7 @@ window.ObserverDetailNaiveBanner = {
       });
       // #633 M2: ?section=neighbors, once the regions above it have their
       // final height (the clock region fills in asynchronously too).
-      Promise.all([skewP, neighborsP]).then(function() {
+      Promise.all([skewP, neighborsP, hintP]).then(function() {
         if (generation !== detailGeneration) return;
         scheduleSectionScroll(loadId);
       });
@@ -363,6 +366,8 @@ window.ObserverDetailNaiveBanner = {
   // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
   // from N neighbours" list and scrolls to it.
   SECTION_IDS['obs-placement'] = 'obs-placement';
+  // #1282 M1b: ?section=exit-hint scrolls to the "Exit-node hint" table.
+  SECTION_IDS['exit-hint'] = 'obsExitHintHeading';
   function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
   window.observerPlacementOpen = observerPlacementOpen;
 
@@ -719,6 +724,54 @@ window.ObserverDetailNaiveBanner = {
     catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
     try { fillScoreCard(obs, null); }
     catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // #1282 M1b: the "Exit-node hint" table (ExitNodeHint.section, DOM-built),
+  // above the clock section. Nothing against a server without #1282 or
+  // with the hint off.
+  // #1329 F2: the table and its verdict use the operator's thresholds from
+  // /api/config/client, so the section is built once that has settled: a
+  // cold load that beat the config must not show the built-in thresholds'
+  // verdict next to the server's. The wait is bounded like the Observers
+  // list (meshConfigReadyWithin, #1243 N2); past it the section shows the
+  // built-ins and is rebuilt once the config lands. Resolves when the
+  // section (or nothing) is on the page, for ?section=exit-hint.
+  function fillExitHintSection(obs, generation) {
+    if (!window.ExitNodeHint) return Promise.resolve();
+    var wait = typeof window.meshConfigReadyWithin === 'function'
+      ? window.meshConfigReadyWithin()
+      : Promise.resolve(window.MeshConfigReady).then(function () { return true; });
+    return wait.then(function (landed) {
+      if (generation !== detailGeneration) return;
+      placeExitHintSection(obs);
+      if (!landed) {
+        Promise.resolve(window.MeshConfigReady).then(function () {
+          if (generation === detailGeneration) placeExitHintSection(obs);
+        });
+      }
+    });
+  }
+
+  // Builds the section with the current config and puts it before the
+  // clock section, or in place of the one already there (keeping focus).
+  function placeExitHintSection(obs) {
+    var el = document.getElementById('obsDetailContent');
+    var H = window.ExitNodeHint;
+    if (!el || !H) return;
+    try {
+      var sec = H.section(obs, H.currentConfig(), document);
+      var old = el.querySelector('[data-testid="obs-exit-hint"]');
+      var hadFocus = !!old && old.contains(document.activeElement);
+      if (old) old.remove();
+      if (!sec) return;
+      var clock = el.querySelector('#obsClockRegion');
+      if (clock && clock.parentNode === el) el.insertBefore(sec, clock);
+      else el.appendChild(sec);
+      if (hadFocus) {
+        var h = sec.querySelector('#obsExitHintHeading');
+        if (h) h.focus({ preventScroll: true });
+      }
+    } catch (e) { console.warn('[observer-detail] Exit-node hint skipped:', e); }
   }
 
   // revealScorePanel(region): after a press opens the breakdown, scroll it

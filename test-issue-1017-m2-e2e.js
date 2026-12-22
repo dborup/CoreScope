@@ -12,8 +12,9 @@
  *
  * Asserts:
  *   1. perf: a node page whose /station names no hardware asks neither the
- *      catalogue nor the observer (+0 requests), and neither does the form
- *      until "Set the details" opens it;
+ *      catalogue nor the observer (+0 requests) while "Claim this node" is
+ *      folded; opening it (accounts are off here, so step 1 of the #1306 M4
+ *      stepper has the details fields) asks each once;
  *   2. the Station block: "Heltec v3 · ESP32-S3 · SX1262" as its first row
  *      with one catalogue request; other + model reads "Other · <model>";
  *      an unknown key gives no row (and a hardware-only answer no block);
@@ -143,22 +144,29 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     return { ctx, page, rec, errors };
   }
 
-  async function openNode(page, pk) {
+  async function openNode(page, pk, folded) {
     await page.goto(BASE + '/#/nodes/' + pk, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
-    await openClaimForm(page);
+    if (!folded) await openClaimForm(page);
   }
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), with the details fields (accounts are off here).
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+    await click(SECTION + ' [data-testid="ac-submit"]');
   }
   async function openPicker(page) {
-    await page.check('[data-testid="ac-details-set"]');
     await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
   }
   async function shot(page, name) {
@@ -172,19 +180,20 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   const settle = (page) => page.waitForLoadState('networkidle').catch(() => {});
 
   // ── 1. +0 requests without hardware ─────────────────────────────────────
-  await step('perf: a node page and the closed form without hardware ask neither the catalogue nor the observer', async () => {
+  await step('perf: a node page without hardware and the folded claim ask neither the catalogue nor the observer', async () => {
     const { ctx, page, rec, errors } = await newCtx({ station: { antennaType: 'omni', installation: 'mast' } });
-    await openNode(page, PK);
+    await openNode(page, PK, true);
     await page.waitForSelector(STATION + ':visible');
     await settle(page);
     const rows = await stationRows(page);
     assert(JSON.stringify(rows) === '[["Antenna","Omni"],["Installation","Mast"]]', JSON.stringify(rows));
     assert(rec.hardware === 0, '/api/hardware asked ' + rec.hardware + ' times');
     assert(rec.observer.length === 0, 'observer asked ' + rec.observer.length + ' times');
-    // "Set the height" alone opens no picker either.
-    await page.check('[data-testid="ac-mode-set"]');
+    // Opening the claim shows the details fields (accounts off): one each.
+    await openClaimForm(page);
+    await openPicker(page);
     await settle(page);
-    assert(rec.hardware === 0 && rec.observer.length === 0, 'asked after Set the height: ' + JSON.stringify(rec));
+    assert(rec.hardware === 1 && rec.observer.length === 1, 'asked on open: ' + JSON.stringify(rec));
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });
@@ -192,7 +201,9 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   // ── 2. The Station block ────────────────────────────────────────────────
   await step('Station block: the Hardware row first, from one catalogue request', async () => {
     const { ctx, page, rec, errors } = await newCtx({ station: { hardware: 'heltec-v3', antennaType: 'omni' } });
-    await openNode(page, PK);
+    // The node page alone: the claim stays folded (its step 1 has the
+    // details fields here, which ask the observer when opened, #1306 M4).
+    await openNode(page, PK, true);
     await page.waitForFunction((s) => /Hardware/.test((document.querySelector(s) || {}).textContent || ''), STATION, { timeout: 10000 });
     const rows = await stationRows(page);
     assert(JSON.stringify(rows) === '[["Hardware","Heltec v3 · ESP32-S3 · SX1262"],["Antenna","Omni"]]', JSON.stringify(rows));
@@ -239,9 +250,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     const first = await page.$eval(SELECT + ' option', o => [o.value, o.textContent]);
     assert(JSON.stringify(first) === '["","Not given"]', JSON.stringify(first));
     assert(await page.$eval(SELECT + ' option[value="heltec-v3"]', o => o.textContent) === 'Heltec v3 · ESP32-S3 · SX1262', 'option text');
-    // Leaving and reopening the details reuses both answers.
-    await page.check('[data-testid="ac-details-keep"]');
-    await page.check('[data-testid="ac-details-set"]');
+    // Folding the claim (Cancel) and opening it again reuses both answers.
+    await page.click(SECTION + ' [data-testid="ac-cancel"]');
+    await openClaimForm(page);
+    await openPicker(page);
     await settle(page);
     assert(rec.hardware === 1, '/api/hardware asked ' + rec.hardware + ' times');
     assert(JSON.stringify(rec.observer) === JSON.stringify([PK.toUpperCase()]), 'observer asks: ' + JSON.stringify(rec.observer));
@@ -337,19 +349,19 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.fill(MODEL, 'Heltec CT62');
     await page.selectOption(SELECT, 'heltec-v3');
     await page.waitForSelector(MODEL, { state: 'hidden' });
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts) === '[{"details":{"hardware":"heltec-v3"}}]', JSON.stringify(rec.posts));
     await page.click('[data-testid="ac-new"]');
     await openPicker(page);
     await page.selectOption(SELECT, 'other');
     await page.fill(MODEL, 'Heltec: CT62');
-    await page.click('[data-testid="ac-submit"]');
+    await page.click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForFunction(() => /Model name/.test(document.querySelector('[data-testid="ac-form-status"]').textContent));
     assert(await page.evaluate((m) => document.activeElement === document.querySelector(m), MODEL), 'the bad model is not focused');
     assert(rec.posts.length === 1, 'a bad model was sent');
     await page.fill(MODEL, 'Heltec CT62');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts[1]) === '{"details":{"hardware":"other","hardwareModel":"Heltec CT62"}}', JSON.stringify(rec.posts));
     await ctx.close();
@@ -409,7 +421,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       assert(rec.hardware === 0 && rec.observer.length === 0, 'asked before the details opened: ' + JSON.stringify(rec));
       await openClaimForm(page, (sel) => tap(sel));
-      await tap('label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(OFFER + ':visible', { timeout: 10000 });
       await box(page, USE, vp.width);
       await tap(SEARCH);
@@ -436,7 +447,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await shot(page, 'picker-375-' + theme);
       const side = await sideways(page);
       assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
-      await tap('[data-testid="ac-submit"]');
+      await getCode(page, (sel) => tap(sel));
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(JSON.stringify(rec.posts) === '[{"details":{"hardware":"other","hardwareModel":"Heltec CT62"}}]', JSON.stringify(rec.posts));
       assert(rec.hardware === 1 && rec.observer.length === 1, 'requests ' + JSON.stringify({ hardware: rec.hardware, observer: rec.observer.length }));
@@ -464,7 +475,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
     await shot(page, 'picker-desktop-other');
     // The other pre-filled details go along (one details unit, #898).
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts) === '[{"details":{"antennaType":"omni","hardware":"other","hardwareModel":"CT62"}}]', JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -482,7 +493,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await openNode(page, PK);
     await openPicker(page);
     await page.waitForFunction((s) => document.querySelector(s).value === 'yagi', TYPE);
-    await page.click('[data-testid="ac-submit"]');
+    // Untouched pre-filled details are not sent again (#1306 M4): choosing
+    // the same antenna type touches them.
+    await page.selectOption(TYPE, 'yagi');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts[0]) === '{"details":{"antennaType":"yagi","power":["solar","battery"],"txPowerDbm":27.5,"cableLossDb":0,' +
       '"azimuthDeg":135,"beamwidthDeg":40,"batteryWh":33.3,"solarW":20}}', JSON.stringify(rec.posts));
@@ -492,7 +506,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForFunction((s) => document.querySelector(s).value === 'yagi', TYPE);
     await page.selectOption(TYPE, 'omni');
     await page.uncheck('[data-testid="ac-power-battery"]');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts[1]) === '{"details":{"antennaType":"omni","power":["solar"],"txPowerDbm":27.5,"cableLossDb":0,"solarW":20}}',
       JSON.stringify(rec.posts));
@@ -522,7 +536,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(await page.inputValue('[data-testid="ac-gain"]') === '6.5', 'the typed gain was overwritten');
     assert(await page.inputValue('[data-testid="ac-txPowerDbm"]') === '20', 'the typed TX power was overwritten');
     assert(await page.inputValue('[data-testid="ac-cableLossDb"]') === '0.0', 'the cable loss was not pre-filled');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     const body = JSON.stringify(rec.posts[0]);
     assert(body === '{"details":{"antennaType":"omni","gainDbi":6.5,"power":["mains"],"txPowerDbm":20,"cableLossDb":0}}', body);

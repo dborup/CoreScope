@@ -1277,6 +1277,9 @@
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
       body.setAttribute('data-node', pubkey);
+      // The owner's open edit sheet must remember its actual scroll before
+      // the old section is detached, even if its scroll event is pending.
+      if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
