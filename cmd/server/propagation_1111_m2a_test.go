@@ -367,6 +367,7 @@ func TestPropagation_OpenAPIDocumentsM2a_1111(t *testing.T) {
 	for name, v := range map[string]interface{}{
 		"PropagationResponse": PropagationResponse{}, "PropagationHour": PropagationHour{},
 		"PropagationRules": PropagationRules{}, "PropagationOpening": PropagationOpening{},
+		"PropagationLongestLink": PropagationLongestLink{},
 	} {
 		sc := schemas[name]
 		if sc == nil {

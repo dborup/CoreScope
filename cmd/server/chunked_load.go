@@ -402,7 +402,8 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// table. Same goroutine, read-after-return — see field godoc.
 	s.loadWindowTotalInDB = int64(totalInDB)
 
-	// Memory cap honoured by clamping the maximum cursor walk.
+	// Memory cap honoured by clamping the maximum cursor walk. The
+	// ten-observation estimate is only the window's upper limit (#1365).
 	var maxPackets int64
 	if s.maxMemoryMB > 0 {
 		avgBytes := int64(1000)
@@ -410,9 +411,42 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 			avgBytes = sample
 		}
 		maxPackets = (int64(s.maxMemoryMB) * 1048576) / avgBytes
-		if maxPackets < 1000 {
-			maxPackets = 1000
+		if maxPackets < minCapPackets {
+			maxPackets = minCapPackets
 		}
+	}
+
+	// #1365: with a memory cap, keep the NEWEST eligible transmissions that
+	// fit, not the oldest: the walk below is id-ASC and stops at the cap, so
+	// without a lower bound it would end far below the id the poller resumes
+	// from. The window is chosen by id (the order the poller resumes in, so
+	// the hand-off has no gap) and sized by each transmission's real
+	// observation count. The walk then starts at its oldest id.
+	// The walk is bounded above by the window's newest id too, so it loads
+	// exactly the window: rows written since are the poller's (its cursor was
+	// captured first), and cannot hide that the window left rows out.
+	var capEdge time.Time // newest first_seen left out by the window
+	capped := false       // the window left eligible rows out
+	if maxPackets > 0 {
+		tw := time.Now()
+		w, err := s.memoryCapWindow(loadConditions, maxPackets, int64(s.maxMemoryMB)*1048576)
+		if err != nil {
+			return fmt.Errorf("memory cap window: %w", err)
+		}
+		baseConditions := loadConditions
+		if w.txs > 0 {
+			loadConditions = append(append([]string{}, loadConditions...), fmt.Sprintf("t2.id <= %d", w.maxID))
+		}
+		if w.bound {
+			loadConditions = append(loadConditions, fmt.Sprintf("t2.id >= %d", w.startID))
+			capEdge, capped = s.capWindowEdge(baseConditions, w.startID)
+		}
+		if capped {
+			log.Printf("[store] LoadChunked: memory cap admits the newest %d transmissions, ids %d..%d (%d observations, ~%d of %d MB; window sized in %v), complete after %s",
+				w.txs, w.startID, w.maxID, w.obs, w.estBytes/1048576, s.maxMemoryMB, time.Since(tw).Round(time.Millisecond), capEdge.Format(time.RFC3339))
+		}
+		// The bounds alone end the walk.
+		maxPackets = 0
 	}
 
 	chunkIdx := 0
@@ -507,9 +541,6 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		s.signalFirstChunk()
 		s.fireChunkCallbacks(chunkTxCount, totalLoaded)
 
-		if maxPackets > 0 && int64(totalLoaded) >= maxPackets {
-			break
-		}
 		if chunkTxCount < chunkSize {
 			break
 		}
@@ -537,17 +568,37 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 		return s.packets[i].FirstSeen < s.packets[j].FirstSeen
 	})
 	s.buildPathHopIndex()
+	// #1365: the window was sized by an estimate; hold the result to the
+	// byte budget the eviction ticker enforces, keeping the floor.
+	if trimmed := s.trimLoadToBudgetLocked(); trimmed > 0 {
+		log.Printf("[store] LoadChunked: trimmed the %d oldest transmissions to stay within %d MB (tracked ~%.1f MB)",
+			trimmed, s.maxMemoryMB, s.trackedMemoryMB())
+	}
 	// The distance index is built lazily on the first
 	// /api/analytics/distance request, as in legacy Load() (#1011). Built
 	// here it held s.mu for the whole build and did not mark the index
 	// built for the lazy gate, so that first request built it again (#558).
 	if s.hotStartupHours > 0 {
+		// The background fill continues below the hot cutoff and must not
+		// select rows already loaded; the cap's gap is reported through
+		// analyticsHistory.capEdge instead (#1365).
 		s.oldestLoaded = hotCutoffStr
 	} else if len(s.packets) > 0 {
 		s.oldestLoaded = s.packets[0].FirstSeen
+		// #1365: a capped window holds every eligible row from just after
+		// capEdge. A loaded row older than that (out-of-order ids) is no
+		// proof of the rows between, so older queries go to SQL.
+		if capped && !capEdge.IsZero() {
+			if after := capEdge.Truncate(time.Second).Add(time.Second).Format(time.RFC3339); after > s.oldestLoaded {
+				s.oldestLoaded = after
+			}
+		}
 	}
-	s.analyticsHistory.failed = s.analyticsHistory.failed || totalInDB < 0 || (maxPackets == 0 && totalLoaded < totalInDB)
-	s.finishNodeAnalyticsLoadLocked(s.analyticsHistory.loadCutoff, maxPackets > 0 && totalLoaded < totalInDB, s.hotStartupHours > 0)
+	if capped {
+		s.analyticsHistory.capEdge = capEdge
+	}
+	s.analyticsHistory.failed = s.analyticsHistory.failed || totalInDB < 0 || (s.maxMemoryMB <= 0 && totalLoaded < totalInDB)
+	s.finishNodeAnalyticsLoadLocked(s.analyticsHistory.loadCutoff, capped, s.hotStartupHours > 0)
 	s.loaded = true
 	s.mu.Unlock()
 
@@ -765,3 +816,140 @@ func loadStatusMiddleware(s *PacketStore, next http.Handler) http.Handler {
 // reminder keeps the chunked-load surface easy to audit.
 var _ = sync.Once{}
 var _ atomic.Bool
+
+// minCapPackets is the fewest transmissions a memory-capped cold load admits,
+// however small packetStore.maxMemoryMB is or however many observations the
+// newest of them carry.
+const minCapPackets = 1000
+
+// capWindowRowHook, when set by a test, sees each row the cap window query
+// reads (1-based count); a non-nil error aborts the window as a failed query.
+var capWindowRowHook func(rowsRead int64) error
+
+// capWindow is the newest-first run of transmissions a memory-capped cold
+// load admits (#1365).
+type capWindow struct {
+	startID  int64 // oldest admitted id
+	maxID    int64 // newest admitted id
+	txs      int64 // transmissions admitted
+	obs      int64 // their observation rows
+	estBytes int64 // their estimated store bytes
+	// bound is false when every eligible row was admitted: the walk then
+	// needs no lower id bound.
+	bound bool
+}
+
+// memoryCapWindow walks the transmissions matching conds newest-first (by
+// id) with each one's observation-row count, and admits them while their
+// estimated store bytes fit budgetBytes. It admits at most maxPackets rows,
+// and at least minCapPackets when that many match. A row that does not fit
+// ends the window, so the window is contiguous: a single transmission with an
+// unusually large fan-out is not skipped over.
+//
+// Observation rows are counted before the store's (observer, path) dedup, so
+// the count is an upper bound and the estimate errs on the low-admission side.
+//
+// One streamed query, closed at the first row that does not fit, holding only
+// counters. It reads transmission ids off the primary key and observation
+// counts off idx_observations_transmission_id, never an observation row. The
+// LEFT JOIN rather than a correlated COUNT lets SQLite build a transient index
+// where that index is missing (some test fixtures).
+func (s *PacketStore) memoryCapWindow(conds []string, maxPackets, budgetBytes int64) (capWindow, error) {
+	txBytes := estimateStoreTxBytesTypical(0)
+	obsBytes := estimateStoreTxBytesTypical(1) - txBytes
+
+	q := "SELECT t.id, COUNT(o.transmission_id) FROM (SELECT t2.id FROM transmissions t2"
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY t2.id DESC LIMIT %d) AS t
+		LEFT JOIN observations o ON o.transmission_id = t.id
+		GROUP BY t.id ORDER BY t.id DESC`, maxPackets)
+	rows, err := s.db.conn.Query(q)
+	if err != nil {
+		return capWindow{}, err
+	}
+	defer rows.Close()
+
+	var w capWindow
+	var read int64
+	for rows.Next() {
+		var id, nObs int64
+		if err := rows.Scan(&id, &nObs); err != nil {
+			return capWindow{}, err
+		}
+		read++
+		if capWindowRowHook != nil {
+			if err := capWindowRowHook(read); err != nil {
+				return capWindow{}, err
+			}
+		}
+		cost := txBytes + nObs*obsBytes
+		if w.txs >= minCapPackets && w.estBytes+cost > budgetBytes {
+			w.bound = true
+			return w, nil
+		}
+		if w.txs == 0 {
+			w.maxID = id
+		}
+		w.startID = id
+		w.txs++
+		w.obs += nObs
+		w.estBytes += cost
+	}
+	if err := rows.Err(); err != nil {
+		return capWindow{}, err
+	}
+	// maxPackets rows fit: bound the walk there. Fewer means the eligible
+	// rows ran out first and every one of them is admitted.
+	w.bound = w.txs >= maxPackets
+	return w, nil
+}
+
+// trimLoadToBudgetLocked evicts the oldest loaded transmissions (by
+// FirstSeen, as the eviction ticker does) until the tracked bytes fit
+// packetStore.maxMemoryMB, but never below minCapPackets. The cap window is
+// sized by estimate, so this enforces the store's own byte accounting on what
+// was actually loaded; coverage moves past the evicted rows through the
+// shared eviction path. Unlike the ticker it stops at the budget, not at its
+// 85% low watermark. Caller holds s.mu (Lock). Returns the number evicted.
+func (s *PacketStore) trimLoadToBudgetLocked() int {
+	if s.maxMemoryMB <= 0 {
+		return 0
+	}
+	budget := int64(s.maxMemoryMB) * 1048576
+	over := s.accountedBytes() - budget
+	n := 0
+	for over > 0 && n < len(s.packets)-minCapPackets {
+		over -= s.evictionBytesLocked(s.packets[n])
+		n++
+	}
+	return s.evictHeadLocked(n)
+}
+
+// capWindowEdge returns the newest first_seen among the eligible rows the
+// window left out (conds without the id bounds, id < startID), and whether
+// any row was left out. Every eligible row with a later first_seen has id >=
+// startID and is loaded, so the window is complete after this instant. It is
+// the MAX, not the first_seen of the row just below startID: ids are not
+// monotonic with first_seen (out-of-order ingest). MAX compares the stored
+// strings, which order correctly for the canonical RFC3339 UTC form the
+// ingestor writes. When the query fails or the value does not parse, rows
+// count as left out with a zero edge, which keeps the capped coverage at
+// "from now" (conservative). Called without s.mu.
+func (s *PacketStore) capWindowEdge(conds []string, startID int64) (time.Time, bool) {
+	all := append(append([]string{}, conds...), fmt.Sprintf("t2.id < %d", startID))
+	var fs sql.NullString
+	if err := s.db.conn.QueryRow("SELECT MAX(t2.first_seen) FROM transmissions t2 WHERE " + strings.Join(all, " AND ")).Scan(&fs); err != nil {
+		log.Printf("[store] LoadChunked: memory cap edge unknown: %v", err)
+		return time.Time{}, true
+	}
+	if !fs.Valid {
+		return time.Time{}, false
+	}
+	at, ok := parseNodeAnalyticsTime(fs.String)
+	if !ok {
+		return time.Time{}, true
+	}
+	return at, true
+}

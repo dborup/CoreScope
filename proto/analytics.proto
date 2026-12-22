@@ -250,7 +250,7 @@ message TopologyResponse {
 
 // Channel summary in analytics context.
 message ChannelAnalyticsSummary {
-  // Channel identifier (numeric hash).
+  // Observed channel hash byte, not a unique channel identifier.
   int32 hash = 1;
   // Channel display name.
   string name = 2;
@@ -260,7 +260,8 @@ message ChannelAnalyticsSummary {
   int32 senders = 4;
   // Most recent activity (ISO 8601).
   string last_activity = 5 [json_name = "lastActivity"];
-  // Whether the channel is encrypted.
+  // Whether the identity is opaque (also true for bridge messages with
+  // no wire hash).
   bool encrypted = 6;
 }
 
@@ -280,6 +281,11 @@ message ChannelTimelineEntry {
   string channel = 2;
   // Message count in this hour.
   int32 count = 3;
+  // Observed on-wire hash, independent of channel name. Older responses
+  // have no identity metadata.
+  optional string hash = 4;
+  // Whether the channel identity is opaque.
+  optional bool encrypted = 5;
 }
 
 // GET /api/analytics/channels — response.

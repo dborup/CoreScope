@@ -19,6 +19,9 @@
       return { row: r, index: i, value: v, missing: missing };
     }).sort(function(a, b) {
       if (a.missing || b.missing) return a.missing === b.missing ? a.index - b.index : a.missing ? 1 : -1;
+      if (type === 'hash' && (typeof a.value === 'number') !== (typeof b.value === 'number')) {
+        return (typeof a.value === 'number' ? -1 : 1) * sign;
+      }
       var text = type === 'text' || (type === 'hash' && (typeof a.value !== 'number' || typeof b.value !== 'number'));
       var compared = text ? analyticsCollator.compare(String(a.value), String(b.value)) : a.value - b.value;
       return compared ? compared * sign : a.index - b.index;
@@ -1425,7 +1428,29 @@
 
   function sortChannels(channels, col, dir) {
     var type = col === 'name' ? 'text' : col === 'hash' ? 'hash' : col === 'lastActivity' ? 'date' : 'number';
-    return sortAnalyticsRows(channels, function(c) { return c[col]; }, type, dir);
+    return sortAnalyticsRows(channels, function(c) {
+      if (col === 'hash') {
+        var byte = channelHashByte(c.hash);
+        return byte !== null ? byte : c.hash === '?' ? null : c.hash;
+      }
+      return col === 'name' ? c.displayName || c.name : c[col];
+    }, type, dir);
+  }
+
+  function channelHashByte(hash) {
+    if (typeof hash !== 'number' && !(typeof hash === 'string' && /^\d{1,3}$/.test(hash))) return null;
+    var n = Number(hash);
+    return Number.isInteger(n) && n >= 0 && n <= 255 ? n : null;
+  }
+
+  function analyticsHashLabel(hash) {
+    var n = channelHashByte(hash);
+    return n === null ? '' : '0x' + n.toString(16).toUpperCase().padStart(2, '0');
+  }
+
+  function encryptedChannelLabel(hash) {
+    var hex = analyticsHashLabel(hash);
+    return 'Encrypted' + (hex ? ' (' + hex + ')' : '');
   }
 
   function channelRowHtml(c) {
@@ -1438,20 +1463,24 @@
     var nameHtml = c.displayNameHtml
       ? c.displayNameHtml
       : esc(c.displayName || c.name || 'Unknown');
-    return '<tr class="clickable-row" data-action="navigate" data-value="#/channels?ch=' + esc(String(c.hash)) + '" tabindex="0" role="row">' +
+    // Chat navigation uses a decoded channel name, never a one-byte hash.
+    // An opaque bucket may mix several unknown channels, so browse the
+    // channel list instead of guessing which conversation the row selects.
+    var channelUrl = !c.encrypted && c.name ? '#/channels/' + encodeURIComponent(c.name) : '#/channels';
+    return '<tr class="clickable-row" data-action="navigate" data-value="' + esc(channelUrl) + '" tabindex="0" role="row">' +
       '<td><strong>' + nameHtml + '</strong></td>' +
-      '<td class="mono">' + (typeof c.hash === 'number' ? '0x' + c.hash.toString(16).toUpperCase().padStart(2, '0') : esc(c.hash)) + '</td>' +
+      '<td class="mono">' + esc(analyticsHashLabel(c.hash) || c.hash) + '</td>' +
       '<td>' + c.messages + '</td>' +
       '<td>' + c.senders + '</td>' +
       '<td>' + timeAgo(c.lastActivity) + '</td>' +
-      '<td>' + (c.encrypted ? (c.group === 'mine' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lock"/></svg>') : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>') + '</td>' +
+      '<td>' + (c.encrypted ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lock"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>') + '</td>' +
     '</tr>';
   }
 
   // ── PSK-aware decoration ──────────────────────────────────────────────────
-  // Server returns raw "chNNN" placeholder names for encrypted channels it
-  // doesn't know. Decorate so the UI shows a useful display name and a
-  // group bucket: mine / network / encrypted. Pure function for testability.
+  // An encrypted hash bucket can contain unrelated channels, even when a
+  // locally stored key has the same byte. Show only a possible key match
+  // hint, never a named identity or a decrypted count. Pure function.
   function decorateAnalyticsChannels(channels, hashByteToKeyName, labels) {
     var keyMap = hashByteToKeyName || {};
     var lab = labels || {};
@@ -1459,37 +1488,28 @@
     for (var i = 0; i < (channels || []).length; i++) {
       var c = channels[i];
       var copy = Object.assign({}, c);
-      var hashNum = typeof c.hash === 'number' ? c.hash : parseInt(c.hash, 10);
+      var hashNum = channelHashByte(c.hash);
       var rawName = String(c.name || '');
-      var isPlaceholder = /^ch(\d+|\?)$/.test(rawName);
       if (c.encrypted) {
-        var keyName = !isNaN(hashNum) ? keyMap[hashNum] : null;
-        if (keyName) {
-          copy.displayName = lab[keyName] || keyName;
-          copy.group = 'mine';
-        } else if (isPlaceholder || !rawName) {
-          // Placeholder ("chNNN") or empty name → render as opaque encrypted.
-          // Empty-name encrypted rows would otherwise leak through with an
-          // empty <strong> in the row; force the placeholder rendering.
-          //
-          // displayName carries a clean text label (no emoji, no markup) for
-          // screen readers / sort comparison / tests. displayNameHtml carries
-          // the rendered HTML with a Phosphor ph-lock sprite — consumed by
-          // channelRowHtml(). Two fields, one source of truth, no escaping
-          // surprises (v384-12.18 follow-up to #1648/#1657).
-          var hex = !isNaN(hashNum)
-            ? ' (0x' + hashNum.toString(16).toUpperCase().padStart(2, '0') + ')'
-            : '';
-          copy.displayName = 'Encrypted' + hex;
-          copy.displayNameHtml =
-            '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lock"/></svg> Encrypted' + hex;
-          copy.group = 'encrypted';
-        } else {
-          // Server gave us a real name (rainbow table hit) for an encrypted ch.
-          copy.displayName = rawName;
-          copy.group = 'network';
+        var matches = hashNum !== null ? keyMap[hashNum] : null;
+        if (typeof matches === 'string') matches = [matches];
+        var hints = (Array.isArray(matches) ? matches : []).filter(function(name) {
+          return typeof name === 'string' && name !== '';
+        }).map(function(name) {
+          if (Object.prototype.hasOwnProperty.call(lab, name) && lab[name]) return lab[name];
+          return name.indexOf('psk:') === 0 ? 'Private Channel' : name;
+        });
+        copy.displayName = encryptedChannelLabel(c.hash);
+        copy.group = hints.length ? 'mine' : 'encrypted';
+        if (hints.length) {
+          copy.displayName += ' — possible key' + (hints.length > 1 ? 's' : '') + ': ' + hints.join(', ');
         }
+        // Only the lock sprite is trusted markup. Local labels, like the
+        // API fields, remain escaped (see #1648/#1657).
+        copy.displayNameHtml =
+          '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lock"/></svg> ' + esc(copy.displayName);
       } else {
+        delete copy.displayNameHtml;
         copy.displayName = rawName || 'Unknown';
         copy.group = 'network';
       }
@@ -1498,20 +1518,22 @@
     return out;
   }
 
-  // Build the (hash byte → key name) map from ChannelDecrypt's stored keys.
+  // Build the (hash byte → possible key names) map from locally stored keys.
+  // Multiple keys can share a byte; never overwrite one candidate with another.
   // Async because computeChannelHash uses subtle.digest. Returns {} if the
   // module or its keys are unavailable (graceful fallback).
   async function buildHashKeyMap() {
     if (typeof ChannelDecrypt === 'undefined' || !ChannelDecrypt.getStoredKeys) return {};
     var keys = ChannelDecrypt.getStoredKeys();
-    var map = {};
-    var names = Object.keys(keys || {});
+    var map = Object.create(null);
+    var names = Object.keys(keys || {}).sort();
     for (var ni = 0; ni < names.length; ni++) {
       var name = names[ni];
       try {
         var bytes = ChannelDecrypt.hexToBytes(keys[name]);
+        if (bytes.length !== 16) continue;
         var hb = await ChannelDecrypt.computeChannelHash(bytes);
-        if (typeof hb === 'number') map[hb] = name;
+        if (channelHashByte(hb) !== null) (map[hb] || (map[hb] = [])).push(name);
       } catch (e) { /* skip bad key */ }
     }
     return map;
@@ -1530,7 +1552,7 @@
         (groups[g] || (groups[g] = [])).push(sorted[gi]);
       }
       var sections = [
-        { key: 'mine', label: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> My Channels' },
+        { key: 'mine', label: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> Possible matches to My Channels' },
         { key: 'network', label: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-radio"/></svg> Network' },
         { key: 'encrypted', label: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lock"/></svg> Encrypted' },
       ];
@@ -1628,7 +1650,7 @@
     el.innerHTML =
       '<div class="analytics-card">' +
         '<h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-radio"/></svg> Channel Activity</h3>' +
-        '<p class="text-muted">' + ch.activeChannels + ' active channels, ' + ch.decryptable + ' decryptable</p>' +
+        '<p class="text-muted">' + ch.activeChannels + ' channel identities / hash buckets, ' + ch.decryptable + ' decoded. Encrypted hash buckets may contain more than one channel.</p>' +
         '<table class="analytics-table" id="channelsTable">' +
           channelTheadHtml(_channelSortState.col, _channelSortState.dir) +
           '<tbody id="channelsTbody">' +
@@ -1670,16 +1692,26 @@
 
   function renderChannelTimeline(data) {
     if (!data.length) return '<div class="text-muted">No data</div>';
-    var hours = []; var hourSet = {};
-    var channelList = []; var channelSet = {};
-    var lookup = {};
-    var channelVolume = {};
+    var hours = []; var hourSet = Object.create(null);
+    var channelList = []; var channelLabels = Object.create(null);
+    var lookup = Object.create(null);
+    var channelVolume = Object.create(null);
     for (var i = 0; i < data.length; i++) {
       var d = data[i];
       if (!hourSet[d.hour]) { hourSet[d.hour] = 1; hours.push(d.hour); }
-      if (!channelSet[d.channel]) { channelSet[d.channel] = 1; channelList.push(d.channel); }
-      lookup[d.hour + '|' + d.channel] = d.count;
-      channelVolume[d.channel] = (channelVolume[d.channel] || 0) + d.count;
+      // Same identity granularity as the channel table. Name-only keys
+      // would merge distinct decoded identities or a named/unknown pair.
+      // Older API responses without metadata continue to use their names.
+      var key = JSON.stringify([d.hash != null ? String(d.hash) : null, !!d.encrypted, d.channel]);
+      if (!Object.prototype.hasOwnProperty.call(channelLabels, key)) {
+        var hashLabel = analyticsHashLabel(d.hash);
+        channelLabels[key] = d.encrypted ? encryptedChannelLabel(d.hash)
+          : String(d.channel || 'Unknown') + (hashLabel ? ' (' + hashLabel + ')' : '');
+        channelList.push(key);
+      }
+      var cell = d.hour + '|' + key;
+      lookup[cell] = (lookup[cell] || 0) + d.count;
+      channelVolume[key] = (channelVolume[key] || 0) + d.count;
     }
     hours.sort();
     // Sort channels by total volume descending, cap to top N
@@ -1718,7 +1750,7 @@
     svg += '</svg>';
     var legendParts = [];
     for (var lci = 0; lci < visibleChannels.length; lci++) {
-      legendParts.push('<span><span class="legend-dot" style="background:' + colors[lci % colors.length] + '"></span>' + esc(visibleChannels[lci]) + '</span>');
+      legendParts.push('<span><span class="legend-dot" style="background:' + colors[lci % colors.length] + '"></span>' + esc(channelLabels[visibleChannels[lci]]) + '</span>');
     }
     if (hiddenCount > 0) {
       legendParts.push('<span class="text-muted">+' + hiddenCount + ' more</span>');
@@ -3730,6 +3762,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsWithQuery = withQuery;
     window._analyticsResolveViewParam = resolveViewParam;
     window._analyticsDecorateChannels = decorateAnalyticsChannels;
+    window._analyticsBuildHashKeyMap = buildHashKeyMap;
     window._analyticsSortChannels = sortChannels;
     window._analyticsSortRows = sortAnalyticsRows;
     window._analyticsNextSort = nextAnalyticsSort;
@@ -3737,6 +3770,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsSaveChannelSort = saveChannelSort;
     window._analyticsChannelTbodyHtml = channelTbodyHtml;
     window._analyticsChannelTheadHtml = channelTheadHtml;
+    window._analyticsRenderChannelTimeline = renderChannelTimeline;
     window._analyticsRfNFColumnChart = rfNFColumnChart;
     window._analyticsRenderRelayAirtimeDumbbell = renderRelayAirtimeDumbbell;
     window._analyticsRenderMultiByteCapability = renderMultiByteCapability;

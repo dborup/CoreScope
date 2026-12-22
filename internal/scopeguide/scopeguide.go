@@ -3,7 +3,7 @@
 // to that recommendation.
 //
 // The rules are meshguide.dk's (github.com/twinoak/meshguide.dk, vendored
-// unmodified in meshguide/ at 9a5d7f5, WTFPL). scripts/gen-scope-guide.mjs
+// unmodified in meshguide/ at ea9e83b, WTFPL). scripts/gen-scope-guide.mjs
 // runs the vendored JS offline and writes scopeguide-table.json: one row per
 // DAGI postnummer (street postcodes grouped like cmd/server/dagi.go) with
 // the postal scopes meshguide recommends there. Postal scopes exist only

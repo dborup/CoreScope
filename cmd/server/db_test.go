@@ -296,14 +296,8 @@ func TestGetDBSizeStats(t *testing.T) {
 	if _, ok := stats["freelistMB"]; !ok {
 		t.Error("expected freelistMB in DB size stats")
 	}
-	walPages, ok := stats["walPages"].(map[string]interface{})
-	if !ok {
-		t.Fatal("expected walPages object in DB size stats")
-	}
-	for _, key := range []string{"total", "checkpointed", "busy"} {
-		if _, ok := walPages[key]; !ok {
-			t.Errorf("expected %s in walPages", key)
-		}
+	if walPages, ok := stats["walPages"]; !ok || walPages != nil {
+		t.Errorf("expected explicit null for unmeasured WAL checkpoint counts, got %v", walPages)
 	}
 }
 

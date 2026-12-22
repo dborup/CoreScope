@@ -93,8 +93,11 @@ func validateShape(actual interface{}, spec shapeSpec, path string) []string {
 		if spec.ElementShape != nil && len(arr) > 0 {
 			errs = append(errs, validateShape(arr[0], *spec.ElementShape, path+"[0]")...)
 		}
-	case "object":
+	case "object", "nullable_object":
 		if actual == nil {
+			if spec.Type == "nullable_object" {
+				return nil
+			}
 			errs = append(errs, fmt.Sprintf("%s: expected object, got null", path))
 			return errs
 		}

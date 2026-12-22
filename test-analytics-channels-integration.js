@@ -8,9 +8,9 @@
  * Fix:
  *   1. Replace "chNNN" raw names with "🔒 Encrypted (0xNN)" when the channel
  *      is encrypted and the server only knows its hash byte.
- *   2. For channels matching a locally-stored PSK key, show the user's
- *      label / key-name instead of the hash-byte placeholder.
- *   3. Group rendering: My Channels → Network → Encrypted, each sorted by
+ *   2. A matching local PSK hash is only a possible match, not evidence
+ *      that any of the aggregated messages decrypt with that key.
+ *   3. Group rendering: Possible matches to My Channels → Network → Encrypted, each sorted by
  *      message count descending.
  *   4. Add a link from the Channels page to the Analytics page so users can
  *      jump to channel activity stats.
@@ -90,7 +90,7 @@ const sampleChannels = [
 
 // User has two PSK keys locally: one matches hash=185 (named "Levski"),
 // one matches hash=30 (named "secret-room", with label "Garage").
-const myKeyHashToName = { 185: 'Levski', 30: 'secret-room' };
+const myKeyHashToName = { 185: ['Levski', 'Another-key'], 30: ['secret-room'] };
 const labels = { 'secret-room': 'Garage' };
 
 const out = decorate(sampleChannels, myKeyHashToName, labels);
@@ -105,14 +105,14 @@ function find(hash, name) {
 }
 
 const mine185 = find(185, 'ch185');
-assert(mine185 && mine185.displayName === 'Levski',
-  'hash 185 + stored key → displayName = "Levski" (not "ch185")');
+assert(mine185 && mine185.displayName === 'Encrypted (0xB9) — possible keys: Levski, Another-key',
+  'hash 185 + two stored keys remains opaque and labels both possible matches');
 assert(mine185 && mine185.group === 'mine',
   'hash 185 grouped as "mine"');
 
 const mine30 = find(30, 'ch30');
-assert(mine30 && mine30.displayName === 'Garage',
-  'hash 30 with stored key + label → displayName = "Garage" (label wins)');
+assert(mine30 && mine30.displayName === 'Encrypted (0x1E) — possible key: Garage',
+  'hash 30 with stored key + label keeps the opaque identity (label hint only)');
 assert(mine30 && mine30.group === 'mine', 'hash 30 grouped as "mine"');
 
 const ch64 = find(64, 'ch64');
@@ -132,10 +132,10 @@ assert(test && test.group === 'network', 'rainbow-known #test grouped as "networ
 const rainbow = find(12, 'public-meshcore');
 assert(rainbow && rainbow.encrypted === true,
   'rainbow row preserves encrypted=true');
-assert(rainbow && rainbow.displayName === 'public-meshcore',
-  'rainbow-decoded encrypted row → displayName = real name');
-assert(rainbow && rainbow.group === 'network',
-  'rainbow-decoded encrypted row → group = "network"');
+assert(rainbow && rainbow.displayName === 'Encrypted (0x0C)',
+  'legacy rainbow-named but encrypted row remains opaque, not a confirmed name');
+assert(rainbow && rainbow.group === 'encrypted',
+  'rainbow-named encrypted row is not a network identity');
 
 // Empty-name encrypted: must NOT leak through with displayName = ''.
 const empty = find(200, '');
@@ -159,9 +159,9 @@ assert(typeof tbody === 'string' && tbody.length > 0,
 // Group headers must appear in order: My Channels, Network, Encrypted.
 const iMine = tbody.indexOf('My Channels');
 const iNet  = tbody.indexOf('Network');
-const iEnc  = tbody.indexOf('Encrypted');
-assert(iMine >= 0 && iNet > iMine && iEnc > iNet,
-  'group headers render in order: My Channels → Network → Encrypted');
+const iEnc = tbody.indexOf('> Encrypted <span', iNet);
+assert(tbody.includes('Possible matches to My Channels') && iNet > iMine && iEnc > iNet,
+  'group headers describe possible matches, rather than confirmed My Channels');
 
 // Within "mine" section, hash=30 (75 msgs) > hash=185 (50 msgs).
 const i30  = tbody.indexOf('Garage');
@@ -177,7 +177,54 @@ assert(iT > 0 && iP > iT && iE > iP,
   'within "Network" sort by messages desc (#test → public → #earthquake)');
 
 // Within "encrypted" section, ch64 (300 msgs) appears (only one entry).
-assert(tbody.indexOf('0x40') > iEnc, 'encrypted section contains 0x40');
+assert(tbody.indexOf('0x40') > iNet, 'encrypted section contains 0x40');
+
+const sameByte = decorate([
+  {hash: '17', name: 'Public', messages: 2, senders: 1, encrypted: false},
+  {hash: '17', name: 'Other', messages: 1, senders: 1, encrypted: false},
+  {hash: '17', name: 'ch17', messages: 3, senders: 0, encrypted: true}
+], {17: ['Other']}, {});
+const sameByteHTML = global._analyticsChannelTbodyHtml(sameByte, 'messages', 'desc', {grouped:true});
+assert(sameByte.length === 3 && sameByte[0].displayName === 'Public' &&
+  sameByte[1].displayName === 'Other' && sameByte[2].displayName === 'Encrypted (0x11) — possible key: Other',
+  'same-byte decoded names and unknown bucket stay distinct even with local key');
+assert(sameByteHTML.includes('data-value="#/channels/Public"') &&
+  sameByteHTML.includes('data-value="#/channels/Other"') &&
+  sameByteHTML.includes('data-value="#/channels"'),
+  'decoded rows navigate by name; opaque bucket does not select a named channel');
+assert(!sameByteHTML.includes('#/channels?ch=17'), 'byte collision is not a channel navigation identity');
+const hostileLabel = decorate([{hash: '17', name: 'ch17', encrypted: true, messages: 1, senders: 0}],
+  {17:['Other']}, {Other:'<img src=x onerror=__x=1>'});
+assert(!/<img\b/i.test(global._analyticsChannelTbodyHtml(hostileLabel, 'messages', 'desc', {grouped:true})),
+  'possible local key label is escaped');
+
+const zeroHint = decorate([
+  {hash: '0', name: 'ch0', messages: 1, senders: 0, encrypted: true},
+  {hash: '?', name: 'ch?', messages: 1, senders: 0, encrypted: true},
+], {0: ['psk:abcd0123', 'psk:1234abcd']}, {'psk:1234abcd':'Labeled'});
+assert(zeroHint[0].displayName === 'Encrypted (0x00) — possible keys: Private Channel, Labeled' &&
+  zeroHint[0].group === 'mine' && !zeroHint[0].displayNameHtml.includes('abcd0123'),
+  'zero hash retains private local hint without leaking the PSK prefix');
+assert(zeroHint[1].displayName === 'Encrypted' && zeroHint[1].group === 'encrypted',
+  'missing hash is distinct from byte zero and never matches a local key');
+const sortHashes = dir => global._analyticsSortChannels(['128', '2', '?', '0', '17'].map(hash => ({hash})), 'hash', dir).map(c => c.hash);
+assert(JSON.stringify(sortHashes('asc')) === JSON.stringify(['0','2','17','128','?']) &&
+  JSON.stringify(sortHashes('desc')) === JSON.stringify(['128','17','2','0','?']),
+  'wire hash sorting uses byte values with unknown last in either direction');
+
+const timeline = global._analyticsRenderChannelTimeline;
+assert(typeof timeline === 'function', 'timeline helper exported');
+if (typeof timeline === 'function') {
+  const rows = [
+    {hour: '2026-05-01T12', channel: 'ch17', hash: '17', encrypted: false, count: 2},
+    {hour: '2026-05-01T12', channel: 'ch17', hash: '17', encrypted: true, count: 3},
+    {hour: '2026-05-01T12', channel: 'ch17', hash: '19', encrypted: false, count: 1},
+  ];
+  const chart = timeline(rows);
+  assert((chart.match(/<polyline/g) || []).length === 3, 'timeline distinguishes both names/hash and unknown status');
+  assert(chart.includes('Encrypted (0x11)') && chart.includes('ch17'),
+    'timeline unknown bucket is opaque and decoded name is retained');
+}
 
 // The Channels page used to carry a "Channel Analytics" chip linking to
 // #/analytics (#1042). The #1367 chat-app redesign (#1376) dropped it on
@@ -192,5 +239,17 @@ const channelsSrc = fs.readFileSync(
 assert(!/#\/analytics/.test(channelsSrc) && !/ch-analytics-link/.test(channelsSrc),
   'channels.js has no #/analytics link or .ch-analytics-link chip (dropped in #1376)');
 
-console.log('\n' + (failed ? '✗ ' + failed + ' failed, ' : '') + passed + ' passed');
-process.exit(failed ? 1 : 0);
+// The real hash-map builder must keep all candidate names, not last-write
+// one of two matching local keys. No network request or decryption needed.
+global.ChannelDecrypt = {
+  getStoredKeys: () => ({Zed: 'test-key-a', Alpha: 'test-key-b', Bad: 'invalid'}),
+  hexToBytes: key => key === 'invalid' ? new Uint8Array(1) : new Uint8Array(16),
+  computeChannelHash: async () => 17
+};
+global._analyticsBuildHashKeyMap().then(map => {
+  assert(JSON.stringify(map[17]) === JSON.stringify(['Alpha', 'Zed']),
+    'local hash builder keeps every valid matching key in deterministic order');
+}).catch(err => assert(false, 'key map builder: ' + err)).finally(() => {
+  console.log('\n' + (failed ? '✗ ' + failed + ' failed, ' : '') + passed + ' passed');
+  process.exit(failed ? 1 : 0);
+});
