@@ -6,151 +6,178 @@
     "generatedBy": "scripts/rebalance-go-server-shards.js",
     "method": "Top-level go test -json Elapsed from GitHub runners, mean per Test over the source runs. The cheapest entries fill catch-all shard 3 up to 1/3 of the total; the rest are pinned longest-first to the lightest of shards 1..2. Unpinned and new Tests run in shard 3.",
     "projectedTestSeconds": [
-      775.88,
-      775.827,
-      771.758
+      1032.923,
+      1032.863,
+      1032.68
     ],
-    "unmeasuredEntries": 69,
+    "unmeasuredEntries": 0,
     "sources": [
       {
-        "input": "47306489478",
+        "input": "go-run-49970626468",
         "runContexts": [
           {
-            "runId": "47306489478",
+            "runId": "49970626468",
             "attempt": "1",
-            "headSha": "510fddc826d2f5eee4bc4b0764789271b44367a6"
+            "headSha": "b071f4b39ae69fd9eff283c66353f92bf8c7f767"
           }
         ],
         "files": [
           {
             "file": "go-server-1/test.jsonl",
-            "sha256": "fcda5e0eeb2a7082e2d28ab287a032fe918aefd4d93b8cefae3ddbdfd21a5e46"
+            "sha256": "11472bf3fe551f6cc8640c8bd133b033c613bae810fb735f90b4c324ad150f6b"
           },
           {
             "file": "go-server-2/test.jsonl",
-            "sha256": "9a0ca99a5c04fa2a4eee3dbe16f90fdc59c1f10ab3a436f46c274000be80fb2a"
+            "sha256": "55ba3742aeea0e07134e96541f6b52e1546af735a678b702e435ea4b90859115"
           },
           {
             "file": "go-server-3/test.jsonl",
-            "sha256": "5e937dc24976c15817cd678546c7a7c9ac668ceaf5cb02162f20a5f6a56502dc"
+            "sha256": "42fd80749219bbbe91e26feb34b3da36940557edbe5dcd5133f1782d8bf7bd57"
           }
         ]
       },
       {
-        "input": "47294223462",
+        "input": "go-run-49984758873",
         "runContexts": [
           {
-            "runId": "47294223462",
+            "runId": "49984758873",
             "attempt": "1",
-            "headSha": "0bacd693be432ebcb17d60acf2074f5ad8692f39"
+            "headSha": "92346ec18b1cc3f63889b3af8493fb4b1d0f6e1a"
           }
         ],
         "files": [
           {
             "file": "go-server-1/test.jsonl",
-            "sha256": "182fedbcf4cc9b2d2a8b73ce15ab353dedd637e2c3fcfeccffe5270621e49712"
+            "sha256": "d375de7a25042bb2b8d66ecda9640c89bc61ac110e448998fc97816f2538738d"
           },
           {
             "file": "go-server-2/test.jsonl",
-            "sha256": "1503a9c05ba693686f6e9cbb2d2591fd1a73c4c8f015509c63a93c4afb7cd87f"
+            "sha256": "5e1f1ecfe3eb50188e5fd90d202f774c1e828d073381fe4479f36dab4703b51d"
           },
           {
             "file": "go-server-3/test.jsonl",
-            "sha256": "2902b41bd338c4a0bfc818ff8de15594ef1315e5981274c4c10d68a6183fd0ac"
+            "sha256": "882f8e8d45f1f6116c8e64164acebe74ddd820a0f93b4067aa4e996c4cfb7b97"
           }
         ]
       },
       {
-        "input": "47279967322",
+        "input": "go-run-49959876660",
         "runContexts": [
           {
-            "runId": "47279967322",
+            "runId": "49959876660",
             "attempt": "1",
-            "headSha": "e21429b24d7c6495e0b0c825bbc181538a7d6704"
+            "headSha": "7f4e4217f7406f5a68f6843c3ca98cceb1ff68c2"
           }
         ],
         "files": [
           {
             "file": "go-server-1/test.jsonl",
-            "sha256": "7a30ef482df8f1b0b0f667e9c8c8d1acbeb3ebe8c68e3224e74e34cab9e5bc0a"
+            "sha256": "8cc741f449150fbbbbe97a963562b92f37f8fab7a3075bd1071dfc652894b327"
           },
           {
             "file": "go-server-2/test.jsonl",
-            "sha256": "83954bd993c1136bfd1f95996ca5873928455dc917994fe1966b24106c5257ee"
+            "sha256": "84e91fec4f87cfb51467391c6baf88517ab6eb1413d9ad176d02def92ae752cc"
           },
           {
             "file": "go-server-3/test.jsonl",
-            "sha256": "b1439af2a7aa29d72cbbc219ec7e4273cf0bbb97c2e6683e9e216e5d47c2c55f"
+            "sha256": "10996d012226ac7a75156f14b4c34e3409807fd5173f5d4e19ef506df375ff29"
           }
         ]
       }
     ]
   },
   "pinned": [
-    {"name":"TestHotStartup_ConcurrentQueryDuringBackgroundLoad","shard":1,"samplesSeconds":[389.71,168.96,291.99],"meanSeconds":283.553333},
-    {"name":"TestNodeAdvertRoutes_StreamMatchesWindowOracle","shard":1,"samplesSeconds":[44.37,33.08,62.31],"meanSeconds":46.586667},
-    {"name":"TestChannelRegion379PlansKeepIndexedMembership","shard":1,"samplesSeconds":[59.64,31.92,42.35],"meanSeconds":44.636667},
-    {"name":"TestOwnerAnalytics1114_PassAtRealisticSizes","shard":1,"samplesSeconds":[56.43,31.39,42.01],"meanSeconds":43.276667},
-    {"name":"TestObsDedup411_RebuildKeepsIndexesAndCharges","shard":1,"samplesSeconds":[37.74,27.01,52.96],"meanSeconds":39.236667},
-    {"name":"TestObsDedup411_MemoryBudgetEvictsTheSameOnEveryPath","shard":1,"samplesSeconds":[52.34,27.14,38.04],"meanSeconds":39.173333},
-    {"name":"TestNodeAdvertRoutes_FloodCountMatchesCountFloodAdvertsForNode","shard":1,"samplesSeconds":[34.45,25.65,48.34],"meanSeconds":36.146667},
-    {"name":"TestFloodAdvertCountSQL_Plan","shard":1,"samplesSeconds":[31.73,16.8,22.43],"meanSeconds":23.653333},
-    {"name":"TestNodeRegionIndex618_UnionEqualsPerSetBuild","shard":1,"samplesSeconds":[28.39,15.07,20.32],"meanSeconds":21.26},
-    {"name":"TestGraphScore561_AllocationBudget","shard":1,"samplesSeconds":[23.05,15.17,19.72],"meanSeconds":19.313333},
-    {"name":"TestCanonicalPaths548EvictionOrderPastCapacity","shard":1,"samplesSeconds":[24.6,13.84,16.47],"meanSeconds":18.303333},
-    {"name":"TestObsStringsSharedOnEveryConstructionPath_489","shard":1,"samplesSeconds":[19.02,10.24,13.55],"meanSeconds":14.27},
-    {"name":"TestScopeAuditHandlerSingleflightShareSurvivesFirstCallerDisconnect","shard":1,"samplesSeconds":[12.46,9.93,17.43],"meanSeconds":13.273333},
-    {"name":"TestNodePathsAndHopAnalyticsConcurrentIngest470","shard":1,"samplesSeconds":[13.27,8.1,14.28],"meanSeconds":11.883333},
-    {"name":"TestAreaFilterSQLMatchesMemory569","shard":1,"samplesSeconds":[10.09,8.06,14],"meanSeconds":10.716667},
-    {"name":"TestReachValidation941_FixtureMechanics","shard":1,"samplesSeconds":[13.66,6.39,8.56],"meanSeconds":9.536667},
-    {"name":"TestComputeObserverComparison_ScalesLinearlyInObservers","shard":1,"samplesSeconds":[11.3,7.95,8.8],"meanSeconds":9.35},
-    {"name":"TestResolvedRelayChargeTracksHeap_534","shard":1,"samplesSeconds":[9.72,6.44,7.94],"meanSeconds":8.033333},
-    {"name":"TestDagiAreaStatsWithinBudget","shard":1,"samplesSeconds":[6.82,6.42,10.04],"meanSeconds":7.76},
-    {"name":"TestCoverage509StagingShapeBackgroundLoad","shard":1,"samplesSeconds":[10.21,6.04,6.9],"meanSeconds":7.716667},
-    {"name":"TestServerSourceHasNoCachedRWCalls","shard":1,"samplesSeconds":[7.33,5.25,10.08],"meanSeconds":7.553333},
-    {"name":"TestDagiAreaGapDistanceWithinBudget1034","shard":1,"samplesSeconds":[9.12,5.74,6.74],"meanSeconds":7.2},
-    {"name":"TestCoverage941_CachesAreBounded","shard":1,"samplesSeconds":[9.31,5.18,6.64],"meanSeconds":7.043333},
-    {"name":"TestStationPhotos1017M5_Public404Identical","shard":1,"samplesSeconds":[8.95,5.15,6.62],"meanSeconds":6.906667},
-    {"name":"TestCoverage941_UpstreamPerMinuteBudget","shard":1,"samplesSeconds":[8.02,4.42,6.46],"meanSeconds":6.3},
-    {"name":"TestRegionsObservedCappedHotStartupCoverageIntegration","shard":1,"samplesSeconds":[7.89,4.42,5.8],"meanSeconds":6.036667},
-    {"name":"TestHiddenFilterPacketsNoExtraAllocs","shard":1,"samplesSeconds":[7.27,4.79,5.67],"meanSeconds":5.91},
-    {"name":"TestStationPhoto1017M5_ScaleDown","shard":1,"samplesSeconds":[7.24,4.4,5.59],"meanSeconds":5.743333},
-    {"name":"TestEveryAPIReaderConcurrentIngest597","shard":1,"samplesSeconds":[6.86,4.37,4.54],"meanSeconds":5.256667},
-    {"name":"TestCoverage941_UpstreamBudgetRefusalRefundsPerIP","shard":1,"samplesSeconds":[5.49,3.57,6.42],"meanSeconds":5.16},
-    {"name":"TestProfileCard_ZeroBudgetNeverGoesUpstream","shard":1,"samplesSeconds":[6.58,3.92,4.77],"meanSeconds":5.09},
-    {"name":"TestGraphScore629_GoldenBitIdentical","shard":2,"samplesSeconds":[109.11,79.65,137.84],"meanSeconds":108.866667},
-    {"name":"TestObserverComparisonPerf_RealisticFixtureEndToEnd","shard":2,"samplesSeconds":[78.03,58.51,110.57],"meanSeconds":82.37},
-    {"name":"TestDHM792_OffExtentTileIsOutside","shard":2,"samplesSeconds":[53.27,44.82,79.18],"meanSeconds":59.09},
-    {"name":"TestTrackedBytesTracksTheHeap_113","shard":2,"samplesSeconds":[62.47,34.33,45.55],"meanSeconds":47.45},
-    {"name":"TestChannelsSQL_PlanWithStats","shard":2,"samplesSeconds":[62.56,32.96,44.23],"meanSeconds":46.583333},
-    {"name":"TestGetChannels_PinnedMatchesUnpinned","shard":2,"samplesSeconds":[41.11,31.78,58.99],"meanSeconds":43.96},
-    {"name":"TestObsDedup411_EvictionCreditsWhatEachPathCharged","shard":2,"samplesSeconds":[52.43,27.27,38.16],"meanSeconds":39.286667},
-    {"name":"TestObsDedup411_PathsKeepTheSameObservationsAndIndexes","shard":2,"samplesSeconds":[37.66,26.85,53.07],"meanSeconds":39.193333},
-    {"name":"TestCoverage941_UpstreamCallsWithinBudget","shard":2,"samplesSeconds":[48.48,26,34.93],"meanSeconds":36.47},
-    {"name":"TestGetChannelMessagesPerfLargeChannel","shard":2,"samplesSeconds":[30.48,25.88,44.2],"meanSeconds":33.52},
-    {"name":"TestMemoryEviction_CrossesHighAndReachesLow_113","shard":2,"samplesSeconds":[21.36,16.53,29.94],"meanSeconds":22.61},
-    {"name":"TestFloodAdvertCountSQL_MatchesUnpinned","shard":2,"samplesSeconds":[18.85,14.57,27.15],"meanSeconds":20.19},
-    {"name":"TestDifferentRegionsAreNeverMixed_109","shard":2,"samplesSeconds":[17.31,13.52,24.99],"meanSeconds":18.606667},
-    {"name":"TestStationPhoto1017M5_16MPPeakHeap","shard":2,"samplesSeconds":[22.05,13.43,17.03],"meanSeconds":17.503333},
-    {"name":"TestSubpathsOnDemandMatchLegacyIndex_413","shard":2,"samplesSeconds":[13.1,10.03,18.13],"meanSeconds":13.753333},
-    {"name":"TestMomentsStateBounded_881","shard":2,"samplesSeconds":[16.42,9.53,12.96],"meanSeconds":12.97},
-    {"name":"TestDagiAreaNearestKmEqualsBruteForce1034","shard":2,"samplesSeconds":[16.38,9.54,12.26],"meanSeconds":12.726667},
-    {"name":"TestHiddenHopsRedactAllocs","shard":2,"samplesSeconds":[11.78,8.31,9.78],"meanSeconds":9.956667},
-    {"name":"TestBulkScanReuseAllocations486","shard":2,"samplesSeconds":[13.08,6.8,9.3],"meanSeconds":9.726667},
-    {"name":"TestChannelErrorsAreSharedButNotCached_109","shard":2,"samplesSeconds":[7.79,6.33,10.85],"meanSeconds":8.323333},
-    {"name":"TestDecodePacketFuzzTruncated_Issue1211","shard":2,"samplesSeconds":[7.39,6.28,10.95],"meanSeconds":8.206667},
-    {"name":"Test1690_BackgroundLoadHonesty","shard":2,"samplesSeconds":[10.33,6.36,6.7],"meanSeconds":7.796667},
-    {"name":"TestSubpathOnDemandConcurrentWriters_413","shard":2,"samplesSeconds":[7.18,5.6,10.45],"meanSeconds":7.743333},
-    {"name":"TestRegionPlacement488_ServerUsesConfiguredMode","shard":2,"samplesSeconds":[3.5,9.1,10.28],"meanSeconds":7.626667},
-    {"name":"TestObsStringsEvictionCreditsExactly_489","shard":2,"samplesSeconds":[6.98,5.42,9.98],"meanSeconds":7.46},
-    {"name":"TestSecondCacheCheckInsideTheFlight_109","shard":2,"samplesSeconds":[6.57,5.37,9.51],"meanSeconds":7.15},
-    {"name":"TestChannelRowsErrorIsNotCachedAsSuccess_109","shard":2,"samplesSeconds":[9.38,5.02,6.65],"meanSeconds":7.016667},
-    {"name":"TestMomentsTickCostBounded_881","shard":2,"samplesSeconds":[5.77,4.61,8.65],"meanSeconds":6.343333},
-    {"name":"TestNodeTxSetsRetainedHeap_534","shard":2,"samplesSeconds":[7.87,4.97,5.95],"meanSeconds":6.263333},
-    {"name":"TestStationPhoto1100_ProbeCoversRGBConversion","shard":2,"samplesSeconds":[7.78,4.31,5.61],"meanSeconds":5.9},
-    {"name":"TestGraphScore561_WorkspaceReuseIsStateless","shard":2,"samplesSeconds":[5.54,4.1,7.13],"meanSeconds":5.59},
-    {"name":"TestDagiAnalyticsRecomputeNoSlowerThanArea","shard":2,"samplesSeconds":[6.66,4.49,4.65],"meanSeconds":5.266667},
-    {"name":"TestHandleNodesPerfLargeFleet","shard":2,"samplesSeconds":[6.55,4.4,4.65],"meanSeconds":5.2},
-    {"name":"TestHandleNodesLimit2000ColdMiss","shard":2,"samplesSeconds":[6.68,3.99,4.65],"meanSeconds":5.106667}
+    {"name":"TestPropagation_BudgetIndependentOfIngestOrder_1228","shard":1,"samplesSeconds":[174.58,247.69,253.62],"meanSeconds":225.296667},
+    {"name":"TestObserverComparisonPerf_RealisticFixtureEndToEnd","shard":1,"samplesSeconds":[65.06,72.15,105.45],"meanSeconds":80.886667},
+    {"name":"TestDHM792_OffExtentTileIsOutside","shard":1,"samplesSeconds":[46.69,52.26,74.65],"meanSeconds":57.866667},
+    {"name":"TestPropagation_JudgeBudgetRealData_1228","shard":1,"samplesSeconds":[37.89,53.3,54.45],"meanSeconds":48.546667},
+    {"name":"TestNodeAdvertRoutes_StreamMatchesWindowOracle","shard":1,"samplesSeconds":[52.5,31.9,52.8],"meanSeconds":45.733333},
+    {"name":"TestOwnerAnalytics1114_PassAtRealisticSizes","shard":1,"samplesSeconds":[51.99,30.63,51.96],"meanSeconds":44.86},
+    {"name":"TestGetChannels_PinnedMatchesUnpinned","shard":1,"samplesSeconds":[34.22,37.44,56.46],"meanSeconds":42.706667},
+    {"name":"TestObsDedup411_RebuildKeepsIndexesAndCharges","shard":1,"samplesSeconds":[45.13,26.32,45.08],"meanSeconds":38.843333},
+    {"name":"TestObsDedup411_PathsKeepTheSameObservationsAndIndexes","shard":1,"samplesSeconds":[28.52,32.95,48.61],"meanSeconds":36.693333},
+    {"name":"TestNodeAdvertRoutes_FloodCountMatchesCountFloodAdvertsForNode","shard":1,"samplesSeconds":[41.81,25.13,41.46],"meanSeconds":36.133333},
+    {"name":"TestGetChannelMessagesPerfLargeChannel","shard":1,"samplesSeconds":[25.46,27.61,41.03],"meanSeconds":31.366667},
+    {"name":"TestNodeRegionIndex618_UnionEqualsPerSetBuild","shard":1,"samplesSeconds":[25.6,17.03,25.74],"meanSeconds":22.79},
+    {"name":"TestPropagation_EdgeKeyTieBreakPinsWalkOrder_1228","shard":1,"samplesSeconds":[16.91,23.76,24.39],"meanSeconds":21.686667},
+    {"name":"TestFloodAdvertCountSQL_MatchesUnpinned","shard":1,"samplesSeconds":[15.63,17.28,25.83],"meanSeconds":19.58},
+    {"name":"TestDifferentRegionsAreNeverMixed_109","shard":1,"samplesSeconds":[14.92,15.8,23.5],"meanSeconds":18.073333},
+    {"name":"TestNetworkDigestSectionsPerf","shard":1,"samplesSeconds":[14.15,18.91,17.75],"meanSeconds":16.936667},
+    {"name":"TestAreaFilterSQLMatchesMemory569","shard":1,"samplesSeconds":[17.37,10.88,17.55],"meanSeconds":15.266667},
+    {"name":"TestScopeAuditHandlerSingleflightShareSurvivesFirstCallerDisconnect","shard":1,"samplesSeconds":[15.95,9.8,16.04],"meanSeconds":13.93},
+    {"name":"TestNodePathsAndHopAnalyticsConcurrentIngest470","shard":1,"samplesSeconds":[16.27,8.06,15.86],"meanSeconds":13.396667},
+    {"name":"TestDagiAreaNearestKmEqualsBruteForce1034","shard":1,"samplesSeconds":[10.05,12.14,16.88],"meanSeconds":13.023333},
+    {"name":"TestReachValidation941_FixtureMechanics","shard":1,"samplesSeconds":[14.34,6.04,14.4],"meanSeconds":11.593333},
+    {"name":"TestPropagation_JudgeBudgetPinsCircleAndTriangle_1228","shard":1,"samplesSeconds":[8.02,11.44,11.71],"meanSeconds":10.39},
+    {"name":"TestOwnerTrend1114_ServerNeverWritesSnapshots","shard":1,"samplesSeconds":[8.17,11.65,11.08],"meanSeconds":10.3},
+    {"name":"TestHiddenHopsRedactAllocs","shard":1,"samplesSeconds":[8.07,9.53,11.57],"meanSeconds":9.723333},
+    {"name":"TestResolvedRelayChargeTracksHeap_534","shard":1,"samplesSeconds":[10.65,6.33,10.71],"meanSeconds":9.23},
+    {"name":"TestCoverage509StagingShapeBackgroundLoad","shard":1,"samplesSeconds":[9.93,5.93,9.52],"meanSeconds":8.46},
+    {"name":"TestBulkScanReuseAllocations486","shard":1,"samplesSeconds":[6.76,7.24,11.21],"meanSeconds":8.403333},
+    {"name":"TestOwnerPhoto1145_HeldEditBlocks","shard":1,"samplesSeconds":[6.96,9.14,8.92],"meanSeconds":8.34},
+    {"name":"TestSubpathOnDemandConcurrentWriters_413","shard":1,"samplesSeconds":[6.15,7.18,10.27],"meanSeconds":7.866667},
+    {"name":"Test1690_BackgroundLoadHonesty","shard":1,"samplesSeconds":[7.48,5.87,9.81],"meanSeconds":7.72},
+    {"name":"TestCoverage941_CachesAreBounded","shard":1,"samplesSeconds":[8.7,5.09,8.82],"meanSeconds":7.536667},
+    {"name":"TestChannelRowsErrorIsNotCachedAsSuccess_109","shard":1,"samplesSeconds":[5.5,5.98,8.9],"meanSeconds":6.793333},
+    {"name":"TestSecondCacheCheckInsideTheFlight_109","shard":1,"samplesSeconds":[5.5,5.93,8.83],"meanSeconds":6.753333},
+    {"name":"TestStartServerProc_PortTakenBeforeServerBinds_1254","shard":1,"samplesSeconds":[4.07,10.82,5.02],"meanSeconds":6.636667},
+    {"name":"TestPropagation_SharedVerdictsMatchFreshPerStep_1228","shard":1,"samplesSeconds":[5.28,7.15,7.2],"meanSeconds":6.543333},
+    {"name":"TestNodeTxSetsRetainedHeap_534","shard":1,"samplesSeconds":[5.5,5.86,7.73],"meanSeconds":6.363333},
+    {"name":"TestMomentsTickCostBounded_881","shard":1,"samplesSeconds":[5.6,5.77,7.54],"meanSeconds":6.303333},
+    {"name":"TestRegionsObservedCappedHotStartupCoverageIntegration","shard":1,"samplesSeconds":[7.16,4.34,7.13],"meanSeconds":6.21},
+    {"name":"TestRegionPlacement488_ServerUsesConfiguredMode","shard":1,"samplesSeconds":[9.47,3.98,5.13],"meanSeconds":6.193333},
+    {"name":"TestStationPhoto1100_ProbeCoversRGBConversion","shard":1,"samplesSeconds":[4.41,5.39,7.5],"meanSeconds":5.766667},
+    {"name":"TestLoadDagiIndexRejects","shard":1,"samplesSeconds":[4.43,6.02,6.13],"meanSeconds":5.526667},
+    {"name":"TestEveryAPIReaderConcurrentIngest597","shard":1,"samplesSeconds":[5.97,4.28,6.15],"meanSeconds":5.466667},
+    {"name":"TestServerProcess_WaitsForTheSchemaThenStartsOnce","shard":1,"samplesSeconds":[4.68,5.82,5.71],"meanSeconds":5.403333},
+    {"name":"TestProfileCard_ZeroBudgetNeverGoesUpstream","shard":1,"samplesSeconds":[6.2,3.81,6.11],"meanSeconds":5.373333},
+    {"name":"TestGraphScore561_DeterministicAcrossRunsAndPermutations","shard":1,"samplesSeconds":[4.44,5.31,6.12],"meanSeconds":5.29},
+    {"name":"TestStationPhoto1100_RGBJPEGRefusedBeforeDecode","shard":1,"samplesSeconds":[4.3,5.56,5.5],"meanSeconds":5.12},
+    {"name":"TestHotStartup_ConcurrentQueryDuringBackgroundLoad","shard":2,"samplesSeconds":[254.16,169.92,242.93],"meanSeconds":222.336667},
+    {"name":"TestGraphScore629_GoldenBitIdentical","shard":2,"samplesSeconds":[93.36,109.26,128.52],"meanSeconds":110.38},
+    {"name":"TestOwnerTrend1114_AtRealisticSizes","shard":2,"samplesSeconds":[45.64,60.67,59.07],"meanSeconds":55.126667},
+    {"name":"TestChannelsSQL_PlanWithStats","shard":2,"samplesSeconds":[37.59,40.44,60.15],"meanSeconds":46.06},
+    {"name":"TestChannelRegion379PlansKeepIndexedMembership","shard":2,"samplesSeconds":[51.73,32.1,51.54],"meanSeconds":45.123333},
+    {"name":"TestTrackedBytesTracksTheHeap_113","shard":2,"samplesSeconds":[34.71,38.19,56.02],"meanSeconds":42.973333},
+    {"name":"TestObsDedup411_MemoryBudgetEvictsTheSameOnEveryPath","shard":2,"samplesSeconds":[45.43,26.41,44.97],"meanSeconds":38.936667},
+    {"name":"TestObsDedup411_EvictionCreditsWhatEachPathCharged","shard":2,"samplesSeconds":[29.1,33.16,49.17],"meanSeconds":37.143333},
+    {"name":"TestOwnerPhotos1304M2_Auth","shard":2,"samplesSeconds":[30.17,39.97,38.77],"meanSeconds":36.303333},
+    {"name":"TestCoverage941_UpstreamCallsWithinBudget","shard":2,"samplesSeconds":[27.39,33.82,46.55],"meanSeconds":35.92},
+    {"name":"TestFloodAdvertCountSQL_Plan","shard":2,"samplesSeconds":[28.01,17.48,27.76],"meanSeconds":24.416667},
+    {"name":"TestGraphScore561_AllocationBudget","shard":2,"samplesSeconds":[27.71,14.38,26.23],"meanSeconds":22.773333},
+    {"name":"TestMemoryEviction_CrossesHighAndReachesLow_113","shard":2,"samplesSeconds":[16.49,18.04,26.86],"meanSeconds":20.463333},
+    {"name":"TestCanonicalPaths548EvictionOrderPastCapacity","shard":2,"samplesSeconds":[21.17,13.61,21.25],"meanSeconds":18.676667},
+    {"name":"TestStationPhoto1017M5_16MPPeakHeap","shard":2,"samplesSeconds":[13.38,16.59,21.3],"meanSeconds":17.09},
+    {"name":"TestNetworkDigestScopePerf","shard":2,"samplesSeconds":[13.69,18.3,17.05],"meanSeconds":16.346667},
+    {"name":"TestSubpathsOnDemandMatchLegacyIndex_413","shard":2,"samplesSeconds":[11.36,13.2,17.52],"meanSeconds":14.026667},
+    {"name":"TestObsStringsSharedOnEveryConstructionPath_489","shard":2,"samplesSeconds":[15.65,9.27,15.57],"meanSeconds":13.496667},
+    {"name":"TestMomentsStateBounded_881","shard":2,"samplesSeconds":[10.07,13.08,16.45],"meanSeconds":13.2},
+    {"name":"TestOwnerPhoto1145_Refusals","shard":2,"samplesSeconds":[10.4,13.9,13.59],"meanSeconds":12.63},
+    {"name":"TestPropagation_CoMovingTreeMatchesPairs_1228","shard":2,"samplesSeconds":[9.13,12.86,13.51],"meanSeconds":11.833333},
+    {"name":"TestComputeObserverComparison_ScalesLinearlyInObservers","shard":2,"samplesSeconds":[11.93,7.69,11.49],"meanSeconds":10.37},
+    {"name":"TestNetworkDigestScopeCappedFlags","shard":2,"samplesSeconds":[7.97,10.79,11.18],"meanSeconds":9.98},
+    {"name":"TestDagiAreaGapDistanceWithinBudget1034","shard":2,"samplesSeconds":[11.65,6.62,11.36],"meanSeconds":9.876667},
+    {"name":"TestServerSourceHasNoCachedRWCalls","shard":2,"samplesSeconds":[11.01,6.05,11],"meanSeconds":9.353333},
+    {"name":"TestDagiAreaStatsWithinBudget","shard":2,"samplesSeconds":[10.62,5.96,10.28],"meanSeconds":8.953333},
+    {"name":"TestStationPhotos1017M5_Public404Identical","shard":2,"samplesSeconds":[9.59,5.77,9.85],"meanSeconds":8.403333},
+    {"name":"TestChannelErrorsAreSharedButNotCached_109","shard":2,"samplesSeconds":[6.78,7.13,10.03],"meanSeconds":7.98},
+    {"name":"TestDecodePacketFuzzTruncated_Issue1211","shard":2,"samplesSeconds":[6.31,7.31,9.95],"meanSeconds":7.856667},
+    {"name":"TestDagiAreaNodesHidden1230","shard":2,"samplesSeconds":[6.01,8.14,8.95],"meanSeconds":7.7},
+    {"name":"TestPropagation_CoMovingTreeBoundary_1228","shard":2,"samplesSeconds":[5.62,8.04,8.39],"meanSeconds":7.35},
+    {"name":"TestCoverage941_UpstreamPerMinuteBudget","shard":2,"samplesSeconds":[7.99,4.5,8.23],"meanSeconds":6.906667},
+    {"name":"TestServerHasNoPacketTableWrites","shard":2,"samplesSeconds":[5.6,7.3,7.22],"meanSeconds":6.706667},
+    {"name":"TestObsStringsEvictionCreditsExactly_489","shard":2,"samplesSeconds":[5.36,5.89,8.73],"meanSeconds":6.66},
+    {"name":"TestHiddenFilterPacketsNoExtraAllocs","shard":2,"samplesSeconds":[7.56,4.79,7.51],"meanSeconds":6.62},
+    {"name":"TestDSNsUseModerncPragmaSyntax_576","shard":2,"samplesSeconds":[5,6.82,7.19],"meanSeconds":6.336667},
+    {"name":"TestStationPhoto1017M5_ScaleDown","shard":2,"samplesSeconds":[7.42,4.12,7.31],"meanSeconds":6.283333},
+    {"name":"TestDagiAnalyticsRecomputeNoSlowerThanArea","shard":2,"samplesSeconds":[5.35,5.38,7.85],"meanSeconds":6.193333},
+    {"name":"TestServerProcess_HangingDrainCutAtDrainTimeout_577","shard":2,"samplesSeconds":[5.96,5.99,6.02],"meanSeconds":5.99},
+    {"name":"TestNodeTimelineSize5K","shard":2,"samplesSeconds":[5.05,6.55,6.13],"meanSeconds":5.91},
+    {"name":"TestGraphScore561_WorkspaceReuseIsStateless","shard":2,"samplesSeconds":[4.29,5.44,7.04],"meanSeconds":5.59},
+    {"name":"TestSubpathRankTopNMatchesFullSort_413","shard":2,"samplesSeconds":[4.46,5.83,6.03],"meanSeconds":5.44},
+    {"name":"TestCoverage941_UpstreamBudgetRefusalRefundsPerIP","shard":2,"samplesSeconds":[6.4,3.45,6.43],"meanSeconds":5.426667},
+    {"name":"TestHandleNodesLimit2000ColdMiss","shard":2,"samplesSeconds":[4.78,4.63,6.66],"meanSeconds":5.356667},
+    {"name":"TestHandleNodesPerfLargeFleet","shard":2,"samplesSeconds":[4.79,4.58,6.63],"meanSeconds":5.333333},
+    {"name":"TestDagiNearestMatchesFullScan","shard":2,"samplesSeconds":[4,5.66,5.43],"meanSeconds":5.03}
   ]
 }
