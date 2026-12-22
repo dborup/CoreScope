@@ -264,6 +264,9 @@ jobs:
           # internal/configkey (#884): exact-case config gate reader.
           (cd internal/configkey && go test ./...)
           (cd internal/pprofbind && go test ./...)
+          # internal/lora (#1768, #1397 M5): ToA and the firmware packet
+          # score and its inversion. Its own module: nothing else runs its tests.
+          (cd internal/lora && go test -race ./...)
           # scripts/dk-polygon (#1342): the Denmark geo_filter polygon
           # generator. Fast tests only (under a second): they check the
           # checked-in scripts/out/dk-polygon.json. The regenerate-and-compare

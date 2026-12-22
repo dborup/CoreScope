@@ -62,6 +62,7 @@ COPY internal/perfio/ ../../internal/perfio/
 COPY internal/brokerurl/ ../../internal/brokerurl/
 COPY internal/pprofbind/ ../../internal/pprofbind/
 COPY internal/mbcapqueue/ ../../internal/mbcapqueue/
+COPY internal/lora/ ../../internal/lora/
 COPY internal/regions/ ../../internal/regions/
 COPY internal/dagi/ ../../internal/dagi/
 COPY internal/channelregistry/ ../../internal/channelregistry/

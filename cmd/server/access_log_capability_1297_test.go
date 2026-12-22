@@ -259,6 +259,7 @@ var publicParamRoutes = map[string]string{
 	"POST /api/nodes/{pubkey}/antenna-claims":                      paramMeshID,
 	"GET /api/nodes/{pubkey}/photo/{file}":                         paramPhotoPub,
 	"GET /api/observers/{id}":                                      paramMeshID,
+	"GET /api/observers/{id}/daily":                                paramMeshID,
 	"GET /api/observers/{id}/metrics":                              paramMeshID,
 	"GET /api/observers/{id}/analytics":                            paramMeshID,
 	"GET /api/observers/{id}/neighbors":                            paramMeshID,
