@@ -40,6 +40,10 @@
  *        claim stepper (#1306 M4);
  *     4. No owner: the card without a badge, no sign-in line, "Claim this
  *        node" folded and opening the claim stepper (#1306 M4);
+ *   375x560 (touch), dark:
+ *     4b. the ?section= hold lets go of a script scroll right after its
+ *        own arrival scroll: the page stays put, and a tap opens the
+ *        stepper (#1453);
  *   desktop 1280x800:
  *     5. a hidden identity: the node page is the 404, and with the node
  *        answered to the page anyway the /station 404 keeps the whole
@@ -525,6 +529,56 @@ async function main() {
         } finally { await p.ctx.close(); }
       });
     }
+
+    // #1453 (CI at 375x560, dark): the tap on "Claim this node" did not open
+    // the stepper. The node page's ?section= hold had made the arrival
+    // scroll itself (its 250 ms tick came before the owner section's own
+    // scroll, 50 ms after the section shows); the tap helper's centring
+    // came before the hold's next tick, which took it for the hold's own
+    // scroll, and the hold then put the section top back every 250 ms: the
+    // page jumped 122 px between the helper's last read and the tap, which
+    // landed on the card's caveat. Here the owner section's own scroll runs
+    // late, as on a loaded machine, so the hold makes the arrival scroll,
+    // and the page scrolls by script just after that scroll ends.
+    await step('phone-dark: the hold lets go of a script scroll after its own arrival scroll; a tap opens the stepper (#1453)', async () => {
+      const p = await newPage(COMBOS[3]);
+      try {
+        await p.ctx.addInitScript(() => {
+          const later = window.setTimeout;
+          window.setTimeout = function (fn, ms) {
+            const args = Array.prototype.slice.call(arguments);
+            if (ms === 50 && typeof fn === 'function' && /node-antenna/.test(String(fn))) { window.__ownScrollLate = true; args[1] = 60000; }
+            return later.apply(this, args);
+          };
+          window.__moves = [];
+          document.addEventListener('scrollend', (e) => {
+            const box = e.target, sec = document.getElementById('node-antenna');
+            if (window.__scripted != null || !box || box.id !== 'nodeFullBody' || !sec || sec.hidden) return;
+            // The end of the hold's arrival scroll: the section at the top
+            // (the only scroll of the box so far, the owner section's own
+            // one being late; a re-render putting scrollTop back is not it).
+            if (Math.abs(sec.getBoundingClientRect().top - box.getBoundingClientRect().top) > 3) return;
+            window.__scripted = 'pending';
+            // A frame later, as a script (the tap helper) would.
+            requestAnimationFrame(() => {
+              box.scrollTop += 120;
+              window.__scripted = box.scrollTop;
+              box.addEventListener('scroll', () => window.__moves.push(Math.round(box.scrollTop)), { passive: true });
+            });
+          }, true);
+        });
+        await p.page.goto(base + '/#/nodes/' + REP.self.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+        await p.page.reload({ waitUntil: 'domcontentloaded' });
+        await p.page.waitForSelector(SECTION + ' [data-testid="ac-claim-open"]');
+        await p.page.waitForFunction(() => typeof window.__scripted === 'number', null, { timeout: 10000 });
+        assert.strictEqual(await p.page.evaluate(() => window.__ownScrollLate), true, 'the owner section\'s own scroll was not delayed: the hold may not have scrolled');
+        // Three of the hold's 250 ms ticks, timed in the page: its timers
+        // due earlier have run by then, however late the machine runs them.
+        const moves = await p.page.evaluate(() => new Promise((r) => setTimeout(() => r({ to: window.__scripted, moves: window.__moves }), 1000)));
+        assert.ok(moves.moves.every((m) => Math.abs(m - moves.to) <= 1), 'the page moved after the script scroll to ' + moves.to + ': ' + JSON.stringify(moves.moves));
+        await tapOpens(p, SECTION + ' [data-testid="ac-claim-open"]', SECTION + ' [data-testid="ac-next"]:visible');
+      } finally { await p.ctx.close(); }
+    });
 
     for (const combo of COMBOS) {
       await step(combo.label + ': no owner: the card without a badge, no sign-in line, "Claim this node" opens the claim stepper', async () => {

@@ -271,7 +271,17 @@ test('#1106 a scroll() that returns false ends the hold (the page was scrolled a
 // box and the section, looked up on each run (a re-render replaces them).
 // scroll(true) runs just before a re-render.
 function fakeBox(o) {
-  return Object.assign({ scrollTop: 0, scrollHeight: 3000, clientHeight: 600, getBoundingClientRect() { return { top: 100 }; } }, o);
+  return Object.assign({
+    scrollTop: 0, scrollHeight: 3000, clientHeight: 600, scrollListeners: [],
+    getBoundingClientRect() { return { top: 100 }; },
+    addEventListener(type, fn) { this.scrollListeners.push({ type, fn }); },
+    removeEventListener(type, fn) { this.scrollListeners = this.scrollListeners.filter((l) => !(l.type === type && l.fn === fn)); },
+    fire(type) { this.scrollListeners.filter((l) => l.type === type).forEach((l) => l.fn({ type })); },
+    // The browser moves the box and fires its scroll event (a frame later);
+    // scrollEnd() is the scroll's scrollend.
+    scrollTo(top) { this.scrollTop = top; this.fire('scroll'); },
+    scrollEnd() { this.fire('scrollend'); },
+  }, o);
 }
 function fakeSection(box, docTop, o) {
   const el = Object.assign({
@@ -483,6 +493,132 @@ test('#1106 aligner: an instant correction is its own scroll, not someone else\'
   assert.strictEqual(box.scrollTop, 1900);
   assert.notStrictEqual(run(), false, 'let go after its own correction');
   assert.strictEqual(el.scrolls.length, 2);
+});
+
+// #1453 (CI flake in test-1306-station-card-e2e.js at 375x560): the tap
+// helper centres "Claim this node" with a script scroll right after the
+// hold's own arrival scroll. The hold took that scroll for its own, which
+// was still "on its way" until a run saw the box stand still, and then
+// put the section top back with an instant scroll every 250 ms for the
+// rest of the hold: the page jumped 122 px between the helper's last read
+// and the tap, which landed on the card's caveat above the button. Once
+// its own scroll has brought the section to the top, a further move of
+// the box is someone else's, and the hold lets go.
+for (const [label, runBetween] of [['before the next run', false], ['after a run saw it arrive', true]]) {
+  test('#1453 a script scroll just after the hold\'s own scroll arrived ends the hold (' + label + ')', () => {
+    const { win, clock, dls, api } = loadHold();
+    const box = fakeBox({ scrollTop: 0 });
+    const el = fakeSection(box, 1012);
+    dls.schedule('k', api.aligner(() => ({ box, el })));
+    clock.advance(300); // the arrival scroll: smooth, on its way
+    assert.strictEqual(el.scrolls.length, 1);
+    box.scrollTo(600);
+    box.scrollTo(1012); // arrived: the section is at the top
+    if (runBetween) clock.advance(250);
+    box.scrollTo(1134); // the tap helper centres the button; the section keeps its place
+    clock.advance(5000);
+    assert.strictEqual(el.scrolls.length, 1, 'the hold put the section back after the script scroll: ' + JSON.stringify(el.scrolls));
+    assert.strictEqual(box.scrollTop, 1134);
+    assert.strictEqual(clock.pending(), 0, 'the hold went on');
+    assert.strictEqual(win.count(), 0, 'input listeners left behind');
+    assert.strictEqual(box.scrollListeners.length, 0, 'a scroll listener left on the box');
+  });
+}
+
+// The same with the script scroll upward (a control above the middle of
+// the section): it moves the box back toward where the hold's scroll
+// started, still someone else's once that scroll had arrived.
+test('#1453 a script scroll back up after the hold\'s scroll arrived ends the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(700);
+  clock.advance(250); // a run sees it on its way
+  box.scrollTo(1012); // arrived before the next run
+  box.scrollTo(900); // the script scroll, short of where the run saw the box
+  clock.advance(5000);
+  assert.strictEqual(el.scrolls.length, 1, 'the hold put the section back: ' + JSON.stringify(el.scrolls));
+  assert.strictEqual(box.scrollTop, 900);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+});
+
+// Chromium: another script's instant scrollIntoView in the middle of the
+// hold's smooth scroll (the owner section's own scroll 50 ms after it
+// shows) ends both past the top (1061 for a section at 1012), with one
+// scrollend. The section never sat at the top, but the hold's scroll is
+// over: the tap helper's centring after it is someone else's.
+test('#1453 the hold\'s scroll ended past the top by another script: a script scroll after it ends the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(848);
+  box.scrollTo(1061); // the other script's instant scroll, past the top
+  box.scrollEnd();
+  box.scrollTo(1134); // the tap helper centres the button
+  box.scrollEnd();
+  clock.advance(5000);
+  assert.strictEqual(el.scrolls.length, 1, 'the hold put the section back: ' + JSON.stringify(el.scrolls));
+  assert.strictEqual(box.scrollTop, 1134);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+  assert.strictEqual(box.scrollListeners.length, 0, 'a scroll listener left on the box');
+});
+
+// Without a script scroll after it, the hold still puts that section up.
+test('#1453 the hold\'s scroll ended past the top by another script: the next run puts the section up', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012, { scrollIntoView(opts) { this.scrolls.push(opts); if (opts.behavior === 'auto') { box.scrollTo(this.docTop); box.scrollEnd(); } } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(1061);
+  box.scrollEnd();
+  clock.advance(500);
+  assert.strictEqual(JSON.stringify(el.scrolls), JSON.stringify([{ behavior: 'smooth', block: 'start' }, { behavior: 'auto', block: 'start' }]));
+  assert.strictEqual(box.scrollTop, 1012);
+  assert.ok(clock.pending() > 0, 'the hold ended');
+  assert.strictEqual(box.scrollListeners.length, 0, 'a scroll listener left on the box');
+});
+
+// A smooth scroll eases out: a frame within 3 px of the top comes before
+// the last one (review). That frame ends the hold's own scroll, and the
+// last few px of it are not someone else's scroll: the hold goes on and
+// still puts the section back once late content above moves it.
+test('#1453 the last few px of the hold\'s own smooth scroll do not end the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(900);
+  box.scrollTo(1010); // 2 px short: the scroll easing out
+  box.scrollTo(1012);
+  box.scrollEnd();
+  clock.advance(250);
+  assert.ok(clock.pending() > 0, 'the hold ended after its own smooth scroll');
+  el.docTop = 1312; // the owners line above came in later
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 2, 'the section was not put back: ' + JSON.stringify(el.scrolls));
+});
+
+// Arriving is the section at the top: a smooth scroll that the box's end
+// stops short is still on its way, and the run that sees the box stand
+// still puts the section up once the page has grown (as before).
+test('#1453 a scroll stopped short at the end of the box is not an arrival', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0, scrollHeight: 1739, clientHeight: 600 });
+  const el = fakeSection(box, 1550, { scrollIntoView(opts) { this.scrolls.push(opts); if (opts.behavior === 'auto') box.scrollTo(this.docTop); } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(1139); // clamped at the end of the short page
+  box.scrollHeight = 3000; // the late parts came in below
+  clock.advance(500);
+  assert.strictEqual(el.scrolls.length, 2, 'the section was not put up once the page grew');
+  assert.strictEqual(box.scrollTop, 1550);
+  assert.strictEqual(box.scrollListeners.length, 0, 'a scroll listener left on the box');
 });
 
 test('#1106 aligner does nothing for a missing, hidden or not laid out section', () => {

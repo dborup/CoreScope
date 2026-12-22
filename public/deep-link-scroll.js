@@ -37,7 +37,12 @@
  * already, box is at its end (el is the last section), box is still moving
  * (its own smooth scroll), or el is hidden or not laid out. It returns
  * false, so the hold ends, once box was scrolled by something else while
- * el kept its place in the page (a script, a scrollbar drag). The
+ * el kept its place in the page (a script, a scrollbar drag). Its own
+ * scroll is over at box's next scrollend, or once a scroll event finds el
+ * at the top (a browser without scrollend), not only at the next run that
+ * sees box stand still: a script's scroll right after it was taken for its
+ * own, and the next runs put el back under a tap that was already aimed
+ * (#1453). The
  * aligner's first scroll is smooth, as the arrival scroll always was; the
  * corrections after it are instant, so none is still on its way when the
  * reader takes over (a running smooth scroll outlives the input that ends
@@ -106,13 +111,37 @@
   // How far (px) the section may sit from the top of the box and still be
   // there: sub-pixel layout, and the borders of the cards.
   var TOLERANCE_PX = 3;
+  var SCROLL_LISTEN = { passive: true };
 
   function aligner(find) {
     // last: the box's scrollTop and the section's place in the scrolled
     // content at the previous run; mine: the box may still be moving from
     // this aligner's own scroll (smooth, or an instant one since the last
-    // run).
-    var last = null, mine = false, scrolled = false;
+    // run), with the box and the listener that sees that scroll end.
+    var last = null, mine = null, scrolled = false;
+    function settle() {
+      if (!mine) return;
+      mine.box.removeEventListener('scroll', mine.onScroll, SCROLL_LISTEN);
+      mine.box.removeEventListener('scrollend', mine.onScroll, SCROLL_LISTEN);
+      mine = null;
+    }
+    // follow: box's scroll events until this aligner's own scroll is over:
+    // its scrollend (another script's instant scroll in the middle of a
+    // smooth one ends both, past the top), or a scroll event with the
+    // section at the top. From there on, a move of the box is someone
+    // else's (#1453).
+    function follow(box) {
+      var onScroll = function (e) {
+        var t = find();
+        var off = t && t.box === box && t.el ? t.el.getBoundingClientRect().top - box.getBoundingClientRect().top : NaN;
+        if (e.type !== 'scrollend' && !(Math.abs(off) <= TOLERANCE_PX)) return;
+        last = isNaN(off) ? null : { top: box.scrollTop, at: box.scrollTop + off };
+        settle();
+      };
+      mine = { box: box, onScroll: onScroll };
+      box.addEventListener('scroll', onScroll, SCROLL_LISTEN);
+      box.addEventListener('scrollend', onScroll, SCROLL_LISTEN);
+    }
     return function (beforeRender) {
       var t = find();
       var box = t && t.box, el = t && t.el;
@@ -123,22 +152,24 @@
       if (last && top !== last.top) {
         // The box scrolled while the section kept its place in the page,
         // and not by this aligner: the reader or a page script did it (a
-        // scrollbar drag sends no input event). Let go.
-        if (!mine && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
+        // scrollbar drag sends no input event). Let go. A move within the
+        // tolerance is the end of its own smooth scroll, which eases out
+        // after a scroll event already found the section at the top.
+        if (!mine && Math.abs(top - last.top) > TOLERANCE_PX && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
         // Its own scroll on its way, or scroll anchoring.
         if (!beforeRender) { last = { top: top, at: at }; return true; }
       }
       // The page renders again next (theme-refresh and the like), and
       // restores or clamps scrollTop: that moves the box, not the reader.
       // The next run starts over from the new page.
-      if (beforeRender) { last = null; mine = false; return true; }
-      mine = false;
+      if (beforeRender) { last = null; settle(); return true; }
+      settle();
       last = { top: top, at: at };
       if (Math.abs(off) <= TOLERANCE_PX) return true;
       if (off > 0 && top >= box.scrollHeight - box.clientHeight - 1) return true;
+      follow(box);
       el.scrollIntoView({ behavior: scrolled ? 'auto' : 'smooth', block: 'start' });
       scrolled = true;
-      mine = true;
       return true;
     };
   }
