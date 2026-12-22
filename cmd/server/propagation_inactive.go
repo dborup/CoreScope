@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+// Include key-only entries for active rows with unreadable metadata.
+// The ordinary node cache and non-propagation consumers never see them.
+func (pm *prefixMap) propNodes(nodes []nodeInfo) []nodeInfo {
+	if pm != nil && pm.propRoster != nil {
+		return pm.propRoster
+	}
+	return nodes
+}
+
 // An inactive key always vetoes a prefix collision. Only a recent relay
 // with an advertised position can supply an endpoint (#1226).
 const propInactiveMaxAgeDays = 60
@@ -67,19 +76,29 @@ func (s *PacketStore) refreshPropInactive() {
 
 // Append only eligible endpoints. The active rows stay first, so the
 // resolver's first-key-wins policy also handles keys in both tables.
-func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now time.Time) []nodeInfo {
+func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now time.Time) ([]nodeInfo, time.Time) {
+	var nextChange time.Time
 	if p == nil || len(p.nodes) == 0 {
-		return active
+		return active, nextChange
 	}
 	nodes := make([]nodeInfo, len(active), len(active)+len(p.nodes))
 	copy(nodes, active)
 	for i := range p.nodes {
 		n := &p.nodes[i]
+		var change time.Time
 		if propInactiveEligible(n, now) {
 			nodes = append(nodes, *n)
+			// The upper bound is inclusive.
+			change = n.LastSeen.Add(propInactiveMaxAgeDays*24*time.Hour + time.Nanosecond)
 		} else {
 			extra[n.PublicKey] = struct{}{}
+			if n.HasGPS && n.LastSeen.After(now) && canAppearInPath(n.Role) {
+				change = n.LastSeen
+			}
+		}
+		if !change.IsZero() && (nextChange.IsZero() || change.Before(nextChange)) {
+			nextChange = change
 		}
 	}
-	return nodes
+	return nodes, nextChange
 }

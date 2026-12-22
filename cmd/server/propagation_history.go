@@ -475,7 +475,7 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 // split). It returns the observations it classified (duplicates dropped)
 // and the slices.
 func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
-	nodes, _ := s.getCachedNodesAndPM() // no s.mu; a refresh reads the DB before the lock
+	nodes, pm := s.getCachedNodesAndPM() // no s.mu; a refresh reads the DB before the lock
 	s.refreshPropInactive()
 	ix := s.prop
 	for i := 0; i < len(b.txs); slices++ {
@@ -486,7 +486,7 @@ func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
 				ix.addObserver(id)
 			}
 		}
-		r := s.propResolverFor(nodes)
+		r := s.propResolverFor(pm.propNodes(nodes))
 		if r == nil {
 			ix.mu.Unlock()
 			return nObs, slices // no node snapshot: nothing resolves

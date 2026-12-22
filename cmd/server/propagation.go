@@ -326,14 +326,15 @@ type propResolver struct {
 	obs   map[string]int32      // observer id as stored -> positioned node index, -1 none
 
 	// what the resolver was built from
-	inactive  *propInactiveSnapshot
-	first     *nodeInfo
-	nNodes    int
-	nObs      int
-	hidEpoch  uint64
-	hidKeys   int
-	vis       visibilityGen
-	hasConfig bool
+	inactive   *propInactiveSnapshot
+	nextChange time.Time // first instant a retained endpoint enters or leaves the window
+	first      *nodeInfo
+	nNodes     int
+	nObs       int
+	hidEpoch   uint64
+	hidKeys    int
+	vis        visibilityGen
+	hasConfig  bool
 }
 
 // propHexKey packs a hex string of up to 16 characters (any case) into
@@ -508,10 +509,21 @@ func (ix *propagationIndex) addObserver(id string) {
 func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	ix := s.prop
 	inactive := ix.inactive.Load()
+	// A missing table publishes an empty snapshot. Failed cold reads of
+	// either roster cannot prove prefix uniqueness.
+	if s.db != nil && s.db.conn != nil && (nodes == nil || inactive == nil) {
+		return nil
+	}
+	now := s.propNow()
 	var first *nodeInfo
 	if len(nodes) > 0 {
 		first = &nodes[0]
 	} else if inactive == nil || len(inactive.nodes) == 0 {
+		// A successful refresh removed every endpoint. Do not serve the old roster.
+		if ix.r != nil {
+			ix.r = nil
+			ix.gen++
+		}
 		return nil
 	}
 	var hidEpoch uint64
@@ -525,6 +537,7 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 		vis = currentVisibilityGen(s.config)
 	}
 	if r := ix.r; r != nil && r.first == first && r.nNodes == len(nodes) && r.inactive == inactive && r.nObs == len(ix.observers) &&
+		(r.nextChange.IsZero() || now.Before(r.nextChange)) &&
 		r.hidEpoch == hidEpoch && r.hidKeys == hidKeys && r.vis == vis && r.hasConfig == (s.config != nil) {
 		return r
 	}
@@ -539,8 +552,9 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		hiddenConfigKeys(s.config, extra)
 	}
-	combined := inactive.merge(nodes, extra, s.propNow())
+	combined, nextChange := inactive.merge(nodes, extra, now)
 	r := newPropResolver(combined, ids, extra)
+	r.nextChange = nextChange
 	r.first, r.nNodes, r.inactive = first, len(nodes), inactive
 	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(ix.observers), hidEpoch, hidKeys, vis, s.config != nil
 	ix.r = r
@@ -2252,7 +2266,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 		// still counts their packets.
 		ia, okA := propNodeIndex(r, e.k.a)
 		ib, okB := propNodeIndex(r, e.k.b)
-		if !okA || !okB || !r.visible(ia, w.now, hidden) || !r.visible(ib, w.now, hidden) {
+		if !okA || !okB || !r.visible(ia, w.now, hidden, e.obsSide&1 != 0) || !r.visible(ib, w.now, hidden, e.obsSide&2 != 0) {
 			resp.WithheldEdges++
 			continue
 		}
@@ -2387,8 +2401,13 @@ func propNodeIndex(r *propResolver, k propNodeKey) (int32, bool) {
 }
 
 // A quiet store can outlive an inactive position without another ingest.
-func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate) bool {
+func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate, observer bool) bool {
 	n := &r.nodes[idx]
+	// A returning identity can have lost its position or changed role
+	// since this edge was last observed. Never label it with stale evidence.
+	if !n.HasGPS || !isValidNodePosition(n.Lat, n.Lon) || (!observer && !canAppearInPath(n.Role)) {
+		return false
+	}
 	return (int(idx) < r.nNodes || propInactiveEligible(n, now)) && !hidden.hidesIdentity(r.pks[idx], n.Name)
 }
 

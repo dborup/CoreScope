@@ -173,3 +173,171 @@ func BenchmarkPropagationResolver1226(b *testing.B) {
 		})
 	}
 }
+
+func propSeedInactive1226(t *testing.T, db *DB, code string, last time.Time) {
+	tlInsert(t, db, "inactive_nodes", propKey(code), "relay-"+code, "repeater", 57.0, 10.0, "", last.Format(time.RFC3339Nano), 0)
+}
+
+func TestPropagationInactiveExpiryLive1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	propSeedInactive1226(t, db, "bbcc", now.Add(-60*24*time.Hour))
+	s := propHistStore(db, 48, 30, now)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(0, 100)
+	old := s.GetPropagation(24)
+	if old.LongestLink == nil {
+		t.Fatal("valid cutoff relay missing")
+	}
+	s.propClock = func() time.Time { return now.Add(time.Second) }
+	propHistTx(t, db, 2, 2, RouteFlood, now.Add(time.Second), `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(1, 100)
+	resp := s.GetPropagation(24)
+	var total int
+	for _, b := range resp.Buckets {
+		total += b.UniquePackets
+	}
+	if total != 1 || resp.LongestLink != nil {
+		t.Errorf("packets=%d, wanted 1, withheld=%d visible=%v", total, resp.WithheldEdges, resp.LongestLink != nil)
+	}
+}
+
+func TestPropagationInactiveBadRead1226(t *testing.T) {
+	for _, which := range []string{"inactive", "active", "malformed-active-coordinate", "broken-inactive-row"} {
+		t.Run(which, func(t *testing.T) {
+			db := propInactiveDB(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			s := propHistStore(db, 48, 30, now)
+			path := `["A1B2","C3D4"]`
+			if which == "inactive" || which == "broken-inactive-row" {
+				propSeedInactive1226(t, db, "c3d4ff", now)
+				if which == "inactive" {
+					mustExecDB(t, db, "ALTER TABLE inactive_nodes RENAME COLUMN last_seen TO other_seen")
+				} else {
+					mustExecDB(t, db, "ALTER TABLE inactive_nodes RENAME TO saved")
+					mustExecDB(t, db, `CREATE VIEW inactive_nodes AS SELECT public_key,name,role,lat,lon,json_extract('malformed','$.time') AS last_seen FROM saved`)
+				}
+			} else {
+				propSeedInactive1226(t, db, "c3d4ff", now)
+				tlInsert(t, db, "inactive_nodes", propKey("bbcc"), "Other", "repeater", 55.0, 10.0, "", now.Format(time.RFC3339), 0)
+				path = `["BBCC","C3D4"]`
+				if which == "active" {
+					mustExecDB(t, db, "ALTER TABLE nodes RENAME COLUMN lat TO other_lat")
+				} else {
+					mustExecDB(t, db, "UPDATE nodes SET lat='broken' WHERE public_key LIKE 'c3d4%'")
+				}
+			}
+			propHistTx(t, db, 1, 1, RouteFlood, now, path)
+			s.IngestNewFromDB(0, 100)
+			resp := s.GetPropagation(24)
+			if resp.LongestLink != nil {
+				t.Errorf("collision attributed: %s to %s", resp.LongestLink.From.PublicKey[:6], resp.LongestLink.To.PublicKey[:6])
+			}
+		})
+	}
+}
+
+func TestPropagationInactiveOnly1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	mustExecDB(t, db, "DELETE FROM nodes")
+	propSeedInactive1226(t, db, "bbcc", now)
+	tlInsert(t, db, "inactive_nodes", propKey("aabb"), "Other", "repeater", 55.0, 10.0, "", now.Format(time.RFC3339), 0)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["AABB","BBCC"]`)
+	s := propHistStore(db, 48, 30, now)
+	s.IngestNewFromDB(0, 100)
+	link := s.GetPropagation(24).LongestLink
+	if link == nil || !link.From.Inactive || !link.To.Inactive {
+		t.Fatal("empty active roster should allow two eligible inactive endpoints")
+	}
+}
+
+func TestPropagationInactiveBadDuplicate1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	tlInsert(t, db, "inactive_nodes", propKey("c3d4"), "Old name", "repeater", 57.0, 10.0, "", now.Add(-24*time.Hour).Format(time.RFC3339), 0)
+	mustExecDB(t, db, "UPDATE nodes SET lat='broken', role='companion' WHERE public_key LIKE 'c3d4%'")
+	s := propHistStore(db, 48, 30, now)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","C3D4"]`)
+	s.IngestNewFromDB(0, 100)
+	resp := s.GetPropagation(24)
+	if resp.LongestLink != nil {
+		t.Errorf("inactive row selected instead of the active companion row: %+v", resp.LongestLink.To)
+	}
+}
+
+func TestPropagationInactiveReactivatedWithoutGPS1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	tlInsert(t, db, "inactive_nodes", propKey("bbcc"), "Old name", "repeater", 57.0, 10.0, "", now.Add(-24*time.Hour).Format(time.RFC3339), 0)
+	s := propHistStore(db, 48, 30, now)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(0, 100)
+	if s.GetPropagation(24).LongestLink == nil {
+		t.Fatal("missing cold link")
+	}
+	mustExecDB(t, db, "INSERT INTO nodes (public_key,name,role,lat,lon) VALUES ('"+propKey("bbcc")+"','Current','companion',NULL,NULL)")
+	s.InvalidateNodeCache()
+	propHistTx(t, db, 2, 2, RouteFlood, now, `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(1, 100)
+	resp := s.GetPropagation(24)
+	if resp.LongestLink != nil {
+		t.Errorf("old relay link now assigned to an active companion with no coordinates: %+v (%.1fkm)", resp.LongestLink.To, resp.LongestLink.Km)
+	}
+}
+
+func TestPropagationInactiveFutureTransition1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	later := now.Add(time.Second)
+	propSeedInactive1226(t, db, "bbcc", later)
+	s := propHistStore(db, 48, 30, now)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(0, 100)
+	if s.GetPropagation(24).LongestLink != nil {
+		t.Fatal("future observation used early")
+	}
+	s.propClock = func() time.Time { return later }
+	propHistTx(t, db, 2, 2, RouteFlood, later, `["A1B2","BBCC"]`)
+	s.IngestNewFromDB(1, 100)
+	if s.GetPropagation(24).LongestLink == nil {
+		t.Fatal("still missing at the first valid instant")
+	}
+}
+
+func TestPropagationInactiveRosterEmptied1226(t *testing.T) {
+	db := propInactiveDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	s := propHistStore(db, 48, 30, now)
+	propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","C3D4"]`)
+	s.IngestNewFromDB(0, 100)
+	if s.GetPropagation(24).LongestLink == nil {
+		t.Fatal("missing initial link")
+	}
+	mustExecDB(t, db, "DELETE FROM nodes")
+	s.InvalidateNodeCache()
+	propHistTx(t, db, 2, 2, RouteFlood, now, `["A1B2","C3D4"]`)
+	s.IngestNewFromDB(1, 100)
+	if s.GetPropagation(24).LongestLink != nil {
+		t.Fatal("stale resolver after both rosters became empty")
+	}
+}
+
+func TestPropagationInactiveRoleChange1226(t *testing.T) {
+	nodes := propBaseNodes()
+	s, r := propTestStore(nodes, nil)
+	s.prop.addTx(r, propTx(1, RouteFlood, propTestNow, propObs("x", `["A1B2","C3D4"]`)))
+	updated := propBaseNodes()
+	updated[1].Role = "companion"
+	s.propResolverLocked(updated)
+	if s.GetPropagation(24).LongestLink != nil {
+		t.Fatal("relay link now names a companion")
+	}
+	// The same companion remains a valid endpoint for its own observations.
+	id := updated[1].PublicKey
+	obs, ro := propTestStore(updated, []string{id})
+	obs.prop.addTx(ro, propTx(1, RouteFlood, propTestNow, propObs(id, `["A1B2"]`)))
+	if obs.GetPropagation(24).LongestLink == nil {
+		t.Fatal("valid companion observer was withheld")
+	}
+}
