@@ -165,12 +165,14 @@ and they are not part of an export. See
 The **Export** tab saves and restores your changes.
 
 - **Download JSON** saves your changes as `corescope-theme.json`.
-- **Import File** loads such a file. It replaces your current changes and applies the file at once. A file that is not valid shows the problem on the button for a few seconds.
+- **Import File** loads such a file. It replaces your current changes and applies the file at once. A file that is not valid shows the problem on the button for a few seconds. Saved packet filters in the file replace the ones saved in this browser, as favorites do. A file without them, or with none that are valid, leaves your saved filters as they are.
 - **Copy** copies the same JSON to the clipboard.
 - **Raw JSON** (folded) shows it.
-- **Reset All Customizations** appears when the file holds something (favorites and My Mesh nodes count too), or you have picked a base map. After a confirmation it removes all your changes, including your colour-blind pick, **Show encrypted channels**, **Path Display**, your base map choice and the map layer choices you made on the Map page. Your favorites and My Mesh nodes stay.
+- **Reset All Customizations** appears when the file holds something (favorites, My Mesh nodes and saved filters count too), or you have picked a base map. After a confirmation it removes all your changes, including your colour-blind pick, **Show encrypted channels**, **Path Display**, your base map choice and the map layer choices you made on the Map page. Your favorites and My Mesh nodes stay.
 
-The file holds the settings you changed, not the full theme, plus your favorites and the My Mesh nodes kept in this browser. Importing a file brings those back too. Your colour-blind pick, **Show encrypted channels** and **Path Display** are not in it.
+The file holds the settings you changed, not the full theme, plus your favorites, the My Mesh nodes kept in this browser and the packet filters you saved on the Packets page (`savedFilters`). Importing a file brings those back too. Your colour-blind pick, **Show encrypted channels** and **Path Display** are not in it.
+
+Saved filters are written into the file exactly as you typed them. A filter such as `channel == "#our-group"` or `payload.text contains "…"` names a channel or message text, so check your filters before you share the file. Only your own filters are exported, never the built-in starters. On import, a filter needs a name of 1–64 characters and a filter of 1–500 bytes; other entries are skipped, and at most 200 filters are kept. **Reset All Customizations** keeps your saved filters.
 
 ### Site admin
 

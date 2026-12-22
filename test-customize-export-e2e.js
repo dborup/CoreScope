@@ -5,6 +5,9 @@
  *  - Write an override → switch to export tab → raw JSON textarea reflects it
  *  - Copy button populates the clipboard via document.execCommand or navigator.clipboard
  *  - Reset All clears cs-theme-overrides and CSS variables revert
+ *  - #342 M1: at 1280x800 and 375x560 (touch), saved packet filters go out
+ *    with Download JSON, and Import File brings them back after the store
+ *    is cleared; the panel says the file holds them; names show as text
  *
  * Usage: BASE_URL=http://localhost:13581 node test-customize-export-e2e.js
  */
@@ -95,6 +98,94 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(raw === null || raw === '{}' || (raw && Object.keys(JSON.parse(raw)).length === 0),
       'overrides should remain cleared after reload, got: ' + raw);
   });
+
+  await ctx.close();
+
+  // ── #342 M1: saved packet filters travel in the Export/Import file ──
+  const SF_KEY = 'corescope_saved_filters_v1';
+  const FILTER = { name: 'E2E <b>bold</b> #342', expr: 'snr > 7 && type == ADVERT' };
+  for (const touch of [false, true]) {
+    const viewport = touch ? { width: 375, height: 560 } : { width: 1280, height: 800 };
+    const tag = viewport.width + 'x' + viewport.height;
+    const fctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, acceptDownloads: true, serviceWorkers: 'block' });
+    await fctx.addInitScript(() => {
+      localStorage.setItem('meshcore-user-level', 'experienced');
+      for (const k of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) {
+        localStorage.setItem('meshcore-gesture-hints-' + k, 'seen');
+      }
+    });
+    const fp = await fctx.newPage();
+    fp.setDefaultTimeout(8000);
+    const errors = [];
+    fp.on('pageerror', (e) => errors.push(e.message));
+    fp.on('dialog', async (d) => { await d.accept(); });
+    const press = (sel) => touch ? fp.locator(sel).first().tap() : fp.locator(sel).first().click();
+    const openExport = async () => {
+      if (touch) {
+        await press('[data-bottom-nav-tab="more"]');
+        await press('[data-mpa-mirror="customizeToggle"]');
+      } else await press('#customizeToggle');
+      await fp.waitForSelector('.cust-overlay:not(.hidden)');
+      await press('.cust-tab[data-tab="export"]');
+      await fp.waitForSelector('#cv2Download');
+    };
+    let filePath = null;
+
+    await step(tag + ': Download JSON holds the saved filter and no built-in starter', async () => {
+      await fp.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+      await fp.evaluate(([k, f]) => localStorage.setItem(k, JSON.stringify([{ name: f.name, expr: f.expr, ts: 1 }])), [SF_KEY, FILTER]);
+      await fp.reload({ waitUntil: 'load' });
+      await fp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
+      await openExport();
+      const [dl] = await Promise.all([fp.waitForEvent('download'), press('#cv2Download')]);
+      filePath = await dl.path();
+      const data = JSON.parse(require('fs').readFileSync(filePath, 'utf8'));
+      assert(Array.isArray(data.savedFilters), 'savedFilters missing: ' + JSON.stringify(data));
+      assert(JSON.stringify(data.savedFilters) === JSON.stringify([FILTER]), 'got ' + JSON.stringify(data.savedFilters));
+    });
+
+    await step(tag + ': the panel says saved filters are in the file; it fits the screen', async () => {
+      const text = await fp.locator('.cust-panel[data-panel="export"]').first().textContent();
+      assert(/saved packet filters/.test(text), 'panel text does not mention saved filters');
+      const boxes = await fp.locator('.cust-export-btns button').evaluateAll(list =>
+        list.map(el => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.height]; }));
+      assert(boxes.length === 3, 'three export buttons, got ' + boxes.length);
+      assert(boxes.every(([l, r]) => l >= 0 && r <= viewport.width), 'a button leaves the screen: ' + JSON.stringify(boxes));
+      if (touch) assert(boxes.every(([, , h]) => h >= 44), 'a button is under 44 px: ' + JSON.stringify(boxes));
+      const wide = await fp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert(wide <= 0, 'page scrolls sideways by ' + wide + ' px');
+    });
+
+    await step(tag + ': Import File brings the filter back after the store is cleared', async () => {
+      await fp.evaluate((k) => localStorage.removeItem(k), SF_KEY);
+      const [chooser] = await Promise.all([fp.waitForEvent('filechooser'), press('#cv2ImportFile')]);
+      await chooser.setFiles(filePath);
+      // The panel re-renders after an import, so wait on the store itself.
+      await fp.waitForFunction((k) => localStorage.getItem(k) != null, SF_KEY);
+      const stored = await fp.evaluate((k) => JSON.parse(localStorage.getItem(k) || '[]'), SF_KEY);
+      assert(stored.length === 1 && stored[0].name === FILTER.name && stored[0].expr === FILTER.expr,
+        'restored: ' + JSON.stringify(stored));
+      const theme = await fp.evaluate(() => JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}'));
+      assert(!('savedFilters' in theme), 'savedFilters must not land in cs-theme-overrides');
+    });
+
+    // At 600 px and below the Packets page hides the filter expression and
+    // its Saved menu (style.css), so the menu is checked on the desktop only.
+    if (!touch) await step(tag + ': the imported filter shows in the Saved menu as text', async () => {
+      await fp.goto(BASE + '/#/packets', { waitUntil: 'load' });
+      await fp.reload({ waitUntil: 'load' });
+      await fp.waitForSelector('#filterSavedTrigger');
+      await press('#filterSavedTrigger');
+      await fp.waitForSelector('#filterSavedMenu:not(.hidden) .fux-saved-name');
+      const names = await fp.locator('#filterSavedMenu .fux-saved-name').allTextContents();
+      assert(names.includes(FILTER.name), 'menu names: ' + JSON.stringify(names));
+      assert(await fp.locator('#filterSavedMenu .fux-saved-name b').count() === 0, 'a name was parsed as HTML');
+    });
+    await step(tag + ': no page errors', async () => {
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    });
+    await fctx.close();
+  }
 
   await browser.close();
   console.log('\n' + passed + '/' + (passed + failed) + ' tests passed');

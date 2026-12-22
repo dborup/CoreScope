@@ -604,6 +604,122 @@ test('validateShape rejects non-array myNodes', () => {
   assert.ok(!result.valid, 'non-array myNodes should be invalid');
 });
 
+// ── #342 M1: saved packet filters in the Export/Import file ──
+console.log('\n#342 M1 saved filters in export/import:');
+const SF_KEY = 'corescope_saved_filters_v1';
+function loadCustomizerWithFilters() {
+  const loaded = loadCustomizer();
+  // index.html loads filter-ux.js after the customizer; it only has to be
+  // there by the time an export or import runs.
+  vm.runInContext(fs.readFileSync('public/filter-ux.js', 'utf8'), loaded.ctx, { filename: 'filter-ux.js' });
+  loaded.api.init({});
+  return loaded;
+}
+
+test('readOverrides adds the user saved filters, never the built-in starters', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 10', ts: 5 }]));
+  const data = JSON.parse(JSON.stringify(api.readOverrides()));
+  assert.deepStrictEqual(data.savedFilters, [{ name: 'mine', expr: 'snr > 10' }]);
+});
+
+test('an export without saved filters is byte for byte as before', () => {
+  const seed = (ls) => {
+    ls.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#ff00aa' }, distanceUnit: 'mi' }));
+    ls.setItem('meshcore-favorites', JSON.stringify(['abc123']));
+  };
+  const before = loadCustomizer(); before.api.init({}); seed(before.ls);
+  const after = loadCustomizerWithFilters(); seed(after.ls);
+  const a = JSON.stringify(before.api.readOverrides(), null, 2);
+  const b = JSON.stringify(after.api.readOverrides(), null, 2);
+  assert.strictEqual(b, a);
+  assert.ok(!('savedFilters' in after.api.readOverrides()), 'no empty savedFilters section');
+});
+
+test('writeOverrides stores imported filters through SavedFilters, not in cs-theme-overrides', () => {
+  const { api, ls, ctx } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'old', expr: 'hops > 1', ts: 1 }]));
+  api.writeOverrides({ theme: { accent: '#112233' }, savedFilters: [{ name: 'a', expr: 'snr > 1' }, { name: 'b', expr: 'type == ADVERT' }] });
+  const names = ctx.window.FilterUX.SavedFilters.list().filter(f => !f.builtin).map(f => f.name);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(names)), ['a', 'b'], 'replaced like favorites');
+  const stored = JSON.parse(ls.getItem('cs-theme-overrides'));
+  assert.ok(!('savedFilters' in stored), 'savedFilters never lands in cs-theme-overrides');
+  assert.strictEqual(stored.theme.accent, '#112233');
+});
+
+test('an import round trip restores the filters', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'one', expr: 'snr > 1', ts: 1 }, { name: 'two', expr: 'hops > 2', ts: 2 }]));
+  const file = JSON.parse(JSON.stringify(api.readOverrides(), null, 2));
+  ls.removeItem(SF_KEY);
+  assert.ok(api.validateShape(file).valid);
+  api.writeOverrides(file);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(api.readOverrides().savedFilters)), [{ name: 'one', expr: 'snr > 1' }, { name: 'two', expr: 'hops > 2' }]);
+});
+
+test('import drops oversized or malformed filter entries', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  api.writeOverrides({ savedFilters: [
+    { name: 'ok', expr: 'snr > 1' },
+    { name: 'x'.repeat(65), expr: 'snr > 1' },
+    { name: 'big', expr: 'e'.repeat(501) },
+    { name: 'num', expr: 42 },
+    'junk', null,
+  ] });
+  const stored = JSON.parse(ls.getItem(SF_KEY));
+  assert.deepStrictEqual(stored.map(f => f.name), ['ok']);
+});
+
+test('an old file without the section leaves the saved filters untouched', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'keep', expr: 'snr > 1', ts: 1 }]));
+  const before = ls.getItem(SF_KEY);
+  const file = { theme: { accent: '#445566' }, favorites: ['abc'] };
+  assert.ok(api.validateShape(file).valid);
+  api.writeOverrides(file);
+  assert.strictEqual(ls.getItem(SF_KEY), before);
+});
+
+test('a section whose entries are all invalid leaves the saved filters untouched', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'keep', expr: 'snr > 1', ts: 1 }]));
+  const before = ls.getItem(SF_KEY);
+  api.writeOverrides({ savedFilters: [{ name: '', expr: '' }] });
+  api.writeOverrides({ savedFilters: [] });
+  assert.strictEqual(ls.getItem(SF_KEY), before);
+});
+
+test('a theme edit (read → write round trip) leaves the filter store byte for byte', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 's', expr: 'snr > 1', ts: 1 }, { name: 'long', expr: 'x'.repeat(800), ts: 2 }]));
+  const before = ls.getItem(SF_KEY);
+  const delta = api.readOverrides();
+  delta.theme = { accent: '#abcdef' };
+  api.writeOverrides(delta);
+  assert.strictEqual(ls.getItem(SF_KEY), before);
+});
+
+test('validateShape accepts a savedFilters array and rejects anything else', () => {
+  const { api } = loadCustomizerWithFilters();
+  assert.ok(api.validateShape({ savedFilters: [{ name: 'a', expr: 'snr > 1' }] }).valid);
+  assert.ok(!api.validateShape({ savedFilters: 'nope' }).valid);
+  assert.ok(!api.validateShape({ savedFilters: { name: 'a' } }).valid);
+});
+
+test('Reset All keeps the saved filters, like favorites', () => {
+  const { api, ls } = loadCustomizerWithFilters();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'keep', expr: 'snr > 1', ts: 1 }]));
+  const before = ls.getItem(SF_KEY);
+  api.resetAll();
+  assert.strictEqual(ls.getItem(SF_KEY), before);
+});
+
+test('savedFilters is a known section', () => {
+  const src = fs.readFileSync('public/customize-v2.js', 'utf8');
+  const m = src.match(/var VALID_SECTIONS = \[([^\]]*)\]/);
+  assert.ok(m && /'savedFilters'/.test(m[1]), 'savedFilters in VALID_SECTIONS');
+});
+
 // ── #968 M2: the Live kiosk section ──
 console.log('\n#968 M2 kiosk section:');
 function loadCustomizerWithKiosk() {

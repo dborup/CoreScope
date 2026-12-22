@@ -186,5 +186,107 @@ test('appendClauseToExpr() appends with && when expr present', () => {
   assert(UX.appendClauseToExpr('type == ADVERT', 'snr > 5') === 'type == ADVERT && snr > 5');
 });
 
+
+// ── #342 M1: saved filters in the customizer Export/Import file ──────────
+console.log('\n=== #342 M1 saved-filter export/import helpers ===');
+const SF_KEY = 'corescope_saved_filters_v1';
+function freshUX() {
+  const c = makeCtx();
+  loadInCtx(['public/payload-labels.js', 'public/packet-filter.js', 'public/filter-ux.js'], c);
+  return { SF: c.window.FilterUX.SavedFilters, ls: c.localStorage };
+}
+const plain = v => JSON.parse(JSON.stringify(v));
+
+test('exportUser() holds the user filters and never a built-in starter', () => {
+  const { SF } = freshUX();
+  SF.save('mine', 'snr > 10');
+  const out = plain(SF.exportUser());
+  assert(out.length === 1, 'one user filter, got ' + JSON.stringify(out));
+  assert(out[0].name === 'mine' && out[0].expr === 'snr > 10', 'name/expr kept');
+  for (const d of SF.defaults()) assert(!out.some(f => f.name === d.name), 'built-in leaked: ' + d.name);
+  assert(!('builtin' in out[0]) && !('ts' in out[0]), 'only name and expr are exported');
+});
+
+test('exportUser() is empty when the user saved nothing', () => {
+  const { SF } = freshUX();
+  assert(SF.exportUser().length === 0, 'no user filters → empty');
+});
+
+test('exportUser() drops a stored entry flagged builtin', () => {
+  const { SF, ls } = freshUX();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'x', expr: 'hops > 1', builtin: true }, { name: 'y', expr: 'hops > 2' }]));
+  assert(JSON.stringify(plain(SF.exportUser())) === JSON.stringify([{ name: 'y', expr: 'hops > 2' }]));
+});
+
+test('sanitize() keeps only string name 1-64 chars and string expr 1-500 bytes', () => {
+  const { SF } = freshUX();
+  const ok64 = 'n'.repeat(64), ok500 = 'e'.repeat(500);
+  const out = plain(SF.sanitize([
+    { name: 'good', expr: 'snr > 5' },
+    { name: ok64, expr: ok500 },
+    { name: 'n'.repeat(65), expr: 'snr > 5' },        // name too long
+    { name: '', expr: 'snr > 5' },                    // empty name
+    { name: 'a', expr: '' },                          // empty expr
+    { name: 'b', expr: 'e'.repeat(501) },             // expr too long
+    { name: 'c', expr: 'æ'.repeat(251) },             // 502 UTF-8 bytes
+    { name: 'd', expr: 'æ'.repeat(250) },             // 500 UTF-8 bytes: kept
+    { name: 5, expr: 'snr > 5' },                     // not a string
+    { name: 'e', expr: { x: 1 } },
+    null, 'str', 7, ['a', 'b'],
+    { name: '<img src=x onerror=alert(1)>', expr: 'snr > 1', extra: 'dropped' },
+  ]));
+  assert(JSON.stringify(out.map(f => f.name)) === JSON.stringify(['good', ok64, 'd', '<img src=x onerror=alert(1)>']),
+    'kept: ' + JSON.stringify(out.map(f => f.name)));
+  assert(!('extra' in out[3]), 'unknown fields are dropped');
+});
+
+test('sanitize() counts a 64-character name by characters, not UTF-16 units', () => {
+  const { SF } = freshUX();
+  const out = SF.sanitize([{ name: '📡'.repeat(64), expr: 'snr > 1' }, { name: '📡'.repeat(65), expr: 'snr > 1' }]);
+  assert(out.length === 1, 'a 64-emoji name fits, 65 does not');
+});
+
+test('sanitize() caps the list at 200 and keeps the first of a repeated name', () => {
+  const { SF } = freshUX();
+  const many = [];
+  for (let i = 0; i < 250; i++) many.push({ name: 'f' + i, expr: 'hops > ' + i });
+  assert(SF.sanitize(many).length === 200, 'capped at 200');
+  const dup = plain(SF.sanitize([{ name: 'a', expr: 'snr > 1' }, { name: 'a', expr: 'snr > 2' }]));
+  assert(dup.length === 1 && dup[0].expr === 'snr > 1', 'first of a repeated name wins');
+  assert(SF.sanitize('nope').length === 0 && SF.sanitize(null).length === 0, 'a non-array gives []');
+});
+
+test('importUser() replaces the user filters and the round trip restores them', () => {
+  const { SF, ls } = freshUX();
+  SF.save('one', 'snr > 1');
+  SF.save('two', 'type == ADVERT');
+  const file = JSON.parse(JSON.stringify(SF.exportUser()));
+  ls.removeItem(SF_KEY);
+  SF.save('other', 'hops > 3');
+  assert(SF.importUser(file) === 2, 'imported count');
+  const names = SF.list().filter(f => !f.builtin).map(f => f.name);
+  assert(JSON.stringify(names) === JSON.stringify(['one', 'two']), 'replaced like favorites: ' + JSON.stringify(names));
+  const stored = JSON.parse(ls.getItem(SF_KEY));
+  assert(stored.every(f => typeof f.ts === 'number'), 'stored entries get a timestamp like save()');
+});
+
+test('importUser() with nothing valid leaves the existing filters untouched', () => {
+  const { SF, ls } = freshUX();
+  SF.save('keep', 'snr > 1');
+  const before = ls.getItem(SF_KEY);
+  assert(SF.importUser([]) === 0, 'empty list imports nothing');
+  assert(SF.importUser([{ name: 'x'.repeat(99), expr: 'snr > 1' }]) === 0, 'all-invalid imports nothing');
+  assert(SF.importUser('junk') === 0, 'non-array imports nothing');
+  assert(ls.getItem(SF_KEY) === before, 'store unchanged');
+});
+
+test('importUser() of the unchanged list does not rewrite the store (keeps a long local filter)', () => {
+  const { SF, ls } = freshUX();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'short', expr: 'snr > 1', ts: 1 }, { name: 'long', expr: 'x'.repeat(800), ts: 2 }]));
+  const before = ls.getItem(SF_KEY);
+  SF.importUser(JSON.parse(JSON.stringify(SF.exportUser())));
+  assert(ls.getItem(SF_KEY) === before, 'a no-op round trip leaves the store byte for byte');
+});
+
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
 process.exit(fail > 0 ? 1 : 0);

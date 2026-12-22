@@ -36,7 +36,7 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'savedFilters', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
   var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
@@ -1339,6 +1339,13 @@
         var myNodes = window.MyNodes.exportLocal();
         if (myNodes.length) parsed.myNodes = myNodes;
       } catch (e) { /* ignore */ }
+      // #342 M1: the user's own saved packet filters (never the built-in
+      // starters). filter-ux.js loads after this file, so an early read at
+      // page load simply has none.
+      try {
+        var filters = window.FilterUX.SavedFilters.exportUser();
+        if (filters.length) parsed.savedFilters = filters;
+      } catch (e) { /* ignore */ }
       return parsed;
     } catch (e) {
       return {};
@@ -1604,10 +1611,15 @@
     if (Array.isArray(delta.myNodes)) {
       try { window.MyNodes.importLocal(delta.myNodes); } catch (e) { /* ignore */ }
     }
-    // Build theme-only delta (without favorites/myNodes)
+    // #342 M1: saved filters replace the user's own, like favorites. Only
+    // valid entries get in, and a section with none changes nothing.
+    if (Array.isArray(delta.savedFilters)) {
+      try { window.FilterUX.SavedFilters.importUser(delta.savedFilters); } catch (e) { /* ignore */ }
+    }
+    // Build theme-only delta (without favorites/myNodes/savedFilters)
     var themeDelta = {};
     for (var k in delta) {
-      if (_own(delta, k) && k !== 'favorites' && k !== 'myNodes') {
+      if (_own(delta, k) && k !== 'favorites' && k !== 'myNodes' && k !== 'savedFilters') {
         themeDelta[k] = delta[k];
       }
     }
@@ -2357,6 +2369,13 @@
           errors.push('"myNodes" must be an array of node objects');
         }
       }
+      // #342 M1: entries are checked one by one on import (filter-ux.js
+      // SavedFilters.sanitize); only the section's type is an error here.
+      if (key === 'savedFilters') {
+        if (!Array.isArray(obj[key])) {
+          errors.push('"savedFilters" must be an array of saved filters');
+        }
+      }
     }
     return { valid: errors.length === 0, errors: errors };
   }
@@ -2523,6 +2542,7 @@
       '.cust-add-btn:hover{background:var(--hover-bg)}',
       '.cust-export-btns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}',
       '.cust-export-btns button{padding:6px 14px;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:500}',
+      '@media(max-width:600px){.cust-export-btns button,.cust-reset-all{min-height:44px}}',
       '.cust-copy-btn{background:var(--accent);color:#fff}',
       '.cust-copy-btn:hover{opacity:.9}',
       '.cust-dl-btn{background:var(--surface-2);color:var(--text);border:1px solid var(--border)!important}',
@@ -4736,7 +4756,7 @@
 
     return '<div class="cust-panel' + (_activeTab === 'export' ? ' active' : '') + '" data-panel="export">' +
       '<p class="cust-section-title">Export / Import</p>' +
-      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Your customizations are stored in your browser. Export to share or back up.</p>' +
+      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Your customizations are stored in your browser. Export to share or back up. The file also holds your favorites, the My Mesh nodes kept in this browser and your saved packet filters, written as you typed them, so check what a filter names before you share the file.</p>' +
       '<div class="cust-export-btns">' +
         '<button class="cust-dl-btn" id="cv2Download"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-floppy-disk"/></svg> Download JSON</button>' +
         '<button class="cust-dl-btn" id="cv2ImportFile"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File</button>' +

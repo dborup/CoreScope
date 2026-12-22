@@ -38,8 +38,82 @@
     try { window.localStorage.setItem(LS_KEY, JSON.stringify(arr)); } catch (e) {}
   }
 
+  // #342 M1: limits for saved filters that cross the customizer Export/Import
+  // file. An imported file is untrusted, so only these shapes get in.
+  var MAX_NAME_CHARS = 64;
+  var MAX_EXPR_BYTES = 500;
+  var MAX_FILTERS = 200;
+
+  function _utf8Bytes(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) { n += 4; i++; }
+      else n += 3;
+    }
+    return n;
+  }
+  function _charCount(s) {
+    // Code points, so an emoji counts once.
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) i++;
+      n++;
+    }
+    return n;
+  }
+
+  // Keep only user filters with a string name (1-64 characters) and a string
+  // expression (1-500 UTF-8 bytes), never a built-in starter, the first of a
+  // repeated name, and at most 200. Returns fresh { name, expr } objects.
+  function _sanitize(arr) {
+    if (!Array.isArray(arr)) return [];
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < arr.length && out.length < MAX_FILTERS; i++) {
+      var f = arr[i];
+      if (!f || typeof f !== 'object' || Array.isArray(f) || f.builtin === true) continue;
+      var name = f.name, expr = f.expr;
+      if (typeof name !== 'string' || typeof expr !== 'string') continue;
+      var nc = _charCount(name);
+      if (nc < 1 || nc > MAX_NAME_CHARS) continue;
+      var eb = _utf8Bytes(expr);
+      if (eb < 1 || eb > MAX_EXPR_BYTES) continue;
+      if (Object.prototype.hasOwnProperty.call(seen, name)) continue;
+      seen[name] = true;
+      out.push({ name: name, expr: expr });
+    }
+    return out;
+  }
+  function _sameList(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].name !== b[i].name || a[i].expr !== b[i].expr) return false;
+    }
+    return true;
+  }
+
   var SavedFilters = {
     defaults: function() { return DEFAULT_FILTERS.slice(); },
+    sanitize: _sanitize,
+    // The user's own filters for an export: name and expr only.
+    exportUser: function() { return _sanitize(_getStore()); },
+    // Replace the user's filters with an imported list, as an import does
+    // for favorites. A list with nothing valid changes nothing, and the
+    // unchanged list (a customizer read → write round trip) is not
+    // rewritten, so a stored filter over the limits survives theme edits.
+    // Returns the number of filters in the imported list.
+    importUser: function(arr) {
+      var clean = _sanitize(arr);
+      if (!clean.length) return 0;
+      if (_sameList(clean, _sanitize(_getStore()))) return clean.length;
+      var now = Date.now();
+      _setStore(clean.map(function(f) { return { name: f.name, expr: f.expr, ts: now }; }));
+      return clean.length;
+    },
     list: function() {
       // Defaults first, then user filters (deduped by name — user wins on collision)
       var user = _getStore();
