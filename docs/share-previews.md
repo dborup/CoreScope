@@ -344,6 +344,12 @@ goes to Analytics → Growth (`#/analytics?tab=growth`).
   daily snapshot has no such line, never a zero.
 - **New nodes per month as bars**, up to a year back, the month itself in
   the accent colour. A shorter history has fewer bars; nothing is padded.
+- **A milestone**, when the site has configured one for the month: the day
+  and label of the first event of that month that has already happened, under
+  the "New nodes per month" heading, for example "8 Nov · DR article". A label
+  keeps all of its up to 40 characters; only a caption wider than the card is
+  cut, with "…". Operators set milestones in `growth.events`; see
+  [Growth milestones](growth-events.md).
 - **The footer:** "More observers also mean more nodes heard: a rise can be
   new coverage", and the site name.
 
