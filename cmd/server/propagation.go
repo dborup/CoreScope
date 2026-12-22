@@ -1244,22 +1244,23 @@ func (ix *propagationIndex) addObsBatch(r *propResolver, added []propObsRef) {
 
 // PropagationResponse is GET /api/analytics/propagation (#1111 M1).
 type PropagationResponse struct {
-	Hours           int                  `json:"hours"`
-	From            string               `json:"from"`
-	To              string               `json:"to"`
-	IndexFrom       *string              `json:"indexFrom"`
-	GeneratedAt     string               `json:"generatedAt"`
-	Rules           PropagationRules     `json:"rules"`
-	Buckets         []PropagationHour    `json:"buckets"`
-	Openings        []PropagationOpening `json:"openings"`
-	TopEdges        []PropagationEdge    `json:"topEdges"`
-	PersistentEdges []PropagationEdge    `json:"persistentEdges"`
-	SuspectEdges    []PropagationEdge    `json:"suspectEdges"`
-	WithheldEdges   int                  `json:"withheldEdges"`
-	TrackedEdges    int                  `json:"trackedEdges"`
-	EvictedEdges    uint64               `json:"evictedEdges"`
-	Judgement       PropagationJudgement `json:"judgement"`
-	History         PropagationHistory   `json:"history"`
+	Hours           int                     `json:"hours"`
+	From            string                  `json:"from"`
+	To              string                  `json:"to"`
+	IndexFrom       *string                 `json:"indexFrom"`
+	GeneratedAt     string                  `json:"generatedAt"`
+	Rules           PropagationRules        `json:"rules"`
+	Buckets         []PropagationHour       `json:"buckets"`
+	Openings        []PropagationOpening    `json:"openings"`
+	TopEdges        []PropagationEdge       `json:"topEdges"`
+	PersistentEdges []PropagationEdge       `json:"persistentEdges"`
+	SuspectEdges    []PropagationEdge       `json:"suspectEdges"`
+	LongestLink     *PropagationLongestLink `json:"longestLink"`
+	WithheldEdges   int                     `json:"withheldEdges"`
+	TrackedEdges    int                     `json:"trackedEdges"`
+	EvictedEdges    uint64                  `json:"evictedEdges"`
+	Judgement       PropagationJudgement    `json:"judgement"`
+	History         PropagationHistory      `json:"history"`
 }
 
 // PropagationHistory is the history walk's progress (#1258): while it runs
@@ -1333,6 +1334,14 @@ type PropagationEndpoint struct {
 	Lat       float64 `json:"lat"`
 	Lon       float64 `json:"lon"`
 	Observer  bool    `json:"observer"`
+}
+
+// PropagationLongestLink identifies the farthest visible edge in the
+// requested hour range and node selection, regardless of list order or cap.
+type PropagationLongestLink struct {
+	From PropagationEndpoint `json:"from"`
+	To   PropagationEndpoint `json:"to"`
+	Km   float64             `json:"km"`
 }
 
 // PropagationEdge is one long edge (undirected; from has the smaller key).
@@ -2275,10 +2284,28 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			return !from && !to
 		})
 	}
+	// The whole selected window, not the top 50 of any list. Use the same
+	// distance, packets, key tie-breaks as the longest-first list order.
+	// Only the winning edge's endpoints need formatting.
+	var longest *propEdgeView
+	for i := range views {
+		v := &views[i]
+		if longest == nil || propDistanceOrder(v.e, longest.e) {
+			longest = v
+		}
+	}
+	if longest != nil {
+		e := longest.e
+		resp.LongestLink = &PropagationLongestLink{
+			From: propEndpointAt(r, longest.ia, e.obsSide&1 != 0),
+			To:   propEndpointAt(r, longest.ib, e.obsSide&2 != 0),
+			Km:   longest.km,
+		}
+	}
 	sort.Slice(views, func(i, j int) bool {
 		a, b := views[i].e, views[j].e
-		if links.longestFirst && a.km != b.km {
-			return a.km > b.km
+		if links.longestFirst {
+			return propDistanceOrder(a, b)
 		}
 		if a.packets != b.packets {
 			return a.packets > b.packets
@@ -2318,6 +2345,16 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			resp.SuspectEdges = append(resp.SuspectEdges, out)
 		}
 	}
+}
+
+func propDistanceOrder(a, b *propSnapEdge) bool {
+	if a.km != b.km {
+		return a.km > b.km
+	}
+	if a.packets != b.packets {
+		return a.packets > b.packets
+	}
+	return a.k.less(&b.k)
 }
 
 func propFillHours(b []PropagationHour, fromHour int32) {

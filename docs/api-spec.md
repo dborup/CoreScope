@@ -51,6 +51,7 @@
 - [GET /api/analytics/topology](#get-apianalyticstopology)
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
+- [GET /api/analytics/propagation](#get-apianalyticspropagation)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
@@ -3074,6 +3075,34 @@ are observed interval estimates, not confirmed firmware settings.
 | `409`  | `snapshot=` is not the published snapshot: `{ "error": string, "generated_at": string }` |
 | `500`  | Identity metadata could not be read (fail closed) |
 | `503`  | No snapshot published yet (warming up) |
+
+---
+
+## GET /api/analytics/propagation
+
+Long adjacent hops heard by the propagation index and its network-wide UTC
+hour buckets and opening periods. The complete response is documented in
+OpenAPI (`PropagationResponse`). `hours` selects a window ending now (default
+168, clamped to `rules.maxHours`), or `from` and `to` select an inclusive range
+of whole UTC hours. The three edge lists (`topEdges`, `persistentEdges`,
+`suspectEdges`) each contain at most 50 rows. `sort=packets` (default) ranks by
+packet count then distance; `sort=km` ranks by distance then packet count.
+Ties fall back to the ordered endpoint keys. `nodes` optionally supplies the
+first 20 distinct valid full public keys (comma-separated, case-insensitive);
+an edge qualifies if either endpoint is selected. With no valid keys, all
+visible edges qualify. Relay endpoints can be repeaters or room servers
+(`role: "room"` or the legacy `role: "room_server"` on `/api/nodes`).
+
+The additive `longestLink` field is the longest visible qualifying link in
+the entire requested window or range, **before** the three list caps and
+regardless of sort, including suspect and persistent links. It is an object
+with `from` and `to` (`PropagationEndpoint` objects) and `km` (distance rounded
+to 0.1 km), or `null` when no visible link qualifies. Ties use unrounded stored
+distance, packet count, then endpoint keys (as for `sort=km`). Hidden or
+blacklisted endpoints never appear in this field. The `nodes` filter affects
+`longestLink` and the lists, not the network-wide buckets or openings. It does
+not affect judgement; `history.loading` still marks a provisional response.
+Everything is served from the existing in-memory propagation snapshot.
 
 ---
 
