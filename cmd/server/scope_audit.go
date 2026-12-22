@@ -40,9 +40,9 @@ const scopeAuditTTL = 30 * time.Second
 // (AGENTS.md rule 8); the client reads it from minEvidenceTransmissions.
 const scopeAuditMinTransmissions = 2
 
-// scopeAuditQueryTimeout bounds the synchronous builds (buildScopeAudit and
-// the transport view). The declarations endpoint builds in the background
-// with scopeAuditBuildTimeout instead (#1455).
+// scopeAuditQueryTimeout bounds the synchronous helpers buildScopeAudit and
+// buildScopeTransportScan. The endpoints build in the background with
+// scopeAuditBuildTimeout instead (#1455, #1469).
 const scopeAuditQueryTimeout = 20 * time.Second
 
 type ScopeAuditCount struct {
@@ -105,20 +105,22 @@ type ScopeAuditResponse struct {
 	RefreshError string `json:"refreshError,omitempty"`
 }
 
-// ScopeAuditPending is the 202 answer while the window's first report is
-// built in the background (#1455). It has no rows, so it can never be
-// mistaken for an empty report.
+// ScopeAuditPending is the 202 answer while the first report is built in the
+// background (#1455; the transport view too, #1469). It has no rows, so it can
+// never be mistaken for an empty report. Status "queued" (transport view
+// only) means no build could start yet because the bounded number of builds
+// is running; nothing was started and startedAt is absent.
 type ScopeAuditPending struct {
 	Window         string `json:"window"`
-	Status         string `json:"status"` // "building"
-	StartedAt      string `json:"startedAt"`
+	Status         string `json:"status"` // "building" or "queued"
+	StartedAt      string `json:"startedAt,omitempty"`
 	ElapsedSeconds int64  `json:"elapsedSeconds"`
 	// RetryAfterSeconds is when asking again is useful (also the Retry-After header).
 	RetryAfterSeconds int `json:"retryAfterSeconds"`
 }
 
-// scopeAuditCacheDefaultMax bounds a cache whose max is unset: the declared
-// audit has exactly three keys (its windows).
+// scopeAuditCacheDefaultMax bounds a cache (or a scopeAuditBuilder) whose max
+// is unset: the declared audit has exactly three keys (its windows).
 const scopeAuditCacheDefaultMax = 3
 
 type scopeAuditCacheEntry[T any] struct {
@@ -620,6 +622,27 @@ func summarizeScopeAudit(rows []ScopeAuditRow) ScopeAuditSummary {
 	}
 	return summary
 }
+
+// writeScopeAuditPending answers a request that has no finished report yet:
+// 202 while the first one is built or waits for a build slot, 500 when the
+// last build failed (it is not retried during the cool-down).
+func writeScopeAuditPending[T any](w http.ResponseWriter, window, what string, view scopeAuditView[T]) {
+	if !view.building && !view.queued {
+		writeError(w, 500, "building the "+window+" "+what+" failed: "+view.lastErr)
+		return
+	}
+	retry := int(scopeAuditRetryPoll / time.Second)
+	pending := ScopeAuditPending{Window: window, Status: "queued", RetryAfterSeconds: retry}
+	if view.building {
+		pending.Status, pending.StartedAt = "building", view.startedAt.UTC().Format(time.RFC3339)
+		pending.ElapsedSeconds = int64(time.Since(view.startedAt).Seconds())
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(pending)
+}
+
 func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 	window := r.URL.Query().Get("window")
 	if window == "" {
@@ -633,16 +656,7 @@ func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 		return s.buildScopeAuditContext(ctx, window, now)
 	})
 	if view.report == nil {
-		if !view.building {
-			writeError(w, 500, "building the "+window+" scope audit failed: "+view.lastErr)
-			return
-		}
-		retry := int(scopeAuditRetryPoll / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(ScopeAuditPending{Window: window, Status: "building", StartedAt: view.startedAt.UTC().Format(time.RFC3339),
-			ElapsedSeconds: int64(time.Since(view.startedAt).Seconds()), RetryAfterSeconds: retry})
+		writeScopeAuditPending(w, window, "scope audit", view)
 		return
 	}
 	response := view.report

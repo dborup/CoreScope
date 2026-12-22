@@ -118,11 +118,13 @@ type Server struct {
 
 	// /api/scope-audit: per window, built in the background at most once
 	// every 30s; the last finished report is served with its age (#1455).
-	scopeAudit scopeAuditBuilder
+	scopeAudit scopeAuditBuilder[ScopeAuditResponse]
 	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
 	scopeCheckList scopeAuditCache[scopeCheckListBuild]
-	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
-	scopeTransport scopeAuditCache[scopeTransportScan]
+	// /api/scope-audit/transport scans, per window and observer region, built
+	// in the background like scopeAudit; kept scans and builds at once are
+	// bounded (#1469).
+	scopeTransport scopeAuditBuilder[scopeTransportScan]
 
 	// dhm is the #680 terrain hillshade proxy; nil while map.dhm is
 	// disabled or has no token (the endpoint then answers 404).
@@ -311,7 +313,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 		observerPlacementDisabled:  !cfg.observerPlacementEnabled(),
 
 		// Keys come from request parameters (window × region), so bound them.
-		scopeTransport: scopeAuditCache[scopeTransportScan]{max: scopeTransportCacheMax},
+		scopeTransport: scopeAuditBuilder[scopeTransportScan]{maxSlots: scopeTransportMaxScans, maxBuilds: scopeTransportMaxBuilds},
 
 		dhm:   newDHMProxyFromConfig(cfg),
 		masts: newMastsProxyFromConfig(cfg),
