@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"log"
 	"math"
 	"math/bits"
 	"net/http"
@@ -256,8 +257,11 @@ type propBucket struct {
 // propagationIndex is the detector's state. mu nests inside s.mu at ingest;
 // requests take mu alone.
 type propagationIndex struct {
-	inactiveMu sync.Mutex // serializes refreshes only, never held with mu
-	inactive   atomic.Pointer[propInactiveSnapshot]
+	inactiveMu        sync.Mutex // serializes refreshes only, never held with mu
+	inactive          atomic.Pointer[propInactiveSnapshot]
+	inactiveRetryAt   time.Time // under inactiveMu
+	inactiveBackoff   time.Duration
+	inactiveTableSeen bool // under inactiveMu
 
 	mu      sync.RWMutex
 	r       *propResolver
@@ -511,20 +515,14 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	inactive := ix.inactive.Load()
 	// A missing table publishes an empty snapshot. Failed cold reads of
 	// either roster cannot prove prefix uniqueness.
-	if s.db != nil && s.db.conn != nil && (nodes == nil || inactive == nil) {
+	if s.db != nil && s.db.conn != nil && (nodes == nil || !s.propInactiveUsable(inactive)) {
 		return nil
 	}
 	now := s.propNow()
+	// A complete, empty roster produces an empty resolver. Only failures return nil.
 	var first *nodeInfo
 	if len(nodes) > 0 {
 		first = &nodes[0]
-	} else if inactive == nil || len(inactive.nodes) == 0 {
-		// A successful refresh removed every endpoint. Do not serve the old roster.
-		if ix.r != nil {
-			ix.r = nil
-			ix.gen++
-		}
-		return nil
 	}
 	var hidEpoch uint64
 	hidKeys := 0
@@ -1193,10 +1191,24 @@ func (s *PacketStore) propIngestTxsLocked(nodes []nodeInfo, txs []*StoreTx) {
 	s.prop.mu.Lock()
 	defer s.prop.mu.Unlock()
 	r := s.propResolverLocked(nodes)
+	after := s.prop.hist.obsMax
 	if r == nil {
+		// Observations assigned to the history walk have not been skipped.
+		skipped := 0
+		for _, tx := range txs {
+			if after == 0 {
+				skipped += len(tx.Observations)
+				continue
+			}
+			for _, o := range tx.Observations {
+				if int64(o.ID) > after {
+					skipped++
+				}
+			}
+		}
+		propLogSkipped("load", skipped)
 		return
 	}
-	after := s.prop.hist.obsMax
 	for _, tx := range txs {
 		if after > 0 {
 			s.prop.addTxAfter(r, tx, after)
@@ -1219,15 +1231,29 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	}
 	s.prop.mu.Lock()
 	defer s.prop.mu.Unlock()
+	after := s.prop.hist.obsMax
+	if after > 0 {
+		added = propObsAfter(added, after)
+	}
 	r := s.propResolverLocked(nodes)
 	if r == nil {
+		propLogSkipped("live", len(added))
 		return
 	}
-	if after := s.prop.hist.obsMax; after > 0 {
-		added = propObsAfter(added, after)
+	if after > 0 {
 		s.prop.hist.keep(added)
 	}
 	s.prop.addObsBatch(r, added)
+}
+
+func propLogSkipped(source string, n int) {
+	if n > 0 {
+		noun := "observations"
+		if n == 1 {
+			noun = "observation"
+		}
+		log.Printf("[propagation] %s: skipped %d %s without a complete node snapshot", source, n, noun)
+	}
 }
 
 // propObsAfter is added without the observations whose id is at most

@@ -381,11 +381,12 @@ func TestPropagationInactiveMovedCollision1226(t *testing.T) {
 				t.Errorf("known collision lost when the key moved tables, got %.1fkm", resp.LongestLink.Km)
 			}
 			if mode == "failedRefresh" {
-				mustExecDB(t, db, "ALTER TABLE inactive_nodes RENAME COLUMN other_seen TO last_seen")
+				mustExecDB(t, db, propRestoreRead1226)
+				s.prop.inactiveRetryAt = time.Time{} // the scheduled retry is due
 				propHistTx(t, db, 3, 3, RouteFlood, now, `["A1B2","F0F0"]`)
 				s.IngestNewFromDB(2, 100)
-				if s.GetPropagation(24).LongestLink == nil {
-					t.Fatal("valid links missing after a successful retry")
+				if s.GetPropagation(24).LongestLink == nil || s.prop.inactiveBackoff != 0 {
+					t.Fatal("valid links missing or backoff not reset after a successful retry")
 				}
 			}
 		})

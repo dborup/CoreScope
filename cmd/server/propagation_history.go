@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"log"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var errPropNoSnapshot = errors.New("no complete node snapshot")
 
 // The propagation index's history walk (#1258).
 //
@@ -192,7 +195,10 @@ func (s *PacketStore) StartPropagationHistory() (stop func()) {
 		t0 := time.Now()
 		fromUnix := (s.propNow().Unix()/3600 - int64(days)*24 + 1) * 3600
 		txs, obs, below, err := s.propWalkHistory(ctx, fromUnix, obsMax, txMax, days)
-		if err != nil && ctx.Err() == nil {
+		if errors.Is(err, errPropNoSnapshot) {
+			// The memory fallback needs the same missing resolver.
+			log.Printf("[propagation] history: stopped before transmission %d: %v", below-1, err)
+		} else if err != nil && ctx.Err() == nil {
 			// What was walked stays. The rest of the window is classified
 			// from the store's memory: its retentionHours, what a start
 			// without the walk had. Older days are missing until they age
@@ -400,7 +406,10 @@ func (s *PacketStore) propWalkHistory(ctx context.Context, fromUnix, obsMax, txM
 		if err := ctx.Err(); err != nil {
 			return nTx, nObs, below, err
 		}
-		classified, _ := s.propApplyHistory(b)
+		classified, _, err := s.propApplyHistory(b)
+		if err != nil {
+			return nTx, nObs, below, err
+		}
 		nObs += classified
 		nTx += n
 		below = last
@@ -464,7 +473,10 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 		}
 		s.mu.RUnlock()
 		b.link()
-		n, _ := s.propApplyHistory(b)
+		n, _, err := s.propApplyHistory(b)
+		if err != nil {
+			break
+		}
 		nTx += len(b.txs)
 		nObs += n
 	}
@@ -474,11 +486,13 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 // propApplyHistory classifies one chunk through addTx, under prop.mu in
 // slices of at most propHistLockObs observations (a transmission is never
 // split). It returns the observations it classified (duplicates dropped)
-// and the slices.
-func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
+// and the slices. Pin one immutable resolver for the chunk so a concurrent
+// refresh cannot leave a half-classified chunk behind the walk cursor.
+func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int, err error) {
 	nodes, pm := s.getCachedNodesAndPM() // no s.mu; a refresh reads the DB before the lock
 	s.refreshPropInactive()
 	ix := s.prop
+	var r *propResolver
 	for i := 0; i < len(b.txs); slices++ {
 		ix.mu.Lock()
 		t0 := time.Now()
@@ -486,11 +500,16 @@ func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
 			for id := range b.observers {
 				ix.addObserver(id)
 			}
-		}
-		r := s.propResolverFor(pm.propNodes(nodes))
-		if r == nil {
-			ix.mu.Unlock()
-			return nObs, slices // no node snapshot: nothing resolves
+			r = s.propResolverFor(pm.propNodes(nodes))
+			if r == nil {
+				ix.mu.Unlock()
+				var skipped int
+				for i := range b.txs {
+					skipped += len(b.txs[i].Observations)
+				}
+				propLogSkipped("history", skipped)
+				return 0, 0, errPropNoSnapshot
+			}
 		}
 		for n := 0; i < len(b.txs) && (n == 0 || n+len(b.txs[i].Observations) <= propHistLockObs); i++ {
 			tx := &b.txs[i]
@@ -508,5 +527,5 @@ func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
 			ix.hist.maxHold.Store(int64(hold))
 		}
 	}
-	return nObs, slices
+	return nObs, slices, nil
 }

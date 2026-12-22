@@ -2,6 +2,8 @@ package main
 
 import (
 	"database/sql"
+	"log"
+	"maps"
 	"strings"
 	"time"
 )
@@ -22,7 +24,7 @@ const propInactiveMaxAgeDays = 60
 type propInactiveSnapshot struct {
 	readAt     time.Time
 	nodes      []nodeInfo
-	activeKeys map[string]struct{} // collision vetoes from the same SQLite snapshot
+	activeKeys map[string]struct{} // original collision vetoes plus any newer active keys
 }
 
 func propInactiveEligible(n *nodeInfo, now time.Time) bool {
@@ -40,9 +42,85 @@ func (s *PacketStore) refreshPropInactive() {
 	}
 	ix.inactiveMu.Lock()
 	defer ix.inactiveMu.Unlock()
-	if prev := ix.inactive.Load(); prev != nil && time.Since(prev.readAt) < nodeCacheTTL {
+	now := time.Now()
+	prev := ix.inactive.Load()
+	if now.Before(ix.inactiveRetryAt) || (prev != nil && now.Sub(prev.readAt) < nodeCacheTTL) {
 		return
 	}
+	snapshot, err := s.readPropInactive()
+	if err == nil {
+		ix.inactiveTableSeen = true
+	} else if !ix.inactiveTableSeen && strings.Contains(err.Error(), "no such table: inactive_nodes") {
+		// Legacy schemas are active-only. A table disappearing after a
+		// successful read is a failure, never a new, empty archive.
+		snapshot, err = &propInactiveSnapshot{readAt: now}, nil
+	}
+	if err == nil {
+		ix.inactive.Store(snapshot)
+		ix.inactiveRetryAt = time.Time{}
+		ix.inactiveBackoff = 0
+		return
+	}
+	// Never renew readAt on failure. Keys active in the last complete
+	// read still veto collisions after moving to the archive. A new key
+	// cannot normally be archived until nodeDays have elapsed.
+	if s.propInactiveUsable(prev) && ix.inactiveTableSeen {
+		ix.inactive.Store(s.propVetoReactivated(prev))
+	} else {
+		ix.inactive.Store(nil)
+	}
+	ix.inactiveBackoff = max(time.Second, 2*ix.inactiveBackoff)
+	if ix.inactiveBackoff > nodeCacheTTL {
+		ix.inactiveBackoff = nodeCacheTTL
+	}
+	ix.inactiveRetryAt = time.Now().Add(ix.inactiveBackoff)
+	log.Printf("[propagation] inactive refresh failed: %v (retry in %v, using prior snapshot=%t)", err, ix.inactiveBackoff, ix.inactive.Load() != nil)
+}
+
+// Check at use too: a retry delay or a long load can cross the cutoff.
+func (s *PacketStore) propInactiveUsable(p *propInactiveSnapshot) bool {
+	if p == nil {
+		return false
+	}
+	cfg := s.config
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	return int(time.Since(p.readAt)/(24*time.Hour)) < cfg.NodeDaysOrDefault()
+}
+
+// On a failed refresh only, check for returns newer than both snapshots.
+// Only add vetoes. A failed key scan cannot replace a complete snapshot.
+func (s *PacketStore) propVetoReactivated(prev *propInactiveSnapshot) *propInactiveSnapshot {
+	rows, err := s.db.conn.Query(`SELECT public_key FROM nodes WHERE public_key IS NOT NULL`)
+	if err != nil {
+		return prev
+	}
+	defer rows.Close()
+	next := prev
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			return prev
+		}
+		pk = strings.ToLower(pk)
+		if _, known := next.activeKeys[pk]; known {
+			continue
+		}
+		if next == prev {
+			updated := *prev
+			updated.activeKeys = maps.Clone(prev.activeKeys)
+			next = &updated
+		}
+		next.activeKeys[pk] = struct{}{}
+	}
+	if rows.Err() != nil {
+		return prev
+	}
+	return next
+}
+
+func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
 	snapshot := &propInactiveSnapshot{readAt: time.Now(), activeKeys: make(map[string]struct{})}
 	// The normal active roster may refresh earlier. Capture just its keys
 	// alongside the retained rows so moving a key between tables cannot
@@ -52,15 +130,7 @@ func (s *PacketStore) refreshPropInactive() {
 		UNION ALL SELECT public_key, 1, NULL, NULL, NULL, NULL, NULL
 		FROM nodes WHERE public_key IS NOT NULL`)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such table: inactive_nodes") {
-			ix.inactive.Store(snapshot)
-		} else {
-			// An older snapshot can no longer establish uniqueness for
-			// newly refreshed active rows. Skip attribution until retry.
-			ix.inactive.Store(nil)
-			s.logSchemaDegradationOnce("propagation: inactive node read failed: " + err.Error())
-		}
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -83,11 +153,9 @@ func (s *PacketStore) refreshPropInactive() {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		ix.inactive.Store(nil)
-		s.logSchemaDegradationOnce("propagation: inactive node scan interrupted: " + err.Error())
-		return
+		return nil, err
 	}
-	ix.inactive.Store(snapshot)
+	return snapshot, nil
 }
 
 // Append only eligible endpoints. The active rows stay first, so the
