@@ -445,7 +445,9 @@ func TestGIFSizeBound(t *testing.T) {
 	}
 	long := fxBudget(t)
 	long.Nodes = fxNodes(3000, long.Today-7*(MaxFrames+20), long.Today)
-	for name, in := range map[string]Input{"33 weeks": fxBudget(t), "MaxFrames weeks": long} {
+	// #1460: the worst case, MaxFrames days of 3,000 nodes with foreign
+	// nodes and milestones.
+	for name, in := range map[string]Input{"33 weeks": fxBudget(t), "MaxFrames weeks": long, "MaxFrames days, foreign, milestones": fxWorst(t)} {
 		b, err := Render(context.Background(), in, Options{Site: "meshview.dk"})
 		if err != nil {
 			t.Fatal(err)
@@ -462,6 +464,8 @@ func TestGIFSizeBound(t *testing.T) {
 // 3,000 nodes on a CI runner. Best of 3, without -race.
 const budgetLimit = 2 * time.Second
 
+// #1460: the worst case (fxWorst, 104 day frames of 3,000 nodes with
+// foreign nodes and milestones) stays within the same budget.
 func TestRenderWithinBudget(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing is meaningless under -race")
@@ -470,19 +474,21 @@ func TestRenderWithinBudget(t *testing.T) {
 	if fr, _ := Schedule(in); len(fr) != 33 {
 		t.Fatalf("the budget input has %d frames, want 33", len(fr))
 	}
-	var times []time.Duration
-	for i := 0; i < 3; i++ {
-		start := time.Now()
-		if _, err := Render(context.Background(), in, Options{Site: "meshview.dk"}); err != nil {
-			t.Fatal(err)
+	for name, in := range map[string]Input{"33 weekly frames of 3,000 nodes": in, "104 day frames of 3,000 nodes, foreign, milestones": fxWorst(t)} {
+		var times []time.Duration
+		for i := 0; i < 3; i++ {
+			start := time.Now()
+			if _, err := Render(context.Background(), in, Options{Site: "meshview.dk"}); err != nil {
+				t.Fatal(err)
+			}
+			times = append(times, time.Since(start))
 		}
-		times = append(times, time.Since(start))
-	}
-	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-	if times[0] > budgetLimit {
-		t.Errorf("33 weekly frames of 3,000 nodes: %v per GIF, limit %v", times[0], budgetLimit)
-	} else {
-		t.Logf("33 weekly frames of 3,000 nodes: %v per GIF (best of 3; limit %v)", times[0], budgetLimit)
+		sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+		if times[0] > budgetLimit {
+			t.Errorf("%s: %v per GIF, limit %v", name, times[0], budgetLimit)
+		} else {
+			t.Logf("%s: %v per GIF (best of 3; limit %v)", name, times[0], budgetLimit)
+		}
 	}
 }
 
@@ -495,7 +501,7 @@ func BenchmarkRender(b *testing.B) {
 	for _, c := range []struct {
 		name string
 		in   Input
-	}{{"3000-nodes-33-weeks", fxBudget(b)}, {"3000-nodes-104-weeks", long}} {
+	}{{"3000-nodes-33-weeks", fxBudget(b)}, {"3000-nodes-104-weeks", long}, {"3000-nodes-104-days-foreign-milestones", fxWorst(b)}} {
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			var size int

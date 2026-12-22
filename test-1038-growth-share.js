@@ -160,17 +160,17 @@ test('customizer: growth with nodes is named with them; off, the hint is as befo
   assert.ok(!/growth/i.test(before), before);
 });
 
-// ── #1038 M6: the timelapse GIF link ──
+// ── #1038 M6 and #1460: the timelapse GIF link ──
 const GIF = O + '/api/analytics/growth/timelapse.gif';
 
 test('M6 timelapseURL: the GIF of the scope, step and foreign toggle while share.growth is on', () => {
   const GS = load().GrowthShare;
   assert.strictEqual(typeof GS.timelapseURL, 'function');
-  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, ON), GIF + '?step=week');
-  assert.strictEqual(GS.timelapseURL(LOC, '', 'month', false, ON), GIF + '?step=month');
-  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'month', true, ON), GIF + '?step=month&foreign=1');
-  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', false, ON), GIF + '?scope=region%3A1081&step=month');
-  assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', false, ON), GIF + '?scope=area%3A0101&step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'all', step: 'week' }, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: '', step: 'month' }, ON), GIF + '?step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'all', step: 'month', foreign: true }, ON), GIF + '?step=month&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'region:1081', step: 'month' }, ON), GIF + '?scope=region%3A1081&step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'area:0101', step: 'week' }, ON), GIF + '?scope=area%3A0101&step=week');
 });
 
 test('M6 timelapseURL: foreign only for the whole network; a scope with it is the scope\'s own link (PR #1442 review F4)', () => {
@@ -178,37 +178,138 @@ test('M6 timelapseURL: foreign only for the whole network; a scope with it is th
   // A scope's nodes are inside a Danish area, never foreign: the server
   // reads foreign=1 with a scope as off, so the link leaves it out and
   // names the one GIF the server caches.
-  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', true, ON), GIF + '?scope=region%3A1081&step=month');
-  assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', true, ON), GIF + '?scope=area%3A0101&step=week');
-  assert.strictEqual(GS.timelapseURL(LOC, '', 'week', true, ON), GIF + '?step=week&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'region:1081', step: 'month', foreign: true }, ON), GIF + '?scope=region%3A1081&step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'area:0101', step: 'week', foreign: true }, ON), GIF + '?scope=area%3A0101&step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: '', step: 'week', foreign: true }, ON), GIF + '?step=week&foreign=1');
   // A crafted scope falls back to the whole network, foreign kept.
-  assert.strictEqual(GS.timelapseURL(LOC, 'area:<script>', 'week', true, ON), GIF + '?step=week&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'area:<script>', step: 'week', foreign: true }, ON), GIF + '?step=week&foreign=1');
 });
 
-test('M6 timelapseURL: crafted values fall back (whole network, week, foreign off)', () => {
+test('M6 timelapseURL: crafted values fall back (whole network, week, every type, the whole history, foreign off)', () => {
   const GS = load().GrowthShare;
-  assert.strictEqual(GS.timelapseURL(LOC, 'area:<script>', 'day', 'yes', ON), GIF + '?step=week');
-  assert.strictEqual(GS.timelapseURL(LOC, 'kommune:0101', 'MONTH', 1, ON), GIF + '?step=week');
-  assert.strictEqual(GS.timelapseURL(LOC, null, undefined, undefined, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'area:<script>', step: 'DAY', foreign: 'yes', range: '7d', roles: 'repeater' }, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'kommune:0101', step: 'MONTH', foreign: 1, range: 'constructor', roles: null }, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, { step: 'hasOwnProperty', range: '__proto__' }, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, null, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, undefined, ON), GIF + '?step=week');
 });
 
 test('M6 timelapseURL: no link unless the server offers share.growth; the viewer switch does not apply', () => {
   const GS = load().GrowthShare;
-  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, null), '');
-  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, { nodes: true }), '');
-  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, { growth: 'true' }), '');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'all', step: 'week' }, null), '');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'all', step: 'week' }, { nodes: true }), '');
+  assert.strictEqual(GS.timelapseURL(LOC, { scope: 'all', step: 'week' }, { growth: 'true' }), '');
   // A download, not a preview link: the "Copy link shares a preview"
   // switch (off here: no TerrainProfile settings) does not hide it.
   const w = load({ location: LOC, MC_SHARE_CFG: ON, SITE_CONFIG: { terrain: { shareLinks: false } } });
-  assert.strictEqual(w.GrowthShare.timelapseLink('all', 'month', true), GIF + '?step=month&foreign=1');
+  assert.strictEqual(w.GrowthShare.timelapseLink({ scope: 'all', step: 'month', foreign: true }).href, GIF + '?step=month&foreign=1');
 });
 
 test('M6 timelapseLink reads the config and the origin at call time', () => {
   const w = load({ location: LOC, MC_SHARE_CFG: null });
-  assert.strictEqual(w.GrowthShare.timelapseLink('all', 'week', false), '');
+  assert.strictEqual(w.GrowthShare.timelapseLink({ scope: 'all', step: 'week' }), null);
   w.MC_SHARE_CFG = ON;
   w.location = { origin: 'https://other.example', pathname: '/' };
-  assert.strictEqual(w.GrowthShare.timelapseLink('region:1084', 'week', false), 'https://other.example/api/analytics/growth/timelapse.gif?scope=region%3A1084&step=week');
+  assert.strictEqual(w.GrowthShare.timelapseLink({ scope: 'region:1084', step: 'week' }).href, 'https://other.example/api/analytics/growth/timelapse.gif?scope=region%3A1084&step=week');
+});
+
+// #1460: node types, range and day steps; one link per picture.
+test('#1460 timelapseURL: node types in the server\'s order, all four or none given no filter, observers dropped', () => {
+  const GS = load().GrowthShare;
+  const u = (sel) => GS.timelapseURL(LOC, sel, ON);
+  assert.strictEqual(u({ step: 'day', range: '90d', roles: ['repeater'] }), GIF + '?role=repeater&range=90d&step=day');
+  assert.strictEqual(u({ roles: ['room', 'repeater'] }), GIF + '?role=repeater,room&step=week');
+  assert.strictEqual(u({ roles: ['room', 'repeater', 'room', 'observer'] }), GIF + '?role=repeater,room&step=week');
+  assert.strictEqual(u({ roles: ['sensor', 'room', 'companion', 'repeater'] }), GIF + '?step=week');
+  assert.strictEqual(u({ roles: ['repeater', 'companion', 'room', 'sensor', 'observer'] }), GIF + '?step=week');
+  assert.strictEqual(u({ roles: ['observer'] }), '', 'only observers: no GIF');
+  assert.strictEqual(u({ roles: [] }), '', 'no type chosen: no GIF');
+  assert.strictEqual(u({ scope: 'area:0101', roles: ['companion'], range: '1y', step: 'month', foreign: true }), GIF + '?scope=area%3A0101&role=companion&range=1y&step=month');
+  assert.strictEqual(u({ range: 'all', step: 'day', foreign: true }), GIF + '?step=day&foreign=1');
+});
+
+test('#1460 timelapseTitle: names what you get, short and in English', () => {
+  const GS = load().GrowthShare;
+  const t = GS.timelapseTitle;
+  assert.strictEqual(t({ step: 'day', range: '90d', roles: ['repeater'] }), 'A GIF of the repeaters, day by day, the last 90 days');
+  assert.strictEqual(t({ step: 'week' }), 'A GIF of the network, week by week');
+  assert.strictEqual(t({ step: 'week', range: '1y', roles: ['room', 'repeater', 'observer'] }), 'A GIF of the repeaters and rooms, week by week, the last year (observers are not in the GIF)');
+  assert.strictEqual(t({ step: 'day', range: 'all', roles: ['companion', 'room', 'sensor'] }), 'A GIF of the companions, rooms and sensors, day by day, the last 104 days');
+  assert.strictEqual(t({ step: 'day', range: '1y' }), 'A GIF of the network, day by day, the last 104 days');
+  assert.strictEqual(t({ step: 'day', days: 105 }), 'A GIF of the network, day by day, the last 104 days');
+  assert.strictEqual(t({ step: 'day', days: 104 }), 'A GIF of the network, day by day', 'the whole history fits');
+  assert.strictEqual(t({ step: 'month', foreign: true }), 'A GIF of the network, month by month, foreign nodes included');
+  assert.strictEqual(t({ scope: 'region:1081', scopeName: 'Region Nordjylland', step: 'day', range: '30d', foreign: true }), 'A GIF of the network, day by day, the last 30 days, Region Nordjylland');
+  assert.strictEqual(t({ scope: 'all', scopeName: 'ignored', step: 'week', roles: ['repeater', 'companion', 'room', 'sensor', 'observer'] }), 'A GIF of the network, week by week (observers are not in the GIF)');
+});
+
+test('#1460 timelapseLink: off with a visible reason when only observers are chosen; hidden when not offered', () => {
+  const w = load({ location: LOC, MC_SHARE_CFG: ON });
+  const off = w.GrowthShare.timelapseLink({ roles: ['observer'], step: 'day', range: '30d' });
+  assert.strictEqual(off.href, '');
+  assert.ok(/observers are not in the GIF/i.test(off.reason) && off.title === off.reason, off.reason);
+  const on = w.GrowthShare.timelapseLink({ roles: ['observer', 'sensor'], step: 'day', range: '30d' });
+  assert.strictEqual(on.href, GIF + '?role=sensor&range=30d&step=day');
+  assert.strictEqual(on.reason, '');
+  assert.strictEqual(on.title, 'A GIF of the sensors, day by day, the last 30 days (observers are not in the GIF)');
+  w.MC_SHARE_CFG = null;
+  assert.strictEqual(w.GrowthShare.timelapseLink({ roles: ['observer'] }), null);
+});
+
+// PR #1466 review F3: a day GIF of a history longer than 104 days says
+// so in a visible line before the download; nothing else does.
+test('#1460 timelapseLink: the hint names the last 104 days only for a longer history by day', () => {
+  const GS = load({ location: LOC, MC_SHARE_CFG: ON }).GrowthShare;
+  const hint = (sel) => GS.timelapseLink(sel).hint;
+  assert.strictEqual(hint({ step: 'day', days: 105 }), 'GIF: the last 104 days');
+  assert.strictEqual(hint({ step: 'day', range: '1y', days: 400, roles: ['repeater'] }), 'GIF: the last 104 days');
+  assert.strictEqual(hint({ step: 'day', days: 104 }), '', 'the whole history fits');
+  assert.strictEqual(hint({ step: 'day' }), '', 'no history known yet');
+  assert.strictEqual(hint({ step: 'day', range: '90d', days: 900 }), '', '90 days fit');
+  assert.strictEqual(hint({ step: 'week', days: 900 }), '', 'by week');
+  assert.strictEqual(hint({ step: 'month', days: 900 }), '', 'by month');
+  assert.strictEqual(hint({ step: 'day', days: 900, roles: ['observer'] }), '', 'off: the reason, not the hint');
+});
+
+// Every combination of the settings either page can choose, against the
+// server's reading (cmd/server parseTimelapseRequest) written out here
+// as a spec: the scope kept when well-formed, the node types in the fixed
+// order unless all four, the range unless all, the step, foreign only for
+// the whole network; and a different picture never shares a link.
+test('#1460 timelapseURL: each combination of settings is its own link, as the server reads it', () => {
+  const GS = load().GrowthShare;
+  const NODE = ['repeater', 'companion', 'room', 'sensor'];
+  const ALL = NODE.concat('observer');
+  const seen = new Map();
+  let n = 0;
+  for (const scope of ['all', 'region:1081', 'area:0101']) {
+    for (const step of ['day', 'week', 'month']) {
+      for (const range of ['30d', '90d', '1y', 'all']) {
+        for (const foreign of [false, true]) {
+          for (let mask = 1; mask < 1 << ALL.length; mask++) {
+            const roles = ALL.filter((_, i) => mask & (1 << i));
+            const kept = NODE.filter((r) => roles.includes(r));
+            const got = GS.timelapseURL(LOC, { scope, step, range, foreign, roles }, ON);
+            n++;
+            if (!kept.length) { assert.strictEqual(got, '', roles.join()); continue; }
+            const q = [];
+            if (scope !== 'all') q.push('scope=' + encodeURIComponent(scope));
+            if (kept.length < 4) q.push('role=' + kept.join(','));
+            if (range !== 'all') q.push('range=' + range);
+            q.push('step=' + step);
+            if (foreign && scope === 'all') q.push('foreign=1');
+            assert.strictEqual(got, GIF + '?' + q.join('&'), JSON.stringify({ scope, step, range, foreign, roles }));
+            // One picture, one link: the picture is (scope, step, range,
+            // foreign for the whole network, the node types kept).
+            const pic = [scope, step, range, foreign && scope === 'all', kept.join()].join('|');
+            if (seen.has(got)) assert.strictEqual(seen.get(got), pic, got);
+            seen.set(got, pic);
+          }
+        }
+      }
+    }
+  }
+  assert.strictEqual(n, 3 * 3 * 4 * 2 * 31);
 });
 
 console.log('\n#1038 M4 growth share: ' + passed + ' passed, ' + failed + ' failed');
