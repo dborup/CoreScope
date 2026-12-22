@@ -9442,3 +9442,18 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-area-credit { font-size: 12px; color: var(--text-muted); }
 .growth-an-area-credit:empty { display: none; }
 /* /#1038 M3 growth areas */
+
+/* #1045 Scopes → Hygiene: messages sent with a 1-byte hash or without a scope */
+.mhs-title { margin: 0 0 4px; }
+.mhs-intro, .mhs-notes { margin: 0 0 8px; font-size: 0.85em; }
+.mhs-table-wrap { overflow-x: auto; max-width: 100%; }
+.mhs-table { margin: 0 0 8px; width: auto; }
+.mhs-table thead .mhs-num { width: 8.5em; }
+.mhs-table th[scope="row"], .mhs-table .mhs-group th { text-transform: none; letter-spacing: normal; }
+.mhs-table th[scope="row"] { font-weight: 400; text-align: left; }
+.mhs-table .mhs-num { text-align: right; white-space: nowrap; }
+.mhs-table .mhs-coverage { font-size: 11px; font-weight: 400; color: var(--text-muted); white-space: normal; }
+.mhs-table .mhs-group th { text-align: left; font-weight: 600; padding-top: 10px; }
+.mhs-table .mhs-total th, .mhs-table .mhs-total td { font-weight: 600; }
+.mhs-table .mhs-share { display: block; font-size: 11px; }
+.mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }
