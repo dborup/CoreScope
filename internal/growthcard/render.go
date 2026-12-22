@@ -258,11 +258,16 @@ func tint(c color.NRGBA, a uint8) color.NRGBA {
 	return c
 }
 
+// maxMilestoneRunes bounds the caption "<day> · <label>": a day is at most
+// 6 runes ("28 Nov"), the separator 3, and config labels at most 40 (#1417).
+// Valid labels are never cut here; Fit still shortens to the width.
+const maxMilestoneRunes = 6 + 3 + 40
+
 func (r *renderer) chart(trend []Bar, milestone string) {
 	muted, text := cardkit.Opaque(r.pal.TextMuted), cardkit.Opaque(r.pal.Text)
 	r.text("chart-head", ChartHeading, safeMargin, chartHeadBaseline, chartHeadSize, false, muted)
 	if milestone != "" {
-		caption := r.fs.Fit(r.fs.DrawableName(milestone), subSize, false, plotRight-safeMargin)
+		caption := r.fs.Fit(r.fs.DrawableText(milestone, maxMilestoneRunes), subSize, false, plotRight-safeMargin)
 		r.text("milestone", caption, safeMargin, chartHeadBaseline+26, subSize, false, text)
 	}
 	r.cv.HLine(plotLeft, plotRight, plotBottom, 1, 0, cardkit.Opaque(r.pal.Border))
