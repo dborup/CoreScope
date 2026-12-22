@@ -123,14 +123,18 @@ The nodes this node exchanges packets with directly, worked out from the paths o
 
 | Column | Meaning |
 |---|---|
-| **Neighbor**, **Role** | The neighbouring node. |
+| **Neighbor**, **Role** | The neighbouring node. A link that could not be tied to one node shows its hash prefix instead: **ambiguous: N possible** when the prefix matches several known nodes (click it to list them, each linked to its node page; when only one of them may be shown, it reads **ambiguous** with no number), or **unknown node** when it matches no node that is shown. |
 | **Score** | How strong the link is; hover for the observations behind it and the average SNR. |
 | **Obs** | How many times the link was seen. |
 | **Last Seen** | When it was last seen. |
 | **Distance** | Between the two nodes, when both have a position. |
 | **Conf** | The confidence of the link, as a coloured dot: red (low) means the link was seen only once, and not through a 3-byte hash prefix; green (high) needs either at least three sightings plus a score of 0.5 or more, or enough sightings weighted by hash prefix size (for example three through 3-byte prefixes, four through 2-byte prefixes, or six whose prefix size is unknown); yellow (medium) is everything in between. A warning sign instead of a dot means the link is ambiguous: its hash prefix matches more than one node, so the neighbour may be a different node. Hover the mark for its label. |
 
-**Map** opens the neighbour on the map. In the side pane a long list shows its first rows, with **Show all N neighbors** for the rest.
+**Map** opens the neighbour on the map. In the side pane a long list shows its first 5 rows, with **Show N more** for the rest.
+
+**Weak links are hidden at first.** An ambiguous or unknown link that was seen at most twice is often a damaged packet rather than a real neighbour, so it is left out of the list. A link to a known node is always shown, however rarely it was seen. When links are hidden, the heading counts both, for example **Neighbors (8 of 55)**, and a line under the list says how many weak links are hidden and of which kind (ambiguous or unknown). **Include 47 weak** brings them back, and **Hide 47 weak** hides them again. When every link is weak, the list says so instead of looking empty.
+
+Showing all links adds `neighbors=all` to the page address, so a link to the page or the side pane keeps that view, for example `#/nodes/<public key>?section=node-neighbors&neighbors=all`.
 
 ### Paths Through This Node
 

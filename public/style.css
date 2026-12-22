@@ -2701,6 +2701,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .node-full-card .data-table td a {
   color: var(--accent);
 }
+/* #1340 M2: the neighbour list's hop prefix, ambiguous candidates and the
+   note about hidden weak rows (neighbor-list.js). */
+.nb-prefix { font-family: var(--mono); font-weight: 400; }
+/* An ambiguous or unknown hop wraps its label and candidate list instead of
+   the table's generic one-line ellipsis, so "N possible" is never cut off. */
+.data-table td.nb-name-wrap { white-space: normal; overflow-wrap: break-word; }
+.nb-unknown { font-weight: 400; }
+.nb-candidates > summary { cursor: pointer; color: var(--text-muted); font-weight: 400; }
+.nb-candidate-list { margin: 4px 0 0; padding-left: 18px; font-weight: 400; }
+.nb-candidate-list li { margin: 2px 0; overflow-wrap: break-word; }
+.neighbor-weak-note { font-size: 12px; margin-top: 6px; padding: 0 2px; }
+.neighbor-weak-toggle {
+  font-size: 12px; cursor: pointer; background: none; border: none;
+  color: var(--link-color); padding: 0; min-height: 24px;
+}
+/* A 44 px tap target on touch for the weak toggle and the candidate list. */
+@media (pointer: coarse) {
+  .neighbor-weak-toggle { min-height: 44px; }
+  .nb-candidates > summary { min-height: 44px; box-sizing: border-box; padding: 12px 0; }
+}
 /* #1146: "Paths Through This Node" entries render as <div> blocks, not
    tables, so the rule above doesn't reach them. Without this, the path-hop
    <a> elements inherit the UA-default rgb(0,0,238) blue, which on the dark
