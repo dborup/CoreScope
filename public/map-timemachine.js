@@ -910,6 +910,11 @@
     }
     function destroy() {
       if (isOpen) { teardown(); isOpen = false; }
+      // #1414: the owned canvas must leave the live map after its paths and
+      // before map.remove() stops a pan. That stop fires moveend; a canvas
+      // update there can redraw synchronously and lose the handle to an
+      // already queued redraw, leaving it to run after its context is gone.
+      if (renderer && map.hasLayer(renderer)) map.removeLayer(renderer);
       if (unwatch) { unwatch(); unwatch = null; }
       if (toggle) { toggle.remove(); toggle = null; toggleBtn = null; }
       group = null; renderer = null; markers = []; data = null; dataPromise = null;
