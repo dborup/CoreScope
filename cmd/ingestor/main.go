@@ -704,7 +704,7 @@ func runStartupRetention(ctx context.Context, store *Store, cfg *Config, tableRe
 			}
 		}},
 		{"table_retention", func() { runTableRetention(ctx, store, tableRetention, "startup") }},
-		{"vacuum", func() { store.RunIncrementalVacuum(vacuumPages) }},
+		{"vacuum", func() { store.RunIncrementalVacuumContext(ctx, vacuumPages) }},
 	} {
 		if ctx.Err() != nil {
 			return false
