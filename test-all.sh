@@ -75,6 +75,7 @@ run test-issue-807-hash-size-unknown.js
 run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
+run test-node-requests.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js

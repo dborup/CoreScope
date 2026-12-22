@@ -98,6 +98,16 @@ For repeaters and rooms, two optional cards can follow:
 - **Owners**: how many verified owners the node has. Only shown when the site has accounts turned on and at least one owner proved control of the node. See the [Owner guide](owner-guide.md).
 - **Antenna**: the node's antenna details. Shown on every repeater and room page whenever the site has antenna height claims turned on, whether or not an owner took part. See [Antenna height claims](antenna-height-claims.md).
 
+### Requests from the mesh
+
+On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows the observed daily rates of requests, logins and responses, the share of requests sent by flood, the estimated request airtime per day and the number of distinct requester prefixes. The comparison line says what percentage of visible repeaters had strictly fewer requests. These are counts by the first byte of a key, not authenticated counts for individual nodes. If other nodes share the destination prefix, their traffic may be included; the section lists the visible matches.
+
+The coverage line describes how many of the configured window's UTC hourly buckets the server has loaded with a verified start (including the current hour). An incomplete window can undercount traffic: daily rates divide by the full window, not the covered hours. Unverified coverage is not evidence that no traffic was seen. Estimated airtime covers observed requests and relays using the configured LoRa preset, not every transmission on the mesh.
+
+The list contains up to ten requester prefixes, with each prefix's request count over the window. Where the server can associate the prefix with a qualifying login, it also supplies a probable name and additional rate statistics; a known exit links to its observer page. More than one eligible login on a prefix gives possible matches, not a division of the counts between those people. A long-lived session can send requests without a qualifying login in the window, so many rows will contain only a prefix and count. The server withholds names if the evidence is incomplete, and a capped ranking may omit some requester prefixes. There is no separate attribution of unknown exit traffic.
+
+Use the **Link to section** link (or `#/nodes/<public key>?section=node-requests`) to share this section. The section is absent when the site's request statistics are disabled.
+
 ### Recent Adverts
 
 The adverts this node sent, newest first. The counts show how many were heard in the last 24 hours and 7 days, per kind of route:
