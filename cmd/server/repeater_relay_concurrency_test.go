@@ -21,9 +21,13 @@ func TestRepeaterRelayInfoMap_ConcurrentIngestAndEviction(t *testing.T) {
 	db, store := activityTestStore(t, keys...)
 	defer db.conn.Close()
 
-	// Timestamps sit hours away from the 1h/24h windows, so results do not
-	// depend on when each reader samples time.Now.
-	base := time.Now().UTC().Add(-20 * time.Hour).Truncate(time.Second)
+	// Timestamps sit hours away from the 1h/24h windows and minutes away from
+	// a whole hour's age, so results do not depend on when each reader samples
+	// time.Now. EstAirtimePeakPct sums airtime per rolling hour: with the
+	// oldest packets exactly 20 h old, one changed hour whenever the clock
+	// passed a second between the oracle and a reader (#1393). The ages here
+	// run from 20h30m down to about 20h06m.
+	base := time.Now().UTC().Add(-20*time.Hour - 30*time.Minute).Truncate(time.Second)
 	const initialTx, rounds, txPerRound, keepTx = 200, 60, 20, 40
 	nextID := 1
 	hopsSeen := map[string]bool{}
@@ -55,9 +59,18 @@ func TestRepeaterRelayInfoMap_ConcurrentIngestAndEviction(t *testing.T) {
 	// bulk reader has already warmed the node cache (#567).
 	metadata := store.snapshotPathNodes()
 	publishLocked := func() {
+		// A reader samples its own time.Now, so the answer for one store state
+		// must be the same for any clock the test can run under.
+		now := time.Now().UTC()
 		want := make(map[string]RepeaterRelayInfo, len(keys))
 		for _, key := range keys {
-			want[key] = computeRelayInfoFromEntries(store.collectRelayEntriesLocked(key, metadata), 24)
+			entries := store.collectRelayEntriesLocked(key, metadata)
+			want[key] = computeRelayInfoFromEntriesAt(entries, 24, now)
+			for _, d := range []time.Duration{time.Second, 5 * time.Minute} {
+				if later := computeRelayInfoFromEntriesAt(entries, 24, now.Add(d)); !reflect.DeepEqual(later, want[key]) {
+					t.Errorf("round %d: the relay info of %s depends on when it is read:\n now %+v\n +%v %+v", round, key[:6], want[key], d, later)
+				}
+			}
 		}
 		oracleMu.Lock()
 		oracle = append(oracle, want)
