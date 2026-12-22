@@ -476,6 +476,7 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 // and the slices.
 func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
 	nodes, _ := s.getCachedNodesAndPM() // no s.mu; a refresh reads the DB before the lock
+	s.refreshPropInactive()
 	ix := s.prop
 	for i := 0; i < len(b.txs); slices++ {
 		ix.mu.Lock()

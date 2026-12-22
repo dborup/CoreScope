@@ -3106,6 +3106,12 @@ an edge qualifies if either endpoint is selected. With no valid keys, all
 visible edges qualify. Relay endpoints can be repeaters or room servers
 (`role: "room"` or the legacy `role: "room_server"` on `/api/nodes`).
 
+Propagation checks hop-prefix uniqueness against every inactive key too.
+An inactive repeater or room with a valid position and a last sighting within
+60 days may appear as an endpoint with `"inactive": true`. An active row for
+the same key takes precedence. A missing inactive table gives active-only
+resolution. Hidden and blacklisted endpoints are withheld from the response.
+
 The additive `longestLink` field is the longest visible qualifying link in
 the entire requested window or range, **before** the three list caps and
 regardless of sort, including suspect and persistent links. It is an object

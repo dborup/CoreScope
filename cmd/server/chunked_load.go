@@ -471,6 +471,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// the neighbor graph is no longer consulted here (affinity-tier
 	// resolution against ≤168h-old observations would silently mis-attribute).
 	relayPM := s.snapshotPathNodes().pm
+	s.refreshPropInactive()
 	var coldLoadAmbiguousHopsSkipped int
 
 	for {

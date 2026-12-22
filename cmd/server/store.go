@@ -1012,6 +1012,7 @@ func (s *PacketStore) Load() error {
 	// #1023: the hidden-identity set over what was loaded, once the load
 	// has released s.mu (Load publishes nothing before that).
 	defer s.rebuildHiddenIdentities()
+	s.refreshPropInactive()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1468,6 +1469,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	_, relayPM := s.getCachedNodesAndPM()
 	var coldLoadAmbiguousHopsSkipped int
 
+	s.refreshPropInactive()
 	rows, err := s.db.conn.Query(chunkSQL, qArgs...)
 	if err != nil {
 		return err
@@ -3671,6 +3673,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	}
 	rows.Close() // a limit break can leave the sole DB connection checked out
 	allNodes, cachedPM := s.getCachedNodesAndPM()
+	s.refreshPropInactive()
 	var observerGPS map[string][2]float64
 	if s.config != nil && len(s.config.Areas) > 0 {
 		ids := make([]string, 0, len(tempRows))
@@ -4146,6 +4149,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 	newMaxObsID := obsRows[len(obsRows)-1].obsID
 	rows.Close()
 	metadata := s.snapshotPathNodes()
+	s.refreshPropInactive()
 	pm := metadata.pm
 
 	s.mu.Lock()
@@ -8011,6 +8015,8 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 
 // --- Topology Analytics ---
 
+const nodeCacheTTL = 30 * time.Second
+
 type nodeInfo struct {
 	PublicKey        string
 	Name             string
@@ -8233,7 +8239,7 @@ func (s *PacketStore) getCachedNodesAndPM() ([]nodeInfo, *prefixMap) {
 // cannot act on a failure keep using getCachedNodesAndPM.
 func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 	s.cacheMu.Lock()
-	if s.nodeCache != nil && time.Since(s.nodeCacheTime) < 30*time.Second {
+	if s.nodeCache != nil && time.Since(s.nodeCacheTime) < nodeCacheTTL {
 		nodes, pm := s.nodeCache, s.nodePM
 		s.cacheMu.Unlock()
 		return nodes, pm, true
@@ -8247,7 +8253,7 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 	}
 	v, _, _ := s.nodeCacheLoad.Do("nodes", func() (interface{}, error) {
 		s.cacheMu.Lock()
-		if s.nodeCache != nil && time.Since(s.nodeCacheTime) < 30*time.Second {
+		if s.nodeCache != nil && time.Since(s.nodeCacheTime) < nodeCacheTTL {
 			out := nodeSnapshot{s.nodeCache, s.nodePM, true}
 			s.cacheMu.Unlock()
 			return out, nil

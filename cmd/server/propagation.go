@@ -29,10 +29,10 @@ import (
 //   - adjacent path hops only, plus last hop -> observer (the observer's own
 //     node position); an unresolved hop breaks the chain (no gap bridging);
 //   - a hop prefix of at least 2 bytes (4 hex characters);
-//   - each end resolves UNIQUELY against every known key: all nodes of any
+//   - each end resolves UNIQUELY against all active and inactive keys of any
 //     role with or without a position, every observer id, both blacklists
 //     and the hidden-identity snapshot (#1023). The one match must be a
-//     positioned repeater or room;
+//     positioned repeater or room, at most 60 days old if inactive;
 //   - an edge is long at >= propLongHopKm and dropped above propMaxKm.
 //
 // Classification runs at ingest, inside the store's existing write lock
@@ -256,6 +256,9 @@ type propBucket struct {
 // propagationIndex is the detector's state. mu nests inside s.mu at ingest;
 // requests take mu alone.
 type propagationIndex struct {
+	inactiveMu sync.Mutex // serializes refreshes only, never held with mu
+	inactive   atomic.Pointer[propInactiveSnapshot]
+
 	mu      sync.RWMutex
 	r       *propResolver
 	edges   map[propEdgeKey]*propEdge
@@ -323,6 +326,7 @@ type propResolver struct {
 	obs   map[string]int32      // observer id as stored -> positioned node index, -1 none
 
 	// what the resolver was built from
+	inactive  *propInactiveSnapshot
 	first     *nodeInfo
 	nNodes    int
 	nObs      int
@@ -502,10 +506,14 @@ func (ix *propagationIndex) addObserver(id string) {
 // node snapshot. Caller holds prop.mu; it does not need s.mu (the history
 // walk calls it without).
 func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
-	if len(nodes) == 0 {
+	ix := s.prop
+	inactive := ix.inactive.Load()
+	var first *nodeInfo
+	if len(nodes) > 0 {
+		first = &nodes[0]
+	} else if inactive == nil || len(inactive.nodes) == 0 {
 		return nil
 	}
-	ix := s.prop
 	var hidEpoch uint64
 	hidKeys := 0
 	var hidPK map[string]struct{}
@@ -516,7 +524,7 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		vis = currentVisibilityGen(s.config)
 	}
-	if r := ix.r; r != nil && r.first == &nodes[0] && r.nNodes == len(nodes) && r.nObs == len(ix.observers) &&
+	if r := ix.r; r != nil && r.first == first && r.nNodes == len(nodes) && r.inactive == inactive && r.nObs == len(ix.observers) &&
 		r.hidEpoch == hidEpoch && r.hidKeys == hidKeys && r.vis == vis && r.hasConfig == (s.config != nil) {
 		return r
 	}
@@ -531,7 +539,9 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		hiddenConfigKeys(s.config, extra)
 	}
-	r := newPropResolver(nodes, ids, extra)
+	combined := inactive.merge(nodes, extra, s.propNow())
+	r := newPropResolver(combined, ids, extra)
+	r.first, r.nNodes, r.inactive = first, len(nodes), inactive
 	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(ix.observers), hidEpoch, hidKeys, vis, s.config != nil
 	ix.r = r
 	ix.gen++ // positions and identities may have changed
@@ -1328,6 +1338,7 @@ type PropagationOpening struct {
 
 // PropagationEndpoint is one end of a long edge.
 type PropagationEndpoint struct {
+	Inactive  bool    `json:"inactive,omitempty"`
 	PublicKey string  `json:"publicKey"`
 	Name      string  `json:"name"`
 	Role      string  `json:"role"`
@@ -1456,6 +1467,7 @@ type propSnapshot struct {
 // [fromHour, toHour]; persistence and the suspect rule are always judged
 // over the 14 days ending at nowHour.
 type propWindow struct {
+	now                                    time.Time
 	fromHour, toHour, nowHour, persistFrom int32
 	fromUnix                               int64
 }
@@ -2104,6 +2116,7 @@ func propNewResponse(hours, maxHours int, now time.Time) (PropagationResponse, p
 func propNewRangeResponse(fromHour, toHour int32, maxHours int, now time.Time) (PropagationResponse, propWindow) {
 	now = now.UTC()
 	var w propWindow
+	w.now = now
 	w.nowHour = int32(now.Unix() / 3600)
 	w.fromHour, w.toHour = fromHour, toHour
 	w.fromUnix = int64(w.fromHour) * 3600
@@ -2239,7 +2252,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 		// still counts their packets.
 		ia, okA := propNodeIndex(r, e.k.a)
 		ib, okB := propNodeIndex(r, e.k.b)
-		if !okA || !okB || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
+		if !okA || !okB || !r.visible(ia, w.now, hidden) || !r.visible(ib, w.now, hidden) {
 			resp.WithheldEdges++
 			continue
 		}
@@ -2373,10 +2386,16 @@ func propNodeIndex(r *propResolver, k propNodeKey) (int32, bool) {
 	return idx, ok
 }
 
+// A quiet store can outlive an inactive position without another ingest.
+func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate) bool {
+	n := &r.nodes[idx]
+	return (int(idx) < r.nNodes || propInactiveEligible(n, now)) && !hidden.hidesIdentity(r.pks[idx], n.Name)
+}
+
 // propEndpointAt describes node idx of the resolver snapshot.
 func propEndpointAt(r *propResolver, idx int32, observer bool) PropagationEndpoint {
 	n := &r.nodes[idx]
-	return PropagationEndpoint{PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
+	return PropagationEndpoint{Inactive: int(idx) >= r.nNodes, PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
 }
 
 // ---- hub collapse and openings (#1111 M2a) ----
