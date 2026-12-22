@@ -1,5 +1,6 @@
 // E2E for the per-node Reach page (#/nodes/<pubkey>/reach).
 // Defaults to localhost:3000 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
+const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 
@@ -9,8 +10,55 @@ async function getJson(page, url) {
   return resp.json();
 }
 
+async function checkScanLimit(browser) {
+  const page = await browser.newPage();
+  const pk = 'aaaa'.repeat(16);
+  const peer = 'bbbb'.repeat(16);
+  await page.route('**/api/nodes/' + pk + '/reach?*', route => {
+    const days = Number(new URL(route.request().url()).searchParams.get('days'));
+    const window = { days, since: '2025-01-01T00:00:00Z' };
+    if (days !== 14) window.truncated = days === 7 || days === 1;
+    const links = days === 1 ? [] : [{
+      pubkey: peer, name: 'Test neighbour', we_hear: 5, they_hear: 2, bottleneck: 2, bidir: true
+    }];
+    return route.fulfill({ json: {
+      node: { pubkey: pk, name: 'Test repeater', role: 'repeater' },
+      window, reliable_tokens: ['aaaa'], links, direct_observers: [],
+      importance: {
+        neighbor_degree: 4, degree_rank: 2, nodes_with_edges: 9, rank_status: 'ranked',
+        relay_observations: links.length * 7, bidirectional_links: links.length, direct_observers: 0
+      }
+    } });
+  });
+
+  await page.goto(BASE + '/#/nodes/' + pk + '/reach');
+  const warning = page.locator('.nq-partial');
+  await warning.waitFor({ timeout: 5000 });
+  assert.match(await warning.innerText(), /shorter/i);
+  assert.match(await warning.innerText(), /all.time/i);
+  assert.equal(await page.locator('#nqRows tr').count(), 1);
+  assert.match(await page.locator('.analytics-stats').first().innerText(), /#2 \/ 9/);
+
+  async function selectDays(days) {
+    const button = page.locator('#nqDays button[data-days="' + days + '"]');
+    await button.click();
+    await page.locator('#nqDays button[data-days="' + days + '"][aria-pressed="true"]').waitFor();
+  }
+  await selectDays(30); // explicit false
+  assert.equal(await warning.count(), 0);
+  await selectDays(1); // partial with no observed links, at the shortest available period
+  assert.ok(await warning.isVisible());
+  assert.doesNotMatch(await warning.innerText(), /try a shorter/i);
+  assert.match(await page.locator('.nq-empty').innerText(), /scanned/i);
+  assert.doesNotMatch(await page.locator('.nq-empty').innerText(), /try a longer/i);
+  await selectDays(14); // legacy response without the flag
+  assert.equal(await warning.count(), 0);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
+  await checkScanLimit(browser);
   const page = await browser.newPage();
 
   // A repeater is most likely to have reach data (it relays).

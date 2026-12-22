@@ -4483,10 +4483,8 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 
 	// Pre-compute region observer set.
 	regionObservers := f.regionObservers
-	if q.Region != "" {
-		if len(regionObservers) == 0 {
-			return nil
-		}
+	if regionObservers != nil && len(regionObservers) == 0 {
+		return nil
 	}
 
 	// Pre-compute area node set.
@@ -4663,27 +4661,38 @@ func (s *PacketStore) transmissionsForObserver(observerIDs string, from []*Store
 // Results are cached for 30 seconds to avoid repeated DB queries. The query
 // runs outside regionObsMu (#583): a cold region does not hold up requests
 // for other regions, and concurrent misses for one region share one query
-// (singleflight). A failed query returns nil and is not cached, so a
-// transient SQLITE_BUSY cannot empty a region filter for the whole TTL.
+// (singleflight). Nil means deliberately unfiltered; an empty non-nil set
+// means no matching observers. Failed lookups fail closed and are not cached
+// in this mapping cache (derived analytics retain their existing TTL).
 // Uses its own mutex (regionObsMu) so callers holding s.mu won't deadlock.
 func (s *PacketStore) resolveRegionObservers(region string) map[string]bool {
-	if m, ok := s.cachedRegionObs(region); ok {
-		return m
+	m, _ := s.resolveRegionObserversResult(region)
+	return m
+}
+
+// The error-bearing form distinguishes a failed lookup from a successful empty
+// selection. Legacy best-effort callers intentionally return empty on failure,
+// never global data; this mapping retries failed lookups on its next call.
+func (s *PacketStore) resolveRegionObserversResult(region string) (map[string]bool, error) {
+	codes := normalizeRegionCodes(region)
+	if len(codes) == 0 {
+		return nil, nil
 	}
-	v, _, _ := s.regionObsLoad.Do(region, func() (interface{}, error) {
+	region = strings.Join(codes, ",")
+	if m, ok := s.cachedRegionObs(region); ok {
+		return m, nil
+	}
+	v, err, _ := s.regionObsLoad.Do(region, func() (interface{}, error) {
 		if m, ok := s.cachedRegionObs(region); ok {
 			return m, nil // a flight that ended after our miss stored it
 		}
 		ids, err := s.db.GetObserverIdsForRegion(region)
 		if err != nil {
-			return map[string]bool(nil), nil
+			return nil, err
 		}
-		var m map[string]bool
-		if len(ids) > 0 {
-			m = make(map[string]bool, len(ids))
-			for _, id := range ids {
-				m[id] = true
-			}
+		m := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			m[id] = true
 		}
 		s.regionObsMu.Lock()
 		s.regionObsWindowLocked()
@@ -4692,7 +4701,10 @@ func (s *PacketStore) resolveRegionObservers(region string) map[string]bool {
 		s.regionObsMu.Unlock()
 		return m, nil
 	})
-	return v.(map[string]bool)
+	if err != nil {
+		return map[string]bool{}, err
+	}
+	return v.(map[string]bool), nil
 }
 
 // cachedRegionObs returns the cached observer set for region, if any.
@@ -9526,6 +9538,9 @@ func (s *PacketStore) computeAnalyticsDistance(region, area string) map[string]i
 // --- Hash Sizes Analytics ---
 
 func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]interface{} {
+	// Canonicalize before choosing the global snapshot and home-attribution
+	// path: the All sentinel is deliberately unfiltered, not a home region.
+	region = strings.Join(normalizeRegionCodes(region), ",")
 	if region == "" && area == "" {
 		s.analyticsRecomputerMu.RLock()
 		rc := s.recompHashSizes
@@ -9705,7 +9720,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]
 			// particular packet (e.g. flood relay heard only by an out-of-
 			// region observer). Conservative: only ADVERTs (the source is
 			// known by pubkey) and only when home is established.
-			if !match && advertParsed {
+			if !match && advertParsed && len(regionObs) > 0 {
 				if home, ok := nodeHomeRegion[advertPK]; ok && iataMatchesRegion(home, region) {
 					match = true
 				}

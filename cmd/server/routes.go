@@ -39,6 +39,10 @@ type Server struct {
 	// growth caches GET /api/analytics/growth (#1038, network_growth.go).
 	growth growthCache
 
+	// observerDaily remembers the daily observer summary's tables (#1397,
+	// observer_daily.go).
+	observerDaily observerDailyCache
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub
@@ -659,6 +663,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
+	// #1397 M5: the daily per-observer summary.
+	r.HandleFunc("/api/observers/{id}/daily", s.handleObserverDaily).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
 	// #633 M3: every visible neighbour's SNR history in one request. A
 	// static path, registered before {pubkey} so it can never be read as
@@ -670,6 +676,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// a static /api/observers/neighbors registered after {id} would be
 	// swallowed by it (id="neighbors") instead of reaching this handler.
 	r.HandleFunc("/api/observers/neighbors", s.handleAllObserverNeighbors).Methods("GET")
+	// #1397 M5: static, so also before /api/observers/{id}.
+	r.HandleFunc("/api/observers/daily", s.handleObserversDaily).Methods("GET")
 	// #1197: static, so also before /api/observers/{id}.
 	r.HandleFunc("/api/observers/approx-neighbors", s.handleObserverApproxNeighbors).Methods("GET")
 	r.HandleFunc("/api/analytics/new-nodes", s.handleNewNodes).Methods("GET")
@@ -2386,7 +2394,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.enrichNodesWithOwnerBadges(r.Context(), nodes) // #1127: one snapshot, no query per node
-	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, NextOffset: nextOffset, Dagi: dagiInfo})
+	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, Limit: requestedLimit, NextOffset: nextOffset, Dagi: dagiInfo})
 }
 
 func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {

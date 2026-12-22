@@ -473,6 +473,36 @@ async function test(name, fn) {
 }
 
 (async () => {
+  for (const region of ['', 'AAR,CPH']) {
+    await test('#1367: My Channels filters GRP_TXT before the 1000-packet cap (region=' + region + ')', async () => {
+      const h = makeHarness();
+      const name = 'psk:1367';
+      h.regionParam = region;
+      h.storeKey(name, PSK_KEY, 'Filter test');
+      h.respondChannels = () => Promise.resolve({ channels: [] });
+      await h.init();
+      const chat = encryptedPacket('older-chat-1367', '2026-01-01T00:00:00Z', encryptChannelMessage(PSK_KEY, 'Alice', 'chat survives mixed traffic'));
+      chat.payload_type = 5;
+      const mixed = Array.from({ length: 1000 }, (_, i) => ({ hash: 'advert-' + i, payload_type: 4, decoded_json: '{"type":"ADVERT"}' })).concat(chat);
+      h.respondPackets = (request) => {
+        const q = new URLSearchParams(request.split('?')[1]);
+        // Model the documented API contract, tested against real SQLite below.
+        const rows = q.has('type') ? mixed.filter((p) => p.payload_type === Number(q.get('type'))) : mixed;
+        return Promise.resolve({ packets: rows.slice(0, Number(q.get('limit'))) });
+      };
+      await h.w._channelsSelectChannelForTest('user:' + name);
+      assert.ok(h.state().messages.some((m) => m.text === 'chat survives mixed traffic'), 'older chat must not be crowded out by newer non-chat packets');
+      assert.strictEqual(h.packetsRequests.length, 1, 'one bulk request, not per-packet requests');
+      const request = h.packetsRequests[0];
+      const q = new URLSearchParams(request.split('?')[1]);
+      assert.strictEqual(q.get('type'), '5');
+      assert.strictEqual(q.get('limit'), '1000');
+      assert.strictEqual(q.has('payloadType'), false);
+      assert.strictEqual(q.get('region') || '', region);
+      assert.ok(!request.includes(PSK_KEY), 'the key must remain local');
+      h.page.destroy();
+    });
+  }
   console.log('\n=== #152 loadChannels keeps client-only state ===');
 
   await test('open PSK conversation survives a silent loadChannels() refresh', async () => {

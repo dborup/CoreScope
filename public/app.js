@@ -462,8 +462,8 @@ function nextNodesOffset(data, offset, pageSize) {
 // analytics, packets, area-map) loses the older-advert tail — a node that
 // relays constantly but last self-advertised hours ago drops off the map even
 // though it is plainly alive. #1606 fixed this for the Nodes page; this helper
-// generalizes the same loop for all callers, using a fixed client page size
-// well under the server cap.
+// generalizes the same loop for all callers, using the effective page size
+// returned by the server.
 //
 // extraQuery: query fragment appended after the paged limit/offset, each piece
 //   already '&'-prefixed exactly as callers build it today
@@ -493,8 +493,10 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // COUNT(*) for the query, but the handler overwrites it with the filtered
     // length under area/geo/blacklist filtering — so we never loop on it, nor
     // surface it; a short page is the reliable end-of-data signal. See #1606.
-    if (page.length < pageSize) { stoppedShort = true; break; }
-    offset = nextNodesOffset(data, offset, pageSize);
+    const limit = data && data.limit;
+    const effectiveSize = Number.isInteger(limit) && limit > 0 ? Math.min(limit, pageSize) : pageSize;
+    if (page.length < effectiveSize) { stoppedShort = true; break; }
+    offset = nextNodesOffset(data, offset, effectiveSize);
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
