@@ -265,7 +265,7 @@ func TestHealthzCountsExcludeUnpublishedObservations(t *testing.T) {
 	}
 	store.mu.Unlock()
 	mustExec(t, db, `INSERT INTO observations(id,transmission_id,observer_idx,path_json,timestamp) VALUES (3,2,2,'[]',?)`, now.Unix())
-	if got := store.IngestNewObservations(2, 10); len(got) != 1 {
+	if got, _ := store.IngestNewObservations(2, 10); len(got) != 1 {
 		t.Fatalf("late observation was not ingested: %d broadcasts", len(got))
 	}
 	if len(store.packets) != 1 || len(pending.Observations) != 2 || store.totalObs != 2 {

@@ -206,9 +206,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(rows[rows.length - 1][1] === XSS, JSON.stringify(rows[rows.length - 1]));
     assert(await page.evaluate(() => window.__xss === undefined), 'markup in a value ran');
     // The admin contact is never pre-filled into the form either
-    // (#1306: the form is folded behind "Claim this node").
+    // (#1306: the claim is folded behind "Claim this node"; with accounts
+    // off its step 1 has the details fields, #1306 M4).
     await page.click('[data-testid="ac-claim-open"]');
-    await page.check('[data-testid="ac-details-set"]');
+    await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
     const admin = await page.$$eval('input, textarea', es => es.map(e => e.value).join('|'));
     assert(!/ZZADMIN9/.test(admin), 'the admin contact was pre-filled');
     assert(errors.length === 0, errors.join('; '));

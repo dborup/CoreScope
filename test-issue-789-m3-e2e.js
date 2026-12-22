@@ -177,13 +177,21 @@ function profileFor(q) {
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     if (!/claim=/.test(extra || '')) await openClaimForm(page);
   }
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), the height.
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+    await click(SECTION + ' [data-testid="ac-submit"]');
   }
   // #1306: an owner height is in the station card's Antenna row, not on the
   // "This site's height" line. ownerRow waits for that row.
@@ -287,6 +295,8 @@ function profileFor(q) {
     const { ctx, page, rec } = await newCtx({ config: { enabled: true, pollInitialMs: 600, pollBackoff: 1, pollMaxMs: 600, pollMaxAttempts: 3 } });
     await openNode(page, PK);
     await page.fill('[data-testid="ac-height"]', '18.5');
+    await page.click('[data-testid="ac-next"]');
+    await page.waitForSelector('[data-testid="ac-submit"]:visible');
     const t0 = Date.now();
     await page.click('[data-testid="ac-submit"]');
     await page.waitForSelector('[data-testid="ac-check-again"]:visible', { timeout: 10000 });
@@ -401,7 +411,14 @@ function profileFor(q) {
       let v = await axe(page, SECTION);
       assert(v.length === 0, 'form: ' + v.join(', '));
       await page.fill('[data-testid="ac-height"]', '18.5');
+      // #1306 M4: Enter is Next, and Next puts the focus on Get code, so a
+      // second Enter gets the code.
       await page.press('[data-testid="ac-height"]', 'Enter');
+      await page.waitForSelector('[data-testid="ac-submit"]:visible');
+      assert(/ac-submit/.test(await focused(page)), 'focus after Next: ' + await focused(page));
+      v = await axe(page, SECTION);
+      assert(v.length === 0, 'step 2: ' + v.join(', '));
+      await page.keyboard.press('Enter');
       await page.waitForSelector('[data-testid="ac-code"]');
       assert(/ac-what/.test(await focused(page)), 'focus after Get code: ' + await focused(page));
       v = await axe(page, SECTION);
@@ -470,13 +487,13 @@ function profileFor(q) {
     const line = await page.locator(OWNER_ROW + ' dd').boundingBox(); // the row itself is display: contents
     assert(line.x >= 0 && line.x + line.width <= 375 + 0.5, 'the card\u2019s height row overflows: ' + JSON.stringify(line));
     await openClaimForm(page, (sel) => tapTarget(sel));
-    for (const sel of ['[data-testid="ac-mode-set"]', '[data-testid="ac-mode-clear"]']) {
-      const b = await page.locator(sel).locator('xpath=..').boundingBox();
-      assert(b && b.height >= 44, sel + ' row ' + JSON.stringify(b));
+    for (const sel of ['[data-testid="ac-next"]', '[data-testid="ac-cancel"]']) {
+      const b = await page.locator(sel).boundingBox();
+      assert(b && b.height >= 44, sel + ' ' + JSON.stringify(b));
     }
     await tapTarget('[data-testid="ac-height"]');
     await page.keyboard.type('18.5');
-    await tapTarget('[data-testid="ac-submit"]');
+    await getCode(page, (sel) => tapTarget(sel));
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     await tapTarget('.ac-copy');
     await tapTarget('[data-testid="ac-new"]');

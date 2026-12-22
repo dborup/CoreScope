@@ -538,10 +538,19 @@
     return '<div class="owner-line">' + html + '</div>';
   }
 
+  // The claim line sits in the header, above the reader. Once boot has
+  // settled it is set in the caller's task (#1396): a re-render puts the
+  // reader's scrollTop back at its end, and a line shown a microtask later
+  // grew the page above them, so scroll anchoring moved the page under a
+  // finger already aimed at a control (as mountConfigAction, roles.js).
   function showOwnerClaim(scope) {
     var line = scope && scope.querySelector('.owner-claim-line');
     var acc = window.Account;
     if (!line || !acc || typeof acc.boot !== 'function') return;
+    if (typeof acc.booted === 'function' && acc.booted()) {
+      if (acc.enabled()) line.hidden = false;
+      return;
+    }
     Promise.resolve(acc.boot()).then(function () {
       if (line.isConnected && acc.enabled()) line.hidden = false;
     }).catch(function () { /* no claim link */ });
@@ -1268,6 +1277,9 @@
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
       body.setAttribute('data-node', pubkey);
+      // The owner's open edit sheet must remember its actual scroll before
+      // the old section is detached, even if its scroll event is pending.
+      if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>

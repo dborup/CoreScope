@@ -372,7 +372,7 @@ func TestIngestNewObservationsBroadcast(t *testing.T) {
 		t.Fatalf("insert new observations failed: %v", err)
 	}
 
-	maps := store.IngestNewObservations(maxObs, 500)
+	maps, _ := store.IngestNewObservations(maxObs, 500)
 	if len(maps) != 2 {
 		t.Fatalf("expected 2 broadcast maps, got %d", len(maps))
 	}
