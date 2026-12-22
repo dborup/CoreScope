@@ -124,6 +124,9 @@ type Server struct {
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
 	scopeTransport scopeAuditCache[scopeTransportScan]
 
+	// #1045: /api/analytics/message-hash-scope, all three windows at once.
+	messageHashScope *messageHashScopeCache
+
 	// dhm is the #680 terrain hillshade proxy; nil while map.dhm is
 	// disabled or has no token (the endpoint then answers 404).
 	dhm *dhmProxy
@@ -316,6 +319,13 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 		dhm:   newDHMProxyFromConfig(cfg),
 		masts: newMastsProxyFromConfig(cfg),
 	}
+	s.messageHashScope = &messageHashScopeCache{
+		ttl:  messageHashScopeTTL,
+		wait: messageHashScopeWait,
+		build: func(ctx context.Context) (*MessageHashScopeResponse, error) {
+			return db.GetMessageHashScopeStats(ctx, time.Now())
+		},
+	}
 	s.terrain = newTerrainProfilerFromConfig(cfg, s.dhm, db)
 	s.coverage = newTerrainCoverageFromConfig(cfg, s.dhm, s.terrain, db)
 	s.initNodeCards()
@@ -461,6 +471,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/health", s.handleHealth).Methods("GET")
 	r.HandleFunc("/api/stats", s.handleStats).Methods("GET")
 	r.HandleFunc("/api/scope-stats", s.handleScopeStats).Methods("GET")
+	r.HandleFunc("/api/analytics/message-hash-scope", s.handleMessageHashScope).Methods("GET")
 	r.HandleFunc("/api/scope-audit", s.handleScopeAudit).Methods("GET")
 	r.HandleFunc("/api/scope-audit/transport", s.handleScopeTransport).Methods("GET")
 	// #1035 M3: every positioned repeater and room next to meshguide.dk's

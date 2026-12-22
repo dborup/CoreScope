@@ -59,6 +59,7 @@
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
+- [GET /api/analytics/message-hash-scope](#get-apianalyticsmessage-hash-scope)
 - [GET /api/scope-audit](#get-apiscope-audit)
 - [GET /api/regions/observed](#get-apiregionsobserved)
 - [GET /api/resolve-hops](#get-apiresolve-hops)
@@ -3695,6 +3696,77 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ```json
 { "error": "scope_name column not present — run ingestor to apply migrations" }
+```
+
+## GET /api/analytics/message-hash-scope
+
+How many channel messages (GRP_TXT) and direct messages (TXT_MSG) were sent
+with a 1-byte path hash and/or without a scope, over 24 h, 7 days and 30 days,
+in one answer (#1045). Read-only. No query parameters; not filtered by region.
+
+What counts:
+
+- Messages sent as flood (FLOOD or TRANSPORT_FLOOD), once per transmission,
+  never per observation.
+- Direct-routed messages (DIRECT, TRANSPORT_DIRECT) carry no scope by design
+  and are left out; `directRouted` counts them.
+- `oneByte`: the path hash width in the stored frame's path byte is 1 byte,
+  the Channels page's "Sent with: 1-byte" (same helper, same bytes). A flood
+  encodes the width even with zero hops, so a zero-hop flood counts.
+- `noScope`: sent as plain FLOOD, the Channels page's "no scope". A
+  TRANSPORT_FLOOD is scoped even when its region name was not resolved.
+- `unknownHashSize`: the width cannot be read (no path byte, the reserved
+  4-byte width). `unknownScope`: the route type was not decoded. Neither is
+  ever counted as `oneByte` or `noScope`; both are inside `total`, the share
+  denominator.
+
+### Response `200`
+
+```jsonc
+{
+  "generatedAt":  string,   // when this result was built (RFC3339)
+  "ageSeconds":   number,   // seconds since generatedAt
+  "refreshing":   boolean,  // a rebuild is running in the background
+  "building":     boolean,  // no result yet: the first build is running, windows is []
+  "lastError":    string,   // optional: why the last rebuild failed (an older result is served)
+  "oldestPacket": string,   // first_seen of the oldest kept transmission
+  "windows": [              // 24h, 7d, 30d in that order
+    {
+      "window":       "24h" | "7d" | "30d",
+      "days":         number,  // 1, 7 or 30
+      "since":        string,  // window start (RFC3339)
+      "coveredDays":  number,  // days of the window the database holds of every kind of traffic
+      "complete":     boolean, // coveredDays is the whole window
+      "channelCoveredDays": number, // the same for channel messages alone
+      "channel":      Counts,  // GRP_TXT
+      "direct":       Counts,  // TXT_MSG
+      "all":          Counts,  // both
+      "directRouted": number   // direct-routed messages, left out of every count
+    }
+  ]
+}
+// Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope" } (numbers)
+```
+
+`retention.channelDays` can keep channel messages longer than everything else.
+`coveredDays` and `complete` then follow the shorter period, which is the one
+for `direct`; `all` holds the channel messages of the longer one. A pause in
+the reception inside the covered part is not detected.
+
+**Cost and caching:** one read-only query over the `first_seen` index covers
+all three windows. The result is cached 5 minutes; after that the cached
+result is answered at once with its `ageSeconds` while one rebuild runs in the
+background (`refreshing: true`), with its own 5-minute limit, so a slow
+server still finishes it. A failed rebuild keeps the previous result and sets
+`lastError`; no new build starts for 5 minutes after a failure. A request with no finished result waits up to 8 seconds for the
+first build, then answers `building: true`.
+
+### Response `503`
+
+The first build failed and there is no earlier result (retried after 5 minutes):
+
+```json
+{ "error": "message hash/scope stats: …" }
 ```
 
 ## GET /api/scope-audit

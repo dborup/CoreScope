@@ -399,7 +399,14 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
 - **Nodes Running This Region:** nodes whose own scope is that region.
 - **Bridge Repeaters:** repeaters that relayed traffic for more than one region.
 
-**Hygiene:**
+**Hygiene** (link: `#/analytics?tab=scopes&sub=hygiene`):
+- **Messages Sent With a 1-Byte Hash or Without a Scope:** a table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages.
+  - Rows: **Total**, **Sent with 1-byte hash**, **No scope** and **Both**, each as a count and as a share of the window's total. The marks are the same as the Channels page's "Sent with: 1-byte" and "no scope".
+  - Counted: channel and direct messages sent as flood, once per message, however many observers heard it. Channel messages this server cannot read count too, so the total can be higher than on the Channels page. A zero-hop flood counts too: the sender still chose a hash size.
+  - Left out: direct-routed messages, which carry no scope by design. The note under the table says how many.
+  - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as 1-byte or as no scope.
+  - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data". A server can keep channel messages longer than other traffic; a note under the table then says how long each is kept. A pause in the reception inside a window is not detected.
+  - The counts are refreshed at most every 5 minutes. On a large database the first count can take a while; the table appears when it is ready. If a refresh fails, the previous result stays, with a note.
 - **Nodes Without a Default Scope:** nodes that never set a region in their own adverts.
   - Filter by role, and by **All**, **Domestic** or **Foreign**.
   - Search by name or key.
