@@ -32,7 +32,7 @@ func seedDecodeBenchDB(tb testing.TB, s *Store, channelKeyHex string) {
 	frames := make([]string, 16)
 	for i := range frames {
 		// One shared channel-hash byte: what a single busy channel looks like.
-		frames[i] = decodeBFGrpTxt(tb, channelKeyHex, fmt.Sprintf("Alice: bench %d", i), 0x3A)
+		frames[i] = decodeBFGrpTxt(tb, channelKeyHex, fmt.Sprintf("Alice: bench %d", i))
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -47,7 +47,7 @@ func seedDecodeBenchDB(tb testing.TB, s *Store, channelKeyHex string) {
 	for i := 0; i < decodeBenchRows; i++ {
 		if every > 0 && i%every == 0 {
 			f := frames[i%len(frames)]
-			if _, err := stmt.Exec(f, fmt.Sprintf("bench-c-%d", i), 5, "enc_3A", `{"type":"GRP_TXT","decryptionStatus":"no_key"}`); err != nil {
+			if _, err := stmt.Exec(f, fmt.Sprintf("bench-c-%d", i), 5, "enc_94", `{"type":"GRP_TXT","decryptionStatus":"no_key"}`); err != nil {
 				tb.Fatal(err)
 			}
 			continue
@@ -105,7 +105,7 @@ func BenchmarkDecodeBackfillRun(b *testing.B) {
 func resetDecodeBenchDB(tb testing.TB, s *Store) {
 	tb.Helper()
 	for _, q := range []string{
-		`UPDATE transmissions SET channel_hash = 'enc_3A', decoded_json = '{"type":"GRP_TXT","decryptionStatus":"no_key"}' WHERE payload_type = 5`,
+		`UPDATE transmissions SET channel_hash = 'enc_94', decoded_json = '{"type":"GRP_TXT","decryptionStatus":"no_key"}' WHERE payload_type = 5`,
 		`DELETE FROM decode_backfill_keys`,
 		`DELETE FROM decode_backfill_state`,
 	} {
