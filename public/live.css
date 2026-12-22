@@ -130,6 +130,19 @@
 }
 .live-member-loading[hidden],
 .live-header:has(.live-controls.is-expanded) .live-member-loading { display: none; }
+/* #1111 M3: the "Lifted conditions now" badge hangs under the header like
+   the member notice, so it moves with the header (phone, fullscreen) and
+   stays clear of the right-hand controls, the feed and the VCR bar. Under
+   the member notice while that shows; hidden while the controls panel is
+   open (it would sit on the map below a tall panel). */
+.prop-badge--live {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  pointer-events: auto; /* fullscreen makes the header click-through */
+}
+.live-header:has(.live-member-loading:not([hidden])) .prop-badge--live { top: calc(100% + 40px); }
+.live-header:has(.live-controls.is-expanded) .prop-badge--live { display: none; }
 
 .live-header-body {
   display: flex;

@@ -362,6 +362,7 @@
           </fieldset>
         </div>
       </div>`;
+    if (window.PropagationBadge) PropagationBadge.mount(document.getElementById('map-wrap'), { variant: 'map' }); // #1111 M3
 
     // Init Leaflet — restore saved position or use configurable defaults (#115)
     let defaultCenter = [37.6, -122.1];

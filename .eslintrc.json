@@ -78,6 +78,7 @@
     "PacketFilter": "readonly",
     "PathInspector": "readonly",
     "PrefixReserved": "readonly",
+    "PropagationBadge": "readonly",
     "RecommendedAdverts": "readonly",
     "QRCode": "readonly",
     "ROLE_COLORS": "readonly",
