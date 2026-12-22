@@ -4962,11 +4962,15 @@
       });
     }
 
-    // Update header row to match first sorted child
+    // Update header row to match first sorted child. Copy every field the
+    // row and the filter read from the shown observation, region and score
+    // included, so `iata == "SJC"` tests the observer the row shows (#1461).
     const first = group._children[0];
     if (first) {
       group.observer_id = first.observer_id;
       group.observer_name = first.observer_name;
+      group.observer_iata = first.observer_iata;
+      group.score = first.score;
       group.snr = first.snr;
       group.rssi = first.rssi;
       group.path_json = first.path_json;
