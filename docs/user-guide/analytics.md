@@ -417,7 +417,9 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
 
 The audit has **1h**, **24h** and **7d** buttons (not in the Location view), a **Refresh** button and **Previous** / **Next** pages. Its window is the same as the Overview and Hop Depth window: changing one changes the others. The global filters do not change it, except Region in the Transport view.
 
-**How to read the audit:** "Not observed" or "Not seen carrying" a scope is never proof of a configuration fault. Quiet regions, observer coverage, hop limits and configuration changes can explain it. Evidence is incomplete when a declaration is older than 7 days or has no time, when a scope is unknown, or when a hop prefix is ambiguous. A node with no forwarding at all is shown as **No forwarding evidence**, never as consistent. An unanswered node is not the same as one that answered with an empty list.
+**How to read the audit:** "Not observed" or "Not seen carrying" a scope is never proof of a configuration fault. Quiet regions, observer coverage, hop limits and configuration changes can explain it. Evidence is incomplete when a declaration is older than 7 days or has no time, when a scope is unknown, or when a hop prefix is ambiguous. A node with no forwarding at all is shown as **No forwarding evidence**, never as consistent. Everything the audit shows is what observers heard, not a confirmed configuration.
+
+**How much evidence a finding needs:** a declared scope is marked **not observed** only when at least two different packets carried that scope in the window and at least two were credited to the repeater. Otherwise the scope shows **not enough data**: a dashed, muted chip that is neither a finding nor a confirmation. A repeater credited with only one packet shows **Too little forwarding evidence**. **Unscoped forwarding without declared \*** also needs two different unscoped packets; with one, the row says it is below the minimum. Several observers hearing the same packet count as one packet. The tooltips on the chips say which rule applies. An unanswered node is not the same as one that answered with an empty list.
 
 The tab updates every minute.
 
