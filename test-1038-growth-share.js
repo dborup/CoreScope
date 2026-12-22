@@ -254,6 +254,21 @@ test('#1460 timelapseLink: off with a visible reason when only observers are cho
   assert.strictEqual(w.GrowthShare.timelapseLink({ roles: ['observer'] }), null);
 });
 
+// PR #1466 review F3: a day GIF of a history longer than 104 days says
+// so in a visible line before the download; nothing else does.
+test('#1460 timelapseLink: the hint names the last 104 days only for a longer history by day', () => {
+  const GS = load({ location: LOC, MC_SHARE_CFG: ON }).GrowthShare;
+  const hint = (sel) => GS.timelapseLink(sel).hint;
+  assert.strictEqual(hint({ step: 'day', days: 105 }), 'GIF: the last 104 days');
+  assert.strictEqual(hint({ step: 'day', range: '1y', days: 400, roles: ['repeater'] }), 'GIF: the last 104 days');
+  assert.strictEqual(hint({ step: 'day', days: 104 }), '', 'the whole history fits');
+  assert.strictEqual(hint({ step: 'day' }), '', 'no history known yet');
+  assert.strictEqual(hint({ step: 'day', range: '90d', days: 900 }), '', '90 days fit');
+  assert.strictEqual(hint({ step: 'week', days: 900 }), '', 'by week');
+  assert.strictEqual(hint({ step: 'month', days: 900 }), '', 'by month');
+  assert.strictEqual(hint({ step: 'day', days: 900, roles: ['observer'] }), '', 'off: the reason, not the hint');
+});
+
 // Every combination of the settings either page can choose, against the
 // server's reading (cmd/server parseTimelapseRequest) written out here
 // as a spec: the scope kept when well-formed, the node types in the fixed

@@ -79,6 +79,29 @@ func TestHeaderNamesTheSelection(t *testing.T) {
 	}
 }
 
+// A cut by week or by month names its own unit (PR #1466 review, mutant
+// M9): a history longer than 104 weeks or months keeps the newest 104.
+func TestHeaderNamesTheCutUnit(t *testing.T) {
+	for _, c := range []struct {
+		step Step
+		days int
+		want string
+	}{
+		{Week, 800, "Network growth · Denmark · Last 104 weeks"},
+		{Month, 3300, "Network growth · Denmark · Repeaters · Last 104 months"},
+	} {
+		in := fxLive(t, 50, c.step)
+		in.Nodes = fxNodes(50, in.Today-c.days, in.Today)
+		if c.step == Month {
+			in.Roles = []string{"repeater"}
+		}
+		run, _ := staticRun(t, in)
+		if run.Text != c.want {
+			t.Errorf("step %d over %d days: %q, want %q", c.step, c.days, run.Text, c.want)
+		}
+	}
+}
+
 // fxMarked is weekly frames over 20 weeks (21 frames, the last holding
 // Thursday 17 December) with milestones: two close together, one too long
 // for the column, one in the last frame, one before the first frame and

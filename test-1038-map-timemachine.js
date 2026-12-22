@@ -1009,7 +1009,7 @@ function gifHarness(resp, cfg) {
   const share = realShare(cfg);
   const asked = [];
   const h = harness(resp, {
-    timelapseLink: (q) => { asked.push(plain(q)); return share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles }); },
+    timelapseLink: (q) => { asked.push(plain(q)); return share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles, days: q.days }); },
   }, { GrowthShare: share.GrowthShare });
   h.share = share;
   h.asked = asked;
@@ -1055,7 +1055,7 @@ test('Download timelapse: a 44 px icon link in the header, the GIF of the step, 
   h.filters.companion = true;
   h.tm.refilter();
   assert.strictEqual(a.getAttribute('href'), GIF + '?step=month&foreign=1');
-  assert.ok(h.asked.every((q) => Object.keys(q).sort().join() === 'foreign,roles,step'), JSON.stringify(h.asked));
+  assert.ok(h.asked.every((q) => Object.keys(q).sort().join() === 'days,foreign,roles,step'), JSON.stringify(h.asked));
 });
 
 test('Download timelapse: the link follows a role changed before the history has loaded (#1460)', async () => {
@@ -1108,6 +1108,47 @@ test('Download timelapse: no node type ticked: off, says why, stays in the tab o
   assert.strictEqual(note.hidden, true);
 });
 
+// PR #1466 review F3: by day, a history longer than the GIF's 104 days
+// says so under the header before the download, visible on touch, and
+// describes the link; by week, or with a shorter history, nothing shows.
+test('Download timelapse: by day, a line names the GIF\'s last 104 days when the history is longer (#1466)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(200, 3, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  const note = h.panel().one('tm-gif-note');
+  const speed = (v) => h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === v).fire('click');
+  assert.strictEqual(note.hidden, true, 'by month: no line');
+  speed('day');
+  assert.ok(h.asked[h.asked.length - 1].days > 104, JSON.stringify(h.asked[h.asked.length - 1]));
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  assert.strictEqual(a.getAttribute('aria-describedby'), note.getAttribute('id'));
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day', 'still a link');
+  for (const k of ['aria-disabled', 'role', 'tabindex']) assert.strictEqual(a.getAttribute(k), null, k);
+  // Off wins over the hint; ticked again, the hint is back.
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) h.filters[r] = false;
+  h.tm.refilter();
+  assert.strictEqual(note.textContent, 'Choose a node type: observers are not in the GIF.');
+  h.filters.room = true;
+  h.tm.refilter();
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  speed('week');
+  assert.strictEqual(note.hidden, true, 'by week: no line');
+  assert.strictEqual(a.getAttribute('aria-describedby'), null);
+  // A history of 104 days fits the GIF: no line by day.
+  const s = gifHarness(response([node('a', 'repeater', today - 103, today), node('b', 'room', today - 10, today)], today));
+  s.tm.open(null);
+  await flush();
+  s.frame();
+  s.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'day').fire('click');
+  assert.strictEqual(s.asked[s.asked.length - 1].days, 104);
+  assert.strictEqual(s.panel().one('tm-gif-note').hidden, true);
+  assert.strictEqual(s.panel().one('tm-gif').getAttribute('aria-describedby'), null);
+});
+
 test('Download timelapse: hidden while the server does not offer it, and without the option', async () => {
   const today = D('2026-12-15');
   const h = gifHarness(synthetic(50, 4, today), null);
@@ -1133,7 +1174,7 @@ test('Download timelapse: hidden while the server does not offer it, and without
 test('map.js hands the time machine GrowthShare\'s timelapse link of the step, foreign and roles; the button state is GrowthShare\'s', () => {
   assert.ok(!/aria-disabled/.test(read('public/map-timemachine.js')), 'the off state is set in the time machine, not in GrowthShare.showTimelapse');
   const src = read('public/map.js');
-  assert.ok(/timelapseLink: function \(q\) \{[^}]*GrowthShare\.timelapseLink\(\{ scope: 'all', step: q\.step, foreign: q\.foreign, roles: q\.roles \}\)/.test(src), 'map.js does not pass timelapseLink');
+  assert.ok(/timelapseLink: function \(q\) \{[^}]*GrowthShare\.timelapseLink\(\{ scope: 'all', step: q\.step, foreign: q\.foreign, roles: q\.roles, days: q\.days \}\)/.test(src), 'map.js does not pass timelapseLink');
 });
 
 (async () => {

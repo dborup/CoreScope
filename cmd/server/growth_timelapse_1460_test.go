@@ -316,6 +316,11 @@ func TestGrowthTimelapse_OverBudgetIsACleanAnswer_1460(t *testing.T) {
 		if strings.HasPrefix(rec.Body.String(), "GIF") {
 			t.Error("over the budget: a GIF body")
 		}
+		// The answer names the reason, not the generic internal error
+		// (PR #1466 review, mutant M7).
+		if body := rec.Body.String(); !strings.Contains(body, "timelapse over its size budget") || strings.Contains(body, "internal error") {
+			t.Errorf("over the budget: body %q, want the size budget named", body)
+		}
 	}
 	if n := w.renders.Load(); n != 2 {
 		t.Errorf("%d renders, want 2 (a refusal is not cached)", n)

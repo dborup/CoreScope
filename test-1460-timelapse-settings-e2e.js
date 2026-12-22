@@ -20,12 +20,15 @@
  *      download has the server's file name, and the GIF's frames (read
  *      from its per-frame comments) start on the range's first day. The
  *      numbers are compared with the page: the new nodes of the current
- *      month in the GIF equal the monthly chart's bar for the chosen types;
+ *      month in the GIF equal the monthly chart's bar for the chosen types
+ *      in a region scope (both count only positioned nodes there);
  *      the first and last frame equal the map time machine's counter for
  *      the same types on the same days.
  *   2. Time machine: Day, Week and the node types ticked on the map make
  *      the link, which follows a type ticked while the panel is open; the
- *      first and last frame equal its own counter.
+ *      first and last frame equal its own counter. By day, with a history
+ *      longer than 104 days, a visible line says the GIF is the last 104
+ *      days (aria-describedby), at 1280, 375x560 and 360x640.
  *   3. Only Observers chosen: the button is off, the reason is visible,
  *      and it is reached by Shift+Tab (keyboard) and shown on a phone.
  *   4. One picture, one link: the same choice spelled another way is a
@@ -105,10 +108,12 @@ function frames(buf) {
 }
 
 // rendering waits, at most 90 s, until a fresh browser draws animation
-// frames, and returns how long that took. On some machines a just-launched
-// headless Chromium draws none for tens of seconds (measured locally: a
-// blank 1280x800 page got 0 frames a second for up to 60 s, then 31-61):
-// every click then waits for a stable target that never comes.
+// frames, and returns how long that took. The wait is for a stall seen on
+// one machine only: there a just-launched headless Chromium drew none for
+// tens of seconds (a blank 1280x800 page got 0 frames a second for up to
+// 60 s, then 31-61), and every click waited for a stable target that never
+// came. Where the browser draws at once (CI), it returns in well under a
+// second; it never fails the suite on its own.
 async function rendering(browser) {
   const t0 = Date.now();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -228,6 +233,23 @@ async function main() {
         if ((await box.isChecked()) !== want.includes(r)) await box.click();
       }
     }
+    // lastDays checks the time machine's line about the GIF's 104 days
+    // (PR #1466 review F3): shown by day before the download, describing
+    // the link, inside the screen and not covered, no sideways scroll.
+    async function lastDays(page) {
+      assert(await page.isVisible(TN), 'the 104 days line is not shown');
+      assert.equal((await page.textContent(TN)).trim(), 'GIF: the last 104 days');
+      assert.equal(await page.getAttribute(TM, 'aria-describedby'), await page.getAttribute(TN, 'id'));
+      assert(await sideways(page) <= 0, 'sideways scroll with the 104 days line');
+      const hidden = await page.evaluate((sels) => sels.filter((sel) => {
+        const e = document.querySelector(sel);
+        const r = e && e.getBoundingClientRect();
+        if (!r || !r.width || r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return true;
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !hit || !(e === hit || e.contains(hit));
+      }), [TM, TN, '[data-testid="tm-date"]', '[data-testid="tm-slider"]', '.tm-speed-btn[data-speed="day"]', '.tm-play']);
+      assert.deepEqual(hidden, [], 'outside the screen or covered');
+    }
     // growthMonth is the monthly readout's count of the shown node types
     // in the newest month: "Dec 2026 (so far): 2 repeaters, 1 room first heard".
     async function growthMonth(page) {
@@ -298,6 +320,7 @@ async function main() {
         await tmSpeed(page, false, 'day');
         assert.equal(await href(page, TM), BASE + GIF + '?role=repeater,room&step=day');
         assert.equal(await page.getAttribute(TM, 'title'), 'A GIF of the repeaters and rooms, day by day, the last 104 days' + OBS);
+        await lastDays(page);
         // A type ticked while the panel is open.
         await mapRoles(page, ['repeater', 'companion', 'room', 'observer']);
         assert.equal(await href(page, TM), BASE + GIF + '?role=repeater,companion,room&step=day');
@@ -332,27 +355,40 @@ async function main() {
       } finally { await ctx.close(); }
     });
 
-    await step('375x560 touch: Growth, repeaters over 90 days by day; the current month\'s new nodes match the monthly chart; 44 px, no sideways scroll', async () => {
+    // The charts' scope Region Syddanmark (the seed's Odense and Esbjerg
+    // repeaters): with a scope, the monthly chart counts only nodes the
+    // growth series place in the region, so only positioned ones, as the
+    // GIF does. The whole network's bar would also count nodes without a
+    // position (the CI seeds add such repeaters), which no GIF can draw
+    // (PR #1442), and so differ from the GIF on most days of a month
+    // (PR #1466 review F1).
+    await step('375x560 touch: Growth, repeaters in a region over 90 days by day; the current month\'s new nodes match the monthly chart; 44 px, no sideways scroll', async () => {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'dark');
       try {
         await openGrowth(page, true);
+        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1083', { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction((sel) => /scope=region%3A1083/.test((document.querySelector(sel) || {}).href || ''), GT);
         for (const r of ['companion', 'room', 'sensor', 'observer']) await tapWhenSettled(page, '.growth-an-role-btn[data-role="' + r + '"]');
-        assert.equal(await href(page, GT), BASE + GIF + '?role=repeater&range=90d&step=day');
-        assert.equal(await page.getAttribute(GT, 'title'), 'A GIF of the repeaters, day by day, the last 90 days');
+        assert.equal(await href(page, GT), BASE + GIF + '?scope=region%3A1083&role=repeater&range=90d&step=day');
+        assert.equal(await page.getAttribute(GT, 'title'), 'A GIF of the repeaters, day by day, the last 90 days, Region Syddanmark');
         await page.locator(GT).scrollIntoViewIfNeeded();
         await box44(page, GT);
         assert(await sideways(page) <= 0, 'sideways scroll');
         await shot(page, '1460-growth-375-dark');
         const { name, bytes } = await download(page, true, GT);
-        assert.equal(name, 'network-growth-repeater-90d-day.gif');
+        assert.equal(name, 'network-growth-region-1083-repeater-90d-day.gif');
         ninety = bytes;
         const fr = frames(bytes);
-        assert.equal(fr.length, 90);
-        assert.deepEqual([fr[0].lo, fr[89].lo], [TODAY - 89, TODAY]);
+        // The region's first repeater (Odense) is 60 days old: the GIF
+        // starts on its day, inside the 90 days, and ends today.
+        assert.equal(fr.length, 61);
+        assert.deepEqual([fr[0].lo, fr[60].lo], [TODAY - 60, TODAY]);
         // The new repeaters of the current month: the GIF's day frames
         // from the 1st against the monthly chart's newest bar.
         const gifMonth = fr.filter((f) => f.lo >= monthStart).reduce((n, f) => n + f.new, 0);
         assert.equal(gifMonth, await growthMonth(page), 'the current month\'s new repeaters');
+        // The seed's Esbjerg repeater is first heard today: never 0 = 0.
+        assert(gifMonth >= 1, 'the region counts no new repeater this month');
         // Only observers: off, the reason visible on the phone, a 44 px
         // target still.
         await tapWhenSettled(page, '.growth-an-role-btn[data-role="observer"]');
@@ -377,6 +413,8 @@ async function main() {
         assert.equal(await href(page, TM), BASE + GIF + '?step=day');
         await box44(page, TM);
         assert(await sideways(page) <= 0, 'sideways scroll');
+        await lastDays(page);
+        await shot(page, '1460-timemachine-day-375-dark');
         const { name, bytes } = await download(page, true, TM);
         assert.equal(name, 'network-growth-day.gif');
         const fr = frames(bytes);
@@ -385,6 +423,22 @@ async function main() {
         const last = await tmCounts(page, TODAY, tmDay(TODAY));
         assert.deepEqual([fr[0].active, fr[0].new, fr[103].active, fr[103].new], [first.active, first.new, last.active, last.new]);
         await shot(page, '1460-timemachine-375-dark');
+      } finally { await ctx.close(); }
+    });
+
+    await step('360x640 touch: by day, the time machine names the GIF\'s 104 days before the download; by week it does not', async () => {
+      const { ctx, page } = await cold({ width: 360, height: 640 }, true, 'light');
+      try {
+        await openMap(page, true);
+        await openTimeMachine(page, true);
+        assert.equal(await page.isVisible(TN), false, 'by month: no line');
+        await tmSpeed(page, true, 'day');
+        await lastDays(page);
+        await box44(page, TM);
+        await shot(page, '1460-timemachine-day-360-light');
+        await tmSpeed(page, true, 'week');
+        assert.equal(await page.isVisible(TN), false, 'by week: no line');
+        assert.equal(await page.getAttribute(TM, 'aria-describedby'), null);
       } finally { await ctx.close(); }
     });
 

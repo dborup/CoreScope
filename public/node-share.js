@@ -190,6 +190,8 @@
   // a year or the whole history is the last 104 days.
   var TL_MAX_FRAMES = 104;
   var TL_NO_TYPE = 'Choose a node type: observers are not in the GIF.';
+  // Shown under the button before the download (PR #1466 review F3).
+  var TL_LAST_DAYS = 'GIF: the last ' + TL_MAX_FRAMES + ' days';
 
   /** timelapsePick: a selection as the server reads it. sel is
    *  {scope ('all' or '', region:<code>, area:<code>), step ('day',
@@ -252,22 +254,28 @@
 
   /** timelapseLink: the button's state for sel, read at call time as
    *  copyURL: null while the server does not offer the GIF (the button is
-   *  hidden); else {href, title, reason}: href '' and a visible reason when
-   *  sel names no node type (the button is off). */
+   *  hidden); else {href, title, reason, hint}: href '' and a visible reason when
+   *  sel names no node type (the button is off). hint is a visible line
+   *  for a day GIF of a history (sel.days, in days) longer than the 104
+   *  frames the server keeps; else ''. */
   function timelapseLink(sel) {
     var cfg = global.MC_SHARE_CFG;
     if (!growthOffered(cfg)) return null;
-    if (timelapsePick(sel).none) return { href: '', title: TL_NO_TYPE, reason: TL_NO_TYPE };
-    return { href: timelapseURL(global.location, sel, cfg), title: timelapseTitle(sel), reason: '' };
+    var p = timelapsePick(sel);
+    if (p.none) return { href: '', title: TL_NO_TYPE, reason: TL_NO_TYPE, hint: '' };
+    var cut = p.step === 'day' && (p.range === 'all' || p.range === '1y') && Number(sel.days) > TL_MAX_FRAMES;
+    return { href: timelapseURL(global.location, sel, cfg), title: timelapseTitle(sel), reason: '', hint: cut ? TL_LAST_DAYS : '' };
   }
 
   /** showTimelapse: puts link (timelapseLink's answer) on the button a (an
    *  <a download>) and its note (an element with an id): hidden when link
    *  is null; off when its href is '' (no href, aria-disabled, still in the
    *  tab order, described by the note, which shows the reason); else the
-   *  link, the note hidden. Text and attributes only. */
+   *  link, its note showing link.hint and describing the link, or hidden
+   *  without a hint. Text and attributes only. */
   function showTimelapse(a, note, link) {
     var off = !!link && !link.href;
+    var hint = link && !off ? String(link.hint || '') : '';
     a.hidden = !link;
     if (link && link.href) a.setAttribute('href', link.href);
     else a.removeAttribute('href');
@@ -277,12 +285,14 @@
       a.setAttribute('aria-describedby', note.getAttribute('id'));
       a.setAttribute('tabindex', '0');
     } else {
-      ['aria-disabled', 'role', 'aria-describedby', 'tabindex'].forEach(function (k) { a.removeAttribute(k); });
+      ['aria-disabled', 'role', 'tabindex'].forEach(function (k) { a.removeAttribute(k); });
+      if (hint) a.setAttribute('aria-describedby', note.getAttribute('id'));
+      else a.removeAttribute('aria-describedby');
     }
     if (link) a.setAttribute('title', link.title);
     else a.removeAttribute('title');
-    note.textContent = off ? link.reason : '';
-    note.hidden = !off;
+    note.textContent = off ? link.reason : hint;
+    note.hidden = !off && !hint;
   }
 
   global.GrowthShare = { offered: growthOffered, url: growthURL, copyURL: growthCopyURL,
