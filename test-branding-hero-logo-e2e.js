@@ -48,7 +48,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 // A fresh context. `branding` (or none) is merged into the theme answer;
 // `theme` is the stored light/dark choice. Every src the hero and nav
-// <img> ever get is recorded in window.__brandSrcs (flash check).
+// <img> ever get is recorded in window.__brandSrcs as 'hero:<src>' or
+// 'nav:<src>' (flash check).
 async function openPage(browser, opts) {
   const ctx = await browser.newContext(Object.assign({ viewport: { width: 1280, height: 800 } }, opts.context || {}));
   ctx.__logoHits = {};
@@ -102,7 +103,7 @@ async function openPage(browser, opts) {
           if (n.nodeType !== 1) continue;
           const imgs = n.matches && n.matches('img') ? [n] : Array.from(n.querySelectorAll ? n.querySelectorAll('img') : []);
           for (const i of imgs) {
-            if (i.matches('.home-hero-logo, .brand-logo') && i.getAttribute('src')) window.__brandSrcs.push(i.getAttribute('src'));
+            if (i.matches('.home-hero-logo, .brand-logo') && i.getAttribute('src')) window.__brandSrcs.push((i.matches('.home-hero-logo') ? 'hero:' : 'nav:') + i.getAttribute('src'));
           }
         }
       }
@@ -159,13 +160,16 @@ function heroState(page) {
   });
 }
 
-async function waitBrand(page, src) {
-  await page.waitForFunction((s) => {
+// waitBrand waits for the hero logo `src`, loaded, and the nav logo: `nav`
+// when given, else any custom logo (the nav follows the nav background,
+// dark in both built-in themes, not the page theme).
+async function waitBrand(page, src, nav) {
+  await page.waitForFunction(([s, nv]) => {
     const i = document.querySelector('.home-hero > img.home-hero-logo');
     const n = document.querySelector('.nav-brand .brand-logo');
     return i && i.getAttribute('src') === s && i.complete && i.naturalWidth > 0 &&
-      n && n.tagName.toLowerCase() === 'img' && n.getAttribute('src') === s;
-  }, src, { timeout: 15000 });
+      n && n.tagName.toLowerCase() === 'img' && (nv ? n.getAttribute('src') === nv : /^\/e2e-brand\//.test(n.getAttribute('src') || ''));
+  }, [src, nav || null], { timeout: 15000 });
 }
 
 (async () => {
@@ -274,10 +278,10 @@ async function waitBrand(page, src) {
     for (const theme of ['light', 'dark']) {
       const want = theme === 'dark' ? DARK : LIGHT;
       const other = theme === 'dark' ? LIGHT : DARK;
-      await step(vp.name + ' ' + theme + ': hero and nav show the ' + theme + ' logo, credit, hidden heading', async () => {
+      await step(vp.name + ' ' + theme + ': the hero shows the ' + theme + ' logo and the dark nav the dark one, credit, hidden heading', async () => {
         const { ctx, page } = await openPage(browser, { branding: BRANDING, theme, context: vp.context });
         await page.goto(BASE + '/#/home', { waitUntil: 'load' });
-        await waitBrand(page, want);
+        await waitBrand(page, want, DARK);
         await page.waitForTimeout(400);
         const s = await heroState(page);
         const heading = await page.getByRole('heading', { level: 1, name: 'Test Mesh' }).count();
@@ -286,9 +290,12 @@ async function waitBrand(page, src) {
         assert(!s.svgShown, 'inline hero SVG still shown');
         assert(s.img.alt === 'Test Mesh', 'alt is ' + s.img.alt);
         assert(s.img.box.w > 0 && s.img.box.h > 0 && s.img.box.h <= s.img.box.w / 4 + 1, 'hero box ' + JSON.stringify(s.img.box));
-        assert(s.navSrc === want, 'nav src ' + s.navSrc);
+        // The built-in nav is dark in both themes, so it takes the logo made
+        // for a dark background in light mode too (MeshView logo M3 on stg).
+        assert(s.navSrc === DARK, 'nav src ' + s.navSrc);
         assert(!s.heroSvgSeen, 'the CoreScope hero SVG was painted before the logo');
-        assert(!s.srcs.includes(other), 'the ' + (theme === 'dark' ? 'light' : 'dark') + ' logo was shown on load: ' + JSON.stringify(s.srcs));
+        assert(!s.srcs.includes('hero:' + other), 'the ' + (theme === 'dark' ? 'light' : 'dark') + ' logo was shown in the hero on load: ' + JSON.stringify(s.srcs));
+        assert(!s.srcs.includes('nav:' + LIGHT), 'the light logo was shown on the dark nav: ' + JSON.stringify(s.srcs));
         assert(s.credit && s.credit.text === 'Powered by CoreScope', 'credit: ' + JSON.stringify(s.credit));
         assert(s.credit.color === s.credit.muted, 'credit colour ' + s.credit.color + ' is not --text-muted ' + s.credit.muted);
         assert(s.link && s.link.href === s.repo && /^https:\/\//.test(s.repo), 'credit link ' + JSON.stringify(s.link) + ' repo ' + s.repo);
@@ -300,10 +307,10 @@ async function waitBrand(page, src) {
     }
   }
 
-  await step('the theme toggle switches hero and nav live, without a reload', async () => {
+  await step('the theme toggle switches the hero live, without a reload; the dark nav keeps the dark logo', async () => {
     const { ctx, page } = await openPage(browser, { branding: BRANDING, theme: 'light' });
     await page.goto(BASE + '/#/home', { waitUntil: 'load' });
-    await waitBrand(page, LIGHT);
+    await waitBrand(page, LIGHT, DARK);
     await page.evaluate(() => { window.__noReload = 1; });
     await page.click('#darkModeToggle');
     // The same frame: no wait for the 300 ms theme-refresh.
@@ -311,15 +318,27 @@ async function waitBrand(page, src) {
       hero: document.querySelector('.home-hero > img.home-hero-logo').getAttribute('src'),
       nav: document.querySelector('.nav-brand .brand-logo').getAttribute('src'),
     }));
-    await waitBrand(page, DARK);
+    await waitBrand(page, DARK, DARK);
     await page.click('#darkModeToggle');
-    await waitBrand(page, LIGHT);
+    await waitBrand(page, LIGHT, DARK);
     const kept = await page.evaluate(() => window.__noReload === 1);
     const credits = await page.locator('.home-hero-credit').count();
     await ctx.close();
     assert(now.hero === DARK && now.nav === DARK, 'not switched at once: ' + JSON.stringify(now));
     assert(kept, 'the page reloaded');
     assert(credits === 1, credits + ' credits after two toggles');
+  });
+
+  await step('a customized light nav colour takes the light logo, in light and in dark', async () => {
+    const light = { theme: { navBg: '#f5f5f5', navBg2: '#eeeeee' }, themeDark: { navBg: '#f5f5f5', navBg2: '#eeeeee' } };
+    for (const theme of ['light', 'dark']) {
+      const { ctx, page } = await openPage(browser, { branding: BRANDING, overrides: light, theme });
+      await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+      await waitBrand(page, theme === 'dark' ? DARK : LIGHT, LIGHT);
+      const navBg = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--nav-bg').trim());
+      await ctx.close();
+      assert(navBg === '#f5f5f5', theme + ': --nav-bg is ' + navBg);
+    }
   });
 
   await step('without logoUrlDark, logoUrl serves the dark theme too', async () => {

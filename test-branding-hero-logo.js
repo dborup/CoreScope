@@ -82,6 +82,34 @@ test('window.BrandLogo is exported with urlFor and hero', () => {
   assert.strictEqual(typeof BL.hero, 'function');
 });
 
+console.log('navIsDark (the nav logo follows the nav background, not the page theme):');
+test('the built-in dark nav (#0f0f23) is dark in a light page too', () => {
+  assert.strictEqual(typeof BL.navIsDark, 'function');
+  assert.strictEqual(BL.navIsDark('#0f0f23', false), true);
+  assert.strictEqual(BL.navIsDark(' #1a1a2e ', false), true);
+  assert.strictEqual(BL.navIsDark('rgb(15, 15, 35)', false), true);
+});
+test('a light nav colour is light in a dark page too', () => {
+  assert.strictEqual(BL.navIsDark('#f5f5f5', true), false);
+  assert.strictEqual(BL.navIsDark('#ffffff', true), false);
+  assert.strictEqual(BL.navIsDark('rgb(230, 232, 239)', true), false);
+});
+test('the switch point is where black and white text contrast equally', () => {
+  assert.strictEqual(BL.navIsDark('#737373', false), true);   // L ~ 0.171
+  assert.strictEqual(BL.navIsDark('#777777', true), false);   // L ~ 0.184
+});
+test('an unreadable nav colour falls back to the page theme', () => {
+  assert.strictEqual(BL.navIsDark('', true), true);
+  assert.strictEqual(BL.navIsDark('', false), false);
+  assert.strictEqual(BL.navIsDark('var(--x)', false), false);
+  assert.strictEqual(BL.navIsDark(undefined, true), true);
+});
+test('a dark nav in a light page takes logoUrlDark (the logo for a dark background)', () => {
+  const b = { logoUrl: LIGHT, logoUrlDark: DARK };
+  assert.strictEqual(BL.urlFor(b, BL.navIsDark('#0f0f23', false)), DARK);
+  assert.strictEqual(BL.urlFor(b, BL.navIsDark('#f5f5f5', true)), LIGHT);
+});
+
 console.log('urlFor:');
 test('logoUrlDark while dark, logoUrl while light', () => {
   const b = { logoUrl: LIGHT, logoUrlDark: DARK };
