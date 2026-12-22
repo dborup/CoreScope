@@ -3253,6 +3253,9 @@ Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
   hidden identities and nodes without a position are left out; foreign nodes
   (`dagi.IsForeign`) only with `foreign=1`. A scope keeps the nodes the growth
   series place in it.
+- **Unlike the time machine:** the GIF always shows every role, whatever role
+  filters the map or the Growth tab has on, and a node disappears in the first
+  step it is silent in, where the time machine first fades it for 30 days.
 
 ### Query parameters
 
