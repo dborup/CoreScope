@@ -53,9 +53,34 @@ function doubleTapWait(prev, x, y, now) {
 
 // probe centres the control and reads where a finger at its middle lands.
 // It answers null while the control has no box or cannot be centred.
+//
+// The box is read only after the page's next animation frame since the
+// centring (#1450). A page can undo the centring scroll: Leaflet sets
+// its map container's scrollTop back to 0 from that container's scroll
+// event, which fires in the next frame, before its animation frame
+// callbacks. Read at once, every box showed the marker 74 px higher (the
+// map at 375x560), the reads agreed, and the finger landed on the bare map
+// above the marker once the scroll was undone. A finger never centres
+// anything, so the app loses no tap here.
+//
+// The wait is bounded here, in Node: Playwright's evaluate timeout covers
+// finding the element, not the promise the page returns, and a page that
+// runs no frame (a paused page clock) would hang the suite with no
+// "never settled" message. An in-page timer would not do: the page clock
+// fakes it too.
+const PROBE_MS = 1000;
+function within(p, ms) {
+  let timer;
+  const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('no answer within ' + ms + ' ms')), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
 async function probe(loc) {
   try {
-    await loc.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }), null, { timeout: 1000 });
+    await within(loc.evaluate(e => new Promise(resolve => {
+      e.scrollIntoView({ block: 'center', inline: 'nearest' });
+      requestAnimationFrame(resolve);
+    }), null, { timeout: PROBE_MS }), PROBE_MS);
     const b = await loc.boundingBox({ timeout: 1000 });
     if (!b || !(b.width > 0) || !(b.height > 0)) return { box: b || null, hit: null, onTarget: false, pressed: false };
     const x = b.x + b.width / 2, y = b.y + b.height / 2;

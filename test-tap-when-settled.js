@@ -20,6 +20,10 @@
  *     double-tap window, so Chromium does not read the pair as a double tap
  *     and drop the text typed next (review PR#908 F1); a tap elsewhere, or
  *     on another page, does not wait;
+ *   - the box is read once the page has had a frame after the centring,
+ *     so a scroll the page undoes at once (Leaflet's map container, #1450)
+ *     does not move where the finger goes, and a page that never runs a
+ *     frame fails at the bound instead of hanging;
  *   - a control that is still :active (scaled by `.btn:active` after the
  *     previous tap on it) is not settled: the helper waits until it is
  *     released and measures it at rest (review PR#1062 F1: Leave, then
@@ -50,9 +54,16 @@ const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
 function fakePage(reads, opts) {
   opts = opts || {};
   const rec = { taps: [], at: [], centred: [], reads: 0 };
+  // undoScroll (px, optional): the centring scrolls the control's box up
+  // by that much, and the page scrolls back in its next frame, before that
+  // frame's animation frame callbacks (Leaflet's _onScroll on the map
+  // container, #1450). Without it a frame changes nothing.
+  // noFrames: the page never runs an animation frame (a paused page clock).
+  let scrolled = false;
+  global.requestAnimationFrame = (cb) => { if (!opts.noFrames) setTimeout(() => { scrolled = false; cb(); }, 0); };
   const el = {
     tagName: 'BUTTON', id: '', className: 'btn ac-copy',
-    scrollIntoView(o) { rec.centred.push(o); },
+    scrollIntoView(o) { rec.centred.push(o); if (opts.undoScroll) scrolled = true; },
     contains(t) { return t === el; },
     matches(q) { return q === ':active' && !!cur().pressed; },
   };
@@ -75,6 +86,7 @@ function fakePage(reads, opts) {
       const r = cur();
       rec.reads++;
       if (r.throws) throw new Error('element is not attached to the DOM');
+      if (scrolled && r.box) return Object.assign({}, r.box, { y: r.box.y - opts.undoScroll });
       return r.box;
     },
   };
@@ -116,6 +128,33 @@ async function test(name, fn) {
     const { page, rec } = fakePage([{ box: under, covered: true }], { centring: true });
     await tapWhenSettled(page, '.ac-copy', FAST);
     assert.strictEqual(rec.taps.length, 1);
+  });
+
+  await test('a centring scroll that the page undoes in its next frame is not where the finger goes (#1450)', async () => {
+    // The Map at 375x560: scrollIntoView scrolled the overflow:hidden map
+    // container by 74 px and Leaflet put it back a frame later; every read
+    // right after the centring saw the marker 74 px up, and the tap landed
+    // on the bare map above it.
+    const { page, rec } = fakePage([{ box: BOX }], { undoScroll: 74 });
+    const b = await tapWhenSettled(page, '.leaflet-marker-icon', FAST);
+    assert.deepStrictEqual(b, BOX);
+    assert.deepStrictEqual(rec.taps, [[312, 472]]);
+  });
+
+  await test('a page that never runs an animation frame fails at the bound, with no tap (#1450 review)', async () => {
+    // Playwright's evaluate timeout does not cover the in-page promise.
+    const { page, rec } = fakePage([{ box: BOX }], { noFrames: true });
+    const t0 = Date.now();
+    let err = null, guard;
+    await Promise.race([
+      // A bound past two probes (1 s each): a probe that went on without
+      // its frame would have read the box twice and tapped by then.
+      tapWhenSettled(page, '.ac-copy', { intervalMs: 1, timeoutMs: 2500 }).catch((e) => { err = e; }),
+      new Promise((r) => { guard = setTimeout(r, 6000); }),
+    ]);
+    clearTimeout(guard);
+    assert.ok(err && /never settled under a tap within 2500 ms/.test(err.message), 'no failure after ' + (Date.now() - t0) + ' ms: ' + err);
+    assert.strictEqual(rec.taps.length, 0);
   });
 
   await test('no tap while the box still moves', async () => {

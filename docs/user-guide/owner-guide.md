@@ -347,7 +347,9 @@ An exit node is an observer that bridges the mesh to the internet: a companion r
    - at least 160 requests a day to the nodes it logged in to, counted per day it was uploading;
    - those requests in at least 20 of the 24 hours of the day (UTC).
 
-The device comes first, then the rule, then the hint. **Defined** and the filled **Exit node** badge come from the device or a rule; then no hint badge is shown, and the observer's page titles the table **Measured exit traffic**. The table shows each measurement next to the threshold this site uses.
+The device comes first, then the rule, then the hint. **Defined** and the filled **Exit node** badge come from the device or a rule; then no hint badge is shown, and the observer's page titles the table **Measured exit traffic**. The table shows each measurement next to the limit used for the hint.
+
+You can try different limits under **Customize → Display → Exit-node hint**. The Observers list and detail table say **Exit-node limits set in this browser** when your choices apply. They affect the measured badges, count, filter and table only in this browser. Use **Reset** for each changed limit to follow the site again. If the site settings cannot load, the list uses the server’s hints and keeps your choices for the next successful load.
 
 ### If the badge is wrong
 
@@ -356,7 +358,7 @@ The fix goes in the status message the observer sends to `meshcore/<IATA>/<publi
 - **Shown, but it is not an exit node:** send `"role": ""`. That means "not an exit node", and it also stops the firmware rule and the hint from labelling it.
 - **Missing:** send `"role": "exitnode"`.
 
-A status message without `role` keeps the last value, and `"role": null` is also ignored. Any text other than `exitnode` (in any letter case) counts as "not an exit node". Once the device has sent `role`, the firmware rule no longer applies to it, even when later messages leave the key out. If you cannot change the status message, ask the operator of this site: the rules and the hint's thresholds are their settings ([Exit nodes](configuration.md#exit-nodes)).
+A status message without `role` keeps the last value, and `"role": null` is also ignored. Any text other than `exitnode` (in any letter case) counts as "not an exit node". Once the device has sent `role`, the firmware rule no longer applies to it, even when later messages leave the key out. If you cannot change the status message, ask the site operator, who sets the rules and the default limits for the hint ([Exit nodes](configuration.md#exit-nodes)).
 
 Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `extractObserverMeta`; `db.go`), server (`cmd/server/observer_role.go`, `exit_node_hint.go`) and `public/observer-role.js`, `public/exit-node-hint.js`.
 

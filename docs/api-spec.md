@@ -3223,6 +3223,12 @@ an edge qualifies if either endpoint is selected. With no valid keys, all
 visible edges qualify. Relay endpoints can be repeaters or room servers
 (`role: "room"` or the legacy `role: "room_server"` on `/api/nodes`).
 
+Propagation checks hop-prefix uniqueness against every inactive key too.
+An inactive repeater or room with a valid position and a last sighting within
+60 days may appear as an endpoint with `"inactive": true`. An active row for
+the same key takes precedence. A missing inactive table gives active-only
+resolution. Hidden and blacklisted endpoints are withheld from the response.
+
 The additive `longestLink` field is the longest visible qualifying link in
 the entire requested window or range, **before** the three list caps and
 regardless of sort, including suspect and persistent links. It is an object
@@ -3687,8 +3693,20 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 Observer-confirmed scope declarations of repeaters compared with the flood
 forwarding observers heard in a window. Everything in the response is
 observed behaviour, never a confirmed configuration: quiet regions, observer
-coverage and configuration changes explain absence. Read-only; cached 30
-seconds for each window; identity visibility is applied to every serve.
+coverage and configuration changes explain absence. Read-only; identity
+visibility is applied to every serve.
+
+Each window is built in the background, one build at a time, at most once every
+30 seconds after the last build finished (#1455). The answer is the last
+finished report with its age. A request waits up to 5 seconds for the first
+report of a window, and up to half a second for a newer one.
+
+| Status | When |
+|--------|------|
+| `200`  | a finished report exists, also while a newer one is built or after a refresh failed |
+| `202`  | the first report of the window is being built: `{ "window", "status": "building", "startedAt", "elapsedSeconds", "retryAfterSeconds" }` and a `Retry-After` header. There are no `rows` |
+| `400`  | unknown `window` |
+| `500`  | the first build failed; it is not retried for 30 seconds |
 
 | Parameter | Type   | Default | Description |
 |-----------|--------|---------|-------------|
@@ -3723,6 +3741,9 @@ A hop prefix that matches more than one node credits nobody; it is counted in
   "window": "24h",
   "generatedAt": string,          // RFC 3339
   "since": string,                // window start, RFC 3339
+  "ageSeconds": number,           // since generatedAt, when this was sent
+  "refreshing": boolean,          // a newer report is being built
+  "refreshError": string,         // why the last refresh failed; absent when it did not
   "minEvidenceTransmissions": 2,
   "ambiguousHops": number,        // hop observations credited to nobody
   "summary": {
