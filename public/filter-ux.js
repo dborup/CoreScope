@@ -72,7 +72,7 @@
   function _sanitize(arr) {
     if (!Array.isArray(arr)) return [];
     var out = [];
-    var seen = {};
+    var seen = Object.create(null); // no prototype, so '__proto__' is a plain key
     for (var i = 0; i < arr.length && out.length < MAX_FILTERS; i++) {
       var f = arr[i];
       if (!f || typeof f !== 'object' || Array.isArray(f) || f.builtin === true) continue;
@@ -82,7 +82,7 @@
       if (nc < 1 || nc > MAX_NAME_CHARS) continue;
       var eb = _utf8Bytes(expr);
       if (eb < 1 || eb > MAX_EXPR_BYTES) continue;
-      if (Object.prototype.hasOwnProperty.call(seen, name)) continue;
+      if (seen[name]) continue;
       seen[name] = true;
       out.push({ name: name, expr: expr });
     }
@@ -96,9 +96,56 @@
     return true;
   }
 
+  // A stored user filter that has string fields but is over the limits, so
+  // it stays out of an export.
+  function _isTooLong(f) {
+    return !!f && typeof f === 'object' && f.builtin !== true &&
+      typeof f.name === 'string' && typeof f.expr === 'string' &&
+      (_charCount(f.name) > MAX_NAME_CHARS || _utf8Bytes(f.expr) > MAX_EXPR_BYTES);
+  }
+  // Names of the user's stored filters that an import of arr would delete or
+  // change. Mirrors importUser(): nothing when the file has no valid filter,
+  // or when its list equals the exportable one (that import writes nothing).
+  function _importLosses(arr) {
+    var clean = _sanitize(arr);
+    var store = _getStore();
+    if (!clean.length || _sameList(clean, _sanitize(store))) return [];
+    var incoming = Object.create(null);
+    for (var i = 0; i < clean.length; i++) incoming[clean[i].name] = clean[i].expr;
+    var out = [], listed = Object.create(null);
+    for (var j = 0; j < store.length; j++) {
+      var f = store[j];
+      if (!f || typeof f.name !== 'string' || f.builtin === true || listed[f.name]) continue;
+      if (incoming[f.name] === f.expr) continue;
+      listed[f.name] = true;
+      out.push(f.name);
+    }
+    return out;
+  }
+  // A user-typed name as one short line of plain text for a dialog or a
+  // notice: control, line and bidi characters become spaces, and a name over
+  // max characters (code points) is cut with an ellipsis.
+  var NAME_SHOWN_CHARS = 40;
+  function _plainName(s) {
+    var flat = String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ');
+    var chars = Array.from ? Array.from(flat) : flat.split('');
+    return chars.length > NAME_SHOWN_CHARS ? chars.slice(0, NAME_SHOWN_CHARS).join('') + '\u2026' : flat;
+  }
+  // "a, b, c, d, e and 2 more"
+  function _nameList(names) {
+    var shown = names.slice(0, 5).map(_plainName).join(', ');
+    return names.length > 5 ? shown + ' and ' + (names.length - 5) + ' more' : shown;
+  }
+
   var SavedFilters = {
     defaults: function() { return DEFAULT_FILTERS.slice(); },
     sanitize: _sanitize,
+    importLosses: _importLosses,
+    nameList: _nameList,
+    // Names of the user's filters that are too long to go in an export.
+    tooLong: function() {
+      return _getStore().filter(_isTooLong).map(function(f) { return f.name; });
+    },
     // The user's own filters for an export: name and expr only.
     exportUser: function() { return _sanitize(_getStore()); },
     // Replace the user's filters with an imported list, as an import does

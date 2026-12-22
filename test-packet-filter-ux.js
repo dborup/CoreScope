@@ -288,5 +288,93 @@ test('importUser() of the unchanged list does not rewrite the store (keeps a lon
   assert(ls.getItem(SF_KEY) === before, 'a no-op round trip leaves the store byte for byte');
 });
 
+
+// ── #342 M1 review (F1, F2, F4, F6) ─────────────────────────────────────
+console.log('\n=== #342 M1 review: losses, too-long notice, edge cases ===');
+
+test('F4: sanitize() keeps only the first of two filters named __proto__', () => {
+  const { SF } = freshUX();
+  const out = plain(SF.sanitize([{ name: '__proto__', expr: 'snr > 1' }, { name: '__proto__', expr: 'snr > 2' }]));
+  assert(out.length === 1 && out[0].expr === 'snr > 1', 'got ' + JSON.stringify(out));
+});
+
+test('F6: an emoji counts as 4 UTF-8 bytes (125 kept, 126 dropped)', () => {
+  const { SF } = freshUX();
+  const e = '\u{1F600}';
+  assert(SF.sanitize([{ name: 'a', expr: e.repeat(125) }]).length === 1, '125 emoji = 500 bytes, kept');
+  assert(SF.sanitize([{ name: 'a', expr: e.repeat(126) }]).length === 0, '126 emoji = 504 bytes, dropped');
+});
+
+test('importLosses() is empty when the file has no valid filter', () => {
+  const { SF } = freshUX();
+  SF.save('mine', 'snr > 1');
+  assert(SF.importLosses([]).length === 0);
+  assert(SF.importLosses([{ name: '', expr: '' }]).length === 0);
+  assert(SF.importLosses('junk').length === 0);
+  assert(SF.importLosses(undefined).length === 0);
+});
+
+test('importLosses() is empty when every local filter is in the file unchanged', () => {
+  const { SF } = freshUX();
+  SF.save('a', 'snr > 1'); SF.save('b', 'hops > 2');
+  assert(SF.importLosses([{ name: 'b', expr: 'hops > 2' }, { name: 'a', expr: 'snr > 1' }, { name: 'new', expr: 'snr > 9' }]).length === 0,
+    'reordered and extended: nothing lost');
+});
+
+test('importLosses() names local filters that are missing or different in the file', () => {
+  const { SF } = freshUX();
+  SF.save('My night filter', 'snr > 1'); SF.save('Our group', 'channel == "#g"'); SF.save('same', 'hops > 1');
+  const lost = plain(SF.importLosses([{ name: 'Our group', expr: 'channel == "#other"' }, { name: 'same', expr: 'hops > 1' }]));
+  assert(JSON.stringify(lost) === JSON.stringify(['My night filter', 'Our group']), 'got ' + JSON.stringify(lost));
+});
+
+test('importLosses() names a too-long local filter only when the import would delete it', () => {
+  const { SF, ls } = freshUX();
+  const long = 'L'.repeat(80);
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'ok', expr: 'snr > 1', ts: 1 }, { name: long, expr: 'snr > 2', ts: 2 }]));
+  assert(SF.importLosses([{ name: 'ok', expr: 'snr > 1' }]).length === 0, 'own backup restore does not rewrite the store');
+  const lost = plain(SF.importLosses([{ name: 'ok', expr: 'snr > 1' }, { name: 'more', expr: 'hops > 3' }]));
+  assert(JSON.stringify(lost) === JSON.stringify([long]), 'got ' + JSON.stringify(lost));
+});
+
+test('importLosses() matches what importUser() then does', () => {
+  const { SF, ls } = freshUX();
+  ls.setItem(SF_KEY, JSON.stringify([{ name: 'x', expr: 'a'.repeat(600), ts: 1 }, { name: 'x', expr: 'snr > 1', ts: 2 }, { name: 7, expr: 'snr > 1' }, null]));
+  const file = [{ name: 'y', expr: 'snr > 3' }];
+  const lost = plain(SF.importLosses(file));
+  assert(JSON.stringify(lost) === JSON.stringify(['x']), 'a repeated name is listed once, junk skipped: ' + JSON.stringify(lost));
+  SF.importUser(file);
+  assert(JSON.parse(ls.getItem(SF_KEY)).map(f => f.name).join() === 'y');
+});
+
+test('tooLong() names the saved filters that cannot go in the file', () => {
+  const { SF, ls } = freshUX();
+  ls.setItem(SF_KEY, JSON.stringify([
+    { name: 'ok', expr: 'snr > 1' },
+    { name: 'N'.repeat(65), expr: 'snr > 1' },
+    { name: 'bigexpr', expr: 'e'.repeat(501) },
+    { name: 'starter', expr: 'e'.repeat(900), builtin: true },
+    { name: 9, expr: 'snr > 1' },
+  ]));
+  assert(JSON.stringify(plain(SF.tooLong())) === JSON.stringify(['N'.repeat(65), 'bigexpr']), 'got ' + JSON.stringify(SF.tooLong()));
+  ls.removeItem(SF_KEY);
+  assert(SF.tooLong().length === 0);
+});
+
+test('nameList() shows at most 5 names, then "and N more"', () => {
+  const { SF } = freshUX();
+  assert(SF.nameList(['a']) === 'a');
+  assert(SF.nameList(['a', 'b', 'c', 'd', 'e']) === 'a, b, c, d, e');
+  assert(SF.nameList(['a', 'b', 'c', 'd', 'e', 'f', 'g']) === 'a, b, c, d, e and 2 more', SF.nameList(['a', 'b', 'c', 'd', 'e', 'f', 'g']));
+});
+
+test('nameList() shortens long names and flattens control characters', () => {
+  const { SF } = freshUX();
+  const out = SF.nameList(['x'.repeat(200)]);
+  assert(out === 'x'.repeat(40) + '…', 'got ' + out.length + ' chars');
+  assert(SF.nameList(['a\nb\r\tc‮d e']) === 'a b c d e', JSON.stringify(SF.nameList(['a\nb\r\tc‮d e'])));
+  assert(SF.nameList(['\u{1F600}'.repeat(41)]) === '\u{1F600}'.repeat(40) + '…', 'cuts by characters, not UTF-16 units');
+});
+
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
 process.exit(fail > 0 ? 1 : 0);

@@ -8,6 +8,14 @@
  *  - #342 M1: at 1280x800 and 375x560 (touch), saved packet filters go out
  *    with Download JSON, and Import File brings them back after the store
  *    is cleared; the panel says the file holds them; names show as text
+ *  - #342 M1 review + #1486: at 1280x800 (mouse), 375x560 and 360x640
+ *    (touch), light and dark: the Export panel names a saved filter that is
+ *    too long for the file; an import that would lose saved filters asks
+ *    once, Cancel leaves storage byte for byte; an import that worked says
+ *    so (and how many filters it replaced) in a role=status line in view;
+ *    a refused file still says why
+ *  SHOT_DIR=<dir> also saves screenshots of the notice and the answers, and
+ *  the confirm text.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-customize-export-e2e.js
  */
@@ -186,6 +194,151 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     });
     await fctx.close();
   }
+
+  // ── #342 M1 review (F1, F2) and #1486 (visible import answer) ──
+  const os = require('os');
+  const path = require('path');
+  const fsx = require('fs');
+  const tmp = fsx.mkdtempSync(path.join(os.tmpdir(), 'cv2-import-'));
+  const writeFile = (name, data) => { const f = path.join(tmp, name); fsx.writeFileSync(f, JSON.stringify(data)); return f; };
+  const LONG = 'L'.repeat(80);
+  const LOCAL = [
+    { name: 'My night filter <i>x</i>', expr: 'snr > 1', ts: 1 },
+    { name: LONG, expr: 'snr > 2', ts: 2 },
+  ];
+  const fileReplace = writeFile('replace.json', { theme: { accent: '#2266aa' }, savedFilters: [{ name: 'From laptop', expr: 'hops > 1' }] });
+  const fileBad = writeFile('bad.json', { savedFilters: 'nope' });
+  const filePlain = writeFile('plain.json', { distanceUnit: 'km' });
+  const shotDir = process.env.SHOT_DIR || '';
+  const configs = [
+    { w: 1280, h: 800, touch: false, theme: 'light' }, { w: 1280, h: 800, touch: false, theme: 'dark' },
+    { w: 375, h: 560, touch: true, theme: 'light' }, { w: 375, h: 560, touch: true, theme: 'dark' },
+    { w: 360, h: 640, touch: true, theme: 'light' }, { w: 360, h: 640, touch: true, theme: 'dark' },
+  ];
+  for (const cfg of configs) {
+    const tag = cfg.w + 'x' + cfg.h + ' ' + cfg.theme;
+    const rctx = await browser.newContext({ viewport: { width: cfg.w, height: cfg.h }, hasTouch: cfg.touch, isMobile: cfg.touch, serviceWorkers: 'block' });
+    await rctx.addInitScript((theme) => {
+      localStorage.setItem('meshcore-user-level', 'experienced');
+      localStorage.setItem('meshcore-theme', theme);
+      for (const k of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) {
+        localStorage.setItem('meshcore-gesture-hints-' + k, 'seen');
+      }
+    }, cfg.theme);
+    const rp = await rctx.newPage();
+    rp.setDefaultTimeout(8000);
+    const errors = [];
+    rp.on('pageerror', (e) => errors.push(e.message));
+    const dialogs = [];
+    let answer = false;
+    rp.on('dialog', async (d) => {
+      dialogs.push(d.message());
+      // A native dialog cannot be captured headless; keep its text instead.
+      if (shotDir) fsx.writeFileSync(path.join(shotDir, 'confirm-' + tag.replace(' ', '-') + '.txt'), d.message());
+      if (answer) await d.accept(); else await d.dismiss();
+    });
+    const press = (sel) => cfg.touch ? rp.locator(sel).first().tap() : rp.locator(sel).first().click();
+    const shot = (name) => shotDir ? rp.screenshot({ path: path.join(shotDir, name + '-' + tag.replace(' ', '-') + '.png') }) : null;
+    const importFile = async (f) => {
+      const [chooser] = await Promise.all([rp.waitForEvent('filechooser'), press('#cv2ImportFile')]);
+      await chooser.setFiles(f);
+    };
+    const storage = () => rp.evaluate(() => JSON.stringify(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)])));
+    const waitStatus = (text) => rp.waitForFunction((t) => {
+      const el = document.getElementById('cv2ImportStatus');
+      return el && el.textContent === t;
+    }, text);
+    // The answer must be on screen and on top where the user looks.
+    const assertInView = async (sel) => {
+      const r = await rp.evaluate((s) => {
+        const el = document.querySelector(s);
+        const b = el.getBoundingClientRect();
+        const top = document.elementFromPoint(b.left + Math.min(b.width / 2, 40), b.top + b.height / 2);
+        return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height, onTop: !!top && el.contains(top),
+          role: el.getAttribute('role'), wide: document.documentElement.scrollWidth - window.innerWidth };
+      }, sel);
+      assert(r.h > 0, sel + ' has no height');
+      assert(r.top >= 0 && r.bottom <= cfg.h && r.left >= 0 && r.right <= cfg.w, sel + ' outside the viewport: ' + JSON.stringify(r));
+      assert(r.onTop, sel + ' is covered');
+      assert(r.wide <= 0, 'page scrolls sideways by ' + r.wide + ' px');
+      return r;
+    };
+
+    await step(tag + ': the Export panel names a saved filter too long for the file, as text', async () => {
+      await rp.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+      await rp.evaluate(([k, list]) => {
+        localStorage.setItem(k, JSON.stringify(list));
+        localStorage.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#aa3366' } }));
+      }, [SF_KEY, LOCAL]);
+      await rp.reload({ waitUntil: 'load' });
+      await rp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
+      if (cfg.touch) {
+        await press('[data-bottom-nav-tab="more"]');
+        await press('[data-mpa-mirror="customizeToggle"]');
+      } else await press('#customizeToggle');
+      await rp.waitForSelector('.cust-overlay:not(.hidden)');
+      await press('.cust-tab[data-tab="export"]');
+      await rp.waitForSelector('[data-cv2-too-long]');
+      const note = await rp.locator('[data-cv2-too-long]').textContent();
+      assert(note.indexOf('1 saved filter is too long to go in the file and stays only in this browser: ') === 0, 'note: ' + note);
+      assert(note.indexOf('L'.repeat(40) + '…') !== -1 && note.indexOf('L'.repeat(41)) === -1, 'long name shortened: ' + note);
+      assert(note.indexOf('My night') === -1, 'only the too-long filter is named');
+      await assertInView('[data-cv2-too-long]');
+      await shot('notice');
+    });
+
+    await step(tag + ': an import that would lose saved filters asks once; Cancel changes nothing', async () => {
+      const before = await storage();
+      await shot('before-confirm');
+      answer = false;
+      await importFile(fileReplace);
+      await waitStatus('Import cancelled. Nothing was changed.');
+      assert(dialogs.length === 1, 'dialogs: ' + dialogs.length);
+      const msg = dialogs[0];
+      assert(msg.indexOf('This file replaces the packet filters saved in this browser. These saved filters are not in the file, or are different in it, and will be lost: ') === 0, 'text: ' + msg);
+      assert(msg.indexOf('My night filter <i>x</i>') !== -1, 'names the typed filter as typed: ' + msg);
+      assert(msg.indexOf('L'.repeat(40) + '…') !== -1 && msg.indexOf('L'.repeat(41)) === -1, 'names the too-long filter, shortened: ' + msg);
+      assert(/Import the file anyway\?$/.test(msg), 'ends with the question');
+      assert(await storage() === before, 'storage changed after Cancel');
+      await assertInView('#cv2ImportStatus');
+    });
+
+    await step(tag + ': after OK the answer is in view, announced, and counts the replaced filters', async () => {
+      answer = true;
+      await importFile(fileReplace);
+      await waitStatus('Imported. 2 saved filters replaced.');
+      assert(dialogs.length === 2, 'one more dialog, got ' + dialogs.length);
+      const r = await assertInView('#cv2ImportStatus');
+      assert(r.role === 'status', 'role=' + r.role);
+      const stored = await rp.evaluate((k) => JSON.parse(localStorage.getItem(k)).map(f => f.name), SF_KEY);
+      assert(JSON.stringify(stored) === '["From laptop"]', 'stored ' + JSON.stringify(stored));
+      assert(await rp.locator('[data-cv2-too-long]').count() === 0, 'the too-long note goes when that filter is gone');
+      await shot('imported');
+    });
+
+    await step(tag + ': no dialog when nothing would be lost; the answer says Imported.', async () => {
+      await importFile(filePlain);
+      await waitStatus('Imported.');
+      assert(dialogs.length === 2, 'no dialog, got ' + dialogs.length);
+      await assertInView('#cv2ImportStatus');
+    });
+
+    await step(tag + ': a refused file still says why, on the button and in the status line', async () => {
+      await importFile(fileBad);
+      const why = '"savedFilters" must be an array of saved filters';
+      await waitStatus(why);
+      assert((await rp.locator('#cv2ImportFile').textContent()).trim() === why, 'button text');
+      assert(dialogs.length === 2, 'no dialog for a refused file');
+      await assertInView('#cv2ImportStatus');
+      await shot('refused');
+    });
+
+    await step(tag + ': no page errors', async () => {
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    });
+    await rctx.close();
+  }
+  fsx.rmSync(tmp, { recursive: true, force: true });
 
   await browser.close();
   console.log('\n' + passed + '/' + (passed + failed) + ' tests passed');
