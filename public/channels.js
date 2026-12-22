@@ -945,7 +945,7 @@
     var qs = (rp ? '&region=' + encodeURIComponent(rp) : '');
     var data;
     try {
-      data = await api('/packets?limit=1000&payloadType=5' + qs, { ttl: 10000 });
+      data = await api('/packets?limit=1000&type=5' + qs, { ttl: 10000 });
     } catch (e) {
       return { messages: cachedMsgs, error: 'Failed to fetch packets: ' + e.message, fromCache: cachedMsgs.length > 0 };
     }

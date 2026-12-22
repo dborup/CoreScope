@@ -538,10 +538,19 @@
     return '<div class="owner-line">' + html + '</div>';
   }
 
+  // The claim line sits in the header, above the reader. Once boot has
+  // settled it is set in the caller's task (#1396): a re-render puts the
+  // reader's scrollTop back at its end, and a line shown a microtask later
+  // grew the page above them, so scroll anchoring moved the page under a
+  // finger already aimed at a control (as mountConfigAction, roles.js).
   function showOwnerClaim(scope) {
     var line = scope && scope.querySelector('.owner-claim-line');
     var acc = window.Account;
     if (!line || !acc || typeof acc.boot !== 'function') return;
+    if (typeof acc.booted === 'function' && acc.booted()) {
+      if (acc.enabled()) line.hidden = false;
+      return;
+    }
     Promise.resolve(acc.boot()).then(function () {
       if (line.isConnected && acc.enabled()) line.hidden = false;
     }).catch(function () { /* no claim link */ });
@@ -820,6 +829,42 @@
 
   let directNode = null; // set when navigating directly to #/nodes/:pubkey
 
+  // #1390: when the full node page was last drawn (performance.now()), and
+  // the press that is down on it, if any: a promise that settles when the
+  // press is over. The browser gives no click when the pressed element is
+  // replaced or moved in between, so a re-render waits for it.
+  let fullNodeDrawnAt = 0;
+  let fullNodePress = null;
+  // A touch's click comes a task or more after its pointerup; a scroll or a
+  // drag gives none.
+  const PRESS_CLICK_MS = 50;
+  // A press that lasts longer than this is no tap (a text selection, a long
+  // press), and a pointerup can be lost: the re-render does not wait on.
+  const PRESS_MAX_MS = 1000;
+  function onFullBodyPress() {
+    const press = new Promise(resolve => {
+      let timer = 0;
+      // The page's own click handlers run before the press is over.
+      const clicked = () => over(0);
+      const lifted = () => over(PRESS_CLICK_MS);
+      const over = ms => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          window.removeEventListener('pointerup', lifted, true);
+          window.removeEventListener('pointercancel', lifted, true);
+          window.removeEventListener('click', clicked, true);
+          if (fullNodePress === press) fullNodePress = null;
+          resolve();
+        }, ms);
+      };
+      over(PRESS_MAX_MS);
+      window.addEventListener('pointerup', lifted, true);
+      window.addEventListener('pointercancel', lifted, true);
+      window.addEventListener('click', clicked, true);
+    });
+    fullNodePress = press;
+  }
+
   // #259: the full-screen node view's Escape-to-go-back handler. Module level
   // so every init() registers the same reference and destroy() can remove it.
   function _nodesEsc(e) {
@@ -897,6 +942,8 @@
       // Wired once here: loadFullNode re-renders the body (theme-refresh) and
       // would stack listeners.
       document.getElementById('nodeFullBody').addEventListener('click', onFullBodyClick);
+      document.getElementById('nodeFullBody').addEventListener('pointerdown', onFullBodyPress, true);
+      fullNodeDrawnAt = 0;
       loadFullNode(directNode);
       // Escape to go back to nodes list. #259: one listener, not one per visit.
       // It used to be a fresh closure per init() that only unhooked itself when
@@ -1215,7 +1262,9 @@
     const viewSeq = ++detailViewSeq;
     try {
       const nodeData = await fetchNodeDetail(pubkey);
+      while (fullNodePress && viewSeq === detailViewSeq) await fullNodePress;
       if (viewSeq !== detailViewSeq || !body.isConnected) return;
+      fullNodeDrawnAt = performance.now();
       const healthData = nodeData.healthData;
       const n = nodeWithHealthActivity(nodeData.node, (healthData && healthData.stats) || {}, nodeData.recentAdverts || []);
       const adverts = (nodeData.recentAdverts || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -1268,6 +1317,9 @@
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
       body.setAttribute('data-node', pubkey);
+      // The owner's open edit sheet must remember its actual scroll before
+      // the old section is detached, even if its scroll event is pending.
+      if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
@@ -2633,7 +2685,13 @@
 
   registerPage('nodes', {
     init: function(app, routeParam) {
-      _themeRefreshHandler = () => {
+      _themeRefreshHandler = (e) => {
+        // #1390: every cold load sends one theme-refresh, 300 ms after the
+        // theme was applied. A page drawn since then already shows it. A
+        // refresh that does not say when (the timestamp mode, an admin
+        // unlock) always renders.
+        const changedAt = e && e.detail ? e.detail.changedAt : NaN;
+        if (directNode && changedAt < fullNodeDrawnAt) return;
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();

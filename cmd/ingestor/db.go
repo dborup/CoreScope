@@ -81,6 +81,7 @@ type Store struct {
 	stmtBumpTxLastSeen         *sql.Stmt
 	stmtInsertObservation      *sql.Stmt
 	stmtUpsertNode             *sql.Stmt
+	stmtUpdateNode             *sql.Stmt
 	stmtIncrementAdvertCount   *sql.Stmt
 	stmtUpsertObserver         *sql.Stmt
 	stmtGetObserverRowid       *sql.Stmt
@@ -95,6 +96,7 @@ type Store struct {
 
 	sampleIntervalSec int
 	backfillWg        sync.WaitGroup
+	vacuumMu          sync.Mutex // coalesce overlapping maintenance passes, never blocks ingest
 
 	// antennaClaims proves owner antenna-height claims at advert ingest
 	// (#789 M2a); nil: no claims are matched. Set before ingest starts.
@@ -131,8 +133,10 @@ type Store struct {
 	// without any observation (#1038 F3): day key → struct{}, pruned to the
 	// run's window, so at most networkDailyMaxDays entries. Kept for the
 	// process only, so a restart looks at them once more.
-	networkDailyEmptyMu sync.Mutex
-	networkDailyEmpty   map[string]struct{}
+	networkDailyEmpty emptyDays
+	// observerDailyEmpty is the same for the daily observer summary
+	// (#1397 M5), at most observerDailyMaxDays entries.
+	observerDailyEmpty emptyDays
 
 	// neighborGraph holds the in-memory NeighborGraph snapshot used
 	// by the context-aware resolver (#1560). Rebuilt on startup and
@@ -1029,15 +1033,13 @@ func (s *Store) prepareStatements() error {
 	}
 
 	s.stmtUpsertNode, err = s.db.Prepare(`
-		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(public_key) DO UPDATE SET
-			name = COALESCE(?, name),
-			role = COALESCE(?, role),
-			lat = COALESCE(?, lat),
-			lon = COALESCE(?, lon),
-			last_seen = MAX(MIN(COALESCE(last_seen, ''), ?), ?)
-	`)
+		INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(public_key) DO UPDATE SET ` + nodeUpdateAssignments)
+	if err != nil {
+		return err
+	}
+	s.stmtUpdateNode, err = s.db.Prepare(`UPDATE nodes SET ` + nodeUpdateAssignments + ` WHERE public_key = ?`)
 	if err != nil {
 		return err
 	}
@@ -1427,6 +1429,14 @@ func (s *Store) UpsertNode(pubKey, name, role string, lat, lon *float64, lastSee
 	return s.upsertNodeRow(pubKey, name, role, lat, lon, lastSeen, true)
 }
 
+// Both the active fast path and the raced-insert conflict path retain the
+// existing identity/last_seen policy. Lifetime fields never change on UPDATE.
+const nodeUpdateAssignments = `name = COALESCE(?, name),
+	role = COALESCE(?, role),
+	lat = COALESCE(?, lat),
+	lon = COALESCE(?, lon),
+	last_seen = MAX(MIN(COALESCE(last_seen, ''), ?), ?)`
+
 // upsertNodeRow is UpsertNode's write. identity=false still creates the
 // row of an unknown node with the advert's values and refreshes last_seen
 // the same way, but leaves an existing row's name/role/position alone and
@@ -1442,16 +1452,71 @@ func (s *Store) upsertNodeRow(pubKey, name, role string, lat, lon *float64, last
 		s.detectAndLogNodeChange(pubKey, name, role, lat, lon, ingestNow)
 		setName, setRole, setLat, setLon = name, role, lat, lon
 	}
-	_, err := s.stmtUpsertNode.Exec(
-		pubKey, name, role, lat, lon, now, now,
-		setName, setRole, setLat, setLon, ingestNow, now,
-	)
+	// Most adverts update an active row. Do not query or parse stale archive
+	// data on that path (including an UPDATE whose values are unchanged).
+	result, err := s.stmtUpdateNode.Exec(setName, setRole, setLat, setLon, ingestNow, now, pubKey)
+	if err == nil {
+		var matched int64
+		matched, err = result.RowsAffected()
+		if err == nil && matched == 0 {
+			err = s.insertNodeWithLifetime(pubKey, name, role, lat, lon, now, ingestNow, setName, setRole, setLat, setLon)
+		}
+	}
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
 	} else {
 		s.Stats.NodeUpserts.Add(1)
 	}
 	return err
+}
+
+// insertNodeWithLifetime reads one archived row by primary key and writes
+// the returning lifetime atomically. Every statement uses tx: the Store has
+// one connection, so a pool-level statement inside this transaction deadlocks.
+// A concurrent creator may win before BEGIN; ON CONFLICT then preserves that
+// active row's lifetime instead of re-adding the archived count.
+// Forward-only: already-active damaged lifetimes are not repaired. Their next
+// archival may still replace older evidence; overlapping totals cannot be
+// reconstructed safely without provenance, so neither sum nor max repairs it.
+func (s *Store) insertNodeWithLifetime(pubKey, name, role string, lat, lon *float64, now, ingestNow string, setName, setRole, setLat, setLon interface{}) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var archivedFirst sql.NullString
+	var archivedCount int64
+	err = tx.QueryRow(`SELECT first_seen,
+		CASE WHEN typeof(advert_count)='integer' AND advert_count>=0 THEN advert_count ELSE 0 END
+		FROM inactive_nodes WHERE public_key=?`, pubKey).Scan(&archivedFirst, &archivedCount)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	// Strict RFC3339 parsing rejects invalid calendar dates, and compares
+	// offsets/fractions chronologically rather than lexically or at SQLite's
+	// millisecond precision. Invalid/NULL archive timestamps are not evidence;
+	// an invalid incoming timestamp falls back to this receipt's ingest time.
+	first := now
+	firstTime, parseErr := time.Parse(time.RFC3339Nano, first)
+	if parseErr != nil {
+		first = ingestNow
+		firstTime, _ = time.Parse(time.RFC3339Nano, first)
+	}
+	if archivedFirst.Valid {
+		if at, err := time.Parse(time.RFC3339Nano, archivedFirst.String); err == nil && at.Before(firstTime) {
+			first = archivedFirst.String
+		}
+	}
+	// NULL, negative, fractional or non-integer archived counters contribute
+	// zero; they are not cast/coerced into invented history. No archived field
+	// except this count and first_seen is inherited, and the archive stays put.
+	stmt := tx.Stmt(s.stmtUpsertNode)
+	defer stmt.Close()
+	if _, err := stmt.Exec(pubKey, name, role, lat, lon, now, first, archivedCount,
+		setName, setRole, setLat, setLon, ingestNow, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // nodeChangePositionThresholdKm: a position "change" below this is just
@@ -1877,10 +1942,7 @@ func (s *Store) CheckAutoVacuum(cfg *Config) {
 // RunIncrementalVacuum returns free pages to the OS (#919).
 // Safe to call on auto_vacuum=NONE databases (noop).
 func (s *Store) RunIncrementalVacuum(pages int) {
-	// Tagged for /api/perf writer-lock visibility (#1340).
-	if _, err := s.instrumentedExec("vacuum", fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages)); err != nil {
-		log.Printf("[vacuum] incremental_vacuum error: %v", err)
-	}
+	s.RunIncrementalVacuumContext(context.Background(), pages)
 }
 
 // Checkpoint runs a WAL checkpoint (TRUNCATE mode).
@@ -3185,29 +3247,34 @@ func (s *Store) WriterExec(component, query string, args ...interface{}) (sql.Re
 // WriterTx wraps Begin → fn → Commit under component tagging.
 // hold_ms covers the whole tx so a slow body counts against its owner.
 func (s *Store) WriterTx(component string, fn func(*sql.Tx) error) error {
+	_, err := s.timedWriterTx(context.Background(), component, fn)
+	return err
+}
+
+// timedWriterTx preserves WriterTx attribution while exposing the actual
+// writerMu hold (including BEGIN/COMMIT, excluding queue wait) to maintenance.
+func (s *Store) timedWriterTx(ctx context.Context, component string, fn func(*sql.Tx) error) (hold time.Duration, err error) {
 	waitStart := time.Now()
 	writerMu.Lock()
 	wait := time.Since(waitStart)
 	holdStart := time.Now()
-	tx, err := s.db.Begin()
+	phase := "BEGIN"
+	defer func() {
+		hold = time.Since(holdStart)
+		writerMu.Unlock()
+		recordWriterTiming(component, wait, hold, phase)
+	}()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		hold := time.Since(holdStart)
-		writerMu.Unlock()
-		recordWriterTiming(component, wait, hold, "BEGIN")
-		return err
+		return 0, err
 	}
+	defer tx.Rollback()
+	phase = "tx-body"
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		hold := time.Since(holdStart)
-		writerMu.Unlock()
-		recordWriterTiming(component, wait, hold, "tx-body")
-		return err
+		return 0, err
 	}
-	err = tx.Commit()
-	hold := time.Since(holdStart)
-	writerMu.Unlock()
-	recordWriterTiming(component, wait, hold, "COMMIT")
-	return err
+	phase = "COMMIT"
+	return 0, tx.Commit()
 }
 
 // Wrap helpers below tag existing call sites with the canonical

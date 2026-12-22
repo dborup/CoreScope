@@ -300,9 +300,11 @@ func (s *Server) scanScopeEvidence(ctx context.Context, since, until time.Time, 
 	// Observation timestamps, rather than first_seen, include retransmissions
 	// heard inside the selected window even when their payload was first seen earlier.
 	// substr retains only header/transport bytes, avoiding loading full raw frames.
+	// Direction is nullable, verbatim MQTT text. Exclude explicit TX reports
+	// case-insensitively while retaining NULL and unrecognized legacy values.
 	query := `SELECT t.id,t.route_type,t.scope_name,substr(t.raw_hex,1,10),COALESCE(o.path_json,''),substr(` + rawCol + `,1,10)
  FROM transmissions t JOIN observations o ON o.transmission_id=t.id
- WHERE o.timestamp >= ? AND o.timestamp <= ?` + observerClause + ` ORDER BY t.id`
+ WHERE o.timestamp >= ? AND o.timestamp <= ? AND o.direction COLLATE NOCASE IS NOT 'tx'` + observerClause + ` ORDER BY t.id`
 	obs, err := s.db.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

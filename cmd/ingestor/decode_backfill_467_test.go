@@ -16,7 +16,7 @@ import (
 func TestDecodeBackfill_StartWindowRevokeReapproveRescansTheGap(t *testing.T) {
 	s := decodeBFStore(t, "start-window.db")
 	key := deriveHashtagChannelKey(decodeBFChannel)
-	decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: before", 0x31), nil, nil)
+	decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: before"), nil, nil)
 	hk := newIngestorHotKeys(s, nil, nil)
 	hk.AddApproved(decodeBFChannel)
 
@@ -24,7 +24,7 @@ func TestDecodeBackfill_StartWindowRevokeReapproveRescansTheGap(t *testing.T) {
 	decodeBackfillPreSnapshotHook = func() {
 		decodeBackfillPreSnapshotHook = nil
 		hk.RemoveApproved(decodeBFChannel)
-		gap = decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: in the gap", 0x32), hk.Channels(), nil)
+		gap = decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: in the gap"), hk.Channels(), nil)
 		hk.AddApproved(decodeBFChannel)
 	}
 	t.Cleanup(func() { decodeBackfillPreSnapshotHook = nil })
@@ -122,7 +122,7 @@ func TestDecodeBackfill_RegionRevocationInsideTheWriteWindowIsHonoured(t *testin
 // builder is the one main calls, so dropping the wiring fails here.
 func TestNewIngestorHotKeys_ForgetsARevokedKey(t *testing.T) {
 	s := decodeBFStore(t, "wired.db")
-	decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(decodeBFChannel), "A: one", 0x31), nil, nil)
+	decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(decodeBFChannel), "A: one"), nil, nil)
 	hk := newIngestorHotKeys(s, nil, nil)
 	hk.AddApproved(decodeBFChannel)
 	if _, err := s.RunDecodeBackfill(context.Background(), hk, decodeBFSettings(10, 1000)); err != nil {

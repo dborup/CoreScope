@@ -99,6 +99,7 @@ function loadPackets(opts) {
   opts = opts || {};
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/geo-distance.js');
@@ -650,6 +651,24 @@ await testAsync('the pane renders before the graph lands, then redraws its hop r
   const slot = panel._slots['.detail-path-hops'];
   assert.ok(slot, 'the Path row\'s hop span was redrawn once the graph arrived');
   assert.ok(/TEN-/.test(slot.innerHTML), 'with real hops: ' + slot.innerHTML);
+});
+
+await testAsync('#1397: a render that waited longer than a later pick does not overwrite it', async () => {
+  const ctx = detailCtx();
+  // The first render waits for the client config, the second does not.
+  let release, calls = 0;
+  const held = new Promise(res => { release = res; });
+  ctx.window.meshConfigReadyWithin = () => (++calls === 1 ? held : Promise.resolve(true));
+  const panel = makePanel();
+  const first = runDetail(ctx, 10, panel);
+  await flush();
+  assert.strictEqual(calls, 1, 'the first render is waiting');
+  await runDetail(ctx, 11, panel);
+  const picked = panel.innerHTML;
+  assert.ok(/4 hops/.test(picked), 'the later pick is shown');
+  release(false);
+  await first;
+  assert.strictEqual(panel.innerHTML, picked, 'the earlier render wrote nothing');
 });
 
 await testAsync('a redraw whose render has been superseded is dropped', async () => {

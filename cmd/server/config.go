@@ -311,6 +311,9 @@ type Config struct {
 	// no upstream call. Server-only, like map.dhm.
 	Share ShareConfig `json:"share"`
 
+	// Growth is decoded entry by entry so an invalid event cannot discard the site config.
+	Growth GrowthConfig `json:"-"`
+
 	// DHM is map.dhm, lifted out of Map by extractDHMConfig so the token
 	// never rides along when Map is shipped to the browser (#680).
 	DHM DHMConfig `json:"-"`
@@ -456,6 +459,11 @@ type Config struct {
 	// (observer_score_config.go), read by canonical keys at load. nil when
 	// absent: the defaults apply.
 	ObserverScore *ObserverScoreConfig `json:"-"`
+
+	// ExitNodeHint is the #1282 exitNodeHint section (exit_node_hint.go),
+	// read by canonical keys at startup only. nil when absent or not an
+	// object: the defaults apply.
+	ExitNodeHint *ExitNodeHintConfig `json:"-"`
 
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
@@ -1289,6 +1297,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.logSecrets = peekServerSecrets(c.Map)
 	c.applyMaxHopDist(keys, c.logf)
 	c.applyOneByteHopsDefault(keys, c.logf)
+	c.Growth = readGrowthConfig(keys.Get("growth", "events"), c.logf)
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
@@ -1337,6 +1346,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Seasonal = readSeasonalConfig(keys, c.logf)
 	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
+	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")

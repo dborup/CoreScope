@@ -657,6 +657,10 @@
     function syncReadout() {
       if (!range || !panel) return;
       var label = labelFor(st.cursor, st.speed);
+      var from = isoDay(period.lo), through = isoDay(Math.min(data.today, period.hi));
+      (root.MC_GROWTH_EVENTS || []).forEach(function (event) {
+        if (event.date >= from && event.date <= through) label += ' · ' + event.label;
+      });
       ui.date.textContent = label;
       ui.counter.textContent = counterText(countsAt(index, period, FADE_DAYS), st.speed);
       syncLegend();
@@ -846,6 +850,9 @@
       syncControls();
       if (opts.onOpen) opts.onOpen();
       syncToggle();
+      Promise.resolve(root.MeshConfigReady).then(function () {
+        if (gen === generation && isOpen && period && root.MC_GROWTH_EVENTS && root.MC_GROWTH_EVENTS.length) syncReadout();
+      });
       var wantPlay = !!(link && link.play);
       load().then(function (d) {
         if (gen !== generation || !isOpen) return;

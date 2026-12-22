@@ -885,6 +885,72 @@
     function narrow() { return deps.narrow != null ? deps.narrow : media(NARROW_QUERY); }
     function chartHeight() { return narrow() ? 200 : 240; }
 
+    // Nearby events share a tap target; each date keeps its own line at the
+    // chart's exact calendar coordinate. The same list supplies desktop
+    // details and the always-visible, touch-friendly phone links.
+    function drawEvents(box, svg, w, hgt, position) {
+      var dates = new Map(), groups = [];
+      list(win.MC_GROWTH_EVENTS).forEach(function (event) {
+        var date = obj(event).date;
+        if (!isFinite(dayMs(date)) || !str(event.label)) return;
+        var px = position(date);
+        if (!isFinite(px)) return;
+        if (!dates.has(date)) dates.set(date, { x: px, events: [] });
+        dates.get(date).events.push(event);
+      });
+      if (!dates.size) return;
+      var entries = h('div', 'growth-an-event-groups');
+      entries.setAttribute('role', 'group');
+      entries.setAttribute('aria-label', 'Media milestones');
+      function select(group) {
+        groups.forEach(function (g) {
+          g.rows.forEach(function (row) { row.classList.toggle('growth-an-event-selected', g === group); });
+        });
+      }
+      Array.from(dates.values()).sort(function (a, b) { return a.x - b.x; }).forEach(function (point) {
+        var line = svgEl(doc, 'line', { x1: point.x, x2: point.x, y1: PAD.t, y2: hgt - PAD.b,
+          'class': 'growth-an-event-line' });
+        svg.appendChild(line);
+        var center = Math.max(22, Math.min(w - 22, point.x));
+        var group = groups[groups.length - 1];
+        if (!group || center - group.center >= 44) {
+          var button = h('button', 'growth-an-event-button');
+          button.type = 'button';
+          button.style.left = (center / w * 100) + '%';
+          var articles = h('ul', 'growth-an-events');
+          group = { center: center, rows: [], labels: [], button: button, articles: articles };
+          groups.push(group);
+          ['click', 'focus', 'pointerenter'].forEach(function (type) {
+            button.addEventListener(type, function () { select(group); });
+          });
+          // Keep the marker immediately before its links in native tab order.
+          entries.appendChild(button);
+          entries.appendChild(articles);
+        }
+        line.addEventListener('pointerenter', function () { select(group); });
+        point.events.forEach(function (event) {
+          var row = h('li', '', fmtDay(event.date) + ' · ');
+          var article;
+          try {
+            var url = new URL(event.url);
+            if (url.protocol === 'https:' && !url.username && !url.password) {
+              article = h('a', '', event.label);
+              article.setAttribute('href', url.href);
+              article.addEventListener('focus', function () { select(group); });
+              article.setAttribute('target', '_blank');
+              article.setAttribute('rel', 'noopener noreferrer');
+            }
+          } catch (_) { /* an event can have no link */ }
+          row.appendChild(article || h('span', '', event.label));
+          group.articles.appendChild(row);
+          group.rows.push(row);
+          group.labels.push(fmtDay(event.date) + ' · ' + event.label);
+        });
+        group.button.setAttribute('aria-label', group.labels.join('; '));
+      });
+      box.appendChild(entries);
+    }
+
     function drawDays() {
       var m = dailyModel(st.data, st.view);
       ui.dayBox.textContent = '';
@@ -929,6 +995,9 @@
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
       ui.dayBox.appendChild(svg);
+      drawEvents(ui.dayBox, svg, w, hgt, function (date) {
+        return date < m.from || date > m.last ? NaN : x((dayMs(date) - dayMs(m.from)) / DAY_MS);
+      });
       show(m.span - 1);
       ui.dayLegend.textContent = m.foreign ? 'Solid lines: nodes in Denmark. Dashed lines: foreign nodes.'
         : 'Nodes in Denmark only; foreign nodes are hidden.';
@@ -983,6 +1052,14 @@
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
       ui.monthBox.appendChild(svg);
+      var slots = new Map(m.bars.map(function (bar, i) { return [bar.month, i]; }));
+      var today = dayKey(now());
+      drawEvents(ui.monthBox, svg, w, hgt, function (date) {
+        var month = date.slice(0, 7);
+        if (date > today || !slots.has(month)) return NaN;
+        var days = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7), 0)).getUTCDate();
+        return PAD.l + (slots.get(month) + (+date.slice(8) - 0.5) / days) * gw;
+      });
       show(n - 1);
       var legend = m.foreign ? 'Solid: nodes in Denmark. Faded on top: foreign nodes.'
         : 'Nodes in Denmark only' + (m.hiddenForeign ? '; ' + plural(m.hiddenForeign, 'foreign node', 'foreign nodes') + ' in this range are hidden.' : '.');
@@ -1235,6 +1312,9 @@
       syncControls();
       drawAreas();
     }, function () { /* no names: the codes stay */ });
+    Promise.resolve(win.MeshConfigReady).then(function () {
+      if (live() && st.data && list(win.MC_GROWTH_EVENTS).length) { drawDays(); drawMonths(); }
+    });
     loadAreas();
     return load();
   }

@@ -19,12 +19,15 @@ Besides the height, a site can let you describe the station: antenna type, gain,
 
 1. Open the node's page and go to **Antenna height (owner)**. Use the link `#/nodes/<public key>?section=node-antenna` to jump there.
 2. The section shows **this site's height** for the node and where it comes from (see [Sources](#where-the-current-height-comes-from)). A height the owner gave is shown in the station card instead.
-3. Press **Claim this node** to open the form. A node that already has a verified owner shows no form here: its owner signs in and manages it from their account. Then choose **Set the height**, enter the antenna height above the ground in metres (0–100 m, in steps of 0.1 m, for example `18.5`), and press **Get code**.
-   - To remove a height you set before, choose **Remove my height** instead.
+3. Press **Claim this node**. A node that already has a verified owner shows no claim here: its owner signs in and manages it from their account. The claim has three steps:
+   1. **Antenna height**: enter the antenna height above the ground in metres (0–100 m, in steps of 0.1 m, for example `18.5`) and press **Next**.
+   2. **Get code**: check what the claim does and press **Get code**. **Back** returns to the height; **Cancel** folds the claim away.
+   3. **Name and advert**: the steps below.
+   - Signed in to an account on this site, the code also links the node to your account. Once the advert arrives, the page saves your height through that link and shows **Edit**: add the station details and a photo there (see [Owner accounts](owner-account.md)). Signed out, the page says **Sign in first** to do it that way.
 4. The page shows a 6-character code, such as `7KX9QM`, and a suggested name: your current name with the code added at the end.
 5. Set the node's name to the suggested name and send an advert. Use the CLI or the app, as described below.
 6. Keep the page open. It checks the status by itself and tells you when the advert has arrived.
-7. When the page says **Proven**, give the node its usual name back and send another advert. The code has done its job.
+7. When the page says **Proven**, give the node its usual name back and send another advert. The code has done its job. A claim made without an account then says to sign in and link the node to add the station details and a photo from **Edit**.
 
 The code works once, only for this node, and expires after 24 hours. It is not a secret: the advert's signature does the security work. The code is never put in the page's link.
 
@@ -95,20 +98,16 @@ Viewers can turn **Prefer owner heights** off in Customize → Display → Terra
 
 ## How to clear your height
 
-1. Choose **Remove my height** in the section and press **Get code**.
-2. Put the code into the node's name and send an advert, as above.
+Link the node to your account (see [Owner accounts](owner-account.md)) and choose **⋯ → Remove height** on the station card. The claim on the node page only sets a height. On a site without accounts, ask the site's administrator to withdraw your claim.
 
-When that advert arrives, your height is removed at once, without review. Profiles then fall back to the estimate or the default. Rename the node back afterwards.
+Once the height is removed, profiles fall back to the estimate or the default.
 
 ## Station details
 
-When the site has station details switched on, the section is called **Antenna and station (owner)** and the form has two groups: **Antenna height** and **Station details**. Each group has three choices:
+When the site has station details switched on, the section is called **Antenna and station (owner)**.
 
-| Choice | What it does |
-|---|---|
-| **Keep** | Leaves that part as it is. This is the default. |
-| **Set** | Replaces that part with what you enter. |
-| **Remove** | Removes that part. |
+- On a site with owner accounts, the claim asks for the height only. Add the details and a photo from **Edit** once you manage the node through your account.
+- On a site without accounts, step 1 of the claim has the height and the station details. Each is optional, but give at least one. The details start from what the node page shows; they are sent only when you change one of them, and then they replace all of the node's details.
 
 You can change the height, the details or both in one claim. One claim has one code, one advert proves it, and an administrator approves or rejects the whole claim. If one part is wrong, the claim is rejected and you submit a new one.
 
@@ -209,7 +208,7 @@ If the site has station details on, you can add a photo of the installation (the
 - **How.** On the node page, the claim's status shows **Photos of the installation** once the claim is proven. Tap **Choose photo**, check the preview, and tap **Upload photo**; the status line then follows the photo (waiting for review, shown). Your browser makes the photo at most 2048 px wide or tall and removes its location and camera data before anything is sent. You can come back to the claim's link (`#/nodes/{pubkey}?section=node-antenna&claim={requestId}`) within the 7 days to add another photo. An owner signed in with a node link gets the same upload under **Saved.** after saving station details.
 - **Signed-in owners: any time.** If you are signed in and your link to the node is verified (proven by an advert), the owner section on the node page has an **Upload photo** button under **Antenna and station (owner)**. It needs no Save first and has no 7-day window: the photo is added to the station details in force. Without station details it is greyed out with **Save station details first**. An owner linked with an admin login (self-reported) uses the upload under **Saved.** instead. The review, the caps and the upload limit are the same. While new station details for the node wait for the administrator (an owner's edit under probation or an objection, yours or a co-owner's, or an advert claim), the button gives way to a note: approving them would replace the details in force together with their photos. If the waiting details are your own, the photo upload under the note adds the photo to them; otherwise a photo can be added once they are decided.
 - **Without the page.** Send the photo as the body of `POST /api/antenna-claims/requests/{requestId}/photo`, with `Content-Type: image/jpeg` or `image/png`, at most 8 MB and 16 megapixels. A very large progressive JPEG may be refused below that: save it as a normal (baseline) JPEG or smaller. The answer is a photo id; `GET /api/antenna-claims/photos/{photoId}` tells you whether it is queued, waiting for review or approved.
-- **Review.** An administrator looks at every photo before it is shown. That never happens automatically. Photos that show people or faces, house numbers, number plates, screens, or text other than the equipment are rejected. Administrators do this under **Tools → Antenna Height Claims → Photos** (`#/tools/antenna-claims?filter=photos`): the checklist is above the photos, **Approve** works once the checklist is ticked and the claim's details are approved, and **Remove** takes an approved photo down.
+- **Review.** An administrator looks at every photo before it is shown. That never happens automatically, unless the operator turned on `photos.autoApproveVerified` (off by default): then a photo a signed-in owner with a verified link uploads is shown at once, within the safeguards in [Configuration → Station photos](configuration.md#station-photos), and an administrator can remove it afterwards. Photos that show people or faces, house numbers, number plates, screens, or text other than the equipment are rejected. Administrators do this under **Tools → Antenna Height Claims → Photos** (`#/tools/antenna-claims?filter=photos`): the checklist is above the photos, **Approve** works once the checklist is ticked and the claim's details are approved, and **Remove** takes an approved photo down.
 - **What is kept.** The site makes a new JPEG from your photo: at most 1600 px wide or tall, turned the right way up, without any of the camera's data (no location, no camera model, no date). The file you sent is not stored.
 - **Several waiting at a time.** A node can have up to five photos waiting for review (the operator may set another number), each reviewed on its own. A new upload never replaces one; one more is refused until the administrator decides on one.
 - **When it is deleted.** When it is rejected, when it waited for review for 7 days without a decision (upload it again), when a newer approved photo replaces it (the oldest goes first, never the primary photo unless the operator allows only one), and when the claim's details are deleted for any of the reasons above. A new claim that sets details deletes the photos of the details it replaces, unless it says `"photo": "keep"`: then they move to the new claim. The form does that for you: when the node has photos, **Keep the photos shown on this node's page** is ticked under the station details; untick it to drop them. If the form has not yet learned whether the node has photos when you save, it keeps them.

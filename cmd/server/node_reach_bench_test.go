@@ -63,7 +63,9 @@ func benchReachDB(b *testing.B, nObs, matchEvery int, lowerHops bool) *DB {
 	if err := tx.Commit(); err != nil {
 		b.Fatal(err)
 	}
-	return &DB{conn: conn}
+	db := &DB{conn: conn}
+	db.isV3Flag.forceTrue()
+	return db
 }
 
 // BenchmarkNodeReachScan measures the windowed scan + path-decode at increasing
@@ -77,7 +79,7 @@ func BenchmarkNodeReachScan(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				rows, _ := srv.scanReachRows(context.Background(), tokens, 0)
+				rows, _, _ := srv.scanReachRows(context.Background(), tokens, 0)
 				if len(rows) == 0 {
 					b.Fatal("expected rows")
 				}
@@ -95,7 +97,7 @@ func BenchmarkNodeReachScanMixed(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rows, _ := srv.scanReachRows(context.Background(), tokens, 0)
+		rows, _, _ := srv.scanReachRows(context.Background(), tokens, 0)
 		if len(rows) == 0 {
 			b.Fatal("expected rows")
 		}
@@ -113,7 +115,7 @@ func BenchmarkNodeReachScanLowerCase(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rows, _ := srv.scanReachRows(context.Background(), tokens, 0)
+		rows, _, _ := srv.scanReachRows(context.Background(), tokens, 0)
 		if len(rows) == 0 {
 			b.Fatal("expected rows")
 		}
@@ -127,7 +129,7 @@ func BenchmarkNodeReachAttribute(b *testing.B) {
 	tokens := map[string]bool{"01FA": true}
 	db := benchReachDB(b, 100000, 1, false)
 	srv := &Server{db: db}
-	rows, _ := srv.scanReachRows(context.Background(), tokens, 0)
+	rows, _, _ := srv.scanReachRows(context.Background(), tokens, 0)
 	if len(rows) == 0 {
 		b.Fatal("expected rows")
 	}
@@ -150,7 +152,7 @@ func BenchmarkNodeReachAttribute(b *testing.B) {
 	}
 }
 
-// TestScanReachRows_ErrorReturn anchors the new ([]pathRow, error) signature
+// TestScanReachRows_ErrorReturn anchors error propagation
 // at the unit-level (issue #1631). Passing a Server whose db.conn is closed
 // must surface an error, not a swallowed nil. Lives in this file because
 // the bench callers in the same file rely on the same signature.
@@ -165,7 +167,7 @@ func TestScanReachRows_ErrorReturn(t *testing.T) {
 	}
 	conn.Close() // force QueryContext to fail
 	srv := &Server{db: &DB{conn: conn}}
-	rows, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
+	rows, _, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, 0)
 	if err == nil {
 		t.Fatalf("expected error from closed DB, got nil (rows=%d)", len(rows))
 	}

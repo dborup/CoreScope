@@ -1037,6 +1037,8 @@
     // #1243 N1: whether config.json has a usable observerScore section;
     // the block above is the defaults whenever it is false.
     window.OBSERVER_SCORE_SET = cfg.observerScoreSet === true;
+    // #1282: the exit-node hint's resolved thresholds (public/exit-node-hint.js).
+    window.EXIT_NODE_HINT_CONFIG = cfg.exitNodeHint || null;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
@@ -1062,6 +1064,7 @@
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
+    window.MC_GROWTH_EVENTS = cfg.growth && Array.isArray(cfg.growth.events) ? cfg.growth.events : [];
     // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
     window.MC_DAGI = cfg.dagi === true;
     // #1034 M3 — dagi.gapLinks for the Home recruiting card; absent unless
@@ -1095,6 +1098,8 @@
     window.MC_RECOMMENDED_ADVERTS_CFG = (cfg.nodes && cfg.nodes.recommendedAdverts) || null;
     if (typeof window.MC_initTileRegistry === 'function') window.MC_initTileRegistry(true);
     if (cfg.snrThresholds) Object.assign(SNR_THRESHOLDS, cfg.snrThresholds);
+    // #1397: the SF and SNR threshold the packet view's link margin uses.
+    if (window.LinkMargin) window.LinkMargin.configure(cfg.linkMargin);
     if (cfg.distThresholds) Object.assign(DIST_THRESHOLDS, cfg.distThresholds);
     if (cfg.maxHopDist != null) window.MAX_HOP_DIST = cfg.maxHopDist;
     if (cfg.limits) Object.assign(LIMITS, cfg.limits);

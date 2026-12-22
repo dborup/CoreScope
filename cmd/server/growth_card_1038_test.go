@@ -448,3 +448,29 @@ func TestGrowthCard_OutOfRangeReadsNothing1038(t *testing.T) {
 		t.Errorf("a month in range with the database gone: %d, want 500", r.Code)
 	}
 }
+
+func TestGrowthCard_MonthMilestone1038(t *testing.T) {
+	cfg := cfg1038M4()
+	cfg.Growth.Events = []GrowthEvent{
+		{Date: "2026-11-08", Label: "DR article"},
+		{Date: "2026-11-30", Label: "Another report"},
+		{Date: "2026-12-20", Label: "Later this month"},
+	}
+	w := newGrowthCardWorld(t, cfg, true)
+	seedNovember1038(w)
+	in := w.input("2026-11", "")
+	if in.Milestone != "8 Nov · DR article" || !strings.Contains(growthCardAlt(in), in.Milestone) {
+		t.Fatalf("first milestone in November and image alt: %q, %q", in.Milestone, growthCardAlt(in))
+	}
+	g := sharedGrowth{month: in.Month, kind: "all"}
+	v := w.srv.growthCards.version(g, in)
+	in.Milestone = "8 Nov · Corrected title"
+	if v == w.srv.growthCards.version(g, in) {
+		t.Fatal("changed milestone must invalidate the image URL")
+	}
+	for _, month := range []string{"2026-10", "2026-12"} {
+		if got := w.input(month, "").Milestone; got != "" {
+			t.Errorf("%s unexpected milestone %q", month, got)
+		}
+	}
+}

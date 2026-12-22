@@ -9,6 +9,7 @@
  * Usage: BASE_URL=http://localhost:13581 node test-issue-661-airtime-e2e.js
  */
 const { chromium } = require('playwright');
+const { measureAirtimeTile } = require('./tests/e2e-airtime-tile');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 
@@ -61,11 +62,16 @@ async function run() {
   assert(ids.length >= 2, `fixture needs >=2 observers, got ${ids.length}`);
   const [overId, underId] = ids;
 
-  await page.route('**/api/observers/metrics/summary*', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify(summaryFor(ids, overId, underId)),
-  }));
+  let summaryHold = null;
+  await page.route('**/api/observers/metrics/summary*', async (route) => {
+    const hold = summaryHold;
+    if (hold) { hold.entered(); await hold.release; }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(summaryFor(ids, overId, underId)),
+    });
+  });
 
   await test('observer list has a sortable numeric TX 1h column', async () => {
     await page.goto(`${BASE}/#/observers`, { waitUntil: 'domcontentloaded' });
@@ -133,7 +139,9 @@ async function run() {
   // fires (~300 ms after load): renderTab() replaces the tab's innerHTML and
   // re-fetches the summary, so the grid is briefly empty. A tile found by
   // waitForSelector('.rf-cell') can be gone before a one-shot page.$eval runs.
-  // Locator evaluation waits for the tile to be attached when it is used.
+  // Locator evaluation is adequate for these text reads. For geometry use
+  // the atomic shared measurement helper: even a Locator may retain a
+  // handle detached by a re-render before the evaluation reaches the page.
   await test('RF Health tiles show the TX 1h share with the warning', async () => {
     await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.rf-cell');
@@ -146,15 +154,88 @@ async function run() {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.rf-cell');
-    const m = await page.locator(`.rf-cell[data-observer="${overId}"]`).evaluate((cell) => {
-      const box = cell.getBoundingClientRect();
-      const el = cell.querySelector('[data-testid="rf-cell-airtime"]');
-      const stat = el.getBoundingClientRect();
-      return { inside: stat.right <= box.right + 1 && stat.left >= box.left - 1,
-               oneLine: stat.height <= parseFloat(getComputedStyle(el).fontSize) * 1.8 };
-    });
+    const [m] = await measureAirtimeTile(page, overId, { testIds: ['rf-cell-airtime'] });
     assert(m.inside, 'TX 1h stat overflows its tile at 360px');
     assert(m.oneLine, 'TX 1h stat wraps inside itself at 360px');
+  });
+
+  await test('TX tile measurement survives the real theme-refresh detach/rebuild gap', async () => {
+    await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.rf-cell');
+    let release;
+    async function rebuild() {
+      let entered;
+      const requestHeld = new Promise(resolve => { entered = resolve; });
+      summaryHold = { entered, release: new Promise(resolve => { release = resolve; }) };
+      let timer;
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+        await Promise.race([requestHeld, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('theme-refresh did not re-fetch the summary')), 15000);
+        })]);
+      } finally { clearTimeout(timer); }
+      assert(await page.locator('.rf-cell').count() === 0, 'precondition: refresh did not empty the grid');
+    }
+    function unblock() { summaryHold = null; if (release) release(); }
+    // Force precisely the original lookup/evaluate boundary using public
+    // Playwright APIs. The actual app empties the grid and fetches its data;
+    // the test does not remove DOM nodes itself. For the atomic path, the
+    // predicate is exercised while the grid is still missing, then the real
+    // polling call sees the rebuilt tile.
+    const seamPage = {
+      locator(selector) {
+        return { async evaluate(fn, opts) {
+          const handle = await page.locator(selector).elementHandle();
+          try {
+            assert(handle && await handle.evaluate(el => el.isConnected), 'precondition: tile already detached');
+            await rebuild();
+            assert(!await handle.evaluate(el => el.isConnected), 'precondition: old tile not detached');
+            return await handle.evaluate(fn, opts);
+          } finally { if (handle) await handle.dispose(); }
+        } };
+      },
+      async waitForFunction(fn, arg, opts) {
+        await rebuild();
+        assert(await page.evaluate(fn, arg) === null, 'an absent tile must not produce a measurement');
+        unblock();
+        return page.waitForFunction(fn, arg, opts);
+      },
+    };
+    try {
+      const [m] = await measureAirtimeTile(seamPage, overId, { testIds: ['rf-cell-airtime'] });
+      assert(m.inside, 'TX 1h stat overflows its tile at 360px');
+      assert(m.oneLine, 'TX 1h stat wraps inside itself at 360px');
+    } catch (e) {
+      unblock(); await browser.close(); throw e;
+    } finally { unblock(); }
+  });
+
+  await test('a missing tile times out; a missing stat on an existing tile fails', async () => {
+    let error;
+    try { await measureAirtimeTile(page, '__missing_airtime_tile__', { testIds: ['rf-cell-airtime'], timeout: 500 }); }
+    catch (e) { error = e; }
+    assert(error && error.name === 'TimeoutError', `absent tile must time out, got ${error}`);
+    error = null;
+    try { await measureAirtimeTile(page, overId, { testIds: ['__missing_airtime_stat__'] }); }
+    catch (e) { error = e; }
+    assert(error && error.message.includes('Missing __missing_airtime_stat__'), `present tile missing a stat must fail, got ${error}`);
+  });
+
+  await test('a present tile with bad or hidden stat geometry is not retried until good', async () => {
+    // Styles persist across the application's own grid rebuild, so a late
+    // theme-refresh cannot accidentally remove the negative test setup.
+    const badStyle = await page.addStyleTag({ content: '[data-testid="rf-cell-airtime"] {position:relative!important;left:1000px!important;height:100px!important;white-space:normal!important;}' });
+    let hideStyle;
+    try {
+      const [bad] = await measureAirtimeTile(page, overId, { testIds: ['rf-cell-airtime'] });
+      assert(!bad.inside && !bad.oneLine && !bad.nowrap, `bad geometry was hidden: ${JSON.stringify(bad)}`);
+      hideStyle = await page.addStyleTag({ content: '[data-testid="rf-cell-airtime"] {display:none!important;}' });
+      const [hidden] = await measureAirtimeTile(page, overId, { testIds: ['rf-cell-airtime'] });
+      assert(!hidden.inside && !hidden.oneLine, `hidden stat was accepted: ${JSON.stringify(hidden)}`);
+    } finally {
+      if (hideStyle) { await hideStyle.evaluate(el => el.remove()); await hideStyle.dispose(); }
+      await badStyle.evaluate(el => el.remove()); await badStyle.dispose();
+    }
   });
 
   await browser.close();

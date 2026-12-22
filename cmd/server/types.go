@@ -652,7 +652,7 @@ type SlowQuery struct {
 type HealthPerfStats struct {
 	TotalRequests int         `json:"totalRequests"`
 	AvgMs         float64     `json:"avgMs"`
-	SlowQueries   int         `json:"slowQueries"`
+	SlowQueries   int         `json:"slowQueries"` // all instrumented API requests >100ms since perf reset
 	RecentSlow    []SlowQuery `json:"recentSlow"`
 }
 
@@ -693,7 +693,7 @@ type PerfPacketStoreStats struct {
 	TotalLoaded            int                `json:"totalLoaded"`
 	TotalObservations      int                `json:"totalObservations"`
 	Evicted                int                `json:"evicted"`
-	Inserts                int64              `json:"inserts"`
+	Inserts                int64              `json:"inserts"` // new transmissions admitted by live ingestion since store startup
 	Queries                int64              `json:"queries"`
 	InMemory               int                `json:"inMemory"`
 	SqliteOnly             bool               `json:"sqliteOnly"`
@@ -732,20 +732,21 @@ type SqliteStats struct {
 	DbSizeMB   float64          `json:"dbSizeMB"`
 	WalSizeMB  float64          `json:"walSizeMB"`
 	FreelistMB float64          `json:"freelistMB"`
-	WalPages   *WalPages        `json:"walPages"`
+	WalPages   *WalPages        `json:"walPages"` // nil: checkpoint counters unavailable on the read-only server
 	Rows       *SqliteRowCounts `json:"rows"`
 }
 
 type PerfResponse struct {
-	Uptime        int                           `json:"uptime"`
-	TotalRequests int64                         `json:"totalRequests"`
-	AvgMs         float64                       `json:"avgMs"`
-	Endpoints     map[string]*EndpointStatsResp `json:"endpoints"`
-	SlowQueries   []SlowQuery                   `json:"slowQueries"`
-	Cache         PerfCacheStats                `json:"cache"`
-	PacketStore   *PerfPacketStoreStats         `json:"packetStore"`
-	Sqlite        *SqliteStats                  `json:"sqlite"`
-	GoRuntime     *GoRuntimeStats               `json:"goRuntime,omitempty"`
+	Uptime         int                           `json:"uptime"`
+	TotalRequests  int64                         `json:"totalRequests"`
+	AvgMs          float64                       `json:"avgMs"`
+	Endpoints      map[string]*EndpointStatsResp `json:"endpoints"`
+	SlowQueryCount int                           `json:"slowQueryCount"` // all instrumented API requests >100ms since perf reset, not the retained sample
+	SlowQueries    []SlowQuery                   `json:"slowQueries"`
+	Cache          PerfCacheStats                `json:"cache"`
+	PacketStore    *PerfPacketStoreStats         `json:"packetStore"`
+	Sqlite         *SqliteStats                  `json:"sqlite"`
+	GoRuntime      *GoRuntimeStats               `json:"goRuntime,omitempty"`
 	// MemoryBreakdown is populated only for /api/perf?mem=1 (an O(tx+obs)
 	// walk, opt-in so the normal hot endpoint stays cheap). It sizes the
 	// flood-forward multiplication (store memory diagnostics) and where the
@@ -756,6 +757,8 @@ type PerfResponse struct {
 	MemoryBreakdownNote string `json:"memoryBreakdownNote,omitempty"`
 	// AccessLog counts the access log's lines (#1283); absent when it is off.
 	AccessLog *AccessLogStats `json:"accessLog,omitempty"`
+	// ExitNodeHint is the #1282 counter's size; absent when the hint is off.
+	ExitNodeHint *ExitNodeHintPerfStats `json:"exitNodeHint,omitempty"`
 }
 
 // StoreMemoryBreakdown is the opt-in /api/perf?mem=1 diagnostic: the
@@ -822,11 +825,15 @@ type ObservationResp struct {
 	ObserverIATA   interface{} `json:"observer_iata"`
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
-	PathJSON       interface{} `json:"path_json"`
-	ResolvedPath   interface{} `json:"resolved_path,omitempty"`
-	Direction      interface{} `json:"direction,omitempty"`
-	RawHex         interface{} `json:"raw_hex,omitempty"`
-	Timestamp      interface{} `json:"timestamp"`
+	// Score is the firmware's packet score, 0-1000 (#371), null when the
+	// observer's software sent none or sends a constant one (#1397,
+	// observation_score_filter.go).
+	Score        *int        `json:"score"`
+	PathJSON     interface{} `json:"path_json"`
+	ResolvedPath interface{} `json:"resolved_path,omitempty"`
+	Direction    interface{} `json:"direction,omitempty"`
+	RawHex       interface{} `json:"raw_hex,omitempty"`
+	Timestamp    interface{} `json:"timestamp"`
 }
 
 type GroupedPacketResp struct {
@@ -891,6 +898,7 @@ type NodeListResponse struct {
 	Nodes  []map[string]interface{} `json:"nodes"`
 	Total  int                      `json:"total"`
 	Counts map[string]int           `json:"counts"`
+	Limit  int                      `json:"limit"` // effective page size after the configured cap
 	// NextOffset is the ?offset= of the next page (#1057). Offsets count
 	// DB rows, so under a post-filter (area, DAGI, geo, blacklist, hidden)
 	// it can be past offset+len(nodes); a pager must follow it rather than
@@ -1599,6 +1607,12 @@ type ObserverResp struct {
 	// A label only; independent of CanRelay.
 	Role       *string             `json:"role"`
 	RoleSource *ObserverRoleSource `json:"role_source"`
+	// #1282: "exitnode" when the observer behaves like an exit node and
+	// neither the device nor a rule gave it a role, else null; always
+	// sent. role_hint_basis is the measurements and checks behind it, for
+	// every observer whose node role is a candidate while the hint is on.
+	RoleHint      *string            `json:"role_hint"`
+	RoleHintBasis *ExitNodeHintBasis `json:"role_hint_basis,omitempty"`
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
@@ -1827,7 +1841,8 @@ type ClientConfigResponse struct {
 
 	// Share offers node share links (#811 M4). Omitted unless
 	// share.nodes.enabled is on.
-	Share *ShareClientConfig `json:"share,omitempty"`
+	Share  *ShareClientConfig `json:"share,omitempty"`
+	Growth *GrowthConfig      `json:"growth,omitempty"`
 
 	// Nodes carries the #1076 recommended advert settings check
 	// (nodes.recommendedAdverts). Omitted unless it is on.
@@ -1846,6 +1861,11 @@ type ClientConfigResponse struct {
 	// ObserverScoreSet is whether config.json has a usable observerScore
 	// section; false means observerScore is the defaults (#1243 N1).
 	ObserverScoreSet bool `json:"observerScoreSet"`
+	// ExitNodeHint is the #1282 exit-node hint's thresholds, resolved:
+	// config.json exitNodeHint or the defaults. ExitNodeHintSet is whether
+	// config.json has a usable section.
+	ExitNodeHint    ExitNodeHintConfig `json:"exitNodeHint"`
+	ExitNodeHintSet bool               `json:"exitNodeHintSet"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
@@ -1856,6 +1876,9 @@ type ClientConfigResponse struct {
 	// recruiting card (#1034 M3) decides from it whether to show, again
 	// without the 29 KB /api/config/dagi.
 	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
+	// LinkMargin (#1397, always present) is the SF the link margin assumes
+	// and its SNR threshold; the browser's margin is SNR minus it.
+	LinkMargin LinkMarginClientConfig `json:"linkMargin"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

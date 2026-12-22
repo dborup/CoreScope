@@ -9,7 +9,7 @@ import (
 // GrowthCardInput is everything the card may show about one month of
 // network growth. The caller (cmd/server, #1038 M4) fills it from the
 // #1038 M1 growth answer. There is no field for a node, a key or a
-// position: the card draws counts and month names, nothing else.
+// position. Milestone is an optional caption from the site's public configuration.
 //
 // Every count is of domestic nodes: foreign nodes are hidden, as the Growth
 // view hides them by default (owner decision 2 on #1038).
@@ -20,6 +20,8 @@ type GrowthCardInput struct {
 	Scope string
 	// Month is the card's month, "YYYY-MM" (UTC).
 	Month string
+	// Milestone captions the first published event in Month, including its day.
+	Milestone string
 	// Partial marks the current month: its counts are "so far".
 	Partial bool
 	// New are the month's nodes first heard by MeshView, by role.

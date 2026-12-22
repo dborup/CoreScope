@@ -36,6 +36,8 @@
 - [GET /api/observers](#get-apiobservers)
 - [GET /api/observers/:id](#get-apiobserversid)
 - [GET /api/observers/:id/analytics](#get-apiobserversidanalytics)
+- [GET /api/observers/:id/daily](#get-apiobserversiddaily)
+- [GET /api/observers/daily](#get-apiobserversdaily)
 - [GET /api/channels](#get-apichannels)
 - [GET /api/channels/:hash/messages](#get-apichannelshashmessages)
 - [GET /api/channel-proposals/config](#get-apichannel-proposalsconfig)
@@ -335,7 +337,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,    // all instrumented API requests >100ms since perf reset, not the retained sample
     "recentSlow": [            // last 5
       {
         // Same SlowQuery shape as GET /api/perf → slowQueries[]: normalized
@@ -390,7 +392,8 @@ Requests without `mem=1` are never limited.
     }
     // ... more endpoints
   },
-  "slowQueries": [                  // last 20 queries > 100ms
+  "slowQueryCount": number,          // all instrumented API requests >100ms since perf reset
+  "slowQueries": [                  // last 20 such requests, actual final HTTP status
     {
       // Normalized route key + a sanitised copy of the raw request path,
       // joined by a single space, e.g. "/api/nodes/:id /api/nodes/abcd1234".
@@ -418,7 +421,7 @@ Requests without `mem=1` are never limited.
     "totalLoaded":       number,
     "totalObservations": number,
     "evicted":           number,
-    "inserts":           number,
+    "inserts":           number,     // transmissions newly admitted by live ingestion since store startup; no startup loads, duplicates or observation-only updates
     "queries":           number,
     "inMemory":          number,
     "sqliteOnly":        boolean,
@@ -436,7 +439,7 @@ Requests without `mem=1` are never limited.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
+    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null, // always null on the read-only Go server; diagnostic reads never checkpoint the WAL
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -459,6 +462,19 @@ Requests without `mem=1` are never limited.
     "rotations":   number,          // times the file rolled at accessLog.maxSizeMB
     "queued":      number,          // lines waiting for the writer right now
     "queueCap":    number           // the queue's size (8192)
+  },
+  "exitNodeHint": {                 // #1282 counter; absent when exitNodeHint.enabled is false
+    "windowHours":    number,       // windowDays × 24, the ring's length
+    "buckets":        number,       // hours in the window the counter was fed
+    "reqPairs":       number,       // (src byte, dest byte) REQ counters
+    "anonSenders":    number,       // ANON_REQ sender cells
+    "anonTimes":      number,       // ANON_REQ timestamps kept for the median gap
+    "present":        number,       // (observer, hour) presence entries
+    "entries":        number,       // the four above together
+    "dropped":        number,       // new keys refused at a per-hour cap
+    "outOfWindow":    number,       // feeds older than the window (or in the future), ignored
+    "evaluations":    number,       // snapshot builds (at most one per 60 s)
+    "lastEvaluateMs": number
   }
 }
 ```
@@ -467,7 +483,7 @@ Requests without `mem=1` are never limited.
 
 ## POST /api/perf/reset
 
-Resets performance counters. Requires API key.
+Resets instrumented API request performance counters (including the full slow-request count and retained sample). Packet-store live inserts are lifetime-of-store counters and are not reset here. Requires API key.
 
 ### Headers
 
@@ -526,11 +542,13 @@ Paginated node list with filtering.
     "rooms":      number,
     "companions": number,
     "sensors":    number
-  }
+  },
+  "limit":  number                       // effective page size: the requested `limit` after the server's cap
 }
 ```
 
 **Notes:**
+- `limit` can be lower than the requested one: the server caps it at `listLimits.nodesMax` in `config.json`. A client that pages must compare the page length with this value, not with the size it asked for.
 - `hash_sizes_seen` is only present when more than one hash size has been observed.
 - `last_heard` is only present when in-memory data provides a more recent timestamp than `last_seen`.
 
@@ -1379,7 +1397,7 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
 {
   "node": { "pubkey": string, "name": string, "role": string,
             "lat": number | null, "lon": number | null, "first_seen": string (ISO) },
-  "window": { "days": number, "since": string (ISO) },
+  "window": { "days": number, "since": string (ISO), "truncated": boolean },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time distinct neighbours over valid neighbor_edges rows (see /api/reach-rank)
@@ -1442,9 +1460,16 @@ so no rank gap or total reveals it.
   snapshot — so a cached body always reflects the current blacklist/prefix
   state and always matches `/api/reach-rank` for the same
   `rank_snapshot_at`.
-- **Scan cap:** the windowed path scan is hard-capped at **200,000** rows. A node
-  with more matching observations in the window is truncated (counts become a
-  representative sample rather than exhaustive).
+- **Scan cap.** The server processes up to **200,000** matching observations.
+  `window.truncated` is true only when an additional matching row exists.
+  `days` and `since` describe the requested window. The scan has no time
+  ordering, so a truncated report has no known coverage start or end.
+  Reported directions are supported by the processed evidence. Additional
+  observations could reveal more links, observers or reverse directions,
+  increase counts, and change link ordering or average SNR. Request fewer
+  days for a smaller window. The all-time degree and rank come independently
+  from the shared edge snapshot and still match `/api/reach-rank` at the
+  same snapshot time.
 
 ### Response `400`
 
@@ -1757,8 +1782,9 @@ aggregates leave it out.
 applies to the node role only. A hidden node that is also an observer (it
 reports over MQTT) stays served in its observer role, with its observer
 name, key and position: `/api/observers` (the Map's observer marker),
-`/api/observers/:id` with its `/analytics`, `/metrics` and `/neighbors`, the
-reporting observer (`observerId`, `observerName`) of `/api/observers/neighbors`,
+`/api/observers/:id` with its `/analytics`, `/metrics`, `/neighbors` and
+`/daily`, `/api/observers/daily`, the reporting observer (`observerId`,
+`observerName`) of `/api/observers/neighbors`,
 `/api/observers/clock-skew`, `/api/observers/metrics/summary`, the
 observers of `/api/analytics/topology` (`observers`, the `perObserverReach`
 keys, `multiObsNodes[].observers`, `bestPathList[].observer_id`/`observer_name`),
@@ -1791,8 +1817,9 @@ are left out, it is removed from `multiObsNodes[].observers` (a node left
 with one observer leaves `multiObsNodes`), and a `bestPathList` entry whose
 best observer it is goes; in `/api/ping-scores` it leaves
 `observerLeaderboard`, and a record it is the station of keeps its numbers
-with the station fields left out. It also leaves `/api/observers` and
-`/api/observers/neighbors` (as the reporting observer), and `/api/observers/:id`, `/:id/neighbors` and
+with the station fields left out. It also leaves `/api/observers`,
+`/api/observers/daily` and `/api/observers/neighbors` (as the reporting
+observer), and `/api/observers/:id`, `/:id/daily`, `/:id/neighbors` and
 `/:id/neighbors/:pubkey/metrics` answer `404`. It is **not** filtered from
 the other responses listed above: `/api/observers/:id/analytics` and
 `/metrics`, `/api/observers/clock-skew`, `/api/observers/metrics/summary`,
@@ -2016,7 +2043,9 @@ List all observers with packet counts.
       "lon":             number | null,      // from matched node
       "nodeRole":        string | null,      // from matched node
       "role":            "exitnode" | null,  // #1247, see below
-      "role_source":     "device" | "rule" | null
+      "role_source":     "device" | "rule" | null,
+      "role_hint":       "exitnode" | null,  // #1282, see the detail
+      "role_hint_basis": object              // #1282; only for a candidate, see the detail
     }
   ],
   "server_time": string (ISO)                // server's current time
@@ -2047,8 +2076,30 @@ Single observer detail.
   "uptime_secs":     number | null,
   "noise_floor":     number | null,
   "packetsLastHour": number,
+  "nodeRole":        string | null,          // the observer's own node role; null: no node row (unknown)
   "role":            "exitnode" | null,
-  "role_source":     "device" | "rule" | null
+  "role_source":     "device" | "rule" | null,
+  "role_hint":       "exitnode" | null,
+  "role_hint_basis": {                       // omitted unless the observer is a candidate
+    "nodeRole":            string,           // the observer's own node role, one of exitNodeHint.roles
+    "sessionReqPerDay":    number,           // one decimal
+    "activeHours":         number,           // distinct UTC hours of the day (0-24) with session REQs
+    "anonReqPerDay":       number,           // one decimal
+    "loginsHeardByOthers": number,
+    "sessionDestinations": number,           // distinct dest bytes logged into
+    "medianAnonGapSec":    number | null,    // null with fewer than two logins
+    "daysPresent":         number,           // hours the observer uploaded ÷ 24, two decimals
+    "coverageHours":       number,           // hours of the window the server has counted
+    "checks": {                              // each: true / false, null when the condition is off
+      "loginsHeardByOthers": boolean | null,
+      "sessionReqPerDay":    boolean | null,
+      "activeHours":         boolean | null,
+      "anonReqPerDay":       boolean | null,
+      "medianAnonGapSec":    boolean | null
+    },
+    "flagged":      boolean,                 // every enabled check passed
+    "suppressedBy": "device" | "rule" | null // role_source, when it hides the hint
+  }
 }
 ```
 
@@ -2061,6 +2112,27 @@ in its MQTT `/status` JSON. It wins over every rule, also when it sent
 `observerRoleRules` (default `meshmaster-agent`; case-insensitive; as sent or
 after one leading `meshcore/`; #1293). Both keys are always present. A label only: it
 grants no access and does not change how packets are trusted.
+
+`role_hint` / `role_hint_basis` (#1282, list and detail): a weaker third source, "behaves like an exit node", from the
+observer's own traffic over the last `exitNodeHint.windowDays` days. A
+candidate is an observer whose own node role (the nodes table) is in
+`exitNodeHint.roles`; an observer with no known node role is not one. Its
+logins are ANON_REQs carrying its full key (`srcPubKey`, or the legacy
+`ephemeralPubKey`) that another observer heard; their dest bytes are its
+session destinations; a login only the observer itself uploaded does not
+count. Session REQs are REQs whose src byte is the observer's first byte,
+sent to a session destination, counted once per transmission whoever heard
+them (the observer's own uploads included). Rates are per day present. `role_hint` is `"exitnode"` only when
+`flagged` is true and `role_source` is null; a device that sent `role`
+(any value) or a matching rule hides it, and `suppressedBy` says which.
+`role_hint` is always present; `role_hint_basis` is sent for every
+candidate while `exitNodeHint.enabled` is true, flagged or not. The
+measurements are counted in memory at ingest and evaluated at most once
+every 60 s. The list and the detail serve the same evaluation, but the list
+response is cached for 30 s, so after a re-evaluation the list can lag the
+detail by up to about 30 s. The detail also serves `nodeRole`, as the list
+does, so a client can tell an unknown node role (`null`, not a candidate
+for lack of a basis) from a known role outside `exitNodeHint.roles`.
 
 ### Response `404`
 
@@ -2100,6 +2172,112 @@ Per-observer analytics.
   "recentPackets": [Packet]                 // last 20 enriched observations
 }
 ```
+
+---
+
+## GET /api/observers/:id/daily
+
+One observer's daily score summary (#1397 M5). After each UTC day closes the
+ingestor writes one row per observer that reported that day to
+`observer_daily`; the rows outlive packet retention. Read-only.
+
+- **A day without a row is left out**: the observer reported nothing that day,
+  or the day is not summarised.
+- **Constant scores.** `lowSnrCount` counts the observations with a score and
+  an SNR below 0 dB (0 dB itself is not low), `lowSnrScore1000` those of them
+  scored exactly 1000. Some observer software fills in 1000 on every packet;
+  there the two are equal. A radio scoring at SF8 cannot reach 1000 below
+  0 dB. One that scores as if at SF10 can, on a short frame just below 0 dB,
+  so judge the share over many packets.
+- **`backfilled: true`** marks a day computed later from the retained packets
+  rather than right after it closed.
+- **The day** is the UTC day the server received the observation. A buffer that
+  an offline observer delivers late counts on the day it arrives.
+- **SNR limits.** An SNR outside ±100 dB counts as missing.
+- **Visibility.** A blacklisted observer (`observerBlacklist`) answers `404`.
+- **Missing table.** Until the ingestor has created the tables the answer is
+  `available: false` with no `days`.
+
+### Query Parameters
+
+| Param  | Type   | Default            | Description |
+|--------|--------|--------------------|-------------|
+| `from` | string | `to` minus 89 days | First UTC day, `YYYY-MM-DD` |
+| `to`   | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 731 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "observerId": string,            // lower case; the path id is matched in any case
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "days": [                        // oldest first; empty for an unknown observer
+    {
+      "day": "YYYY-MM-DD",
+      "backfilled": boolean,
+      "observations": number,      // reported that day
+      "scored": number,            // with the firmware's packet score
+      "snrCount": number,          // with an SNR
+      "snrMedian": number | null,  // dB
+      "lowSnrCount": number,       // with a score and SNR < 0 dB
+      "lowSnrScore1000": number,   // of those, score 1000
+      "sf": number,                // network SF the row was computed with
+      "marginMedian": number | null,    // dB, SNR minus the firmware's threshold at sf
+      "thresholdCount": number,         // observations the threshold was inferred from
+      "thresholdMedian": number | null, // dB; about -10 for SF8, -15 for a radio scoring as if at SF10
+      "thresholdSpread": number | null  // dB, interquartile range
+    }
+  ]
+}
+```
+
+A median is `null` without a sample.
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Malformed date, `from` after `to`, a range over 731 days, or an id over 128 characters |
+| `404`  | The observer is blacklisted |
+| `500`  | The database could not be read |
+
+---
+
+## GET /api/observers/daily
+
+`GET /api/observers/:id/daily` for every observer with a row in the range, in
+observer id order (#1397 M5). Blacklisted observers are left out. Inactive
+observers are kept, unlike on `GET /api/observers`. The answer is cached until
+the ingestor writes a day.
+
+### Query Parameters
+
+| Param  | Type   | Default            | Description |
+|--------|--------|--------------------|-------------|
+| `from` | string | `to` minus 29 days | First UTC day, `YYYY-MM-DD` |
+| `to`   | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 92 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "observers": [
+    { "observerId": string, "days": [ /* as GET /api/observers/:id/daily */ ] }
+  ]
+}
+```
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Malformed date, `from` after `to`, or a range over 92 days |
+| `500`  | The database could not be read |
 
 ---
 
@@ -3568,6 +3746,8 @@ Returns `[]` when no areas are configured.
 
 Client-side configuration values.
 
+When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
+
 ### Response `200`
 
 ```jsonc
@@ -3591,6 +3771,17 @@ Client-side configuration values.
     "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
     "hardwareUrl":      string           // optional
   },
+  "exitNodeHint": {                      // #1282; config.json exitNodeHint resolved, or the defaults shown
+    "enabled":                true,
+    "windowDays":             7,         // 1-14
+    "roles":                  ["companion"],
+    "minLoginsHeardByOthers": 1,         // null = condition off (all five thresholds)
+    "minSessionReqPerDay":    160,
+    "minActiveHours":         20,        // 0-24
+    "minAnonReqPerDay":       null,
+    "maxMedianAnonGapSec":    null
+  },
+  "exitNodeHintSet":    boolean,         // whether config.json has a usable exitNodeHint section
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2

@@ -174,6 +174,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotoChanges(rw); err != nil {
 		return fmt.Errorf("ensure node_claim_photo_changes: %w", err)
 	}
+	if err := ensureAntennaClaimPhotoAutoApprovals(rw); err != nil {
+		return fmt.Errorf("ensure node_claim_photo_auto_approvals: %w", err)
+	}
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
@@ -188,6 +191,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	}
 	if err := EnsureNetworkDaily(rw); err != nil {
 		return fmt.Errorf("ensure network_daily: %w", err)
+	}
+	if err := EnsureObserverDaily(rw); err != nil {
+		return fmt.Errorf("ensure observer_daily: %w", err)
 	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
@@ -2143,6 +2149,58 @@ func EnsureNetworkDaily(rw *sql.DB) error {
 	return err
 }
 
+// EnsureObserverDaily creates the daily per-observer summary (#1397 M5),
+// written by the ingestor only and kept for good (no retention: it is the
+// score history that outlives the packets).
+//
+//   - observer_daily: one row per UTC day (YYYY-MM-DD) and observer
+//     (observers.id, lower case) that reported an observation that day.
+//     observations is that day's count; scored those with a score; snr_count
+//     those with an SNR, whose median is snr_median. low_snr_count is those
+//     with a score and an SNR below 0 dB, low_snr_score_1000 those of them
+//     whose score is 1000: about all of them for an observer whose software
+//     fills in a constant score, about none for a radio's own. sf is the
+//     network SF the row was computed with (the config's
+//     analytics.loraPreset.sf), and margin_median is snr_median -
+//     threshold[sf] (NULL for an sf without a firmware threshold).
+//     threshold_count is the observations the score formula could be inverted
+//     for (0 < score < 1000, length penalty above 0.05; lora.InferThreshold),
+//     threshold_median their median inferred threshold and threshold_spread
+//     its interquartile range, in dB. The medians are NULL without a sample.
+//     The key starts with day, so the ingestor's per-day rewrite is a range
+//     delete; idx_observer_daily_observer serves the server's reads of one
+//     observer's history.
+//   - observer_daily_days: one row per day that was summarised, with when
+//     (taken_at, unix ms) and whether the day was rebuilt later from the
+//     retained packets (backfilled) rather than taken right after it closed.
+//
+// Both are WITHOUT ROWID and small: one row a day per reporting observer.
+func EnsureObserverDaily(rw *sql.DB) error {
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS observer_daily (
+		day TEXT NOT NULL CHECK(length(day) = 10),
+		observer_id TEXT NOT NULL CHECK(length(observer_id) > 0),
+		observations INTEGER NOT NULL CHECK(observations > 0),
+		scored INTEGER NOT NULL DEFAULT 0 CHECK(scored >= 0 AND scored <= observations),
+		snr_count INTEGER NOT NULL DEFAULT 0 CHECK(snr_count >= 0 AND snr_count <= observations),
+		snr_median REAL,
+		low_snr_count INTEGER NOT NULL DEFAULT 0 CHECK(low_snr_count >= 0 AND low_snr_count <= snr_count),
+		low_snr_score_1000 INTEGER NOT NULL DEFAULT 0 CHECK(low_snr_score_1000 >= 0 AND low_snr_score_1000 <= low_snr_count),
+		sf INTEGER NOT NULL CHECK(sf BETWEEN 6 AND 12),
+		margin_median REAL,
+		threshold_count INTEGER NOT NULL DEFAULT 0 CHECK(threshold_count >= 0 AND threshold_count <= scored),
+		threshold_median REAL,
+		threshold_spread REAL CHECK(threshold_spread IS NULL OR threshold_spread >= 0),
+		PRIMARY KEY (day, observer_id)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS idx_observer_daily_observer ON observer_daily(observer_id, day);
+	CREATE TABLE IF NOT EXISTS observer_daily_days (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		backfilled INTEGER NOT NULL DEFAULT 0 CHECK(backfilled IN (0, 1))
+	) WITHOUT ROWID`)
+	return err
+}
+
 // LinkConsentColumnDDL is account_node_links.show_public_consent as
 // EnsureAccounts adds it to an older table (#1114).
 const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
@@ -2545,6 +2603,49 @@ func ensureAntennaClaimPhotoChanges(rw *sql.DB) error {
 		// PREFLIGHT: async=false reason="index on node_claim_photo_changes, a new table bounded per node by the history cap; no scan of existing data"
 		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_changes_pubkey ON node_claim_photo_changes(pubkey, created_at)`,
 		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoChangesMigration + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AntennaClaimPhotoAutoApprovalsMigration records #1304 M4: the table
+// node_claim_photo_auto_approvals, the ingestor's own record of the photos
+// it auto-approved, for the per-node 24 h auto-approve cap (owner Q9).
+const AntennaClaimPhotoAutoApprovalsMigration = "antenna_claim_photo_auto_approvals_v1"
+
+// CreateNodeClaimPhotoAutoApprovalsSQL is that record (#1304 M4). The
+// ingestor is its only reader and writer: one row per auto-approval,
+// written in the approval's transaction and kept when the photo is later
+// removed, rejected or evicted, so the cap counts approvals, not the
+// photos still there. Rows older than the cap's window are pruned, so the
+// table holds at most maxApprovedPerNode rows per node. The server never
+// reads it, so AssertReady does not wait for it.
+const CreateNodeClaimPhotoAutoApprovalsSQL = `CREATE TABLE IF NOT EXISTS node_claim_photo_auto_approvals (
+		photo_id TEXT PRIMARY KEY CHECK(length(photo_id) = 16 AND photo_id NOT GLOB '*[^0-9a-f]*'),
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		approved_at INTEGER NOT NULL
+	)`
+
+// ensureAntennaClaimPhotoAutoApprovals creates the auto-approval record and
+// its index in one transaction and records
+// AntennaClaimPhotoAutoApprovalsMigration. Idempotent.
+func ensureAntennaClaimPhotoAutoApprovals(rw *sql.DB) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	for _, q := range []string{
+		CreateNodeClaimPhotoAutoApprovalsSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photo_auto_approvals, a new table bounded per node by the auto-approve cap; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photo_auto_approvals_pubkey ON node_claim_photo_auto_approvals(pubkey, approved_at)`,
+		`INSERT OR IGNORE INTO _migrations (name) VALUES ('` + AntennaClaimPhotoAutoApprovalsMigration + `')`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err

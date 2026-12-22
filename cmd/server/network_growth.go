@@ -232,31 +232,38 @@ func parseGrowthRequest(q url.Values, idx *dagiIndex, now time.Time) (growthRequ
 		}
 		req.role = role
 	}
-	today := ownertrend.DayStart(now.UnixMilli())
-	toMs := today - ownertrend.DayMs // the newest day that can have a snapshot
+	req.from, req.to, err = parseDayRange(q, now, growthDefaultDays, growthMaxDays)
+	return req, err
+}
+
+// parseDayRange reads the from and to days (YYYY-MM-DD) of a daily-snapshot
+// query at now: to defaults to yesterday, the newest day that can have a
+// snapshot, and from to defaultDays back from to; the range may span at
+// most maxDays days.
+func parseDayRange(q url.Values, now time.Time, defaultDays, maxDays int64) (string, string, error) {
+	toMs := ownertrend.DayStart(now.UnixMilli()) - ownertrend.DayMs
 	if v := q.Get("to"); v != "" {
 		ms, ok := ownertrend.ParseDay(v)
 		if !ok {
-			return req, fmt.Errorf("to must be a date (YYYY-MM-DD)")
+			return "", "", fmt.Errorf("to must be a date (YYYY-MM-DD)")
 		}
 		toMs = ms
 	}
-	fromMs := toMs - (growthDefaultDays-1)*ownertrend.DayMs
+	fromMs := toMs - (defaultDays-1)*ownertrend.DayMs
 	if v := q.Get("from"); v != "" {
 		ms, ok := ownertrend.ParseDay(v)
 		if !ok {
-			return req, fmt.Errorf("from must be a date (YYYY-MM-DD)")
+			return "", "", fmt.Errorf("from must be a date (YYYY-MM-DD)")
 		}
 		fromMs = ms
 	}
 	if fromMs > toMs {
-		return req, fmt.Errorf("from is after to")
+		return "", "", fmt.Errorf("from is after to")
 	}
-	if (toMs-fromMs)/ownertrend.DayMs+1 > growthMaxDays {
-		return req, fmt.Errorf("the range is longer than %d days", growthMaxDays)
+	if (toMs-fromMs)/ownertrend.DayMs+1 > maxDays {
+		return "", "", fmt.Errorf("the range is longer than %d days", maxDays)
 	}
-	req.from, req.to = ownertrend.DayKey(fromMs), ownertrend.DayKey(toMs)
-	return req, nil
+	return ownertrend.DayKey(fromMs), ownertrend.DayKey(toMs), nil
 }
 
 // growthGen identifies what a cached response was computed from.
