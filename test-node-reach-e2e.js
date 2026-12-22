@@ -18,6 +18,7 @@ async function checkScanLimit(browser) {
     const days = Number(new URL(route.request().url()).searchParams.get('days'));
     const window = { days, since: '2025-01-01T00:00:00Z' };
     if (days !== 14) window.truncated = days === 7 || days === 1;
+    if (days === 7) window.newest_first = true; // new V3 capped selection
     const links = days === 1 ? [] : [{
       pubkey: peer, name: 'Test neighbour', we_hear: 5, they_hear: 2, bottleneck: 2, bidir: true
     }];
@@ -36,6 +37,7 @@ async function checkScanLimit(browser) {
   await warning.waitFor({ timeout: 5000 });
   assert.match(await warning.innerText(), /shorter/i);
   assert.match(await warning.innerText(), /all.time/i);
+  assert.match(await warning.innerText(), /most recent matching observations/i);
   assert.equal(await page.locator('#nqRows tr').count(), 1);
   assert.match(await page.locator('.analytics-stats').first().innerText(), /#2 \/ 9/);
 
@@ -48,6 +50,7 @@ async function checkScanLimit(browser) {
   assert.equal(await warning.count(), 0);
   await selectDays(1); // partial with no observed links, at the shortest available period
   assert.ok(await warning.isVisible());
+  assert.doesNotMatch(await warning.innerText(), /most recent/i); // old/V2 answer: no ordering guarantee
   assert.doesNotMatch(await warning.innerText(), /try a shorter/i);
   assert.match(await page.locator('.nq-empty').innerText(), /scanned/i);
   assert.doesNotMatch(await page.locator('.nq-empty').innerText(), /try a longer/i);

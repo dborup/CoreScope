@@ -491,7 +491,13 @@ func (db *DB) nodeSelectCols() string {
 // observationEpochSQL normalizes observations aliased as o. Keep the v3
 // timestamp column bare so its index can serve time-window predicates.
 func (db *DB) observationEpochSQL() string {
-	if db.isV3() {
+	return observationEpochSQLForSchema(db.isV3())
+}
+
+// Some multi-stage reads must keep their initially chosen schema even if
+// the asynchronous schema healer promotes the sticky flag during a query.
+func observationEpochSQLForSchema(v3 bool) string {
+	if v3 {
 		return "o.timestamp"
 	}
 	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
