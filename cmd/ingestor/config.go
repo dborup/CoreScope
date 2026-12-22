@@ -51,11 +51,19 @@ type MQTTLegacy struct {
 	Topic  string `json:"topic"`
 }
 
+// DagiConfig mirrors the server's geographic classification switch.
+type DagiConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
 // Config holds the ingestor configuration, compatible with the Node.js config.json format.
 type Config struct {
-	DBPath      string       `json:"dbPath"`
-	MQTT        *MQTTLegacy  `json:"mqtt,omitempty"`
-	MQTTSources []MQTTSource `json:"mqttSources,omitempty"`
+	HomeArea    string                      `json:"homeArea,omitempty"`
+	Areas       map[string]geofilter.Config `json:"areas,omitempty"`
+	Dagi        *DagiConfig                 `json:"dagi,omitempty"`
+	DBPath      string                      `json:"dbPath"`
+	MQTT        *MQTTLegacy                 `json:"mqtt,omitempty"`
+	MQTTSources []MQTTSource                `json:"mqttSources,omitempty"`
 	// sourcesDefaulted records that MQTTSources came from LoadConfig's
 	// built-in mqtt://localhost:1883 fallback rather than from config.json,
 	// the legacy mqtt block or MQTT_BROKER. CheckBrokerSources needs the
@@ -567,6 +575,54 @@ func (c *Config) IsObserverIATAAllowed(iata string) bool {
 	return c.obsIATAWhitelistCached[strings.ToUpper(strings.TrimSpace(iata))]
 }
 
+// dailyGeoSection lets the daily-directory reporting options fail independently
+// of the ingestor's startup-critical settings. Decode repeated keys just as
+// encoding/json did for the typed field (including merging area maps), but do
+// not publish a partially decoded section if any of its values had a bad type.
+type dailyGeoSection[T any] struct {
+	value   T
+	invalid bool
+}
+
+func (s *dailyGeoSection[T]) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &s.value); err != nil {
+		s.invalid = true
+	}
+	return nil
+}
+
+func (s dailyGeoSection[T]) valueOrAbsent(name string) T {
+	if s.invalid {
+		log.Printf("[config] %s is ignored: invalid section type or member type", name)
+		var absent T
+		return absent
+	}
+	return s.value
+}
+
+// readDailyDagi reads only canonical keys, as the server does. In particular a
+// malformed case variant must not override a valid exact-case enabled gate.
+func readDailyDagi(keys *configkey.Doc) *DagiConfig {
+	raw := keys.Get("dagi")
+	if raw == nil {
+		return nil
+	}
+	var section map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &section); err != nil {
+		log.Printf("[config] dagi is ignored: expected an object")
+		return nil
+	}
+	if section == nil { // null is an absent section
+		return nil
+	}
+	enabled := keys.Bool("dagi", "enabled")
+	if enabled == nil && keys.Get("dagi", "enabled") != nil {
+		log.Printf("[config] dagi is ignored: enabled has an invalid type")
+		return nil
+	}
+	return &DagiConfig{Enabled: enabled}
+}
+
 // LoadConfig reads configuration from a JSON file, with env var overrides.
 // If the config file does not exist, sensible defaults are used (zero-config startup).
 func LoadConfig(path string) (*Config, error) {
@@ -580,12 +636,23 @@ func LoadConfig(path string) (*Config, error) {
 		// Config file doesn't exist — use defaults (zero-config mode)
 		log.Printf("config file %s not found, using sensible defaults", path)
 	} else {
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		// Shadow only the three reporting sections. Syntax errors and type
+		// errors in ordinary ingest settings are still fatal as before.
+		decoded := struct {
+			*Config
+			Dagi     json.RawMessage                              `json:"dagi"`
+			Areas    dailyGeoSection[map[string]geofilter.Config] `json:"areas"`
+			HomeArea dailyGeoSection[string]                      `json:"homeArea"`
+		}{Config: &cfg}
+		if err := json.Unmarshal(data, &decoded); err != nil {
 			return nil, fmt.Errorf("parsing config %s: %w", path, err)
 		}
 		// The opt-in gates take their canonical, exact-case keys only,
 		// read the same way as the server reads them (#884, #888).
 		keys := configkey.New(data, log.Printf)
+		cfg.Dagi = readDailyDagi(keys)
+		cfg.Areas = decoded.Areas.valueOrAbsent("areas")
+		cfg.HomeArea = decoded.HomeArea.valueOrAbsent("homeArea")
 		cfg.AntennaClaims.ApplyGates(keys.On)
 		cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
 		cfg.Accounts.ApplyGates(keys.On)

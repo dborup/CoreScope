@@ -504,6 +504,20 @@ Resets instrumented API request performance counters (including the full slow-re
 
 Paginated node list with filtering.
 
+The node list, search and detail endpoints return three related fields (#1342).
+
+- `foreign` retains the historical `foreign_advert` ingest flag.
+- `foreign_geo` classifies the current stored position before rounding or
+  estimation. It is true outside the selected boundary.
+- `foreign_source` identifies that boundary in priority order. `dagi` uses
+  Danish municipalities with a 0.5 km margin. If disabled or unavailable,
+  the rule tries the named `homeArea` geometry, then `geofilter` (the
+  configured `geo_filter`). With no usable boundary or no valid position
+  (NULL, zero coordinate or out of range), `flag` copies `foreign`.
+
+The geographic classification does not change packet admission, node-list
+filters, historical database flags, the map timeline or Growth totals in M1.
+
 ### Query Parameters
 
 | Param      | Type   | Default      | Description                                        |
@@ -3209,6 +3223,12 @@ an edge qualifies if either endpoint is selected. With no valid keys, all
 visible edges qualify. Relay endpoints can be repeaters or room servers
 (`role: "room"` or the legacy `role: "room_server"` on `/api/nodes`).
 
+Propagation checks hop-prefix uniqueness against every inactive key too.
+An inactive repeater or room with a valid position and a last sighting within
+60 days may appear as an endpoint with `"inactive": true`. An active row for
+the same key takes precedence. A missing inactive table gives active-only
+resolution. Hidden and blacklisted endpoints are withheld from the response.
+
 The additive `longestLink` field is the longest visible qualifying link in
 the entire requested window or range, **before** the three list caps and
 regardless of sort, including suspect and persistent links. It is an object
@@ -3253,14 +3273,16 @@ SQLite:
   Swedish shore is about 4 km out). A node in both node tables takes its
   `nodes` row's position, else its `inactive_nodes` row's (a position is
   non-NULL with neither coordinate 0, the map's rule, and in range:
-  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
-  without a usable position, or a server/ingestor with DAGI off, falls back
-  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
-  outside the geofilter and misses older and in-filter foreign nodes.
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position.
+  Daily snapshots use embedded DAGI when available. First-heard totals use
+  it when enabled and available on the server. Without a usable position
+  or applicable DAGI data, both use the ingest flag `foreign_advert`.
+  The separate `foreign_geo` result on node endpoints does not change
+  these totals in M1.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and
-  foreign apart (the same rule). Every month from the first to the current one
+  foreign apart. Every month from the first to the current one
   is listed, zeros included, at most 120 months back. Observers are not in it.
   The series is rebuilt with each new snapshot (or a visibility change), not
   with the node tables, so a node first heard this month appears once the
@@ -3671,8 +3693,20 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 Observer-confirmed scope declarations of repeaters compared with the flood
 forwarding observers heard in a window. Everything in the response is
 observed behaviour, never a confirmed configuration: quiet regions, observer
-coverage and configuration changes explain absence. Read-only; cached 30
-seconds for each window; identity visibility is applied to every serve.
+coverage and configuration changes explain absence. Read-only; identity
+visibility is applied to every serve.
+
+Each window is built in the background, one build at a time, at most once every
+30 seconds after the last build finished (#1455). The answer is the last
+finished report with its age. A request waits up to 5 seconds for the first
+report of a window, and up to half a second for a newer one.
+
+| Status | When |
+|--------|------|
+| `200`  | a finished report exists, also while a newer one is built or after a refresh failed |
+| `202`  | the first report of the window is being built: `{ "window", "status": "building", "startedAt", "elapsedSeconds", "retryAfterSeconds" }` and a `Retry-After` header. There are no `rows` |
+| `400`  | unknown `window` |
+| `500`  | the first build failed; it is not retried for 30 seconds |
 
 | Parameter | Type   | Default | Description |
 |-----------|--------|---------|-------------|
@@ -3707,6 +3741,9 @@ A hop prefix that matches more than one node credits nobody; it is counted in
   "window": "24h",
   "generatedAt": string,          // RFC 3339
   "since": string,                // window start, RFC 3339
+  "ageSeconds": number,           // since generatedAt, when this was sent
+  "refreshing": boolean,          // a newer report is being built
+  "refreshError": string,         // why the last refresh failed; absent when it did not
   "minEvidenceTransmissions": 2,
   "ambiguousHops": number,        // hop observations credited to nobody
   "summary": {

@@ -88,7 +88,8 @@ type Server struct {
 	accountsOnce sync.Once
 
 	// Guards s.cfg.GeoFilter — read by ingest/handler goroutines, written by PUT handler
-	cfgMu sync.RWMutex
+	cfgMu        sync.RWMutex
+	foreignNodes *geofilter.ForeignCache // guarded by cfgMu
 
 	// Serializes concurrent PUT /api/config/geo-filter disk writes so requests
 	// can't race on the .tmp file or interleave disk/memory updates.
@@ -115,8 +116,9 @@ type Server struct {
 	scopeStatsCache    map[string]*ScopeStatsResponse
 	scopeStatsCachedAt map[string]time.Time
 
-	// Cached /api/scope-audit response — per-window, recomputed at most once every 30s
-	scopeAudit scopeAuditCache[ScopeAuditResponse]
+	// /api/scope-audit: per window, built in the background at most once
+	// every 30s; the last finished report is served with its age (#1455).
+	scopeAudit scopeAuditBuilder
 	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
 	scopeCheckList scopeAuditCache[scopeCheckListBuild]
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
@@ -387,6 +389,7 @@ func (s *Server) setGeoFilter(gf *GeoFilterConfig) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	s.cfg.GeoFilter = gf
+	s.foreignNodes = nil
 }
 
 // RegisterRoutes sets up all HTTP routes on the given router.
@@ -2416,6 +2419,10 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	cache := s.foreignCache()
+	for _, node := range nodes {
+		addForeignGeo(cache, node)
+	}
 	s.enrichNodesWithOwnerBadges(r.Context(), nodes) // #1127: one snapshot, no query per node
 	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, Limit: requestedLimit, NextOffset: nextOffset, Dagi: dagiInfo})
 }
@@ -2438,6 +2445,10 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
+	}
+	cache := s.foreignCache()
+	for _, node := range nodes {
+		addForeignGeo(cache, node)
 	}
 	writeJSON(w, NodeSearchResponse{Nodes: nodes})
 }
@@ -2567,6 +2578,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		advertRoutes = err == nil && !hidden
 	}
 
+	addForeignGeo(s.foreignCache(), node)
 	s.enrichNodeDetailWithOwnerBadge(r.Context(), node, pubkey) // #1127
 
 	// #1143: GetRecentTransmissionsForNode no longer accepts a name fallback;

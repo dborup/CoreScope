@@ -1,4 +1,4 @@
-/* #1282 M1b — the "behaves like an exit node" hint: the one JS helper.
+/* #1282 — the "behaves like an exit node" hint: the one JS helper.
  *
  * The server (M1a) counts each candidate observer's logins and session
  * requests and sends, per observer, role_hint ("exitnode" or null) and
@@ -8,14 +8,13 @@
  *
  *   resolveConfig(serverBlock, override) -> the effective config: the
  *     server block (else DEFAULTS), with the five thresholds of override on
- *     top (Q7: windowDays and roles stay server-only). M2's customizer
- *     passes the override; M1b passes none.
+ *     top (Q7: windowDays and roles stay server-only).
  *   evaluate(basis, cfg) -> { checks: { key: true|false|null }, flagged },
  *     the same checks as the Go applyObserverRoleHint: null = the condition
  *     is off, and flagged = no enabled check failed.
  *   hintShown(obs) -> whether the list shows the hint badge: the server's
- *     role_hint, and only while neither the device nor a rule gave a role
- *     (precedence: device > rule > hint).
+ *     role_hint or the local verdict while tuning, subject to the same
+ *     precedence (device > rule > hint).
  *   badge(obs, doc) / tooltipText(basis) -> the muted list badge: a
  *     one-line "≈ Exit node" (#1329 N1), the full wording in its tooltip.
  *   slideOverDetail(obs, doc) -> the phone slide-over's hint row, the
@@ -54,7 +53,7 @@
     { key: 'sessionReqPerDay', cfg: 'minSessionReqPerDay', label: 'Session requests a day' },
     { key: 'activeHours', cfg: 'minActiveHours', label: 'Hours of the day with session requests', whole: true, max: 24 },
     { key: 'anonReqPerDay', cfg: 'minAnonReqPerDay', label: 'Logins a day' },
-    { key: 'medianAnonGapSec', cfg: 'maxMedianAnonGapSec', label: 'Median gap between logins', atMost: true, unit: ' s', decimals: 0 },
+    { key: 'medianAnonGapSec', cfg: 'maxMedianAnonGapSec', label: 'Median gap between logins', atMost: true, unit: ' s' },
   ];
   var THRESHOLD_KEYS = CHECKS.map(function (c) { return c.cfg; });
 
@@ -70,10 +69,15 @@
   // counts, at most 24 for hours). undefined for anything else.
   function threshold(v, check) {
     if (v === null) return null;
-    if (typeof v === 'string' && v.trim() !== '') v = Number(v);
+    if (typeof v === 'string') {
+      // Read the text ourselves. A number input may drop the comma in 10,5.
+      var text = v.trim();
+      if (!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text)) return undefined;
+      v = Number(text.replace(',', '.'));
+    }
     if (typeof v !== 'number' || !isFinite(v) || v < 0) return undefined;
     if (check.whole && v !== Math.floor(v)) return undefined;
-    if (check.max != null && v > check.max) return undefined;
+    if (v > (check.max == null ? 2147483647 : check.max)) return undefined;
     return v;
   }
 
@@ -99,10 +103,32 @@
     return out;
   }
 
-  // The effective config of this page: the server's block, no override.
+  // The customizer stores a sparse delta. Never turn a missing or invalid
+  // field into null (off), or accept a local role/window/enable switch.
+  function cleanOverrides(raw, errors) {
+    var out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (key) {
+      var check = CHECKS.find(function (c) { return c.cfg === key; });
+      var value = check ? threshold(raw[key], check) : undefined;
+      if (value !== undefined) out[key] = value;
+      else if (errors) errors.push('Invalid exitNodeHint.' + key);
+    });
+    return out;
+  }
+
+  // A saved delta is meaningful only on top of the operator's settings.
+  // Leave it in storage during an outage and use the verdict on each row.
+  function localLimitsActive() {
+    return !!(window.EXIT_NODE_HINT_CONFIG && window.EXIT_NODE_HINT_CONFIG.enabled !== false &&
+      window.SITE_CONFIG && window.SITE_CONFIG.exitNodeHint);
+  }
+
   function currentConfig() {
-    var w = typeof window !== 'undefined' ? window : {};
-    return resolveConfig(w.EXIT_NODE_HINT_CONFIG || null, null);
+    var cfg = resolveConfig(window.EXIT_NODE_HINT_CONFIG,
+      window.EXIT_NODE_HINT_CONFIG && window.SITE_CONFIG && window.SITE_CONFIG.exitNodeHint);
+    if (!window.EXIT_NODE_HINT_CONFIG) cfg.unavailable = true;
+    return cfg;
   }
 
   function num(v) {
@@ -127,7 +153,13 @@
   }
 
   function hintShown(obs) {
-    return !!obs && obs.role_hint === 'exitnode' && obs.role == null && obs.role_source == null;
+    if (!obs || obs.role != null || obs.role_source != null || suppressedBy(obs.role_hint_basis)) return false;
+    if (window.EXIT_NODE_HINT_CONFIG && window.EXIT_NODE_HINT_CONFIG.enabled === false) return false;
+    if (!localLimitsActive()) return obs.role_hint === 'exitnode';
+    var b = obs.role_hint_basis;
+    if (!b || typeof b !== 'object') return false;
+    var cfg = currentConfig();
+    return cfg.roles.indexOf(b.nodeRole) !== -1 && evaluate(b, cfg).flagged;
   }
 
   // Fixed formatting, independent of the browser's locale: "1,783", "254.1".
@@ -142,12 +174,16 @@
 
   function formatValue(check, v) {
     if (check.key === 'activeHours') return isNaN(num(v)) ? '—' : fmt(v, 0) + ' of 24';
-    return isNaN(num(v)) ? '—' : fmt(v, check.decimals != null ? check.decimals : (check.whole ? 0 : 1)) + (check.unit || '');
+    var n = num(v);
+    if (isNaN(n)) return '—';
+    // The median of two whole-second gaps can end in half a second.
+    var decimals = check.whole || (check.key === 'medianAnonGapSec' && Number.isInteger(n)) ? 0 : 1;
+    return fmt(n, decimals) + (check.unit || '');
   }
 
   function formatThreshold(check, t) {
     if (t === null || t === undefined) return 'off';
-    return (check.atMost ? '≤ ' : '≥ ') + fmt(t, t === Math.floor(t) ? 0 : 1) + (check.unit || '');
+    return (check.atMost ? '≤ ' : '≥ ') + (Number.isInteger(t) ? fmt(t, 0) : String(t)) + (check.unit || '');
   }
 
   // M1a serves daysPresent with two decimals (one hour is 0.04, not 0).
@@ -264,6 +300,18 @@
     h.id = 'obsExitHintHeading';
     h.tabIndex = -1;
     card.appendChild(h);
+    if (cfg.unavailable) {
+      var verdict = hintShown(obs) ? 'The server flagged this observer as a possible exit node.'
+        : 'The server did not flag this observer as a possible exit node.';
+      card.appendChild(el(doc, 'p', 'text-muted obs-exit-hint-note',
+        'Could not load the server limits. ' + (defined ? precedenceText(basis, obs.role) : verdict)));
+      return card;
+    }
+    if (localLimitsActive()) {
+      var note = el(doc, 'p', 'text-muted obs-exit-hint-note', 'Exit-node limits set in this browser');
+      note.setAttribute('data-testid', 'obs-local-limits');
+      card.appendChild(note);
+    }
     if (!basis || typeof basis !== 'object') {
       // Q4: no basis = not a candidate. The detail response carries no
       // nodeRole, so "unknown" and "another role" are told apart only when
@@ -321,8 +369,10 @@
   }
 
   window.ExitNodeHint = {
+    CHECKS: CHECKS, threshold: threshold, cleanOverrides: cleanOverrides,
     DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL, LIST_LABEL: LIST_LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
+    localLimitsActive: localLimitsActive,
     hintShown: hintShown, tooltipText: tooltipText, badge: badge, slideOverDetail: slideOverDetail,
     rows: rows, summaryText: summaryText, precedenceText: precedenceText, section: section,
   };
