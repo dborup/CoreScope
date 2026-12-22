@@ -596,6 +596,26 @@ test('M2: malformed or server-only members cannot change the effective rule, eve
   assert.deepStrictEqual(JSON.parse(JSON.stringify(api.readOverrides())), { exitNodeHint: { minActiveHours: 0 } });
 });
 
+test('M2: a missed client config must not erase saved choices equal to the built-ins', () => {
+  const saved = { exitNodeHint: { minSessionReqPerDay: 160, maxMedianAnonGapSec: null } };
+  const server = { ...SERVER, minSessionReqPerDay: 200, maxMedianAnonGapSec: 300 };
+  let overrides = saved;
+  for (const config of [server, null, server]) {
+    const { api } = customize(config, overrides);
+    overrides = JSON.parse(JSON.stringify(api.readOverrides()));
+    assert.deepStrictEqual(overrides, saved);
+  }
+  assert.strictEqual(customize(SERVER, saved).api.readOverrides().exitNodeHint, undefined);
+});
+
+test('M2: show the exact median when a half-second determines the outcome', () => {
+  for (const [maxMedianAnonGapSec, state] of [[10.5, 'pass'], [10.49, 'fail']]) {
+    const cfg = H.resolveConfig(SERVER, { maxMedianAnonGapSec });
+    const row = H.rows({ ...FLAGGED, medianAnonGapSec: 10.5 }, cfg).rows[4];
+    assert.deepStrictEqual([row.value, row.threshold, row.state], ['10.5 s', '≤ ' + maxMedianAnonGapSec + ' s', state]);
+  }
+});
+
 test('M2: Reset All also cancels a pending local edit', () => {
   const { api, ctx, w } = customize();
   let fire;

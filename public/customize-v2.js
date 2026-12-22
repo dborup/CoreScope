@@ -1304,7 +1304,10 @@
   // theme. Keep them out of the viewer's delta, including on reset.
   function _sectionDefaults(section) {
     if (section === 'exitNodeHint' && window.ExitNodeHint) {
-      return window.ExitNodeHint.resolveConfig(window.EXIT_NODE_HINT_CONFIG);
+      // A missed config request leaves the operator's defaults unknown.
+      // Never use the built-ins to discard saved choices in that case.
+      var block = window.EXIT_NODE_HINT_CONFIG;
+      return block && window.ExitNodeHint.resolveConfig(block);
     }
     return _serverDefaults && _serverDefaults[section];
   }

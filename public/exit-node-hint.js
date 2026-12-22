@@ -53,7 +53,7 @@
     { key: 'sessionReqPerDay', cfg: 'minSessionReqPerDay', label: 'Session requests a day' },
     { key: 'activeHours', cfg: 'minActiveHours', label: 'Hours of the day with session requests', whole: true, max: 24 },
     { key: 'anonReqPerDay', cfg: 'minAnonReqPerDay', label: 'Logins a day' },
-    { key: 'medianAnonGapSec', cfg: 'maxMedianAnonGapSec', label: 'Median gap between logins', atMost: true, unit: ' s', decimals: 0 },
+    { key: 'medianAnonGapSec', cfg: 'maxMedianAnonGapSec', label: 'Median gap between logins', atMost: true, unit: ' s' },
   ];
   var THRESHOLD_KEYS = CHECKS.map(function (c) { return c.cfg; });
 
@@ -162,7 +162,11 @@
 
   function formatValue(check, v) {
     if (check.key === 'activeHours') return isNaN(num(v)) ? '—' : fmt(v, 0) + ' of 24';
-    return isNaN(num(v)) ? '—' : fmt(v, check.decimals != null ? check.decimals : (check.whole ? 0 : 1)) + (check.unit || '');
+    var n = num(v);
+    if (isNaN(n)) return '—';
+    // The median of two whole-second gaps can end in half a second.
+    var decimals = check.whole || (check.key === 'medianAnonGapSec' && Number.isInteger(n)) ? 0 : 1;
+    return fmt(n, decimals) + (check.unit || '');
   }
 
   function formatThreshold(check, t) {

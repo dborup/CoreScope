@@ -26,6 +26,99 @@ const rows = [100, 145, 180, 90, 90, null].map((rate, i) => ({
   },
 }));
 
+// All exits here are measured. Ten pass 160/day, another ten pass 180/day.
+async function measuredOnly(page, open, press, stored, requests) {
+  const candidates = Array.from({ length: 20 }, (_, i) => ({
+    ...rows[0], id: String(i + 1).padStart(64, '0'), name: i === 0 ? '<b>Measured</b>' : 'Measured ' + (i + 1),
+    packetsLastHour: i < 10 ? 16 : 8,
+    role_hint_basis: { ...rows[0].role_hint_basis, sessionReqPerDay: i < 10 ? 160 : 180, medianAnonGapSec: 10.5 },
+  }));
+  let outage = false;
+  await page.route(/\/api\/config\/client(\?.*)?$/, async route => {
+    if (outage) return route.abort();
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.exitNodeHint, { minSessionReqPerDay: 200, maxMedianAnonGapSec: 300 });
+    await route.fulfill({ response, json });
+  });
+  await page.route(/\/api\/observers(\?.*)?$/, r => r.fulfill({ json: { observers: candidates } }));
+  await page.route('**/api/observers/' + candidates[0].id, r => r.fulfill({ json: candidates[0] }));
+  await page.evaluate(() => localStorage.removeItem('cs-theme-overrides'));
+  await page.goto(base + '/?measured=1#/observers');
+  const ready = () => page.waitForFunction(() => window._customizerV2?.initDone && document.querySelectorAll('#obsTable tbody tr').length === 20);
+  await ready();
+  await open();
+  const input = page.locator(field(limit));
+  assert.equal(await input.inputValue(), '200');
+  await input.fill('160');
+  await page.locator(hint).nth(19).waitFor({ state: 'attached' });
+  await press(off('maxMedianAnonGapSec'));
+  const saved = { [limit]: 160, maxMedianAnonGapSec: null };
+  await page.locator(dot('maxMedianAnonGapSec')).waitFor({ state: 'attached' });
+  assert.deepEqual(await stored(), saved);
+  for (outage of [false, true, false]) {
+    await page.reload();
+    await ready();
+    assert.deepEqual(await stored(), saved, 'choices survive a failed client config request');
+  }
+  assert.equal(await page.locator(hint).count(), 20);
+  await page.goto(base + '/#/observers?role=exitnode&sort=role&dir=desc');
+  await ready();
+  await page.locator('[data-testid="obs-role-clear"]').waitFor();
+  const compare = page.locator('[data-action="compare-selected"]');
+  const count = compare.locator('[data-role="compare-count"]');
+  for (const i of [10, 11]) await press('input[data-compare-select][value="' + candidates[i].id + '"]');
+  assert.equal(await count.textContent(), '2');
+  assert.ok(await compare.isEnabled());
+  const table = await page.locator('#obsTable').elementHandle();
+  const original = await page.locator('#obsTable tbody tr').elementHandles();
+  const retained = () => page.evaluate(els => els.filter(el => el.isConnected).length, original);
+  await open();
+  requests.length = 0;
+  const setMin = async (value, n) => {
+    await input.fill(String(value));
+    await page.waitForFunction(([v, n]) => window.SITE_CONFIG.exitNodeHint?.minSessionReqPerDay === v &&
+      document.querySelectorAll('#obsTable tbody tr').length === n, [value, n]);
+  };
+  await setMin(150, 20);
+  await setMin(155, 20);
+  const same = await retained();
+  const width = () => original[10].evaluate(row => row.querySelector('[data-obs-rate]').style.width);
+  assert.equal(await width(), '50%');
+  await setMin(170, 10);
+  const partial = await retained();
+  assert.equal(await count.textContent(), '2');
+  assert.equal(await width(), '100%', 'retained row scales against the visible maximum');
+  await setMin(150, 20);
+  assert.equal(await retained(), 10);
+  assert.equal(await width(), '50%');
+  assert.equal(await page.locator(hint).count(), 20);
+  assert.deepEqual(await page.locator('#obsTable tbody tr').evaluateAll(els => els.map(el => el.dataset.observerId)), candidates.map(o => o.id));
+  assert.match(await page.locator('[data-testid="obs-cell-name"]').first().textContent(), /^<b>Measured<\/b>/);
+  await setMin(201, 0);
+  await page.getByText('No observers found.').waitFor();
+  assert.ok(await page.locator('[data-testid="obs-role-clear"]').isVisible());
+  assert.equal(await page.locator('#obsTable').isVisible(), false);
+  const empty = { count: await count.textContent(), disabled: await compare.isDisabled() };
+  await setMin(150, 20);
+  await page.getByText('No observers found.').waitFor({ state: 'hidden' });
+  assert.deepEqual({ same, partial, empty, table: await table.evaluate(el => el.isConnected) },
+    { same: 20, partial: 10, empty: { count: '0', disabled: true }, table: true });
+  assert.equal(await count.textContent(), '0');
+  assert.deepEqual(requests, [], 'filtered preview must use loaded observations');
+  console.log('Config success → failure → success, retained rows ' + same + ' → ' + partial +
+    ', empty Compare count ' + empty.count + ', API requests ' + requests.length);
+  await press('.cust-close');
+  await page.goto(base + '/#/observers/' + candidates[0].id + '?section=exit-hint');
+  await page.locator('[data-hint-row="medianAnonGapSec"]').waitFor();
+  await open();
+  await press(off('maxMedianAnonGapSec'));
+  await page.locator(field('maxMedianAnonGapSec')).fill('10.5');
+  const gap = page.locator('[data-hint-row="medianAnonGapSec"]');
+  await gap.locator('[data-hint-state="pass"]').waitFor();
+  assert.match(await gap.textContent(), /10\.5 s.*≤ 10\.5 s/);
+}
+
 async function preview(browser, theme, touch) {
   const viewport = touch ? { width: 375, height: 560 } : { width: 1280, height: 800 };
   const tag = viewport.width + '-' + theme;
@@ -181,6 +274,7 @@ async function preview(browser, theme, touch) {
       assert.equal(await page.locator(hint).count(), 0);
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    if (theme === 'light') await measuredOnly(page, open, press, stored, requests);
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 }
