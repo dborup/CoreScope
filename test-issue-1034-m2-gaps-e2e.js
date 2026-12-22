@@ -403,16 +403,19 @@ function populate(resp) {
   // replaced, moved or covered. So a failed click here says what the page
   // did while Playwright waited, about whatever element `sel` matches at the
   // time (a re-render replaces it). The reading has a bound of its own: a
-  // page that ran no frame for 20 s may not answer it either.
+  // page that ran no frame for 20 s may not answer it either. The recorder is
+  // not awaited: the page runs it before the click's own check, and a page
+  // that has stopped answering must fail the click after its 20 s, not wait
+  // here without a limit.
   async function clickReporting(page, sel) {
-    await page.evaluate((s) => {
+    page.evaluate((s) => {
       const now = performance.now();
       const w = window.__clickWatch = { sel: s, first: document.querySelector(s), t0: now, last: now, frames: 0, maxGap: 0, moves: 0, replaced: 0, attrChanges: 0, done: false };
       w.rect = () => {
         const b = document.querySelector(s);
         if (!b) return 'none';
         const r = b.getBoundingClientRect();
-        return [r.left + scrollX, r.top + scrollY, r.width, r.height].map(Math.round).join(',');
+        return [r.left + scrollX, r.top + scrollY, r.width, r.height].map((v) => Math.round(v * 100) / 100).join(',');
       };
       w.rect0 = w.rectSeen = w.rect();
       const tick = () => {
@@ -438,10 +441,11 @@ function populate(resp) {
         w.done = true; w.mo.disconnect(); document.removeEventListener('click', w.onClick, true);
       };
       document.addEventListener('click', w.onClick, true);
-    }, sel);
+    }, sel).catch(() => {}); // without it the reading below says why
     try {
       await page.click(sel);
     } catch (e) {
+      let timer;
       const seen = await Promise.race([
         page.evaluate(() => {
           const w = window.__clickWatch;
@@ -456,10 +460,12 @@ function populate(resp) {
           const top = document.elementFromPoint(x, y);
           return Object.assign(out, { sameElement: b === w.first, disabled: b.disabled, display: cs.display, visibility: cs.visibility,
             inViewport: x >= 0 && y >= 0 && x < innerWidth && y < innerHeight,
-            onTop: !top ? 'nothing' : top === b || b.contains(top) ? 'the button' : top.tagName.toLowerCase() + '.' + String(top.getAttribute('class') || '').trim().split(/\s+/).join('.') });
+            // The button's centre off screen: nothing can be on top of it.
+            onTop: !top ? 'out of view' : top === b || b.contains(top) ? 'the button' : top.tagName.toLowerCase() + '.' + String(top.getAttribute('class') || '').trim().split(/\s+/).join('.') });
         }),
-        new Promise((res) => setTimeout(() => res('the page did not answer within 5 s'), 5000)),
+        new Promise((res) => { timer = setTimeout(() => res('the page did not answer within 5 s'), 5000); }),
       ]).catch((x) => 'no reading: ' + x.message);
+      clearTimeout(timer);
       throw new Error(e.message + '\n    seen while waiting: ' + (typeof seen === 'string' ? seen : JSON.stringify(seen)));
     }
   }
