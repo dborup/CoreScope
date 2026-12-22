@@ -6088,11 +6088,7 @@ func (s *PacketStore) EvictStale() int {
 			var bytesToEvict int64
 			memCutoff := cutoffIdx
 			for memCutoff < len(s.packets) && (accounted-bytesToEvict) > lowWatermark {
-				tx := s.packets[memCutoff]
-				bytesToEvict += s.txChargedBytes(tx)
-				for _, obs := range tx.Observations {
-					bytesToEvict += estimateStoreObsBytes(obs)
-				}
+				bytesToEvict += s.evictionBytesLocked(s.packets[memCutoff])
 				memCutoff++
 			}
 			// Safety cap: never evict more than 25% in a single pass
@@ -6109,7 +6105,24 @@ func (s *PacketStore) EvictStale() int {
 		}
 	}
 
-	if cutoffIdx == 0 {
+	return s.evictHeadLocked(cutoffIdx)
+}
+
+// evictionBytesLocked is what evicting tx releases from the tracked bytes:
+// its charged bytes and each observation's. Caller holds s.mu.
+func (s *PacketStore) evictionBytesLocked(tx *StoreTx) int64 {
+	b := s.txChargedBytes(tx)
+	for _, obs := range tx.Observations {
+		b += estimateStoreObsBytes(obs)
+	}
+	return b
+}
+
+// evictHeadLocked removes the cutoffIdx oldest packets (the head of
+// s.packets) with every in-memory membership they have, as EvictStale does.
+// Caller holds s.mu (Lock). Returns the number evicted.
+func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
+	if cutoffIdx <= 0 {
 		return 0
 	}
 	if cutoffIdx > len(s.packets) {

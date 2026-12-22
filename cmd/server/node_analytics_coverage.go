@@ -34,6 +34,11 @@ type nodeAnalyticsHistory struct {
 	evictedFrom  time.Time // newest evicted FirstSeen (+1 ns) since the load began
 	observedFrom time.Time
 	lateEvicted  int
+
+	// capEdge is the newest first_seen a capped startup load left out
+	// (#1365): the newest-first window holds every eligible row after it.
+	// Zero when unknown, which keeps a capped history starting at now.
+	capEdge time.Time
 }
 
 // lateEvictedObservationThreshold is how long after an evicted transmission's
@@ -104,8 +109,10 @@ func earlierNodeAnalyticsEvidence(earliest time.Time, raw string) time.Time {
 // finishNodeAnalyticsLoadLocked certifies only the interval actually read.
 // Earliest persisted observation is a conservative evidence edge, not proof
 // that the recorder was continuously running or that RF reception succeeded.
-// A capped/error load cannot certify its historical subset; only subsequent
-// live FirstSeen traffic is eligible, from completion onward.
+// An error load cannot certify its historical subset; only subsequent live
+// FirstSeen traffic is eligible, from completion onward. A capped load
+// certifies only what follows its cap edge (#1365), or nothing when the edge
+// is unknown.
 func (s *PacketStore) finishNodeAnalyticsLoadLocked(cutoff time.Time, capped, loading bool) {
 	h := &s.analyticsHistory
 	earliest := h.observedFrom
@@ -121,12 +128,18 @@ func (s *PacketStore) finishNodeAnalyticsLoadLocked(cutoff time.Time, capped, lo
 	if cutoff.After(floor) {
 		floor = cutoff
 	}
-	if h.cap || h.failed {
+	if h.failed || (h.cap && h.capEdge.IsZero()) {
 		floor = time.Now().UTC()
 		h.reason = "load_capped"
 		if h.failed {
 			h.reason = "load_failed"
 		}
+	} else if h.cap {
+		// #1365: nothing after the newest row the cap left out is missing.
+		if edge := h.capEdge.Add(time.Nanosecond); edge.After(floor) {
+			floor = edge
+		}
+		h.reason = "load_capped"
 	} else {
 		h.reason = "available_history"
 	}
