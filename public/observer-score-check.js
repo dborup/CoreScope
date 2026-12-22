@@ -10,8 +10,12 @@
  *                 LR11x0 radio, whose firmware scores as if at SF10
  *                 (RadioLibWrapper::packetScore; meshcore-dev/MeshCore#4125)
  *   constant      the score is not the radio's: the observer runs software
- *                 that fills in 1000 (meshcore-ha), or nearly every scored
- *                 packet below 0 dB scored 1000
+ *                 that fills in 1000 (meshcore-ha), or, on SF7-SF9, nearly
+ *                 every scored packet below 0 dB scored 1000 while too few
+ *                 scores could be inverted to fit an SF
+ *   changed       the inferred threshold moved during the window (two runs
+ *                 of days that each agree, further apart than the tolerance):
+ *                 probably a new radio or firmware; no side is picked
  *   no-score      (almost) no observation carries a score
  *   insufficient  too few days, observations or invertible scores to tell
  *   no-fit        none of the above clearly; the measured value is kept
@@ -19,6 +23,13 @@
  * Days combine by their counts: totals are sums, and the threshold is the
  * median of the daily medians weighted by each day's threshold count (one
  * busy day outweighs six quiet ones), not a plain mean of medians.
+ *
+ * The data test for constant is a fallback: a radio scoring at SF10 or above
+ * (an SF10+ network, or an LR11x0 on any SF) reaches 1000 below 0 dB on
+ * short frames, but it still scores 0 < score < 1000 on weaker or longer
+ * ones, and those invert to its SF. A source that fills in 1000 never does.
+ * So the fit decides whenever MIN_THRESHOLD_SAMPLES scores invert, and the
+ * data test never decides at SF10 or above, or with no known threshold.
  *
  * The network SF and its threshold come from /api/config/client linkMargin
  * (public/link-margin.js; never a hardcoded SF). The firmware threshold
@@ -43,6 +54,8 @@
     CONSTANT_MIN_SHARE: 0.9,    // of them, the share at 1000 that is constant
     MIN_THRESHOLD_SAMPLES: 50,  // scores the threshold could be inferred from
     FIT_TOLERANCE_DB: 1,        // |inferred - SF threshold|; SFs are 2.5 dB apart
+    CHANGE_MIN_DAYS: 2,         // days on each side of a threshold change
+    CHANGE_MIN_DAY_SAMPLES: 10, // a day's thresholds for it to count there
     LR11X0_SF: 10,
     LR11X0_THRESHOLD_DB: -15,   // firmware snr_threshold[SF10]
     // client_version of software that sends a constant score of 1000; the
@@ -98,6 +111,39 @@
   }
   function round2(v) { return v == null ? null : Math.round(v * 100) / 100; }
 
+  // The threshold changed during the window: the days (by date, those with
+  // CHANGE_MIN_DAY_SAMPLES thresholds or more) split into an earlier and a
+  // later run, each of CHANGE_MIN_DAYS days and MIN_THRESHOLD_SAMPLES
+  // thresholds or more, every day within FIT_TOLERANCE_DB of its own run's
+  // weighted median, and the two medians further apart than that. One odd
+  // day cannot make a run on its own, nor sit in a run it disagrees with.
+  // null when no such split exists.
+  function thresholdChange(byDay) {
+    var L = LIMITS;
+    var list = byDay.filter(function (p) { return p.w >= L.CHANGE_MIN_DAY_SAMPLES; })
+      .sort(function (a, b) { return a.day < b.day ? -1 : a.day > b.day ? 1 : 0; });
+    function run(part) {
+      var w = 0, i;
+      for (i = 0; i < part.length; i++) w += part[i].w;
+      if (w < L.MIN_THRESHOLD_SAMPLES) return null;
+      var m = weightedMedian(part);
+      for (i = 0; i < part.length; i++) if (Math.abs(part[i].v - m) > L.FIT_TOLERANCE_DB + EPS) return null;
+      return m;
+    }
+    for (var k = L.CHANGE_MIN_DAYS; k <= list.length - L.CHANGE_MIN_DAYS; k++) {
+      var before = run(list.slice(0, k)), after = run(list.slice(k));
+      if (before == null || after == null || Math.abs(before - after) <= L.FIT_TOLERANCE_DB + EPS) continue;
+      return { beforeDb: round2(before), afterDb: round2(after), lastDayBefore: list[k - 1].day, firstDayAfter: list[k].day };
+    }
+    return null;
+  }
+
+  // The data test for constant can decide only where a radio's own score
+  // cannot be 1000 below 0 dB: a known threshold, below SF10.
+  function dataTestApplies(r) {
+    return r.networkThresholdDb != null && r.networkSf != null && r.networkSf < LIMITS.LR11X0_SF;
+  }
+
   // days: the daily rows; opts: { networkSf, networkThresholdDb, from, to,
   // clientVersion }. Rows outside [from, to] are left out.
   function classify(days, opts) {
@@ -110,7 +156,7 @@
       daysWithData: 0, observations: 0, scored: 0, scoredShare: null,
       lowSnrCount: 0, lowSnrScore1000: 0, lowShare: null,
       thresholdCount: 0, thresholdDb: null, spreadDb: null,
-      byClient: constantScoreClient(o.clientVersion), byData: false,
+      byClient: constantScoreClient(o.clientVersion), byData: false, change: null,
     };
     var thr = [], spread = [];
     (Array.isArray(days) ? days : []).forEach(function (d) {
@@ -127,13 +173,15 @@
       var tc = count(d.thresholdCount), tm = num(d.thresholdMedian);
       if (tc && tm != null) {
         r.thresholdCount += tc;
-        thr.push({ v: tm, w: tc });
+        thr.push({ v: tm, w: tc, day: d.day });
         spread.push({ v: num(d.thresholdSpread), w: tc });
       }
     });
     r.scoredShare = r.observations ? r.scored / r.observations : null;
     r.lowShare = r.lowSnrCount ? r.lowSnrScore1000 / r.lowSnrCount : null;
-    r.byData = r.lowSnrCount >= LIMITS.MIN_LOW_SNR && r.lowShare >= LIMITS.CONSTANT_MIN_SHARE - EPS;
+    var lowLooksConstant = r.lowSnrCount >= LIMITS.MIN_LOW_SNR && r.lowShare >= LIMITS.CONSTANT_MIN_SHARE - EPS;
+    var fewThresholds = r.thresholdCount < LIMITS.MIN_THRESHOLD_SAMPLES;
+    r.byData = lowLooksConstant && fewThresholds && dataTestApplies(r);
     r.thresholdDb = round2(weightedMedian(thr));
     r.spreadDb = round2(weightedMedian(spread));
 
@@ -141,7 +189,9 @@
     if (r.observations < LIMITS.MIN_OBSERVATIONS) { r.reason = 'few-observations'; return r; }
     if (r.scoredShare < LIMITS.NO_SCORE_MAX_SHARE) { r.state = 'no-score'; return r; }
     if (r.byClient || r.byData) { r.state = 'constant'; return r; }
-    if (r.thresholdCount < LIMITS.MIN_THRESHOLD_SAMPLES || r.thresholdDb == null) { r.reason = 'few-thresholds'; return r; }
+    if (fewThresholds || r.thresholdDb == null) { r.reason = lowLooksConstant ? 'constant-unchecked' : 'few-thresholds'; return r; }
+    r.change = thresholdChange(thr);
+    if (r.change) { r.state = 'changed'; return r; }
     var t = r.thresholdDb, net = r.networkThresholdDb;
     if (net == null) { r.state = 'no-fit'; return r; }
     if (Math.abs(t - net) <= LIMITS.FIT_TOLERANCE_DB + EPS) r.state = 'fits-network';
@@ -164,6 +214,7 @@
     'no-score': function () { return 'No score sent'; },
     insufficient: function () { return 'Not enough data to tell'; },
     'no-fit': function () { return 'Score fits no SF clearly'; },
+    changed: function () { return 'Score threshold changed'; },
   };
 
   function inferred(r) {
@@ -175,6 +226,18 @@
   function lowShareLine(r) {
     return pct(r.lowShare) + ' of the ' + plural(r.lowSnrCount, 'scored packet', 'scored packets') +
       ' below 0 dB had a score of 1000.';
+  }
+
+  // Why the network's SF does not let the data tell (no-fit, and the
+  // constant-unchecked reason).
+  function sfUnknown(r) {
+    return r.networkSf == null ? 'The network\'s SF is not known here'
+      : 'The firmware has no score threshold for SF' + r.networkSf;
+  }
+
+  function fewThresholdsLine(r) {
+    return (r.thresholdCount ? 'Only ' + plural(r.thresholdCount, 'packet', 'packets') + ' had' : 'No packet had') +
+      ' a score between 0 and 1000 that can be checked against an SF; the check needs ' + LIMITS.MIN_THRESHOLD_SAMPLES + '.';
   }
 
   function stateLines(r) {
@@ -194,7 +257,9 @@
           else out.push(lowShareLine(r));
         } else {
           out.push('The score looks constant, not measured by the radio. ' + lowShareLine(r));
-          out.push('A radio\'s own score is rarely 1000 below 0 dB, so the observer\'s software probably fills it in.');
+          out.push('At SF' + r.networkSf + ' the firmware scores 1000 only from ' + db(r.networkThresholdDb + 10) + ' SNR up, and ' +
+            (r.thresholdCount ? 'only ' + plural(r.thresholdCount, 'packet', 'packets') + ' had' : 'no packet had') +
+            ' a score between 0 and 1000, so the observer\'s software probably fills it in.');
         }
         return out;
       }
@@ -203,15 +268,23 @@
           ' carry a score: the observer\'s software does not send one.'];
       case 'no-fit': {
         var known = r.networkThresholdDb == null
-          ? 'The network\'s SF is not known here.'
+          ? sfUnknown(r) + '.'
           : 'It is not within ' + db(L.FIT_TOLERANCE_DB) + ' of the network\'s SF' + r.networkSf + ' (' + db(r.networkThresholdDb) + ')' +
             (r.networkSf !== L.LR11X0_SF ? ' or of SF10 (' + db(L.LR11X0_THRESHOLD_DB) + ')' : '') + '.';
         return [inferred(r), known];
       }
+      case 'changed': {
+        var c = r.change;
+        return ['The threshold inferred from the score changed during the window: ' + db(c.beforeDb) + ' up to ' + c.lastDayBefore +
+          ', ' + db(c.afterDb) + ' from ' + c.firstDayAfter + '. Probably a new radio or new firmware.',
+          'The check gives a verdict again once the window holds only days after the change.'];
+      }
       default:
-        if (r.reason === 'few-thresholds') {
-          return ['Only ' + plural(r.thresholdCount, 'packet', 'packets') +
-            ' had a score between 0 and 1000 that can be checked against an SF; the check needs ' + L.MIN_THRESHOLD_SAMPLES + '.'];
+        if (r.reason === 'few-thresholds') return [fewThresholdsLine(r)];
+        if (r.reason === 'constant-unchecked') {
+          var why = r.networkThresholdDb == null ? sfUnknown(r)
+            : 'At SF' + r.networkSf + ' a radio\'s own score can reach 1000 below 0 dB';
+          return [lowShareLine(r) + ' ' + why + ', so that does not show a constant score.', fewThresholdsLine(r)];
         }
         return ['Data on ' + plural(r.daysWithData, 'day', 'days') + ', ' + plural(r.observations, 'observation', 'observations') +
           '; the check needs at least ' + int(L.MIN_OBSERVATIONS) + ' observations on ' + L.MIN_DAYS + ' days.'];

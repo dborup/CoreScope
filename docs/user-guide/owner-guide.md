@@ -274,7 +274,8 @@ Each packet an observer reports can carry the radio's packet **score** (0–1000
 
 - **Score fits SF8** (the network's SF): the score works out as expected.
 - **Score fits SF10, not SF8**: probably an LR1110, LR1121 or LR2021 radio. Their firmware scores as if at SF10; a firmware fix is pending (meshcore-dev/MeshCore#4125).
-- **Score looks constant**: the score does not come from the radio. The Home Assistant integration (meshcore-ha) sends 1000 on every packet. Other software that does the same shows up because nearly every packet below 0 dB SNR has a score of 1000.
+- **Score looks constant**: the score does not come from the radio. The Home Assistant integration (meshcore-ha) sends 1000 on every packet. Other software that does the same shows up on an SF7, SF8 or SF9 network: nearly every packet below 0 dB SNR has a score of 1000, and almost none has a score between 0 and 1000. At SF10 and above a radio's own score can reach 1000 below 0 dB, so there only meshcore-ha is named.
+- **Score threshold changed**: the threshold measured from the score moved during the window, over two or more days on each side. Probably a new radio or new firmware. The section shows both values and the day it changed.
 - **No score sent**: the observer's software does not send one.
 - **Not enough data to tell**: fewer than 3 days or 200 observations in the window, or too few scores between 0 and 1000.
 - **Score fits no SF clearly**: the section shows the threshold it measured.

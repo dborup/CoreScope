@@ -15,7 +15,9 @@
  *      closing and opening it rewrites ?section= (replaceState).
  *   4. 375x560 (touch; light and dark): the deep link opens it and scrolls
  *      to it, a tap closes it, the summary is at least 44 px tall, nothing scrolls sideways.
- *   5. /daily answered 404, 500 or available: false (in the browser): no
+ *   5. A late /daily answer for observer A, after a switch to observer B,
+ *      does not land on B's page (the generation guards).
+ *   6. /daily answered 404, 500 or available: false (in the browser): no
  *      section, the rest of the page as before, no page error. An unknown
  *      observer gets the page's usual error view, no page error.
  *
@@ -42,6 +44,7 @@ const BLACKLISTED = '0D3B3F382173A49EB0E3BB01AB2EA9B28601D9039E4BD52C55B91A8000C
 const KENNEDY = 'D5EF2ED77CEABCB22082F8794D5F9D89F2257E70533863E924DEBE6EBDDA312A';
 const LUTIN_HA = '1F445B75F5EB65EEC244A17A1E8660812A2529727A2329DDA37C44684D8841EA';
 const KINGS_HA = '1F255B677183FEEABB109CE7422BC4B319929BA814E41C483F3FA94D5E3E9B63';
+const N6IJ = 'EC3433BB3ADF1ACAEE0CE117600B0CA473705486EC666137379A1E8CBB7E75F4'; // constant (data)
 // observer id → [state, verdict]
 const WANT = {
   [KENNEDY]: ['fits-network', 'Score fits SF8'],
@@ -201,6 +204,34 @@ async function phone(browser, base, theme) {
   } finally { await page.context().close(); }
 }
 
+// A's /daily is held until B's section is on the page, then released: B's
+// section must keep B's state, and stay the only one.
+async function lateAnswer(browser, base) {
+  const page = await newPage(browser, 'light', DESK, false);
+  try {
+    let release, requested;
+    const held = new Promise(r => { release = r; });
+    const seen = new Promise(r => { requested = r; });
+    const isA = u => new RegExp('/api/observers/' + N6IJ + '/daily$', 'i').test(new URL(u).pathname);
+    await page.route(u => isA(u.href), async route => { requested(); await held; await route.continue().catch(() => {}); });
+    await openObserver(page, base, N6IJ);
+    await seen;
+    await page.evaluate(id => { location.hash = '#/observers/' + id; }, KENNEDY);
+    await page.waitForFunction(() => (document.getElementById('obsTitle') || {}).textContent === 'Kennedy Repeater', null, POLL);
+    const before = await section(page);
+    assert.equal(before.state, 'fits-network');
+    const answered = page.waitForResponse(r => isA(r.url()), POLL);
+    release();
+    await answered;
+    await page.waitForTimeout(1500);
+    const after = await section(page);
+    assert.deepEqual([after.state, after.verdict], ['fits-network', 'Score fits SF8'], 'A\'s late answer landed on B: ' + after.lines.join(' | '));
+    assert.equal(await page.$$eval(SEC, els => els.length), 1);
+    assert.equal(await page.$eval('#obsTitle', e => e.textContent), 'Kennedy Repeater');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+}
+
 async function intact(browser, base, label, fulfil) {
   const page = await newPage(browser, 'light', DESK, false);
   try {
@@ -241,6 +272,7 @@ async function main() {
     for (const theme of ['light', 'dark']) {
       await step('375x560 touch ' + theme + ': deep link, scrolls to it, tap to close, 44 px summary, no sideways scroll', () => phone(browser, srv.base, theme));
     }
+    await step('1280x800: a late /daily answer for observer A does not land on observer B', () => lateAnswer(browser, srv.base));
     for (const [label, fulfil] of [
       ['404', { status: 404, contentType: 'application/json', body: '{"error":"Observer not found"}' }],
       ['500', { status: 500, contentType: 'application/json', body: '{"error":"observer daily unavailable"}' }],

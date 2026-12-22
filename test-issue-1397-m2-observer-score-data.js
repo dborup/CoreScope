@@ -111,11 +111,19 @@ t('the guide quotes the classifier\'s window and limits', () => {
 t('every summary the page shows is in the guide', () => {
   const r = (state, extra) => Object.assign({ state, networkSf: 8, networkThresholdDb: -10, from: 'a', to: 'b',
     observations: 0, scored: 0, daysWithData: 0, lowSnrCount: 0, lowSnrScore1000: 0, thresholdCount: 0,
-    thresholdDb: -10, spreadDb: null, byClient: false, lowShare: 1 }, extra || {});
-  for (const s of ['fits-network', 'fits-sf10', 'constant', 'no-score', 'insufficient', 'no-fit']) {
+    thresholdDb: -10, spreadDb: null, byClient: false, lowShare: 1,
+    change: { beforeDb: -15, afterDb: -10, lastDayBefore: 'a', firstDayAfter: 'b' } }, extra || {});
+  for (const s of ['fits-network', 'fits-sf10', 'constant', 'changed', 'no-score', 'insufficient', 'no-fit']) {
     const summary = C.describe(r(s)).summary;
     assert.ok(section.includes('**' + summary + '**'), s + ': ' + summary);
   }
+});
+
+t('the guide says the data test for constant does not apply at SF10 and above', () => {
+  assert.ok(/At SF10 and above a radio's own score can reach 1000 below 0 dB/.test(section));
+  assert.ok(!/rarely/.test(section));
+  const words = { 2: 'two', 3: 'three' };
+  assert.ok(section.includes(words[C.LIMITS.CHANGE_MIN_DAYS] + ' or more days on each side'), 'CHANGE_MIN_DAYS');
 });
 
 t('the guide\'s links resolve', () => {

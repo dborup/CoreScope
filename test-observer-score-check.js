@@ -50,7 +50,7 @@ t('the module is standalone and exports the classifier and its constants', () =>
   assert.strictEqual(typeof C.describe, 'function');
   for (const k of ['WINDOW_DAYS', 'MIN_DAYS', 'MIN_OBSERVATIONS', 'NO_SCORE_MAX_SHARE', 'MIN_LOW_SNR',
     'CONSTANT_MIN_SHARE', 'MIN_THRESHOLD_SAMPLES', 'FIT_TOLERANCE_DB', 'LR11X0_SF', 'LR11X0_THRESHOLD_DB',
-    'CONSTANT_SCORE_CLIENT']) assert.ok(k in C.LIMITS, k + ' missing');
+    'CONSTANT_SCORE_CLIENT', 'CHANGE_MIN_DAYS', 'CHANGE_MIN_DAY_SAMPLES']) assert.ok(k in C.LIMITS, k + ' missing');
   const src = fs.readFileSync(SRC, 'utf8');
   assert.ok(!/document\.|innerHTML|fetch\(|api\(/.test(src), 'no DOM or network in the classifier');
 });
@@ -157,11 +157,15 @@ t('constant needs the share over many packets, not single hits', () => {
   const thin = classify(week({ lowSnrCount: 4, lowSnrScore1000: 4, thresholdCount: 0, thresholdMedian: null }));
   assert.notStrictEqual(thin.state, 'constant');
   assert.strictEqual(thin.state, 'insufficient');
-  // the share boundary
-  const at = classify(week({ lowSnrCount: 100, lowSnrScore1000: 90 }));
+  // the share boundary (with too few inverted thresholds, F1)
+  const at = classify(week({ lowSnrCount: 100, lowSnrScore1000: 90, thresholdCount: 7 }));
   assert.strictEqual(at.state, 'constant', '90 % is constant');
-  const below = classify(week({ lowSnrCount: 100, lowSnrScore1000: 89 }));
-  assert.strictEqual(below.state, 'fits-network', '89 % is not');
+  const below = classify(week({ lowSnrCount: 100, lowSnrScore1000: 89, thresholdCount: 7 }));
+  assert.strictEqual(below.state, 'insufficient', '89 % is not');
+  assert.strictEqual(below.reason, 'few-thresholds');
+  // the threshold boundary: from 50 inverted thresholds the fit decides
+  assert.strictEqual(classify(week({ lowSnrCount: 100, lowSnrScore1000: 100, thresholdCount: 7, thresholdMedian: -10 })).state, 'constant', '49');
+  assert.strictEqual(classify(week(i => ({ lowSnrCount: 100, lowSnrScore1000: 100, thresholdCount: i === 21 ? 8 : 7, thresholdMedian: -10 }))).state, 'fits-network', '50');
 });
 
 t('meshcore-ha lands in constant, never in fits, whatever its data', () => {
@@ -219,8 +223,13 @@ t('the network SF unknown: the measured value only, no fit claimed', () => {
   const r = classify(week({ thresholdMedian: -14.9 }), { networkSf: null, networkThresholdDb: null });
   assert.strictEqual(r.state, 'no-fit');
   assert.strictEqual(r.thresholdDb, -14.9);
-  // an SF without a firmware threshold (SF6)
-  assert.strictEqual(classify(week(), { networkSf: 6, networkThresholdDb: null }).state, 'no-fit');
+  assert.ok(/The network's SF is not known here/.test(text(r)), text(r));
+  // an SF without a firmware threshold (SF6): the SF is known, the firmware
+  // has no threshold for it (as LinkMargin.explain() says) (F4)
+  const sf6 = classify(week(), { networkSf: 6, networkThresholdDb: null });
+  assert.strictEqual(sf6.state, 'no-fit');
+  assert.ok(/The firmware has no score threshold for SF6\./.test(text(sf6)), text(sf6));
+  assert.ok(!/not known/.test(text(sf6)), text(sf6));
 });
 
 t('values are cast at the boundary', () => {
@@ -231,6 +240,161 @@ t('values are cast at the boundary', () => {
   // junk rows count as nothing
   assert.strictEqual(classify([null, 5, { day: 7 }, { day: '2026-12-21', observations: 'x' }]).state, 'insufficient');
 });
+
+
+// ---- rows computed from the firmware formula ----------------------------
+// lora.PacketScore (firmware packetScoreInt, reported as (int)(score*1000))
+// and the ingestor's daily summary (cmd/ingestor/observer_daily.go:
+// lowSnr = scored with SNR < 0 dB, lowSnr1000 = of them 1000, thresholds by
+// lora.InferThreshold, median and IQR linear, rounded to 0.01).
+const FW_THR = { 7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20 };
+function fwScore1000(snr, scoringSf, len) {
+  const thr = FW_THR[scoringSf];
+  if (thr == null || snr < thr) return 0;
+  return Math.trunc(Math.max(0, Math.min(1, (snr - thr) / 10 * (1 - len / 256))) * 1000);
+}
+function quantiles(v) {
+  v = v.slice().sort((a, b) => a - b);
+  const q = p => { const pos = p * (v.length - 1), lo = Math.floor(pos); return lo + 1 >= v.length ? v[lo] : v[lo] + (pos - lo) * (v[lo + 1] - v[lo]); };
+  return [q(0.5), q(0.25), q(0.75)];
+}
+const r2 = x => Math.round(x * 100) / 100;
+// One day: every SNR from snrFrom to snrTo in 0.25 dB steps, once per frame
+// length; scorer(snr, len) is what the observer reports (a score 0..1000).
+function fwDay(d, snrFrom, snrTo, lens, scorer) {
+  const row = { day: d, observations: 0, scored: 0, snrCount: 0, lowSnrCount: 0, lowSnrScore1000: 0, thresholdCount: 0, thresholdMedian: null, thresholdSpread: null };
+  const thr = [];
+  for (let q = Math.round(snrFrom * 4); q <= Math.round(snrTo * 4); q++) {
+    const snr = q / 4;
+    for (const len of lens) {
+      const score = scorer(snr, len);
+      row.observations++; row.scored++; row.snrCount++;
+      if (snr < 0) { row.lowSnrCount++; if (score === 1000) row.lowSnrScore1000++; }
+      const pen = 1 - len / 256;
+      if (score > 0 && score < 1000 && pen > 0.05) thr.push(snr - 10 * (score / 1000) / pen);
+    }
+  }
+  if (thr.length) { const [m, p25, p75] = quantiles(thr); row.thresholdCount = thr.length; row.thresholdMedian = r2(m); row.thresholdSpread = r2(p75 - p25); }
+  return row;
+}
+function fwWeek(snrFrom, snrTo, lens, scorer) {
+  const out = [];
+  for (let i = 15; i <= 21; i++) out.push(fwDay('2026-12-' + i, snrFrom, snrTo, lens, scorer));
+  return out;
+}
+// Mostly short frames, a few long ones.
+const SHORT_MIX = [16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 120];
+
+console.log('\n=== constant: only when the score cannot be inverted (F1) ===');
+
+t('an LR11x0 on SF8, short frames: fits SF10, not constant', () => {
+  // scores as if at SF10: below 0 dB a short frame already scores 1000
+  const days = fwWeek(-3, 8, SHORT_MIX, (snr, len) => fwScore1000(snr, 10, len));
+  const r = classify(days);
+  assert.ok(r.lowSnrCount >= C.LIMITS.MIN_LOW_SNR && r.lowShare >= C.LIMITS.CONSTANT_MIN_SHARE,
+    'the share at 1000 below 0 dB looks constant: ' + r.lowSnrScore1000 + '/' + r.lowSnrCount);
+  assert.ok(r.thresholdCount >= C.LIMITS.MIN_THRESHOLD_SAMPLES, 'enough inverted thresholds: ' + r.thresholdCount);
+  assert.strictEqual(r.state, 'fits-sf10');
+  assert.strictEqual(r.byData, false);
+  assert.ok(Math.abs(r.thresholdDb + 15) < 0.1, String(r.thresholdDb));
+});
+
+t('an SF11 radio on an SF11 network, short frames: fits SF11, not constant', () => {
+  const days = fwWeek(-5, 5, SHORT_MIX, (snr, len) => fwScore1000(snr, 11, len));
+  const r = classify(days, { networkSf: 11, networkThresholdDb: -17.5 });
+  assert.ok(r.lowShare >= C.LIMITS.CONSTANT_MIN_SHARE, 'looks constant below 0 dB: ' + r.lowShare);
+  assert.strictEqual(r.state, 'fits-network');
+  assert.strictEqual(r.byData, false);
+});
+
+t('a real constant source (1000 whatever the SNR) on SF8: constant from the data', () => {
+  const days = fwWeek(-12, 8, SHORT_MIX, () => 1000);
+  const r = classify(days);
+  assert.strictEqual(r.thresholdCount, 0);
+  assert.strictEqual(r.state, 'constant');
+  assert.strictEqual(r.byData, true);
+  assert.strictEqual(r.byClient, false);
+});
+
+t('the data test never decides at SF10 or above: too few thresholds is insufficient, with the reason', () => {
+  const days = fwWeek(-12, 8, SHORT_MIX, () => 1000);
+  for (const sf of [10, 11, 12]) {
+    const r = classify(days, { networkSf: sf, networkThresholdDb: -15 - (sf - 10) * 2.5 });
+    assert.strictEqual(r.state, 'insufficient', 'SF' + sf);
+    assert.strictEqual(r.reason, 'constant-unchecked', 'SF' + sf);
+    assert.strictEqual(r.byData, false);
+    const all = text(r);
+    assert.ok(new RegExp('At SF' + sf + ' a radio\'s own score can reach 1000 below 0 dB').test(all), all);
+    assert.ok(!/fits|probably/i.test(all), all);
+  }
+  // with no known SF threshold (unknown, SF6) the data test does not decide either
+  assert.strictEqual(classify(days, { networkSf: null, networkThresholdDb: null }).reason, 'constant-unchecked');
+  assert.ok(/not known/.test(text(classify(days, { networkSf: null, networkThresholdDb: null }))));
+  assert.ok(/no score threshold for SF6/.test(text(classify(days, { networkSf: 6, networkThresholdDb: null }))));
+  // meshcore-ha by client_version still decides first, at any SF
+  assert.strictEqual(classify(days, { networkSf: 11, networkThresholdDb: -17.5, clientVersion: 'meshcore-dev/meshcore-ha:2' }).state, 'constant');
+});
+
+t('the data-constant wording gives the firmware bound, not "rarely"', () => {
+  const all = text(classify(fwWeek(-12, 8, SHORT_MIX, () => 1000)));
+  assert.ok(!/rarely/.test(all), all);
+  assert.ok(/At SF8 the firmware scores 1000 only from 0\.0 dB SNR up/.test(all), all);
+  assert.ok(/no packet had a score between 0 and 1000/.test(all), all);
+  const sf9 = text(classify(week({ lowSnrCount: 100, lowSnrScore1000: 100, thresholdCount: 6 }), { networkSf: 9, networkThresholdDb: -12.5 }));
+  assert.ok(/At SF9 the firmware scores 1000 only from -2\.5 dB SNR up/.test(sf9) && /only 42 packets had a score between 0 and 1000/.test(sf9), sf9);
+});
+
+console.log('\n=== the threshold changed during the window (F3) ===');
+
+t('four SF10-like days, then three SF8-like days: changed, no side picked', () => {
+  const r = classify(week(i => i <= 18 ? { thresholdCount: 120, thresholdMedian: -15, thresholdSpread: 0.3 } : { thresholdCount: 160, thresholdMedian: -10, thresholdSpread: 0.4 }));
+  assert.strictEqual(r.state, 'changed');
+  assert.deepStrictEqual(r.change, { beforeDb: -15, afterDb: -10, lastDayBefore: '2026-12-18', firstDayAfter: '2026-12-19' });
+  const all = text(r);
+  assert.ok(/-15\.0 dB up to 2026-12-18/.test(all) && /-10\.0 dB from 2026-12-19/.test(all), all);
+  assert.ok(/probably a new radio or new firmware/i.test(all), all);
+  assert.ok(!/fits SF|LR11x0/.test(all), 'no side picked: ' + all);
+});
+
+t('the other way: SF8-like days, then SF10-like days (a swap to an LR11x0)', () => {
+  const r = classify(week(i => i <= 17 ? { thresholdCount: 300, thresholdMedian: -10.1 } : { thresholdCount: 40, thresholdMedian: -14.9 }));
+  assert.strictEqual(r.state, 'changed');
+  assert.deepStrictEqual(r.change, { beforeDb: -10.1, afterDb: -14.9, lastDayBefore: '2026-12-17', firstDayAfter: '2026-12-18' });
+});
+
+t('a day with only a few thresholds does not hide a change', () => {
+  const r = classify(week(i => i <= 17 ? { thresholdCount: 120, thresholdMedian: -15 }
+    : i === 18 ? { thresholdCount: 5, thresholdMedian: -7 } : { thresholdCount: 160, thresholdMedian: -10 }));
+  assert.strictEqual(r.state, 'changed');
+  assert.strictEqual(r.change.lastDayBefore, '2026-12-17');
+  assert.strictEqual(r.change.firstDayAfter, '2026-12-19');
+});
+
+t('a single odd day does not count as a change', () => {
+  // one busy day off the others, in the middle: the weighted median as before
+  const mid = classify(week(i => i === 18 ? { thresholdCount: 4000, thresholdMedian: -7.7 } : {}));
+  assert.strictEqual(mid.state, 'no-fit');
+  assert.strictEqual(mid.thresholdDb, -7.7);
+  // a quiet odd day
+  assert.strictEqual(classify(week(i => i === 19 ? { thresholdMedian: -15 } : {})).state, 'fits-network');
+  // the odd day last, or first
+  assert.strictEqual(classify(week(i => i === 21 ? { thresholdMedian: -15 } : {})).state, 'fits-network');
+  assert.strictEqual(classify(week(i => i === 15 ? { thresholdCount: 2000, thresholdMedian: -15 } : {})).state, 'fits-sf10');
+  // day-to-day noise within the tolerance is no change
+  assert.strictEqual(classify(week(i => ({ thresholdMedian: i % 2 ? -9.6 : -10.4 }))).state, 'fits-network');
+  // days with only a few thresholds carry no real weight
+  assert.strictEqual(classify(week(i => i >= 20 ? { thresholdCount: 5, thresholdMedian: -15 } : {})).state, 'fits-network');
+});
+
+console.log('\n=== the cap on scored (F5) ===');
+
+t('scored above observations is capped at observations', () => {
+  const r = classify(week({ observations: 300, scored: 450 }));
+  assert.strictEqual(r.scored, 2100);
+  assert.strictEqual(r.scoredShare, 1);
+  assert.ok(/A score on 100 % of 2,100 observations/.test(text(r)), text(r));
+});
+
 
 console.log('\n=== describe: neutral wording ===');
 
@@ -244,6 +408,7 @@ t('every state has a short summary and factual lines', () => {
     'no-score': classify(week({ scored: 0, lowSnrCount: 0, thresholdCount: 0, thresholdMedian: null })),
     insufficient: classify([]),
     'no-fit': classify(week({ thresholdMedian: -7.7, thresholdSpread: 2.5 })),
+    changed: classify(week(i => i <= 18 ? { thresholdMedian: -15 } : {})),
   };
   for (const [state, r] of Object.entries(cases)) {
     assert.strictEqual(r.state, state);
