@@ -10,7 +10,7 @@
 //                                               (a candidate upstream, #1035 M4)
 //
 // Inputs (all checked in):
-//   internal/scopeguide/meshguide/    meshguide.dk @ 9a5d7f5, unmodified (README.md there)
+//   internal/scopeguide/meshguide/    meshguide.dk @ ea9e83b, unmodified (README.md there)
 //   internal/dagi/dagi/dagi-postnummer.json   DAGI postnumre: codes, names, street flags
 //
 // Outputs (checked in, read by internal/scopeguide):
@@ -44,7 +44,7 @@ const DAGI = path.join(ROOT, 'internal/dagi/dagi/dagi-postnummer.json');
 
 export const UPSTREAM = {
   repo: 'github.com/twinoak/meshguide.dk',
-  commit: '9a5d7f5fd210d863067f87581e75eaf562327d71',
+  commit: 'ea9e83ba08bd09b7735c53ab8d522905850e6872',
 };
 // The vendored files, in the order their hashes are recorded.
 export const VENDORED = ['lib/scopes.js', 'regions.json', 'postnumre/index.json', 'postnumre/fyn.json', 'postnumre/sjaelland.json', 'LICENSE'];
@@ -57,6 +57,8 @@ const NAMED = [
   ['Odense', 55.3959, 10.3883], ['Nyborg', 55.3154, 10.7961], ['Aarhus', 56.1629, 10.2039],
   ['København', 55.6760916, 12.568838], ['Hillerød', 55.9267, 12.3106], ['Marstal', 54.8553, 10.5183],
   ['Roskilde', 55.6415, 12.0803], ['Rønne', 55.1009, 14.7066], ['Aalborg', 57.0488, 9.9217],
+  // #1420: cover both new region polygons explicitly (the grid misses Virum).
+  ['Lemvig', 56.5487, 8.307], ['Virum', 55.795, 12.474],
 ];
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');

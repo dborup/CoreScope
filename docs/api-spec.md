@@ -51,11 +51,13 @@
 - [GET /api/analytics/topology](#get-apianalyticstopology)
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
+- [GET /api/analytics/propagation](#get-apianalyticspropagation)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
+- [GET /api/scope-audit](#get-apiscope-audit)
 - [GET /api/regions/observed](#get-apiregionsobserved)
 - [GET /api/resolve-hops](#get-apiresolve-hops)
 - [GET /api/traces/:hash](#get-apitraceshash)
@@ -2744,7 +2746,17 @@ Network topology analytics.
 
 ## GET /api/analytics/channels
 
-Channel analytics.
+Channel analytics. Counts represent distinct transmissions, not observations.
+A one-byte on-wire channel hash is not a unique channel ID. Successfully
+decoded identities are counted separately by hash and decoded name; unknown
+traffic is counted in an opaque encrypted bucket by hash, even when the
+same byte is shared with a known channel. A matching local key hash is only
+a hint, not evidence that the encrypted messages belong to that key.
+The wire-derived `channelHashHex` takes priority over legacy decimal hash
+fields, including `00`. When no valid byte is available the hash is `?`.
+The companion bridge's local channel index is not a wire hash; its messages
+stay in the opaque missing-hash bucket, but genuine bridge plaintext still
+contributes sender and message-length statistics.
 
 ### Query Parameters
 
@@ -2757,23 +2769,24 @@ Channel analytics.
 
 ```jsonc
 {
-  "activeChannels": number,
-  "decryptable":    number,
+  "activeChannels": number,       // includes opaque hash buckets
+  "decryptable":    number,       // successfully decoded identities
   "channels": [
     {
-      "hash":       string,
+      "hash":       string,        // observed hash byte, decimal string (or unknown)
       "name":       string,
       "messages":   number,
       "senders":    number,        // unique sender count
       "lastActivity": string (ISO),
-      "encrypted":  boolean
+      "encrypted":  boolean       // opaque identity, including bridge messages without a wire hash
     }
   ],
   "topSenders": [
     { "name": string, "count": number }
   ],
   "channelTimeline": [
-    { "hour": string, "channel": string, "count": number }
+    { "hour": string, "channel": string, "count": number,
+      "hash": string, "encrypted": boolean }
   ],
   "msgLengths": [number]            // raw array of message character lengths
 }
@@ -3075,6 +3088,34 @@ are observed interval estimates, not confirmed firmware settings.
 | `409`  | `snapshot=` is not the published snapshot: `{ "error": string, "generated_at": string }` |
 | `500`  | Identity metadata could not be read (fail closed) |
 | `503`  | No snapshot published yet (warming up) |
+
+---
+
+## GET /api/analytics/propagation
+
+Long adjacent hops heard by the propagation index and its network-wide UTC
+hour buckets and opening periods. The complete response is documented in
+OpenAPI (`PropagationResponse`). `hours` selects a window ending now (default
+168, clamped to `rules.maxHours`), or `from` and `to` select an inclusive range
+of whole UTC hours. The three edge lists (`topEdges`, `persistentEdges`,
+`suspectEdges`) each contain at most 50 rows. `sort=packets` (default) ranks by
+packet count then distance; `sort=km` ranks by distance then packet count.
+Ties fall back to the ordered endpoint keys. `nodes` optionally supplies the
+first 20 distinct valid full public keys (comma-separated, case-insensitive);
+an edge qualifies if either endpoint is selected. With no valid keys, all
+visible edges qualify. Relay endpoints can be repeaters or room servers
+(`role: "room"` or the legacy `role: "room_server"` on `/api/nodes`).
+
+The additive `longestLink` field is the longest visible qualifying link in
+the entire requested window or range, **before** the three list caps and
+regardless of sort, including suspect and persistent links. It is an object
+with `from` and `to` (`PropagationEndpoint` objects) and `km` (distance rounded
+to 0.1 km), or `null` when no visible link qualifies. Ties use unrounded stored
+distance, packet count, then endpoint keys (as for `sort=km`). Hidden or
+blacklisted endpoints never appear in this field. The `nodes` filter affects
+`longestLink` and the lists, not the network-wide buckets or openings. It does
+not affect judgement; `history.loading` still marks a provisional response.
+Everything is served from the existing in-memory propagation snapshot.
 
 ---
 
@@ -3458,6 +3499,87 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ```json
 { "error": "scope_name column not present — run ingestor to apply migrations" }
+```
+
+## GET /api/scope-audit
+
+Observer-confirmed scope declarations of repeaters compared with the flood
+forwarding observers heard in a window. Everything in the response is
+observed behaviour, never a confirmed configuration: quiet regions, observer
+coverage and configuration changes explain absence. Read-only; cached 30
+seconds for each window; identity visibility is applied to every serve.
+
+| Parameter | Type   | Default | Description |
+|-----------|--------|---------|-------------|
+| `window`  | string | `24h`   | `1h`, `24h` or `7d`; not affected by the global region or time filters |
+
+### Evidence policy (#1370)
+
+A negative verdict needs at least `minEvidenceTransmissions` (currently 2)
+distinct eligible transmissions. Eligible: a FLOOD or TRANSPORT_FLOOD packet
+heard inside the window, not an observer's own TX report, with at least one
+path hop. Distinct: different packets; several observers hearing one packet,
+or one packet looping through a path, count once. One packet can rest on a hop
+prefix that belongs to another repeater; a second, different packet is
+independent evidence.
+
+| Verdict | Needs |
+|---------|-------|
+| `notObserved` (scope) | the repeater was not seen carrying the declared scope, **and** at least the minimum transmissions carried that scope (attributed to anyone, ambiguous hops included), **and** at least the minimum were credited to the repeater (`forwarded`) |
+| `insufficientEvidence` (scope) | the repeater was not seen carrying the declared scope, and one of the two counts above is short. Neutral: neither a finding nor a confirmation |
+| `wildcardContradiction` | no `*` declared and at least the minimum distinct unscoped transmissions credited to the repeater |
+| `undeclaredObserved` | a scope seen on a transmission credited to the repeater that the declaration does not name |
+| `status: no-evidence` | nothing credited to the repeater (`forwarded` 0) |
+| `status: insufficient-evidence` | fewer than the minimum credited (`forwarded` 1) |
+
+A hop prefix that matches more than one node credits nobody; it is counted in
+`ambiguousHops` and makes the evidence incomplete for each candidate.
+
+### Response `200`
+
+```jsonc
+{
+  "window": "24h",
+  "generatedAt": string,          // RFC 3339
+  "since": string,                // window start, RFC 3339
+  "minEvidenceTransmissions": 2,
+  "ambiguousHops": number,        // hop observations credited to nobody
+  "summary": {
+    "total": number,
+    "notObserved": number,          // rows with a notObserved scope
+    "insufficientEvidence": number, // rows with an insufficientEvidence scope
+    "undeclaredObserved": number,
+    "wildcardContradiction": number,
+    "incomplete": number,
+    "staleDeclarations": number
+  },
+  "rows": [{
+    "publicKey": string, "name": string, "role": string,
+    "configuredScope": string,      // as reported; "" is an empty declaration
+    "configuredScopeAt": string,
+    "declaredScopes": [string],     // named scopes, without "#"
+    "allowsUnscoped": boolean,      // "*" declared
+    "declarationAgeSeconds": number | null,
+    "staleDeclaration": boolean,    // older than 7 days, unknown or future time
+    "observedScopes": [{ "name": string, "count": number }],
+    "unscopedObserved": number,     // distinct unscoped transmissions
+    "unknownScopeObserved": number,
+    "ambiguousHops": number,
+    "forwarded": number,            // distinct transmissions credited
+    "notObserved": [string],
+    "insufficientEvidence": [string],
+    "undeclaredObserved": [string],
+    "wildcardContradiction": boolean,
+    "incompleteEvidence": boolean,  // stale, unknown scopes, ambiguous hops or forwarded < minimum
+    "status": "no-evidence" | "insufficient-evidence" | "incomplete" | "findings" | "consistent"
+  }]
+}
+```
+
+### Response `400`
+
+```json
+{ "error": "window must be 1h, 24h, or 7d" }
 ```
 
 ---

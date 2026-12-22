@@ -358,20 +358,22 @@
   }
 
   // statusText is the line above the timeline.
-  function statusText(resp, winKey, omitLinkSummary) {
+  function statusText(resp, winKey, omitLinkSummary, selectedNodes) {
     var r = obj(resp), w = windowOf(winKey) || windowOf(DEFAULT_WINDOW);
     if (historyLoading(r)) {
       var hist = obj(r.history);
       return 'Loading history… (' + pos(hist.daysLoaded) + ' of ' + plural(pos(hist.days), 'day', 'days') + ')';
     }
     var n = list(r.openings).length;
-    var longest = 0;
-    list(r.topEdges).concat(list(r.suspectEdges)).forEach(function (e) { longest = Math.max(longest, pos(obj(e).km)); });
     var span = servedSpan(r, w);
     var head = n ? plural(n, 'opening', 'openings') + ' in ' + span : 'No openings in ' + span;
-    if (omitLinkSummary) return head;
-    if (!longest && !list(r.persistentEdges).length) return head + ' · no long links in this window';
-    return longest ? head + ' · longest link ' + kmText(longest) : head;
+    // Missing (an older response) is not the same as a known empty window.
+    // The returned rows are capped, so never guess the maximum from them.
+    if (omitLinkSummary || r.longestLink === undefined) return head;
+    var scope = selectedNodes ? ' for selected nodes' : '';
+    if (r.longestLink === null) return head + ' · no long links' + scope + ' in this window';
+    var longest = pos(obj(r.longestLink).km);
+    return longest ? head + ' · longest link' + scope + ' ' + kmText(longest) : head;
   }
 
   // indexCaveat: after a restart, or on an instance that keeps less than
@@ -561,6 +563,7 @@
       range: null,       // the selected opening's answer (lists, map)
       shown: null,       // the answer the lists and map were last drawn from
       gen: 0, rangeGen: 0, windowPath: '', windowWin: '',
+      summaryGen: 0, linkSummary: null,
       directory: null, truncated: false, names: new Map(), pickerGen: 0,
       map: null, layerByKey: Object.create(null), rowByKey: Object.create(null),
       cardByKey: Object.create(null), edgeByKey: Object.create(null), bands: [], timer: null, ui: null,
@@ -590,6 +593,35 @@
       return st.windowPath === requestPath(st.view) ? st.data : null;
     }
 
+    // The whole-window maximum has its own identity: sort and the selected
+    // opening do not change it. Do not let a range response supply it, or a
+    // sort-only range request cancel a still useful whole-window summary.
+    function summaryKey() { return st.view.win + ':' + st.view.nodes.join(','); }
+
+    function acceptLinkSummary(d, key) {
+      st.linkSummary = { key: key, link: d.longestLink, loading: historyLoading(d) };
+    }
+
+    // While an opening is selected, the existing from/to request owns its
+    // lists and map. A node-filter action also needs the whole-window max;
+    // read it separately without replacing the timeline or opening's data.
+    function fetchLinkSummary() {
+      var my = ++st.summaryGen, key = summaryKey(), path = requestPath(st.view);
+      st.linkSummary = { key: key, pending: true };
+      drawStatus();
+      return Promise.resolve().then(function () {
+        return fetchJSON(path, { ttl: CACHE_TTL_MS });
+      }).then(function (d) {
+        if (my !== st.summaryGen || !live() || key !== summaryKey()) return;
+        acceptLinkSummary(d, key);
+        drawStatus();
+      }, function () {
+        if (my !== st.summaryGen || !live() || key !== summaryKey()) return;
+        st.linkSummary = { key: key, error: true };
+        drawStatus();
+      });
+    }
+
     // fetchWindow: bust skips the cached answer (a refresh while the
     // server is still loading its history).
     function fetchWindow(bust) {
@@ -601,6 +633,9 @@
         if (my !== st.gen || !live()) return null;
         st.windowPath = path;
         st.windowWin = st.view.win;
+        // A current complete window answer supersedes any summary-only read.
+        ++st.summaryGen;
+        acceptLinkSummary(d, summaryKey());
         return d;
       }, function (err) {
         if (my === st.gen && live()) throw err;
@@ -743,11 +778,11 @@
       ui.mine.type = 'button';
       ui.mine.addEventListener('click', pickMine);
       controls.appendChild(ui.mine);
-      var searchLabel = h('label', '', 'Find a repeater ');
+      var searchLabel = h('label', '', 'Find a repeater or room server ');
       ui.search = h('input', 'prop-an-search');
       ui.search.type = 'search';
       ui.search.placeholder = 'Name or key prefix';
-      ui.search.addEventListener('input', searchRepeaters);
+      ui.search.addEventListener('input', searchNodes);
       searchLabel.appendChild(ui.search);
       controls.appendChild(searchLabel);
       section.appendChild(controls);
@@ -762,15 +797,24 @@
       section.appendChild(ui.directoryNote);
     }
 
-    // Load the network-wide repeater roster only on demand. Search and My
-    // nodes share it, including pages after the first node-list response.
+    // Load the network-wide relay rosters only on demand. Search and My
+    // nodes share them, including pages after the first node-list response.
+    // /nodes takes one exact role; bulk paginated requests for each of the
+    // supported relay roles (including the legacy room_server spelling)
+    // avoid loading unrelated companions and sensors into the directory.
     function directory() {
       if (!st.directory) {
-        st.directory = (deps.fetchAllNodes || root.fetchAllNodes)('&role=repeater&geoFilter=0', { ttl: CACHE_TTL_MS }).then(function (data) {
-          st.truncated = !!data.truncated;
-          list(data.nodes).forEach(function (node) {
-            var key = str(node.public_key).toLowerCase();
-            if (node.role === 'repeater' && HEX64.test(key)) st.names.set(key, str(node.name));
+        var fetchNodes = deps.fetchAllNodes || root.fetchAllNodes;
+        var roles = ['repeater', 'room', 'room_server'];
+        st.directory = Promise.all(roles.map(function (role) {
+          return fetchNodes('&role=' + role + '&geoFilter=0', { ttl: CACHE_TTL_MS });
+        })).then(function (responses) {
+          st.truncated = responses.some(function (data) { return !!data.truncated; });
+          responses.forEach(function (data, i) {
+            list(data.nodes).forEach(function (node) {
+              var key = str(node.public_key).toLowerCase();
+              if (node.role === roles[i] && HEX64.test(key)) st.names.set(key, str(node.name));
+            });
           });
           return st.names;
         }).catch(function (err) { st.directory = null; throw err; });
@@ -780,14 +824,14 @@
 
     function withDirectory(fn) {
       var gen = ++st.pickerGen;
-      st.ui.message.textContent = 'Loading repeaters…';
+      st.ui.message.textContent = 'Loading repeaters and room servers…';
       directory().then(function (names) {
         if (!live() || gen !== st.pickerGen) return;
         st.ui.message.textContent = '';
-        if (st.truncated) st.ui.directoryNote.textContent = 'Only part of the repeater directory is loaded. Search and My nodes use the loaded repeaters.';
+        if (st.truncated) st.ui.directoryNote.textContent = 'Only part of the repeater and room server directory is loaded. Search and My nodes use the loaded nodes.';
         fn(names);
       }, function () {
-        if (live() && gen === st.pickerGen) st.ui.message.textContent = 'Could not load repeaters. Try again.';
+        if (live() && gen === st.pickerGen) st.ui.message.textContent = 'Could not load repeaters and room servers. Try again.';
       });
     }
 
@@ -797,21 +841,21 @@
       var myNodes = deps.myNodes || root.MyNodes;
       if (!myNodes.list().length) {
         ++st.pickerGen;
-        st.ui.message.textContent = 'No saved repeaters in My Mesh.';
+        st.ui.message.textContent = 'No saved repeaters or room servers in My Mesh.';
         return;
       }
       withDirectory(function (names) {
         var saved = myNodes.list().map(function (n) { return str(n.pubkey).trim().toLowerCase(); }).filter(function (k) { return names.has(k); });
         if (!saved.length) {
-          st.ui.message.textContent = st.truncated ? 'No saved repeaters found in the loaded directory.' : 'No saved repeaters in My Mesh.';
+          st.ui.message.textContent = st.truncated ? 'No saved repeaters or room servers found in the loaded directory.' : 'No saved repeaters or room servers in My Mesh.';
           return;
         }
         changeLinks({ nodes: nodeKeys(saved) });
-        if (saved.length > MAX_NODES) st.ui.message.textContent = 'Showing the first ' + MAX_NODES + ' saved repeaters.';
+        if (saved.length > MAX_NODES) st.ui.message.textContent = 'Showing the first ' + MAX_NODES + ' saved relay nodes.';
       });
     }
 
-    function searchRepeaters() {
+    function searchNodes() {
       var ui = st.ui;
       var query = str(ui.search.value).trim().toLowerCase();
       ++st.pickerGen;
@@ -823,7 +867,7 @@
         for (var entry of names) {
           const key = entry[0], name = entry[1];
           if (st.view.nodes.includes(key) || (!key.startsWith(query) && !name.toLowerCase().includes(query))) continue;
-          var result = h('button', 'prop-an-result', (name || 'Repeater') + ' · ' + key.slice(0, 12));
+          var result = h('button', 'prop-an-result', (name || 'Relay node') + ' · ' + key.slice(0, 12));
           result.type = 'button';
           result.setAttribute('data-key', key);
           result.addEventListener('click', function () {
@@ -835,7 +879,7 @@
           ui.results.appendChild(result);
           if (++count === 10) break;
         }
-        if (!count) ui.message.textContent = st.truncated ? 'No matches in the loaded directory.' : 'No matching repeaters.';
+        if (!count) ui.message.textContent = st.truncated ? 'No matches in the loaded directory.' : 'No matching repeaters or room servers.';
       });
     }
 
@@ -843,7 +887,7 @@
       var ui = st.ui;
       ui.chips.textContent = '';
       ui.search.disabled = st.view.nodes.length >= MAX_NODES;
-      if (ui.search.disabled && !ui.message.textContent) ui.message.textContent = 'Up to ' + MAX_NODES + ' repeaters can be selected.';
+      if (ui.search.disabled && !ui.message.textContent) ui.message.textContent = 'Up to ' + MAX_NODES + ' relay nodes can be selected.';
       if (!st.view.nodes.length) return;
       var names = new Map();
       mergeEdges(listData() || st.shown).forEach(function (e) {
@@ -870,7 +914,7 @@
       st.ui.search.value = '';
       st.ui.message.textContent = '';
       if (patch.nodes && patch.nodes.join(',') === st.view.nodes.join(',')) {
-        st.ui.message.textContent = 'These repeaters are already selected.';
+        st.ui.message.textContent = 'These nodes are already selected.';
         return;
       }
       patch.edge = '';
@@ -878,7 +922,8 @@
       drawChips();
       if (st.view.open) {
         drawStatus();
-        return selectOpening(st.view.open);
+        var range = selectOpening(st.view.open);
+        return patch.nodes ? Promise.all([range, fetchLinkSummary()]) : range;
       }
       return loadWindow();
     }
@@ -898,10 +943,16 @@
     }
 
     function drawStatus() {
-      // The timeline and openings describe the whole network. Filtered lists
-      // cannot supply its longest link or establish that it has no links.
-      var omitLinkSummary = st.view.nodes.length > 0 || st.windowPath !== requestPath(st.view);
-      st.ui.status.textContent = statusText(st.data, st.view.win, omitLinkSummary);
+      // The timeline and openings describe the whole network; the server's
+      // longestLink is specific to the node selection. Sorting cannot change
+      // it. Never show a previous selection's maximum as the new one, nor
+      // substitute an opening's answer for the whole window's answer.
+      var summary = st.linkSummary, matches = summary && summary.key === summaryKey();
+      var omitLinkSummary = !matches || summary.pending || summary.error || summary.loading;
+      var data = matches ? Object.assign({}, st.data, { longestLink: summary.link }) : st.data;
+      var status = statusText(data, st.windowWin || st.view.win, omitLinkSummary, st.view.nodes.length > 0);
+      if (matches && summary.error) status += ' · longest link unavailable (retrying on refresh)';
+      st.ui.status.textContent = status;
       var c = indexCaveat(st.data, now(), fmt);
       st.ui.caveat.textContent = c;
       st.ui.caveat.hidden = !c;
@@ -1040,7 +1091,7 @@
       if (!rows.length) {
         var none = st.view.list === 'top' ? 'No long links in this window.' :
           (st.view.list === 'suspect' ? 'No suspect links in this window.' : 'No persistent links in this window.');
-        if (st.view.nodes.length) none = 'No ' + (st.view.list === 'top' ? 'long' : st.view.list) + ' links for the selected repeaters.';
+        if (st.view.nodes.length) none = 'No ' + (st.view.list === 'top' ? 'long' : st.view.list) + ' links for the selected nodes.';
         box.appendChild(h('li', 'prop-an-empty prop-an-no-links', none));
         return;
       }
@@ -1225,7 +1276,9 @@
 
     function loadWindow() {
       beginDataAction();
+      ++st.summaryGen;
       drawWindowButtons();
+      drawStatus();
       Object.keys(st.cardByKey).forEach(function (k) {
         st.cardByKey[k].disabled = st.windowWin !== st.view.win;
       });
