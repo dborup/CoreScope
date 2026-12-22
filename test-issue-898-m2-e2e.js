@@ -21,12 +21,13 @@
  *      field and is not sent (U3), next to a public contact and with the
  *      public contact empty (no fallback, F2); the public fields are
  *      pre-filled;
- *   4. the owner form: Keep + Keep cannot be sent (U7); a combined claim
- *      posts exactly {heightM, details{…, contactAdmin}}, the claim line
- *      names both parts and no contact or detail reaches the URL,
- *      sessionStorage or localStorage (U4); Remove details posts
- *      {clearDetails:true}; a bad contact or gain is refused before any
- *      request;
+ *   4. the claim stepper's step 1 (#1306 M4; accounts are off on the CI
+ *      server, so it keeps the details fields): nothing filled in cannot be
+ *      sent (U7); a combined claim posts exactly {heightM, details{…,
+ *      contactAdmin}}, the claim line names both parts and no contact or
+ *      detail reaches the URL, sessionStorage or localStorage (U4); the
+ *      pre-filled details, untouched, are not sent again with a height; a
+ *      bad contact or gain is refused before any request;
  *   5. the admin queue: per-part lines, the replaced marker, contactAdmin
  *      for proven and approved only, markup in both contacts as text, a
  *      details-only claim never reads as a height removal (U1), the 409
@@ -34,7 +35,7 @@
  *   6. a11y: axe clean on the section (form with the details open, Station
  *      block) and on the admin queue, light and dark;
  *   7. phone 375x560 and 360x640 from a cold start on the node list, real
- *      taps only: the node, the details radios, power checkboxes and
+ *      taps only: the node, the stepper's buttons, power checkboxes and
  *      selects are 44 px targets, Get code gives the code, no sideways
  *      scroll; and an admin row at 375x560.
  *
@@ -149,13 +150,21 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     if (!/claim=/.test(extra || '')) await openClaimForm(page);
   }
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), with the details fields (accounts are off here).
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(SECTION + ' [data-testid="ac-next"]');
     await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
+    await click(SECTION + ' [data-testid="ac-submit"]');
   }
   // The station card's rows (#1306), [label, value].
   const cardRows = (page) => page.$$eval(STATION + ' [data-testid="station-card-row"]', rs => rs.map(r => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]));
@@ -192,8 +201,8 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(JSON.stringify(rows) === JSON.stringify([['Antenna', '18.5 m above ground']]), 'station details with details off: ' + JSON.stringify(rows));
     assert(await page.locator('[data-testid^="ac-details-"]').count() === 0, 'a details control with details off');
     assert(rec.station === 0, '/station asked ' + rec.station + ' times');
-    assert(await page.locator('[data-testid="ac-mode-keep"]').count() === 0, 'Keep offered without a second part');
-    assert(await page.isEnabled('[data-testid="ac-submit"]'), 'Get code disabled for the height-only form');
+    assert(await page.locator(SECTION + ' input[type="radio"]').count() === 0, 'a Keep/Set/Remove radio');
+    assert(await page.isEnabled('[data-testid="ac-next"]'), 'Next disabled for the height-only step');
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });
@@ -223,11 +232,11 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     // A theme toggle rebuilds the node page; Start over re-renders the form.
     await page.click('#darkModeToggle');
     await page.waitForSelector(STATION + ':visible');
-    await page.check('[data-testid="ac-details-clear"]');
-    await page.click('[data-testid="ac-submit"]');
+    await page.fill('[data-testid="ac-height"]', '5');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     await page.click('[data-testid="ac-new"]');
-    await page.waitForSelector('[data-testid="ac-details-keep"]');
+    await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
     await page.waitForTimeout(300);
     assert(rec.station === 1, '/station asked ' + rec.station + ' times in one view');
     assert(errors.length === 0, errors.join('; '));
@@ -248,7 +257,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await step('Station block: ' + label + ' details show nothing', async () => {
       const { ctx, page, rec } = await newCtx({ station });
       await openNode(page, PK);
-      await page.waitForSelector('[data-testid="ac-details-keep"]');
+      await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
       await page.waitForFunction(() => true);
       await page.waitForTimeout(300);
       assert(rec.station === 1, '/station asked ' + rec.station);
@@ -268,7 +277,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       const { ctx, page, rec } = await newCtx({ station: { details: Object.assign({}, DETAILS, { contactPublic: pub, contactAdmin: ADMIN_LEAK }), approvedAt: 1 } });
       await openNode(page, PK);
       await page.waitForSelector(STATION + ':visible');
-      await page.check('[data-testid="ac-details-set"]');
       await page.waitForFunction(() => document.querySelector('[data-testid="ac-antenna-type"]').value === 'yagi');
       const form = await page.evaluate(() => ({
         type: document.querySelector('[data-testid="ac-antenna-type"]').value,
@@ -297,8 +305,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       ]);
       assert(/Shown publicly/.test(labels[0]) && /Admin only/.test(labels[1]) && /never shown publicly/.test(labels[2]), JSON.stringify(labels));
       // Sending the pre-filled details as they stand never carries the leak,
-      // in either contact.
-      await page.click('[data-testid="ac-submit"]');
+      // in either contact. (Untouched they are not sent at all, #1306 M4:
+      // choosing the same antenna type touches them.)
+      await page.selectOption('[data-testid="ac-antenna-type"]', 'yagi');
+      await getCode(page);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(rec.posts.length === 1 && JSON.stringify(rec.posts[0]).indexOf(ADMIN_LEAK) < 0, 'posted ' + JSON.stringify(rec.posts));
       assert((rec.posts[0].details.contactPublic || '') === pub, 'posted public contact ' + JSON.stringify(rec.posts[0].details));
@@ -307,29 +317,28 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
   }
 
   // ── 4. The owner form ───────────────────────────────────────────────────
-  await step('Keep + Keep cannot be sent (U7)', async () => {
+  await step('nothing filled in cannot be sent (U7): no height and untouched details stay at step 1', async () => {
     const { ctx, page, rec } = await newCtx();
     await openNode(page, PK);
-    await page.waitForSelector('[data-testid="ac-details-keep"]');
-    assert(await page.isChecked('[data-testid="ac-mode-keep"]') && await page.isChecked('[data-testid="ac-details-keep"]'), 'not Keep + Keep at the start');
-    assert(await page.isDisabled('[data-testid="ac-submit"]'), 'Get code enabled on Keep + Keep');
-    const dim = await page.$eval('[data-testid="ac-submit"]', b => getComputedStyle(b).opacity);
-    assert(dim === '0.5', 'a disabled Get code is not dimmed: ' + dim);
-    assert(/Choose what to change/.test(await page.textContent('[data-testid="ac-form-status"]')), 'no hint on Keep + Keep');
+    await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
+    await page.waitForFunction(() => document.querySelector('[data-testid="ac-antenna-type"]').value === 'yagi');
+    assert(await page.locator(SECTION + ' input[type="radio"]').count() === 0, 'a Keep/Set/Remove radio');
     await page.evaluate(() => document.querySelector('.ac-form').requestSubmit());
+    await page.waitForFunction(() => /Fill in the antenna height, a station detail or both/.test(document.querySelector('[data-testid="ac-form-status"]').textContent));
+    assert(await page.isHidden('[data-testid="ac-submit"]'), 'step 2 with nothing to claim');
     await page.waitForTimeout(300);
-    assert(rec.posts.length === 0, 'Keep + Keep posted ' + JSON.stringify(rec.posts));
-    await page.check('[data-testid="ac-mode-set"]');
-    assert(await page.isEnabled('[data-testid="ac-submit"]'), 'Get code still disabled with a height part');
+    assert(rec.posts.length === 0, 'nothing posted ' + JSON.stringify(rec.posts));
+    await page.fill('[data-testid="ac-height"]', '4');
+    await page.click('[data-testid="ac-next"]');
+    await page.waitForSelector('[data-testid="ac-submit"]:visible');
+    assert(await page.isEnabled('[data-testid="ac-submit"]'), 'Get code disabled with a height');
     await ctx.close();
   });
 
   await step('combined claim: exact body, both parts named, no contact or detail kept in the browser (U4)', async () => {
     const { ctx, page, rec, errors } = await newCtx({ station: { details: null }, statuses: ['pending', 'proven', 'approved'] });
     await openNode(page, PK);
-    await page.check('[data-testid="ac-mode-set"]');
     await page.fill('[data-testid="ac-height"]', '12,5');
-    await page.check('[data-testid="ac-details-set"]');
     await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
     await page.fill('[data-testid="ac-gain"]', '3,7');
     await page.check('[data-testid="ac-power-battery"]');
@@ -338,7 +347,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.fill('[data-testid="ac-contact-public"]', 'Ærø Radio');
     await page.fill('[data-testid="ac-contact-admin"]', 'ZZADMIN7 jens@example.dk');
     await shot(page, 'owner-form-desktop-light');
-    await page.click('[data-testid="ac-submit"]');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
     const want = { heightM: 12.5, details: { antennaType: 'omni', gainDbi: 3.7, power: ['mains', 'battery'], installation: 'roof', contactPublic: 'Ærø Radio', contactAdmin: 'ZZADMIN7 jens@example.dk' } };
     assert(rec.posts.length === 1 && JSON.stringify(rec.posts[0]) === JSON.stringify(want), JSON.stringify(rec.posts));
@@ -359,35 +368,34 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await ctx.close();
   });
 
-  await step('Remove my details posts {clearDetails:true}; the height stays Keep', async () => {
+  await step('a height with the pre-filled details untouched posts {heightM} only (#1306 M4)', async () => {
     const { ctx, page, rec } = await newCtx();
     await openNode(page, PK);
-    await page.check('[data-testid="ac-details-clear"]');
-    assert(await page.locator('[data-testid="ac-details-fields"]').isHidden(), 'the fields show for Remove');
-    await page.click('[data-testid="ac-submit"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="ac-antenna-type"]').value === 'yagi');
+    await page.fill('[data-testid="ac-height"]', '8');
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]');
-    assert(JSON.stringify(rec.posts) === '[{"clearDetails":true}]', JSON.stringify(rec.posts));
-    assert(await page.textContent('.ac-what') === 'Removing the station details of this node.', await page.textContent('.ac-what'));
+    assert(JSON.stringify(rec.posts) === '[{"heightM":8}]', JSON.stringify(rec.posts));
+    assert(await page.textContent('.ac-what') === 'Setting the antenna height to 8 m of this node.', await page.textContent('.ac-what'));
     await ctx.close();
   });
 
   await step('a bad contact, a bad gain or empty details are refused before any request', async () => {
     const { ctx, page, rec } = await newCtx({ station: { details: null } });
     await openNode(page, PK);
-    await page.check('[data-testid="ac-details-set"]');
-    await page.click('[data-testid="ac-submit"]');
-    assert(/at least one station detail/.test(await page.textContent('[data-testid="ac-form-status"]')), 'empty details: ' + await page.textContent('[data-testid="ac-form-status"]'));
+    await page.click('[data-testid="ac-next"]');
+    assert(/a station detail or both/.test(await page.textContent('[data-testid="ac-form-status"]')), 'empty details: ' + await page.textContent('[data-testid="ac-form-status"]'));
     await page.fill('[data-testid="ac-contact-admin"]', 'https://evil.example');
-    await page.click('[data-testid="ac-submit"]');
+    await page.click('[data-testid="ac-next"]');
     assert(/Administrator contact/.test(await page.textContent('[data-testid="ac-form-status"]')), 'bad admin contact');
     assert(await page.evaluate(() => document.activeElement.id) === 'acContactAdmin', 'focus not on the admin contact');
     await page.fill('[data-testid="ac-contact-admin"]', '');
     await page.fill('[data-testid="ac-contact-public"]', 'a‮b');
-    await page.click('[data-testid="ac-submit"]');
+    await page.click('[data-testid="ac-next"]');
     assert(/Public contact/.test(await page.textContent('[data-testid="ac-form-status"]')), 'bad public contact');
     await page.fill('[data-testid="ac-contact-public"]', '');
     await page.fill('[data-testid="ac-gain"]', '20.1');
-    await page.click('[data-testid="ac-submit"]');
+    await page.click('[data-testid="ac-next"]');
     assert(/-5 and 20 dBi/.test(await page.textContent('[data-testid="ac-form-status"]')), 'bad gain');
     assert(rec.posts.length === 0, 'posted ' + JSON.stringify(rec.posts));
     await ctx.close();
@@ -491,8 +499,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       const { ctx, page } = await newCtx({ theme, admin: adminClaims });
       await openNode(page, PK);
       await page.waitForSelector(STATION + ':visible');
-      await page.check('[data-testid="ac-mode-set"]');
-      await page.check('[data-testid="ac-details-set"]');
       await page.waitForFunction(() => document.querySelector('[data-testid="ac-antenna-type"]').value === 'yagi');
       let v = await axe(page, SECTION);
       assert(v.length === 0, 'node section: ' + v.join(', '));
@@ -523,11 +529,10 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
         const sb = await page.locator(STATION).boundingBox();
         assert(sb.x >= 0 && sb.x + sb.width <= vp.width + 0.5, 'the Station block overflows: ' + JSON.stringify(sb));
         await openClaimForm(page, (sel) => tap(sel));
-        for (const sel of ['ac-mode-keep', 'ac-mode-set', 'ac-mode-clear', 'ac-details-keep', 'ac-details-set', 'ac-details-clear']) {
-          const b = await page.locator('[data-testid="' + sel + '"]').locator('xpath=..').boundingBox();
-          assert(b && b.height >= 44, sel + ' row ' + JSON.stringify(b));
+        for (const sel of ['ac-next', 'ac-cancel', 'ac-height']) {
+          const b = await page.locator('[data-testid="' + sel + '"]').boundingBox();
+          assert(b && b.height >= 44, sel + ' ' + JSON.stringify(b));
         }
-        await tap('label:has([data-testid="ac-details-set"])');
         await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
         await page.waitForFunction(() => document.querySelector('[data-testid="ac-contact-public"]').value === 'OZ1ABC');
         for (const p of ['mains', 'solar', 'battery']) {
@@ -538,7 +543,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
           const b = await page.locator('[data-testid="' + sel + '"]').boundingBox();
           assert(b && b.height >= 44 && b.x >= 0 && b.x + b.width <= vp.width + 0.5, sel + ' ' + JSON.stringify(b));
         }
-        await tap('label:has([data-testid="ac-mode-set"])');
         await tap('[data-testid="ac-height"]');
         await page.keyboard.type('9.5');
         await tap('[data-testid="ac-gain"]');
@@ -549,12 +553,12 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
         if (vp.width === 375) await shot(page, 'owner-form-375-' + theme);
         const sideways = await page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
         assert(sideways <= 0, 'the node page scrolls sideways by ' + sideways + ' px');
-        await tap('[data-testid="ac-submit"]');
+        await getCode(page, (sel) => tap(sel));
         await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
         const want = { heightM: 9.5, details: { antennaType: 'yagi', gainDbi: 3, power: ['solar'], contactPublic: 'OZ1ABC', contactAdmin: 'OZ1ABC admin' } };
         assert(rec.posts.length === 1 && JSON.stringify(rec.posts[0]) === JSON.stringify(want), JSON.stringify(rec.posts));
         await tap('[data-testid="ac-new"]');
-        await page.waitForSelector('[data-testid="ac-details-keep"]');
+        await page.waitForSelector('[data-testid="ac-details-fields"]:visible');
         assert(rec.station === 1, '/station asked ' + rec.station + ' times');
         assert(errors.length === 0, errors.join('; '));
         await ctx.close();

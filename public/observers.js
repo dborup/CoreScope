@@ -529,9 +529,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
     const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
     const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
-    const roleCount = R ? R.rolePass(inRegion, null).counts.exitnode : 0;
+    const roleCounts = R ? R.rolePass(inRegion, null).counts : { exitnode: 0, defined: 0, measured: 0 };
     const filtered = R && roleFilter ? R.rolePass(pass.rows, roleFilter).rows : pass.rows;
-    const roleSummary = { exitnode: roleCount, filter: roleFilter };
+    const roleSummary = { exitnode: roleCounts.exitnode, defined: roleCounts.defined, measured: roleCounts.measured, filter: roleFilter };
 
     if (filtered.length === 0) {
       el.innerHTML = ((positionFilter && positionSummary) || roleFilter
@@ -552,8 +552,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       <div class="obs-table-scroll table-fluid-wrap"><table class="data-table obs-table" id="obsTable">
         <caption class="sr-only">Observer status and statistics</caption>
         <thead><tr>
-          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="2" data-sort-key="score" data-type="numeric" title="Observer score: 100 % means the setup is complete. Click a score for what to fix.">Score</th><th scope="col" data-priority="1" data-sort-key="name">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
-          <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th>
+          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="2" data-sort-key="score" data-type="numeric" title="Observer score: 100 % means the setup is complete. Click a score for what to fix.">Score</th><th scope="col" data-priority="1" data-sort-key="name" data-min-width="92">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
+          <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th><th scope="col" data-priority="3" data-sort-key="role" data-type="numeric" title="Exit node: defined by the device or a firmware rule, or measured from its traffic (the ≈ Exit node hint). Sorts defined, then measured, then the rest.">Exit node</th>
           <th scope="col" data-priority="1" class="col-compare-select" style="width:32px"><span class="sr-only">Select for compare</span></th>
         </tr></thead>
         <tbody>${filtered.map(o => {
@@ -582,6 +582,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           // #633 M2: "<report ms>:<count>", sorted by compareReport (time, ties by count).
           const _neighborsReportSort = window.ObserverNeighborReport.sortValue(window.ObserverNeighborReport.neighborsSummary(o));
           const _score = scoreMap.get(o.id);
+          const _roleRank = R ? R.roleRank(o) : 0;
           return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}">
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
             <td data-testid="obs-cell-score" data-value="${_score ? _score.score : ''}">${_scoreCell(_score)}</td>
@@ -605,6 +606,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
             <td data-testid="obs-cell-firmware" data-value="${escapeHtml(String(o.firmware || ''))}" class="mono"${o.firmware ? ` title="${escapeHtml(String(o.firmware))}"` : ''}>${o.firmware ? escapeHtml(truncateBuildSuffix(String(o.firmware))) : '<span class="text-muted">—</span>'}</td>
             <td data-testid="obs-cell-client-version" data-value="${escapeHtml(String(o.client_version || ''))}" class="mono"${o.client_version ? ` title="${escapeHtml(String(o.client_version))}"` : ''}>${o.client_version ? escapeHtml(String(o.client_version)) : '<span class="text-muted">—</span>'}</td>
             <td data-testid="obs-cell-neighbors-report" data-value="${_neighborsReportSort}">${neighborsReportBadge(o)}</td>
+            <td data-testid="obs-cell-role" data-value="${_roleRank}">${R ? R.rankCell(_roleRank) : ''}</td>
             <td class="col-compare-select" onclick="event.stopPropagation()" style="text-align:center">
               <input type="checkbox" data-compare-select value="${escapeHtml(o.id)}"
                      aria-label="Select ${escapeHtml(o.name || o.id)} for comparison"
@@ -619,6 +621,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // whole table is laid out a second time, and the Position column is
     // measured empty.
     fillPositionCells(obsTbl, filtered);
+    fillHintBadges(obsTbl, filtered);
     makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     // #1644 — restore previously-checked compare-select boxes.
     if (obsTbl && _prevSelected.size > 0) {
@@ -708,6 +711,22 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (!tbl || !P) return;
     var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
     for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
+  }
+
+  // #1282 M1b: the muted "Behaves like an exit node" badge in the Name cell,
+  // built as DOM (ExitNodeHint.badge). The helper owns precedence: never on
+  // an observer the device or a rule already gave a role. The ?role=
+  // filter, its count and ?sort=role count it as a measured exit through
+  // the same helper (ObserverRole.roleRank).
+  // Before makeColumnsResizable, like the Position cells. O(rows).
+  function fillHintBadges(tbl, list) {
+    var H = window.ExitNodeHint;
+    if (!tbl || !H) return;
+    var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-name"]');
+    for (var i = 0; i < cells.length && i < list.length; i++) {
+      var b = H.badge(list[i], document);
+      if (b) cells[i].appendChild(b);
+    }
   }
 
   // #1182: set or clear the ?position= filter without a history entry (and
@@ -802,6 +821,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
     appendPositionDetail(content.querySelector('dl'), o);
     appendScoreDetail(content.querySelector('dl'), o);
+    appendRoleDetail(content.querySelector('dl'), o);
     // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
     // cleanup only closes on a first-segment change, so close it here or it
     // stays over the full page.
@@ -825,6 +845,37 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }));
     dl.insertBefore(dd, dl.children[2] || null);
     dl.insertBefore(dt, dd);
+  }
+
+  // #1329 N2: the Exit node role and the exit-node hint right after Status,
+  // as DOM. The list shows both as badges with a title, which a touch user
+  // never sees; here the source and the hint's counts are spelled out.
+  function appendRoleDetail(dl, o) {
+    if (!dl) return;
+    var at = dl.children[2] || null;
+    var R = window.ObserverRole, info = R ? R.info(o) : null;
+    if (info) {
+      var dd = document.createElement('dd');
+      dd.setAttribute('data-testid', 'obs-role-detail');
+      var b = document.createElement('span');
+      b.className = 'badge-exitnode';
+      b.textContent = info.label;
+      dd.appendChild(b);
+      if (info.source) dd.appendChild(document.createTextNode(' ' + info.source));
+      insertRow(dl, 'Role', dd, at);
+    }
+    var hint = window.ExitNodeHint ? window.ExitNodeHint.slideOverDetail(o, document) : null;
+    if (hint) {
+      var hd = document.createElement('dd');
+      hd.appendChild(hint);
+      insertRow(dl, 'Exit-node hint', hd, at);
+    }
+  }
+  function insertRow(dl, label, dd, before) {
+    var dt = document.createElement('dt');
+    dt.textContent = label;
+    dl.insertBefore(dt, before);
+    dl.insertBefore(dd, before);
   }
 
   // #633 M2: the slide-over's Neighbors row, "3h ago · 12 of 34 listed"
