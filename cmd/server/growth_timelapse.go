@@ -62,7 +62,9 @@ const (
 	// timelapseCacheEntries bounds the cache (LRU): a few scopes and both
 	// steps of one day.
 	timelapseCacheEntries = 16
-	timelapseCacheBytes   = 32 << 20
+	// timelapseCacheBytes holds half the entries at the size budget; a
+	// typical GIF is well under it (timelapse.MaxBytes).
+	timelapseCacheBytes = timelapseCacheEntries / 2 * timelapse.MaxBytes
 	// The key holds the UTC day, so a day is the longest an entry can be
 	// right; the TTL lets yesterday's entries go.
 	timelapseCacheTTL = 24 * time.Hour

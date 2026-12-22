@@ -258,8 +258,9 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 			resp.Keys[i] = k
 		}
 		resp.Names[i], resp.Roles[i] = e.Name, e.Role
-		// Rounded only for the payload: the foreign rule above read the
-		// stored position, as every other DAGI lookup does.
+		// Rounded only for the payload: the foreign rule
+		// (nodeTimelineEntries) read the stored position, as every other
+		// DAGI lookup does.
 		resp.Lats[i], resp.Lons[i] = timelineRound(e.Lat), timelineRound(e.Lon)
 		resp.First[i], resp.Last[i] = e.First, e.Last
 		if e.Foreign {

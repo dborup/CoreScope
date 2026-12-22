@@ -3226,7 +3226,9 @@ the default, and unknown keys are ignored.
 
 ### Response
 
-`200 image/gif`, at most 4 MB. `Content-Disposition: inline;
+`200 image/gif`. The size grows with the nodes drawn: about 0.9 MB at 3,000
+nodes over 104 weeks, 3.7 MB at 30,000 (measured on synthetic nodes). The 4 MB
+budget is tested at 3,000 nodes and not enforced at run time. `Content-Disposition: inline;
 filename="network-growth[-<kind>-<code>]-<step>[-foreign].gif"` (built from
 the parsed values). `Cache-Control: public, max-age=600` (the share cards'). `X-CoreScope-Card`
 is `hit`, `miss` or `refused`.

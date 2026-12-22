@@ -132,8 +132,10 @@ const (
 // already on the map.
 const MaxFrames = 104
 
-// MaxBytes bounds one GIF (TestGIFSizeBound); cmd/server sizes its cache
-// with it.
+// MaxBytes is the size budget of one GIF (#1038 M6 plan), enforced by
+// TestGIFSizeBound at 3,000 nodes, not at run time: the size grows with the
+// nodes drawn (about 0.9 MB at 3,000 nodes over MaxFrames weeks, 3.7 MB at
+// 30,000). cmd/server sizes its cache in it.
 const MaxBytes = 4 << 20
 
 // ErrInput is Render's error for an input it cannot draw: an unknown step,
