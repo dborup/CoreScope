@@ -852,8 +852,9 @@ type reachScanSelection struct {
 // new b-tree search only in ascending order, so always reading newest first
 // makes ordinary requests 19-38 % slower on data inserted in time order. The
 // price is paid by capped requests: about 2x the time when matches are spread
-// evenly, up to 4x when they are mostly in the old end of the window, because
-// the retry must walk past the quiet recent part first. V2's mixed legacy timestamp
+// evenly, 4x in the worst layout measured, and more the closer they are packed
+// in the old end of the window, because the retry must walk past the quiet
+// recent part first (never more than one walk of the window). V2's mixed legacy timestamp
 // formats keep the existing unordered selection rather than sorting the
 // whole window by a normalized expression. (#1418)
 //
