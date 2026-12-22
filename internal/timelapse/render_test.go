@@ -136,6 +136,58 @@ func TestIncrementalFramesMatchAFullRedraw(t *testing.T) {
 	}
 }
 
+// PR #1442 review F2c: a node is new in the step that holds its first
+// heard, on the step's first day as on its last, and active (no longer new)
+// in the next step; a node first heard the day before a step is active in
+// it. Checked on both paths that set a state: a frame drawn from nothing
+// (scratch) and a frame drawn over the one before (step).
+func TestNewOnTheStepsFirstAndLastDay(t *testing.T) {
+	today := day(t, "2026-12-17")
+	mon := day(t, "2026-12-07") // the middle frame: Monday 7 to Sunday 13 December
+	in := Input{Scope: "Denmark", Step: Week, Today: today, Land: fxDenmark(t), Nodes: []Node{
+		{Pos: denmarkPos(0), Role: "repeater", First: mon - 1, Last: today},  // the Sunday before
+		{Pos: denmarkPos(1), Role: "repeater", First: mon, Last: today},      // the step's first day
+		{Pos: denmarkPos(2), Role: "companion", First: mon + 6, Last: today}, // its last day
+	}}
+	names := map[uint8]string{absent: "absent", active: "active", fresh: "new"}
+	check := func(how string, r *renderer, k int, want ...uint8) {
+		t.Helper()
+		if f := r.frames[k]; k == 1 && f.Lo != mon {
+			t.Fatalf("frame 1 starts on day %d, want %d", f.Lo, mon)
+		}
+		for i, w := range want {
+			if r.state[i] != w {
+				t.Errorf("%s frame %d, node %d: %s, want %s", how, k, i, names[r.state[i]], names[w])
+			}
+		}
+	}
+	// Frame by frame, as Render draws them.
+	r, err := newRenderer(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.frames) != 3 {
+		t.Fatalf("%d frames, want 3", len(r.frames))
+	}
+	r.scratch(0)
+	check("scratch", r, 0, fresh, absent, absent)
+	r.step(1)
+	check("step", r, 1, active, fresh, fresh)
+	r.clearDelta()
+	r.step(2)
+	check("step", r, 2, active, active, active)
+	// The middle frame from nothing.
+	ref, err := newRenderer(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.scratch(1)
+	check("scratch", ref, 1, active, fresh, fresh)
+	if f := ref.frames[1]; f.Active != 3 || f.New != 2 {
+		t.Errorf("frame 1 counts %d active, %d new; want 3 and 2", f.Active, f.New)
+	}
+}
+
 // The walk is O(n + frames): over a whole render each node is visited at
 // most three times (first heard in two steps, last heard in one).
 func TestFrameWalkVisitsEachNodeAFewTimes(t *testing.T) {

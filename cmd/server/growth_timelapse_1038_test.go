@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshcore-analyzer/dhm"
 	"github.com/meshcore-analyzer/timelapse"
 )
 
@@ -529,5 +530,97 @@ func TestGrowthTimelapse_OwnRenderSlot_1038(t *testing.T) {
 	// A share card nobody asked for yet: drawn in the cards' own slots.
 	if rec := w.req("/api/analytics/growth/2026-11/card.png"); rec.Code != http.StatusOK {
 		t.Errorf("an uncached share card while the GIF slot is taken: %d, want 200", rec.Code)
+	}
+}
+
+// PR #1442 review F2a: concurrent foreign=0 and foreign=1 misses are two
+// renders, each caller answered with its own GIF. A flight key without
+// Foreign would make the second join the first and hand it the other GIF.
+func TestGrowthTimelapse_ForeignIsItsOwnFlight_1038(t *testing.T) {
+	w := newTimelapseWorld(t, cfg1038M6(), true)
+	seedTimelapse1038(w)
+	// Room for both renders at once: the test is about the flight, not
+	// the slot.
+	w.srv.growthCards.timelapse.admit = dhm.NewAdmission(2)
+	started, release := w.holdRenders(func(in timelapse.Input) []byte { return []byte(fmt.Sprintf("nodes=%d", len(in.Nodes))) })
+	queries := []string{"?foreign=0", "?foreign=1"}
+	recs := make([]*httptest.ResponseRecorder, len(queries))
+	var wg sync.WaitGroup
+	for i, q := range queries {
+		wg.Add(1)
+		go func(i int, q string) {
+			defer wg.Done()
+			recs[i] = w.getFrom(q, fmt.Sprintf("192.0.2.%d:1", 20+i))
+		}(i, q)
+	}
+	n := 0
+	for timeout := time.After(3 * time.Second); n < len(queries); n++ {
+		select {
+		case <-started:
+			continue
+		case <-timeout:
+		}
+		break
+	}
+	close(release)
+	wg.Wait()
+	if n != 2 {
+		t.Errorf("%d renders for foreign=0 and foreign=1 at once, want 2 (one flight each)", n)
+	}
+	// seedTimelapse1038: four drawable nodes, the Flensburg one foreign.
+	for i, want := range []string{"nodes=4", "nodes=5"} {
+		if got := recs[i].Body.String(); recs[i].Code != http.StatusOK || got != want {
+			t.Errorf("%s: %d %q, want 200 %q (its own render)", queries[i], recs[i].Code, got, want)
+		}
+	}
+}
+
+// PR #1442 review F2b: a GIF refused as busy (its slot taken) or past its
+// render timeout gives the client's charge back. At one miss a minute, the
+// client's next miss renders rather than a 429.
+func TestGrowthTimelapse_BusyAndTimeoutAreRefunded_1038(t *testing.T) {
+	one := 1
+	cfg := cfg1038M6()
+	cfg.DHM.Profile.RateLimitPerMin = &one
+	w := newTimelapseWorld(t, cfg, true)
+	seedTimelapse1038(w)
+	const busyClient, slowClient = "192.0.2.31:1", "192.0.2.32:1"
+
+	// Busy: another client's render holds the GIF's slot.
+	started, release := w.holdRenders(func(timelapse.Input) []byte { return []byte("GIF89a") })
+	held := make(chan int, 1)
+	go func() { held <- w.getFrom("", "192.0.2.30:1").Code }()
+	<-started
+	if rec := w.getFrom("?step=month", busyClient); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("with the GIF's slot taken: %d, want 503 with Retry-After", rec.Code)
+	}
+	close(release)
+	if code := <-held; code != http.StatusOK {
+		t.Fatalf("the held render: %d", code)
+	}
+	w.srv.growthCards.timelapse.render = timelapse.Render
+	if rec := w.getFrom("?step=month", busyClient); rec.Code != http.StatusOK {
+		t.Errorf("the busy client's next miss: %d, want 200 (the 503 was refunded)", rec.Code)
+	}
+
+	// Timeout: the client's own render runs past timelapseRenderTimeout.
+	old := timelapseRenderTimeout
+	timelapseRenderTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { timelapseRenderTimeout = old })
+	w.srv.growthCards.timelapse.render = func(ctx context.Context, _ timelapse.Input, _ timelapse.Options) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if rec := w.getFrom("?scope=region:1081", slowClient); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("past the render timeout: %d, want 503", rec.Code)
+	}
+	timelapseRenderTimeout = old
+	w.srv.growthCards.timelapse.render = timelapse.Render
+	if rec := w.getFrom("?scope=region:1084", slowClient); rec.Code != http.StatusOK {
+		t.Errorf("the timed-out client's next miss: %d, want 200 (the 503 was refunded)", rec.Code)
+	}
+	// The budget itself holds: a third miss from that client is a 429.
+	if rec := w.getFrom("?scope=area:0101", slowClient); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("a further miss within the minute: %d, want 429", rec.Code)
 	}
 }
