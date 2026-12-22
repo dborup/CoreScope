@@ -2,6 +2,8 @@ package timelapse
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -60,7 +62,7 @@ func TestGIFFramesAndTiming(t *testing.T) {
 	}{{Week, 7}, {Month, 2}} {
 		in := fxSchedule(t, c.step)
 		in.Land = fxDenmark(t)
-		b, err := Render(in, Options{Site: "meshview.dk"})
+		b, err := Render(context.Background(), in, Options{Site: "meshview.dk"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +107,7 @@ func TestIncrementalFramesMatchAFullRedraw(t *testing.T) {
 	for _, s := range []Step{Week, Month} {
 		in := fxLive(t, 900, s)
 		opt := Options{Site: "meshview.dk"}
-		b, tr, err := render(in, opt)
+		b, tr, err := render(context.Background(), in, opt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +140,7 @@ func TestIncrementalFramesMatchAFullRedraw(t *testing.T) {
 // most three times (first heard in two steps, last heard in one).
 func TestFrameWalkVisitsEachNodeAFewTimes(t *testing.T) {
 	in := fxLive(t, 3000, Week)
-	_, tr, err := render(in, Options{})
+	_, tr, err := render(context.Background(), in, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +196,7 @@ func TestNewDotsAreLargerAndOnTop(t *testing.T) {
 // says; the fixed text names the scope, the site and "first heard".
 func TestHeaderAndFooterText(t *testing.T) {
 	in := fxLive(t, 300, Week)
-	_, tr, err := render(in, Options{Site: "meshview.dk"})
+	_, tr, err := render(context.Background(), in, Options{Site: "meshview.dk"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,11 +298,11 @@ func TestNodesOffTheMapAreCountedNotDrawn(t *testing.T) {
 
 func TestDeterministic(t *testing.T) {
 	in := fxLive(t, 500, Week)
-	a, err := Render(in, Options{Site: "meshview.dk"})
+	a, err := Render(context.Background(), in, Options{Site: "meshview.dk"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := Render(in, Options{Site: "meshview.dk"})
+	b, _ := Render(context.Background(), in, Options{Site: "meshview.dk"})
 	if !bytes.Equal(a, b) {
 		t.Error("two renders of one input differ")
 	}
@@ -321,7 +323,7 @@ func TestGIFSizeBound(t *testing.T) {
 	long := fxBudget(t)
 	long.Nodes = fxNodes(3000, long.Today-7*(MaxFrames+20), long.Today)
 	for name, in := range map[string]Input{"33 weeks": fxBudget(t), "MaxFrames weeks": long} {
-		b, err := Render(in, Options{Site: "meshview.dk"})
+		b, err := Render(context.Background(), in, Options{Site: "meshview.dk"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +350,7 @@ func TestRenderWithinBudget(t *testing.T) {
 	var times []time.Duration
 	for i := 0; i < 3; i++ {
 		start := time.Now()
-		if _, err := Render(in, Options{Site: "meshview.dk"}); err != nil {
+		if _, err := Render(context.Background(), in, Options{Site: "meshview.dk"}); err != nil {
 			t.Fatal(err)
 		}
 		times = append(times, time.Since(start))
@@ -375,7 +377,7 @@ func BenchmarkRender(b *testing.B) {
 			b.ReportAllocs()
 			var size int
 			for i := 0; i < b.N; i++ {
-				out, err := Render(c.in, Options{Site: "meshview.dk"})
+				out, err := Render(context.Background(), c.in, Options{Site: "meshview.dk"})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -418,5 +420,51 @@ func TestStampIsDisc(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// errAfter is a context whose Err is nil for its first n calls and
+// context.Canceled after: a caller that gave up while frames were drawn.
+type errAfter struct {
+	context.Context
+	n     int
+	calls int
+}
+
+func (c *errAfter) Err() error {
+	if c.calls++; c.calls > c.n {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A render whose context ends stops between frames with the context's
+// error and no GIF: the server's timeout and a caller that left both end
+// the work (and give back its render slot) instead of drawing every frame.
+func TestRenderStopsWhenItsContextEnds(t *testing.T) {
+	in := fxLive(t, 200, Week)
+	fr, _ := Schedule(in)
+	if len(fr) < 10 {
+		t.Fatalf("fixture has %d frames", len(fr))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if b, err := Render(ctx, in, Options{}); !errors.Is(err, context.Canceled) || b != nil {
+		t.Errorf("a cancelled context: %d bytes, %v; want no GIF and context.Canceled", len(b), err)
+	}
+	c := &errAfter{Context: context.Background(), n: 3}
+	if b, err := Render(c, in, Options{}); !errors.Is(err, context.Canceled) || b != nil {
+		t.Errorf("cancelled after 3 checks: %d bytes, %v; want no GIF and context.Canceled", len(b), err)
+	}
+	if c.calls != 4 {
+		t.Errorf("Err was read %d times; want it read before each frame, the render stopping at the 4th", c.calls)
+	}
+	// A live context is read once per frame, no more.
+	c = &errAfter{Context: context.Background(), n: 1 << 30}
+	if _, err := Render(c, in, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if c.calls != len(fr) {
+		t.Errorf("Err read %d times for %d frames", c.calls, len(fr))
 	}
 }

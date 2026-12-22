@@ -35,13 +35,16 @@ package main
 //     hidden-advert change is a new key. A miss is charged to the share
 //     cards' per-IP limiter and drawn in their render slots (dhm.Admission)
 //     through a singleflight that runs on when its caller leaves, so the
-//     work is cached; slots full is a 503 with the charge refunded.
+//     work is cached. timelapseRenderTimeout ends the read and the render
+//     (the renderer checks before each frame) and frees the slot; slots
+//     full or a render out of time is a 503 with the charge refunded.
 //
 // Customizer later (AGENTS.md rule 8): none for now. The frame delay and
 // the step stay fixed (#1038 M6 plan); the colours are the theme's.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -66,10 +69,11 @@ const (
 	// timelapseCacheControl is the share cards': a browser or proxy keeps a
 	// GIF no longer than a card, so a node hidden since leaves both together.
 	timelapseCacheControl = growthCardCacheControl
-	// timelapseRenderTimeout bounds a render that runs on after its caller
-	// left (about a second at 3,000 nodes on a slow VM).
-	timelapseRenderTimeout = 60 * time.Second
 )
+
+// timelapseRenderTimeout bounds a render that runs on after its caller
+// left (about a second at 3,000 nodes on a slow VM); a var for tests.
+var timelapseRenderTimeout = 60 * time.Second
 
 // growthTimelapse is the timelapse's state, part of the growth cards'
 // (initGrowthCards): the same switch, site, limiter and render slots.
@@ -77,7 +81,7 @@ type growthTimelapse struct {
 	pal    timelapse.Palette
 	cache  *dhm.Cache[timelapseKey]
 	flight dhm.Flight[[]byte]
-	render func(timelapse.Input, timelapse.Options) ([]byte, error)
+	render func(context.Context, timelapse.Input, timelapse.Options) ([]byte, error)
 }
 
 // timelapseKey is one GIF's identity: what it shows and on which UTC day,
@@ -195,8 +199,8 @@ func timelapseLayer(kind string) DagiLayer {
 
 // timelapseInput reads the time machine's nodes and keeps the request's:
 // in its scope, foreign only when asked for.
-func (s *Server) timelapseInput(idx *dagiIndex, req timelapseRequest, now time.Time) (timelapse.Input, error) {
-	current, inactive, err := s.readNodeTimelineTables()
+func (s *Server) timelapseInput(ctx context.Context, idx *dagiIndex, req timelapseRequest, now time.Time) (timelapse.Input, error) {
+	current, inactive, err := s.readNodeTimelineTables(ctx)
 	if err != nil {
 		return timelapse.Input{}, err
 	}
@@ -258,29 +262,40 @@ func (s *Server) handleGrowthTimelapse(w http.ResponseWriter, r *http.Request) {
 		writeRateLimited(w, retry)
 		return
 	}
-	b, _, err := t.flight.DoAdmittedHeld(r.Context(), key.String(), timelapseRenderTimeout, c.admit, func(context.Context) ([]byte, error) {
-		in, err := s.timelapseInput(idx, req, now)
+	// The work runs on the flight's context, which only its timeout ends (a
+	// held call outlives its callers): the read and the render stop there
+	// and give the render slot back. The worker logs its own failure, so a
+	// render that fails after every caller left is logged too.
+	b, _, err := t.flight.DoAdmittedHeld(r.Context(), key.String(), timelapseRenderTimeout, c.admit, func(ctx context.Context) ([]byte, error) {
+		out, err := s.renderTimelapse(ctx, t, idx, req, now, c.site)
 		if err != nil {
+			log.Printf("[share] growth timelapse: %v", err)
 			return nil, err
 		}
-		out, err := t.render(in, timelapse.Options{Palette: &t.pal, Site: c.site})
-		if err == nil {
-			t.cache.Put(key, out, c.now())
-		}
-		return out, err
+		t.cache.Put(key, out, c.now())
+		return out, nil
 	})
 	switch {
 	case err == nil:
 		writeTimelapse(w, b, "miss", req)
 	case r.Context().Err() != nil:
-	case isTerrainBusy(err):
+	case isTerrainBusy(err), errors.Is(err, context.DeadlineExceeded):
+		// Slots full, or a render that ran out of time: busy, not broken.
 		c.limiter.refund(r)
 		setRetryAfter(w, terrainBusyRetry)
 		refuseCard(w, http.StatusServiceUnavailable, "card renders busy")
 	default:
-		log.Printf("[share] growth timelapse: %v", err)
 		refuseCard(w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+// renderTimelapse reads the nodes and draws the GIF of req, both on ctx.
+func (s *Server) renderTimelapse(ctx context.Context, t *growthTimelapse, idx *dagiIndex, req timelapseRequest, now time.Time, site string) ([]byte, error) {
+	in, err := s.timelapseInput(ctx, idx, req, now)
+	if err != nil {
+		return nil, err
+	}
+	return t.render(ctx, in, timelapse.Options{Palette: &t.pal, Site: site})
 }
 
 // writeTimelapse writes a GIF; X-CoreScope-Card says hit or miss, as the

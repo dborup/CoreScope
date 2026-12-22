@@ -2,6 +2,7 @@ package timelapse
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -120,7 +121,7 @@ func TestGolden(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			pal := paletteFor(t, c)
-			b, tr, err := render(c.in, Options{Palette: &pal, Site: "meshview.dk"})
+			b, tr, err := render(context.Background(), c.in, Options{Palette: &pal, Site: "meshview.dk"})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,6 +1,7 @@
 package timelapse
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -156,7 +157,7 @@ func TestScheduleRefusesBadInput(t *testing.T) {
 		if _, err := Schedule(in); !errors.Is(err, ErrInput) {
 			t.Errorf("%s: err %v, want ErrInput", name, err)
 		}
-		if _, err := Render(in, Options{}); !errors.Is(err, ErrInput) {
+		if _, err := Render(context.Background(), in, Options{}); !errors.Is(err, ErrInput) {
 			t.Errorf("%s: Render err %v, want ErrInput", name, err)
 		}
 	}

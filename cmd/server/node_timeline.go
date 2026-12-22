@@ -72,6 +72,7 @@ package main
 // and dagi.DanishCoastKm is the shared rule's.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -218,7 +219,7 @@ type nodeTimelineRow struct {
 
 // buildNodeTimeline reads both tables and builds the response.
 func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error) {
-	current, inactive, err := s.readNodeTimelineTables()
+	current, inactive, err := s.readNodeTimelineTables(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -269,20 +270,21 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 }
 
 // readNodeTimelineTables reads nodes and inactive_nodes (when the table
-// exists), each keyed by lower-case key.
-func (s *Server) readNodeTimelineTables() (current, inactive map[string]nodeTimelineRow, err error) {
+// exists), each keyed by lower-case key; ctx ends the reads (the timelapse
+// GIF's render timeout).
+func (s *Server) readNodeTimelineTables(ctx context.Context) (current, inactive map[string]nodeTimelineRow, err error) {
 	if s.db == nil || s.db.conn == nil {
 		return nil, nil, fmt.Errorf("node timeline: no database")
 	}
-	if current, err = readNodeTimelineRows(s.db.conn, "nodes"); err != nil {
+	if current, err = readNodeTimelineRows(ctx, s.db.conn, "nodes"); err != nil {
 		return nil, nil, err
 	}
 	var n int
-	if err := s.db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
+	if err := s.db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
 		return nil, nil, fmt.Errorf("node timeline: %w", err)
 	}
 	if n > 0 {
-		if inactive, err = readNodeTimelineRows(s.db.conn, "inactive_nodes"); err != nil {
+		if inactive, err = readNodeTimelineRows(ctx, s.db.conn, "inactive_nodes"); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -440,8 +442,8 @@ func timelineRound(v float64) float64 { return math.Round(v*1e4) / 1e4 }
 
 // readNodeTimelineRows reads the columns the timeline needs from table
 // (nodes or inactive_nodes), keyed by lower-case key.
-func readNodeTimelineRows(conn *sql.DB, table string) (map[string]nodeTimelineRow, error) {
-	rows, err := conn.Query(`SELECT public_key, name, role, lat, lon, first_seen, last_seen, foreign_advert FROM ` + table)
+func readNodeTimelineRows(ctx context.Context, conn *sql.DB, table string) (map[string]nodeTimelineRow, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT public_key, name, role, lat, lon, first_seen, last_seen, foreign_advert FROM `+table)
 	if err != nil {
 		return nil, fmt.Errorf("node timeline %s: %w", table, err)
 	}

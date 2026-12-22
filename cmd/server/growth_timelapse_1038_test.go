@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image/gif"
 	"net/http"
 	"net/http/httptest"
@@ -39,12 +40,12 @@ func newTimelapseWorld(t *testing.T, cfg *Config, on bool) *timelapseWorld {
 	w := &timelapseWorld{growthCardWorld: newGrowthCardWorld(t, cfg, on)}
 	w.router.HandleFunc(timelapsePath1038, w.srv.handleGrowthTimelapse).Methods("GET")
 	if c := w.srv.growthCards; c != nil {
-		c.timelapse.render = func(in timelapse.Input, opt timelapse.Options) ([]byte, error) {
+		c.timelapse.render = func(ctx context.Context, in timelapse.Input, opt timelapse.Options) ([]byte, error) {
 			w.renders.Add(1)
 			w.mu.Lock()
 			w.inputs = append(w.inputs, in)
 			w.mu.Unlock()
-			return timelapse.Render(in, opt)
+			return timelapse.Render(ctx, in, opt)
 		}
 	}
 	return w
@@ -411,5 +412,42 @@ func TestGrowthTimelapse_HiddenPrefixAndEpochAreMisses_1038(t *testing.T) {
 	}
 	if got := roles(w.lastInput()); got != "repeater@09-03 repeater@10-05" {
 		t.Errorf("after the rename to a hidden name: %s", got)
+	}
+}
+
+// The render runs on the flight's context: when the render timeout ends it
+// (the caller still waiting, or gone), the render stops, the request is a
+// 503 with Retry-After rather than a hang, and the render slot is free for
+// the next GIF.
+func TestGrowthTimelapse_RenderStopsAtItsTimeout_1038(t *testing.T) {
+	old := timelapseRenderTimeout
+	timelapseRenderTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { timelapseRenderTimeout = old })
+	w := newTimelapseWorld(t, cfg1038M6(), true)
+	seedTimelapse1038(w)
+	stuck := true
+	w.srv.growthCards.timelapse.render = func(ctx context.Context, in timelapse.Input, opt timelapse.Options) ([]byte, error) {
+		if stuck {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+				return nil, nil
+			}
+		}
+		return timelapse.Render(ctx, in, opt)
+	}
+	start := time.Now()
+	rec := w.get("")
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("the request took %v: the render did not stop at its %v timeout", d, timelapseRenderTimeout)
+	}
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("a render past its timeout: %d, Retry-After %q; want 503 with Retry-After", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	stuck = false
+	timelapseRenderTimeout = old // a real render, under -race too
+	if rec := w.get("?step=month"); rec.Code != http.StatusOK {
+		t.Errorf("the next GIF: %d, want 200 (its render slot was given back)", rec.Code)
 	}
 }

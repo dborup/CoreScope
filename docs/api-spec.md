@@ -3234,7 +3234,7 @@ is `hit`, `miss` or `refused`.
 The server renders a GIF once per scope, step, foreign, UTC day and visibility
 (16 GIFs, LRU). A GIF not in the cache is charged to the share cards' per-client
 budget (`429` past it) and drawn in their render slots (`503` with
-`Retry-After` while they are full).
+`Retry-After` while they are full, or when a render runs past 60 s).
 
 ---
 

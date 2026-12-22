@@ -24,6 +24,7 @@
 package timelapse
 
 import (
+	"context"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -135,19 +136,25 @@ type renderer struct {
 }
 
 // Render draws the timelapse of in as an animated GIF. It returns ErrInput
-// for an input it cannot draw.
-func Render(in Input, opt Options) ([]byte, error) {
-	b, _, err := render(in, opt)
+// for an input it cannot draw, and ctx's error, with no GIF, once ctx ends
+// (it is read before each frame).
+func Render(ctx context.Context, in Input, opt Options) ([]byte, error) {
+	b, _, err := render(ctx, in, opt)
 	return b, err
 }
 
-func render(in Input, opt Options) ([]byte, *trace, error) {
+func render(ctx context.Context, in Input, opt Options) ([]byte, *trace, error) {
 	r, err := newRenderer(in, opt)
 	if err != nil {
 		return nil, nil, err
 	}
 	g := newGIFWriter(Size, Size, r.idx.Palette)
 	for k := range r.frames {
+		// Before each frame: a caller that gave up, or the caller's
+		// timeout, ends the work here rather than after the last frame.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		delay := FrameDelay
 		if k == len(r.frames)-1 {
 			delay = HoldDelay
