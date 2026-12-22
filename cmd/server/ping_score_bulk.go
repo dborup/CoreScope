@@ -349,7 +349,7 @@ func (db *DB) getPacketPathsBulk(hashes []string, maxEdgeKm float64, estimatesEn
 	var buildQuery func(placeholders string) string
 	if db.isV3() {
 		buildQuery = func(placeholders string) string {
-			return `SELECT t.hash, obs.rowid, obs.id, obs.name, obs.iata, o.path_json, o.resolved_path, o.snr, o.timestamp, t.id, o.id
+			return `SELECT t.hash, obs.rowid, obs.id, obs.name, obs.iata, o.path_json, o.resolved_path, o.snr, o.rssi, o.direction, o.timestamp, t.id, o.id
 				FROM observations o
 				JOIN transmissions t ON t.id = o.transmission_id
 				LEFT JOIN observers obs ON obs.rowid = o.observer_idx
@@ -357,7 +357,7 @@ func (db *DB) getPacketPathsBulk(hashes []string, maxEdgeKm float64, estimatesEn
 		}
 	} else {
 		buildQuery = func(placeholders string) string {
-			return `SELECT t.hash, o.observer_id, o.observer_id, o.observer_name, NULL, o.path_json, o.resolved_path, o.snr, o.timestamp, t.id, o.id
+			return `SELECT t.hash, o.observer_id, o.observer_id, o.observer_name, NULL, o.path_json, o.resolved_path, o.snr, o.rssi, o.direction, o.timestamp, t.id, o.id
 				FROM observations o
 				JOIN transmissions t ON t.id = o.transmission_id
 				WHERE t.hash IN (` + placeholders + `)`
@@ -389,12 +389,12 @@ func (db *DB) getPacketPathsBulk(hashes []string, maxEdgeKm float64, estimatesEn
 			defer rows.Close()
 			for rows.Next() {
 				var rowHash string
-				var obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON sql.NullString
-				var snr sql.NullFloat64
+				var obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, direction sql.NullString
+				var snr, rssi sql.NullFloat64
 				var ts sql.NullInt64
 				var rowTxID sql.NullInt64
 				var obsID int64
-				if err := rows.Scan(&rowHash, &obsKey, &obsPubkey, &obsName, &obsIATA, &pathJSON, &resolvedPathJSON, &snr, &ts, &rowTxID, &obsID); err != nil {
+				if err := rows.Scan(&rowHash, &obsKey, &obsPubkey, &obsName, &obsIATA, &pathJSON, &resolvedPathJSON, &snr, &rssi, &direction, &ts, &rowTxID, &obsID); err != nil {
 					return fmt.Errorf("packet path bulk scan: %w", err)
 				}
 				rowHash = strings.ToLower(rowHash)
@@ -406,7 +406,7 @@ func (db *DB) getPacketPathsBulk(hashes []string, maxEdgeKm float64, estimatesEn
 				if rowTxID.Valid {
 					red.txID = rowTxID.Int64
 				}
-				branch, key, ok := parsePacketPathObsRow(obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, snr, ts, obsID)
+				branch, key, ok := parsePacketPathObsRow(obsKey, obsPubkey, obsName, obsIATA, pathJSON, resolvedPathJSON, measuredSNR(snr, rssi, direction.String), ts, obsID)
 				if !ok {
 					continue
 				}

@@ -1263,8 +1263,8 @@ func (s *PacketStore) Load() error {
 				ObserverIATA:   om.observerIATA,
 				Direction:      om.direction,
 				sharedStrs:     om.shared,
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi, direction.String),
+				RSSI:           obsRSSI(rssi, direction.String),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -1585,8 +1585,8 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				ObserverIATA:   om.observerIATA,
 				Direction:      om.direction,
 				sharedStrs:     om.shared,
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi, direction.String),
+				RSSI:           obsRSSI(rssi, direction.String),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
@@ -3654,8 +3654,8 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			resolvedPath: decodePersistedRelayPath(nullStrVal(resolvedPath)), // outside s.mu
 			scopeName:    nullStrVal(scopeName),
 			routeMask:    routeMask,
-			snr:          nullFloatPtr(snrVal),
-			rssi:         nullFloatPtr(rssiVal),
+			snr:          obsSNR(snrVal, rssiVal, direction.String),
+			rssi:         obsRSSI(rssiVal, direction.String),
 			score:        nullIntPtr(scoreVal),
 		}
 		if obsIDVal.Valid {
@@ -4126,8 +4126,8 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 			// under the store lock.
 			strs: s.obsStrPool.internObs(nullStrVal(observerID), nullStrVal(observerName),
 				nullStrVal(observerIATA), nullStrVal(direction)),
-			snr:          nullFloatPtr(snr),
-			rssi:         nullFloatPtr(rssi),
+			snr:          obsSNR(snr, rssi, direction.String),
+			rssi:         obsRSSI(rssi, direction.String),
 			score:        nullIntPtr(score),
 			pathJSON:     nullStrVal(pathJSON),
 			rawHex:       nullStrVal(obsRawHex),

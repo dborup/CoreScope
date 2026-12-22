@@ -53,6 +53,8 @@ The sections, from top to bottom:
 
 Tick or untick a role to show or hide it. Each row counts the nodes of that role, split into active and stale. Point at a count to see what it means.
 
+On sites with the [antenna-site layer](antenna-sites.md), an **Antenna sites** row with the mast symbol follows the roles while that layer is on. It has no tick box: the layer is switched in the layer list.
+
 ### Byte Size
 
 **1-byte**, **2-byte** or **3-byte** shows only the repeaters with that hash size, and **All** shows every repeater. Other roles are not affected. A repeater whose hash size is not known yet counts as 1-byte.
