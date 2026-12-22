@@ -860,6 +860,32 @@ console.log('\n=== packets.js: expanded group and the region filter (#1461) ==='
     assert.strictEqual(passes('observer == "A-sjc"', g), true);
   });
 
+  // A live (WS) packet has no observer_iata, and its timestamp is the packet's
+  // first_seen, so in an expanded group it can become the shown observation.
+  test('a live packet from an SJC observer keeps the expanded row under the region filter', () => {
+    api._setObservers([{ id: 'obs-sjc', name: 'A-sjc', iata: 'SJC' }, { id: 'obs-none', name: 'C' }]);
+    const frame = { type: 'packet', data: { packet: { hash: 'h1461', payload_type: 4, observer_id: 'obs-sjc',
+      observer_name: 'A-sjc', snr: 9, rssi: -70, path_json: '["bb"]', timestamp: '2024-01-01T00:59:59Z' } } };
+    const live = api.livePackets([{ type: 'moment', data: {} }, frame]);
+    assert.strictEqual(live.length, 1);
+    assert.strictEqual(passes('iata == "SJC"', live[0]), true);
+    assert.strictEqual('observer_iata' in frame.data.packet, false, 'the shared WS message is not changed');
+    const g = expandedGroup();
+    g._children.unshift(live[0]);
+    api.sortGroupChildren(g);
+    assert.strictEqual(g.path_json, '["bb"]');
+    assert.strictEqual(passes('iata == "SJC"', g), true);
+  });
+
+  test('a live packet keeps its own region, and an unknown observer gets none', () => {
+    api._setObservers([{ id: 'obs-sjc', name: 'A-sjc', iata: 'SJC' }, { id: 'obs-none', name: 'C' }]);
+    const of = (p) => api.livePackets([{ type: 'packet', data: { packet: p } }])[0].observer_iata;
+    assert.strictEqual(of({ observer_id: 'obs-sjc', observer_iata: 'SFO' }), 'SFO');
+    assert.strictEqual(of({ observer_id: 'obs-none' }), undefined);
+    assert.strictEqual(of({ observer_id: 'obs-gone' }), undefined);
+    assert.strictEqual(of({}), undefined);
+  });
+
   test('score, SNR, RSSI and hops filters use the shown observation', () => {
     const g = expandedGroup();
     assert.strictEqual(passes('score >= 800', g), true);

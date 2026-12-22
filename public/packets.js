@@ -670,6 +670,18 @@
     }
     return iata ? `<span class="badge-iata">${escapeHtml(iata)}</span>` : '';
   }
+  // The packets in a batch of WS messages. A live packet names its observer but
+  // not the observer's region, which the API rows carry: add it here, so the
+  // region filter tests live rows and an expanded group's header too (#1461).
+  function livePackets(msgs) {
+    return msgs
+      .filter(m => m.type === 'packet' && m.data?.packet)
+      .map(m => {
+        const p = m.data.packet;
+        const o = !p.observer_iata && p.observer_id ? observerMap.get(p.observer_id) : null;
+        return o && o.iata ? {...p, observer_iata: o.iata} : p;
+      });
+  }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
   function obsNameOnly(id) {
@@ -1699,9 +1711,7 @@
         if (btn) btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ' + pauseBuffer.length;
         return;
       }
-      const newPkts = msgs
-        .filter(m => m.type === 'packet' && m.data?.packet)
-        .map(m => m.data.packet);
+      const newPkts = livePackets(msgs);
       if (!newPkts.length) return;
 
       // Check if new packets pass current filters
@@ -5061,6 +5071,7 @@
       hashSizeDetailHtml,
       scopeDetailHtml,
       sortGroupChildren,
+      livePackets,
       getPathHopCount,
       renderDecodedPacket,
       kv,
