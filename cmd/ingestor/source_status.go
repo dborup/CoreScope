@@ -50,13 +50,25 @@ type sourceStatusState struct {
 	// 5-minute sliding window: per-second buckets keyed by unix second.
 	// Stored as parallel arrays so we can both zero-out a stale slot AND
 	// know whether a slot's contents are still inside the window.
-	ringMu     sync.Mutex
-	ringSec    [300]int64 // unix second this slot represents (0 = unused)
-	ringCount  [300]int64 // packets received in that second
+	ringMu    sync.Mutex
+	ringSec   [300]int64 // unix second this slot represents (0 = unused)
+	ringCount [300]int64 // packets received in that second
 
 	// lastError is rare-write/rare-read so a plain mutex is fine.
 	errMu     sync.RWMutex
 	lastError string
+}
+
+// setLastError owns rare error updates and masks source credentials before
+// they enter the public status snapshot. A nil error clears a stale failure.
+func (s *sourceStatusState) setLastError(err error, secrets ...string) {
+	message := ""
+	if err != nil {
+		message = errForLog(err, secrets...)
+	}
+	s.errMu.Lock()
+	s.lastError = message
+	s.errMu.Unlock()
 }
 
 // MarkConnect records a successful (re)connection to the broker.
@@ -67,9 +79,7 @@ func (s *sourceStatusState) MarkConnect(now time.Time) {
 	s.connected.Store(true)
 	s.lastConnectUnix.Store(now.Unix())
 	s.connectCount.Add(1)
-	s.errMu.Lock()
-	s.lastError = ""
-	s.errMu.Unlock()
+	s.setLastError(nil)
 }
 
 // MarkDisconnect records the broker dropping the connection. The error is
@@ -79,9 +89,7 @@ func (s *sourceStatusState) MarkDisconnect(now time.Time, err error, secrets ...
 	s.lastDisconnectUnix.Store(now.Unix())
 	s.disconnectCount.Add(1)
 	if err != nil {
-		s.errMu.Lock()
-		s.lastError = errForLog(err, secrets...)
-		s.errMu.Unlock()
+		s.setLastError(err, secrets...)
 	}
 }
 

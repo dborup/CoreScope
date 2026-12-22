@@ -1037,6 +1037,8 @@
     // #1243 N1: whether config.json has a usable observerScore section;
     // the block above is the defaults whenever it is false.
     window.OBSERVER_SCORE_SET = cfg.observerScoreSet === true;
+    // #1282: the exit-node hint's resolved thresholds (public/exit-node-hint.js).
+    window.EXIT_NODE_HINT_CONFIG = cfg.exitNodeHint || null;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {

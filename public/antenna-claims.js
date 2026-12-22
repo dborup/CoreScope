@@ -21,6 +21,14 @@
  *   POST /api/admin/antenna-claims/{id}/approve|reject|revoke → 202 {requestId}
  *        or 409 (wrong status, or a newer approved claim for the node)    (X-API-Key)
  *
+ * #1306 M4: a viewer who does not own the node claims it through the
+ * "Claim this node" stepper (renderStepper): the antenna height, Get code,
+ * then the code in the name. Signed in, the code is the account link code
+ * (AccountStation.issueLink, POST /api/account/links, accounts_links.go)
+ * and the height is saved through the new link once it reads linked;
+ * otherwise it is the anonymous claim above, with the height only where the
+ * site has accounts and the station details too where it has none.
+ *
  * The owner proves control of the node by putting the code into the node's
  * advert name and sending an advert; the ingestor matches it. The code is
  * not a secret (the advert signature does the security work), so it is kept
@@ -244,7 +252,7 @@
       var ca = checkContact(d.contactAdmin);
       if (ca.error) return { error: 'Administrator contact: ' + ca.error, field: 'contactAdmin' };
       if (ca.value) det.contactAdmin = ca.value;
-      if (!Object.keys(det).length) return { error: 'Fill in at least one station detail, or choose Keep.', field: 'details' };
+      if (!Object.keys(det).length) return { error: 'Fill in at least one station detail.', field: 'details' };
       body.details = det;
       // #1017 M5: a details set drops the node's photos unless it keeps them.
       if (d.keepPhotos === true) body.photo = 'keep';
@@ -298,6 +306,94 @@
     }
     if (built.error && built.field === 'mode') return { error: EDIT_NOTHING, field: 'height' };
     return built;
+  }
+
+  // ── The "Claim this node" stepper's step 1 (#1306 M4) ───────────────────
+  // stepOneBody is step 1's claim body, through buildClaimBody (the one body
+  // builder). form = {heightRaw, details: detailsFields().read() or absent,
+  // detailsTouched}. Without the details fields (decision 7: height only,
+  // the details come later through Edit) the height is required and the
+  // body is {heightM}. With them (accounts off, open question C) the height
+  // and the details are each optional: details go only when the claimant
+  // touched one of their fields, since the fields start from the details in
+  // force and a details set replaces them all (and waits for review
+  // again); details touched and then emptied are not sent.
+  var STEP_ONE_NOTHING = 'Fill in the antenna height, a station detail or both.';
+  function stepOneBody(form, withDetails) {
+    form = form || {};
+    var raw = String(form.heightRaw == null ? '' : form.heightRaw).trim();
+    if (!withDetails) return buildClaimBody({ height: { op: 'set', raw: raw } });
+    var height = raw ? { op: 'set', raw: raw } : { op: 'keep' };
+    var details = form.detailsTouched && form.details ? Object.assign({}, form.details, { op: 'set' }) : { op: 'keep' };
+    var built = buildClaimBody({ height: height, details: details });
+    if (built.error && built.field === 'details') built = buildClaimBody({ height: height, details: { op: 'keep' } });
+    if (built.error && built.field === 'mode') return { error: STEP_ONE_NOTHING, field: 'height' };
+    return built;
+  }
+
+  // stepSummary is step 2's line: what Get code will do. via is the route
+  // (StationCard.claimRoute): 'link' links the node to the viewer's
+  // account, 'code' is the anonymous claim.
+  function stepSummary(body, via) {
+    if (via === 'link') {
+      return body && body.heightM != null
+        ? 'Linking this node to your account and setting its antenna height to ' + fmtHeight(body.heightM) + '.'
+        : 'Linking this node to your account.';
+    }
+    return describeClaim(partsOf(body), body && body.heightM);
+  }
+
+  // EDIT_LATER is the line after the proof: the station details and a
+  // photo come through Edit (decision 7; the completeness meter reminds
+  // the owner). CODE_EDIT_LATER is its form for the anonymous claim, whose
+  // claimant still has to sign in and link the node.
+  var EDIT_LATER = 'Add the station details and a photo from Edit.';
+  var CODE_EDIT_LATER = 'Add the station details and a photo from Edit once you manage this node.';
+  // ACCOUNT_NOT_READ ends the linked line when the account read again does
+  // not show the new link (finishLink).
+  var ACCOUNT_NOT_READ = 'This page could not read your account again: reload it to manage the node from Edit.';
+
+  // linkStatus is the account link code's poll (GET /api/account/links/
+  // requests/{id}) for this node in the claim's words: {text, kind, done,
+  // linked}. 'gone' is the poller's 404, 'signedout' the 401 of a session
+  // that ended (AccountStation.linkRequest).
+  function linkStatus(st, pubkey) {
+    var s = st && st.status;
+    function out(text, kind, done, linked) { return { text: text, kind: kind, done: done, linked: !!linked }; }
+    if (s === 'signedout') return out('You are signed out. Sign in on the Account page, then open this link again to follow the claim.', 'warn', true);
+    if (s === 'gone' || s === 'expired') { var g = statusInfo({ status: s }); return out(g.text, g.kind, true); }
+    if (s === 'error') return out(st.error ? String(st.error) : 'The code could not be registered.', 'error', true);
+    if (s === 'pending') {
+      var pk = String(pubkey || '').toLowerCase(), node = null;
+      (Array.isArray(st.nodes) ? st.nodes : []).forEach(function (x) { if (x && String(x.pubkey || '').toLowerCase() === pk) node = x; });
+      var ns = node && node.status;
+      if (ns === 'linked') return out('Proven: the node sent the code. It is linked to your account.', 'success', true, true);
+      if (ns === 'expired') return linkStatus({ status: 'expired' }, pubkey);
+      if (ns === 'refused') {
+        return out(node.refusal === 'rate' ? 'Refused: too many new owners for this node today. Try again tomorrow.'
+          : 'Refused: the node has the maximum number of owners.', 'error', true);
+      }
+      return out(statusInfo({ status: 'pending' }).text, 'info', false);
+    }
+    return out(statusInfo({ status: 'queued' }).text, 'info', false);
+  }
+
+  // linkedText is the owner's line once the link is proven and the height
+  // went through the link (out = {saved, review, error}, or null when no
+  // height was kept, e.g. the tab that asked for the code was closed):
+  // what happened, the Edit line and the node's name back.
+  function linkedText(info, out) {
+    info = info || {};
+    var base = 'Linked: you manage this node now';
+    var r;
+    if (info.heightM == null || !out) r = { text: base + '. Add the antenna height, the station details and a photo from Edit.', kind: 'success' };
+    else if (!out.saved) {
+      var why = String(out.error || '').replace(/\.$/, '');
+      r = { text: base + ', but the antenna height was not saved' + (why ? ' (' + why + ')' : '') + '. Add it, the station details and a photo from Edit.', kind: 'warn' };
+    } else if (out.review) r = { text: base + '. Your antenna height waits for the administrator. ' + EDIT_LATER, kind: 'info' };
+    else r = { text: base + ', and your antenna height is saved. ' + EDIT_LATER, kind: 'success' };
+    r.text += ' Give the node its usual name back' + (info.originalName ? ' (set name ' + info.originalName + ')' : '') + ' and send an advert again.';
+    return r;
   }
 
   // partsOf reads which parts a claim carries from a POST body, a stored
@@ -891,7 +987,9 @@
     return { start: start, cancel: cancel, isActive: function () { return timer !== null; } };
   }
 
-  // Deep links. The node section: #/nodes/{pk}?section=node-antenna[&claim=id].
+  // Deep links. The node section: #/nodes/{pk}?section=node-antenna[&claim=id
+  // [&via=link]]. via=link marks an account link code (#1306 M4), so a tab
+  // without the stored claim still polls the link (the code is not in it).
   function hashParams(hash) {
     var q = String(hash || '').split('?')[1] || '';
     try { return new URLSearchParams(q); } catch (e) { return null; }
@@ -901,8 +999,12 @@
     var id = p && p.get('claim');
     return id && ID_RE.test(id) ? id : null;
   }
-  function claimHash(pubkey, id) {
-    return '#/nodes/' + encodeURIComponent(pubkey) + '?section=node-antenna' + (id ? '&claim=' + id : '');
+  function claimVia(hash) {
+    var p = hashParams(hash);
+    return p && p.get('via') === 'link' ? 'link' : '';
+  }
+  function claimHash(pubkey, id, via) {
+    return '#/nodes/' + encodeURIComponent(pubkey) + '?section=node-antenna' + (id ? '&claim=' + id + (via === 'link' ? '&via=link' : '') : '');
   }
 
   // The admin queue: #/tools/antenna-claims[?filter=…]. The operator's
@@ -1016,14 +1118,22 @@
   // stored (#898 §6).
   function storedInfo(info) {
     var p = partsOf(info);
-    return {
+    var out = {
       code: info.code, suggestedName: info.suggestedName, expiresAt: info.expiresAt, budget: info.budget,
       heightM: p.height === 'set' && typeof info.heightM === 'number' ? info.heightM : null,
       parts: { height: p.height, details: p.details }, originalName: info.originalName
     };
+    // #1306 M4: an account link code (the signed-in stepper) is polled
+    // through the account; a claim without the marker is the anonymous one,
+    // as every claim stored before it.
+    if (info.kind === 'link') out.kind = 'link';
+    return out;
   }
   function remember(id, info) {
     try { root.sessionStorage.setItem(STORE_PREFIX + id, JSON.stringify(storedInfo(info))); } catch (e) { /* private mode */ }
+  }
+  function forget(id) {
+    try { root.sessionStorage.removeItem(STORE_PREFIX + id); } catch (e) { /* private mode */ }
   }
   function recall(id) {
     try {
@@ -1101,9 +1211,10 @@
 
   // ── Owner section on the node page ─────────────────────────────────────
   // mountOwnerSection fills `section` (hidden until the feature is known to
-  // be on) for node n and returns the view ({ pubkey, destroy }). The node
-  // page rebuilds all its sections on some events (theme-refresh); passing
-  // the previous view of the same node moves its content — typed values,
+  // be on) for node n and returns the view ({ pubkey, captureEditScroll,
+  // destroy, adopt }). The node page rebuilds all its sections on some
+  // events (theme-refresh); passing the previous view of the same node
+  // moves its content — typed values,
   // the code and the running poller — into the new section instead of
   // starting over. A view of another node is destroyed.
   function mountOwnerSection(section, n, prev) {
@@ -1114,6 +1225,13 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
+      // Capture before the page detaches the old section, not just on a
+      // scroll event: a cached theme-refresh can render before the next
+      // frame delivers that event. A detached dialog loses its scrollTop.
+      captureEditScroll: function () {
+        var ed = view.edit;
+        if (view.alive && ed && ed.sheet && ed.sheet.isConnected && ed.sheet.open) ed.sheetTop = ed.sheet.scrollTop;
+      },
       destroy: function () {
         view.alive = false;
         if (view.poller) view.poller.cancel();
@@ -1152,15 +1270,18 @@
           // reset the sheet's scroll: put Edit's sheet back where the owner
           // scrolled it (Save, the photo block), not at its top.
           var ed = view.edit;
-          if (ed && ed.sheet && ed.sheet.open && ed.sheetTop) ed.sheet.scrollTop = ed.sheetTop;
+          if (ed && ed.sheet && ed.sheet.open) ed.sheet.scrollTop = ed.sheetTop;
         }
         return true;
       }
     };
     if (!section || !n || !CLAIM_ROLES[n.role]) { view.alive = false; return api; }
     function alive() { return view.alive && view.section.isConnected; }
+    // A link claim (#1306 M4) is polled through the account: renderClaim
+    // sets view.fetchStatus and view.keepGoing for it.
     view.poller = createStatusPoller({
-      fetchStatus: statusOf,
+      fetchStatus: function (id) { return view.fetchStatus ? view.fetchStatus(id) : statusOf(id); },
+      keepGoing: function (st) { return view.keepGoing ? view.keepGoing(st) : !statusInfo(st).done; },
       isAlive: alive,
       onUpdate: function (st) { if (view.onUpdate) view.onUpdate(st); },
       onGiveUp: function () { if (view.onGiveUp) view.onGiveUp(); }
@@ -1181,7 +1302,16 @@
       view.rendered = true;
       target.hidden = false;
       if ((hashParams(location.hash) || { get: function () {} }).get('section') === 'node-antenna') {
-        setTimeout(function () { if (alive()) view.section.scrollIntoView({ block: 'start' }); }, 50);
+        // A field= link can already have opened Edit and focused a field
+        // below the fold. Do not scroll it away from that field: #1106's
+        // hold follows the focus. A plain section link still gets the
+        // delayed scroll, but only on the section this timer belongs to.
+        setTimeout(function () {
+          var params = hashParams(location.hash);
+          if (alive() && view.section === target && params && params.get('section') === 'node-antenna' && !view.edit) {
+            target.scrollIntoView({ block: 'start' });
+          }
+        }, 50);
       }
     });
     return api;
@@ -1399,7 +1529,11 @@
     var id = claimParam(location.hash);
     if (id) {
       if (hasPos) drawStation(null);
-      renderClaim(body, n, view, id, recall(id));
+      // A claim resumed from its link is step 3 of the stepper (#1306 M4);
+      // a claim stored before the stepper resumes as it was.
+      var info = recall(id);
+      var shell = claimShell(body, !!(info && partsOf(info).details === 'set'), 3);
+      renderClaim(shell.stage, n, view, id, info, claimVia(location.hash));
       return;
     }
     if (!hasPos) {
@@ -1811,9 +1945,10 @@
 
   // renderEntry is the section's end for a viewer who does not own the
   // node (#1306): the "Is this your node?" line on a node with an owner,
-  // and the code form folded behind "Claim this node" unless the owner is
-  // verified. The form is built on the first open; view.openClaim (Start
-  // over) opens it at once.
+  // and the claim stepper (#1306 M4) folded behind "Claim this node"
+  // unless the owner is verified. The stepper is built on the first open;
+  // view.openClaim (Start over) opens it at once, with the focus in it.
+  // Its Cancel folds it again.
   function renderEntry(body, n, view, viewer) {
     var SC = sc(), OB = root.OwnerBadge;
     var tierOf = OB ? OB.tier : function () { return ''; };
@@ -1842,16 +1977,22 @@
     host.hidden = true;
     body.appendChild(toggle);
     body.appendChild(host);
-    var built = false;
+    var stepper = null;
+    var route = SC ? SC.claimRoute(viewer, view.detailsEnabled) : { via: 'code', details: !!view.detailsEnabled };
     function setOpen(on) {
-      if (on && !built) { built = true; renderForm(host, n, view); }
+      if (on && !stepper) {
+        stepper = renderStepper(host, n, view, route, function () {
+          setOpen(false);
+          toggle.focus({ preventScroll: true });
+        });
+      }
       host.hidden = !on;
       toggle.setAttribute('aria-expanded', String(on));
     }
     toggle.addEventListener('click', function () { setOpen(host.hidden); });
     if (open) {
       setOpen(true);
-      focusQuietly(host.querySelector('#acHeight:not(:disabled)') || host.querySelector('input[name="acMode"]:checked'));
+      focusQuietly(stepper.input);
     }
   }
 
@@ -1920,33 +2061,6 @@
     out = out.concat(keptValues(d));
     if (typeof d.contactPublic === 'string' && d.contactPublic) out.push('public contact ' + d.contactPublic);
     return out.join(', ');
-  }
-
-  // radioGroup builds one fieldset of Keep/Set/Remove-style radios. It
-  // returns { fieldset, value(), on(fn) }.
-  function radioGroup(name, legend, options, testPrefix) {
-    var fs = el('fieldset', 'ac-fieldset');
-    fs.appendChild(el('legend', 'ac-legend', legend));
-    var modes = el('div', 'ac-modes');
-    modes.setAttribute('role', 'radiogroup');
-    modes.setAttribute('aria-label', legend);
-    var radios = [];
-    options.forEach(function (o) {
-      var l = el('label', 'ac-mode');
-      var r = el('input');
-      r.type = 'radio'; r.name = name; r.value = o[0]; r.checked = !!o[2];
-      r.setAttribute('data-testid', testPrefix + o[0]);
-      l.appendChild(r);
-      l.appendChild(document.createTextNode(' ' + o[1]));
-      modes.appendChild(l);
-      radios.push(r);
-    });
-    fs.appendChild(modes);
-    return {
-      fieldset: fs,
-      value: function () { for (var i = 0; i < radios.length; i++) if (radios[i].checked) return radios[i].value; return 'keep'; },
-      on: function (fn) { radios.forEach(function (r) { r.addEventListener('change', fn); }); }
-    };
   }
 
   // field is one labelled control; `badge` is a visible tag inside the
@@ -2487,55 +2601,134 @@
     applyOwnerReview(body, view, '', (answer && answer.review) || '');
   }
 
-  // renderForm is the code claim's form (#789/#898), for a viewer who does
-  // not own the node: Keep/Set/Remove per part, then Get code. The owner
-  // edits the card instead (renderEditForm, #1306 M2).
-  function renderForm(body, n, view) {
+  // ── The "Claim this node" stepper (#1306 M4) ─────────────────────────────
+  // For a viewer who does not own the node (no owner, or a self-reported
+  // one a verified claim can upgrade): 1. the antenna height (decision 7;
+  // with accounts off the station details too, open question C), 2. Get
+  // code, 3. the code in the name and an advert (renderClaim). The route
+  // is StationCard.claimRoute's: a signed-in viewer gets the account link
+  // code, which links the node and then saves the height through the link
+  // (open question A); anyone else the anonymous claim. The steps follow
+  // StationCard.claimStep. Step 1's body is stepOneBody's (buildClaimBody,
+  // the one body builder). onCancel closes the stepper (renderEntry).
+  var HEIGHT_HINT = 'From the ground to the antenna, in metres: 0 to 100, in steps of 0.1.';
+  var GET_CODE_HINT = 'Get code asks this site for a short code. You then put it in the node’s name and send an advert: that proves you control the node.';
+
+  function claimIntro(route) {
+    if (route.via === 'link') {
+      return 'Prove that you control this node and it is linked to your account. Start with the antenna height: terrain profiles use it instead of an estimate. ' +
+        'You add the station details and a photo from Edit afterwards.';
+    }
+    if (route.details) {
+      return 'Tell this site how high this node’s antenna is and how the station is built. Terrain profiles use the height instead of an estimate; the station details are shown on this page.';
+    }
+    return 'Tell this site how high this node’s antenna is. Terrain profiles use it instead of an estimate.';
+  }
+
+  // stepIndicator is the "1 · 2 · 3" row: the current step has
+  // aria-current="step", the ones before it are done.
+  function stepIndicator(labels) {
+    var ol = el('ol', 'ac-stepper-steps');
+    ol.setAttribute('aria-label', 'Claim steps');
+    ol.setAttribute('data-testid', 'ac-step-indicator');
+    var items = labels.map(function (text, i) {
+      var li = el('li', 'ac-stepper-step');
+      li.setAttribute('data-step', String(i + 1));
+      li.appendChild(el('span', 'ac-stepper-num', String(i + 1)));
+      li.appendChild(el('span', 'ac-stepper-label', text));
+      ol.appendChild(li);
+      return li;
+    });
+    return {
+      el: ol,
+      set: function (step) {
+        ol.setAttribute('data-current', String(step));
+        items.forEach(function (li, i) {
+          li.classList.toggle('is-done', i + 1 < step);
+          if (i + 1 === step) li.setAttribute('aria-current', 'step');
+          else li.removeAttribute('aria-current');
+        });
+      }
+    };
+  }
+
+  // claimShell is the stepper's frame: the indicator and the stage the
+  // step draws in. A claim resumed from ?claim= draws in it at step 3.
+  function claimShell(host, details, step) {
+    host.textContent = '';
+    var wrap = el('div', 'ac-stepper');
+    wrap.setAttribute('data-testid', 'ac-stepper');
+    var ind = stepIndicator(sc() ? sc().claimStepLabels(details) : ['', '', '']);
+    wrap.appendChild(ind.el);
+    var stage = el('div', 'ac-stage');
+    wrap.appendChild(stage);
+    host.appendChild(wrap);
+    function set(s) { wrap.setAttribute('data-step', String(s)); ind.set(s); }
+    set(step);
+    return { wrap: wrap, stage: stage, set: set };
+  }
+
+  function renderStepper(host, n, view, route, onCancel) {
+    var SC = sc(), AS = root.AccountStation;
     disposeUploaders(view);
-    body.textContent = '';
-    var details = !!view.detailsEnabled;
-    body.appendChild(el('p', 'ac-hint', details
-      ? 'Own this node? Tell this site how high its antenna is and how the station is built. Terrain profiles use the height instead of an estimate; the station details are shown on this page. ' +
-        'You prove you control the node by putting a short code into its name and sending an advert. One code covers everything you change here.'
-      : 'Own this node? Tell this site how high its antenna is. Terrain profiles use it instead of an estimate. ' +
-        'You prove you control the node by putting a short code into its name and sending an advert.'));
+    var details = !!route.details;
+    var shell = claimShell(host, details, 1);
+    var stage = shell.stage;
+    var step = 1;
+    stage.appendChild(el('p', 'ac-hint', claimIntro(route)));
+    if (route.signInHint) {
+      var hint = el('p', 'ac-hint ac-signin-hint');
+      hint.setAttribute('data-testid', 'ac-signin-hint');
+      var a = el('a', 'ac-signin-link', 'Sign in first');
+      a.href = '#/account';
+      hint.appendChild(a);
+      hint.appendChild(document.createTextNode(' to add the station details and a photo later without a second code.'));
+      stage.appendChild(hint);
+    }
     var form = el('form', 'ac-form');
     form.noValidate = true;
-    // Without station details the height is the only part: Set or Remove,
-    // as before #898. With them, each part starts on Keep.
-    var heightModes = radioGroup('acMode', 'Antenna height', details
-      ? [['keep', 'Keep', true], ['set', 'Set the height'], ['clear', 'Remove my height']]
-      : [['set', 'Set the height', true], ['clear', 'Remove my height']], 'ac-mode-');
-    if (!details) heightModes.fieldset.classList.add('ac-fieldset-plain');
-    form.appendChild(heightModes.fieldset);
-    var row = el('div', 'ac-row');
-    var lab = el('label', 'ac-label', 'Antenna height above ground (m)');
-    lab.htmlFor = 'acHeight';
+    var one = el('div', 'ac-step');
+    one.setAttribute('data-testid', 'ac-step-1');
     var input = el('input', 'input ac-height');
-    input.id = 'acHeight';
     input.type = 'text';
     input.setAttribute('inputmode', 'decimal');
     input.setAttribute('autocomplete', 'off');
     input.setAttribute('placeholder', '18.5');
-    input.setAttribute('aria-describedby', 'acFormStatus');
     input.setAttribute('data-testid', 'ac-height');
-    row.appendChild(lab);
-    row.appendChild(input);
-    heightModes.fieldset.appendChild(row);
-
-    var detailModes = null, fields = null;
+    var row = field('Antenna height above ground (m)' + (details ? ' (optional)' : ''), input, HEIGHT_HINT, 'acHeight');
+    input.setAttribute('aria-describedby', 'acHeightHint acFormStatus');
+    one.appendChild(row);
+    var fields = null, touched = false;
     if (details) {
-      detailModes = radioGroup('acDetailsMode', 'Station details',
-        [['keep', 'Keep', true], ['set', 'Set the details'], ['clear', 'Remove my details']], 'ac-details-');
       fields = detailsFields(n, view);
-      detailModes.fieldset.appendChild(fields.el);
-      form.appendChild(detailModes.fieldset);
+      one.appendChild(fields.el);
+      // Details go only once one of their fields is touched (stepOneBody);
+      // the hardware search box changes no value.
+      fields.el.addEventListener('input', function (e) { if (!e.target.classList.contains('ac-hardware-search')) touched = true; });
+      fields.el.addEventListener('change', function () { touched = true; });
+      fields.activate();
     }
-    var actions = el('div', 'ac-row ac-submit-row');
+    form.appendChild(one);
+    var two = el('div', 'ac-step');
+    two.setAttribute('data-testid', 'ac-step-2');
+    var summary = el('p', 'ac-what ac-summary');
+    summary.setAttribute('data-testid', 'ac-summary');
+    two.appendChild(summary);
+    two.appendChild(el('p', 'ac-hint', GET_CODE_HINT));
+    form.appendChild(two);
+    var actions = el('div', 'ac-row ac-submit-row ac-step-actions');
+    var back = button('Back', 'btn btn-secondary ac-back', { 'data-testid': 'ac-back' });
+    var next = el('button', 'btn btn-primary ac-next', 'Next');
+    next.type = 'submit';
+    next.setAttribute('data-testid', 'ac-next');
     var submit = el('button', 'btn btn-primary ac-submit', 'Get code');
     submit.type = 'submit';
     submit.setAttribute('data-testid', 'ac-submit');
+    var cancel = button('Cancel', 'btn btn-secondary ac-cancel', { 'data-testid': 'ac-cancel' });
+    actions.appendChild(back);
+    actions.appendChild(next);
     actions.appendChild(submit);
+    actions.appendChild(cancel);
     form.appendChild(actions);
     var status = el('div', 'ac-status');
     status.id = 'acFormStatus';
@@ -2543,30 +2736,19 @@
     status.setAttribute('aria-live', 'polite');
     status.setAttribute('data-testid', 'ac-form-status');
     form.appendChild(status);
-    body.appendChild(form);
+    stage.appendChild(form);
 
-    function choice() {
-      return {
-        height: { op: heightModes.value(), raw: input.value },
-        details: detailModes ? Object.assign({ op: detailModes.value() }, fields.read()) : { op: 'keep' }
-      };
+    var claim = null;
+    function show(s) {
+      step = s;
+      shell.set(s);
+      one.hidden = s !== 1;
+      two.hidden = s !== 2;
+      back.hidden = s !== 2;
+      next.hidden = s !== 1;
+      submit.hidden = s !== 2;
     }
-    function sync() {
-      var h = heightModes.value();
-      row.hidden = details && h !== 'set';
-      input.disabled = h !== 'set';
-      lab.classList.toggle('ac-disabled', h !== 'set');
-      if (fields) fields.el.hidden = detailModes.value() !== 'set';
-      if (fields && !fields.el.hidden) fields.activate();
-      // Keep + Keep changes nothing: there is no claim to make.
-      var none = h === 'keep' && (!detailModes || detailModes.value() === 'keep');
-      submit.disabled = none;
-      if (none) setStatus(status, { text: 'Choose what to change: the height, the station details or both.', kind: 'info' });
-      else if (status.getAttribute('data-kind') === 'info' && !status.hasAttribute('data-busy')) setStatus(status, { text: '', kind: 'info' });
-    }
-    heightModes.on(sync);
-    if (detailModes) detailModes.on(sync);
-    sync();
+    show(1);
     function fieldInput(name) { return name === 'height' ? input : fields && fields.focus[name]; }
     // An error about one field leaves the line once that field changes,
     // typed or filled by "Use … Wh" (review PR#1323 N3).
@@ -2574,42 +2756,132 @@
       var f = status.getAttribute('data-field');
       if (f && status.getAttribute('data-kind') === 'error' && e.target === fieldInput(f)) setStatus(status, { text: '', kind: 'info' });
     });
+    back.addEventListener('click', function () {
+      show(SC.claimStep(step, 'back'));
+      setStatus(status, { text: '', kind: 'info' });
+      input.focus({ preventScroll: true });
+    });
+    cancel.addEventListener('click', function () {
+      if (SC.claimStep(step, 'cancel') !== 0) return;
+      // The typed values stay for the next open, which starts at step 1.
+      show(1);
+      setStatus(status, { text: '', kind: 'info' });
+      if (onCancel) onCancel();
+    });
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      var built = buildClaimBody(choice());
-      if (built.error) {
-        setStatus(status, { text: built.error, kind: 'error', field: built.field });
-        var f = fieldInput(built.field);
-        if (f) f.focus();
+      if (status.hasAttribute('data-busy')) return;
+      if (step === 1) {
+        var built = stepOneBody({ heightRaw: input.value, details: fields ? fields.read() : null, detailsTouched: touched }, details);
+        if (built.error) {
+          setStatus(status, { text: built.error, kind: 'error', field: built.field });
+          var f = fieldInput(built.field);
+          if (f) f.focus();
+          return;
+        }
+        claim = built.body;
+        summary.textContent = stepSummary(claim, route.via);
+        setStatus(status, { text: '', kind: 'info' });
+        show(SC.claimStep(step, 'next'));
+        submit.focus({ preventScroll: true });
         return;
       }
-      var claim = built.body;
+      if (step === 2 && claim) getCode(claim);
+    });
+
+    // getCode is step 2: the link code (signed in) or the anonymous claim.
+    function getCode(body) {
       submit.disabled = true;
+      back.disabled = true;
+      cancel.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Asking for a code…', kind: 'info' });
-      request('POST', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna-claims', { body: claim }).then(function (res) {
+      var link = route.via === 'link';
+      var asked = link ? AS.issueLink(n.public_key).then(function (res) {
+        var nodes = res && Array.isArray(res.nodes) ? res.nodes : [];
+        var node = nodes.filter(function (x) { return x && String(x.pubkey || '').toLowerCase() === String(n.public_key).toLowerCase(); })[0] || {};
+        return res && { requestId: res.requestId, code: res.code, expiresAt: res.expiresAt, suggestedName: node.suggestedName, nameBudgetBytes: node.nameBudgetBytes };
+      }) : request('POST', '/nodes/' + encodeURIComponent(n.public_key) + '/antenna-claims', { body: body });
+      asked.then(function (res) {
         if (!view.alive || !res || !ID_RE.test(res.requestId) || !CODE_RE.test(res.code)) {
           if (view.alive) setStatus(status, { text: 'The server sent an unexpected answer.', kind: 'error' });
           return;
         }
         var info = storedInfo({
-          code: res.code, suggestedName: String(res.suggestedName || res.code), expiresAt: res.expiresAt,
+          kind: link ? 'link' : '', code: res.code, suggestedName: String(res.suggestedName || res.code), expiresAt: res.expiresAt,
           budget: res.nameBudgetBytes > 0 ? res.nameBudgetBytes : NAME_BUDGET,
-          heightM: claim.heightM, parts: partsOf(claim), originalName: n.name || ''
+          heightM: body.heightM, parts: partsOf(body), originalName: n.name || ''
         });
         remember(res.requestId, info);
-        history.replaceState(null, '', claimHash(n.public_key, res.requestId));
-        renderClaim(body, n, view, res.requestId, info);
+        history.replaceState(null, '', claimHash(n.public_key, res.requestId, link ? 'link' : ''));
+        show(SC.claimStep(step, 'issued'));
+        renderClaim(stage, n, view, res.requestId, info);
         // The form is gone: go on from what the claim is.
-        if (lostFocus()) focusQuietly(body.querySelector('.ac-what'));
+        if (lostFocus()) focusQuietly(stage.querySelector('.ac-what'));
       }, function (err) {
-        var msg = err.status === 429 ? 'Too many claims right now. Please try again later.'
-          : err.status === 403 ? (claim.details ? 'Station details are closed on this site.' : 'Antenna height claims are closed on this site.')
-          : err.status === 404 ? 'This node cannot take a claim (it may have no position).'
-          : err.status === 503 ? 'The claim queue is full. Please try again later.'
-          : err.message;
-        setStatus(status, { text: msg, kind: 'error' });
-      }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
+        setStatus(status, { text: link ? linkIssueError(err) : claimIssueError(err, body), kind: 'error' });
+      }).then(function () {
+        status.removeAttribute('data-busy');
+        submit.disabled = false;
+        back.disabled = false;
+        cancel.disabled = false;
+      });
+    }
+    return { input: input };
+  }
+
+  // claimIssueError is the anonymous claim's refusal in the claimant's words.
+  function claimIssueError(err, body) {
+    var s = err && err.status;
+    if (s === 429) return 'Too many claims right now. Please try again later.';
+    if (s === 403) return body && body.details ? 'Station details are closed on this site.' : 'Antenna height claims are closed on this site.';
+    if (s === 404) return 'This node cannot take a claim (it may have no position).';
+    if (s === 503) return 'The claim queue is full. Please try again later.';
+    return (err && err.message) || 'That did not work. Please try again.';
+  }
+
+  // linkIssueError is the link code's refusal (the Account page's words).
+  function linkIssueError(err) {
+    if (err && err.status === 401) return 'You are signed out. Sign in on the Account page and try again.';
+    var AL = root.AccountLinks;
+    return AL ? AL.issueError(err) : (err && err.message) || 'The code could not be issued.';
+  }
+
+  // finishLink runs once the link code reads linked: the height kept with
+  // the claim is saved through the new link (AccountStation.save), the
+  // account is read again so the viewer is this node's owner, and the
+  // section is drawn again as the owner's card with Edit, under the
+  // linkedText line. The claim is forgotten and its id leaves the link.
+  // When the account read again does not show the link (the session
+  // ended, or the read failed), the line says so and Start over (fresh)
+  // works again.
+  function finishLink(n, view, id, info, line, fresh) {
+    var AS = root.AccountStation, A = root.Account;
+    var pk = n.public_key;
+    var height = info && typeof info.heightM === 'number';
+    if (height) setStatus(line, { text: 'Proven: the node is linked to your account. Saving your antenna height…', kind: 'info' });
+    var saved = !height ? Promise.resolve(null) : AS.save(pk, { heightM: info.heightM }, function () { return view.alive; }).then(function (res) {
+      return { saved: true, review: (res && res.review) || '' };
+    }, function (err) { return { saved: false, error: err && err.message }; });
+    saved.then(function (out) {
+      forget(id);
+      var again = A && A.refresh ? A.refresh() : Promise.resolve(null);
+      return again.then(function () { return out; }, function () { return out; });
+    }).then(function (out) {
+      if (!view.alive) return;
+      var flash = linkedText(info, out);
+      if (view.poller) view.poller.cancel();
+      history.replaceState(null, '', claimHash(pk, null));
+      if (!A || !A.linkFor(pk)) {
+        setStatus(line, { text: flash.text + ' ' + ACCOUNT_NOT_READ, kind: flash.kind === 'success' ? 'info' : flash.kind });
+        if (fresh) fresh.disabled = false;
+        return;
+      }
+      view.station = null;
+      view.antenna = null;
+      view.flash = flash;
+      view.focusEdit = true;
+      renderOwnerSection(view.section, n, view);
     });
   }
 
@@ -2789,14 +3061,24 @@
     return offered && ticked;
   }
 
-  function renderClaim(body, n, view, id, info) {
+  // renderClaim is step 3: the code, the name to set and the advert, and
+  // the claim's status. A link claim (info.kind 'link', #1306 M4) is
+  // polled through the account and, once linked, ends in finishLink; an
+  // anonymous one as before #1306 M4, with the line that points at Edit
+  // once proven where the site has accounts.
+  function renderClaim(body, n, view, id, info, via) {
     disposeUploaders(view);
     body.textContent = '';
+    var link = !!(info && info.kind === 'link') || via === 'link';
+    var AS = root.AccountStation;
+    view.fetchStatus = link && AS ? AS.linkRequest : null;
+    view.keepGoing = link ? function (st) { return !linkStatus(st, n.public_key).done; } : null;
     var wrap = el('div', 'ac-claim');
     wrap.setAttribute('data-claim-id', id);
+    if (link) wrap.setAttribute('data-claim-kind', 'link');
     body.appendChild(wrap);
     if (info) {
-      wrap.appendChild(el('p', 'ac-what', describeClaim(partsOf(info), info.heightM)));
+      wrap.appendChild(el('p', 'ac-what', link ? stepSummary(info, 'link') : describeClaim(partsOf(info), info.heightM)));
       var codeRow = el('p', 'ac-code-row', 'Your code: ');
       var code = el('code', 'ac-code', info.code);
       code.setAttribute('data-testid', 'ac-code');
@@ -2826,11 +3108,23 @@
     var photoHost = el('div', 'ac-photo-host');
     wrap.appendChild(photoHost);
     var uploader = null;
+    var nextEdit = null, finishing = false;
 
     setStatus(status, statusInfo({ status: 'queued' }));
     var last = null;
     view.onUpdate = function (st) {
       last = st;
+      if (link) {
+        var ls = linkStatus(st, n.public_key);
+        setStatus(status, ls);
+        again.hidden = true;
+        if (ls.linked && !finishing) {
+          finishing = true;
+          fresh.disabled = true;
+          finishLink(n, view, id, info, status, fresh);
+        }
+        return;
+      }
       var si = statusInfo(st, info);
       setStatus(status, si);
       again.hidden = true;
@@ -2838,6 +3132,7 @@
         restore.hidden = false;
         restore.textContent = 'You can now give the node its usual name back' +
           (info && info.originalName ? ' (set name ' + info.originalName + ')' : '') + ' and send an advert again.';
+        if (!nextEdit) nextEdit = editLaterLine(wrap, restore, n);
       }
       if (!uploader && photoUploadOffered(st, info, view)) uploader = trackUploader(view, mountPhotoUpload(photoHost, id));
     };
@@ -2862,6 +3157,29 @@
       } else { body.textContent = ''; body.appendChild(el('p', 'text-muted', NO_POSITION)); }
     });
     view.poller.start(id);
+  }
+
+  // editLaterLine adds, under the name line of a proven anonymous claim,
+  // where the station details and a photo come from (decision 7): Edit,
+  // once the claimant manages the node through an account. Only where the
+  // site has accounts and the viewer is no owner yet; no request beyond
+  // the account's own boot.
+  function editLaterLine(wrap, after, n) {
+    var AS = root.AccountStation, OB = root.OwnerBadge;
+    var p = el('p', 'ac-hint ac-next-edit');
+    p.setAttribute('data-testid', 'ac-next-edit');
+    p.hidden = true;
+    wrap.insertBefore(p, after.nextSibling);
+    if (!AS || !AS.viewer) return p;
+    AS.viewer(n.public_key).then(function (v) {
+      if (!v.accountsOn || v.link || !p.isConnected) return;
+      p.appendChild(document.createTextNode(CODE_EDIT_LATER + ' '));
+      var a = el('a', 'ac-next-edit-link', v.signedIn ? 'Link it in your account' : 'Sign in to manage it');
+      a.href = v.signedIn && OB ? OB.claimHref(n) : '#/account';
+      p.appendChild(a);
+      p.hidden = false;
+    });
+    return p;
   }
 
   function renderSteps(info) {
@@ -3348,6 +3666,16 @@
     observerPath: observerPath,
     observerPrefill: observerPrefill,
     storedInfo: storedInfo,
+    remember: remember,
+    recall: recall,
+    forget: forget,
+    stepOneBody: stepOneBody,
+    STEP_ONE_NOTHING: STEP_ONE_NOTHING,
+    stepSummary: stepSummary,
+    linkStatus: linkStatus,
+    linkedText: linkedText,
+    EDIT_LATER: EDIT_LATER,
+    CODE_EDIT_LATER: CODE_EDIT_LATER,
     adminParts: adminParts,
     reviewReasons: reviewReasons,
     currentHeight: currentHeight,
@@ -3378,6 +3706,7 @@
     pollDelay: pollDelay,
     createStatusPoller: createStatusPoller,
     claimParam: claimParam,
+    claimVia: claimVia,
     claimHash: claimHash,
     parseFilter: parseFilter,
     adminHash: adminHash,

@@ -462,8 +462,8 @@ function nextNodesOffset(data, offset, pageSize) {
 // analytics, packets, area-map) loses the older-advert tail — a node that
 // relays constantly but last self-advertised hours ago drops off the map even
 // though it is plainly alive. #1606 fixed this for the Nodes page; this helper
-// generalizes the same loop for all callers, using a fixed client page size
-// well under the server cap.
+// generalizes the same loop for all callers, using the effective page size
+// returned by the server.
 //
 // extraQuery: query fragment appended after the paged limit/offset, each piece
 //   already '&'-prefixed exactly as callers build it today
@@ -493,8 +493,10 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // COUNT(*) for the query, but the handler overwrites it with the filtered
     // length under area/geo/blacklist filtering — so we never loop on it, nor
     // surface it; a short page is the reliable end-of-data signal. See #1606.
-    if (page.length < pageSize) { stoppedShort = true; break; }
-    offset = nextNodesOffset(data, offset, pageSize);
+    const limit = data && data.limit;
+    const effectiveSize = Number.isInteger(limit) && limit > 0 ? Math.min(limit, pageSize) : pageSize;
+    if (page.length < effectiveSize) { stoppedShort = true; break; }
+    offset = nextNodesOffset(data, offset, effectiveSize);
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
@@ -2718,7 +2720,31 @@ function measureColumnWidths(table, ths, rows) {
 
 // Fit measured widths to the container: if the total is too wide, squish the
 // widest columns first; if there is room left, give it to the 2 widest.
-function fitColumnWidths(widths, containerW) {
+// `mins` (optional, px per column, from a <th data-min-width>) is a floor a
+// squished column keeps; the other columns pay for it (#1329 review N2: the
+// Observers Name cell keeps room for its badges at 1280 px).
+function fitColumnWidths(widths, containerW, mins) {
+  const fitted = squishColumnWidths(widths, containerW);
+  if (!mins) return fitted;
+  const floored = new Set();
+  // Each round floors at least one more column, so at most n rounds.
+  for (let round = 0; round < fitted.length; round++) {
+    let deficit = 0;
+    fitted.forEach((w, i) => {
+      const m = mins[i] || 0;
+      if (w < m) { deficit += m - w; fitted[i] = m; floored.add(i); }
+    });
+    if (deficit === 0) break;
+    const free = fitted.map((w, i) => i).filter(i => !floored.has(i));
+    if (!free.length) break;
+    const freeTotal = free.reduce((s, i) => s + fitted[i], 0);
+    const shaved = squishColumnWidths(free.map(i => fitted[i]), Math.max(0, freeTotal - deficit));
+    free.forEach((i, k) => { fitted[i] = shaved[k]; });
+  }
+  return fitted;
+}
+
+function squishColumnWidths(widths, containerW) {
   const totalNeeded = widths.reduce((s, w) => s + w, 0);
   const finalWidths = [...widths];
 
@@ -2762,7 +2788,9 @@ function fitColumnWidths(widths, containerW) {
 // Measure the columns from `rows` and set them as percentages of the table.
 function applyMeasuredColumnWidths(table, ths, rows) {
   const containerW = table.parentElement.clientWidth;
-  const finalWidths = fitColumnWidths(measureColumnWidths(table, ths, rows), containerW);
+  const mins = ths.map(th => Number(th.dataset && th.dataset.minWidth) || 0);
+  const finalWidths = fitColumnWidths(measureColumnWidths(table, ths, rows), containerW,
+    mins.some(m => m > 0) ? mins : null);
   table.style.width = '100%';
   const totalFinal = finalWidths.reduce((s, w) => s + w, 0);
   ths.forEach((th, i) => { th.style.width = (finalWidths[i] / totalFinal * 100) + '%'; });

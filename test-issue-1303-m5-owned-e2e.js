@@ -33,6 +33,8 @@
  *      refocusEditField's guard).
  *   3c. A self-reported owner's Photo chip: the upload is off for them, so
  *      Edit focuses the photo block itself, which says why.
+ *   3d. The delayed owner-section scroll must not move Edit's focused
+ *      photo below the fold. A plain section link must still scroll.
  *   4. 360x640 (review PR#1347 N1): "Club room" whole beside its badge.
  *   5. Signed out: no sections, no badge and no meter.
  *
@@ -131,7 +133,10 @@ async function newCtx(browser, o) {
     }
     // The node page's owner section (only after a chip tap).
     if (p === '/api/antenna-claims/config') return json(r, { enabled: true, detailsEnabled: true, photosEnabled: true });
-    if (p === '/api/nodes/' + REAL + '/station') return json(r, STATION);
+    if (p === '/api/nodes/' + REAL + '/station') {
+      if (o.stationHeld) await o.stationHeld;
+      return json(r, STATION);
+    }
     if (p === '/api/account/nodes/' + REAL + '/history') {
       if (o.gate && o.gate.held) await o.gate.held;
       return json(r, { pubkey: REAL, entries: [] });
@@ -230,6 +235,41 @@ async function inViewAfterHold(page, sel) {
   }, sel);
   assert(m.length, sel + ' missing');
   for (const x of m) assert(x.inside && x.onTop, x.what + ' not in view after the #1106 hold: ' + JSON.stringify(x));
+}
+
+const PHOTO_BLOCK = '#node-antenna [data-testid="ac-owner-photo"]';
+const photoBlock = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  const r = a.getBoundingClientRect();
+  return { focused: a.getAttribute('data-testid') === 'ac-owner-photo',
+    off: !!a.querySelector('[data-testid="ac-owner-photo-open"][disabled]'),
+    reason: (a.querySelector('[data-testid="ac-owner-photo-reason"]') || {}).textContent || '', inView: r.top >= 0 && r.top < innerHeight };
+});
+async function assertPhotoBlock(page, message) {
+  const block = await photoBlock(page);
+  assert(block.focused && block.off && block.reason.length > 10 && block.inView, message + ' ' + JSON.stringify(block));
+}
+const ownerSectionTop = (page) => page.evaluate(() => document.getElementById('node-antenna').getBoundingClientRect().top -
+  document.getElementById('nodeFullBody').getBoundingClientRect().top);
+
+// Freeze the page's timers while its held station answer is pending. The
+// answer and the owner's Edit (including the photo block) can then finish
+// drawing before the 50 ms section-scroll timer is allowed to run. The
+// clock is paused, so poll the DOM with Node's clock, not the page's rAF.
+async function freezeClock(page) {
+  for (let i = 0; ; i++) {
+    const now = await page.evaluate(() => Date.now());
+    try { await page.clock.pauseAt(now + 1000); return; }
+    catch (e) { if (i >= 4 || !/past/.test(String(e && e.message))) throw e; }
+  }
+}
+async function whilePaused(page, condition) {
+  const deadline = Date.now() + 15000;
+  do {
+    if (await page.evaluate(condition)) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  } while (Date.now() < deadline);
+  throw new Error('owner section did not finish drawing with its timers paused');
 }
 // Review PR#1347 B1/N6: holds the change log (Edit's photo block waits for
 // it; /station would hold the whole owner section, #1306), re-renders the
@@ -417,16 +457,121 @@ async function main() {
       await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-testid') === 'ac-owner-photo',
         null, { timeout: 8000 });
       await assertEditOpen(page, false);
-      const block = await page.evaluate(() => {
-        const a = document.activeElement;
-        const r = a.getBoundingClientRect();
-        return { off: !!a.querySelector('[data-testid="ac-owner-photo-open"][disabled]'),
-          reason: (a.querySelector('[data-testid="ac-owner-photo-reason"]') || {}).textContent || '', inView: r.top >= 0 && r.top < innerHeight };
-      });
-      assert(block.off && block.reason.length > 10 && block.inView, 'photo block ' + JSON.stringify(block));
+      await inViewAfterHold(page, PHOTO_BLOCK);
+      await assertPhotoBlock(page, 'photo block');
       eq(errors, [], 'page errors');
       await ctx.close();
     });
+
+    // The owner section schedules its own 50 ms scroll-to-top as it mounts.
+    // On the Photo chip that used to push the already-focused photo below
+    // the fold, until the #1106 holder's later smooth scroll recovered it.
+    // Exercise the real ordering deterministically, without inducing any
+    // scrolling ourselves. The timer must still work on a plain link, but
+    // not after its section was adopted or the owner cancelled Edit.
+    for (const [mode, title] of [
+      ['edit', 'leaves the focused photo in view'],
+      ['plain', 'lands a plain section link'],
+      ['adopt', 'does not run on a replaced section'],
+      ['cancel', 'does not run after Edit is cancelled'],
+    ]) {
+      await step('1280x800: delayed owner-section scroll ' + title, async () => {
+        const edit = mode === 'edit' || mode === 'cancel';
+        const links = LINKS.map((l) => (l.pubkey === REAL ? { pubkey: REAL, tier: 'self_reported' } : l));
+        let release;
+        const stationHeld = new Promise((res) => { release = res; });
+        const { ctx } = await newCtx(browser, { account: true, links, stationHeld });
+        const { page, errors } = await newPage(ctx);
+        try {
+          await page.clock.install();
+          await openHome(page, true);
+          await page.evaluate(() => {
+            window.__ownerSectionScrolls = [];
+            const original = Element.prototype.scrollIntoView;
+            Element.prototype.scrollIntoView = function (opts) {
+              // #1106's first scroll explicitly uses smooth, its corrections
+              // auto. Only the owner-section mount uses the default behavior.
+              if (this.id === 'node-antenna' && opts && opts.block === 'start' && !opts.behavior) {
+                window.__ownerSectionScrolls.push(!!this.querySelector('[data-testid="ac-edit"]'));
+              }
+              return original.apply(this, arguments);
+            };
+          });
+          await Promise.all([
+            page.waitForRequest((req) => pathOf(req.url()) === '/api/nodes/' + REAL + '/station', { timeout: 15000 }),
+            edit ? tap(page, page.locator(cardSel(REAL) + ' .mnc-meter-chip[data-field="photo"]'), false) :
+              page.evaluate((pk) => { location.hash = '#/nodes/' + pk + '?section=node-antenna'; }, REAL),
+          ]);
+          await freezeClock(page);
+          const paused = await page.evaluate(() => Date.now());
+          release();
+          await whilePaused(page, () => {
+            const s = document.getElementById('node-antenna');
+            const c = s && s.querySelector('[data-testid="ac-edit"], [data-testid="station-card"]');
+            return !!c && !s.hidden && (/[?&]edit=1/.test(location.hash) ?
+              document.activeElement.getAttribute('data-testid') === 'ac-owner-photo' : !/[?&]field=/.test(location.hash));
+          });
+          if (edit) {
+            await assertEditOpen(page, false);
+            await assertPhotoBlock(page, 'photo not in view before mount timer');
+          }
+          if (mode === 'adopt') {
+            await page.evaluate(() => {
+              window.__sectionBeforeRefresh = document.getElementById('node-antenna');
+              window.dispatchEvent(new CustomEvent('theme-refresh'));
+            });
+            await whilePaused(page, () => {
+              const s = document.getElementById('node-antenna');
+              return s && s !== window.__sectionBeforeRefresh && !s.hidden && s.querySelector('[data-testid="station-card"]');
+            });
+          }
+          if (mode === 'cancel') {
+            // Playwright's actionability wait uses animation frames, which
+            // are frozen. Hit the on-screen Cancel with the real mouse.
+            const point = await page.evaluate(() => {
+              const b = document.querySelector('#node-antenna [data-testid="ac-edit-cancel"]');
+              const r = b.getBoundingClientRect();
+              const x = r.left + r.width / 2, y = r.top + r.height / 2;
+              return b.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+            });
+            assert(point, 'Cancel not hittable before mount timer');
+            await page.mouse.click(point.x, point.y);
+            eq(await page.evaluate(() => ({
+              open: !!document.querySelector('#node-antenna [data-testid="ac-edit"]'),
+              anchor: /[?&](?:section|edit)=/.test(location.hash),
+              focus: document.activeElement.getAttribute('data-testid'),
+            })), { open: false, anchor: false, focus: 'station-card-edit' }, 'Cancel did not close Edit and return focus');
+          }
+          eq(await page.evaluate(() => Date.now()), paused, 'page clock was not paused during owner mount');
+          eq(await page.evaluate(() => window.__ownerSectionScrolls), [], 'mount timer ran before advance');
+          // Run the pending 50 ms callback, not the #1106 hold's entire
+          // recovery window. All real native scroll calls are recorded.
+          await page.clock.runFor(60);
+          if (mode === 'edit') await assertPhotoBlock(page, 'photo block after mount timer');
+          eq(await page.evaluate(() => window.__ownerSectionScrolls), mode === 'plain' ? [false] : [], 'owner-section mount scroll');
+          if (mode === 'plain') {
+            const top = await ownerSectionTop(page);
+            assert(Math.abs(top) <= 3, 'plain section not aligned: ' + top);
+          }
+          await page.clock.resume();
+          if (mode === 'edit') {
+            await inViewAfterHold(page, PHOTO_BLOCK);
+            await assertEditOpen(page, false);
+            await assertPhotoBlock(page, 'photo block after hold');
+          } else if (mode === 'adopt') {
+            await inViewAfterHold(page, '#node-antenna');
+            const top = await ownerSectionTop(page);
+            assert(Math.abs(top) <= 3, 'adopted section not aligned after hold: ' + top);
+          } else if (mode === 'cancel') {
+            eq(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'station-card-edit', 'Cancel focus after mount timer');
+          }
+          eq(errors, [], 'page errors');
+        } finally {
+          release();
+          await ctx.close();
+        }
+      });
+    }
 
     // Review PR#1347 N1: at 360 px the owner badge must not squeeze the name.
     for (const theme of ['light', 'dark']) {

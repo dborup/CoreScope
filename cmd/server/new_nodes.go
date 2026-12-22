@@ -58,17 +58,13 @@ func inactiveNodeLastSeenSQL(alias string) string {
 // first, capped at limit (clamped to [1, newNodesSQLFetchCap]).
 //
 // Excludes nodes that also appear in inactive_nodes. Why this matters:
-// cmd/ingestor's stmtUpsertNode only sets nodes.first_seen on INSERT, never
-// on the ON CONFLICT UPDATE path -- but MoveStaleNodes (retention pruning)
-// copies a stale node's row into inactive_nodes and then DELETEs it from
-// nodes outright. If that node advertises again later, UpsertNode's INSERT
-// hits no conflict (the nodes row is gone) and writes a BRAND NEW
-// first_seen = now, even though inactive_nodes still holds the original
-// row with the true historical first_seen (inactive_nodes rows are never
-// deleted). Without this check, a node that's simply been quiet for a
-// while would misleadingly show up here as "new". That "came back after
-// being pruned" case is a distinct, meaningful signal of its own -- it
-// belongs in the planned node-change audit tool, not this feed.
+// MoveStaleNodes copies a stale node into inactive_nodes and removes its
+// active row. A returning node now inherits valid archived lifetime on its
+// actual INSERT (#1366), without deleting that archive. Keep the explicit
+// exclusion: legacy damaged or invalid first_seen evidence is not repaired,
+// and an archived identity still proves this is a return, not a new node.
+// That "came back after being pruned" case is a distinct signal for the
+// node-change audit tool, not this feed.
 func (s *Server) computeNewNodes(limit int) ([]NewNodeEntry, error) {
 	entries, _, _, err := s.fetchNewNodes(limit)
 	return entries, err

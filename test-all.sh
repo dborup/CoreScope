@@ -180,6 +180,7 @@ run test-1127-owner-badge.js
 run test-1306-station-card.js
 run test-1306-owner-edit.js
 run test-1306-completeness-meter.js
+run test-1306-claim-stepper.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
@@ -410,6 +411,7 @@ run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js
 run test-issue-1247-m3-observer-role-list.js
+run test-exit-node-hint-1282.js
 run test-issue-1182-observer-position.js
 run test-issue-1221-position-map-link.js
 run test-issue-1197-placement-list.js
