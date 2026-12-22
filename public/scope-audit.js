@@ -86,11 +86,36 @@
     return n < 3600 ? Math.floor(n / 60) + 'm' : n < 86400 ? Math.floor(n / 3600) + 'h' : Math.floor(n / 86400) + 'd';
   }
   function count(value) { return Math.max(0, Number(value) || 0); }
+  // #1370 evidence policy: the server's minEvidenceTransmissions (2 when an
+  // older server leaves it out). Below it nothing is a finding.
+  var DEFAULT_MIN_EVIDENCE = 2;
+  function minEvidence(value) { return count(value) || DEFAULT_MIN_EVIDENCE; }
+  function packets(n) { return n + ' different packet' + (n === 1 ? '' : 's'); }
   function assessment(row) {
     if (row.status === 'no-evidence' || !count(row.forwarded)) return 'No forwarding evidence';
+    if (row.status === 'insufficient-evidence') return 'Too little forwarding evidence';
     var findings = (row.undeclaredObserved || []).length || row.wildcardContradiction;
     if (row.incompleteEvidence || row.staleDeclaration || count(row.unknownScopeObserved)) return findings ? 'Findings · incomplete evidence' : 'Incomplete evidence';
     return findings || (row.notObserved || []).length ? 'Findings to investigate' : 'Consistent with observations';
+  }
+  // Each declared scope in one of three states: observed, not observed (a
+  // finding with enough evidence) or insufficient evidence (neutral). The
+  // state is in the visible label and the tooltip, not only in the colour.
+  function declaredScopeStates(row, min) {
+    var n = minEvidence(min);
+    var observed = new Set((row.observedScopes || []).map(function(s) { return String(s.name); }));
+    var thin = Array.isArray(row.insufficientEvidence) ? new Set(row.insufficientEvidence.map(String)) : new Set();
+    return (row.declaredScopes || []).map(function(name) {
+      var s = String(name);
+      if (observed.has(s)) return { name: s, state: 'observed', label: s + ' · observed',
+        title: 'Seen on packets credited to this repeater in this window. What observers heard, not a confirmed configuration.' };
+      if (thin.has(s)) return { name: s, state: 'insufficient', label: s + ' · not enough data',
+        title: 'Not enough traffic to tell: fewer than ' + packets(n) + ' carried ' + s + ' in this window, or fewer than ' + packets(n) +
+          ' were credited to this repeater. Neither a finding nor a confirmation.' };
+      return { name: s, state: 'not-observed', label: s + ' · not observed',
+        title: 'At least ' + packets(n) + ' carried ' + s + ' in this window and at least ' + packets(n) + ' were credited to this repeater, ' +
+          'but none showed it carrying ' + s + '. What observers heard, not a confirmed configuration fault.' };
+    });
   }
   // Labels for the server's transport evidence categories (scope_audit_transport.go).
   function transportEvidence(row, scope, minForwarded) {
@@ -109,7 +134,8 @@
     declared: {
       columns: ['Repeater', 'Declaration / age', 'Declared scopes', 'Observed forwarding', 'Assessment'],
       intro: ['Whole-network audit. The audit window is independent of the global time and region filters.',
-        'Compares confirmed observer declarations with forwarding observed in the selected window. A declared scope without observed traffic does not prove a configuration fault. Observer coverage, quiet regions and configuration changes can explain gaps.',
+        'Compares confirmed observer declarations with forwarding observed in the selected window. Everything here is what observers heard, not a confirmed configuration. A declared scope without observed traffic does not prove a configuration fault. Observer coverage, quiet regions and configuration changes can explain gaps.',
+        'A scope is marked not observed, and unscoped forwarding without a declared * is reported, only when at least two different packets support it. Several observers hearing the same packet count once. With less traffic the scope shows not enough data, which is neither a finding nor a confirmation.',
         'Short windows may contain little traffic; 7d may span configuration changes. Declarations older than 7d or with an unknown timestamp, unknown scopes and ambiguous hop attribution make the evidence incomplete.']
     },
     location: {
@@ -127,7 +153,7 @@
   };
   function mount(container, options) {
     var doc = container.ownerDocument;
-    var rows = [], rowNodes = new Map(), generation = 0, active = true, searchTimer = null, minForwarded = 0, responseScope = '';
+    var rows = [], rowNodes = new Map(), generation = 0, active = true, searchTimer = null, minForwarded = 0, responseScope = '', minEvidenceTx = DEFAULT_MIN_EVIDENCE;
     var state = stateFromHash(options.hash());
     var regionParam = options.region || function() { return ''; };
     function element(tag, text, cls) {
@@ -288,9 +314,9 @@
       add(declaration, 'div', declarationAge(r.declarationAgeSeconds) + (r.staleDeclaration ? ' · stale / unknown timestamp' : ''), 'text-muted');
       if (r.configuredScopeAt) declaration.title = String(r.configuredScopeAt);
       var scopes = add(tr, 'td');
-      var observed = new Set((r.observedScopes || []).map(function(s) { return String(s.name); }));
-      (r.declaredScopes || []).forEach(function(s) {
-        add(scopes, 'span', String(s) + (observed.has(String(s)) ? ' · observed' : ' · not observed'), 'scope-audit-chip' + (observed.has(String(s)) ? '' : ' scope-audit-caution'));
+      declaredScopeStates(r, minEvidenceTx).forEach(function(s) {
+        var chip = add(scopes, 'span', s.label, 'scope-audit-chip' + (s.state === 'not-observed' ? ' scope-audit-caution' : s.state === 'insufficient' ? ' scope-audit-insufficient' : ''));
+        chip.title = s.title; chip.dataset.scopeState = s.state;
       });
       if (!(r.declaredScopes || []).length) add(scopes, 'span', 'No named scopes', 'text-muted');
       var traffic = add(tr, 'td');
@@ -300,9 +326,17 @@
       if (count(r.ambiguousHops)) add(traffic, 'div', 'Ambiguous hops: ' + count(r.ambiguousHops), 'scope-audit-caution');
       var status = add(tr, 'td');
       add(status, 'strong', assessment(r));
+      if (r.status === 'insufficient-evidence') add(status, 'div', 'Fewer than ' + packets(minEvidenceTx) + ' credited to this repeater in this window', 'text-muted');
       if ((r.notObserved || []).length) add(status, 'div', count(r.notObserved.length) + ' declared scope(s) not observed', 'text-muted');
+      if ((r.insufficientEvidence || []).length) add(status, 'div', count(r.insufficientEvidence.length) + ' declared scope(s) without enough data', 'text-muted');
       if ((r.undeclaredObserved || []).length) add(status, 'div', 'Observed outside declaration: ' + r.undeclaredObserved.join(', '), 'scope-audit-caution');
-      if (r.wildcardContradiction) add(status, 'div', 'Unscoped forwarding without declared *', 'scope-audit-caution');
+      if (r.wildcardContradiction) {
+        add(status, 'div', 'Unscoped forwarding without declared *', 'scope-audit-caution').title =
+          'At least ' + packets(minEvidenceTx) + ' without a scope were credited to this repeater, which declares no *. What observers heard, not a confirmed configuration.';
+      } else if (!r.allowsUnscoped && count(r.unscopedObserved)) {
+        var thin = add(status, 'div', count(r.unscopedObserved) + ' unscoped ' + (count(r.unscopedObserved) === 1 ? 'packet' : 'packets') + ': below the ' + minEvidenceTx + '-packet minimum, not a finding', 'text-muted scope-audit-insufficient-note');
+        thin.title = 'Unscoped forwarding without a declared * is reported only when at least ' + packets(minEvidenceTx) + ' support it. One packet can rest on a hop prefix that belongs to another repeater.';
+      }
       return tr;
     }
     function transportRowElement(r) {
@@ -349,7 +383,7 @@
       function rowKey(r) { return String((location ? r.pubkey : r.publicKey) || ''); }
       visible.forEach(function(r) {
         var key = rowKey(r); keep.add(key);
-        var signature = responseScope + '|' + JSON.stringify(r), cached = rowNodes.get(key);
+        var signature = responseScope + '|' + minEvidenceTx + '|' + JSON.stringify(r), cached = rowNodes.get(key);
         if (!cached || cached.signature !== signature) {
           var tr = (location ? locationRowElement : transport ? transportRowElement : rowElement)(r);
           if (cached) tbody.replaceChild(tr, cached.el);
@@ -432,7 +466,8 @@
           showTransportSummary(data);
         } else {
           var s = data.summary || {};
-          summary.textContent = count(s.total) + ' confirmed declarations · ' + count(s.notObserved) + ' with unobserved scopes · ' + count(s.undeclaredObserved) + ' with undeclared scopes · ' + count(s.wildcardContradiction) + ' unscoped mismatches · ' + count(s.incomplete) + ' incomplete · ' + count(data.ambiguousHops) + ' ambiguous hop observations';
+          minEvidenceTx = minEvidence(data.minEvidenceTransmissions);
+          summary.textContent = count(s.total) + ' confirmed declarations · ' + count(s.notObserved) + ' with unobserved scopes · ' + count(s.insufficientEvidence) + ' with scopes lacking data · ' + count(s.undeclaredObserved) + ' with undeclared scopes · ' + count(s.wildcardContradiction) + ' unscoped mismatches · ' + count(s.incomplete) + ' incomplete · ' + count(data.ambiguousHops) + ' ambiguous hop observations';
         }
         message.dataset.loaded = 'true'; render();
       } catch (err) {
@@ -462,7 +497,7 @@
     if (view === 'transport' && region) params.set('region', region);
     return parts[0] + (params.toString() ? '?' + params.toString() : '');
   }
-  var exported = { mount: mount, hashWithState: hashWithState, windowValue: windowValue, stateFromHash: stateFromHash, searchRows: searchRows, searchTransportRows: searchTransportRows, declarationAge: declarationAge, assessment: assessment,
+  var exported = { mount: mount, hashWithState: hashWithState, windowValue: windowValue, stateFromHash: stateFromHash, searchRows: searchRows, searchTransportRows: searchTransportRows, declarationAge: declarationAge, assessment: assessment, declaredScopeStates: declaredScopeStates,
     normalizeScope: normalizeScope, transportPath: transportPath, transportEvidence: transportEvidence, pageSize: PAGE_SIZE,
     locationRows: locationRows, listWithoutDefault: listWithoutDefault, locationFilters: LOCATION_FILTERS, locationSorts: LOCATION_SORTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
