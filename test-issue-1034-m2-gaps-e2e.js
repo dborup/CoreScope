@@ -395,6 +395,74 @@ function populate(resp) {
     await page.waitForFunction((n) => ((document.querySelector('.leaflet-tooltip .dagi-choro-tip strong') || {}).textContent) === n, name);
     return tipLines(page);
   }
+  // #1449: the Landsdel click below once timed out in CI, its log ending at
+  // "waiting for element to be visible, enabled and stable". Playwright logs
+  // "element is not stable" (or not visible, not enabled) and retries when
+  // it sees one of those, so its check never answered. Replayed locally,
+  // 20 runs each at 1x, 4x and 6x CPU throttle, the button was never
+  // replaced, moved or covered. So a failed click here says what the page
+  // did while Playwright waited, about whatever element `sel` matches at the
+  // time (a re-render replaces it). The reading has a bound of its own: a
+  // page that ran no frame for 20 s may not answer it either.
+  async function clickReporting(page, sel) {
+    await page.evaluate((s) => {
+      const now = performance.now();
+      const w = window.__clickWatch = { sel: s, first: document.querySelector(s), t0: now, last: now, frames: 0, maxGap: 0, moves: 0, replaced: 0, attrChanges: 0, done: false };
+      w.rect = () => {
+        const b = document.querySelector(s);
+        if (!b) return 'none';
+        const r = b.getBoundingClientRect();
+        return [r.left + scrollX, r.top + scrollY, r.width, r.height].map(Math.round).join(',');
+      };
+      w.rect0 = w.rectSeen = w.rect();
+      const tick = () => {
+        if (w.done) return;
+        const t = performance.now();
+        w.frames++; w.maxGap = Math.max(w.maxGap, t - w.last); w.last = t;
+        const r = w.rect();
+        if (r !== w.rectSeen) { w.moves++; w.rectSeen = r; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      w.mo = new MutationObserver((ms) => ms.forEach((m) => {
+        if (m.type === 'childList') {
+          if (Array.from(m.removedNodes).some((n) => n.nodeType === 1 && (n.matches(s) || n.querySelector(s)))) w.replaced++;
+        } else {
+          const b = document.querySelector(s);
+          if (b && m.target.contains(b)) w.attrChanges++;
+        }
+      }));
+      w.mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled'] });
+      w.onClick = (ev) => {
+        if (!ev.target.closest || !ev.target.closest(s)) return;
+        w.done = true; w.mo.disconnect(); document.removeEventListener('click', w.onClick, true);
+      };
+      document.addEventListener('click', w.onClick, true);
+    }, sel);
+    try {
+      await page.click(sel);
+    } catch (e) {
+      const seen = await Promise.race([
+        page.evaluate(() => {
+          const w = window.__clickWatch;
+          w.done = true; w.mo.disconnect(); document.removeEventListener('click', w.onClick, true);
+          const t = performance.now();
+          const out = { waitedMs: Math.round(t - w.t0), frames: w.frames, maxFrameGapMs: Math.round(w.maxGap), sinceLastFrameMs: Math.round(t - w.last),
+            rectAtStart: w.rect0, rectNow: w.rect(), moves: w.moves, replaced: w.replaced, attrChanges: w.attrChanges };
+          const b = document.querySelector(w.sel);
+          if (!b) return out;
+          const r = b.getBoundingClientRect(), cs = getComputedStyle(b);
+          const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          const top = document.elementFromPoint(x, y);
+          return Object.assign(out, { sameElement: b === w.first, disabled: b.disabled, display: cs.display, visibility: cs.visibility,
+            inViewport: x >= 0 && y >= 0 && x < innerWidth && y < innerHeight,
+            onTop: !top ? 'nothing' : top === b || b.contains(top) ? 'the button' : top.tagName.toLowerCase() + '.' + String(top.getAttribute('class') || '').trim().split(/\s+/).join('.') });
+        }),
+        new Promise((res) => setTimeout(() => res('the page did not answer within 5 s'), 5000)),
+      ]).catch((x) => 'no reading: ' + x.message);
+      throw new Error(e.message + '\n    seen while waiting: ' + (typeof seen === 'string' ? seen : JSON.stringify(seen)));
+    }
+  }
   const realRows = {};
   for (const l of ['postnummer', 'landsdel']) realRows[l] = await realGet('/api/analytics/dagi-areas?layer=' + l);
   const realRow = (layer, code) => (layer === 'kommune' ? realKommune : realRows[layer]).rows.find((r) => r.code === code);
@@ -434,7 +502,7 @@ function populate(resp) {
     await shot(page, 'm2-1119-desktop-kommune');
     // A postnummer: the layer's own table and the hover.
     const before = cmpReqs.length;
-    await page.click('.analytics-dagi-layer[data-layer="postnummer"]');
+    await clickReporting(page, '.analytics-dagi-layer[data-layer="postnummer"]');
     await rowsBuilt(page, 605);
     await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 605);
     assert(cmpReqs.length === before + 1, 'requests for the postnummer layer: ' + (cmpReqs.length - before));
@@ -449,7 +517,7 @@ function populate(resp) {
     assert(pHref === realRows.postnummer.population.tableLinks[0].url && /POSTNR1$/.test(pHref), 'postnummer credit link ' + pHref);
     await shot(page, 'm2-1119-desktop-postnummer');
     // A landsdel: summed from its kommuner by the server.
-    await page.click('.analytics-dagi-layer[data-layer="landsdel"]');
+    await clickReporting(page, '.analytics-dagi-layer[data-layer="landsdel"]');
     await rowsBuilt(page, 11);
     await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 11);
     const ld = realRows.landsdel.rows.slice().sort((a, b) => b.areaKm2 - a.areaKm2)[0];
