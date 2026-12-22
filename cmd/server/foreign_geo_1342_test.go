@@ -135,7 +135,14 @@ func TestForeignGeoFallback1342(t *testing.T) {
 }
 
 func TestForeignGeoSchema1342(t *testing.T) {
-	props := jsonObjectAt(fetchSpec(t), "components", "schemas", "Node", "properties")
+	spec := fetchSpec(t)
+	for _, path := range []string{"/api/analytics/growth", "/api/nodes/timeline"} {
+		desc, _ := jsonObjectAt(spec, "paths", path, "get")["description"].(string)
+		if !strings.Contains(desc, "foreign_advert") || strings.Contains(desc, "homeArea") || strings.Contains(desc, "geo_filter") {
+			t.Errorf("%s must still describe the existing foreign split", path)
+		}
+	}
+	props := jsonObjectAt(spec, "components", "schemas", "Node", "properties")
 	for _, key := range []string{"foreign", "foreign_geo", "foreign_source"} {
 		if props[key] == nil {
 			t.Errorf("Node schema missing %s", key)

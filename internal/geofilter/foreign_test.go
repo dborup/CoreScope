@@ -65,6 +65,9 @@ func TestForeignCacheCapacity1342(t *testing.T) {
 	if !c.Lookup("0", 55, 13, false).Foreign || c.Lookup("1", 55, 10, false).Foreign || lookups != 500001 {
 		t.Errorf("a move at capacity invalidated unrelated entries: %d lookups", lookups)
 	}
+	if len(c.nodes) != 500000 {
+		t.Fatalf("moving an existing key removed a neighbor: %d keys", len(c.nodes))
+	}
 	c.Lookup("new", 55, 13, false)
 	if len(c.nodes) != 500000 || !c.nodes["new"].result.Foreign {
 		t.Fatal("inserting one new identity should replace exactly one entry at capacity")
