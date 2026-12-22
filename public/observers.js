@@ -80,6 +80,16 @@ window.ObserversSummary = (function () {
     return { online: online, stale: stale, offline: offline, total: list.length };
   }
 
+  // Keep the notice separate from the count. The link can disappear
+  // when local limits rule out every measured exit.
+  function roleHtml(role) {
+    var H = window.ExitNodeHint;
+    var notice = H && H.localLimitsActive && H.localLimitsActive()
+      ? '<span class="obs-stat" data-testid="obs-local-limits">Exit-node limits set in this browser</span>'
+      : '';
+    return (window.ObserverRole ? window.ObserverRole.summaryHtml(role) : '') + notice;
+  }
+
   // Renders the obs-summary block as a string. fetchedAt is a ms epoch
   // timestamp (or null/0 for "unknown" — first render before any successful
   // fetch). When fetchedAt is older than 60s, the timestamp gets the
@@ -109,7 +119,7 @@ window.ObserversSummary = (function () {
       +   '<span class="obs-stat"><span class="health-dot health-red"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg></span> ' + c.offline + ' Offline</span>'
       +   '<span class="obs-stat"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-broadcast"></use></svg> ' + c.total + ' Total</span>'
       +   positionHtml(position)
-      +   (window.ObserverRole ? window.ObserverRole.summaryHtml(role) : '')
+      +   roleHtml(role)
       +   updatedHtml
       + '</div>';
   }
@@ -131,7 +141,7 @@ window.ObserversSummary = (function () {
     return html;
   }
 
-  return { computeCounts: computeCounts, renderHeader: renderHeader };
+  return { computeCounts: computeCounts, renderHeader: renderHeader, roleHtml: roleHtml };
 })();
 
 // #1644 — preserveCompareSelection
@@ -179,6 +189,16 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let badgeTextSync = null; // #1247 M3: re-derives the Exit node badge's text colour on a theme change
   let themeObserver = null; // #1247 M3: watches <html data-theme> (the dark toggle fires no event)
 
+  // Customize reads the same measured total as the regional header,
+  // even when a position or role filter hides rows. No extra pass or fetch.
+  let measuredCount = null;
+  window.ObserversSummary.measuredCount = () => measuredCount;
+  function setMeasuredCount(value) {
+    if (value === measuredCount) return;
+    measuredCount = value;
+    if (window.CustomEvent) window.dispatchEvent(new CustomEvent('observer-hint-count-changed'));
+  }
+
   function init(app) {
     app.innerHTML = `
       <div class="observers-page">
@@ -217,6 +237,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       _mqttPanelTeardown = window.MqttStatusPanel.mount(document.getElementById('mqttStatusPanel'));
     }
     regionChangeHandler = RegionFilter.onChange(function () { render(); });
+    if (window.ExitNodeHint && window.addEventListener) window.addEventListener('exit-hint-changed', refreshHints);
     loadObservers();
     // #405 — Bind the delegated handlers to the observers page's OWN
     // container, not the shared #app. The next page's init rebuilds
@@ -331,6 +352,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = null;
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
+    if (window.removeEventListener) window.removeEventListener('exit-hint-changed', refreshHints);
     regionChangeHandler = null;
     if (_obsSortCtl && typeof _obsSortCtl.destroy === 'function') {
       try { _obsSortCtl.destroy(); } catch (_) { /* ignore */ }
@@ -341,6 +363,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
     _mqttPanelTeardown = null;
     observers = [];
+    _fetchedAt = 0;
+    setMeasuredCount(null);
     positionFilter = null;
     roleFilter = null;
     if (badgeTextSync) {
@@ -417,6 +441,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       }
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
+      setMeasuredCount(null);
       document.getElementById('obsContent').innerHTML =
         `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Error loading observers: ${e.message}</div>`;
     }
@@ -497,11 +522,21 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     return h > 0 ? `${h}h ${m}m` : `${m}m`;
   }
 
+  function sparkWidth(count, max) {
+    return Math.min(100, Math.round((count / max) * 100)) + '%';
+  }
+
   function sparkBar(count, max) {
     if (max === 0) return `<span class="text-muted">0/hr</span>`;
-    const pct = Math.min(100, Math.round((count / max) * 100));
-    return `<span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap"><span style="display:inline-block;width:60px;height:12px;background:var(--border);border-radius:3px;overflow:hidden;vertical-align:middle"><span style="display:block;height:100%;width:${pct}%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:3px"></span></span><span style="font-size:11px">${count}/hr</span></span>`;
+    return `<span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap"><span style="display:inline-block;width:60px;height:12px;background:var(--border);border-radius:3px;overflow:hidden;vertical-align:middle"><span data-obs-rate style="display:block;height:100%;width:${sparkWidth(count, max)};background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:3px"></span></span><span style="font-size:11px">${count}/hr</span></span>`;
   }
+
+  function regionObservers() {
+    const selected = RegionFilter.getSelected();
+    return selected ? observers.filter(o => o.iata && selected.includes(o.iata)) : observers;
+  }
+
+  const noObservers = '<div class="obs-empty text-center text-muted" style="padding:40px">No observers found.</div>';
 
   function render() {
     const el = document.getElementById('obsContent');
@@ -517,26 +552,31 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     );
     for (var _i = 0; _i < _prevBoxes.length; _i++) _prevSelected.add(_prevBoxes[_i].value);
 
+    renderList(el, { previousSelection: _prevSelected });
+  }
+
+  function renderList(el, { previousSelection, table }) {
     // The region filter, then the #1182 ?position= filter through the shared
     // ObserverPosition.positionPass: its counts are over the region's
     // observers, so "N without position" does not drop to 0 while another
     // position filter is on. Then the #1247 ?role= filter (ObserverRole
     // .rolePass), whose exit node count is over the same region's
     // observers. O(n) each.
-    const selectedRegions = RegionFilter.getSelected();
     const P = window.ObserverPosition;
     const R = window.ObserverRole;
-    const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
+    const inRegion = regionObservers();
     const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
     const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
     const roleCounts = R ? R.rolePass(inRegion, null).counts : { exitnode: 0, defined: 0, measured: 0 };
+    if (_fetchedAt) setMeasuredCount(roleCounts.measured);
     const filtered = R && roleFilter ? R.rolePass(pass.rows, roleFilter).rows : pass.rows;
     const roleSummary = { exitnode: roleCounts.exitnode, defined: roleCounts.defined, measured: roleCounts.measured, filter: roleFilter };
 
-    if (filtered.length === 0) {
+    if (!table && filtered.length === 0) {
       el.innerHTML = ((positionFilter && positionSummary) || roleFilter
         ? window.ObserversSummary.renderHeader(window.ObserversSummary.computeCounts(filtered), _fetchedAt, positionSummary, roleSummary)
-        : '') + '<div class="text-center text-muted" style="padding:40px">No observers found.</div>';
+        : window.ObserversSummary.roleHtml(null)) + noObservers;
+      updateCompareSelectedState();
       return;
     }
 
@@ -547,16 +587,15 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     const summaryCounts = window.ObserversSummary.computeCounts(filtered);
     const summaryHtml = window.ObserversSummary.renderHeader(summaryCounts, _fetchedAt, positionSummary, roleSummary);
 
-    el.innerHTML = `
-      ${summaryHtml}
-      <div class="obs-table-scroll table-fluid-wrap"><table class="data-table obs-table" id="obsTable">
-        <caption class="sr-only">Observer status and statistics</caption>
-        <thead><tr>
-          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="2" data-sort-key="score" data-type="numeric" title="Observer score: 100 % means the setup is complete. Click a score for what to fix.">Score</th><th scope="col" data-priority="1" data-sort-key="name" data-min-width="92">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
-          <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th><th scope="col" data-priority="3" data-sort-key="role" data-type="numeric" title="Exit node: defined by the device or a firmware rule, or measured from its traffic (the ≈ Exit node hint). Sorts defined, then measured, then the rest.">Exit node</th>
-          <th scope="col" data-priority="1" class="col-compare-select" style="width:32px"><span class="sr-only">Select for compare</span></th>
-        </tr></thead>
-        <tbody>${filtered.map(o => {
+    if (table) {
+      el.querySelector('.obs-summary').outerHTML = summaryHtml;
+      patchFilteredExits(table, filtered, rowsHtml, maxPktsHr);
+      return;
+    }
+
+    function rowsHtml(list) {
+      return list
+        .map(o => {
           const h = healthStatus(o.last_seen);
           const shapeIcon = h.cls === 'health-green'
             ? '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"></use></svg>'
@@ -613,9 +652,23 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
                      onclick="event.stopPropagation()" />
             </td>
           </tr>`;
-        }).join('')}</tbody>
+        })
+        .join('');
+    }
+
+    el.innerHTML = `
+      ${summaryHtml}
+      <div class="obs-table-scroll table-fluid-wrap"><table class="data-table obs-table" id="obsTable">
+        <caption class="sr-only">Observer status and statistics</caption>
+        <thead><tr>
+          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="2" data-sort-key="score" data-type="numeric" title="Observer score: 100 % means the setup is complete. Click a score for what to fix.">Score</th><th scope="col" data-priority="1" data-sort-key="name" data-min-width="92">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
+          <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th><th scope="col" data-priority="3" data-sort-key="role" data-type="numeric" title="Exit node: defined by the device or a firmware rule, or measured from its traffic (the ≈ Exit node hint). Sorts defined, then measured, then the rest.">Exit node</th>
+          <th scope="col" data-priority="1" class="col-compare-select" style="width:32px"><span class="sr-only">Select for compare</span></th>
+        </tr></thead>
+        <tbody>${rowsHtml(filtered)}</tbody>
       </table></div>`;
     const obsTbl = document.getElementById('obsTable');
+    if (obsTbl) obsTbl.dataset.maxPktsHr = String(maxPktsHr);
     // #1182 review F1: fill the Position cells before makeColumnsResizable,
     // which measures the columns (a forced layout): filled after it, the
     // whole table is laid out a second time, and the Position column is
@@ -624,9 +677,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     fillHintBadges(obsTbl, filtered);
     makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     // #1644 — restore previously-checked compare-select boxes.
-    if (obsTbl && _prevSelected.size > 0) {
+    if (obsTbl && previousSelection.size > 0) {
       var _tbody = obsTbl.querySelector('tbody');
-      if (_tbody) window.preserveCompareSelection(_prevSelected, _tbody);
+      if (_tbody) window.preserveCompareSelection(previousSelection, _tbody);
     }
     // Refresh the disabled/enabled state of "Compare selected (N)" against
     // the post-restore reality.
@@ -711,6 +764,88 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (!tbl || !P) return;
     var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
     for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
+  }
+
+  // With ?role=exitnode, retained rows are still either defined or
+  // measured. Keep their cells and selection, and build only new matches.
+  function patchFilteredExits(table, filtered, rowsHtml, maxPktsHr) {
+    const body = table.tBodies[0];
+    const visible = new Map(filtered.map(o => [String(o.id), o]));
+    const retained = new Map();
+    for (const row of Array.from(body.rows)) {
+      const id = row.dataset.observerId;
+      if (visible.has(id)) retained.set(id, row);
+      else row.remove();
+    }
+    const added = filtered.filter(o => !retained.has(String(o.id)));
+    if (added.length) {
+      const incoming = document.createElement('tbody');
+      incoming.innerHTML = rowsHtml(added);
+      fillPositionCells(incoming, added);
+      fillHintBadges(incoming, added);
+      // Restore API order before the stable sort so equal values stay
+      // in the same order as a fresh render.
+      for (const obs of filtered) body.appendChild(retained.get(String(obs.id)) || incoming.firstElementChild);
+      if (_obsSortCtl) _obsSortCtl.sort();
+    }
+    if (table.dataset.maxPktsHr !== String(maxPktsHr)) {
+      table.dataset.maxPktsHr = String(maxPktsHr);
+      retained.forEach((row, id) => {
+        row.querySelector('[data-obs-rate]').style.width = sparkWidth(visible.get(id).packetsLastHour || 0, maxPktsHr);
+      });
+    }
+    const wrap = table.parentElement;
+    const empty = wrap.parentElement.querySelector('.obs-empty');
+    wrap.hidden = filtered.length === 0;
+    if (wrap.hidden && !empty) wrap.insertAdjacentHTML('afterend', noObservers);
+    if (!wrap.hidden && empty) empty.remove();
+    updateCompareSelectedState();
+  }
+
+  // #1282 M2: the customizer has already debounced and saved this edit.
+  // Patch only changed badges and ranks. TableSort may have moved the
+  // rows; match by id rather than by their original API order.
+  function refreshHints() {
+    var H = window.ExitNodeHint, R = window.ObserverRole;
+    if (!H || !R || measuredCount === null) return;
+    if (roleFilter) {
+      const el = document.getElementById('obsContent');
+      const table = el && el.querySelector('#obsTable');
+      if (table) renderList(el, { table });
+      else render(); // No matches on the initial load, so no table yet.
+      return;
+    }
+    var summary = document.querySelector('#obsContent .obs-summary');
+    if (!summary) return render(); // Empty region without a filter.
+    var region = regionObservers();
+    var byId = new Map(region.map(o => [String(o.id), o]));
+    var changed = false;
+    document.querySelectorAll('#obsTable tbody tr[data-observer-id]').forEach(function (row) {
+      var obs = byId.get(row.dataset.observerId);
+      if (!obs) return;
+      var rank = R.roleRank(obs);
+      var cell = row.querySelector('[data-testid="obs-cell-role"]');
+      if (cell.dataset.value === String(rank)) return;
+      changed = true;
+      cell.dataset.value = String(rank);
+      cell.innerHTML = R.rankCell(rank);
+      var name = row.querySelector('[data-testid="obs-cell-name"]');
+      var old = name.querySelector('[data-observer-role-hint]');
+      if (old) old.remove();
+      var badge = H.badge(obs, document);
+      if (badge) name.appendChild(badge);
+    });
+    // The header counts the whole region, even with a position filter.
+    var link = summary.querySelector('.obs-role-stat');
+    if (link) link.remove();
+    var note = summary.querySelector('[data-testid="obs-local-limits"]');
+    if (note) note.remove();
+    var counts = R.rolePass(region, null).counts;
+    setMeasuredCount(counts.measured);
+    var html = window.ObserversSummary.roleHtml(counts);
+    var updated = summary.querySelector('.obs-updated');
+    if (html) (updated || summary).insertAdjacentHTML(updated ? 'beforebegin' : 'beforeend', html);
+    if (changed && _obsSortCtl && _obsSortCtl.getState().column === 'role') _obsSortCtl.sort();
   }
 
   // #1282 M1b: the muted "Behaves like an exit node" badge in the Name cell,

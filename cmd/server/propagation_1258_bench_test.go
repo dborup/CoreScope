@@ -78,7 +78,10 @@ func BenchmarkPropagationHistory_Chunk_1258(b *testing.B) {
 		}
 		rows.Close()
 		t1 := time.Now()
-		o, sl := s.propApplyHistory(batch)
+		o, sl, err := s.propApplyHistory(batch)
+		if err != nil {
+			b.Fatal(err)
+		}
 		obs, slices = obs+o, slices+sl
 		read += t1.Sub(t0)
 		apply += time.Since(t1)
@@ -376,7 +379,10 @@ func TestPropagationHistory_WalkLargeDB_1258(t *testing.T) {
 			break
 		}
 		c0 := time.Now()
-		_, sl := s.propApplyHistory(batch)
+		_, sl, err := s.propApplyHistory(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
 		locked = append(locked, time.Since(c0)/time.Duration(sl))
 	}
 	sort.Slice(locked, func(i, j int) bool { return locked[i] < locked[j] })
