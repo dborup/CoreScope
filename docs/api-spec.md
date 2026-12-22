@@ -538,11 +538,13 @@ Paginated node list with filtering.
     "rooms":      number,
     "companions": number,
     "sensors":    number
-  }
+  },
+  "limit":  number                       // effective page size: the requested `limit` after the server's cap
 }
 ```
 
 **Notes:**
+- `limit` can be lower than the requested one: the server caps it at `listLimits.nodesMax` in `config.json`. A client that pages must compare the page length with this value, not with the size it asked for.
 - `hash_sizes_seen` is only present when more than one hash size has been observed.
 - `last_heard` is only present when in-memory data provides a more recent timestamp than `last_seen`.
 

@@ -9171,7 +9171,11 @@ p.scope-check-note { margin: 6px 0 0; }
 .prop-an-section { min-width: 0; }
 .prop-an-h { margin: 0 0 6px; font-size: 15px; }
 .prop-an-win, .prop-an-list-switch { display: flex; flex-wrap: wrap; gap: 6px; }
-.prop-an-win-btn, .prop-an-list-btn, .prop-an-map-toggle, .prop-an-show, .prop-an-clear, .prop-an-retry {
+.prop-an-controls, .prop-an-chips, .prop-an-results { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.prop-an-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.prop-an-controls input, .prop-an-controls select { max-width: 100%; min-width: 0; min-height: 44px; }
+.prop-an-chip, .prop-an-result { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.prop-an-chip, .prop-an-result, .prop-an-mine, .prop-an-win-btn, .prop-an-list-btn, .prop-an-map-toggle, .prop-an-show, .prop-an-clear, .prop-an-retry {
   min-height: 44px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .prop-an-win-btn.active, .prop-an-list-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
@@ -9204,6 +9208,8 @@ p.scope-check-note { margin: 6px 0 0; }
 .prop-an-noise-input { width: 20px; height: 20px; }
 .prop-an-totals-note { margin: 4px 0 8px; }
 .prop-an-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+/* The links of the previous selection, until the new answer draws. */
+.prop-an[aria-busy="true"] .prop-an-rows, .prop-an[aria-busy="true"] .prop-an-map, .prop-an-rows[aria-busy="true"] { opacity: 0.6; }
 .prop-an-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
 .prop-an-row.selected { border-color: var(--prop-edge-selected); background: var(--selected-bg); }
 .prop-an-row-names { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
