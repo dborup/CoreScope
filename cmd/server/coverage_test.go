@@ -4276,10 +4276,10 @@ func TestResolveRegionObserversCaching(t *testing.T) {
 		t.Errorf("cached result differs: got %d, want %d", len(obs2), len(obs1))
 	}
 
-	// Non-existent region should return nil even from cache.
+	// Non-existent region stays explicitly empty, including from cache.
 	obs3 := store.resolveRegionObservers("NONEXIST")
-	if obs3 != nil {
-		t.Errorf("expected nil for NONEXIST, got %v", obs3)
+	if obs3 == nil || len(obs3) != 0 {
+		t.Errorf("expected explicit empty for NONEXIST, got %v", obs3)
 	}
 
 	// Verify cache fields are set.

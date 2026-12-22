@@ -235,7 +235,7 @@ test('handles a bare-array /api/nodes response shape', async () => {
 // until it has `limit` members (or the DB ends) and answers with nextOffset
 // = the DB row after the last one it looked at. `withCursor:false` models
 // a pre-#1057 server (no nextOffset).
-function makeFilteredFetch(dbRows, keep, { withCursor = true } = {}) {
+function makeFilteredFetch(dbRows, keep, { withCursor = true, cap = Infinity } = {}) {
   const fixture = [];
   for (let i = 0; i < dbRows; i++) fixture.push({ public_key: 'pk' + i, name: 'N' + i });
   const calls = [];
@@ -246,7 +246,7 @@ function makeFilteredFetch(dbRows, keep, { withCursor = true } = {}) {
     fetch: (url) => {
       calls.push(url);
       const p = new URLSearchParams(url.split('?')[1] || '');
-      const limit = parseInt(p.get('limit'), 10);
+      const limit = Math.min(cap, parseInt(p.get('limit'), 10));
       let i = parseInt(p.get('offset') || '0', 10);
       const nodes = [];
       while (i < fixture.length && nodes.length < limit) {
@@ -254,6 +254,7 @@ function makeFilteredFetch(dbRows, keep, { withCursor = true } = {}) {
         i++;
       }
       const body = withCursor ? { nodes, total: nodes.length, counts: {}, nextOffset: i } : { nodes, total: nodes.length, counts: {} };
+      if (Number.isFinite(cap)) body.limit = limit;
       bytes += JSON.stringify(body).length;
       return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
     },
@@ -279,6 +280,17 @@ test('#1057 filtered set > one page: each member once, in ceil(n/pageSize) reque
   assert.strictEqual(out.truncated, false);
   // Second request starts where the server said, not at 500.
   assert.ok(!/offset=500\b/.test(m.calls[1]), 'second request followed nextOffset: ' + m.calls[1]);
+});
+
+test('#1229 follows a server-clamped full page to the older repeater', async () => {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  const m = makeFilteredFetch(12, i => i % 2 === 0, { cap: 4 });
+  ctx.fetch = m.fetch;
+  const out = await ctx.fetchAllNodes('&role=repeater&geoFilter=0');
+  assert.deepStrictEqual(Array.from(out.nodes, n => n.public_key), ['pk0', 'pk2', 'pk4', 'pk6', 'pk8', 'pk10']);
+  assert.deepStrictEqual(m.calls.map(u => new URLSearchParams(u.split('?')[1]).get('offset')), ['0', '7']);
+  assert.strictEqual(out.truncated, false);
 });
 
 test('#1057 a server without nextOffset still pages by pageSize (old contract)', async () => {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"testing"
@@ -40,12 +42,13 @@ func TestChannelHashHexContractUndecryptable(t *testing.T) {
 // CHAN payload — that is the value the API surfaces, and it must never be
 // replaced by anything derived from the channel name or key.
 func TestChannelHashHexContractDecryptedCHAN(t *testing.T) {
-	const key = "2cc3d22840e086105ad73443da2cacb8"
-	ctHex, macHex := buildTestCiphertext(key, "Bob: Testing 123", 1700000000)
-	macBytes, _ := hex.DecodeString(macHex)
-	ctBytes, _ := hex.DecodeString(ctHex)
-
 	for _, b := range wireHashBytes {
+		// Use a real key for each required wire byte, rather than pairing
+		// one key with unrelated synthetic channel hashes.
+		key := keyForWireHash1364(t, b)
+		ctHex, macHex := buildTestCiphertext(key, "Bob: Testing 123", 1700000000)
+		macBytes, _ := hex.DecodeString(macHex)
+		ctBytes, _ := hex.DecodeString(ctHex)
 		want := fmt.Sprintf("%02X", b)
 		buf := []byte{b}
 		buf = append(buf, macBytes...)
@@ -70,6 +73,19 @@ func TestChannelHashHexContractDecryptedCHAN(t *testing.T) {
 	}
 }
 
+func keyForWireHash1364(t *testing.T, want byte) string {
+	t.Helper()
+	var key [16]byte
+	for i := uint64(0); i < 100000; i++ {
+		binary.LittleEndian.PutUint64(key[:], i)
+		if h := sha256.Sum256(key[:]); h[0] == want {
+			return hex.EncodeToString(key[:])
+		}
+	}
+	t.Fatal("could not find deterministic key fixture")
+	return ""
+}
+
 // Two different channel names decrypting the same wire byte must both report
 // that byte: one byte is collision-prone evidence, not a unique identity.
 func TestChannelHashHexContractNameDoesNotAlterByte(t *testing.T) {
@@ -78,14 +94,17 @@ func TestChannelHashHexContractNameDoesNotAlterByte(t *testing.T) {
 	macBytes, _ := hex.DecodeString(macHex)
 	ctBytes, _ := hex.DecodeString(ctHex)
 
-	buf := []byte{0xA7}
+	buf := []byte{0x7D}
 	buf = append(buf, macBytes...)
 	buf = append(buf, ctBytes...)
 
 	for _, name := range []string{"#test", "#completely-different-label"} {
 		p := decodeGrpTxt(buf, map[string]string{name: key})
-		if p.ChannelHashHex != "A7" {
-			t.Errorf("channel name %q: ChannelHashHex = %q, want A7", name, p.ChannelHashHex)
+		if p.Type != "CHAN" || p.Channel != name {
+			t.Fatalf("label %q must decrypt with the same key: %+v", name, p)
+		}
+		if p.ChannelHashHex != "7D" {
+			t.Errorf("channel name %q: ChannelHashHex = %q, want 7D", name, p.ChannelHashHex)
 		}
 	}
 }

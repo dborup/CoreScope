@@ -3491,7 +3491,7 @@ func TestHashCollisionsNoNullArrays(t *testing.T) {
 
 func TestHashCollisionsRegionParam(t *testing.T) {
 	// Issue #438: region param should be accepted and used for filtering.
-	// With no region observers configured, results should be identical to global.
+	// #1372: no regional observers means explicitly empty, not global.
 	_, router := setupTestServer(t)
 
 	// Request without region
@@ -3502,7 +3502,7 @@ func TestHashCollisionsRegionParam(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w1.Code)
 	}
 
-	// Request with region param (no observers for this region, so falls back to global)
+	// Request with a region having no observers.
 	req2 := httptest.NewRequest("GET", "/api/analytics/hash-collisions?region=us-west", nil)
 	w2 := httptest.NewRecorder()
 	router.ServeHTTP(w2, req2)
@@ -3510,9 +3510,26 @@ func TestHashCollisionsRegionParam(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w2.Code)
 	}
 
-	// With no region observers configured, both should return identical results
-	if w1.Body.String() != w2.Body.String() {
-		t.Error("responses differ with/without region param when no region observers configured")
+	if w1.Body.String() == w2.Body.String() {
+		t.Fatal("empty region returned global hash-collision data")
+	}
+	var body struct {
+		BySize map[string]struct {
+			Stats struct {
+				TotalNodes int `json:"total_nodes"`
+			} `json:"stats"`
+		} `json:"by_size"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.BySize) != 3 {
+		t.Fatalf("empty region lost hash-size response shape: %+v", body)
+	}
+	for size, data := range body.BySize {
+		if data.Stats.TotalNodes != 0 {
+			t.Errorf("empty region size %s returned %d nodes", size, data.Stats.TotalNodes)
+		}
 	}
 }
 

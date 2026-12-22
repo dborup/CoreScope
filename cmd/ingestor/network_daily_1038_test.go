@@ -116,7 +116,7 @@ func (f *ndFixture) config(nodeBlacklist, observerBlacklist, hiddenPrefixes []st
 	}
 }
 
-func (f *ndFixture) run(now time.Time, nc networkDailyConfig) NetworkDailyResult {
+func (f *ndFixture) run(now time.Time, nc networkDailyConfig) DailyRunResult {
 	f.t.Helper()
 	res, err := f.s.RunNetworkDaily(context.Background(), now, nc)
 	if err != nil {
@@ -555,12 +555,12 @@ func TestNetworkDailyEmptyDaysRemembered1038(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for d := range f.s.networkDailyEmptyDays("") {
+	for d := range f.s.networkDailyEmpty.since("") {
 		if d < ownertrend.DayKey(oldest) {
 			t.Errorf("empty day %s kept, older than the window (%s)", d, ownertrend.DayKey(oldest))
 		}
 	}
-	if n := len(f.s.networkDailyEmptyDays("")); n != 6 {
+	if n := len(f.s.networkDailyEmpty.since("")); n != 6 {
 		t.Errorf("%d empty days remembered, want the new window's 6", n)
 	}
 }

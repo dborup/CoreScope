@@ -45,7 +45,7 @@ func decodeBFStore(t *testing.T, name string) *Store {
 // encrypted for channelKey (hex) and carries senderMsg. The frame layout is
 // header(1) + path_len(1) + path + payload (no transport codes on FLOOD),
 // and payload[0] is the one-byte channel hash ahead of MAC(2)+ciphertext.
-func decodeBFGrpTxt(t testing.TB, channelKeyHex, senderMsg string, chanHashByte byte) string {
+func decodeBFGrpTxt(t testing.TB, channelKeyHex, senderMsg string) string {
 	t.Helper()
 	key, err := hex.DecodeString(channelKeyHex)
 	if err != nil || len(key) != 16 {
@@ -72,7 +72,8 @@ func decodeBFGrpTxt(t testing.TB, channelKeyHex, senderMsg string, chanHashByte 
 	h.Write(ct)
 	mac := h.Sum(nil)[:2]
 
-	payload := append([]byte{chanHashByte}, mac...)
+	keyHash := sha256.Sum256(key)
+	payload := append([]byte{keyHash[0]}, mac...)
 	payload = append(payload, ct...)
 	// header: route_type 1 (FLOOD) | payload_type 5 (GRP_TXT) << 2, then
 	// path_len 0x01 (hash_size (0x01>>6)+1 = 1, hash_count 0x01&63 = 1) and
@@ -175,11 +176,11 @@ func decodeBFRegionKeys(names ...string) map[string][]byte {
 func TestDecodeBackfill_ChannelKeyAdditionResolvesHistory(t *testing.T) {
 	s := decodeBFStore(t, "chan.db")
 	key := deriveHashtagChannelKey(decodeBFChannel)
-	raw := decodeBFGrpTxt(t, key, "Alice: historic", 0x3A)
+	raw := decodeBFGrpTxt(t, key, "Alice: historic")
 	// Ingested with no key at all: the row keeps the enc_<HEX> placeholder.
 	id := decodeBFIngest(t, s, raw, nil, nil)
-	if got := decodeBFReadRow(t, s, id); got.channelHash.String != "enc_3A" {
-		t.Fatalf("precondition: channel_hash = %q, want enc_3A", got.channelHash.String)
+	if got := decodeBFReadRow(t, s, id); got.channelHash.String != "enc_94" {
+		t.Fatalf("precondition: channel_hash = %q, want enc_94", got.channelHash.String)
 	}
 
 	hk := newHotKeys(decodeBFChannelKeys(decodeBFChannel), nil)
@@ -269,9 +270,9 @@ func TestDecodeBackfill_LeavesResolvedAndUnknownRowsAlone(t *testing.T) {
 	s := decodeBFStore(t, "untouched.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
 	// Already decrypted at ingest.
-	resolvedID := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "Bob: live", 0x3A), keys, nil)
+	resolvedID := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "Bob: live"), keys, nil)
 	// Encrypted with a key nobody has.
-	unknownID := decodeBFIngest(t, s, decodeBFGrpTxt(t, "00112233445566778899aabbccddeeff", "Eve: secret", 0x7C), nil, nil)
+	unknownID := decodeBFIngest(t, s, decodeBFGrpTxt(t, "00112233445566778899aabbccddeeff", "Eve: secret"), nil, nil)
 	before := decodeBFReadRow(t, s, resolvedID)
 
 	hk := newHotKeys(keys, nil)
@@ -286,8 +287,8 @@ func TestDecodeBackfill_LeavesResolvedAndUnknownRowsAlone(t *testing.T) {
 	if after.channelHash.String != before.channelHash.String || after.decodedJSON.String != before.decodedJSON.String {
 		t.Errorf("resolved row changed:\n before %+v\n after  %+v", before, after)
 	}
-	if got := decodeBFReadRow(t, s, unknownID); got.channelHash.String != "enc_7C" {
-		t.Errorf("unknown row channel_hash = %q, want enc_7C", got.channelHash.String)
+	if got := decodeBFReadRow(t, s, unknownID); got.channelHash.String != "enc_A8" {
+		t.Errorf("unknown row channel_hash = %q, want enc_A8", got.channelHash.String)
 	}
 }
 
@@ -298,7 +299,7 @@ func TestDecodeBackfill_LeavesResolvedAndUnknownRowsAlone(t *testing.T) {
 func TestDecodeBackfill_IdempotentAcrossRepeatedRuns(t *testing.T) {
 	s := decodeBFStore(t, "idem.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
-	id := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "Alice: once", 0x3A), nil, nil)
+	id := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "Alice: once"), nil, nil)
 	hk := newHotKeys(keys, nil)
 	set := decodeBFSettings(10, 1000)
 	if _, err := s.RunDecodeBackfill(context.Background(), hk, set); err != nil {
@@ -348,7 +349,7 @@ func TestDecodeBackfill_ResumesAfterCancelMidRun(t *testing.T) {
 	keys := decodeBFChannelKeys(decodeBFChannel)
 	var ids []int64
 	for i := 0; i < 6; i++ {
-		raw := decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("Alice: row %d", i), byte(0x30+i))
+		raw := decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("Alice: row %d", i))
 		ids = append(ids, decodeBFIngest(t, s, raw, nil, nil))
 	}
 	hk := newHotKeys(keys, nil)
@@ -421,8 +422,8 @@ func TestDecodeBackfill_KeyAddedMidRunIsNotCredited(t *testing.T) {
 	const first, second = "#bf-first", "#bf-second"
 	k1, k2 := deriveHashtagChannelKey(first), deriveHashtagChannelKey(second)
 	// Two rows: one for each channel, both stored without any key.
-	id1 := decodeBFIngest(t, s, decodeBFGrpTxt(t, k1, "A: one", 0x31), nil, nil)
-	id2 := decodeBFIngest(t, s, decodeBFGrpTxt(t, k2, "B: two", 0x32), nil, nil)
+	id1 := decodeBFIngest(t, s, decodeBFGrpTxt(t, k1, "A: one"), nil, nil)
+	id2 := decodeBFIngest(t, s, decodeBFGrpTxt(t, k2, "B: two"), nil, nil)
 
 	hk := newHotKeys(decodeBFChannelKeys(first), nil)
 	set := decodeBFSettings(1, 1)
@@ -543,7 +544,7 @@ func TestDecodeBackfill_ParityWithFreshIngest(t *testing.T) {
 	keys := decodeBFChannelKeys(mixedCase)
 	const scope = "bf-parity"
 	rk := decodeBFRegionKeys(scope)
-	chanRaw := decodeBFGrpTxt(t, keys[mixedCase], "Alice: parity", 0x5B)
+	chanRaw := decodeBFGrpTxt(t, keys[mixedCase], "Alice: parity")
 	scopeRaw := decodeBFTransportFrame(t, scope, []byte{0x03})
 
 	// Fresh: the keys are present at ingest.
@@ -579,7 +580,7 @@ func TestDecodeBackfill_BatchHonoursIDWindowAndBatchSize(t *testing.T) {
 	s := decodeBFStore(t, "bounds.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
 	for i := 0; i < 8; i++ {
-		decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("A: %d", i), byte(0x40+i)), nil, nil)
+		decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("A: %d", i)), nil, nil)
 	}
 	hk := newHotKeys(keys, nil)
 
@@ -719,7 +720,7 @@ func TestMatchScopeDetail_MatchesMatchScope(t *testing.T) {
 func TestDecodeBackfill_UndecodableRowIsCountedAndSkipped(t *testing.T) {
 	s := decodeBFStore(t, "baddecode.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
-	good := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: good", 0x3A), nil, nil)
+	good := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: good"), nil, nil)
 	// A row whose stored frame no longer decodes (truncated beyond repair).
 	if _, err := s.db.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, channel_hash)
 		VALUES ('15', 'bf-broken', '2026-01-01T00:00:00Z', 1, 5, 'enc_FF')`); err != nil {
@@ -752,7 +753,7 @@ func TestDecodeBackfill_GuardsKeepConcurrentlyResolvedRows(t *testing.T) {
 	s := decodeBFStore(t, "guard.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
 	const scope = "bf-guard"
-	chanID := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: guard", 0x3A), nil, nil)
+	chanID := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: guard"), nil, nil)
 	scopeID := decodeBFIngest(t, s, decodeBFTransportFrame(t, scope, []byte{0x05}), nil, nil)
 
 	if err := ensureDecodeBackfillTables(s.db); err != nil {
@@ -798,8 +799,8 @@ func TestDecodeBackfill_GuardsKeepConcurrentlyResolvedRows(t *testing.T) {
 func TestDecodeBackfill_ResumedRunKeepsItsOwnKeySnapshot(t *testing.T) {
 	s := decodeBFStore(t, "snapshot.db")
 	const first, second = "#bf-snap-a", "#bf-snap-b"
-	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(first), "A: early", 0x31), nil, nil)
-	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(second), "B: late", 0x32), nil, nil)
+	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(first), "A: early"), nil, nil)
+	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, deriveHashtagChannelKey(second), "B: late"), nil, nil)
 
 	hk := newHotKeys(decodeBFChannelKeys(first), nil)
 	set := decodeBFSettings(1, 1)
@@ -825,7 +826,7 @@ func TestDecodeBackfill_ResumedRunKeepsItsOwnKeySnapshot(t *testing.T) {
 	if got := decodeBFReadRow(t, s, early); got.channelHash.String != first {
 		t.Errorf("id %d channel_hash = %q, want %q", early, got.channelHash.String, first)
 	}
-	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_32" {
+	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_4D" {
 		t.Errorf("id %d channel_hash = %q: the resumed run used a key it never recorded, so the rows below its watermark would never be scanned with it",
 			late, got.channelHash.String)
 	}
@@ -853,7 +854,7 @@ func TestDecodeBackfill_ResumedRunKeepsItsOwnKeySnapshot(t *testing.T) {
 func TestDecodeBackfill_ReaddedKeyIsScannedAgain(t *testing.T) {
 	s := decodeBFStore(t, "readd.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
-	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: before", 0x31), nil, nil)
+	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: before"), nil, nil)
 	set := decodeBFSettings(10, 1000)
 
 	if _, err := s.RunDecodeBackfill(context.Background(), newHotKeys(keys, nil), set); err != nil {
@@ -880,7 +881,7 @@ func TestDecodeBackfill_ReaddedKeyIsScannedAgain(t *testing.T) {
 	}
 
 	// A row arrives while the key is gone, then the key comes back.
-	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: during the gap", 0x32), nil, nil)
+	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: during the gap"), nil, nil)
 	res, err := s.RunDecodeBackfill(context.Background(), newHotKeys(keys, nil), set)
 	if err != nil {
 		t.Fatal(err)
@@ -899,8 +900,8 @@ func TestDecodeBackfill_ReaddedKeyIsScannedAgain(t *testing.T) {
 func TestDecodeBackfill_ResumeHonoursARevocation(t *testing.T) {
 	s := decodeBFStore(t, "revokeresume.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
-	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: early", 0x31), nil, nil)
-	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: late", 0x32), nil, nil)
+	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: early"), nil, nil)
+	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], "A: late"), nil, nil)
 	set := decodeBFSettings(1, 1)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -918,7 +919,7 @@ func TestDecodeBackfill_ResumeHonoursARevocation(t *testing.T) {
 	if _, err := s.RunDecodeBackfill(context.Background(), newHotKeys(nil, nil), set); err != nil {
 		t.Fatal(err)
 	}
-	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_32" {
+	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_94" {
 		t.Errorf("id %d channel_hash = %q: the resumed run kept using a revoked key", late, got.channelHash.String)
 	}
 
@@ -938,7 +939,7 @@ func TestDecodeBackfill_ResumeWithNoKeysLeftScansNothing(t *testing.T) {
 	s := decodeBFStore(t, "nokeys.db")
 	keys := decodeBFChannelKeys(decodeBFChannel)
 	for i := 0; i < 4; i++ {
-		decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("A: %d", i), byte(0x30+i)), nil, nil)
+		decodeBFIngest(t, s, decodeBFGrpTxt(t, keys[decodeBFChannel], fmt.Sprintf("A: %d", i)), nil, nil)
 	}
 	set := decodeBFSettings(1, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -978,8 +979,8 @@ func TestDecodeBackfill_ResumeWithNoKeysLeftScansNothing(t *testing.T) {
 func TestDecodeBackfill_RevocationDuringARunIsHonoured(t *testing.T) {
 	s := decodeBFStore(t, "revokemidrun.db")
 	key := deriveHashtagChannelKey(decodeBFChannel)
-	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: early", 0x31), nil, nil)
-	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: late", 0x32), nil, nil)
+	early := decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: early"), nil, nil)
+	late := decodeBFIngest(t, s, decodeBFGrpTxt(t, key, "A: late"), nil, nil)
 
 	// The approved layer is the one a revocation can remove from.
 	hk := newHotKeys(nil, nil)
@@ -1007,7 +1008,7 @@ func TestDecodeBackfill_RevocationDuringARunIsHonoured(t *testing.T) {
 		t.Fatalf("precondition: id %d channel_hash = %q, want %q", early, got.channelHash.String, decodeBFChannel)
 	}
 	// Not yet reached when the revocation landed: must stay unresolved.
-	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_32" {
+	if got := decodeBFReadRow(t, s, late); got.channelHash.String != "enc_94" {
 		t.Errorf("id %d channel_hash = %q: the run kept decrypting with a revoked key", late, got.channelHash.String)
 	} else if strings.Contains(got.decodedJSON.String, "A: late") {
 		t.Errorf("id %d decoded_json holds plaintext written after the revocation: %s", late, got.decodedJSON.String)

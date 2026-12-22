@@ -136,6 +136,7 @@ function loadPacketsSandbox(captureRoutes = false) {
   const ctx = makeSandbox();
   // Load dependencies first
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
@@ -1832,6 +1833,7 @@ console.log('\n=== packets.js: scroll position preserved across renderTableRows 
   };
 
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/packet-helpers.js');

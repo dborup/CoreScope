@@ -61,7 +61,7 @@ async function switchRegion(page, code) {
   // packets. That response is the last network step before the render.
   const decryptResponse = page.waitForResponse((r) => {
     const u = decodeURIComponent(r.url());
-    return u.indexOf('/api/packets?') !== -1 && u.indexOf('payloadType=5') !== -1 && new RegExp('region=[^&]*' + code).test(u);
+    return u.indexOf('/api/packets?') !== -1 && u.indexOf('type=5') !== -1 && new RegExp('region=[^&]*' + code).test(u);
   }, { timeout: 8000 });
   // The mobile detail view hides or covers the sidebar's region pills; fall
   // back to a DOM click, which still goes through the real RegionFilter
@@ -85,7 +85,7 @@ async function runViewport(browser, vp) {
   // "Decrypting messages…" until the region-scoped /api/packets fetch returns.
   // Hold that fetch back so every run takes the slow-server ordering that
   // used to depend on CI timing; the test must wait for the render, not a sleep.
-  await page.route(/\/api\/packets\?[^#]*payloadType=5[^#]*region=/, async (route) => {
+  await page.route(/\/api\/packets\?[^#]*type=5[^#]*region=/, async (route) => {
     await new Promise((r) => setTimeout(r, DECRYPT_FETCH_DELAY_MS));
     await route.continue();
   });
@@ -99,7 +99,7 @@ async function runViewport(browser, vp) {
     await page.click('#chAddChannelBtn');
     await page.fill('#chPskKey', PSK_KEY);
     await page.fill('#chPskName', PSK_LABEL);
-    const initialDecrypt = page.waitForResponse((r) => r.url().indexOf('/api/packets?') !== -1 && r.url().indexOf('payloadType=5') !== -1, { timeout: 10000 });
+    const initialDecrypt = page.waitForResponse((r) => r.url().indexOf('/api/packets?') !== -1 && r.url().indexOf('type=5') !== -1, { timeout: 10000 });
     await page.click('#chPskAddBtn');
     await initialDecrypt;
     await page.waitForFunction((hash) => location.hash === '#/channels/' + encodeURIComponent(hash), PSK_HASH, { timeout: 10000 });
