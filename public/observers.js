@@ -217,6 +217,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       _mqttPanelTeardown = window.MqttStatusPanel.mount(document.getElementById('mqttStatusPanel'));
     }
     regionChangeHandler = RegionFilter.onChange(function () { render(); });
+    if (window.ExitNodeHint && window.addEventListener) window.addEventListener('exit-hint-changed', refreshHints);
     loadObservers();
     // #405 — Bind the delegated handlers to the observers page's OWN
     // container, not the shared #app. The next page's init rebuilds
@@ -331,6 +332,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = null;
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
+    if (window.removeEventListener) window.removeEventListener('exit-hint-changed', refreshHints);
     regionChangeHandler = null;
     if (_obsSortCtl && typeof _obsSortCtl.destroy === 'function') {
       try { _obsSortCtl.destroy(); } catch (_) { /* ignore */ }
@@ -503,6 +505,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     return `<span style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap"><span style="display:inline-block;width:60px;height:12px;background:var(--border);border-radius:3px;overflow:hidden;vertical-align:middle"><span style="display:block;height:100%;width:${pct}%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:3px"></span></span><span style="font-size:11px">${count}/hr</span></span>`;
   }
 
+  function regionObservers() {
+    const selected = RegionFilter.getSelected();
+    return selected ? observers.filter(o => o.iata && selected.includes(o.iata)) : observers;
+  }
+
   function render() {
     const el = document.getElementById('obsContent');
     if (!el) return;
@@ -523,10 +530,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // position filter is on. Then the #1247 ?role= filter (ObserverRole
     // .rolePass), whose exit node count is over the same region's
     // observers. O(n) each.
-    const selectedRegions = RegionFilter.getSelected();
     const P = window.ObserverPosition;
     const R = window.ObserverRole;
-    const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
+    const inRegion = regionObservers();
     const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
     const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
     const roleCounts = R ? R.rolePass(inRegion, null).counts : { exitnode: 0, defined: 0, measured: 0 };
@@ -711,6 +717,44 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (!tbl || !P) return;
     var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
     for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
+  }
+
+  // #1282 M2: the customizer has already debounced and saved this edit.
+  // Patch only changed badges and ranks. TableSort may have moved the
+  // rows; match by id rather than by their original API order.
+  function refreshHints() {
+    var H = window.ExitNodeHint, R = window.ObserverRole;
+    if (!H || !R || !observers.length) return;
+    // The active exit filter changes which rows belong on the page,
+    // including the empty state. Reuse its normal local filter path.
+    if (roleFilter) { render(); return; }
+    var summary = document.querySelector('#obsContent .obs-summary');
+    if (!summary) return;
+    var region = regionObservers();
+    var byId = new Map(region.map(o => [String(o.id), o]));
+    var changed = false;
+    document.querySelectorAll('#obsTable tbody tr[data-observer-id]').forEach(function (row) {
+      var obs = byId.get(row.dataset.observerId);
+      if (!obs) return;
+      var rank = R.roleRank(obs);
+      var cell = row.querySelector('[data-testid="obs-cell-role"]');
+      if (cell.dataset.value === String(rank)) return;
+      changed = true;
+      cell.dataset.value = String(rank);
+      cell.innerHTML = R.rankCell(rank);
+      var name = row.querySelector('[data-testid="obs-cell-name"]');
+      var old = name.querySelector('[data-observer-role-hint]');
+      if (old) old.remove();
+      var badge = H.badge(obs, document);
+      if (badge) name.appendChild(badge);
+    });
+    // The header counts the whole region, even with a position filter.
+    var link = summary.querySelector('.obs-role-stat');
+    if (link) link.remove();
+    var html = R.summaryHtml(R.rolePass(region, null).counts);
+    var updated = summary.querySelector('.obs-updated');
+    if (html) (updated || summary).insertAdjacentHTML(updated ? 'beforebegin' : 'beforeend', html);
+    if (changed && _obsSortCtl && _obsSortCtl.getState().column === 'role') _obsSortCtl.sort();
   }
 
   // #1282 M1b: the muted "Behaves like an exit node" badge in the Name cell,

@@ -47,6 +47,7 @@ window.ObserverDetailNaiveBanner = {
   let charts = [];
   let currentDays = 7;
   let currentId = null;
+  let hintObserver = null; // #1282: the displayed observer, for local threshold edits
   let detailGeneration = 0; // bumped per load and on leave; a response applies only if it still matches
   let titleVisit = -1; // PageTitle token of the current visit (#563)
 
@@ -121,6 +122,7 @@ window.ObserverDetailNaiveBanner = {
     // populates options excluding the current observer, enables the
     // Compare button only when a target is selected.
     populateCompareWithPicker(currentId);
+    if (window.ExitNodeHint && window.addEventListener) window.addEventListener('exit-hint-changed', refreshExitHint);
     var picker = document.getElementById('obsCompareWithPicker');
     var goBtn = document.querySelector('[data-action="compare-with-go"]');
     if (picker && goBtn) {
@@ -140,6 +142,8 @@ window.ObserverDetailNaiveBanner = {
   }
 
   function destroy() {
+    if (window.removeEventListener) window.removeEventListener('exit-hint-changed', refreshExitHint);
+    hintObserver = null;
     detailGeneration++;
     if (deepLinkScroll) deepLinkScroll.reset();
     destroyCharts();
@@ -173,6 +177,7 @@ window.ObserverDetailNaiveBanner = {
       if (generation !== detailGeneration) return;
       // The page does not wait for the slow bulk summary (#497): the TX/RX
       // cards start as dashes and are filled in below.
+      hintObserver = null;
       renderDetail(obs, window.ObserverAirtime.lookup());
       // #1329 F2: the hint section evaluates against the operator's
       // thresholds, so it waits for /api/config/client.
@@ -743,6 +748,7 @@ window.ObserverDetailNaiveBanner = {
       : Promise.resolve(window.MeshConfigReady).then(function () { return true; });
     return wait.then(function (landed) {
       if (generation !== detailGeneration) return;
+      hintObserver = obs;
       placeExitHintSection(obs);
       if (!landed) {
         Promise.resolve(window.MeshConfigReady).then(function () {
@@ -750,6 +756,10 @@ window.ObserverDetailNaiveBanner = {
         });
       }
     });
+  }
+
+  function refreshExitHint() {
+    if (hintObserver) placeExitHintSection(hintObserver);
   }
 
   // Builds the section with the current config and puts it before the

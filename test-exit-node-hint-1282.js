@@ -514,6 +514,99 @@ test('observer-detail.js: ?section=exit-hint targets the section heading', () =>
   assert.ok(/var H = window\.ExitNodeHint;[\s\S]*?H\.section\(obs, H\.currentConfig\(\), document\)/.test(src), 'observer-detail.js builds the section through ExitNodeHint.section');
 });
 
+// M2: run the real customizer pipeline against the server's client config.
+// Theme defaults are a separate response and contain no exitNodeHint.
+function customize(config = SERVER, saved) {
+  let requests = 0;
+  const c = require('./tests/customizer-sandbox').loadCustomizer({
+    scripts: ['exit-node-hint.js', 'observer-role.js'], server: {},
+    setup(ctx) {
+      ctx.window.EXIT_NODE_HINT_CONFIG = config;
+      ctx.api = ctx.window.api = ctx.fetch = ctx.window.fetch = () => { requests++; };
+      if (saved) ctx.localStorage.setItem('cs-theme-overrides', JSON.stringify(saved));
+    },
+  });
+  return { ...c, w: c.ctx.window, requests: () => requests };
+}
+
+test('M2: local changes re-flag loaded measurements and reset to the operator value without a fetch', () => {
+  const block = Object.freeze({ ...SERVER, windowDays: 4, minSessionReqPerDay: 200 });
+  const { api, w, requests } = customize(block);
+  const poller = Object.freeze({ role_hint: null, role_hint_basis: { ...FLAGGED, sessionReqPerDay: 160, flagged: false } });
+  const list = [poller, L_HINT, L_RULE, L_WITHDRAWN, L_PLAIN, L_OLD];
+  const measured = () => w.ObserverRole.rolePass(list, null).counts.measured;
+  assert.strictEqual(measured(), 1);
+  api.setOverride('exitNodeHint', 'minSessionReqPerDay', 160);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 160);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().windowDays, 4);
+  const decimal = w.ExitNodeHint.resolveConfig(block, { minSessionReqPerDay: 160.05 });
+  assert.strictEqual(w.ExitNodeHint.rows(FLAGGED, decimal).rows[1].threshold, '≥ 160.05');
+  assert.strictEqual(measured(), 2);
+  assert.ok(w.ExitNodeHint.badge(poller, doc));
+  assert.ok(w.ExitNodeHint.slideOverDetail(poller, doc));
+  assert.strictEqual(w.ExitNodeHint.hintShown({ ...poller, role_hint_basis: { ...FLAGGED, suppressedBy: 'rule' } }), false);
+  assert.strictEqual(w.ExitNodeHint.hintShown({ ...poller, role_hint_basis: { ...FLAGGED, nodeRole: 'room' } }), false);
+  api.setOverride('exitNodeHint', 'minSessionReqPerDay', 255);
+  assert.strictEqual(measured(), 0, 'a stricter override hides a server hint');
+  api.setOverride('exitNodeHint', 'minSessionReqPerDay', null);
+  assert.strictEqual(measured(), 2);
+  api.clearOverride('exitNodeHint', 'minSessionReqPerDay');
+  assert.strictEqual(measured(), 1);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 200);
+  assert.strictEqual(api.readOverrides().exitNodeHint, undefined);
+  assert.strictEqual(poller.role_hint, null);
+  assert.strictEqual(requests(), 0);
+});
+
+test('M2: five nullable limits round-trip, 0 stays enabled, and a pre-M2 file restores server defaults', () => {
+  const old = { distanceUnit: 'mi' };
+  const saved = { ...old, exitNodeHint: { minLoginsHeardByOthers: null, minSessionReqPerDay: 0,
+    minActiveHours: 24, minAnonReqPerDay: 1.5, maxMedianAnonGapSec: 0 } };
+  const { api, w } = customize();
+  assert.strictEqual(api.validateShape(saved).valid, true);
+  api.writeOverrides(saved);
+  const exported = JSON.parse(JSON.stringify(api.readOverrides()));
+  assert.deepStrictEqual(exported, saved);
+  const reload = customize(SERVER, exported);
+  const hint = reload.w.ExitNodeHint;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(hint.currentConfig())), { ...SERVER, ...saved.exitNodeHint });
+  assert.strictEqual(hint.hintShown(L_HINT), false, 'a maximum gap of zero is a check');
+  reload.api.setOverride('exitNodeHint', 'maxMedianAnonGapSec', null);
+  assert.strictEqual(hint.hintShown(L_HINT), true);
+  assert.ok(!('maxMedianAnonGapSec' in reload.api.readOverrides().exitNodeHint), 'returning to off drops a redundant override');
+  assert.strictEqual(api.validateShape(old).valid, true);
+  api.writeOverrides(old);
+  api.init({});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.ExitNodeHint.currentConfig())), SERVER);
+});
+
+test('M2: malformed or server-only members cannot change the effective rule, even from storage', () => {
+  const bad = { enabled: true, roles: ['room'], windowDays: 1, minLoginsHeardByOthers: 0.1,
+    minSessionReqPerDay: -1, minActiveHours: 25, maxMedianAnonGapSec: false, minAnonReqPerDay: '' };
+  const disabled = { ...SERVER, enabled: false };
+  const { api, w } = customize(disabled, { exitNodeHint: { ...bad, minActiveHours: 0 } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.ExitNodeHint.currentConfig())), { ...disabled, minActiveHours: 0 });
+  assert.strictEqual(w.ExitNodeHint.hintShown(L_HINT), false);
+  assert.strictEqual(w.ExitNodeHint.section(L_HINT, w.ExitNodeHint.currentConfig(), doc), null);
+  for (const [k, v] of Object.entries(bad)) {
+    assert.strictEqual(api.validateShape({ exitNodeHint: { [k]: v } }).valid, false, k);
+  }
+  for (const v of [null, [], 0]) assert.strictEqual(api.validateShape({ exitNodeHint: v }).valid, false);
+  api.writeOverrides({ exitNodeHint: { ...bad, minActiveHours: 0 } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(api.readOverrides())), { exitNodeHint: { minActiveHours: 0 } });
+});
+
+test('M2: Reset All also cancels a pending local edit', () => {
+  const { api, ctx, w } = customize();
+  let fire;
+  ctx.setTimeout = fn => { fire = fn; };
+  api.setOverride('exitNodeHint', 'minSessionReqPerDay', 100);
+  api.resetAll();
+  fire();
+  assert.strictEqual(api.readOverrides().exitNodeHint, undefined);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 160);
+});
+
 Promise.all(pending).then(() => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exit(1);

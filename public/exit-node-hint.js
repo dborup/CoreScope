@@ -1,4 +1,4 @@
-/* #1282 M1b — the "behaves like an exit node" hint: the one JS helper.
+/* #1282 — the "behaves like an exit node" hint: the one JS helper.
  *
  * The server (M1a) counts each candidate observer's logins and session
  * requests and sends, per observer, role_hint ("exitnode" or null) and
@@ -8,14 +8,13 @@
  *
  *   resolveConfig(serverBlock, override) -> the effective config: the
  *     server block (else DEFAULTS), with the five thresholds of override on
- *     top (Q7: windowDays and roles stay server-only). M2's customizer
- *     passes the override; M1b passes none.
+ *     top (Q7: windowDays and roles stay server-only).
  *   evaluate(basis, cfg) -> { checks: { key: true|false|null }, flagged },
  *     the same checks as the Go applyObserverRoleHint: null = the condition
  *     is off, and flagged = no enabled check failed.
  *   hintShown(obs) -> whether the list shows the hint badge: the server's
- *     role_hint, and only while neither the device nor a rule gave a role
- *     (precedence: device > rule > hint).
+ *     role_hint or the local verdict while tuning, subject to the same
+ *     precedence (device > rule > hint).
  *   badge(obs, doc) / tooltipText(basis) -> the muted list badge: a
  *     one-line "≈ Exit node" (#1329 N1), the full wording in its tooltip.
  *   slideOverDetail(obs, doc) -> the phone slide-over's hint row, the
@@ -99,10 +98,25 @@
     return out;
   }
 
-  // The effective config of this page: the server's block, no override.
+  // The customizer stores a sparse delta. Never turn a missing or invalid
+  // field into null (off), or accept a local role/window/enable switch.
+  function cleanOverrides(raw, errors) {
+    var out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (key) {
+      var check = CHECKS.find(function (c) { return c.cfg === key; });
+      var value = check ? threshold(raw[key], check) : undefined;
+      if (value !== undefined) out[key] = value;
+      else if (errors) errors.push('Invalid exitNodeHint.' + key);
+    });
+    return out;
+  }
+
+  // /api/config/client owns the defaults. SITE_CONFIG holds only this
+  // browser's edits, read once per customizer write, never once per row.
   function currentConfig() {
     var w = typeof window !== 'undefined' ? window : {};
-    return resolveConfig(w.EXIT_NODE_HINT_CONFIG || null, null);
+    return resolveConfig(w.EXIT_NODE_HINT_CONFIG, w.SITE_CONFIG && w.SITE_CONFIG.exitNodeHint);
   }
 
   function num(v) {
@@ -127,7 +141,13 @@
   }
 
   function hintShown(obs) {
-    return !!obs && obs.role_hint === 'exitnode' && obs.role == null && obs.role_source == null;
+    if (!obs || obs.role != null || obs.role_source != null || suppressedBy(obs.role_hint_basis)) return false;
+    if (window.EXIT_NODE_HINT_CONFIG && window.EXIT_NODE_HINT_CONFIG.enabled === false) return false;
+    if (!window.SITE_CONFIG || !window.SITE_CONFIG.exitNodeHint) return obs.role_hint === 'exitnode';
+    var b = obs.role_hint_basis;
+    if (!b || typeof b !== 'object') return false;
+    var cfg = currentConfig();
+    return cfg.roles.indexOf(b.nodeRole) !== -1 && evaluate(b, cfg).flagged;
   }
 
   // Fixed formatting, independent of the browser's locale: "1,783", "254.1".
@@ -147,7 +167,7 @@
 
   function formatThreshold(check, t) {
     if (t === null || t === undefined) return 'off';
-    return (check.atMost ? '≤ ' : '≥ ') + fmt(t, t === Math.floor(t) ? 0 : 1) + (check.unit || '');
+    return (check.atMost ? '≤ ' : '≥ ') + (Number.isInteger(t) ? fmt(t, 0) : String(t)) + (check.unit || '');
   }
 
   // M1a serves daysPresent with two decimals (one hour is 0.04, not 0).
@@ -321,6 +341,7 @@
   }
 
   window.ExitNodeHint = {
+    CHECKS: CHECKS, threshold: threshold, cleanOverrides: cleanOverrides,
     DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL, LIST_LABEL: LIST_LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
     hintShown: hintShown, tooltipText: tooltipText, badge: badge, slideOverDetail: slideOverDetail,

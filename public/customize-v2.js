@@ -36,8 +36,8 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh'];
-  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
+  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
 
@@ -1300,6 +1300,21 @@
   // next one can tell whether they actually moved. null = never run.
   var _lastTerrain = null;
 
+  // #1282: these operator defaults arrive in /api/config/client, not the
+  // theme. Keep them out of the viewer's delta, including on reset.
+  function _sectionDefaults(section) {
+    if (section === 'exitNodeHint' && window.ExitNodeHint) {
+      return window.ExitNodeHint.resolveConfig(window.EXIT_NODE_HINT_CONFIG);
+    }
+    return _serverDefaults && _serverDefaults[section];
+  }
+
+  function _copyExitHint(target, raw) {
+    var hint = window.ExitNodeHint && window.ExitNodeHint.cleanOverrides(raw);
+    if (hint && Object.keys(hint).length) target.exitNodeHint = hint;
+    else delete target.exitNodeHint;
+  }
+
   function readOverrides() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -1311,6 +1326,7 @@
       for (var pk in parsed) {
         if (_own(parsed, pk) && VALID_SECTIONS.indexOf(pk) === -1) delete parsed[pk];
       }
+      if (_own(parsed, 'exitNodeHint')) _copyExitHint(parsed, parsed.exitNodeHint);
       // Include favorites and claimed nodes from their own localStorage keys
       try {
         var favs = JSON.parse(localStorage.getItem('meshcore-favorites') || '[]');
@@ -1500,6 +1516,8 @@
           else console.warn('[customizer-v2] Invalid Live scope setting rejected:', 'liveScope.' + lsk, lsIn[lsk]);
         }
         if (Object.keys(lsOut).length) clean[key] = lsOut;
+      } else if (key === 'exitNodeHint') {
+        _copyExitHint(clean, delta[key]);
       } else if (key === 'myMesh' && typeof delta[key] === 'object' && delta[key] !== null) {
         // #1303 M6 — the My Mesh values, by the module's rule.
         var mmIn = delta[key], mmOut = {}, mmRule = _myMeshRule(), mmKeys = mmRule ? mmRule.KEYS : [];
@@ -1900,8 +1918,12 @@
   function _runPipeline() {
     var overrides = readOverrides();
     var effective = computeEffective(_serverDefaults || {}, overrides);
+    var oldHint = window.SITE_CONFIG && window.SITE_CONFIG.exitNodeHint;
     window.SITE_CONFIG = effective;
     applyCSS(effective, overrides);
+    if (JSON.stringify(oldHint) !== JSON.stringify(effective.exitNodeHint)) {
+      window.dispatchEvent(new CustomEvent('exit-hint-changed'));
+    }
   }
 
   // ── setOverride / clearOverride ──
@@ -1945,6 +1967,15 @@
     _refreshPanel();
   }
 
+  // An import or Reset All replaces the whole delta, including edits that
+  // have yet to reach localStorage. Never let a delayed write undo it.
+  function _cancelPendingOverrides() {
+    if (_debounceTimer !== null) clearTimeout(_debounceTimer);
+    _debounceTimer = null;
+    _pendingOverrides = {};
+    _updateSaveStatus('saved');
+  }
+
   function _debouncedWrite() {
     _updateSaveStatus('saving');
     if (_debounceTimer) clearTimeout(_debounceTimer);
@@ -1969,7 +2000,7 @@
       var server = _serverDefaults || {};
       for (var ps in pendingKeys) {
         if (typeof pendingKeys[ps] === 'object' && pendingKeys[ps] !== null && OBJECT_SECTIONS.indexOf(ps) >= 0) {
-          var serverSec = server[ps] || {};
+          var serverSec = _sectionDefaults(ps) || {};
           if (delta[ps]) {
             for (var pk in pendingKeys[ps]) {
               var ov = delta[ps][pk];
@@ -2223,6 +2254,10 @@
           }
         }
       }
+      if (key === 'exitNodeHint') {
+        if (window.ExitNodeHint) window.ExitNodeHint.cleanOverrides(obj[key], errors);
+        else errors.push('Exit-node hint settings unavailable');
+      }
       // #1303 M6 — myMesh: three enums, a switch and a bounded whole number.
       if (key === 'myMesh' && typeof obj[key] === 'object' && obj[key] !== null) {
         var mmrule = _myMeshRule();
@@ -2368,7 +2403,7 @@
     var server = _getServer();
     if (section) {
       if (!overrides[section] || !_own(overrides[section], key)) return false;
-      var serverSection = server[section] || {};
+      var serverSection = _sectionDefaults(section) || {};
       var ov = overrides[section][key];
       var sv = serverSection[key];
       // Deep compare for arrays/objects
@@ -2444,6 +2479,16 @@
       '.cust-terrain-row label{font-size:12px;font-weight:600;margin:0;display:block}',
       '.cust-terrain-row input[type="number"]{width:88px;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--input-bg);color:var(--text);box-sizing:border-box;touch-action:manipulation}',
       '.cust-terrain-row input[type="number"]:focus{outline:none;border-color:var(--accent)}',
+      '[data-cv2-exit-hint-section] .cust-section-title{font-size:14px;margin:16px 0 8px}',
+      '[data-cv2-exit-hint-section] .cust-hint{font-size:12px;line-height:1.4;margin-bottom:8px}',
+      '.cust-terrain-row.cust-exit-limit>div:first-child{min-width:0;font-size:12px;font-weight:600}',
+      '.cust-exit-limit label:first-child{display:inline}',
+      '.cust-exit-limit label.cust-exit-off{display:flex;align-items:center;gap:4px;cursor:pointer;min-height:48px}',
+      '.cust-exit-off input{width:20px;height:20px;margin:0}',
+      '.cust-exit-limit button{border:1px solid var(--border);border-radius:6px;min-height:48px;padding:0 10px;background:var(--surface-2);color:var(--text);cursor:pointer}',
+      '.cust-exit-limit button:hover{background:var(--surface-3)}',
+      '.cust-exit-limit input:disabled{opacity:.6}',
+      '@media(max-width:600px){.cust-exit-limit{flex-wrap:wrap;justify-content:space-between}.cust-terrain-row.cust-exit-limit>div:first-child{flex-basis:100%}}',
       // #1183 M4 — the read-only Observer score values.
       '.cust-score-val{font-size:13px;color:var(--text);white-space:nowrap}',
       '#cv2-terrain-model{min-height:48px;touch-action:manipulation}',
@@ -2524,7 +2569,7 @@
       { id: 'theme', glyph: 'ph:palette', title: 'Theme', badge: _tabBadge(isDarkMode() ? 'themeDark' : 'theme') },
       { id: 'nodes', glyph: 'ph:target', title: 'Colors', badge: (function () { var n = _countOverrides('nodeColors') + _countOverrides('typeColors'); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'home', glyph: 'ph:house', title: 'Home', badge: _tabBadge('home') },
-      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + _countOverrides('myMesh') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
+      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + _countOverrides('myMesh') + _countOverrides('exitNodeHint') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'geofilter', glyph: 'ph:map-trifold', title: 'GeoFilter' },
       { id: 'export', glyph: 'ph:download-simple', title: 'Export' }
     ];
@@ -3089,6 +3134,7 @@
       _renderHeritageSettings() +
       _renderDagiSettings() +
       '<div data-cv2-observer-score-mount></div>' +
+      '<div data-cv2-exit-hint-section></div>' +
       _renderSkraafotoSettings() +
       _renderReachSettings() +
       _renderMomentsSettings() +
@@ -3825,6 +3871,86 @@
       '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">The Danish area filter (kommune, landsdel, region, postnummer) on Nodes, Packets, Map, Live and Analytics.</p>' +
       check('showControl', 'Show the Danish area filter', 'Off: the control is hidden, and a link\u2019s area (kommune=, postnr=, \u2026) is removed and not applied. Your saved area comes back when you turn it on.') +
       check('showHiddenNotice', 'Show the note about nodes with no position', 'The line that says how many nodes no area filter can include, because they have no position.');
+  }
+
+  // #1282 M2. Only a value in the saved delta overrides the operator.
+  // Empty fields are never saved as 0 or off. Only Off writes null.
+  function _fillExitHintSettings(host) {
+    var H = window.ExitNodeHint;
+    if (!host || !H) return;
+    var el = _followEl;
+    host.textContent = '';
+    host.appendChild(el('p', 'cust-section-title', 'Exit-node hint'));
+    if (!_initDone || !window.EXIT_NODE_HINT_CONFIG) {
+      host.appendChild(el('p', 'cust-hint', _initDone ? 'Unavailable on this server.' : 'Loading server settings…'));
+      return;
+    }
+    var cfg = H.resolveConfig(H.currentConfig(), _pendingOverrides.exitNodeHint);
+    var server = _sectionDefaults('exitNodeHint');
+    host.appendChild(el('p', 'cust-hint', 'Server window: ' + cfg.windowDays +
+      (cfg.windowDays === 1 ? ' day' : ' days') + ' · Roles: ' + cfg.roles.join(', ')));
+    host.appendChild(el('p', 'cust-hint', cfg.enabled
+      ? 'Watch the ≈ Exit node badges on Observers as you edit. All enabled limits must pass. Reset restores the server value.'
+      : 'The server has disabled exit-node hints.'));
+    if (!cfg.enabled) return;
+    H.CHECKS.forEach(function (check) {
+      var key = check.cfg;
+      var label = (check.atMost ? 'Maximum ' : 'Minimum ') + check.label.toLowerCase() + (check.unit ? ' (seconds)' : '');
+      var row = el('div', 'cust-terrain-row cust-exit-limit');
+      var left = el('div');
+      var lab = el('label', null, label);
+      var input = el('input');
+      input.id = 'cv2-exit-' + key;
+      lab.htmlFor = input.id;
+      left.appendChild(lab);
+      _markDotHost(left, 'exitNodeHint', key);
+      var dot = _overrideDotEl('exitNodeHint', key);
+      if (dot) left.appendChild(dot);
+      row.appendChild(left);
+
+      input.type = 'number';
+      input.min = '0';
+      if (check.max != null) input.max = String(check.max);
+      input.step = check.whole ? '1' : 'any';
+      input.inputMode = check.whole ? 'numeric' : 'decimal';
+      input.setAttribute('data-cv2-exit-hint', key);
+      input.disabled = cfg[key] === null;
+      input.value = input.disabled ? '' : String(cfg[key]);
+      row.appendChild(input);
+      var toggle = el('label', 'cust-exit-off');
+      var off = el('input');
+      off.type = 'checkbox';
+      off.checked = input.disabled;
+      off.setAttribute('data-cv2-exit-off', key);
+      off.setAttribute('aria-label', 'Off: ' + label);
+      toggle.appendChild(off);
+      toggle.appendChild(el('span', null, 'Off'));
+      row.appendChild(toggle);
+      var reset = el('button', null, 'Reset');
+      reset.type = 'button';
+      reset.setAttribute('data-cv2-exit-reset', key);
+      reset.setAttribute('aria-label', 'Reset ' + label);
+      row.appendChild(reset);
+      host.appendChild(row);
+
+      var accepted = cfg[key] === null ? server[key] : cfg[key];
+      input.addEventListener('input', function () {
+        var value = H.threshold(input.value, check);
+        if (value === undefined) return;
+        accepted = value;
+        setOverride('exitNodeHint', key, value);
+      });
+      input.addEventListener('blur', function () {
+        if (!off.checked) input.value = String(accepted);
+      });
+      off.addEventListener('change', function () {
+        if (accepted === null) accepted = 0;
+        input.disabled = off.checked;
+        input.value = off.checked ? '' : String(accepted);
+        setOverride('exitNodeHint', key, off.checked ? null : accepted);
+      });
+      reset.addEventListener('click', function () { clearOverride('exitNodeHint', key); });
+    });
   }
 
   // ── #1183 M4 Observer score (read-only) ──
@@ -4672,6 +4798,7 @@
     if (lsEl) lsMount.appendChild(lsEl);
     var osMount = container.querySelector('[data-cv2-observer-score-mount]');
     if (osMount) _fillObserverScoreSettings(osMount, document);
+    _fillExitHintSettings(container.querySelector('[data-cv2-exit-hint-section]'));
     _bindEvents(container);
   }
 
@@ -4686,7 +4813,7 @@
     for (var i = 0; i < OBJECT_SECTIONS.length; i++) {
       var sec = OBJECT_SECTIONS[i];
       if (!delta[sec] || typeof delta[sec] !== 'object') continue;
-      var serverSec = server[sec];
+      var serverSec = _sectionDefaults(sec);
       // If server has no defaults for this section, only remove values that
       // are clearly phantom (empty arrays/objects or undefined equivalents).
       // Non-trivial values may be legitimate user choices.
@@ -5356,6 +5483,7 @@
               setTimeout(function () { importBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
               return;
             }
+            _cancelPendingOverrides();
             writeOverrides(data);
             _runPipeline();
             _renderPanel(container);
@@ -5584,6 +5712,7 @@
   // and operators' browsers where any one surface (localStorage,
   // document, body) could be missing.
   function _resetAll() {
+    _cancelPendingOverrides();
     // 1. localStorage — customizer-owned keys ONLY. Theme / favorites /
     //    gesture hints / channel selection state are explicitly preserved
     //    (see issue #1496 "Out of scope").
@@ -5733,6 +5862,12 @@
       _cleanPhantomOverrides();
       _runPipeline();
       _initDone = true;
+      // The panel may have opened before both configs arrived.
+      var hint = _panelEl && _panelEl.querySelector('[data-cv2-exit-hint-section]');
+      if (hint) {
+        _fillExitHintSettings(hint);
+        hint.querySelectorAll('.cv2-override-dot').forEach(_bindOverrideDot);
+      }
     },
     /** True after init() has been called with server config and pipeline has run */
     get initDone() { return _initDone; },
