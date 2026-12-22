@@ -944,6 +944,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"lat":       num("Advertised latitude."),
 				"lon":       num("Advertised longitude."),
 				"observer":  {Type: "boolean", Description: "This end was the observer of a last hop -> observer reception."},
+				"inactive":  {Type: "boolean", Description: "Present and true for an inactive repeater or room last heard within 60 days."},
 			},
 		},
 		"PropagationLongestLink": {
