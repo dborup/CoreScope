@@ -16,6 +16,12 @@
  *   (f) the bottom-nav element has a non-empty padding-bottom resolved style
  *       (proxy for safe-area-inset-bottom; can't directly test the inset in
  *       headless Chromium).
+ *   (o) #1474: at 375x560 and 360x640 (touch, cold start) the last element
+ *       of Observers, Observer detail, Perf and Tools ends above the bottom
+ *       nav at full scroll and is hit by itself; on Observers (reached via
+ *       More, also with the warm-up banner, a stale pill and two picked
+ *       rows) a real tap on the last row opens its slide-over. At 1280x800
+ *       the wrappers keep their plain bottom padding and the last row clicks.
  *
  * Stable selectors: bottom-nav tabs MUST be selectable via
  * `[data-bottom-nav-tab="<route>"]` to avoid the virtual-scroll-spacer trap
@@ -36,6 +42,135 @@ const EXPECTED_MORE_ROUTES = ['regions', 'nodes', 'tools', 'observers', 'analyti
 
 function isVisible(rect) {
   return rect && rect.width > 0 && rect.height > 0;
+}
+
+// ── (o) #1474: the end of a body-scrolling page clears the bottom nav ──
+// html/body are height:100%, so body's own padding-bottom never reaches past
+// overflowing content: each scrolling page wrapper reserves
+// --bottom-nav-reserve itself. At full scroll on a phone the last element
+// must end at or above the nav's top edge and take a real tap; on a computer
+// the wrapper keeps its plain padding (no extra space).
+const PHONES_1474 = [[375, 560], [360, 640]];
+const PAGES_1474 = [
+  { name: 'Observers', hash: '#/observers', last: '#obsTable tbody tr[data-action="navigate"]', pad: '.observers-page', desktopPad: 20 },
+  { name: 'Observer detail', hash: 'OBSERVER_DETAIL', last: '#obsRecentPackets tbody tr', pad: '.observer-detail-page', desktopPad: 16 },
+  { name: 'Perf', hash: '#/perf', last: '#perfReset', pad: '#perfWrapper', desktopPad: 16 },
+  { name: 'Tools', hash: '#/tools', last: '.tools-landing .tools-card', pad: '.tools-landing', desktopPad: 24 },
+];
+// Warm-up banner (not ready, backfill running) and a stale-source pill, both
+// above the page: the two extra rows the issue asks to cover.
+const WARMUP_HEALTHZ_1474 = () => JSON.stringify({
+  ready: false, from_pubkey_backfill: { done: false, processed: 1, total: 2 },
+  ingest_liveness: { 'mqtt-eu': { lastReceiptUnix: Date.now() / 1000 - 3 * 3600 } },
+});
+
+async function endGeometry1474(page, selector) {
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(200);
+  return page.evaluate((sel) => {
+    const els = document.querySelectorAll(sel);
+    const last = els[els.length - 1];
+    if (!last) return { found: false };
+    const r = last.getBoundingClientRect();
+    const nav = document.querySelector('.bottom-nav');
+    const navShown = nav && getComputedStyle(nav).display !== 'none';
+    const navTop = navShown ? nav.getBoundingClientRect().top : innerHeight;
+    const x = Math.max(2, Math.min(innerWidth - 2, r.left + Math.min(r.width / 2, 60)));
+    const y = r.top + r.height / 2;
+    const hit = document.elementFromPoint(x, Math.min(y, innerHeight - 1));
+    return { found: true, top: r.top, bottom: r.bottom, navTop, x, y, hitInside: !!(hit && last.contains(hit)),
+      hit: hit ? hit.tagName + '.' + (typeof hit.className === 'string' ? hit.className.split(' ')[0] : '') : null };
+  }, selector);
+}
+
+function reportEnd1474(pass, fail, label, g) {
+  if (!g.found) { fail(`(o) ${label}: last element not found`); return false; }
+  if (g.bottom <= g.navTop + 0.5 && g.hitInside) {
+    pass(`(o) ${label}: last element ends at ${g.bottom.toFixed(1)} ≤ nav top ${g.navTop.toFixed(1)}, hit by itself`);
+    return true;
+  }
+  fail(`(o) ${label}: last element ${g.top.toFixed(1)}–${g.bottom.toFixed(1)} vs nav top ${g.navTop.toFixed(1)} (hit ${g.hit})`);
+  return false;
+}
+
+async function checkPageEnds1474(browser, pass, fail) {
+  const obs = await (await fetch(`${BASE}/api/observers`)).json().catch(() => null);
+  const obsId = obs && obs.observers && obs.observers[0] && obs.observers[0].id;
+  const hashFor = (p) => (p.hash === 'OBSERVER_DETAIL' ? '#/observers/' + encodeURIComponent(obsId || '') : p.hash);
+
+  for (const [w, h] of PHONES_1474) {
+    for (const warm of [false, true]) {
+      const label = `${w}x${h} Observers${warm ? ' + warm-up banner, stale pill, 2 picked' : ''}`;
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true });
+      if (warm) {
+        await ctx.route('**/api/healthz', (route) => route.fulfill({
+          status: 200, contentType: 'application/json', headers: { 'X-Corescope-Load-Status': 'loading' }, body: WARMUP_HEALTHZ_1474(),
+        }));
+      }
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(15000);
+      // Cold start, reached the way a visitor does: More, then Observers.
+      await page.goto(`${BASE}/#/`, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-bottom-nav-tab="more"]').tap();
+      await page.locator('[data-bottom-nav-more-route="observers"]').tap();
+      await page.waitForSelector(PAGES_1474[0].last);
+      if (warm) {
+        await page.waitForFunction(() => document.querySelectorAll('#warmup-stale-pills .warmup-pill').length === 1
+          && !!document.querySelector('.warmup-banner:not(.warmup-banner--hidden)'), null, { timeout: 10000 })
+          .catch(() => fail(`(o) ${label}: warm-up banner or stale pill not shown`));
+        const boxes = page.locator('#obsTable tbody input[data-compare-select]');
+        await boxes.nth(0).tap();
+        await boxes.nth(1).tap();
+        const picked = await page.evaluate(() => document.querySelectorAll('#obsTable tbody input[data-compare-select]:checked').length);
+        if (picked !== 2) fail(`(o) ${label}: expected 2 picked rows, got ${picked}`);
+      }
+      const g = await endGeometry1474(page, PAGES_1474[0].last);
+      if (reportEnd1474(pass, fail, label, g)) {
+        // A real tap on the last row opens its slide-over.
+        await page.touchscreen.tap(g.x, g.y);
+        const opened = await page.waitForFunction(() => window.SlideOver && window.SlideOver.isOpen(), null, { timeout: 3000 })
+          .then(() => true, () => false);
+        if (opened) pass(`(o) ${label}: tapping the last row opens its slide-over`);
+        else fail(`(o) ${label}: tapping the last row did not open its slide-over`);
+      }
+      await ctx.close();
+    }
+
+    // The other scrolling pages that had the same fault.
+    for (const p of PAGES_1474.slice(1)) {
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(15000);
+      await page.goto(`${BASE}/${hashFor(p)}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(p.last);
+      await page.waitForTimeout(500);
+      reportEnd1474(pass, fail, `${w}x${h} ${p.name}`, await endGeometry1474(page, p.last));
+      await ctx.close();
+    }
+  }
+
+  // Computer: plain padding (the reserve is 0px) and the last row clicks.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  for (const p of PAGES_1474) {
+    await page.goto(`${BASE}/${hashFor(p)}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(p.last);
+    const padPx = await page.evaluate((sel) => parseFloat(getComputedStyle(document.querySelector(sel)).paddingBottom), p.pad);
+    if (Math.abs(padPx - p.desktopPad) < 0.5) pass(`(o) 1280x800 ${p.name}: bottom padding ${padPx}px, no extra space`);
+    else fail(`(o) 1280x800 ${p.name}: bottom padding ${padPx}px, want ${p.desktopPad}px`);
+  }
+  await page.goto(`${BASE}/#/observers`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(PAGES_1474[0].last);
+  const g = await endGeometry1474(page, PAGES_1474[0].last);
+  if (reportEnd1474(pass, fail, '1280x800 Observers', g)) {
+    await page.mouse.click(g.x, g.y);
+    const navigated = await page.waitForFunction(() => /^#\/observers\/.+/.test(location.hash), null, { timeout: 3000 })
+      .then(() => true, () => false);
+    if (navigated) pass('(o) 1280x800 Observers: clicking the last row opens its detail page');
+    else fail('(o) 1280x800 Observers: clicking the last row did not open its detail page');
+  }
+  await ctx.close();
 }
 
 async function main() {
@@ -447,6 +582,9 @@ async function main() {
   }
   if (moreActiveOnPackets === false) pass('(n) More tab loses .active on primary route #/packets');
   else fail(`(n) More tab still .active on #/packets (got ${moreActiveOnPackets})`);
+
+  await ctx.close();
+  await checkPageEnds1474(browser, pass, fail);
 
   await browser.close();
 
