@@ -629,6 +629,11 @@ func benchmarkDagiAreaGapsSparse(b *testing.B, i int) {
 // the bound on any machine. Before the fix a far area walked every empty
 // ring out to the candidates (Bornholm only: ~43 rings, hundreds of cells
 // per search, against a grid of a dozen cells).
+//
+// It bounds one search, not how many run. The grids here have 6-15 cells,
+// so a search that visits each cell twice fails, but running every search
+// twice, or more work inside a cell, passes. Against that,
+// TestDagiAreaGapDistanceSparseWithinBudget1034 is the only guard.
 func TestDagiAreaNearestKmWorkBounded1034(t *testing.T) {
 	idx := dagiTestIndex(t)
 	q := idx.quantum
