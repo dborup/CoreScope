@@ -172,15 +172,16 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 			return nil, 0, 0, err
 		}
 		readStart := time.Now()
-		rows, err := s.db.QueryContext(ctx, `SELECT observer_idx, snr, score, length(raw_hex)
+		rows, err := s.db.QueryContext(ctx, `SELECT observer_idx, snr, rssi, direction, score, length(raw_hex)
 			FROM observations WHERE timestamp >= ? AND timestamp < ?`, from, from+observerDailySliceSec)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("observer daily observations: %w", err)
 		}
 		for rows.Next() {
 			var observer, hexLen sql.NullInt64
-			var snr, score sql.NullFloat64
-			if err := rows.Scan(&observer, &snr, &score, &hexLen); err != nil {
+			var snr, rssi, score sql.NullFloat64
+			var direction sql.NullString
+			if err := rows.Scan(&observer, &snr, &rssi, &direction, &score, &hexLen); err != nil {
 				rows.Close()
 				return nil, 0, 0, err
 			}
@@ -197,6 +198,11 @@ func (s *Store) scanObserverDay(ctx context.Context, dayStart int64, keys map[in
 			a.observations++
 			if score.Valid {
 				a.scored++
+			}
+			// #1371: rows written before ingest normalized the signal still
+			// hold 0/0 pairs and TX reports with a signal.
+			if snr.Valid && (lora.IsTXReport(direction.String) || !lora.SNRMeasured(snr.Float64, rssi.Float64, rssi.Valid)) {
+				snr.Valid = false
 			}
 			if !snr.Valid || !(math.Abs(snr.Float64) <= observerDailyMaxAbsSNR) { // NaN fails too
 				continue
