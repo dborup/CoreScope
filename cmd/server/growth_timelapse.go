@@ -33,11 +33,14 @@ package main
 //     foreign, UTC day, visibility), at most timelapseCacheEntries GIFs, so
 //     a share link is rendered once a day; a blacklist, hidden-prefix or
 //     hidden-advert change is a new key. A miss is charged to the share
-//     cards' per-IP limiter and drawn in their render slots (dhm.Admission)
-//     through a singleflight that runs on when its caller leaves, so the
-//     work is cached. timelapseRenderTimeout ends the read and the render
-//     (the renderer checks before each frame) and frees the slot; slots
-//     full or a render out of time is a 503 with the charge refunded.
+//     cards' per-IP limiter and drawn in the GIF's own render slot
+//     (timelapseRenderSlots, a dhm.Admission apart from the cards': a miss
+//     costs many times a card, and must never leave the cards without a
+//     slot) through a singleflight that runs on when its caller leaves, so
+//     the work is cached. timelapseRenderTimeout ends the read and the
+//     render (the renderer checks before each frame) and frees the slot;
+//     the slot taken or a render out of time is a 503 with the charge
+//     refunded. One render at a time bounds the memory a render holds.
 //
 // Customizer later (AGENTS.md rule 8): none for now. The frame delay and
 // the step stay fixed (#1038 M6 plan); the colours are the theme's.
@@ -71,6 +74,9 @@ const (
 	// timelapseCacheControl is the share cards': a browser or proxy keeps a
 	// GIF no longer than a card, so a node hidden since leaves both together.
 	timelapseCacheControl = growthCardCacheControl
+	// timelapseRenderSlots is the GIF's own render slots, apart from the
+	// share cards' (PR #1442 review F1): one GIF render at a time.
+	timelapseRenderSlots = 1
 )
 
 // timelapseRenderTimeout bounds a render that runs on after its caller
@@ -78,11 +84,12 @@ const (
 var timelapseRenderTimeout = 60 * time.Second
 
 // growthTimelapse is the timelapse's state, part of the growth cards'
-// (initGrowthCards): the same switch, site, limiter and render slots.
+// (initGrowthCards): the same switch, site and limiter, its own render slot.
 type growthTimelapse struct {
 	pal    timelapse.Palette
 	cache  *dhm.Cache[timelapseKey]
 	flight dhm.Flight[[]byte]
+	admit  *dhm.Admission
 	render func(context.Context, timelapse.Input, timelapse.Options) ([]byte, error)
 }
 
@@ -117,6 +124,7 @@ func (s *Server) newGrowthTimelapse(look cardSettings) *growthTimelapse {
 	return &growthTimelapse{
 		pal:    pal,
 		cache:  dhm.NewCache[timelapseKey](timelapseCacheEntries, timelapseCacheBytes, timelapseCacheTTL),
+		admit:  dhm.NewAdmission(timelapseRenderSlots),
 		render: timelapse.Render,
 	}
 }
@@ -266,9 +274,9 @@ func (s *Server) handleGrowthTimelapse(w http.ResponseWriter, r *http.Request) {
 	}
 	// The work runs on the flight's context, which only its timeout ends (a
 	// held call outlives its callers): the read and the render stop there
-	// and give the render slot back. The worker logs its own failure, so a
+	// and give the GIF's render slot back (never the cards': review F1). The worker logs its own failure, so a
 	// render that fails after every caller left is logged too.
-	b, _, err := t.flight.DoAdmittedHeld(r.Context(), key.String(), timelapseRenderTimeout, c.admit, func(ctx context.Context) ([]byte, error) {
+	b, _, err := t.flight.DoAdmittedHeld(r.Context(), key.String(), timelapseRenderTimeout, t.admit, func(ctx context.Context) ([]byte, error) {
 		out, err := s.renderTimelapse(ctx, t, idx, req, now, c.site)
 		if err != nil {
 			log.Printf("[share] growth timelapse: %v", err)
@@ -282,7 +290,8 @@ func (s *Server) handleGrowthTimelapse(w http.ResponseWriter, r *http.Request) {
 		writeTimelapse(w, b, "miss", req)
 	case r.Context().Err() != nil:
 	case isTerrainBusy(err), errors.Is(err, context.DeadlineExceeded):
-		// Slots full, or a render that ran out of time: busy, not broken.
+		// The GIF's slot taken, or a render that ran out of time: busy, not
+		// broken.
 		c.limiter.refund(r)
 		setRetryAfter(w, terrainBusyRetry)
 		refuseCard(w, http.StatusServiceUnavailable, "card renders busy")

@@ -100,8 +100,9 @@ type growthCardKey struct {
 func (k growthCardKey) String() string { return k.Scope + "|" + k.Month + "|" + k.V }
 
 // initGrowthCards sets s.growthCards (and the timelapse GIF's state, #1038
-// M6) from the config: nil unless share.growth.enabled. The limiter and the render slots are the other
-// cards' (sharedCardBudget), the palette the area card's.
+// M6) from the config: nil unless share.growth.enabled. The limiter and the
+// render slots are the other cards' (sharedCardBudget), the palette the area
+// card's; the GIF has its own render slot (growth_timelapse.go).
 func (s *Server) initGrowthCards() {
 	s.growthCards = nil
 	if s.cfg == nil || !s.cfg.Share.Growth.Enabled {

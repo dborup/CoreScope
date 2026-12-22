@@ -10,6 +10,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image/gif"
 	"net/http"
 	"net/http/httptest"
@@ -99,6 +100,33 @@ func (w *timelapseWorld) get(query string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	w.router.ServeHTTP(rec, httptest.NewRequest("GET", timelapsePath1038+query, nil))
 	return rec
+}
+
+// getFrom is get from the client at remote ("192.0.2.7:1"), so the per-IP
+// budget of one client is not another's.
+func (w *timelapseWorld) getFrom(query, remote string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", timelapsePath1038+query, nil)
+	r.RemoteAddr = remote
+	w.router.ServeHTTP(rec, r)
+	return rec
+}
+
+// holdRenders replaces the GIF render with one that signals started and
+// waits for release (or its context), then answers body(in).
+func (w *timelapseWorld) holdRenders(body func(timelapse.Input) []byte) (started chan struct{}, release chan struct{}) {
+	started, release = make(chan struct{}, 64), make(chan struct{})
+	w.srv.growthCards.timelapse.render = func(ctx context.Context, in timelapse.Input, _ timelapse.Options) ([]byte, error) {
+		w.renders.Add(1)
+		started <- struct{}{}
+		select {
+		case <-release:
+			return body(in), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return started, release
 }
 
 // ok fetches query, checks a 200 GIF and returns its input.
@@ -449,5 +477,57 @@ func TestGrowthTimelapse_RenderStopsAtItsTimeout_1038(t *testing.T) {
 	timelapseRenderTimeout = old // a real render, under -race too
 	if rec := w.get("?step=month"); rec.Code != http.StatusOK {
 		t.Errorf("the next GIF: %d, want 200 (its render slot was given back)", rec.Code)
+	}
+}
+
+// PR #1442 review F1: a GIF miss costs many times a share card's render, so
+// the GIF has its own single render slot and never takes the cards'. With
+// that slot taken, the next GIF miss is a 503 with Retry-After, and an
+// uncached share card still renders.
+func TestGrowthTimelapse_OwnRenderSlot_1038(t *testing.T) {
+	w := newTimelapseWorld(t, cfg1038M6(), true)
+	seedNovember1038(w.growthCardWorld)
+	started, release := w.holdRenders(func(timelapse.Input) []byte { return []byte("GIF89a") })
+	var held sync.WaitGroup
+	defer held.Wait()
+	defer close(release)
+	// Distinct keys from distinct clients, until one is refused: more than
+	// the share cards' slots, so the old shared admission fills up too.
+	queries := []string{"", "?step=month", "?scope=region:1081", "?scope=region:1084", "?scope=area:0101",
+		"?scope=area:0851", "?scope=region:1081&step=month", "?scope=region:1084&step=month"}
+	running := 0
+	var refused *httptest.ResponseRecorder
+	for i, q := range queries {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		held.Add(1)
+		go func(q, remote string) {
+			defer held.Done()
+			done <- w.getFrom(q, remote)
+		}(q, fmt.Sprintf("192.0.2.%d:1", 10+i))
+		select {
+		case <-started:
+			running++
+			continue
+		case refused = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("GIF %q neither started nor was refused", q)
+		}
+		break
+	}
+	if refused == nil {
+		t.Fatalf("%d GIF renders ran at once and none was refused", running)
+	}
+	if running != 1 {
+		t.Errorf("%d GIF renders ran at once, want 1 (its own slot)", running)
+	}
+	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") == "" {
+		t.Errorf("the GIF past its slot: %d, Retry-After %q; want 503 with Retry-After", refused.Code, refused.Header().Get("Retry-After"))
+	}
+	if c := w.srv.growthCards; c.timelapse.admit == c.admit || c.timelapse.admit.Cap() != timelapseRenderSlots || timelapseRenderSlots != 1 {
+		t.Errorf("the GIF's render slots: %d (the cards' %v), want its own 1", c.timelapse.admit.Cap(), c.timelapse.admit == c.admit)
+	}
+	// A share card nobody asked for yet: drawn in the cards' own slots.
+	if rec := w.req("/api/analytics/growth/2026-11/card.png"); rec.Code != http.StatusOK {
+		t.Errorf("an uncached share card while the GIF slot is taken: %d, want 200", rec.Code)
 	}
 }
