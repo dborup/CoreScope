@@ -275,6 +275,50 @@ async function main() {
       await waitForArrivalScroll(p.page);
     }
 
+    // tapOpens taps sel and waits for openSel. When that does not show
+    // (#1453, CI at 375x560), the error names where the tap landed and on
+    // what, the element under that point now, whether the tapped control
+    // is still the one in the page (a re-render), and every scroll, page
+    // re-render and hash change from just before the tap until then.
+    async function tapOpens(p, sel, openSel) {
+      await p.page.evaluate((s) => {
+        const t0 = performance.now(), rec = [];
+        const at = () => Math.round(performance.now() - t0) + ' ms ';
+        const name = (e) => (!e || e.nodeType !== 1 ? String(e && e.nodeName) : e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') +
+          (e.getAttribute('data-testid') ? '[data-testid=' + e.getAttribute('data-testid') + ']' : '') + ' "' + (e.textContent || '').trim().slice(0, 40) + '"');
+        const L = { capture: true, passive: true };
+        const on = (target, ty, fn) => target.addEventListener(ty, (e) => { if (window.__tapRec === rec) fn(e); }, L);
+        for (const ty of ['touchstart', 'pointerdown', 'click']) {
+          on(window, ty, (e) => {
+            const pt = (e.touches && e.touches[0]) || e;
+            rec.push(at() + ty + ' at (' + Math.round(pt.clientX) + ', ' + Math.round(pt.clientY) + ') on ' + name(e.target));
+            if (ty === 'click') window.__tapAt = { x: pt.clientX, y: pt.clientY };
+          });
+        }
+        on(document, 'scroll', (e) => rec.push(at() + 'scroll ' + (e.target === document ? 'document' : name(e.target).split(' ')[0] + ' to ' + Math.round(e.target.scrollTop))));
+        on(window, 'theme-refresh', () => rec.push(at() + 'theme-refresh (the node page renders again)'));
+        on(window, 'hashchange', () => rec.push(at() + 'hashchange to ' + location.hash));
+        window.__tapRec = rec;
+        window.__tapCtl = document.querySelector(s);
+        window.__tapAt = null;
+      }, sel);
+      await p.tap(sel);
+      try {
+        await p.page.waitForSelector(openSel);
+      } catch (e) {
+        const r = await p.page.evaluate((s) => {
+          const pt = window.__tapAt;
+          const t = pt && document.elementFromPoint(pt.x, pt.y);
+          return {
+            events: window.__tapRec, tap: pt,
+            underNow: t ? t.tagName.toLowerCase() + (t.getAttribute('data-testid') ? '[data-testid=' + t.getAttribute('data-testid') + ']' : '') : null,
+            sameControl: document.querySelector(s) === window.__tapCtl, connected: !!(window.__tapCtl && window.__tapCtl.isConnected), hash: location.hash,
+          };
+        }, sel).catch((err) => ({ error: String(err) }));
+        throw new Error(e.message + '\n    the tap (' + sel + '): ' + JSON.stringify(r, null, 1));
+      }
+    }
+
     // dayText: the confirmed day in the app's own date format
     // (Account.dateText, the page's locale), e.g. "13 Dec 2026", "Dec 13, 2026".
     const dayText = async (p) => {
@@ -474,8 +518,7 @@ async function main() {
           if (combo.phone) assert.ok(s.claimBtn.h >= 44, 'phone: "Claim this node" under 44 px');
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll');
           await p.shot('self-folded');
-          await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
-          await p.page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+          await tapOpens(p, SECTION + ' [data-testid="ac-claim-open"]', SECTION + ' [data-testid="ac-next"]:visible');
           s = await cardState(p);
           assert.ok(s.formShown && s.stepper && s.claimBtn.expanded === 'true', JSON.stringify(s.claimBtn));
           assert.ok(s.scrollW <= s.innerW, 'sideways scroll with the form open');
@@ -497,8 +540,7 @@ async function main() {
           assert.strictEqual(s.tools, false, 'Edit or ⋯ for a signed-out visitor');
           assert.ok(s.claimBtn && s.claimBtn.expanded === 'false' && !s.formShown, JSON.stringify(s));
           await p.shot('open-folded');
-          await p.tap(SECTION + ' [data-testid="ac-claim-open"]');
-          await p.page.waitForSelector(SECTION + ' [data-testid="ac-next"]:visible');
+          await tapOpens(p, SECTION + ' [data-testid="ac-claim-open"]', SECTION + ' [data-testid="ac-next"]:visible');
           s = await cardState(p);
           assert.ok(s.stepper && s.formShown && s.claimBtn.expanded === 'true');
           // A second tap folds it again; the typed value is kept.
