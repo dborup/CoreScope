@@ -53,6 +53,7 @@
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
 - [GET /api/analytics/propagation](#get-apianalyticspropagation)
+- [GET /api/analytics/propagation/now](#get-apianalyticspropagationnow)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
@@ -3239,6 +3240,43 @@ blacklisted endpoints never appear in this field. The `nodes` filter affects
 `longestLink` and the lists, not the network-wide buckets or openings. It does
 not affect judgement; `history.loading` still marks a provisional response.
 Everything is served from the existing in-memory propagation snapshot.
+
+---
+
+## GET /api/analytics/propagation/now
+
+"Lifted conditions now" (#1111 M3): whether the last hour looks like a
+tropospheric opening. The Map and Live pages poll it every 10 minutes while
+visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
+(`PropagationNowResponse`).
+
+```json
+{
+  "lifted": true,
+  "state": "lifted",
+  "windowMinutes": 60,
+  "packets": 42,
+  "hubEdges": 12,
+  "thresholds": { "minPackets": 10, "minHubEdges": 5, "hubDrop": 2, "slotMinutes": 10, "staleMinutes": 15 },
+  "evaluatedAt": "2026-12-22T12:00:00Z"
+}
+```
+
+- `packets` (X): transmissions first seen in the window that were counted
+  over at least one long edge that is neither persistent nor hidden (the
+  rules of `GET /api/analytics/propagation`).
+- `hubEdges` (Yh): those edges, distinct, after dropping every edge that
+  touches one of the window's `hubDrop` highest-degree nodes.
+- The window is the current 10-minute slot and the five before it, so it
+  covers the last 50 to 60 minutes.
+- `state` is `lifted` when `packets >= minPackets` and
+  `hubEdges >= minHubEdges`, otherwise `normal`. It is `unknown` (and
+  `lifted` false) until 60 minutes of live ingest are held: after a start,
+  after a live poll that could not be classified, and after a pause of
+  `staleMinutes`; and while nothing was ingested for `staleMinutes`. Only
+  observations ingested live count, never the startup load or the history
+  walk. The counts are given in every state.
+- No node is named. Served from memory and cached for 60 seconds.
 
 ---
 
