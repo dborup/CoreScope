@@ -222,7 +222,8 @@ test('the code backs the "where from" and "look out for" claims', () => {
   assert.ok(/const DefaultSF = 8\b/.test(loraGo), 'the default SF is no longer 8');
   assert.ok(/SF:\s+lora\.DefaultSF,/.test(read('cmd/server/relay_airtime_share.go')), 'the default preset no longer uses lora.DefaultSF');
   assert.ok(/LR1110, LR1121,\s*\/\/ LR2021[\s\S]*?as if at SF10/.test(loraGo), 'internal/lora no longer notes the LR11x0 SF10 scoring');
-  ['SF8 if none is set', 'LR1110, LR1121 or LR2021', 'as if the network ran at SF10', 'the observation with the longest path', 'meshcore-ha sends 1000 for every packet']
+  assert.ok(read(PACKETS).includes('at first the one with the longest path'), 'the guide no longer says which observation a grouped row shows');
+  ['SF8 if none is set', 'LR1110, LR1121 or LR2021', 'as if the network ran at SF10', 'meshcore-ha sends 1000 for every packet']
     .forEach((k) => assert.ok(SECTION.includes(k), 'missing ' + JSON.stringify(k)));
 });
 
