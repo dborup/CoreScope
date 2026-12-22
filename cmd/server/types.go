@@ -1840,7 +1840,8 @@ type ClientConfigResponse struct {
 
 	// Share offers node share links (#811 M4). Omitted unless
 	// share.nodes.enabled is on.
-	Share *ShareClientConfig `json:"share,omitempty"`
+	Share  *ShareClientConfig `json:"share,omitempty"`
+	Growth *GrowthConfig      `json:"growth,omitempty"`
 
 	// Nodes carries the #1076 recommended advert settings check
 	// (nodes.recommendedAdverts). Omitted unless it is on.

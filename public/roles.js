@@ -1064,6 +1064,7 @@
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
+    window.MC_GROWTH_EVENTS = cfg.growth && Array.isArray(cfg.growth.events) ? cfg.growth.events : [];
     // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
     window.MC_DAGI = cfg.dagi === true;
     // #1034 M3 — dagi.gapLinks for the Home recruiting card; absent unless

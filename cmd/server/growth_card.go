@@ -268,6 +268,15 @@ func (s *Server) growthCardInput(ctx context.Context, idx *dagiIndex, g sharedGr
 		return growthcard.GrowthCardInput{}, errGrowthShareUnknown // before the history
 	}
 	in := growthcard.GrowthCardInput{Scope: growthScopeName(idx, g.kind, g.id), Month: g.month, Partial: g.month == curMonth}
+	// The validated event list is bounded and sorted by date. A card has room
+	// for one caption; show the first event that has happened in its month.
+	today := now.UTC().Format(time.DateOnly)
+	for _, event := range s.cfg.Growth.Events {
+		if strings.HasPrefix(event.Date, g.month+"-") && event.Date <= today {
+			in.Milestone = growthcard.DayShort(event.Date) + " · " + event.Label
+			break
+		}
+	}
 	for _, rm := range resp.FirstHeardByMonth[at].Roles {
 		switch rm.Role {
 		case "repeater":
@@ -313,6 +322,9 @@ func (c *growthCards) version(g sharedGrowth, in growthcard.GrowthCardInput) str
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%q\n", growthCardRendererVersion, c.palFP, c.site)
 	fmt.Fprintf(h, "%q|%q|%q|%t|%+v\n", g.scopeParam(), in.Scope, in.Month, in.Partial, in.New)
+	if in.Milestone != "" {
+		fmt.Fprintf(h, "milestone %q\n", in.Milestone)
+	}
 	if in.Active != nil {
 		fmt.Fprintf(h, "%q|%d\n", in.Active.Day, in.Active.Nodes)
 	} else {
@@ -447,6 +459,9 @@ func growthActiveClause(in growthcard.GrowthCardInput) string {
 // the description with the caveats last (dropped first when it is long).
 func growthPage(g sharedGrowth, in growthcard.GrowthCardInput, site string) ogPage {
 	parts := []string{growthNewClause(in) + ": " + growthRowsClause(in)}
+	if in.Milestone != "" {
+		parts = append(parts, in.Milestone)
+	}
 	if a := growthActiveClause(in); a != "" {
 		parts = append(parts, a)
 	}
@@ -461,6 +476,9 @@ func growthPage(g sharedGrowth, in growthcard.GrowthCardInput, site string) ogPa
 // growthCardAlt is the card's text alternative.
 func growthCardAlt(in growthcard.GrowthCardInput) string {
 	parts := []string{growthNewClause(in) + ": " + growthRowsClause(in)}
+	if in.Milestone != "" {
+		parts = append(parts, in.Milestone)
+	}
 	if a := growthActiveClause(in); a != "" {
 		parts = append(parts, a)
 	}

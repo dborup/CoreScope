@@ -517,6 +517,8 @@ section('\n=== #531 app.js router: sync between destroy() and init() ===');
 
 function loadApp() {
   const order = [];
+  const pendingFrames = new Map();
+  let frameId = 0;
   const el = () => ({
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     setAttribute() {}, removeAttribute() {}, focus() {}, querySelector: () => null,
@@ -526,7 +528,11 @@ function loadApp() {
   const ctx = {
     console, Date, Math, JSON, Promise, Set, Map,
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame(callback) {
+      pendingFrames.set(++frameId, callback);
+      return frameId;
+    },
+    cancelAnimationFrame(id) { pendingFrames.delete(id); },
     performance: { now: () => 0 },
     location: { hash: '#/packets', pathname: '/', search: '' },
     history: { replaceState() {} },
@@ -549,17 +555,21 @@ function loadApp() {
   vm.runInContext(fs.readFileSync(__dirname + '/public/app.js', 'utf8'), ctx, { filename: 'app.js' });
   ctx.registerPage('packets', { init: () => order.push('init packets'), destroy: () => order.push('destroy packets') });
   ctx.registerPage('nodes', { init: () => order.push('init nodes'), destroy: () => order.push('destroy nodes') });
-  return { ctx, order };
+  return { ctx, order, pendingFrames };
 }
 
 test('navigate(): old destroy(), then syncFromUrl(location.hash), then new init()', () => {
-  const { ctx, order } = loadApp();
+  const { ctx, order, pendingFrames } = loadApp();
   ctx.location.hash = '#/packets';
   ctx.navigate();
+  const previousFrames = [...pendingFrames.keys()];
+  assert.equal(previousFrames.length, 1, 'packets scheduled its focus frame');
   order.length = 0;
   ctx.location.hash = '#/nodes?region=SJC';
   ctx.navigate();
   assert.deepStrictEqual(order, ['destroy packets', 'sync #/nodes?region=SJC', 'init nodes']);
+  assert.equal(pendingFrames.has(previousFrames[0]), false, 'the previous route cannot move focus');
+  assert.equal(pendingFrames.size, 1, 'only the new route has a pending focus frame');
 });
 
 test('navigate(): the first navigation syncs before the first init()', () => {
