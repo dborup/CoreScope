@@ -139,6 +139,34 @@ func TestOpenAPINodeEndpoints_ReferenceSchemas(t *testing.T) {
 	}
 }
 
+// The generated operation must expose the same retry metadata as
+// TestNodeReach_SaturatedColdRequestReturns429AndRecovers exercises on the wire.
+func TestOpenAPINodeReachErrors1418(t *testing.T) {
+	spec := fetchSpec(t)
+	responses := jsonObjectAt(spec, "paths", "/api/nodes/{pubkey}/reach", "get", "responses")
+	for _, code := range []string{"400", "404", "500"} {
+		schema := jsonObjectAt(responses, code, "content", "application/json", "schema")
+		if schema["$ref"] != "#/components/schemas/ApiError" {
+			t.Errorf("Reach %s missing standard error response: %v", code, schema)
+		}
+	}
+	retry := jsonObjectAt(responses, "429", "headers", "Retry-After", "schema")
+	if retry["type"] != "integer" {
+		t.Errorf("missing Retry-After seconds: %v", retry)
+	}
+	schema := jsonObjectAt(responses, "429", "content", "application/json", "schema")
+	if schema["$ref"] != "#/components/schemas/NodeReachBusy" {
+		t.Errorf("Reach 429 missing dedicated response: %v", schema)
+	}
+	props := jsonObjectAt(spec, "components", "schemas", "NodeReachBusy", "properties")
+	if jsonObjectAt(props, "error")["type"] != "string" || jsonObjectAt(props, "retryAfter")["type"] != "integer" {
+		t.Errorf("wrong Reach 429 fields: %v", props)
+	}
+	if jsonObjectAt(spec, "components", "schemas", "ApiError", "properties")["retryAfter"] != nil {
+		t.Error("Reach retry metadata must not change unrelated errors")
+	}
+}
+
 // TestOpenAPISchema_FullCoverage pins the #1769-review fixes: the schemas must
 // document every field the handlers actually emit — recentAdverts on node
 // detail and counts_by_mode on neighbor entries — and the Node schema must

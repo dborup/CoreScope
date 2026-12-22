@@ -28,7 +28,7 @@ type routeMeta struct {
 	Response map[string]interface{} `json:"-"`
 	// Errors documents the non-200 status codes a route answers with, on top
 	// of the 400/404/405 the whole API shares (see info.description). Bodies
-	// are always the ApiError shape writeError produces (#266).
+	// default to the ApiError shape writeError produces (#266).
 	Errors []routeError `json:"-"`
 }
 
@@ -36,6 +36,8 @@ type routeMeta struct {
 type routeError struct {
 	Status      string // HTTP status code, e.g. "413"
 	Description string
+	Schema      *openAPISchema
+	Headers     map[string]openAPIHeader
 }
 
 type paramMeta struct {
@@ -368,7 +370,17 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/{pubkey}/declared-regions": {Summary: "Declared-region reports for a node", Description: "Issue #126. The regions this repeater told mobile collectors it lets flood, one report per answer, newest reported_at first, at most 100 (truncated=true when older reports exist). Each report: collector (an opaque number valid only within this response; collector keys and positions are never served), regions ([] = the repeater answered and floods nothing, with empty=true), truncated (the app's hint), reported_at (collector clock), ingested_at (ingest clock), repeater_clock (the repeater's RTC seconds as reported, or null), has_position. Reports are the collectors' claims, not authoritative. 404 unless clientRegions.enabled; 400 for a key that is not 64 hex; 404 for a blacklisted or hidden node. See docs/client-regions.md.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/reach": {Summary: "Get per-node Reach", Description: "Observed directional links and direct observers from matching path observations in the requested window, not a measure of radio range. Requires a full 64-hex pubkey. Hidden or unknown targets return 404; hidden neighbours are omitted. The all-time neighbour count and rank come independently from the shared /api/reach-rank snapshot. At most 200,000 matching observations are selected. V3 alone retries newest first when the cap is exceeded, using only the second query's snapshot and truncation flag. Uncapped and V2 legacy scans remain unordered. Cached for 5 minutes per node and window, with visibility and rank applied on every serve. (#1418)", Tag: "nodes", Response: schemaRef("NodeReachResponse"),
 			QueryParams: []paramMeta{{Name: "days", Description: "Lookback in days, default 7; clamped to 1-30. Non-numeric values use the default.", Type: "integer"}},
-			Errors:      []routeError{{Status: "429", Description: "Too many concurrent cold Reach builds; retry after the Retry-After header or retryAfter seconds in the JSON body."}, {Status: "500", Description: "Reach computation or live visibility failed; no partial report is cached."}}},
+			Errors: []routeError{
+				{Status: "400", Description: "The public key must have exactly 64 hexadecimal characters."},
+				{Status: "404", Description: "The target is unknown or hidden."},
+				{Status: "429", Description: "Too many concurrent cold Reach builds. Retry after the indicated delay.",
+					Schema: openAPIRef("NodeReachBusy"),
+					Headers: map[string]openAPIHeader{"Retry-After": {
+						Description: "Seconds to wait before retrying. Matches retryAfter in the JSON body.",
+						Schema:      &openAPISchema{Type: "integer"},
+					}}},
+				{Status: "500", Description: "Reach computation or live visibility failed. No partial report is cached."},
+			}},
 		"GET /api/reach-rank": {Summary: "Reach leaderboard", Description: "Nodes ranked by all-time neighbour count: distinct neighbours over valid neighbor_edges rows (both endpoints 64-hex pubkeys, not equal; within the ingestor's edge retention) — a historical count, not a measure of radio quality, range or traffic. Only nodes with a Reach page (node row, or named observer row) that are not blacklisted or hidden are ranked. Rank is competition ranking (1, 1, 3) with ties listed in pubkey order; a search or page never renumbers. Served from a shared snapshot (60s TTL, refreshed in the background) that also backs the Rank on /api/nodes/{pubkey}/reach; snapshot_at is when it was read.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "q", Description: "Case-insensitive substring of node name or pubkey (max 64 characters)", Type: "string"},
@@ -661,6 +673,10 @@ func nodeReachSchemas() map[string]*openAPISchema {
 		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
 	}
 	return map[string]*openAPISchema{
+		"NodeReachBusy": {Type: "object", Properties: map[string]*openAPISchema{
+			"error":      str("Reason the report could not be computed now."),
+			"retryAfter": count("Seconds to wait before retrying, also returned in the Retry-After header."),
+		}},
 		"NodeReachResponse": {Type: "object", Properties: map[string]*openAPISchema{
 			"node": openAPIRef("NodeReachInfo"),
 			"window": {Type: "object", Properties: map[string]*openAPISchema{
@@ -714,18 +730,28 @@ func nodeReachSchemas() map[string]*openAPISchema {
 type openAPIResponse struct {
 	Description string                      `json:"description"`
 	Content     map[string]openAPIMediaType `json:"content,omitempty"`
+	Headers     map[string]openAPIHeader    `json:"headers,omitempty"`
+}
+
+type openAPIHeader struct {
+	Description string         `json:"description"`
+	Schema      *openAPISchema `json:"schema"`
 }
 
 type openAPIMediaType struct {
 	Schema *openAPISchema `json:"schema,omitempty"`
 }
 
-// jsonErrorResponse is an application/json response carrying the shared
-// ApiError body.
-func jsonErrorResponse(description string) openAPIResponse {
+// Most routes return the shared error body. A route can specify a richer response.
+func (e routeError) response() openAPIResponse {
+	schema := e.Schema
+	if schema == nil {
+		schema = openAPIRef("ApiError")
+	}
 	return openAPIResponse{
-		Description: description,
-		Content:     map[string]openAPIMediaType{"application/json": {Schema: openAPIRef("ApiError")}},
+		Description: e.Description,
+		Headers:     e.Headers,
+		Content:     map[string]openAPIMediaType{"application/json": {Schema: schema}},
 	}
 }
 
@@ -2059,7 +2085,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 		}
 		if hasMeta {
 			for _, e := range meta.Errors {
-				responses[e.Status] = jsonErrorResponse(e.Description)
+				responses[e.Status] = e.response()
 			}
 		}
 
