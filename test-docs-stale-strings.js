@@ -118,6 +118,24 @@ test('the antenna-site check catches the text from before #1275 and skips the ne
   ]) assert.deepStrictEqual(hits(line, re), [], line);
 });
 
+// The names and numbers the antenna-site and hop texts quote, read from the
+// code, so a renamed group or a changed default fails here.
+test('the antenna-site guide and the hop figures match the code', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const guide = read('docs/user-guide/antenna-sites.md');
+  const customizer = read('public/customize-v2.js');
+  const themePanel = customizer.slice(customizer.indexOf('data-panel="theme"'));
+  assert.ok(themePanel.length < customizer.length, 'the Theme panel is in customize-v2.js');
+  const group = /cust-masts-colors[^>]*><summary[^>]*>([^<(]+?) \(/.exec(themePanel);
+  assert.ok(group, 'the mast colour group is in the Theme panel');
+  assert.ok(customizer.includes("id: 'theme', glyph: 'ph:palette', title: 'Theme'"), 'the tab is called Theme');
+  assert.ok(guide.includes('[Customize → Theme](customization.md#colours), in the folded group **' + group[1] + '**'), 'path to the colour');
+  const zoom = /var MIN_ZOOM = (\d+);/.exec(read('public/masts-layer.js'))[1];
+  assert.deepStrictEqual(guide.match(/zoom \d+/g), ['zoom ' + zoom, 'zoom ' + zoom], 'the zoom the sites appear from');
+  const hops = /const maxPathHashCount = (\d+)/.exec(read('cmd/server/hop_stats.go'))[1];
+  assert.ok(read('docs/user-guide/analytics.md').includes('(for example more than ' + hops + ' hops)'), 'the hop limit');
+});
+
 for (const [file, patterns] of Object.entries(STALE)) {
   const md = fs.readFileSync(path.join(__dirname, file), 'utf8');
   for (const [re, why] of patterns) {
