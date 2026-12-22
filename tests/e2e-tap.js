@@ -138,6 +138,34 @@ async function tapWhenSettled(page, sel, opts) {
     (last ? JSON.stringify({ box: last.box, hit: last.hit, pressed: last.pressed }) : 'no box'));
 }
 
+/* tapRow: one tap on a row of a list the suite has just swiped or wheeled
+ * into view, as each view taps it (#1472, #1483).
+ *
+ * The layer-list suites (#845, #873, #839) bring a row into the list and
+ * then tap it. Read at once, the row's box can be out of date by the time
+ * the finger lands: after a CDP swipe that lifts while it moves, Chromium's
+ * momentum scroll keeps the list gliding for about 300 ms, and the finger
+ * landed on the row next to it (#1472, 20 of 25 runs with a 50 ms delay
+ * between the read and the touch). So a touch view (view.touch) taps
+ * through tapWhenSettled: only once the row's box holds still between two
+ * reads and the row itself is under the finger. opts goes to it (the
+ * suites pass minHeight: their 32 px coarse-pointer row minimum).
+ *
+ * A desktop view clicks with the mouse, at most 40 px into the row (on its
+ * radio or checkbox and label text, clear of a hint at the row's right).
+ *
+ * No retry: a tap that selects the wrong row still fails the caller's own
+ * check. Returns the box it tapped or clicked. Guarded by
+ * test-tap-when-settled.js.
+ */
+async function tapRow(page, view, sel, opts) {
+  if (view && view.touch) return tapWhenSettled(page, sel, opts);
+  const b = await page.locator(sel).first().boundingBox();
+  if (!b) throw new Error('not on the page: ' + sel);
+  await page.mouse.click(Math.round(b.x + Math.min(b.width / 2, 40)), Math.round(b.y + b.height / 2));
+  return b;
+}
+
 /* waitForArrivalScroll: let a deep link's own scroll finish before the
  * first tap (CI flake: test-1018-advert-auto-approve-e2e.js at 375x560).
  *
@@ -197,4 +225,4 @@ async function waitForArrivalScroll(page, opts) {
   return page.evaluate('(' + settleScroll + ')(window, ' + JSON.stringify(o) + ')');
 }
 
-module.exports = { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS };
+module.exports = { tapWhenSettled, tapRow, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS };
