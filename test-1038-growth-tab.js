@@ -690,6 +690,58 @@ test('Share: hidden for a scope (until M3), without months, on observers only an
   assert.ok(h.find('growth-an-share')[0].hidden, 'shown after an error');
 });
 
+// ── #1038 M6: Download timelapse ──
+function gifHarness(o, url) {
+  const h = harness(o);
+  h.asked = [];
+  h.deps.timelapseURL = (scope, step, foreign) => {
+    h.asked.push([scope, step, foreign]);
+    return url !== undefined ? url : '/gif?' + scope + '&' + step + (foreign ? '&foreign' : '');
+  };
+  return h;
+}
+
+test('Download timelapse: beside Share, a link to the GIF of the scope and the foreign toggle', async () => {
+  const h = gifHarness();
+  await h.run();
+  const a = h.find('growth-an-timelapse')[0];
+  assert.ok(a && !a.hidden, 'no Download timelapse link');
+  eq(a.tagName, 'A');
+  assert.ok(a.classList.contains('growth-an-btn'), 'not a 44 px growth button');
+  eq(a.textContent, 'Download timelapse');
+  eq(a.getAttribute('download'), '');
+  eq(a.getAttribute('href'), '/gif?all&week');
+  eq(a.title, 'A GIF of the network growing week by week, the whole network');
+  assert.ok(a.parentNode === h.find('growth-an-share')[0].parentNode, 'not next to Share');
+  h.find('growth-an-foreign')[0].click();
+  await flush();
+  eq(a.getAttribute('href'), '/gif?all&week&foreign');
+  eq(h.requests.length, 1, 'the link made a request');
+  // A scope: Share is the whole network's only, the GIF follows the scope.
+  const s = gifHarness({ hash: '#/analytics?tab=growth&scope=area:0101' });
+  await s.run();
+  const b = s.find('growth-an-timelapse')[0];
+  assert.ok(!b.hidden, 'hidden for a scope');
+  assert.ok(s.find('growth-an-share')[0].hidden);
+  eq(b.getAttribute('href'), '/gif?area:0101&week');
+  assert.ok(/^A GIF of the network growing week by week, /.test(b.title) && b.title !== a.title, b.title);
+  s.find('growth-an-scope-clear')[0].click();
+  await flush(); await flush();
+  eq(b.getAttribute('href'), '/gif?all&week');
+});
+
+test('Download timelapse: hidden while the server does not offer it', async () => {
+  const h = gifHarness({}, '');
+  await h.run();
+  const a = h.find('growth-an-timelapse')[0];
+  assert.ok(a.hidden, 'shown without a link');
+  eq(a.getAttribute('href'), null);
+});
+
+test('Download timelapse: the default link is GrowthShare.timelapseLink', () => {
+  assert.ok(/root\.GrowthShare\.timelapseLink\(scope, step, foreign\)/.test(SRC));
+});
+
 test('Share: the default shareOrCopy is DagiFilter.shareOrCopy, the link GrowthShare.copyURL', () => {
   assert.ok(/root\.DagiFilter\.shareOrCopy\(link, title, done\)/.test(SRC));
   assert.ok(/root\.GrowthShare\.copyURL\(month, scope\)/.test(SRC));

@@ -160,5 +160,56 @@ test('customizer: growth with nodes is named with them; off, the hint is as befo
   assert.ok(!/growth/i.test(before), before);
 });
 
+// ── #1038 M6: the timelapse GIF link ──
+const GIF = O + '/api/analytics/growth/timelapse.gif';
+
+test('M6 timelapseURL: the GIF of the scope, step and foreign toggle while share.growth is on', () => {
+  const GS = load().GrowthShare;
+  assert.strictEqual(typeof GS.timelapseURL, 'function');
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, '', 'month', false, ON), GIF + '?step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'month', true, ON), GIF + '?step=month&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', false, ON), GIF + '?scope=region%3A1081&step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', false, ON), GIF + '?scope=area%3A0101&step=week');
+});
+
+test('M6 timelapseURL: foreign only for the whole network; a scope with it is the scope\'s own link (PR #1442 review F4)', () => {
+  const GS = load().GrowthShare;
+  // A scope's nodes are inside a Danish area, never foreign: the server
+  // reads foreign=1 with a scope as off, so the link leaves it out and
+  // names the one GIF the server caches.
+  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', true, ON), GIF + '?scope=region%3A1081&step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', true, ON), GIF + '?scope=area%3A0101&step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, '', 'week', true, ON), GIF + '?step=week&foreign=1');
+  // A crafted scope falls back to the whole network, foreign kept.
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:<script>', 'week', true, ON), GIF + '?step=week&foreign=1');
+});
+
+test('M6 timelapseURL: crafted values fall back (whole network, week, foreign off)', () => {
+  const GS = load().GrowthShare;
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:<script>', 'day', 'yes', ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, 'kommune:0101', 'MONTH', 1, ON), GIF + '?step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, null, undefined, undefined, ON), GIF + '?step=week');
+});
+
+test('M6 timelapseURL: no link unless the server offers share.growth; the viewer switch does not apply', () => {
+  const GS = load().GrowthShare;
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, null), '');
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, { nodes: true }), '');
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, { growth: 'true' }), '');
+  // A download, not a preview link: the "Copy link shares a preview"
+  // switch (off here: no TerrainProfile settings) does not hide it.
+  const w = load({ location: LOC, MC_SHARE_CFG: ON, SITE_CONFIG: { terrain: { shareLinks: false } } });
+  assert.strictEqual(w.GrowthShare.timelapseLink('all', 'month', true), GIF + '?step=month&foreign=1');
+});
+
+test('M6 timelapseLink reads the config and the origin at call time', () => {
+  const w = load({ location: LOC, MC_SHARE_CFG: null });
+  assert.strictEqual(w.GrowthShare.timelapseLink('all', 'week', false), '');
+  w.MC_SHARE_CFG = ON;
+  w.location = { origin: 'https://other.example', pathname: '/' };
+  assert.strictEqual(w.GrowthShare.timelapseLink('region:1084', 'week', false), 'https://other.example/api/analytics/growth/timelapse.gif?scope=region%3A1084&step=week');
+});
+
 console.log('\n#1038 M4 growth share: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

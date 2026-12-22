@@ -136,23 +136,35 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
    * the move to A has ended (its moveend has run). setView is wrapped to
    * record whether Leaflet animated the call that targets A, so each case
    * proves which path it took. */
-  async function enterHalfProfile(page, touch) {
+  async function enterHalfProfile(page, touch, refreshNode = false) {
     await gotoNode(page);
     await page.evaluate((a) => {
       window.__pans = [];
       // Same-document navigations keep the wrapper; wrap only once.
       const orig = window.__origSetView || (window.__origSetView = L.Map.prototype.setView);
       L.Map.prototype.setView = function (center) {
+        // #1422: the node page's inset map also centres on A on a
+        // theme refresh. Count every move on the Map page, even if the
+        // page was mounted more than once.
+        if (this.getContainer().id !== 'leaflet-map') return orig.apply(this, arguments);
         const c = L.latLng(center);
         // Only the move to A: the map's own first view is a setView too.
         if (Math.abs(c.lat - a.lat) > 1e-6 || Math.abs(c.lng - a.lon) > 1e-6) return orig.apply(this, arguments);
         const r = orig.apply(this, arguments);
-        const rec = { animated: !!(this._panAnim && this._panAnim._inProgress), ended: false };
+        const rec = { stack: new Error().stack, animated: !!(this._panAnim && this._panAnim._inProgress), ended: false };
         window.__pans.push(rec);
         if (rec.animated) this.once('moveend', () => { rec.ended = true; }); else rec.ended = true;
         return r;
       };
     }, { lat: node.lat, lon: node.lon });
+    if (refreshNode) {
+      // Put a real redraw of the node inset between installing the probe
+      // and the tap, without racing the boot refresh's 300 ms timer.
+      const inset = await page.waitForSelector('#nodeFullMap');
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(old => !old.isConnected, inset);
+      await page.waitForSelector('#nodeFullMap.leaflet-container');
+    }
     if (touch) await page.tap(ACTION); else await page.click(ACTION);
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.waitForSelector(PANEL + '.is-open', { timeout: 15000 });
@@ -217,7 +229,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
     await page.evaluate((vs) => localStorage.setItem('map-view', vs), VS);
 
-    const pans = await enterHalfProfile(page, o.touch);
+    const pans = await enterHalfProfile(page, o.touch, o.touch && !o.near);
     await step(`${label}: the map moves to A (${o.near ? 'animated' : 'instant'})`, async () => {
       assert(pans.length === 1 && pans[0].animated === !!o.near, 'pans = ' + JSON.stringify(pans));
       const v = await liveView(page);

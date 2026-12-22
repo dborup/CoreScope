@@ -55,6 +55,7 @@
     "MyMeshReach": "readonly",
     "MyMeshMap": "readonly",
     "GeoDistance": "readonly",
+    "NeighborList": "readonly",
     "NodeShare": "readonly",
     "MyMeshObservers": "readonly",
     "MyNodes": "readonly",

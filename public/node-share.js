@@ -29,7 +29,9 @@
  * with the same switch: the Analytics Growth tab's Share button hands out
  * /p?growth=<YYYY-MM> (a card of that month) only when the server publishes
  * share.growth (share.growth.enabled) and the viewer's switch is on.
- * Otherwise it is the plain #/analytics?tab=growth link. */
+ * Otherwise it is the plain #/analytics?tab=growth link. Its timelapse GIF
+ * (#1038 M6) is GrowthShare.timelapseLink: the time machine's and the
+ * Growth tab's Download timelapse. */
 (function (global) {
   'use strict';
 
@@ -171,5 +173,33 @@
     return growthURL(global.location, month, scope, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
   }
 
-  global.GrowthShare = { offered: growthOffered, url: growthURL, copyURL: growthCopyURL };
+  // The timelapse GIF (#1038 M6): GET /api/analytics/growth/timelapse.gif
+  // (cmd/server/growth_timelapse.go), served while share.growth is on. A
+  // download, not a preview link, so the viewer's preview switch does not
+  // apply. A value the server would not take is left out, the server's
+  // default (the whole network, week, foreign off).
+
+  /** timelapseURL: the GIF of scope ('all' or '' for the whole network,
+   *  region:<code>, area:<code>), step ('month', else week) and foreign
+   *  (true: foreign nodes too, the whole network only: a scope's nodes are
+   *  inside a Danish area, never foreign, and the server reads foreign=1
+   *  with a scope as off), or '' while the server does not offer it. */
+  function timelapseURL(loc, scope, step, foreign, cfg) {
+    if (!growthOffered(cfg)) return '';
+    var sc = String(scope == null ? '' : scope);
+    var q = [];
+    var scoped = GROWTH_SCOPE.test(sc);
+    if (scoped) q.push('scope=' + encodeURIComponent(sc));
+    q.push('step=' + (step === 'month' ? 'month' : 'week'));
+    if (foreign === true && !scoped) q.push('foreign=1');
+    return String((loc && loc.origin) || '') + '/api/analytics/growth/timelapse.gif?' + q.join('&');
+  }
+
+  /** timelapseLink: read at call time, as copyURL. */
+  function timelapseLink(scope, step, foreign) {
+    return timelapseURL(global.location, scope, step, foreign, global.MC_SHARE_CFG);
+  }
+
+  global.GrowthShare = { offered: growthOffered, url: growthURL, copyURL: growthCopyURL,
+    timelapseURL: timelapseURL, timelapseLink: timelapseLink };
 })(typeof window !== 'undefined' ? window : this);
