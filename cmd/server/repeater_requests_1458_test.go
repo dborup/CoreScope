@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 var requestObserver1458 = "ff" + strings.Repeat("05", 31)
@@ -103,5 +105,40 @@ func TestRepeaterRequestsEarliestLoginWrappedRing1458(t *testing.T) {
 				t.Errorf("coverage=%d named=%v: the request follows the earliest login", coverage, named)
 			}
 		})
+	}
+}
+
+// #1458: a fresh install. The startup load of an empty DB proves no
+// history, and the transmissions reach the counter only through live
+// ingest after the poll cursors. A day later the whole window is covered.
+func TestRepeaterRequestsLiveCoverageRealLoad1458(t *testing.T) {
+	d := eh1282NewDB(t)
+	requestNode(t, d.db, requestTarget, "target", "repeater")
+	cfg := requestConfig1458()
+	s := NewServer(d.db, cfg, NewHub())
+	s.store = NewPacketStore(d.db, nil)
+	s.store.exitHint = newTrafficCounter(cfg)
+	if err := s.store.RunStartupLoad(10); err != nil {
+		t.Fatal(err)
+	}
+	cursors := s.store.pollStart.Load()
+	if cursors == nil {
+		t.Fatal("the startup load recorded no poll cursors")
+	}
+	// Pinned a day and an hour after the cursors were read.
+	now := time.Now().UTC().Truncate(time.Hour).Add(25 * time.Hour)
+	s.store.exitHint.now = func() time.Time { return now }
+	login, req := now.Add(-2*time.Minute), now.Add(-time.Minute)
+	d.tx(t, 1, PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), login)
+	d.observe(t, 1, 101, login)
+	d.tx(t, 2, PayloadREQ, eh1282Req("ab", "11"), req)
+	d.observe(t, 2, 101, req)
+	if _, last := s.store.IngestNewFromDB(cursors.transmissionID, 100); last != 2 {
+		t.Fatalf("live ingest reached id %d, want 2", last)
+	}
+	h := mux.NewRouter()
+	s.RegisterRoutes(h)
+	if coverage, named := requestNamed1458(t, h); coverage != 24 || !named {
+		t.Errorf("coverage=%d named=%v, want 24 and named", coverage, named)
 	}
 }
