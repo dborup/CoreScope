@@ -278,6 +278,7 @@ run test-packets-window-pinned.js
 run test-tap-when-settled.js
 run test-nav-open-helper.js
 run test-touch-swipe-helper.js
+run test-map-phone-settle.js
 run test-live-settle.js
 run test-issue-733-dhm-credit.js
 run test-issue-734-dhm-overlays.js
@@ -294,6 +295,7 @@ run test-968-m3-customizer-reach.js
 run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
+run test-skaermkort-settle.js
 run test-issue-741-skaermkort.js
 run test-issue-741-natur-friluft.js
 run test-issue-1065-skaermkort-datafordeler.js
