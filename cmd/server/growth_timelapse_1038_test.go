@@ -366,3 +366,48 @@ func TestGrowthTimelapse_OutOfRangeDatesAreLeftOut_1038(t *testing.T) {
 		t.Errorf("%d frames, want 16", len(g.Image))
 	}
 }
+
+// The other two visibility inputs are new keys as well: a new hidden name
+// prefix, and a rename the hidden-identity snapshot picks up (the hidden-key
+// epoch moves, the config does not). Neither is served from the GIF cached
+// before it, and the node is gone from the next render.
+func TestGrowthTimelapse_HiddenPrefixAndEpochAreMisses_1038(t *testing.T) {
+	cfg := cfg1038M6()
+	w := newTimelapseWorld(t, cfg, true)
+	// The store's config is the server's, as in production (NewPacketStore).
+	w.srv.store = &PacketStore{config: cfg}
+	w.srv.store.hiddenSnap.Store(&hiddenIdentitySnapshot{keyEpoch: 1})
+	seedTimelapse1038(w)
+	state := func(step string) string {
+		t.Helper()
+		rec := w.get("")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", step, rec.Code)
+		}
+		return rec.Header().Get("X-CoreScope-Card")
+	}
+	if s := state("first"); s != "miss" {
+		t.Fatalf("first: %s", s)
+	}
+
+	cfg.SetHiddenNamePrefixes([]string{"zz", "C1"})
+	if s := state("after a new hidden prefix"); s != "miss" {
+		t.Errorf("after a new hidden prefix: %s, want miss", s)
+	}
+	if got := roles(w.lastInput()); got != "repeater@09-03 repeater@10-05 room@12-01" {
+		t.Errorf("after hiding C1 by prefix: %s", got)
+	}
+
+	// A rename in the database: cached until the snapshot's epoch moves.
+	mustExec(t, w.srv.db, `UPDATE nodes SET name = 'zzGone' WHERE public_key = 'dd04'`)
+	if s := state("after the rename, before the epoch"); s != "hit" {
+		t.Errorf("after the rename, before the epoch moves: %s, want hit", s)
+	}
+	w.srv.store.hiddenSnap.Store(&hiddenIdentitySnapshot{keyEpoch: 2})
+	if s := state("after the epoch"); s != "miss" {
+		t.Errorf("after the hidden-key epoch moved: %s, want miss", s)
+	}
+	if got := roles(w.lastInput()); got != "repeater@09-03 repeater@10-05" {
+		t.Errorf("after the rename to a hidden name: %s", got)
+	}
+}
