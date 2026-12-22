@@ -573,7 +573,7 @@
     'owners': ['olayer', 'osort', 'opage', 'oopen', 'oasort', 'oempty'],
     // #1111 M2b — the Propagation tab's window, opening, list, link, noise
     // and phone map (public/analytics-propagation.js URL_PARAMS).
-    'propagation': ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap'],
+    'propagation': ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap', 'sort', 'nodes'],
     // #1038 M2 — the Growth tab's roles, range, scope and foreign toggle
     // (public/analytics-growth.js URL_PARAMS); range and scope are shared
     // with RF Health and Scopes, so a tab switch keeps the shown tab's own.

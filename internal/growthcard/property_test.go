@@ -250,3 +250,21 @@ func TestDockerfileCopiesModule(t *testing.T) {
 		t.Error("Dockerfile does not copy internal/growthcard")
 	}
 }
+
+func TestMediaMilestoneDrawnInsideChartHeader(t *testing.T) {
+	in := fxNovember()
+	in.Milestone = "8 Nov · Radio in the press"
+	_, tr, err := render(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range tr.runs {
+		if run.Role == "milestone" {
+			if run.Text != in.Milestone || run.Y <= chartHeadBaseline || run.Y >= plotTop || run.X+run.W > plotRight {
+				t.Fatalf("misplaced milestone: %+v", run)
+			}
+			return
+		}
+	}
+	t.Fatal("missing milestone in rendered card")
+}

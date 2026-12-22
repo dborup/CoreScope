@@ -39,7 +39,7 @@ function test(name, fn) { queue.push([name, fn]); }
 const plain = (v) => v === undefined ? v : JSON.parse(JSON.stringify(v));
 const eq = (a, b, m) => assert.deepStrictEqual(plain(a), plain(b), m);
 
-const W = loadPublic('analytics-growth.js');
+const W = loadPublic('analytics-growth.js', { URL });
 const G = W.AnalyticsGrowth;
 const SRC = fs.readFileSync(path.join(__dirname, 'public/analytics-growth.js'), 'utf8');
 const CSS = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
@@ -402,6 +402,28 @@ function harness(o) {
   h.text = () => el.textContent;
   return h;
 }
+
+test('milestones use calendar coordinates, filter the range and render plain text and HTTPS links', async () => {
+  const h = harness({ answer: () => Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  h.win.MC_GROWTH_EVENTS = [
+    { date: '2026-12-13', label: '<b>Article</b>', url: 'https://example.org/article' },
+    { date: '2026-12-13', label: 'Second', url: 'javascript:alert(1)' },
+    { date: '2027-01-01', label: 'Outside' },
+  ];
+  await h.run();
+  const day = h.find('growth-an-chart')[0];
+  const mark = day.find('growth-an-event-line');
+  eq(mark.length, 1);
+  eq(Number(mark[0].getAttribute('x1')), 495);
+  day.find('growth-an-event-button')[0].fire('focus');
+  const list = day.find('growth-an-events')[0];
+  assert.ok(list.textContent.includes('<b>Article</b>'));
+  assert.ok(list.textContent.includes('Second'));
+  assert.ok(!list.textContent.includes('Outside'));
+  const links = list.all().filter((el) => el.tagName === 'A');
+  eq(links.map((el) => el.getAttribute('href')), ['https://example.org/article']);
+  eq(h.find('growth-an-chart')[1].find('growth-an-event-line').length, 1);
+});
 
 test('render: one request, both charts, the notes, the "first heard by MeshView" label', async () => {
   const h = harness();

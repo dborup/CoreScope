@@ -1302,7 +1302,16 @@
       view.rendered = true;
       target.hidden = false;
       if ((hashParams(location.hash) || { get: function () {} }).get('section') === 'node-antenna') {
-        setTimeout(function () { if (alive()) view.section.scrollIntoView({ block: 'start' }); }, 50);
+        // A field= link can already have opened Edit and focused a field
+        // below the fold. Do not scroll it away from that field: #1106's
+        // hold follows the focus. A plain section link still gets the
+        // delayed scroll, but only on the section this timer belongs to.
+        setTimeout(function () {
+          var params = hashParams(location.hash);
+          if (alive() && view.section === target && params && params.get('section') === 'node-antenna' && !view.edit) {
+            target.scrollIntoView({ block: 'start' });
+          }
+        }, 50);
       }
     });
     return api;

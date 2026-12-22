@@ -1,5 +1,9 @@
 module github.com/corescope/ingestor
 
+require github.com/meshcore-analyzer/channel v0.0.0
+
+replace github.com/meshcore-analyzer/channel => ../../internal/channel
+
 go 1.26.0
 
 require (
@@ -75,3 +79,7 @@ replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
 require github.com/meshcore-analyzer/dagi v0.0.0
 
 replace github.com/meshcore-analyzer/dagi => ../../internal/dagi
+
+require github.com/meshcore-analyzer/lora v0.0.0
+
+replace github.com/meshcore-analyzer/lora => ../../internal/lora

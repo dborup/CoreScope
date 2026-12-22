@@ -238,11 +238,9 @@ func (a *regionEvidenceAgg) merge(d *regionEvidenceAgg) {
 // A delta scan forces the join order to drive from the rowid range, as
 // scanHeardRegions explains.
 func (db *DB) scanRegionEvidence(ctx context.Context, lo, hi int64, delta bool, agg *regionEvidenceAgg) (int, error) {
-	joinCond, tsCol := "obs.rowid = o.observer_idx", "o.timestamp"
+	joinCond := "obs.rowid = o.observer_idx"
 	if !db.isV3() {
-		// The legacy schema stores ISO-8601 text timestamps.
 		joinCond = "obs.id = o.observer_id"
-		tsCol = "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
 	}
 	join := "JOIN"
 	if delta {
@@ -261,7 +259,7 @@ func (db *DB) scanRegionEvidence(ctx context.Context, lo, hi int64, delta bool, 
 		WHERE t.payload_type = ?
 		AND t.from_pubkey IS NOT NULL
 		AND obs.iata IS NOT NULL AND TRIM(obs.iata) != ''
-		AND o.id > ? AND o.id <= ?`, join, joinCond, tsCol, rawCol)
+		AND o.id > ? AND o.id <= ?`, join, joinCond, db.observationEpochSQL(), rawCol)
 	rows, err := db.conn.QueryContext(ctx, q, payloadTypeAdvert, lo, hi)
 	if err != nil {
 		return 0, fmt.Errorf("scan region evidence: %w", err)

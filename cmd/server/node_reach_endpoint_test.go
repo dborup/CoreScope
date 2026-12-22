@@ -231,27 +231,128 @@ func TestNodeReach_ZeroReach(t *testing.T) {
 	}
 }
 
+// The scan limit counts matching SQL rows before attribution. Read the wire
+// field through a pointer so an absent false flag also fails this contract.
+func TestNodeReach_WindowTruncation(t *testing.T) {
+	defer func(original int) { reachScanRowLimit = original }(reachScanRowLimit)
+	reachScanRowLimit = 2
+	for _, tc := range []struct {
+		name       string
+		matches    int
+		invalidSNR bool
+		wantRelay  int
+	}{
+		{"empty", 0, false, 0},
+		{"below", 1, false, 1},
+		{"exact", 2, false, 2},
+		{"above", 3, false, 2},
+		{"above with discarded rows", 3, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, pk := newReachIntegrationDB(t, `["CCDD"]`) // nonmatching row
+			defer db.conn.Close()
+			for i := 0; i < tc.matches; i++ {
+				mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, snr, path_json, timestamp)
+					VALUES (1, 1, -7, '["AABB","01FA"]', unixepoch())`)
+			}
+			if tc.invalidSNR {
+				mustExecDB(t, db, `UPDATE observations SET snr = 'invalid'`)
+			}
+			// A matching observation outside the window must not trip the cap.
+			mustExecDB(t, db, `INSERT INTO observations (transmission_id, observer_idx, path_json, timestamp)
+				VALUES (1, 1, '["01FA"]', 1)`)
+			cfg := &Config{}
+			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
+			path := "/api/nodes/" + pk + "/reach?days=7"
+			for _, request := range []string{"cold", "cached"} {
+				rr := serveReach(srv, path)
+				var wire struct {
+					Window struct {
+						Days      int    `json:"days"`
+						Since     string `json:"since"`
+						Truncated *bool  `json:"truncated"`
+					} `json:"window"`
+					Importance      NodeReachImportance `json:"importance"`
+					DirectObservers []NodeReachObserver `json:"direct_observers"`
+				}
+				if rr.Code != http.StatusOK {
+					t.Fatalf("%s response: %s", request, rr.Body.String())
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &wire); err != nil {
+					t.Fatal(err)
+				}
+				if wire.Window.Truncated == nil || *wire.Window.Truncated != (tc.matches > reachScanRowLimit) {
+					t.Errorf("%s window.truncated incorrect for %d matches: %s", request, tc.matches, rr.Body.String())
+				}
+				if wire.Window.Days != 7 || wire.Window.Since == "" || wire.Importance.RelayObservations != tc.wantRelay {
+					t.Errorf("%s requested window or attributed row count incorrect: %+v", request, wire)
+				}
+				if tc.wantRelay > 0 && (len(wire.DirectObservers) != 1 || wire.DirectObservers[0].Count != tc.wantRelay) {
+					t.Errorf("%s direct observer counts: %+v", request, wire.DirectObservers)
+				}
+			}
+		})
+	}
+}
+
+// V2 identifies the observer on the observation itself. Databases in this
+// format contain both ISO timestamps and integer Unix seconds.
+func TestNodeReach_V2WindowTruncation(t *testing.T) {
+	defer func(original int) { reachScanRowLimit = original }(reachScanRowLimit)
+	reachScanRowLimit = 2
+	now := time.Now().UTC()
+	stale := now.Add(-8 * 24 * time.Hour)
+	target, observer := pk64("01fa"), pk64("abcd")
+	for _, tc := range []struct {
+		name      string
+		matches   []any
+		count     int
+		truncated bool
+	}{
+		{"empty", nil, 0, false},
+		{"below", []any{now.Format(time.RFC3339)}, 1, false},
+		{"exact", []any{now.Unix(), now.Format(time.RFC3339)}, 2, false},
+		{"above", []any{now.Unix(), now.Format(time.RFC3339), now.Unix()}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDBv2(t)
+			defer db.conn.Close()
+			if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, 'Target', 'repeater')`, target); err != nil {
+				t.Fatal(err)
+			}
+			mustExecDB(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, payload_type) VALUES (1, '', 't1', '', 5)`)
+			for _, timestamp := range append([]any{stale.Unix(), stale.Format(time.RFC3339)}, tc.matches...) {
+				if _, err := db.conn.Exec(`INSERT INTO observations (transmission_id, observer_id, path_json, timestamp)
+					VALUES (1, ?, '["01FA"]', ?)`, strings.ToUpper(observer), timestamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &Config{}
+			srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
+			rr := serveReach(srv, "/api/nodes/"+target+"/reach?days=7")
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			var resp NodeReachResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Window.Truncated != tc.truncated || resp.Importance.RelayObservations != tc.count {
+				t.Fatalf("truncated=%v relay=%d, want %v and %d", resp.Window.Truncated, resp.Importance.RelayObservations, tc.truncated, tc.count)
+			}
+			if tc.count > 0 && (len(resp.DirectObservers) != 1 || resp.DirectObservers[0].Pubkey != observer || resp.DirectObservers[0].Count != tc.count) {
+				t.Fatalf("direct observer attribution: %+v", resp.DirectObservers)
+			}
+		})
+	}
+}
+
 func TestNodeReach_ShapeAndClamp(t *testing.T) {
 	resetReachState(t)
 	db := setupTestDBv2(t)
 	const pk = "01fa326b475800a31105abcb9e4cac000b3e5d9e2b5ba0739981ce8d5f3a6754"
 	mustExecDB(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
 		VALUES ('`+pk+`', 'BE-Test', 'repeater', 50.9, 5.4, '2026-06-07T00:00:00Z', '2026-06-01T00:00:00Z', 3)`)
-	// scanReachRows joins observations on observer_idx; the v2 schema's
-	// observations table lacks that column. Previously the scan error was
-	// swallowed (issue #1631) and the test still saw empty arrays. With the
-	// fix that returns 500, we rebuild observations to the observer_idx
-	// shape (empty — no rows needed for shape/clamp assertions).
-	mustExecDB(t, db, `DROP TABLE observations`)
-	// PREFLIGHT: async=true reason="test-only in-memory schema rebuild; not a production migration"
-	mustExecDB(t, db, `CREATE TABLE observations (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		transmission_id INTEGER,
-		observer_idx INTEGER,
-		snr REAL,
-		path_json TEXT,
-		timestamp INTEGER
-	)`)
 
 	cfg := &Config{}
 	srv := &Server{store: newTestStoreWithDB(t, db, cfg), db: db, cfg: cfg, perfStats: NewPerfStats()}
