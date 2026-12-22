@@ -504,6 +504,20 @@ Resets instrumented API request performance counters (including the full slow-re
 
 Paginated node list with filtering.
 
+The node list, search and detail endpoints return three related fields (#1342).
+
+- `foreign` retains the historical `foreign_advert` ingest flag.
+- `foreign_geo` classifies the current stored position before rounding or
+  estimation. It is true outside the selected boundary.
+- `foreign_source` identifies that boundary in priority order. `dagi` uses
+  Danish municipalities with a 0.5 km margin. If disabled or unavailable,
+  the rule tries the named `homeArea` geometry, then `geofilter` (the
+  configured `geo_filter`). With no usable boundary or no valid position
+  (NULL, zero coordinate or out of range), `flag` copies `foreign`.
+
+The geographic classification does not change packet admission, node-list
+filters, historical database flags, the map timeline or Growth totals in M1.
+
 ### Query Parameters
 
 | Param      | Type   | Default      | Description                                        |
@@ -3253,14 +3267,16 @@ SQLite:
   Swedish shore is about 4 km out). A node in both node tables takes its
   `nodes` row's position, else its `inactive_nodes` row's (a position is
   non-NULL with neither coordinate 0, the map's rule, and in range:
-  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
-  without a usable position, or a server/ingestor with DAGI off, falls back
-  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
-  outside the geofilter and misses older and in-filter foreign nodes.
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position.
+  Daily snapshots use embedded DAGI when available. First-heard totals use
+  it when enabled and available on the server. Without a usable position
+  or applicable DAGI data, both use the ingest flag `foreign_advert`.
+  The separate `foreign_geo` result on node endpoints does not change
+  these totals in M1.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and
-  foreign apart (the same rule). Every month from the first to the current one
+  foreign apart. Every month from the first to the current one
   is listed, zeros included, at most 120 months back. Observers are not in it.
   The series is rebuilt with each new snapshot (or a visibility change), not
   with the node tables, so a node first heard this month appears once the
