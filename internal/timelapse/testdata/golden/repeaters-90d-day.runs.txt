@@ -1,0 +1,10 @@
+static
+layer   26px regular x=  24 y=  48 w= 561 Network growth · Denmark · Repeaters · 90 days
+site    26px bold    x= 894 y=1050 w= 162 meshview.dk
+note    24px regular x=  24 y=1050 w= 365 Nodes as first heard by MeshView
+first
+period  52px bold    x=  24 y= 114 w= 298 19 Sep 2026
+counter 30px regular x=  24 y= 156 w= 226 63 active · 2 new
+last
+period  52px bold    x=  24 y= 114 w= 298 17 Dec 2026
+counter 30px regular x=  24 y= 156 w= 242 177 active · 0 new

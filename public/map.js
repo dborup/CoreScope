@@ -4331,8 +4331,9 @@
       roleEnabled: function (role) { return filters[role] !== false; },
       roleColor: function (role) { return ROLE_COLORS[role]; },
       roleLabel: function (role) { return ROLE_LABELS[role]; },
-      // #1038 M6: the whole network's timelapse GIF (public/node-share.js).
-      timelapseURL: function (st) { return window.GrowthShare ? window.GrowthShare.timelapseLink('all', st.step, st.foreign) : ''; },
+      // #1038 M6, #1460: the whole network's timelapse GIF of the step, the
+      // foreign toggle and the ticked roles (public/node-share.js).
+      timelapseLink: function (q) { return window.GrowthShare ? window.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles, days: q.days }) : null; },
       writeLink: function (st) {
         try {
           history.replaceState(history.state, '', location.pathname + location.search + TM.withLinkParams(location.hash, st));
