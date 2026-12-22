@@ -1254,11 +1254,17 @@
           // takes clicks and Esc no longer closes it (review PR#1333 F1).
           // Close it before the move and open it modal again after.
           var modals = Array.prototype.filter.call(old.querySelectorAll('dialog'), function (d) { return d.open; });
+          // The photo lightbox is over the gallery but not in the section:
+          // reopened, the gallery would land on top of it and take its Esc
+          // (#1409).
+          var LB = root.MCPhotoLightbox;
+          var raiseLightbox = modals.length && LB ? LB.hold() : null;
           modals.forEach(function (d) { d.close(); });
           while (old.firstChild) next.appendChild(old.firstChild);
           markSection(next);
           next.hidden = false;
           modals.forEach(function (d) { if (d.isConnected) d.showModal(); });
+          if (raiseLightbox) raiseLightbox();
           // The page's re-render detached the focused field, which blurs it:
           // typing goes nowhere and a phone keyboard closes (#868 N9).
           if (f && next.contains(f) && (!document.activeElement || document.activeElement === document.body || modals.length)) {

@@ -1714,10 +1714,13 @@ function navigate() {
 window.addEventListener('hashchange', navigate);
 let _themeRefreshTimer = null;
 window.addEventListener('theme-changed', () => {
+  // When the theme changed, for a page that was drawn after it: this
+  // refresh brings it nothing new (nodes.js, #1390).
+  const changedAt = performance.now();
   if (_themeRefreshTimer) clearTimeout(_themeRefreshTimer);
   _themeRefreshTimer = setTimeout(() => {
     _themeRefreshTimer = null;
-    window.dispatchEvent(new CustomEvent('theme-refresh'));
+    window.dispatchEvent(new CustomEvent('theme-refresh', { detail: { changedAt } }));
   }, 300);
 });
 window.addEventListener('timestamp-mode-changed', () => {
