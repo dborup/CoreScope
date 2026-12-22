@@ -3967,7 +3967,7 @@ func TestIngestNewObservations(t *testing.T) {
 	_ = newTxMax
 
 	// IngestNewObservations should pick it up
-	newObsMaps := store.IngestNewObservations(maxObsID, 500)
+	newObsMaps, _ := store.IngestNewObservations(maxObsID, 500)
 	if len(newObsMaps) != 1 {
 		t.Errorf("expected 1 observation broadcast map, got %d", len(newObsMaps))
 	}
@@ -3984,7 +3984,7 @@ func TestIngestNewObservations(t *testing.T) {
 	}
 
 	t.Run("no new observations", func(t *testing.T) {
-		maps := store.IngestNewObservations(db.GetMaxObservationID(), 500)
+		maps, _ := store.IngestNewObservations(db.GetMaxObservationID(), 500)
 		if maps != nil {
 			t.Errorf("expected nil maps for no new observations, got %d", len(maps))
 		}
@@ -3995,7 +3995,7 @@ func TestIngestNewObservations(t *testing.T) {
 		db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
 			VALUES (1, 1, 12.5, -90, '["aa","bb"]', ?)`, time.Now().Unix())
 		prevCount := initialTx.ObservationCount
-		maps := store.IngestNewObservations(db.GetMaxObservationID()-1, 500)
+		maps, _ := store.IngestNewObservations(db.GetMaxObservationID()-1, 500)
 		if initialTx.ObservationCount != prevCount {
 			t.Errorf("duplicate obs should not increase count, was %d now %d",
 				prevCount, initialTx.ObservationCount)
@@ -4006,7 +4006,7 @@ func TestIngestNewObservations(t *testing.T) {
 	})
 
 	t.Run("default limit", func(t *testing.T) {
-		_ = store.IngestNewObservations(db.GetMaxObservationID(), 0)
+		store.IngestNewObservations(db.GetMaxObservationID(), 0)
 	})
 }
 
@@ -4029,7 +4029,7 @@ func TestIngestNewObservationsV2(t *testing.T) {
 	db.conn.Exec(`INSERT INTO observations (transmission_id, observer_id, observer_name, snr, rssi, path_json, timestamp)
 		VALUES (1, 'obs2', 'Obs Two', 6.0, -98, '["dd","ee"]', ?)`, time.Now().Unix())
 
-	newMaps := store.IngestNewObservations(maxObsID, 500)
+	newMaps, _ := store.IngestNewObservations(maxObsID, 500)
 	if len(newMaps) != 1 {
 		t.Errorf("expected 1 observation broadcast map, got %d", len(newMaps))
 	}

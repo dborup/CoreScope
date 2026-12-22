@@ -159,7 +159,7 @@ For the code steps, see [Setting your node's antenna height](antenna-height-clai
 
 - **In your browser:** the photo is made at most 2048 px wide or tall and turned the right way up. Its location (GPS) and camera data are removed before anything is sent.
 - **On the site:** it makes a new JPEG, at most 1600 px wide or tall, without any camera data (no location, no camera model, no date). The file you sent is not kept.
-- **Review:** an administrator looks at every photo before it is shown, under a checklist. That never happens automatically.
+- **Review:** an administrator looks at every photo before it is shown, under a checklist. That never happens automatically, unless the operator turns on `photos.autoApproveVerified` (off by default): then a photo a verified owner uploads while signed in is shown at once, and an administrator can still remove it afterwards. Photos sent with a claim's request id, and from self-reported owners, are always reviewed first.
 
 ![The administrator's Photos view: the checklist above the photo, the tick box, Approve and Reject](img/owner-guide/admin-photo-review-desktop.png)
 
@@ -193,7 +193,7 @@ Everyone sees the approved values in the **Station** card of the node page, in t
 - **Power** shows the sources, with the battery and panel sizes.
 - The newest approved photo is a thumbnail on the card: on the right on a desktop, beside the title on a phone. A tap opens all the approved photos, each with "Confirmed by the owner" and the date.
 - Under the card: "Given by the node owner · confirmed" and the date, with the **Verified owner** badge. On a self-reported node it says "Self-reported by the owner", with the outlined badge and its caveat.
-- Visitors on a node with an owner see "Is this your node? **Sign in to manage it**" instead of the code form. On a node with no owner, or a self-reported one, the code form is behind **Claim this node**.
+- Visitors on a node with an owner see "Is this your node? **Sign in to manage it**" instead of the code form. On a node with no owner, or a self-reported one, the claim is behind **Claim this node**: the height, **Get code**, then the code in the name. Signed in, that code also links the node to your account, so **Edit** is there for the details and a photo once the advert arrives.
 
 ![The node page on a desktop: the Station block, the approved photo and its caption](img/owner-guide/public-station-desktop.png)
 

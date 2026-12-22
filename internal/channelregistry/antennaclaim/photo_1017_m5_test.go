@@ -173,7 +173,11 @@ func TestPhoto1017M5_ApplyPhotoGateExactKeys(t *testing.T) {
 	yes, no := true, false
 	get := func(v *bool) func(path ...string) *bool {
 		return func(path ...string) *bool {
-			if strings.Join(path, ".") != "antennaClaims.photos.enabled" {
+			switch strings.Join(path, ".") {
+			case "antennaClaims.photos.enabled":
+			case "antennaClaims.photos.autoApproveVerified": // #1304 M4, absent here
+				return nil
+			default:
 				t.Fatalf("read %v", path)
 			}
 			return v

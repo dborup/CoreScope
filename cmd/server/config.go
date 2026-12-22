@@ -460,6 +460,11 @@ type Config struct {
 	// absent: the defaults apply.
 	ObserverScore *ObserverScoreConfig `json:"-"`
 
+	// ExitNodeHint is the #1282 exitNodeHint section (exit_node_hint.go),
+	// read by canonical keys at startup only. nil when absent or not an
+	// object: the defaults apply.
+	ExitNodeHint *ExitNodeHintConfig `json:"-"`
+
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
 	ClientRegions *ClientRegionsConfig `json:"clientRegions,omitempty"`
@@ -1341,6 +1346,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Seasonal = readSeasonalConfig(keys, c.logf)
 	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
+	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")

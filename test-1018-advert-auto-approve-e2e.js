@@ -11,7 +11,8 @@
  * position and its own ed25519 key. For each viewport (375x560 light with
  * real taps; 1280x900 dark with the mouse), a signed-out visitor:
  *
- *   1. opens the node page, fills in a height, station details with a
+ *   1. opens the node page, opens "Claim this node" (accounts are off, so
+ *      the #1306 M4 stepper's step 1 has the details fields), fills in a height, station details with a
  *      free-text hardware model under `other` and a public contact, and
  *      gets a code (the real server queues the claim);
  *   2. the node sends a signed advert with the code in its name (published
@@ -161,13 +162,13 @@ async function main() {
         // after it renders; a tap aimed before that scroll lands on the
         // hint text instead (CI at 375x560). Tap once the page is still.
         await waitForArrivalScroll(page);
-        // #1306: the code form is folded behind "Claim this node".
+        // #1306: the claim is folded behind "Claim this node"; accounts
+        // are off here, so step 1 of the stepper (#1306 M4) has the height
+        // and the details fields.
         await tap(SECTION + ' [data-testid="ac-claim-open"]');
-        await tap(`${SECTION} label:has([data-testid="ac-mode-set"])`);
         await page.waitForSelector(SECTION + ' [data-testid="ac-height"]:visible');
         await tap(SECTION + ' [data-testid="ac-height"]');
         await page.fill(SECTION + ' [data-testid="ac-height"]', '12');
-        await tap(`${SECTION} label:has([data-testid="ac-details-set"])`);
         await page.waitForSelector(SECTION + ' [data-testid="ac-hardware"]:visible');
         // Headless Chromium cannot drive the OS picker of a native select:
         // the select is tapped like a finger, then its value is chosen.
@@ -178,6 +179,8 @@ async function main() {
         await page.fill(SECTION + ' [data-testid="ac-hardware-model"]', MODEL);
         await tap(SECTION + ' [data-testid="ac-contact-public"]');
         await page.fill(SECTION + ' [data-testid="ac-contact-public"]', run.contact);
+        await tap(SECTION + ' [data-testid="ac-next"]');
+        await page.waitForSelector(SECTION + ' [data-testid="ac-submit"]:visible');
         await tap(SECTION + ' [data-testid="ac-submit"]');
         await page.waitForSelector(SECTION + ' [data-testid="ac-code"]', { timeout: 30000 });
         code = (await page.locator(SECTION + ' [data-testid="ac-code"]').textContent()).trim();
