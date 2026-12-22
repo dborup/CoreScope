@@ -7200,6 +7200,9 @@ body.embed .warmup-pills { display: none !important; }
 .scope-audit-table-wrap { overflow-x:auto; }
 .scope-audit-chip { display:inline-block; margin:2px 4px 2px 0; padding:2px 5px; border:1px solid var(--border); border-radius:4px; }
 .scope-audit-caution { color:var(--warning); }
+/* #1370 neutral "not enough data" state: muted, dashed and italic, and the
+   chip text says so, so it never depends on colour alone. */
+.scope-audit-chip.scope-audit-insufficient { border-style:dashed; border-color:var(--text-muted); color:var(--text-muted); font-style:italic; }
 #scopes-panel-audit .scope-audit-table { width:100%; min-width:900px; table-layout:fixed; }
 #scopes-panel-audit .scope-audit-table th:nth-child(1) { width:20%; }
 #scopes-panel-audit .scope-audit-table th:nth-child(2) { width:15%; }

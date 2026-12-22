@@ -376,6 +376,112 @@ async function main() {
       }
     }
 
+    // #1419: a user whose only saved node is a room server sees the same
+    // filtered maximum for both sort orders. Use actual server answers and
+    // the real browser picker, including deep-link reload and manual search.
+    const roomEdge = api.topEdges.find(e => e.from.name === 'E2E 1111 Lolland 4');
+    assert(roomEdge && roomEdge.from.role === 'room', 'fixture room server has no long link');
+    const room = roomEdge.from.publicKey;
+    const roomParams = '?hours=168&nodes=' + room;
+    const roomAnswer = await (await fetch(A.base + '/api/analytics/propagation' + roomParams)).json();
+    const roomByKm = await (await fetch(A.base + '/api/analytics/propagation' + roomParams + '&sort=km')).json();
+    assert.deepEqual(roomAnswer.longestLink, roomByKm.longestLink);
+    assert.equal(roomAnswer.longestLink.from.publicKey, room);
+    assert.equal(roomAnswer.longestLink.to.publicKey, roomEdge.to.publicKey);
+    assert.equal(roomAnswer.longestLink.km, roomEdge.km);
+    const status = '2 openings in the last 7 days · longest link for selected nodes ' + Math.round(roomAnswer.longestLink.km) + ' km';
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
+      for (const theme of ['light', 'dark']) {
+        await step(viewport.width + 'x' + viewport.height + ' ' + theme + ': room-only My Mesh, longest link, sort, search and reload', async () => {
+          const touch = viewport.width === 375;
+          const ctx = await newCtx({ viewport, touch, theme });
+          try {
+            await ctx.addInitScript(saved => localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved)), [{ pubkey: room, name: roomEdge.from.name }]);
+            const { page, errors, props } = await newPage(ctx);
+            page.setDefaultTimeout(10000);
+            const activate = (loc) => touch ? loc.tap() : loc.click();
+            await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
+            await shown(page);
+            await activate(page.locator('.prop-an-mine'));
+            await page.waitForSelector('.prop-an-chip[data-key="' + room + '"]');
+            await page.waitForFunction(text => document.querySelector('.prop-an-status').textContent === text, status);
+            assert.deepEqual(await rowKeys(page), [ekey(roomEdge)]);
+            assert.equal((await hashParams(page)).nodes, room);
+            const sort = page.locator('.prop-an-sort');
+            const sorted = page.waitForResponse(r => pathOf(r.url()) === '/api/analytics/propagation' && new URL(r.url()).searchParams.get('sort') === 'km');
+            await sort.selectOption('km');
+            await sorted;
+            await shown(page);
+            assert.equal(await page.textContent('.prop-an-status'), status);
+            assert.deepEqual(await rowKeys(page), [ekey(roomEdge)]);
+            assert.equal(props.length, 3, 'one request for My nodes and one for changing sort');
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await shown(page);
+            assert.deepEqual(await rowKeys(page), [ekey(roomEdge)]);
+            assert.equal((await hashParams(page)).nodes, room);
+            assert.equal(await page.textContent('.prop-an-status'), status);
+            assert.equal(await sort.inputValue(), 'km');
+            await activate(page.locator('.prop-an-chip[data-key="' + room + '"]'));
+            await shown(page);
+            assert.equal((await hashParams(page)).nodes, undefined);
+            await page.locator('.prop-an-search').fill('Lolland 4');
+            await activate(page.locator('.prop-an-result[data-key="' + room + '"]'));
+            await page.waitForFunction(text => document.querySelector('.prop-an-status').textContent === text, status);
+            assert.deepEqual(await rowKeys(page), [ekey(roomEdge)]);
+            assert.equal((await hashParams(page)).nodes, room);
+            assert(await sideways(page) <= 0, 'sideways scroll with room server filter');
+            assert.deepEqual(errors, []);
+            await shot(page, '1419-room-' + viewport.width + '-' + theme);
+          } finally { await ctx.close(); }
+        });
+      }
+    }
+
+    await step('#1419 persisted room_server while an opening is active: immediate whole-window summary, one range-only sort', async () => {
+      const legacyEdge = api.topEdges.find(e => e.from.name === 'E2E 1111 Lolland 3');
+      assert(legacyEdge && legacyEdge.from.role === 'room_server', 'legacy role does not qualify as a relay endpoint');
+      const key = legacyEdge.from.publicKey;
+      const directory = await (await fetch(A.base + '/api/nodes?role=room_server&geoFilter=0&search=' + encodeURIComponent(legacyEdge.from.name))).json();
+      assert((directory.nodes || []).some(n => n.public_key === key && n.role === 'room_server'), 'legacy role is not returned by the literal role query');
+      const full = await (await fetch(A.base + '/api/analytics/propagation?hours=168&nodes=' + key)).json();
+      assert.equal(full.longestLink.from.publicKey, key);
+      const expectedStatus = '2 openings in the last 7 days · longest link for selected nodes ' + Math.round(full.longestLink.km) + ' km';
+      const ctx = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'dark' });
+      try {
+        await ctx.addInitScript(saved => localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved)), [{ pubkey: key, name: legacyEdge.from.name }]);
+        const { page, props, errors } = await newPage(ctx);
+        page.setDefaultTimeout(10000);
+        const openingKey = opening1h.start.slice(0, 13);
+        await page.goto(A.base + '/#/analytics?tab=propagation&popen=' + openingKey, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => /Showing the links heard/.test(document.querySelector('.prop-an-selected')?.textContent || ''));
+        const initial = props.length;
+        await page.locator('.prop-an-mine').tap();
+        await page.waitForFunction(text => document.querySelector('.prop-an-status').textContent === text, expectedStatus);
+        await page.waitForFunction(want => {
+          const rows = [...document.querySelectorAll('.prop-an-row')];
+          return rows.length === 1 && rows[0].dataset.edge === want;
+        }, ekey(legacyEdge));
+        assert.equal((await hashParams(page)).popen, openingKey);
+        assert.equal((await hashParams(page)).nodes, key);
+        const filterCalls = props.slice(initial).map(p => new URLSearchParams(p));
+        assert.equal(filterCalls.length, 2, 'one whole-window summary and one range');
+        assert(filterCalls.every(p => p.get('nodes') === key));
+        assert.equal(filterCalls.filter(p => p.get('hours') === '168').length, 1);
+        assert.equal(filterCalls.filter(p => p.get('from') === opening1h.start && p.get('to') === opening1h.end).length, 1);
+        const sorted = page.waitForResponse(r => pathOf(r.url()) === '/api/analytics/propagation' && new URL(r.url()).searchParams.get('sort') === 'km');
+        await page.locator('.prop-an-sort').selectOption('km');
+        await sorted;
+        await page.waitForFunction(() => !document.querySelector('.prop-an-rows[aria-busy]'));
+        assert.equal(props.length, initial + 3, 'sort changed the range only');
+        assert.equal(new URLSearchParams(props[initial + 2]).get('from'), opening1h.start);
+        assert.equal(await page.textContent('.prop-an-status'), expectedStatus);
+        assert.deepEqual(await rowKeys(page), [ekey(legacyEdge)]);
+        assert(await sideways(page) <= 0, 'sideways scroll with persisted legacy room server filter');
+        assert.deepEqual(errors, []);
+        await shot(page, '1419-legacy-room-opening');
+      } finally { await ctx.close(); }
+    });
+
     // #1412 review: links that are not loaded are not shown as an empty list.
     // The answers are the server's own, held back or replaced by a 500.
     for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {

@@ -19,6 +19,25 @@ import (
 // expose it without changing the findings themselves.
 const scopeAuditDeclarationMaxAge = 7 * 24 * time.Hour
 const scopeAuditTTL = 30 * time.Second
+
+// scopeAuditMinTransmissions is the evidence policy of the declaration audit
+// (#1370): a verdict that says something is missing or contradicts the
+// declaration needs at least this many distinct eligible transmissions.
+//
+//   - Eligible: a flood packet (FLOOD or TRANSPORT_FLOOD) heard inside the
+//     window, not an observer's own TX report, whose path has at least one hop.
+//   - Distinct: different packets (transmission ids). Several observers hearing
+//     one packet, or one packet looping through a path, count once.
+//
+// It applies to three counts: the transmissions crediting the repeater
+// (Forwarded), the transmissions anybody was heard forwarding with a declared
+// scope (scope evidence), and the unscoped transmissions crediting a repeater
+// without '*' (the wildcard contradiction). Two, because a hop is attributed by
+// its prefix: one packet can rest on a single misattributed hop, a second,
+// different packet is independent evidence. Below the minimum the audit
+// reports insufficient evidence, never a finding. A customizer candidate
+// (AGENTS.md rule 8); the client reads it from minEvidenceTransmissions.
+const scopeAuditMinTransmissions = 2
 const scopeAuditQueryTimeout = 20 * time.Second
 
 type ScopeAuditCount struct {
@@ -40,11 +59,18 @@ type ScopeAuditRow struct {
 	UnknownScopeObserved  int               `json:"unknownScopeObserved"`
 	AmbiguousHops         int               `json:"ambiguousHops"`
 	Forwarded             int               `json:"forwarded"`
-	NotObserved           []string          `json:"notObserved"`
-	UndeclaredObserved    []string          `json:"undeclaredObserved"`
-	WildcardContradiction bool              `json:"wildcardContradiction"`
-	IncompleteEvidence    bool              `json:"incompleteEvidence"`
-	Status                string            `json:"status"`
+	// NotObserved: declared scopes this repeater was not seen carrying, while
+	// the window holds enough evidence about both the scope and the repeater
+	// (scopeAuditMinTransmissions). Observed behaviour, not configuration.
+	NotObserved []string `json:"notObserved"`
+	// InsufficientEvidence: declared scopes this repeater was not seen
+	// carrying, but too few transmissions carried the scope or credited the
+	// repeater to tell. Neutral; disjoint from NotObserved.
+	InsufficientEvidence  []string `json:"insufficientEvidence"`
+	UndeclaredObserved    []string `json:"undeclaredObserved"`
+	WildcardContradiction bool     `json:"wildcardContradiction"`
+	IncompleteEvidence    bool     `json:"incompleteEvidence"`
+	Status                string   `json:"status"`
 }
 type ScopeAuditSummary struct {
 	Total                 int `json:"total"`
@@ -53,6 +79,9 @@ type ScopeAuditSummary struct {
 	WildcardContradiction int `json:"wildcardContradiction"`
 	Incomplete            int `json:"incomplete"`
 	StaleDeclarations     int `json:"staleDeclarations"`
+	// InsufficientEvidence counts rows with at least one declared scope in
+	// insufficientEvidence.
+	InsufficientEvidence int `json:"insufficientEvidence"`
 }
 type ScopeAuditResponse struct {
 	Window        string            `json:"window"`
@@ -60,7 +89,9 @@ type ScopeAuditResponse struct {
 	Since         string            `json:"since"`
 	Summary       ScopeAuditSummary `json:"summary"`
 	AmbiguousHops int               `json:"ambiguousHops"`
-	Rows          []ScopeAuditRow   `json:"rows"`
+	// MinEvidenceTransmissions is scopeAuditMinTransmissions.
+	MinEvidenceTransmissions int             `json:"minEvidenceTransmissions"`
+	Rows                     []ScopeAuditRow `json:"rows"`
 }
 
 // scopeAuditCacheDefaultMax bounds a cache whose max is unset: the declared
@@ -366,18 +397,25 @@ func (s *Server) buildScopeAuditContext(ctx context.Context, window string, now 
 		return nil, fmt.Errorf("scope audit requires configured_scope and scope_name; run ingestor migrations")
 	}
 	since := now.Add(-scopeAuditDuration(window))
-	resp := &ScopeAuditResponse{Window: window, GeneratedAt: now.UTC().Format(time.RFC3339), Since: since.UTC().Format(time.RFC3339), Rows: []ScopeAuditRow{}}
+	resp := &ScopeAuditResponse{Window: window, GeneratedAt: now.UTC().Format(time.RFC3339), Since: since.UTC().Format(time.RFC3339), MinEvidenceTransmissions: scopeAuditMinTransmissions, Rows: []ScopeAuditRow{}}
 	nodes, err := s.scopeAuditNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	targets := make(map[string]*scopeAuditAccumulator)
+	// scopeTx counts, per declared scope, the distinct eligible transmissions
+	// anybody was heard forwarding with it; keyed by declared names only, so
+	// it is bounded by the declarations.
+	scopeTx := make(map[string]int)
 	for _, n := range nodes {
 		if !n.scope.Valid {
 			continue
 		}
 		declared, wild := declaredAuditScopes(n.scope.String)
-		row := ScopeAuditRow{PublicKey: n.info.PublicKey, Name: n.info.Name, Role: n.info.Role, ConfiguredScope: n.scope.String, ConfiguredScopeAt: n.at, DeclaredScopes: declared, AllowsUnscoped: wild, ObservedScopes: []ScopeAuditCount{}, NotObserved: []string{}, UndeclaredObserved: []string{}}
+		for _, name := range declared {
+			scopeTx[name] = 0
+		}
+		row := ScopeAuditRow{PublicKey: n.info.PublicKey, Name: n.info.Name, Role: n.info.Role, ConfiguredScope: n.scope.String, ConfiguredScopeAt: n.at, DeclaredScopes: declared, AllowsUnscoped: wild, ObservedScopes: []ScopeAuditCount{}, NotObserved: []string{}, InsufficientEvidence: []string{}, UndeclaredObserved: []string{}}
 		row.DeclarationAgeSeconds, row.StaleDeclaration = scopeDeclarationAge(n.at, now)
 		targets[n.info.PublicKey] = &scopeAuditAccumulator{row: row, counts: make(map[string]int)}
 	}
@@ -392,9 +430,17 @@ func (s *Server) buildScopeAuditContext(ctx context.Context, window string, now 
 	seen := make(map[string]bool)
 	ambSeen := make(map[string]bool)
 	ambCounts := make(map[string]int)
+	txScopes := make(map[string]bool)
 	err = s.scanScopeEvidence(ctx, since, now, nil, pm, scopeEvidenceSink{
-		tx: func() { clear(seen); clear(ambSeen) },
+		tx: func() { clear(seen); clear(ambSeen); clear(txScopes) },
 		hop: func(key, token, kind string, legacy bool) {
+			// Any hop, attributed or not, shows that somebody forwarded this
+			// scope here. One transmission counts once per scope: a packet
+			// whose observations disagree on the scope counts under each.
+			if _, declared := scopeTx[kind]; declared && !txScopes[kind] {
+				txScopes[kind] = true
+				scopeTx[kind]++
+			}
 			if key == "" {
 				if len(pm.m[token]) > 1 && !ambSeen[token] {
 					ambSeen[token] = true
@@ -446,7 +492,7 @@ func (s *Server) buildScopeAuditContext(ctx context.Context, window string, now 
 		}
 	}
 	for _, target := range targets {
-		finishScopeAuditRow(target)
+		finishScopeAuditRow(target, scopeTx)
 		resp.Rows = append(resp.Rows, target.row)
 	}
 	sort.Slice(resp.Rows, func(i, j int) bool {
@@ -476,13 +522,32 @@ func auditPriority(r ScopeAuditRow) int {
 	}
 	return 0
 }
-func finishScopeAuditRow(a *scopeAuditAccumulator) {
+
+// finishScopeAuditRow applies the evidence policy (scopeAuditMinTransmissions)
+// to one row. scopeTx is the window's scope evidence per declared scope.
+//
+//   - notObserved: a declared scope with no transmission credited here, while
+//     at least the minimum carried it and at least the minimum credited the
+//     repeater. Otherwise the scope is insufficientEvidence.
+//   - wildcardContradiction: no '*' declared and at least the minimum
+//     distinct unscoped transmissions credited here.
+//   - undeclaredObserved: a scope seen on a transmission credited here that
+//     the declaration does not name (a positive observation; unchanged).
+//   - status: no-evidence (nothing credited), insufficient-evidence (fewer
+//     than the minimum credited), incomplete (caveats), findings, consistent.
+func finishScopeAuditRow(a *scopeAuditAccumulator, scopeTx map[string]int) {
 	r := &a.row
+	enough := r.Forwarded >= scopeAuditMinTransmissions
 	declared := make(map[string]bool, len(r.DeclaredScopes))
 	for _, name := range r.DeclaredScopes {
 		declared[name] = true
-		if a.counts[name] == 0 {
+		if a.counts[name] > 0 {
+			continue
+		}
+		if enough && scopeTx[name] >= scopeAuditMinTransmissions {
 			r.NotObserved = append(r.NotObserved, name)
+		} else {
+			r.InsufficientEvidence = append(r.InsufficientEvidence, name)
 		}
 	}
 	for name, count := range a.counts {
@@ -493,11 +558,13 @@ func finishScopeAuditRow(a *scopeAuditAccumulator) {
 	}
 	sort.Slice(r.ObservedScopes, func(i, j int) bool { return r.ObservedScopes[i].Name < r.ObservedScopes[j].Name })
 	sort.Strings(r.UndeclaredObserved)
-	r.WildcardContradiction = !r.AllowsUnscoped && r.UnscopedObserved > 0
-	r.IncompleteEvidence = r.IncompleteEvidence || r.Forwarded == 0 || r.UnknownScopeObserved > 0 || r.AmbiguousHops > 0 || r.StaleDeclaration
+	r.WildcardContradiction = !r.AllowsUnscoped && r.UnscopedObserved >= scopeAuditMinTransmissions
+	r.IncompleteEvidence = r.IncompleteEvidence || !enough || r.UnknownScopeObserved > 0 || r.AmbiguousHops > 0 || r.StaleDeclaration
 	switch {
 	case r.Forwarded == 0:
 		r.Status = "no-evidence"
+	case !enough:
+		r.Status = "insufficient-evidence"
 	case r.IncompleteEvidence:
 		r.Status = "incomplete"
 	case len(r.NotObserved) > 0 || len(r.UndeclaredObserved) > 0 || r.WildcardContradiction:
@@ -523,6 +590,9 @@ func summarizeScopeAudit(rows []ScopeAuditRow) ScopeAuditSummary {
 		}
 		if r.StaleDeclaration {
 			summary.StaleDeclarations++
+		}
+		if len(r.InsufficientEvidence) > 0 {
+			summary.InsufficientEvidence++
 		}
 	}
 	return summary

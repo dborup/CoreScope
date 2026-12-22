@@ -262,12 +262,12 @@ func TestRegionsObservedCappedHotStartupCoverageIntegration(t *testing.T) {
 	if len(store.packets) >= 5000 || len(store.packets) == 0 {
 		t.Fatalf("fixture did not hit memory cap: %d packets", len(store.packets))
 	}
-	// LoadChunked is ID-ordered. The capped sample contains the old part of
-	// the hot window while newer rows exist only in the DB: its old first row
-	// cannot establish that the requested last hour was actually loaded.
-	latest, ok := parseRelayTS(store.packets[len(store.packets)-1].FirstSeen)
-	if !ok || !latest.Before(now.Add(-time.Hour)) {
-		t.Fatalf("fixture did not omit the newer interval: latest=%v", latest)
+	// #1365: the capped sample is the newest part of the hot window, while
+	// older hot rows exist only in the DB. A capped startup must still not
+	// establish complete region coverage from it.
+	oldest, ok := parseRelayTS(store.packets[0].FirstSeen)
+	if !ok || !oldest.After(now.Add(-110*time.Minute+time.Second)) || store.packets[len(store.packets)-1].ID != 5000 {
+		t.Fatalf("fixture did not omit the older interval: oldest=%v", oldest)
 	}
 	if !store.backgroundLoadDone.Load() || store.LoadCoverageRatio() != 0 {
 		t.Fatal("fixture did not reproduce unlimited-retention hot-start terminal state")

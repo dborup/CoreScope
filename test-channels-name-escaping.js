@@ -162,8 +162,12 @@ test('analytics channel table escapes a string channel hash', () => {
   const html = tbody([{ name: '#x', hash: '"><img src=x onerror=__x=1>', messages: 1, senders: 1, lastActivity: null }], 'messages', 'desc');
   assert.ok(!/<img\b/i.test(html), 'raw <img survived: ' + html);
   assert.ok(!/ch="><img/.test(html), 'data-value broken out: ' + html);
-  // A numeric hash byte 0 must still link to its channel.
-  assert.ok(tbody([{ name: 'x', hash: 0, messages: 1, senders: 1 }], 'messages', 'desc').includes('#/channels?ch=0"'), 'hash 0 lost');
+  // Hash byte zero remains visible, but navigation must use the decoded
+  // channel name, not imply the byte uniquely identifies a conversation.
+  const zero = tbody([{ name: 'x', hash: 0, messages: 1, senders: 1 }], 'messages', 'desc');
+  assert.ok(zero.includes('0x00') && zero.includes('#/channels/x"'), 'hash 0 or decoded name lost');
+  const badName = tbody([{ name: '"><img src=x onerror=__x=1>', hash: 0, messages: 1, senders: 1 }], 'messages', 'desc');
+  assert.ok(!/<img\b/i.test(badName), 'channel name broke URL or markup');
 });
 
 let failed = 0;

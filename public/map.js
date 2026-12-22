@@ -4463,6 +4463,9 @@
     if (approxOverlay) approxOverlay.clear();
     approxOverlay = null;
     topRoutesEdges = null;
+    // The time machine owns a canvas and must dispose it and its paths
+    // while Leaflet's map is still alive (#1414).
+    destroyTimeMachine();
     if (map) {
       // Leaflet 1.9.4 ends an animated zoom from a 250 ms setTimeout that
       // remove() does not cancel; it then reads the removed map pane
@@ -4486,7 +4489,6 @@
     delete window._mapGetNeighborPubkeys;
     destroyProfileTool();
     destroyReachTool();
-    destroyTimeMachine();
   }
 
   // While a route view is open the layer is built but left off the map

@@ -53,6 +53,14 @@ func TestScopeAuditFindings(t *testing.T) {
 	packet(3, 1, nil, `["e1"]`, "01", now)
 	packet(4, 0, &unknown, `["e1"]`, "0001020304", now)
 	packet(5, 2, &foreign, `["e1"]`, "02", now)
+	// #1370: a second unscoped packet makes the contradiction, two packets
+	// anybody forwarded with eu make its absence on multi a finding, and a
+	// second packet through e3 gives the empty declaration enough evidence.
+	packet(6, 1, nil, `["e1"]`, "01", now)
+	eu := "eu"
+	packet(7, 0, &eu, `["ff"]`, "0001020304", now)
+	packet(8, 0, &eu, `["ff"]`, "0001020304", now)
+	packet(9, 0, &dk, `["e3"]`, "0001020304", now)
 	resp, err := s.buildScopeAudit("24h", now)
 	if err != nil {
 		t.Fatal(err)
@@ -65,13 +73,13 @@ func TestScopeAuditFindings(t *testing.T) {
 		byKey[row.PublicKey] = row
 	}
 	multi := byKey[scopeContractMultiPK]
-	if multi.PublicKey != scopeContractMultiPK || multi.Forwarded != 4 || multi.UnscopedObserved != 1 || multi.UnknownScopeObserved != 1 || !multi.WildcardContradiction || len(multi.NotObserved) != 1 || multi.NotObserved[0] != "eu" || len(multi.UndeclaredObserved) != 1 || multi.Status != "incomplete" {
+	if multi.PublicKey != scopeContractMultiPK || multi.Forwarded != 5 || multi.UnscopedObserved != 2 || multi.UnknownScopeObserved != 1 || !multi.WildcardContradiction || len(multi.NotObserved) != 1 || multi.NotObserved[0] != "eu" || len(multi.UndeclaredObserved) != 1 || multi.Status != "incomplete" {
 		t.Fatalf("multi=%+v", multi)
 	}
 	if byKey[scopeContractWildPK].Status != "no-evidence" || !byKey[scopeContractWildPK].StaleDeclaration {
 		t.Fatalf("wild=%+v", byKey[scopeContractWildPK])
 	}
-	if byKey[scopeContractEmptyPK].Status != "findings" || byKey[scopeContractEmptyPK].Forwarded != 1 {
+	if byKey[scopeContractEmptyPK].Status != "findings" || byKey[scopeContractEmptyPK].Forwarded != 2 {
 		t.Fatalf("empty=%+v", byKey[scopeContractEmptyPK])
 	}
 }
@@ -178,11 +186,13 @@ func TestScopeAuditMissingDeclarationAndSevenDayWindow(t *testing.T) {
 	dk := "dk"
 	packet(1, 0, &dk, `["e1"]`, "0001020304", now.Add(-48*time.Hour))
 	packet(2, 0, &dk, `["e1"]`, "0001020304", now.Add(-8*24*time.Hour))
+	// #1370: a second packet inside 7d, so the row has enough evidence.
+	packet(3, 0, &dk, `["e1"]`, "0001020304", now.Add(-72*time.Hour))
 	r, err := s.buildScopeAudit("7d", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Rows) != 1 || r.Rows[0].Forwarded != 1 || r.Rows[0].Status != "consistent" {
+	if len(r.Rows) != 1 || r.Rows[0].Forwarded != 2 || r.Rows[0].Status != "consistent" {
 		t.Fatalf("7d=%+v", r)
 	}
 }

@@ -3,7 +3,7 @@
    generated per-postnummer scope table.
 
    1. The vendored files are byte-identical to the hashes README.md names
-      (meshguide.dk @ 9a5d7f5), and meshguide's own point fixtures
+      (meshguide.dk @ ea9e83b), and meshguide's own point fixtures
       (tools/scopes.test.js upstream) still hold for the vendored engine.
    2. The generator is deterministic: two runs give the same bytes, and the
       checked-in outputs equal a regeneration (--check).
@@ -36,9 +36,9 @@ const gen = (...args) => spawnSync(process.execPath, [GEN, ...args], { cwd: ROOT
 (async () => {
   console.log('── #1035 M1 scope guide');
 
-  await test('vendored files match the sha256 README.md names, and the README names commit 9a5d7f5', () => {
+  await test('vendored files match the sha256 README.md names, and the README names commit ea9e83b', () => {
     const readme = fs.readFileSync(path.join(MG, 'README.md'), 'utf8');
-    assert.ok(readme.includes('9a5d7f5fd210d863067f87581e75eaf562327d71'), 'README must name the full commit');
+    assert.ok(readme.includes('ea9e83ba08bd09b7735c53ab8d522905850e6872'), 'README must name the full commit');
     const rows = [...readme.matchAll(/^\| `([^`]+)` \| `[^`]+` \| `([0-9a-f]{64})` \|$/gm)];
     assert.strictEqual(rows.length, 6, 'six vendored files in the README table');
     for (const [, file, hash] of rows) assert.strictEqual(sha256(path.join(MG, file)), hash, file);
@@ -62,7 +62,26 @@ const gen = (...args) => spawnSync(process.execPath, [GEN, ...args], { cwd: ROOT
       [56, 6, []],
     ];
     for (const [lat, lon, scopes] of want) assert.deepStrictEqual(eng.scopesForPoint(ds, lat, lon).scopes, scopes, `${lat},${lon}`);
-    assert.strictEqual(eng.allScopes(ds).length, 428);
+    assert.strictEqual(eng.allScopes(ds).length, 430);
+  });
+
+  await test('#1420: the updated scope polygons cover the new regions and revised Vestjylland border', async () => {
+    const eng = await import(pathToFileURL(path.join(MG, 'lib/scopes.js')).href);
+    const read = (f) => JSON.parse(fs.readFileSync(path.join(MG, f), 'utf8'));
+    const ds = eng.buildDataset(read('regions.json'), [read('postnumre/fyn.json'), read('postnumre/sjaelland.json')]);
+    const want = [
+      [56.5487, 8.307, ['dk-mj', 'dk-jylland', 'dk-vj', 'dk-lemvig']],
+      [55.795, 12.474, ['dk-sjl', 'se12', 'oresund', 'dk-nordsjaelland', 'dk-kbh', 'dk-virum-sorgenfri']],
+      [55.95, 9.44, ['dk-mj', 'dk-oj', 'dk-jylland', 'dk-vj']],
+      [55.45, 8.48, ['dk-sdk', 'dk-jylland']],
+      [55.5, 8.16, []],
+    ];
+    for (const [lat, lon, scopes] of want) {
+      const got = eng.scopesForPoint(ds, lat, lon);
+      assert.deepStrictEqual(got.hits, scopes, `${lat},${lon} hits`);
+      assert.deepStrictEqual(got.scopes, scopes, `${lat},${lon} scopes`);
+    }
+    for (const scope of ['dk-lemvig', 'dk-virum-sorgenfri']) assert.ok(eng.allScopes(ds).includes(scope), scope);
   });
 
   await test('the generator is deterministic: two runs write the same bytes', () => {
@@ -84,12 +103,12 @@ const gen = (...args) => spawnSync(process.execPath, [GEN, ...args], { cwd: ROOT
   const table = fs.existsSync(TABLE) ? JSON.parse(fs.readFileSync(TABLE, 'utf8')) : { postnumre: [], aliases: {} };
   const row = (code) => table.postnumre.find((r) => r.code === (table.aliases[code] || code));
 
-  await test('table header pins meshguide 9a5d7f5, the DAGI asset and the scope universe', () => {
-    assert.strictEqual(table.upstream.commit, '9a5d7f5fd210d863067f87581e75eaf562327d71');
+  await test('table header pins meshguide ea9e83b, the DAGI asset and the scope universe', () => {
+    assert.strictEqual(table.upstream.commit, 'ea9e83ba08bd09b7735c53ab8d522905850e6872');
     assert.strictEqual(table.dagi.sha256, sha256(path.join(ROOT, 'internal/dagi/dagi/dagi-postnummer.json')));
     assert.deepStrictEqual(table.fixed, ['eu', 'europe', 'dk']);
     assert.strictEqual(table.default, 'dk');
-    assert.strictEqual(table.universe.length, 428);
+    assert.strictEqual(table.universe.length, 430);
     assert.deepStrictEqual(table.meshguideOnly, []);
   });
 
