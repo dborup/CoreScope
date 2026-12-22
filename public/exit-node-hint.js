@@ -69,10 +69,15 @@
   // counts, at most 24 for hours). undefined for anything else.
   function threshold(v, check) {
     if (v === null) return null;
-    if (typeof v === 'string' && v.trim() !== '') v = Number(v);
+    if (typeof v === 'string') {
+      // Read the text ourselves. A number input may drop the comma in 10,5.
+      var text = v.trim();
+      if (!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text)) return undefined;
+      v = Number(text.replace(',', '.'));
+    }
     if (typeof v !== 'number' || !isFinite(v) || v < 0) return undefined;
     if (check.whole && v !== Math.floor(v)) return undefined;
-    if (check.max != null && v > check.max) return undefined;
+    if (v > (check.max == null ? 2147483647 : check.max)) return undefined;
     return v;
   }
 
@@ -112,11 +117,18 @@
     return out;
   }
 
-  // /api/config/client owns the defaults. SITE_CONFIG holds only this
-  // browser's edits, read once per customizer write, never once per row.
+  // A saved delta is meaningful only on top of the operator's settings.
+  // Leave it in storage during an outage and use the verdict on each row.
+  function localLimitsActive() {
+    return !!(window.EXIT_NODE_HINT_CONFIG && window.EXIT_NODE_HINT_CONFIG.enabled !== false &&
+      window.SITE_CONFIG && window.SITE_CONFIG.exitNodeHint);
+  }
+
   function currentConfig() {
-    var w = typeof window !== 'undefined' ? window : {};
-    return resolveConfig(w.EXIT_NODE_HINT_CONFIG, w.SITE_CONFIG && w.SITE_CONFIG.exitNodeHint);
+    var cfg = resolveConfig(window.EXIT_NODE_HINT_CONFIG,
+      window.EXIT_NODE_HINT_CONFIG && window.SITE_CONFIG && window.SITE_CONFIG.exitNodeHint);
+    if (!window.EXIT_NODE_HINT_CONFIG) cfg.unavailable = true;
+    return cfg;
   }
 
   function num(v) {
@@ -143,7 +155,7 @@
   function hintShown(obs) {
     if (!obs || obs.role != null || obs.role_source != null || suppressedBy(obs.role_hint_basis)) return false;
     if (window.EXIT_NODE_HINT_CONFIG && window.EXIT_NODE_HINT_CONFIG.enabled === false) return false;
-    if (!window.SITE_CONFIG || !window.SITE_CONFIG.exitNodeHint) return obs.role_hint === 'exitnode';
+    if (!localLimitsActive()) return obs.role_hint === 'exitnode';
     var b = obs.role_hint_basis;
     if (!b || typeof b !== 'object') return false;
     var cfg = currentConfig();
@@ -288,6 +300,18 @@
     h.id = 'obsExitHintHeading';
     h.tabIndex = -1;
     card.appendChild(h);
+    if (cfg.unavailable) {
+      var verdict = hintShown(obs) ? 'The server flagged this observer as a possible exit node.'
+        : 'The server did not flag this observer as a possible exit node.';
+      card.appendChild(el(doc, 'p', 'text-muted obs-exit-hint-note',
+        'Could not load the server limits. ' + (defined ? precedenceText(basis, obs.role) : verdict)));
+      return card;
+    }
+    if (localLimitsActive()) {
+      var note = el(doc, 'p', 'text-muted obs-exit-hint-note', 'Exit-node limits set in this browser');
+      note.setAttribute('data-testid', 'obs-local-limits');
+      card.appendChild(note);
+    }
     if (!basis || typeof basis !== 'object') {
       // Q4: no basis = not a candidate. The detail response carries no
       // nodeRole, so "unknown" and "another role" are told apart only when
@@ -348,6 +372,7 @@
     CHECKS: CHECKS, threshold: threshold, cleanOverrides: cleanOverrides,
     DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL, LIST_LABEL: LIST_LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
+    localLimitsActive: localLimitsActive,
     hintShown: hintShown, tooltipText: tooltipText, badge: badge, slideOverDetail: slideOverDetail,
     rows: rows, summaryText: summaryText, precedenceText: precedenceText, section: section,
   };

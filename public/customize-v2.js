@@ -2480,8 +2480,8 @@
       '.cust-terrain-row{display:flex;align-items:center;gap:8px;margin-bottom:10px}',
       '.cust-terrain-row>div:first-child{min-width:160px;flex:1}',
       '.cust-terrain-row label{font-size:12px;font-weight:600;margin:0;display:block}',
-      '.cust-terrain-row input[type="number"]{width:88px;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--input-bg);color:var(--text);box-sizing:border-box;touch-action:manipulation}',
-      '.cust-terrain-row input[type="number"]:focus{outline:none;border-color:var(--accent)}',
+      '.cust-terrain-row input[type="number"],.cust-exit-limit input[data-cv2-exit-hint]{width:88px;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--input-bg);color:var(--text);box-sizing:border-box;touch-action:manipulation}',
+      '.cust-terrain-row input[type="number"]:focus,.cust-exit-limit input[data-cv2-exit-hint]:focus{outline:none;border-color:var(--accent)}',
       '[data-cv2-exit-hint-section] .cust-section-title{font-size:14px;margin:16px 0 8px}',
       '[data-cv2-exit-hint-section] .cust-hint{font-size:12px;line-height:1.4;margin-bottom:8px}',
       '.cust-terrain-row.cust-exit-limit>div:first-child{min-width:0;font-size:12px;font-weight:600}',
@@ -2490,7 +2490,10 @@
       '.cust-exit-off input{width:20px;height:20px;margin:0}',
       '.cust-exit-limit button{border:1px solid var(--border);border-radius:6px;min-height:48px;padding:0 10px;background:var(--surface-2);color:var(--text);cursor:pointer}',
       '.cust-exit-limit button:hover{background:var(--surface-3)}',
+      '.cust-exit-limit input[data-cv2-exit-hint]{font-size:16px;scroll-margin-top:44px}',
       '.cust-exit-limit input:disabled{opacity:.6}',
+      '.cust-exit-error:not(:empty){font-size:12px;color:var(--text);margin:-4px 0 10px;scroll-margin:44px 0 8px}',
+      '[data-cv2-exit-preview]{position:sticky;top:0;z-index:1;background:var(--card-bg);color:var(--text);font-size:13px;font-weight:600;line-height:1.4;padding:6px 0;margin:0 0 6px}',
       '@media(max-width:600px){.cust-exit-limit{flex-wrap:wrap;justify-content:space-between}.cust-terrain-row.cust-exit-limit>div:first-child{flex-basis:100%}}',
       // #1183 M4 — the read-only Observer score values.
       '.cust-score-val{font-size:13px;color:var(--text);white-space:nowrap}',
@@ -3876,6 +3879,15 @@
       check('showHiddenNotice', 'Show the note about nodes with no position', 'The line that says how many nodes no area filter can include, because they have no position.');
   }
 
+  function _updateExitHintPreview(host) {
+    var line = host && host.querySelector('[data-cv2-exit-preview]');
+    if (!line) return;
+    var list = window.ObserversSummary;
+    var count = list && list.measuredCount ? list.measuredCount() : null;
+    line.textContent = count == null ? 'Open Observers to preview these limits.'
+      : count + (count === 1 ? ' observer matches' : ' observers match') + ' in the selected region';
+  }
+
   // #1282 M2. Only a value in the saved delta overrides the operator.
   // Empty fields are never saved as 0 or off. Only Off writes null.
   function _fillExitHintSettings(host) {
@@ -3885,7 +3897,7 @@
     host.textContent = '';
     host.appendChild(el('p', 'cust-section-title', 'Exit-node hint'));
     if (!_initDone || !window.EXIT_NODE_HINT_CONFIG) {
-      host.appendChild(el('p', 'cust-hint', _initDone ? 'Unavailable on this server.' : 'Loading server settings…'));
+      host.appendChild(el('p', 'cust-hint', _initDone ? 'Could not load the server limits. Showing server hints. Reload to try again.' : 'Loading server settings…'));
       return;
     }
     var cfg = H.resolveConfig(H.currentConfig(), _pendingOverrides.exitNodeHint);
@@ -3893,9 +3905,14 @@
     host.appendChild(el('p', 'cust-hint', 'Server window: ' + cfg.windowDays +
       (cfg.windowDays === 1 ? ' day' : ' days') + ' · Roles: ' + cfg.roles.join(', ')));
     host.appendChild(el('p', 'cust-hint', cfg.enabled
-      ? 'Watch the ≈ Exit node badges on Observers as you edit. All enabled limits must pass. Reset restores the server value.'
+      ? 'All enabled limits must pass. Leave a field to apply its value in this browser. Reset restores the server value.'
       : 'The server has disabled exit-node hints.'));
     if (!cfg.enabled) return;
+    var preview = el('p');
+    preview.setAttribute('data-cv2-exit-preview', '');
+    preview.setAttribute('role', 'status');
+    host.appendChild(preview);
+    _updateExitHintPreview(host);
     H.CHECKS.forEach(function (check) {
       var key = check.cfg;
       var label = (check.atMost ? 'Maximum ' : 'Minimum ') + check.label.toLowerCase() + (check.unit ? ' (seconds)' : '');
@@ -3911,10 +3928,7 @@
       if (dot) left.appendChild(dot);
       row.appendChild(left);
 
-      input.type = 'number';
-      input.min = '0';
-      if (check.max != null) input.max = String(check.max);
-      input.step = check.whole ? '1' : 'any';
+      input.type = 'text';
       input.inputMode = check.whole ? 'numeric' : 'decimal';
       input.setAttribute('data-cv2-exit-hint', key);
       input.disabled = cfg[key] === null;
@@ -3936,20 +3950,49 @@
       row.appendChild(reset);
       host.appendChild(row);
 
+      var error = el('div', 'cust-exit-error');
+      error.id = input.id + '-error';
+      error.setAttribute('role', 'alert');
+      input.setAttribute('aria-describedby', error.id);
+      host.appendChild(error);
       var accepted = cfg[key] === null ? server[key] : cfg[key];
-      input.addEventListener('input', function () {
+      function clearError() {
+        error.textContent = '';
+        input.removeAttribute('aria-invalid');
+      }
+      function commit() {
+        if (off.checked || (accepted !== null && input.value === String(accepted))) return;
         var value = H.threshold(input.value, check);
-        if (value === undefined) return;
+        if (value === undefined) {
+          input.value = accepted === null ? '' : String(accepted);
+          // Blur precedes the checkbox click. Changing checked here would
+          // reverse a tap on Off while the field is still empty.
+          input.setAttribute('aria-invalid', 'true');
+          error.textContent = check.max === 24 ? 'Enter a whole number from 0 to 24.'
+            : 'Enter a ' + (check.whole ? 'whole ' : '') + 'number from 0 to 2147483647.';
+          if (accepted === null) error.textContent += ' Still off.';
+          error.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        input.value = String(value);
+        if (value === accepted) return;
         accepted = value;
         setOverride('exitNodeHint', key, value);
-      });
-      input.addEventListener('blur', function () {
-        if (!off.checked) input.value = String(accepted);
+      }
+      input.addEventListener('input', clearError);
+      input.addEventListener('change', commit);
+      input.addEventListener('blur', commit);
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.isComposing) input.blur();
       });
       off.addEventListener('change', function () {
-        if (accepted === null) accepted = 0;
+        clearError();
         input.disabled = off.checked;
-        input.value = off.checked ? '' : String(accepted);
+        input.value = off.checked || accepted === null ? '' : String(accepted);
+        if (!off.checked && accepted === null) {
+          input.focus();
+          return;
+        }
         setOverride('exitNodeHint', key, off.checked ? null : accepted);
       });
       reset.addEventListener('click', function () { clearOverride('exitNodeHint', key); });
@@ -4766,6 +4809,7 @@
   // admin tabs of an open panel at once.
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('site-admin-changed', function () { _refreshPanel(); });
+    window.addEventListener('observer-hint-count-changed', function () { _updateExitHintPreview(_panelEl); });
   }
 
   function _bindOverrideDot(dot) {

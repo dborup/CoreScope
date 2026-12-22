@@ -738,8 +738,8 @@ window.ObserverDetailNaiveBanner = {
   // /api/config/client, so the section is built once that has settled: a
   // cold load that beat the config must not show the built-in thresholds'
   // verdict next to the server's. The wait is bounded like the Observers
-  // list (meshConfigReadyWithin, #1243 N2); past it the section shows the
-  // built-ins and is rebuilt once the config lands. Resolves when the
+  // list (meshConfigReadyWithin, #1243 N2). After that, show only the
+  // server verdict until the limits arrive. Resolves when the
   // section (or nothing) is on the page, for ?section=exit-hint.
   function fillExitHintSection(obs, generation) {
     if (!window.ExitNodeHint) return Promise.resolve();

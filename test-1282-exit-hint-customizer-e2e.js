@@ -26,19 +26,21 @@ const rows = [100, 145, 180, 90, 90, null].map((rate, i) => ({
   },
 }));
 
-// All exits here are measured. Ten pass 160/day, another ten pass 180/day.
+// All exits here are measured. Ten have 160/day, nine have 180/day and one has 200/day.
 async function measuredOnly(page, open, press, stored, requests) {
   const candidates = Array.from({ length: 20 }, (_, i) => ({
     ...rows[0], id: String(i + 1).padStart(64, '0'), name: i === 0 ? '<b>Measured</b>' : 'Measured ' + (i + 1),
     packetsLastHour: i < 10 ? 16 : 8,
-    role_hint_basis: { ...rows[0].role_hint_basis, sessionReqPerDay: i < 10 ? 160 : 180, medianAnonGapSec: 10.5 },
+    role_hint: i === 19 ? 'exitnode' : null,
+    role_hint_basis: { ...rows[0].role_hint_basis, activeHours: 12, flagged: i === 19,
+      sessionReqPerDay: i === 19 ? 200 : i < 10 ? 160 : 180, medianAnonGapSec: 10.5 },
   }));
   let outage = false;
   await page.route(/\/api\/config\/client(\?.*)?$/, async route => {
     if (outage) return route.abort();
     const response = await route.fetch();
     const json = await response.json();
-    Object.assign(json.exitNodeHint, { minSessionReqPerDay: 200, maxMedianAnonGapSec: 300 });
+    Object.assign(json.exitNodeHint, { minActiveHours: 12, minSessionReqPerDay: 200, maxMedianAnonGapSec: 300 });
     await route.fulfill({ response, json });
   });
   await page.route(/\/api\/observers(\?.*)?$/, r => r.fulfill({ json: { observers: candidates } }));
@@ -51,6 +53,7 @@ async function measuredOnly(page, open, press, stored, requests) {
   const input = page.locator(field(limit));
   assert.equal(await input.inputValue(), '200');
   await input.fill('160');
+  await input.blur();
   await page.locator(hint).nth(19).waitFor({ state: 'attached' });
   await press(off('maxMedianAnonGapSec'));
   const saved = { [limit]: 160, maxMedianAnonGapSec: null };
@@ -60,6 +63,15 @@ async function measuredOnly(page, open, press, stored, requests) {
     await page.reload();
     await ready();
     assert.deepEqual(await stored(), saved, 'choices survive a failed client config request');
+    assert.equal(await page.locator(hint).count(), outage ? 1 : 20);
+    assert.equal(await page.locator('[data-testid="obs-local-limits"]').count(), outage ? 0 : 1);
+    if (outage) {
+      assert.equal(await page.locator(hint).evaluate(el => el.closest('tr').dataset.observerId), candidates[19].id);
+      await open();
+      assert.match(await page.locator(section).textContent(), /could not load.*server/i);
+      assert.equal(await page.locator(section + ' input').count(), 0);
+      await press('.cust-close');
+    }
   }
   assert.equal(await page.locator(hint).count(), 20);
   await page.goto(base + '/#/observers?role=exitnode&sort=role&dir=desc');
@@ -77,6 +89,7 @@ async function measuredOnly(page, open, press, stored, requests) {
   requests.length = 0;
   const setMin = async (value, n) => {
     await input.fill(String(value));
+    await input.blur();
     await page.waitForFunction(([v, n]) => window.SITE_CONFIG.exitNodeHint?.minSessionReqPerDay === v &&
       document.querySelectorAll('#obsTable tbody tr').length === n, [value, n]);
   };
@@ -96,6 +109,8 @@ async function measuredOnly(page, open, press, stored, requests) {
   assert.deepEqual(await page.locator('#obsTable tbody tr').evaluateAll(els => els.map(el => el.dataset.observerId)), candidates.map(o => o.id));
   assert.match(await page.locator('[data-testid="obs-cell-name"]').first().textContent(), /^<b>Measured<\/b>/);
   await setMin(201, 0);
+  assert.match(await page.locator('[data-cv2-exit-preview]').textContent(), /0 observers/);
+  assert.equal(await page.locator('[data-testid="obs-local-limits"]').count(), 1);
   await page.getByText('No observers found.').waitFor();
   assert.ok(await page.locator('[data-testid="obs-role-clear"]').isVisible());
   assert.equal(await page.locator('#obsTable').isVisible(), false);
@@ -114,6 +129,7 @@ async function measuredOnly(page, open, press, stored, requests) {
   await open();
   await press(off('maxMedianAnonGapSec'));
   await page.locator(field('maxMedianAnonGapSec')).fill('10.5');
+  await page.locator(field('maxMedianAnonGapSec')).blur();
   const gap = page.locator('[data-hint-row="medianAnonGapSec"]');
   await gap.locator('[data-hint-state="pass"]').waitFor();
   assert.match(await gap.textContent(), /10\.5 s.*≤ 10\.5 s/);
@@ -122,7 +138,7 @@ async function measuredOnly(page, open, press, stored, requests) {
 async function preview(browser, theme, touch) {
   const viewport = touch ? { width: 375, height: 560 } : { width: 1280, height: 800 };
   const tag = viewport.width + '-' + theme;
-  const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
+  const ctx = await browser.newContext({ viewport, locale: touch ? 'da-DK' : 'en-US', hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
   const errors = [], requests = [];
   try {
     await ctx.addInitScript(t => {
@@ -168,8 +184,8 @@ async function preview(browser, theme, touch) {
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
     await open();
     assert.match(await page.locator(section).textContent(), /7 days.*companion/);
-    assert.deepEqual(await page.locator(section + ' input[type=number]').evaluateAll(list => list.map(el => el.value)), ['1', '160', '20', '', '']);
-    const sizes = await page.locator(section + ' input[type=number], ' + section + ' label:has(input[type=checkbox]), ' + section + ' button').evaluateAll(list =>
+    assert.deepEqual(await page.locator(section + ' [data-cv2-exit-hint]').evaluateAll(list => list.map(el => el.value)), ['1', '160', '20', '', '']);
+    const sizes = await page.locator(section + ' [data-cv2-exit-hint], ' + section + ' label:has(input[type=checkbox]), ' + section + ' button').evaluateAll(list =>
       list.map(el => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.height]; }));
     assert.equal(sizes.length, 15);
     assert.ok(sizes.every(([l, r, h]) => l >= 0 && r <= viewport.width && h >= 44), JSON.stringify(sizes));
@@ -177,9 +193,61 @@ async function preview(browser, theme, touch) {
     await press(field(limit));
     const table = await page.locator('#obsTable').elementHandle();
     requests.length = 0;
-    await input.fill('100'); // preview while still focused
+    const hours = page.locator(field('minActiveHours'));
+    await press(field('minActiveHours'));
+    await hours.fill('');
+    await hours.pressSequentially('25');
+    // Wait beyond the write debounce. Neither the prefix nor the rejected input may stick.
+    await page.waitForTimeout(400);
+    assert.deepEqual(await stored(), undefined, 'typing 25 must not save 2 hours');
+    await hours.blur();
+    assert.equal(await hours.inputValue(), '20');
+    assert.equal(await hours.getAttribute('aria-invalid'), 'true');
+    const invalid = page.locator('#cv2-exit-minActiveHours-error');
+    assert.match(await invalid.textContent(), /0.*24/);
+    assert.ok(await invalid.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + 5, r.bottom - 2));
+    }), 'the message is readable above the panel footer');
+    await shot('invalid');
+    assert.ok(await input.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+    await hours.fill('20');
+    await hours.blur();
+    assert.equal(await invalid.textContent(), '');
+    assert.equal(await hours.getAttribute('aria-invalid'), null);
+    assert.equal(await page.locator('[data-testid="obs-local-limits"]').count(), 0);
+    const previewCount = page.locator('[data-cv2-exit-preview]');
+    assert.match(await previewCount.textContent(), /1 observer\b/);
+    await input.fill('150,5');
+    await input.press('Enter');
+    await page.waitForFunction(() => window.SITE_CONFIG.exitNodeHint?.minSessionReqPerDay === 150.5);
+    assert.deepEqual(await stored(), { [limit]: 150.5 });
+    // The 145/day observer starts below the 100/day observer in the unflagged
+    // group. Only the former crosses 130, so a badge-only update leaves a gap.
+    await input.fill('130');
+    await input.blur();
+    await badges([ids[1], ids[2]]);
+    assert.deepEqual(await page.locator('#obsTable tbody [data-testid="obs-cell-role"]').evaluateAll(
+      cells => cells.map(cell => Number(cell.dataset.value))), [2, 1, 1, 0, 0, 0],
+    'sort=role keeps measured exits together after a local threshold change');
+    await input.fill('100');
+    await page.waitForTimeout(400);
+    assert.deepEqual(await stored(), { [limit]: 130 }, 'a valid edit is pending until commit');
+    await input.blur();
     await badges(ids.slice(0, 3));
-    assert.ok(await input.evaluate(el => el === document.activeElement));
+    assert.match(await previewCount.textContent(), /3 observers/);
+    assert.equal(await previewCount.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }), true, 'the count is visible while the panel covers Observers');
+    await input.fill('');
+    await input.blur();
+    await page.waitForTimeout(400);
+    assert.equal(await input.inputValue(), '100', 'empty restores the last valid value');
+    assert.deepEqual(await stored(), { [limit]: 100 }, 'empty is neither Off nor zero');
+    assert.equal(await page.locator(off(limit)).isChecked(), false);
+    await input.fill('100');
+    await input.blur();
     assert.ok(await table.evaluate(el => el.isConnected), 'keeps the existing table');
     assert.equal(await page.locator('[data-role-rank="1"]').count(), 3);
     assert.deepEqual(await stored(), { [limit]: 100 });
@@ -197,11 +265,13 @@ async function preview(browser, theme, touch) {
     await badges([ids[2]]);
     assert.equal(await input.inputValue(), '160');
     await input.fill('100');
+    await input.blur();
     await badges(ids.slice(0, 3));
     assert.deepEqual(requests, [], 'all API requests during preview, reset, off and back on');
-    console.log(tag + ' preview: 1 → 3 → 1 → 3 → 1 → 3 measured, API requests ' + requests.length);
+    console.log(tag + ' preview: 1 → 2 → 3 → 1 → 3 → 1 → 3 measured, API requests ' + requests.length);
     await press('.cust-close');
     await page.locator(hint).first().scrollIntoViewIfNeeded();
+    assert.match(await page.locator('[data-testid="obs-local-limits"]').textContent(), /limits set in this browser/i);
     await shot('badges');
     await page.reload();
     await badges(ids.slice(0, 3));
@@ -216,8 +286,22 @@ async function preview(browser, theme, touch) {
     const restore = file => page.locator('#cv2ImportInput').setInputFiles({
       name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)),
     });
+    // Queue an edit without letting the 300 ms callback race the file reader.
+    await page.evaluate(() => {
+      const schedule = window.setTimeout;
+      try {
+        window.setTimeout = (fn, delay, ...args) => {
+          if (delay !== 300) return schedule(fn, delay, ...args);
+          window.finishHintWrite = fn;
+          return 0;
+        };
+        window._customizerV2.setOverride('exitNodeHint', 'minSessionReqPerDay', 199);
+      } finally { window.setTimeout = schedule; }
+    });
     await restore(exported);
     await badges(ids.slice(0, 3));
+    await page.evaluate(() => window.finishHintWrite());
+    assert.deepEqual(await stored(), { [limit]: 100 }, 'an import cancels any pending override');
     await restore({ distanceUnit: 'mi' });
     await badges([ids[2]]);
     assert.equal(await stored(), undefined);
@@ -228,11 +312,22 @@ async function preview(browser, theme, touch) {
     await page.waitForFunction(() => document.querySelectorAll('#obsTable tbody tr').length === 4);
     await open();
     await press(off('maxMedianAnonGapSec'));
-    await page.locator('[data-testid="obs-role-stat"]').filter({ hasText: '1 exit node' }).waitFor();
-    assert.equal(await page.locator('#obsTable tbody tr').count(), 1);
-    assert.deepEqual(await stored(), { [limit]: 100, maxMedianAnonGapSec: 0 });
-    await page.locator(field('maxMedianAnonGapSec')).fill('10');
+    const median = page.locator(field('maxMedianAnonGapSec'));
+    assert.equal(await median.inputValue(), '', 'enabling an unset cap must not impose zero');
+    await page.waitForTimeout(400);
+    assert.deepEqual(await stored(), { [limit]: 100 }, 'an unset cap remains off until a number is committed');
+    assert.equal(await page.locator('#obsTable tbody tr').count(), 4);
+    await press(off('maxMedianAnonGapSec'));
+    assert.equal(await median.isDisabled(), true, 'Off can be restored while the draft is empty');
+    assert.equal(await page.locator(off('maxMedianAnonGapSec')).isChecked(), true);
+    await press(off('maxMedianAnonGapSec'));
+    await press(field('maxMedianAnonGapSec'));
+    await median.pressSequentially('10,5');
+    await median.blur();
     await badges(ids.slice(1, 3)); // a missing median still fails
+    assert.deepEqual(await stored(), { [limit]: 100, maxMedianAnonGapSec: 10.5 });
+    assert.equal(await median.inputValue(), '10.5');
+    assert.equal(await page.locator('#obsTable tbody tr').count(), 3);
     await press(reset('maxMedianAnonGapSec'));
     await badges(ids.slice(0, 3));
     await press('.cust-close');
@@ -244,19 +339,44 @@ async function preview(browser, theme, touch) {
       await press(reset(limit));
       await page.locator('[data-testid="obs-role-stat"]').filter({ hasText: '1 defined, 1 measured' }).waitFor();
       await input.fill('100');
+      await input.blur();
       await page.locator('[data-testid="obs-role-stat"]').filter({ hasText: '1 defined, 3 measured' }).waitFor();
       await press('.cust-close');
     }
+    // Track only listeners installed by this SPA navigation, including a leaked
+    // callback that becomes inert after destroy and cannot be seen in the DOM.
+    await page.evaluate(() => {
+      const active = new Set();
+      window.hintListenerCount = () => active.size;
+      for (const method of ['addEventListener', 'removeEventListener']) {
+        const original = window[method];
+        window[method] = function (type, cb, ...rest) {
+          if (type === 'exit-hint-changed') {
+            if (method === 'addEventListener') active.add(cb);
+            else active.delete(cb);
+          }
+          return original.call(this, type, cb, ...rest);
+        };
+      }
+    });
     await page.goto(base + '/#/observers/' + ids[0] + '?section=exit-hint');
     const result = page.locator('[data-hint-row="sessionReqPerDay"]');
     await result.locator('[data-hint-state="pass"]').waitFor();
     assert.match(await result.textContent(), /≥ 100/);
+    const detailNote = page.locator('[data-testid="obs-exit-hint"] [data-testid="obs-local-limits"]');
+    assert.match(await detailNote.textContent(), /limits set in this browser/i);
     await open();
     await press(reset(limit));
     await result.locator('[data-hint-state="fail"]').waitFor();
     assert.match(await result.textContent(), /≥ 160/);
+    assert.equal(await detailNote.count(), 0);
     await press('.cust-close');
     await shot('reset');
+    assert.equal(await page.evaluate(() => window.hintListenerCount()), 1);
+    await page.goto(base + '/#/observers');
+    await badges([ids[2]]);
+    assert.equal(await page.evaluate(() => window.hintListenerCount()), 1,
+      'only the Observers list listener remains after detail destroy');
     if (!touch && theme === 'light') {
       // A server-side disable must win even after a local override was saved.
       await ctx.route(/\/api\/config\/client(\?.*)?$/, async route => {

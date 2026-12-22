@@ -80,6 +80,16 @@ window.ObserversSummary = (function () {
     return { online: online, stale: stale, offline: offline, total: list.length };
   }
 
+  // Keep the notice separate from the count. The link can disappear
+  // when local limits rule out every measured exit.
+  function roleHtml(role) {
+    var H = window.ExitNodeHint;
+    var notice = H && H.localLimitsActive && H.localLimitsActive()
+      ? '<span class="obs-stat" data-testid="obs-local-limits">Exit-node limits set in this browser</span>'
+      : '';
+    return (window.ObserverRole ? window.ObserverRole.summaryHtml(role) : '') + notice;
+  }
+
   // Renders the obs-summary block as a string. fetchedAt is a ms epoch
   // timestamp (or null/0 for "unknown" — first render before any successful
   // fetch). When fetchedAt is older than 60s, the timestamp gets the
@@ -109,7 +119,7 @@ window.ObserversSummary = (function () {
       +   '<span class="obs-stat"><span class="health-dot health-red"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg></span> ' + c.offline + ' Offline</span>'
       +   '<span class="obs-stat"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-broadcast"></use></svg> ' + c.total + ' Total</span>'
       +   positionHtml(position)
-      +   (window.ObserverRole ? window.ObserverRole.summaryHtml(role) : '')
+      +   roleHtml(role)
       +   updatedHtml
       + '</div>';
   }
@@ -131,7 +141,7 @@ window.ObserversSummary = (function () {
     return html;
   }
 
-  return { computeCounts: computeCounts, renderHeader: renderHeader };
+  return { computeCounts: computeCounts, renderHeader: renderHeader, roleHtml: roleHtml };
 })();
 
 // #1644 — preserveCompareSelection
@@ -178,6 +188,16 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let roleFilter = null; // #1247 M3: 'exitnode' | null, from #/observers?role=
   let badgeTextSync = null; // #1247 M3: re-derives the Exit node badge's text colour on a theme change
   let themeObserver = null; // #1247 M3: watches <html data-theme> (the dark toggle fires no event)
+
+  // Customize reads the same measured total as the regional header,
+  // even when a position or role filter hides rows. No extra pass or fetch.
+  let measuredCount = null;
+  window.ObserversSummary.measuredCount = () => measuredCount;
+  function setMeasuredCount(value) {
+    if (value === measuredCount) return;
+    measuredCount = value;
+    if (window.CustomEvent) window.dispatchEvent(new CustomEvent('observer-hint-count-changed'));
+  }
 
   function init(app) {
     app.innerHTML = `
@@ -343,6 +363,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
     _mqttPanelTeardown = null;
     observers = [];
+    _fetchedAt = 0;
+    setMeasuredCount(null);
     positionFilter = null;
     roleFilter = null;
     if (badgeTextSync) {
@@ -419,6 +441,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       }
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
+      setMeasuredCount(null);
       document.getElementById('obsContent').innerHTML =
         `<div class="text-muted" role="alert" aria-live="polite" style="padding:40px">Error loading observers: ${e.message}</div>`;
     }
@@ -545,13 +568,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
     const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
     const roleCounts = R ? R.rolePass(inRegion, null).counts : { exitnode: 0, defined: 0, measured: 0 };
+    if (_fetchedAt) setMeasuredCount(roleCounts.measured);
     const filtered = R && roleFilter ? R.rolePass(pass.rows, roleFilter).rows : pass.rows;
     const roleSummary = { exitnode: roleCounts.exitnode, defined: roleCounts.defined, measured: roleCounts.measured, filter: roleFilter };
 
     if (!table && filtered.length === 0) {
       el.innerHTML = ((positionFilter && positionSummary) || roleFilter
         ? window.ObserversSummary.renderHeader(window.ObserversSummary.computeCounts(filtered), _fetchedAt, positionSummary, roleSummary)
-        : '') + noObservers;
+        : window.ObserversSummary.roleHtml(null)) + noObservers;
       updateCompareSelectedState();
       return;
     }
@@ -783,7 +807,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   // rows; match by id rather than by their original API order.
   function refreshHints() {
     var H = window.ExitNodeHint, R = window.ObserverRole;
-    if (!H || !R || !observers.length) return;
+    if (!H || !R || measuredCount === null) return;
     if (roleFilter) {
       const el = document.getElementById('obsContent');
       const table = el && el.querySelector('#obsTable');
@@ -792,7 +816,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       return;
     }
     var summary = document.querySelector('#obsContent .obs-summary');
-    if (!summary) return;
+    if (!summary) return render(); // Empty region without a filter.
     var region = regionObservers();
     var byId = new Map(region.map(o => [String(o.id), o]));
     var changed = false;
@@ -814,7 +838,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // The header counts the whole region, even with a position filter.
     var link = summary.querySelector('.obs-role-stat');
     if (link) link.remove();
-    var html = R.summaryHtml(R.rolePass(region, null).counts);
+    var note = summary.querySelector('[data-testid="obs-local-limits"]');
+    if (note) note.remove();
+    var counts = R.rolePass(region, null).counts;
+    setMeasuredCount(counts.measured);
+    var html = window.ObserversSummary.roleHtml(counts);
     var updated = summary.querySelector('.obs-updated');
     if (html) (updated || summary).insertAdjacentHTML(updated ? 'beforebegin' : 'beforeend', html);
     if (changed && _obsSortCtl && _obsSortCtl.getState().column === 'role') _obsSortCtl.sort();

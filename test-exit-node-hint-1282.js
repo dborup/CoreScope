@@ -616,6 +616,47 @@ test('M2: show the exact median when a half-second determines the outcome', () =
   }
 });
 
+test('M2: accept decimal commas, keep empty separate from Off and apply the server bounds', () => {
+  const rate = H.CHECKS.find(c => c.cfg === 'minSessionReqPerDay');
+  const hours = H.CHECKS.find(c => c.cfg === 'minActiveHours');
+  assert.equal(H.threshold('', rate), undefined);
+  assert.equal(H.threshold('  ', hours), undefined);
+  assert.equal(H.threshold(null, rate), null);
+  assert.equal(H.threshold('0', rate), 0);
+  assert.equal(H.threshold('10,5', rate), 10.5);
+  assert.equal(H.threshold(' 150.5 ', rate), 150.5);
+  assert.equal(H.threshold('24', hours), 24);
+  for (const n of ['25', '2,5', '-1', '3.2']) assert.equal(H.threshold(n, hours), undefined);
+  for (const n of ['1,5,0', '1.2,3', '10x', '0x10', '1e12', '1 234', '15,']) {
+    assert.equal(H.threshold(n, rate), undefined, n);
+  }
+  for (const check of H.CHECKS.filter(c => c !== hours)) {
+    assert.equal(H.threshold(2147483647, check), 2147483647);
+    assert.equal(H.threshold(2147483648, check), undefined);
+    assert.equal(customize().api.validateShape({ exitNodeHint: { [check.cfg]: 1e12 } }).valid, false);
+  }
+});
+
+test('M2: missing operator settings preserve saved limits but use the server verdict', () => {
+  const saved = { exitNodeHint: { minSessionReqPerDay: 140 } };
+  const basis = { ...FLAGGED, activeHours: 12, sessionReqPerDay: 145 };
+  const first = { role_hint: 'exitnode', role_hint_basis: { ...basis, sessionReqPerDay: 200 } };
+  const second = { role_hint: null, role_hint_basis: basis };
+  for (const config of [{ ...SERVER, minActiveHours: 12 }, null]) {
+    const { w, api } = customize(config, saved);
+    const h = w.ExitNodeHint;
+    assert.equal(h.hintShown(first), true);
+    assert.equal(h.hintShown(second), !!config);
+    assert.equal(h.localLimitsActive(), !!config);
+    assert.equal(api.readOverrides().exitNodeHint.minSessionReqPerDay, 140);
+    const card = h.section(first, h.currentConfig(), doc);
+    assert.match(card.textContent, config ? /limits set in this browser/i : /server.*exit.node/i);
+    assert.equal(all(card, e => e.tagName === 'TABLE').length, config ? 1 : 0);
+  }
+  assert.equal(customize().w.ExitNodeHint.localLimitsActive(), false);
+  assert.equal(customize({ ...SERVER, enabled: false }, saved).w.ExitNodeHint.localLimitsActive(), false);
+});
+
 test('M2: Reset All also cancels a pending local edit', () => {
   const { api, ctx, w } = customize();
   let fire;
