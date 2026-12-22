@@ -82,15 +82,16 @@ type requestSnapshot struct {
 	exits     map[string]bool
 }
 
-// A key with no current node row can still share a receiver byte. Keep
-// only one flag per byte. Never surface inactive or observer-only names
-// or turn those keys into public targets.
+// Include valid keys even if a bad metadata field kept a node out of the
+// roster. Like inactive and observer-only keys, they can make a receiver
+// byte ambiguous but cannot supply a public name or become a target.
 func (p *requestSnapshot) markUnlisted(db *DB) error {
 	hasInactive, err := db.hasInactiveNodes()
 	if err != nil {
 		return err
 	}
-	q := "SELECT id FROM observers WHERE length(id)=64"
+	q := `SELECT public_key FROM nodes WHERE length(public_key)=64
+	      UNION ALL SELECT id FROM observers WHERE length(id)=64`
 	if hasInactive {
 		q += " UNION ALL SELECT public_key FROM inactive_nodes WHERE length(public_key)=64"
 	}
@@ -112,6 +113,20 @@ func (p *requestSnapshot) markUnlisted(db *DB) error {
 		}
 	}
 	return rows.Err()
+}
+
+// Blacklists and new hidden adverts can contain keys that have never
+// appeared in a node or observer row. Check these on every cache hit.
+func (p *requestSnapshot) ambiguous(pk string, dest byte, hidden map[string]struct{}) bool {
+	if len(p.peers[dest]) > 1 || p.unlisted[dest] {
+		return true
+	}
+	for other := range hidden {
+		if other != pk && strings.HasPrefix(other, pk[:2]) && isHexPubkey(other) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) requestSnapshot() (*requestSnapshot, error) {
@@ -246,7 +261,7 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 		Prefix: pk[:2], WindowDays: cfg.WindowDays, Requests: v.requests, Logins: v.logins, Responses: v.responses,
 		LoginsPerDay: float64(v.logins) / days, ResponsesPerDay: float64(v.responses) / days,
 		Flood: v.flood, Direct: v.direct, Relays: v.relays, RequestRates: *v.rates(days),
-		Ambiguous: len(p.peers[key[0]]) > 1 || p.unlisted[key[0]], SharedPrefix: []RequestPeer{},
+		Ambiguous: p.ambiguous(pk, key[0], hidden), SharedPrefix: []RequestPeer{},
 		DistinctRequesters: v.distinct(), Requesters: make([]Requester, 0, len(v.top)), Incomplete: v.incomplete,
 	}
 	for _, other := range p.peers[key[0]] {

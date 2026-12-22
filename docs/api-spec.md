@@ -956,7 +956,8 @@ A full public key selects a node. REQ and ANON_REQ carry only the first
 byte of the receiver's key. RESPONSE carries the first byte of the sender.
 Every node with the same byte therefore gets the same totals. `ambiguous`
 is true even when a hidden node cannot be included in `sharedPrefix`.
-Keys known only from inactive nodes or observers also mark a byte as
+Valid keys known only from blacklists, pending hidden adverts, inactive
+nodes, observers or nodes with unreadable metadata also mark a byte as
 ambiguous. They never add a name or key to the list.
 
 ### Response `200`
@@ -983,7 +984,8 @@ ambiguous. They never add a name or key to the list.
 
 - The rolling window includes the current UTC hour and the preceding
   `24 × windowDays − 1` hours. Each transmission counts once by first
-  observation time. All daily rates divide by the full window, so partial
+  observation time. Later observations can refine route evidence only for
+  transmissions already counted. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. Responses need no matching REQ.
   Like the exit hint, these counts use the first two hex digits of stored
@@ -1007,8 +1009,8 @@ ambiguous. They never add a name or key to the list.
   count descending, then byte ascending. A row is just the prefix and count
   unless it reaches `listRequestersFromPerDay` and a visible named node
   logged in from that byte to the same destination byte in this window.
-  As with the exit hint, a login establishes the association for the
-  window. It cannot prove who sent an individual REQ.
+  As with the exit hint, a login anywhere in the window can match earlier
+  or later REQs in that window. It cannot prove who sent an individual REQ.
 - For multiple logged-in keys the row has `sharedPrefix: true` and a
   `candidates` array of visible identities with `pubkey`, `name` and
   `knownExit` in place of a single identity. The rate belongs to the whole

@@ -528,6 +528,11 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 		return
 	}
 	if pt == PayloadREQ {
+		// If the first observation was outside the stats window, later
+		// evidence must not create a zero-count row or update another REQ.
+		if i > 0 && tx.Observations[i-1].requestPath.route == requestNotCounted {
+			return
+		}
 		k := uint16(src)<<8 | uint16(dest)
 		value, seen := b.req[k]
 		full := !seen && len(b.req) >= exitHintMaxReqPairs

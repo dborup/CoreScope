@@ -399,7 +399,10 @@ func TestRepeaterRequestsCaps1335(t *testing.T) {
 	c.now = func() time.Time { return eh1282Now.Add(time.Minute) }
 	s.store.InvalidateNodeCache()
 	got = requestStatsGET(t, h)
-	if !got.Incomplete || got.Requests != 258 || got.Logins != exitHintMaxAnonSenders+1 || got.Requesters[0].Prefix != "ab" || got.Requesters[0].RequesterIdentity != nil {
+	if !got.Incomplete || got.Requests != 258 || got.Logins != exitHintMaxAnonSenders+1 || len(got.Requesters) != 10 {
+		t.Fatalf("login overflow: %+v", got)
+	}
+	if row, err := json.Marshal(got.Requesters[0]); err != nil || string(row) != `{"prefix":"ab","requests":2}` {
 		t.Fatalf("login overflow: %+v", got)
 	}
 }
@@ -519,6 +522,140 @@ func TestRepeaterRequestsUnlistedCollision1335(t *testing.T) {
 			got := requestStatsGET(t, h)
 			if got.Ambiguous != (source != "same key") || len(got.SharedPrefix) != 0 {
 				t.Fatalf("unlisted collision: %+v", got)
+			}
+		})
+	}
+}
+
+// A receiver may be known only to a visibility filter or by a key whose
+// unrelated node metadata cannot be parsed. Its name must never be shown.
+func TestRepeaterRequestsHiddenReceiver1335(t *testing.T) {
+	const privateName = "hidden receiver"
+	other := "11" + strings.Repeat("cd", 31)
+	malformed := "11" + strings.Repeat("z", 62)
+	for _, source := range []string{"node blacklist", "observer blacklist", "pending advert", "malformed latitude", "invalid keys"} {
+		t.Run(source, func(t *testing.T) {
+			cfg := &Config{HiddenNamePrefixes: []string{"hidden"}}
+			if source == "observer blacklist" {
+				cfg.ObserverBlacklist = []string{strings.ToUpper(other)}
+			}
+			s, h := requestServer(t, cfg)
+			s.store.config = cfg
+			if source == "node blacklist" || source == "pending advert" {
+				if requestStatsGET(t, h).Ambiguous {
+					t.Fatal("unique before the hidden key arrives")
+				}
+			}
+			switch source {
+			case "node blacklist":
+				cfg.SetNodeBlacklist([]string{strings.ToUpper(other)})
+			case "pending advert":
+				tx := eh1282Tx(PayloadADVERT, fmt.Sprintf(`{"pubKey":%q,"name":%q}`, other, privateName), eh1282Now, eh1282Other)
+				s.store.byPayloadType[PayloadADVERT] = []*StoreTx{tx}
+				s.store.rebuildHiddenIdentities()
+			case "malformed latitude":
+				requestNode(t, s.db, other, "bad location", "repeater")
+				if _, err := s.db.conn.Exec("UPDATE nodes SET lat='invalid' WHERE public_key=?", other); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid keys":
+				cfg.SetNodeBlacklist([]string{malformed, "11", "22" + other[2:]})
+				requestNode(t, s.db, malformed, "bad key", "room")
+			}
+			// The live set changes while the response snapshot is warm. Check
+			// the same inputs again on a cache miss and a subsequent hit.
+			for i := range 3 {
+				if i == 1 {
+					s.store.exitHint.requests.Store(nil)
+				}
+				body := requestGET(t, h, requestTarget, 200)
+				var got RepeaterRequestStats
+				if err := json.Unmarshal([]byte(body), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Ambiguous != (source != "invalid keys") || got.SharedPrefix == nil || len(got.SharedPrefix) != 0 || strings.Contains(body, other) || strings.Contains(body, privateName) {
+					t.Errorf("read %d: %s", i, body)
+				}
+			}
+		})
+	}
+}
+
+// A skipped future REQ cannot acquire route evidence, even when a
+// different, admitted transmission has already created its byte pair.
+func TestRepeaterRequestsLateBoundary1335(t *testing.T) {
+	for _, admitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("other-admitted=%v", admitted), func(t *testing.T) {
+			s, h := requestServer(t, &Config{})
+			c := s.store.exitHint
+			hour := eh1282Now.Truncate(time.Hour)
+			c.now = func() time.Time { return hour.Add(-time.Second) }
+			tx := eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), hour, eh1282Exit, eh1282Other, eh1282Repeater)
+			tx.RawHex = "0011"
+			tx.Observations[1].wireRoute = RouteFlood + 1
+			tx.Observations[2].wireRoute = RouteDirect + 1
+			c.observe(tx, 0)
+			c.now = func() time.Time { return hour }
+			var want uint32
+			if admitted {
+				// No route evidence yet. A counted REQ with an unknown route
+				// must still accept a later observation.
+				admittedTx := eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), hour, eh1282Exit, eh1282Other)
+				admittedTx.Observations[1].wireRoute = RouteDirect + 1
+				eh1282Feed(c, admittedTx)
+				want = 1
+			}
+			c.observe(tx, 1)
+			c.observe(tx, 2)
+			got := requestStatsGET(t, h)
+			if got.Requests != want || got.Direct != want || got.Flood != 0 || got.Relays != 0 || got.AirtimeMsPerDay != 0 || got.DistinctRequesters != int(want) || len(got.Requesters) != int(want) {
+				t.Fatalf("unadmitted transmission affected totals: %+v", got)
+			}
+		})
+	}
+}
+
+// Candidate keys and sender rows are capped separately. Check the
+// complete wire row so neither candidates nor other fields can leak.
+func TestRepeaterRequestsCandidateLimit1335(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		candidates, otherLogins int
+	}{
+		{"at limit", 10, 0},
+		{"one too many", 11, 0},
+		{"unrelated overflow", 1, 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+			c := s.store.exitHint
+			// A login anywhere in the window ties this source and destination,
+			// even when the requests precede it, as in #1282.
+			eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now.Add(-23*time.Hour), eh1282Other))
+			for i := range tc.candidates {
+				key := fmt.Sprintf("ab%062x", i+1)
+				requestNode(t, s.db, key, fmt.Sprintf("candidate %d", i), "companion")
+				eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", key, "11"), eh1282Now, eh1282Other))
+			}
+			for i := range tc.otherLogins {
+				key := fmt.Sprintf("cd%062x", i+1)
+				eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", key, "11"), eh1282Now, eh1282Other))
+			}
+			body := requestGET(t, h, requestTarget, 200)
+			var got struct {
+				Incomplete bool
+				Requesters []json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(body), &got); err != nil || len(got.Requesters) != 1 {
+				t.Fatalf("bad response: %s", body)
+			}
+			if tc.candidates == 10 {
+				var row Requester
+				if err := json.Unmarshal(got.Requesters[0], &row); err != nil || got.Incomplete || !row.SharedPrefix || len(row.Candidates) != 10 || row.RequesterIdentity != nil {
+					t.Fatalf("ten candidates should be listed together: %s", body)
+				}
+			} else if !got.Incomplete || string(got.Requesters[0]) != `{"prefix":"ab","requests":1}` {
+				t.Fatalf("incomplete: %s", body)
 			}
 		})
 	}

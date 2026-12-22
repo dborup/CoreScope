@@ -130,13 +130,24 @@ func (b *requestHour) record(dest byte, pt int, sender [32]byte) {
 	b.logins[key] = struct{}{}
 }
 
+// Distinguish an uncounted transmission from one whose route is still
+// unknown. A later observation may add route evidence only for the latter.
+type requestRoute uint8
+
+const (
+	requestNotCounted requestRoute = iota
+	requestUnknown
+	requestDirect
+	requestFlood
+)
+
 // Firmware appends a hop on flood and removes one on direct. A direct
 // path alone is a plan. Only the difference between observed direct path
 // lengths is evidence of relays. Keep a running lower bound, even for
 // observations added later, without rescanning earlier observations.
 type requestPath struct {
 	flood, short, long uint8 // plus one, leaving zero for no evidence
-	direct             bool
+	route              requestRoute
 }
 
 func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
@@ -151,9 +162,12 @@ func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
 	}
 	switch rt {
 	case RouteFlood, RouteTransportFlood:
+		p.route = requestFlood
 		p.flood = max(p.flood, length, 1)
 	case RouteDirect, RouteTransportDirect:
-		p.direct = true
+		if p.route != requestFlood {
+			p.route = requestDirect
+		}
 		if length > 0 {
 			if p.short == 0 || length < p.short {
 				p.short = length
@@ -174,6 +188,9 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 	}
 	obs := tx.Observations[i]
 	next := prev
+	if i == 0 {
+		next.route = requestUnknown
+	}
 	next.observe(tx, obs)
 	obs.requestPath = next
 	if i > 0 && prev == next {
@@ -189,16 +206,17 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 	}
 	// Count a mixed transmission once, under flood. A late flood replaces
 	// a previous direct classification without increasing the count.
-	if prev.flood == 0 {
-		if next.flood != 0 {
+	if prev.route != next.route {
+		switch next.route {
+		case requestFlood:
 			delta.flood = 1
-			if prev.direct {
+			if prev.route == requestDirect {
 				total.direct--
 				if !full {
 					value.direct--
 				}
 			}
-		} else if next.direct && !prev.direct {
+		case requestDirect:
 			delta.direct = 1
 		}
 	}
