@@ -1650,8 +1650,11 @@ function timed(w) {
 }
 const kindsOf = (w) => w.posts.map((b) => MR.parsePacket(fromHex(b.tx)).payloadName).join(' ');
 
+// The copies 100 ms apart, well inside quietMs: at 100 and 250 the last
+// copy and the end of the wait fell on the same millisecond, and either
+// could come first.
 test('with quietMs, a login answer that came by flood holds the list request until its copies stop, and the page says so', async () => {
-  const w = timed(await world({ fake: { losePaths: 1, floodCopies: [100, 250] } }));
+  const w = timed(await world({ fake: { losePaths: 1, floodCopies: [100, 200] } }));
   const p = await page(w, { quietMs: 150, settleMaxMs: 2000 });
   await w.fake.setperm(p.key.pubKey, 3);
   const out = await p.check();
