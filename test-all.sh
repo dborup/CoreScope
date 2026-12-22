@@ -119,6 +119,7 @@ run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
+run test-issue-1045-message-hash-scope.js
 run test-1455-scope-audit-background.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
@@ -417,6 +418,7 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
+run test-issue-1474-bottom-nav-reserve.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js
