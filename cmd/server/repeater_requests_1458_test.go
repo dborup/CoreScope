@@ -68,3 +68,40 @@ func TestRepeaterRequestsSeveralObservers1458(t *testing.T) {
 		})
 	}
 }
+
+// #1458: each hour keeps a key's earliest login; across hours the window
+// must take the minimum, not the first bucket it visits. The ring is
+// indexed by unix hour mod its length and read from slot 0, so once it has
+// wrapped, a later hour is visited before an earlier one.
+func TestRepeaterRequestsEarliestLoginWrappedRing1458(t *testing.T) {
+	today := eh1282Now.Truncate(time.Hour)
+	start := today.Add(-23 * time.Hour)
+	for _, tc := range []struct {
+		name             string
+		wrapped          bool
+		early, late, req time.Time
+	}{
+		// Yesterday's 14:10 is visited after today's 11:10.
+		{"wrapped", true, start.Add(70 * time.Minute), today.Add(-50 * time.Minute), today.Add(-2 * time.Hour)},
+		// The same day in slot order: taking the last bucket fails too.
+		{"in order", false, today.Add(-11*time.Hour + 10*time.Minute), today.Add(-50 * time.Minute), today.Add(-7 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h := requestServer(t, requestConfig1458())
+			requestNode(t, s.db, eh1282Exit, "client", "companion")
+			requestProof1335(s.store, start)
+			c := s.store.exitHint
+			slot := func(at time.Time) int64 { return exitHintFloorHour(at.Unix()) % int64(len(c.buckets)) }
+			if (slot(tc.early) > slot(tc.late)) != tc.wrapped {
+				t.Fatalf("slots %d and %d do not test %s", slot(tc.early), slot(tc.late), tc.name)
+			}
+			for _, at := range []time.Time{tc.late, tc.early} {
+				eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), at, eh1282Other))
+			}
+			eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), tc.req, eh1282Other))
+			if coverage, named := requestNamed1458(t, h); coverage != 24 || !named {
+				t.Errorf("coverage=%d named=%v: the request follows the earliest login", coverage, named)
+			}
+		})
+	}
+}
