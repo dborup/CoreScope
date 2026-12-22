@@ -22,6 +22,7 @@
 - [GET /api/nodes/network-status](#get-apinodesnetwork-status)
 - [GET /api/nodes/timeline](#get-apinodestimeline)
 - [GET /api/nodes/:pubkey](#get-apinodespubkey)
+- [GET /api/nodes/:pubkey/requests](#get-apinodespubkeyrequests)
 - [GET /api/nodes/:pubkey/health](#get-apinodespubkeyhealth)
 - [POST /api/my-mesh/summary](#post-apimy-meshsummary)
 - [GET /api/nodes/:pubkey/paths](#get-apinodespubkeypaths)
@@ -945,6 +946,88 @@ The firmware settings it maps to (MeshCore `src/helpers/CommonCLI.cpp`):
 ```json
 { "error": "Not found" }
 ```
+
+---
+
+## GET /api/nodes/:pubkey/requests
+
+Public request statistics for a repeater, room server or sensor (#1335).
+A full public key selects a node. REQ and ANON_REQ carry only the first
+byte of the receiver's key. RESPONSE carries the first byte of the sender.
+Every node with the same byte therefore gets the same totals. `ambiguous`
+is true even when a hidden node cannot be included in `sharedPrefix`.
+Keys known only from inactive nodes or observers also mark a byte as
+ambiguous. They never add a name or key to the list.
+
+### Response `200`
+
+```jsonc
+{
+  "prefix": "11", "windowDays": 1,
+  "requests": 120, "requestsPerDay": 120,
+  "logins": 2, "loginsPerDay": 2,
+  "responses": 110, "responsesPerDay": 110,
+  "flood": 30, "direct": 90, "floodShare": 0.25,
+  "relays": 60, "airtimeMsPerDay": 42000,
+  "percentile": 80,
+  "ambiguous": false, "sharedPrefix": [],
+  "distinctRequesters": 2, "incomplete": false,
+  "requesters": [
+    { "prefix": "ab", "requests": 100, "requestsPerDay": 100,
+      "floodShare": 0.3, "airtimeMsPerDay": 36000,
+      "pubkey": "<full key>", "name": "Example", "knownExit": false },
+    { "prefix": "cd", "requests": 20 }
+  ]
+}
+```
+
+- The rolling window includes the current UTC hour and the preceding
+  `24 × windowDays − 1` hours. Each transmission counts once by first
+  observation time. All daily rates divide by the full window, so partial
+  history after startup can give lower rates. Logins count ANON_REQ
+  transmissions, including self-uploads. Responses need no matching REQ.
+  Like the exit hint, these counts use the first two hex digits of stored
+  hashes and accept the legacy login field `ephemeralPubKey` in place of
+  `srcPubKey`.
+- Flood, direct, relay and airtime figures cover REQs. Flood includes
+  transport flood and any mixed transmission with flood evidence. Direct
+  includes transport direct. Unknown routes count in requests only.
+  `floodShare` divides by all requests, or returns zero with no requests.
+  Observed relays are the longest flood path plus the difference between
+  the longest and shortest direct paths for each transmission. Flood
+  appends hops, direct removes them. Multiple observers can hear the same
+  relay. This estimate cannot count unseen paths or every branch of a flood.
+  Estimated airtime uses LoRa TimeOnAir with `analytics.loraPreset` and
+  the stored frame length, once for the sender and once per observed relay.
+  Missing frame lengths contribute no airtime.
+- `percentile` is the percentage of visible repeaters with strictly fewer
+  requests, zero if there are none. `sharedPrefix` lists other visible
+  nodes with the same byte as objects with `pubkey`, `name` and `role`.
+- `distinctRequesters` counts REQ sender bytes. The top ten sort by request
+  count descending, then byte ascending. A row is just the prefix and count
+  unless it reaches `listRequestersFromPerDay` and a visible named node
+  logged in from that byte to the same destination byte in this window.
+  As with the exit hint, a login establishes the association for the
+  window. It cannot prove who sent an individual REQ.
+- For multiple logged-in keys the row has `sharedPrefix: true` and a
+  `candidates` array of visible identities with `pubkey`, `name` and
+  `knownExit` in place of a single identity. The rate belongs to the whole
+  prefix. `knownExit` uses the observer's reported role, firmware rule or
+  exit hint in that order. Both blacklists and hidden names apply on every
+  request, including when the aggregate comes from the 30-second cache.
+- Each hour stores at most 256 destination totals, 2,048 requester and
+  destination byte pairs, and 512 login key and destination pairs. At
+  most ten login candidates are retained per listed prefix. If a limit
+  drops evidence, `incomplete` is true for that destination, the ranking
+  can be partial and all requester names are withheld. Totals and distinct
+  sender counts still include every valid REQ.
+
+The `repeaterRequestStats` configuration defaults to `enabled: true`,
+`windowDays: 7` (whole days from 1 to 14), and
+`listRequestersFromPerDay: 100` (non-negative). It works independently
+of `exitNodeHint`. Changes require a server restart. A disabled endpoint,
+hidden or unknown node, invalid key or unsupported role returns `404`.
+Unavailable node or visibility data returns `503`.
 
 ---
 

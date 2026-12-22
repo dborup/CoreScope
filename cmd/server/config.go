@@ -465,6 +465,10 @@ type Config struct {
 	// object: the defaults apply.
 	ExitNodeHint *ExitNodeHintConfig `json:"-"`
 
+	// #1335: resolved independently of exitNodeHint even though both
+	// features read the same hourly ring.
+	RepeaterRequestStats *RepeaterRequestStatsConfig `json:"-"`
+
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
 	ClientRegions *ClientRegionsConfig `json:"clientRegions,omitempty"`
@@ -1347,6 +1351,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
+	c.RepeaterRequestStats = readRepeaterRequestStatsConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")
