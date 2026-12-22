@@ -4,7 +4,10 @@
 // today: the outline of Denmark (or of the scope's area), a dot per node
 // active in that step in its role colour, the nodes first heard in it
 // larger and brighter, a header with the step and a counter, and a footer
-// with the site name.
+// with the site name. Only the nodes whose centre falls inside the map
+// frame are drawn and counted (PR #1442 owner decision): a node outside it,
+// a foreign node far from the scope's outline, say, is in neither the
+// picture nor the counter, and the first frame does not start at it.
 //
 // Render is a pure function of its arguments: no I/O, no clock, no package
 // state, and the same pixels for the same input on every architecture
@@ -126,7 +129,6 @@ type renderer struct {
 	row    []uint8         // one row's indices
 	headW  int             // the last header text's width
 	px, py []int32         // a node's pixel centre
-	shown  []bool          // the node's dot can touch the map
 	state  []uint8
 	grid   [][]int32 // node ids by the cell of their centre
 	gcols  int
@@ -176,6 +178,16 @@ func render(ctx context.Context, in Input, opt Options) ([]byte, *trace, error) 
 }
 
 func newRenderer(in Input, opt Options) (*renderer, error) {
+	if err := validate(in); err != nil {
+		return nil, err
+	}
+	proj, ok := areacard.FitProjection(in.Land, mapRect.Inset(mapPad))
+	land := in.Land
+	if !ok {
+		proj, _ = areacard.FitProjection(DefaultBox, mapRect.Inset(mapPad))
+		land = nil
+	}
+	in.Nodes = framed(proj, in.Nodes)
 	frames, err := Schedule(in)
 	if err != nil {
 		return nil, err
@@ -203,12 +215,6 @@ func newRenderer(in Input, opt Options) (*renderer, error) {
 		delta: image.NewPaletted(image.Rect(0, 0, Size, Size), cp),
 		tr:    &trace{},
 		row:   make([]uint8, Size),
-	}
-	proj, ok := areacard.FitProjection(in.Land, mapRect.Inset(mapPad))
-	land := in.Land
-	if !ok {
-		proj, _ = areacard.FitProjection(DefaultBox, mapRect.Inset(mapPad))
-		land = nil
 	}
 	r.drawBase(proj, land, opt)
 	r.baseIx = make([]uint8, Size*Size)
@@ -303,28 +309,41 @@ func snapRing(proj areacard.Projection, r areacard.Ring) []image.Point {
 	return out
 }
 
+// centre is the pixel proj puts p's centre on.
+func centre(proj areacard.Projection, p areacard.Point) image.Point {
+	v := proj.Point(p)
+	return image.Pt(v.X>>cardkit.FracBits, v.Y>>cardkit.FracBits)
+}
+
+// framed is the nodes whose centre is inside the map frame, in their
+// order: the only ones the GIF draws and counts (the file comment).
+func framed(proj areacard.Projection, nodes []Node) []Node {
+	out := make([]Node, 0, len(nodes))
+	for _, nd := range nodes {
+		if centre(proj, nd.Pos).In(mapRect) {
+			out = append(out, nd)
+		}
+	}
+	return out
+}
+
 // place projects every node once and indexes it by the cell of its
-// centre; a node whose dot cannot touch the map is counted, never drawn.
+// centre (inside the map: framed).
 func (r *renderer) place(proj areacard.Projection) {
 	n := len(r.in.Nodes)
 	r.px, r.py = make([]int32, n), make([]int32, n)
-	r.shown, r.state = make([]bool, n), make([]uint8, n)
+	r.state = make([]uint8, n)
 	r.gcols = (Size + cell - 1) / cell
 	r.grid = make([][]int32, r.gcols*((Size+cell-1)/cell))
-	reach := mapRect.Inset(-maxR - 1)
 	r.byLast = make([]int32, n)
 	r.firsts = make([]int, n)
 	for i, nd := range r.in.Nodes {
-		v := proj.Point(nd.Pos)
-		x, y := v.X>>cardkit.FracBits, v.Y>>cardkit.FracBits
-		r.px[i], r.py[i] = int32(x), int32(y)
+		p := centre(proj, nd.Pos)
+		r.px[i], r.py[i] = int32(p.X), int32(p.Y)
 		r.byLast[i] = int32(i)
 		r.firsts[i] = nd.First
-		if image.Pt(x, y).In(reach) && image.Pt(x, y).In(image.Rect(0, 0, Size, Size)) {
-			r.shown[i] = true
-			c := (y/cell)*r.gcols + x/cell
-			r.grid[c] = append(r.grid[c], int32(i))
-		}
+		c := (p.Y/cell)*r.gcols + p.X/cell
+		r.grid[c] = append(r.grid[c], int32(i))
 	}
 	sort.SliceStable(r.byLast, func(a, b int) bool { return r.in.Nodes[r.byLast[a]].Last < r.in.Nodes[r.byLast[b]].Last })
 	sort.Ints(r.firsts)
@@ -451,12 +470,10 @@ func (r *renderer) header(k int) image.Rectangle {
 // the tests draw every frame this way to check the incremental frames.
 func (r *renderer) scratch(k int) {
 	f := r.frames[k]
-	all := make([]int32, 0, len(r.in.Nodes))
+	all := make([]int32, len(r.in.Nodes))
 	for i := range r.in.Nodes {
 		r.state[i] = r.stateOf(i, f)
-		if r.shown[i] {
-			all = append(all, int32(i))
-		}
+		all[i] = int32(i)
 	}
 	copy(r.cur.Pix, r.base.Pix)
 	mc := cardkit.Canvas{Img: r.cur.SubImage(mapRect).(*image.RGBA)}
@@ -491,10 +508,8 @@ func (r *renderer) step(k int) *image.Paletted {
 	check := func(i int) {
 		visited++
 		if s := r.stateOf(i, f); s != r.state[i] {
-			if r.shown[i] {
-				mark(r.dotBox(i, r.state[i]))
-				mark(r.dotBox(i, s))
-			}
+			mark(r.dotBox(i, r.state[i]))
+			mark(r.dotBox(i, s))
 			r.state[i] = s
 		}
 	}

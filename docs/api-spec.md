@@ -3248,7 +3248,13 @@ Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
   the step ("Week 47 · Nov 2026" or "Nov 2026") and "N active · M new", and a
   footer with the site name and "first heard by MeshView". *Active* is the time
   machine's: first heard by the step's end and last heard in or after it (new
-  ones included).
+  ones included). Only the nodes inside the map frame are drawn and counted,
+  and the first frame is the step of the earliest of them: a node outside the
+  frame (with `foreign=1`, a foreign node far from Denmark) is in neither the
+  picture nor the counter. With `foreign=1` the numbers can therefore be lower
+  than the time machine's; without it every node is inside the frame and they
+  are the same. Foreign nodes near the border, such as in Malmö or Flensburg,
+  are inside the frame and count.
 - **Nodes:** those of `GET /api/nodes/timeline` (`nodes` ∪ `inactive_nodes`):
   hidden identities and nodes without a position are left out; foreign nodes
   (`dagi.IsForeign`) only with `foreign=1`. A scope keeps the nodes the growth

@@ -23,10 +23,14 @@
  *      hands out that scope. 44 px target, no sideways scroll on a phone.
  *   3. A click or tap on either downloads the GIF under the server's file
  *      name, and the link answers 200 image/gif: a GIF89a, 1080x1080,
- *      looping, a cache hit the second time. The fixture's nodes are all
- *      outside Denmark, so the default GIF is today's step alone (foreign
- *      nodes are left out) and the one with foreign=1 is animated, one
- *      frame per month or week from March 2026.
+ *      looping, a cache hit the second time. The server's copy of the
+ *      fixture gets test-fixtures/seed-1038-m6-timelapse-nodes.sql: two
+ *      Danish nodes from May 2026 and a foreign one in Flensburg, inside
+ *      the map frame. The fixture's own nodes are in California, first
+ *      heard in March 2026, outside the frame: neither drawn nor counted
+ *      (PR #1442 owner decision), so the GIF starts in May 2026 with
+ *      foreign=1 too, one frame per month or week, and foreign=1 adds the
+ *      Flensburg dot.
  *   4. With share.growth off, neither link is shown and the GIF is 404.
  *   5. No console errors.
  *
@@ -36,6 +40,7 @@
  *   CORESCOPE_SERVER_BIN=./corescope-server CORESCOPE_MIGRATE_BIN=./corescope-migrate \
  *     node test-1038-timelapse-e2e.js
  * Optional: E2E_PORT_BASE (default 17960), E2E_FIXTURE_DB, SCREENSHOT_DIR.
+ * Needs the sqlite3 CLI (the seed), as the #1055 suites.
  */
 'use strict';
 
@@ -51,9 +56,14 @@ const { openFromNav } = require('./tests/e2e-nav');
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const PORT_BASE = Number(process.env.E2E_PORT_BASE || 17960);
 const GIF = '/api/analytics/growth/timelapse.gif';
-// Months from March 2026 (the fixture's first heard) to now, UTC.
+const SEED = 'test-fixtures/seed-1038-m6-timelapse-nodes.sql';
+// Months and ISO weeks from May 2026 (the seed's first heard inside the
+// map frame, Monday 4 May) to now, UTC; at most 104 frames.
 const NOW = new Date();
-const MONTHS = (NOW.getUTCFullYear() - 2026) * 12 + NOW.getUTCMonth() - 2 + 1;
+const MONTHS = (NOW.getUTCFullYear() - 2026) * 12 + NOW.getUTCMonth() - 4 + 1;
+const DAY = 86400000;
+const TODAY = Math.floor(NOW.getTime() / DAY);
+const WEEKS = Math.min(104, Math.floor((TODAY - (TODAY + 3) % 7 - Date.UTC(2026, 4, 4) / DAY) / 7) + 1);
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -97,7 +107,7 @@ async function main() {
   const errors = [];
   let server = null;
   try {
-    server = await startServer(serverBin, path.join(scratch, 'on'), false, PORT_BASE, { growth: { enabled: true } });
+    server = await startServer(serverBin, path.join(scratch, 'on'), false, PORT_BASE, { growth: { enabled: true } }, SEED);
     const BASE = server.base;
     console.log('\n#1038 M6 — Download timelapse (' + BASE + ')\n');
 
@@ -184,15 +194,15 @@ async function main() {
             if (touch) await box44(page, TM);
             assert(await sideways(page) <= 0, 'sideways scroll');
             await shot(page, '1038-m6-timemachine-' + w + '-' + theme);
-            // The fixture's nodes are all outside Denmark (dagi.IsForeign):
-            // the animated GIF is the one with Foreign on.
+            // With Foreign on: the Flensburg node is drawn, the California
+            // nodes (first heard in March) are outside the frame.
             await press(page, touch, '.tm-foreign');
             assert.equal(await href(page, TM), BASE + GIF + '?step=month&foreign=1');
             const { name, bytes } = await download(page, touch, TM);
             assert.equal(name, 'network-growth-month-foreign.gif');
             const info = gifInfo(bytes);
             assert.deepEqual([info.w, info.h, info.loops], [1080, 1080, true]);
-            assert.equal(info.frames, MONTHS, 'one frame per month from March 2026');
+            assert.equal(info.frames, MONTHS, 'one frame per month from May 2026, not from the California nodes\' March');
           } finally { await ctx.close(); }
         });
 
@@ -242,21 +252,23 @@ async function main() {
       } finally { await ctx.close(); }
     });
 
-    await step('the link answers 200 image/gif, a hit the second time; foreign nodes only with foreign=1', async () => {
+    await step('the link answers 200 image/gif, a hit the second time; foreign nodes only with foreign=1, and only inside the frame', async () => {
       const r = await fetch(gifURL);
       assert.equal(r.status, 200);
       assert.equal(r.headers.get('content-type'), 'image/gif');
       assert.equal(r.headers.get('x-corescope-card'), 'hit', 'rendered once a day: the downloads above filled the cache');
-      const plain = gifInfo(Buffer.from(await r.arrayBuffer()));
+      const plainBody = Buffer.from(await r.arrayBuffer());
+      const plain = gifInfo(plainBody);
       assert.deepEqual([plain.w, plain.h, plain.loops], [1080, 1080, true]);
-      // Every fixture node is foreign: without foreign=1 nothing is drawn
-      // and the GIF is today's step alone.
-      assert.equal(plain.frames, 1, 'foreign nodes drawn without foreign=1');
+      assert.equal(plain.frames, WEEKS, 'one frame per week from the seed\'s first Danish node (4 May 2026)');
       const f = await fetch(BASE + GIF + '?step=week&foreign=1');
       assert.equal(f.status, 200);
       const body = Buffer.from(await f.arrayBuffer());
       const info = gifInfo(body);
-      assert(info.frames >= 30, 'weekly frames from March 2026: ' + info.frames);
+      // The California nodes, first heard in March, are outside the frame:
+      // the GIF still starts in May. The Flensburg node is drawn.
+      assert.equal(info.frames, WEEKS, 'foreign=1 started at a node outside the frame');
+      assert(!body.equals(plainBody), 'foreign=1 drew no foreign node');
       assert(body.length <= 4 << 20, 'size ' + body.length);
       if (SHOTS) fs.writeFileSync(path.join(SHOTS, '1038-m6-timelapse.gif'), body);
     });

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshcore-analyzer/areacard"
 	"github.com/meshcore-analyzer/cardkit"
 )
 
@@ -324,27 +325,97 @@ func TestOutlineFitsTheScope(t *testing.T) {
 	}
 }
 
-// A node whose position is off the map is counted but never drawn.
-func TestNodesOffTheMapAreCountedNotDrawn(t *testing.T) {
+// rowPos is a position at longitude lon whose centre proj puts on pixel
+// row y (latitude found by bisection: the row falls as latitude rises).
+func rowPos(t *testing.T, proj areacard.Projection, lon int32, y int) areacard.Point {
+	t.Helper()
+	row := func(lat int32) int { return proj.Point(areacard.Point{Lon: lon, Lat: lat}).Y >> cardkit.FracBits }
+	lo, hi := int32(5_000_000), int32(6_000_000) // 50°N .. 60°N: row(lo) > y > row(hi)
+	for hi-lo > 1 {
+		mid := lo + (hi-lo)/2
+		if row(mid) >= y {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	if row(lo) != y {
+		t.Fatalf("no latitude on row %d (got %d)", y, row(lo))
+	}
+	return areacard.Point{Lon: lon, Lat: lo}
+}
+
+// PR #1442 owner decision (option b): the GIF counts only the nodes it can
+// draw inside the map frame. A node whose centre is outside it is left out
+// of the picture and of "N active · M new", and the first frame does not
+// start at it; a node on the frame's last row is drawn and counted. The GIF
+// with the outside nodes is byte for byte the GIF without them.
+func TestNodesOutsideTheFrameAreNeitherDrawnNorCounted(t *testing.T) {
 	today := day(t, "2026-12-17")
 	lemvig, name := fxKommune(t, "0665")
-	in := Input{Scope: name, Step: Month, Today: today, Land: lemvig, Nodes: []Node{
-		{Pos: denmarkPos(0), Role: "repeater", First: today - 3, Last: today}, // Copenhagen
-	}}
-	r, err := newRenderer(in, Options{})
+	proj, ok := areacard.FitProjection(lemvig, mapRect.Inset(mapPad))
+	if !ok {
+		t.Fatal("no projection for Lemvig")
+	}
+	const lemvigLon = 820_000 // 8.2°E, through the kommune
+	mid := (mapRect.Min.Y + mapRect.Max.Y) / 2
+	inside := Node{Pos: rowPos(t, proj, lemvigLon, mid), Role: "repeater", First: today - 60, Last: today}
+	edge := Node{Pos: rowPos(t, proj, lemvigLon, mapRect.Max.Y-1), Role: "companion", First: today - 3, Last: today}
+	// Its dot would still reach into the map, but its centre is outside.
+	past := Node{Pos: rowPos(t, proj, lemvigLon, mapRect.Max.Y+4), Role: "repeater", First: today - 200, Last: today}
+	far := Node{Pos: denmarkPos(0), Role: "repeater", First: today - 300, Last: today} // Copenhagen
+	with := Input{Scope: name, Step: Month, Today: today, Land: lemvig, Nodes: []Node{far, past, inside, edge}}
+	without := Input{Scope: name, Step: Month, Today: today, Land: lemvig, Nodes: []Node{inside, edge}}
+
+	r, err := newRenderer(with, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.shown[0] {
-		t.Error("a Copenhagen node is drawn on Lemvig's map")
+	if got := len(r.in.Nodes); got != 2 {
+		t.Errorf("%d nodes kept, want 2 (inside and on the edge)", got)
 	}
-	r.scratch(0)
-	m := 4 * Size
-	if !bytes.Equal(r.cur.Pix[m*mapRect.Min.Y:m*mapRect.Max.Y], r.base.Pix[m*mapRect.Min.Y:m*mapRect.Max.Y]) {
-		t.Error("the map has a dot, want none")
+	first, last := r.frames[0], r.frames[len(r.frames)-1]
+	if lo, _ := stepAt(Month, inside.First); first.Lo != lo {
+		t.Errorf("the first frame starts on day %d, want %d (the inside node's month, not an outside node's)", first.Lo, lo)
 	}
-	if r.frames[0].Active != 1 || r.frames[0].New != 1 {
-		t.Errorf("counter %+v, want the node counted", r.frames[0])
+	if first.Active != 1 || first.New != 1 || last.Active != 2 || last.New != 1 {
+		t.Errorf("counters %+v .. %+v, want 1 active · 1 new .. 2 active · 1 new", first, last)
+	}
+	// The edge node is drawn: the last frame differs from the base around it.
+	r.scratch(len(r.frames) - 1)
+	x, y := proj.Point(edge.Pos).X>>cardkit.FracBits, mapRect.Max.Y-1
+	if o := r.cur.PixOffset(x, y); bytes.Equal(r.cur.Pix[o:o+4], r.base.Pix[o:o+4]) {
+		t.Error("the node on the frame's edge is not drawn")
+	}
+
+	a, err := Render(context.Background(), with, Options{Site: "meshview.dk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Render(context.Background(), without, Options{Site: "meshview.dk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Error("the GIF with nodes outside the frame differs from the GIF without them")
+	}
+
+	// On the whole network's map, foreign nodes near the border are
+	// inside the frame and count; one in Oslo is not.
+	dk := Input{Scope: "Denmark", Step: Month, Today: today, Land: fxDenmark(t), Nodes: []Node{
+		{Pos: areacard.Point{Lat: 5_960_000, Lon: 1_075_000}, Role: "repeater", First: today - 90, Last: today}, // Oslo
+		{Pos: areacard.Point{Lat: 5_560_500, Lon: 1_300_380}, Role: "repeater", First: today - 60, Last: today}, // Malmö
+		{Pos: areacard.Point{Lat: 5_479_370, Lon: 944_700}, Role: "repeater", First: today - 30, Last: today},   // Flensburg
+	}}
+	rd, err := newRenderer(dk, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(rd.in.Nodes); got != 2 || rd.frames[len(rd.frames)-1].Active != 2 {
+		t.Errorf("Denmark's map keeps %d nodes, counts %d; want Malmö and Flensburg (2), not Oslo", got, rd.frames[len(rd.frames)-1].Active)
+	}
+	if lo, _ := stepAt(Month, today-60); rd.frames[0].Lo != lo {
+		t.Errorf("Denmark's first frame starts on day %d, want %d (Malmö's month, not Oslo's)", rd.frames[0].Lo, lo)
 	}
 }
 
