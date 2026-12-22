@@ -1266,7 +1266,7 @@ perfCardTest('#394 F1 go runtime: gr.goroutines card is escaped',
   { gr: { goroutines: PERF_PAYLOAD } }, '#394 F1 goroutines');
 
 perfCardTest('#394 F1 sqlite: sq.walPages.busy card is escaped',
-  /(<div class="perf-card"><div class="perf-num">\$\{[^}]*sq\.walPages\.busy[^}]*\}<\/div><div class="perf-label">WAL Busy Pages<\/div><\/div>)/,
+  /(<div class="perf-card"><div class="perf-num">\$\{[^}]*sq\.walPages\.busy[^}]*\}<\/div><div class="perf-label">WAL Checkpoint Busy<\/div><\/div>)/,
   { sq: { walPages: { busy: PERF_PAYLOAD } } }, '#394 F1 walPages.busy');
 
 perfCardTest('#394 F1 packet store: ps.indexes.byObserver card is escaped',
@@ -1304,7 +1304,7 @@ console.log('\n=== #393 F3 perf.js escaped perf-num cards (all) ===');
 
 const PERF_ESCAPED_CARDS = [
   // overview
-  'Total Requests', 'Avg Response', 'Uptime',
+  'Total Requests', 'Avg Response', 'Uptime', 'Slow (&gt;100ms)',
   // Go runtime
   'Goroutines', 'GC Collections', 'CPUs', 'WS Clients',
   // Node runtime
@@ -1320,7 +1320,7 @@ const PERF_ESCAPED_CARDS = [
   'Live Inserts', 'Evicted', 'Unique Hashes', 'Observers', 'Indexed Nodes',
   // SQLite
   'DB Size', 'WAL Size', 'Freelist', 'Transmissions', 'Observations', 'Nodes',
-  'Observers', 'WAL Busy Pages',
+  'Observers', 'WAL Checkpoint Busy',
 ];
 
 function perfCards() {

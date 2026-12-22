@@ -151,6 +151,34 @@ test('closing gives the focus back to the opener, drops ?photo= and the dialog',
   assert.strictEqual(e.LB.isOpen(), false);
 });
 
+test('hold: the lightbox goes back on top of a reopened dialog with its focus and photo; its close event tears nothing down (#1409)', () => {
+  const e = env();
+  assert.strictEqual(e.LB.hold(), null, 'nothing to hold without a lightbox');
+  const opener = e.doc.createElement('a');
+  const lb = e.LB.open({ pubkey: PK, photos, index: 1, opener, fullUrl: full });
+  // The browser queues the close event: it arrives when the dialog is open
+  // again. The order of the showModal calls is the top layer's order.
+  const queued = [], calls = [];
+  lb.dlg.close = function () { this.open = false; calls.push('close'); queued.push(() => this.fire('close')); };
+  lb.dlg.showModal = function () { this.open = true; calls.push('showModal'); };
+  const next = byTest(e.doc, 'photo-lightbox-next');
+  next.focus();
+  const raise = e.LB.hold();
+  opener.focus(); // the reopened gallery takes the focus
+  raise();
+  eq(calls, ['close', 'showModal']);
+  queued.forEach((f) => f());
+  assert.strictEqual(e.doc.activeElement, next, 'the focus is not back where it was');
+  assert.ok(e.LB.isOpen() && lb.dlg.parentNode, 'the lightbox was torn down');
+  assert.ok(e.loc.hash.includes('photo=' + ids[1]), 'the link dropped the photo: ' + e.loc.hash);
+  // Closed in between: raise does not open it again.
+  const late = e.LB.hold();
+  lb.dlg.close();
+  queued.pop()();
+  late();
+  assert.ok(!e.LB.isOpen() && !lb.dlg.open, 'a closed lightbox came back');
+});
+
 test('one photo: no previous or next, and nothing else is fetched', () => {
   const e = env();
   e.LB.open({ pubkey: PK, photos: photos.slice(0, 1), index: 0, opener: null, fullUrl: full });

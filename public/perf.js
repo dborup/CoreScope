@@ -306,7 +306,7 @@ function renderVersionCard(health) {
           <div class="perf-card"><div class="perf-num">${escapeHtml(server.totalRequests)}</div><div class="perf-label">Total Requests</div></div>
           <div class="perf-card"><div class="perf-num">${escapeHtml(server.avgMs)}ms</div><div class="perf-label">Avg Response</div></div>
           <div class="perf-card"><div class="perf-num">${escapeHtml(health ? health.uptimeHuman : Math.round(server.uptime / 60) + 'm')}</div><div class="perf-label">Uptime</div></div>
-          <div class="perf-card"><div class="perf-num">${server.slowQueries.length}</div><div class="perf-label">Slow (&gt;100ms)</div></div>
+          <div class="perf-card"><div class="perf-num">${escapeHtml(server.slowQueryCount ?? '—')}</div><div class="perf-label">Slow (&gt;100ms)</div></div>
           ${renderVersionCard(health)}
         </div>`;
   }
@@ -547,7 +547,9 @@ function renderVersionCard(health) {
           <div class="perf-card"><div class="perf-num">${escapeHtml(sq.rows.nodes || 0)}</div><div class="perf-label">Nodes</div></div>
           <div class="perf-card"><div class="perf-num">${escapeHtml(sq.rows.observers || 0)}</div><div class="perf-label">Observers</div></div>`;
         if (sq.walPages) {
-          html += `<div class="perf-card"><div class="perf-num">${escapeHtml(sq.walPages.busy)}</div><div class="perf-label">WAL Busy Pages</div></div>`;
+          html += `<div class="perf-card"><div class="perf-num">${escapeHtml(sq.walPages.busy)}</div><div class="perf-label">WAL Checkpoint Busy</div></div>`;
+        } else {
+          html += '<div class="perf-card"><div class="perf-num">Unavailable</div><div class="perf-label">WAL Checkpoint Busy</div></div>';
         }
         html += `</div>`;
       }

@@ -4009,6 +4009,9 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	// longer persist resolved_path here — the ingestor (which already
 	// sees every observation) owns that write too.
 	_ = broadcastRP // resolved path is still computed in-memory (above) for live broadcast; no SQL write.
+	// Count only transmissions newly admitted by this live ingest, not
+	// startup loads, overlapping polls or observation-only updates (#1374).
+	atomic.AddInt64(&s.insertCount, int64(len(createdTxs)))
 
 	return result, newMaxID
 }
@@ -7115,40 +7118,62 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 		Type             string      `json:"type"`
 		Channel          string      `json:"channel"`
 		ChannelHash      interface{} `json:"channelHash"`
-		ChannelHash2     string      `json:"channel_hash"`
+		ChannelHash2     interface{} `json:"channel_hash"`
+		ChannelHashHex   interface{} `json:"channelHashHex"`
 		Text             string      `json:"text"`
 		Sender           string      `json:"sender"`
 		DecryptionStatus string      `json:"decryptionStatus,omitempty"`
 	}
 
-	// Convert channelHash (number or string in JSON) to string
+	// Legacy numeric and decimal-string hashes describe the same byte.
+	// Canonicalise both; malformed values are not protocol evidence.
 	chHashStr := func(v interface{}) string {
-		if v == nil {
-			return ""
-		}
 		switch val := v.(type) {
 		case string:
-			return val
+			if n, err := strconv.ParseUint(val, 10, 8); err == nil {
+				return strconv.FormatUint(n, 10)
+			}
 		case float64:
-			return strconv.FormatFloat(val, 'f', -1, 64)
-		default:
-			return fmt.Sprintf("%v", val)
+			if val >= 0 && val <= 255 && val == math.Trunc(val) {
+				return strconv.Itoa(int(val))
+			}
 		}
+		return ""
+	}
+	// The hash keys below are canonical decimal byte strings or "?".
+	// Compare valid bytes numerically and keep the unavailable hash last.
+	hashLess := func(a, b string) bool {
+		if a == "?" || b == "?" {
+			return a != "?"
+		}
+		if len(a) != len(b) {
+			return len(a) < len(b)
+		}
+		return a < b
 	}
 
+	// A byte is a hash bucket, not proof of channel identity. Keep both the
+	// observed hash and the decoded name, and distinguish unknown traffic
+	// even from a successfully decoded channel named "chNN".
+	type channelIdentity struct {
+		hash, name string
+		encrypted  bool
+	}
+	type timelineIdentity struct {
+		hour string
+		channelIdentity
+	}
 	type chanInfo struct {
-		Hash         string
-		Name         string
+		channelIdentity
 		Messages     int
 		Senders      map[string]bool
 		LastActivity string
-		Encrypted    bool
 	}
 
-	channelMap := map[string]*chanInfo{}
+	channelMap := map[channelIdentity]*chanInfo{}
 	senderCounts := map[string]int{}
 	msgLengths := make([]int, 0)
-	timeline := map[string]int{} // hour|channelName → count
+	timeline := map[timelineIdentity]int{}
 
 	grpTxts := s.byPayloadType[5]
 	for _, tx := range grpTxts {
@@ -7183,66 +7208,84 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 			continue
 		}
 
-		hash := chHashStr(decoded.ChannelHash)
+		// The decoder's channelHashHex is the authoritative wire byte,
+		// including 00 (numeric channelHash has omitempty). For older rows
+		// without a valid wire field, retain their legacy decimal byte.
+		var hash string
+		if wire, valid := normalizeChannelHashHex(decoded.ChannelHashHex); valid {
+			n, _ := strconv.ParseUint(wire, 16, 8)
+			hash = strconv.FormatUint(n, 10)
+		} else {
+			hash = chHashStr(decoded.ChannelHash)
+		}
 		if hash == "" {
-			hash = decoded.ChannelHash2
+			hash = chHashStr(decoded.ChannelHash2)
 		}
 		if hash == "" {
 			hash = "?"
 		}
-		name := decoded.Channel
-		if name == "" {
-			name = "ch" + hash
-		}
-		encrypted := decoded.Text == "" && decoded.Sender == ""
-
-		// Bug #978 fix: validate channel name against hash to reject rainbow-table
-		// mismatches. If the claimed channel name doesn't hash to the observed
-		// channelHash byte, discard it — UNLESS the ingestor marked the packet
-		// `decryptionStatus:"decrypted"`. That flag means the name came from a
-		// successful key-based (PSK) decryption, not a rainbow-table lookup, so
-		// it is trustworthy regardless of the hashtag-derived hash check. This
-		// keeps the firmware-default Public channel (0x11, key-derived hash
-		// SHA256(key)[0]=17, not the hashtag scheme's 186) from being wrongly
-		// discarded and rendered as "Encrypted (0x11)". See #1729.
+		// The ingestor's successful MAC-checked decryption is authoritative
+		// even for non-hashtag PSKs (Public, approved operator keys). Older
+		// CHAN rows without a status need real plaintext AND a valid named
+		// hashtag match. A known/guessed name alone is not evidence, and
+		// explicit no_key/decryption_failed must stay opaque.
 		ingestorDecrypted := decoded.DecryptionStatus == "decrypted"
-		if name != "" && name != "ch"+hash && !ingestorDecrypted && !channelNameMatchesHash(name, hash) {
-			name = "ch" + hash
-			encrypted = true
+		legacyDecrypted := decoded.DecryptionStatus == "" && decoded.Type == "CHAN" &&
+			(decoded.Text != "" || decoded.Sender != "") &&
+			!isPlaceholderName(decoded.Channel) && channelNameMatchesHash(decoded.Channel, hash)
+		encrypted := decoded.Channel == "" || !(ingestorDecrypted || legacyDecrypted)
+		// The companion bridge constructs plaintext CHAN records with a local
+		// channel index, no raw frame/hash/status, and the synthetic companion
+		// observer. Keep their genuine sender/length statistics without
+		// interpreting that local index as a wire byte or a named identity.
+		bridgePlaintext := false
+		if encrypted && tx.RawHex == "" && decoded.Type == "CHAN" && decoded.DecryptionStatus == "" &&
+			decoded.ChannelHash == nil && decoded.ChannelHash2 == nil && decoded.ChannelHashHex == nil &&
+			isPlaceholderName(decoded.Channel) && decoded.Text != "" {
+			for _, obs := range tx.Observations {
+				if obs.ObserverID == "companion" {
+					bridgePlaintext = true
+					break
+				}
+			}
+			// The ingestor's bridge path does not create its synthetic
+			// observer row. In V3 the observation may therefore have NULL
+			// observer_idx. Recognise its exact synthetic transmission hash
+			// (cmd/ingestor/main.go's "ch:" format), without inferring an
+			// on-wire identity from the channel index or payload.
+			if !bridgePlaintext && len(tx.Hash) == 16 {
+				sum := sha256.Sum256([]byte("ch:" + decoded.Channel[2:] + ":" + decoded.Text + ":" + tx.FirstSeen))
+				bridgePlaintext = tx.Hash == fmt.Sprintf("%x", sum[:8])
+			}
 		}
-
-		// Bug #978 fix: always group by hash byte alone — same physical channel,
-		// regardless of which observer decrypted it.
-		chKey := hash
+		name := decoded.Channel
+		if encrypted {
+			name = "ch" + hash
+		}
+		chKey := channelIdentity{hash: hash, name: name, encrypted: encrypted}
 
 		ch := channelMap[chKey]
 		if ch == nil {
-			ch = &chanInfo{Hash: hash, Name: name, Senders: map[string]bool{}, LastActivity: tx.FirstSeen, Encrypted: encrypted}
+			ch = &chanInfo{channelIdentity: chKey, Senders: map[string]bool{}, LastActivity: tx.FirstSeen}
 			channelMap[chKey] = ch
-		} else {
-			// Upgrade bucket name: if current is placeholder and we have a validated decrypted name
-			if isPlaceholderName(ch.Name) && !isPlaceholderName(name) {
-				ch.Name = name
-			}
 		}
 		ch.Messages++
-		ch.LastActivity = tx.FirstSeen
-		if !encrypted {
-			ch.Encrypted = false
+		if tx.FirstSeen > ch.LastActivity {
+			ch.LastActivity = tx.FirstSeen
 		}
 
-		if decoded.Sender != "" {
+		if (!encrypted || bridgePlaintext) && decoded.Sender != "" {
 			ch.Senders[decoded.Sender] = true
 			senderCounts[decoded.Sender]++
 		}
-		if decoded.Text != "" {
+		if (!encrypted || bridgePlaintext) && decoded.Text != "" {
 			msgLengths = append(msgLengths, len(decoded.Text))
 		}
 
 		// Timeline
 		if len(tx.FirstSeen) >= 13 {
 			hr := tx.FirstSeen[:13]
-			key := hr + "|" + name
+			key := timelineIdentity{hour: hr, channelIdentity: chKey}
 			timeline[key]++
 		}
 	}
@@ -7250,23 +7293,31 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 	channelList := make([]map[string]interface{}, 0, len(channelMap))
 	decryptable := 0
 	for _, c := range channelMap {
-		if !c.Encrypted {
+		if !c.encrypted {
 			decryptable++
 		}
 		channelList = append(channelList, map[string]interface{}{
-			"hash": c.Hash, "name": c.Name,
+			"hash": c.hash, "name": c.name,
 			"messages": c.Messages, "senders": len(c.Senders),
-			"lastActivity": c.LastActivity, "encrypted": c.Encrypted,
+			"lastActivity": c.LastActivity, "encrypted": c.encrypted,
 		})
 	}
-	// #256: channelMap iteration order is random; ties break on the channel
-	// hash (the map key) so equal counts keep one order across recomputes.
+	// #256: channelMap iteration order is random; ties break on the full
+	// identity so colliding hashes retain a stable order across recomputes.
 	sort.Slice(channelList, func(i, j int) bool {
 		mi, mj := channelList[i]["messages"].(int), channelList[j]["messages"].(int)
 		if mi != mj {
 			return mi > mj
 		}
-		return channelList[i]["hash"].(string) < channelList[j]["hash"].(string)
+		hi, hj := channelList[i]["hash"].(string), channelList[j]["hash"].(string)
+		if hi != hj {
+			return hashLess(hi, hj)
+		}
+		ni, nj := channelList[i]["name"].(string), channelList[j]["name"].(string)
+		if ni != nj {
+			return ni < nj
+		}
+		return !channelList[i]["encrypted"].(bool) && channelList[j]["encrypted"].(bool)
 	})
 
 	// Top senders
@@ -7294,26 +7345,30 @@ func (s *PacketStore) computeAnalyticsChannels(region, area string, window TimeW
 
 	// Channel timeline
 	type tlEntry struct {
-		hour, channel string
-		count         int
+		timelineIdentity
+		count int
 	}
 	var tlList []tlEntry
 	for key, count := range timeline {
-		parts := strings.SplitN(key, "|", 2)
-		if len(parts) == 2 {
-			tlList = append(tlList, tlEntry{parts[0], parts[1], count})
-		}
+		tlList = append(tlList, tlEntry{key, count})
 	}
 	sort.Slice(tlList, func(i, j int) bool {
 		if tlList[i].hour != tlList[j].hour {
 			return tlList[i].hour < tlList[j].hour
 		}
-		return tlList[i].channel < tlList[j].channel
+		if tlList[i].name != tlList[j].name {
+			return tlList[i].name < tlList[j].name
+		}
+		if tlList[i].hash != tlList[j].hash {
+			return hashLess(tlList[i].hash, tlList[j].hash)
+		}
+		return !tlList[i].encrypted && tlList[j].encrypted
 	})
 	channelTimeline := make([]map[string]interface{}, 0, len(tlList))
 	for _, e := range tlList {
 		channelTimeline = append(channelTimeline, map[string]interface{}{
-			"hour": e.hour, "channel": e.channel, "count": e.count,
+			"hour": e.hour, "channel": e.name, "count": e.count,
+			"hash": e.hash, "encrypted": e.encrypted,
 		})
 	}
 

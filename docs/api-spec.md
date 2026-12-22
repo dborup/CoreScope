@@ -337,7 +337,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,    // all instrumented API requests >100ms since perf reset, not the retained sample
     "recentSlow": [            // last 5
       {
         // Same SlowQuery shape as GET /api/perf → slowQueries[]: normalized
@@ -392,7 +392,8 @@ Requests without `mem=1` are never limited.
     }
     // ... more endpoints
   },
-  "slowQueries": [                  // last 20 queries > 100ms
+  "slowQueryCount": number,          // all instrumented API requests >100ms since perf reset
+  "slowQueries": [                  // last 20 such requests, actual final HTTP status
     {
       // Normalized route key + a sanitised copy of the raw request path,
       // joined by a single space, e.g. "/api/nodes/:id /api/nodes/abcd1234".
@@ -420,7 +421,7 @@ Requests without `mem=1` are never limited.
     "totalLoaded":       number,
     "totalObservations": number,
     "evicted":           number,
-    "inserts":           number,
+    "inserts":           number,     // transmissions newly admitted by live ingestion since store startup; no startup loads, duplicates or observation-only updates
     "queries":           number,
     "inMemory":          number,
     "sqliteOnly":        boolean,
@@ -438,7 +439,7 @@ Requests without `mem=1` are never limited.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
+    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null, // always null on the read-only Go server; diagnostic reads never checkpoint the WAL
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -482,7 +483,7 @@ Requests without `mem=1` are never limited.
 
 ## POST /api/perf/reset
 
-Resets performance counters. Requires API key.
+Resets instrumented API request performance counters (including the full slow-request count and retained sample). Packet-store live inserts are lifetime-of-store counters and are not reset here. Requires API key.
 
 ### Headers
 
@@ -2744,7 +2745,17 @@ Network topology analytics.
 
 ## GET /api/analytics/channels
 
-Channel analytics.
+Channel analytics. Counts represent distinct transmissions, not observations.
+A one-byte on-wire channel hash is not a unique channel ID. Successfully
+decoded identities are counted separately by hash and decoded name; unknown
+traffic is counted in an opaque encrypted bucket by hash, even when the
+same byte is shared with a known channel. A matching local key hash is only
+a hint, not evidence that the encrypted messages belong to that key.
+The wire-derived `channelHashHex` takes priority over legacy decimal hash
+fields, including `00`. When no valid byte is available the hash is `?`.
+The companion bridge's local channel index is not a wire hash; its messages
+stay in the opaque missing-hash bucket, but genuine bridge plaintext still
+contributes sender and message-length statistics.
 
 ### Query Parameters
 
@@ -2757,23 +2768,24 @@ Channel analytics.
 
 ```jsonc
 {
-  "activeChannels": number,
-  "decryptable":    number,
+  "activeChannels": number,       // includes opaque hash buckets
+  "decryptable":    number,       // successfully decoded identities
   "channels": [
     {
-      "hash":       string,
+      "hash":       string,        // observed hash byte, decimal string (or unknown)
       "name":       string,
       "messages":   number,
       "senders":    number,        // unique sender count
       "lastActivity": string (ISO),
-      "encrypted":  boolean
+      "encrypted":  boolean       // opaque identity, including bridge messages without a wire hash
     }
   ],
   "topSenders": [
     { "name": string, "count": number }
   ],
   "channelTimeline": [
-    { "hour": string, "channel": string, "count": number }
+    { "hour": string, "channel": string, "count": number,
+      "hash": string, "encrypted": boolean }
   ],
   "msgLengths": [number]            // raw array of message character lengths
 }

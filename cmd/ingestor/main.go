@@ -1623,7 +1623,9 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 			hasData = true
 		}
 	}
-	if v := nestedOrTopLevel(stats, msg, "packets_recv"); v != nil {
+	// Observer firmware emits packets_received. Keep the legacy packets_recv
+	// spelling authoritative when present, including an explicit zero or null.
+	if v := nestedOrTopLevel(stats, msg, "packets_recv", "packets_received"); v != nil {
 		if f, ok := toFloat64(v); ok {
 			iv := int(math.Round(f))
 			meta.PacketsRecv = &iv
@@ -1678,15 +1680,16 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 	return meta
 }
 
-// nestedOrTopLevel looks up a key in the nested map first, then the top-level map.
-func nestedOrTopLevel(nested, toplevel map[string]interface{}, key string) interface{} {
-	if nested != nil {
+// nestedOrTopLevel looks up each key in priority order, preferring the nested
+// map over the top-level map for that key. A present null counts as a match.
+func nestedOrTopLevel(nested, toplevel map[string]interface{}, keys ...string) interface{} {
+	for _, key := range keys {
 		if v, ok := nested[key]; ok {
 			return v
 		}
-	}
-	if v, ok := toplevel[key]; ok {
-		return v
+		if v, ok := toplevel[key]; ok {
+			return v
+		}
 	}
 	return nil
 }

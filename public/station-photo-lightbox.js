@@ -177,9 +177,11 @@
     var me = {
       dlg: dlg,
       close: function () { dlg.close(); },
-      isOpen: function () { return current === me; }
+      isOpen: function () { return current === me; },
+      closeBtn: close
     };
     dlg.addEventListener('close', function () {
+      if (dlg.open) return; // hold()'s raise reopened it at once: not a close
       if (current === me) current = null;
       if (root.removeEventListener) root.removeEventListener('hashchange', onHash);
       if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
@@ -206,6 +208,24 @@
     return false;
   }
 
+  // hold is for code that reopens a modal dialog under the open lightbox
+  // (adopt() in antenna-claims.js, a theme-refresh with the gallery open):
+  // the dialog opened last is on top, takes the clicks and gets Esc. Call
+  // it before, while the lightbox still has the focus; the function it
+  // returns puts the lightbox back on top with that focus (#1409). Null
+  // when no lightbox is open.
+  function hold() {
+    if (!current) return null;
+    var me = current;
+    var focus = document.activeElement;
+    return function () {
+      if (current !== me || !me.dlg.open) return;
+      me.dlg.close();
+      me.dlg.showModal();
+      (focus && me.dlg.contains(focus) ? focus : me.closeBtn).focus();
+    };
+  }
+
   root.MCPhotoLightbox = {
     wrapIndex: wrapIndex,
     preloadIndexes: preloadIndexes,
@@ -214,6 +234,7 @@
     photoHash: photoHash,
     open: open,
     openFromHash: openFromHash,
+    hold: hold,
     isOpen: function () { return !!current; }
   };
 })(typeof window !== 'undefined' ? window : this);
