@@ -77,12 +77,16 @@ const PHOTOS = '[data-testid="ac-photos"]';
 const CARD_THUMB = '#node-antenna [data-testid="station-card-thumb"]';
 
 // countNodeRebuilds (an init script) counts the full node page's re-renders
-// after a theme-refresh in window.__m6Rebuilds. app.js fires one ~300 ms
-// after /api/config/theme answers, and loadFullNode rebuilds #nodeFullBody;
-// the count goes up once the new body is in (a new first card).
+// after a theme-refresh in window.__m6Rebuilds, and the refreshes in
+// window.__m6Refreshes. app.js fires one ~300 ms after /api/config/theme
+// answers, and loadFullNode rebuilds #nodeFullBody when the page was drawn
+// before that answer (#1390); the count goes up once the new body is in (a
+// new first card).
 function countNodeRebuilds() {
   window.__m6Rebuilds = 0;
+  window.__m6Refreshes = 0;
   window.addEventListener('theme-refresh', () => {
+    window.__m6Refreshes++;
     const body = document.getElementById('nodeFullBody');
     if (!body) { window.__m6Rebuilds++; return; } // no node page yet: nothing to redraw
     const old = body.querySelector(':scope > .node-full-card');
@@ -397,8 +401,10 @@ async function main() {
       const seen = [];
       page.on('request', (r) => { if (/\/photo\//.test(pathOf(r.url()))) seen.push(r.url()); });
       await page.goto(base + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
-      // The load-time re-render first (CI flake: the tap landed on the
-      // page it rebuilt, and opened nothing).
+      // The load-time refresh first, then one re-render of our own: the
+      // load-time one renders only when the theme came late (#1390).
+      await page.waitForFunction(() => window.__m6Refreshes >= 1, null, { timeout: 30000 });
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
       await page.waitForFunction(() => window.__m6Rebuilds >= 1, null, { timeout: 30000 });
       // #1306: the card's thumbnail is the cover, the photo the /station
       // answer names (coverPhotoId: the server decides it, #1146; the
@@ -413,8 +419,12 @@ async function main() {
       await page.locator(CARD_THUMB).evaluate(e => e.scrollIntoView({ block: 'center' }));
       const where = () => page.locator(CARD_THUMB).evaluate(e => ({ top: e.getBoundingClientRect().top, scrollTop: document.getElementById('nodeFullBody').scrollTop }));
       const before = await where();
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
-      await page.waitForFunction(() => window.__m6Rebuilds >= 2);
+      const rebuilds = await page.evaluate(() => {
+        const n = window.__m6Rebuilds;
+        window.dispatchEvent(new CustomEvent('theme-refresh'));
+        return n;
+      });
+      await page.waitForFunction((n) => window.__m6Rebuilds > n, rebuilds);
       // Once the new page is in, and after its late parts (paths, clock
       // skew) have answered again.
       for (const wait of [0, 500]) {

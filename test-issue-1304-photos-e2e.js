@@ -38,7 +38,8 @@
  *      neighbours only; a finger swipe moves to the next; the link names
  *      the photo; Close gives the focus back; desktop 1280x800 light: the
  *      arrow keys wrap, Esc closes only the lightbox; a cold deep link
- *      #/nodes/{pk}?photo={id} opens that photo;
+ *      #/nodes/{pk}?photo={id} opens that photo; a theme-refresh under the
+ *      open lightbox leaves it on top of the gallery (#1409);
  *   6. privacy: a visitor never asks the owner routes and sees no strip, no
  *      pending or rejected photo (a deep link to one opens nothing); a
  *      non-admin on the admin page sees the key form only and no photo
@@ -573,6 +574,50 @@ function photoModel(pk, o) {
     assert(!c.errors.length, c.errors.join('\n'));
     await c.ctx.close();
   });
+
+  // #1409: a theme-refresh rebuilds the node page and adopt() closes and
+  // reopens the section's open dialogs. The reopened gallery landed on top
+  // of the lightbox, so Esc closed the gallery and left the lightbox. The
+  // page's own boot-time refresh did it when it came late.
+  for (const combo of [{ viewport: { width: 1280, height: 800 }, theme: 'light' }, { viewport: { width: 375, height: 560 }, touch: true, theme: 'dark' }]) {
+    await step('visitor ' + combo.viewport.width + 'x' + combo.viewport.height + ' ' + combo.theme + ': a theme-refresh with the lightbox open keeps it on top of the gallery; Esc closes only the lightbox', async () => {
+      const c = await newCtx(Object.assign({ photos: [['approved'], ['approved'], ['approved']] }, combo));
+      const { page, m } = c;
+      const ids = m.approved().map((p) => p.id);
+      await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(THUMB, { timeout: 15000 });
+      await sleep(800); // past the boot-time refresh: this step fires its own
+      if (combo.touch) await c.tap(THUMB); else await page.click(THUMB);
+      await page.waitForSelector(GALLERY + '[open]');
+      const third = GALLERY + ' .ac-photo-fig:nth-child(3) .ac-photo';
+      if (combo.touch) await c.tap(third, 30); else await page.click(third);
+      await page.waitForSelector(LIGHTBOX + '[open]');
+      await page.focus('[data-testid="photo-lightbox-next"]');
+      await page.evaluate((g) => {
+        window.__oldSection = document.querySelector(g).closest('[data-testid="antenna-claim"]');
+        window.dispatchEvent(new CustomEvent('theme-refresh'));
+      }, GALLERY);
+      // The new section has the gallery: adopt() has run.
+      await page.waitForFunction((g) => { const d = document.querySelector(g); return d && d.open && d.closest('[data-testid="antenna-claim"]') !== window.__oldSection; }, GALLERY, { timeout: 10000 });
+      await sleep(100); // the queued close events
+      const st = await page.evaluate((lb) => {
+        const d = document.querySelector(lb), i = d && d.querySelector('img').getBoundingClientRect();
+        const top = d && document.elementFromPoint(innerWidth / 2, i.top + i.height / 2);
+        return { open: !!d && d.open, onTop: !!d && d.contains(top), focus: document.activeElement && document.activeElement.getAttribute('data-testid') };
+      }, LIGHTBOX);
+      assert(JSON.stringify(st) === JSON.stringify({ open: true, onTop: true, focus: 'photo-lightbox-next' }), 'the lightbox after a theme-refresh: ' + JSON.stringify(st));
+      assert(await lbPhoto(page) === ids[2] && page.url().includes('photo=' + ids[2]), 'the photo and its link stay: ' + page.url());
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(LIGHTBOX, { state: 'detached', timeout: 5000 });
+      assert(await page.locator(GALLERY + '[open]').count() === 1, 'Esc closed the gallery too');
+      assert(!page.url().includes('photo='), 'the link drops the photo: ' + page.url());
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(GALLERY + ':not([open])', { state: 'attached', timeout: 5000 });
+      assert(/#\/nodes\/[0-9a-f]{64}/.test(page.url()), 'Esc left the node page: ' + page.url());
+      assert(!c.errors.length, c.errors.join('\n'));
+      await c.ctx.close();
+    });
+  }
 
   // ── 6. Privacy ───────────────────────────────────────────────────────────
   await step('privacy: a deep link to a pending photo opens nothing; a non-admin sees the key form only; a hidden node shows nothing', async () => {
