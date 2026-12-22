@@ -575,6 +575,41 @@ Hiding is not deleting. Packet counts still include these packets, and the datab
 
 Hiding applies to the node role only: **observers are public**. A hidden node that is also an observer (it reports packets over MQTT) is still shown as an observer, with its observer name, key and position. The position is the node's own, so to keep it private, turn the location off on the device. It appears in the observer list and on the Map as an observer marker, on its observer pages, in Tools → Observer Neighbors as the reporting observer, among the observers in Analytics → Topology (including "via" in Best Path), on the Ping Scores observer board and as the station of a Ping Scores record ("via …", "heard by …"), on node pages as an observer of the recent adverts, the recent packets and node analytics (observer coverage, clock-skew evidence), and as the observer of the packets it heard. As a node it stays hidden in all of these views: it is not in node lists, not listed as anyone's neighbour, and not a node entry in Topology. One older rule still applies to it: the Heard By lists of node health leave out every hidden identity, so they leave it out as an observer too. Apart from that, only `observerBlacklist` hides an observer in its observer role. A listed observer is left out of the observer list and the Map's observer markers, its observer pages answer as not found, and it is left out of Tools → Observer Neighbors, Analytics → Topology (its observer tab, "via" in Best Path, the observers of a node) and Ping Scores (the observer board and the record stations). It is not removed from views that show what was recorded from it: the packets it heard (the Packets page, the packet detail and its observations), node pages (as an observer of the recent adverts, the recent packets, and node analytics' observer coverage and clock-skew evidence) and Analytics → RF Health can still name it. The Heard By lists of node health leave it out. The ingestor drops every message from a listed observer (packets, status and metrics), so those views name it only for what it reported before it was listed, until retention removes that data.
 
+## Exit nodes
+
+```json
+"observerRoleRules": [{ "firmwarePrefix": "meshmaster-agent", "role": "exitnode" }],
+"exitNodeHint": {
+  "enabled": true,
+  "windowDays": 7,
+  "roles": ["companion"],
+  "minLoginsHeardByOthers": 1,
+  "minSessionReqPerDay": 160,
+  "minActiveHours": 20,
+  "minAnonReqPerDay": null,
+  "maxMedianAnonGapSec": null
+}
+```
+
+Server settings for the **Exit node** label on observers; the values shown are the defaults. What users see, and what an observer's owner can do, is in the owner guide under [Exit node](owner-guide.md#exit-node). Restart the server after a change.
+
+`observerRoleRules` labels an observer as an exit node when its firmware or client version starts with `firmwarePrefix` (case-insensitive; as sent or after one leading `meshcore/`). The only role is `exitnode`; a rule with another role or an empty prefix is skipped with a log line. Omitted: the rule shown. `[]`: no rules. A rule never applies to an observer that has sent `role` in its own status message: the device wins, also when it sends `"role": ""`.
+
+`exitNodeHint` is the weaker "behaves like an exit node" hint, from the observer's traffic. It applies only when neither the device nor a rule gave a role. An observer gets it when every condition that is on holds:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | `false`: no hint |
+| `windowDays` | `7` | Days of traffic counted, 1–14 |
+| `roles` | `["companion"]` | The observer's own node role must be one of these (`companion`, `repeater`, `room`, `sensor`). Adding `repeater` or `room` is not recommended: their observer builds send neighbour queries that would count as logins |
+| `minLoginsHeardByOthers` | `1` | Logins (ANON_REQs with the observer's key) heard by another observer |
+| `minSessionReqPerDay` | `160` | Session requests (to a node it logged in to) per day present |
+| `minActiveHours` | `20` | Hours of the day (UTC, 0–24) with session requests |
+| `minAnonReqPerDay` | `null` | Logins per day present |
+| `maxMedianAnonGapSec` | `null` | Largest median gap between logins, in seconds |
+
+`null` turns a condition off. An unusable value logs one warning and keeps its default. The hint is counted in memory; nothing is written to the database. The browser reads these values from the server, so the observer page's **Exit-node hint** table shows this site's thresholds. Neither setting is in the customizer yet.
+
 ## Areas
 
 ```json
