@@ -31,7 +31,7 @@ You need the channel encryption key in your `config.json`. See [Channels](channe
 
 ## 6. How do I filter packets by a specific node?
 
-On the [Packets](packets.md) page, use the filter bar and type `from:NodeName` or click a node's name anywhere in the UI to jump to its packets.
+On the [Packets](packets.md) page, use the filter bar and type `payload.name == "NodeName"` (this finds the node's adverts) or click a node's name anywhere in the UI to jump to its packets.
 
 ## 7. Why do some nodes appear faded on the map?
 
@@ -63,3 +63,7 @@ CoreScope auto-generates an OpenAPI 3.0 specification from its route definitions
 The spec is always in sync with the running server. No manual maintenance needed.
 
 On the public instance: [analyzer.00id.net/api/docs](https://analyzer.00id.net/api/docs)
+
+## 11. What do score and margin mean?
+
+Both say how well an observer heard a packet, on the last hop only. The **link margin** is the SNR minus the lowest SNR the firmware counts as readable (-10 dB at SF8). The **score** is the firmware's own 0–1000 rating, from the same margin and the packet's length. You find both in the packet detail. See [Score and link margin](packets.md#score-and-link-margin).
