@@ -109,6 +109,11 @@ func TestGrowthEventRejectsInvisibleLabels(t *testing.T) {
 		"zero-width joiner":   "a\u200db",
 		"line separator":      "a\u2028b",
 		"paragraph separator": "a\u2029b",
+		"newline":             "a\nb",
+		"tab":                 "a\tb",
+		"nul":                 "a\x00b",
+		"delete":              "a\x7fb",
+		"c1 control":          "a\u0085b",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := GrowthEvent{Date: "2026-11-08", Label: label}
@@ -132,9 +137,22 @@ func TestGrowthSectionWrongShapeWarns(t *testing.T) {
 			t.Errorf("%s: no warning in %q", raw, logged)
 		}
 	}
-	for _, raw := range []string{`{}`, `{"growth":null}`, `{"growth":{}}`, `{"growth":{"events":[]}}`} {
+	for _, raw := range []string{`{}`, `{"growth":null}`, `{"growth" : null }`, `{"growth":{}}`, `{"growth":{"events":[]}}`} {
 		if _, logged := loadConfigLogged(t, raw); strings.Contains(logged, "growth must be") {
 			t.Errorf("%s: unexpected warning in %q", raw, logged)
 		}
+	}
+}
+
+// A skipped entry names an invisible character as a possible cause, so an
+// operator can find a soft hyphen copied from a headline; the label itself
+// stays out of the log (#1417).
+func TestGrowthEventInvisibleLabelWarning(t *testing.T) {
+	_, logged := loadConfigLogged(t, `{"growth":{"events":[{"date":"2026-11-08","label":"Qzx\u00adqzx"}]}}`)
+	if !strings.Contains(logged, "growth.events[0] skipped") || !strings.Contains(logged, "invisible character") {
+		t.Fatalf("no invisible-character hint in %q", logged)
+	}
+	if strings.Contains(logged, "Qzx") {
+		t.Fatalf("label printed in %q", logged)
 	}
 }

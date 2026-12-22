@@ -289,3 +289,23 @@ func TestMilestoneKeepsFullLabelWithDayPrefix(t *testing.T) {
 	}
 	t.Fatal("missing milestone in rendered card")
 }
+
+// A valid 40-character label can still be wider than the card: Fit, not the
+// rune cap, keeps the caption inside it (#1417).
+func TestMilestoneWideLabelFitsCard(t *testing.T) {
+	in := fxNovember()
+	in.Milestone = "28 Nov · " + strings.Repeat("W", 40)
+	_, tr, err := render(in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range tr.runs {
+		if run.Role == "milestone" {
+			if run.W > plotRight-safeMargin || run.X+run.W > plotRight || !strings.HasSuffix(run.Text, "…") {
+				t.Fatalf("caption not fitted to the card: %+v", run)
+			}
+			return
+		}
+	}
+	t.Fatal("missing milestone in rendered card")
+}
