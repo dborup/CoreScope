@@ -56,6 +56,7 @@
 - [GET /api/analytics/subpaths](#get-apianalyticssubpaths)
 - [GET /api/analytics/subpath-detail](#get-apianalyticssubpath-detail)
 - [GET /api/scope-stats](#get-apiscope-stats)
+- [GET /api/scope-audit](#get-apiscope-audit)
 - [GET /api/regions/observed](#get-apiregionsobserved)
 - [GET /api/resolve-hops](#get-apiresolve-hops)
 - [GET /api/traces/:hash](#get-apitraceshash)
@@ -3457,6 +3458,87 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 
 ```json
 { "error": "scope_name column not present — run ingestor to apply migrations" }
+```
+
+## GET /api/scope-audit
+
+Observer-confirmed scope declarations of repeaters compared with the flood
+forwarding observers heard in a window. Everything in the response is
+observed behaviour, never a confirmed configuration: quiet regions, observer
+coverage and configuration changes explain absence. Read-only; cached 30
+seconds for each window; identity visibility is applied to every serve.
+
+| Parameter | Type   | Default | Description |
+|-----------|--------|---------|-------------|
+| `window`  | string | `24h`   | `1h`, `24h` or `7d`; not affected by the global region or time filters |
+
+### Evidence policy (#1370)
+
+A negative verdict needs at least `minEvidenceTransmissions` (currently 2)
+distinct eligible transmissions. Eligible: a FLOOD or TRANSPORT_FLOOD packet
+heard inside the window, not an observer's own TX report, with at least one
+path hop. Distinct: different packets; several observers hearing one packet,
+or one packet looping through a path, count once. One packet can rest on a hop
+prefix that belongs to another repeater; a second, different packet is
+independent evidence.
+
+| Verdict | Needs |
+|---------|-------|
+| `notObserved` (scope) | the repeater was not seen carrying the declared scope, **and** at least the minimum transmissions carried that scope (attributed to anyone, ambiguous hops included), **and** at least the minimum were credited to the repeater (`forwarded`) |
+| `insufficientEvidence` (scope) | the repeater was not seen carrying the declared scope, and one of the two counts above is short. Neutral: neither a finding nor a confirmation |
+| `wildcardContradiction` | no `*` declared and at least the minimum distinct unscoped transmissions credited to the repeater |
+| `undeclaredObserved` | a scope seen on a transmission credited to the repeater that the declaration does not name |
+| `status: no-evidence` | nothing credited to the repeater (`forwarded` 0) |
+| `status: insufficient-evidence` | fewer than the minimum credited (`forwarded` 1) |
+
+A hop prefix that matches more than one node credits nobody; it is counted in
+`ambiguousHops` and makes the evidence incomplete for each candidate.
+
+### Response `200`
+
+```jsonc
+{
+  "window": "24h",
+  "generatedAt": string,          // RFC 3339
+  "since": string,                // window start, RFC 3339
+  "minEvidenceTransmissions": 2,
+  "ambiguousHops": number,        // hop observations credited to nobody
+  "summary": {
+    "total": number,
+    "notObserved": number,          // rows with a notObserved scope
+    "insufficientEvidence": number, // rows with an insufficientEvidence scope
+    "undeclaredObserved": number,
+    "wildcardContradiction": number,
+    "incomplete": number,
+    "staleDeclarations": number
+  },
+  "rows": [{
+    "publicKey": string, "name": string, "role": string,
+    "configuredScope": string,      // as reported; "" is an empty declaration
+    "configuredScopeAt": string,
+    "declaredScopes": [string],     // named scopes, without "#"
+    "allowsUnscoped": boolean,      // "*" declared
+    "declarationAgeSeconds": number | null,
+    "staleDeclaration": boolean,    // older than 7 days, unknown or future time
+    "observedScopes": [{ "name": string, "count": number }],
+    "unscopedObserved": number,     // distinct unscoped transmissions
+    "unknownScopeObserved": number,
+    "ambiguousHops": number,
+    "forwarded": number,            // distinct transmissions credited
+    "notObserved": [string],
+    "insufficientEvidence": [string],
+    "undeclaredObserved": [string],
+    "wildcardContradiction": boolean,
+    "incompleteEvidence": boolean,  // stale, unknown scopes, ambiguous hops or forwarded < minimum
+    "status": "no-evidence" | "insufficient-evidence" | "incomplete" | "findings" | "consistent"
+  }]
+}
+```
+
+### Response `400`
+
+```json
+{ "error": "window must be 1h, 24h, or 7d" }
 ```
 
 ---
