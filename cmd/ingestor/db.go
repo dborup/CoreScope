@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/dbschema"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 	"github.com/meshcore-analyzer/regions"
 	_ "modernc.org/sqlite"
@@ -1345,9 +1346,17 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 	)
 	resolvedJSON := marshalResolvedPath(resolved)
 
+	// #1371: the signal is stored as measured (internal/lora signal.go): a
+	// companion's wrapped RSSI byte as dBm, RSSI 0 and the SNR of a 0/0 pair
+	// as no reading, and no signal on a TX report.
+	direction := ""
+	if data.Direction != nil {
+		direction = *data.Direction
+	}
+	snr, rssi := lora.ReceptionSignal(direction, data.SNR, data.RSSI)
 	obsArgs := []interface{}{
 		txID, observerIdx, data.Direction,
-		data.SNR, data.RSSI, data.Score,
+		snr, rssi, data.Score,
 		data.PathJSON, epochTs, nilIfEmpty(data.RawHex),
 		nilIfEmpty(resolvedJSON),
 	}

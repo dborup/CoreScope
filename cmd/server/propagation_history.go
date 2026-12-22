@@ -234,8 +234,9 @@ func propHistQuery(db *DB, chunk int) string {
 	// both sides: below by the window's first transmission, so a chunk
 	// never scans the older table, above by the cursor, which starts above
 	// txMax (transmissions after obsMax was read have no observation the
-	// walk owns, review N3).
-	return `SELECT t.id, t.first_seen, t.route_type, o.id, ` + observer + `, o.snr, o.path_json` + rawHex + `
+	// walk owns, review N3). The SNR is read as measured (#1371,
+	// observation_signal.go).
+	return `SELECT t.id, t.first_seen, t.route_type, o.id, ` + observer + `, ` + measuredSNRSQL("o.") + `, o.path_json` + rawHex + `
 		FROM (SELECT id, first_seen, route_type FROM transmissions t2
 			WHERE t2.id < ? AND t2.id >= ? AND +t2.first_seen >= ? ORDER BY t2.id DESC LIMIT ` + fmt.Sprint(chunk) + `) AS t
 		LEFT JOIN observations o ON o.transmission_id = t.id AND o.id <= ?` + join + `

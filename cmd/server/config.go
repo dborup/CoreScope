@@ -1297,6 +1297,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.logSecrets = peekServerSecrets(c.Map)
 	c.applyMaxHopDist(keys, c.logf)
 	c.applyOneByteHopsDefault(keys, c.logf)
+	warnGrowthShape(keys.Get("growth"), c.logf)
 	c.Growth = readGrowthConfig(keys.Get("growth", "events"), c.logf)
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")

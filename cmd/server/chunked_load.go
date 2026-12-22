@@ -743,8 +743,8 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				ObserverIATA:   om.observerIATA,
 				Direction:      om.direction,
 				sharedStrs:     om.shared,
-				SNR:            nullFloatPtr(snr),
-				RSSI:           nullFloatPtr(rssi),
+				SNR:            obsSNR(snr, rssi, direction.String),
+				RSSI:           obsRSSI(rssi, direction.String),
 				Score:          nullIntPtr(score),
 				PathJSON:       obsPJ,
 				// obs.RawHex deliberately NOT stored: it duplicates the parent
