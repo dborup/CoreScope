@@ -129,6 +129,51 @@
     return tierOf(node) === 'verified' ? 'none' : 'folded';
   }
 
+  // ── The "Claim this node" stepper (#1306 M4) ──────────────────────────────
+  // Steps: 0 closed, 1 the antenna height (and, with accounts off, the
+  // station details), 2 Get code, 3 the code in the name and an advert.
+  // claimStep is the next step for an event: open (0 → 1), next (1 → 2),
+  // back (2 → 1), cancel (1 or 2 → 0; a claim in flight at 3 is not
+  // cancelled, Start over is its way back), issued (2 → 3, the server gave
+  // the code) and startOver (3 → 1). An event a step does not take leaves
+  // it where it is; a value that is no step is closed.
+  var CLAIM_MOVES = {
+    0: { open: 1 },
+    1: { next: 2, cancel: 0 },
+    2: { back: 1, cancel: 0, issued: 3 },
+    3: { startOver: 1 }
+  };
+  function claimStep(step, ev) {
+    var from = Object.prototype.hasOwnProperty.call(CLAIM_MOVES, step) ? Number(step) : 0;
+    var to = CLAIM_MOVES[from][ev];
+    return typeof to === 'number' ? to : from;
+  }
+
+  // claimRoute is how a viewer who does not own the node claims it, from
+  // the viewer {accountsOn, signedIn} (AccountStation.viewer) and whether
+  // the site has station details (owner decisions on #1306 A and C):
+  //   via 'link': signed in: the account link code (POST /api/account/links);
+  //     once the node reads linked, the height is saved through the link,
+  //     so Edit is there at once for the details and a photo;
+  //   via 'code' with signInHint: signed out: the anonymous height claim,
+  //     with "Sign in first" above step 1;
+  //   via 'code' with details: accounts off: there is no Edit to come
+  //     back to, so step 1 keeps the station details fields too.
+  // editLater: the line after the proof points at Edit.
+  function claimRoute(viewer, detailsEnabled) {
+    if (viewer && viewer.accountsOn) {
+      return viewer.signedIn
+        ? { via: 'link', details: false, signInHint: false, editLater: true }
+        : { via: 'code', details: false, signInHint: true, editLater: true };
+    }
+    return { via: 'code', details: !!detailsEnabled, signInHint: false, editLater: false };
+  }
+
+  // claimStepLabels are the step indicator's three labels.
+  function claimStepLabels(details) {
+    return [details ? 'Height and details' : 'Antenna height', 'Get code', 'Name and advert'];
+  }
+
   // answersHidden: /antenna or /station answered the #743 404, which a
   // hidden identity (#1023), an unknown node and a node with no position
   // share. Then the section is not shown at all. 503 (the terrain profile
@@ -409,6 +454,9 @@
     cardModel: cardModel,
     viewerLine: viewerLine,
     claimForm: claimForm,
+    claimStep: claimStep,
+    claimRoute: claimRoute,
+    claimStepLabels: claimStepLabels,
     answersHidden: answersHidden,
     EDIT_FIELDS: EDIT_FIELDS,
     editButtonKind: editButtonKind,

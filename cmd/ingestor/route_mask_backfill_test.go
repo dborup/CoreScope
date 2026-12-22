@@ -310,7 +310,11 @@ func TestMain_StartsRouteMaskBackfillAfterBufferReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(wiring), "c.Subscribe(") {
+	subscriptions, err := os.ReadFile("mqtt_subscription.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wiring), "runMQTTSubscriptions(ctx, c, topics,") || !strings.Contains(string(subscriptions), "c.Subscribe(topic, 0, nil)") {
 		t.Fatal("prepareMQTTSource no longer subscribes")
 	}
 	subscribe := strings.Index(s, "prepareMQTTSource(")
@@ -327,6 +331,10 @@ func TestMain_StartsRouteMaskBackfillAfterBufferReady(t *testing.T) {
 	}
 	if !(shutdown < stop && stop < disconnect) {
 		t.Errorf("shutdown must cancel the route_mask backfill before disconnecting MQTT clients")
+	}
+	subStop := strings.LastIndex(s, "setup.stopSubscriptions()")
+	if !(shutdown < subStop && subStop < disconnect) {
+		t.Error("shutdown must join subscription retries before disconnecting MQTT clients")
 	}
 }
 

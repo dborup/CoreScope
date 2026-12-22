@@ -230,7 +230,7 @@ test('buildModel: input.floors reaches the attention items; the cards\' signatur
   const input = {
     myNodes: [{ pubkey: K('a') }],
     summary: { nodes: [node(K('a'), 'repeater', 1000, { clockSkew: { severity: 'warning' } })] },
-    observerIndex: ctx.MyMeshObservers.index({ observers: [] }), linkFor: () => null, scores: null,
+    observerIndex: ctx.MyMeshObservers.index({ observers: [] }), linkFor: () => null, scores: null, nowMs: NOW,
   };
   const a = O.buildModel(input, odeps);
   const b = O.buildModel(Object.assign({}, input, { floors: { skewFloor: 'critical' } }), odeps);
