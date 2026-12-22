@@ -49,7 +49,7 @@ const { tapWhenSettled } = require('./tests/e2e-tap');
 const { openFromNav } = require('./tests/e2e-nav');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
-const PORT_BASE = 17960;
+const PORT_BASE = Number(process.env.E2E_PORT_BASE || 17960);
 const GIF = '/api/analytics/growth/timelapse.gif';
 // Months from March 2026 (the fixture's first heard) to now, UTC.
 const NOW = new Date();
