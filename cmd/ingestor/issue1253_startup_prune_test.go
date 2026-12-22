@@ -308,33 +308,64 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	buf := NewIngestBuffer(msgs)
 	buf.Start()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var stored atomic.Int64
+	progress := make(chan struct{}, 1)
 	var batches, busyBatches int
+	var sawBusy bool
 	var during int64
 	pruneBatchCommittedHook = func() {
 		batches++
 		if batches == 1 {
-			// Queue before the first yield checks Busy, without holding the
-			// prune for any message to finish.
+			// A single Go worker can run several jobs while waking this
+			// hook. Also check that the real yield consulted the busy
+			// probe installed by openIngest. Only the prune uses it here.
+			if probe := store.ingestBusy; probe != nil {
+				store.ingestBusy = func() bool {
+					busy := probe()
+					sawBusy = sawBusy || busy
+					return busy
+				}
+			}
 			for i := range msgs {
 				buf.Submit(func() {
 					handleMessage(store, "test", MQTTSource{Name: "test"}, issue1253Packet(i), nil, nil, &Config{})
 					stored.Add(1)
+					// Only the first completion since the previous hook needs
+					// to wake the prune. Never block the consumer.
+					select {
+					case progress <- struct{}{}:
+					default:
+					}
 				})
 			}
+		}
+
+		n := stored.Load()
+		if batches == fullBatches {
+			during = n // sample before any further wait or maintenance
+		}
+		if batches >= fullBatches || n == msgs {
 			return
 		}
-		n := stored.Load()
-		if n < msgs {
+		if batches > 1 {
 			busyBatches++
 		}
-		if batches == fullBatches {
-			during = n // exclude the empty probe and subsequent maintenance
+		// Start after the first completed job. If the consumer later stalls,
+		// don't spend the remaining batches waiting for it to be scheduled.
+		// One completion releases the hook. The target is still over 20
+		// messages per interval across the whole pass.
+		select {
+		case <-progress:
+		case <-time.After(time.Minute):
+			t.Errorf("no ingest progress at prune batch %d", batches)
+			cancel()
 		}
 	}
 	t.Cleanup(func() { pruneBatchCommittedHook = nil })
 
-	<-openIngest(context.Background(), store, issue1253Config(), TableRetention{}, 0, buf, nil)
+	<-openIngest(ctx, store, issue1253Config(), TableRetention{}, 0, buf, nil)
 	// Even a failed yield must not leave the consumer writing to a closed DB.
 	buf.Stop()
 	<-buf.Done()
@@ -342,6 +373,9 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	t.Logf("%d messages by full batch %d, %d batches committed while ingest was busy", during, fullBatches, busyBatches)
 	if during != msgs {
 		t.Errorf("stored %d of %d messages by full batch %d; the prune must yield the writer to ingest", during, msgs, fullBatches)
+	}
+	if !sawBusy {
+		t.Error("the prune never checked for busy ingest between batches")
 	}
 	if busyBatches == 0 {
 		t.Error("the pass committed no batch while ingest was saturated; it must keep draining")
