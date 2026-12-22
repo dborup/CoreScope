@@ -17,7 +17,11 @@ package main
 //     (1: draw foreign nodes too), each read only when given once. Unknown
 //     or crafted values fall back to the defaults (the whole network, week,
 //     foreign off); unknown keys are ignored. Nothing from the request is
-//     echoed: the download name is built from the parsed values.
+//     echoed: the download name is built from the parsed values. foreign
+//     counts only for the whole network: a scope keeps the nodes inside its
+//     Danish area, never foreign, so with a scope foreign=1 is the same GIF
+//     and is read as off (one cache entry, one flight, one file name; PR
+//     #1442 review F4).
 //   - The nodes are the time machine's (node_timeline.go,
 //     nodeTimelineEntries): nodes ∪ inactive_nodes, hidden identities and
 //     nodes without a position left out, foreign by the shared
@@ -177,7 +181,9 @@ func parseTimelapseRequest(q url.Values, idx *dagiIndex) timelapseRequest {
 	if one("step") == "month" {
 		req.step = timelapse.Month
 	}
-	req.foreign = one("foreign") == "1"
+	// A scope's nodes are inside a Danish area, so never foreign: with a
+	// scope, foreign=1 is the same GIF and the same request.
+	req.foreign = one("foreign") == "1" && req.kind == netgrowth.ScopeAll
 	return req
 }
 

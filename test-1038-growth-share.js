@@ -168,8 +168,21 @@ test('M6 timelapseURL: the GIF of the scope, step and foreign toggle while share
   assert.strictEqual(typeof GS.timelapseURL, 'function');
   assert.strictEqual(GS.timelapseURL(LOC, 'all', 'week', false, ON), GIF + '?step=week');
   assert.strictEqual(GS.timelapseURL(LOC, '', 'month', false, ON), GIF + '?step=month');
-  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', true, ON), GIF + '?scope=region%3A1081&step=month&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, 'all', 'month', true, ON), GIF + '?step=month&foreign=1');
+  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', false, ON), GIF + '?scope=region%3A1081&step=month');
   assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', false, ON), GIF + '?scope=area%3A0101&step=week');
+});
+
+test('M6 timelapseURL: foreign only for the whole network; a scope with it is the scope\'s own link (PR #1442 review F4)', () => {
+  const GS = load().GrowthShare;
+  // A scope's nodes are inside a Danish area, never foreign: the server
+  // reads foreign=1 with a scope as off, so the link leaves it out and
+  // names the one GIF the server caches.
+  assert.strictEqual(GS.timelapseURL(LOC, 'region:1081', 'month', true, ON), GIF + '?scope=region%3A1081&step=month');
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:0101', 'week', true, ON), GIF + '?scope=area%3A0101&step=week');
+  assert.strictEqual(GS.timelapseURL(LOC, '', 'week', true, ON), GIF + '?step=week&foreign=1');
+  // A crafted scope falls back to the whole network, foreign kept.
+  assert.strictEqual(GS.timelapseURL(LOC, 'area:<script>', 'week', true, ON), GIF + '?step=week&foreign=1');
 });
 
 test('M6 timelapseURL: crafted values fall back (whole network, week, foreign off)', () => {

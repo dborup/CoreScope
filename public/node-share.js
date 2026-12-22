@@ -181,14 +181,17 @@
 
   /** timelapseURL: the GIF of scope ('all' or '' for the whole network,
    *  region:<code>, area:<code>), step ('month', else week) and foreign
-   *  (true: foreign nodes too), or '' while the server does not offer it. */
+   *  (true: foreign nodes too, the whole network only: a scope's nodes are
+   *  inside a Danish area, never foreign, and the server reads foreign=1
+   *  with a scope as off), or '' while the server does not offer it. */
   function timelapseURL(loc, scope, step, foreign, cfg) {
     if (!growthOffered(cfg)) return '';
     var sc = String(scope == null ? '' : scope);
     var q = [];
-    if (GROWTH_SCOPE.test(sc)) q.push('scope=' + encodeURIComponent(sc));
+    var scoped = GROWTH_SCOPE.test(sc);
+    if (scoped) q.push('scope=' + encodeURIComponent(sc));
     q.push('step=' + (step === 'month' ? 'month' : 'week'));
-    if (foreign === true) q.push('foreign=1');
+    if (foreign === true && !scoped) q.push('foreign=1');
     return String((loc && loc.origin) || '') + '/api/analytics/growth/timelapse.gif?' + q.join('&');
   }
 

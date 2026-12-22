@@ -299,9 +299,70 @@ func TestGrowthTimelapse_ParamsFallBack_1038(t *testing.T) {
 			t.Errorf("%s: the request is echoed in %q", q, rec.Header().Get("Content-Disposition"))
 		}
 	}
-	rec := w.get("?scope=area:0101&step=month&foreign=1")
-	if got, want := rec.Header().Get("Content-Disposition"), `inline; filename="network-growth-area-0101-month-foreign.gif"`; got != want {
-		t.Errorf("Content-Disposition %q, want %q", got, want)
+	for q, want := range map[string]string{
+		"?step=month&foreign=1":       `inline; filename="network-growth-month-foreign.gif"`,
+		"?scope=area:0101&step=month": `inline; filename="network-growth-area-0101-month.gif"`,
+	} {
+		if got := w.get(q).Header().Get("Content-Disposition"); got != want {
+			t.Errorf("%s: Content-Disposition %q, want %q", q, got, want)
+		}
+	}
+}
+
+// PR #1442 review F4: foreign=1 with a region or kommune scope is that
+// scope's GIF as it is (a node the scope places inside a Danish area is
+// never foreign), so it is the same request: one cache entry, one flight,
+// a file name without -foreign. The whole network keeps foreign=1 apart.
+func TestGrowthTimelapse_ForeignIsOffForAScope_1038(t *testing.T) {
+	w := newTimelapseWorld(t, cfg1038M6(), true)
+	seedTimelapse1038(w)
+	for _, scope := range []string{"region:1081", "area:0101"} {
+		before := w.renders.Load()
+		rec := w.get("?scope=" + scope + "&foreign=1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with foreign=1: %d", scope, rec.Code)
+		}
+		want := `inline; filename="network-growth-` + strings.Replace(scope, ":", "-", 1) + `-week.gif"`
+		if got := rec.Header().Get("Content-Disposition"); got != want {
+			t.Errorf("%s with foreign=1: Content-Disposition %q, want %q", scope, got, want)
+		}
+		if s := w.get("?scope=" + scope).Header().Get("X-CoreScope-Card"); s != "hit" {
+			t.Errorf("%s after the same scope with foreign=1: %s, want hit (one cache entry)", scope, s)
+		}
+		if n := w.renders.Load() - before; n != 1 {
+			t.Errorf("%s with and without foreign=1: %d renders, want 1", scope, n)
+		}
+	}
+	if s := w.get("?foreign=1").Header().Get("X-CoreScope-Card"); s != "miss" {
+		t.Fatalf("the whole network with foreign=1 first: %s", s)
+	}
+	if s := w.get("").Header().Get("X-CoreScope-Card"); s != "miss" {
+		t.Errorf("the whole network without foreign after foreign=1: %s, want miss (two GIFs)", s)
+	}
+
+	// Concurrent misses of a scope with and without foreign=1: one flight.
+	w.srv.growthCards.timelapse.admit = dhm.NewAdmission(2)
+	started, release := w.holdRenders(func(timelapse.Input) []byte { return []byte("GIF89a") })
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i, q := range []string{"?scope=region:1084&step=month", "?scope=region:1084&step=month&foreign=1"} {
+		wg.Add(1)
+		go func(i int, q string) {
+			defer wg.Done()
+			codes[i] = w.getFrom(q, fmt.Sprintf("192.0.2.%d:1", 40+i)).Code
+		}(i, q)
+	}
+	<-started
+	// Both callers are on the flight (or the second has a render of its
+	// own) before the render ends.
+	deadline := time.Now().Add(3 * time.Second)
+	for w.srv.growthCards.timelapse.flight.Pending() < 2 && len(started) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	wg.Wait()
+	if extra := len(started); extra != 0 || codes[0] != http.StatusOK || codes[1] != http.StatusOK {
+		t.Errorf("a scope with and without foreign=1 at once: %d more renders, codes %v; want one render, both 200", extra, codes)
 	}
 }
 

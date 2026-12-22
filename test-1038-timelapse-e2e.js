@@ -229,6 +229,16 @@ async function main() {
         const r = await fetch(await href(page, GT));
         assert.equal(r.status, 200);
         assert.equal(r.headers.get('content-disposition'), 'inline; filename="network-growth-region-1084-week.gif"');
+        // PR #1442 review F4: with a scope, Include foreign nodes changes
+        // nothing in the GIF, so the link and the server leave it out.
+        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1084&foreign=1', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(GT, { state: 'visible' });
+        assert.equal(await page.getAttribute('.growth-an-foreign', 'aria-pressed'), 'true', 'the deep link did not turn foreign on');
+        assert.equal(await href(page, GT), BASE + GIF + '?scope=region%3A1084&step=week');
+        const f = await fetch(BASE + GIF + '?scope=region:1084&foreign=1');
+        assert.equal(f.status, 200);
+        assert.equal(f.headers.get('content-disposition'), 'inline; filename="network-growth-region-1084-week.gif"');
+        assert.equal(f.headers.get('x-corescope-card'), 'hit', 'foreign=1 with a scope is the scope\'s own GIF');
       } finally { await ctx.close(); }
     });
 

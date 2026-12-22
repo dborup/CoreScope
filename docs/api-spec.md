@@ -3263,7 +3263,10 @@ Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
 | `foreign` | `1` | foreign nodes left out |
 
 Each is read only when given once. An unknown or crafted value falls back to
-the default, and unknown keys are ignored.
+the default, and unknown keys are ignored. `foreign` applies to the whole
+network only: a scope keeps the nodes inside its Danish area, which are never
+foreign, so with a scope `foreign=1` is read as off (the same GIF and file
+name).
 
 ### Response
 
