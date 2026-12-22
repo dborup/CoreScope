@@ -286,6 +286,8 @@ It is a hint about the score data, not about how well the observer hears, and it
 
 The **Observers** page has a **Score** column: 100 % means the observer is set up well. Click or tap a score for its breakdown. Each item that cost points opens its own help. `#/observers?sort=score&dir=asc` lists the lowest scores first.
 
+This observer score (0–100 %) is not the packet **score** (0–1000) each observation has: see [Score and link margin](packets.md#score-and-link-margin).
+
 The same score and breakdown are at the top of the observer's own page (`#/observers/<id>?section=score` jumps straight to it) and in the **Score** row of its **Observer reporting** block in My Mesh.
 
 At the default weights:
