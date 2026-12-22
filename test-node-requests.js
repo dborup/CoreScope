@@ -58,6 +58,7 @@ const partial = formatStats({ ...stats, coverageHours: 23 });
 assert.equal(partial.coverage, 'Only 23 of the last 168 hours are fully counted, so these daily numbers are probably too low.');
 assert(partial.requesters.every(r => !r.identities.length && r.lead !== 'probably'));
 assert.equal(partial.requesters[2].lead, 'shared by several nodes');
+assert.match(formatStats({ ...stats, coverageHours: 1 }).coverage, /^Only 1 of the last 168 hours is fully counted/);
 for (const coverageHours of [0, undefined, null]) {
   assert.equal(formatStats({ ...stats, coverageHours }).coverage,
     'The server could not confirm how much of the last 7 days it has counted. The numbers may be too low.');

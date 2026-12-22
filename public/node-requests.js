@@ -65,7 +65,7 @@
       return `The server could not confirm how much of ${period} it has counted. The numbers may be too low.`;
     }
     if (stats.coverageHours >= hours) return '';
-    return `Only ${whole.format(stats.coverageHours)} of the last ${whole.format(hours)} hours are fully counted, so ${stats.requests === 0 ? 'some requests may be missing' : 'these daily numbers are probably too low'}.`;
+    return `Only ${whole.format(stats.coverageHours)} of the last ${whole.format(hours)} hours ${stats.coverageHours === 1 ? 'is' : 'are'} fully counted, so ${stats.requests === 0 ? 'some requests may be missing' : 'these daily numbers are probably too low'}.`;
   }
 
   // Pure formatting, shared by the full page and slide-over. Missing fields
@@ -194,8 +194,13 @@
     fetchStats('/nodes/' + node.public_key + '/requests', { retry503: false, bust: true }).then(stats => {
       render(content, formatStats(stats));
     }).catch(err => {
-      if (err && err.status === 404) section.hidden = true;
-      else content.replaceChildren(element('p', 'Request statistics are unavailable.'));
+      if (err && err.status === 404) {
+        // The link here may have the focus: hand it to the sheet around it,
+        // or the next Tab starts from the page underneath.
+        const sheet = section.contains(document.activeElement) && section.closest('[role="dialog"]');
+        section.hidden = true;
+        if (sheet) sheet.focus();
+      } else content.replaceChildren(element('p', 'Request statistics are unavailable.'));
     });
     return section;
   }

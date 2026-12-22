@@ -301,6 +301,19 @@ const sample = {
       await page.keyboard.press('Tab');
       assert(await page.locator('.slide-over-close').evaluate(e => e === document.activeElement), 'Tab from the last visible stop left the sheet');
     }, { width: 768, height: 800, status: 404 });
+    let refuse;
+    const refused = new Promise(resolve => { refuse = resolve; });
+    await check('768x800: a 404 that arrives while the section has the focus leaves it in the slide-over', async (page) => {
+      try {
+        await coldRow(page, repeater, 768);
+        await page.locator('.slide-over-content ' + section + ' a').focus();
+      } finally { refuse(); }
+      await page.waitForFunction(() => document.querySelector('.slide-over-content #node-requests')?.hidden === true);
+      const inSheet = () => page.evaluate(() => !!document.activeElement.closest('.slide-over-panel'));
+      assert(await inSheet(), 'the focus went to the page underneath');
+      await page.keyboard.press('Tab');
+      assert(await inSheet(), 'Tab left the sheet');
+    }, { width: 768, height: 800, answer: async route => { await refused; await route.fulfill({ status: 404, json: {} }); } });
     // With a mouse: on a touch screen the links are blocks of their own.
     await check('a name with a right-to-left override does not turn the words around it', async (page) => {
       await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
