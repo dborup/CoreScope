@@ -64,6 +64,7 @@ const BOX = '[data-testid="ac-power-battery"]';
 const MAH = '[data-testid="ac-battery-mah"]';
 const USE = '[data-testid="ac-battery-mah-use"]';
 const SUBMIT = '[data-testid="ac-submit"]';
+const NEXT = '[data-testid="ac-next"]';
 const STATUS = '[data-testid="ac-form-status"]';
 const RANGE = 'Battery capacity must be 0.1 to 5000 Wh, in steps of 0.1.';
 const HINT = 'Wh, not mAh. For Li-ion: mAh × 3.6 V ÷ 1000 ≈ Wh (13400 mAh ≈ 48.2 Wh).';
@@ -176,20 +177,27 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     return { ctx, page, rec, errors };
   }
 
-  // #1306: on a node with no owner the code form is folded behind
-  // "Claim this node"; tap (a phone's finger) or click it open.
+  // #1306: on a node with no owner the claim is folded behind "Claim this
+  // node"; tap (a phone's finger) or click it open: step 1 of the stepper
+  // (#1306 M4), with the details fields (accounts are off here).
   async function openClaimForm(page, tap) {
     const sel = SECTION + ' [data-testid="ac-claim-open"]';
     await page.waitForSelector(sel);
     await (tap ? tap(sel) : page.click(sel));
+    await page.waitForSelector(SECTION + ' ' + NEXT + ':visible');
+  }
+  // getCode is the stepper's Next (step 1 → 2) and Get code (step 2).
+  async function getCode(page, tap) {
+    const click = tap || ((sel) => page.click(sel));
+    await click(NEXT);
     await page.waitForSelector(SECTION + ' ' + SUBMIT + ':visible');
+    await click(SUBMIT);
   }
   async function openBattery(page) {
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
-    await page.check('[data-testid="ac-details-set"]');
     await page.check(BOX);
     await page.waitForSelector(BATTERY + ':visible', { timeout: 10000 });
   }
@@ -229,7 +237,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       assert(await mahText(page) === BLOCK_TEXT, 'suggestion ' + JSON.stringify(await mahText(page)));
       assert(await page.textContent(USE) === 'Use 48.2 Wh', 'button ' + await page.textContent(USE));
       assert(await page.getAttribute(MAH, 'data-kind') === 'warn', 'not shown as a warning');
-      await page.click(SUBMIT);
+      await page.click(NEXT);
       await page.waitForFunction((s) => (document.querySelector(s) || {}).getAttribute('data-kind') === 'error', STATUS);
       assert(await page.textContent(STATUS) === RANGE, 'status ' + JSON.stringify(await page.textContent(STATUS)));
       assert(await shown(page, MAH) === 1, 'the suggestion left with the error');
@@ -241,7 +249,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       assert(await page.inputValue(BATTERY) === '48.2', 'Use filled ' + await page.inputValue(BATTERY));
       assert(await shown(page, MAH) === 0, 'the suggestion stayed after Use');
       assert(await page.textContent(STATUS) === '', 'the range error stayed after Use: ' + JSON.stringify(await page.textContent(STATUS)));
-      await page.click(SUBMIT);
+      await getCode(page);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":48.2}}]', JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -261,7 +269,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(await page.textContent(USE) === 'Use 4.6 Wh', await page.textContent(USE));
     assert(await page.getAttribute(MAH, 'data-kind') === 'info', 'the soft note looks like a warning');
     await shot(page, 'battery-1280-light-soft');
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":1280}}]', JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -275,7 +283,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForSelector(MAH + ':visible');
     assert(await mahText(page) === BLOCK_TEXT, JSON.stringify(await mahText(page)));
     await page.click(USE);
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":48.2}}]', JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -296,14 +304,14 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForSelector(MAH + ':visible');
     assert(await mahText(page) === '2000 looks like mAh. At 3.6 V that is about 7.2 Wh.', JSON.stringify(await mahText(page)));
     assert(await page.getAttribute(MAH, 'data-kind') === 'warn', '2 000 is not shown as a warning');
-    await page.click(SUBMIT);
+    await page.click(NEXT);
     await page.waitForFunction((s) => (document.querySelector(s) || {}).getAttribute('data-kind') === 'error', STATUS);
     assert(await page.textContent(STATUS) === RANGE, 'status ' + JSON.stringify(await page.textContent(STATUS)));
     await page.fill(BATTERY, '48.2');
     assert(await page.textContent(STATUS) === '', 'the range error stayed after a typed change: ' + JSON.stringify(await page.textContent(STATUS)));
     // 13.400 saves as the 13.4 Wh the note names, when the owner keeps it.
     await page.fill(BATTERY, '13.400');
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":13.4}}]', JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -329,7 +337,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       await openClaimForm(page, (sel) => tap(sel));
-      await tap('label:has([data-testid="ac-details-set"])');
       await tap('label:has(' + BOX + ')');
       await page.waitForSelector(BATTERY + ':visible');
       await tap(BATTERY);
@@ -343,7 +350,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await tap(USE);
       assert(await page.inputValue(BATTERY) === '48.2', 'Use filled ' + await page.inputValue(BATTERY));
       assert(await shown(page, MAH) === 0, 'the suggestion stayed after Use');
-      await tap(SUBMIT);
+      await getCode(page, (sel) => tap(sel));
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(JSON.stringify(rec.posts) === '[{"details":{"power":["battery"],"batteryWh":48.2}}]', JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -393,7 +400,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForSelector('#nodeFullBody .node-full-card', { timeout: 15000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       await openClaimForm(page);
-      await page.check('[data-testid="ac-details-set"]');
       await pickP1(page);
       await nothingFilled(page);
       await page.check(SOLAR_BOX);
@@ -403,7 +409,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       assert(rec.posts.length === 0, 'sent before Save: ' + JSON.stringify(rec.posts));
       assert(await sideways(page) <= 0, 'the node page scrolls sideways');
       await shot(page, 'kits-m2-1280-' + theme);
-      await page.click(SUBMIT);
+      await getCode(page);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -416,7 +422,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     await openClaimForm(page);
-    await page.check('[data-testid="ac-details-set"]');
     await page.waitForFunction((s) => document.querySelector(s).value === 'seeed-sensecap-solar-p1', HW_SELECT, { timeout: 10000 });
     assert(await page.inputValue(BATTERY) === '48.2' && await page.inputValue(SOLAR) === '5.0',
       'pre-fill ' + await page.inputValue(BATTERY) + ' / ' + await page.inputValue(SOLAR));
@@ -427,7 +432,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     assert(await page.inputValue(BATTERY) === '30' && await page.inputValue(SOLAR) === '6',
       'a hardware change replaced the owner values: ' + await page.inputValue(BATTERY) + ' / ' + await page.inputValue(SOLAR));
     assert(rec.posts.length === 0, 'sent before Save: ' + JSON.stringify(rec.posts));
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -452,7 +457,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       await openClaimForm(page, (sel) => tap(sel));
-      await tap('label:has([data-testid="ac-details-set"])');
       await pickP1(page, (sel) => tap(sel));
       await nothingFilled(page);
       await tap('label:has(' + SOLAR_BOX + ')');
@@ -465,7 +469,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       const side = await sideways(page);
       assert(side <= 0, 'the node page scrolls sideways by ' + side + ' px');
       await shot(page, 'kits-m2-375-' + theme);
-      await tap(SUBMIT);
+      await getCode(page, (sel) => tap(sel));
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(canon(rec.posts) === WANT_POST, JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -547,10 +551,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
     if (o && o.owner) await openOwnerEdit(page);
-    else {
-      await openClaimForm(page);
-      await page.check('[data-testid="ac-details-set"]');
-    }
+    else await openClaimForm(page);
     await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
   }
 
@@ -580,7 +581,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       assert(await sideways(page) <= 0, 'the node page scrolls sideways');
       await shot(page, 'kits-m3-1280-' + theme);
       assert(rec.posts.length === 0, 'sent before Save');
-      await page.click(SUBMIT);
+      await getCode(page);
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -616,7 +617,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.selectOption(HW_SELECT, 'heltec-v3');
     s = await formState(page);
     assert(!s.row && s.kits.length === 0 && s.battery === '30' && s.solar === '', 'Heltec V3 ' + JSON.stringify(s));
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(canon(rec.posts) === canon([{ details: { power: ['solar', 'battery'], hardware: 'heltec-v3', batteryWh: 30 } }]), JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -676,7 +677,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       await page.waitForFunction((p) => location.hash.indexOf('#/nodes/' + p) === 0, pk, { timeout: 10000 });
       await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
       await openClaimForm(page, (sel) => tap(sel));
-      await tap('label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(PICKER + ':visible', { timeout: 10000 });
       await tap(HW_SEARCH);
       await page.keyboard.type('P1-Pro');
@@ -706,7 +706,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
       }
       await shot(page, 'kits-m3-375-' + theme);
       assert(rec.posts.length === 0, 'sent before Save');
-      await tap(SUBMIT);
+      await getCode(page, (sel) => tap(sel));
       await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
       assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
       assert(errors.length === 0, errors.join('; '));
@@ -759,7 +759,6 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
         assert(await page.locator('[data-testid="station-edit-sheet"][open] ' + PICKER).count() === 1, 'the owner\'s Edit is not the phone sheet');
       } else {
         await openClaimForm(page, (sel) => tap(sel));
-        await tap('label:has([data-testid="ac-details-set"])');
       }
       await pickP1(page, (sel) => tap(sel));
       await tap('label:has(' + KIT('p1-pro') + ')');
@@ -783,11 +782,12 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
         await page.locator(KIT_ROW).scrollIntoViewIfNeeded();
         await page.screenshot({ path: require('path').join(SHOTS, 'kits-n2-' + c.vp.width + 'x' + c.vp.height + (c.owner ? '-owner' : '') + '-' + c.theme + '.png') });
       }
-      await tap(SUBMIT);
       if (c.owner) {
+        await tap(SUBMIT);
         await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="ac-form-status"]') || {}).textContent || ''), null, { timeout: 15000 });
         assert(canon(rec.owner.map(b => ({ details: b.details }))) === WANT_PRO, JSON.stringify(rec.owner));
       } else {
+        await getCode(page, (sel) => tap(sel));
         await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
         assert(canon(rec.posts) === WANT_PRO, JSON.stringify(rec.posts));
       }
@@ -850,7 +850,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     s = await formState(page);
     assert(s.kit === '' && s.battery === '' && s.solar === '' && !s.batteryBox && !s.solarBox, 'Neither ' + JSON.stringify(s));
     await page.check(KIT('only'));
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(canon(rec.posts) === canon([{ details: { power: ['solar', 'battery'], hardware: 'test-one-kit-board', batteryWh: 25.9, solarW: 3 } }]), JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
@@ -868,7 +868,7 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     const s = await st(page);
     assert(s === JSON.stringify({ row: true, kits: ['only', ''], kit: null, battery: '', solar: '', batteryBox: false, solarBox: false, batteryNote: '', solarNote: '' }), 'Use ' + s);
     assert(await page.$eval(SUMMARY, e => e.hidden), 'a summary after Use');
-    await page.click(SUBMIT);
+    await getCode(page);
     await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
     assert(canon(rec.posts) === canon([{ details: { hardware: ONE_KIT.key } }]), JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));

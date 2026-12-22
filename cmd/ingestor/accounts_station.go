@@ -28,6 +28,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
@@ -82,7 +83,7 @@ func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l ac
 		}
 		lat, lon = sql.NullFloat64{}, sql.NullFloat64{}
 	}
-	review, err := mustReview(ctx, tx, linkID, l, nowMs)
+	review, err := mustReview(ctx, tx, linkID, l.Probation, nowMs)
 	if err != nil {
 		return nil, err
 	}
@@ -100,11 +101,13 @@ func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l ac
 	return putInForceByEditTime(ctx, tx, pk, id, at, nowMs)
 }
 
-// mustReview: the link is on probation or has an open objection.
-func mustReview(ctx context.Context, tx *sql.Tx, linkID string, l account.Limits, nowMs int64) (bool, error) {
+// mustReview: the link is on probation (a window of window; 0 is off) or
+// has an open objection. A link's station edits and (#1304 M4) its photo
+// auto-approval share it.
+func mustReview(ctx context.Context, tx *sql.Tx, linkID string, window time.Duration, nowMs int64) (bool, error) {
 	var probation, objected bool
-	if l.Probation > 0 {
-		if err := tx.QueryRowContext(ctx, account.ProbationSQL, linkID, nowMs, l.Probation.Milliseconds()).Scan(&probation); err != nil {
+	if window > 0 {
+		if err := tx.QueryRowContext(ctx, account.ProbationSQL, linkID, nowMs, window.Milliseconds()).Scan(&probation); err != nil {
 			return false, err
 		}
 	}

@@ -49,7 +49,13 @@ import (
 
 // AccountNodePhoto is one photo of GET /api/account/nodes/{pubkey}/photos.
 // Position orders the approved photos (pending ones keep 0); Primary marks
-// the first approved one, the node's cover.
+// the first approved one by antennaclaim.PhotoOrderSQL, the node's cover.
+// The admin list (photoSelect) and /station (readApprovedPhotos) name the
+// same photo by the same order (review PR#1350 N2): every approved photo
+// belongs to the node's servable details, so /station's servable filter
+// drops none. Only while /station shows no photos at all (the node is
+// stale, or station details or photos are off) is there no cover there; the
+// owner and the administrator still see which photo is the primary.
 type AccountNodePhoto struct {
 	ID               string `json:"id"`
 	Status           string `json:"status"`

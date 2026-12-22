@@ -163,7 +163,7 @@ func TestChannelMessagesObservedPathHashSizes_ChunkedAndLiveObservation(t *testi
 		VALUES (2, 1, 1, 8, -89, '["010203"]', ?)`, time.Now().Unix()+10); err != nil {
 		t.Fatal(err)
 	}
-	broadcasts := store.IngestNewObservations(1, 10)
+	broadcasts, _ := store.IngestNewObservations(1, 10)
 	if len(broadcasts) != 1 {
 		t.Fatalf("broadcasts = %d, want 1", len(broadcasts))
 	}
