@@ -964,7 +964,7 @@ ambiguous. They never add a name or key to the list.
 
 ```jsonc
 {
-  "prefix": "11", "windowDays": 1,
+  "prefix": "11", "windowDays": 1, "coverageHours": 24,
   "requests": 120, "requestsPerDay": 120,
   "logins": 2, "loginsPerDay": 2,
   "responses": 110, "responsesPerDay": 110,
@@ -976,7 +976,8 @@ ambiguous. They never add a name or key to the list.
   "requesters": [
     { "prefix": "ab", "requests": 100, "requestsPerDay": 100,
       "floodShare": 0.3, "airtimeMsPerDay": 36000,
-      "pubkey": "<full key>", "name": "Example", "knownExit": false },
+      "pubkey": "<full key>", "name": "Example", "knownExit": false,
+      "matchedBy": "login-prefix" },
     { "prefix": "cd", "requests": 20 }
   ]
 }
@@ -988,6 +989,14 @@ ambiguous. They never add a name or key to the list.
   transmissions already counted. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. Responses need no matching REQ.
+  `coverageHours` counts included UTC hourly buckets whose starts are at
+  or after the store's verified startup-history edge (including the current
+  in-progress hour). A partially loaded oldest hour is excluded, even if it
+  contains traffic; quiet hours with proven coverage are included. Zero means
+  no bucket start is proven, not that no traffic was seen. The counters
+  outlive packet-store evictions. This is coverage of the server's loaded
+  history, not proof that all radio traffic was heard or a different rate
+  divisor.
   Like the exit hint, these counts use the first two hex digits of stored
   hashes and accept the legacy login field `ephemeralPubKey` in place of
   `srcPubKey`.
@@ -1009,12 +1018,20 @@ ambiguous. They never add a name or key to the list.
   count descending, then byte ascending. A row is just the prefix and count
   unless it reaches `listRequestersFromPerDay` and a visible named node
   logged in from that byte to the same destination byte in this window.
-  As with the exit hint, a login anywhere in the window can match earlier
-  or later REQs in that window. It cannot prove who sent an individual REQ.
+  The start of the entire window must be covered, and no REQ from that
+  sender byte in the window may precede the candidate key's earliest
+  matching login. Otherwise the row is anonymous. A previously established
+  session could be responsible for those requests. Every returned identity
+  has `matchedBy: "login-prefix"`, a probable association, not proof of
+  who sent an individual REQ: an observer cannot authenticate the login's
+  sender key.
 - For multiple logged-in keys the row has `sharedPrefix: true` and a
   `candidates` array of visible identities with `pubkey`, `name` and
-  `knownExit` in place of a single identity. The rate belongs to the whole
-  prefix. `knownExit` uses the observer's reported role, firmware rule or
+  `knownExit` and `matchedBy` in place of a single identity. Candidates whose
+  login timing does not fit are omitted; remaining candidates still share
+  the prefix, even when only one can be shown. If no candidate fits, return
+  only the prefix and count. The rate belongs to the whole prefix.
+  `knownExit` uses the observer's reported role, firmware rule or
   exit hint in that order. Both blacklists and hidden names apply on every
   request, including when the aggregate comes from the 30-second cache.
 - Each hour stores at most 256 destination totals, 2,048 requester and

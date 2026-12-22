@@ -292,6 +292,7 @@ func TestRepeaterRequestsNames1335(t *testing.T) {
 				cfg.ExitNodeHint = &ExitNodeHintConfig{Enabled: true, WindowDays: 1, Roles: []string{"companion"}}
 			}
 			s, h := requestServer(t, cfg)
+			requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
 			if mode != "unknown" {
 				requestNode(t, s.db, eh1282Exit, "client", "companion")
 			}
@@ -483,6 +484,7 @@ func TestRepeaterRequestsPendingAdvert1335(t *testing.T) {
 	cfg := &Config{HiddenNamePrefixes: []string{"private"}, RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}}
 	s, h := requestServer(t, cfg)
 	s.store.config = cfg
+	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
 	requestNode(t, s.db, eh1282Exit, "client", "companion")
 	eh1282Feed(s.store.exitHint, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Other))
 	eh1282Feed(s.store.exitHint, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), eh1282Now, eh1282Other))
@@ -629,9 +631,10 @@ func TestRepeaterRequestsCandidateLimit1335(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
 			c := s.store.exitHint
-			// A login anywhere in the window ties this source and destination,
-			// even when the requests precede it, as in #1282.
-			eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now.Add(-23*time.Hour), eh1282Other))
+			requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
+			// All candidate logins fit the request's timing; this test is
+			// specifically about the cap, not the conservative naming gate.
+			eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now, eh1282Other))
 			for i := range tc.candidates {
 				key := fmt.Sprintf("ab%062x", i+1)
 				requestNode(t, s.db, key, fmt.Sprintf("candidate %d", i), "companion")

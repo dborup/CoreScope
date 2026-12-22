@@ -480,12 +480,15 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 			dest, valid = exitHintByte(tx.ParsedDecoded(), "srcHash")
 		}
 	}
-	var txHour, txSec int64
+	var txHour, txSec, txNanos int64
 	if valid {
 		t, ok := parseObsTimestamp(tx.FirstSeen)
 		valid = ok
 		txSec = t.Unix()
 		txHour = exitHintFloorHour(txSec)
+		if i == 0 && c.requestHours != 0 {
+			txNanos = t.UnixNano()
+		}
 	}
 	var obsHour int64
 	var obsOK bool
@@ -538,6 +541,9 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 		full := !seen && len(b.req) >= exitHintMaxReqPairs
 		if stats {
 			b.observeRequest(tx, i, src, dest, &value, full, &c.toa)
+			if i == 0 && !full {
+				b.rememberFirstRequest(k, txNanos)
+			}
 		} else {
 			value.requests++
 		}
@@ -549,7 +555,7 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 		return
 	}
 	if stats {
-		b.requestHour.record(dest, pt, sender)
+		b.requestHour.record(dest, pt, sender, txNanos)
 	}
 	if !hint {
 		return

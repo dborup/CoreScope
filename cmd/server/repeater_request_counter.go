@@ -91,13 +91,15 @@ type requestLogin struct {
 }
 
 type requestHour struct {
-	totals map[byte]*destinationTotals // at most 256
-	logins map[requestLogin]struct{}   // at most exitHintMaxAnonSenders
+	totals       map[byte]*destinationTotals // at most 256
+	logins       map[requestLogin]int64      // earliest login (unix nanos), at most exitHintMaxAnonSenders
+	firstRequest map[uint16]int64            // earliest REQ (unix nanos), same cap as req; stats only
 }
 
 func (b *requestHour) reset() {
 	clear(b.totals)
 	clear(b.logins)
+	clear(b.firstRequest)
 }
 
 func (b *requestHour) destination(dest byte) *destinationTotals {
@@ -112,7 +114,7 @@ func (b *requestHour) destination(dest byte) *destinationTotals {
 
 // A self-upload also counts as a login here. Only the observer hint
 // requires confirmation by another observer.
-func (b *requestHour) record(dest byte, pt int, sender [32]byte) {
+func (b *requestHour) record(dest byte, pt int, sender [32]byte, at int64) {
 	v := b.destination(dest)
 	if pt == PayloadRESPONSE {
 		v.responses++
@@ -120,14 +122,29 @@ func (b *requestHour) record(dest byte, pt int, sender [32]byte) {
 	}
 	v.logins++
 	if b.logins == nil {
-		b.logins = make(map[requestLogin]struct{})
+		b.logins = make(map[requestLogin]int64)
 	}
 	key := requestLogin{dest, sender}
-	if _, seen := b.logins[key]; !seen && len(b.logins) >= exitHintMaxAnonSenders {
+	prev, seen := b.logins[key]
+	if !seen && len(b.logins) >= exitHintMaxAnonSenders {
 		v.incomplete = true // a missing login could hide a collision
 		return
 	}
-	b.logins[key] = struct{}{}
+	if !seen || at < prev {
+		b.logins[key] = at
+	}
+}
+
+// Only called for an admitted, first-counted REQ in the stats window.
+// Sharing the hint's count map must not allocate a timestamp map when
+// request stats are disabled or expand the cap on retained sender pairs.
+func (b *requestHour) rememberFirstRequest(pair uint16, at int64) {
+	if b.firstRequest == nil {
+		b.firstRequest = make(map[uint16]int64)
+	}
+	if prev, seen := b.firstRequest[pair]; !seen || at < prev {
+		b.firstRequest[pair] = at
+	}
 }
 
 // Distinguish an uncounted transmission from one whose route is still
@@ -232,7 +249,20 @@ const requesterLimit = 10
 type rankedRequester struct {
 	src byte
 	requestCounts
-	keys [][32]byte
+	firstRequest int64
+	timingKnown  bool
+	keys         []requestCandidate
+}
+
+type requestCandidate struct {
+	key        [32]byte
+	firstLogin int64
+}
+
+type requestPairSummary struct {
+	requestCounts
+	firstRequest int64
+	timingKnown  bool
 }
 
 type requestSummary struct {
@@ -252,11 +282,15 @@ func (v *destinationTotals) distinct() int {
 // or hold the lock while sorting, querying metadata or encoding a response.
 func (c *exitHintCounter) requestWindow(now time.Time) *[256]requestSummary {
 	var result [256]requestSummary
-	pairs := make(map[uint16]requestCounts) // at most 256 × 256
-	var logins []requestLogin
+	pairs := make(map[uint16]requestPairSummary) // at most 256 × 256
+	type timedLogin struct {
+		requestLogin
+		at int64
+	}
+	var logins []timedLogin
 	type pair struct {
 		k uint16
-		v requestCounts
+		v requestPairSummary
 	}
 	var buf []pair
 	h := exitHintFloorHour(now.Unix())
@@ -274,24 +308,33 @@ func (c *exitHintCounter) requestWindow(now time.Time) *[256]requestSummary {
 					sum.sources[i] |= word
 				}
 			}
-			for key := range b.logins {
-				logins = append(logins, key)
+			for key, at := range b.logins {
+				logins = append(logins, timedLogin{key, at})
 			}
 			for k, v := range b.req {
-				buf = append(buf, pair{k, v})
+				first, known := b.firstRequest[k]
+				buf = append(buf, pair{k, requestPairSummary{v, first, known}})
 			}
 		}
 		c.mu.Unlock()
 		for _, p := range buf {
-			v := pairs[p.k]
-			v.add(p.v)
+			v, seen := pairs[p.k]
+			if !seen {
+				pairs[p.k] = p.v
+				continue
+			}
+			v.add(p.v.requestCounts)
+			if p.v.firstRequest < v.firstRequest {
+				v.firstRequest = p.v.firstRequest
+			}
+			v.timingKnown = v.timingKnown && p.v.timingKnown
 			pairs[p.k] = v
 		}
 		buf = buf[:0]
 	}
 	for k, v := range pairs {
 		sum := &result[byte(k)]
-		sum.top = append(sum.top, rankedRequester{src: byte(k >> 8), requestCounts: v})
+		sum.top = append(sum.top, rankedRequester{src: byte(k >> 8), requestCounts: v.requestCounts, firstRequest: v.firstRequest, timingKnown: v.timingKnown})
 	}
 	for i := range result {
 		sum := &result[i]
@@ -309,12 +352,18 @@ func (c *exitHintCounter) requestWindow(now time.Time) *[256]requestSummary {
 		sum := &result[login.dest]
 		for i := range sum.top {
 			v := &sum.top[i]
-			if v.src == login.sender[0] && !slices.Contains(v.keys, login.sender) {
+			if v.src == login.sender[0] {
+				if idx := slices.IndexFunc(v.keys, func(k requestCandidate) bool { return k.key == login.sender }); idx >= 0 {
+					if login.at < v.keys[idx].firstLogin {
+						v.keys[idx].firstLogin = login.at
+					}
+					break
+				}
 				if len(v.keys) == requesterLimit {
 					sum.incomplete = true
 					break
 				}
-				v.keys = append(v.keys, login.sender)
+				v.keys = append(v.keys, requestCandidate{login.sender, login.at})
 				break
 			}
 		}

@@ -17,6 +17,7 @@ import (
 type RepeaterRequestStats struct {
 	Prefix          string  `json:"prefix"`
 	WindowDays      int     `json:"windowDays"`
+	CoverageHours   int     `json:"coverageHours"`
 	Requests        uint32  `json:"requests"`
 	Logins          uint32  `json:"logins"`
 	Responses       uint32  `json:"responses"`
@@ -58,6 +59,7 @@ type RequesterIdentity struct {
 	Pubkey    string `json:"pubkey"`
 	Name      string `json:"name"`
 	KnownExit bool   `json:"knownExit"`
+	MatchedBy string `json:"matchedBy"` // probable association, never authenticated sender identity
 }
 
 type Requester struct {
@@ -73,13 +75,42 @@ type Requester struct {
 // deliberately outside the cache so a rename or blacklist takes effect
 // on the next request.
 type requestSnapshot struct {
-	at        time.Time
-	totals    *[256]requestSummary
-	nodes     map[string]RequestPeer
-	peers     [256][]string
-	repeaters [256]int
-	unlisted  [256]bool
-	exits     map[string]bool
+	at            time.Time
+	coverageHours int
+	totals        *[256]requestSummary
+	nodes         map[string]RequestPeer
+	peers         [256][]string
+	repeaters     [256]int
+	unlisted      [256]bool
+	exits         map[string]bool
+}
+
+// Request counters outlive packet-store evictions. Use the #509 verified
+// startup edge, rather than the moving in-memory retention floor or the
+// presence of sparse hourly buckets. Count included UTC hours whose start
+// is covered; the current hour is still in progress. Zero means no complete
+// bucket start is proven. Read the proof before aggregating the ring so a
+// concurrent background load cannot certify a snapshot taken before it.
+func (s *PacketStore) requestCoverageHours(now time.Time, hours int64) int {
+	s.mu.RLock()
+	from := s.retainedHistoryFrom
+	verified := s.loaded && s.backgroundLoadDone.Load() && !s.backgroundLoadFailed.Load()
+	s.mu.RUnlock()
+	if !verified || from.IsZero() || from.After(now) {
+		return 0
+	}
+	first := exitHintFloorHour(from.Unix())
+	if from.After(time.Unix(first*3600, 0)) {
+		first++ // a partially loaded boundary hour does not prove its start
+	}
+	covered := exitHintFloorHour(now.Unix()) - first + 1
+	if covered > hours {
+		covered = hours
+	}
+	if covered < 0 {
+		covered = 0
+	}
+	return int(covered)
 }
 
 // Include valid keys even if a bad metadata field kept a node out of the
@@ -153,6 +184,7 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 			return nil, err
 		}
 		p := &requestSnapshot{at: c.now(), nodes: make(map[string]RequestPeer, len(nodes)), exits: make(map[string]bool)}
+		p.coverageHours = s.store.requestCoverageHours(p.at, c.requestHours)
 		p.totals = c.requestWindow(p.at)
 		for _, n := range nodes {
 			key, ok := exitHintKey(n.PublicKey)
@@ -258,7 +290,7 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 	v := &p.totals[key[0]]
 	days := float64(cfg.WindowDays)
 	out := RepeaterRequestStats{
-		Prefix: pk[:2], WindowDays: cfg.WindowDays, Requests: v.requests, Logins: v.logins, Responses: v.responses,
+		Prefix: pk[:2], WindowDays: cfg.WindowDays, CoverageHours: p.coverageHours, Requests: v.requests, Logins: v.logins, Responses: v.responses,
 		LoginsPerDay: float64(v.logins) / days, ResponsesPerDay: float64(v.responses) / days,
 		Flood: v.flood, Direct: v.direct, Relays: v.relays, RequestRates: *v.rates(days),
 		Ambiguous: p.ambiguous(pk, key[0], hidden), SharedPrefix: []RequestPeer{},
@@ -272,14 +304,17 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 	out.Percentile = p.percentile(v.requests, hidden)
 	for _, rank := range v.top {
 		row := Requester{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests}
-		if !v.incomplete && float64(rank.requests)/days >= cfg.ListRequestersFromPerDay {
+		if !v.incomplete && p.coverageHours == cfg.WindowDays*24 && rank.timingKnown && float64(rank.requests)/days >= cfg.ListRequestersFromPerDay {
 			for _, k := range rank.keys {
-				id := hex.EncodeToString(k[:])
+				if rank.firstRequest < k.firstLogin {
+					continue // a request before this login could belong to an older session
+				}
+				id := hex.EncodeToString(k.key[:])
 				n, known := p.nodes[id]
 				if !known || n.Name == "" || !visible(id) {
 					continue
 				}
-				candidate := RequesterIdentity{id, n.Name, p.exits[id]}
+				candidate := RequesterIdentity{id, n.Name, p.exits[id], "login-prefix"}
 				row.RequestRates = rank.rates(days)
 				if len(rank.keys) == 1 {
 					row.RequesterIdentity = &candidate
