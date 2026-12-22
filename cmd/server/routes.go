@@ -554,6 +554,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
 	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2
+	r.HandleFunc("/api/analytics/growth/timelapse.gif", s.handleGrowthTimelapse).Methods("GET") // #1038 M6
 	r.HandleFunc("/api/analytics/growth/{month}/card.png", s.handleGrowthCard).Methods("GET") // #1038 M4
 	// Keep specific sub-routes (…/reach, …/rx-coverage) registered BEFORE the
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so

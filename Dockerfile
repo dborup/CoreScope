@@ -38,6 +38,7 @@ COPY internal/nodecard/ ../../internal/nodecard/
 COPY internal/packetcard/ ../../internal/packetcard/
 COPY internal/areacard/ ../../internal/areacard/
 COPY internal/growthcard/ ../../internal/growthcard/
+COPY internal/timelapse/ ../../internal/timelapse/
 COPY internal/copdem/ ../../internal/copdem/
 COPY internal/heritage/ ../../internal/heritage/
 COPY internal/buildings/ ../../internal/buildings/

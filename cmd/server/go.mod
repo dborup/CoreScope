@@ -118,6 +118,12 @@ require (
 
 replace github.com/meshcore-analyzer/growthcard => ../../internal/growthcard
 
+// internal/timelapse (#1038 M6): the network-growth timelapse GIF renderer,
+// served by growth_timelapse.go.
+require github.com/meshcore-analyzer/timelapse v0.0.0
+
+replace github.com/meshcore-analyzer/timelapse => ../../internal/timelapse
+
 require (
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect

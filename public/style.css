@@ -7448,7 +7448,7 @@ body.embed .warmup-pills { display: none !important; }
 }
 .tm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tm-title { margin: 0; font-size: var(--fs-md, 1rem); }
-.tm-close, .tm-play {
+.tm-close, .tm-play, .tm-gif {
   min-width: 44px;
   min-height: 44px;
   padding: 0;
@@ -7461,6 +7461,10 @@ body.embed .warmup-pills { display: none !important; }
   justify-content: center;
   font-size: 18px;
 }
+/* #1038 M6: Download timelapse, beside Close (after Legend on a phone). */
+.tm-gif { box-sizing: border-box; text-decoration: none; }
+.tm-gif[hidden] { display: none; }
+.tm-legend-btn[hidden] + .tm-gif { margin-left: auto; }
 .tm-play { border-color: var(--border); border-radius: 999px; background: var(--card-bg); }
 .tm-play[aria-pressed="true"] { background: var(--selected-bg); }
 .tm-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-variant-numeric: tabular-nums; }
@@ -7485,7 +7489,7 @@ body.embed .warmup-pills { display: none !important; }
 .tm-speed-btn.active { background: var(--selected-bg); font-weight: 600; }
 .tm-foreign { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
 .tm-foreign input { width: 20px; height: 20px; margin: 0; }
-.tm-close:focus-visible, .tm-play:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-close:focus-visible, .tm-play:focus-visible, .tm-gif:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 .tm-status { margin: 4px 0 0; }
 .tm-status[hidden] { display: none; }
 .tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
@@ -9309,8 +9313,11 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-swatch--room { background: var(--role-room); }
 .growth-an-swatch--sensor { background: var(--role-sensor); }
 .growth-an-swatch--observer { background: var(--role-observer); }
-.growth-an-share { margin-top: 8px; }
+.growth-an-share-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .growth-an-share[hidden] { display: none; }
+/* #1038 M6: Download timelapse, a link styled as the growth buttons. */
+.growth-an-timelapse { box-sizing: border-box; text-decoration: none; }
+.growth-an-timelapse[hidden] { display: none; }
 .growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .growth-an-status:empty { display: none; }
 .growth-an-error { color: var(--status-red); font-weight: 600; }

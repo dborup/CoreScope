@@ -97,3 +97,22 @@ func (p projection) visible(px image.Rectangle) bbox {
 	const m = 8
 	return bbox{toLon(px.Min.X) - m, toLat(px.Max.Y) - m, toLon(px.Max.X) + m, toLat(px.Min.Y) + m}
 }
+
+// Projection is the card's map projection for another renderer that
+// draws on the same map (#1038 M6, internal/timelapse): the same integer
+// arithmetic, so the two never drift.
+type Projection struct{ p projection }
+
+// FitProjection fits the drawable rings (boxRings' rule) into inner,
+// centred, keeping their aspect and widening a tiny box to minSpan, as the
+// card's map. ok is false when no ring is drawable.
+func FitProjection(rings []Ring, inner image.Rectangle) (Projection, bool) {
+	boxed, box := boxRings(rings)
+	if len(boxed) == 0 {
+		return Projection{}, false
+	}
+	return Projection{newProjection(box, inner, minSpan)}, true
+}
+
+// Point is q in fixed-point pixels (cardkit.FracBits).
+func (p Projection) Point(q Point) image.Point { return p.p.pt(q) }
