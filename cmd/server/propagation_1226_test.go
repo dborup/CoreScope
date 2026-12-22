@@ -164,9 +164,9 @@ func BenchmarkPropagationResolver1226(b *testing.B) {
 				nodes[i].LastSeen = propTestNow
 			}
 			s, _ := propTestStore(nodes[:2000], nil)
-			snap := &propInactiveSnapshot{nodes: nodes[2000:]}
+			snap := &propInactiveSnapshot{nodes: nodes[2000:], activeKeys: make(map[string]struct{}, 2000)}
 			for _, node := range nodes[:2000] {
-				snap.activeKeys = append(snap.activeKeys, node.PublicKey)
+				snap.activeKeys[node.PublicKey] = struct{}{}
 			}
 			s.prop.inactive.Store(snap)
 			b.ReportAllocs()
@@ -387,6 +387,31 @@ func TestPropagationInactiveMovedCollision1226(t *testing.T) {
 				if s.GetPropagation(24).LongestLink == nil {
 					t.Fatal("valid links missing after a successful retry")
 				}
+			}
+		})
+	}
+}
+
+// A node moves back to active. Its archive record remains (normal ingestor behaviour).
+func TestPropagationInactiveReturn1226(t *testing.T) {
+	for _, mode := range []string{"warmActive", "warmMixedCase", "freshBoth"} {
+		t.Run(mode, func(t *testing.T) {
+			db := propInactiveDB(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			s := propHistStore(db, 48, 30, now)
+			key := propKey("bbcc")
+			tlInsert(t, db, "inactive_nodes", key, "Former", "repeater", 57.0, 10.0, "", now.Add(-time.Hour).Format(time.RFC3339), 0)
+			if mode != "freshBoth" {
+				s.getCachedNodesAndPM()
+			}
+			if mode == "warmMixedCase" {
+				key = strings.ToUpper(key)
+			}
+			mustExecDB(t, db, "INSERT INTO nodes (public_key,name,role,lat,lon) VALUES ('"+key+"','Current','companion',NULL,NULL)")
+			propHistTx(t, db, 1, 1, RouteFlood, now, `["A1B2","BBCC"]`)
+			s.IngestNewFromDB(0, 100)
+			if resp := s.GetPropagation(24); resp.LongestLink != nil {
+				t.Errorf("known active companion attributed to old relay, got %.1fkm", resp.LongestLink.Km)
 			}
 		})
 	}

@@ -22,7 +22,7 @@ const propInactiveMaxAgeDays = 60
 type propInactiveSnapshot struct {
 	readAt     time.Time
 	nodes      []nodeInfo
-	activeKeys []string // collision vetoes from the same SQLite snapshot
+	activeKeys map[string]struct{} // collision vetoes from the same SQLite snapshot
 }
 
 func propInactiveEligible(n *nodeInfo, now time.Time) bool {
@@ -43,7 +43,7 @@ func (s *PacketStore) refreshPropInactive() {
 	if prev := ix.inactive.Load(); prev != nil && time.Since(prev.readAt) < nodeCacheTTL {
 		return
 	}
-	snapshot := &propInactiveSnapshot{readAt: time.Now()}
+	snapshot := &propInactiveSnapshot{readAt: time.Now(), activeKeys: make(map[string]struct{})}
 	// The normal active roster may refresh earlier. Capture just its keys
 	// alongside the retained rows so moving a key between tables cannot
 	// erase a known collision in the gap between the two refreshes.
@@ -71,7 +71,7 @@ func (s *PacketStore) refreshPropInactive() {
 		// Even a malformed coordinate must leave the key in the collision set.
 		if err := rows.Scan(&n.PublicKey, &active, &name, &role, &lat, &lon, &seen); err == nil {
 			if active {
-				snapshot.activeKeys = append(snapshot.activeKeys, n.PublicKey)
+				snapshot.activeKeys[strings.ToLower(n.PublicKey)] = struct{}{}
 				continue
 			}
 			n.Name, n.Role, n.LastSeen = name.String, role.String, parseNodeTimestamp(seen.String)
@@ -97,7 +97,7 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 	if p == nil {
 		return active, nextChange
 	}
-	for _, pk := range p.activeKeys {
+	for pk := range p.activeKeys {
 		extra[pk] = struct{}{}
 	}
 	if len(p.nodes) == 0 {
@@ -107,6 +107,11 @@ func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{
 	copy(nodes, active)
 	for i := range p.nodes {
 		n := &p.nodes[i]
+		// A reactivated key may be absent from the older active cache.
+		// Keep its collision veto, but never borrow the archived relay's position.
+		if _, current := p.activeKeys[strings.ToLower(n.PublicKey)]; current {
+			continue
+		}
 		var change time.Time
 		if propInactiveEligible(n, now) {
 			nodes = append(nodes, *n)
