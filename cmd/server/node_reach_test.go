@@ -187,9 +187,9 @@ func TestScanReachRows_V2InclusiveCutoff(t *testing.T) {
 		(1, 'at', '["01FA"]', unixepoch('2026-01-01T00:01:00Z'))`)
 	srv := &Server{db: db}
 	cutoff := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC).Unix()
-	rows, truncated, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, cutoff)
-	if err != nil || truncated || len(rows) != 2 || rows[0].observerPK != "at" || rows[1].observerPK != "at" {
-		t.Fatalf("inclusive cutoff: rows=%+v truncated=%v err=%v", rows, truncated, err)
+	rows, selection, err := srv.scanReachRows(context.Background(), map[string]bool{"01FA": true}, cutoff)
+	if err != nil || selection.truncated || selection.newestFirst || len(rows) != 2 || rows[0].observerPK != "at" || rows[1].observerPK != "at" {
+		t.Fatalf("inclusive cutoff: rows=%+v selection=%+v err=%v", rows, selection, err)
 	}
 }
 

@@ -283,7 +283,9 @@
 
     var truncated = d.window.truncated === true;
     var scanNote = truncated ? '<div class="nq-partial" role="status"><strong>Partial results.</strong> ' +
-      'The scan limit was reached. Counts cover only the observations scanned. Other links or the reverse direction of a one-way link may be missing. ' +
+      'The scan limit was reached. ' +
+      (d.window.newest_first === true ? 'Counts cover only the most recent matching observations scanned. ' : 'Counts cover only the observations scanned. ') +
+      'Other links or the reverse direction of a one-way link may be missing. ' +
       'The all-time neighbour count and rank come from a separate network snapshot.' +
       (days > 1 ? ' Try a shorter period.' : '') + '</div>' : '';
 

@@ -82,7 +82,7 @@ func TestOpenAPINodeSchema_Metrics(t *testing.T) {
 	}
 }
 
-// TestOpenAPINodeEndpoints_ReferenceSchemas verifies the three node endpoints
+// TestOpenAPINodeEndpoints_ReferenceSchemas verifies the node endpoints
 // advertise concrete response schemas (not the bare {"type":"object"}
 // placeholder) that resolve to the Node schema.
 func TestOpenAPINodeEndpoints_ReferenceSchemas(t *testing.T) {
@@ -106,6 +106,7 @@ func TestOpenAPINodeEndpoints_ReferenceSchemas(t *testing.T) {
 		"/api/nodes":                    "NodeListResponse",
 		"/api/nodes/{pubkey}":           "NodeDetailResponse",
 		"/api/nodes/{pubkey}/neighbors": "NodeNeighborsResponse",
+		"/api/nodes/{pubkey}/reach":     "NodeReachResponse",
 	}
 	for path, want := range cases {
 		ref := respRef(path)
@@ -114,8 +115,22 @@ func TestOpenAPINodeEndpoints_ReferenceSchemas(t *testing.T) {
 		}
 	}
 
-	// The list wrapper's items must resolve to the Node schema.
 	schemas := asMap(t, asMap(t, spec["components"], "components")["schemas"], "schemas")
+	reach := asMap(t, schemas["NodeReachResponse"], "NodeReachResponse")
+	props := asMap(t, reach["properties"], "NodeReachResponse.properties")
+	window := asMap(t, props["window"], "window")
+	fields := asMap(t, window["properties"], "window.properties")
+	truncated := asMap(t, fields["truncated"], "truncated")
+	desc, _ := truncated["description"].(string)
+	if truncated["type"] != "boolean" || !strings.Contains(desc, "newest") || !strings.Contains(desc, "V2") {
+		t.Errorf("window.truncated missing the V3 ordering guarantee or V2 caveat: %v", truncated)
+	}
+	newest := asMap(t, fields["newest_first"], "newest_first")
+	if newest["type"] != "boolean" || !strings.Contains(newest["description"].(string), "V2") {
+		t.Errorf("window.newest_first must document the optional V3 marker: %v", newest)
+	}
+
+	// The list wrapper's items must resolve to the Node schema.
 	list := asMap(t, schemas["NodeListResponse"], "NodeListResponse")
 	nodes := asMap(t, asMap(t, list["properties"], "props")["nodes"], "nodes")
 	items := asMap(t, nodes["items"], "items")

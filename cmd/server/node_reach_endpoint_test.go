@@ -340,6 +340,17 @@ func TestNodeReach_V2WindowTruncation(t *testing.T) {
 			if resp.Window.Truncated != tc.truncated || resp.Importance.RelayObservations != tc.count {
 				t.Fatalf("truncated=%v relay=%d, want %v and %d", resp.Window.Truncated, resp.Importance.RelayObservations, tc.truncated, tc.count)
 			}
+			var wire struct {
+				Window struct {
+					NewestFirst *bool `json:"newest_first"`
+				} `json:"window"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &wire); err != nil {
+				t.Fatal(err)
+			}
+			if wire.Window.NewestFirst != nil {
+				t.Fatal("V2 must not claim newest-first selection")
+			}
 			if tc.count > 0 && (len(resp.DirectObservers) != 1 || resp.DirectObservers[0].Pubkey != observer || resp.DirectObservers[0].Count != tc.count) {
 				t.Fatalf("direct observer attribution: %+v", resp.DirectObservers)
 			}

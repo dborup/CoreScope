@@ -195,9 +195,10 @@ type NodeReachInfo struct {
 	FirstSeen string   `json:"first_seen"`
 }
 type NodeReachWindow struct {
-	Days      int    `json:"days"`
-	Since     string `json:"since"`
-	Truncated bool   `json:"truncated"`
+	Days        int    `json:"days"`
+	Since       string `json:"since"`
+	Truncated   bool   `json:"truncated"`
+	NewestFirst bool   `json:"newest_first,omitempty"` // true only for a truncated V3 newest-first selection
 }
 
 // NodeReachImportance: NeighborDegree / DegreeRank / NodesWithEdges come from
@@ -731,11 +732,12 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 
 	var d dirCounts
 	if len(tokens) > 0 {
-		rows, truncated, err := s.scanReachRows(ctx, tokens, since.Unix())
+		rows, selection, err := s.scanReachRows(ctx, tokens, since.Unix())
 		if err != nil {
 			return NodeReachResponse{}, false, err
 		}
-		window.Truncated = truncated
+		window.Truncated = selection.truncated
+		window.NewestFirst = selection.newestFirst
 		d = attributeDirections(rows, tokens, pubkey, newResolver(pm))
 	} else {
 		d = dirCounts{we: map[string]int{}, they: map[string]int{}, obs: map[string]obsAgg{}}
@@ -825,20 +827,54 @@ func (s *Server) computeNodeReach(ctx context.Context, pubkey string, days int) 
 	}, true, nil
 }
 
+// reachScanSelection carries the actual provenance of the final result.
+// The live DB's schema flag may be healed while a V2 scan is in flight;
+// its later value is not evidence that the scan used newest-first ordering.
+type reachScanSelection struct {
+	truncated   bool
+	newestFirst bool
+}
+
 // scanReachRows reads windowed observations whose path contains any reliable
 // token, with the originator + observer + snr needed for attribution. Observer
 // id and originator pubkey are lowercased in SQL (not per row), the path slice
 // is uppercased in place (no second allocation), and the result is hard-capped
-// at reachScanRowLimit. The bool reports whether another matching row exists.
+// at reachScanRowLimit. The metadata describes whether another matching row
+// exists and whether a truncated selection came from the ordered retry.
+//
+// For V3, keep the existing unordered scan unless it actually hits the cap.
+// Only then repeat the bounded query newest first; the first scan is solely
+// the trigger, never evidence to mix into the retry. Each query has its own
+// SQLite read snapshot, so the retry's rows AND truncation flag are final
+// (retention may even make the retry uncapped). V2's mixed legacy timestamp
+// formats keep the existing unordered selection rather than sorting the
+// whole window by a normalized expression. (#1418)
 //
 // Returns a non-nil error if the underlying QueryContext or rows.Err() fails;
 // callers MUST treat that as a 500 (issue #1631 — previously the error was
 // swallowed, surfacing a transient DB failure as a misleading 404 / empty
 // reach to operators).
-func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, bool, error) {
+func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinceEpoch int64) ([]pathRow, reachScanSelection, error) {
 	if len(tokens) == 0 {
-		return nil, false, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
+		return nil, reachScanSelection{}, nil // defensive: an empty LIKE chain would render `AND ()` (SQL error)
 	}
+	v3 := s.db.isV3()
+	rows, truncated, err := s.scanReachRowsOnce(ctx, tokens, sinceEpoch, v3, false, nil)
+	if err != nil || !truncated || !v3 {
+		return rows, reachScanSelection{truncated: truncated}, err
+	}
+	// The first query has closed its Rows. Release its path references and
+	// reuse the capped slice for the retry, without an extra retained result
+	// or attribution pass. A retry failure must never serve the old rows.
+	clear(rows)
+	rows, truncated, err = s.scanReachRowsOnce(ctx, tokens, sinceEpoch, v3, true, rows[:0])
+	if err != nil {
+		return nil, reachScanSelection{}, err
+	}
+	return rows, reachScanSelection{truncated: truncated, newestFirst: truncated}, nil
+}
+
+func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, sinceEpoch int64, v3, newestFirst bool, out []pathRow) ([]pathRow, bool, error) {
 	likes := make([]string, 0, len(tokens))
 	args := []interface{}{sinceEpoch}
 	// Sort tokens so the generated SQL text is byte-stable across requests
@@ -854,14 +890,20 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 		args = append(args, "%\""+tok+"\"%")
 	}
 	observerID, observerJoin := "o.observer_id", ""
-	if s.db.isV3() {
+	if v3 {
 		observerID, observerJoin = "obs.id", "LEFT JOIN observers obs ON obs.rowid = o.observer_idx"
 	}
 	q := `SELECT LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
 	      ` + observerJoin + `
-	      WHERE ` + s.db.observationEpochSQL() + ` >= ? AND (` + strings.Join(likes, " OR ") + `)
+	      WHERE ` + observationEpochSQLForSchema(v3) + ` >= ? AND (` + strings.Join(likes, " OR ") + `)`
+	if newestFirst {
+		// V3's integer timestamp index supports the reverse walk, with the
+		// INTEGER PRIMARY KEY (rowid) as the deterministic timestamp tie break.
+		q += ` ORDER BY o.timestamp DESC, o.id DESC`
+	}
+	q += `
 	      LIMIT ?`
 	args = append(args, reachScanRowLimit+1)
 	rows, err := s.db.conn.QueryContext(ctx, q, args...)
@@ -872,7 +914,9 @@ func (s *Server) scanReachRows(ctx context.Context, tokens map[string]bool, sinc
 	defer rows.Close()
 	// Modest preallocation: most nodes return far fewer than the cap, so seed a
 	// reasonable capacity rather than reserving reachScanRowLimit up front.
-	out := make([]pathRow, 0, 2048)
+	if out == nil {
+		out = make([]pathRow, 0, 2048)
+	}
 	var skipped int // malformed/empty rows discarded — surfaced below so ingest bugs aren't silent
 	truncated := false
 	for scanned := 0; rows.Next(); scanned++ {

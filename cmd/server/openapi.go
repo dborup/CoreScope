@@ -366,6 +366,9 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 		"GET /api/nodes/{pubkey}/scope-check":      {Summary: "Recommended scopes for where a node stands", Description: "#1035 M2. For a repeater or room with an advertised position in Denmark: the region scopes meshguide.dk recommends there (postal scopes only on Fyn and Sjælland, where meshguide has postnumre) and dk, next to the node's default scope and, when an observer reported it, its configured allow-list. defaultSource says where the default comes from: confirmed (the firmware reported it, defaultConfirmedAt; * = none set), advert (the newest flood advert, defaultAdvertAt: unscoped = none, a transport code this instance has no region name for = undecoded) or inferred (nodes.default_scope from an earlier named advert); absent when nothing is known. Information only, never a verdict on the node. applicable is false with notApplicable role (companion, sensor), position (no advertised position) or outside (not in a DAGI postnummer). Rules from the vendored meshguide.dk commit named in source; source.url is the page to link to (scopeCheck.meshguideUrl). 404 for an unknown, hidden or blacklisted node and while dagi.enabled is off.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/declared-regions": {Summary: "Declared-region reports for a node", Description: "Issue #126. The regions this repeater told mobile collectors it lets flood, one report per answer, newest reported_at first, at most 100 (truncated=true when older reports exist). Each report: collector (an opaque number valid only within this response; collector keys and positions are never served), regions ([] = the repeater answered and floods nothing, with empty=true), truncated (the app's hint), reported_at (collector clock), ingested_at (ingest clock), repeater_clock (the repeater's RTC seconds as reported, or null), has_position. Reports are the collectors' claims, not authoritative. 404 unless clientRegions.enabled; 400 for a key that is not 64 hex; 404 for a blacklisted or hidden node. See docs/client-regions.md.", Tag: "nodes"},
+		"GET /api/nodes/{pubkey}/reach": {Summary: "Get per-node Reach", Description: "Observed directional links and direct observers from matching path observations in the requested window, not a measure of radio range. Requires a full 64-hex pubkey. Hidden or unknown targets return 404; hidden neighbours are omitted. The all-time neighbour count and rank come independently from the shared /api/reach-rank snapshot. At most 200,000 matching observations are selected. V3 alone retries newest first when the cap is exceeded, using only the second query's snapshot and truncation flag. Uncapped and V2 legacy scans remain unordered. Cached for 5 minutes per node and window, with visibility and rank applied on every serve. (#1418)", Tag: "nodes", Response: schemaRef("NodeReachResponse"),
+			QueryParams: []paramMeta{{Name: "days", Description: "Lookback in days, default 7; clamped to 1-30. Non-numeric values use the default.", Type: "integer"}},
+			Errors:      []routeError{{Status: "429", Description: "Too many concurrent cold Reach builds; retry after the Retry-After header or retryAfter seconds in the JSON body."}, {Status: "500", Description: "Reach computation or live visibility failed; no partial report is cached."}}},
 		"GET /api/reach-rank": {Summary: "Reach leaderboard", Description: "Nodes ranked by all-time neighbour count: distinct neighbours over valid neighbor_edges rows (both endpoints 64-hex pubkeys, not equal; within the ingestor's edge retention) — a historical count, not a measure of radio quality, range or traffic. Only nodes with a Reach page (node row, or named observer row) that are not blacklisted or hidden are ranked. Rank is competition ranking (1, 1, 3) with ties listed in pubkey order; a search or page never renumbers. Served from a shared snapshot (60s TTL, refreshed in the background) that also backs the Rank on /api/nodes/{pubkey}/reach; snapshot_at is when it was read.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "q", Description: "Case-insensitive substring of node name or pubkey (max 64 characters)", Type: "string"},
@@ -648,6 +651,60 @@ type openAPISchema struct {
 
 func openAPIRef(name string) *openAPISchema {
 	return &openAPISchema{Ref: "#/components/schemas/" + name}
+}
+
+// nodeReachSchemas documents the actual NodeReachResponse wire shape (#1418).
+func nodeReachSchemas() map[string]*openAPISchema {
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	count := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
+	value := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
+	}
+	return map[string]*openAPISchema{
+		"NodeReachResponse": {Type: "object", Properties: map[string]*openAPISchema{
+			"node": openAPIRef("NodeReachInfo"),
+			"window": {Type: "object", Properties: map[string]*openAPISchema{
+				"days":         count("Requested lookback in days, clamped to 1-30."),
+				"since":        {Type: "string", Format: "date-time", Description: "Requested lower time bound in UTC, not the effective coverage start."},
+				"truncated":    {Type: "boolean", Description: "True when an additional matching SQL row exists beyond the 200,000-row cap. Malformed rows still consume the cap. A V3 capped report selects the newest observations from its retry's read snapshot; V2 remains unordered."},
+				"newest_first": {Type: "boolean", Description: "Optional true only for a truncated V3 report: the selected matching observations are newest first by timestamp, ties by descending observation ID. Absent for uncapped and V2 legacy reports; absence is not an ordering guarantee."},
+			}},
+			"reliable_tokens":  {Type: "array", Items: str("Unique uppercase hex hop prefix (1-3 bytes); an empty array means no reliable path attribution.")},
+			"importance":       openAPIRef("NodeReachImportance"),
+			"direct_observers": {Type: "array", Items: openAPIRef("NodeReachObserver")},
+			"links":            {Type: "array", Items: openAPIRef("NodeReachLink")},
+		}},
+		"NodeReachInfo": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Node's 64-hex public key."), "name": str("Node's display name."), "role": str("Node role."),
+			"lat": value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"first_seen": str("First seen in node metadata (ISO timestamp, or empty when unknown); unrelated to scan ordering."),
+		}},
+		"NodeReachImportance": {Type: "object", Properties: map[string]*openAPISchema{
+			"neighbor_degree":     count("Historical number of distinct valid neighbours, including hidden neighbours."),
+			"degree_rank":         count("Rank in /api/reach-rank, or 0 if not ranked."),
+			"nodes_with_edges":    count("Total ranked visible population."),
+			"rank_status":         {Type: "string", Enum: []string{"ranked", "unranked", "unavailable"}},
+			"rank_snapshot_at":    str("Rank snapshot UTC RFC3339 timestamp, empty when unavailable."),
+			"relay_observations":  count("Selected observations containing any reliable hop token of the target."),
+			"bidirectional_links": count("Visible neighbours with evidence in both directions."),
+			"direct_observers":    count("Number of visible observers in direct_observers."),
+		}},
+		"NodeReachObserver": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Observer public key."), "name": str("Observer display name."),
+			"count":   count("Selected observations where the target is the last hop received by this observer."),
+			"avg_snr": value("Mean of valid SNR observations, null when unavailable."),
+			"lat":     value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
+		}},
+		"NodeReachLink": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Neighbour public key."), "name": str("Neighbour display name."), "role": str("Neighbour role."),
+			"lat": value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"we_hear": count("Evidence that the target hears this neighbour."), "they_hear": count("Evidence that the neighbour hears the target."),
+			"bottleneck":  count("Smaller of we_hear and they_hear."),
+			"bidir":       {Type: "boolean", Description: "Positive evidence in both directions."},
+			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
+		}},
+	}
 }
 
 // openAPIResponse / openAPIMediaType are typed OpenAPI 3.0 response objects.
@@ -1889,6 +1946,9 @@ func componentSchemas() map[string]interface{} {
 		Properties:  map[string]*openAPISchema{"error": {Type: "string"}},
 	}
 	for name, schema := range nodeAdvertRouteSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range nodeReachSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range advertIntervalAnalyticsSchemas() {
