@@ -20,8 +20,9 @@ func (pm *prefixMap) propNodes(nodes []nodeInfo) []nodeInfo {
 const propInactiveMaxAgeDays = 60
 
 type propInactiveSnapshot struct {
-	readAt time.Time
-	nodes  []nodeInfo
+	readAt     time.Time
+	nodes      []nodeInfo
+	activeKeys []string // collision vetoes from the same SQLite snapshot
 }
 
 func propInactiveEligible(n *nodeInfo, now time.Time) bool {
@@ -43,11 +44,20 @@ func (s *PacketStore) refreshPropInactive() {
 		return
 	}
 	snapshot := &propInactiveSnapshot{readAt: time.Now()}
-	rows, err := s.db.conn.Query(`SELECT public_key, name, role, lat, lon, last_seen FROM inactive_nodes WHERE public_key IS NOT NULL`)
+	// The normal active roster may refresh earlier. Capture just its keys
+	// alongside the retained rows so moving a key between tables cannot
+	// erase a known collision in the gap between the two refreshes.
+	rows, err := s.db.conn.Query(`SELECT public_key, 0, name, role, lat, lon, last_seen
+		FROM inactive_nodes WHERE public_key IS NOT NULL
+		UNION ALL SELECT public_key, 1, NULL, NULL, NULL, NULL, NULL
+		FROM nodes WHERE public_key IS NOT NULL`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table: inactive_nodes") {
 			ix.inactive.Store(snapshot)
 		} else {
+			// An older snapshot can no longer establish uniqueness for
+			// newly refreshed active rows. Skip attribution until retry.
+			ix.inactive.Store(nil)
 			s.logSchemaDegradationOnce("propagation: inactive node read failed: " + err.Error())
 		}
 		return
@@ -55,10 +65,15 @@ func (s *PacketStore) refreshPropInactive() {
 	defer rows.Close()
 	for rows.Next() {
 		var n nodeInfo
+		var active bool
 		var name, role, seen sql.NullString
 		var lat, lon sql.NullFloat64
 		// Even a malformed coordinate must leave the key in the collision set.
-		if err := rows.Scan(&n.PublicKey, &name, &role, &lat, &lon, &seen); err == nil {
+		if err := rows.Scan(&n.PublicKey, &active, &name, &role, &lat, &lon, &seen); err == nil {
+			if active {
+				snapshot.activeKeys = append(snapshot.activeKeys, n.PublicKey)
+				continue
+			}
 			n.Name, n.Role, n.LastSeen = name.String, role.String, parseNodeTimestamp(seen.String)
 			n.Lat, n.Lon = lat.Float64, lon.Float64
 			n.HasGPS = lat.Valid && lon.Valid && isValidNodePosition(n.Lat, n.Lon)
@@ -68,6 +83,7 @@ func (s *PacketStore) refreshPropInactive() {
 		}
 	}
 	if err := rows.Err(); err != nil {
+		ix.inactive.Store(nil)
 		s.logSchemaDegradationOnce("propagation: inactive node scan interrupted: " + err.Error())
 		return
 	}
@@ -78,7 +94,13 @@ func (s *PacketStore) refreshPropInactive() {
 // resolver's first-key-wins policy also handles keys in both tables.
 func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now time.Time) ([]nodeInfo, time.Time) {
 	var nextChange time.Time
-	if p == nil || len(p.nodes) == 0 {
+	if p == nil {
+		return active, nextChange
+	}
+	for _, pk := range p.activeKeys {
+		extra[pk] = struct{}{}
+	}
+	if len(p.nodes) == 0 {
 		return active, nextChange
 	}
 	nodes := make([]nodeInfo, len(active), len(active)+len(p.nodes))

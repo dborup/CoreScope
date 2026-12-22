@@ -164,7 +164,11 @@ func BenchmarkPropagationResolver1226(b *testing.B) {
 				nodes[i].LastSeen = propTestNow
 			}
 			s, _ := propTestStore(nodes[:2000], nil)
-			s.prop.inactive.Store(&propInactiveSnapshot{nodes: nodes[2000:]})
+			snap := &propInactiveSnapshot{nodes: nodes[2000:]}
+			for _, node := range nodes[:2000] {
+				snap.activeKeys = append(snap.activeKeys, node.PublicKey)
+			}
+			s.prop.inactive.Store(snap)
 			b.ReportAllocs()
 			for b.Loop() {
 				s.prop.r = nil
@@ -339,5 +343,51 @@ func TestPropagationInactiveRoleChange1226(t *testing.T) {
 	obs.prop.addTx(ro, propTx(1, RouteFlood, propTestNow, propObs(id, `["A1B2"]`)))
 	if obs.GetPropagation(24).LongestLink == nil {
 		t.Fatal("valid companion observer was withheld")
+	}
+}
+
+func TestPropagationInactiveMovedCollision1226(t *testing.T) {
+	for _, mode := range []string{"warmInactive", "failedRefresh", "freshBoth"} {
+		t.Run(mode, func(t *testing.T) {
+			db := propInactiveDB(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			s := propHistStore(db, 48, 30, now)
+			key := propKey("c3d4ff")
+			mustExecDB(t, db, "INSERT INTO nodes (public_key,name,role) VALUES ('"+key+"','Other','companion')")
+			path := `["A1B2","C3D4"]`
+			propHistTx(t, db, 1, 1, RouteFlood, now, path)
+			s.IngestNewFromDB(0, 100)
+			if s.GetPropagation(24).LongestLink != nil {
+				t.Fatal("missing initial collision veto")
+			}
+			mustExecDB(t, db, "INSERT INTO inactive_nodes (public_key,name,role) SELECT public_key,name,role FROM nodes WHERE public_key='"+key+"'")
+			mustExecDB(t, db, "DELETE FROM nodes WHERE public_key='"+key+"'")
+			// Simulate staggered cache ages. No intervening writes during either read.
+			s.cacheMu.Lock()
+			s.nodeCacheTime = time.Now().Add(-nodeCacheTTL)
+			s.cacheMu.Unlock()
+			if mode != "warmInactive" {
+				snap := s.prop.inactive.Load()
+				expired := *snap
+				expired.readAt = time.Now().Add(-nodeCacheTTL)
+				s.prop.inactive.Store(&expired)
+			}
+			if mode == "failedRefresh" {
+				mustExecDB(t, db, "ALTER TABLE inactive_nodes RENAME COLUMN last_seen TO other_seen")
+			}
+			propHistTx(t, db, 2, 2, RouteFlood, now, path)
+			s.IngestNewFromDB(1, 100)
+			if resp := s.GetPropagation(24); resp.LongestLink != nil {
+				t.Errorf("known collision lost when the key moved tables, got %.1fkm", resp.LongestLink.Km)
+			}
+			if mode == "failedRefresh" {
+				mustExecDB(t, db, "ALTER TABLE inactive_nodes RENAME COLUMN other_seen TO last_seen")
+				propHistTx(t, db, 3, 3, RouteFlood, now, `["A1B2","F0F0"]`)
+				s.IngestNewFromDB(2, 100)
+				if s.GetPropagation(24).LongestLink == nil {
+					t.Fatal("valid links missing after a successful retry")
+				}
+			}
+		})
 	}
 }
