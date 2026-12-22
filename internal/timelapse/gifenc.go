@@ -107,6 +107,23 @@ func (g *gifWriter) frame(img *image.Paletted, delay int, full bool) error {
 	return nil
 }
 
+// comment writes a comment extension (#1460: the frame's numbers, 7-bit
+// ASCII), before the frame it describes.
+func (g *gifWriter) comment(s string) {
+	b := &g.b
+	b.Write([]byte{0x21, 0xFE})
+	for len(s) > 0 {
+		n := min(len(s), 255)
+		b.WriteByte(byte(n))
+		b.WriteString(s[:n])
+		s = s[n:]
+	}
+	b.WriteByte(0)
+}
+
+// size is the bytes written so far.
+func (g *gifWriter) size() int { return g.b.Len() }
+
 // bytes ends the file.
 func (g *gifWriter) bytes() []byte {
 	g.b.WriteByte(0x3B)
