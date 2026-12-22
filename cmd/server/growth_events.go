@@ -26,6 +26,16 @@ type GrowthConfig struct {
 
 const maxGrowthEvents = 128
 
+// warnGrowthShape reports a growth section that is not an object; its events
+// could not be read, so without the warning they would vanish silently (#1417).
+func warnGrowthShape(raw json.RawMessage, warn func(string, ...interface{})) {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &obj) == nil {
+		return
+	}
+	warn("[config] WARN: growth must be an object like {\"events\": [...]}; the section was ignored")
+}
+
 func readGrowthConfig(raw json.RawMessage, warn func(string, ...interface{})) GrowthConfig {
 	var growth GrowthConfig
 	if len(raw) == 0 {
@@ -61,7 +71,7 @@ func (e *GrowthEvent) valid() bool {
 		return false
 	}
 	e.Label = strings.TrimSpace(e.Label)
-	if e.Label == "" || utf8.RuneCountInString(e.Label) > 40 || strings.IndexFunc(e.Label, unicode.IsControl) >= 0 {
+	if e.Label == "" || utf8.RuneCountInString(e.Label) > 40 || strings.IndexFunc(e.Label, invisibleLabelRune) >= 0 {
 		return false
 	}
 	if e.URL == "" {
@@ -86,4 +96,12 @@ func (c *Config) growthClientConfig() *GrowthConfig {
 		return nil
 	}
 	return &c.Growth
+}
+
+// invisibleLabelRune is a rune a label may not contain: controls, and the
+// invisible format and separator classes (zero-width, bidi overrides, line
+// and paragraph separators). Joined emoji use U+200D (Cf), so they are
+// rejected too; plain emoji are fine.
+func invisibleLabelRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }

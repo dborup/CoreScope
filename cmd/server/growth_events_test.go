@@ -100,3 +100,41 @@ func TestGrowthEventConfigHTTPSPorts(t *testing.T) {
 		})
 	}
 }
+
+// Invisible characters make a label that looks empty or reads backwards (#1417).
+func TestGrowthEventRejectsInvisibleLabels(t *testing.T) {
+	for name, label := range map[string]string{
+		"zero-width space":    "\u200b",
+		"rtl override":        "abc\u202edef",
+		"zero-width joiner":   "a\u200db",
+		"line separator":      "a\u2028b",
+		"paragraph separator": "a\u2029b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := GrowthEvent{Date: "2026-11-08", Label: label}
+			if e.valid() {
+				t.Fatalf("label %q accepted", label)
+			}
+		})
+	}
+	for _, label := range []string{"Åbenrå øl ÆØÅ", "Storm 🌪", "a-b_c ·"} {
+		e := GrowthEvent{Date: "2026-11-08", Label: label}
+		if !e.valid() {
+			t.Fatalf("label %q rejected", label)
+		}
+	}
+}
+
+// A growth section that is not an object is reported, not ignored (#1417).
+func TestGrowthSectionWrongShapeWarns(t *testing.T) {
+	for _, raw := range []string{`{"growth":[]}`, `{"growth":"x"}`, `{"growth":5}`} {
+		if _, logged := loadConfigLogged(t, raw); !strings.Contains(logged, "growth must be an object") {
+			t.Errorf("%s: no warning in %q", raw, logged)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"growth":null}`, `{"growth":{}}`, `{"growth":{"events":[]}}`} {
+		if _, logged := loadConfigLogged(t, raw); strings.Contains(logged, "growth must be") {
+			t.Errorf("%s: unexpected warning in %q", raw, logged)
+		}
+	}
+}
