@@ -89,6 +89,15 @@ assert.strictEqual(M.buildModel(short).columns[1].note, 'only 6 hours of data');
 const oneDay = sample(); oneDay.windows[1].coveredDays = 1.02;
 assert.strictEqual(M.buildModel(oneDay).columns[1].note, 'only 1 day of data');
 
+// Channel messages kept longer than direct ones: said under the table.
+assert.strictEqual(m.channelLonger, '', 'an answer without the field says nothing');
+const longer = sample(); longer.windows[2].channelCoveredDays = 30;
+assert.strictEqual(M.buildModel(longer).channelLonger, '30 days');
+const same30 = sample(); same30.windows[2].channelCoveredDays = 3.04;
+assert.strictEqual(M.buildModel(same30).channelLonger, '');
+const longBox = new Node('div'); M.render(longBox, longer);
+assert.ok(longBox.textContent.includes('their counts cover up to 30 days, also under All messages.'));
+
 // Render: DOM only (innerHTML throws), labels and notes present, server text as text.
 const box = new Node('div');
 const withErr = sample(); withErr.lastError = '<img src=x onerror=alert(1)>'; withErr.refreshing = true;

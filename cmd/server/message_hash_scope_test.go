@@ -88,6 +88,7 @@ func TestMessageHashScopeClassification(t *testing.T) {
 		{"1411223344" + "00AABB", 0, 5, 20 * d}, // channel, scoped zero-hop -> 1 byte only
 		// Outside 30 days.
 		{"1500AABB", 1, 5, 40 * d},
+		{"1100AABB", 1, 4, 30*d + 2*h}, // ADVERT: other traffic reaches back too
 	})
 
 	resp, err := db.GetMessageHashScopeStats(context.Background(), now)
@@ -173,6 +174,48 @@ func TestMessageHashScopeCoverage(t *testing.T) {
 		if w.Complete || w.CoveredDays != 0 || w.All.Total != 0 {
 			t.Errorf("empty DB %s: %+v", w.Window, w)
 		}
+	}
+}
+
+// retention.channelDays keeps channel messages longer than direct ones. The
+// windows then follow the direct messages: a pruned week is not "no messages".
+func TestMessageHashScopeCoverageWithLongerChannelRetention(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	now := time.Now().UTC()
+	d := 24 * time.Hour
+	var in []mhsRow
+	for i := 0; i <= 32; i++ {
+		in = append(in, mhsRow{"1500AABB", 1, 5, time.Duration(i)*d + time.Hour})
+	}
+	for i := 0; i < 7; i++ {
+		in = append(in, mhsRow{"0900AABB", 1, 2, time.Duration(i)*d + time.Hour})
+	}
+	insertMHSRows(t, db, now, in)
+	resp, err := db.GetMessageHashScopeStats(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := mhsWindow(t, resp, "24h"); !w.Complete || w.ChannelCoveredDays != 1 {
+		t.Errorf("24h: complete=%v channelCovered=%v, want complete, 1", w.Complete, w.ChannelCoveredDays)
+	}
+	for _, name := range []string{"7d", "30d"} {
+		w := mhsWindow(t, resp, name)
+		if want := 6 + 1.0/24; w.Complete || math.Abs(w.CoveredDays-want) > 0.01 {
+			t.Errorf("%s: complete=%v covered=%v, want the direct messages' %.2f days", name, w.Complete, w.CoveredDays, want)
+		}
+		if w.ChannelCoveredDays != w.Days {
+			t.Errorf("%s: channelCoveredDays=%v, want %v", name, w.ChannelCoveredDays, w.Days)
+		}
+	}
+}
+
+// A panic in the background build is a failed build, not a dead server.
+func TestMessageHashScopeCachePanicIsAFailure(t *testing.T) {
+	c := &messageHashScopeCache{ttl: time.Minute, wait: 5 * time.Second,
+		build: func(context.Context) (*MessageHashScopeResponse, error) { panic("boom") }}
+	if s := c.serve(); s.resp != nil || s.refreshing || !strings.Contains(s.lastErr, "boom") {
+		t.Errorf("served %+v, want a failed build", s)
 	}
 }
 
@@ -546,7 +589,10 @@ func TestMessageHashScopeHandlerStates(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	slow := &messageHashScopeCache{ttl: time.Minute, wait: 10 * time.Millisecond,
-		build: func(ctx context.Context) (*MessageHashScopeResponse, error) { <-release; return nil, errors.New("released") }}
+		build: func(ctx context.Context) (*MessageHashScopeResponse, error) {
+			<-release
+			return nil, errors.New("released")
+		}}
 	rec = call(slow)
 	body = MessageHashScopeResponse{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || !body.Building || body.Windows == nil {

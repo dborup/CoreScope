@@ -87,10 +87,13 @@
       return { key: kind.key, label: kind.label, rows: rows };
     });
     var last = windows[windows.length - 1];
+    var channelDays = num(last.channelCoveredDays);
     return {
       state: 'ready',
       columns: columns,
       groups: groups,
+      // Channel messages can be kept longer than the rest (retention.channelDays).
+      channelLonger: channelDays - num(last.coveredDays) >= 0.5 ? formatDays(channelDays) : '',
       directRouted: num(last.directRouted),
       directRoutedWindow: WINDOW_LABELS[last.window] || String(last.window),
       age: formatAge(data.ageSeconds),
@@ -112,7 +115,7 @@
     frag.appendChild(el('p', 'text-muted mhs-intro',
       'Channel and direct messages sent as flood, counted once per transmission. ' +
       'Share is of all counted messages in the window. The marks are the same as on the Channels page: ' +
-      '"Sent with: 1-byte" and "no scope".'));
+      '"Sent with: 1-byte" and "no scope". Channel messages this server cannot read are counted too.'));
     return frag;
   }
 
@@ -165,6 +168,10 @@
     var notes = el('p', 'text-muted mhs-notes');
     var text = 'Direct-routed messages carry no scope by design and are left out';
     text += model.directRouted ? ' (' + model.directRouted.toLocaleString() + ' in ' + model.directRoutedWindow + '). ' : '. ';
+    if (model.channelLonger) {
+      text += 'This server keeps channel messages longer than direct ones: their counts cover up to ' + model.channelLonger +
+        ', also under All messages. ';
+    }
     text += 'Updated ' + model.age + (model.refreshing ? ', refreshing' : '') + '.';
     notes.textContent = text;
     var frag = document.createDocumentFragment();

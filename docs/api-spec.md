@@ -3726,8 +3726,9 @@ What counts:
       "window":       "24h" | "7d" | "30d",
       "days":         number,  // 1, 7 or 30
       "since":        string,  // window start (RFC3339)
-      "coveredDays":  number,  // days of the window the database holds
-      "complete":     boolean, // the database reaches back to since
+      "coveredDays":  number,  // days of the window the database holds of every kind of traffic
+      "complete":     boolean, // coveredDays is the whole window
+      "channelCoveredDays": number, // the same for channel messages alone
       "channel":      Counts,  // GRP_TXT
       "direct":       Counts,  // TXT_MSG
       "all":          Counts,  // both
@@ -3737,6 +3738,11 @@ What counts:
 }
 // Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope" } (numbers)
 ```
+
+`retention.channelDays` can keep channel messages longer than everything else.
+`coveredDays` and `complete` then follow the shorter period, which is the one
+for `direct`; `all` holds the channel messages of the longer one. A pause in
+the reception inside the covered part is not detected.
 
 **Cost and caching:** one read-only query over the `first_seen` index covers
 all three windows. The result is cached 5 minutes; after that the cached

@@ -76,18 +76,21 @@ func (c *MessageHashScopeCounts) add(o MessageHashScopeCounts) {
 }
 
 // MessageHashScopeWindow is one window. CoveredDays is how much of it the
-// database really holds (the oldest kept transmission bounds it); Complete
-// is true only when the database reaches back to Since.
+// database holds of every kind of traffic, direct messages included; Complete
+// is true only when that reaches back to Since. Channel messages can be kept
+// longer (retention.channelDays, #296), so ChannelCoveredDays stands alone.
+// Neither sees a pause in the reception inside the covered part.
 type MessageHashScopeWindow struct {
-	Window       string                 `json:"window"`
-	Days         float64                `json:"days"`
-	Since        string                 `json:"since"`
-	CoveredDays  float64                `json:"coveredDays"`
-	Complete     bool                   `json:"complete"`
-	Channel      MessageHashScopeCounts `json:"channel"`
-	Direct       MessageHashScopeCounts `json:"direct"`
-	All          MessageHashScopeCounts `json:"all"`
-	DirectRouted int                    `json:"directRouted"`
+	Window             string                 `json:"window"`
+	Days               float64                `json:"days"`
+	Since              string                 `json:"since"`
+	CoveredDays        float64                `json:"coveredDays"`
+	Complete           bool                   `json:"complete"`
+	ChannelCoveredDays float64                `json:"channelCoveredDays"`
+	Channel            MessageHashScopeCounts `json:"channel"`
+	Direct             MessageHashScopeCounts `json:"direct"`
+	All                MessageHashScopeCounts `json:"all"`
+	DirectRouted       int                    `json:"directRouted"`
 }
 
 // MessageHashScopeResponse is GET /api/analytics/message-hash-scope.
@@ -184,6 +187,37 @@ func classifyMessageHashScope(routeType sql.NullInt64, head string, n int) (c Me
 	return c, false
 }
 
+// messageHashScopeOldestOtherSQL finds how far back direct messages can go:
+// the oldest kept transmission that is not a channel message. Everything but
+// channel messages is pruned at retention.packetDays, so any other packet
+// marks the same edge. The arg bounds the walk to a day before the widest
+// window: a year of kept channel messages is not read through.
+const messageHashScopeOldestOtherSQL = `
+	SELECT first_seen FROM transmissions
+	WHERE first_seen >= ? AND +payload_type IS NOT 5 -- PayloadGRP_TXT
+	ORDER BY first_seen LIMIT 1`
+
+func parseMessageHashScopeTime(v string) time.Time {
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// messageHashScopeCovered is how many days of the window [now-dur, now] lie
+// after oldest, and whether that is all of it.
+func messageHashScopeCovered(oldest, now time.Time, dur time.Duration) (days float64, complete bool) {
+	switch {
+	case oldest.IsZero() || !oldest.Before(now):
+		return 0, false
+	case !oldest.After(now.Add(-dur)):
+		return dur.Hours() / 24, true
+	}
+	return now.Sub(oldest).Hours() / 24, false
+}
+
 // GetMessageHashScopeStats builds all three windows in one read-only query.
 func (db *DB) GetMessageHashScopeStats(ctx context.Context, now time.Time) (*MessageHashScopeResponse, error) {
 	now = now.UTC()
@@ -193,28 +227,25 @@ func (db *DB) GetMessageHashScopeStats(ctx context.Context, now time.Time) (*Mes
 	if err := db.conn.QueryRowContext(ctx, `SELECT MIN(first_seen) FROM transmissions`).Scan(&oldest); err != nil {
 		return nil, fmt.Errorf("message hash/scope oldest packet: %w", err)
 	}
-	var oldestAt time.Time
-	if oldest.Valid && oldest.String != "" {
-		resp.OldestPacket = oldest.String
-		if t, err := time.Parse(time.RFC3339, oldest.String); err == nil {
-			oldestAt = t
-		} else if t, err := time.Parse("2006-01-02 15:04:05", oldest.String); err == nil {
-			oldestAt = t
-		}
+	resp.OldestPacket = oldest.String
+	oldestAt := parseMessageHashScopeTime(oldest.String)
+	oldestOther := oldestAt // only channel messages kept: nothing else to go by
+	widest := messageHashScopeWindows[len(messageHashScopeWindows)-1].dur
+	var other string
+	switch err := db.conn.QueryRowContext(ctx, messageHashScopeOldestOtherSQL, messageHashScopeSince(now, widest+24*time.Hour)).Scan(&other); err {
+	case nil:
+		oldestOther = parseMessageHashScopeTime(other)
+	case sql.ErrNoRows:
+	default:
+		return nil, fmt.Errorf("message hash/scope oldest other packet: %w", err)
 	}
 
 	resp.Windows = make([]MessageHashScopeWindow, len(messageHashScopeWindows))
 	for i, w := range messageHashScopeWindows {
 		since := now.Add(-w.dur)
 		win := MessageHashScopeWindow{Window: w.name, Days: w.dur.Hours() / 24, Since: since.Format(time.RFC3339)}
-		if !oldestAt.IsZero() {
-			if !oldestAt.After(since) {
-				win.Complete = true
-				win.CoveredDays = win.Days
-			} else if oldestAt.Before(now) {
-				win.CoveredDays = now.Sub(oldestAt).Hours() / 24
-			}
-		}
+		win.CoveredDays, win.Complete = messageHashScopeCovered(oldestOther, now, w.dur)
+		win.ChannelCoveredDays, _ = messageHashScopeCovered(oldestAt, now, w.dur)
 		resp.Windows[i] = win
 	}
 
@@ -284,7 +315,7 @@ func (c *messageHashScopeCache) startLocked() chan struct{} {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), messageHashScopeBuildTimeout)
 		defer cancel()
-		resp, err := c.build(ctx)
+		resp, err := c.buildSafely(ctx)
 		c.mu.Lock()
 		if err != nil {
 			c.lastErr, c.failedAt = err.Error(), time.Now()
@@ -296,6 +327,17 @@ func (c *messageHashScopeCache) startLocked() chan struct{} {
 		close(done)
 	}()
 	return done
+}
+
+// buildSafely turns a panic into a failed build: it runs in its own goroutine,
+// where a panic would stop the server.
+func (c *messageHashScopeCache) buildSafely(ctx context.Context) (resp *MessageHashScopeResponse, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			resp, err = nil, fmt.Errorf("build panicked: %v", p)
+		}
+	}()
+	return c.build(ctx)
 }
 
 func (c *messageHashScopeCache) snapshotLocked() messageHashScopeServe {
@@ -368,15 +410,16 @@ func messageHashScopeSchemas() map[string]*openAPISchema {
 			"unknownScope":    count("Route type not decoded, so the scope is unknown."),
 		}},
 		"MessageHashScopeWindow": {Type: "object", Properties: map[string]*openAPISchema{
-			"window":       {Type: "string", Enum: []string{"24h", "7d", "30d"}},
-			"days":         {Type: "number", Description: "The window's length in days."},
-			"since":        {Type: "string", Description: "Window start (RFC3339)."},
-			"coveredDays":  {Type: "number", Description: "Days of the window the database holds, bounded by the oldest kept transmission."},
-			"complete":     {Type: "boolean", Description: "The database reaches back to since."},
-			"channel":      openAPIRef("MessageHashScopeCounts"),
-			"direct":       openAPIRef("MessageHashScopeCounts"),
-			"all":          openAPIRef("MessageHashScopeCounts"),
-			"directRouted": count("Direct-routed channel and direct messages, left out of every count."),
+			"window":             {Type: "string", Enum: []string{"24h", "7d", "30d"}},
+			"days":               {Type: "number", Description: "The window's length in days."},
+			"since":              {Type: "string", Description: "Window start (RFC3339)."},
+			"coveredDays":        {Type: "number", Description: "Days of the window the database holds of every kind of traffic, direct messages included."},
+			"channelCoveredDays": {Type: "number", Description: "The same for channel messages alone, which the server can keep longer."},
+			"complete":           {Type: "boolean", Description: "coveredDays is the whole window."},
+			"channel":            openAPIRef("MessageHashScopeCounts"),
+			"direct":             openAPIRef("MessageHashScopeCounts"),
+			"all":                openAPIRef("MessageHashScopeCounts"),
+			"directRouted":       count("Direct-routed channel and direct messages, left out of every count."),
 		}},
 		"MessageHashScopeResponse": {Type: "object", Properties: map[string]*openAPISchema{
 			"generatedAt":  {Type: "string", Description: "When this result was built (RFC3339)."},
