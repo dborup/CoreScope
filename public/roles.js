@@ -1098,6 +1098,8 @@
     window.MC_RECOMMENDED_ADVERTS_CFG = (cfg.nodes && cfg.nodes.recommendedAdverts) || null;
     if (typeof window.MC_initTileRegistry === 'function') window.MC_initTileRegistry(true);
     if (cfg.snrThresholds) Object.assign(SNR_THRESHOLDS, cfg.snrThresholds);
+    // #1397: the SF and SNR threshold the packet view's link margin uses.
+    if (window.LinkMargin) window.LinkMargin.configure(cfg.linkMargin);
     if (cfg.distThresholds) Object.assign(DIST_THRESHOLDS, cfg.distThresholds);
     if (cfg.maxHopDist != null) window.MAX_HOP_DIST = cfg.maxHopDist;
     if (cfg.limits) Object.assign(LIMITS, cfg.limits);

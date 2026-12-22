@@ -29,6 +29,7 @@ echo "════════════════════════�
 echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
+run test-link-margin.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js

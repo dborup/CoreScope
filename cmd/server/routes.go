@@ -171,6 +171,9 @@ type Server struct {
 	// to prevent thundering-herd SQL stampedes. Issue #1481 P0-3 +
 	// #1483 follow-up (singleflight + monotonic time).
 	observersCacheV2 observersCacheField
+	// constantScores: observers whose score is a constant (#1397,
+	// observation_score_filter.go).
+	constantScores constantScoreCache
 
 	// Cached default-shape /api/analytics/neighbor-graph response,
 	// recomputed every 5 min in a background goroutine. Issue #1481 P0-1.
@@ -877,6 +880,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
 }
 
@@ -1911,9 +1915,16 @@ func (s *Server) handleBatchObservations(w http.ResponseWriter, r *http.Request)
 
 	results := make(map[string][]ObservationResp, len(body.Hashes))
 	if s.store != nil {
+		// #1397: the filter is read once, and only when there is a score
+		// to filter.
+		var scores observationScoreFilter
+		scoresRead := false
 		for _, hash := range body.Hashes {
 			obs := s.store.GetObservationsForHash(hash)
-			results[hash] = mapSliceToObservations(obs)
+			if len(obs) > 0 && !scoresRead {
+				scores, scoresRead = s.observationScoreFilter(), true
+			}
+			results[hash] = mapSliceToObservations(obs, scores)
 		}
 	}
 	writeJSON(w, map[string]interface{}{"results": results})
@@ -2038,11 +2049,15 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 		pathHops = []interface{}{}
 	}
 
+	var scores observationScoreFilter // #1397: read only when there are observations
+	if len(observations) > 0 {
+		scores = s.observationScoreFilter()
+	}
 	writeJSON(w, PacketDetailResponse{
 		Packet:           packet,
 		Path:             pathHops,
 		ObservationCount: observationCount,
-		Observations:     mapSliceToObservations(observations),
+		Observations:     mapSliceToObservations(observations, scores),
 	})
 }
 
@@ -4938,7 +4953,9 @@ func mapSliceToTransmissions(maps []map[string]interface{}) []TransmissionResp {
 }
 
 // mapSliceToObservations converts []map[string]interface{} to []ObservationResp.
-func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
+// scores decides which observations' scores are served (#1397); the rest
+// get a null score.
+func mapSliceToObservations(maps []map[string]interface{}, scores observationScoreFilter) []ObservationResp {
 	result := make([]ObservationResp, 0, len(maps))
 	for _, m := range maps {
 		obs := ObservationResp{}
@@ -4952,6 +4969,9 @@ func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
 		obs.ObserverIATA = m["observer_iata"]
 		obs.SNR = m["snr"]
 		obs.RSSI = m["rssi"]
+		if v, ok := m["score"].(int); ok && scores.keeps(m["observer_id"]) {
+			obs.Score = &v
+		}
 		obs.PathJSON = m["path_json"]
 		obs.ResolvedPath = m["resolved_path"]
 		obs.Direction = m["direction"]

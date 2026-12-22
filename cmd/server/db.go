@@ -1635,14 +1635,14 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 	var querySQL string
 	if db.isV3() {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.direction, o.snr, o.rssi, o.path_json, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', o.timestamp, 'unixepoch') AS obs_timestamp
+			o.direction, o.snr, o.rssi, o.score, o.path_json, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', o.timestamp, 'unixepoch') AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
 			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
 	} else {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.direction, o.snr, o.rssi, o.path_json, o.timestamp AS obs_timestamp
+			o.direction, o.snr, o.rssi, o.score, o.path_json, o.timestamp AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
@@ -1659,9 +1659,10 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 		var txID, obsID int
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snr, rssi sql.NullFloat64
+		var score sql.NullInt64
 
 		if err := rows.Scan(&txID, &obsID, &observerID, &observerName, &observerIATA, &direction,
-			&snr, &rssi, &pathJSON, &obsTimestamp); err != nil {
+			&snr, &rssi, &score, &pathJSON, &obsTimestamp); err != nil {
 			continue
 		}
 
@@ -1678,6 +1679,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"snr":             nullFloat(snr),
 			"rssi":            nullFloat(rssi),
+			"score":           nullInt(score),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}

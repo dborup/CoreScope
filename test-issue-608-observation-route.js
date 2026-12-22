@@ -85,6 +85,7 @@ function loadInCtx(ctx, file) {
 function loadPacketsSandbox() {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/payload-labels.js');
+  loadInCtx(ctx, 'public/link-margin.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
   loadInCtx(ctx, 'public/packet-helpers.js');

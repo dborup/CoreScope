@@ -2079,7 +2079,18 @@ body.scroll-locked { overflow: hidden; }
 .loc-map-link:hover { text-decoration: underline; }
 .observation-current { background: var(--accent-bg, rgba(0,122,255,0.1)); font-weight: 600; }
 .detail-obs-row:hover { background: var(--hover-bg, rgba(255,255,255,0.05)); }
+/* Cell padding lives here, not inline, so the narrow-phone rule below can
+ * tighten it. */
+.detail-obs-table th, .detail-obs-table td { padding: 4px 6px; text-align: left; }
 .detail-obs-table th { font-size: 0.8em; text-transform: uppercase; color: var(--text-muted); }
+/* #1397: an observer name such as DK_7000_OZ3Z_Observer has no break point, so
+ * it would push the seven columns past a phone's detail sheet. */
+.detail-obs-table td:first-child { overflow-wrap: anywhere; }
+/* #1397: with Score and Margin the table's seven columns are 3 px too wide for
+ * the 336 px a 360 px phone leaves inside the detail sheet. */
+@media (max-width: 379px) {
+  .detail-obs-table th, .detail-obs-table td { padding: 4px 3px; }
+}
 
 /* === Hex Dump === */
 .hex-dump {
