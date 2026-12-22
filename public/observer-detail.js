@@ -47,6 +47,7 @@ window.ObserverDetailNaiveBanner = {
   let charts = [];
   let currentDays = 7;
   let currentId = null;
+  let hintObserver = null; // #1282: the displayed observer, for local threshold edits
   let detailGeneration = 0; // bumped per load and on leave; a response applies only if it still matches
   let titleVisit = -1; // PageTitle token of the current visit (#563)
   // #1397 M2: the visit's one GET /api/observers/{id}/daily, kept across the
@@ -127,6 +128,7 @@ window.ObserverDetailNaiveBanner = {
     // populates options excluding the current observer, enables the
     // Compare button only when a target is selected.
     populateCompareWithPicker(currentId);
+    if (window.ExitNodeHint && window.addEventListener) window.addEventListener('exit-hint-changed', refreshExitHint);
     var picker = document.getElementById('obsCompareWithPicker');
     var goBtn = document.querySelector('[data-action="compare-with-go"]');
     if (picker && goBtn) {
@@ -146,6 +148,8 @@ window.ObserverDetailNaiveBanner = {
   }
 
   function destroy() {
+    if (window.removeEventListener) window.removeEventListener('exit-hint-changed', refreshExitHint);
+    hintObserver = null;
     detailGeneration++;
     if (deepLinkScroll) deepLinkScroll.reset();
     destroyCharts();
@@ -179,6 +183,7 @@ window.ObserverDetailNaiveBanner = {
       if (generation !== detailGeneration) return;
       // The page does not wait for the slow bulk summary (#497): the TX/RX
       // cards start as dashes and are filled in below.
+      hintObserver = null;
       renderDetail(obs, window.ObserverAirtime.lookup());
       // #1329 F2: the hint section evaluates against the operator's
       // thresholds, so it waits for /api/config/client.
@@ -751,12 +756,15 @@ window.ObserverDetailNaiveBanner = {
   // /api/config/client, so the section is built once that has settled: a
   // cold load that beat the config must not show the built-in thresholds'
   // verdict next to the server's. The wait is bounded like the Observers
-  // list (meshConfigReadyWithin, #1243 N2); past it the section shows the
-  // built-ins and is rebuilt once the config lands. Resolves when the
+  // list (meshConfigReadyWithin, #1243 N2). After that, show only the
+  // server verdict until the limits arrive. Resolves when the
   // section (or nothing) is on the page, for ?section=exit-hint.
   function fillExitHintSection(obs, generation) {
     if (!window.ExitNodeHint) return Promise.resolve();
-    return afterClientConfig(generation, function () { placeExitHintSection(obs); });
+    return afterClientConfig(generation, function () {
+      hintObserver = obs;
+      placeExitHintSection(obs);
+    });
   }
 
   // place() once /api/config/client has settled, bounded like the Observers
@@ -851,6 +859,10 @@ window.ObserverDetailNaiveBanner = {
       region.appendChild(det);
       if (hadFocus) summary.focus();
     } catch (e) { console.warn('[observer-detail] Score data section skipped:', e); }
+  }
+
+  function refreshExitHint() {
+    if (hintObserver) placeExitHintSection(hintObserver);
   }
 
   // Builds the section with the current config and puts it before the
