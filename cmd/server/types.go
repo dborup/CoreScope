@@ -1345,9 +1345,11 @@ type TopSender struct {
 }
 
 type ChannelTimelineEntry struct {
-	Hour    string `json:"hour"`
-	Channel string `json:"channel"`
-	Count   int    `json:"count"`
+	Hour      string `json:"hour"`
+	Channel   string `json:"channel"`
+	Count     int    `json:"count"`
+	Hash      string `json:"hash"`
+	Encrypted bool   `json:"encrypted"`
 }
 
 type ChannelAnalyticsResponse struct {
