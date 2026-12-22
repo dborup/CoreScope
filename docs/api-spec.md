@@ -843,17 +843,20 @@ The node page shows it as "8600 Silkeborg · Silkeborg Kommune".
   its group (1050 København K, 1550 København V, 1800 Frederiksberg C).
   `postnummer` is absent for a position in a kommune but in no postnummer.
 - It is read from the per-node DAGI membership cache, which is refreshed
-  when the node list is (30 s). No polygon test runs on the request, except
-  for a node just off the coast (below). The node list
-  (`GET /api/nodes`) does not carry it.
-- A position in no kommune but within 0.5 km of one (a pier, a harbour; the
-  same coast tolerance as `foreign_source: "dagi"`) gets the nearest
-  kommune and the nearest postnummer within 0.5 km.
+  when the node list is (30 s). No polygon test runs on the request. The
+  node list (`GET /api/nodes`) does not carry it.
+- It follows the filter's membership: a node with a place is listed by
+  `?kommune=<kommune.code>` and, when `postnummer` is given, by
+  `?postnr=<postnummer.code>`, and is counted in those areas on the Areas
+  tab.
 
 `place` is absent when:
 
 - the node has no position, or 0/0, or an invalid one;
-- the position is abroad or at sea: more than 0.5 km outside every kommune;
+- the position is in no kommune polygon: abroad, at sea, and also just off
+  the coast (a harbour or pier within 0.5 km of a kommune, which
+  `foreign_source: "dagi"` does not call foreign), because the filters do
+  not list such a node in any kommune;
 - both `lat` and `lon` have at most one decimal (about ±5 km), so a
   postnummer would claim more than the position holds;
 - the node has only a position estimated from its neighbours

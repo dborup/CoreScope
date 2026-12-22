@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,12 @@ func BenchmarkHandleNodeDetail(b *testing.B) {
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 	path := "/api/nodes/" + pkDagi("d")
+	// Precondition: the measured answer carries the place.
+	pre := httptest.NewRecorder()
+	router.ServeHTTP(pre, httptest.NewRequest("GET", path, nil))
+	if !strings.Contains(pre.Body.String(), `"place":{"postnummer":{"code":"8600"`) {
+		b.Fatalf("no place in the measured answer: %s", pre.Body.String())
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

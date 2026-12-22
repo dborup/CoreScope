@@ -16,7 +16,9 @@
  *   3. both sizes: with the longest real names (2665 Vallensbæk Strand,
  *      Ringkøbing-Skjern Kommune) the row wraps inside the page: no
  *      sideways scroll, the value inside the viewport;
- *   4. the theme is the one asked for, and the link is visible on it.
+ *   4. the theme is the one asked for, and the link is visible on it and
+ *      has the theme's link colour (--link-color, so the customizer
+ *      reaches it), on the pane and the page.
  * Screenshots go to $E2E_SHOTS when set. Nothing is written to the server.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-740-node-place-e2e.js
@@ -28,6 +30,21 @@ const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
+
+// The link's colour and --link-color as the browser resolves them, through
+// a probe element under the link's own parent (so a scoped override would
+// count as well).
+async function linkColours(page, sel) {
+  return page.evaluate((s) => {
+    const a = document.querySelector(s);
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--link-color)';
+    a.parentElement.appendChild(probe);
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return { got: getComputedStyle(a).color, want };
+  }, sel);
+}
 const SHOTS = process.env.E2E_SHOTS || '';
 const SILKEBORG = { postnummer: { code: '8600', name: 'Silkeborg' }, kommune: { code: '0740', name: 'Silkeborg' } };
 const LONGEST = { postnummer: { code: '2665', name: 'Vallensbæk Strand' }, kommune: { code: '0760', name: 'Ringkøbing-Skjern' } };
@@ -153,6 +170,8 @@ async function noSideways(page, sel) {
           await page.waitForSelector('#pane-node-place a.node-place-postnr');
           const text = (await page.locator('#pane-node-place').innerText()).trim();
           assert(text === '8600 Silkeborg · Silkeborg Kommune', 'pane text ' + JSON.stringify(text));
+          const lc = await linkColours(page, '#pane-node-place a.node-place-postnr');
+          assert(lc.got === lc.want, 'pane link colour ' + lc.got + ', want --link-color ' + lc.want);
           await settled(page, '#pane-node-place');
           await page.evaluate(() => document.querySelector('#pane-node-place').scrollIntoView({ block: 'center' }));
           await shot(page, '740-pane-' + vp.name.replace(/ .*/, '') + '-' + theme);
@@ -174,6 +193,8 @@ async function noSideways(page, sel) {
           return { fg: getComputedStyle(a).color, bg };
         });
         assert(c.fg !== c.bg, 'link colour ' + c.fg + ' on background ' + c.bg);
+        const lc = await linkColours(page, '#row-node-place a.node-place-postnr');
+        assert(lc.got === lc.want, 'page link colour ' + lc.got + ', want --link-color ' + lc.want);
         await settled(page, '#row-node-place');
         await page.evaluate(() => document.querySelector('#row-node-place').scrollIntoView({ block: 'center' }));
         await shot(page, '740-page-' + vp.name.replace(/ .*/, '') + '-' + theme);

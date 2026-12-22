@@ -6,14 +6,20 @@ package main
 // built (dagi_membership.go). There is no new data and no lookup on the
 // request; no list endpoint gets the field.
 //
-// No place for: no position, 0/0, NaN, abroad or at sea (outside every
-// kommune, which with the asset clipped to land is the dagi.IsForeign
-// side), dagi.enabled false, a coarse position (at most one decimal in
-// both lat and lon), a position only estimated from neighbours, and a
-// cache that is not built yet (the answer neither waits nor fails).
+// No place for: no position, 0/0, NaN, a position in no kommune polygon
+// (abroad, at sea, or just off the coast; see below), dagi.enabled false,
+// a coarse position (at most one decimal in both lat and lon), a position
+// only estimated from neighbours, and a cache that is not built yet (the
+// answer neither waits nor fails).
 //
-// These tests read the wire JSON, so they compile, and fail, on a tree
-// without the field.
+// A position in no kommune polygon has no place, also one within 0.5 km
+// of a kommune (a harbour, a pier) that dagi.IsForeign does not call
+// foreign: the place only names areas whose ?postnr=/?kommune= filter
+// lists the node (the membership sets need a kommune, memberKey).
+//
+// The endpoint tests read the wire JSON; TestNodePlace740SnapshotRule and
+// the benchmarks call NodePlace and coarsePosition, so on a tree without
+// the field this file does not compile (red either way).
 
 import (
 	"encoding/json"
@@ -42,7 +48,8 @@ var np740Nodes = []struct {
 }
 
 // np740Coast lies off the simplified coast at Skagen: in no kommune
-// polygon, yet within dagi.DanishCoastKm of one, so not foreign.
+// polygon, yet within dagi.DanishCoastKm of one, so not foreign. It is in
+// no filter's members, so it has no place either.
 const np740Coast = "3333333333333333333333333333333333333333333333333333333333333334"
 
 // np740HalfCoarse has one decimal in lat only: a normal label.
@@ -155,7 +162,7 @@ func TestNodePlace740Seed(t *testing.T) {
 
 func TestNodePlace740Detail(t *testing.T) {
 	now := time.Now().UTC()
-	_, router := np740Server(t, dagiSeedConfig(), now, false)
+	srv, router := np740Server(t, dagiSeedConfig(), now, false)
 
 	want := map[string]*np740Place{
 		pkDagi("1"): {&DagiArea{"8000", "Aarhus C"}, &DagiArea{"0751", "Aarhus"}},
@@ -163,8 +170,9 @@ func TestNodePlace740Detail(t *testing.T) {
 		// A street postcode's group: the filter key and the group's name.
 		pkDagi("3"): {&DagiArea{"1050", "København K"}, &DagiArea{"0101", "København"}},
 		pkDagi("4"): {&DagiArea{"1800", "Frederiksberg C"}, &DagiArea{"0147", "Frederiksberg"}},
-		// Off the simplified coast but within 0.5 km: the nearest.
-		np740Coast:  {&DagiArea{"9990", "Skagen"}, &DagiArea{"0813", "Frederikshavn"}},
+		// Off the simplified coast but within 0.5 km: not foreign, but in
+		// no kommune polygon, so in no filter's members, and no place.
+		np740Coast:  nil,
 		pkDagi("e"): nil, // Malmö
 		pkDagi("f"): nil, // 5 km at sea
 		pkDagi("6"): nil, // far at sea
@@ -193,6 +201,28 @@ func TestNodePlace740Detail(t *testing.T) {
 	// The ghost really has an estimate: the place ignores it.
 	if _, ok := np740Detail(t, router, np740Ghost)["estimated_lat"]; !ok {
 		t.Error("precondition: the estimated-only node has no estimate")
+	}
+
+	// Every place names areas whose filter lists the node: the postnummer
+	// link opens a list with the node in it, and ?kommune= and the area
+	// counts agree with the page.
+	snap := srv.store.dagiPtr.Load().Snapshot()
+	placed := 0
+	for pk := range snap.nodes {
+		got := np740PlaceOf(t, np740Detail(t, router, pk))
+		if got == nil {
+			continue
+		}
+		placed++
+		if got.Kommune == nil || !snap.Contains(DagiKommune, got.Kommune.Code, pk) {
+			t.Errorf("%s: kommune %+v does not list the node", pk[:2], got.Kommune)
+		}
+		if got.Postnummer != nil && !snap.Contains(DagiPostnummer, got.Postnummer.Code, pk) {
+			t.Errorf("%s: postnummer %+v does not list the node", pk[:2], got.Postnummer)
+		}
+	}
+	if placed < 5 {
+		t.Errorf("only %d placed nodes checked against the filter", placed)
 	}
 }
 
@@ -360,20 +390,6 @@ func BenchmarkNodePlace(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		if snap.NodePlace("aar", 56.1567, 10.2108) == nil {
-			b.Fatal("no place")
-		}
-	}
-}
-
-// BenchmarkNodePlaceCoast is the lookup for a node just off the coast
-// (the nearest kommune and postnummer within 0.5 km).
-func BenchmarkNodePlaceCoast(b *testing.B) {
-	m := newDagiMembership(dagiTestIndex(b))
-	m.Refresh([]nodeInfo{dagiTestNode("coast", 57.7118, 10.58)})
-	snap := m.Snapshot()
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		if snap.NodePlace("coast", 57.7118, 10.58) == nil {
 			b.Fatal("no place")
 		}
 	}
