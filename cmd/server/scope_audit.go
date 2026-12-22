@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -38,6 +39,10 @@ const scopeAuditTTL = 30 * time.Second
 // reports insufficient evidence, never a finding. A customizer candidate
 // (AGENTS.md rule 8); the client reads it from minEvidenceTransmissions.
 const scopeAuditMinTransmissions = 2
+
+// scopeAuditQueryTimeout bounds the synchronous builds (buildScopeAudit and
+// the transport view). The declarations endpoint builds in the background
+// with scopeAuditBuildTimeout instead (#1455).
 const scopeAuditQueryTimeout = 20 * time.Second
 
 type ScopeAuditCount struct {
@@ -92,6 +97,24 @@ type ScopeAuditResponse struct {
 	// MinEvidenceTransmissions is scopeAuditMinTransmissions.
 	MinEvidenceTransmissions int             `json:"minEvidenceTransmissions"`
 	Rows                     []ScopeAuditRow `json:"rows"`
+	// #1455, set per request on the served copy: the report's age in
+	// seconds since generatedAt (its window end), whether a newer report is
+	// being built, and why the last refresh after this report failed.
+	AgeSeconds   int64  `json:"ageSeconds"`
+	Refreshing   bool   `json:"refreshing"`
+	RefreshError string `json:"refreshError,omitempty"`
+}
+
+// ScopeAuditPending is the 202 answer while the window's first report is
+// built in the background (#1455). It has no rows, so it can never be
+// mistaken for an empty report.
+type ScopeAuditPending struct {
+	Window         string `json:"window"`
+	Status         string `json:"status"` // "building"
+	StartedAt      string `json:"startedAt"`
+	ElapsedSeconds int64  `json:"elapsedSeconds"`
+	// RetryAfterSeconds is when asking again is useful (also the Retry-After header).
+	RetryAfterSeconds int `json:"retryAfterSeconds"`
 }
 
 // scopeAuditCacheDefaultMax bounds a cache whose max is unset: the declared
@@ -606,18 +629,23 @@ func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "window must be 1h, 24h, or 7d")
 		return
 	}
-	response, err := s.scopeAudit.load(window, func() (*ScopeAuditResponse, error) {
-		// The build is shared across every coalesced singleflight waiter, so it
-		// must not die with the first caller's connection: detach from its
-		// cancellation and keep only the absolute deadline.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), scopeAuditQueryTimeout)
-		defer cancel()
-		return s.buildScopeAuditContext(ctx, window, time.Now())
+	view := s.scopeAudit.serve(r.Context(), window, func(ctx context.Context, now time.Time) (*ScopeAuditResponse, error) {
+		return s.buildScopeAuditContext(ctx, window, now)
 	})
-	if err != nil {
-		writeError(w, 500, err.Error())
+	if view.report == nil {
+		if !view.building {
+			writeError(w, 500, "building the "+window+" scope audit failed: "+view.lastErr)
+			return
+		}
+		retry := int(scopeAuditRetryPoll / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(ScopeAuditPending{Window: window, Status: "building", StartedAt: view.startedAt.UTC().Format(time.RFC3339),
+			ElapsedSeconds: int64(time.Since(view.startedAt).Seconds()), RetryAfterSeconds: retry})
 		return
 	}
+	response := view.report
 	keys := make([]string, len(response.Rows))
 	for i, row := range response.Rows {
 		keys[i] = row.PublicKey
@@ -636,5 +664,8 @@ func (s *Server) handleScopeAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filtered.Summary = summarizeScopeAudit(filtered.Rows)
+	filtered.AgeSeconds = int64(time.Since(view.at).Seconds())
+	filtered.Refreshing = view.building
+	filtered.RefreshError = view.lastErr
 	writeJSON(w, &filtered)
 }
