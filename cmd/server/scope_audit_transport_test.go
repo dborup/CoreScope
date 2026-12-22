@@ -628,3 +628,69 @@ func TestScopeTransportLegacyObservationsCountedOncePerTransmission(t *testing.T
 		t.Fatalf("row=%+v", a)
 	}
 }
+
+func TestScopeAuditExplicitTXDoesNotSupplyForwardingEvidence(t *testing.T) {
+	f := transportFixture(t)
+	f.node(transportPKA, "heard relay", strp("dk"))
+	f.node(transportPKB, "TX path only", strp("dk"))
+	f.node(transportPKC, "ambiguous prefix", nil)
+	f.node("c3ffff0000000000000000000000000000000000000000000000000000000000", "other candidate", nil)
+
+	// The second packet has a TX report in CPH and two RX reports in ARN.
+	// Older observers also reported NULL, empty and unrecognized directions.
+	for _, q := range []string{
+		`INSERT INTO transmissions(id,hash,raw_hex,route_type,scope_name,first_seen) VALUES
+			(1,'tx-only','0001020304',0,'tx-only',?),
+			(2,'mixed','0001020304',0,'dk',?1),
+			(3,'legacy-null','0001020304',0,'dk',?1),
+			(4,'legacy-empty','0001020304',0,'dk',?1),
+			(5,'legacy-unknown','0001020304',0,'dk',?1)`,
+		`INSERT INTO observations(transmission_id,direction,observer_idx,path_json,raw_hex,timestamp) VALUES
+			(1,'tx',1,'["b2","c3"]',NULL,?),
+			(2,'TX',1,'["b2"]','01',?1),
+			(2,'RX',2,'["a1"]','0001020304',?1),
+			(2,'rx',2,'["a1","a1"]','0001020304',?1),
+			(3,NULL,2,'["a1"]','0001020304',?1),
+			(4,'',2,'["a1"]','0001020304',?1),
+			(5,'unknown',2,'["a1"]','0001020304',?1)`,
+	} {
+		if _, err := f.s.db.conn.Exec(q, f.now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, region := range []string{"All", "ARN"} {
+		r := f.mustGet("window=24h&scope=dk&region=" + region)
+		p := r.Population
+		if p.Transmissions != 4 || p.Observations != 5 || p.LegacyObservations != 0 || p.AmbiguousHops != 0 || p.ScopeTransmissions == nil || *p.ScopeTransmissions != 4 {
+			t.Errorf("%s population = %+v", region, p)
+		}
+		if len(r.Rows) != 1 || r.Rows[0].PublicKey != transportPKA || r.Rows[0].Forwarded != 4 || r.Rows[0].Evidence != "carrier" || len(r.Scopes) != 1 || r.Scopes[0].Name != "dk" || r.Scopes[0].Count != 4 {
+			t.Errorf("%s rows = %+v, scopes = %+v", region, r.Rows, r.Scopes)
+		}
+	}
+	cph := f.mustGet("window=24h&scope=dk&region=CPH")
+	if cph.Population.Transmissions != 0 || cph.Population.Observations != 0 || len(cph.Rows) != 0 || len(cph.Scopes) != 0 {
+		t.Errorf("TX-only region = %+v", cph)
+	}
+
+	audit, err := f.s.buildScopeAudit("24h", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.Rows) != 2 || audit.AmbiguousHops != 0 {
+		t.Errorf("declaration audit = %+v", audit)
+	}
+	for _, row := range audit.Rows {
+		switch row.PublicKey {
+		case transportPKA:
+			if row.Forwarded != 4 || row.Status != "consistent" {
+				t.Errorf("RX and legacy declaration = %+v", row)
+			}
+		case transportPKB:
+			if row.Forwarded != 0 || row.Status != "no-evidence" {
+				t.Errorf("TX-only declaration = %+v", row)
+			}
+		}
+	}
+}
