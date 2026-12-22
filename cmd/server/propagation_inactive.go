@@ -64,6 +64,10 @@ func (s *PacketStore) refreshPropInactive() {
 	// Never renew readAt on failure. Keys active in the last complete
 	// read still veto collisions after moving to the archive. A new key
 	// cannot normally be archived until nodeDays have elapsed.
+	// This age bound assumes the server and ingestor share retention.nodeDays
+	// (the usual shared config). The active-key veto scan also remembers keys
+	// seen during failed retries, but a shorter ingestor retention could move
+	// an unseen key straight into the archive between retries.
 	if s.propInactiveUsable(prev) && ix.inactiveTableSeen {
 		ix.inactive.Store(s.propVetoReactivated(prev))
 	} else {

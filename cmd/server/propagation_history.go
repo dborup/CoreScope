@@ -195,10 +195,7 @@ func (s *PacketStore) StartPropagationHistory() (stop func()) {
 		t0 := time.Now()
 		fromUnix := (s.propNow().Unix()/3600 - int64(days)*24 + 1) * 3600
 		txs, obs, below, err := s.propWalkHistory(ctx, fromUnix, obsMax, txMax, days)
-		if errors.Is(err, errPropNoSnapshot) {
-			// The memory fallback needs the same missing resolver.
-			log.Printf("[propagation] history: stopped before transmission %d: %v", below-1, err)
-		} else if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil {
 			// What was walked stays. The rest of the window is classified
 			// from the store's memory: its retentionHours, what a start
 			// without the walk had. Older days are missing until they age
@@ -358,7 +355,8 @@ var propHistHasSNR float64
 // newest first (see the top of the file), and returns the transmissions and
 // observations it classified, and below: every transmission of the window
 // with an id from below on has been walked. It ends early with ctx's
-// error, or with a read error.
+// error, or with a read error. A missing resolver pauses the walk before
+// advancing the cursor and retries the same already-read chunk.
 func (s *PacketStore) propWalkHistory(ctx context.Context, fromUnix, obsMax, txMax int64, days int) (nTx, nObs int, below int64, err error) {
 	ix := s.prop
 	chunk := ix.hist.chunk
@@ -406,7 +404,7 @@ func (s *PacketStore) propWalkHistory(ctx context.Context, fromUnix, obsMax, txM
 		if err := ctx.Err(); err != nil {
 			return nTx, nObs, below, err
 		}
-		classified, _, err := s.propApplyHistory(b)
+		classified, _, err := s.propApplyHistoryRetry(ctx, b)
 		if err != nil {
 			return nTx, nObs, below, err
 		}
@@ -473,7 +471,7 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 		}
 		s.mu.RUnlock()
 		b.link()
-		n, _, err := s.propApplyHistory(b)
+		n, _, err := s.propApplyHistoryRetry(ctx, b)
 		if err != nil {
 			break
 		}
@@ -481,6 +479,61 @@ func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, be
 		nObs += n
 	}
 	return nTx, nObs
+}
+
+// A missing resolver is transient. Do not retain a database cursor or
+// hold either lock during the backoff. The current bounded batch remains
+// the walk's responsibility until it is classified or the context ends.
+func (s *PacketStore) propApplyHistoryRetry(ctx context.Context, b *propHistBatch) (nObs, slices int, err error) {
+	waiting := false
+	defer func() {
+		if waiting {
+			if err != nil {
+				log.Printf("[propagation] history: deferred chunk cancelled: %v", err)
+			} else {
+				log.Printf("[propagation] history: recovered and classified deferred chunk")
+			}
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
+		nObs, slices, err = s.propApplyHistory(b)
+		if !errors.Is(err, errPropNoSnapshot) {
+			return nObs, slices, err
+		}
+		if !waiting {
+			log.Printf("[propagation] history: waiting for a complete node snapshot (%d observations deferred)", len(b.obs))
+			waiting = true
+		}
+		if err := s.prop.waitHistoryRetry(ctx); err != nil {
+			return 0, 0, err
+		}
+	}
+}
+
+func (ix *propagationIndex) historyRetryDelay(clock func() time.Time) time.Duration {
+	ix.inactiveMu.Lock()
+	retryAt := ix.inactiveRetryAt
+	ix.inactiveMu.Unlock()
+	if delay := retryAt.Sub(clock()); delay > 0 {
+		return delay
+	}
+	// The active roster may still be missing even after a successful
+	// archive refresh, or another path may have cleared the deadline.
+	return time.Second
+}
+
+func (ix *propagationIndex) waitHistoryRetry(ctx context.Context) error {
+	timer := time.NewTimer(ix.historyRetryDelay(time.Now))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
 }
 
 // propApplyHistory classifies one chunk through addTx, under prop.mu in
@@ -503,11 +556,6 @@ func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int, err 
 			r = s.propResolverFor(pm.propNodes(nodes))
 			if r == nil {
 				ix.mu.Unlock()
-				var skipped int
-				for i := range b.txs {
-					skipped += len(b.txs[i].Observations)
-				}
-				propLogSkipped("history", skipped)
 				return 0, 0, errPropNoSnapshot
 			}
 		}

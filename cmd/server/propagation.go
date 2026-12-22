@@ -264,6 +264,7 @@ type propagationIndex struct {
 	inactiveTableSeen bool // under inactiveMu
 
 	mu      sync.RWMutex
+	gap     propObservationGap // permanently skipped live/load observations; under mu
 	r       *propResolver
 	edges   map[propEdgeKey]*propEdge
 	ring    [propRingHours]propBucket
@@ -517,6 +518,9 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	// either roster cannot prove prefix uniqueness.
 	if s.db != nil && s.db.conn != nil && (nodes == nil || !s.propInactiveUsable(inactive)) {
 		return nil
+	}
+	if ix.gap.skipped != 0 {
+		ix.gap.recover(time.Now())
 	}
 	now := s.propNow()
 	// A complete, empty roster produces an empty resolver. Only failures return nil.
@@ -1206,7 +1210,7 @@ func (s *PacketStore) propIngestTxsLocked(nodes []nodeInfo, txs []*StoreTx) {
 				}
 			}
 		}
-		propLogSkipped("load", skipped)
+		s.prop.gap.skip("load", skipped, time.Now())
 		return
 	}
 	for _, tx := range txs {
@@ -1237,7 +1241,7 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	}
 	r := s.propResolverLocked(nodes)
 	if r == nil {
-		propLogSkipped("live", len(added))
+		s.prop.gap.skip("live", len(added), time.Now())
 		return
 	}
 	if after > 0 {
@@ -1246,13 +1250,40 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	s.prop.addObsBatch(r, added)
 }
 
-func propLogSkipped(source string, n int) {
-	if n > 0 {
-		noun := "observations"
-		if n == 1 {
-			noun = "observation"
-		}
-		log.Printf("[propagation] %s: skipped %d %s without a complete node snapshot", source, n, noun)
+// Count permanent losses only, not the history walk's deferred batches.
+// The first skipped batch, at most one ongoing summary per minute, and
+// the first usable resolver after the gap log cumulative evidence loss.
+// Callers hold prop.mu, so the state adds no lock or DB work to ingestion.
+type propObservationGap struct {
+	started, lastLog time.Time
+	skipped          uint64
+}
+
+func propObservationNoun(n uint64) string {
+	if n == 1 {
+		return "observation"
+	}
+	return "observations"
+}
+
+func (g *propObservationGap) skip(source string, n int, now time.Time) {
+	if n <= 0 {
+		return
+	}
+	g.skipped += uint64(n)
+	if g.started.IsZero() {
+		g.started, g.lastLog = now, now
+		log.Printf("[propagation] %s: skipped %d %s without a complete node snapshot", source, n, propObservationNoun(uint64(n)))
+	} else if now.Sub(g.lastLog) >= time.Minute {
+		g.lastLog = now
+		log.Printf("[propagation] gap ongoing: skipped %d %s over %v without a complete node snapshot", g.skipped, propObservationNoun(g.skipped), now.Sub(g.started).Round(time.Second))
+	}
+}
+
+func (g *propObservationGap) recover(now time.Time) {
+	if g.skipped != 0 {
+		log.Printf("[propagation] gap recovered: skipped %d %s over %v; missing evidence needs a restart", g.skipped, propObservationNoun(g.skipped), now.Sub(g.started).Round(time.Second))
+		*g = propObservationGap{}
 	}
 }
 
