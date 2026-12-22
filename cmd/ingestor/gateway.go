@@ -1,0 +1,841 @@
+package main
+
+// Gateway downlink, ingestor side (docs/specs/gateway-downlink.md).
+//
+// The read-only server checks a signed-in account's request and drops a
+// queue file; this process is the only writer and the only MQTT client, so
+// it re-checks the request, writes the audit log, enforces the durable
+// limits and publishes the command over a connection of its own (the broker
+// closes a connection whose publish it refuses, and that must never take
+// ingest with it). Results come back on .../txresult and update the log;
+// the server streams them to browsers by polling gateway_log.seq.
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
+	"github.com/meshcore-analyzer/channelregistry"
+	"github.com/meshcore-analyzer/gateway"
+)
+
+// GatewayEnabled reports whether the gateway runs: gateway.enabled and
+// accounts.enabled, both off by default.
+func (c *Config) GatewayEnabled() bool {
+	return c != nil && c.Accounts.Requested() && c.Gateway.Requested()
+}
+
+// Reasons the ingestor refuses a request with. Packet-rule reasons come
+// from gateway.Reason.
+const (
+	reasonBadRequest   = "bad_request"
+	reasonExpired      = "expired"
+	reasonCliDisabled  = "cli_disabled"
+	reasonNoSource     = "no_source"
+	reasonObserver     = "observer_unavailable"
+	reasonObserverBusy = "observer_busy"
+	// reasonSourceDown: the source's publisher has no open connection (at
+	// start it connects in the background). Like reasonObserverBusy, only
+	// the telemetry runner returns it, and nothing goes out or is logged.
+	reasonSourceDown   = "source_not_connected"
+	reasonNotOwner     = "not_verified_owner"
+	reasonSeen         = "seen_before"
+	reasonAccountLimit = "account_limit"
+	reasonFloodLimit   = "flood_limit"
+	reasonInstanceCap  = "instance_limit"
+	reasonCliLimit     = "cli_limit" // the account's gateway.cliPerHour, counted from the log
+	reasonPublish      = "publish_failed"
+	// reasonPublishTimeout: no PUBACK came within the publisher's timeout.
+	// The broker may have the command and the observer may send it, so the
+	// delivery is unknown, not failed (status publish_failed with this
+	// reason; contract §9).
+	reasonPublishTimeout = "publish_timeout"
+	// reasonTelemetryLimit: background telemetry's own budget is used up
+	// (gateway.telemetry.instancePerHour / observerPerHour). The telemetry
+	// runner waits before it gets here; this is the durable check behind it.
+	reasonTelemetryLimit = "telemetry_limit"
+	// reasonGatewayClosed: gateway.allowCompanions no longer allows the
+	// account, or that cannot be read. The server checked it when it took
+	// the request; the account may have lost access since.
+	reasonGatewayClosed = "gateway_closed"
+)
+
+// logKindTelemetry marks gateway_log rows of MeshView's background telemetry.
+// Only this process sets it, in-process (handleAs): a queue file
+// has no field for it, so a browser command is never counted as telemetry.
+// Browser commands are kind NULL.
+const logKindTelemetry = "telemetry"
+
+// gatewayPublisher sends one command. Publish returns once the broker
+// acknowledged it (QoS 1) or failed. Connected reports an open connection:
+// a Publish without one fails before anything goes out.
+type gatewayPublisher interface {
+	Publish(topic string, payload []byte) error
+	Connected() bool
+}
+
+type gatewayRunner struct {
+	store      *Store
+	queue      *channelregistry.Queue
+	cfg        *gateway.Config
+	limits     gateway.Limits
+	publishers map[string]gatewayPublisher // by mqttSources name
+	now        func() time.Time
+	// blacklisted reports an observer in observerBlacklist (nil: none). Its
+	// messages are dropped, but its last downlink state stays in the table.
+	blacklisted func(string) bool
+	// hidden is the identity rule (nodeBlacklist, observerBlacklist and
+	// hiddenNamePrefixes, as ownertrend.Visibility reads them the server's
+	// way): a repeater in between it hides is refused as an unknown one is.
+	// nil: none hidden.
+	hidden func(pubkey string, names ...string) bool
+	// handleMu serializes handle: background telemetry calls it from its own
+	// goroutine, and the spacing and limit checks read the log before the
+	// insert that would change them.
+	handleMu sync.Mutex
+}
+
+func newGatewayRunner(store *Store, cfg *gateway.Config, publishers map[string]gatewayPublisher) *gatewayRunner {
+	return &gatewayRunner{
+		store:      store,
+		queue:      channelregistry.NewQueue(gateway.QueueDir(store.path)),
+		cfg:        cfg,
+		limits:     cfg.Limits(),
+		publishers: publishers,
+		now:        time.Now,
+	}
+}
+
+// RunOnce handles every waiting request in submission order.
+func (g *gatewayRunner) RunOnce(ctx context.Context) {
+	pending, err := g.queue.PendingValues()
+	if err != nil {
+		log.Printf("[gateway] reading the queue failed: %v", err)
+		return
+	}
+	for _, rc := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		if rc.Err != nil {
+			log.Printf("[gateway] discarding an unreadable request: %v", rc.Err)
+			_ = g.queue.Discard(rc.Path)
+			continue
+		}
+		res := g.handle(ctx, rc.Data)
+		res.RequestID = rc.RequestID
+		if err := g.queue.CompleteValue(rc.RequestID, res); err != nil {
+			log.Printf("[gateway] completing request %s failed: %v", rc.RequestID, err)
+		}
+	}
+}
+
+// handle checks one request, logs it and publishes it. It never trusts the
+// queue file: every rule the server applied that matters for safety is
+// applied again, and the limits are counted from the durable log.
+func (g *gatewayRunner) handle(ctx context.Context, data []byte) gateway.QueueResult {
+	return g.handleAs(ctx, data, "")
+}
+
+// handleAs is handle for a kind of command: "" for a browser's (the queue),
+// logKindTelemetry for the telemetry runner's, which counts against
+// telemetry's own budget instead of the account's and the instance's.
+func (g *gatewayRunner) handleAs(ctx context.Context, data []byte, kind string) gateway.QueueResult {
+	g.handleMu.Lock()
+	defer g.handleMu.Unlock()
+	var req gateway.Request
+	if err := json.Unmarshal(data, &req); err != nil || req.Validate() != nil {
+		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reasonBadRequest}
+	}
+	now := g.now()
+	tx, info, rule := gateway.CheckHex(req.TX)
+	entry := gatewayLogEntry{
+		ID: req.RequestID, CreatedAt: now.Unix(), AccountID: req.AccountID, Observer: req.Observer,
+		Target: req.Target, Source: req.Source, Route: info.Route, PayloadType: info.PayloadType,
+		Len: len(tx), PacketHash: ComputeContentHash(req.TX), SenderKey: info.SenderKey, Kind: kind, Via: req.Via,
+	}
+	refuse := func(reason string) gateway.QueueResult {
+		entry.Status, entry.Reason = gateway.StatusRefused, reason
+		if err := g.store.InsertGatewayLog(ctx, entry); err != nil {
+			log.Printf("[gateway] logging refused request %s failed: %v", req.RequestID, err)
+		}
+		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}
+	}
+
+	if age := now.Sub(time.UnixMilli(req.CreatedAt)); age > gateway.RequestTTL || age < -gateway.RequestTTL {
+		return refuse(reasonExpired)
+	}
+	if rule != gateway.OK {
+		return refuse(string(rule))
+	}
+	if info.PayloadType == gateway.PayloadTxtMsg && !g.cfg.AllowCli {
+		return refuse(reasonCliDisabled)
+	}
+	// CLI only through the admin console's listener (§9). The server marks
+	// the request; a queue file is never trusted further than that.
+	if info.PayloadType == gateway.PayloadTxtMsg && req.Via != gateway.ViaConsole {
+		return refuse(gateway.ReasonCliConsoleOnly)
+	}
+	if !strings.EqualFold(fmt.Sprintf("%02x", info.DestHash), req.Target[:2]) {
+		return refuse(reasonBadRequest)
+	}
+	pub := g.publishers[req.Source]
+	if pub == nil || !g.cfg.HasSource(req.Source) {
+		return refuse(reasonNoSource)
+	}
+	if reason := g.checkDurable(ctx, req, info, variantHashes(tx), now, kind); reason != "" {
+		return refuse(reason)
+	}
+
+	exp := now.Add(gateway.CommandTTL).Unix()
+	entry.Status, entry.Exp = gateway.StatusPublished, exp
+	payload, _ := json.Marshal(gateway.Command{V: gateway.ContractVersion, ID: req.RequestID, TX: strings.ToLower(req.TX), Exp: exp})
+	// The log row goes in before the publish, so a crash in between leaves
+	// a trace of a command that may have gone out.
+	entry.PublishedAt = now.Unix()
+	if err := g.store.InsertGatewayLog(ctx, entry); err != nil {
+		log.Printf("[gateway] logging request %s failed, not publishing: %v", req.RequestID, err)
+		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: "log_failed"}
+	}
+	if err := pub.Publish(gateway.CommandTopic(req.Observer), payload); err != nil {
+		log.Printf("[gateway] publishing %s through %s failed: %v", req.RequestID, req.Source, err)
+		// No PUBACK in time: the broker may have it, so it may still go out.
+		reason := reasonPublish
+		if errors.Is(err, errPublishTimeout) {
+			reason = reasonPublishTimeout
+		}
+		if err := g.store.MarkGatewayPublishFailed(ctx, req.RequestID, reason); err != nil {
+			log.Printf("[gateway] marking %s failed: %v", req.RequestID, err)
+		}
+		return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
+	}
+	log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
+		req.RequestID, req.Observer, req.Source, info.PayloadType, info.Route, len(tx))
+	return gateway.QueueResult{Status: gateway.StatusPublished}
+}
+
+// companionsIn is gateway.allowCompanions as a condition on
+// account_identities.pubkey, with its arguments. With no valid key the
+// list holds only the empty string, which matches no account.
+func (g *gatewayRunner) companionsIn() (string, []interface{}) {
+	keys, _ := g.cfg.Companions()
+	args := make([]interface{}, len(keys))
+	for i, k := range keys {
+		args[i] = k
+	}
+	return `pubkey IN (''` + strings.Repeat(", ?", len(keys)) + `)`, args
+}
+
+// accountClosed reports whether gateway.allowCompanions leaves aid out, as
+// the server's gatewayClosedTo does. A read that fails counts as closed.
+// With no list it reads nothing.
+func (g *gatewayRunner) accountClosed(ctx context.Context, aid string) bool {
+	if !g.cfg.Restricted() {
+		return false
+	}
+	in, args := g.companionsIn()
+	var n int
+	if err := g.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_identities WHERE account_id = ? AND `+in,
+		append([]interface{}{aid}, args...)...).Scan(&n); err != nil {
+		log.Printf("[gateway] allowCompanions check failed: %v", err)
+		return true
+	}
+	return n == 0
+}
+
+// checkDurable applies the checks that must hold across server restarts:
+// the account's link, the observer's reported state, packets seen before,
+// and the limits. hashes are the packet's content hashes under every type
+// it could be replayed as (variantHashes). A browser's command counts
+// against the account and the instance; telemetry against its own budget.
+func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, info gateway.Info, hashes []string, now time.Time, kind string) string {
+	// So may the account's access (gateway.allowCompanions).
+	if g.accountClosed(ctx, req.AccountID) {
+		return reasonGatewayClosed
+	}
+	// The link may have ended between the server's check and this one.
+	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
+		return reasonNotOwner
+	}
+	cli := info.PayloadType == gateway.PayloadTxtMsg
+	// CLI goes only through an observer whose node the account owns, and
+	// that link may have ended too (§9).
+	if cli {
+		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+			return gateway.ReasonObserverNotOwned
+		}
+	}
+	if g.blacklisted != nil && g.blacklisted(req.Observer) {
+		return reasonObserver
+	}
+	st, err := g.store.ObserverDownlink(ctx, req.Observer)
+	if err != nil || st.State != gateway.StateOn || st.V != gateway.ContractVersion || st.Source != req.Source ||
+		now.Sub(time.Unix(st.At, 0)) > g.limits.ObserverFresh {
+		return reasonObserver
+	}
+	// Its slot must let the reply (a TXT_MSG) through, as its status says.
+	if cli && !st.CLI {
+		return gateway.ReasonObserverNoCli
+	}
+	if seen, err := g.store.GatewayPacketSeen(ctx, hashes); err != nil || seen {
+		return reasonSeen
+	}
+	hourAgo := now.Add(-time.Hour).Unix()
+	if kind == logKindTelemetry {
+		if ok, err := g.telemetryAllowed(ctx, req.Observer, now); err != nil || !ok {
+			return reasonTelemetryLimit
+		}
+	} else {
+		n, err := g.store.CountGatewaySent(ctx, "account_id", req.AccountID, hourAgo)
+		if err != nil || n >= g.limits.AccountPerHour {
+			return reasonAccountLimit
+		}
+	}
+	if cli {
+		n, err := g.store.CountGatewayCli(ctx, req.AccountID, hourAgo)
+		if err != nil || n >= g.limits.CliPerHour {
+			return reasonCliLimit
+		}
+	}
+	if info.Flood {
+		n, err := g.store.CountGatewayFloods(ctx, req.AccountID, req.Target, now.Add(-g.limits.FloodLoginEvery).Unix())
+		if err != nil || n > 0 {
+			return reasonFloodLimit
+		}
+	}
+	if kind != logKindTelemetry {
+		n, err := g.store.CountGatewaySent(ctx, "", "", hourAgo)
+		if err != nil || n >= g.limits.InstancePerHour {
+			return reasonInstanceCap
+		}
+	}
+	last, err := g.store.LastGatewayPublish(ctx, req.Observer)
+	if err != nil || (last > 0 && now.Sub(time.Unix(last, 0)) < g.limits.ObserverSpacing) {
+		return reasonObserverBusy
+	}
+	return ""
+}
+
+// telemetryAllowed reports whether background telemetry may send one more
+// command through observer: its own budget for the instance and for the
+// observer, over the last hour, answers by flood included.
+func (g *gatewayRunner) telemetryAllowed(ctx context.Context, observer string, now time.Time) (bool, error) {
+	l := g.cfg.TelemetryLimits()
+	since := now.Add(-time.Hour).Unix()
+	n, err := g.store.CountTelemetrySpend(ctx, "", since)
+	if err != nil || n >= l.InstancePerHour {
+		return false, err
+	}
+	n, err = g.store.CountTelemetrySpend(ctx, observer, since)
+	return err == nil && n < l.ObserverPerHour, err
+}
+
+// variantHashes is the packet's content hash under every payload type it
+// could be replayed as (gateway.TypeVariants), for the seen-before check.
+func variantHashes(tx []byte) []string {
+	vs := gateway.TypeVariants(tx)
+	out := make([]string, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, ComputeContentHash(hex.EncodeToString(v)))
+	}
+	return out
+}
+
+// Prune drops old log rows and stale queue files.
+func (g *gatewayRunner) Prune(ctx context.Context) {
+	pruneGatewayLog(ctx, g.store, g.now(), g.limits.LogRetention)
+	if _, err := g.queue.Prune(g.now(), 10*time.Minute, 1000); err != nil {
+		log.Printf("[gateway] pruning the queue failed: %v", err)
+	}
+}
+
+// pruneGatewayLog drops audit log rows older than the retention.
+func pruneGatewayLog(ctx context.Context, store *Store, now time.Time, retention time.Duration) {
+	if n, err := store.PruneGatewayLog(ctx, now.Add(-retention).Unix()); err != nil {
+		log.Printf("[gateway] pruning the log failed: %v", err)
+	} else if n > 0 {
+		log.Printf("[gateway] pruned %d log rows older than %s", n, retention)
+	}
+}
+
+// startGatewayLogRetention prunes the audit log while the gateway is off,
+// so turning the gateway off does not keep its log past the retention.
+func startGatewayLogRetention(store *Store, retention, every time.Duration) (stop func()) {
+	return runEvery(every, func(ctx context.Context) { pruneGatewayLog(ctx, store, time.Now(), retention) })
+}
+
+// runEvery calls fn at once and then every interval, until stopped; stop
+// waits for a call in progress.
+func runEvery(every time.Duration, fn func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			fn(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// Start runs RunOnce every tick and Prune every pruneEvery until stopped.
+func (g *gatewayRunner) Start(tick, pruneEvery time.Duration) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		lastPrune := time.Time{}
+		for {
+			g.RunOnce(ctx)
+			if time.Since(lastPrune) >= pruneEvery {
+				g.Prune(ctx)
+				lastPrune = time.Now()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// --- status and results ----------------------------------------------------
+
+// extractDownlinkStatus reads the downlink object from a status payload, or
+// nil when there is none or it does not have the contract's shape. The
+// byte check keeps the second decode off every other status message.
+func extractDownlinkStatus(payload []byte) *gateway.DownlinkStatus {
+	if !bytes.Contains(payload, []byte(`"downlink"`)) {
+		return nil
+	}
+	var env struct {
+		Downlink *gateway.DownlinkStatus `json:"downlink"`
+	}
+	if json.Unmarshal(payload, &env) != nil || !env.Downlink.Valid() {
+		return nil
+	}
+	return env.Downlink
+}
+
+// storeDownlinkStatus stores the downlink object of a live status, or clears
+// the stored state when the status has none (§6: no object, no support).
+// Only a configured downlink source counts, and only a status whose
+// origin_id is the observer of its topic: the downlink source's broker
+// checks origin_id against the device, another broker may not, and the
+// state decides where commands go (§9). The firmware puts the object only
+// on the status of the slot that has downlink, so a status without one
+// clears only a state that came through the same source.
+func storeDownlinkStatus(store *Store, gw *gateway.Config, sourceName, observerID, originID string, payload []byte, now time.Time) error {
+	if !gw.HasSource(sourceName) {
+		return nil
+	}
+	key := gateway.NormalizeKey(observerID)
+	if key == "" || gateway.NormalizeKey(originID) != key {
+		return nil
+	}
+	if d := extractDownlinkStatus(payload); d != nil {
+		return store.UpdateObserverDownlink(observerID, sourceName, d, now)
+	}
+	return store.ClearObserverDownlink(key, sourceName)
+}
+
+// handleTxResult stores an observer's result for a command this instance
+// sent. Results for unknown ids (another instance's, or forged), from any
+// observer but the one the command went to, or through any source but the
+// one it was published through are ignored. The id alone is no secret: the
+// observer, and anyone it shares its broker traffic with, sees it.
+func handleTxResult(store *Store, tag, sourceName, topicKey string, payload []byte, now time.Time) {
+	var res gateway.Result
+	if err := json.Unmarshal(payload, &res); err != nil {
+		return
+	}
+	key := gateway.NormalizeKey(topicKey)
+	if key == "" || res.V < 1 || gateway.NormalizeKey(res.OriginID) != key ||
+		!gateway.ValidCommandID(res.ID) || !gateway.IsObserverStatus(res.Status) {
+		return
+	}
+	res.Sanitize()
+	updated, err := store.ApplyGatewayResult(context.Background(), key, sourceName, res, now)
+	if err != nil {
+		log.Printf("MQTT [%s] gateway result error: %v", tag, err)
+		return
+	}
+	if updated {
+		log.Printf("MQTT [%s] gateway result %s from %.8s: %s %s", tag, res.ID, key, res.Status, res.Reason)
+	}
+}
+
+// --- store ------------------------------------------------------------------
+
+type gatewayLogEntry struct {
+	ID          string
+	CreatedAt   int64
+	AccountID   string
+	Observer    string
+	Target      string
+	Source      string
+	Route       int
+	PayloadType int
+	Len         int
+	PacketHash  string
+	SenderKey   string
+	Status      string
+	Reason      string
+	Exp         int64
+	PublishedAt int64
+	Kind        string // "" for a browser's command, logKindTelemetry
+	Via         string // gateway.ViaConsole, or "" for the main app's listener
+}
+
+// nextSeq is the statement fragment that gives a row the next seq. The
+// ingestor is the only writer and SQLite runs one statement at a time, so
+// MAX+1 inside the statement cannot repeat (the unique index would refuse).
+const nextSeq = `(SELECT COALESCE(MAX(seq), 0) + 1 FROM gateway_log)`
+
+func nullInt64(v int64) interface{} {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+func (s *Store) InsertGatewayLog(ctx context.Context, e gatewayLogEntry) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target,
+		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via)
+		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.CreatedAt, e.AccountID, e.Observer, e.Target, e.Source, e.Route, e.PayloadType, e.Len,
+		e.PacketHash, nullString(e.SenderKey), e.Status, nullString(e.Reason), nullInt64(e.Exp), nullInt64(e.PublishedAt),
+		nullString(e.Kind), nullString(e.Via))
+	return err
+}
+
+// MarkGatewayPublishFailed marks a published command whose publish failed.
+// A result that already arrived (the broker took it after all) wins.
+func (s *Store) MarkGatewayPublishFailed(ctx context.Context, id, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, seq = `+nextSeq+`
+		WHERE id = ? AND status = ? AND result_at IS NULL`,
+		gateway.StatusPublishFailed, nullString(reason), id, gateway.StatusPublished)
+	return err
+}
+
+// observerIDs is a 64-hex key in both cases, for "id IN (?, ?)": observer
+// ids are stored as their topics spell them, and IN keeps the primary key
+// index that UPPER(id) would lose.
+func observerIDs(key string) (string, string) { return strings.ToUpper(key), strings.ToLower(key) }
+
+// ApplyGatewayResult records the first result for a command published to
+// this observer through this source; later ones are ignored. It also
+// refreshes the observer's reported budget.
+func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, airtime_ms = ?, left_ms = ?,
+		observer_at = ?, result_at = ?, seq = `+nextSeq+`
+		WHERE id = ? AND observer = ? AND source = ? AND result_at IS NULL AND status IN (?, ?)`,
+		r.Status, nullString(r.Reason), r.AirtimeMs, r.LeftMs, r.At, now.Unix(), r.ID, observer, source,
+		gateway.StatusPublished, gateway.StatusPublishFailed)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return false, nil
+	}
+	// A telemetry request the observer never put on air (dropped, or the
+	// radio failed) is not one the repeater left unanswered: the back-off
+	// does not count it. try_id names the request awaited; when this comes
+	// before the runner set it, the runner reads this status instead.
+	if r.Status == gateway.StatusDropped || r.Status == gateway.StatusFailed {
+		if _, err := s.db.ExecContext(ctx, `UPDATE gateway_telemetry_nodes SET awaiting = 0
+			WHERE awaiting = 1 AND try_id = ?`, r.ID); err != nil {
+			return true, err
+		}
+	}
+	up, low := observerIDs(observer)
+	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ? WHERE id IN (?, ?) AND downlink_state IS NOT NULL`,
+		r.LeftMs, up, low)
+	return true, err
+}
+
+// OwnsVerifiedLink reports whether the account has an active verified link
+// to the node (pubkey as 64 lowercase hex).
+func (s *Store) OwnsVerifiedLink(ctx context.Context, accountID, pubkey string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_links
+		WHERE account_id = ? AND pubkey = ? AND status = 'active' AND tier = 'verified'`, accountID, pubkey).Scan(&n)
+	return n > 0, err
+}
+
+// UpdateObserverDownlink stores an observer's reported downlink object and
+// the source it came through. Only live statuses call it.
+func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkStatus, at time.Time) error {
+	cli := 0
+	if d.CLI {
+		cli = 1
+	}
+	_, err := s.db.Exec(`UPDATE observers SET downlink_v = ?, downlink_state = ?, downlink_budget_ms = ?,
+		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ? WHERE id = ?`,
+		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, cli, id)
+	return err
+}
+
+// ClearObserverDownlink forgets the downlink state an observer reported
+// through source. The gateway reads both spellings of the id, so both go.
+// A row whose state came through another source is left alone.
+func (s *Store) ClearObserverDownlink(key, source string) error {
+	up, low := observerIDs(key)
+	_, err := s.db.Exec(`UPDATE observers SET downlink_v = NULL, downlink_state = NULL, downlink_budget_ms = NULL,
+		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL
+		WHERE id IN (?, ?) AND downlink_source = ?`, up, low, source)
+	return err
+}
+
+type observerDownlink struct {
+	V      int
+	State  string
+	At     int64
+	Source string
+	CLI    bool // the slot lets TXT_MSG through (status cli: true)
+}
+
+func (s *Store) ObserverDownlink(ctx context.Context, key string) (observerDownlink, error) {
+	var (
+		d             observerDownlink
+		v, at, cli    sql.NullInt64
+		state, source sql.NullString
+	)
+	up, low := observerIDs(key)
+	err := s.db.QueryRowContext(ctx, `SELECT downlink_v, downlink_state, downlink_at, downlink_source, downlink_cli
+		FROM observers WHERE id IN (?, ?) ORDER BY downlink_at DESC LIMIT 1`, up, low).Scan(&v, &state, &at, &source, &cli)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, nil
+	}
+	d.V, d.State, d.At, d.Source, d.CLI = int(v.Int64), state.String, at.Int64, source.String, cli.Int64 == 1
+	return d, err
+}
+
+// GatewayPacketSeen reports whether a packet with any of the content hashes
+// was heard on air or sent through the gateway before (contract §9).
+func (s *Store) GatewayPacketSeen(ctx context.Context, hashes []string) (bool, error) {
+	if len(hashes) == 0 {
+		return false, nil
+	}
+	in := strings.TrimSuffix(strings.Repeat("?, ", len(hashes)), ", ")
+	args := make([]interface{}, 0, 2*len(hashes)+1)
+	for _, h := range hashes {
+		args = append(args, h)
+	}
+	for _, h := range hashes {
+		args = append(args, h)
+	}
+	args = append(args, gateway.StatusRefused)
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM transmissions WHERE hash IN (`+in+`)) +
+		(SELECT COUNT(*) FROM gateway_log WHERE packet_hash IN (`+in+`) AND status <> ?)`, args...).Scan(&n)
+	return n > 0, err
+}
+
+// CountGatewaySent counts browser commands handed to a broker since the
+// given time, for one account (column "account_id") or for the instance
+// (column ""). Telemetry's commands have a budget of their own
+// (CountTelemetrySpend).
+func (s *Store) CountGatewaySent(ctx context.Context, column, value string, since int64) (int, error) {
+	q := `SELECT COUNT(*) FROM gateway_log WHERE created_at >= ? AND published_at IS NOT NULL AND kind IS NULL`
+	args := []interface{}{since}
+	if column == "account_id" {
+		q += ` AND account_id = ?`
+		args = append(args, value)
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+// CountGatewayCli counts an account's CLI packets (TXT_MSG) handed to a
+// broker since the given time, for gateway.cliPerHour.
+func (s *Store) CountGatewayCli(ctx context.Context, accountID string, since int64) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gateway_log WHERE account_id = ? AND created_at >= ?
+		AND published_at IS NOT NULL AND kind IS NULL AND payload_type = ?`, accountID, since, gateway.PayloadTxtMsg).Scan(&n)
+	return n, err
+}
+
+// CountTelemetrySpend counts background telemetry's use of its own budget
+// since the given time, for the instance (observer "") or through one
+// observer: the commands it handed to a broker, and the answers that came
+// back by flood (they take airtime across the mesh too).
+func (s *Store) CountTelemetrySpend(ctx context.Context, observer string, since int64) (int, error) {
+	var n int
+	var err error
+	if observer == "" {
+		err = s.db.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM gateway_log WHERE created_at >= ? AND published_at IS NOT NULL AND kind = ?) +
+			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE at >= ?)`, since, logKindTelemetry, since).Scan(&n)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM gateway_log WHERE observer = ? AND published_at >= ? AND kind = ?) +
+			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE observer = ? AND at >= ?)`,
+			observer, since, logKindTelemetry, observer, since).Scan(&n)
+	}
+	return n, err
+}
+
+// CountGatewayFloods counts flood logins an account sent to a target since.
+func (s *Store) CountGatewayFloods(ctx context.Context, accountID, target string, since int64) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gateway_log WHERE account_id = ? AND target = ?
+		AND created_at >= ? AND published_at IS NOT NULL AND payload_type = ? AND route IN (?, ?)`,
+		accountID, target, since, gateway.PayloadAnonReq, gateway.RouteFlood, gateway.RouteTransportFlood).Scan(&n)
+	return n, err
+}
+
+// LastGatewayPublish is the Unix time of the last command published to an
+// observer, or 0.
+func (s *Store) LastGatewayPublish(ctx context.Context, observer string) (int64, error) {
+	var last sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(published_at) FROM gateway_log WHERE observer = ?`, observer).Scan(&last)
+	return last.Int64, err
+}
+
+// PruneGatewayLog drops rows created before the time, except the row with
+// the highest seq: seq is MAX+1 (nextSeq), and the server sends the browser
+// every row above the last seq it sent, so with that row gone the next row
+// could take a seq already sent and never reach the browser.
+func (s *Store) PruneGatewayLog(ctx context.Context, before int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gateway_log WHERE created_at < ?
+		AND seq < (SELECT MAX(seq) FROM gateway_log)`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// --- MQTT publisher -----------------------------------------------------------
+
+// pahoPublisher publishes commands over a connection of its own: QoS 1,
+// never retained, clean session, and a store that keeps nothing. paho's
+// reconnect resends every stored QoS 1 publish even on a clean session
+// (client.resume), so without noStore a command whose PUBACK was lost could
+// go out again after its request was answered. With it a command goes out
+// at most once from here.
+type pahoPublisher struct {
+	client  mqtt.Client
+	timeout time.Duration
+}
+
+var errPublishTimeout = errors.New("no PUBACK in time")
+
+func (p *pahoPublisher) Connected() bool { return p.client.IsConnectionOpen() }
+
+func (p *pahoPublisher) Publish(topic string, payload []byte) error {
+	if !p.Connected() {
+		return errors.New("not connected")
+	}
+	tok := p.client.Publish(topic, 1, false, payload)
+	if !tok.WaitTimeout(p.timeout) {
+		return errPublishTimeout
+	}
+	return tok.Error()
+}
+
+// noStore is a paho message store that keeps nothing, so nothing is resent
+// after a reconnect (pahoPublisher).
+type noStore struct{}
+
+func (noStore) Open()                             {}
+func (noStore) Put(string, packets.ControlPacket) {}
+func (noStore) Get(string) packets.ControlPacket  { return nil }
+func (noStore) All() []string                     { return nil }
+func (noStore) Del(string)                        {}
+func (noStore) Close()                            {}
+func (noStore) Reset()                            {}
+
+// gatewaySources is the downlink sources that can get a publisher: in
+// gateway.sources and named by exactly one mqttSources entry. A name used
+// twice is ambiguous (which broker carries the observer?), so it gets none.
+func gatewaySources(gw *gateway.Config, sources []MQTTSource) []MQTTSource {
+	count := map[string]int{}
+	for _, src := range sources {
+		count[src.Name]++
+	}
+	var out []MQTTSource
+	for _, src := range sources {
+		if !gw.HasSource(src.Name) {
+			continue
+		}
+		if count[src.Name] > 1 {
+			log.Printf("[gateway] mqttSources names %q %d times; no downlink through it", src.Name, count[src.Name])
+			continue
+		}
+		out = append(out, src)
+	}
+	return out
+}
+
+// newGatewayPublishers opens one publish-only connection per configured
+// downlink source. The source's own credentials are used; the broker's
+// DOWNLINK_PUBLISHERS must name that user.
+func newGatewayPublishers(gw *gateway.Config, sources []MQTTSource) map[string]gatewayPublisher {
+	out := map[string]gatewayPublisher{}
+	for _, src := range gatewaySources(gw, sources) {
+		c := mqtt.NewClient(gatewayClientOptions(src))
+		c.Connect() // ConnectRetry keeps trying in the background
+		out[src.Name] = &pahoPublisher{client: c, timeout: 5 * time.Second}
+	}
+	for _, name := range gw.Sources {
+		if out[name] == nil {
+			log.Printf("[gateway] gateway.sources names %q, which has no usable mqttSources entry", name)
+		}
+	}
+	return out
+}
+
+// gatewayClientOptions is the publisher connection's options: the source's
+// broker and credentials, its own client id, a clean session and noStore.
+func gatewayClientOptions(src MQTTSource) *mqtt.ClientOptions {
+	return buildMQTTOpts(src).
+		SetClientID(gatewayClientID(src)).
+		SetCleanSession(true).
+		SetStore(noStore{}).
+		SetOrderMatters(false).
+		SetConnectionAttemptHandler(func(broker *url.URL, tlsCfg *tls.Config) *tls.Config {
+			log.Printf("[gateway] connecting the publisher for %s to %s", src.Name, brokerForLog(broker.String()))
+			return tlsCfg
+		}).
+		SetOnConnectHandler(func(mqtt.Client) { log.Printf("[gateway] publisher for %s connected", src.Name) }).
+		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+			log.Printf("[gateway] publisher for %s lost its connection: %v", src.Name, err)
+		})
+}
+
+// gatewayClientID is the ingest connection's client id plus "-gw", so the
+// two connections never take each other's session.
+func gatewayClientID(src MQTTSource) string { return mqttClientID(src) + "-gw" }

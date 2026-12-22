@@ -25,6 +25,8 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
+	"github.com/meshcore-analyzer/gateway"
 	"github.com/meshcore-analyzer/pprofbind"
 	"github.com/meshcore-analyzer/regions"
 )
@@ -176,6 +178,7 @@ func main() {
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
 	accounts.blacklisted = cfg.IsNodeBlacklisted
+	accounts.limits.AdminKeysMax = cfg.Gateway.Limits().AdminKeysMax
 	if cfg.Accounts.Requested() {
 		oc := newOwnerSnapshotConfig(cfg)
 		accounts.snapshot = &oc
@@ -184,6 +187,40 @@ func main() {
 	store.accounts = accounts
 	stopAccounts := accounts.Start(2*time.Second, time.Hour)
 	defer stopAccounts()
+
+	// The telemetry readings keep their retention whether or not the
+	// gateway is on; a value cut to the most is said once.
+	warnTelemetryRetention(cfg.Gateway, log.Printf)
+
+	// Gateway downlink (docs/specs/gateway-downlink.md): off unless
+	// gateway.enabled and accounts.enabled. Polled every 250 ms rather than
+	// every 2 s, so a command does not wait on the queue.
+	if cfg.GatewayEnabled() {
+		gw := newGatewayRunner(store, cfg.Gateway, newGatewayPublishers(cfg.Gateway, sources))
+		gw.blacklisted = cfg.IsObserverBlacklisted
+		gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
+		stopGateway := gw.Start(250*time.Millisecond, time.Hour)
+		defer stopGateway()
+		log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
+		// Background telemetry: off unless gateway.telemetry.enabled.
+		// Its readings keep their retention while it is off.
+		telemetryOn := false
+		if cfg.Gateway.TelemetryRequested() {
+			if stop := startTelemetry(gw); stop != nil {
+				defer stop()
+				telemetryOn = true
+			}
+		}
+		if !telemetryOn {
+			defer startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour)()
+		}
+	} else {
+		// The audit log and the telemetry readings keep their retention
+		// while the gateway is off.
+		stopGatewayLog := startGatewayLogRetention(store, cfg.Gateway.Limits().LogRetention, time.Hour)
+		defer stopGatewayLog()
+		defer startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour)()
+	}
 
 	// Admin-approved region scopes are a persistent overlay on the inline and
 	// external hashRegions lists. The server only queues decisions; this
@@ -915,6 +952,13 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	topic := m.Topic()
 	parts := strings.Split(topic, "/")
 
+	// Gateway commands (meshcore/downlink/<KEY>) are never ingested, even if
+	// a broker delivers one: they are CoreScope's own outgoing commands, and
+	// one could carry a raw-looking field (docs/specs/gateway-downlink.md §9).
+	if len(parts) >= 2 && parts[1] == "downlink" {
+		return
+	}
+
 	var msg map[string]interface{}
 	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
 		return
@@ -1052,6 +1096,13 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		// (which can be stale/skewed even when well-formed). See #1465.
 		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
+		} else if cfg.GatewayEnabled() {
+			// Only a live status refreshes the downlink state: its time
+			// decides whether the observer is offered (§9).
+			originID, _ := msg["origin_id"].(string)
+			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), time.Now().UTC()); err != nil {
+				log.Printf("MQTT [%s] observer downlink state error: %v", tag, err)
+			}
 		}
 		// Insert metrics sample from status message
 		if meta != nil {
@@ -1073,6 +1124,16 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		return
 	}
 
+	// Gateway results: meshcore/<region>/<observer_id>/txresult. Always
+	// handled here and never as a packet, whatever the payload holds; only
+	// stored while the gateway is on (§9).
+	if len(parts) >= 4 && parts[3] == gateway.ResultSuffix {
+		if cfg.GatewayEnabled() {
+			handleTxResult(store, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
+		}
+		return
+	}
+
 	// IATA filter applies to packet messages only — not status messages above.
 	if len(source.IATAFilter) > 0 && len(parts) > 1 {
 		region := parts[1]
@@ -1091,6 +1152,10 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	// Format 1: Raw packet (meshcoretomqtt / Cisien format)
 	rawHex, _ := msg["raw"].(string)
 	if rawHex != "" {
+		// Background telemetry answers are ordinary packets to our key.
+		if tr := telemetryHook.Load(); tr != nil {
+			tr.Observe(rawHex)
+		}
 		validateSigs := cfg.ShouldValidateSignatures()
 		decoded, err := DecodePacket(rawHex, channelKeys, validateSigs)
 		if err != nil {

@@ -1579,6 +1579,11 @@ function navigate() {
     basePage = 'node-reach';
   }
 
+  // Special route: nodes/PUBKEY/telemetry → the Telemetry view
+  if (basePage === 'nodes' && routeParam && routeParam.endsWith('/telemetry')) {
+    basePage = 'node-telemetry';
+  }
+
   // Special route: packet/123 → standalone packet detail page
   if (basePage === 'packet' && routeParam) {
     basePage = 'packet-detail';
@@ -1641,6 +1646,15 @@ function navigate() {
     var moreMenu = document.getElementById('navMoreMenu');
     var hasActiveMore = moreMenu && moreMenu.querySelector('.nav-link.active');
     moreBtn.classList.toggle('active', !!hasActiveMore);
+  }
+
+  // A page already shown may follow a change of its own address in place:
+  // its update(routeParam) returns true, and it is neither destroyed nor
+  // mounted again (the Telemetry view's Back after a closer look:
+  // one period request, not a second mount). Pages without
+  // update() are mounted again, as always.
+  if (currentPage === basePage && typeof pages[basePage]?.update === 'function' && pages[basePage].update(routeParam) === true) {
+    return;
   }
 
   if (currentPage && pages[currentPage]?.destroy) {

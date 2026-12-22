@@ -1,0 +1,283 @@
+/* Gateway downlink: "Remote access" on a repeater's node page
+ * (node-remote.js). Colors come only from the theme variables in style.css,
+ * so the customizer and dark mode apply. */
+
+.nr-section [hidden] { display: none !important; }
+/* A key in a hint (setperm <key> 1) wraps on a phone instead of running past the edge. */
+.nr-hint { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.nr-airtime { color: var(--status-amber-text); }
+.nr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.nr-label { font-size: 13px; font-weight: 600; flex-basis: 100%; }
+.nr-row .nr-select { min-height: 44px; flex: 1 1 200px; max-width: 480px; min-width: 0; box-sizing: border-box; font-size: 16px; }
+.nr-btn { min-height: 44px; min-width: 44px; }
+.nr-status { font-size: 13px; margin: 6px 0 0; min-height: 1em; color: var(--text-muted); overflow-wrap: anywhere; }
+.nr-status[data-kind="success"] { color: var(--status-green-text); }
+.nr-status[data-kind="warn"] { color: var(--status-amber-text); }
+.nr-status[data-kind="error"] { color: var(--danger); }
+.nr-subhead { margin: 12px 0 4px; font-size: 13px; }
+.nr-table { border-collapse: collapse; font-size: 13px; width: 100%; max-width: 560px; }
+.nr-table th, .nr-table td { text-align: left; vertical-align: top; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.nr-table th { font-weight: 600; white-space: nowrap; width: 1%; }
+.nr-warn { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--danger); border-radius: var(--radius-sm); font-size: 13px; }
+.nr-warn p { margin: 0 0 6px; }
+/* The admin console's block at the end of the section. */
+.nr-console { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
+.nr-console .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.nr-console .btn-primary:hover:not(:disabled) { filter: brightness(0.9); }
+.nr-console-error { color: var(--danger); }
+.nr-cmd {
+  display: block;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Gateway downlink: background telemetry (node-telemetry.js), the owner's block. */
+.nt-block { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
+/* The owner's automatic switch of route: the whole label is the tap target. */
+/* The checkbox sits at the first line; one line is 44px high (13 + 18 + 13), as the table's summary. */
+.nt-auto { min-height: 44px; box-sizing: border-box; flex-wrap: nowrap; align-items: flex-start; margin: 0; padding: 13px 0; font-size: 13px; line-height: 18px; cursor: pointer; }
+.nt-auto input { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; }
+/* The node page's Telemetry section: its heading with the "All graphs" link
+ * at its right. The link is 44 px tall to tap; its margins
+ * keep the row the heading's height, the extra reaching into the card's padding above and the
+ * row's margin below, not over the first line. */
+.nt-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 16px; margin-bottom: 10px; }
+.nt-head h4 { margin: 0; }
+.nt-all { display: inline-block; line-height: 44px; margin: -13px 0 -10px; color: var(--link-color); font-size: 13px; }
+/* The firmware and clock lines under the tiles. */
+.nt-tiles + .nr-hint { margin-top: 12px; }
+.nt-warn { color: var(--warning); font-weight: 600; }
+/* The Scout's name in the first line, and each repeater in between, a link
+ * to its page in the theme's link colour (the browser's own blue fails
+ * contrast in dark mode). It moves to the next line whole rather than split
+ * in two, so it is one box and a finger on its middle lands on it; a name
+ * longer than the line wraps inside that box. */
+.nt-via { display: inline-block; max-width: 100%; color: var(--link-color); overflow-wrap: anywhere; }
+/* The observer page's Telemetry section, the Scout's list
+ * (node-telemetry.js scoutSection), in the look of the page's Direct Neighbors
+ * card. Each name is a link 44 px tall to tap, in the theme's link colour; a
+ * long name wraps, and the time keeps to the right, on a line of its own with
+ * some room below when the name fills the row. */
+.nt-scout { margin-bottom: 20px; padding: 12px; }
+.nt-scout h4 { margin: 0 0 6px; }
+.nt-scout-list { list-style: none; margin: 0; padding: 0; }
+.nt-scout-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; border-top: 1px solid var(--border); }
+.nt-scout-name { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; max-width: 100%; color: var(--link-color); overflow-wrap: anywhere; }
+.nt-scout-when { margin-left: auto; padding: 4px 0; font-size: 12px; color: var(--text-muted); }
+/* The repeater in between: "via <M>", M a 44 px link to its node page. */
+.nt-scout-hop { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; font-size: 12px; color: var(--text-muted); }
+.nt-scout-hop a.nt-scout-hop-name { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); overflow-wrap: anywhere; }
+.nt-scout-hop span.nt-scout-hop-name { overflow-wrap: anywhere; }
+/* The Telemetry view's plots (node-telemetry-view.js). */
+.nt-svg { display: block; max-width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.nt-svg:focus { outline: none; }
+.nt-svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.nt-grid { stroke: var(--border); stroke-width: 1; opacity: 0.6; }
+.nt-cross { stroke: var(--text-muted); stroke-width: 1; }
+.nt-tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.nt-table-box summary { cursor: pointer; font-size: 13px; line-height: 16px; padding: 14px 0; }
+.nt-table-scroll { overflow-x: auto; max-width: 100%; }
+.nt-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.nt-table { width: auto; }
+.nt-table th, .nt-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.nt-table tbody th { font-weight: 400; }
+/* A neighbour's name wraps, so its SNR and when it was heard stay in view on a phone. */
+.nt-neighbours .nt-table tbody th { white-space: normal; width: auto; min-width: 7em; max-width: 16em; }
+
+/* The Telemetry view (node-telemetry-view.js) and the five tiles
+ * (node-telemetry.js). Four colours for the graphs' lines: line 1 (one-line graphs and a
+ * two-line graph's first), line 2, and flood and direct, the pair the traffic graphs share.
+ * Each is a theme key in Customize (Theme > Telemetry graphs, customize-v2.js). Line 1 is a colour of its own in both modes, not the
+ * theme's accent: in light the accent is too pale on white, and in dark the Sunset and
+ * Ember presets' accents sit next to line 2's orange (the palette validator fails both
+ * pairs). A band takes its line's colour at a fixed opacity. */
+:root {
+  /* Light: checked with the palette validator, not by eye. Each is at least 3:1 on
+   * the white card, and the pairs that share a graph (line 1 with line 2, flood with
+   * direct) stay apart in normal vision and under colour-vision deficiency. Line 1 is not
+   * the accent here: #4a9eff gets only 2.75:1 on white. */
+  --nt-line-1: #257de0;
+  --nt-line-2: #c2410c;
+  --nt-flood: #008f7a;
+  --nt-direct: #a16207;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nt-line-1: #4a9eff;
+    --nt-line-2: #e76624;
+    --nt-flood: #00a888;
+    --nt-direct: #d28e05;
+  }
+}
+[data-theme="dark"] {
+  --nt-line-1: #4a9eff;
+  --nt-line-2: #e76624;
+  --nt-flood: #00a888;
+  --nt-direct: #d28e05;
+}
+.ntv-s-c1 { color: var(--nt-line-1); }
+.ntv-s-c2 { color: var(--nt-line-2); }
+.ntv-s-flood { color: var(--nt-flood); }
+.ntv-s-direct { color: var(--nt-direct); }
+
+/* The tiles: how the repeater is now, each a link to its topic; the view's and the node page's.
+ * 140 px at the least, so the node page's card (309 px inside at 375 px)
+ * holds two a row. */
+.nt-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+.nt-tile {
+  display: block;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  color: var(--text);
+  text-decoration: none;
+}
+.nt-tile:hover, .nt-tile:focus-visible { border-color: var(--accent); outline: none; }
+.nt-tile-label, .nt-tile-sub { display: block; font-size: 12px; color: var(--text-muted); }
+.nt-tile-value { display: block; font-size: 22px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.nt-spark { display: block; width: 100%; height: 28px; margin: 4px 0; }
+.nt-spark path { fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.nt-spark-week { stroke: var(--text-muted); opacity: 0.45; }
+.nt-spark-day { stroke: var(--nt-line-1); stroke-width: 2; }
+.nt-meter { display: block; height: 6px; margin: 11px 0 15px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.nt-meter i { display: block; height: 100%; border-radius: 3px; background: var(--nt-line-1); }
+
+/* The view. Narrow: a card a topic, its graphs under each other. From 700 px every graph is a
+ * box of its own, two to a row; from 1100 px four to a row, Power and Load sharing the first.
+ * The viewer's graphs a row (data-per-row on .ntv-topics) caps that:
+ * 2 keeps the 700 px layout at any width, 1 the narrow one; a narrower screen still wins.
+ * A hidden graph or topic is [hidden]. */
+.ntv { max-width: 1600px; margin: 0 auto; padding: 8px clamp(12px, 2vw, 32px) 56px; box-sizing: border-box; min-width: 0; }
+.ntv [hidden] { display: none !important; }
+.ntv-head { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.ntv-back {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); text-decoration: none; font-size: 18px;
+}
+.ntv-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ntv-title { margin: 0; font-size: 16px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.ntv-crumb { color: var(--text-muted); font-weight: 600; }
+.ntv-msg { margin: 8px 0; }
+.ntv-intro .nr-hint { margin: 4px 0; }
+.ntv-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; }
+.ntv-seg { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
+.ntv-seg button {
+  min-width: 44px; min-height: 44px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--card-bg); color: var(--text); font: inherit; white-space: nowrap; cursor: pointer;
+}
+.ntv-seg button:hover:not(:disabled) { border-color: var(--accent); }
+.ntv-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ntv-seg button:disabled { color: var(--text-muted); opacity: 0.55; cursor: default; }
+.ntv-seg button[aria-pressed="true"] { background: var(--selected-bg); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); }
+.ntv-note { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+/* A phone: the seven ranges on one line. */
+@media (max-width: 480px) {
+  .ntv-seg { gap: 3px; }
+  .ntv-seg button { padding: 0 6px; }
+}
+.ntv-tiles:empty { display: none; }
+.ntv-topics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+.ntv-topics[aria-busy="true"] .ntv-plot { opacity: 0.6; }
+/* No readings to show (telemetry off, or the server answers 404): no frame and no controls. */
+.ntv-empty .ntv-topics, .ntv-empty .ntv-fold, .ntv-empty .ntv-note, .ntv-empty .ntv-filters, .ntv-empty .ntv-tiles { display: none; }
+.ntv-topic {
+  min-width: 0; padding: 16px; scroll-margin-top: 64px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card-bg);
+}
+.ntv-topic-title { margin: 0 0 8px; font-size: 14px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: var(--text-muted); }
+.ntv-panel { min-width: 0; }
+/* A line between the graphs of a card: above every graph after the first one shown. */
+.ntv-panel:not([hidden]) ~ .ntv-panel { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ntv-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 14px; }
+.ntv-panel-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.ntv-hint { font-weight: 400; color: var(--text-muted); }
+.ntv-hint:not(:empty)::before { content: "· "; }
+.ntv-vals { display: flex; flex-wrap: wrap; gap: 2px 16px; align-items: baseline; }
+.ntv-val strong { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ntv-val-name { font-size: 12px; color: var(--text-muted); }
+.ntv-val-range { margin-left: 6px; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ntv-key { display: inline-block; width: 14px; margin-right: 5px; border-top: 2px solid currentColor; vertical-align: middle; }
+/* A dashed line's legend key is dashed too. */
+.ntv-key.ntv-key-dashed { border-top-style: dashed; }
+.ntv-when { min-height: 17px; text-align: right; font-size: 12px; color: var(--text-muted); }
+.ntv-plot { margin-top: 2px; min-width: 0; }
+.ntv-svg { width: 100%; }
+/* A click looks closer, except at 24 h. */
+.ntv-zoomable .ntv-svg { cursor: zoom-in; }
+.ntv-line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+/* The sent lines where received and sent share a graph, in the line's own colour.
+   Butt ends: a round end adds half the stroke to each dash, leaving a 2 px gap. */
+.ntv-line.ntv-dashed { stroke-dasharray: 6 4; stroke-linecap: butt; }
+.ntv-band { fill: currentColor; stroke: none; opacity: 0.2; }
+.ntv-dot { fill: currentColor; stroke: var(--card-bg); stroke-width: 2; }
+.ntv-limit { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 4 4; }
+.ntv-limit-label { fill: var(--text-muted); font-size: 11px; }
+.ntv-restart { fill: var(--text-muted); }
+.ntv-foot { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+.ntv-fold { margin-top: 12px; }
+.ntv-fold .nt-table-box summary { font-weight: 600; }
+.ntv-fold .nt-table th, .ntv-fold .nt-table td { text-align: right; padding-right: 12px; }
+.ntv-fold .nt-table th:first-child, .ntv-fold .nt-table td:first-child { text-align: left; }
+@media (min-width: 700px) {
+  .ntv-topics:not([data-per-row="1"]) { gap: 18px 12px; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-topic { padding: 0; border: 0; border-radius: 0; background: none; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-topic-title { margin: 0 0 6px; font-size: 12px; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  /* Above the card's line between graphs: each box has a border of its own. */
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-panel {
+    display: flex; flex-direction: column; margin: 0; padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card-bg);
+  }
+  /* The head takes the slack, so the plots of a row stand on one line. */
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-panel-head { display: block; flex: 1 0 auto; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-hint { display: block; min-height: 17px; font-size: 12px; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-hint:not(:empty)::before { content: none; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-vals { margin-top: 2px; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-multi .ntv-vals { flex-direction: column; gap: 0; }
+  /* Room for two values in every box, so a two-line graph's legend makes it no taller. */
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-val { height: 24px; line-height: 24px; white-space: nowrap; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-vals { min-height: 48px; align-content: flex-start; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-when { text-align: left; }
+  .ntv-topics:not([data-per-row="1"]) .ntv-cells .ntv-foot { grid-column: 1 / -1; order: 1; margin: 0; }
+}
+@media (min-width: 1100px) {
+  .ntv-topics[data-per-row="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="power"], .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="load"] { grid-column: span 2; }
+  .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="radio"], .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="traffic"],
+  .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="errors"] { grid-column: 1 / -1; }
+  .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="radio"] .ntv-cells, .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="traffic"] .ntv-cells,
+  .ntv-topics[data-per-row="4"] .ntv-topic[data-topic="errors"] .ntv-cells { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* The picker of the owner's own route (own-route-picker.js). */
+.or-picker { margin: 4px 0 8px; }
+.or-steps { margin: 6px 0 8px; padding-left: 22px; font-size: 13px; }
+.or-steps li { margin: 2px 0; overflow-wrap: anywhere; }
+.or-step-name { font-weight: 600; margin-right: 6px; }
+.or-step-how { color: var(--text-muted); }
+.or-unproven .or-step-how, .or-unproven .or-choice-how { color: var(--status-amber-text); }
+.or-search { font-size: 16px; }
+.or-choices { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; max-width: 480px; }
+.or-choice { display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 6px 10px; }
+.or-choice-name { font-weight: 600; overflow-wrap: anywhere; }
+.or-choice-how { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.or-state[data-ok="false"] { color: var(--status-amber-text); }
+.or-state:empty { display: none; }
+
+/* The map in the picker (own-route-map.js): the page still
+   scrolls past it, and the list below it holds the same choices. */
+.or-map { height: 240px; margin: 6px 0 2px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; max-width: 640px; }
+@media (min-width: 768px) { .or-map { height: 300px; } }
+.or-map-legend { margin: 0 0 6px; font-size: 12px; max-width: 640px; }
+.or-map .leaflet-tooltip.or-map-step { background: transparent; border: 0; box-shadow: none; padding: 0;
+  color: var(--text-on-accent); font-weight: 700; font-size: 12px; }
+.or-map .leaflet-tooltip.or-map-step::before { display: none; }

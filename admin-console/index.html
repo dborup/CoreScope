@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="mv-console-origin" content="__CONSOLE_ORIGIN__">
+  <title>Admin console</title>
+  <link rel="stylesheet" href="console.css">
+  <script src="mesh-crypto.js" defer></script>
+  <script src="mesh-remote.js" defer></script>
+  <script src="mesh-session.js" defer></script>
+  <script src="own-route.js" defer></script>
+  <script src="own-route-picker.js" defer></script>
+  <script src="keystore.js" defer></script>
+  <script src="passkey.js" defer></script>
+  <script src="session.js" defer></script>
+  <script src="cli.js" defer></script>
+  <script src="settings.js" defer></script>
+  <script src="scopes.js" defer></script>
+  <script src="remove.js" defer></script>
+  <script src="move.js" defer></script>
+  <script src="check.js" defer></script>
+  <script src="enrol.js" defer></script>
+  <script src="data.js" defer></script>
+  <script src="overview.js" defer></script>
+  <script src="neighbours.js" defer></script>
+  <script src="tabs.js" defer></script>
+  <script src="console.js" defer></script>
+</head>
+<body>
+  <header class="console-head" data-testid="console-head">
+    <div class="console-top" data-testid="console-top">
+      <div class="console-top-left">
+        <span id="console-back" class="console-back" data-testid="console-back" hidden></span>
+        <h1>Admin console</h1>
+      </div>
+      <p id="console-mark" class="console-mark" data-testid="console-mark" hidden></p>
+    </div>
+    <div class="console-idbar" data-testid="console-idbar">
+      <p id="console-status" class="console-status" data-testid="console-status" role="status">Starting…</p>
+      <p id="console-account" class="console-account" data-testid="console-account" hidden></p>
+      <div id="console-keys-bar" class="console-keys-bar" data-testid="console-keys-bar" hidden>
+        <p><span class="console-keys-state"><span class="console-long">Admin keys unlocked.</span><span class="console-short">Unlocked.</span></span> <span id="console-idle-note" class="console-long" data-testid="console-idle-note"></span></p>
+        <button id="console-lock" class="console-button" type="button" data-testid="console-lock">Lock keys</button>
+      </div>
+      <button id="console-sign-out" class="console-button" type="button" data-testid="console-sign-out" hidden><span class="console-long">Sign out of the console</span><span class="console-short">Sign out</span></button>
+    </div>
+  </header>
+  <main id="console" class="console" data-state="starting" data-testid="console">
+    <section id="console-admin" class="console-admin" data-keys="none" data-testid="console-admin" hidden>
+      <div class="console-node-head">
+        <h2>Repeater</h2>
+        <span id="console-node-status" class="console-chip console-node-status" data-testid="console-node-status" hidden></span>
+        <span id="console-node-heard" class="console-node-heard" data-testid="console-node-heard" hidden></span>
+      </div>
+      <p id="console-node-note" class="console-note" data-testid="console-node-note" hidden></p>
+      <p id="console-node-pick" class="console-field" hidden>
+        <label for="console-node">Repeater with a verified link</label>
+        <select id="console-node" data-testid="console-node"></select>
+      </p>
+      <p id="console-node-key" class="console-key" data-testid="console-node-key" hidden></p>
+      <div id="console-tabs" class="console-tabs" role="tablist" aria-label="Admin console" data-testid="console-tabs" hidden>
+        <button id="console-tab-overview" class="console-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel-overview" tabindex="-1" data-testid="console-tab-overview">Overview</button>
+        <button id="console-tab-terminal" class="console-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel-terminal" tabindex="-1" data-testid="console-tab-terminal">Terminal</button>
+        <button id="console-tab-settings" class="console-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel-settings" tabindex="-1" data-testid="console-tab-settings">Settings</button>
+        <button id="console-tab-scopes" class="console-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel-scopes" tabindex="-1" data-testid="console-tab-scopes">Scopes</button>
+        <button id="console-tab-access" class="console-tab" type="button" role="tab" aria-selected="false" aria-controls="console-panel-access" tabindex="-1" data-testid="console-tab-access">Access<span id="console-tab-access-count" class="console-tab-count" data-testid="console-tab-access-count" hidden></span></button>
+      </div>
+      <div id="console-panel-overview" class="console-panel" role="tabpanel" aria-labelledby="console-tab-overview" data-testid="console-panel-overview" hidden>
+        <section id="console-overview" class="console-overview" data-testid="console-overview" hidden>
+          <h3>What MeshView knows of this node</h3>
+          <p class="console-overview-bar">
+            <button id="console-overview-refresh" class="console-button" type="button" data-testid="console-overview-refresh">Refresh</button>
+            <span id="console-overview-link" data-testid="console-overview-link"></span>
+            <span id="console-overview-read" class="console-note" data-testid="console-overview-read"></span>
+          </p>
+          <p id="console-overview-status" class="console-note" role="status" data-testid="console-overview-status" hidden></p>
+          <div id="console-overview-body" data-testid="console-overview-body"></div>
+        </section>
+      </div>
+      <div id="console-panel-terminal" class="console-panel" role="tabpanel" aria-labelledby="console-tab-terminal" data-testid="console-panel-terminal" hidden>
+        <p id="console-wait-terminal" class="console-tab-wait" data-testid="console-wait-terminal">Commands come after Unlock and Check access, on the Access tab. <button id="console-wait-terminal-go" class="console-button" type="button" data-testid="console-wait-terminal-go">Open Access</button></p>
+        <div id="console-cli-terminal" class="console-cli-part" data-testid="console-cli-terminal" hidden>
+          <p class="console-note">Sends one CLI command at a time to the node with your admin key, and shows the reply. The command and the reply go on air and into CoreScope's packet archive, so the console does not send commands that set or show a password, key or token. Nothing is sent again by itself.</p>
+          <p class="console-field console-cli-via">
+            <label for="console-cli-observer">Observer for commands and removals</label>
+            <select id="console-cli-observer" data-testid="console-cli-observer"></select>
+          </p>
+          <div class="console-cli-presets" data-testid="console-cli-presets">
+            <p class="console-cli-presets-label">Read: sends at once and changes nothing.</p>
+            <div id="console-cli-reads" class="console-cli-preset-row" data-testid="console-cli-reads"></div>
+            <p class="console-cli-presets-label">Actions: fill in the command. Press Send to run it.</p>
+            <div id="console-cli-actions" class="console-cli-preset-row" data-testid="console-cli-actions"></div>
+          </div>
+          <ol id="console-cli-history" class="console-cli-history" data-testid="console-cli-history" hidden></ol>
+        </div>
+      </div>
+      <div id="console-panel-settings" class="console-panel" role="tabpanel" aria-labelledby="console-tab-settings" data-testid="console-panel-settings" hidden>
+        <p id="console-wait-settings" class="console-tab-wait" data-testid="console-wait-settings">Commands come after Unlock and Check access, on the Access tab. <button id="console-wait-settings-go" class="console-button" type="button" data-testid="console-wait-settings-go">Open Access</button></p>
+        <div id="console-cli-settings" class="console-cli-part" data-testid="console-cli-settings" hidden>
+          <p class="console-note">Read asks the node at once and puts its value in the field. Fill in checks the value against the firmware's limits and puts the set command in the command line at the bottom; press Send to change the node.</p>
+          <div id="console-cli-settings-rows" class="console-settings" data-testid="console-cli-settings-rows"></div>
+        </div>
+      </div>
+      <div id="console-panel-scopes" class="console-panel" role="tabpanel" aria-labelledby="console-tab-scopes" data-testid="console-panel-scopes" hidden>
+        <p id="console-wait-scopes" class="console-tab-wait" data-testid="console-wait-scopes">Commands come after Unlock and Check access, on the Access tab. <button id="console-wait-scopes-go" class="console-button" type="button" data-testid="console-wait-scopes-go">Open Access</button></p>
+        <div id="console-cli-scopes" class="console-cli-part" data-testid="console-cli-scopes" hidden>
+          <p id="console-scopes-unsaved" class="console-warning" role="status" data-testid="console-scopes-unsaved" hidden></p>
+          <p class="console-note">Scopes (regions) decide which flood packets this repeater forwards. Add, Remove, Allow flood, Block flood and Set as home live in the node's memory until Save scopes; Set as default and Clear default save at once. Every change fills in the command in the command line at the bottom; press Send to run it.</p>
+          <p class="console-cli-presets-label">Read: sends at once and changes nothing. The list is cut at 160 characters.</p>
+          <div id="console-scopes-reads" class="console-cli-preset-row" data-testid="console-scopes-reads"></div>
+          <p class="console-scopes-fields">
+            <label class="console-scopes-field">Scope<input id="console-scopes-name" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-testid="console-scopes-name"></label>
+            <label class="console-scopes-field">Parent, for Add (empty: top level)<input id="console-scopes-parent" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-testid="console-scopes-parent"></label>
+          </p>
+          <div id="console-scopes-actions" class="console-cli-preset-row" data-testid="console-scopes-actions"></div>
+          <div id="console-scopes-more" class="console-cli-preset-row" data-testid="console-scopes-more"></div>
+        </div>
+      </div>
+      <div id="console-panel-access" class="console-panel" role="tabpanel" aria-labelledby="console-tab-access" data-testid="console-panel-access" hidden>
+        <ol id="console-steps" class="console-steps" aria-label="Before commands" data-testid="console-steps" hidden>
+          <li id="console-step-1" data-state="done"><span class="console-step-title">Unlocked</span> <span class="console-step-sub">your admin keys</span></li>
+          <li id="console-step-2" data-state="current" aria-current="step"><span class="console-step-title">Enrol your admin key</span> <span class="console-step-sub">run one command, once</span></li>
+          <li id="console-step-3" data-state="todo"><span class="console-step-title">Check access</span> <span class="console-step-sub">read who is admin</span></li>
+        </ol>
+        <p id="console-unavailable" class="console-warning" role="alert" data-testid="console-unavailable" hidden></p>
+        <form id="console-unlock" class="console-form console-card" data-testid="console-unlock" hidden>
+          <h3>Unlock your admin keys</h3>
+          <p>Your admin keys come from your admin passkey for this console. It is not the passkey you sign in to CoreScope with.</p>
+          <p id="console-setup-hint" class="console-warning" data-testid="console-setup-hint" hidden></p>
+          <button id="console-unlock-go" class="console-button console-primary" type="submit" data-testid="console-unlock-go">Unlock with admin passkey</button>
+          <details id="console-how" class="console-more" data-testid="console-how">
+            <summary>How does this work?</summary>
+            <p>This browser works out each node's admin key from your admin passkey and the node's key. No private key and nothing about the passkey is stored here or sent to MeshView. This browser keeps each key's public half with its notes (see "About this browser"), and reports the public key and its status to your account, with the access lists the console reads. Your password manager can sync the passkey to your other devices, which then work out the same keys.</p>
+            <p>If you lose the admin passkey, you lose these admin keys. "Lost your admin passkey?" below says how to get back in.</p>
+          </details>
+        </form>
+        <details id="console-setup-more" class="console-more" data-testid="console-setup-more" hidden>
+          <summary>No admin passkey yet?</summary>
+          <form id="console-setup" class="console-form" data-testid="console-setup">
+            <p>Make one for this console. Your password manager keeps it and can sync it to your other devices.</p>
+            <button id="console-setup-go" class="console-button" type="submit" data-testid="console-setup-go">Make an admin passkey</button>
+          </form>
+        </details>
+        <details id="console-lost" class="console-more" data-testid="console-lost" hidden>
+          <summary>Lost your admin passkey?</summary>
+          <p>Its admin keys are gone with it, but the node's password still works. For each node:</p>
+          <ol class="console-check-list">
+            <li>Make a new admin passkey here, under "No admin passkey yet?".</li>
+            <li>Run the setperm command the console shows from the MeshCore app, logged in to the node with its password.</li>
+            <li>Check access with the new key.</li>
+            <li>In the access list, tap "Remove…" on the old key. It shows as reported by another admin passkey of this account.</li>
+          </ol>
+          <p>Still have the old admin passkey? Unlock with it instead, and use "Move to another admin passkey…": the node's password is not needed then.</p>
+        </details>
+        <p id="console-key-error" class="console-error" role="alert" data-testid="console-key-error" hidden></p>
+        <p id="console-key-note" class="console-note" role="status" data-testid="console-key-note"></p>
+        <div id="console-key" data-testid="console-key" hidden>
+          <button id="console-create" class="console-button" type="button" data-testid="console-create" hidden>Use my admin key for this node</button>
+          <div id="console-enrol" class="console-enrol" data-status="none" data-testid="console-enrol" hidden>
+            <h3 id="console-enrol-title">Your admin key for the node</h3>
+            <p id="console-key-status" class="console-key-status" data-testid="console-key-status"></p>
+            <button id="console-show-command" class="console-button" type="button" aria-expanded="false" aria-controls="console-command" data-testid="console-show-command" hidden>Show the setperm command</button>
+            <div id="console-command" data-testid="console-command" hidden>
+              <p id="console-fingerprint" class="console-key" data-testid="console-fingerprint"></p>
+              <p>Run this command from your own admin client: the MeshCore app or the repeater's console. The admin console never asks for the node's password.</p>
+              <p class="console-command"><code id="console-setperm" data-testid="console-setperm"></code></p>
+              <button id="console-copy" class="console-button" type="button" data-testid="console-copy">Copy</button>
+              <p class="console-check">Before you run it, check:</p>
+              <ul id="console-check" class="console-check-list" data-testid="console-check"></ul>
+            </div>
+            <p id="console-clock" class="console-warning" data-testid="console-clock" hidden></p>
+            <p id="console-move-offer" data-testid="console-move-offer" hidden>
+              <button id="console-move-open" class="console-button" type="button" data-testid="console-move-open">Move to another admin passkey…</button>
+            </p>
+          </div>
+          <div id="console-move" class="console-move console-card" data-state="choose" data-testid="console-move" hidden>
+            <h3>Move to another admin passkey</h3>
+            <p id="console-move-text" data-testid="console-move-text"></p>
+            <p id="console-move-observer" class="console-note" data-testid="console-move-observer" hidden></p>
+            <ol id="console-move-steps" class="console-check-list" data-testid="console-move-steps" hidden></ol>
+            <ul id="console-move-result" class="console-remove-result" role="status" data-testid="console-move-result" hidden></ul>
+            <p class="console-move-actions">
+              <button id="console-move-make" class="console-button" type="button" data-testid="console-move-make">Make a new admin passkey</button>
+              <button id="console-move-use" class="console-button" type="button" data-testid="console-move-use">Use another admin passkey</button>
+              <button id="console-move-go" class="console-button console-primary" type="button" data-testid="console-move-go" hidden>Move</button>
+              <button id="console-move-cancel" class="console-button" type="button" data-testid="console-move-cancel">Cancel</button>
+            </p>
+            <p id="console-move-progress" class="console-note" role="status" data-testid="console-move-progress"></p>
+            <p id="console-move-error" class="console-error" role="alert" data-testid="console-move-error" hidden></p>
+          </div>
+          <div id="console-access" class="console-access" data-state="idle" data-testid="console-access" hidden>
+            <h3>Check access</h3>
+            <p>Reads the node's access list with your admin key, through an observer that heard the node directly. It sends three packets on air, or two once your key is enrolled (then it skips the login), and two more when no list comes the first time.</p>
+            <p id="console-access-none" class="console-note" data-testid="console-access-none" hidden></p>
+            <p id="console-access-pick" class="console-field" hidden>
+              <label for="console-access-observer">Observer</label>
+              <select id="console-access-observer" data-testid="console-access-observer"></select>
+            </p>
+            <div id="console-access-own" class="console-own" data-testid="console-access-own" hidden></div>
+            <p id="console-access-hint" class="console-warning" data-testid="console-access-hint" hidden></p>
+            <button id="console-access-go" class="console-button" type="button" data-testid="console-access-go" disabled>Check access</button>
+            <p id="console-access-progress" class="console-note" role="status" data-testid="console-access-progress"></p>
+            <p id="console-access-result" class="console-result" role="alert" data-testid="console-access-result" hidden></p>
+            <div id="console-access-notes" class="console-note" data-testid="console-access-notes" hidden></div>
+            <p id="console-access-via" class="console-access-via" data-testid="console-access-via" hidden>
+              <span id="console-access-via-text" data-testid="console-access-via-text"></span>
+              <button id="console-access-via-go" class="console-button" type="button" data-testid="console-access-via-go" hidden>Change on Terminal</button>
+            </p>
+            <p id="console-access-via-hint" class="console-warning" data-testid="console-access-via-hint" hidden></p>
+            <ul id="console-access-rows" class="console-access-rows" data-testid="console-access-rows" hidden></ul>
+            <div id="console-remove" class="console-remove" data-state="ask" data-testid="console-remove" hidden>
+              <h4>Remove a key</h4>
+              <p id="console-remove-text" data-testid="console-remove-text" hidden></p>
+              <p id="console-remove-note" class="console-note" data-testid="console-remove-note" hidden></p>
+              <p id="console-remove-warning" class="console-warning" data-testid="console-remove-warning" hidden></p>
+              <ul id="console-remove-result" class="console-remove-result" role="status" data-testid="console-remove-result" hidden></ul>
+              <p class="console-remove-actions">
+                <button id="console-remove-go" class="console-button" type="button" data-testid="console-remove-go">Remove</button>
+                <button id="console-remove-cancel" class="console-button" type="button" data-testid="console-remove-cancel">Cancel</button>
+              </p>
+              <p id="console-remove-progress" class="console-note" role="status" data-testid="console-remove-progress"></p>
+              <p id="console-remove-error" class="console-error" role="alert" data-testid="console-remove-error" hidden></p>
+            </div>
+          </div>
+          <div id="console-reports" data-testid="console-reports" hidden>
+            <h3>Other keys on this account</h3>
+            <ul id="console-report-list" class="console-report-list" data-testid="console-report-list"></ul>
+          </div>
+        </div>
+        <details id="console-about" class="console-more" data-testid="console-about" hidden>
+          <summary>About this browser</summary>
+          <p id="console-persist" data-testid="console-persist">This browser has not promised to keep the console's notes: each node's last timestamp, status and answer checks. If it deletes them, your keys are not lost: they come from your admin passkey.</p>
+        </details>
+      </div>
+      <div id="console-dock" class="console-dock" data-testid="console-dock" hidden>
+        <div id="console-cli" class="console-cli" data-testid="console-cli" hidden>
+          <p id="console-cli-none" class="console-note" data-testid="console-cli-none" hidden></p>
+          <p id="console-cli-last" class="console-cli-last" data-testid="console-cli-last" tabindex="0" hidden></p>
+          <p id="console-cli-progress" class="console-note" role="status" data-testid="console-cli-progress"></p>
+          <p id="console-cli-error" class="console-error" role="alert" data-testid="console-cli-error" hidden></p>
+          <p id="console-cli-hint" class="console-warning" data-testid="console-cli-hint" hidden></p>
+          <form id="console-cli-form" class="console-form console-cli-form" data-testid="console-cli-form" hidden>
+            <p class="console-field console-cli-line">
+              <label for="console-cli-text">Command</label>
+              <input id="console-cli-text" type="text" maxlength="157" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" data-testid="console-cli-text">
+            </p>
+            <button id="console-cli-go" class="console-button console-primary" type="submit" data-testid="console-cli-go">Send</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
