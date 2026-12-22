@@ -8,19 +8,29 @@
   }
 
   const pubkeyForm = /^[0-9a-f]{64}$/i;
-  const numbers = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+  const oneDecimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+  const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+  // Below this rate the comparison only says that hardly anyone is asked:
+  // two requests a day can be "more than 99% of repeaters".
+  const COMPARE_FROM_PER_DAY = 10;
   function validNumber(value) {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0;
   }
-  function number(value) {
-    if (!validNumber(value)) return '—';
-    return value > 0 && value < 0.01 ? '< 0.01' : numbers.format(value);
+  // The counts are estimates: no more digits than a reader can use.
+  function rounded(value) {
+    if (value > 0 && value < 0.1) return 'under 0.1';
+    return (value < 10 ? oneDecimal : whole).format(value);
   }
-  function percent(value) { return validNumber(value) ? number(value) + '%' : '—'; }
+  function requestCount(value) { return whole.format(value) + (value === 1 ? ' request' : ' requests'); }
+  function percent(value) {
+    if (value > 0 && value < 1) return 'under 1%';
+    if (value > 99 && value < 100) return 'over 99%';
+    return whole.format(value) + '%';
+  }
   function airtime(ms) {
-    if (!validNumber(ms)) return '—';
-    if (ms > 0 && ms < 1000) return number(ms) + ' ms';
-    return number(ms / 1000) + ' s';
+    const seconds = ms / 1000;
+    if (seconds > 0 && seconds < 0.1) return 'under 0.1\u00a0s';
+    return 'about ' + (seconds > 120 ? rounded(seconds / 60) + '\u00a0min' : oneDecimal.format(seconds) + '\u00a0s');
   }
   function identity(item, probable) {
     if (!item || !pubkeyForm.test(item.pubkey || '') || (probable && item.matchedBy !== 'login-prefix')) return null;
@@ -36,46 +46,63 @@
   function formatRequester(row, canName) {
     const candidates = row.sharedPrefix ? (row.candidates || []) : [row];
     const identities = canName ? candidates.map(item => identity(item, true)).filter(Boolean) : [];
-    const metrics = [];
-    if (validNumber(row.requestsPerDay)) metrics.push(number(row.requestsPerDay) + ' requests/day');
-    if (validNumber(row.floodShare)) metrics.push(percent(row.floodShare * 100) + ' flood');
-    if (validNumber(row.airtimeMsPerDay)) metrics.push(airtime(row.airtimeMsPerDay) + ' estimated airtime/day');
-    const count = number(row.requests) + (row.requests === 1 ? ' request in window' : ' requests in window');
-    const prefix = 'Prefix ' + String(row.prefix || 'unknown').toUpperCase();
-    let note = 'Identity known only by prefix.';
-    if (row.sharedPrefix) note = 'Shared requester prefix. Counts belong to the prefix, not to an individual.' + (identities.length ? '' : ' Identity known only by prefix.');
-    if (identities.length) note += (row.sharedPrefix ? ' Probable login-prefix matches, not confirmed senders.' : '');
-    if (identities.length && !row.sharedPrefix) note = 'Probable login-prefix match, not a confirmed sender.';
-    return { prefix, count, metrics, note, identities };
+    const details = [];
+    if (validNumber(row.requests)) details.push(requestCount(row.requests) + (row.sharedPrefix ? ' for the whole prefix' : ''));
+    if (validNumber(row.requestsPerDay)) details.push(rounded(row.requestsPerDay) + ' a day');
+    if (validNumber(row.floodShare)) details.push(percent(row.floodShare * 100) + ' by flood');
+    if (validNumber(row.airtimeMsPerDay)) details.push(airtime(row.airtimeMsPerDay) + ' of airtime a day');
+    return {
+      prefix: 'Prefix ' + String(row.prefix || 'unknown').toUpperCase(),
+      // Counts belong to the prefix: a shared one is never split.
+      lead: row.sharedPrefix ? (identities.length ? 'shared, possibly' : 'shared by several nodes') : identities.length ? 'probably' : '',
+      identities,
+      details: details.join(' · '),
+    };
+  }
+
+  function formatCoverage(stats, period, hours) {
+    if (!validNumber(stats.coverageHours) || !hours || stats.coverageHours === 0) {
+      return `The server could not confirm how much of ${period} it has counted. The numbers may be too low.`;
+    }
+    if (stats.coverageHours >= hours) return '';
+    return `Only ${whole.format(stats.coverageHours)} of the last ${whole.format(hours)} hours are fully counted, so ${stats.requests === 0 ? 'some requests may be missing' : 'these daily numbers are probably too low'}.`;
   }
 
   // Pure formatting, shared by the full page and slide-over. Missing fields
   // never turn into zeroes. Partial history uses the API's full-window rates.
   function formatStats(stats) {
-    const days = stats.windowDays;
-    const hours = days * 24;
-    const full = validNumber(stats.coverageHours) && stats.coverageHours >= hours;
-    const coverage = (full ? `Coverage: ${number(stats.coverageHours)} of ${number(hours)} hourly buckets (including the current hour).`
-      : stats.coverageHours === 0 || !validNumber(stats.coverageHours)
-        ? 'Coverage is not verified; the loaded history may be incomplete.'
-        : `Incomplete coverage: ${number(stats.coverageHours)} of ${number(hours)} hourly buckets.`)
-      + ` Daily rates use the full ${number(days)}-day window; unheard traffic is not counted.`;
+    const hours = validNumber(stats.windowDays) ? stats.windowDays * 24 : 0;
+    const period = !hours ? 'the period' : hours === 24 ? 'the last 24 hours' : `the last ${stats.windowDays} days`;
+    const full = hours > 0 && validNumber(stats.coverageHours) && stats.coverageHours >= hours;
+    const prefix = String(stats.prefix || 'unknown').toUpperCase();
+    const perDay = validNumber(stats.requestsPerDay) ? rounded(stats.requestsPerDay) : null;
+    const none = stats.requests === 0;
+    const facts = [];
+    if (validNumber(stats.loginsPerDay)) facts.push('Logins: ' + rounded(stats.loginsPerDay) + ' a day');
+    if (validNumber(stats.responsesPerDay)) facts.push('Answers: ' + rounded(stats.responsesPerDay) + ' a day');
+    // A flood share or an airtime of no requests says nothing.
+    if (!none && validNumber(stats.floodShare)) facts.push('Sent by flood: ' + percent(stats.floodShare * 100));
+    if (!none && validNumber(stats.airtimeMsPerDay)) facts.push('Airtime: ' + airtime(stats.airtimeMsPerDay) + ' a day');
+    const requesters = (stats.requesters || []).map(row => formatRequester(row, full && !stats.incomplete));
+    const others = validNumber(stats.distinctRequesters) && stats.distinctRequesters > requesters.length;
     return {
-      summary: [
-        ['Requests / day', number(stats.requestsPerDay)],
-        ['Logins / day', number(stats.loginsPerDay)],
-        ['Responses / day', number(stats.responsesPerDay)],
-        ['Flood share', percent(validNumber(stats.floodShare) ? stats.floodShare * 100 : null)],
-        ['Estimated airtime / day', airtime(stats.airtimeMsPerDay)],
-        ['Distinct requester prefixes', number(stats.distinctRequesters)],
-        ['Destination prefix', String(stats.prefix || 'unknown').toUpperCase()],
-      ],
-      coverage,
-      comparison: validNumber(stats.percentile) ? 'More requests than ' + percent(stats.percentile) + ' of visible repeaters (by destination prefix).' : '',
-      sharedNote: stats.ambiguous ? 'Other nodes share this key prefix; the numbers may include them. Not all matching identities may be visible.' : '',
+      headline: none ? 'No requests counted' : perDay === null ? 'Number of requests unknown' : perDay === '1' ? 'Asked once a day' : `Asked ${perDay} times a day`,
+      total: none ? `in ${period}` : validNumber(stats.requests) ? `(${requestCount(stats.requests)} in ${period})` : '',
+      coverage: formatCoverage(stats, period, hours),
+      facts,
+      comparison: validNumber(stats.percentile) && stats.percentile >= 1 && stats.requestsPerDay >= COMPARE_FROM_PER_DAY
+        ? `Asked more often than ${percent(stats.percentile)} of the repeaters here.` : '',
+      sharedNote: stats.ambiguous ? `Other nodes share the prefix ${prefix}, so the numbers may include them.` : '',
       shared: stats.ambiguous ? (stats.sharedPrefix || []).map(item => identity(item, false)).filter(Boolean) : [],
-      incompleteNote: stats.incomplete ? 'The requester ranking may be incomplete; names are withheld.' : '',
-      requesters: (stats.requesters || []).map(row => formatRequester(row, full && !stats.incomplete)),
+      heading: none ? '' : 'Who asks' + (others && requesters.length ? ` (top ${requesters.length} of ${whole.format(stats.distinctRequesters)} prefixes)` : ''),
+      incompleteNote: stats.incomplete ? 'This list may be incomplete, so names are left out.' : '',
+      requesters,
+      sharedHeading: `Nodes that share the prefix ${prefix} (there may be more):`,
+      help: [
+        `A request is a question sent to this node over the mesh, for example for its status, telemetry or neighbours. It names the receiver only by a prefix: the first two characters of the key, here ${prefix}. Nodes with the same prefix are counted together.`,
+        'A login is sent before asking and carries the full key of the sender. That is how a name can sometimes be shown for someone who asks often. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the count is incomplete.',
+        'By flood means sent across the whole mesh instead of along a known route. Airtime is an estimate for the requests and their relays, from the radio settings of this site. Requests that no observer heard are not counted.',
+      ],
     };
   }
 
@@ -85,43 +112,59 @@
     if (className) el.className = className;
     return el;
   }
-  function appendIdentities(parent, identities) {
-    const list = element('ul', '', 'node-requests-identities');
-    for (const item of identities) {
-      const li = element('li');
-      const link = element('a', item.name);
-      link.href = item.href;
-      li.append(link);
-      if (item.knownExit) li.append(element('span', ' (known exit)'));
-      list.append(li);
-    }
-    parent.append(list);
+  // Names come from the mesh: links are built in the DOM, never as HTML.
+  function identityLink(item) {
+    const link = element('a', item.name);
+    link.href = item.href;
+    return link;
+  }
+  function requesterTitle(row) {
+    const title = element('div');
+    title.append(element('strong', row.prefix));
+    if (row.lead) title.append(': ' + row.lead);
+    row.identities.forEach((item, i) => {
+      title.append(i ? ' or ' : ' ', identityLink(item));
+      if (item.knownExit) title.append(' (known exit)');
+    });
+    return title;
   }
   function render(content, view) {
-    const dl = element('dl', '', 'node-requests-summary');
-    for (const [label, value] of view.summary) dl.append(element('dt', label), element('dd', value));
-    content.replaceChildren(dl, element('p', view.coverage));
+    const headline = element('p', '', 'node-requests-headline');
+    headline.append(element('strong', view.headline), ' ' + view.total);
+    content.replaceChildren(headline);
+    if (view.coverage) content.append(element('p', view.coverage));
+    if (view.facts.length) {
+      const facts = element('p', '', 'node-requests-facts');
+      for (const fact of view.facts) facts.append(element('span', fact));
+      content.append(facts);
+    }
     if (view.comparison) content.append(element('p', view.comparison));
-    content.append(element('p', 'Airtime is estimated from observed REQs and relays using the configured LoRa preset. REQs address a key prefix, not a verified node.'));
     if (view.sharedNote) content.append(element('p', view.sharedNote));
-    if (view.shared.length) appendIdentities(content, view.shared);
-    content.append(element('h5', 'Top requester prefixes (up to 10)'));
-    if (view.incompleteNote) content.append(element('p', view.incompleteNote));
-    content.append(element('p', 'Persistent sessions, requests before a matching login or insufficient history can leave identities known only by prefix.'));
-    if (!view.requesters.length) {
-      content.append(element('p', 'No requester prefixes listed in the loaded history.'));
-      return;
+    if (view.heading) {
+      content.append(element('h5', view.heading));
+      if (view.incompleteNote) content.append(element('p', view.incompleteNote));
+      const list = element('ul', '', 'node-requests-list');
+      for (const row of view.requesters) {
+        const li = element('li');
+        li.append(requesterTitle(row), element('div', row.details));
+        list.append(li);
+      }
+      content.append(view.requesters.length ? list : element('p', 'No senders to show.'));
     }
-    const list = element('ul', '', 'node-requests-list');
-    for (const row of view.requesters) {
-      const li = element('li');
-      li.append(element('strong', row.prefix + ' — ' + row.count));
-      if (row.metrics.length) li.append(element('div', row.metrics.join(' · ')));
-      li.append(element('div', row.note));
-      if (row.identities.length) appendIdentities(li, row.identities);
-      list.append(li);
+    const help = element('details', '', 'node-requests-help');
+    help.append(element('summary', 'How is this counted?'));
+    for (const text of view.help) help.append(element('p', text));
+    if (view.shared.length) {
+      help.append(element('p', view.sharedHeading));
+      const list = element('ul', '', 'node-requests-shared');
+      for (const item of view.shared) {
+        const li = element('li');
+        li.append(identityLink(item));
+        list.append(li);
+      }
+      help.append(list);
     }
-    content.append(list);
+    content.append(help);
   }
 
   // Each view owns its own section. Keeping the same DOM node on theme or

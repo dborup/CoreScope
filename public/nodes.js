@@ -890,7 +890,8 @@
   // #259: the full-screen node view's Escape-to-go-back handler. Module level
   // so every init() registers the same reference and destroy() can remove it.
   function _nodesEsc(e) {
-    if (e.key === 'Escape') {
+    // A slide-over left open over this page (browser Back) takes the first press.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       document.removeEventListener('keydown', _nodesEsc);
       location.hash = '#/nodes';
     }
@@ -2442,8 +2443,9 @@
             + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
             + '"]');
         },
+        // The sheet may be stale: after browser Back it can lie over another
+        // node's full page. It must not end that page's view or its URL.
         onClose: function () {
-          closeDetailView();
           selectedKey = null;
           if (hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', '#/nodes');
           renderRows();

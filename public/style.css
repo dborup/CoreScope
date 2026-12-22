@@ -3773,17 +3773,18 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-requests-header { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; justify-content: space-between; }
 .node-requests-header a { color: var(--link-color); }
 .node-requests p { margin: 8px 0; }
-.node-requests-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; margin: 8px 0; }
-.node-requests-summary dt { color: var(--text-muted); }
-.node-requests-summary dd { margin: 0; text-align: end; font-weight: 600; }
-.node-requests h5 { font-size: inherit; margin: 16px 0 6px; }
-.node-requests-list, .node-requests-identities { list-style: none; padding: 0; margin: 0; }
-.node-requests-list > li { padding: 10px 0; border-top: 1px solid var(--border); }
-.node-requests-identities { margin: 4px 0; }
-.node-requests-identities a { color: var(--link-color); }
+.node-requests-headline strong { font-size: 16px; }
+.node-requests-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.node-requests h5 { font-size: inherit; margin: 14px 0 4px; }
+.node-requests-list, .node-requests-shared { list-style: none; padding: 0; margin: 0; }
+.node-requests-list > li { padding: 8px 0; border-top: 1px solid var(--border); }
+.node-requests-list a, .node-requests-shared a { color: var(--link-color); }
+.node-requests-help { margin-top: 8px; border-top: 1px solid var(--border); }
+.node-requests-help summary { padding: 8px 0; cursor: pointer; }
 .slide-over-content .node-requests { margin: 14px 0 0; }
 @media (pointer: coarse) {
   .node-requests a { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+  .node-requests-help summary { padding: 12px 0; min-height: 44px; box-sizing: border-box; }
 }
 /* #254: the Affinity Debug heading is a disclosure button. It keeps the h4
  * look and spans the heading, so the whole row toggles as before. */

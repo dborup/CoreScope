@@ -49,7 +49,8 @@ const sample = {
   const repeater = repeaters.find(n => n.public_key === key('01', '1')) || repeaters[0];
   const room = byRole('room')[0];
   const companion = byRole('companion')[0];
-  assert(repeater && room && companion, 'fixture needs a repeater, room and companion');
+  const located = repeaters.find(n => n !== repeater && n.lat && n.lon);
+  assert(repeater && room && companion && located, 'fixture needs a repeater, room, companion and a second repeater with a position');
   assert(observer, 'fixture needs a full-key observer');
 
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
@@ -104,24 +105,42 @@ const sample = {
     await waitText(page, 'Probable exit');
     const root = page.locator(section);
     const contents = await root.innerText();
-    for (const t of ['REQUESTS FROM THE MESH', '120', '25%', '42 s', '80% of visible repeaters',
-      'Other nodes share this key prefix', 'Other receiver', 'Identity known only by prefix',
-      '133 requests in window', 'Shared requester prefix', 'Probable login-prefix match', hostileName]) {
-      assert(contents.includes(t), 'missing ' + t + ' in ' + contents);
+    for (const t of ['REQUESTS FROM THE MESH', 'Asked 120 times a day', '(840 requests in the last 7 days)',
+      'Sent by flood: 25%', 'Airtime: about 42 s a day', 'more often than 80% of the repeaters here',
+      'Other nodes share the prefix 11', 'Who asks', 'Prefix 12: probably ' + hostileName, 'Prefix CD', '133 requests',
+      'Prefix AB: shared, possibly Probable exit (known exit) or Other candidate', '7 requests for the whole prefix']) {
+      assert(contents.replace(/\s+/g, ' ').includes(t), 'missing ' + t + ' in ' + contents);
     }
+    // Full coverage has nothing to report, and the explanation starts folded.
+    assert(!/hours are fully counted|could not confirm/.test(contents), 'a coverage line with full coverage');
+    assert(!contents.includes('best guess, never proof'), 'the explanation is open from the start');
     assert.equal(await root.locator('img').count(), 0, 'untrusted name was parsed as HTML');
     assert.equal(await page.evaluate(() => window.__requestsXss), undefined);
     assert.equal(await root.locator('a[href="#/observers/' + exitKey.toUpperCase() + '"]').count(), 1);
     assert.equal(await root.locator('a[href="#/nodes/' + otherKey + '"]').count(), 1);
     assert.equal(await root.locator('a[href="#/nodes/' + key('11', '2') + '"]').count(), 1);
-    assert.equal(await root.evaluate(e => e.scrollWidth - e.clientWidth), 0, 'section overflows sideways');
+    const noOverflow = async () => assert.equal(await root.evaluate(e => e.scrollWidth - e.clientWidth), 0, 'section overflows sideways');
+    await noOverflow();
+    // The numbers and the first requester come before any explanation.
+    const above = await root.evaluate(e => e.querySelector('.node-requests-list li').getBoundingClientRect().top - e.getBoundingClientRect().top);
+    assert(above < 290, 'the first requester starts ' + above + 'px down the section');
+    await root.locator('summary').tap();
+    await root.getByText('best guess, never proof').waitFor({ state: 'visible' });
+    await root.getByRole('link', { name: 'Other receiver' }).waitFor({ state: 'visible' });
+    await noOverflow();
+    const small = await root.evaluate(e => matchMedia('(pointer: coarse)').matches
+      ? [...e.querySelectorAll('a, summary')].filter(x => x.getBoundingClientRect().height < 43.5).map(x => x.textContent) : []);
+    assert.deepEqual(small, [], 'touch targets under 44px');
+    await root.locator('summary').tap();
+    await root.getByText('best guess, never proof').waitFor({ state: 'hidden' });
     assert.deepEqual(calls, [`/api/nodes/${node.public_key}/requests`]);
   }
 
   try {
-    for (const width of [1280, 375, 768]) {
+    const heights = { 375: 560, 360: 640 };
+    for (const width of [1280, 375, 360, 768]) {
       for (const theme of ['light', 'dark']) {
-        await check(`${width}x${width === 375 ? 560 : 800} ${theme}: cold taps, real navigation and one request`, async (page, calls) => {
+        await check(`${width}x${heights[width] || 800} ${theme}: cold taps, real navigation and one request`, async (page, calls) => {
           const node = width === 768 ? room : repeater;
           await coldRow(page, node, width);
           await complete(page, calls, node);
@@ -141,6 +160,18 @@ const sample = {
             await page.screenshot({path: path.join(process.env.SCREENSHOT_DIR, `1335-${width}-${theme}.png`)});
           }
           if (width === 768) {
+            // Tab stays in the sheet: the folded links are no stop, the unfolded are.
+            const focused = () => page.evaluate(() => document.activeElement.textContent.trim() || document.activeElement.className);
+            await page.locator('.slide-over-close').focus();
+            await page.keyboard.press('Shift+Tab');
+            assert.equal(await focused(), 'How is this counted?');
+            await page.keyboard.press('Tab');
+            assert.equal(await focused(), 'slide-over-close');
+            await tap(page, section + ' summary');
+            await page.locator('.slide-over-close').focus();
+            await page.keyboard.press('Shift+Tab');
+            assert.equal(await focused(), 'Other receiver');
+            await tap(page, section + ' summary');
             // Closing the actual slide-over ends the view, even for the same
             // node. Reopening must fetch once, not reuse the previous view.
             await tap(page, '.slide-over-close');
@@ -155,7 +186,7 @@ const sample = {
             assert.equal(await page.evaluate(() => location.hash), `#/nodes/${node.public_key}?section=node-requests`);
             assert.equal(calls.length, 3, 'new full view needs one request');
           }
-        }, { width, height: width === 375 ? 560 : 800, theme });
+        }, { width, height: heights[width] || 800, theme });
       }
     }
     await check('deep link: actual local endpoint renders its own counts', async (page, calls) => {
@@ -163,10 +194,11 @@ const sample = {
       assert(res.ok(), 'local /requests API: ' + res.status());
       const data = await res.json();
       await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
-      await page.waitForSelector(section + ' dl');
-      const got = await page.locator(section + ' dl dd').first().innerText();
-      const expected = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(data.requestsPerDay);
-      assert.equal(got, expected, 'real API per-day count');
+      await page.waitForSelector(section + ' .node-requests-headline');
+      const got = await page.locator(section + ' .node-requests-headline').innerText();
+      const total = new Intl.NumberFormat('en-US').format(data.requests);
+      assert(data.requests === 0 ? got.startsWith('No requests counted')
+        : new RegExp('^Asked .+ a day \\(' + total + ' requests? in the last ').test(got), 'real API count ' + total + ': ' + got);
       await page.waitForFunction(() => {
         const el = document.getElementById('node-requests');
         const y = el.getBoundingClientRect().top;
@@ -188,13 +220,52 @@ const sample = {
     }] } });
     await check('partial coverage and partial ranking are explicit; no identity guess', async (page, calls) => {
       await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
-      await waitText(page, 'Coverage is not verified');
+      await waitText(page, 'could not confirm how much of the last 7 days');
       const text = await page.locator(section).innerText();
-      assert(text.includes('ranking may be incomplete'));
-      assert(text.includes('Other nodes share this key prefix'));
+      assert(text.includes('This list may be incomplete'));
+      assert(text.includes('Other nodes share the prefix 11'));
+      assert(!text.includes('Nodes that share the prefix'), 'a list of no visible nodes');
       assert(!text.includes('Probable exit'));
       assert.equal(calls.length, 1);
     }, { answer: { ...sample, coverageHours: 0, incomplete: true, sharedPrefix: [], requesters: [{prefix:'ab', requests: 7}] } });
+    await check('partly counted window: the reader is told the numbers are too low, and no name is guessed', async (page) => {
+      await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
+      await waitText(page, 'Only 30 of the last 168 hours are fully counted');
+      const text = await page.locator(section).innerText();
+      assert(text.includes('probably too low'));
+      assert(!text.includes('Probable exit') && !text.includes('probably <'), 'a guessed name');
+    }, { answer: { ...sample, coverageHours: 30 } });
+    for (const close of ['Escape', '.slide-over-close']) await check(`800x800: closing a stale slide-over (${close}) keeps the full node page and its URL under it`, async (page, calls) => {
+      const full = '#/nodes/' + located.public_key;
+      await page.goto(BASE + '/' + full);
+      await page.waitForSelector('#nodeFullBody ' + section);
+      await tap(page, '.nav-link[data-route="nodes"]');
+      await page.locator('#nodeSearch').fill(repeater.public_key);
+      await page.waitForFunction(() => location.hash.includes('search=')); // written after a pause in the typing
+      await tap(page, `tr[data-key="${repeater.public_key}"] td:visible`);
+      await page.waitForSelector('.slide-over-content ' + section);
+      await page.goBack();
+      while ((await page.evaluate(() => location.hash)) !== full) await page.goBack();
+      await page.waitForSelector('#nodeFullBody ' + section);
+      await page.locator('.slide-over-panel').waitFor({ state: 'visible' });
+      await page.locator('#nodeFullMap .leaflet-map-pane').waitFor({ state: 'attached' });
+      const asked = calls.length;
+      if (close === 'Escape') await page.keyboard.press(close);
+      else await tap(page, close);
+      await page.waitForSelector('.slide-over-panel', { state: 'detached' });
+      await page.evaluate(() => new Promise(done => setTimeout(done, 300))); // a wrong route change would run by now
+      assert.equal(await page.evaluate(() => location.hash), full);
+      assert.equal(await page.locator('#nodeFullMap .leaflet-map-pane').count(), 1, 'the map of the full page');
+      // A theme change redraws the page only while its view is still owned.
+      const old = await page.locator('#node-stats').elementHandle();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(old => !old.isConnected, old);
+      await page.waitForSelector('#nodeFullBody ' + section);
+      assert.equal(calls.length, asked, 'the page under the sheet asked again');
+      // With the sheet gone, Escape goes back to the list as before.
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => location.hash === '#/nodes');
+    }, { width: 800, height: 800 });
     await check('404 unavailable; companion never fetches', async (page, calls) => {
       await page.goto(BASE + `/#/nodes/${repeater.public_key}`);
       await page.waitForFunction(() => document.getElementById('node-requests')?.hidden === true);
@@ -206,7 +277,7 @@ const sample = {
     await check('503 unavailable, not zero traffic and no automatic retry', async (page, calls) => {
       await page.goto(BASE + `/#/nodes/${room.public_key}`);
       await waitText(page, 'Request statistics are unavailable');
-      assert.equal(await page.locator(section + ' dl').count(), 0);
+      assert.equal(await page.locator(section + ' .node-requests-headline').count(), 0);
       assert.equal(calls.length, 1);
     }, { status: 503 });
     let releaseFirst, firstStarted;

@@ -335,8 +335,8 @@ const PAGES = [
           return { ok: false, why: 'focus escaped panel', activeTag: document.activeElement && document.activeElement.tagName };
         }
         const focusables = Array.from(p.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        ));
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
         const last = focusables[focusables.length - 1];
         return { ok: document.activeElement === last, focusableCount: focusables.length };
       });
@@ -348,8 +348,8 @@ const PAGES = [
         const p = document.querySelector('.slide-over-panel');
         if (!p) return { ok: false };
         const focusables = Array.from(p.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        ));
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
         if (!focusables.length) return { ok: false, focusableCount: 0 };
         const last = focusables[focusables.length - 1];
         last.focus();
@@ -361,8 +361,8 @@ const PAGES = [
         const p = document.querySelector('.slide-over-panel');
         if (!p || !p.contains(document.activeElement)) return { ok: false };
         const focusables = Array.from(p.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        ));
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
         const first = focusables[0];
         return { ok: document.activeElement === first };
       });
