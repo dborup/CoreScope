@@ -21,11 +21,12 @@
  *      no wider, read left to right; the area field comes after the search
  *      and before every node card in the tab order. Also checked after the
  *      chooser's "I'm new" in 2.
- *   2. Phone, cold #/home, real taps: the chooser, "I'm new"; Home has made
+ *   2. Phone, cold #/home, real taps: an empty block over the chooser
+ *      (#1326 M1), "I'm new"; Home has made
  *      no DAGI request; a tap on the field loads the config; typing 8000
  *      and tapping Find makes exactly one dagi-area request (postnr=8000),
  *      shows the card and writes #/home?postnr=8000; 80a is refused inline
- *      and 9999 says "No Danish postnummer 9999", neither sends anything,
+ *      and 9999 says "There is no postnummer 9999", neither sends anything,
  *      and the hash loses postnr; 1200 is the København K group (the
  *      request asks for 1050, the hash keeps 1200); the Share chip copies
  *      /p?postnr=8000; the Map chip lands on #/map?postnr=8000 with the
@@ -272,7 +273,13 @@ async function main() {
       const t = watch(page);
       await page.goto('/#/home');
       await page.waitForSelector('#chooseNew');
-      assert.equal(await page.evaluate(() => !!document.getElementById('homeArea')), false, 'no block over the chooser without a postnr link');
+      // #1326 M1: the block is over the chooser on every cold start, empty
+      // without a postnr link.
+      await page.waitForSelector('.home-area-slot + .home-chooser', { state: 'attached' });
+      await page.waitForSelector('#homeAreaSlot #homeArea', { timeout: 15000 });
+      assert.deepEqual(await page.evaluate(() => ({ value: document.getElementById('homeAreaInput').value, card: document.getElementById('homeAreaCard').hidden })),
+        { value: '', card: true }, 'an empty block over the chooser without a postnr link');
+      await page.locator('#chooseNew').scrollIntoViewIfNeeded();
       await tapWhenSettled(page, '#chooseNew');
       await page.waitForSelector('#homeAreaInput');
       await settle(page, 300);
@@ -303,7 +310,7 @@ async function main() {
 
       await typeCode(page, '9999', true);
       await find(page, true);
-      await page.waitForFunction(() => document.getElementById('homeAreaHint').textContent === 'No Danish postnummer 9999');
+      await page.waitForFunction(() => document.getElementById('homeAreaHint').textContent === 'There is no postnummer 9999');
       assert(!(await cardShown(page)));
       assert.equal((await hashParams(page)).postnr, undefined, 'an unknown code leaves the hash');
       assert.deepEqual(t.area, ['?postnr=8000'], 'no request for 80a or 9999');
@@ -472,7 +479,7 @@ async function main() {
     }
 
     await step('deep links with an unknown or invalid postnummer: the error, no request, postnr gone', async () => {
-      for (const [code, msg] of [['9999', 'No Danish postnummer 9999'], ['abc', 'A postnummer is 4 digits, like 8000'], ['80', 'Enter a 4-digit postnummer']]) {
+      for (const [code, msg] of [['9999', 'There is no postnummer 9999'], ['abc', 'A postnummer is 4 digits, like 8000'], ['80', 'Enter a postnummer (4 digits)']]) {
         const ctx = await context(browser, BASE, DESKTOP, { level: 'experienced' });
         const page = await ctx.newPage();
         track(page);
