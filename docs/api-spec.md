@@ -1005,8 +1005,17 @@ ambiguous. They never add a name or key to the list.
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. Responses need no matching REQ.
   `coverageHours` counts included UTC hourly buckets whose starts are at
-  or after the store's verified startup-history edge (including the current
-  in-progress hour). A partially loaded oldest hour is excluded, even if it
+  or after a proven edge (including the current in-progress hour). There
+  are two edges, and the earlier one counts: the store's verified
+  startup-history edge, and the time the startup load read the poller's
+  starting cursors. Every transmission after those cursors reaches the
+  counters through live ingest. So after a start that proves no history
+  (an empty database, a load cut by `maxMemoryMB`, a count that does not
+  match or a failed background load), coverage grows by one hour each
+  hour. It covers the full window once the window's oldest hour is the
+  first whole hour after the startup. The second edge assumes that the
+  ingestor's clock, which writes `first_seen`, is not ahead of the server's.
+  A partially covered oldest hour is excluded, even if it
   contains traffic; quiet hours with proven coverage are included. Zero means
   no bucket start is proven, not that no traffic was seen. The counters
   outlive packet-store evictions. This is coverage of the server's loaded

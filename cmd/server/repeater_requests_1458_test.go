@@ -142,3 +142,69 @@ func TestRepeaterRequestsLiveCoverageRealLoad1458(t *testing.T) {
 		t.Errorf("coverage=%d named=%v, want 24 and named", coverage, named)
 	}
 }
+
+// #1458: when startup could not prove the history (an empty DB, a load cut
+// by maxMemoryMB, a count mismatch, a failed background load), the poller
+// still feeds every transmission after the startup cursors. Whole hours
+// from the time those cursors were read count as covered.
+func TestRepeaterRequestsLiveCoverage1458(t *testing.T) {
+	start := eh1282Now.Truncate(time.Hour).Add(-23 * time.Hour)
+	for _, tc := range []struct {
+		name          string
+		live, startup time.Time // zero: no cursors, no startup proof
+		failed        bool
+		want          int
+	}{
+		{"neither", time.Time{}, time.Time{}, false, 0},
+		{"live from window start", start, time.Time{}, false, 24},
+		{"live before window", start.Add(-72 * time.Hour), time.Time{}, false, 24},
+		{"partial first hour", start.Add(time.Nanosecond), time.Time{}, false, 23},
+		{"current hour only", eh1282Now.Truncate(time.Hour), time.Time{}, false, 1},
+		{"live after now", eh1282Now.Add(time.Nanosecond), time.Time{}, false, 0},
+		{"failed background load", start.Add(5 * time.Hour), start, true, 19},
+		{"failed, no cursors", time.Time{}, start, true, 0},
+		{"startup earlier", start.Add(5 * time.Hour), start.Add(3 * time.Hour), false, 21},
+		{"live earlier", start.Add(3 * time.Hour), start.Add(5 * time.Hour), false, 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h := requestServer(t, requestConfig1458())
+			requestNode(t, s.db, eh1282Exit, "client", "companion")
+			if !tc.live.IsZero() {
+				s.store.pollStart.Store(&pollCursors{at: tc.live})
+			}
+			if !tc.startup.IsZero() {
+				requestProof1335(s.store, tc.startup)
+				s.store.backgroundLoadFailed.Store(tc.failed)
+			}
+			c := s.store.exitHint
+			eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), eh1282Now.Add(-2*time.Minute), eh1282Other))
+			eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), eh1282Now.Add(-time.Minute), eh1282Other))
+			coverage, named := requestNamed1458(t, h)
+			if coverage != tc.want || named != (tc.want == 24) {
+				t.Errorf("coverage=%d named=%v, want %d", coverage, named, tc.want)
+			}
+		})
+	}
+}
+
+// #1458: a fresh install. Nothing before the cursors is known, so the name
+// appears exactly when the window's oldest hour is the first whole hour
+// after them.
+func TestRepeaterRequestsLiveWindowFills1458(t *testing.T) {
+	s, h := requestServer(t, requestConfig1458())
+	requestNode(t, s.db, eh1282Exit, "client", "companion")
+	s.store.pollStart.Store(&pollCursors{at: eh1282Now.Add(-time.Minute)})
+	full := eh1282Now.Truncate(time.Hour).Add(24 * time.Hour)
+	now := full.Add(-time.Minute)
+	c := s.store.exitHint
+	c.now = func() time.Time { return now }
+	eh1282Feed(c, eh1282Tx(PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), now.Add(-2*time.Minute), eh1282Other))
+	eh1282Feed(c, eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), now.Add(-time.Minute), eh1282Other))
+	if coverage, named := requestNamed1458(t, h); coverage != 23 || named {
+		t.Errorf("a minute early: coverage=%d named=%v, want 23 and anonymous", coverage, named)
+	}
+	now = full
+	if coverage, named := requestNamed1458(t, h); coverage != 24 || !named {
+		t.Errorf("full window: coverage=%d named=%v, want 24 and named", coverage, named)
+	}
+}
