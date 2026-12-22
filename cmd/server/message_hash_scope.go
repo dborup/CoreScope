@@ -187,15 +187,53 @@ func classifyMessageHashScope(routeType sql.NullInt64, head string, n int) (c Me
 	return c, false
 }
 
-// messageHashScopeOldestOtherSQL finds how far back direct messages can go:
-// the oldest kept transmission that is not a channel message. Everything but
-// channel messages is pruned at retention.packetDays, so any other packet
-// marks the same edge. The arg bounds the walk to a day before the widest
-// window: a year of kept channel messages is not read through.
-const messageHashScopeOldestOtherSQL = `
+// How far back the kept data reaches. Everything but channel messages is
+// pruned at retention.packetDays, so the oldest other packet marks where
+// direct messages end; channel messages can be kept longer
+// (retention.channelDays, #296). The arg bounds both walks to
+// messageHashScopeLookback: a year of kept channel messages is not read
+// through, and an old row behind a long gap in the reception does not count.
+const (
+	messageHashScopeOldestOtherSQL = `
 	SELECT first_seen FROM transmissions
 	WHERE first_seen >= ? AND +payload_type IS NOT 5 -- PayloadGRP_TXT
 	ORDER BY first_seen LIMIT 1`
+	messageHashScopeOldestChannelSQL = `
+	SELECT first_seen FROM transmissions
+	WHERE first_seen >= ? AND +payload_type = 5 -- PayloadGRP_TXT
+	ORDER BY first_seen LIMIT 1`
+)
+
+// messageHashScopeLookback is a day more than the widest window: traffic in
+// that day shows that the window was covered from its start.
+const messageHashScopeLookback = 31 * 24 * time.Hour
+
+// messageHashScopeEdges returns the oldest kept packet that is not a channel
+// message, and the oldest of any kind, within the lookback. With only one kind
+// kept both are that one's; with neither both are zero.
+func (db *DB) messageHashScopeEdges(ctx context.Context, now time.Time) (other, channel time.Time, err error) {
+	since := messageHashScopeSince(now, messageHashScopeLookback)
+	oldest := func(query string) (time.Time, error) {
+		var v string
+		err := db.conn.QueryRowContext(ctx, query, since).Scan(&v)
+		if err == sql.ErrNoRows {
+			return time.Time{}, nil
+		}
+		return parseMessageHashScopeTime(v), err
+	}
+	if other, err = oldest(messageHashScopeOldestOtherSQL); err != nil {
+		return other, channel, err
+	}
+	if channel, err = oldest(messageHashScopeOldestChannelSQL); err != nil {
+		return other, channel, err
+	}
+	if other.IsZero() {
+		other = channel
+	} else if channel.IsZero() || other.Before(channel) {
+		channel = other // kept at least as long as the rest, just not heard
+	}
+	return other, channel, nil
+}
 
 func parseMessageHashScopeTime(v string) time.Time {
 	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05"} {
@@ -228,24 +266,17 @@ func (db *DB) GetMessageHashScopeStats(ctx context.Context, now time.Time) (*Mes
 		return nil, fmt.Errorf("message hash/scope oldest packet: %w", err)
 	}
 	resp.OldestPacket = oldest.String
-	oldestAt := parseMessageHashScopeTime(oldest.String)
-	oldestOther := oldestAt // only channel messages kept: nothing else to go by
-	widest := messageHashScopeWindows[len(messageHashScopeWindows)-1].dur
-	var other string
-	switch err := db.conn.QueryRowContext(ctx, messageHashScopeOldestOtherSQL, messageHashScopeSince(now, widest+24*time.Hour)).Scan(&other); err {
-	case nil:
-		oldestOther = parseMessageHashScopeTime(other)
-	case sql.ErrNoRows:
-	default:
-		return nil, fmt.Errorf("message hash/scope oldest other packet: %w", err)
+	otherEdge, channelEdge, err := db.messageHashScopeEdges(ctx, now)
+	if err != nil {
+		return nil, fmt.Errorf("message hash/scope coverage: %w", err)
 	}
 
 	resp.Windows = make([]MessageHashScopeWindow, len(messageHashScopeWindows))
 	for i, w := range messageHashScopeWindows {
 		since := now.Add(-w.dur)
 		win := MessageHashScopeWindow{Window: w.name, Days: w.dur.Hours() / 24, Since: since.Format(time.RFC3339)}
-		win.CoveredDays, win.Complete = messageHashScopeCovered(oldestOther, now, w.dur)
-		win.ChannelCoveredDays, _ = messageHashScopeCovered(oldestAt, now, w.dur)
+		win.CoveredDays, win.Complete = messageHashScopeCovered(otherEdge, now, w.dur)
+		win.ChannelCoveredDays, _ = messageHashScopeCovered(channelEdge, now, w.dur)
 		resp.Windows[i] = win
 	}
 

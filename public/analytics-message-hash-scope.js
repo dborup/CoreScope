@@ -94,6 +94,7 @@
       groups: groups,
       // Channel messages can be kept longer than the rest (retention.channelDays).
       channelLonger: channelDays - num(last.coveredDays) >= 0.5 ? formatDays(channelDays) : '',
+      otherDays: formatDays(num(last.coveredDays)),
       directRouted: num(last.directRouted),
       directRoutedWindow: WINDOW_LABELS[last.window] || String(last.window),
       age: formatAge(data.ageSeconds),
@@ -169,8 +170,8 @@
     var text = 'Direct-routed messages carry no scope by design and are left out';
     text += model.directRouted ? ' (' + model.directRouted.toLocaleString() + ' in ' + model.directRoutedWindow + '). ' : '. ';
     if (model.channelLonger) {
-      text += 'This server keeps channel messages longer than direct ones: their counts cover up to ' + model.channelLonger +
-        ', also under All messages. ';
+      text += 'Channel messages are kept for longer here: their counts cover up to ' + model.channelLonger + ', direct messages ' +
+        model.otherDays + '. "All messages" adds the two. ';
     }
     text += 'Updated ' + model.age + (model.refreshing ? ', refreshing' : '') + '.';
     notes.textContent = text;

@@ -405,7 +405,7 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
   - Counted: channel and direct messages sent as flood, once per message, however many observers heard it. Channel messages this server cannot read count too, so the total can be higher than on the Channels page. A zero-hop flood counts too: the sender still chose a hash size.
   - Left out: direct-routed messages, which carry no scope by design. The note under the table says how many.
   - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as 1-byte or as no scope.
-  - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data". A server can keep channel messages longer than other traffic; a note under the table then says for how long. A pause in the reception inside a window is not detected.
+  - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data". A server can keep channel messages longer than other traffic; a note under the table then says how long each is kept. A pause in the reception inside a window is not detected.
   - The counts are refreshed at most every 5 minutes. On a large database the first count can take a while; the table appears when it is ready. If a refresh fails, the previous result stays, with a note.
 - **Nodes Without a Default Scope:** nodes that never set a region in their own adverts.
   - Filter by role, and by **All**, **Domestic** or **Foreign**.

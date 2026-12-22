@@ -210,6 +210,32 @@ func TestMessageHashScopeCoverageWithLongerChannelRetention(t *testing.T) {
 	}
 }
 
+// An old row behind a long gap in the reception covers nothing: neither the
+// windows nor the channel messages' own period.
+func TestMessageHashScopeCoverageIgnoresRowsBehindALongGap(t *testing.T) {
+	now := time.Now().UTC()
+	d := 24 * time.Hour
+	for name, old := range map[string]mhsRow{
+		"old channel message": {"1500AABB", 1, 5, 60 * d},
+		"old advert":          {"1100AABB", 1, 4, 60 * d},
+		"just outside":        {"1100AABB", 1, 4, messageHashScopeLookback + time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := setupTestDB(t)
+			defer db.Close()
+			insertMHSRows(t, db, now, []mhsRow{old, {"1100AABB", 1, 4, 2 * d}, {"1500AABB", 1, 5, d}})
+			resp, err := db.GetMessageHashScopeStats(context.Background(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := mhsWindow(t, resp, "30d")
+			if w.Complete || math.Abs(w.CoveredDays-2) > 0.01 || math.Abs(w.ChannelCoveredDays-2) > 0.01 {
+				t.Errorf("30d: complete=%v covered=%v channel=%v, want 2 days for both", w.Complete, w.CoveredDays, w.ChannelCoveredDays)
+			}
+		})
+	}
+}
+
 // A panic in the background build is a failed build, not a dead server.
 func TestMessageHashScopeCachePanicIsAFailure(t *testing.T) {
 	c := &messageHashScopeCache{ttl: time.Minute, wait: 5 * time.Second,

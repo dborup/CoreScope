@@ -93,10 +93,12 @@ assert.strictEqual(M.buildModel(oneDay).columns[1].note, 'only 1 day of data');
 assert.strictEqual(m.channelLonger, '', 'an answer without the field says nothing');
 const longer = sample(); longer.windows[2].channelCoveredDays = 30;
 assert.strictEqual(M.buildModel(longer).channelLonger, '30 days');
-const same30 = sample(); same30.windows[2].channelCoveredDays = 3.04;
-assert.strictEqual(M.buildModel(same30).channelLonger, '');
+for (const [days, want] of [[3.04, ''], [3.4, ''], [3.6, '3.6 days']]) {
+  const near = sample(); near.windows[2].channelCoveredDays = days;
+  assert.strictEqual(M.buildModel(near).channelLonger, want, 'half a day apart is worth a note: ' + days);
+}
 const longBox = new Node('div'); M.render(longBox, longer);
-assert.ok(longBox.textContent.includes('their counts cover up to 30 days, also under All messages.'));
+assert.ok(longBox.textContent.includes('their counts cover up to 30 days, direct messages 3 days. "All messages" adds the two.'));
 
 // Render: DOM only (innerHTML throws), labels and notes present, server text as text.
 const box = new Node('div');
