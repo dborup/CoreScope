@@ -41,7 +41,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 // window.__rerenders (a new first card), like the M6 photo suite.
 function countRerenders() {
   window.__rerenders = 0;
+  window.__refreshes = 0;
   window.addEventListener('theme-refresh', () => {
+    window.__refreshes++;
     const body = document.getElementById('nodeFullBody');
     if (!body) { window.__rerenders++; return; }
     const old = body.querySelector(':scope > .node-full-card');
@@ -140,7 +142,11 @@ const skewShown = { severity: 'warning', recentMedianSkewSec: 600, medianSkewSec
   await step('first render of node A shows the paths count and the clock skew', async () => {
     await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
     await contentHas('E2E hop');
-    // The load-time theme-refresh re-renders once; let it pass first.
+    // Let the load-time theme-refresh pass first. It renders the page again
+    // only when the theme came after the page was drawn (#1390), so the step
+    // asks for one re-render itself.
+    await page.waitForFunction(() => window.__refreshes >= 1);
+    await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
     await page.waitForFunction(() => window.__rerenders >= 1);
     await contentHas('E2E hop');
     await page.waitForFunction(() => {

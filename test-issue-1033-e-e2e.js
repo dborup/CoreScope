@@ -69,9 +69,9 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
       : { viewport: { width: 1280, height: 800 } });
     await ctx.addInitScript((theme) => { try { localStorage.setItem('meshcore-theme', theme); } catch (_) {} }, o.theme || 'light');
     // B1 (review round 2): app.js fires one debounced theme-refresh ~300 ms
-    // after start-up, and the node page answers it by rebuilding its
-    // sections (loadFullNode replaces #node-antenna). Record the refresh and
-    // the section it made stale, so a step can wait for the rebuilt one.
+    // after start-up, and the node page answers a theme-refresh by rebuilding
+    // its sections (loadFullNode replaces #node-antenna). Record the refresh
+    // and the section it made stale, so a step can wait for the rebuilt one.
     await ctx.addInitScript(() => {
       window.__e2eThemeRefreshes = 0;
       window.addEventListener('theme-refresh', () => {
@@ -109,12 +109,15 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
     if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, '1033e-' + name + '.png') });
   }
   // waitForAntennaAfterRefresh waits until the start-up theme-refresh has
-  // fired and the node page's rebuilt #node-antenna shows its height line
-  // with the ⓘ. Taps before that can land on a section that is about to be
-  // replaced (a detached node, or a note toggled on the old copy).
+  // fired, sends one more and waits until the node page's rebuilt
+  // #node-antenna shows its height line with the ⓘ: the start-up one
+  // rebuilds the page only when the theme came after it was drawn (#1390).
+  // Taps before that can land on a section that is about to be replaced (a
+  // detached node, or a note toggled on the old copy).
   async function waitForAntennaAfterRefresh(page) {
+    await page.waitForFunction(() => window.__e2eThemeRefreshes >= 1 && document.querySelector('#node-antenna [data-testid="ac-current-info"]'));
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
     await page.waitForFunction(() => {
-      if (!(window.__e2eThemeRefreshes >= 1)) return false;
       const a = document.getElementById('node-antenna');
       return !!a && a !== window.__e2eStaleAntenna && !!a.querySelector('[data-testid="ac-current-info"]');
     });
