@@ -120,6 +120,8 @@ Use this tab to spot weak links or a noisy period.
 - **Per-Observer Reachability:** the nodes at each hop distance as seen from one observer, up to 10 names per distance. With more than one observer, pick one with the buttons, or **All Observers**.
 - **Cross-Observer Comparison:** nodes heard by several observers, and their hop distance from each. Shown only when such nodes exist.
 
+The hop figures on this tab leave out packets with an impossible route (for example more than 63 hops). A trace packet counts only the hops it has already passed, not the route it was planned to take.
+
 ## Channels
 
 - **Channel Activity:** a table of every channel seen, grouped as **My Channels** (channels whose key you have added on the [Channels](channels.md) page), **Network** and **Encrypted**.
