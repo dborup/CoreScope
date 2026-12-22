@@ -675,11 +675,12 @@ test('#1459: refuse a dot or comma before exactly three digits, keep 10,5 and th
   const hours = H.CHECKS.find(c => c.cfg === 'minActiveHours');
   assert.ok(logins.whole && !rate.whole, 'one whole and one decimal field');
   for (const check of [rate, logins, hours]) {
-    for (const n of ['1,000', '1.000', ' 1,000 ', '10,000', '0,125', '2.500']) {
+    for (const n of ['1,000', '1.000', ' 1,000 ', '10,000', '999.000', '2.500']) {
       assert.equal(H.threshold(n, check), undefined, check.cfg + ' ' + n);
     }
   }
-  for (const [n, v] of [['10,5', 10.5], ['1,50', 1.5], ['1.0000', 1], ['150,5', 150.5], ['.5', 0.5], ['1000', 1000]]) {
+  for (const [n, v] of [['10,5', 10.5], ['1,50', 1.5], ['1.0000', 1], ['150,5', 150.5], ['.5', 0.5], ['1000', 1000],
+    ['0,125', 0.125], ['0.000', 0]]) {
     assert.equal(H.threshold(n, rate), v, n);
   }
   assert.equal(H.threshold('1000', logins), 1000);
@@ -698,7 +699,7 @@ test('#1459: the messages name the separator and drop the 2147483647 bound', () 
   assert.equal(H.thresholdError('-1', rate), 'Enter a number, 0 or more.');
   assert.equal(H.thresholdError('2147483648', logins), 'Enter a whole number, 0 or more.');
   assert.equal(H.thresholdError('25', hours), 'Enter a whole number from 0 to 24.');
-  assert.equal(H.thresholdError('1,000', hours), 'Type the number without a thousands separator, for example 1000.');
+  assert.equal(H.thresholdError('1,000', hours), 'Enter a whole number from 0 to 24.', '1000 is no example for hours');
   for (const [n, check] of [['10,5', rate], ['0', logins], ['24', hours]]) assert.equal(H.thresholdError(n, check), '', n);
   const src = fs.readFileSync(__dirname + '/public/customize-v2.js', 'utf8');
   assert.ok(!src.includes('2147483647.'), 'no bound in the customizer message');

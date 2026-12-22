@@ -244,6 +244,22 @@ async function preview(browser, theme, touch) {
       assert.match(await error.textContent(), message, text);
       assert.equal(await box.getAttribute('aria-invalid'), 'true');
     }
+    // A field that starts Off keeps the message for what was typed: change and
+    // blur both commit, and the second one sees the emptied field.
+    const anon = page.locator(field('minAnonReqPerDay'));
+    const anonError = page.locator('#cv2-exit-minAnonReqPerDay-error');
+    await press(off('minAnonReqPerDay'));
+    await press(field('minAnonReqPerDay'));
+    await anon.pressSequentially('1,000');
+    await anon.press('Enter');
+    assert.equal(await anon.inputValue(), '');
+    assert.match(await anonError.textContent(), /without a thousands separator.*Still off\.$/);
+    await anon.focus();
+    await page.keyboard.press('Tab');
+    assert.match(await anonError.textContent(), /without a thousands separator/, 'leaving the field keeps the message');
+    await press(off('minAnonReqPerDay'));
+    assert.equal(await page.locator(off('minAnonReqPerDay')).isChecked(), true);
+    assert.equal(await anonError.textContent(), '');
     if (!touch && theme === 'light') await shot('thousands');
     assert.deepEqual(await stored(), { [limit]: 150.5 }, 'nothing refused is saved');
     // The 145/day observer starts below the 100/day observer in the unflagged

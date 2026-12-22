@@ -66,8 +66,9 @@
   function has(o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k); }
 
   // A dot or comma before exactly three digits may be a pasted thousands
-  // separator: 1,000 or 1.000. Refuse it rather than save 1 (#1459).
-  var GROUPED = /^\d+[.,]\d{3}$/;
+  // separator: 1,000 or 1.000. Refuse it rather than save 1 (#1459). A group
+  // never starts with 0, so 0,125 is a decimal.
+  var GROUPED = /^[1-9]\d{0,2}[.,]\d{3}$/;
 
   // A threshold: null (off) or a finite number >= 0 (a whole number for
   // counts, at most 24 for hours). undefined for anything else.
@@ -88,7 +89,7 @@
   // The message for a typed value threshold() refuses, '' when it accepts it.
   function thresholdError(v, check) {
     if (threshold(v, check) !== undefined) return '';
-    if (typeof v === 'string' && GROUPED.test(v.trim())) {
+    if (check.max !== 24 && typeof v === 'string' && GROUPED.test(v.trim())) {
       return 'Type the number without a thousands separator, for example 1000.' +
         (check.whole ? '' : ' For a decimal, use one or two digits after the comma or dot.');
     }
