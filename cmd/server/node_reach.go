@@ -893,7 +893,9 @@ func (s *Server) scanReachRowsOnce(ctx context.Context, tokens map[string]bool, 
 	if v3 {
 		observerID, observerJoin = "obs.id", "LEFT JOIN observers obs ON obs.rowid = o.observer_idx"
 	}
-	q := `SELECT LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, o.snr
+	// #1371: the SNR as measured (observation_signal.go), in SQL so the
+	// scan reads one signal column.
+	q := `SELECT LOWER(COALESCE(` + observerID + `,'')), LOWER(COALESCE(t.from_pubkey,'')), COALESCE(t.payload_type,0), o.path_json, ` + measuredSNRSQL("o.") + `
 	      FROM observations o
 	      JOIN transmissions t ON t.id = o.transmission_id
 	      ` + observerJoin + `

@@ -247,6 +247,7 @@ var publicParamRoutes = map[string]string{
 	"GET /api/nodes/{pubkey}/hop_analytics":                        paramMeshID,
 	"GET /api/nodes/{pubkey}/battery":                              paramMeshID,
 	"GET /api/nodes/{pubkey}/clock-skew":                           paramMeshID,
+	"GET /api/nodes/{pubkey}/requests":                             paramMeshID,
 	"GET /api/nodes/{pubkey}/neighbors":                            paramMeshID,
 	"GET /api/nodes/{pubkey}/card.png":                             paramMeshID,
 	"GET /api/nodes/{pubkey}/reach":                                paramMeshID,

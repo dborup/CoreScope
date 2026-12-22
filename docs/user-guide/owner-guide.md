@@ -268,9 +268,25 @@ The uploader's IATA code (for example `CPH`) is a region, not a position. It nev
 
 Sources: MeshCore `docs/cli_commands.md` ("View or change this node's latitude/longitude", "Send a flood advert", "View or change the GPS advert policy"), `docs/faq.md` (config.meshcore.io, the 12-hour advert), `src/helpers/CommonCLI.cpp` (`set advert.loc`, available on every repeater and room server build) and `src/helpers/CompanionNodePrefs.h` (`advert_loc_policy = 0`, no location in a companion's adverts), checked at MeshCore commit `a292187`.
 
+## Score data
+
+Each packet an observer reports can carry the radio's packet **score** (0–1000). The radio computes it from the SNR and the threshold of the spreading factor (SF) it scores for. The **Score data** section on the observer's page (`#/observers/<id>?section=score-data` opens it) checks that score over the last 7 closed days (UTC), and says which applies:
+
+- **Score fits SF8** (the network's SF): the score works out as expected.
+- **Score fits SF10, not SF8**: probably an LR1110, LR1121 or LR2021 radio. Their firmware scores as if at SF10; a firmware fix is pending (meshcore-dev/MeshCore#4125).
+- **Score looks constant**: the score does not come from the radio. The Home Assistant integration (meshcore-ha) sends 1000 on every packet. Other software that does the same can be spotted on an SF7, SF8 or SF9 network: nearly every packet below 0 dB SNR has a score of 1000, and almost none has a score between 0 and 1000. An LR11x0 radio, which scores as if at SF10, can look the same when it hears only short packets. At SF10 and above a radio's own score can reach 1000 below 0 dB, so there only meshcore-ha is named.
+- **Score threshold changed**: the threshold measured from the score moved during the window by more than 2 dB, over two or more days on each side. A new radio or new firmware moves it by one SF step (2.5 dB) or more; a smaller move is treated as day-to-day noise. Probably a new radio or new firmware. The section shows both values and the day it changed. The check gives a verdict again once fewer than two days from before the change are left in the window.
+- **No score sent**: the observer's software does not send one.
+- **Not enough data to tell**: fewer than 3 days or 200 observations in the window, or too few scores between 0 and 1000.
+- **Score fits no SF clearly**: the section shows the threshold it measured.
+
+It is a hint about the score data, not about how well the observer hears, and it does not change the observer score below. SNR and the link margin in the packet view do not depend on it.
+
 ## Observer score
 
 The **Observers** page has a **Score** column: 100 % means the observer is set up well. Click or tap a score for its breakdown. Each item that cost points opens its own help. `#/observers?sort=score&dir=asc` lists the lowest scores first.
+
+This observer score (0–100 %) is not the packet **score** (0–1000) each observation has: see [Score and link margin](packets.md#score-and-link-margin).
 
 The same score and breakdown are at the top of the observer's own page (`#/observers/<id>?section=score` jumps straight to it) and in the **Score** row of its **Observer reporting** block in My Mesh.
 
@@ -311,6 +327,40 @@ The observer's receive times differ from other observers' for the same packets b
 The observer used to send neighbour reports but stopped. On the observer firmware, `get mqtt.neighbors` must be on for a CoreScope broker (`set mqtt.neighbors on`), and `get mqtt.status` shows when the next report is due. Check the clock too: a report more than 15 minutes ahead, or with no time zone in its timestamp, is not counted, and a clock running behind makes reports look old.
 
 Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `db.go`), the observer firmware's `MQTT_IMPLEMENTATION.md` (agessaman/MeshCore, `release/observer-1.19.0`), meshcoretomqtt's README and `bridge/message_parser.py`, and meshcore-packet-capture's `config.toml.example`.
+
+## Exit node
+
+An exit node is an observer that bridges the mesh to the internet: a companion radio with an agent program that connects it. CoreScope labels these observers **Exit node**. The label only describes the observer. It grants no access and changes nothing about how its packets or its position are used.
+
+### Where you see it
+
+- **Observers** page: an **Exit node** badge after the observer's name, and an **Exit node** column that reads **Defined** or **Measured** (`#/observers?sort=role` sorts by it). The summary above the list has an **N exit nodes** link to `#/observers?role=exitnode`, which lists only the exit nodes; it is there while the site has any. On a phone, the panel that opens from a row has a **Role** row (or an **Exit-node hint** row for a measured one).
+- The observer's own page: a **Type** card that says **Exit node** and where that comes from, and, while the operator has the hint turned on, an **Exit-node hint** table (`#/observers/<id>?section=exit-hint`).
+
+### Three sources, the device first
+
+1. **The device says so.** The observer's status message contains `"role": "exitnode"`. The **Type** card reads "reported by the device".
+2. **A firmware rule.** The device has never sent `role`, and its firmware or client version starts with a name the operator lists: `meshmaster-agent` by default. The card reads "by firmware rule".
+3. **It behaves like an exit node.** Neither of the above, but its own traffic over the last 7 days (the default window) looks like an exit node's. This is a hint, not the role: a dashed **≈ Exit node** badge, counted as **Measured** in the column and the filter. At the default settings it needs all of this:
+   - the observer's own node is a companion (as its adverts say);
+   - at least 1 login: another observer heard this observer log in to a node (an anonymous request carrying its key);
+   - at least 160 requests a day to the nodes it logged in to, counted per day it was uploading;
+   - those requests in at least 20 of the 24 hours of the day (UTC).
+
+The device comes first, then the rule, then the hint. **Defined** and the filled **Exit node** badge come from the device or a rule; then no hint badge is shown, and the observer's page titles the table **Measured exit traffic**. The table shows each measurement next to the limit used for the hint.
+
+You can try different limits under **Customize → Display → Exit-node hint**. The Observers list and detail table say **Exit-node limits set in this browser** when your choices apply. They affect the measured badges, count, filter and table only in this browser. Use **Reset** for each changed limit to follow the site again. If the site settings cannot load, the list uses the server’s hints and keeps your choices for the next successful load.
+
+### If the badge is wrong
+
+The fix goes in the status message the observer sends to `meshcore/<IATA>/<public key>/status`, if your uploader or agent can add a key to it:
+
+- **Shown, but it is not an exit node:** send `"role": ""`. That means "not an exit node", and it also stops the firmware rule and the hint from labelling it.
+- **Missing:** send `"role": "exitnode"`.
+
+A status message without `role` keeps the last value, and `"role": null` is also ignored. Any text other than `exitnode` (in any letter case) counts as "not an exit node". Once the device has sent `role`, the firmware rule no longer applies to it, even when later messages leave the key out. If you cannot change the status message, ask the site operator, who sets the rules and the default limits for the hint ([Exit nodes](configuration.md#exit-nodes)).
+
+Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `extractObserverMeta`; `db.go`), server (`cmd/server/observer_role.go`, `exit_node_hint.go`) and `public/observer-role.js`, `public/exit-node-hint.js`.
 
 ## Who sees what
 

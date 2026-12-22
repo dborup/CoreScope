@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -682,7 +683,7 @@ func timelineSizeRun(t *testing.T, inactivePct int) {
 	// The table reads alone, the rest of a build's cost.
 	start = time.Now()
 	for _, table := range []string{"nodes", "inactive_nodes"} {
-		if _, err := readNodeTimelineRows(fileDB.conn, table); err != nil {
+		if _, err := readNodeTimelineRows(context.Background(), fileDB.conn, table); err != nil {
 			t.Fatal(err)
 		}
 	}

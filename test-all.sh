@@ -30,6 +30,8 @@ echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
 run test-link-margin.js
+run test-observer-score-check.js
+run test-issue-1397-m2-observer-score-data.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -117,6 +119,7 @@ run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
+run test-1455-scope-audit-background.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
@@ -259,6 +262,8 @@ run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
 run test-issue-1018-owner-guide-docs.js
 run test-issue-1197-m5-owner-guide-docs.js
+run test-issue-1247-exit-node-docs.js
+run test-issue-1397-score-margin-docs.js
 run test-issue-1033-map-guide-stale.js
 run test-docs-links.js
 run test-issue-727-m4-share-customizer.js
@@ -367,6 +372,7 @@ run test-883-version-autoreload.js
 run test-packet-filter-time.js
 run test-packets.js
 run test-confidence-indicator.js
+run test-issue-1340-neighbor-list.js
 run test-1659-analytics-warmup.js
 run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js

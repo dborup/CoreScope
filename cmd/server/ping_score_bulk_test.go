@@ -144,7 +144,7 @@ func setupPacketPathCountingDB(t *testing.T) *DB {
 		);
 		CREATE TABLE observations (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, transmission_id INTEGER NOT NULL REFERENCES transmissions(id),
-			observer_idx INTEGER, snr REAL, rssi REAL, path_json TEXT, timestamp INTEGER NOT NULL, resolved_path TEXT
+			observer_idx INTEGER, direction TEXT, snr REAL, rssi REAL, path_json TEXT, timestamp INTEGER NOT NULL, resolved_path TEXT
 		);
 		CREATE TABLE neighbor_edges (
 			node_a TEXT NOT NULL, node_b TEXT NOT NULL, count INTEGER DEFAULT 1, last_seen TEXT,
@@ -735,7 +735,7 @@ func setupPacketPathLegacyTestDB(t *testing.T) *DB {
 		);
 		CREATE TABLE observations (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, transmission_id INTEGER NOT NULL REFERENCES transmissions(id),
-			observer_id TEXT, observer_name TEXT, snr REAL, rssi REAL, path_json TEXT,
+			observer_id TEXT, observer_name TEXT, direction TEXT, snr REAL, rssi REAL, path_json TEXT,
 			timestamp INTEGER NOT NULL, resolved_path TEXT
 		);
 		CREATE TABLE neighbor_edges (
