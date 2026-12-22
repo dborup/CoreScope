@@ -47,6 +47,17 @@ func slowAuditFixture(t *testing.T, packets int) *Server {
 	return s
 }
 
+// holdBuild returns a hook that holds a build open and the call that lets it
+// go. The cleanup releases it too (before auditFixture's waitIdle, cleanups run
+// last in, first out), so a failing test reports at once instead of hanging.
+func holdBuild(t *testing.T) (release, wait func()) {
+	t.Helper()
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	return release, func() { <-held }
+}
+
 func getAudit(t *testing.T, s *Server, window string) (int, map[string]json.RawMessage) {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -74,8 +85,8 @@ func decodeAudit(t *testing.T, raw map[string]json.RawMessage) ScopeAuditRespons
 func TestScopeAudit1455SlowBuildAnswersBuildingThenServesReport(t *testing.T) {
 	s := slowAuditFixture(t, 4000)
 	s.scopeAudit.requestWait = time.Millisecond
-	release := make(chan struct{})
-	s.scopeAudit.buildHook = func() { <-release } // the build outlasts the request wait
+	release, wait := holdBuild(t)
+	s.scopeAudit.buildHook = wait // the build outlasts the request wait
 	code, raw := getAudit(t, s, "24h")
 	if code != 202 {
 		t.Fatalf("first visit: status %d, want 202 (building): %v", code, raw)
@@ -91,7 +102,7 @@ func TestScopeAudit1455SlowBuildAnswersBuildingThenServesReport(t *testing.T) {
 	if _, ok := raw["rows"]; ok {
 		t.Fatal("a building answer must not look like an (empty) report")
 	}
-	close(release)
+	release()
 	s.scopeAudit.waitIdle()
 	code, raw = getAudit(t, s, "24h")
 	if code != 200 {
@@ -117,8 +128,8 @@ func TestScopeAudit1455BuildLimitIsLongerThanTheOldRequestLimit(t *testing.T) {
 	}
 	s := slowAuditFixture(t, 10)
 	s.scopeAudit.requestWait = 50 * time.Millisecond
-	release := make(chan struct{})
-	s.scopeAudit.buildHook = func() { <-release }
+	release, wait := holdBuild(t)
+	s.scopeAudit.buildHook = wait
 	start := time.Now()
 	if code, _ := getAudit(t, s, "24h"); code != 202 {
 		t.Fatalf("status %d", code)
@@ -126,7 +137,7 @@ func TestScopeAudit1455BuildLimitIsLongerThanTheOldRequestLimit(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("request waited %v for a build", took)
 	}
-	close(release)
+	release()
 	s.scopeAudit.waitIdle()
 }
 
@@ -135,8 +146,8 @@ func TestScopeAudit1455SingleFlightPerWindow(t *testing.T) {
 	s := slowAuditFixture(t, 10)
 	s.scopeAudit.requestWait = time.Millisecond
 	var builds atomic.Int32
-	release := make(chan struct{})
-	s.scopeAudit.buildHook = func() { builds.Add(1); <-release }
+	release, wait := holdBuild(t)
+	s.scopeAudit.buildHook = func() { builds.Add(1); wait() }
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
@@ -150,7 +161,7 @@ func TestScopeAudit1455SingleFlightPerWindow(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	close(release)
+	release()
 	s.scopeAudit.waitIdle()
 	if n := builds.Load(); n != 1 {
 		t.Fatalf("builds=%d, want 1", n)
@@ -245,15 +256,25 @@ func TestScopeAudit1455StaleReportServedWhileRefreshing(t *testing.T) {
 	old := slot.report.GeneratedAt
 	oldReport := slot.report
 	s.scopeAudit.mu.Unlock()
-	s.scopeAudit.requestWait = time.Millisecond
-	release := make(chan struct{})
-	s.scopeAudit.buildHook = func() { <-release }
-	code, raw := getAudit(t, s, "24h")
-	r := decodeAudit(t, raw)
-	if code != 200 || !r.Refreshing || r.AgeSeconds < 3600 {
-		t.Fatalf("status %d refreshing %v age %d", code, r.Refreshing, r.AgeSeconds)
+	release, wait := holdBuild(t)
+	s.scopeAudit.buildHook = wait
+	// With the production wait: two visits during one slow refresh.
+	var r ScopeAuditResponse
+	var code int
+	var raw map[string]json.RawMessage
+	for visit := 1; visit <= 2; visit++ {
+		start := time.Now()
+		code, raw = getAudit(t, s, "24h")
+		took := time.Since(start)
+		r = decodeAudit(t, raw)
+		if code != 200 || !r.Refreshing || r.AgeSeconds < 3600 {
+			t.Fatalf("visit %d: status %d refreshing %v age %d", visit, code, r.Refreshing, r.AgeSeconds)
+		}
+		if took > scopeAuditRequestWait/2 {
+			t.Fatalf("visit %d waited %v for the old report", visit, took)
+		}
 	}
-	close(release)
+	release()
 	s.scopeAudit.waitIdle()
 	s.scopeAudit.buildHook = nil
 	_, raw = getAudit(t, s, "24h")
@@ -368,5 +389,50 @@ func TestScopeAudit1455PanicAndEmptyBuildAreFailures(t *testing.T) {
 	v = b.serve(context.Background(), "1h", func(context.Context, time.Time) (*ScopeAuditResponse, error) { return nil, nil })
 	if v.report != nil || v.building || !v.failed || !strings.Contains(v.lastErr, "no report") {
 		t.Fatalf("nil report: %+v", v)
+	}
+}
+
+// The age counts from the window end, not from when a slow build finished.
+func TestScopeAudit1455AgeCountsFromTheWindowEnd(t *testing.T) {
+	var b scopeAuditBuilder
+	t.Cleanup(b.waitIdle)
+	var windowEnd, built time.Time
+	v := b.serve(context.Background(), "24h", func(_ context.Context, now time.Time) (*ScopeAuditResponse, error) {
+		windowEnd = now
+		time.Sleep(20 * time.Millisecond)
+		built = time.Now()
+		return &ScopeAuditResponse{}, nil
+	})
+	if v.report == nil || !v.at.Equal(windowEnd) || !v.at.Before(built) {
+		t.Fatalf("at %v, window end %v, built %v", v.at, windowEnd, built)
+	}
+}
+
+// A refresh that succeeds clears the failure of the one before it.
+func TestScopeAudit1455SuccessClearsRefreshError(t *testing.T) {
+	s := slowAuditFixture(t, 10)
+	getAudit(t, s, "24h")
+	expire := func() {
+		s.scopeAudit.mu.Lock()
+		defer s.scopeAudit.mu.Unlock()
+		slot := s.scopeAudit.slots["24h"]
+		slot.finishedAt = slot.finishedAt.Add(-time.Hour)
+		if !slot.failedAt.IsZero() {
+			slot.failedAt = slot.failedAt.Add(-time.Hour)
+		}
+	}
+	expire()
+	s.scopeAudit.buildTimeout = time.Nanosecond
+	getAudit(t, s, "24h")
+	s.scopeAudit.waitIdle()
+	if _, raw := getAudit(t, s, "24h"); decodeAudit(t, raw).RefreshError == "" {
+		t.Fatal("the failed refresh is not reported")
+	}
+	expire()
+	s.scopeAudit.buildTimeout = 0
+	getAudit(t, s, "24h")
+	s.scopeAudit.waitIdle()
+	if code, raw := getAudit(t, s, "24h"); code != 200 || decodeAudit(t, raw).RefreshError != "" {
+		t.Fatalf("status %d, still reports %s", code, raw["refreshError"])
 	}
 }

@@ -15,17 +15,22 @@ import (
 // failed build cached nothing and every visit started over.
 //
 // Customizer candidates (AGENTS.md rule 8): scopeAuditBuildTimeout,
-// scopeAuditRequestWait and scopeAuditRetryAfter.
+// scopeAuditRequestWait, scopeAuditStaleWait and scopeAuditRetryAfter.
 
 // scopeAuditBuildTimeout bounds one background build. It is longer than the
 // old 20 s request limit, but finite: an open read transaction keeps SQLite
 // from checkpointing the WAL past it.
 const scopeAuditBuildTimeout = 2 * time.Minute
 
-// scopeAuditRequestWait is how long a request waits for a running build
-// before it answers with the last finished report, or with "building". A
-// fast build (the 1h window, a large server) still answers in one request.
+// scopeAuditRequestWait is how long a request without a finished report waits
+// for the running build before it answers "building". A fast build (the 1h
+// window, a large server) still answers in one request.
 const scopeAuditRequestWait = 5 * time.Second
+
+// scopeAuditStaleWait is the same wait when a finished report exists: a fast
+// refresh still answers in one request, but a slow one never holds the old
+// report back.
+const scopeAuditStaleWait = 500 * time.Millisecond
 
 // scopeAuditRetryAfter is the cool-down after a failed build: visits during
 // it get the failure (or the last finished report) without a new build.
@@ -74,8 +79,9 @@ type scopeAuditBuildFunc func(ctx context.Context, now time.Time) (*ScopeAuditRe
 
 // serve returns the window's state, starting a background build when the
 // last report finished more than scopeAuditTTL ago (or is missing), no build is
-// running and no failure is cooling down. When a build runs it waits up to
-// requestWait for it, or until ctx ends. It never builds under the lock.
+// running and no failure is cooling down. When a build runs it waits for it
+// up to requestWait, only scopeAuditStaleWait when a finished report exists,
+// or until ctx ends. It never builds under the lock.
 func (b *scopeAuditBuilder) serve(ctx context.Context, window string, build scopeAuditBuildFunc) scopeAuditView {
 	now := time.Now()
 	b.mu.Lock()
@@ -92,12 +98,15 @@ func (b *scopeAuditBuilder) serve(ctx context.Context, window string, build scop
 	if !fresh && slot.done == nil && !cooling {
 		b.startLocked(slot, build, now)
 	}
-	done := slot.done
+	done, stale := slot.done, slot.report != nil
 	b.mu.Unlock()
 	if !fresh && done != nil {
 		wait := b.requestWait
 		if wait <= 0 {
 			wait = scopeAuditRequestWait
+		}
+		if stale && wait > scopeAuditStaleWait {
+			wait = scopeAuditStaleWait
 		}
 		timer := time.NewTimer(wait)
 		select {
