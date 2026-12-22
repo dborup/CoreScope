@@ -679,7 +679,10 @@ func TestPropagationHistory_LockSlices_1258(t *testing.T) {
 	if err != nil || n != 4 || last != 1 { // newest first: 4, 3, 2, 1
 		t.Fatalf("read: %d %d %v", n, last, err)
 	}
-	obs, slices := s.propApplyHistory(b)
+	obs, slices, err := s.propApplyHistory(b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if obs != propHistLockObs+800 || slices != 3 { // [100 300] [300] [612]
 		t.Fatalf("classified %d observations in %d slices, want %d in 3", obs, slices, propHistLockObs+800)
 	}

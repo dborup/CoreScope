@@ -586,6 +586,12 @@
     "offlineCap": 30,
     "_comment": "#1183: the observer score, 100 minus what each component costs; the values shown are the defaults. weights are the most points each component can cost and must add up to 100: reporting (Stale costs half, Offline or no status all; the observer thresholds in healthThresholds decide), position (a postnummer estimate costs half, none all), packets (a last packet more than packetGapMinutes older than the last status costs half, status but never a packet all; not scored while Offline), clock (naive timestamps half, an offset vs. the mesh of 5 min or more half, 1 h or more all; at most the weight) and neighbors (a /neighbors report sent before but not within neighborsStaleHours costs all; never sent costs nothing, the feature is opt-in). offlineCap is the highest score an Offline observer shows (0-100). Every value is a whole number, packetGapMinutes and neighborsStaleHours at least 1. Anything unusable logs one warning and the whole section uses the defaults. Sent to the browser as observerScore of /api/config/client. Requires a server restart."
   },
+  "repeaterRequestStats": {
+    "enabled": true,
+    "windowDays": 7,
+    "listRequestersFromPerDay": 100,
+    "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. Invalid values use the defaults shown. Restart the server after changing these settings."
+  },
   "exitNodeHint": {
     "enabled": true,
     "windowDays": 7,

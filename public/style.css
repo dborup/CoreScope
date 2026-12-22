@@ -1964,6 +1964,15 @@ body.scroll-locked { overflow: hidden; }
 .obs-hint-detail-counts { margin-top: 4px; font-size: 12px; }
 /* #1282 M1b: the observer detail page's "Exit-node hint" table. */
 .obs-exit-hint { margin-bottom: 20px; padding: 12px; }
+/* #1397 M2: the "Score data" section on the observer page. */
+.obs-score-data { margin-bottom: 20px; padding: 0 12px; scroll-margin-top: 72px; }
+.obs-score-data:focus { outline: none; }
+.obs-score-data-summary { cursor: pointer; padding: 12px 0; line-height: 20px; }
+.obs-score-data-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-score-data-title { font-weight: 600; }
+.obs-score-data-verdict { color: var(--text-muted); font-size: 0.9em; margin-left: 8px; overflow-wrap: anywhere; }
+.obs-score-data-lines { margin: 0 0 12px; padding-left: 18px; font-size: 0.85em; }
+.obs-score-data-lines li { margin: 0 0 4px; overflow-wrap: anywhere; }
 .obs-exit-hint-heading { margin: 0 0 6px; scroll-margin-top: 72px; }
 .obs-exit-hint-precedence, .obs-exit-hint-summary, .obs-exit-hint-note { margin: 0 0 8px; font-size: 0.85em; }
 .obs-exit-hint-wrap { max-width: 100%; overflow-x: auto; }

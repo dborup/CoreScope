@@ -267,18 +267,20 @@ type exitHintAnonCell struct {
 
 // exitHintBucket is one UTC hour of the ring.
 type exitHintBucket struct {
-	hour      int64 // unix hour this bucket holds; valid when used
-	used      bool
-	req       map[uint16]uint32 // src byte << 8 | dest byte → REQs
-	anon      map[[32]byte]*exitHintAnonCell
-	anonTimes int
-	present   map[string]struct{} // observers that uploaded an observation
+	hour        int64 // unix hour this bucket holds; valid when used
+	used        bool
+	req         map[uint16]requestCounts // src byte << 8 | dest byte → REQs
+	requestHour                          // #1335 destination totals and login ties
+	anon        map[[32]byte]*exitHintAnonCell
+	anonTimes   int
+	present     map[string]struct{} // observers that uploaded an observation
 }
 
 func (b *exitHintBucket) reset(hour int64) {
 	b.hour, b.used, b.anonTimes = hour, true, 0
+	b.requestHour.reset()
 	if b.req == nil {
-		b.req = make(map[uint16]uint32)
+		b.req = make(map[uint16]requestCounts)
 		b.anon = make(map[[32]byte]*exitHintAnonCell)
 		b.present = make(map[string]struct{})
 		return
@@ -293,11 +295,14 @@ func (b *exitHintBucket) reset(hour int64) {
 // feeds (background chunks beside live ingest) land in the right one, and a
 // bucket that falls out of the window is reset when its slot is reused.
 type exitHintCounter struct {
-	mu          sync.Mutex
-	buckets     []exitHintBucket
-	dropped     int64
-	outOfWindow int64
-	now         func() time.Time // a test seam
+	mu                      sync.Mutex
+	buckets                 []exitHintBucket
+	hintHours, requestHours int64
+	toa                     relayToA
+	requests                atomic.Pointer[requestSnapshot]
+	dropped                 int64
+	outOfWindow             int64
+	now                     func() time.Time // a test seam
 
 	ttl         time.Duration
 	snap        atomic.Pointer[exitHintSnapshot]
@@ -306,20 +311,32 @@ type exitHintCounter struct {
 	lastEvalNs  atomic.Int64
 }
 
-// newExitHintCounter returns nil when the hint is off: the hook then costs
-// one nil check.
+// newExitHintCounter is the hint in isolation.
 func newExitHintCounter(cfg ExitNodeHintConfig) *exitHintCounter {
-	if !cfg.Enabled {
+	return newTrafficCounter(&Config{ExitNodeHint: &cfg, RepeaterRequestStats: &RepeaterRequestStatsConfig{}})
+}
+
+// Both consumers use the same classification, feed sites and hourly
+// buckets. Size the ring for the longer window and filter each read.
+func newTrafficCounter(cfg *Config) *exitHintCounter {
+	hours := func(on bool, days int) int64 {
+		if !on {
+			return 0
+		}
+		if days < 1 || days > exitHintMaxWindowDays {
+			days = exitHintDefaultWindowDays
+		}
+		return int64(days) * 24
+	}
+	hint, req := cfg.exitNodeHintConfig(), cfg.repeaterRequestStatsConfig()
+	h, r := hours(hint.Enabled, hint.WindowDays), hours(req.Enabled, req.WindowDays)
+	if h == 0 && r == 0 {
 		return nil
 	}
-	days := cfg.WindowDays
-	if days < 1 || days > exitHintMaxWindowDays {
-		days = exitHintDefaultWindowDays
-	}
 	return &exitHintCounter{
-		buckets: make([]exitHintBucket, days*24),
-		now:     time.Now,
-		ttl:     exitHintSnapshotTTL,
+		buckets: make([]exitHintBucket, max(h, r)), hintHours: h, requestHours: r,
+		toa: relayToA{preset: resolveLoRaPresetConfig(cfg, nil)},
+		now: time.Now, ttl: exitHintSnapshotTTL,
 	}
 }
 
@@ -435,44 +452,59 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 
 	// Classify the transmission before taking the lock.
 	var (
-		countReq, countAnon bool
-		src, dest           byte
-		sender              [32]byte
+		valid, countAnon bool
+		src, dest        byte
+		sender           [32]byte
 	)
 	switch pt {
 	case PayloadREQ:
 		d := tx.ParsedDecoded()
-		var ok1, ok2 bool
-		src, ok1 = exitHintByte(d, "srcHash")
-		dest, ok2 = exitHintByte(d, "destHash")
-		countReq = ok1 && ok2 && i == 0 // once per transmission, on its first observation
+		var ok bool
+		src, ok = exitHintByte(d, "srcHash")
+		dest, valid = exitHintByte(d, "destHash")
+		valid = valid && ok && (i == 0 || c.requestHours != 0)
 	case PayloadANON_REQ:
 		d := tx.ParsedDecoded()
 		key, _ := d["srcPubKey"].(string)
 		if key == "" {
 			key, _ = d["ephemeralPubKey"].(string)
 		}
-		var ok1, ok2 bool
-		sender, ok1 = exitHintKey(key)
-		dest, ok2 = exitHintByte(d, "destHash")
-		countAnon = ok1 && ok2 && exitHintHeardByOther(obs, key) &&
+		var ok bool
+		sender, ok = exitHintKey(key)
+		dest, valid = exitHintByte(d, "destHash")
+		countAnon = c.hintHours != 0 && ok && valid && exitHintHeardByOther(obs, key) &&
 			!exitHintAnyHeardByOther(tx.Observations[:i], key)
-	}
-	var txHour, txSec int64
-	txOK := false
-	if countReq || countAnon {
-		if t, ok := parseObsTimestamp(tx.FirstSeen); ok {
-			txSec, txOK = t.Unix(), true
-			txHour = exitHintFloorHour(txSec)
+		valid = countAnon || (i == 0 && c.requestHours != 0 && ok && valid)
+	case PayloadRESPONSE:
+		if i == 0 && c.requestHours != 0 {
+			dest, valid = exitHintByte(tx.ParsedDecoded(), "srcHash")
 		}
 	}
-	obsHour, obsOK := exitHintHour(obs.Timestamp)
-
+	var txHour, txSec, txNanos int64
+	if valid {
+		t, ok := parseObsTimestamp(tx.FirstSeen)
+		valid = ok
+		txSec = t.Unix()
+		txHour = exitHintFloorHour(txSec)
+		if i == 0 && c.requestHours != 0 {
+			txNanos = t.UnixNano()
+		}
+	}
+	var obsHour int64
+	var obsOK bool
+	if c.hintHours != 0 && obs.ObserverID != "" {
+		obsHour, obsOK = exitHintHour(obs.Timestamp)
+	}
+	if !valid && !obsOK {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	nowH := exitHintFloorHour(c.now().Unix())
-	if obsOK && obs.ObserverID != "" {
-		if b := c.bucketLocked(obsHour, nowH); b != nil {
+	if obsOK {
+		if obsHour <= nowH-c.hintHours || obsHour > nowH {
+			c.outOfWindow++
+		} else if b := c.bucketLocked(obsHour, nowH); b != nil {
 			if _, ok := b.present[obs.ObserverID]; !ok {
 				if len(b.present) >= exitHintMaxPresent {
 					c.dropped++
@@ -482,20 +514,50 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 			}
 		}
 	}
-	if !txOK {
+	if !valid {
+		return
+	}
+	hint := c.hintHours > 0 && (pt == PayloadREQ && i == 0 || countAnon)
+	if hint && (txHour <= nowH-c.hintHours || txHour > nowH) {
+		c.outOfWindow++
+		hint = false
+	}
+	stats := txHour > nowH-c.requestHours && txHour <= nowH && (pt == PayloadREQ || i == 0)
+	if !hint && !stats {
 		return
 	}
 	b := c.bucketLocked(txHour, nowH)
 	if b == nil {
 		return
 	}
-	if countReq {
-		k := uint16(src)<<8 | uint16(dest)
-		if _, ok := b.req[k]; !ok && len(b.req) >= exitHintMaxReqPairs {
-			c.dropped++
+	if pt == PayloadREQ {
+		// If the first observation was outside the stats window, later
+		// evidence must not create a zero-count row or update another REQ.
+		if i > 0 && tx.Observations[i-1].requestPath.route == requestNotCounted {
 			return
 		}
-		b.req[k]++
+		k := uint16(src)<<8 | uint16(dest)
+		value, seen := b.req[k]
+		full := !seen && len(b.req) >= exitHintMaxReqPairs
+		if stats {
+			b.observeRequest(tx, i, src, dest, &value, full, &c.toa)
+			if i == 0 && !full {
+				b.rememberFirstRequest(k, txNanos)
+			}
+		} else {
+			value.requests++
+		}
+		if !full {
+			b.req[k] = value
+		} else if hint {
+			c.dropped++
+		}
+		return
+	}
+	if stats {
+		b.requestHour.record(dest, pt, sender, txNanos)
+	}
+	if !hint {
 		return
 	}
 	cell := b.anon[sender]
@@ -551,7 +613,7 @@ type exitHintSnapshot struct {
 // snapshot returns the cached evaluation, rebuilding it at most once per
 // TTL (one builder, singleflight). Never called under s.mu.
 func (c *exitHintCounter) snapshot() *exitHintSnapshot {
-	if c == nil {
+	if c == nil || c.hintHours == 0 {
 		return nil
 	}
 	if p := c.snap.Load(); p != nil && c.now().Sub(p.at) < c.ttl {
@@ -575,7 +637,7 @@ func (c *exitHintCounter) copyWindow() ([]exitHintBucket, time.Time) {
 	defer c.mu.Unlock()
 	now := c.now()
 	nowH := exitHintFloorHour(now.Unix())
-	n := int64(len(c.buckets))
+	n := c.hintHours
 	out := make([]exitHintBucket, 0, len(c.buckets))
 	for i := range c.buckets {
 		b := &c.buckets[i]
@@ -645,7 +707,7 @@ func (c *exitHintCounter) evaluate() *exitHintSnapshot {
 				for w := range dests {
 					for word := dests[w]; word != 0; word &= word - 1 {
 						d := byte(w*64 + bits.TrailingZeros64(word))
-						n += int64(buckets[bi].req[uint16(own)<<8|uint16(d)])
+						n += int64(buckets[bi].req[uint16(own)<<8|uint16(d)].requests)
 					}
 				}
 				if n > 0 {
@@ -689,14 +751,14 @@ func exitHintRound1(f float64) float64 { return math.Round(f*10) / 10 }
 
 // stats is the /api/perf block. O(buckets) under the counter's lock.
 func (c *exitHintCounter) stats() *ExitNodeHintPerfStats {
-	if c == nil {
+	if c == nil || c.hintHours == 0 {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	nowH := exitHintFloorHour(c.now().Unix())
-	n := int64(len(c.buckets))
-	st := &ExitNodeHintPerfStats{WindowHours: len(c.buckets), Dropped: c.dropped, OutOfWindow: c.outOfWindow}
+	n := c.hintHours
+	st := &ExitNodeHintPerfStats{WindowHours: int(n), Dropped: c.dropped, OutOfWindow: c.outOfWindow}
 	for i := range c.buckets {
 		b := &c.buckets[i]
 		if !b.used || b.hour > nowH || b.hour <= nowH-n {
