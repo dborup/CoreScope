@@ -825,11 +825,15 @@ type ObservationResp struct {
 	ObserverIATA   interface{} `json:"observer_iata"`
 	SNR            interface{} `json:"snr"`
 	RSSI           interface{} `json:"rssi"`
-	PathJSON       interface{} `json:"path_json"`
-	ResolvedPath   interface{} `json:"resolved_path,omitempty"`
-	Direction      interface{} `json:"direction,omitempty"`
-	RawHex         interface{} `json:"raw_hex,omitempty"`
-	Timestamp      interface{} `json:"timestamp"`
+	// Score is the firmware's packet score, 0-1000 (#371), null when the
+	// observer's software sent none or sends a constant one (#1397,
+	// observation_score_filter.go).
+	Score        *int        `json:"score"`
+	PathJSON     interface{} `json:"path_json"`
+	ResolvedPath interface{} `json:"resolved_path,omitempty"`
+	Direction    interface{} `json:"direction,omitempty"`
+	RawHex       interface{} `json:"raw_hex,omitempty"`
+	Timestamp    interface{} `json:"timestamp"`
 }
 
 type GroupedPacketResp struct {
@@ -894,6 +898,7 @@ type NodeListResponse struct {
 	Nodes  []map[string]interface{} `json:"nodes"`
 	Total  int                      `json:"total"`
 	Counts map[string]int           `json:"counts"`
+	Limit  int                      `json:"limit"` // effective page size after the configured cap
 	// NextOffset is the ?offset= of the next page (#1057). Offsets count
 	// DB rows, so under a post-filter (area, DAGI, geo, blacklist, hidden)
 	// it can be past offset+len(nodes); a pager must follow it rather than
@@ -1836,7 +1841,8 @@ type ClientConfigResponse struct {
 
 	// Share offers node share links (#811 M4). Omitted unless
 	// share.nodes.enabled is on.
-	Share *ShareClientConfig `json:"share,omitempty"`
+	Share  *ShareClientConfig `json:"share,omitempty"`
+	Growth *GrowthConfig      `json:"growth,omitempty"`
 
 	// Nodes carries the #1076 recommended advert settings check
 	// (nodes.recommendedAdverts). Omitted unless it is on.
@@ -1870,6 +1876,9 @@ type ClientConfigResponse struct {
 	// recruiting card (#1034 M3) decides from it whether to show, again
 	// without the 29 KB /api/config/dagi.
 	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
+	// LinkMargin (#1397, always present) is the SF the link margin assumes
+	// and its SNR threshold; the browser's margin is SNR minus it.
+	LinkMargin LinkMarginClientConfig `json:"linkMargin"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

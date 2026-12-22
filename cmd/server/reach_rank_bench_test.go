@@ -81,7 +81,9 @@ func benchRankDB(b *testing.B, nodes, edgesPerNode int) (*DB, []string) {
 	if err := tx.Commit(); err != nil {
 		b.Fatal(err)
 	}
-	return &DB{conn: conn}, pks
+	db := &DB{conn: conn}
+	db.isV3Flag.forceTrue()
+	return db, pks
 }
 
 func benchRankServer(db *DB) *Server {

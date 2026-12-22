@@ -36,6 +36,8 @@
 - [GET /api/observers](#get-apiobservers)
 - [GET /api/observers/:id](#get-apiobserversid)
 - [GET /api/observers/:id/analytics](#get-apiobserversidanalytics)
+- [GET /api/observers/:id/daily](#get-apiobserversiddaily)
+- [GET /api/observers/daily](#get-apiobserversdaily)
 - [GET /api/channels](#get-apichannels)
 - [GET /api/channels/:hash/messages](#get-apichannelshashmessages)
 - [GET /api/channel-proposals/config](#get-apichannel-proposalsconfig)
@@ -539,11 +541,13 @@ Paginated node list with filtering.
     "rooms":      number,
     "companions": number,
     "sensors":    number
-  }
+  },
+  "limit":  number                       // effective page size: the requested `limit` after the server's cap
 }
 ```
 
 **Notes:**
+- `limit` can be lower than the requested one: the server caps it at `listLimits.nodesMax` in `config.json`. A client that pages must compare the page length with this value, not with the size it asked for.
 - `hash_sizes_seen` is only present when more than one hash size has been observed.
 - `last_heard` is only present when in-memory data provides a more recent timestamp than `last_seen`.
 
@@ -1392,7 +1396,7 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
 {
   "node": { "pubkey": string, "name": string, "role": string,
             "lat": number | null, "lon": number | null, "first_seen": string (ISO) },
-  "window": { "days": number, "since": string (ISO) },
+  "window": { "days": number, "since": string (ISO), "truncated": boolean },
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time distinct neighbours over valid neighbor_edges rows (see /api/reach-rank)
@@ -1455,9 +1459,16 @@ so no rank gap or total reveals it.
   snapshot — so a cached body always reflects the current blacklist/prefix
   state and always matches `/api/reach-rank` for the same
   `rank_snapshot_at`.
-- **Scan cap:** the windowed path scan is hard-capped at **200,000** rows. A node
-  with more matching observations in the window is truncated (counts become a
-  representative sample rather than exhaustive).
+- **Scan cap.** The server processes up to **200,000** matching observations.
+  `window.truncated` is true only when an additional matching row exists.
+  `days` and `since` describe the requested window. The scan has no time
+  ordering, so a truncated report has no known coverage start or end.
+  Reported directions are supported by the processed evidence. Additional
+  observations could reveal more links, observers or reverse directions,
+  increase counts, and change link ordering or average SNR. Request fewer
+  days for a smaller window. The all-time degree and rank come independently
+  from the shared edge snapshot and still match `/api/reach-rank` at the
+  same snapshot time.
 
 ### Response `400`
 
@@ -1770,8 +1781,9 @@ aggregates leave it out.
 applies to the node role only. A hidden node that is also an observer (it
 reports over MQTT) stays served in its observer role, with its observer
 name, key and position: `/api/observers` (the Map's observer marker),
-`/api/observers/:id` with its `/analytics`, `/metrics` and `/neighbors`, the
-reporting observer (`observerId`, `observerName`) of `/api/observers/neighbors`,
+`/api/observers/:id` with its `/analytics`, `/metrics`, `/neighbors` and
+`/daily`, `/api/observers/daily`, the reporting observer (`observerId`,
+`observerName`) of `/api/observers/neighbors`,
 `/api/observers/clock-skew`, `/api/observers/metrics/summary`, the
 observers of `/api/analytics/topology` (`observers`, the `perObserverReach`
 keys, `multiObsNodes[].observers`, `bestPathList[].observer_id`/`observer_name`),
@@ -1804,8 +1816,9 @@ are left out, it is removed from `multiObsNodes[].observers` (a node left
 with one observer leaves `multiObsNodes`), and a `bestPathList` entry whose
 best observer it is goes; in `/api/ping-scores` it leaves
 `observerLeaderboard`, and a record it is the station of keeps its numbers
-with the station fields left out. It also leaves `/api/observers` and
-`/api/observers/neighbors` (as the reporting observer), and `/api/observers/:id`, `/:id/neighbors` and
+with the station fields left out. It also leaves `/api/observers`,
+`/api/observers/daily` and `/api/observers/neighbors` (as the reporting
+observer), and `/api/observers/:id`, `/:id/daily`, `/:id/neighbors` and
 `/:id/neighbors/:pubkey/metrics` answer `404`. It is **not** filtered from
 the other responses listed above: `/api/observers/:id/analytics` and
 `/metrics`, `/api/observers/clock-skew`, `/api/observers/metrics/summary`,
@@ -2158,6 +2171,112 @@ Per-observer analytics.
   "recentPackets": [Packet]                 // last 20 enriched observations
 }
 ```
+
+---
+
+## GET /api/observers/:id/daily
+
+One observer's daily score summary (#1397 M5). After each UTC day closes the
+ingestor writes one row per observer that reported that day to
+`observer_daily`; the rows outlive packet retention. Read-only.
+
+- **A day without a row is left out**: the observer reported nothing that day,
+  or the day is not summarised.
+- **Constant scores.** `lowSnrCount` counts the observations with a score and
+  an SNR below 0 dB (0 dB itself is not low), `lowSnrScore1000` those of them
+  scored exactly 1000. Some observer software fills in 1000 on every packet;
+  there the two are equal. A radio scoring at SF8 cannot reach 1000 below
+  0 dB. One that scores as if at SF10 can, on a short frame just below 0 dB,
+  so judge the share over many packets.
+- **`backfilled: true`** marks a day computed later from the retained packets
+  rather than right after it closed.
+- **The day** is the UTC day the server received the observation. A buffer that
+  an offline observer delivers late counts on the day it arrives.
+- **SNR limits.** An SNR outside ±100 dB counts as missing.
+- **Visibility.** A blacklisted observer (`observerBlacklist`) answers `404`.
+- **Missing table.** Until the ingestor has created the tables the answer is
+  `available: false` with no `days`.
+
+### Query Parameters
+
+| Param  | Type   | Default            | Description |
+|--------|--------|--------------------|-------------|
+| `from` | string | `to` minus 89 days | First UTC day, `YYYY-MM-DD` |
+| `to`   | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 731 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "observerId": string,            // lower case; the path id is matched in any case
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "days": [                        // oldest first; empty for an unknown observer
+    {
+      "day": "YYYY-MM-DD",
+      "backfilled": boolean,
+      "observations": number,      // reported that day
+      "scored": number,            // with the firmware's packet score
+      "snrCount": number,          // with an SNR
+      "snrMedian": number | null,  // dB
+      "lowSnrCount": number,       // with a score and SNR < 0 dB
+      "lowSnrScore1000": number,   // of those, score 1000
+      "sf": number,                // network SF the row was computed with
+      "marginMedian": number | null,    // dB, SNR minus the firmware's threshold at sf
+      "thresholdCount": number,         // observations the threshold was inferred from
+      "thresholdMedian": number | null, // dB; about -10 for SF8, -15 for a radio scoring as if at SF10
+      "thresholdSpread": number | null  // dB, interquartile range
+    }
+  ]
+}
+```
+
+A median is `null` without a sample.
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Malformed date, `from` after `to`, a range over 731 days, or an id over 128 characters |
+| `404`  | The observer is blacklisted |
+| `500`  | The database could not be read |
+
+---
+
+## GET /api/observers/daily
+
+`GET /api/observers/:id/daily` for every observer with a row in the range, in
+observer id order (#1397 M5). Blacklisted observers are left out. Inactive
+observers are kept, unlike on `GET /api/observers`. The answer is cached until
+the ingestor writes a day.
+
+### Query Parameters
+
+| Param  | Type   | Default            | Description |
+|--------|--------|--------------------|-------------|
+| `from` | string | `to` minus 29 days | First UTC day, `YYYY-MM-DD` |
+| `to`   | string | yesterday (UTC)    | Last UTC day, `YYYY-MM-DD`, inclusive; at most 92 days from `from` |
+
+### Response `200`
+
+```jsonc
+{
+  "from": "YYYY-MM-DD",
+  "to": "YYYY-MM-DD",
+  "available": boolean,            // false until the ingestor created the tables
+  "observers": [
+    { "observerId": string, "days": [ /* as GET /api/observers/:id/daily */ ] }
+  ]
+}
+```
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400`  | Malformed date, `from` after `to`, or a range over 92 days |
+| `500`  | The database could not be read |
 
 ---
 
@@ -3579,6 +3698,8 @@ Returns `[]` when no areas are configured.
 ## GET /api/config/client
 
 Client-side configuration values.
+
+When the site configures media milestones, the optional `growth.events` field contains up to 128 entries in date order. Each has a calendar `date` (YYYY-MM-DD), a plain-text `label` and an optional `url` (absolute HTTPS link). When no valid entries exist, the server omits `growth`.
 
 ### Response `200`
 

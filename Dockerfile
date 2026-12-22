@@ -51,6 +51,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # Build ingestor
 WORKDIR /build/ingestor
 COPY cmd/ingestor/go.mod cmd/ingestor/go.sum ./
+COPY internal/channel/ ../../internal/channel/
 COPY internal/geofilter/ ../../internal/geofilter/
 COPY internal/sigvalidate/ ../../internal/sigvalidate/
 COPY internal/packetpath/ ../../internal/packetpath/
@@ -61,6 +62,7 @@ COPY internal/perfio/ ../../internal/perfio/
 COPY internal/brokerurl/ ../../internal/brokerurl/
 COPY internal/pprofbind/ ../../internal/pprofbind/
 COPY internal/mbcapqueue/ ../../internal/mbcapqueue/
+COPY internal/lora/ ../../internal/lora/
 COPY internal/regions/ ../../internal/regions/
 COPY internal/dagi/ ../../internal/dagi/
 COPY internal/channelregistry/ ../../internal/channelregistry/

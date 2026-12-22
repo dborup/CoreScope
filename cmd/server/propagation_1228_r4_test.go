@@ -411,7 +411,7 @@ func TestPropagation_ServePinsGenerationUnderIngest_1228(t *testing.T) {
 				return
 			}
 			resp, _ := propNewResponse(propMaxHours, propMaxHours, s.propNow())
-			propBuild(&resp, &snap, j, s.hiddenRowPredicate(), w)
+			propBuild(&resp, &snap, j, s.hiddenRowPredicate(), w, propLinkSelection{})
 			out[i] = res{snap.gen, j.gen, propJSON(t, resp)}
 		}(i)
 	}

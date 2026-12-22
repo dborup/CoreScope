@@ -561,6 +561,11 @@ func main() {
 	stopNetworkDaily := store.StartNetworkDaily(newNetworkDailyConfig(cfg), time.Hour, startupRetentionDone)
 	defer stopNetworkDaily()
 
+	// #1397 M5: the daily per-observer summary (observer_daily), on the same
+	// schedule, so score history outlives packet retention.
+	stopObserverDaily := store.StartObserverDaily(newObserverDailyConfig(cfg), time.Hour, startupRetentionDone)
+	defer stopObserverDaily()
+
 	// #188: re-resolve NULL resolved_path rows now that the prefix index
 	// and neighbour graph are primed (StartNeighborEdgesBuilder above).
 	if enabled, batch, pause := cfg.ResolvedPathBackfillSettings(); enabled {
@@ -699,7 +704,7 @@ func runStartupRetention(ctx context.Context, store *Store, cfg *Config, tableRe
 			}
 		}},
 		{"table_retention", func() { runTableRetention(ctx, store, tableRetention, "startup") }},
-		{"vacuum", func() { store.RunIncrementalVacuum(vacuumPages) }},
+		{"vacuum", func() { store.RunIncrementalVacuumContext(ctx, vacuumPages) }},
 	} {
 		if ctx.Err() != nil {
 			return false
