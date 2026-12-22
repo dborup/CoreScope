@@ -24,7 +24,8 @@
  * Asserts, against the shipped defaults in cmd/server/dhm_proxy.go:
  *   - the cold first view of both overlays fits the admission bound, so no
  *     tile of a person's first view is refused as `busy`;
- *   - each session's first view and steps stay under their ceilings;
+ *   - each session's first view and steps stay under their ceilings and
+ *     both overlays cover every tile of each settled view (#1421);
  *   - the default budget carries the normal session's ceiling, sustained
  *     at USER_VIEW_S per view, with HEADROOM, and the aggressive session's
  *     whole ceiling as one burst (the limiter's burst is one minute's
@@ -69,6 +70,35 @@ const NORMAL = [...B.times(2, B.zoomIn), ...B.pans(B.DIRECTIONS.slice(0, 4)), ..
 const AGGRESSIVE = [...B.times(4, B.zoomIn), ...B.pans(B.DIRECTIONS), ...B.times(4, B.zoomOut), ...B.pans(B.DIRECTIONS)];
 const OVERLAYS = 2; // terrain + contours
 
+// #1421: Leaflet throttles each layer's move events separately. A diagonal
+// drag can expose a corner tile to one layer mid-drag that is outside the
+// final view. Count ALL those requests against the budget, but check for
+// holes on the settled map. This route stays inside the bounds of both
+// overlays at native zooms, so every grid cell needs a loaded image.
+function assertOverlays({ label, size, path }) {
+  const map = window.__mc_map, z = map.getZoom(), bounds = map.getPixelBounds();
+  const layers = [['terrain', map._mcTerrainLayer], ['contours', map._mcContourLayer]];
+  for (let y = Math.floor(bounds.min.y / size); y < Math.ceil(bounds.max.y / size); y++) {
+    for (let x = Math.floor(bounds.min.x / size); x < Math.ceil(bounds.max.x / size); x++) {
+      const key = x + ':' + y + ':' + z;
+      let bbox;
+      for (const [id, layer] of layers) {
+        const tile = layer && layer._tiles[key], img = tile && tile.el;
+        if (!img || !tile.current || !img.complete || !img.getClientRects().length ||
+            img.naturalWidth !== size || img.naturalHeight !== size ||
+            !img.classList.contains('leaflet-tile-loaded')) {
+          throw new Error(label + ': missing ' + id + ' tile ' + key);
+        }
+        const url = new URL(img.currentSrc), box = url.searchParams.get('bbox');
+        if (url.pathname !== path || url.searchParams.get('layers') !== id || !box || (bbox && box !== bbox)) {
+          throw new Error(label + ': wrong ' + id + ' tile ' + key + ' (' + url.search + ')');
+        }
+        bbox = box;
+      }
+    }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -81,7 +111,7 @@ const OVERLAYS = 2; // terrain + contours
     storage: { 'mc-terrain-dhm': '1', 'mc-contours-dhm': '1' },
     hash: '#/map?lat=56.16&lon=10.2&zoom=15',
     readySelector: '.mc-contour-pane img.leaflet-tile',
-    pauseMs, steps,
+    pauseMs, steps, assertSettled: assertOverlays,
   });
   try {
     const normal = await B.runSession(browser, 'normal', opts(2500, NORMAL));
@@ -91,7 +121,6 @@ const OVERLAYS = 2; // terrain + contours
         `${OVERLAYS * B.sessionCeiling(steps, B.VIEWPORT)}; first view ${JSON.stringify(r.firstView)} (${r.elapsedS.toFixed(1)} s wall clock, not used)`);
       assert((r.firstView.terrain || 0) > 0 && (r.firstView.contours || 0) > 0, name + ': both overlays must request tiles at load');
       assert(!r.byLayer.surface, name + ': surface requested although terrain is the choice');
-      assert(r.byLayer.terrain === r.byLayer.contours, `${name}: terrain and contours share every view, but asked ${r.byLayer.terrain} vs ${r.byLayer.contours}`);
       B.assertWithinCeilings(name, r);
     }
     const firstView = Math.max(...[normal, aggressive].map(r => Object.values(r.firstView).reduce((a, b) => a + b, 0)));

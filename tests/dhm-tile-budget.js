@@ -102,7 +102,9 @@ function requiredPerMin(steps, vp, overlays) {
  * Runs one scripted session in a fresh context and returns what the page
  * asked the stubbed DHM proxy for, per step and per layer.
  *   opts: { base, dhmPath, dhmBlock, storage, hash, readySelector,
- *           pauseMs, steps }
+ *           pauseMs, steps, assertSettled? }
+ * assertSettled, if supplied, runs in the page for the first view and
+ * every settled step before the next gesture.
  * pauseMs is only a minimum dwell per step (the scripted pace); the count
  * never depends on it, because every step first settles (see settle()).
  */
@@ -187,7 +189,13 @@ async function runSession(browser, name, opts) {
     await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
     await page.waitForFunction(sel => document.querySelectorAll(sel).length > 0 && !!window.__mc_map,
       opts.readySelector, { timeout: 15000 });
+    const checkView = async label => {
+      if (opts.assertSettled) await page.evaluate(opts.assertSettled, {
+        label: name + ' ' + label, size: TILE_PX, path: opts.dhmPath,
+      });
+    };
     await settle('first view', null);
+    await checkView('first view');
 
     const countBy = (list) => list.reduce((m, id) => { m[id] = (m[id] || 0) + 1; return m; }, {});
     const firstView = countBy(tiles);
@@ -212,6 +220,7 @@ async function runSession(browser, name, opts) {
       await settle(label, wantZ);
       const dwell = opts.pauseMs - (Date.now() - stepStart);
       if (dwell > 0) await page.waitForTimeout(dwell);
+      await checkView(label);
       const after = await view();
       const got = countBy(tiles.slice(seen));
       const moved = after.z === before.z ? ` moved ${before.x - after.x},${before.y - after.y} px` : '';
