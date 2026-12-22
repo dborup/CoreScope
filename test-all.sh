@@ -30,6 +30,8 @@ echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
 run test-link-margin.js
+run test-observer-score-check.js
+run test-issue-1397-m2-observer-score-data.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -368,6 +370,7 @@ run test-883-version-autoreload.js
 run test-packet-filter-time.js
 run test-packets.js
 run test-confidence-indicator.js
+run test-issue-1340-neighbor-list.js
 run test-1659-analytics-warmup.js
 run test-analytics-tab-state-and-query.js
 run test-analytics-subtab-deeplinks-205.js

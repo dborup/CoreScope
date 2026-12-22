@@ -96,6 +96,10 @@ function loadInCtx(ctx, file) {
     ctx.__payloadLabelsLoaded = true;
     vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx);
   }
+  // #1340 M2: index.html loads neighbor-list.js right before nodes.js.
+  if (file === 'public/nodes.js' && ctx.window && !ctx.window.NeighborList) {
+    vm.runInContext(fs.readFileSync('public/neighbor-list.js', 'utf8'), ctx);
+  }
   vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
   // Copy window.* to global context so bare references work
   for (const k of Object.keys(ctx.window)) {

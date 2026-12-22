@@ -1964,6 +1964,15 @@ body.scroll-locked { overflow: hidden; }
 .obs-hint-detail-counts { margin-top: 4px; font-size: 12px; }
 /* #1282 M1b: the observer detail page's "Exit-node hint" table. */
 .obs-exit-hint { margin-bottom: 20px; padding: 12px; }
+/* #1397 M2: the "Score data" section on the observer page. */
+.obs-score-data { margin-bottom: 20px; padding: 0 12px; scroll-margin-top: 72px; }
+.obs-score-data:focus { outline: none; }
+.obs-score-data-summary { cursor: pointer; padding: 12px 0; line-height: 20px; }
+.obs-score-data-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-score-data-title { font-weight: 600; }
+.obs-score-data-verdict { color: var(--text-muted); font-size: 0.9em; margin-left: 8px; overflow-wrap: anywhere; }
+.obs-score-data-lines { margin: 0 0 12px; padding-left: 18px; font-size: 0.85em; }
+.obs-score-data-lines li { margin: 0 0 4px; overflow-wrap: anywhere; }
 .obs-exit-hint-heading { margin: 0 0 6px; scroll-margin-top: 72px; }
 .obs-exit-hint-precedence, .obs-exit-hint-summary, .obs-exit-hint-note { margin: 0 0 8px; font-size: 0.85em; }
 .obs-exit-hint-wrap { max-width: 100%; overflow-x: auto; }
@@ -2700,6 +2709,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .node-detail-section .data-table td a,
 .node-full-card .data-table td a {
   color: var(--accent);
+}
+/* #1340 M2: the neighbour list's hop prefix, ambiguous candidates and the
+   note about hidden weak rows (neighbor-list.js). */
+.nb-prefix { font-family: var(--mono); font-weight: 400; }
+/* An ambiguous or unknown hop wraps its label and candidate list instead of
+   the table's generic one-line ellipsis, so "N possible" is never cut off. */
+.data-table td.nb-name-wrap { white-space: normal; overflow-wrap: break-word; }
+.nb-unknown { font-weight: 400; }
+.nb-candidates > summary { cursor: pointer; color: var(--text-muted); font-weight: 400; }
+.nb-candidate-list { margin: 4px 0 0; padding-left: 18px; font-weight: 400; }
+.nb-candidate-list li { margin: 2px 0; overflow-wrap: break-word; }
+.neighbor-weak-note { font-size: 12px; margin-top: 6px; padding: 0 2px; }
+.neighbor-weak-toggle {
+  font-size: 12px; cursor: pointer; background: none; border: none;
+  color: var(--link-color); padding: 0; min-height: 24px;
+}
+/* A 44 px tap target on touch for the weak toggle and the candidate list. */
+@media (pointer: coarse) {
+  .neighbor-weak-toggle { min-height: 44px; }
+  .nb-candidates > summary { min-height: 44px; box-sizing: border-box; padding: 12px 0; }
 }
 /* #1146: "Paths Through This Node" entries render as <div> blocks, not
    tables, so the rule above doesn't reach them. Without this, the path-hop
@@ -7448,7 +7477,7 @@ body.embed .warmup-pills { display: none !important; }
 }
 .tm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tm-title { margin: 0; font-size: var(--fs-md, 1rem); }
-.tm-close, .tm-play {
+.tm-close, .tm-play, .tm-gif {
   min-width: 44px;
   min-height: 44px;
   padding: 0;
@@ -7461,6 +7490,10 @@ body.embed .warmup-pills { display: none !important; }
   justify-content: center;
   font-size: 18px;
 }
+/* #1038 M6: Download timelapse, beside Close (after Legend on a phone). */
+.tm-gif { box-sizing: border-box; text-decoration: none; }
+.tm-gif[hidden] { display: none; }
+.tm-legend-btn[hidden] + .tm-gif { margin-left: auto; }
 .tm-play { border-color: var(--border); border-radius: 999px; background: var(--card-bg); }
 .tm-play[aria-pressed="true"] { background: var(--selected-bg); }
 .tm-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-variant-numeric: tabular-nums; }
@@ -7485,7 +7518,7 @@ body.embed .warmup-pills { display: none !important; }
 .tm-speed-btn.active { background: var(--selected-bg); font-weight: 600; }
 .tm-foreign { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
 .tm-foreign input { width: 20px; height: 20px; margin: 0; }
-.tm-close:focus-visible, .tm-play:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
+.tm-close:focus-visible, .tm-play:focus-visible, .tm-gif:focus-visible, .tm-speed-btn:focus-visible, .tm-slider:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 .tm-status { margin: 4px 0 0; }
 .tm-status[hidden] { display: none; }
 .tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
@@ -9309,8 +9342,11 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-swatch--room { background: var(--role-room); }
 .growth-an-swatch--sensor { background: var(--role-sensor); }
 .growth-an-swatch--observer { background: var(--role-observer); }
-.growth-an-share { margin-top: 8px; }
+.growth-an-share-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .growth-an-share[hidden] { display: none; }
+/* #1038 M6: Download timelapse, a link styled as the growth buttons. */
+.growth-an-timelapse { box-sizing: border-box; text-decoration: none; }
+.growth-an-timelapse[hidden] { display: none; }
 .growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .growth-an-status:empty { display: none; }
 .growth-an-error { color: var(--status-red); font-weight: 600; }

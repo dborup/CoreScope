@@ -412,6 +412,9 @@
    *   roleColor(r)     the role's colour (ROLE_COLORS)
    *   roleLabel(r)     the role's legend label (ROLE_LABELS)
    *   writeLink(st)    the deep link changed (null: closed)
+ *   timelapseURL(q)  #1038 M6: the timelapse GIF's link for {step: 'week' |
+ *                    'month', foreign}, '' when not offered (the Download
+ *                    timelapse link is hidden then)
    *   onOpen, onClose  the mode opened / closed (the map hides its markers)
    *   now, setTimeout, clearTimeout   injectable clock (tests) */
   function create(opts) {
@@ -486,6 +489,15 @@
       ui.legendBtn.setAttribute('data-testid', 'tm-legend-btn');
       ui.legendBtn.addEventListener('click', function () { legendOpen = !legendOpen; syncLegendOpen(); });
       head.appendChild(ui.legendBtn);
+      // #1038 M6: the timelapse GIF of this step and foreign toggle, a
+      // download link (an icon, so the panel is no taller).
+      ui.gif = el(doc, 'a', 'tm-gif');
+      ui.gif.setAttribute('download', '');
+      ui.gif.setAttribute('aria-label', 'Download timelapse');
+      ui.gif.setAttribute('title', 'Download timelapse (GIF)');
+      ui.gif.setAttribute('data-testid', 'tm-gif');
+      ui.gif.appendChild(icon(doc, 'download-simple'));
+      head.appendChild(ui.gif);
       head.appendChild(close);
       panel.appendChild(head);
 
@@ -633,6 +645,14 @@
       });
       ui.foreign.checked = st.foreign;
       ui.play.disabled = ui.slider.disabled = !range;
+      syncGif();
+    }
+    // syncGif: the GIF has week and month steps; a day step gets weeks.
+    function syncGif() {
+      var href = opts.timelapseURL ? opts.timelapseURL({ step: st.speed === 'month' ? 'month' : 'week', foreign: st.foreign }) : '';
+      ui.gif.hidden = !href;
+      if (href) ui.gif.setAttribute('href', href);
+      else ui.gif.removeAttribute('href');
     }
     function syncReadout() {
       if (!range || !panel) return;

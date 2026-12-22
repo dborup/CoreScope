@@ -696,6 +696,8 @@ func TestDagiConfigEnabledKey(t *testing.T) {
 		{`{"dagi":{}}`, true},
 		{`{"dagi":{"enabled":true}}`, true},
 		{`{"dagi":{"enabled":false}}`, false},
+		{`{"dagi":{"enabled":null}}`, false},
+		{`{"dagi":{"enabled":false,"Enabled":true}}`, false},
 		{`{"Dagi":{"enabled":false}}`, true},   // not the canonical key: ignored
 		{`{"dagi":{"Enabled":false}}`, true},   // not the canonical key: ignored
 		{`{"dagi":{"enabled":"false"}}`, true}, // not a boolean
@@ -1003,6 +1005,42 @@ func TestDagiPacketsFilter(t *testing.T) {
 	}
 }
 
+func dagiCheckNodeOrigin(t *testing.T, body string, enabled bool) string {
+	t.Helper()
+	var page map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatal(err)
+	}
+	var rows []jsonObject
+	if err := json.Unmarshal(page["nodes"], &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		lat, _ := row["lat"].(float64)
+		lon, _ := row["lon"].(float64)
+		want, source := row["foreign"], "flag"
+		if enabled && lat != 0 && lon != 0 && isValidNodePosition(lat, lon) {
+			want, _ = dagiIndexOrNil().isForeign(lat, lon)
+			source = "dagi"
+		}
+		if row["foreign_geo"] != want || row["foreign_source"] != source {
+			t.Fatalf("expected %v from %s for %v, got %v from %v", want, source, row["public_key"], row["foreign_geo"], row["foreign_source"])
+		}
+		delete(row, "foreign_geo")
+		delete(row, "foreign_source")
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page["nodes"] = data
+	out, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
 // Without DAGI params, area behaves exactly as before: the same rows for
 // every area key, DAGI on or off.
 func TestDagiAreaUnchangedWithoutDagiParams(t *testing.T) {
@@ -1023,10 +1061,17 @@ func TestDagiAreaUnchangedWithoutDagiParams(t *testing.T) {
 				}
 			}
 			a, b := dagiGet(t, on, q), dagiGet(t, off, q)
-			if a.Code != b.Code || dagiStripVolatile(a.Body.String()) != dagiStripVolatile(b.Body.String()) {
+			left, right := a.Body.String(), b.Body.String()
+			if strings.HasPrefix(path, "/api/nodes?") {
+				// #1342 adds two position-dependent fields. Check them against
+				// the respective rule and compare every pre-existing field as before.
+				left = dagiCheckNodeOrigin(t, left, true)
+				right = dagiCheckNodeOrigin(t, right, false)
+			}
+			if a.Code != b.Code || dagiStripVolatile(left) != dagiStripVolatile(right) {
 				t.Errorf("%s: DAGI on %d / off %d differ:\n%s\n%s", q, a.Code, b.Code, a.Body.String(), b.Body.String())
 			}
-			if strings.Contains(a.Body.String(), `"dagi"`) {
+			if strings.Contains(left, `"dagi":`) {
 				t.Errorf("%s: a dagi block without a DAGI param", q)
 			}
 		}
@@ -1035,8 +1080,8 @@ func TestDagiAreaUnchangedWithoutDagiParams(t *testing.T) {
 	if nodeScopeKey("AARC", dagiSelection{}) != "AARC" {
 		t.Error("the area key changed")
 	}
-	// Requests without DAGI params do no DAGI work: the cache is never
-	// built.
+	// The DAGI membership cache is still lazy. Geographic origin uses
+	// its own per-position cache and must not build the filter index.
 	srv, fresh := newDagiServer(t, dagiSeedConfig(), "memory")
 	for _, q := range []string{"/api/packets?limit=5", "/api/packets?groupByHash=true", "/api/nodes", "/api/analytics/rf", "/api/nodes/bulk-health", "/api/packets?area=AARC&kommune="} {
 		if w := dagiGet(t, fresh, q); w.Code != 200 {

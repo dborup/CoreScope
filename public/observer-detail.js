@@ -50,6 +50,10 @@ window.ObserverDetailNaiveBanner = {
   let hintObserver = null; // #1282: the displayed observer, for local threshold edits
   let detailGeneration = 0; // bumped per load and on leave; a response applies only if it still matches
   let titleVisit = -1; // PageTitle token of the current visit (#563)
+  // #1397 M2: the visit's one GET /api/observers/{id}/daily, kept across the
+  // days selector's reloads (the section does not depend on the range).
+  let scoreDataP = null;
+  let scoreDataFor = null;
 
   function destroyCharts() {
     charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -76,6 +80,8 @@ window.ObserverDetailNaiveBanner = {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
     sectionHashWritten = null;
+    scoreDataP = null;
+    scoreDataFor = null;
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     if (!currentId) {
       app.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observer ID specified.</div>';
@@ -182,6 +188,11 @@ window.ObserverDetailNaiveBanner = {
       // #1329 F2: the hint section evaluates against the operator's
       // thresholds, so it waits for /api/config/client.
       const hintP = fillExitHintSection(obs, generation);
+      if (scoreDataFor !== loadId || !scoreDataP) {
+        scoreDataFor = loadId;
+        scoreDataP = loadScoreData(loadId);
+      }
+      const scoreDataDoneP = fillScoreDataSection(obs, generation, scoreDataP);
       loadAirtimeCards(loadId);
       skewP.then(function(arr) {
         if (generation !== detailGeneration) return;
@@ -205,7 +216,7 @@ window.ObserverDetailNaiveBanner = {
       });
       // #633 M2: ?section=neighbors, once the regions above it have their
       // final height (the clock region fills in asynchronously too).
-      Promise.all([skewP, neighborsP, hintP]).then(function() {
+      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP]).then(function() {
         if (generation !== detailGeneration) return;
         scheduleSectionScroll(loadId);
       });
@@ -373,6 +384,12 @@ window.ObserverDetailNaiveBanner = {
   SECTION_IDS['obs-placement'] = 'obs-placement';
   // #1282 M1b: ?section=exit-hint scrolls to the "Exit-node hint" table.
   SECTION_IDS['exit-hint'] = 'obsExitHintHeading';
+  // #1397 M2: ?section=score-data opens the "Score data" section.
+  SECTION_IDS['score-data'] = 'obs-score-data';
+  function scoreDataOpenFromHash(hash) { return observerDetailSectionId(hash) === SECTION_IDS['score-data']; }
+  window.observerScoreDataOpen = scoreDataOpenFromHash;
+  function scoreDataSectionHash(hash, open) { return sectionToggleHash(hash, 'score-data', open); }
+  window.observerScoreDataSectionHash = scoreDataSectionHash;
   function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
   window.observerPlacementOpen = observerPlacementOpen;
 
@@ -693,6 +710,7 @@ window.ObserverDetailNaiveBanner = {
       <div class="mono" style="font-size:0.75em;color:var(--text-muted);margin-bottom:20px;word-break:break-all">
         ID: ${escapeHtml(obs.id)}
       </div>
+      <div id="obsScoreDataRegion"></div>
       <div id="obsClockRegion"></div>
       <div class="node-full-card" style="margin-bottom:20px;padding:12px">
         <h4 class="obs-dn-heading" id="obsNeighborsHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors <span class="text-muted obs-dn-summary" id="obsNeighborsSummary" data-testid="obs-neighbors-summary"></span></h4>
@@ -743,19 +761,104 @@ window.ObserverDetailNaiveBanner = {
   // section (or nothing) is on the page, for ?section=exit-hint.
   function fillExitHintSection(obs, generation) {
     if (!window.ExitNodeHint) return Promise.resolve();
+    return afterClientConfig(generation, function () {
+      hintObserver = obs;
+      placeExitHintSection(obs);
+    });
+  }
+
+  // place() once /api/config/client has settled, bounded like the Observers
+  // list (meshConfigReadyWithin, #1243 N2), and again when a late config
+  // lands. Only while generation is the current load. Resolves after the
+  // first place().
+  function afterClientConfig(generation, place) {
     var wait = typeof window.meshConfigReadyWithin === 'function'
       ? window.meshConfigReadyWithin()
       : Promise.resolve(window.MeshConfigReady).then(function () { return true; });
     return wait.then(function (landed) {
       if (generation !== detailGeneration) return;
-      hintObserver = obs;
-      placeExitHintSection(obs);
+      place();
       if (!landed) {
         Promise.resolve(window.MeshConfigReady).then(function () {
-          if (generation === detailGeneration) placeExitHintSection(obs);
+          if (generation === detailGeneration) place();
         });
       }
     });
+  }
+
+  // #1397 M2: the "Score data" section: does this observer's score look
+  // right? GET /api/observers/{id}/daily over the last closed days
+  // (ObserverScoreCheck.windowRange), once per visit; classified against
+  // the network SF from /api/config/client (LinkMargin), so it waits for
+  // that like the exit-node hint. No answer (an error, a blacklisted
+  // observer's 404) or available: false leaves no section and the page as
+  // it is. Built as DOM with textContent.
+  function loadScoreData(id) {
+    var C = window.ObserverScoreCheck;
+    if (!C) return Promise.resolve(null);
+    var range = C.windowRange(Date.now());
+    return api('/observers/' + encodeURIComponent(id) + '/daily?from=' + range.from + '&to=' + range.to)
+      .then(function (resp) { return resp && resp.available === true ? { range: range, days: resp.days } : null; })
+      .catch(function () { return null; });
+  }
+
+  function fillScoreDataSection(obs, generation, dataP) {
+    return Promise.resolve(dataP).then(function (data) {
+      if (generation !== detailGeneration || !data) return;
+      return afterClientConfig(generation, function () { placeScoreDataSection(obs, data); });
+    });
+  }
+
+  function placeScoreDataSection(obs, data) {
+    var C = window.ObserverScoreCheck, LM = window.LinkMargin;
+    var region = document.getElementById('obsScoreDataRegion');
+    if (!C || !region) return;
+    try {
+      var result = C.classify(data.days, {
+        networkSf: LM ? LM.sf() : null,
+        networkThresholdDb: LM ? LM.thresholdDb() : null,
+        from: data.range.from,
+        to: data.range.to,
+        clientVersion: obs.client_version,
+      });
+      var text = C.describe(result);
+      var old = region.querySelector('#obs-score-data');
+      var hadFocus = !!old && old.contains(document.activeElement);
+      var det = document.createElement('details');
+      det.id = 'obs-score-data';
+      det.className = 'node-full-card obs-score-data';
+      det.setAttribute('data-testid', 'obs-score-data');
+      det.setAttribute('data-state', result.state);
+      det.setAttribute('tabindex', '-1');
+      det.open = old ? old.open : scoreDataOpenFromHash(location.hash);
+      var summary = document.createElement('summary');
+      summary.className = 'obs-score-data-summary';
+      var title = document.createElement('span');
+      title.className = 'obs-score-data-title';
+      title.textContent = 'Score data';
+      var verdict = document.createElement('span');
+      verdict.className = 'obs-score-data-verdict';
+      verdict.setAttribute('data-testid', 'obs-score-data-verdict');
+      verdict.textContent = text.summary;
+      summary.appendChild(title);
+      summary.appendChild(verdict);
+      det.appendChild(summary);
+      var list = document.createElement('ul');
+      list.className = 'obs-score-data-lines';
+      text.lines.forEach(function (line) {
+        var li = document.createElement('li');
+        li.textContent = line;
+        list.appendChild(li);
+      });
+      det.appendChild(list);
+      det.addEventListener('toggle', function () {
+        if (!det.isConnected) return;
+        writeSectionHash(scoreDataSectionHash(location.hash, det.open));
+      });
+      region.textContent = '';
+      region.appendChild(det);
+      if (hadFocus) summary.focus();
+    } catch (e) { console.warn('[observer-detail] Score data section skipped:', e); }
   }
 
   function refreshExitHint() {

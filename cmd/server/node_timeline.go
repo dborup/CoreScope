@@ -72,6 +72,7 @@ package main
 // and dagi.DanishCoastKm is the shared rule's.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -218,23 +219,84 @@ type nodeTimelineRow struct {
 
 // buildNodeTimeline reads both tables and builds the response.
 func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error) {
-	if s.db == nil || s.db.conn == nil {
-		return nil, fmt.Errorf("node timeline: no database")
-	}
-	current, err := readNodeTimelineRows(s.db.conn, "nodes")
+	current, inactive, err := s.readNodeTimelineTables(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	var inactive map[string]nodeTimelineRow
-	var n int
-	if err := s.db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
-		return nil, fmt.Errorf("node timeline: %w", err)
+	entries := s.nodeTimelineEntries(current, inactive)
+
+	// Unique across both tables: the short-URL lookup falls back to
+	// inactive_nodes (inactiveKeyByPrefix), so an inactive-only node sends a
+	// short key too. About 70% of a real network is inactive-only.
+	all := make([]string, 0, len(current)+len(inactive))
+	for pk := range current {
+		all = append(all, pk)
 	}
-	if n > 0 {
-		if inactive, err = readNodeTimelineRows(s.db.conn, "inactive_nodes"); err != nil {
-			return nil, err
+	for pk := range inactive {
+		if _, ok := current[pk]; !ok {
+			all = append(all, pk)
 		}
 	}
+	short := timelineKeyPrefixes(all)
+
+	size := len(entries)
+	resp := &NodeTimelineResponse{
+		Today:       timelineDay(now),
+		GeneratedAt: now.Format(time.RFC3339),
+		Keys:        make([]string, size),
+		Names:       make([]string, size),
+		Roles:       make([]string, size),
+		Lats:        make([]float64, size),
+		Lons:        make([]float64, size),
+		First:       make([]int, size),
+		Last:        make([]int, size),
+		Foreign:     make([]int8, size),
+	}
+	for i, e := range entries {
+		resp.Keys[i] = e.Key
+		if k, ok := short[e.Key]; ok {
+			resp.Keys[i] = k
+		}
+		resp.Names[i], resp.Roles[i] = e.Name, e.Role
+		// Rounded only for the payload: the foreign rule
+		// (nodeTimelineEntries) read the stored position, as every other
+		// DAGI lookup does.
+		resp.Lats[i], resp.Lons[i] = timelineRound(e.Lat), timelineRound(e.Lon)
+		resp.First[i], resp.Last[i] = e.First, e.Last
+		if e.Foreign {
+			resp.Foreign[i] = 1
+		}
+	}
+	return resp, nil
+}
+
+// readNodeTimelineTables reads nodes and inactive_nodes (when the table
+// exists), each keyed by lower-case key; ctx ends the reads (the timelapse
+// GIF's render timeout).
+func (s *Server) readNodeTimelineTables(ctx context.Context) (current, inactive map[string]nodeTimelineRow, err error) {
+	if s.db == nil || s.db.conn == nil {
+		return nil, nil, fmt.Errorf("node timeline: no database")
+	}
+	if current, err = readNodeTimelineRows(ctx, s.db.conn, "nodes"); err != nil {
+		return nil, nil, err
+	}
+	var n int
+	if err := s.db.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil {
+		return nil, nil, fmt.Errorf("node timeline: %w", err)
+	}
+	if n > 0 {
+		if inactive, err = readNodeTimelineRows(ctx, s.db.conn, "inactive_nodes"); err != nil {
+			return nil, nil, err
+		}
+	}
+	return current, inactive, nil
+}
+
+// nodeTimelineEntries is one entry per key of the two tables that has a
+// position and a date and is not a hidden identity, sorted by first heard,
+// then key, with its foreign flag decided (the file comment's rules). The
+// timelapse GIF (#1038 M6, growth_timelapse.go) draws the same entries.
+func (s *Server) nodeTimelineEntries(current, inactive map[string]nodeTimelineRow) []nodeTimelineEntry {
 	hidden := s.hiddenIdentities()
 	entries := make([]nodeTimelineEntry, 0, len(current)+len(inactive))
 	add := func(pk string, cur, old *nodeTimelineRow) {
@@ -273,49 +335,7 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 			nodeTimelineForeignHook(time.Since(start))
 		}
 	}
-
-	// Unique across both tables: the short-URL lookup falls back to
-	// inactive_nodes (inactiveKeyByPrefix), so an inactive-only node sends a
-	// short key too. About 70% of a real network is inactive-only.
-	all := make([]string, 0, len(current)+len(inactive))
-	for pk := range current {
-		all = append(all, pk)
-	}
-	for pk := range inactive {
-		if _, ok := current[pk]; !ok {
-			all = append(all, pk)
-		}
-	}
-	short := timelineKeyPrefixes(all)
-
-	size := len(entries)
-	resp := &NodeTimelineResponse{
-		Today:       timelineDay(now),
-		GeneratedAt: now.Format(time.RFC3339),
-		Keys:        make([]string, size),
-		Names:       make([]string, size),
-		Roles:       make([]string, size),
-		Lats:        make([]float64, size),
-		Lons:        make([]float64, size),
-		First:       make([]int, size),
-		Last:        make([]int, size),
-		Foreign:     make([]int8, size),
-	}
-	for i, e := range entries {
-		resp.Keys[i] = e.Key
-		if k, ok := short[e.Key]; ok {
-			resp.Keys[i] = k
-		}
-		resp.Names[i], resp.Roles[i] = e.Name, e.Role
-		// Rounded only for the payload: the foreign rule above read the
-		// stored position, as every other DAGI lookup does.
-		resp.Lats[i], resp.Lons[i] = timelineRound(e.Lat), timelineRound(e.Lon)
-		resp.First[i], resp.Last[i] = e.First, e.Last
-		if e.Foreign {
-			resp.Foreign[i] = 1
-		}
-	}
-	return resp, nil
+	return entries
 }
 
 // timelineForeign decides each entry's foreign flag by the shared rule
@@ -423,8 +443,8 @@ func timelineRound(v float64) float64 { return math.Round(v*1e4) / 1e4 }
 
 // readNodeTimelineRows reads the columns the timeline needs from table
 // (nodes or inactive_nodes), keyed by lower-case key.
-func readNodeTimelineRows(conn *sql.DB, table string) (map[string]nodeTimelineRow, error) {
-	rows, err := conn.Query(`SELECT public_key, name, role, lat, lon, first_seen, last_seen, foreign_advert FROM ` + table)
+func readNodeTimelineRows(ctx context.Context, conn *sql.DB, table string) (map[string]nodeTimelineRow, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT public_key, name, role, lat, lon, first_seen, last_seen, foreign_advert FROM `+table)
 	if err != nil {
 		return nil, fmt.Errorf("node timeline %s: %w", table, err)
 	}
