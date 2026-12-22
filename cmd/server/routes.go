@@ -116,8 +116,9 @@ type Server struct {
 	scopeStatsCache    map[string]*ScopeStatsResponse
 	scopeStatsCachedAt map[string]time.Time
 
-	// Cached /api/scope-audit response — per-window, recomputed at most once every 30s
-	scopeAudit scopeAuditCache[ScopeAuditResponse]
+	// /api/scope-audit: per window, built in the background at most once
+	// every 30s; the last finished report is served with its age (#1455).
+	scopeAudit scopeAuditBuilder
 	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
 	scopeCheckList scopeAuditCache[scopeCheckListBuild]
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
