@@ -1786,6 +1786,7 @@
                 latest: p.timestamp,
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
+                observer_iata: p.observer_iata,
                 path_json: p.path_json,
                 resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
