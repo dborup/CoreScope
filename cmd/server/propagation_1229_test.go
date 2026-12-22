@@ -25,6 +25,31 @@ func propLinksGET(t *testing.T, srv *Server, q url.Values) PropagationResponse {
 	return resp
 }
 
+// Test the additive wire contract, even on a server with no longestLink
+// field yet (the regression must fail at an assertion, not compilation).
+func propRequireLongest1419(t *testing.T, resp PropagationResponse, want *PropagationEdge) {
+	t.Helper()
+	data, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		LongestLink json.RawMessage `json:"longestLink"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil || len(wire.LongestLink) == 0 {
+		t.Fatalf("longestLink missing from response (error %v)", err)
+	}
+	var got *struct {
+		From PropagationEndpoint `json:"from"`
+		To   PropagationEndpoint `json:"to"`
+		Km   float64             `json:"km"`
+	}
+	if err := json.Unmarshal(wire.LongestLink, &got); err != nil || (got == nil) != (want == nil) ||
+		(want != nil && (got.From != want.From || got.To != want.To || got.Km != want.Km)) {
+		t.Fatalf("longestLink = %+v, want %+v (error %v)", got, want, err)
+	}
+}
+
 func TestPropagationLinkSelection1229(t *testing.T) {
 	// Each category has 50 popular edges and one longer, less-used edge.
 	// All these edges are suspect; half are persistent by virtue of earlier
@@ -76,6 +101,11 @@ func TestPropagationLinkSelection1229(t *testing.T) {
 				t.Errorf("list %d did not rank longest before limit", i)
 			}
 		}
+		// #1419: the longest overall link is absent from every default
+		// top-50 list. It must still be the same as in the distance order.
+		wantLongest := byKm.PersistentEdges[0]
+		propRequireLongest1419(t, base, &wantLongest)
+		propRequireLongest1419(t, byKm, &wantLongest)
 		q.Set("nodes", strings.ToUpper(longTop)+","+propKey("a132")+","+longTop)
 		for _, order := range []string{"packets", "km"} {
 			q.Set("sort", order)
@@ -88,12 +118,20 @@ func TestPropagationLinkSelection1229(t *testing.T) {
 			if !reflect.DeepEqual(base.Buckets, resp.Buckets) || !reflect.DeepEqual(base.Openings, resp.Openings) {
 				t.Fatal("list selection changed window summaries")
 			}
+			propRequireLongest1419(t, resp, &wantLongest)
 		}
+		// Select only the non-persistent edge and then hide that identity.
+		q.Set("nodes", longTop)
+		filtered := propLinksGET(t, srv, q)
+		propRequireLongest1419(t, filtered, &byKm.TopEdges[0])
 		s.config.SetNodeBlacklist([]string{longTop})
+		propRequireLongest1419(t, propLinksGET(t, srv, q), nil)
+		q.Set("nodes", longTop+","+propKey("a132"))
 		resp := propLinksGET(t, srv, q)
 		if len(resp.TopEdges) != 0 || len(resp.SuspectEdges) != 1 || resp.WithheldEdges != 1 {
 			t.Fatal("hidden edge escaped list selection")
 		}
+		propRequireLongest1419(t, resp, &wantLongest)
 		s.config.SetNodeBlacklist(nil)
 	}
 	if n := s.prop.judgeRuns.Load(); n != 1 {
@@ -145,4 +183,7 @@ func TestPropagationLinkOpeningOrder1229(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("opening links %v, want %v", got, want)
 	}
+	propRequireLongest1419(t, resp, &resp.TopEdges[0])
+	q.Set("sort", "packets")
+	propRequireLongest1419(t, propLinksGET(t, &Server{store: s}, q), &resp.TopEdges[0])
 }

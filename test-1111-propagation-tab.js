@@ -77,6 +77,7 @@ function resp(o) {
       { start: b[150].hour, end: b[150].hour, hours: 1, peakHour: b[150].hour, peakPackets: 12, peakHubEdges: 6, distinctEdges: 6, maxKm: 455 },
     ],
     topEdges: [edge(A, B, { km: 455, packets: 40 }), edge(A, C, { suspect: true, km: 333 })],
+    longestLink: edge(A, B, { km: 455, packets: 40 }),
     suspectEdges: [edge(A, C, { suspect: true, km: 333 })],
     persistentEdges: [edge(D, E, { persistent: true, km: 192, daysSeen: 13 })],
     withheldEdges: 1, trackedEdges: 4, evictedEdges: 0,
@@ -216,16 +217,27 @@ test('nearestOpening: the band under the tap, else the nearest by bars', () => {
 });
 
 // ── 7. text ──
-test('statusText: openings in the window and the longest listed link', () => {
+test('statusText: openings in the window and the server longest link', () => {
   eq(P.statusText(resp(), '7d'), '2 openings in the last 7 days · longest link 455 km');
   eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link 455 km');
-  eq(P.statusText({ openings: [], topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
+  eq(P.statusText({ openings: [], longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
+  // An older payload lacks the maximum: do not infer it from capped rows.
+  eq(P.statusText({ openings: [], topEdges: [edge(A, B)] }, '14d'), 'No openings in the last 14 days');
   eq(P.statusText({ openings: [], persistentEdges: [edge(D, E, { persistent: true })] }, '72h'), 'No openings in the last 72 hours');
   // #1298 review N2: the hours the server served when it clamped the picked window.
   eq(P.statusText(resp({ hours: 336 }), '30d'), '2 openings in the last 14 days · longest link 455 km');
   eq(P.statusText(resp({ hours: 480 }), '30d'), '2 openings in the last 20 days · longest link 455 km');
   eq(P.statusText(resp({ hours: 100 }), '7d'), '2 openings in the last 100 hours · longest link 455 km');
   eq(P.statusText(resp({ hours: 720 }), '30d'), '2 openings in the last 30 days · longest link 455 km');
+});
+
+test('#1419 statusText uses the server longestLink independently of capped rows', () => {
+  const longestLink = edge(D, E, { km: 599, persistent: true });
+  const data = resp({ longestLink });
+  eq(P.statusText(data, '7d'), '2 openings in the last 7 days · longest link 599 km');
+  eq(P.statusText(resp({ longestLink, topEdges: [longestLink], suspectEdges: [] }), '7d'), P.statusText(data, '7d'));
+  eq(P.statusText(resp({ longestLink, topEdges: [], suspectEdges: [], persistentEdges: [longestLink] }), '7d'), '2 openings in the last 7 days · longest link 599 km');
+  eq(P.statusText(resp({ longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }), '7d'), '2 openings in the last 7 days · no long links in this window');
 });
 
 test('indexCaveat: only when the index is younger than the persistence window', () => {
@@ -376,7 +388,7 @@ test('full-key hash filters drop malformed values and cap before canonical order
   eq(view.nodes, keys.slice(0, 20).sort());
 });
 
-test('picker reuses a single directory, filters both active opening and whole window', async () => {
+test('picker reuses the role directories, filters both active opening and whole window', async () => {
   const h = harness();
   let loads = 0;
   let saved = [A, B];
@@ -396,16 +408,16 @@ test('picker reuses a single directory, filters both active opening and whole wi
   const range = h.requests[1];
   h.find('prop-an-mine')[0].click();
   await flush();
-  eq(h.requests.slice(2), [range + '&nodes=' + A]);
+  eq(h.requests.slice(2).sort(), [range + '&nodes=' + A, '/analytics/propagation?hours=168&nodes=' + A].sort());
   eq(h.params().nodes, A);
   const sort = h.find('prop-an-sort')[0];
   sort.value = 'km';
   sort.fire('change');
   await flush();
-  eq(h.requests.slice(3), [range + '&sort=km&nodes=' + A]);
+  eq(h.requests.slice(4), [range + '&sort=km&nodes=' + A]);
   h.find('prop-an-clear')[0].click();
   await flush();
-  eq(h.requests.slice(4), ['/analytics/propagation?hours=168&sort=km&nodes=' + A]);
+  eq(h.requests.slice(5), ['/analytics/propagation?hours=168&sort=km&nodes=' + A]);
   const search = h.find('prop-an-search')[0];
   search.value = 'cc';
   search.fire('input');
@@ -422,15 +434,153 @@ test('picker reuses a single directory, filters both active opening and whole wi
   await flush();
   eq(h.params().nodes, C);
   assert.ok(h.el.textContent.includes('No saved repeaters'));
-  eq(loads, 1);
+  eq(loads, 3);
+});
+
+test('#1419 a room-only My Mesh filters the links and survives a deep link reload', async () => {
+  const roomLink = edge(D, E, { km: 521, from: Object.assign(end(D, 'Saved room', 55, 9), { role: 'room' }) });
+  const filtered = resp({ longestLink: roomLink, topEdges: [roomLink], suspectEdges: [], persistentEdges: [] });
+  const win = '/analytics/propagation?hours=168';
+  const h = harness({ answers: { [win + '&nodes=' + D]: filtered, [win + '&sort=km&nodes=' + D]: filtered } });
+  const loads = [];
+  h.deps.myNodes = { list: () => [{ pubkey: D }] };
+  h.deps.fetchAllNodes = async (q) => {
+    loads.push(q);
+    return { nodes: q.includes('role=room&') ? [{ public_key: D, name: 'Saved room', role: 'room' }] : [{ public_key: A, name: 'Repeater', role: 'repeater' }] };
+  };
+  await h.run();
+  h.find('prop-an-mine')[0].click();
+  await flush(); await flush();
+  eq(h.params().nodes, D);
+  eq(h.requests, [win, win + '&nodes=' + D]);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+  eq(h.find('prop-an-chip').map(c => c.getAttribute('data-key')), [D]);
+  eq(loads.sort(), ['&role=repeater&geoFilter=0', '&role=room&geoFilter=0', '&role=room_server&geoFilter=0']);
+  const sort = h.find('prop-an-sort')[0]; sort.value = 'km'; sort.fire('change'); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+  const reloaded = harness({ hash: h.hash, answers: { [win + '&sort=km&nodes=' + D]: filtered } });
+  await reloaded.run();
+  eq(reloaded.find('prop-an-chip').map(c => c.getAttribute('data-key')), [D]);
+  eq(reloaded.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
+  eq(reloaded.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+});
+
+test('#1419 never displays a stale selection or an opening maximum as the whole-window maximum', async () => {
+  const win = '/analytics/propagation?hours=168';
+  const opening = resp().openings[0];
+  const range = P.rangePath(opening);
+  const filtered = resp({ longestLink: edge(D, E, { km: 599 }), topEdges: [], suspectEdges: [], persistentEdges: [] });
+  let finish;
+  const answers = {
+    [win + '&nodes=' + D]: () => new Promise(resolve => { finish = resolve; }),
+    [range + '&nodes=' + D]: resp({ longestLink: edge(D, E, { km: 222 }) }),
+    [range + '&nodes=' + A]: resp({ longestLink: edge(A, B, { km: 111 }) }),
+  };
+  const h = harness({ answers });
+  let saved = D;
+  h.deps.myNodes = { list: () => [{ pubkey: saved }] };
+  h.deps.fetchAllNodes = async (q) => ({nodes: q.includes('role=room&') ? [{public_key: D, role: 'room'}] : [{public_key: A, role: 'repeater'}]});
+  await h.run();
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
+  finish(filtered); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 599 km']);
+  h.find('prop-an-card').find(c => c.getAttribute('data-open') === P.openingKey(opening)).click(); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 599 km']);
+  saved = A;
+  let finishA;
+  answers[win + '&nodes=' + A] = () => new Promise(resolve => { finishA = resolve; });
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
+  eq(typeof finishA, 'function', 'node change in an active opening must request the whole-window maximum immediately');
+  eq(h.requests.slice(-2).sort(), [range + '&nodes=' + A, win + '&nodes=' + A].sort());
+  eq(h.params().popen, P.openingKey(opening));
+  const sort = h.find('prop-an-sort')[0]; sort.value = 'km'; sort.fire('change'); await flush();
+  eq(h.requests.slice(-1), [range + '&sort=km&nodes=' + A]);
+  eq(h.requests.filter(p => p === win + '&sort=km&nodes=' + A).length, 0, 'sort must not request the window again');
+  finishA(resp({longestLink: edge(A, B, { km: 411 })})); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 411 km']);
+});
+
+test('#1419 late whole-window summaries cannot replace a newer opening node selection; errors retry on refresh', async () => {
+  const win = '/analytics/propagation?hours=168';
+  const opening = resp().openings[0];
+  const range = P.rangePath(opening);
+  let finishA, rejectD;
+  const answers = {
+    [win + '&nodes=' + A]: () => new Promise(resolve => { finishA = resolve; }),
+    [win + '&nodes=' + D]: () => new Promise((_, reject) => { rejectD = reject; }),
+    [range + '&nodes=' + A]: resp({topEdges: [edge(A, C)], longestLink: edge(A, C, { km: 221 })}),
+    [range + '&nodes=' + D]: resp({topEdges: [edge(D, E)], longestLink: edge(D, E, { km: 222 })}),
+  };
+  const h = harness({ answers, hash: '#/analytics?tab=propagation&popen=' + P.openingKey(opening) });
+  let saved = A;
+  h.deps.myNodes = { list: () => [{ pubkey: saved }] };
+  h.deps.fetchAllNodes = async q => ({nodes: q.includes('role=room&') ? [{public_key: D, role: 'room'}] : [{public_key: A, role: 'repeater'}]});
+  await h.run();
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(typeof finishA, 'function');
+  saved = D;
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(typeof rejectD, 'function');
+  eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
+  finishA(resp({longestLink: edge(A, C, { km: 612 })})); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
+  rejectD(new Error('HTTP 500')); await flush();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link unavailable (retrying on refresh)']);
+  eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
+  eq(h.find('prop-an-rows')[0].getAttribute('aria-busy'), null);
+  answers[win + '&nodes=' + D] = resp({longestLink: edge(D, E, { km: 511 })});
+  await h.fireTimer();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 511 km']);
+  eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
+});
+
+test('#1419 a persisted legacy room_server can be selected without a per-node request', async () => {
+  const h = harness();
+  const loads = [];
+  h.deps.myNodes = { list: () => [{ pubkey: D }] };
+  h.deps.fetchAllNodes = async q => {
+    loads.push(q);
+    return {nodes: q.includes('role=room_server&') ? [{public_key: D, name: 'Legacy room', role: 'room_server'}] : []};
+  };
+  await h.run();
+  h.find('prop-an-mine')[0].click(); await flush();
+  eq(h.params().nodes, D);
+  eq(h.find('prop-an-chip').map(c => c.getAttribute('data-key')), [D]);
+  eq(loads.sort(), ['&role=repeater&geoFilter=0', '&role=room&geoFilter=0', '&role=room_server&geoFilter=0']);
+});
+
+test('#1419 a failed room directory is retried and partial room results are disclosed', async () => {
+  const h = harness();
+  let roomFails = true;
+  const loads = [];
+  h.deps.myNodes = { list: () => [{ pubkey: D }] };
+  h.deps.fetchAllNodes = async q => {
+    loads.push(q);
+    if (q.includes('role=room&')) {
+      if (roomFails) throw new Error('room directory failed');
+      return { nodes: [{ public_key: D, name: 'Room', role: 'room' }], truncated: true };
+    }
+    return { nodes: [{ public_key: A, name: 'Repeater', role: 'repeater' }] };
+  };
+  await h.run();
+  h.find('prop-an-mine')[0].click(); await flush();
+  assert.ok(h.el.textContent.includes('Could not load repeaters and room servers.'));
+  eq(h.params().nodes, undefined);
+  roomFails = false;
+  h.find('prop-an-mine')[0].click(); await flush(); await flush();
+  eq(h.params().nodes, D);
+  eq(loads.length, 6);
+  assert.ok(h.el.textContent.includes('Only part of the repeater and room server directory is loaded.'));
 });
 
 test('filtered empty lists preserve the network-wide opening status', async () => {
   const h = harness({ hash: '#/analytics?tab=propagation&nodes=' + F,
-    data: resp({ topEdges: [], suspectEdges: [], persistentEdges: [] }) });
+    data: resp({ longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }) });
   await h.run();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
-  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · no long links for selected nodes in this window']);
+  eq(h.text('prop-an-no-links'), ['No long links for the selected nodes.']);
 });
 
 test('picker reports incomplete directory for saved nodes and manual search', async () => {
@@ -440,13 +590,13 @@ test('picker reports incomplete directory for saved nodes and manual search', as
   h.deps.fetchAllNodes = async () => ({ nodes: [{ public_key: A, name: 'First', role: 'repeater' }], truncated: true });
   await h.run();
   h.find('prop-an-mine')[0].click(); await flush();
-  assert.ok(h.el.textContent.includes('No saved repeaters found in the loaded directory.'));
+  assert.ok(h.el.textContent.includes('No saved repeaters or room servers found in the loaded directory.'));
   saved = A;
   h.find('prop-an-mine')[0].click(); await flush();
   eq(h.params().nodes, A);
-  assert.ok(h.el.textContent.includes('Only part of the repeater directory is loaded.'));
+  assert.ok(h.el.textContent.includes('Only part of the repeater and room server directory is loaded.'));
   h.find('prop-an-mine')[0].click(); await flush();
-  assert.ok(h.el.textContent.includes('These repeaters are already selected.'));
+  assert.ok(h.el.textContent.includes('These nodes are already selected.'));
   const search = h.find('prop-an-search')[0];
   search.value = 'missing'; search.fire('input'); await flush();
   assert.ok(h.el.textContent.includes('No matches in the loaded directory.'));
@@ -523,7 +673,7 @@ test('a pending sort or repeater change keeps the shown links, their counts and 
   h.find('prop-an-mine')[0].click(); await flush();
   eq(rows(), [A + '-' + C]);
   finish(resp(EMPTY)); await flush();
-  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+  eq(h.text('prop-an-no-links'), ['No long links for the selected nodes.']);
   eq(h.text('prop-an-list-btn'), ['Openings (0)', 'Suspect (0)', 'Persistent (0)']);
   eq(map.edges.length, 0);
   // From an empty list the next answer is announced as loading, not as empty.
@@ -580,7 +730,7 @@ test('an opening that fails after a sort or repeater change shows no empty list 
   eq(h.find('prop-an-selected')[0].hidden, true);
   noFalseEmpty(h);
   finish(resp(EMPTY)); await flush();
-  eq(h.text('prop-an-no-links'), ['No long links for the selected repeaters.']);
+  eq(h.text('prop-an-no-links'), ['No long links for the selected nodes.']);
   eq(h.text('prop-an-list-btn'), ['Openings (0)', 'Suspect (0)', 'Persistent (0)']);
 });
 
@@ -697,7 +847,7 @@ test('render: changing the window is one request and drops the opening and link'
 
 test('render: empty state on an instance without long links', async () => {
   const empty = { hours: 168, indexFrom: '2026-12-05T00:00:00Z', rules: RULES, buckets: buckets(168, END_HOUR), openings: [],
-    topEdges: [], suspectEdges: [], persistentEdges: [], withheldEdges: 0, trackedEdges: 0, evictedEdges: 0 };
+    longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [], withheldEdges: 0, trackedEdges: 0, evictedEdges: 0 };
   const h = harness({ data: empty });
   await h.run();
   eq(h.text('prop-an-status'), ['No openings in the last 7 days · no long links in this window']);
@@ -1035,7 +1185,7 @@ test('module: no HTML strings, no literal colours, no per-edge or per-node reque
   const code = SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(code), 'an HTML sink');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(code), 'a literal colour');
-  eq((code.match(/fetchJSON\(/g) || []).length, 2, 'fetch call sites');
+  eq((code.match(/fetchJSON\(/g) || []).length, 3, 'window, opening range and whole-window summary fetch call sites');
   assert.ok(!/\/api\/nodes|\/nodes\/' \+|fetch\(/.test(code.replace(/'#\/nodes\/' \+ key/, '')), 'a node request');
 });
 

@@ -116,6 +116,7 @@ run test-issue-1409-no-encrypted-flood.js
 run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
+run test-1370-scope-audit-evidence.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
