@@ -381,78 +381,27 @@ func (s *Store) writeNetworkDay(day string, rows map[ndKey]*ndCounts, takenAt in
 	return time.Since(start), err
 }
 
-// NetworkDailyResult reports one run.
-type NetworkDailyResult struct {
-	Days       int           // days written
-	Backfilled int           // of them, marked backfilled
-	Empty      int           // days without an observation, left unwritten
-	KnownEmpty int           // days an earlier run of this process found empty, not scanned
-	Rows       int           // rows written
-	MaxHold    time.Duration // longest write transaction
-	MaxRead    time.Duration // longest hourly observation read
-}
-
 // networkDailyWindow is the oldest day a run at nowMs considers (UTC
 // midnight, ms), and false when there is nothing to consider.
 func (s *Store) networkDailyWindow(ctx context.Context, nowMs int64, nc networkDailyConfig) (int64, bool, error) {
-	yesterday := ownertrend.DayStart(nowMs) - ownertrend.DayMs
-	oldest := yesterday - (networkDailyMaxDays-1)*ownertrend.DayMs
-	if nc.packetDays > 0 {
-		// The first day the retention has not cut into.
-		oldest = max(oldest, ownertrend.DayStart(nowMs-int64(nc.packetDays)*ownertrend.DayMs)+ownertrend.DayMs)
-	} else {
-		var minTs sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT MIN(timestamp) FROM observations`).Scan(&minTs); err != nil {
-			return 0, false, err
-		}
-		if !minTs.Valid {
-			return 0, false, nil
-		}
-		oldest = max(oldest, ownertrend.DayStart(minTs.Int64*1000))
-	}
-	return oldest, oldest <= yesterday, nil
+	return s.closedDayWindow(ctx, nowMs, nc.packetDays, networkDailyMaxDays)
 }
 
 // RunNetworkDaily writes every closed day of the window that has no
 // network_daily_days row, the newest first.
-func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDailyConfig) (NetworkDailyResult, error) {
-	var res NetworkDailyResult
+func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDailyConfig) (DailyRunResult, error) {
+	var res DailyRunResult
 	nowMs := now.UnixMilli()
 	yesterday := ownertrend.DayStart(nowMs) - ownertrend.DayMs
 	oldest, ok, err := s.networkDailyWindow(ctx, nowMs, nc)
 	if err != nil || !ok {
 		return res, err
 	}
-	done := map[string]bool{}
-	rows, err := s.db.QueryContext(ctx, `SELECT day FROM network_daily_days WHERE day >= ?`, ownertrend.DayKey(oldest))
+	todo, knownEmpty, err := s.pendingDays(ctx, "network_daily_days", oldest, yesterday, &s.networkDailyEmpty)
 	if err != nil {
 		return res, fmt.Errorf("network daily days: %w", err)
 	}
-	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
-			rows.Close()
-			return res, err
-		}
-		done[d] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
-	empty := s.networkDailyEmptyDays(ownertrend.DayKey(oldest))
-	var todo []int64
-	for d := yesterday; d >= oldest; d -= ownertrend.DayMs {
-		key := ownertrend.DayKey(d)
-		if done[key] {
-			continue
-		}
-		if _, known := empty[key]; known {
-			res.KnownEmpty++
-			continue
-		}
-		todo = append(todo, d)
-	}
+	res.KnownEmpty = knownEmpty
 	if len(todo) == 0 {
 		return res, nil
 	}
@@ -469,13 +418,9 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 	}
 	wrote := false
 	for _, d := range todo {
-		if wrote {
-			// The last day held the writer: leave the connection to ingest.
-			select {
-			case <-ctx.Done():
-				return res, ctx.Err()
-			case <-time.After(networkDailyPause):
-			}
+		// The last day held the writer: leave the connection to ingest.
+		if wrote && !pauseBetweenDays(ctx, networkDailyPause) {
+			return res, ctx.Err()
 		}
 		wrote = false
 		heard, err := s.scanNetworkDay(ctx, d, idx)
@@ -485,7 +430,7 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 		res.MaxRead = max(res.MaxRead, heard.maxRead)
 		if heard.observations == 0 {
 			res.Empty++
-			s.markNetworkDailyEmpty(ownertrend.DayKey(d))
+			s.networkDailyEmpty.mark(ownertrend.DayKey(d))
 			continue
 		}
 		counts := countNetworkDay(dir, heard, d)
@@ -505,72 +450,12 @@ func (s *Store) RunNetworkDaily(ctx context.Context, now time.Time, nc networkDa
 	return res, nil
 }
 
-// networkDailyEmptyDays drops the remembered empty days before oldest (a
-// day key), so the set never outgrows the window, and returns a copy of the
-// rest.
-func (s *Store) networkDailyEmptyDays(oldest string) map[string]struct{} {
-	s.networkDailyEmptyMu.Lock()
-	defer s.networkDailyEmptyMu.Unlock()
-	out := make(map[string]struct{}, len(s.networkDailyEmpty))
-	for d := range s.networkDailyEmpty {
-		if d < oldest {
-			delete(s.networkDailyEmpty, d)
-			continue
-		}
-		out[d] = struct{}{}
-	}
-	return out
-}
-
-// markNetworkDailyEmpty remembers a closed day without observations.
-func (s *Store) markNetworkDailyEmpty(day string) {
-	s.networkDailyEmptyMu.Lock()
-	defer s.networkDailyEmptyMu.Unlock()
-	if s.networkDailyEmpty == nil {
-		s.networkDailyEmpty = map[string]struct{}{}
-	}
-	s.networkDailyEmpty[day] = struct{}{}
-}
-
 // StartNetworkDaily runs the snapshot once after after is closed (the
 // startup retention pass), then every interval. The returned stop function
 // cancels a run in progress and waits for it.
 func (s *Store) StartNetworkDaily(nc networkDailyConfig, interval time.Duration, after <-chan struct{}) func() {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("[%s] panic recovered: %v", networkDailyComponent, r)
-			}
-		}()
-		select {
-		case <-ctx.Done():
-			return
-		case <-after:
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			start := time.Now()
-			res, err := s.RunNetworkDaily(ctx, start, nc)
-			if err != nil && ctx.Err() == nil {
-				log.Printf("[%s] error: %v", networkDailyComponent, err)
-			} else if res.Days > 0 {
-				log.Printf("[%s] %d day(s) written (%d backfilled, %d rows), %d without observations, max write hold %s, max read %s, in %s",
-					networkDailyComponent, res.Days, res.Backfilled, res.Rows, res.Empty, res.MaxHold.Round(time.Microsecond),
-					res.MaxRead.Round(time.Microsecond), time.Since(start).Round(time.Millisecond))
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	return startDailyLoop(networkDailyComponent, interval, after, func(ctx context.Context, now time.Time) {
+		res, err := s.RunNetworkDaily(ctx, now, nc)
+		logDailyRun(ctx, networkDailyComponent, now, res, err)
+	})
 }

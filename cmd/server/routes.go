@@ -39,6 +39,10 @@ type Server struct {
 	// growth caches GET /api/analytics/growth (#1038, network_growth.go).
 	growth growthCache
 
+	// observerDaily remembers the daily observer summary's tables (#1397,
+	// observer_daily.go).
+	observerDaily observerDailyCache
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub
@@ -167,6 +171,9 @@ type Server struct {
 	// to prevent thundering-herd SQL stampedes. Issue #1481 P0-3 +
 	// #1483 follow-up (singleflight + monotonic time).
 	observersCacheV2 observersCacheField
+	// constantScores: observers whose score is a constant (#1397,
+	// observation_score_filter.go).
+	constantScores constantScoreCache
 
 	// Cached default-shape /api/analytics/neighbor-graph response,
 	// recomputed every 5 min in a background goroutine. Issue #1481 P0-1.
@@ -659,6 +666,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
+	// #1397 M5: the daily per-observer summary.
+	r.HandleFunc("/api/observers/{id}/daily", s.handleObserverDaily).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
 	// #633 M3: every visible neighbour's SNR history in one request. A
 	// static path, registered before {pubkey} so it can never be read as
@@ -670,6 +679,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// a static /api/observers/neighbors registered after {id} would be
 	// swallowed by it (id="neighbors") instead of reaching this handler.
 	r.HandleFunc("/api/observers/neighbors", s.handleAllObserverNeighbors).Methods("GET")
+	// #1397 M5: static, so also before /api/observers/{id}.
+	r.HandleFunc("/api/observers/daily", s.handleObserversDaily).Methods("GET")
 	// #1197: static, so also before /api/observers/{id}.
 	r.HandleFunc("/api/observers/approx-neighbors", s.handleObserverApproxNeighbors).Methods("GET")
 	r.HandleFunc("/api/analytics/new-nodes", s.handleNewNodes).Methods("GET")
@@ -860,6 +871,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Skraafoto:           s.skraafotoClientConfig(),
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
+		Growth:              s.cfg.growthClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 		ObserverScore:       s.cfg.observerScoreClientConfig(),
@@ -868,6 +880,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
 }
 
@@ -1902,9 +1915,16 @@ func (s *Server) handleBatchObservations(w http.ResponseWriter, r *http.Request)
 
 	results := make(map[string][]ObservationResp, len(body.Hashes))
 	if s.store != nil {
+		// #1397: the filter is read once, and only when there is a score
+		// to filter.
+		var scores observationScoreFilter
+		scoresRead := false
 		for _, hash := range body.Hashes {
 			obs := s.store.GetObservationsForHash(hash)
-			results[hash] = mapSliceToObservations(obs)
+			if len(obs) > 0 && !scoresRead {
+				scores, scoresRead = s.observationScoreFilter(), true
+			}
+			results[hash] = mapSliceToObservations(obs, scores)
 		}
 	}
 	writeJSON(w, map[string]interface{}{"results": results})
@@ -2029,11 +2049,15 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 		pathHops = []interface{}{}
 	}
 
+	var scores observationScoreFilter // #1397: read only when there are observations
+	if len(observations) > 0 {
+		scores = s.observationScoreFilter()
+	}
 	writeJSON(w, PacketDetailResponse{
 		Packet:           packet,
 		Path:             pathHops,
 		ObservationCount: observationCount,
-		Observations:     mapSliceToObservations(observations),
+		Observations:     mapSliceToObservations(observations, scores),
 	})
 }
 
@@ -2385,7 +2409,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.enrichNodesWithOwnerBadges(r.Context(), nodes) // #1127: one snapshot, no query per node
-	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, NextOffset: nextOffset, Dagi: dagiInfo})
+	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, Limit: requestedLimit, NextOffset: nextOffset, Dagi: dagiInfo})
 }
 
 func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
@@ -4929,7 +4953,9 @@ func mapSliceToTransmissions(maps []map[string]interface{}) []TransmissionResp {
 }
 
 // mapSliceToObservations converts []map[string]interface{} to []ObservationResp.
-func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
+// scores decides which observations' scores are served (#1397); the rest
+// get a null score.
+func mapSliceToObservations(maps []map[string]interface{}, scores observationScoreFilter) []ObservationResp {
 	result := make([]ObservationResp, 0, len(maps))
 	for _, m := range maps {
 		obs := ObservationResp{}
@@ -4943,6 +4969,9 @@ func mapSliceToObservations(maps []map[string]interface{}) []ObservationResp {
 		obs.ObserverIATA = m["observer_iata"]
 		obs.SNR = m["snr"]
 		obs.RSSI = m["rssi"]
+		if v, ok := m["score"].(int); ok && scores.keeps(m["observer_id"]) {
+			obs.Score = &v
+		}
 		obs.PathJSON = m["path_json"]
 		obs.ResolvedPath = m["resolved_path"]
 		obs.Direction = m["direction"]

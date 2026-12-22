@@ -488,6 +488,15 @@ func (db *DB) nodeSelectCols() string {
 	return cols
 }
 
+// observationEpochSQL normalizes observations aliased as o. Keep the v3
+// timestamp column bare so its index can serve time-window predicates.
+func (db *DB) observationEpochSQL() string {
+	if db.isV3() {
+		return "o.timestamp"
+	}
+	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
+}
+
 // transmissionBaseSQL returns the SELECT columns and JOIN clause for transmission-centric queries.
 func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 	if db.isV3() {
@@ -1103,9 +1112,12 @@ func (db *DB) buildPacketWhere(q PacketQuery) ([]string, []interface{}) {
 		where = append(where, "timestamp < ?")
 		args = append(args, q.Until)
 	}
-	if q.Region != "" {
-		where = append(where, "observer_id IN (SELECT id FROM observers WHERE iata = ?)")
-		args = append(args, q.Region)
+	if codes := normalizeRegionCodes(q.Region); len(codes) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
+		where = append(where, "observer_id IN (SELECT id FROM observers WHERE UPPER(TRIM(iata)) IN ("+placeholders+"))")
+		for _, code := range codes {
+			args = append(args, code)
+		}
 	}
 	if q.Node != "" {
 		pk := db.resolveNodePubkey(q.Node)
@@ -1182,13 +1194,16 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 			args = append(args, strings.TrimSpace(id))
 		}
 	}
-	if q.Region != "" {
+	if codes := normalizeRegionCodes(q.Region); len(codes) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
 		if db.isV3() {
-			where = append(where, "EXISTS (SELECT 1 FROM observations oi JOIN observers obi ON obi.rowid = oi.observer_idx WHERE oi.transmission_id = t.id AND obi.iata = ?)")
+			where = append(where, "EXISTS (SELECT 1 FROM observations oi JOIN observers obi ON obi.rowid = oi.observer_idx WHERE oi.transmission_id = t.id AND UPPER(TRIM(obi.iata)) IN ("+placeholders+"))")
 		} else {
-			where = append(where, "EXISTS (SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_id WHERE oi.transmission_id = t.id AND obi.iata = ?)")
+			where = append(where, "EXISTS (SELECT 1 FROM observations oi JOIN observers obi ON obi.id = oi.observer_id WHERE oi.transmission_id = t.id AND UPPER(TRIM(obi.iata)) IN ("+placeholders+"))")
 		}
-		args = append(args, q.Region)
+		for _, code := range codes {
+			args = append(args, code)
+		}
 	}
 	if q.AreaNodes != nil {
 		// An empty set (a DAGI code nobody is in, #740) matches nothing;
@@ -1620,14 +1635,14 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 	var querySQL string
 	if db.isV3() {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, obs.id AS observer_id, obs.name AS observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.direction, o.snr, o.rssi, o.path_json, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', o.timestamp, 'unixepoch') AS obs_timestamp
+			o.direction, o.snr, o.rssi, o.score, o.path_json, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', o.timestamp, 'unixepoch') AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
 			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
 	} else {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, '') AS observer_iata,
-			o.direction, o.snr, o.rssi, o.path_json, o.timestamp AS obs_timestamp
+			o.direction, o.snr, o.rssi, o.score, o.path_json, o.timestamp AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
@@ -1644,9 +1659,10 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 		var txID, obsID int
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snr, rssi sql.NullFloat64
+		var score sql.NullInt64
 
 		if err := rows.Scan(&txID, &obsID, &observerID, &observerName, &observerIATA, &direction,
-			&snr, &rssi, &pathJSON, &obsTimestamp); err != nil {
+			&snr, &rssi, &score, &pathJSON, &obsTimestamp); err != nil {
 			continue
 		}
 
@@ -1663,6 +1679,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"snr":             nullFloat(snr),
 			"rssi":            nullFloat(rssi),
+			"score":           nullInt(score),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}

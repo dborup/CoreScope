@@ -462,8 +462,8 @@ function nextNodesOffset(data, offset, pageSize) {
 // analytics, packets, area-map) loses the older-advert tail — a node that
 // relays constantly but last self-advertised hours ago drops off the map even
 // though it is plainly alive. #1606 fixed this for the Nodes page; this helper
-// generalizes the same loop for all callers, using a fixed client page size
-// well under the server cap.
+// generalizes the same loop for all callers, using the effective page size
+// returned by the server.
 //
 // extraQuery: query fragment appended after the paged limit/offset, each piece
 //   already '&'-prefixed exactly as callers build it today
@@ -493,8 +493,10 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // COUNT(*) for the query, but the handler overwrites it with the filtered
     // length under area/geo/blacklist filtering — so we never loop on it, nor
     // surface it; a short page is the reliable end-of-data signal. See #1606.
-    if (page.length < pageSize) { stoppedShort = true; break; }
-    offset = nextNodesOffset(data, offset, pageSize);
+    const limit = data && data.limit;
+    const effectiveSize = Number.isInteger(limit) && limit > 0 ? Math.min(limit, pageSize) : pageSize;
+    if (page.length < effectiveSize) { stoppedShort = true; break; }
+    offset = nextNodesOffset(data, offset, effectiveSize);
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows
@@ -1513,6 +1515,7 @@ registerPage('tools-landing', {
 });
 
 let currentPage = null;
+let routeFocusFrame = null;
 
 function closeNav() {
   document.querySelector('.nav-links')?.classList.remove('open');
@@ -1530,6 +1533,10 @@ function closeMoreMenu() {
 }
 
 function navigate() {
+  if (routeFocusFrame !== null) {
+    cancelAnimationFrame(routeFocusFrame);
+    routeFocusFrame = null;
+  }
   closeNav();
 
   // Backward-compat redirect: #/traces/<hash> → #/tools/trace/<hash> (issue #944).
@@ -1674,6 +1681,7 @@ function navigate() {
     document.body.classList.toggle('embed', shouldEmbedRoute(basePage, hashSearch));
   } catch (_) { /* DOM may be missing in some test contexts */ }
   if (pages[basePage]?.init) {
+    const previousFocus = document.activeElement;
     const t0 = performance.now();
     pages[basePage].init(app, routeParam);
     const ms = performance.now() - t0;
@@ -1688,7 +1696,12 @@ function navigate() {
       try { window.TableResponsive.sweep(); } catch (_) {}
     }
     // #630-7: SPA focus management — move focus to first heading or main content
-    requestAnimationFrame(function() {
+    routeFocusFrame = requestAnimationFrame(function() {
+      routeFocusFrame = null;
+      // A warm page can receive keyboard focus before this frame runs.
+      // Keep that choice; an unchanged navigation link still yields to the heading.
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== previousFocus) return;
       var heading = app.querySelector('h1, h2, h3, [role="heading"]');
       if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
       else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }

@@ -22,6 +22,7 @@
 .nq-count { color:var(--text-muted); }
 .nq-empty { color:var(--text-muted); font-size:13px; padding:18px 12px; border:1px dashed var(--border); border-radius:6px; margin:6px 0 24px; }
 .nq-note { margin:6px 0 0; padding:6px 10px; font-size:11px; line-height:1.4; color:var(--text-muted); background:var(--section-bg); border:1px solid var(--border); border-radius:6px; }
+.nq-partial { margin:6px 0; padding:8px 12px; border-left:3px solid var(--warning); background:var(--section-bg); font-size:13px; line-height:1.5; }
 .nq-nogps { margin:0 0 8px; font-size:11px; color:var(--text-muted); }
 .nq-map { height:420px; border:1px solid var(--border); border-radius:6px; margin-bottom:12px; }
 

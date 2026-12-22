@@ -16,6 +16,7 @@ import (
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
 	"github.com/meshcore-analyzer/geofilter"
+	"github.com/meshcore-analyzer/lora"
 )
 
 // MQTTSource represents a single MQTT broker connection.
@@ -68,6 +69,7 @@ type Config struct {
 	HashChannels       []string                `json:"hashChannels,omitempty"`
 	HashRegions        []string                `json:"hashRegions,omitempty"`
 	Retention          *RetentionConfig        `json:"retention,omitempty"`
+	Analytics          *IngestAnalyticsConfig  `json:"analytics,omitempty"`
 	Metrics            *MetricsConfig          `json:"metrics,omitempty"`
 	Runtime            *RuntimeConfig          `json:"runtime,omitempty"`
 	ClientRxCoverage   *ClientRxCoverageConfig `json:"clientRxCoverage,omitempty"`
@@ -371,6 +373,34 @@ func (c *Config) TableRetention() TableRetention {
 		NodeChangeDays:    max(c.Retention.NodeChangeDays, 0),
 		ObserverPurgeDays: max(c.Retention.ObserverPurgeDays, 0),
 	}
+}
+
+// IngestAnalyticsConfig is the part of the server's analytics block the
+// ingestor reads: the LoRa preset's SF, the network SF of observer_daily's
+// margin (#1397 M5).
+type IngestAnalyticsConfig struct {
+	LoRaPreset *IngestLoRaPreset `json:"loraPreset,omitempty"`
+}
+
+// IngestLoRaPreset is analytics.loraPreset's spreading factor; the server
+// reads the whole preset (cmd/server LoRaPresetConfig).
+type IngestLoRaPreset struct {
+	SF int `json:"sf,omitempty"`
+}
+
+// NetworkSF returns analytics.loraPreset.sf, or lora.DefaultSF when it is
+// unset, and when it is outside 6..12 with a warning, as the server's
+// resolveLoRaPreset does.
+func (c *Config) NetworkSF() int {
+	if c == nil || c.Analytics == nil || c.Analytics.LoRaPreset == nil || c.Analytics.LoRaPreset.SF == 0 {
+		return lora.DefaultSF
+	}
+	sf := c.Analytics.LoRaPreset.SF
+	if sf < 6 || sf > 12 {
+		log.Printf("[analytics.loraPreset] WARN: sf=%d out of range [6,12], using default sf=%d", sf, lora.DefaultSF)
+		return lora.DefaultSF
+	}
+	return sf
 }
 
 // PacketDaysOrZero returns the configured retention.packetDays or 0

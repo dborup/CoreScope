@@ -38,6 +38,9 @@
  *      runs the status reads "Loading history… (N of 30 days)" (A's own
  *      answer with history.loading set, as the walk of this small DB ends
  *      in milliseconds). B offers at most 14 days.
+ *   8. not loaded is not empty (#1412), 1280x800 and 375x560 touch: while a
+ *      sort is pending the links, counts and map stay, dimmed; an opening
+ *      that fails shows no empty-list sentence and no (0) counts.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -74,7 +77,7 @@ async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   requiredFile('CORESCOPE_MIGRATE_BIN');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1111-'));
-  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY], retention: { packetDays: 30 } });
+  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY], listLimits: { nodesMax: 5 }, retention: { packetDays: 30 } });
   // The plain fixture: a seed that inserts nothing.
   const emptySeed = path.join(tmp, 'empty.sql');
   fs.writeFileSync(emptySeed, 'SELECT 1;\n');
@@ -172,7 +175,13 @@ async function main() {
     }
   }
   const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
-  const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(SHOTS, '1111-' + name + '.png'), fullPage: true }); } };
+  const shot = async (page, name) => {
+    if (!SHOTS) return;
+    await page.waitForTimeout(400);
+    // Chromium's full-page capture resets coarse pointer emulation, changing subsequent phone interactions.
+    const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+    await page.screenshot({ path: path.join(SHOTS, '1111-' + name + '.png'), fullPage: !touch });
+  };
   const rowKeys = (page) => page.$$eval('.prop-an-row', (rs) => rs.map((r) => r.getAttribute('data-edge')));
   const rowNames = (page) => page.$$eval('.prop-an-row .prop-an-row-names', (rs) => rs.map((r) => r.textContent));
   const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
@@ -266,6 +275,166 @@ async function main() {
         await noHidden(page, bodies, 'desktop ' + theme);
         assert.deepEqual(errors, []);
         await ctx.close();
+      });
+    }
+
+    // #1229: real saved nodes, the bulk node directory and the seeded links API.
+    for (const width of [1280, 375]) {
+      for (const theme of ['light', 'dark']) {
+        await step(width + ' ' + theme + ': sort and filter propagation links, reload and highlight the filtered map', async () => {
+          const touch = width === 375;
+          const ctx = await newCtx({ viewport: { width, height: 812 }, touch, theme });
+          try {
+            const { page, errors, props } = await newPage(ctx);
+            page.setDefaultTimeout(10000);
+            const activate = (loc) => touch ? loc.tap() : loc.click();
+            const first = await (await fetch(A.base + '/api/nodes?role=repeater&geoFilter=0&limit=500')).json();
+            assert.equal(first.limit, 5);
+            assert.equal(first.nodes.length, 5);
+            const firstKeys = new Set(first.nodes.map(n => n.public_key));
+            const ownEdge = api.topEdges.find(e => e.to.name.includes('E2E 1111 East') && !firstKeys.has(e.to.publicKey));
+            assert(ownEdge, 'saved repeater must fall beyond the clamped first page');
+            const pickedEdge = api.topEdges.find(e => e.from.name === 'E2E 1111 Lolland 0');
+            const own = ownEdge.to.publicKey, picked = pickedEdge.from.publicKey;
+            const directory = await (await fetch(A.base + '/api/nodes?role=companion&geoFilter=0&limit=1')).json();
+            const companion = directory.nodes[0];
+            assert.equal(companion.role, 'companion');
+            const saved = [{ pubkey: own, name: ownEdge.to.name }, { pubkey: companion.public_key, name: companion.name }];
+            const useAccount = theme === 'dark';
+            // In account mode the browser list deliberately contains a different repeater.
+            await ctx.addInitScript(nodes => localStorage.setItem('meshcore-my-nodes', JSON.stringify(nodes)),
+              useAccount ? [{ pubkey: picked, name: pickedEdge.from.name }] : saved);
+            await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
+            await shown(page);
+            const sort = page.locator('.prop-an-sort');
+            assert.equal(await sort.inputValue(), 'packets');
+            assert.deepEqual(await rowKeys(page), api.topEdges.map(ekey));
+            // Sort independently of the server response order. The seed includes short busy links.
+            const ranked = api.topEdges.slice().sort((a, b) => b.km - a.km || b.packets - a.packets || ekey(a).localeCompare(ekey(b)));
+            assert.notDeepEqual(ranked.map(ekey), api.topEdges.map(ekey));
+            async function expectRows(expected) {
+              await page.waitForFunction(keys => {
+                const rows = [...document.querySelectorAll('.prop-an-row')];
+                return rows.length === keys.length && rows.every((r, i) => r.dataset.edge === keys[i]);
+              }, expected);
+            }
+            const chips = page.locator('.prop-an-chip');
+            const chipKeys = () => chips.evaluateAll(els => els.map(e => e.dataset.key).sort());
+            await sort.selectOption({ label: 'Longest first' });
+            await expectRows(ranked.map(ekey));
+            assert.equal((await hashParams(page)).sort, 'km');
+            assert.equal(new URLSearchParams(props[1]).get('sort'), 'km');
+            assert.equal(props.length, 2, 'one request for changing sort');
+            if (useAccount) await page.evaluate(nodes => window.MyNodes.setAccount('abcd1234', nodes, 20), saved);
+            await activate(page.locator('.prop-an-mine'));
+            await expectRows([ekey(ownEdge)]);
+            assert.deepEqual(await chipKeys(), [own]);
+            assert.equal((await hashParams(page)).nodes, own);
+            assert.equal(new URLSearchParams(props[2]).get('nodes'), own);
+            assert.equal(props.length, 3, 'one request for My nodes');
+            const search = page.locator('.prop-an-search');
+            await search.fill(touch ? picked.slice(0, 8) : 'Lolland 0');
+            await activate(page.locator('.prop-an-result').filter({ hasText: pickedEdge.from.name }));
+            const keys = [own, picked].sort();
+            const filtered = ranked.filter(e => [ownEdge, pickedEdge].includes(e)).map(ekey);
+            await expectRows(filtered);
+            assert.deepEqual(await chipKeys(), keys);
+            assert.equal((await hashParams(page)).nodes, keys.join(','));
+            assert.equal(new URLSearchParams(props[3]).get('nodes'), keys.join(','));
+            assert.equal(props.length, 4, 'one request for the searched repeater');
+            assert(await sideways(page) <= 0, 'sideways scroll with two chips');
+            await shot(page, '1229-controls-' + width + '-' + theme);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await expectRows(filtered);
+            assert.deepEqual(await chipKeys(), keys);
+            assert.equal(await sort.inputValue(), 'km');
+            await activate(page.locator('.prop-an-chip[data-key="' + own + '"]'));
+            await expectRows([ekey(pickedEdge)]);
+            assert.deepEqual(await chipKeys(), [picked]);
+            assert.equal((await hashParams(page)).nodes, picked);
+            await activate(page.locator('.prop-an-row .prop-an-show'));
+            await page.waitForSelector('.prop-an-map path.prop-an-edge-selected');
+            assert.equal(await page.locator('.prop-an-map path.prop-an-edge').count(), 1);
+            assert.equal((await hashParams(page)).pedge, ekey(pickedEdge));
+            assert(await sideways(page) <= 0, 'sideways scroll with the filtered map open');
+            await shot(page, '1229-filter-' + width + '-' + theme);
+            // This opening has no Lolland links. The current filters must reach its from/to request.
+            const beforeOpening = props.length;
+            await activate(page.locator('.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]'));
+            await page.waitForFunction(() => /Showing the links heard/.test(document.querySelector('.prop-an-selected').textContent));
+            assert.deepEqual(await rowKeys(page), []);
+            assert.equal(await page.locator('.prop-an-map path.prop-an-edge').count(), 0);
+            assert.equal(props.length, beforeOpening + 1);
+            const range = new URLSearchParams(props[beforeOpening]);
+            assert.equal(range.get('from'), opening2h.start);
+            assert.equal(range.get('to'), opening2h.end);
+            assert.equal(range.get('sort'), 'km');
+            assert.equal(range.get('nodes'), picked);
+            assert.deepEqual(errors, []);
+          } finally { await ctx.close(); }
+        });
+      }
+    }
+
+    // #1412 review: links that are not loaded are not shown as an empty list.
+    // The answers are the server's own, held back or replaced by a 500.
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
+      await step(viewport.width + 'x' + viewport.height + ': a pending sort keeps the links, a failed opening shows no empty list', async () => {
+        const touch = viewport.width === 375;
+        const ctx = await newCtx({ viewport, touch });
+        try {
+          const { page, errors } = await newPage(ctx);
+          page.setDefaultTimeout(10000);
+          const held = [];
+          let failOpening = false;
+          await page.route((u) => u.pathname === '/api/analytics/propagation', async (route) => {
+            const q = new URL(route.request().url()).searchParams;
+            if (failOpening && q.get('from')) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"stub"}' });
+            if (q.get('sort') === 'km' && !q.get('from')) await new Promise((resolve) => held.push(resolve));
+            return route.continue();
+          });
+          const lists = () => page.evaluate(() => ({
+            busy: !!document.querySelector('.prop-an[aria-busy]'),
+            opacity: getComputedStyle(document.querySelector('.prop-an-rows')).opacity,
+            empty: [...document.querySelectorAll('.prop-an-rows .prop-an-empty')].map((e) => e.textContent),
+            buttons: [...document.querySelectorAll('.prop-an-list-btn')].map((b) => b.textContent),
+            lines: document.querySelectorAll('.prop-an-map path.prop-an-edge').length,
+            selected: document.querySelector('.prop-an-selected').textContent,
+          }));
+          await page.goto(A.base + '/#/analytics?tab=propagation&pmap=1', { waitUntil: 'domcontentloaded' });
+          await shown(page);
+          await page.waitForSelector('.prop-an-map path.prop-an-edge');
+          const before = await lists(), keys = await rowKeys(page);
+          assert(keys.length && before.lines, JSON.stringify(before));
+          const sort = page.locator('.prop-an-sort');
+          await sort.selectOption('km');
+          await page.waitForSelector('.prop-an[aria-busy]');
+          assert.deepEqual(await lists(), Object.assign({}, before, { busy: true, opacity: '0.6' }));
+          assert.deepEqual(await rowKeys(page), keys);
+          await shot(page, '1412-pending-' + viewport.width);
+          for (let n = 0; !held.length && n < 100; n++) await page.waitForTimeout(50);
+          held.shift()();
+          await shown(page);
+          assert.notDeepEqual(await rowKeys(page), keys, 'the answer was not drawn');
+          assert.equal((await lists()).opacity, '1');
+          // The opening loads, then fails for the other sort.
+          const card = page.locator('.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]');
+          await (touch ? card.tap() : card.click());
+          await page.waitForFunction(() => /Showing the links heard/.test(document.querySelector('.prop-an-selected').textContent));
+          failOpening = true;
+          await sort.selectOption('packets');
+          await page.waitForSelector('.prop-an-selected .prop-an-error');
+          const failed = await lists();
+          assert(failed.selected.startsWith('Could not load that opening.'), failed.selected);
+          assert.deepEqual([failed.empty, failed.buttons, failed.lines], [['The links are not loaded.'], ['Openings', 'Suspect', 'Persistent'], 0]);
+          assert(await sideways(page) <= 0, 'sideways scroll');
+          await shot(page, '1412-failed-' + viewport.width);
+          const clear = page.locator('.prop-an-clear');
+          await (touch ? clear.tap() : clear.click());
+          await page.waitForFunction((n) => document.querySelectorAll('.prop-an-row').length === n, keys.length);
+          assert.deepEqual(await rowKeys(page), keys);
+          assert.deepEqual(errors, []);
+        } finally { await ctx.close(); }
       });
     }
 

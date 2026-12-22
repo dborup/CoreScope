@@ -554,6 +554,18 @@ function harness(resp, opts, env) {
   };
 }
 
+test('date header includes only events within the displayed period through today', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(300, 1, today), {}, { MC_GROWTH_EVENTS: [
+    {date: '2026-11-30', label: 'November'}, {date: '2026-12-01', label: '<First>'},
+    {date: '2026-12-15', label: 'Today'}, {date: '2026-12-16', label: 'Tomorrow'},
+  ] });
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  assert.strictEqual(h.panel().one('tm-date').textContent, 'December 2026 · <First> · Today');
+});
+
 test('one request per mount; opening at the latest month; markers on the map; counter and note are text', async () => {
   const today = D('2026-12-15');
   const h = harness(synthetic(300, 1, today));

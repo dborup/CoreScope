@@ -9,6 +9,7 @@
  * Usage: BASE_URL=http://localhost:13581 node test-issue-497-rx-airtime-e2e.js
  */
 const { chromium } = require('playwright');
+const { measureAirtimeTile } = require('./tests/e2e-airtime-tile');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 
@@ -142,9 +143,9 @@ async function run() {
   // resolves the tile and runs the function in two round trips, and a rebuild
   // in between hands the function a detached tile. A detached element has a
   // zero rect and an empty computed style, which read as
-  // {inside:true, oneLine:false, nowrap:false} in CI (#567). measureTile finds
-  // and measures the tile in one task, and waits until the tile exists.
-  const measureTile = async (fn) => (await page.waitForFunction(fn, overId)).jsonValue();
+  // {inside:true, oneLine:false, nowrap:false} in CI (#567). The shared
+  // measurement helper finds and measures the tile in one task; it waits
+  // only for existence, never for a passing layout.
   await test('RF Health tiles show "RX 1h" next to "TX 1h", RX without warning', async () => {
     await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.rf-cell');
@@ -157,37 +158,13 @@ async function run() {
   await test('360x800: both tile stats stay inside the tile, each on one line', async () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
-    const m = await measureTile((id) => {
-      const cell = document.querySelector(`.rf-cell[data-observer="${CSS.escape(id)}"]`);
-      if (!cell) return null;
-      const box = cell.getBoundingClientRect();
-      return ['rf-cell-airtime', 'rf-cell-rx-airtime'].map((tid) => {
-        const el = cell.querySelector(`[data-testid="${tid}"]`);
-        const r = el.getBoundingClientRect();
-        return { tid, inside: r.right <= box.right + 1 && r.left >= box.left - 1,
-                 oneLine: r.height <= parseFloat(getComputedStyle(el).fontSize) * 1.8 };
-      });
-    });
+    const m = await measureAirtimeTile(page, overId, { testIds: ['rf-cell-airtime', 'rf-cell-rx-airtime'] });
     m.forEach((s) => assert(s.inside && s.oneLine, `${s.tid}: ${JSON.stringify(s)}`));
   });
 
   await test('a very narrow tile wraps between stats: no stat overflows or breaks inside itself', async () => {
     await page.goto(`${BASE}/#/analytics?tab=rf-health`, { waitUntil: 'domcontentloaded' });
-    const m = await measureTile((id) => {
-      const cell = document.querySelector(`.rf-cell[data-observer="${CSS.escape(id)}"]`);
-      if (!cell) return null;
-      cell.style.width = '130px';
-      cell.style.boxSizing = 'border-box';
-      const box = cell.getBoundingClientRect();
-      const stats = Array.from(cell.querySelectorAll('.rf-cell-stats > span'));
-      return stats.map((el) => {
-        const r = el.getBoundingClientRect();
-        return { tid: el.getAttribute('data-testid') || el.textContent.trim(),
-                 nowrap: getComputedStyle(el).whiteSpace === 'nowrap',
-                 inside: r.right <= box.right + 1,
-                 oneLine: r.height <= parseFloat(getComputedStyle(el).fontSize) * 1.8 };
-      });
-    });
+    const m = await measureAirtimeTile(page, overId, { width: 130 });
     assert(m.length >= 5, `expected >=5 stats in the tile, got ${m.length}`);
     m.forEach((x) => assert(x.inside && x.oneLine && x.nowrap, `stat ${x.tid}: ${JSON.stringify(x)}`));
   });
