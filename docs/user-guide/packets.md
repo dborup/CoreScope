@@ -21,7 +21,7 @@ Click the **▶** arrow on a grouped row to expand it and see all observations o
 - **Rpt** — how many observations the packet has
 - **Details** — the sender, or what the packet says when it can be read
 
-The signal numbers (SNR, RSSI) are not in the list. They are in the [packet detail](#packet-detail).
+There are also columns for the packet's hash, size and scope. On a narrow screen some columns are hidden: tap **+N hidden** to show them. The signal numbers (SNR, RSSI) are not in the list. They are in the [packet detail](#packet-detail).
 
 ## Filters
 
@@ -53,9 +53,9 @@ margin < 3
 
 The first line shows adverts heard with an SNR (signal-to-noise ratio) over 5 dB after fewer than 3 hops. The second shows adverts from a node whose name contains "MyNode", heard by an observer in the SJC region (`payload.name` exists only in adverts; SJC is the observer's region code). The third shows packets with a link margin under 3 dB: see [Score and link margin](#score-and-link-margin).
 
-**Turn off Group by Hash when you filter on `observer`, `iata`, `snr` or `margin`.** A grouped row stands for one observation only, the one with the longest path, and these filters test just that one. A packet your observer heard is hidden if another observer's reception stands for the row.
+**Turn off Group by Hash when you filter on the observer, the signal or the path** (`observer`, `iata`, `snr`, `rssi`, `margin`, `hops`, `path`). A grouped row stands for one observation only, and these filters test just the one the row shows: at first the one with the longest path. A packet your observer heard is hidden if another observer's reception stands for the row.
 
-On a phone the filter bar is hidden. Open a link with the filter in it instead, for example `#/packets?filter=margin%20%3C%203`.
+On a phone the filter bar is hidden. Add the filter to the site's address instead, for example `https://<your site>/#/packets?filter=margin%20%3C%203`. **Group by Hash** is under **Filters ▾**.
 
 See the filter bar's help tooltip for all supported fields and operators.
 
@@ -134,7 +134,7 @@ Turn off **Group by Hash** first, so the filters test every observation.
 
 - **Look at many packets, not one.** The SNR changes from packet to packet. Compare many packets over hours or days.
 - **The packet list cannot be filtered by score yet.** The list rows carry no score, so a filter such as `score > 500` hides every row and the list is empty. Use the score in the packet detail.
-- **A grouped row uses one observation.** With **Group by Hash** on, filters on `margin`, `snr`, `observer` and `iata` test only the observation with the longest path, whose observer the row shows. The packet detail may open on another observation, so the margin there can differ from the one the filter used. Turn off **Group by Hash** to filter every observation on its own.
+- **A grouped row uses one observation.** With **Group by Hash** on, the packet detail may open on another observation than the row shows, so the margin there can differ from the one the filter used.
 - **A negative margin can happen.** The threshold is the firmware's approximation, so you may see packets with a margin below 0. They were received all the same; their score is 0.
 - **Some radios score high.** Radios with an LR1110, LR1121 or LR2021 chip work the score out as if the network ran at SF10, whatever SF it really uses. On an SF8 network their scores come out higher than in the table. The margin is not affected, because the site works it out from the SNR.
 

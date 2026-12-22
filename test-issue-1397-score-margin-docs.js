@@ -175,7 +175,7 @@ test('the explained filters match what the guide says', () => {
     .forEach((k) => assert.ok(packets.includes(k), 'missing ' + JSON.stringify(k)));
   ['`margin < 3` shows the packets heard with less than 3 dB to spare', '`margin < 3 && observer == "MyObserver"`', '`margin >= 10` shows the comfortable ones', '`observer == "MyObserver" && type == ADVERT`']
     .forEach((k) => assert.ok(SECTION.includes(k), 'missing ' + JSON.stringify(k)));
-  const link = /`#\/packets\?filter=([^`]+)`/.exec(packets);
+  const link = /#\/packets\?filter=([^`]+)`/.exec(packets);
   assert.ok(link, 'no filter link for phones');
   assert.strictEqual(decodeURIComponent(link[1]), 'margin < 3');
   const advert = (o) => Object.assign({ payload_type: 4, route_type: 1, path_json: '["a1"]' }, o);
@@ -199,9 +199,11 @@ test('the explained filters match what the guide says', () => {
 
 test('grouped view: the guide says which filters test one observation only', () => {
   const packets = read(PACKETS);
-  assert.ok(packets.includes('**Turn off Group by Hash when you filter on `observer`, `iata`, `snr` or `margin`.**'), 'no warning at the filter bar');
+  assert.ok(packets.includes('**Turn off Group by Hash when you filter on the observer, the signal or the path** (`observer`, `iata`, `snr`, `rssi`, `margin`, `hops`, `path`).'), 'no warning at the filter bar');
   assert.ok(SECTION.includes('Turn off **Group by Hash** first'), 'no warning before the advice');
   assert.ok(!/\*\*Ungroup\*\*/.test(packets), 'there is no Ungroup button');
+  assert.ok(packets.includes('On a phone the filter bar is hidden.'), 'no phone note');
+  assert.ok(!/^- \*\*(SNR|RSSI|From|Hops)\*\*/m.test(section(PACKETS, 'What each row shows')), 'the list has no such column');
   const js = read('public/packets.js');
   assert.ok(/id="fGroup"[^>]*>Group by Hash<\/button>/.test(js), 'the Group by Hash button was renamed');
   assert.ok(js.includes('placeholder="Node name…"') && read(FAQ).includes('**Node name…**'), 'FAQ 6: the Node name box');
