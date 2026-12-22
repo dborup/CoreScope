@@ -50,7 +50,7 @@ t('the module is standalone and exports the classifier and its constants', () =>
   assert.strictEqual(typeof C.describe, 'function');
   for (const k of ['WINDOW_DAYS', 'MIN_DAYS', 'MIN_OBSERVATIONS', 'NO_SCORE_MAX_SHARE', 'MIN_LOW_SNR',
     'CONSTANT_MIN_SHARE', 'MIN_THRESHOLD_SAMPLES', 'FIT_TOLERANCE_DB', 'LR11X0_SF', 'LR11X0_THRESHOLD_DB',
-    'CONSTANT_SCORE_CLIENT', 'CHANGE_MIN_DAYS', 'CHANGE_MIN_DAY_SAMPLES']) assert.ok(k in C.LIMITS, k + ' missing');
+    'CONSTANT_SCORE_CLIENT', 'CHANGE_MIN_DAYS', 'CHANGE_MIN_DAY_SAMPLES', 'CHANGE_MIN_DB']) assert.ok(k in C.LIMITS, k + ' missing');
   const src = fs.readFileSync(SRC, 'utf8');
   assert.ok(!/document\.|innerHTML|fetch\(|api\(/.test(src), 'no DOM or network in the classifier');
 });
@@ -338,10 +338,23 @@ t('the data test never decides at SF10 or above: too few thresholds is insuffici
 t('the data-constant wording gives the firmware bound, not "rarely"', () => {
   const all = text(classify(fwWeek(-12, 8, SHORT_MIX, () => 1000)));
   assert.ok(!/rarely/.test(all), all);
-  assert.ok(/At SF8 the firmware scores 1000 only from 0\.0 dB SNR up/.test(all), all);
+  assert.ok(/A radio scoring at SF8 reaches 1000 only from 0\.0 dB SNR up/.test(all), all);
   assert.ok(/no packet had a score between 0 and 1000/.test(all), all);
   const sf9 = text(classify(week({ lowSnrCount: 100, lowSnrScore1000: 100, thresholdCount: 6 }), { networkSf: 9, networkThresholdDb: -12.5 }));
-  assert.ok(/At SF9 the firmware scores 1000 only from -2\.5 dB SNR up/.test(sf9) && /only 42 packets had a score between 0 and 1000/.test(sf9), sf9);
+  assert.ok(/A radio scoring at SF9 reaches 1000 only from -2\.5 dB SNR up/.test(sf9) && /only 42 packets had a score between 0 and 1000/.test(sf9), sf9);
+});
+
+t('the data-constant wording does not claim more than the firmware: an LR11x0 with short packets can look the same (G2)', () => {
+  // the bound is for a radio scoring at the network SF; firmware without its
+  // own packetScore scores as if at SF10 (RadioLibWrapper::packetScore)
+  for (const [sf, thr] of [[7, -7.5], [8, -10], [9, -12.5]]) {
+    const all = text(classify(fwWeek(-12, 8, SHORT_MIX, () => 1000), { networkSf: sf, networkThresholdDb: thr }));
+    assert.ok(!/the firmware scores 1000 only/.test(all), 'SF' + sf + ': ' + all);
+    assert.ok(/An LR11x0 radio, which scores as if at SF10, can look the same when it hears only short packets\./.test(all), 'SF' + sf + ': ' + all);
+  }
+  // meshcore-ha is named by its client_version: no such hedge there
+  const ha = text(classify(fwWeek(-12, 8, SHORT_MIX, () => 1000), { clientVersion: 'meshcore-dev/meshcore-ha:2' }));
+  assert.ok(!/LR11x0/.test(ha), ha);
 });
 
 console.log('\n=== the threshold changed during the window (F3) ===');
@@ -384,6 +397,118 @@ t('a single odd day does not count as a change', () => {
   assert.strictEqual(classify(week(i => ({ thresholdMedian: i % 2 ? -9.6 : -10.4 }))).state, 'fits-network');
   // days with only a few thresholds carry no real weight
   assert.strictEqual(classify(week(i => i >= 20 ? { thresholdCount: 5, thresholdMedian: -15 } : {})).state, 'fits-network');
+});
+
+console.log('\n=== a change needs more than noise: CHANGE_MIN_DB (G1) ===');
+
+// A real change of radio or firmware moves the threshold by one SF step at
+// least: the firmware's snr_threshold[] entries are 2.5 dB apart, and an
+// LR11x0 on SF8 is 5 dB off. CHANGE_MIN_DB sits below that and well above
+// FIT_TOLERANCE_DB, so clustered day noise or a slow drift is no change.
+const at = (vals, count) => week(i => ({ thresholdMedian: vals[i - 15], thresholdCount: count || 150 }));
+// Day-median jitter of up to 0.2 dB, as on a clean observer (the median of
+// 100+ thresholds a day moves far less than the per-packet spread).
+const JITTER = [0.2, -0.2, 0.1, -0.1, 0.2, -0.2, 0];
+
+t('CHANGE_MIN_DB is its own limit, between the tolerance and one SF step', () => {
+  assert.strictEqual(C.LIMITS.CHANGE_MIN_DB, 2);
+  assert.ok(C.LIMITS.CHANGE_MIN_DB > C.LIMITS.FIT_TOLERANCE_DB);
+  assert.ok(C.LIMITS.CHANGE_MIN_DB < 2.5, 'below one SF step of snr_threshold[]');
+});
+
+t('clustered day noise is no change: fits the network SF', () => {
+  // two days a little high, five a little low: a 1.1 dB split, and wider
+  for (const [hi, lo] of [[-9.45, -10.55], [-9.4, -10.6], [-9.4, -10.5], [-9.1, -10.9]]) {
+    for (const k of [2, 3, 4, 5]) {
+      const r = classify(at([0, 1, 2, 3, 4, 5, 6].map(j => j < k ? hi : lo)));
+      assert.strictEqual(r.state, 'fits-network', hi + '/' + lo + ' split ' + k + '/' + (7 - k) + ': ' + JSON.stringify(r.change));
+      assert.strictEqual(r.change, null);
+    }
+  }
+});
+
+t('the CHANGE_MIN_DB boundary: a 2.0 dB gap is no change, 2.01 dB is', () => {
+  assert.strictEqual(classify(at([-9, -9, -9, -11, -11, -11, -11])).state, 'fits-network');
+  const r = classify(at([-8.99, -8.99, -8.99, -11, -11, -11, -11]));
+  assert.strictEqual(r.state, 'changed');
+  assert.deepStrictEqual(r.change, { beforeDb: -8.99, afterDb: -11, lastDayBefore: '2026-12-17', firstDayAfter: '2026-12-18' });
+});
+
+t('a slow drift is no change: fits the network SF', () => {
+  for (const step of [0.2, 0.25, 0.3, 0.4]) {
+    for (const dir of [1, -1]) {
+      const vals = [0, 1, 2, 3, 4, 5, 6].map(j => Math.round((-10 + dir * (3 - j) * step) * 100) / 100);
+      const r = classify(at(vals));
+      assert.strictEqual(r.state, 'fits-network', 'drift ' + (dir * step) + ' dB/day ' + vals.join(',') + ': ' + JSON.stringify(r.change));
+    }
+  }
+});
+
+t('a real change still reads changed: one SF step (2.5 dB) and an LR11x0 (5 dB), both ways, with day noise', () => {
+  const swaps = [
+    ['SF9 to SF8', -12.5, -10], ['SF8 to SF9', -10, -12.5],
+    ['LR11x0 to SF8', -15, -10], ['SF8 to LR11x0', -10, -15],
+  ];
+  for (const [name, a, b] of swaps) {
+    for (const noisy of [false, true]) {
+      for (const k of [2, 3, 4, 5]) {
+        const vals = [0, 1, 2, 3, 4, 5, 6].map(j => Math.round(((j < k ? a : b) + (noisy ? JITTER[j] : 0)) * 100) / 100);
+        const r = classify(at(vals));
+        const tag = name + (noisy ? ' + noise' : '') + ', ' + k + ' days before: ' + vals.join(',');
+        assert.strictEqual(r.state, 'changed', tag);
+        assert.strictEqual(r.change.lastDayBefore, '2026-12-' + (14 + k), tag);
+        assert.strictEqual(r.change.firstDayAfter, '2026-12-' + (15 + k), tag);
+        assert.ok(Math.abs(r.change.beforeDb - a) <= 0.2 + 1e-9 && Math.abs(r.change.afterDb - b) <= 0.2 + 1e-9, tag + ': ' + JSON.stringify(r.change));
+      }
+    }
+  }
+});
+
+t('a run needs MIN_THRESHOLD_SAMPLES thresholds in all: two days with 25-49 between them are no run (G4)', () => {
+  assert.strictEqual(C.LIMITS.MIN_THRESHOLD_SAMPLES, 50);
+  // the last two days each count (>= CHANGE_MIN_DAY_SAMPLES) but hold 25-49 in all
+  for (const per of [13, 20, 24]) {
+    const r = classify(week(i => i >= 20 ? { thresholdCount: per, thresholdMedian: -15 } : {}));
+    assert.ok(per >= C.LIMITS.CHANGE_MIN_DAY_SAMPLES && 2 * per < C.LIMITS.MIN_THRESHOLD_SAMPLES);
+    assert.strictEqual(r.state, 'fits-network', per + ' + ' + per + ' thresholds: ' + JSON.stringify(r.change));
+  }
+  // with 50 in all, the same two days are a run
+  const r = classify(week(i => i >= 20 ? { thresholdCount: 25, thresholdMedian: -15 } : {}));
+  assert.strictEqual(r.state, 'changed');
+  assert.deepStrictEqual(r.change, { beforeDb: -10.1, afterDb: -15, lastDayBefore: '2026-12-19', firstDayAfter: '2026-12-20' });
+  // the same floor for the earlier run
+  assert.strictEqual(classify(week(i => i <= 16 ? { thresholdCount: 24, thresholdMedian: -15 } : {})).state, 'fits-network');
+  assert.strictEqual(classify(week(i => i <= 16 ? { thresholdCount: 25, thresholdMedian: -15 } : {})).state, 'changed');
+});
+
+t('the changed wording says when the verdict comes back: checked with a sliding window (G3)', () => {
+  // an LR11x0 until 2026-12-14, an SF8 radio from 2026-12-15; the 7-day
+  // window slides one day at a time over the change
+  const days = [];
+  for (let d = 8; d <= 28; d++) {
+    const key = '2026-12-' + String(d).padStart(2, '0');
+    days.push(day(key, d < 15 ? { thresholdMedian: -15 } : { thresholdMedian: -10 }));
+  }
+  const seen = {};
+  for (let end = 16; end <= 21; end++) {
+    const from = '2026-12-' + String(end - 6).padStart(2, '0'), to = '2026-12-' + end;
+    const before = Math.max(0, 15 - (end - 6)), after = end - 14;
+    const r = plain(C.classify(days, Object.assign({}, SF8, { from, to })));
+    const expect = before >= C.LIMITS.CHANGE_MIN_DAYS && after >= C.LIMITS.CHANGE_MIN_DAYS ? 'changed'
+      : before > after ? 'fits-sf10' : 'fits-network';
+    assert.strictEqual(r.state, expect, before + ' days before, ' + after + ' after');
+    seen[before] = r.state;
+    if (r.state === 'changed') {
+      const all = text(r);
+      // the line names the limit that the code uses
+      assert.ok(/The check gives a verdict again once fewer than 2 days from before the change are left in the window\./.test(all), all);
+      assert.ok(!/only days after the change/.test(all), all);
+    }
+  }
+  // the verdict is back with one day from before the change still in the window
+  assert.strictEqual(seen[2], 'changed');
+  assert.strictEqual(seen[1], 'fits-network');
+  assert.strictEqual(C.LIMITS.CHANGE_MIN_DAYS, 2, 'the wording above spells out CHANGE_MIN_DAYS');
 });
 
 console.log('\n=== the cap on scored (F5) ===');

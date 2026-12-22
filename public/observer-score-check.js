@@ -14,7 +14,7 @@
  *                 every scored packet below 0 dB scored 1000 while too few
  *                 scores could be inverted to fit an SF
  *   changed       the inferred threshold moved during the window (two runs
- *                 of days that each agree, further apart than the tolerance):
+ *                 of days that each agree, more than CHANGE_MIN_DB apart):
  *                 probably a new radio or firmware; no side is picked
  *   no-score      (almost) no observation carries a score
  *   insufficient  too few days, observations or invertible scores to tell
@@ -56,6 +56,9 @@
     FIT_TOLERANCE_DB: 1,        // |inferred - SF threshold|; SFs are 2.5 dB apart
     CHANGE_MIN_DAYS: 2,         // days on each side of a threshold change
     CHANGE_MIN_DAY_SAMPLES: 10, // a day's thresholds for it to count there
+    CHANGE_MIN_DB: 2,           // gap between the two runs; a real change of
+                                // radio or firmware is one SF step (2.5 dB) or
+                                // more, less is day noise or a slow drift
     LR11X0_SF: 10,
     LR11X0_THRESHOLD_DB: -15,   // firmware snr_threshold[SF10]
     // client_version of software that sends a constant score of 1000; the
@@ -115,8 +118,8 @@
   // CHANGE_MIN_DAY_SAMPLES thresholds or more) split into an earlier and a
   // later run, each of CHANGE_MIN_DAYS days and MIN_THRESHOLD_SAMPLES
   // thresholds or more, every day within FIT_TOLERANCE_DB of its own run's
-  // weighted median, and the two medians further apart than that. One odd
-  // day cannot make a run on its own, nor sit in a run it disagrees with.
+  // weighted median, and the two medians more than CHANGE_MIN_DB apart. One
+  // odd day cannot make a run on its own, nor sit in a run it disagrees with.
   // null when no such split exists.
   function thresholdChange(byDay) {
     var L = LIMITS;
@@ -132,7 +135,7 @@
     }
     for (var k = L.CHANGE_MIN_DAYS; k <= list.length - L.CHANGE_MIN_DAYS; k++) {
       var before = run(list.slice(0, k)), after = run(list.slice(k));
-      if (before == null || after == null || Math.abs(before - after) <= L.FIT_TOLERANCE_DB + EPS) continue;
+      if (before == null || after == null || Math.abs(before - after) <= L.CHANGE_MIN_DB + EPS) continue;
       return { beforeDb: round2(before), afterDb: round2(after), lastDayBefore: list[k - 1].day, firstDayAfter: list[k].day };
     }
     return null;
@@ -257,9 +260,10 @@
           else out.push(lowShareLine(r));
         } else {
           out.push('The score looks constant, not measured by the radio. ' + lowShareLine(r));
-          out.push('At SF' + r.networkSf + ' the firmware scores 1000 only from ' + db(r.networkThresholdDb + 10) + ' SNR up, and ' +
+          out.push('A radio scoring at SF' + r.networkSf + ' reaches 1000 only from ' + db(r.networkThresholdDb + 10) + ' SNR up, and ' +
             (r.thresholdCount ? 'only ' + plural(r.thresholdCount, 'packet', 'packets') + ' had' : 'no packet had') +
             ' a score between 0 and 1000, so the observer\'s software probably fills it in.');
+          out.push('An LR11x0 radio, which scores as if at SF10, can look the same when it hears only short packets.');
         }
         return out;
       }
@@ -277,7 +281,7 @@
         var c = r.change;
         return ['The threshold inferred from the score changed during the window: ' + db(c.beforeDb) + ' up to ' + c.lastDayBefore +
           ', ' + db(c.afterDb) + ' from ' + c.firstDayAfter + '. Probably a new radio or new firmware.',
-          'The check gives a verdict again once the window holds only days after the change.'];
+          'The check gives a verdict again once fewer than ' + L.CHANGE_MIN_DAYS + ' days from before the change are left in the window.'];
       }
       default:
         if (r.reason === 'few-thresholds') return [fewThresholdsLine(r)];

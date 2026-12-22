@@ -126,6 +126,16 @@ t('the guide says the data test for constant does not apply at SF10 and above', 
   assert.ok(section.includes(words[C.LIMITS.CHANGE_MIN_DAYS] + ' or more days on each side'), 'CHANGE_MIN_DAYS');
 });
 
+t('the guide gives the change gap and when the verdict comes back (#1443 G1, G3)', () => {
+  const words = { 2: 'two', 3: 'three' };
+  assert.ok(section.includes('by more than ' + C.LIMITS.CHANGE_MIN_DB + ' dB'), 'CHANGE_MIN_DB');
+  assert.ok(section.includes('once fewer than ' + words[C.LIMITS.CHANGE_MIN_DAYS] + ' days from before the change are left in the window'), 'CHANGE_MIN_DAYS');
+});
+
+t('the guide does not claim more than the firmware for a constant score (#1443 G2)', () => {
+  assert.ok(section.includes('An LR11x0 radio, which scores as if at SF10, can look the same when it hears only short packets.'));
+});
+
 t('the guide\'s links resolve', () => {
   assert.deepStrictEqual(brokenLinks(GUIDE), []);
 });
