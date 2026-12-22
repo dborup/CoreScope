@@ -334,6 +334,11 @@ func Sanitize(s string) string {
 // runes, and the Go fonts have no glyph for most combining marks, so
 // "Åbenrå" typed on a keyboard that decomposes would lose its rings.
 func (fs *Fonts) DrawableName(name string) string {
+	return fs.DrawableText(name, MaxNameRunes)
+}
+
+// DrawableText is DrawableName with the length cap given by the caller.
+func (fs *Fonts) DrawableText(name string, maxRunes int) string {
 	s := norm.NFC.String(Sanitize(name))
 	total, missing := 0, 0
 	for _, r := range s {
@@ -357,8 +362,8 @@ func (fs *Fonts) DrawableName(name string) string {
 		}
 		s = Sanitize(b.String())
 	}
-	if utf8.RuneCountInString(s) > MaxNameRunes {
-		s = strings.TrimRight(string([]rune(s)[:MaxNameRunes-1]), " ") + "…"
+	if utf8.RuneCountInString(s) > maxRunes {
+		s = strings.TrimRight(string([]rune(s)[:maxRunes-1]), " ") + "…"
 	}
 	return s
 }
