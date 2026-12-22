@@ -471,6 +471,7 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	// the neighbor graph is no longer consulted here (affinity-tier
 	// resolution against ≤168h-old observations would silently mis-attribute).
 	relayPM := s.snapshotPathNodes().pm
+	s.refreshPropInactive()
 	var coldLoadAmbiguousHopsSkipped int
 
 	for {
@@ -781,8 +782,8 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 		}
 	}
 	if len(propNew) > 0 {
-		nodes, _ := s.cachedNodesAndPM()
-		s.propIngestTxsLocked(nodes, propNew)
+		nodes, pm := s.cachedNodesAndPM()
+		s.propIngestTxsLocked(pm.propNodes(nodes), propNew)
 	}
 	if err := rows.Err(); err != nil {
 		return len(seenTxIDs), maxID, err

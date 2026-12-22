@@ -1015,6 +1015,7 @@ func (s *PacketStore) Load() error {
 	// #1023: the hidden-identity set over what was loaded, once the load
 	// has released s.mu (Load publishes nothing before that).
 	defer s.rebuildHiddenIdentities()
+	s.refreshPropInactive()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1311,8 +1312,8 @@ func (s *PacketStore) Load() error {
 		s.indexByNode(tx)
 	}
 	// #1111 M1: classify every loaded transmission, oldest first.
-	if nodes, _ := s.cachedNodesAndPM(); s.prop != nil {
-		s.propIngestTxsLocked(nodes, s.packets)
+	if nodes, pm := s.cachedNodesAndPM(); s.prop != nil {
+		s.propIngestTxsLocked(pm.propNodes(nodes), s.packets)
 	}
 
 	// Build path-hop index for O(1) node path lookups
@@ -1471,6 +1472,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	_, relayPM := s.getCachedNodesAndPM()
 	var coldLoadAmbiguousHopsSkipped int
 
+	s.refreshPropInactive()
 	rows, err := s.db.conn.Query(chunkSQL, qArgs...)
 	if err != nil {
 		return err
@@ -1757,8 +1759,8 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 		}
 		// #1111 M1: after byObserver, so the batch's observers are known keys.
 		if len(propNew) > 0 {
-			nodes, _ := s.cachedNodesAndPM()
-			s.propIngestTxsLocked(nodes, propNew)
+			nodes, pm := s.cachedNodesAndPM()
+			s.propIngestTxsLocked(pm.propNodes(nodes), propNew)
 		}
 		for _, tx := range batch {
 			s.indexByNode(tx)
@@ -3674,6 +3676,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	}
 	rows.Close() // a limit break can leave the sole DB connection checked out
 	allNodes, cachedPM := s.getCachedNodesAndPM()
+	s.refreshPropInactive()
 	var observerGPS map[string][2]float64
 	if s.config != nil && len(s.config.Areas) > 0 {
 		ids := make([]string, 0, len(tempRows))
@@ -3824,7 +3827,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		}
 	}
 
-	s.propIngestObsLocked(allNodes, propAdded)
+	s.propIngestObsLocked(cachedPM.propNodes(allNodes), propAdded)
 
 	// Pick best observation for new transmissions
 	for _, tx := range broadcastTxs {
@@ -4149,6 +4152,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 	newMaxObsID := obsRows[len(obsRows)-1].obsID
 	rows.Close()
 	metadata := s.snapshotPathNodes()
+	s.refreshPropInactive()
 	pm := metadata.pm
 
 	s.mu.Lock()
@@ -4304,7 +4308,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 				added = append(added, propObsRef{tx, o})
 			}
 		}
-		s.propIngestObsLocked(metadata.nodes, added)
+		s.propIngestObsLocked(pm.propNodes(metadata.nodes), added)
 	}
 
 	// Re-pick best observation for updated transmissions and update the
@@ -8014,6 +8018,8 @@ func (s *PacketStore) computeAnalyticsRF(region, area string, window TimeWindow)
 
 // --- Topology Analytics ---
 
+const nodeCacheTTL = 30 * time.Second
+
 type nodeInfo struct {
 	PublicKey        string
 	Name             string
@@ -8062,6 +8068,12 @@ func (s *PacketStore) logSchemaDegradationOnce(msg string) {
 // already discards malformed rows, so one bad row cannot permanently disable
 // the shared node cache for every caller (round-2 review F1).
 func (s *PacketStore) getAllNodes() ([]nodeInfo, bool) {
+	return s.readNodes(nil)
+}
+
+// The propagation index also needs keys whose metadata failed to scan.
+// Keep them out of the directory, but retain them as collision vetoes.
+func (s *PacketStore) readNodes(skippedKeys *[]nodeInfo) ([]nodeInfo, bool) {
 	// Schema probe: try richest → leanest. Logs a one-shot warning at each
 	// rung when we fall back to a thinner schema so operators see that a
 	// column is missing and the new tiebreak features are degraded. See
@@ -8092,7 +8104,8 @@ func (s *PacketStore) getAllNodes() ([]nodeInfo, bool) {
 		}
 	}
 	defer rows.Close()
-	var nodes []nodeInfo
+	// An empty roster is complete. A nil slice indicates a failed cold read.
+	nodes := make([]nodeInfo, 0)
 	var skipped int // malformed rows discarded — surfaced below so schema/ingest bugs aren't silent
 	for rows.Next() {
 		var pk string
@@ -8112,6 +8125,9 @@ func (s *PacketStore) getAllNodes() ([]nodeInfo, bool) {
 			scanErr = rows.Scan(&pk, &name, &role, &lat, &lon)
 		}
 		if scanErr != nil {
+			if skippedKeys != nil && pk != "" {
+				*skippedKeys = append(*skippedKeys, nodeInfo{PublicKey: pk})
+			}
 			skipped++
 			continue
 		}
@@ -8144,6 +8160,8 @@ func (s *PacketStore) getAllNodes() ([]nodeInfo, bool) {
 
 type prefixMap struct {
 	m map[string][]nodeInfo
+	// Only populated when the scan discarded malformed metadata.
+	propRoster []nodeInfo
 	// nonRelay holds lowercase pubkeys of observer-known nodes that have
 	// advertised `repeat:off` in their MQTT /status message (issue #1290).
 	// Such nodes are pure listeners and must never be selected as a
@@ -8236,7 +8254,7 @@ func (s *PacketStore) getCachedNodesAndPM() ([]nodeInfo, *prefixMap) {
 // cannot act on a failure keep using getCachedNodesAndPM.
 func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 	s.cacheMu.Lock()
-	if s.nodeCache != nil && time.Since(s.nodeCacheTime) < 30*time.Second {
+	if s.nodeCache != nil && time.Since(s.nodeCacheTime) < nodeCacheTTL {
 		nodes, pm := s.nodeCache, s.nodePM
 		s.cacheMu.Unlock()
 		return nodes, pm, true
@@ -8250,7 +8268,7 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 	}
 	v, _, _ := s.nodeCacheLoad.Do("nodes", func() (interface{}, error) {
 		s.cacheMu.Lock()
-		if s.nodeCache != nil && time.Since(s.nodeCacheTime) < 30*time.Second {
+		if s.nodeCache != nil && time.Since(s.nodeCacheTime) < nodeCacheTTL {
 			out := nodeSnapshot{s.nodeCache, s.nodePM, true}
 			s.cacheMu.Unlock()
 			return out, nil
@@ -8258,7 +8276,8 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 		gen := s.nodeCacheGen
 		staleNodes, stalePM := s.nodeCache, s.nodePM
 		s.cacheMu.Unlock()
-		nodes, ok := s.getAllNodes()
+		var skippedKeys []nodeInfo
+		nodes, ok := s.readNodes(&skippedKeys)
 		if !ok {
 			// A mid-scan failure (lock contention, I/O, interrupted read)
 			// must not replace a complete cached snapshot with a partial or
@@ -8279,6 +8298,9 @@ func (s *PacketStore) getCachedNodesAndPMOK() ([]nodeInfo, *prefixMap, bool) {
 			return nodeSnapshot{staleNodes, stalePM, true}, nil
 		}
 		pm := buildPrefixMap(nodes)
+		if len(skippedKeys) != 0 {
+			pm.propRoster = append(nodes[:len(nodes):len(nodes)], skippedKeys...)
+		}
 		// Issue #1290: exclude observers that advertised `repeat:off` from
 		// the path-hop candidate set. Failure is non-fatal — we log via the
 		// schema-degradation channel and proceed with an empty filter (i.e.

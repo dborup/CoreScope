@@ -86,6 +86,31 @@
     return n < 3600 ? Math.floor(n / 60) + 'm' : n < 86400 ? Math.floor(n / 3600) + 'h' : Math.floor(n / 86400) + 'd';
   }
   function count(value) { return Math.max(0, Number(value) || 0); }
+  // #1455: the declarations report is built in the background on the server.
+  var POLL_MS = 5000;
+  function formatAge(seconds) {
+    var n = Math.floor(count(seconds));
+    if (n < 60) return n + ' s';
+    if (n < 3600) return Math.floor(n / 60) + ' min';
+    if (n < 86400) return Math.floor(n / 3600) + ' h ' + Math.floor(n % 3600 / 60) + ' min';
+    return Math.floor(n / 86400) + ' d ' + Math.floor(n % 86400 / 3600) + ' h';
+  }
+  // When the served report was built, how old it was when this page got it,
+  // and whether a newer one is on its way or the last refresh failed. Never
+  // claims more freshness than the server reported.
+  function reportAgeText(data) {
+    if (!data || !data.generatedAt) return '';
+    var d = new Date(data.generatedAt);
+    var at = isNaN(d.getTime()) ? String(data.generatedAt) : d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    var text = 'Report built at ' + at + (data.ageSeconds != null ? ', ' + formatAge(data.ageSeconds) + ' old when loaded.' : '.');
+    if (data.refreshing) text += ' A newer report is being built; this page updates when it is ready.';
+    if (data.refreshError) text += ' The last refresh failed (' + String(data.refreshError) + '); this is the last finished report.';
+    return text;
+  }
+  function buildingText(window, elapsedSeconds) {
+    return 'The ' + windowValue(window) + ' report is being built in the background' + (count(elapsedSeconds) ? ' (started ' + formatAge(elapsedSeconds) + ' ago)' : '') +
+      '. It appears here when it is ready.' + (windowValue(window) === '1h' ? '' : ' On a busy server this can take a few minutes; the 1h window is faster.');
+  }
   // #1370 evidence policy: the server's minEvidenceTransmissions (2 when an
   // older server leaves it out). Below it nothing is a finding.
   var DEFAULT_MIN_EVIDENCE = 2;
@@ -153,7 +178,7 @@
   };
   function mount(container, options) {
     var doc = container.ownerDocument;
-    var rows = [], rowNodes = new Map(), generation = 0, active = true, searchTimer = null, minForwarded = 0, responseScope = '', minEvidenceTx = DEFAULT_MIN_EVIDENCE;
+    var rows = [], rowNodes = new Map(), generation = 0, active = true, searchTimer = null, minForwarded = 0, responseScope = '', minEvidenceTx = DEFAULT_MIN_EVIDENCE, pollTimer = null;
     var state = stateFromHash(options.hash());
     var regionParam = options.region || function() { return ''; };
     function element(tag, text, cls) {
@@ -448,6 +473,7 @@
       applyView();
       toolbar.querySelectorAll('[data-win]').forEach(function(b) { b.classList.toggle('active', b.dataset.win === state.window); });
       var token = ++generation;
+      clearTimeout(pollTimer); pollTimer = null;
       if (!active) return;
       var transport = state.view === 'transport', location = state.view === 'location';
       if (transport) save(); // a changed global region reaches the shareable link
@@ -456,6 +482,13 @@
         var path = location ? '/scope-check' : transport ? transportPath(state, regionParam()) : '/scope-audit?window=' + encodeURIComponent(state.window);
         var data = await options.api(path, { ttl: 30000, bust: !!bust, retry503: false });
         if (token !== generation || !active || !container.isConnected) return;
+        // #1455: no finished report yet; ask again until the build is done.
+        if (!location && !transport && data && data.status === 'building' && !Array.isArray(data.rows)) {
+          rows = []; render(); summary.textContent = ''; population.textContent = '';
+          message.textContent = buildingText(state.window, data.elapsedSeconds);
+          poll(token);
+          return;
+        }
         if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data && data.error || 'Invalid audit response');
         rows = data.rows;
         if (location) {
@@ -467,6 +500,8 @@
         } else {
           var s = data.summary || {};
           minEvidenceTx = minEvidence(data.minEvidenceTransmissions);
+          population.textContent = reportAgeText(data);
+          if (data.refreshing) poll(token);
           summary.textContent = count(s.total) + ' confirmed declarations · ' + count(s.notObserved) + ' with unobserved scopes · ' + count(s.insufficientEvidence) + ' with scopes lacking data · ' + count(s.undeclaredObserved) + ' with undeclared scopes · ' + count(s.wildcardContradiction) + ' unscoped mismatches · ' + count(s.incomplete) + ' incomplete · ' + count(data.ambiguousHops) + ' ambiguous hop observations';
         }
         message.dataset.loaded = 'true'; render();
@@ -475,11 +510,21 @@
         rows = []; render(); summary.textContent = ''; population.textContent = '';
         message.textContent = location && (err.status === 403 || err.status === 404)
           ? (err.status === 403 ? 'The operator keeps this list private.' : 'This list needs the DAGI areas, which are off on this instance.')
-          : 'Failed to load scope audit: ' + String(err.message || err) + '. Use Refresh to retry.';
+          : 'Failed to load scope audit: ' + String((err.body && err.body.error) || err.message || err) + '. Use Refresh to retry.' +
+            (!location && !transport && state.window !== '1h' ? ' The 1h window is faster.' : '');
       }
     }
+    // One pending poll at most; a newer load, a view change or leaving the
+    // page (generation) cancels it.
+    function poll(token) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(function() {
+        pollTimer = null;
+        if (token === generation && active && container.isConnected && state.view === 'declared') load(state.window, true);
+      }, POLL_MS);
+    }
     applyView();
-    return { load: load, syncState: function(hash) { clearTimeout(searchTimer); state = stateFromHash(hash); generation++; input.value = state.query; scopeInput.value = state.scope; filterControl.select.value = state.filter; sortControl.select.value = state.sort; applyView(); render(); }, setActive: function(value) { active = value; generation++; }, destroy: function() { active = false; generation++; clearTimeout(searchTimer); } };
+    return { load: load, syncState: function(hash) { clearTimeout(searchTimer); state = stateFromHash(hash); generation++; input.value = state.query; scopeInput.value = state.scope; filterControl.select.value = state.filter; sortControl.select.value = state.sort; applyView(); render(); }, setActive: function(value) { active = value; generation++; clearTimeout(pollTimer); }, destroy: function() { active = false; generation++; clearTimeout(searchTimer); clearTimeout(pollTimer); } };
   }
   // Hash after a view-state change. Transport-only params are dropped in the declared view;
   // a present region= is written back so a copied transport link carries it (#531 syncs only a present region=).
@@ -499,7 +544,7 @@
   }
   var exported = { mount: mount, hashWithState: hashWithState, windowValue: windowValue, stateFromHash: stateFromHash, searchRows: searchRows, searchTransportRows: searchTransportRows, declarationAge: declarationAge, assessment: assessment, declaredScopeStates: declaredScopeStates,
     normalizeScope: normalizeScope, transportPath: transportPath, transportEvidence: transportEvidence, pageSize: PAGE_SIZE,
-    locationRows: locationRows, listWithoutDefault: listWithoutDefault, locationFilters: LOCATION_FILTERS, locationSorts: LOCATION_SORTS };
+    locationRows: locationRows, listWithoutDefault: listWithoutDefault, formatAge: formatAge, reportAgeText: reportAgeText, buildingText: buildingText, pollMs: POLL_MS, locationFilters: LOCATION_FILTERS, locationSorts: LOCATION_SORTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   else root.ScopeAudit = exported;
 })(typeof window !== 'undefined' ? window : globalThis);
