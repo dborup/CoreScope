@@ -33,8 +33,9 @@ package main
 //     the 60 m simplified coast Danish; the nearest Swedish shore
 //     (Helsingborg) is about 4 km from Denmark. Within it, a German node up
 //     to 0.5 km south of the land border counts as Danish.
-//     When DAGI is off or missing, try homeArea and geo_filter before
-//     the historical foreign_advert flag (#1342).
+//     Only when DAGI is off (dagi.enabled false, or the asset does not load)
+//     is foreign_advert used: the ingest flag set when an advert fell outside
+//     the geofilter, which older and in-filter foreign nodes never carry.
 //   - A key in both tables (a node that went silent and came back; its
 //     inactive row is never removed) is one entry: the earlier first heard,
 //     the later last heard, and the current row's name, role, position and
@@ -82,7 +83,6 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/netgrowth"
-	"github.com/meshcore-analyzer/geofilter"
 )
 
 // nodeTimelineTTL is how long a built response is served (a var for tests).
@@ -135,7 +135,6 @@ type nodeTimelineEntry struct {
 type nodeTimelineKey struct {
 	vis      visibilityGen
 	keyEpoch uint64
-	boundary uint64
 }
 
 // nodeTimelineCache is the Server's one cached response.
@@ -148,7 +147,7 @@ type nodeTimelineCache struct {
 }
 
 func (s *Server) currentNodeTimelineKey() nodeTimelineKey {
-	return nodeTimelineKey{vis: currentVisibilityGen(s.cfg), keyEpoch: s.hiddenKeyEpoch(), boundary: s.foreignEpoch.Load()}
+	return nodeTimelineKey{vis: currentVisibilityGen(s.cfg), keyEpoch: s.hiddenKeyEpoch()}
 }
 
 func (c *nodeTimelineCache) get(key nodeTimelineKey, now time.Time) []byte {
@@ -266,11 +265,13 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 		return a.Key < b.Key
 	})
 
-	// Classify the stored positions before rounding, as on node detail.
-	start := time.Now()
-	timelineForeign(s.foreignCache(), entries)
-	if nodeTimelineForeignHook != nil {
-		nodeTimelineForeignHook(time.Since(start))
+	// Foreign by position; the ingest flag only without DAGI.
+	if idx := s.dagiIndex(); idx != nil {
+		start := time.Now()
+		timelineForeign(idx, entries)
+		if nodeTimelineForeignHook != nil {
+			nodeTimelineForeignHook(time.Since(start))
+		}
 	}
 
 	// Unique across both tables: the short-URL lookup falls back to
@@ -317,11 +318,17 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 	return resp, nil
 }
 
-// Rounding first could move a point across the 0.5 km boundary.
-func timelineForeign(cache *geofilter.ForeignCache, entries []nodeTimelineEntry) {
+// timelineForeign decides each entry's foreign flag by the shared rule
+// (dagi.IsForeign through idx.isForeign) on the stored position, before
+// timelineRound: rounding first moves a point near the 0.5 km line across
+// it. Every entry has a netgrowth.HasPosition position, which the rule
+// always decides; an undecided one would keep its ingest flag, as
+// netgrowth.Node.ForeignBy does.
+func timelineForeign(idx *dagiIndex, entries []nodeTimelineEntry) {
 	for i := range entries {
-		e := &entries[i]
-		e.Foreign = cache.Lookup(e.Key, e.Lat, e.Lon, e.Foreign).Foreign
+		if foreign, decided := idx.isForeign(entries[i].Lat, entries[i].Lon); decided {
+			entries[i].Foreign = foreign
+		}
 	}
 }
 

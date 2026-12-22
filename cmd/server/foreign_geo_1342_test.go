@@ -97,7 +97,6 @@ func TestForeignGeoFallback1342(t *testing.T) {
 	pk := tlKey('a')
 	g.node("nodes", pk, "Malmö", "repeater", 55.605, 13.0038, "2026-12-01T00:00:00Z", false)
 	g.router.HandleFunc("/api/nodes", g.srv.handleNodes)
-	g.router.HandleFunc("/api/nodes/timeline", g.srv.handleNodeTimeline)
 	check := func(source string, want bool) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -110,11 +109,16 @@ func TestForeignGeoFallback1342(t *testing.T) {
 		if n.Source != source || n.Foreign == nil || *n.Foreign != want || n.Legacy == nil || *n.Legacy {
 			t.Errorf("want %v via %s, got %s", want, source, w.Body)
 		}
-		resp, _ := tlGet(t, g.router)
-		if e := tlEntries(t, resp); len(e) != 1 || e[0].Foreign != want {
+		// Keep the existing timeline and first-heard fields unchanged
+		// in M1. Build both on a cold server with this boundary.
+		legacy := newGrowth1038(t, cfg)
+		legacy.node("nodes", pk, "Malmö", "repeater", 55.605, 13.0038, "2026-12-01T00:00:00Z", false)
+		legacy.router.HandleFunc("/api/nodes/timeline", legacy.srv.handleNodeTimeline)
+		resp, _ := tlGet(t, legacy.router)
+		if e := tlEntries(t, resp); len(e) != 1 || e[0].Foreign {
 			t.Errorf("%s timeline %+v", source, e)
 		}
-		if got := monthRoles(g.ok("").FirstHeardByMonth); !strings.Contains(got, map[bool]string{true: "repeater 0/1", false: "repeater 1/0"}[want]) {
+		if got := monthRoles(legacy.ok("").FirstHeardByMonth); !strings.Contains(got, "repeater 1/0") {
 			t.Errorf("%s first heard %s", source, got)
 		}
 	}

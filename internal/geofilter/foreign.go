@@ -69,7 +69,8 @@ func NewForeignCache(rule ForeignRule) *ForeignCache {
 func (c *ForeignCache) Lookup(key string, lat, lon float64, flag bool) Classification {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if n, ok := c.nodes[key]; ok && n.lat == lat && n.lon == lon {
+	n, known := c.nodes[key]
+	if known && n.lat == lat && n.lon == lon {
 		if n.result.Source == "flag" {
 			return Classification{flag, "flag"}
 		}
@@ -78,8 +79,13 @@ func (c *ForeignCache) Lookup(key string, lat, lon float64, flag bool) Classific
 	result := c.rule.Classify(lat, lon, flag)
 	// Same ceiling as a daily directory read. A long-running process can
 	// see more distinct identities than are present at any one time.
-	if len(c.nodes) >= 500000 {
-		clear(c.nodes)
+	// A move does not increase the key count. Only a genuinely new key
+	// at the limit needs room. Evict one entry, never the whole roster.
+	if !known && len(c.nodes) >= 500000 {
+		for old := range c.nodes {
+			delete(c.nodes, old)
+			break
+		}
 	}
 	c.nodes[key] = nodePosition{lat, lon, result}
 	return result

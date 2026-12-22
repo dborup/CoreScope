@@ -9,7 +9,6 @@ import (
 
 	"github.com/meshcore-analyzer/channelregistry/netgrowth"
 	"github.com/meshcore-analyzer/dagi"
-	"github.com/meshcore-analyzer/geofilter"
 )
 
 // #1038: the time machine's foreign flag is dagi.IsForeign on the stored
@@ -217,11 +216,10 @@ func BenchmarkNodeTimelineForeign5K(b *testing.B) {
 	rnd := rand.New(rand.NewSource(1038))
 	entries := make([]nodeTimelineEntry, 5100)
 	for i := range entries {
-		entries[i].Key = fmt.Sprintf("%064x", i)
 		entries[i].Lat, entries[i].Lon = 54.5+rnd.Float64()*5, 8+rnd.Float64()*10
 	}
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
-		timelineForeign(geofilter.NewForeignCache(geofilter.ForeignRule{DAGI: idx.isForeign}), entries)
+		timelineForeign(idx, entries)
 	}
 }

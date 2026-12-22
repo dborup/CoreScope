@@ -594,6 +594,9 @@ func LoadConfig(path string) (*Config, error) {
 		// The opt-in gates take their canonical, exact-case keys only,
 		// read the same way as the server reads them (#884, #888).
 		keys := configkey.New(data, log.Printf)
+		if cfg.Dagi != nil {
+			cfg.Dagi.Enabled = keys.Bool("dagi", "enabled")
+		}
 		cfg.AntennaClaims.ApplyGates(keys.On)
 		cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
 		cfg.Accounts.ApplyGates(keys.On)

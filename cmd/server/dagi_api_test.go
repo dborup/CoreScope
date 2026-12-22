@@ -696,6 +696,8 @@ func TestDagiConfigEnabledKey(t *testing.T) {
 		{`{"dagi":{}}`, true},
 		{`{"dagi":{"enabled":true}}`, true},
 		{`{"dagi":{"enabled":false}}`, false},
+		{`{"dagi":{"enabled":null}}`, false},
+		{`{"dagi":{"enabled":false,"Enabled":true}}`, false},
 		{`{"Dagi":{"enabled":false}}`, true},   // not the canonical key: ignored
 		{`{"dagi":{"Enabled":false}}`, true},   // not the canonical key: ignored
 		{`{"dagi":{"enabled":"false"}}`, true}, // not a boolean

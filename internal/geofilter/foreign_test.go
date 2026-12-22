@@ -2,6 +2,7 @@ package geofilter
 
 import (
 	"math"
+	"strconv"
 	"testing"
 )
 
@@ -49,5 +50,23 @@ func TestForeignCache1342(t *testing.T) {
 	}
 	if c.Lookup("b", 55, 10, false).Foreign || lookups != 3 {
 		t.Fatal("missed distinct identity")
+	}
+}
+
+func TestForeignCacheCapacity1342(t *testing.T) {
+	lookups := 0
+	c := NewForeignCache(ForeignRule{DAGI: func(lat, lon float64) (bool, bool) {
+		lookups++
+		return lon > 12, true
+	}})
+	for i := 0; i < 500000; i++ {
+		c.Lookup(strconv.Itoa(i), 55, 10, false)
+	}
+	if !c.Lookup("0", 55, 13, false).Foreign || c.Lookup("1", 55, 10, false).Foreign || lookups != 500001 {
+		t.Errorf("a move at capacity invalidated unrelated entries: %d lookups", lookups)
+	}
+	c.Lookup("new", 55, 13, false)
+	if len(c.nodes) != 500000 || !c.nodes["new"].result.Foreign {
+		t.Fatal("inserting one new identity should replace exactly one entry at capacity")
 	}
 }

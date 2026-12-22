@@ -514,7 +514,7 @@ The node list, search and detail endpoints return three related fields (#1342).
   (NULL, zero coordinate or out of range), `flag` copies `foreign`.
 
 The geographic classification does not change packet admission, node-list
-filters or historical database flags.
+filters, historical database flags, the map timeline or Growth totals in M1.
 
 ### Query Parameters
 
@@ -735,8 +735,10 @@ Foreign `x` is by position:
   node on a pier, a small islet or just off the simplified coast Danish. It
   also means a German node less than 0.5 km south of the land border counts
   as Danish. The nearest Swedish shore is about 4 km away.
-- With DAGI off or unavailable, the rule tries `homeArea`, then `geo_filter`,
-  then the ingest flag `foreign_advert` as on the node list.
+- With DAGI off (`dagi.enabled: false`, or the asset does not load) the ingest
+  flag `foreign_advert` is used instead. It is set only when an advert fell
+  outside the geofilter at ingest, so it misses older and in-filter foreign
+  nodes.
 
 Left out: nodes without a position or without any date. A row has no
 position when its lat or lon is NULL or 0 (as the map treats it), or out of
@@ -3162,10 +3164,10 @@ SQLite:
   Swedish shore is about 4 km out). A node in both node tables takes its
   `nodes` row's position, else its `inactive_nodes` row's (a position is
   non-NULL with neither coordinate 0, the map's rule, and in range:
-  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. With DAGI off
-  or unavailable, the rule tries `homeArea`, then `geo_filter`. Without a
-  usable boundary or position, it falls back to the historical ingest
-  flag `foreign_advert`. Previously recorded daily totals remain unchanged.
+  |lat| <= 90, |lon| <= 180), as the map time machine does. An observer takes its node's position. Only an identity
+  without a usable position, or a server/ingestor with DAGI off, falls back
+  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
+  outside the geofilter and misses older and in-filter foreign nodes.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and

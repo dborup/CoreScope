@@ -90,7 +90,6 @@ type Server struct {
 	// Guards s.cfg.GeoFilter — read by ingest/handler goroutines, written by PUT handler
 	cfgMu        sync.RWMutex
 	foreignNodes *geofilter.ForeignCache // guarded by cfgMu
-	foreignEpoch atomic.Uint64
 
 	// Serializes concurrent PUT /api/config/geo-filter disk writes so requests
 	// can't race on the .tmp file or interleave disk/memory updates.
@@ -390,7 +389,6 @@ func (s *Server) setGeoFilter(gf *GeoFilterConfig) {
 	defer s.cfgMu.Unlock()
 	s.cfg.GeoFilter = gf
 	s.foreignNodes = nil
-	s.foreignEpoch.Add(1)
 }
 
 // RegisterRoutes sets up all HTTP routes on the given router.
