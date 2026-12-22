@@ -668,6 +668,59 @@ test('M2: Reset All also cancels a pending local edit', () => {
   assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 160);
 });
 
+// #1459 point 1: a pasted 1,000 or 1.000 was saved as 1 without a message.
+test('#1459: refuse a dot or comma before exactly three digits, keep 10,5 and the other decimals', () => {
+  const rate = H.CHECKS.find(c => c.cfg === 'minSessionReqPerDay');
+  const logins = H.CHECKS.find(c => c.cfg === 'minLoginsHeardByOthers');
+  const hours = H.CHECKS.find(c => c.cfg === 'minActiveHours');
+  assert.ok(logins.whole && !rate.whole, 'one whole and one decimal field');
+  for (const check of [rate, logins, hours]) {
+    for (const n of ['1,000', '1.000', ' 1,000 ', '10,000', '0,125', '2.500']) {
+      assert.equal(H.threshold(n, check), undefined, check.cfg + ' ' + n);
+    }
+  }
+  for (const [n, v] of [['10,5', 10.5], ['1,50', 1.5], ['1.0000', 1], ['150,5', 150.5], ['.5', 0.5], ['1000', 1000]]) {
+    assert.equal(H.threshold(n, rate), v, n);
+  }
+  assert.equal(H.threshold('1000', logins), 1000);
+  assert.equal(H.threshold(1.5, rate), 1.5, 'a stored number is not text');
+  assert.equal(Object.keys(H.cleanOverrides({ minSessionReqPerDay: '1,000' })).length, 0, 'an imported string obeys the same rule');
+});
+
+test('#1459: the messages name the separator and drop the 2147483647 bound', () => {
+  const rate = H.CHECKS.find(c => c.cfg === 'minSessionReqPerDay');
+  const logins = H.CHECKS.find(c => c.cfg === 'minLoginsHeardByOthers');
+  const hours = H.CHECKS.find(c => c.cfg === 'minActiveHours');
+  assert.equal(H.thresholdError('1,000', logins), 'Type the number without a thousands separator, for example 1000.');
+  assert.equal(H.thresholdError('1.000', rate),
+    'Type the number without a thousands separator, for example 1000. For a decimal, use one or two digits after the comma or dot.');
+  assert.equal(H.thresholdError('2.5', logins), 'Enter a whole number, 0 or more.');
+  assert.equal(H.thresholdError('-1', rate), 'Enter a number, 0 or more.');
+  assert.equal(H.thresholdError('2147483648', logins), 'Enter a whole number, 0 or more.');
+  assert.equal(H.thresholdError('25', hours), 'Enter a whole number from 0 to 24.');
+  assert.equal(H.thresholdError('1,000', hours), 'Type the number without a thousands separator, for example 1000.');
+  for (const [n, check] of [['10,5', rate], ['0', logins], ['24', hours]]) assert.equal(H.thresholdError(n, check), '', n);
+  const src = fs.readFileSync(__dirname + '/public/customize-v2.js', 'utf8');
+  assert.ok(!src.includes('2147483647.'), 'no bound in the customizer message');
+  assert.match(src, /error\.textContent = H\.thresholdError\(input\.value, check\);/);
+});
+
+// #1459 point 2: the phone row panel covers the list header and its note.
+test('#1459: the slide-over hint row says when limits set in this browser are in use', () => {
+  const obs = { role_hint: null, role_hint_basis: { ...FLAGGED, sessionReqPerDay: 150, flagged: false } };
+  const flagged = { role_hint: 'exitnode', role_hint_basis: FLAGGED };
+  const note = d => all(d, e => e.getAttribute('data-testid') === 'obs-local-limits');
+  let h = customize(SERVER, { exitNodeHint: { minSessionReqPerDay: 140 } }).w.ExitNodeHint;
+  let d = h.slideOverDetail(obs, doc);
+  assert.ok(d, 'flagged by the local 140/day');
+  assert.equal(note(d).length, 1);
+  assert.equal(note(d)[0].textContent, 'Exit-node limits set in this browser');
+  h = customize(SERVER).w.ExitNodeHint;
+  assert.equal(note(h.slideOverDetail(flagged, doc)).length, 0, 'no note without a saved choice');
+  h = customize(null, { exitNodeHint: { minSessionReqPerDay: 140 } }).w.ExitNodeHint;
+  assert.equal(note(h.slideOverDetail(flagged, doc)).length, 0, 'no note while the server verdict is used');
+});
+
 Promise.all(pending).then(() => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exit(1);

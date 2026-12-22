@@ -65,6 +65,10 @@
 
   function has(o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k); }
 
+  // A dot or comma before exactly three digits may be a pasted thousands
+  // separator: 1,000 or 1.000. Refuse it rather than save 1 (#1459).
+  var GROUPED = /^\d+[.,]\d{3}$/;
+
   // A threshold: null (off) or a finite number >= 0 (a whole number for
   // counts, at most 24 for hours). undefined for anything else.
   function threshold(v, check) {
@@ -72,13 +76,24 @@
     if (typeof v === 'string') {
       // Read the text ourselves. A number input may drop the comma in 10,5.
       var text = v.trim();
-      if (!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text)) return undefined;
+      if (!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text) || GROUPED.test(text)) return undefined;
       v = Number(text.replace(',', '.'));
     }
     if (typeof v !== 'number' || !isFinite(v) || v < 0) return undefined;
     if (check.whole && v !== Math.floor(v)) return undefined;
     if (v > (check.max == null ? 2147483647 : check.max)) return undefined;
     return v;
+  }
+
+  // The message for a typed value threshold() refuses, '' when it accepts it.
+  function thresholdError(v, check) {
+    if (threshold(v, check) !== undefined) return '';
+    if (typeof v === 'string' && GROUPED.test(v.trim())) {
+      return 'Type the number without a thousands separator, for example 1000.' +
+        (check.whole ? '' : ' For a decimal, use one or two digits after the comma or dot.');
+    }
+    if (check.max === 24) return 'Enter a whole number from 0 to 24.';
+    return 'Enter a ' + (check.whole ? 'whole ' : '') + 'number, 0 or more.';
   }
 
   function resolveConfig(serverBlock, override) {
@@ -223,6 +238,12 @@
     box.appendChild(el(doc, 'span', 'badge-exitnode-hint', LABEL));
     box.appendChild(el(doc, 'div', 'text-muted obs-hint-detail-counts',
       countsText(obs.role_hint_basis) + '. A hint from its traffic, not its role.'));
+    // On a phone this panel covers the list header and its note (#1459).
+    if (localLimitsActive()) {
+      var note = el(doc, 'div', 'text-muted obs-hint-detail-counts', 'Exit-node limits set in this browser');
+      note.setAttribute('data-testid', 'obs-local-limits');
+      box.appendChild(note);
+    }
     return box;
   }
 
@@ -369,7 +390,7 @@
   }
 
   window.ExitNodeHint = {
-    CHECKS: CHECKS, threshold: threshold, cleanOverrides: cleanOverrides,
+    CHECKS: CHECKS, threshold: threshold, thresholdError: thresholdError, cleanOverrides: cleanOverrides,
     DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL, LIST_LABEL: LIST_LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
     localLimitsActive: localLimitsActive,

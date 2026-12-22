@@ -3964,12 +3964,11 @@
         if (off.checked || (accepted !== null && input.value === String(accepted))) return;
         var value = H.threshold(input.value, check);
         if (value === undefined) {
+          error.textContent = H.thresholdError(input.value, check);
           input.value = accepted === null ? '' : String(accepted);
           // Blur precedes the checkbox click. Changing checked here would
           // reverse a tap on Off while the field is still empty.
           input.setAttribute('aria-invalid', 'true');
-          error.textContent = check.max === 24 ? 'Enter a whole number from 0 to 24.'
-            : 'Enter a ' + (check.whole ? 'whole ' : '') + 'number from 0 to 2147483647.';
           if (accepted === null) error.textContent += ' Still off.';
           error.scrollIntoView({ block: 'nearest' });
           return;
