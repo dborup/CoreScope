@@ -167,6 +167,17 @@ test('every filter in the section, the filter bar and the FAQ compiles with pack
 });
 
 test('the explained filters match what the guide says', () => {
+  // The filters below are the ones the guide shows, with the words around
+  // them, so neither can change alone.
+  const packets = read(PACKETS);
+  assert.ok(packets.includes('```\ntype == ADVERT && snr > 5 && hops < 3\npayload.name contains "MyNode" && iata == "SJC"\nmargin < 3\n```'), 'the filter bar block changed');
+  ['an SNR (signal-to-noise ratio) over 5 dB after fewer than 3 hops', 'name contains "MyNode", heard by an observer in the SJC region', 'a link margin under 3 dB: see']
+    .forEach((k) => assert.ok(packets.includes(k), 'missing ' + JSON.stringify(k)));
+  ['`margin < 3` shows the packets heard with less than 3 dB to spare', '`margin < 3 && observer == "MyObserver"`', '`margin >= 10` shows the comfortable ones', '`observer == "MyObserver" && type == ADVERT`']
+    .forEach((k) => assert.ok(SECTION.includes(k), 'missing ' + JSON.stringify(k)));
+  const link = /`#\/packets\?filter=([^`]+)`/.exec(packets);
+  assert.ok(link, 'no filter link for phones');
+  assert.strictEqual(decodeURIComponent(link[1]), 'margin < 3');
   const advert = (o) => Object.assign({ payload_type: 4, route_type: 1, path_json: '["a1"]' }, o);
   const t = (e, pkt) => PF.compile(e).filter(pkt);
   // Filter bar.
@@ -184,6 +195,18 @@ test('the explained filters match what the guide says', () => {
   assert.ok(t('observer == "MyObserver" && type == ADVERT', advert({ observer_name: 'MyObserver' })));
   // A row without a score matches no score filter: the list goes empty.
   assert.ok(!t('score > 500', { snr: 5 }));
+});
+
+test('grouped view: the guide says which filters test one observation only', () => {
+  const packets = read(PACKETS);
+  assert.ok(packets.includes('**Turn off Group by Hash when you filter on `observer`, `iata`, `snr` or `margin`.**'), 'no warning at the filter bar');
+  assert.ok(SECTION.includes('Turn off **Group by Hash** first'), 'no warning before the advice');
+  assert.ok(!/\*\*Ungroup\*\*/.test(packets), 'there is no Ungroup button');
+  const js = read('public/packets.js');
+  assert.ok(/id="fGroup"[^>]*>Group by Hash<\/button>/.test(js), 'the Group by Hash button was renamed');
+  assert.ok(js.includes('placeholder="Node name…"') && read(FAQ).includes('**Node name…**'), 'FAQ 6: the Node name box');
+  assert.ok(/get\('filter'\)/.test(js), 'the packets page no longer reads ?filter=');
+  assert.ok(/#pktLeft \.pkt-filter-expr\s*\{\s*display:\s*none !important/.test(read('public/style.css')), 'the filter bar is no longer hidden on a phone: update the guide');
 });
 
 test('the code backs the "where from" and "look out for" claims', () => {
@@ -211,7 +234,9 @@ test('the UI labels the guide quotes exist in public/packets.js', () => {
 
 test('faq.md and owner-guide.md link to the section; every link resolves', () => {
   const link = '(packets.md#score-and-link-margin)';
-  assert.ok(section(FAQ, '11. What do score and margin mean?').includes(link), 'faq.md question 11 has no link');
+  const faq11 = section(FAQ, '11. What do score and margin mean?');
+  assert.ok(faq11.includes(link), 'faq.md question 11 has no link');
+  assert.ok(faq11.includes('(' + thrOf(8) + ' dB at SF8)'), 'faq.md question 11 quotes another SF8 threshold');
   const owner = section(OWNER, 'Observer score');
   const line = owner.split('\n').find((l) => l.includes(link));
   assert.ok(line, 'owner-guide.md Observer score has no link');

@@ -31,7 +31,7 @@ You need the channel encryption key in your `config.json`. See [Channels](channe
 
 ## 6. How do I filter packets by a specific node?
 
-On the [Packets](packets.md) page, use the filter bar and type `payload.name == "NodeName"` (this finds the node's adverts) or click a node's name anywhere in the UI to jump to its packets.
+On the [Packets](packets.md) page, type the name in the **Node name…** box: it finds the packets the node sent or passed on. To see only the node's adverts, type `payload.name == "NodeName"` in the filter bar. You can also click a node's name anywhere in the UI to open the node.
 
 ## 7. Why do some nodes appear faded on the map?
 
