@@ -311,6 +311,9 @@ type Config struct {
 	// no upstream call. Server-only, like map.dhm.
 	Share ShareConfig `json:"share"`
 
+	// Growth is decoded entry by entry so an invalid event cannot discard the site config.
+	Growth GrowthConfig `json:"-"`
+
 	// DHM is map.dhm, lifted out of Map by extractDHMConfig so the token
 	// never rides along when Map is shipped to the browser (#680).
 	DHM DHMConfig `json:"-"`
@@ -1294,6 +1297,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.logSecrets = peekServerSecrets(c.Map)
 	c.applyMaxHopDist(keys, c.logf)
 	c.applyOneByteHopsDefault(keys, c.logf)
+	c.Growth = readGrowthConfig(keys.Get("growth", "events"), c.logf)
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")

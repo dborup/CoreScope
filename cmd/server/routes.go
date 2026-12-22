@@ -868,6 +868,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Skraafoto:           s.skraafotoClientConfig(),
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
+		Growth:              s.cfg.growthClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 		ObserverScore:       s.cfg.observerScoreClientConfig(),

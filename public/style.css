@@ -9324,6 +9324,29 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-readout { margin: 4px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; min-height: 1.4em; }
 .growth-an-note[hidden] { display: none; }
 .growth-an-notes { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--border); }
+.growth-an-chart { position: relative; }
+.growth-an-event-line { stroke: var(--text-muted); stroke-dasharray: 4 3; pointer-events: stroke; }
+.growth-an-event-button { position: absolute; top: 0; transform: translateX(-50%); pointer-events: auto;
+  width: 44px; height: 44px; display: grid; align-content: start; padding: 2px 0; border: 0;
+  background: transparent; color: var(--text); cursor: pointer; }
+.growth-an-event-button::before { content: ''; width: 7px; height: 7px; margin: 4px auto;
+  background: currentColor; transform: rotate(45deg); }
+.growth-an-event-button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.growth-an-events { margin: 0; padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
+/* Unselected links stay in native tab order (including reverse entry).
+   On focus, the row expands before the browser draws the focus outline. */
+@media (min-width: 641px) {
+  .growth-an-events li:not(.growth-an-event-selected):not(:focus-within) {
+    height: 0; width: 0; overflow: hidden;
+  }
+  .growth-an-events li:not(.growth-an-event-selected):not(:focus-within) a { display: block; }
+}
+.growth-an-events a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+@media (max-width: 640px) {
+  .growth-an-events li { display: block; }
+  .growth-an-events a { display: inline-flex; align-items: center; min-height: 44px; }
+  .growth-an-events .growth-an-event-selected { font-weight: 600; }
+}
 /* /#1038 M2 growth */
 /* #1038 M3 growth areas */
 /* The per-area table: it scrolls sideways in its own box (a year of months
