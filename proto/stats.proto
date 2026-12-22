@@ -111,8 +111,9 @@ message HealthPacketStoreStats {
 message HealthPerfStats {
   int32 total_requests = 1 [json_name = "totalRequests"];
   double avg_ms = 2 [json_name = "avgMs"];
+  // All instrumented API requests exceeding 100ms since perf reset, not the retained sample count.
   int32 slow_queries = 3 [json_name = "slowQueries"];
-  // Last 5 slow queries.
+  // Last 5 such requests.
   repeated SlowQuery recent_slow = 4 [json_name = "recentSlow"];
 }
 
@@ -182,7 +183,7 @@ message PerfPacketStoreStats {
   int32 total_observations = 2 [json_name = "totalObservations"];
   // Evicted packet count.
   int32 evicted = 3;
-  // Insert operation count.
+  // New transmissions admitted by live ingestion since store startup; excludes startup loads, duplicates and observation-only updates.
   int32 inserts = 4;
   // Query operation count.
   int32 queries = 5;
@@ -208,7 +209,7 @@ message PacketStoreIndexes {
   int32 advert_by_observer = 4 [json_name = "advertByObserver"];
 }
 
-// WAL page counts.
+// Legacy WAL checkpoint counters (not collected on the read-only Go server).
 message WalPages {
   int32 total = 1;
   int32 checkpointed = 2;
@@ -223,7 +224,7 @@ message SqliteStats {
   double wal_size_mb = 2 [json_name = "walSizeMB"];
   // Freelist size (MB).
   double freelist_mb = 3 [json_name = "freelistMB"];
-  // WAL page counts (null if unavailable).
+  // Always null on the read-only Go server: diagnostic reads do not checkpoint the WAL.
   optional WalPages wal_pages = 4 [json_name = "walPages"];
   // Row counts per table.
   SqliteRowCounts rows = 5;
@@ -241,13 +242,13 @@ message SqliteRowCounts {
 message PerfResponse {
   // Seconds since perf stats were last reset.
   double uptime = 1;
-  // Total requests since reset.
+  // Total instrumented API requests since reset.
   int32 total_requests = 2 [json_name = "totalRequests"];
   // Average response time (ms).
   double avg_ms = 3 [json_name = "avgMs"];
   // Per-endpoint stats, keyed by route path (e.g. "/api/packets").
   map<string, EndpointStats> endpoints = 4;
-  // Last 20 queries exceeding 100ms.
+  // Last 20 instrumented API requests exceeding 100ms, with actual final HTTP status.
   repeated SlowQuery slow_queries = 5 [json_name = "slowQueries"];
   // Cache performance.
   PerfCacheStats cache = 6;
@@ -255,4 +256,6 @@ message PerfResponse {
   PerfPacketStoreStats packet_store = 7 [json_name = "packetStore"];
   // SQLite database stats.
   SqliteStats sqlite = 8;
+  // All instrumented API requests exceeding 100ms since perf reset. Older responses omit this field.
+  optional int32 slow_query_count = 9 [json_name = "slowQueryCount"];
 }

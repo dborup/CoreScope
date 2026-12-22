@@ -336,7 +336,7 @@ Server health and telemetry. Used by monitoring.
   "perf": {
     "totalRequests": number,
     "avgMs":         number,
-    "slowQueries":   number,
+    "slowQueries":   number,    // all instrumented API requests >100ms since perf reset, not the retained sample
     "recentSlow": [            // last 5
       {
         // Same SlowQuery shape as GET /api/perf → slowQueries[]: normalized
@@ -391,7 +391,8 @@ Requests without `mem=1` are never limited.
     }
     // ... more endpoints
   },
-  "slowQueries": [                  // last 20 queries > 100ms
+  "slowQueryCount": number,          // all instrumented API requests >100ms since perf reset
+  "slowQueries": [                  // last 20 such requests, actual final HTTP status
     {
       // Normalized route key + a sanitised copy of the raw request path,
       // joined by a single space, e.g. "/api/nodes/:id /api/nodes/abcd1234".
@@ -419,7 +420,7 @@ Requests without `mem=1` are never limited.
     "totalLoaded":       number,
     "totalObservations": number,
     "evicted":           number,
-    "inserts":           number,
+    "inserts":           number,     // transmissions newly admitted by live ingestion since store startup; no startup loads, duplicates or observation-only updates
     "queries":           number,
     "inMemory":          number,
     "sqliteOnly":        boolean,
@@ -437,7 +438,7 @@ Requests without `mem=1` are never limited.
     "dbSizeMB":    number,
     "walSizeMB":   number,
     "freelistMB":  number,
-    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null,
+    "walPages":    { "total": number, "checkpointed": number, "busy": number } | null, // always null on the read-only Go server; diagnostic reads never checkpoint the WAL
     "rows": {
       "transmissions": number,
       "observations":  number,
@@ -481,7 +482,7 @@ Requests without `mem=1` are never limited.
 
 ## POST /api/perf/reset
 
-Resets performance counters. Requires API key.
+Resets instrumented API request performance counters (including the full slow-request count and retained sample). Packet-store live inserts are lifetime-of-store counters and are not reset here. Requires API key.
 
 ### Headers
 
