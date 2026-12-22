@@ -803,17 +803,58 @@ function favDropdownPosition(toggleRect, navRect, viewportWidth) {
   }
   return { top: (navRect ? navRect.bottom : 0) + GAP, right: EDGE };
 }
+// #1480: meshcore-favorites holds only this browser's own stars. While
+// signed in, the account's My Mesh nodes count as favorites when favorites
+// are read (MyNodes.accountKeys), and are never written there, so signing
+// out on a shared computer leaves none of them behind. Stored stars are
+// never deleted for the user: older versions copied account nodes in, and
+// those cannot be told from stars set by hand.
 const FAV_KEY = 'meshcore-favorites';
-function getFavorites() {
-  try { return JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); } catch { return []; }
+// Account nodes whose star was clicked off on this page load. Kept in memory
+// only (storing them would leave the account's keys behind again).
+const favHiddenAccountKeys = new Set();
+let favHiddenRev = 0;
+let favCache = { raw: undefined, acct: null, rev: -1, list: [], set: new Set() };
+function parseFavorites(raw) {
+  try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
-function isFavorite(pubkey) { return getFavorites().includes(pubkey); }
+function getStoredFavorites() {
+  let raw = null;
+  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
+  return parseFavorites(raw);
+}
+const NO_ACCOUNT_KEYS = Object.freeze([]);
+function accountFavoriteKeys() {
+  return (typeof MyNodes !== 'undefined' && MyNodes.accountKeys) ? MyNodes.accountKeys() : NO_ACCOUNT_KEYS;
+}
+// favState is cached on the stored string and the account's key array, so
+// the nodes table (one isFavorite per row) parses nothing per row, while a
+// write by another tab is still seen at once.
+function favState() {
+  let raw = null;
+  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
+  const acct = accountFavoriteKeys();
+  if (favCache.raw === raw && favCache.acct === acct && favCache.rev === favHiddenRev) return favCache;
+  const set = new Set(parseFavorites(raw));
+  acct.forEach(k => { if (!favHiddenAccountKeys.has(k)) set.add(k); });
+  favCache = { raw, acct, rev: favHiddenRev, list: [...set], set };
+  return favCache;
+}
+function getFavorites() { return favState().list.slice(); }
+function isFavorite(pubkey) { return favState().set.has(pubkey); }
 function toggleFavorite(pubkey) {
-  const favs = getFavorites();
+  const wasOn = isFavorite(pubkey);
+  const isAccountNode = accountFavoriteKeys().includes(pubkey);
+  const favs = getStoredFavorites();
   const idx = favs.indexOf(pubkey);
-  if (idx >= 0) favs.splice(idx, 1); else favs.push(pubkey);
-  localStorage.setItem(FAV_KEY, JSON.stringify(favs));
-  return idx < 0; // true if now favorited
+  if (wasOn) {
+    if (idx >= 0) { favs.splice(idx, 1); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+    if (isAccountNode) { favHiddenAccountKeys.add(pubkey); favHiddenRev++; }
+    return false;
+  }
+  if (isAccountNode) { favHiddenAccountKeys.delete(pubkey); favHiddenRev++; }
+  else if (idx < 0) { favs.push(pubkey); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+  return true; // now favorited
 }
 function favStarIconHtml(on) {
   var id = on ? 'ph-star-fill' : 'ph-star';

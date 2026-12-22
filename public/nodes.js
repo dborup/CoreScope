@@ -4,9 +4,12 @@
 (function () {
   let nodes = [];
 
+  // #1480: only the browser's own My Mesh list is copied. The account's
+  // nodes count as favorites when read (app.js) and are never stored, so
+  // none stay behind after signing out.
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.list();
-    const favs = getFavorites();
+    const myNodes = MyNodes.localList();
+    const favs = getStoredFavorites();
     let changed = false;
     myNodes.forEach(mn => {
       if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
