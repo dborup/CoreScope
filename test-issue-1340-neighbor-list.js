@@ -97,12 +97,23 @@ test('an ambiguous hop whose candidates were all hidden by the server is "unknow
   }
 });
 
+test('one visible candidate left: "ambiguous" with no count, the candidate still listed', () => {
+  // The server only sends one candidate when it removed the others (hidden
+  // or blacklisted); the page must not tell how many were removed.
+  const nb = ambiguous({ candidates: [{ pubkey: PK_B, name: 'Bravo', role: 'repeater' }] });
+  assert.strictEqual(NL.classifyNeighbor(nb).kind, 'ambiguous');
+  assert.strictEqual(NL.neighborLabel(nb), 'ambiguous');
+  const html = NL.nameCellHtml(nb, escapeHtml);
+  assert(!/possible|\b1\b/.test(html.replace(/href="[^"]*"/g, '')), html);
+  assert(html.includes('href="#/nodes/' + PK_B + '"') && html.includes('Bravo'), html);
+});
+
 test('a candidate without a key is never listed or counted', () => {
   const nb = ambiguous({ candidates: [{ pubkey: '', name: 'Ghost' }, null, { pubkey: PK_B, name: 'Bravo' }] });
   const c = NL.classifyNeighbor(nb);
   assert.strictEqual(c.kind, 'ambiguous');
   assert.deepStrictEqual(Array.from(c.candidates, x => x.pubkey), [PK_B]);
-  assert.strictEqual(NL.neighborLabel(nb), 'ambiguous: 1 possible');
+  assert.strictEqual(NL.neighborLabel(nb), 'ambiguous');
   assert(!NL.nameCellHtml(nb, escapeHtml).includes('Ghost'));
 });
 
@@ -123,6 +134,14 @@ test('missing or non-numeric data is never weak (nothing hidden on bad data)', (
   assert.strictEqual(NL.isWeakNeighbor({ score: null, count: 1 }), false);
   assert.strictEqual(NL.isWeakNeighbor(null), false);
   assert.strictEqual(NL.isWeakNeighbor({ score: '0.01', count: '2' }), true, 'strings from JSON are cast');
+});
+
+test('a missing or non-numeric count is never weak (review F5, mutant M9)', () => {
+  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01 }), false);
+  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: null }), false);
+  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: '' }), false);
+  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 'x' }), false);
+  assert.strictEqual(NL.isWeakNeighbor({ score: 0.01, count: 0 }), true, '0 observations is a number');
 });
 
 test('partition hides weak rows of every kind and counts them per kind', () => {
@@ -181,16 +200,23 @@ test('all rows weak: the note explains the empty list', () => {
   assert.strictEqual(NL.headingText(p), 'Neighbors (0 of 2)');
 });
 
+test('one neighbor, weak: correct grammar (review F7)', () => {
+  const note = NL.hiddenNoteText(NL.partitionNeighbors([ambiguous({ score: 0.01, count: 1 })], false));
+  assert(/^The only neighbor is weak, so it is hidden: 1 ambiguous \(/.test(note), note);
+  assert(!/All 1|are weak/.test(note), note);
+  assert(/^1 weak neighbor hidden:/.test(NL.hiddenNoteText(NL.partitionNeighbors([resolved(), unknown({ score: 0.01, count: 1 })], false))));
+});
+
 test('no weak rows: no note and no toggle', () => {
   const p = NL.partitionNeighbors([resolved()], false);
   assert.strictEqual(NL.hiddenNoteText(p), '');
   assert.strictEqual(NL.toggleLabel(p), '');
 });
 
-test('toggle: "Show all (T)" when hidden, "Hide weak (N)" when shown', () => {
-  const list = [resolved(), resolved({ score: 0.01, count: 1 })];
-  assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, false)), 'Show all (2)');
-  assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, true)), 'Hide weak (1)');
+test('toggle: "Include N weak" when hidden, "Hide N weak" when shown (review F2)', () => {
+  const list = [resolved(), resolved({ score: 0.01, count: 1 }), unknown({ score: 0.01, count: 2 })];
+  assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, false)), 'Include 2 weak');
+  assert.strictEqual(NL.toggleLabel(NL.partitionNeighbors(list, true)), 'Hide 2 weak');
 });
 
 console.log('\n=== #1340 M2: deep link ===');
@@ -243,6 +269,15 @@ test('unknown: "unknown node" with its prefix, no link', () => {
   assert(html.includes('unknown node'), html);
   assert(html.includes('>be12<'), html);
   assert(!html.includes('<a '), html);
+});
+
+test('every node name is isolated with <bdi> (review F9: an RTL override cannot flip the role)', () => {
+  const rlo = '\u202Eevil';
+  const res = NL.nameCellHtml(resolved({ name: rlo }), escapeHtml);
+  assert(res.includes('<bdi>' + rlo + '</bdi>'), res);
+  const amb = NL.nameCellHtml(ambiguous({ candidates: [{ pubkey: PK_B, name: rlo, role: 'repeater' }, { pubkey: PK_C, name: 'C', role: 'room' }] }), escapeHtml);
+  assert(/<bdi>\u202Eevil<\/bdi><\/a> <span class="text-muted">repeater<\/span>/.test(amb), amb);
+  assert(amb.includes('<bdi>C</bdi>'), amb);
 });
 
 test('an escaped prefix (defence in depth: the server sends hex)', () => {
@@ -302,7 +337,8 @@ function loadNodes(hash) {
   vm.runInContext(fs.readFileSync('public/neighbor-list.js', 'utf8'), ctx, { filename: 'public/neighbor-list.js' });
   ctx.NeighborList = ctx.window.NeighborList;
   vm.runInContext(fs.readFileSync('public/nodes.js', 'utf8'), ctx, { filename: 'public/nodes.js' });
-  return { ctx, w: ctx.window, els };
+  loadNodes.last = { ctx, w: ctx.window, els };
+  return loadNodes.last;
 }
 
 const SAMPLE = { node: PK_A, total_observations: 30, neighbors: [
@@ -335,7 +371,7 @@ test('render: weak rows hidden, heading "V of T", note and toggle; no request', 
   const html = els.c.innerHTML;
   assert(!html.includes('WeakRes') && !html.includes('cafe01'), 'weak rows hidden');
   assert(html.includes('2 weak neighbors hidden') && html.includes('1 resolved, 1 unknown'), html);
-  assert(/class="[^"]*neighbor-weak-toggle[^"]*"[^>]*>Show all \(5\)</.test(html), html);
+  assert(/class="[^"]*neighbor-weak-toggle[^"]*"[^>]*>Include 2 weak</.test(html), html);
   assert.strictEqual(ctx.apiCalls, 0);
 });
 
@@ -345,7 +381,7 @@ test('render: ?neighbors=all shows every row and offers to hide the weak ones', 
   w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h');
   assert.strictEqual(els['#h'].textContent, 'Neighbors (5)');
   assert(els.c.innerHTML.includes('WeakRes') && els.c.innerHTML.includes('cafe01'));
-  assert(/Hide weak \(2\)</.test(els.c.innerHTML), els.c.innerHTML);
+  assert(/Hide 2 weak</.test(els.c.innerHTML), els.c.innerHTML);
 });
 
 test('render: all rows weak is explained, not an empty table', () => {
@@ -355,7 +391,7 @@ test('render: all rows weak is explained, not an empty table', () => {
   assert.strictEqual(els['#h'].textContent, 'Neighbors (0 of 2)');
   assert(els.c.innerHTML.includes('All 2 neighbors are weak'), els.c.innerHTML);
   assert(!els.c.innerHTML.includes('<table'), 'no empty table');
-  assert(/Show all \(2\)</.test(els.c.innerHTML));
+  assert(/Include 2 weak</.test(els.c.innerHTML));
 });
 
 test('render: the side pane limit counts visible rows only', () => {
@@ -367,7 +403,38 @@ test('render: the side pane limit counts visible rows only', () => {
   w._nodesRenderNeighborData({ neighbors: many }, 'c', 5, '#h');
   assert.strictEqual(els['#h'].textContent, 'Neighbors (8 of 12)');
   assert.strictEqual((els.c.innerHTML.match(/<tr /g) || []).length, 5);
-  assert(els.c.innerHTML.includes('Show all 8 neighbors'), 'the #855 expander counts visible rows');
+  assert(els.c.innerHTML.includes('Show 3 more'), 'the #855 expander adds the visible rows past the limit');
+  assert(!/Show all \d+ neighbors/.test(els.c.innerHTML), 'no second "Show all"');
+});
+
+test('render: no #855 expander when the visible rows fit the pane limit (review F6, mutant M10)', () => {
+  // 4 visible + 3 weak = 7 rows: only the 4 visible count against limit 5.
+  const list = [];
+  for (let i = 0; i < 4; i++) list.push(resolved({ pubkey: PK_A.slice(0, 60) + String(2000 + i), name: 'V' + i }));
+  for (let i = 0; i < 3; i++) list.push(unknown({ prefix: 'ee0' + i, score: 0.01, count: 1 }));
+  const { w, els } = loadNodes('#/nodes?node=' + PK_A);
+  els.c = fakeEl(); els['#h'] = fakeEl();
+  w._nodesRenderNeighborData({ neighbors: list }, 'c', 5, '#h');
+  assert.strictEqual((els.c.innerHTML.match(/<tr /g) || []).length, 4);
+  assert(!els.c.innerHTML.includes('show-all-neighbors-btn'), els.c.innerHTML);
+});
+
+test('render: one Map click listener per container, however often it re-renders (review F6, mutant M11)', () => {
+  const { w, els } = loadNodes('#/nodes/' + PK_A);
+  els.c = fakeEl(); els['#h'] = fakeEl();
+  for (let i = 0; i < 4; i++) w._nodesRenderNeighborData(SAMPLE, 'c', 0, '#h');
+  assert.strictEqual((els.c.listeners.click || []).length, 1);
+  // One click on a Map button navigates once: count the listener's writes
+  // to the sandbox's location.hash.
+  let sets = 0;
+  const btn = { getAttribute: () => PK_B };
+  const ev = { target: { closest: (sel) => (sel === '.neighbor-show-map' ? btn : null) } };
+  const { ctx } = loadNodes.last;
+  let h = ctx.location.hash;
+  Object.defineProperty(ctx.location, 'hash', { get: () => h, set: (v) => { sets++; h = v; }, configurable: true });
+  els.c.listeners.click.forEach((fn) => fn(ev));
+  assert.strictEqual(sets, 1);
+  assert.strictEqual(h, '#/map?node=' + PK_B);
 });
 
 test('the pane URL keeps ?neighbors=all when the list rewrites it', () => {

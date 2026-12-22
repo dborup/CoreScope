@@ -10,9 +10,10 @@
  *                prefix matches no node, or only hidden ones.
  *
  * A weak row (score under WEAK_SCORE_MAX and at most WEAK_OBS_MAX
- * observations) is hidden behind "Show all (N)", which ?neighbors=all on the
- * hash deep-links. The two limits are hardcoded for now and belong in the
- * customizer later (AGENTS.md rule 8).
+ * observations) is hidden behind "Include N weak", which ?neighbors=all on
+ * the hash deep-links. The two limits are hardcoded for now and belong in
+ * the customizer later (AGENTS.md rule 8). The whole rule is
+ * isWeakNeighbor: change it there and nowhere else.
  *
  * Pure functions only: no DOM, no globals, no requests. The HTML helper takes
  * its escape function as a parameter.
@@ -46,13 +47,18 @@
     return { kind: 'unknown', candidates: [] };
   }
 
-  // A row with missing or non-numeric score is never weak: nothing is hidden
-  // on data we cannot read.
+  function readNumber(v) {
+    if (v == null || v === '') return NaN;
+    return Number(v);
+  }
+
+  // The hide rule, in this one place. A row with a missing or non-numeric
+  // score or count is never weak: nothing is hidden on data we cannot read.
   function isWeakNeighbor(nb) {
-    if (!nb || nb.score == null || nb.score === '') return false;
-    var score = Number(nb.score);
-    var count = Number(nb.count) || 0;
-    return isFinite(score) && score < WEAK_SCORE_MAX && count <= WEAK_OBS_MAX;
+    if (!nb) return false;
+    var score = readNumber(nb.score);
+    var count = readNumber(nb.count);
+    return isFinite(score) && isFinite(count) && score < WEAK_SCORE_MAX && count <= WEAK_OBS_MAX;
   }
 
   // partitionNeighbors → { rows, total, weak, hiddenCount, hiddenByKind, weakByKind, showAll }
@@ -86,7 +92,10 @@
   function neighborLabel(nb) {
     var c = classifyNeighbor(nb);
     if (c.kind === 'resolved') return (nb.name || shortKey(nb.pubkey));
-    if (c.kind === 'ambiguous') return 'ambiguous: ' + c.candidates.length + ' possible';
+    // One visible candidate left means the server removed the others
+    // (hidden or blacklisted, #1023): no count, so the page does not tell
+    // how many were removed.
+    if (c.kind === 'ambiguous') return c.candidates.length > 1 ? 'ambiguous: ' + c.candidates.length + ' possible' : 'ambiguous';
     return 'unknown node';
   }
 
@@ -112,6 +121,7 @@
     if (part.showAll) return 'Showing ' + plural(part.weak, 'weak neighbor') + ' too (' + RULE_TEXT + ').';
     var breakdown = kindBreakdown(part.hiddenByKind);
     if (!part.rows.length) {
+      if (part.total === 1) return 'The only neighbor is weak, so it is hidden: ' + breakdown + ' (' + RULE_TEXT + ').';
       return 'All ' + plural(part.total, 'neighbor') + ' are weak, so they are hidden: ' + breakdown + ' (' + RULE_TEXT + ').';
     }
     return plural(part.hiddenCount, 'weak neighbor') + ' hidden: ' + breakdown + ' (' + RULE_TEXT + ').';
@@ -119,7 +129,7 @@
 
   function toggleLabel(part) {
     if (!part.weak) return '';
-    return part.showAll ? 'Hide weak (' + part.weak + ')' : 'Show all (' + part.total + ')';
+    return (part.showAll ? 'Hide ' : 'Include ') + part.weak + ' weak';
   }
 
   function splitHash(hash) {
@@ -142,8 +152,10 @@
     return s.path + (q ? '?' + q : '');
   }
 
+  // <bdi> isolates the name: a right-to-left override in a name from the air
+  // cannot flip the text after it (the candidate's role).
   function nodeLink(pk, text, esc) {
-    return '<a href="#/nodes/' + esc(encodeURIComponent(pk)) + '">' + esc(text) + '</a>';
+    return '<a href="#/nodes/' + esc(encodeURIComponent(pk)) + '"><bdi>' + esc(text) + '</bdi></a>';
   }
 
   // nameCellHtml: the Neighbor cell. esc is the page's escape helper; every

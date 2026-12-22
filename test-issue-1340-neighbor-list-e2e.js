@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * E2E (#1340 M2): the neighbour list says honestly what a row is, and hides
- * weak rows behind a deep-linkable "Show all (N)".
+ * weak rows behind a deep-linkable "Include N weak".
  *
  * The suite starts its own server (CORESCOPE_SERVER_BIN) on a migrated copy
  * of the e2e fixture through the #1055 harness (tests/e2e-1055-live.js).
@@ -13,10 +13,12 @@
  *
  * Asserts, at 1280x800 and at 375x560 with touch:
  *   1. a cold node-page link hides the weak rows: heading "Neighbors (4 of 7)",
- *      a note that names the 2 hidden resolved neighbours, "Show all (7)";
+ *      a note that names the 2 hidden resolved neighbours, "Include 3 weak";
  *   2. an ambiguous hop reads "ambiguous: 2 possible" and expands to its
  *      candidates, linked to their node pages; a hop with no match reads
- *      "unknown node" with its prefix; the confidence column is kept;
+ *      "unknown node" with its prefix; the confidence column is kept; on
+ *      the phone no word in those cells breaks in the middle (review F1),
+ *      and the summary and the toggle are at least 44 px tall (F8);
  *   3. the toggle shows all 7 and writes ?neighbors=all; a re-render
  *      (theme-refresh) and a WebSocket advert keep it; a cold link with
  *      ?neighbors=all opens with all rows; toggling back removes the param;
@@ -25,7 +27,11 @@
  *   6. a real (unstubbed) list renders with no "(unknown)" left;
  *   7. desktop only: the side pane uses the same helper, its toggle writes
  *      ?neighbors=all next to node=, and a WebSocket advert (the list
- *      reloads) keeps it;
+ *      updates in place) keeps it; with 4 visible rows there is no #855
+ *      expander; a pane with 7 visible and 2 weak rows draws 5 with
+ *      "Show 2 more" (review F2, F6/M10), and after the re-renders its
+ *      container has one click listener and a Map click navigates once
+ *      (F6/M11);
  *   8. no page error, and no horizontal page overflow on the phone.
  *
  * Needs: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN; optional
@@ -45,6 +51,9 @@ const PK_WEAK = 'ec3433bb3adf1acaee0ce117600b0ca473705486ec666137379a1e8cbb7e75f
 const PK_REAL = 'a3aeaa1af367e412b79c7154f42af6b3ed687555eddf5eba71ecaeea8fedd119';
 const CAND_1 = '45968b2ef0766c448f9f2af59d796a0b3249dae9b3731c7bb379d2a992535373';
 const CAND_2 = '61ad1f628d408f2c763b535faf28c05981469ad3ffb1c5031d1e742adc30e3f7';
+const PK_PANE = '427394a78cb23d3935a3125895b242b2802a6cdcfa41b6fb60a32d9c68ab4d24'; // Fort Ord Repeater
+const PK_MAP = '46d62de27d4c5194d7821fc5a34a45565dcc2537b300b9ab6275255cefb65d84'; // MRR2-R
+const PK_ONE = '78af7025644e3b17abf64729ed04bfcc7c1b41c53eb3a4eba3f3a379a8bbc932'; // Quail Peak
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
 const PHONE = { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 
@@ -65,6 +74,25 @@ const LIST = { node: PK, total_observations: 0, neighbors: [
   row({ pubkey: CAND_2, prefix: '61', name: 'WeakTwo', role: 'repeater', count: 1, score: 0.01 }),
   row({ prefix: 'cafe01', ambiguous: true, unresolved: true, count: 1, score: 0.01 }),
 ] };
+// 7 visible rows (more than the pane's 5) and 2 weak ones.
+const PANE_LIST = { node: PK_PANE, total_observations: 0, neighbors: [
+  row({ pubkey: PK_MAP, prefix: '46', name: 'MRR2-R', role: 'repeater', count: 30, score: 0.8 }),
+  row({ pubkey: PK_REAL, prefix: 'a3', name: 'A3', role: 'repeater', count: 29, score: 0.7 }),
+  row({ pubkey: PK_WEAK, prefix: 'ec', name: 'N6IJ', role: 'repeater', count: 28, score: 0.6 }),
+  row({ pubkey: CAND_1, prefix: '45', name: 'Dntn', role: 'repeater', count: 27, score: 0.5 }),
+  row({ pubkey: CAND_2, prefix: '61', name: 'Tyler', role: 'repeater', count: 26, score: 0.4 }),
+  row({ prefix: 'aa01', ambiguous: true, unresolved: true, count: 25, score: 0.3 }),
+  row({ prefix: 'aa02', ambiguous: true, unresolved: true, count: 24, score: 0.2 }),
+  row({ prefix: 'aa03', ambiguous: true, unresolved: true, count: 2, score: 0.02 }),
+  row({ prefix: 'aa04', ambiguous: true, unresolved: true, count: 1, score: 0.01 }),
+] };
+// One weak ambiguous row: its name column is the narrowest case at 375 px
+// (with overflow-wrap: anywhere it shrank to 65 px and broke "ambiguo/us").
+const ONE_WEAK = { node: PK_ONE, total_observations: 1, neighbors: [
+  row({ prefix: 'b4', ambiguous: true, count: 1, score: 0.01, candidates: [
+    { pubkey: CAND_1, name: 'KO6DYK RPT 01', role: 'repeater' },
+    { pubkey: CAND_2, name: 'Crayons Hill', role: 'repeater' }] }),
+] };
 const ALL_WEAK = { node: PK_WEAK, total_observations: 3, neighbors: [
   row({ pubkey: PK, prefix: '5b', name: 'PL@G 1W RAK Repeater', role: 'repeater', count: 2, score: 0.02 }),
   row({ prefix: 'dd01', ambiguous: true, unresolved: true, count: 1, score: 0.01 }),
@@ -83,7 +111,7 @@ async function newPage(browser, ctxOpts) {
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.route(/\/api\/nodes\/[0-9a-f]+\/neighbors(\?|$)/, (route) => {
     const pk = new URL(route.request().url()).pathname.split('/')[3];
-    const body = pk === PK ? LIST : pk === PK_WEAK ? ALL_WEAK : null;
+    const body = pk === PK ? LIST : pk === PK_WEAK ? ALL_WEAK : pk === PK_PANE ? PANE_LIST : pk === PK_ONE ? ONE_WEAK : null;
     if (!body) return route.continue();
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
@@ -131,6 +159,29 @@ async function wsAdvert(page, pk, name) {
   }, [pk, name || 'PL@G 1W RAK Repeater']);
 }
 
+// Words of the Neighbor cells that wrap: each word must sit on one line
+// (review F1: overflow-wrap: anywhere broke "ambiguo/us" at 375 px).
+async function brokenWords(page, sel) {
+  return page.evaluate((sel) => {
+    const out = [];
+    document.querySelectorAll(sel).forEach((cell) => {
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const re = /\S+/g;
+        let m;
+        while ((m = re.exec(n.data))) {
+          const r = document.createRange();
+          r.setStart(n, m.index);
+          r.setEnd(n, m.index + m[0].length);
+          const tops = new Set(Array.from(r.getClientRects()).filter(x => x.width > 0).map(x => Math.round(x.top)));
+          if (tops.size > 1) out.push(m[0]);
+        }
+      }
+    });
+    return out;
+  }, sel);
+}
+
 async function noOverflow(page) {
   const o = await page.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, w: window.innerWidth }));
   assert(o.sw <= o.w + 1, 'horizontal overflow: ' + JSON.stringify(o));
@@ -149,7 +200,7 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       assert.deepEqual(s.kinds.slice().sort(), ['ambiguous', 'resolved', 'resolved', 'unknown']);
       assert(!s.names.some(n => /Weak|cafe01/.test(n)), s.names.join(' | '));
       assert(/^3 weak neighbors hidden: 2 resolved, 1 unknown/.test(s.note), s.note);
-      assert.equal(s.toggle, 'Show all (7)');
+      assert.equal(s.toggle, 'Include 3 weak');
       assert(!(await page.textContent('#fullNeighborsContent')).includes('(unknown)'));
     });
 
@@ -165,17 +216,24 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       await links.first().waitFor({ state: 'visible' });
       const hrefs = await links.evaluateAll(as => as.map(a => [a.getAttribute('href'), a.textContent]));
       assert.deepEqual(hrefs, [['#/nodes/' + CAND_1, 'DntnMarina Rptr mrymesh'], ['#/nodes/' + CAND_2, 'Tyler-R']]);
-      if (phone) await noOverflow(page);
+      if (phone) {
+        await noOverflow(page);
+        const broken = await brokenWords(page, '#fullNeighborsContent td.nb-name-wrap');
+        assert.deepEqual(broken, [], 'words broken in the middle: ' + broken.join(', '));
+        const hs = await page.evaluate(() => ['.nb-candidates > summary', '.neighbor-weak-toggle']
+          .map(q => Math.round(document.querySelector('#fullNeighborsContent ' + q).getBoundingClientRect().height)));
+        assert(hs.every(h => h >= 44), 'tap heights ' + hs.join(','));
+      }
     });
 
-    await step(label + ': "Show all" shows 7 rows and writes ?neighbors=all', async () => {
+    await step(label + ': "Include 3 weak" shows 7 rows and writes ?neighbors=all', async () => {
       const t = page.locator('#fullNeighborsContent .neighbor-weak-toggle');
       await t.scrollIntoViewIfNeeded();
       if (phone) await t.tap(); else await t.click();
       await waitRows(page, 'fullNeighborsContent', 7);
       const s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (7)');
-      assert.equal(s.toggle, 'Hide weak (3)');
+      assert.equal(s.toggle, 'Hide 3 weak');
       const p = await hashParams(page);
       assert.equal(p.neighbors, 'all');
       assert.equal(p.section, 'node-neighbors', 'other params kept');
@@ -222,8 +280,28 @@ async function fullPageChecks(browser, base, label, ctxOpts) {
       assert.equal(s.heading, 'Neighbors (0 of 2)');
       assert(!s.table, 'no table');
       assert(/^All 2 neighbors are weak, so they are hidden: 1 resolved, 1 unknown/.test(s.note), s.note);
-      assert.equal(s.toggle, 'Show all (2)');
+      assert.equal(s.toggle, 'Include 2 weak');
       if (phone) await noOverflow(page);
+    });
+
+    await step(label + ': one weak neighbor: correct grammar; its words stay whole on the phone', async () => {
+      await page.goto(base + '/#/nodes/' + PK_ONE + '?section=node-neighbors');
+      await page.waitForSelector('#fullNeighborsContent .neighbor-weak-note', { timeout: 15000 });
+      let s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
+      assert(/^The only neighbor is weak, so it is hidden: 1 ambiguous/.test(s.note), s.note);
+      const t = page.locator('#fullNeighborsContent .neighbor-weak-toggle');
+      if (phone) await t.tap(); else await t.click();
+      await waitRows(page, 'fullNeighborsContent', 1);
+      s = await readSection(page, 'fullNeighborsContent', 'fullNeighborsHeader');
+      assert.deepEqual(s.names, ['b4 ambiguous: 2 possible']);
+      const summary = page.locator('#fullNeighborsContent .nb-candidates summary');
+      if (phone) await summary.tap(); else await summary.click();
+      await page.locator('#fullNeighborsContent .nb-candidate-list a').first().waitFor({ state: 'visible' });
+      if (phone) {
+        await noOverflow(page);
+        const broken = await brokenWords(page, '#fullNeighborsContent td.nb-name-wrap');
+        assert.deepEqual(broken, [], 'words broken in the middle: ' + broken.join(', '));
+      }
     });
 
     await step(label + ': a real (unstubbed) list renders through the helper', async () => {
@@ -250,11 +328,14 @@ async function paneChecks(browser, base) {
       let s = await readSection(page, 'panelNeighborsContent', 'panelNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (4 of 7)');
       assert(s.names.includes('be12 unknown node') && s.names.includes('c0 ambiguous: 2 possible'), s.names.join(' | '));
+      // 4 visible rows fit the pane's 5: no #855 expander (M10).
+      assert.equal(await page.$$eval('#panelNeighborsContent .show-all-neighbors-btn', (b) => b.length), 0, 'no #855 expander for 4 visible rows');
       await page.click('#panelNeighborsContent .neighbor-weak-toggle');
       // 7 visible rows, the pane shows its first 5 (#855).
       await waitRows(page, 'panelNeighborsContent', 5);
       s = await readSection(page, 'panelNeighborsContent', 'panelNeighborsHeader');
       assert.equal(s.heading, 'Neighbors (7)');
+      assert.equal((await page.textContent('#panelNeighborsContent .show-all-neighbors-btn')).trim(), 'Show 2 more');
       let p = await hashParams(page);
       assert.equal(p.node, PK);
       assert.equal(p.neighbors, 'all');
@@ -267,6 +348,38 @@ async function paneChecks(browser, base) {
       p = await hashParams(page);
       assert.equal(p.neighbors, 'all');
       assert.equal(p.node, PK);
+    });
+    await step('1280x800 pane: 7 visible + 2 weak: "Show 2 more", one listener, one navigation per Map click', async () => {
+      await page.goto(base + '/#/nodes?node=' + PK_PANE);
+      await waitRows(page, 'panelNeighborsContent', 5);
+      let s = await readSection(page, 'panelNeighborsContent', 'panelNeighborsHeader');
+      assert.equal(s.heading, 'Neighbors (7 of 9)');
+      assert.equal(s.toggle, 'Include 2 weak');
+      assert.equal((await page.textContent('#panelNeighborsContent .show-all-neighbors-btn')).trim(), 'Show 2 more');
+      await page.click('#panelNeighborsContent .show-all-neighbors-btn');
+      await waitRows(page, 'panelNeighborsContent', 7);
+      await page.click('#panelNeighborsContent .neighbor-weak-toggle');
+      await waitRows(page, 'panelNeighborsContent', 9);
+      await page.click('#panelNeighborsContent .neighbor-weak-toggle');
+      await waitRows(page, 'panelNeighborsContent', 7);
+      s = await readSection(page, 'panelNeighborsContent', 'panelNeighborsHeader');
+      assert.equal(s.heading, 'Neighbors (7 of 9)');
+      // Four renders of the same container: still one click listener on it.
+      const cdp = await page.context().newCDPSession(page);
+      const { result } = await cdp.send('Runtime.evaluate', { expression: "document.getElementById('panelNeighborsContent')" });
+      const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+      assert.equal(listeners.filter(l => l.type === 'click').length, 1, JSON.stringify(listeners.map(l => l.type)));
+      await cdp.detach();
+      // One Map click: one hash write, one hashchange, on the map.
+      await page.evaluate(() => {
+        window.__hc = 0;
+        window.addEventListener('hashchange', () => { window.__hc++; });
+      });
+      await page.click('#panelNeighborsContent .neighbor-show-map[data-pubkey="' + PK_MAP + '"]');
+      await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => location.hash), '#/map?node=' + PK_MAP);
+      assert.equal(await page.evaluate(() => window.__hc), 1);
     });
     await step('1280x800 pane: no page errors', async () => { assert.deepEqual(errors, []); });
   } finally {
