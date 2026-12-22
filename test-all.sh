@@ -418,6 +418,7 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
+run test-issue-1474-bottom-nav-reserve.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js

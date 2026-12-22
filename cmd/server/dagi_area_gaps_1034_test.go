@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -582,18 +583,19 @@ func TestDagiAreaNearestKmRingSearch1034(t *testing.T) {
 // positioned node inside one small box, so nearly all 720 slots search far
 // for a candidate. The worst case for the distance step (AGENTS.md rule 0).
 //
-// raceRatio is the world's gap distance step over perfReference1034 under
-// -race on CI's runners: the median of ten runs on four runner speeds
-// (see TestDagiAreaGapDistanceSparseWithinBudget1034).
+// #1431: gap step / perfReference1034 with both -race and coverage, as in
+// go-server-3. raceRatio and lowest are the median and minimum of ten green
+// jobs on Dec 21–22, 2026. loaded is the ratio in the failed job on #1429.
+// Coverage instruments the production loop but not the reference in this file.
 var sparseWorlds1034 = []struct {
-	name                   string
-	nodes                  int
-	lat0, lat1, lon0, lon1 float64
-	raceRatio              float64
+	name                      string
+	nodes                     int
+	lat0, lat1, lon0, lon1    float64
+	raceRatio, lowest, loaded float64
 }{
-	{"Copenhagen60", 60, 55.62, 55.74, 12.45, 12.65, 8.76},
-	{"Bornholm20", 20, 55.02, 55.28, 14.72, 15.12, 4.84},
-	{"Aalborg150", 150, 56.98, 57.08, 9.82, 10.05, 11.6},
+	{"Copenhagen60", 60, 55.62, 55.74, 12.45, 12.65, 9.80, 9.12, 11.30},
+	{"Bornholm20", 20, 55.02, 55.28, 14.72, 15.12, 5.37, 4.74, 6.31},
+	{"Aalborg150", 150, 56.98, 57.08, 9.82, 10.05, 12.78, 11.87, 15.36},
 }
 
 func sparseWorld1034(tb testing.TB, i int) *PacketStore {
@@ -627,6 +629,11 @@ func benchmarkDagiAreaGapsSparse(b *testing.B, i int) {
 // the bound on any machine. Before the fix a far area walked every empty
 // ring out to the candidates (Bornholm only: ~43 rings, hundreds of cells
 // per search, against a grid of a dozen cells).
+//
+// It bounds one search, not how many run. The grids here have 6-15 cells,
+// so a search that visits each cell twice fails, but running every search
+// twice, or more work inside a cell, passes. Against that,
+// TestDagiAreaGapDistanceSparseWithinBudget1034 is the only guard.
 func TestDagiAreaNearestKmWorkBounded1034(t *testing.T) {
 	idx := dagiTestIndex(t)
 	q := idx.quantum
@@ -697,19 +704,18 @@ func perfReference1034() time.Duration {
 var perfRefSink1034 float64
 
 // perfRatioMargin1034 is the room above a world's CI raceRatio before the
-// test fails, about midway between the clean and the 2x runs on CI: no
-// clean run went above 1.11x the median (on five runner speeds), while
-// twice the lowest ratio measured is 1.57x the median or more.
+// test fails. Even the loaded run was below 1.21x the new medians, while
+// twice the lowest ratios are all above 1.76x.
 const perfRatioMargin1034 = 1.3
 
-// The sparse worlds' distance step, best of five. Under -race (CI) it is
-// timed against the reference workload, interleaved and also best of five
-// in this process, and must stay within perfRatioMargin1034 of the world's
-// CI ratio. A wall-clock budget did not hold there: the step took 102-183
+// Under -race keep each gap measurement with the reference timed just
+// before it. The two independent minima could come from different runner
+// speeds (#1431). The median of five pairs resists an isolated interruption
+// of either workload. A wall-clock budget did not hold: the step took 102-183
 // ms for Aalborg150 depending on the runner's CPU, so a 180 ms budget
 // failed on the slowest runners and would pass a 2x regression on the
 // fastest; the ratio moves by under 30% across the same runners. Without
-// -race the budget stays 15 ms, about 5x the 1.3-2.8 ms measured on arm64
+// -race keep the 15 ms best-of-five budget, about 5x the 1.3-2.8 ms on arm64
 // after the fix (9.7-20 ms before). The deterministic bound is
 // TestDagiAreaNearestKmWorkBounded1034.
 func TestDagiAreaGapDistanceSparseWithinBudget1034(t *testing.T) {
@@ -717,26 +723,32 @@ func TestDagiAreaGapDistanceSparseWithinBudget1034(t *testing.T) {
 		t.Skip("perf")
 	}
 	for i, w := range sparseWorlds1034 {
+		limit := w.raceRatio * perfRatioMargin1034
+		// Check the CI calibration even when running locally without coverage.
+		if limit < w.loaded || limit >= 2*w.lowest {
+			t.Errorf("%s: race limit %.2fx must admit the loaded run (%.2fx) and reject twice the lowest ratio (%.2fx)", w.name, limit, w.loaded, 2*w.lowest)
+		}
 		store := sparseWorld1034(t, i)
-		var best, ref time.Duration
+		var best time.Duration
+		var ratios [5]float64
 		var st *dagiAreaStats
-		for n := 0; n < 5; n++ {
-			if d := perfReference1034(); ref == 0 || d < ref {
-				ref = d
-			}
+		for n := range ratios {
+			ref := perfReference1034()
 			st = store.computeDagiAreaStats(store.dagiAreaClock())
+			ratios[n] = float64(st.gapDistance) / float64(ref)
 			if best == 0 || st.gapDistance < best {
 				best = st.gapDistance
 			}
 		}
-		ratio := float64(best) / float64(ref)
-		t.Logf("%s: gap distances %v for %d (row, kind) pairs, reference %v, ratio %.3f", w.name, best, st.distanceRows, ref, ratio)
+		slices.Sort(ratios[:])
+		ratio := ratios[len(ratios)/2]
+		t.Logf("%s: best gap step %v for %d (row, kind) pairs, median ratio %.3f, samples %.3f", w.name, best, st.distanceRows, ratio, ratios)
 		if st.distanceRows < 1300 {
 			t.Fatalf("%s: only %d distances: a sparse world has a gap in nearly every row", w.name, st.distanceRows)
 		}
 		if raceBuild {
-			if limit := w.raceRatio * perfRatioMargin1034; ratio > limit {
-				t.Errorf("%s: gap distance step %v is %.2fx the reference %v, limit %.2fx (CI median %.2fx)", w.name, best, ratio, ref, limit, w.raceRatio)
+			if ratio > limit {
+				t.Errorf("%s: median gap step/reference ratio %.2fx, limit %.2fx (CI median %.2fx)", w.name, ratio, limit, w.raceRatio)
 			}
 		} else if budget := 15 * time.Millisecond; best > budget {
 			t.Errorf("%s: gap distance step %v, budget %v", w.name, best, budget)

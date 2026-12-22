@@ -36,12 +36,20 @@
  *     deep-link scroll) has run before the wait ends, even when every
  *     timer runs late; the scroll listener is removed afterwards (CI flake
  *     in test-1018-advert-auto-approve-e2e.js at 375x560).
+ *   - the #845 layer-groups suite's own tap(), taken from its source and
+ *     run here: a row still gliding from the last swipe is tapped once it
+ *     holds still, where it rests, and a 32 px row (the coarse-pointer
+ *     minimum) is tapped, not rejected (CI flake #1472: the box was read
+ *     while the list still moved, and the row next to it got selected).
  *
  * Run: node test-tap-when-settled.js
  */
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS } = require('./tests/e2e-tap');
 
 const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
@@ -337,6 +345,27 @@ async function test(name, fn) {
     assert.strictEqual(await waitForArrivalScroll(page, { quietMs: 300 }), 412);
     assert.ok(src.startsWith('(function settleScroll(win, o)') && src.includes(')(window, '), src.slice(0, 80));
     assert.deepStrictEqual(JSON.parse(src.slice(src.lastIndexOf('(window, ') + 9, -1)), Object.assign({}, ARRIVAL_DEFAULTS, { quietMs: 300 }));
+  });
+
+  // #1472: the suite's tap() is taken from its source and run on the fake
+  // page, with the helper and the suite's own row minimum.
+  function layerGroupsTap() {
+    const src = fs.readFileSync(path.join(__dirname, 'test-issue-845-layer-groups-e2e.js'), 'utf8');
+    const fn = src.match(/\n  async function tap\(page, view, sel\) \{\n[\s\S]*?\n  \}\n/);
+    const min = src.match(/\nconst TOUCH_ROW_MIN = (\d+);/);
+    assert.ok(fn && min, 'tap() or TOUCH_ROW_MIN not found in test-issue-845-layer-groups-e2e.js');
+    const ctx = vm.createContext({ tapWhenSettled, TOUCH_ROW_MIN: Number(min[1]), assert: (c, m) => assert.ok(c, m) });
+    return vm.runInContext('(' + fn[0].trim() + ')', ctx);
+  }
+
+  await test('the #845 layer suite taps a row gliding after a swipe where it comes to rest, 32 px rows included (#1472)', async () => {
+    const tap = layerGroupsTap();
+    const row = (y) => ({ box: { x: 10, y, width: 300, height: 32 } });
+    const { page, rec } = fakePage([row(300), row(282), row(270), row(264), row(262)]);
+    page.waitForTimeout = async () => {};
+    page.mouse = { async click() { throw new Error('a phone tap went to the mouse'); } };
+    await tap(page, { touch: true }, 'label[data-tile-id="x"]');
+    assert.deepStrictEqual(rec.taps, [[160, 278]], 'tapped at ' + JSON.stringify(rec.taps) + ', not on the row at rest (y 262..294)');
   });
 
   console.log(`\ntests/e2e-tap.js: ${passed} passed, 0 failed`);

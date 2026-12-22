@@ -2853,7 +2853,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
 /* === Observers Page === */
-.observers-page { padding: 20px; margin: 0 auto; }
+/* #1474: html/body are height:100%, so body's padding-bottom (bottom-nav.css)
+ * never reaches past a long page. A scrolling page reserves the bottom nav
+ * itself; --bottom-nav-reserve is 0px on a computer. Same for the Observer
+ * detail, Perf and Tools pages below. */
+.observers-page { padding: 20px 20px calc(20px + var(--bottom-nav-reserve, 0px)); margin: 0 auto; }
+.observer-detail-page { padding: 16px 16px calc(16px + var(--bottom-nav-reserve, 0px)); }
 .obs-summary { display: flex; gap: 20px; margin-bottom: 16px; flex-wrap: wrap; }
 .obs-stat { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-muted); }
 /* #1562 — "Last updated: X ago" pill on the observers-page header.
@@ -4657,9 +4662,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .perf-table .perf-warn { background: rgba(251, 191, 36, 0.06); }
 .perf-table .perf-warn td { color: var(--status-yellow); }
 
+#perfWrapper { padding: 16px 24px calc(16px + var(--bottom-nav-reserve, 0px)); } /* #1474 */
+
 /* #204 — Perf page responsive */
 @media (max-width: 640px) {
-  #perfWrapper { padding: 12px !important; }
+  #perfWrapper { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .perf-card { min-width: 0; flex: 1 1 calc(50% - 8px); }
   .perf-table { font-size: 11px; }
   .perf-table th, .perf-table td { padding: 4px 6px; }
@@ -6009,7 +6016,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
 }
 
 /* Tools landing page */
-.tools-landing { padding: 24px; max-width: 600px; }
+.tools-landing { padding: 24px 24px calc(24px + var(--bottom-nav-reserve, 0px)); max-width: 600px; } /* #1474 */
 /* auto-fill collapses to 1 column on narrow viewports with no media query
    needed -- each card gets at least 260px, as many columns as fit above that. */
 /* No align-items override -- grid's default "stretch" makes every card in
