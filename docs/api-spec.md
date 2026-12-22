@@ -2744,7 +2744,17 @@ Network topology analytics.
 
 ## GET /api/analytics/channels
 
-Channel analytics.
+Channel analytics. Counts represent distinct transmissions, not observations.
+A one-byte on-wire channel hash is not a unique channel ID. Successfully
+decoded identities are counted separately by hash and decoded name; unknown
+traffic is counted in an opaque encrypted bucket by hash, even when the
+same byte is shared with a known channel. A matching local key hash is only
+a hint, not evidence that the encrypted messages belong to that key.
+The wire-derived `channelHashHex` takes priority over legacy decimal hash
+fields, including `00`. When no valid byte is available the hash is `?`.
+The companion bridge's local channel index is not a wire hash; its messages
+stay in the opaque missing-hash bucket, but genuine bridge plaintext still
+contributes sender and message-length statistics.
 
 ### Query Parameters
 
@@ -2757,23 +2767,24 @@ Channel analytics.
 
 ```jsonc
 {
-  "activeChannels": number,
-  "decryptable":    number,
+  "activeChannels": number,       // includes opaque hash buckets
+  "decryptable":    number,       // successfully decoded identities
   "channels": [
     {
-      "hash":       string,
+      "hash":       string,        // observed hash byte, decimal string (or unknown)
       "name":       string,
       "messages":   number,
       "senders":    number,        // unique sender count
       "lastActivity": string (ISO),
-      "encrypted":  boolean
+      "encrypted":  boolean       // opaque identity, including bridge messages without a wire hash
     }
   ],
   "topSenders": [
     { "name": string, "count": number }
   ],
   "channelTimeline": [
-    { "hour": string, "channel": string, "count": number }
+    { "hour": string, "channel": string, "count": number,
+      "hash": string, "encrypted": boolean }
   ],
   "msgLengths": [number]            // raw array of message character lengths
 }
