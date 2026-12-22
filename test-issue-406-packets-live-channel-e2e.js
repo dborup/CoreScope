@@ -69,7 +69,7 @@ async function main() {
     });
     await page.goto(ORIGIN + '/#/packets?channel=%23one');
     await page.addStyleTag({ path: path.join(PUB, 'style.css') });
-    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
+    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'packet-filter.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
       await page.addScriptTag({ path: path.join(PUB, file) });
     }
     await page.evaluate(() => {
@@ -221,6 +221,21 @@ async function main() {
     assert((await shown()).includes(hash(60)), 'empty channel selection must pass non-GRP traffic'); checks++;
     assert((await shown()).includes(hash(61)), 'empty channel selection must pass missing channel fields'); checks++;
     console.log('PASS: All Channels keeps normal unfiltered live traffic');
+
+    // #1461: a live packet has no observer_iata of its own. The page adds it
+    // from the observer list, so the region filter keeps live rows, flat and
+    // grouped. The accepted row is sent last: it shows that both are handled.
+    await page.locator('#packetFilterInput').fill('iata == "AAA"');
+    await page.waitForSelector('#packetFilterInput.filter-active');
+    send({ ...packet(70, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(71, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(70)), 'a live packet from outside the region must stay hidden'); checks++;
+    await page.locator('#fGroup').click();
+    await page.waitForSelector('#pktLeft[data-loaded="true"]');
+    send({ ...packet(72, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(73, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(72)), 'a new live group from outside the region must stay hidden'); checks++;
+    console.log('PASS: the region filter keeps live packets of the region, flat and grouped');
     assert.deepEqual(errors, []); checks++;
     await page.evaluate(() => window.fixturePages.packets.destroy());
     console.log(checks + ' checks passed');
