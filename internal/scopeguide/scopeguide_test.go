@@ -32,7 +32,7 @@ func names(scopes []Scope) []string {
 // the table and the embedded regions.json come from the same meshguide commit.
 func TestVendoredFilesMatchTableHashes(t *testing.T) {
 	g := mustGuide(t)
-	if g.Upstream().Commit != "9a5d7f5fd210d863067f87581e75eaf562327d71" {
+	if g.Upstream().Commit != "ea9e83ba08bd09b7735c53ab8d522905850e6872" {
 		t.Fatalf("commit %q", g.Upstream().Commit)
 	}
 	if len(g.Upstream().Files) != 6 {
@@ -110,6 +110,36 @@ func TestRecommendOutsideDenmark(t *testing.T) {
 	}
 	if hits := g.RegionHits(55.605, 13.0038); len(hits) == 0 {
 		t.Error("Malmö should still hit meshguide's se12/oresund polygons")
+	}
+}
+
+// #1420: these public geographic points have different region hits in
+// meshguide's updated polygons. Keep fixed expectations rather than relying
+// solely on regenerated conformance data (the grid misses the Virum polygon).
+func TestMeshguidePinRegionChanges1420(t *testing.T) {
+	g := mustGuide(t)
+	cases := []struct {
+		name     string
+		lat, lon float64
+		want     []string
+	}{
+		{"Lemvig", 56.5487, 8.307, []string{"dk-mj", "dk-jylland", "dk-vj", "dk-lemvig"}},
+		{"Virum", 55.795, 12.474, []string{"dk-sjl", "se12", "oresund", "dk-nordsjaelland", "dk-kbh", "dk-virum-sorgenfri"}},
+		{"Vestjylland added", 55.95, 9.44, []string{"dk-mj", "dk-oj", "dk-jylland", "dk-vj"}},
+		{"Vestjylland removed", 55.45, 8.48, []string{"dk-sdk", "dk-jylland"}},
+		{"Vestjylland no remaining hits", 55.5, 8.16, []string{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := nonNil(g.RegionHits(c.lat, c.lon)); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("region hits %v, want %v", got, c.want)
+			}
+		})
+	}
+	for _, s := range []string{"dk-lemvig", "dk-virum-sorgenfri"} {
+		if !g.IsMeshguideScope(s) {
+			t.Errorf("updated guide does not know %s", s)
+		}
 	}
 }
 

@@ -21,7 +21,7 @@ const ROOT = __dirname;
 const MG = path.join(ROOT, 'internal/scopeguide/meshguide');
 const DRIFT = path.join(ROOT, 'scripts/meshguide-drift.mjs');
 const GEN = path.join(ROOT, 'scripts/gen-scope-guide.mjs');
-const PIN = '9a5d7f5fd210d863067f87581e75eaf562327d71';
+const PIN = 'ea9e83ba08bd09b7735c53ab8d522905850e6872';
 
 let passed = 0, failed = 0;
 async function test(name, fn) {
@@ -171,7 +171,7 @@ function serve(routes, heads, overrides = {}) {
   await test('CLI: identical upstream and live give exit 0 and say so', () => {
     const r = drift('--upstream-dir', fixture(), '--live-dir', fixture());
     assert.strictEqual(r.status, 0, r.stderr + r.stdout);
-    assert.match(r.stdout, /pinned: +9a5d7f5fd210/);
+    assert.match(r.stdout, /pinned: +ea9e83ba08bd/);
     assert.match(r.stdout, /pinned → upstream[^\n]*\n {2}identical/);
     assert.match(r.stdout, /pinned → live[^\n]*\n {2}identical/);
   });

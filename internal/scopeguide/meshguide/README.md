@@ -2,13 +2,13 @@
 
 These files are copied **unmodified** from
 [github.com/twinoak/meshguide.dk](https://github.com/twinoak/meshguide.dk) at commit
-`9a5d7f5fd210d863067f87581e75eaf562327d71` (2026-11-11). They are licensed under the
+`ea9e83ba08bd09b7735c53ab8d522905850e6872` (2026-12-13). They are licensed under the
 WTFPL v2 (see `LICENSE`, copied from the same commit).
 
 | File | Upstream path | sha256 |
 |---|---|---|
 | `lib/scopes.js` | `lib/scopes.js` | `88d658b7ba928e960e1d7ce387b909ddab7d8e3243ff6e37241993711268a32c` |
-| `regions.json` | `regions.json` | `1076248933dc1c78fe37832605ca61470cca8a0fbcbd207c655237d53ef78817` |
+| `regions.json` | `regions.json` | `12b1a84e9a1d0b0ff4af4b269a1e5d18b1db94acb2cc135822ebb308ae3bb5a8` |
 | `postnumre/index.json` | `postnumre/index.json` | `72586f3b62a5af8971cf093f8c7c9b34654a04de33121819b3e7f2b27646b624` |
 | `postnumre/fyn.json` | `postnumre/fyn.json` | `8bc78645ab065da0a63b9c2611b91ee01dfa33078a5d0632ef0112d6f91da213` |
 | `postnumre/sjaelland.json` | `postnumre/sjaelland.json` | `2a5ea0d9c708346ea3ef5924f413a80cd9b88c158c35ae3f926babe43265300e` |
