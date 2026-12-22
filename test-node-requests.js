@@ -88,10 +88,12 @@ assert.deepEqual(zero.requesters, []);
 // The comparison needs real traffic: 2.29 requests a day beat 99% of the
 // repeaters on a mesh where most are never asked.
 assert.equal(formatStats({ ...stats, requests: 16, requestsPerDay: 2.2857, percentile: 99.44 }).comparison, '');
-assert.equal(formatStats({ ...stats, requestsPerDay: 9.99 }).comparison, '');
+assert.equal(formatStats({ ...stats, requestsPerDay: 9.94 }).comparison, '');
+assert.match(formatStats({ ...stats, requestsPerDay: 9.96 }).comparison, /80%/, 'shown as 10 a day, so compared');
 assert.match(formatStats({ ...stats, requestsPerDay: 10 }).comparison, /80%/);
 assert.equal(formatStats({ ...stats, percentile: 0.4 }).comparison, '');
-assert.equal(formatStats({ ...stats, percentile: 99.44 }).comparison, 'Asked more often than over 99% of the repeaters here.');
+assert.deepEqual([1, 79.6, 99.44, 99.96, 100].map(percentile => formatStats({ ...stats, percentile }).comparison.slice('Asked more often than '.length)),
+  ['1% of the repeaters here.', '79% of the repeaters here.', '99% of the repeaters here.', '99% of the repeaters here.', '100% of the repeaters here.']);
 
 // Rounding and grammar.
 const perDay = requestsPerDay => formatStats({ ...stats, requestsPerDay }).headline;
@@ -103,10 +105,12 @@ assert.equal(formatStats({ ...stats, requests: 1 }).total, '(1 request in the la
 const fact = (extra, i) => formatStats({ ...stats, ...extra }).facts[i];
 assert.deepEqual([0, 0.004, 0.25, 0.9941, 1].map(floodShare => fact({ floodShare }, 2).slice(15)),
   ['0%', 'under 1%', '25%', 'over 99%', '100%']);
-assert.deepEqual([0, 40, 888.83, 119000, 180000, 1500000].map(airtimeMsPerDay => fact({ airtimeMsPerDay }, 3)),
-  ['Airtime: about 0\u00a0s a day', 'Airtime: under 0.1\u00a0s a day', 'Airtime: about 0.9\u00a0s a day', 'Airtime: about 119\u00a0s a day',
+assert.deepEqual([40, 888.83, 119000, 180000, 1500000].map(airtimeMsPerDay => fact({ airtimeMsPerDay }, 3)),
+  ['Airtime: under 0.1\u00a0s a day', 'Airtime: about 0.9\u00a0s a day', 'Airtime: about 119\u00a0s a day',
     'Airtime: about 3\u00a0min a day', 'Airtime: about 25\u00a0min a day']);
-assert.deepEqual(formatStats({ ...stats, floodShare: null, airtimeMsPerDay: undefined }).facts, ['Logins: 2 a day', 'Answers: 100 a day']);
+for (const airtimeMsPerDay of [undefined, 0]) {
+  assert.deepEqual(formatStats({ ...stats, floodShare: null, airtimeMsPerDay }).facts, ['Logins: 2 a day', 'Answers: 100 a day']);
+}
 
 const bad = formatStats({ ...stats, requesters: [
   { prefix: 'ab', requests: 8, name: 'script name', pubkey: 'javascript:alert(1)', knownExit: true, matchedBy: 'login-prefix' },

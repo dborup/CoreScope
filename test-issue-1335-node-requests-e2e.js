@@ -15,6 +15,7 @@ const exitKey = key('ab', '2');
 const otherKey = key('ab', '3');
 const identity = (pubkey, name, knownExit) => ({ pubkey, name, knownExit, matchedBy: 'login-prefix' });
 const hostileName = '<img src=x onerror="window.__requestsXss=1">';
+const turningName = 'Bob\u202E'; // turns all text after it, unless isolated
 const sample = {
   prefix: '11', windowDays: 7, coverageHours: 168,
   requests: 840, requestsPerDay: 120, logins: 14, loginsPerDay: 2,
@@ -57,8 +58,8 @@ const sample = {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
   let passed = 0;
   async function check(name, run, opts = {}) {
-    const { width = 1280, height = 800, theme = 'light', answer, status = 200, real = false } = opts;
-    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true,
+    const { width = 1280, height = 800, theme = 'light', answer, status = 200, real = false, touch = true } = opts;
+    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch,
       isMobile: width <= 640 });
     const calls = [];
     const errors = [];
@@ -266,6 +267,56 @@ const sample = {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => location.hash === '#/nodes');
     }, { width: 800, height: 800 });
+    // N1: X, the full page under the sheet, is still loading when the sheet closes.
+    await check('800x800: a full page that is still loading under a closed slide-over still arrives', async (page) => {
+      const full = '#/nodes/' + located.public_key;
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route(url => url.pathname === '/api/nodes/' + located.public_key, async route => { await held; await route.continue(); });
+      try {
+        await page.goto(BASE + '/' + full);
+        await page.waitForSelector('#nodeFullBody');
+        await tap(page, '.nav-link[data-route="nodes"]');
+        await page.locator('#nodeSearch').fill(repeater.public_key);
+        await page.waitForFunction(() => location.hash.includes('search='));
+        await tap(page, `tr[data-key="${repeater.public_key}"] td:visible`);
+        await page.waitForSelector('.slide-over-content ' + section);
+        await page.goBack();
+        while ((await page.evaluate(() => location.hash)) !== full) await page.goBack();
+        await page.waitForSelector('#nodeFullBody');
+        await page.mouse.click(20, 400); // the backdrop, left of the panel
+        await page.waitForSelector('.slide-over-panel', { state: 'detached' });
+        assert.equal(await page.locator('#nodeFullBody ' + section).count(), 0, 'X was not loading any more');
+      } finally { release(); }
+      await page.waitForSelector('#nodeFullBody ' + section);
+      assert.equal(await page.evaluate(() => location.hash), full);
+    }, { width: 800, height: 800 });
+    await check('768x800: Tab stays in the slide-over when the section is hidden (404)', async (page) => {
+      await coldRow(page, repeater, 768);
+      await page.waitForFunction(() => document.querySelector('.slide-over-content #node-requests')?.hidden === true);
+      const inSheet = () => page.evaluate(() => !!document.activeElement.closest('.slide-over-panel'));
+      await page.locator('.slide-over-close').focus();
+      await page.keyboard.press('Shift+Tab');
+      assert(await inSheet() && !(await page.locator('.slide-over-close').evaluate(e => e === document.activeElement)), 'Shift+Tab from the close button found no last stop');
+      await page.keyboard.press('Tab');
+      assert(await page.locator('.slide-over-close').evaluate(e => e === document.activeElement), 'Tab from the last visible stop left the sheet');
+    }, { width: 768, height: 800, status: 404 });
+    // With a mouse: on a touch screen the links are blocks of their own.
+    await check('a name with a right-to-left override does not turn the words around it', async (page) => {
+      await page.goto(BASE + `/#/nodes/${repeater.public_key}?section=node-requests`);
+      await waitText(page, 'Carol');
+      const right = await page.locator(section + ' .node-requests-list li').first().evaluate(li => {
+        const row = li.firstElementChild, at = text => {
+          const n = [...row.childNodes].find(x => x.nodeType === 3 && x.data.includes(text));
+          const range = document.createRange(), i = n.data.indexOf(text);
+          range.setStart(n, i); range.setEnd(n, i + 1); const a = range.getBoundingClientRect();
+          range.setStart(n, i + 1); range.setEnd(n, i + 2); return range.getBoundingClientRect().left > a.left;
+        };
+        return at('known exit');
+      });
+      assert(right, 'the words after the name run right to left');
+    }, { touch: false, answer: { ...sample, requesters: [{ prefix: 'ab', requests: 700, sharedPrefix: true,
+      candidates: [identity(exitKey, turningName, true), identity(otherKey, 'Carol', false)] }] } });
     await check('404 unavailable; companion never fetches', async (page, calls) => {
       await page.goto(BASE + `/#/nodes/${repeater.public_key}`);
       await page.waitForFunction(() => document.getElementById('node-requests')?.hidden === true);

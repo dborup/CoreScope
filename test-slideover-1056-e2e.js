@@ -316,6 +316,11 @@ const PAGES = [
         const p = document.querySelector('.slide-over-panel');
         return p && !p.hidden;
       }, null, { timeout: 8000 });
+      // The requests section adds its own stops when its answer arrives.
+      await page.waitForFunction(() => {
+        const n = document.querySelector('.slide-over-content .node-detail, .slide-over-content dl');
+        return n && !document.querySelector('.slide-over-content .node-requests [role="status"]');
+      }, null, { timeout: 8000 });
       // Focus the close (X) button, which is also the first focusable in tab
       // order inside the panel; Shift+Tab MUST wrap focus to the last
       // focusable element inside the panel — NOT escape to <body>.
@@ -336,7 +341,7 @@ const PAGES = [
         }
         const focusables = Array.from(p.querySelectorAll(
           'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
+        )).filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
         const last = focusables[focusables.length - 1];
         return { ok: document.activeElement === last, focusableCount: focusables.length };
       });
@@ -349,7 +354,7 @@ const PAGES = [
         if (!p) return { ok: false };
         const focusables = Array.from(p.querySelectorAll(
           'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
+        )).filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
         if (!focusables.length) return { ok: false, focusableCount: 0 };
         const last = focusables[focusables.length - 1];
         last.focus();
@@ -362,7 +367,7 @@ const PAGES = [
         if (!p || !p.contains(document.activeElement)) return { ok: false };
         const focusables = Array.from(p.querySelectorAll(
           'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.matches('summary') || !el.closest('details:not([open])'));
+        )).filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
         const first = focusables[0];
         return { ok: document.activeElement === first };
       });

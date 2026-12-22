@@ -82,7 +82,7 @@
     if (validNumber(stats.responsesPerDay)) facts.push('Answers: ' + rounded(stats.responsesPerDay) + ' a day');
     // A flood share or an airtime of no requests says nothing.
     if (!none && validNumber(stats.floodShare)) facts.push('Sent by flood: ' + percent(stats.floodShare * 100));
-    if (!none && validNumber(stats.airtimeMsPerDay)) facts.push('Airtime: ' + airtime(stats.airtimeMsPerDay) + ' a day');
+    if (!none && stats.airtimeMsPerDay > 0 && validNumber(stats.airtimeMsPerDay)) facts.push('Airtime: ' + airtime(stats.airtimeMsPerDay) + ' a day');
     const requesters = (stats.requesters || []).map(row => formatRequester(row, full && !stats.incomplete));
     const others = validNumber(stats.distinctRequesters) && stats.distinctRequesters > requesters.length;
     return {
@@ -90,8 +90,9 @@
       total: none ? `in ${period}` : validNumber(stats.requests) ? `(${requestCount(stats.requests)} in ${period})` : '',
       coverage: formatCoverage(stats, period, hours),
       facts,
-      comparison: validNumber(stats.percentile) && stats.percentile >= 1 && stats.requestsPerDay >= COMPARE_FROM_PER_DAY
-        ? `Asked more often than ${percent(stats.percentile)} of the repeaters here.` : '',
+      // Rounded down, so "more often than 99%" is never more than was counted.
+      comparison: validNumber(stats.percentile) && stats.percentile >= 1 && Math.round(stats.requestsPerDay * 10) / 10 >= COMPARE_FROM_PER_DAY
+        ? `Asked more often than ${whole.format(Math.floor(stats.percentile))}% of the repeaters here.` : '',
       sharedNote: stats.ambiguous ? `Other nodes share the prefix ${prefix}, so the numbers may include them.` : '',
       shared: stats.ambiguous ? (stats.sharedPrefix || []).map(item => identity(item, false)).filter(Boolean) : [],
       heading: none ? '' : 'Who asks' + (others && requesters.length ? ` (top ${requesters.length} of ${whole.format(stats.distinctRequesters)} prefixes)` : ''),
@@ -100,7 +101,7 @@
       sharedHeading: `Nodes that share the prefix ${prefix} (there may be more):`,
       help: [
         `A request is a question sent to this node over the mesh, for example for its status, telemetry or neighbours. It names the receiver only by a prefix: the first two characters of the key, here ${prefix}. Nodes with the same prefix are counted together.`,
-        'A login is sent before asking and carries the full key of the sender. That is how a name can sometimes be shown for someone who asks often. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the count is incomplete.',
+        'A login is sent before asking and carries the full key of the sender. Only senders that ask often and logged in before asking can be named. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the period is only partly counted or the list may be incomplete.',
         'By flood means sent across the whole mesh instead of along a known route. Airtime is an estimate for the requests and their relays, from the radio settings of this site. Requests that no observer heard are not counted.',
       ],
     };
@@ -113,8 +114,11 @@
     return el;
   }
   // Names come from the mesh: links are built in the DOM, never as HTML.
+  // <bdi> keeps a name with right-to-left characters from turning the words
+  // around it ("probably", "known exit") as well.
   function identityLink(item) {
-    const link = element('a', item.name);
+    const link = element('a');
+    link.append(element('bdi', item.name));
     link.href = item.href;
     return link;
   }
