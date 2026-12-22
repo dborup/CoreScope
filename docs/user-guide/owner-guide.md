@@ -326,6 +326,38 @@ The observer used to send neighbour reports but stopped. On the observer firmwar
 
 Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `db.go`), the observer firmware's `MQTT_IMPLEMENTATION.md` (agessaman/MeshCore, `release/observer-1.19.0`), meshcoretomqtt's README and `bridge/message_parser.py`, and meshcore-packet-capture's `config.toml.example`.
 
+## Exit node
+
+An exit node is an observer that bridges the mesh to the internet: a companion radio with an agent program that connects it. CoreScope labels these observers **Exit node**. The label only describes the observer. It grants no access and changes nothing about how its packets or its position are used.
+
+### Where you see it
+
+- **Observers** page: an **Exit node** badge after the observer's name, and an **Exit node** column that reads **Defined** or **Measured** (`#/observers?sort=role` sorts by it). The summary above the list has an **N exit nodes** link to `#/observers?role=exitnode`, which lists only the exit nodes; it is there while the site has any. On a phone, the panel that opens from a row has a **Role** row (or an **Exit-node hint** row for a measured one).
+- The observer's own page: a **Type** card that says **Exit node** and where that comes from, and, while the operator has the hint turned on, an **Exit-node hint** table (`#/observers/<id>?section=exit-hint`).
+
+### Three sources, the device first
+
+1. **The device says so.** The observer's status message contains `"role": "exitnode"`. The **Type** card reads "reported by the device".
+2. **A firmware rule.** The device has never sent `role`, and its firmware or client version starts with a name the operator lists: `meshmaster-agent` by default. The card reads "by firmware rule".
+3. **It behaves like an exit node.** Neither of the above, but its own traffic over the last 7 days (the default window) looks like an exit node's. This is a hint, not the role: a dashed **≈ Exit node** badge, counted as **Measured** in the column and the filter. At the default settings it needs all of this:
+   - the observer's own node is a companion (as its adverts say);
+   - at least 1 login: another observer heard this observer log in to a node (an anonymous request carrying its key);
+   - at least 160 requests a day to the nodes it logged in to, counted per day it was uploading;
+   - those requests in at least 20 of the 24 hours of the day (UTC).
+
+The device comes first, then the rule, then the hint. **Defined** and the filled **Exit node** badge come from the device or a rule; then no hint badge is shown, and the observer's page titles the table **Measured exit traffic**. The table shows each measurement next to the threshold this site uses.
+
+### If the badge is wrong
+
+The fix goes in the status message the observer sends to `meshcore/<IATA>/<public key>/status`, if your uploader or agent can add a key to it:
+
+- **Shown, but it is not an exit node:** send `"role": ""`. That means "not an exit node", and it also stops the firmware rule and the hint from labelling it.
+- **Missing:** send `"role": "exitnode"`.
+
+A status message without `role` keeps the last value, and `"role": null` is also ignored. Any text other than `exitnode` (in any letter case) counts as "not an exit node". Once the device has sent `role`, the firmware rule no longer applies to it, even when later messages leave the key out. If you cannot change the status message, ask the operator of this site: the rules and the hint's thresholds are their settings ([Exit nodes](configuration.md#exit-nodes)).
+
+Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `extractObserverMeta`; `db.go`), server (`cmd/server/observer_role.go`, `exit_node_hint.go`) and `public/observer-role.js`, `public/exit-node-hint.js`.
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |
