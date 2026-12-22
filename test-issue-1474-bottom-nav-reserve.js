@@ -78,6 +78,12 @@ for (const sel of ['.observers-page', '.observer-detail-page', '#perfWrapper', '
     const v = bottomPadding(r.body);
     assert(reserves(v), `${sel} bottom padding adds --bottom-nav-reserve (got ${v})`);
   }
+  // Same specificity, so an override only works after the base rule.
+  const firstMedia = rules.findIndex((x) => x.media && x.sel === sel && bottomPadding(x.body) !== null);
+  if (firstMedia >= 0) {
+    const lastBase = rules.map((x) => !x.media && x.sel === sel).lastIndexOf(true);
+    assert(lastBase < firstMedia, `${sel} base rule comes before its @media override`);
+  }
   // A phone-width override of the shorthand must keep the reserve too.
   for (const r of rules.filter((x) => x.media && x.sel === sel)) {
     const v = bottomPadding(r.body);

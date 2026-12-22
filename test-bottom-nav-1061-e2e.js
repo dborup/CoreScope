@@ -17,9 +17,9 @@
  *       (proxy for safe-area-inset-bottom; can't directly test the inset in
  *       headless Chromium).
  *   (o) #1474: at 375x560 and 360x640 (touch, cold start) the last element
- *       of Observers, Observer detail, Perf and Tools ends above the bottom
- *       nav at full scroll and is hit by itself; on Observers (reached via
- *       More, also with the warm-up banner, a stale pill and two picked
+ *       of Observers, Observer detail, Perf, Tools and New Nodes ends above
+ *       the bottom nav at full scroll and is hit by itself (all but Observers
+ *       are opened by their link); on Observers (reached via More, also with the warm-up banner, a stale pill and two picked
  *       rows) a real tap on the last row opens its slide-over. At 1280x800
  *       the wrappers keep their plain bottom padding and the last row clicks.
  *
@@ -56,6 +56,7 @@ const PAGES_1474 = [
   { name: 'Observer detail', hash: 'OBSERVER_DETAIL', last: '#obsRecentPackets tbody tr', pad: '.observer-detail-page', desktopPad: 16 },
   { name: 'Perf', hash: '#/perf', last: '#perfReset', pad: '#perfWrapper', desktopPad: 16 },
   { name: 'Tools', hash: '#/tools', last: '.tools-landing .tools-card', pad: '.tools-landing', desktopPad: 24 },
+  { name: 'New Nodes', hash: '#/tools/new-nodes', last: '.tools-landing table tbody tr', pad: '.tools-landing', desktopPad: 24 },
 ];
 // Warm-up banner (not ready, backfill running) and a stale-source pill, both
 // above the page: the two extra rows the issue asks to cover.
