@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"log"
 	"math"
 	"math/bits"
 	"net/http"
@@ -29,10 +30,10 @@ import (
 //   - adjacent path hops only, plus last hop -> observer (the observer's own
 //     node position); an unresolved hop breaks the chain (no gap bridging);
 //   - a hop prefix of at least 2 bytes (4 hex characters);
-//   - each end resolves UNIQUELY against every known key: all nodes of any
+//   - each end resolves UNIQUELY against all active and inactive keys of any
 //     role with or without a position, every observer id, both blacklists
 //     and the hidden-identity snapshot (#1023). The one match must be a
-//     positioned repeater or room;
+//     positioned repeater or room, at most 60 days old if inactive;
 //   - an edge is long at >= propLongHopKm and dropped above propMaxKm.
 //
 // Classification runs at ingest, inside the store's existing write lock
@@ -256,7 +257,14 @@ type propBucket struct {
 // propagationIndex is the detector's state. mu nests inside s.mu at ingest;
 // requests take mu alone.
 type propagationIndex struct {
+	inactiveMu        sync.Mutex // serializes refreshes only, never held with mu
+	inactive          atomic.Pointer[propInactiveSnapshot]
+	inactiveRetryAt   time.Time // under inactiveMu
+	inactiveBackoff   time.Duration
+	inactiveTableSeen bool // under inactiveMu
+
 	mu      sync.RWMutex
+	gap     propObservationGap // permanently skipped live/load observations; under mu
 	r       *propResolver
 	edges   map[propEdgeKey]*propEdge
 	ring    [propRingHours]propBucket
@@ -323,13 +331,15 @@ type propResolver struct {
 	obs   map[string]int32      // observer id as stored -> positioned node index, -1 none
 
 	// what the resolver was built from
-	first     *nodeInfo
-	nNodes    int
-	nObs      int
-	hidEpoch  uint64
-	hidKeys   int
-	vis       visibilityGen
-	hasConfig bool
+	inactive   *propInactiveSnapshot
+	nextChange time.Time // first instant a retained endpoint enters or leaves the window
+	first      *nodeInfo
+	nNodes     int
+	nObs       int
+	hidEpoch   uint64
+	hidKeys    int
+	vis        visibilityGen
+	hasConfig  bool
 }
 
 // propHexKey packs a hex string of up to 16 characters (any case) into
@@ -502,10 +512,22 @@ func (ix *propagationIndex) addObserver(id string) {
 // node snapshot. Caller holds prop.mu; it does not need s.mu (the history
 // walk calls it without).
 func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
-	if len(nodes) == 0 {
+	ix := s.prop
+	inactive := ix.inactive.Load()
+	// A missing table publishes an empty snapshot. Failed cold reads of
+	// either roster cannot prove prefix uniqueness.
+	if s.db != nil && s.db.conn != nil && (nodes == nil || !s.propInactiveUsable(inactive)) {
 		return nil
 	}
-	ix := s.prop
+	if ix.gap.skipped != 0 {
+		ix.gap.recover(time.Now())
+	}
+	now := s.propNow()
+	// A complete, empty roster produces an empty resolver. Only failures return nil.
+	var first *nodeInfo
+	if len(nodes) > 0 {
+		first = &nodes[0]
+	}
 	var hidEpoch uint64
 	hidKeys := 0
 	var hidPK map[string]struct{}
@@ -516,7 +538,8 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		vis = currentVisibilityGen(s.config)
 	}
-	if r := ix.r; r != nil && r.first == &nodes[0] && r.nNodes == len(nodes) && r.nObs == len(ix.observers) &&
+	if r := ix.r; r != nil && r.first == first && r.nNodes == len(nodes) && r.inactive == inactive && r.nObs == len(ix.observers) &&
+		(r.nextChange.IsZero() || now.Before(r.nextChange)) &&
 		r.hidEpoch == hidEpoch && r.hidKeys == hidKeys && r.vis == vis && r.hasConfig == (s.config != nil) {
 		return r
 	}
@@ -531,7 +554,10 @@ func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		hiddenConfigKeys(s.config, extra)
 	}
-	r := newPropResolver(nodes, ids, extra)
+	combined, nextChange := inactive.merge(nodes, extra, now)
+	r := newPropResolver(combined, ids, extra)
+	r.nextChange = nextChange
+	r.first, r.nNodes, r.inactive = first, len(nodes), inactive
 	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(ix.observers), hidEpoch, hidKeys, vis, s.config != nil
 	ix.r = r
 	ix.gen++ // positions and identities may have changed
@@ -1169,10 +1195,24 @@ func (s *PacketStore) propIngestTxsLocked(nodes []nodeInfo, txs []*StoreTx) {
 	s.prop.mu.Lock()
 	defer s.prop.mu.Unlock()
 	r := s.propResolverLocked(nodes)
+	after := s.prop.hist.obsMax
 	if r == nil {
+		// Observations assigned to the history walk have not been skipped.
+		skipped := 0
+		for _, tx := range txs {
+			if after == 0 {
+				skipped += len(tx.Observations)
+				continue
+			}
+			for _, o := range tx.Observations {
+				if int64(o.ID) > after {
+					skipped++
+				}
+			}
+		}
+		s.prop.gap.skip("load", skipped, time.Now())
 		return
 	}
-	after := s.prop.hist.obsMax
 	for _, tx := range txs {
 		if after > 0 {
 			s.prop.addTxAfter(r, tx, after)
@@ -1195,15 +1235,56 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	}
 	s.prop.mu.Lock()
 	defer s.prop.mu.Unlock()
+	after := s.prop.hist.obsMax
+	if after > 0 {
+		added = propObsAfter(added, after)
+	}
 	r := s.propResolverLocked(nodes)
 	if r == nil {
+		s.prop.gap.skip("live", len(added), time.Now())
 		return
 	}
-	if after := s.prop.hist.obsMax; after > 0 {
-		added = propObsAfter(added, after)
+	if after > 0 {
 		s.prop.hist.keep(added)
 	}
 	s.prop.addObsBatch(r, added)
+}
+
+// Count permanent losses only, not the history walk's deferred batches.
+// The first skipped batch, at most one ongoing summary per minute, and
+// the first usable resolver after the gap log cumulative evidence loss.
+// Callers hold prop.mu, so the state adds no lock or DB work to ingestion.
+type propObservationGap struct {
+	started, lastLog time.Time
+	skipped          uint64
+}
+
+func propObservationNoun(n uint64) string {
+	if n == 1 {
+		return "observation"
+	}
+	return "observations"
+}
+
+func (g *propObservationGap) skip(source string, n int, now time.Time) {
+	if n <= 0 {
+		return
+	}
+	g.skipped += uint64(n)
+	if g.started.IsZero() {
+		g.started, g.lastLog = now, now
+		log.Printf("[propagation] %s: skipped %d %s without a complete node snapshot", source, n, propObservationNoun(uint64(n)))
+	} else if now.Sub(g.lastLog) >= time.Minute {
+		g.lastLog = now
+		log.Printf("[propagation] gap ongoing: skipped %d %s over %v without a complete node snapshot", g.skipped, propObservationNoun(g.skipped), now.Sub(g.started).Round(time.Second))
+	}
+}
+
+func (g *propObservationGap) recover(now time.Time) {
+	if g.skipped != 0 {
+		log.Printf("[propagation] gap recovered: skipped %d %s over %v; missing evidence needs a restart", g.skipped, propObservationNoun(g.skipped), now.Sub(g.started).Round(time.Second))
+		*g = propObservationGap{}
+	}
 }
 
 // propObsAfter is added without the observations whose id is at most
@@ -1328,6 +1409,7 @@ type PropagationOpening struct {
 
 // PropagationEndpoint is one end of a long edge.
 type PropagationEndpoint struct {
+	Inactive  bool    `json:"inactive,omitempty"`
 	PublicKey string  `json:"publicKey"`
 	Name      string  `json:"name"`
 	Role      string  `json:"role"`
@@ -1456,6 +1538,7 @@ type propSnapshot struct {
 // [fromHour, toHour]; persistence and the suspect rule are always judged
 // over the 14 days ending at nowHour.
 type propWindow struct {
+	now                                    time.Time
 	fromHour, toHour, nowHour, persistFrom int32
 	fromUnix                               int64
 }
@@ -2104,6 +2187,7 @@ func propNewResponse(hours, maxHours int, now time.Time) (PropagationResponse, p
 func propNewRangeResponse(fromHour, toHour int32, maxHours int, now time.Time) (PropagationResponse, propWindow) {
 	now = now.UTC()
 	var w propWindow
+	w.now = now
 	w.nowHour = int32(now.Unix() / 3600)
 	w.fromHour, w.toHour = fromHour, toHour
 	w.fromUnix = int64(w.fromHour) * 3600
@@ -2239,7 +2323,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 		// still counts their packets.
 		ia, okA := propNodeIndex(r, e.k.a)
 		ib, okB := propNodeIndex(r, e.k.b)
-		if !okA || !okB || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
+		if !okA || !okB || !r.visible(ia, w.now, hidden, e.obsSide&1 != 0) || !r.visible(ib, w.now, hidden, e.obsSide&2 != 0) {
 			resp.WithheldEdges++
 			continue
 		}
@@ -2373,10 +2457,21 @@ func propNodeIndex(r *propResolver, k propNodeKey) (int32, bool) {
 	return idx, ok
 }
 
+// A quiet store can outlive an inactive position without another ingest.
+func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate, observer bool) bool {
+	n := &r.nodes[idx]
+	// A returning identity can have lost its position or changed role
+	// since this edge was last observed. Never label it with stale evidence.
+	if !n.HasGPS || !isValidNodePosition(n.Lat, n.Lon) || (!observer && !canAppearInPath(n.Role)) {
+		return false
+	}
+	return (int(idx) < r.nNodes || propInactiveEligible(n, now)) && !hidden.hidesIdentity(r.pks[idx], n.Name)
+}
+
 // propEndpointAt describes node idx of the resolver snapshot.
 func propEndpointAt(r *propResolver, idx int32, observer bool) PropagationEndpoint {
 	n := &r.nodes[idx]
-	return PropagationEndpoint{PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
+	return PropagationEndpoint{Inactive: int(idx) >= r.nNodes, PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
 }
 
 // ---- hub collapse and openings (#1111 M2a) ----

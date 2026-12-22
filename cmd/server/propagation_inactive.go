@@ -1,0 +1,203 @@
+package main
+
+import (
+	"database/sql"
+	"log"
+	"maps"
+	"strings"
+	"time"
+)
+
+// Include key-only entries for active rows with unreadable metadata.
+// The ordinary node cache and non-propagation consumers never see them.
+func (pm *prefixMap) propNodes(nodes []nodeInfo) []nodeInfo {
+	if pm != nil && pm.propRoster != nil {
+		return pm.propRoster
+	}
+	return nodes
+}
+
+// An inactive key always vetoes a prefix collision. Only a recent relay
+// with an advertised position can supply an endpoint (#1226).
+const propInactiveMaxAgeDays = 60
+
+type propInactiveSnapshot struct {
+	readAt     time.Time
+	nodes      []nodeInfo
+	activeKeys map[string]struct{} // original collision vetoes plus any newer active keys
+}
+
+func propInactiveEligible(n *nodeInfo, now time.Time) bool {
+	age := now.Sub(n.LastSeen)
+	return n.HasGPS && canAppearInPath(n.Role) && age >= 0 && age <= propInactiveMaxAgeDays*24*time.Hour
+}
+
+// Only the six ingestion paths call this, before taking either store
+// lock or opening a cursor. Requests use the existing resolver. The
+// publication is atomic so neither lock has to wait on this read.
+func (s *PacketStore) refreshPropInactive() {
+	ix := s.prop
+	if ix == nil || s.db == nil || s.db.conn == nil {
+		return
+	}
+	ix.inactiveMu.Lock()
+	defer ix.inactiveMu.Unlock()
+	now := time.Now()
+	prev := ix.inactive.Load()
+	if now.Before(ix.inactiveRetryAt) || (prev != nil && now.Sub(prev.readAt) < nodeCacheTTL) {
+		return
+	}
+	snapshot, err := s.readPropInactive()
+	if err == nil {
+		ix.inactiveTableSeen = true
+	} else if !ix.inactiveTableSeen && strings.Contains(err.Error(), "no such table: inactive_nodes") {
+		// Legacy schemas are active-only. A table disappearing after a
+		// successful read is a failure, never a new, empty archive.
+		snapshot, err = &propInactiveSnapshot{readAt: now}, nil
+	}
+	if err == nil {
+		ix.inactive.Store(snapshot)
+		ix.inactiveRetryAt = time.Time{}
+		ix.inactiveBackoff = 0
+		return
+	}
+	// Never renew readAt on failure. Keys active in the last complete
+	// read still veto collisions after moving to the archive. A new key
+	// cannot normally be archived until nodeDays have elapsed.
+	// This age bound assumes the server and ingestor share retention.nodeDays
+	// (the usual shared config). The active-key veto scan also remembers keys
+	// seen during failed retries, but a shorter ingestor retention could move
+	// an unseen key straight into the archive between retries.
+	if s.propInactiveUsable(prev) && ix.inactiveTableSeen {
+		ix.inactive.Store(s.propVetoReactivated(prev))
+	} else {
+		ix.inactive.Store(nil)
+	}
+	ix.inactiveBackoff = max(time.Second, 2*ix.inactiveBackoff)
+	if ix.inactiveBackoff > nodeCacheTTL {
+		ix.inactiveBackoff = nodeCacheTTL
+	}
+	ix.inactiveRetryAt = time.Now().Add(ix.inactiveBackoff)
+	log.Printf("[propagation] inactive refresh failed: %v (retry in %v, using prior snapshot=%t)", err, ix.inactiveBackoff, ix.inactive.Load() != nil)
+}
+
+// Check at use too: a retry delay or a long load can cross the cutoff.
+func (s *PacketStore) propInactiveUsable(p *propInactiveSnapshot) bool {
+	if p == nil {
+		return false
+	}
+	cfg := s.config
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	return int(time.Since(p.readAt)/(24*time.Hour)) < cfg.NodeDaysOrDefault()
+}
+
+// On a failed refresh only, check for returns newer than both snapshots.
+// Only add vetoes. A failed key scan cannot replace a complete snapshot.
+func (s *PacketStore) propVetoReactivated(prev *propInactiveSnapshot) *propInactiveSnapshot {
+	rows, err := s.db.conn.Query(`SELECT public_key FROM nodes WHERE public_key IS NOT NULL`)
+	if err != nil {
+		return prev
+	}
+	defer rows.Close()
+	next := prev
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			return prev
+		}
+		pk = strings.ToLower(pk)
+		if _, known := next.activeKeys[pk]; known {
+			continue
+		}
+		if next == prev {
+			updated := *prev
+			updated.activeKeys = maps.Clone(prev.activeKeys)
+			next = &updated
+		}
+		next.activeKeys[pk] = struct{}{}
+	}
+	if rows.Err() != nil {
+		return prev
+	}
+	return next
+}
+
+func (s *PacketStore) readPropInactive() (*propInactiveSnapshot, error) {
+	snapshot := &propInactiveSnapshot{readAt: time.Now(), activeKeys: make(map[string]struct{})}
+	// The normal active roster may refresh earlier. Capture just its keys
+	// alongside the retained rows so moving a key between tables cannot
+	// erase a known collision in the gap between the two refreshes.
+	rows, err := s.db.conn.Query(`SELECT public_key, 0, name, role, lat, lon, last_seen
+		FROM inactive_nodes WHERE public_key IS NOT NULL
+		UNION ALL SELECT public_key, 1, NULL, NULL, NULL, NULL, NULL
+		FROM nodes WHERE public_key IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n nodeInfo
+		var active bool
+		var name, role, seen sql.NullString
+		var lat, lon sql.NullFloat64
+		// Even a malformed coordinate must leave the key in the collision set.
+		if err := rows.Scan(&n.PublicKey, &active, &name, &role, &lat, &lon, &seen); err == nil {
+			if active {
+				snapshot.activeKeys[strings.ToLower(n.PublicKey)] = struct{}{}
+				continue
+			}
+			n.Name, n.Role, n.LastSeen = name.String, role.String, parseNodeTimestamp(seen.String)
+			n.Lat, n.Lon = lat.Float64, lon.Float64
+			n.HasGPS = lat.Valid && lon.Valid && isValidNodePosition(n.Lat, n.Lon)
+		}
+		if n.PublicKey != "" {
+			snapshot.nodes = append(snapshot.nodes, n)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return snapshot, nil
+}
+
+// Append only eligible endpoints. The active rows stay first, so the
+// resolver's first-key-wins policy also handles keys in both tables.
+func (p *propInactiveSnapshot) merge(active []nodeInfo, extra map[string]struct{}, now time.Time) ([]nodeInfo, time.Time) {
+	var nextChange time.Time
+	if p == nil {
+		return active, nextChange
+	}
+	for pk := range p.activeKeys {
+		extra[pk] = struct{}{}
+	}
+	if len(p.nodes) == 0 {
+		return active, nextChange
+	}
+	nodes := make([]nodeInfo, len(active), len(active)+len(p.nodes))
+	copy(nodes, active)
+	for i := range p.nodes {
+		n := &p.nodes[i]
+		// A reactivated key may be absent from the older active cache.
+		// Keep its collision veto, but never borrow the archived relay's position.
+		if _, current := p.activeKeys[strings.ToLower(n.PublicKey)]; current {
+			continue
+		}
+		var change time.Time
+		if propInactiveEligible(n, now) {
+			nodes = append(nodes, *n)
+			// The upper bound is inclusive.
+			change = n.LastSeen.Add(propInactiveMaxAgeDays*24*time.Hour + time.Nanosecond)
+		} else {
+			extra[n.PublicKey] = struct{}{}
+			if n.HasGPS && n.LastSeen.After(now) && canAppearInPath(n.Role) {
+				change = n.LastSeen
+			}
+		}
+		if !change.IsZero() && (nextChange.IsZero() || change.Before(nextChange)) {
+			nextChange = change
+		}
+	}
+	return nodes, nextChange
+}
