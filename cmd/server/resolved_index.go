@@ -34,11 +34,11 @@ type resolvedPathJob struct {
 	set          func([]*string)
 }
 
-// minBatchedObservationPaths is the shortest run of observation jobs read as
-// one batch. The batch query costs as much as 4-6 primary key reads (#1560
-// review: break-even at 7 observations with the pages in memory), so a packet
-// with fewer observations is read row by row.
-const minBatchedObservationPaths = 6
+// minBatchedObservationPaths is the fewest observation paths read from SQL as
+// one batch. The batch query costs about as much as 7 primary key reads with
+// the pages in memory (#1560 review: break-even at 8 observations), so fewer
+// are read row by row.
+const minBatchedObservationPaths = 8
 
 // Only packet detail opts into batching. A run of observation jobs is batched;
 // a canonical job (forTx) is always looked up on its own, wherever it stands.
@@ -474,6 +474,15 @@ func (s *PacketStore) applyObservationResolvedPathJobs(jobs []resolvedPathJob, h
 		} else if rp != nil {
 			job.set(hops.redactPath(rp))
 		}
+	}
+	if len(misses) < minBatchedObservationPaths {
+		// A NULL path is never cached, so a warm packet often has a few misses.
+		for _, job := range misses {
+			if rp := s.fetchResolvedPathForObsAt(job.obsID, now); rp != nil {
+				job.set(hops.redactPath(rp))
+			}
+		}
+		return
 	}
 	for chunk := range slices.Chunk(misses, resolvedPathBatchSize) {
 		ids := make([]int, len(chunk))

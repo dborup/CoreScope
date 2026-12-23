@@ -105,7 +105,7 @@ func TestPacketDetailBatchesObservationPaths(t *testing.T) {
 // a canonical job after it keeps its own lookup.
 func TestResolvedPathJobRuns(t *testing.T) {
 	s := batch2224Store(t, true)
-	const n = 6 // minBatchedObservationPaths, spelled out: changing it is a perf decision
+	const n = 8 // minBatchedObservationPaths, spelled out: changing it is a perf decision
 	for id := 1; id <= 2*n; id++ {
 		if _, err := s.db.conn.Exec(`INSERT INTO observations VALUES (?, 1, '["aa"]', ?)`, id, hopRP(visPK)); err != nil {
 			t.Fatal(err)
@@ -149,4 +149,42 @@ func TestResolvedPathJobRuns(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only the rows the LRU does not hold count towards a batch (#1560 review): a
+// warm packet with a few unresolved rows, which are never cached, reads those
+// by primary key.
+func TestResolvedPathJobFewMisses(t *testing.T) {
+	s := batch2224Store(t, true)
+	const n, few = 20, 7 // one below minBatchedObservationPaths
+	for id := 1; id <= n; id++ {
+		if _, err := s.db.conn.Exec(`INSERT INTO observations VALUES (?, 1, '["aa"]', ?)`, id, hopRP(visPK)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(want int) {
+		t.Helper()
+		got := make([][]*string, n)
+		jobs := make([]resolvedPathJob, n)
+		for i := range jobs {
+			jobs[i] = resolvedPathJob{obsID: i + 1, set: func(rp []*string) { got[i] = rp }}
+		}
+		resetBulkTestQueryLog()
+		s.applyResolvedPathJobs(jobs, true)
+		if reads := len(bulkTestQueryLog()); reads != want {
+			t.Errorf("got %d path queries, want %d", reads, want)
+		}
+		for i, rp := range got {
+			if i >= few && !reflect.DeepEqual(rp, []*string{str2224(visPK)}) {
+				t.Errorf("job %d: %#v", i, rp)
+			}
+		}
+	}
+	read(1)
+	if _, err := s.db.conn.Exec(`UPDATE observations SET resolved_path = NULL WHERE id <= ?`, few); err != nil {
+		t.Fatal(err)
+	}
+	resetLRU(s)
+	read(1)   // cold: every row is a miss
+	read(few) // warm: only the unresolved rows
 }
