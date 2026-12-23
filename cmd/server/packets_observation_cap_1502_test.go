@@ -18,6 +18,13 @@ var obsCap1502Counts = []int{3, 1, 2, 5, 1, 1, 4, 2, 2, 3}
 
 func setupObsCap1502Server(t *testing.T, ceiling int) (*mux.Router, time.Time) {
 	t.Helper()
+	router, base, _ := setupObsCap1502ServerStore(t, ceiling)
+	return router, base
+}
+
+// setupObsCap1502ServerStore also returns the store, so a test can evict.
+func setupObsCap1502ServerStore(t *testing.T, ceiling int) (*mux.Router, time.Time, *PacketStore) {
+	t.Helper()
 	db := setupTestDB(t)
 	base := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
 	for i := 1; i <= 5; i++ {
@@ -64,7 +71,7 @@ func setupObsCap1502Server(t *testing.T, ceiling int) (*mux.Router, time.Time) {
 	srv.store = store
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
-	return router, base
+	return router, base, store
 }
 
 type obsCap1502Packet struct {

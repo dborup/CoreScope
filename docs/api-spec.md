@@ -1762,6 +1762,7 @@ Paginated packet (transmission) list with filtering.
 | `groupByHash`| string | —       | Set to `"true"` for grouped response               |
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
 | `maxObservations` | integer | — | With `expand=observations`: the most observations in one answer (#1502) |
+| `afterId`    | integer | —       | Keyset cursor: only transmissions with an id above it (#1502) |
 
 `excludeTypes=11` excludes CONTROL transmissions before `limit`, `offset`, and
 `total` are calculated, for both raw and `groupByHash=true` responses. It uses
@@ -1793,10 +1794,22 @@ always holds at least one packet, so a client paging through moves on. A cut
 answer adds `"truncated": true` and `"nextOffset"` (the `offset` of the next
 page); an answer under the cap is byte-for-byte the answer without the
 parameter. `N` is clamped to `listLimits.expandedObservationsMax` (default
-20000); a value that is not a positive integer returns HTTP 400. Without
-`expand=observations`, and on the SQLite fallback (a `since`/`until` older
-than the in-memory window, which returns no observation arrays), it changes
-nothing. Live's replay pages with it; no other page sends it.
+20000); a value that is not a positive integer returns HTTP 400, on every
+branch, `nodes` included. Without `expand=observations`, on the `nodes` list
+(which never expands observations) and on the SQLite fallback (a
+`since`/`until` older than the in-memory window, which returns no observation
+arrays), a valid value changes nothing. Live's replay pages with it; no other
+page sends it.
+
+`afterId=N` (#1502) keeps only transmissions with an id above `N`. It is a
+filter applied before `offset`, `limit` and `total`, on the in-memory store
+and on the SQLite fallback alike. A client that pages forward with
+`order=asc&afterId=<last id of the previous page>` cannot skip packets when
+the store evicts its oldest packets between two pages, which moves every
+`offset`. A value that is not a non-negative integer returns 400, and so does
+a value above 0 together with `nodes` or `groupByHash=true` (those lists do not
+apply it; ignoring it would make a paging client loop). Live's replay pages
+with it.
 
 The Packets page refetches when its type selection or Hide CONTROL checkbox
 changes, so excluded traffic cannot fill the fetched page. Live updates are

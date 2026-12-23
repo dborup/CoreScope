@@ -2636,6 +2636,11 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		return sortedByID[i].ID < sortedByID[j].ID
 	})
 	results = sortedByID
+	if q.AfterID > 0 {
+		// #1502: keyset cursor, a binary search on the id order above.
+		results = results[sort.Search(len(results), func(i int) bool { return results[i].ID > q.AfterID }):]
+		total = len(results)
+	}
 
 	// results is oldest-first (ASC). For DESC (default) read backwards from the tail;
 	// for ASC read forwards. Both are O(page_size) — no sort copy needed.

@@ -809,6 +809,10 @@ type PacketQuery struct {
 	// the page ends before the packet that would pass it, but always holds
 	// at least one packet. 0 = no cap. Ignored without ExpandObservations.
 	MaxObservations int
+	// AfterID keeps only transmissions with an id above it (#1502): a
+	// keyset cursor that eviction of the oldest packets cannot move, unlike
+	// Offset. Applied before Offset, Limit and Total. 0 = no cursor.
+	AfterID int
 
 	// AreaNodes is Area resolved to its member pubkeys (resolveAreaNodes /
 	// areaMemberSet) — the DB layer has no config.Areas. nil applies no area
@@ -851,6 +855,10 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 	}
 
 	where, args := db.buildTransmissionWhere(q)
+	if q.AfterID > 0 {
+		where = append(where, "t.id > ?") // #1502 keyset cursor
+		args = append(args, q.AfterID)
+	}
 	w := ""
 	if len(where) > 0 {
 		w = "WHERE " + strings.Join(where, " AND ")
