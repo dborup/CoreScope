@@ -12,6 +12,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/meshcore-analyzer/dagi"
@@ -475,6 +476,10 @@ func TestDagiCoast1504PostnummerKommuner(t *testing.T) {
 		{"6300", "0540", ""},     // Gråsten: Sønderborg
 		{"2730", "0163", ""},     // Herlev: every vertex near a kommune border
 		{"1550", "0101", ""},     // København V: a street-postcode group
+		// Pins of the depth itself (dagiPostnummerDepthKm = 0.3).
+		{"2100", "0101", "0157"}, // København Ø: at 0.25 km also Gentofte
+		{"4160", "0320", ""},     // Herlufmagle: at 0.4 km no longer Faxe
+		{"2650", "0153", ""},     // Hvidovre: at 0.4 km no longer Brøndby
 	} {
 		got := codes(c.key)
 		if !slices.Contains(got, c.in) || (c.notIn != "" && slices.Contains(got, c.notIn)) {
@@ -486,4 +491,27 @@ func TestDagiCoast1504PostnummerKommuner(t *testing.T) {
 			t.Errorf("postnummer %s (%s): no kommune", pl.features[i].area.Code, pl.features[i].key)
 		}
 	}
+}
+
+// The land sets are worked out on first use, and the requests that need one
+// first can come at the same time: run with -race (CI does).
+func TestDagiCoast1504ConcurrentFirstUse(t *testing.T) {
+	idx, err := loadDagiIndex(dagiAssets, "dagi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := dagiTestIndex(t)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i, kommuner := range idx.postnummerKommuner {
+				if got := kommuner(); !slices.Equal(got, want.postnummerKommuner[i]()) {
+					t.Errorf("postnummer feature %d: kommuner %v", i, got)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

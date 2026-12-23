@@ -153,7 +153,9 @@ type dagiIndex struct {
 	kommuneParent [][2]int32
 	// postnummerKommuner is, per postnummer feature, the kommuner its
 	// filter key has land in (dagiPostnummerKommuner), worked out on first
-	// use: only a coast position reads it (#1504 review F1).
+	// use: only a coast position reads it (#1504 review F1). An inland
+	// kommune can be missing: no key has 0161 Glostrup, as every vertex of
+	// 2600 lies near its border and its label point is in 0165 Albertslund.
 	postnummerKommuner []func() []int32
 }
 
