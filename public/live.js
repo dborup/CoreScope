@@ -1316,15 +1316,15 @@
 
   function vcrTogglePause() {
     if (VCR.mode === 'PAUSED') vcrUnpause();
-    else if (VCR.mode === 'REPLAY') { stopReplay(); vcrSetMode('PAUSED'); }
     else vcrPause();
   }
 
+  // #1518 — Play goes on with a paused replay; LIVE is its own button.
   function vcrUnpause() {
     if (VCR.mode !== 'PAUSED') return;
     if (VCR.scrubTs != null) {
       vcrReplayFromTs(VCR.scrubTs);
-    } else {
+    } else if (!(replayCtl && replayCtl.resume())) {
       vcrResumeLive();
     }
   }
@@ -1573,11 +1573,13 @@
   }
 
   let replayRun = 0;
+  let replayCtl = null; // the last replay's resume() and respeed() (#1518)
   function startReplay() {
     stopReplay();
     const run = ++replayRun;
     const gen = VCR.replayGen;
     const LRP = window.LiveReplayPages;
+    replayWaiting = false;
 
     // Pre-aggregate VCR buffer by hash so each tick renders a full tree
     let replayGroups = LRP.groupEntries(VCR.buffer);
@@ -1599,7 +1601,34 @@
       }
     };
 
+    // #1518 — the pending tick: when it fires, and the speed its wait is for.
+    let due = null;
+    function schedule(delay) {
+      due = { at: performance.now() + delay, speed: VCR.speed };
+      VCR.replayTimer = setTimeout(tick, delay);
+    }
+    const current = function() { return run === replayRun && gen === VCR.replayGen; };
+    // #1518 — Play after a Pause goes on with the next group (or with the
+    // page it waits for); a speed change scales the wait for the next
+    // group. Neither starts the replay over. resume() is false once this
+    // replay is over (LIVE, or another replay).
+    replayCtl = {
+      resume: function() {
+        if (!current()) return false;
+        vcrSetMode('REPLAY');
+        if (!replayWaiting) tick();
+        return true;
+      },
+      respeed: function() {
+        if (!current() || !due || !VCR.replayTimer) return;
+        const left = Math.max(0, due.at - performance.now()) * due.speed / VCR.speed;
+        stopReplay();
+        schedule(left);
+      },
+    };
+
     function tick() {
+      due = null;
       if (VCR.mode !== 'REPLAY') return;
       if (replayGroups.length - groupIdx <= LRP.PREFETCH_GROUPS) loadReplayPage();
       if (groupIdx >= replayGroups.length) {
@@ -1609,13 +1638,13 @@
           const st = document.getElementById('vcrPageStatus');
           if (st && (st.hidden || st.dataset.kind === 'waiting')) setReplayPageStatus('waiting', REPLAY_WAITING_TEXT);
           loadReplayPage().then(function() {
-            if (run === replayRun && gen === VCR.replayGen) {
+            if (current()) {
               replayWaiting = false;
               const el = document.getElementById('vcrPageStatus');
               if (el && el.dataset.kind === 'waiting') setReplayPageStatus(null);
             }
             // Not if another replay (a scrub, a rewind) started meanwhile.
-            if (run === replayRun && gen === VCR.replayGen && VCR.mode === 'REPLAY') tick();
+            if (current() && VCR.mode === 'REPLAY') tick();
           });
           return;
         }
@@ -1647,7 +1676,7 @@
         const realGap = nextGroup.ts - group.ts;
         delay = Math.min(2000, Math.max(100, realGap)) / VCR.speed;
       }
-      VCR.replayTimer = setTimeout(tick, delay);
+      schedule(delay);
     }
     tick();
   }
@@ -1737,11 +1766,8 @@
     VCR.speed = speeds[(idx + 1) % speeds.length];
     localStorage.setItem('live-vcr-speed', VCR.speed);
     updateVCRUI();
-    // If replaying, restart with new speed
-    if (VCR.mode === 'REPLAY' && VCR.replayTimer) {
-      stopReplay();
-      startReplay();
-    }
+    // #1518 — a replay goes on from where it is, at the new speed.
+    if (VCR.mode === 'REPLAY' && replayCtl) replayCtl.respeed();
   }
 
   // 7-segment LCD renderer
