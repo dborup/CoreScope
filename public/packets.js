@@ -55,6 +55,10 @@
     const out = [];
     const rows = table.querySelectorAll('tbody > tr');
     rows.forEach(r => {
+      // A row that is one cell across the table (the virtual scroll's spacers,
+      // a "no packets" message) belongs to no column: hiding its cell would
+      // take the height of every undrawn row, or the message, with it (#1507).
+      if (r.children.length === 1 && r.children[0].colSpan > 1) return;
       // colSpan-aware mapping: walk cells, accumulate colspans.
       let i = 0;
       for (const cell of r.children) {
