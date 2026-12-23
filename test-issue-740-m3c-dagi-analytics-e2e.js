@@ -118,6 +118,37 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     assert(favKey, 'no repeater to star');
   });
 
+  await step('Roles defers the shared requests until Overview, which uses the newly selected kommune and window', async () => {
+    const { ctx, page, reqs, bad } = await cold({ width: 1440, height: 900 }, false);
+    try {
+      await page.goto(BASE + '/#/analytics?tab=roles&kommune=0751', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#rolesTable tbody tr');
+      const sharedRequests = () => reqs.filter((u) => SHARED.test(pathOf(u)));
+      assert((await trigger(page)) === 'Kommune: Aarhus', 'trigger: ' + await trigger(page));
+      assert(sharedRequests().length === 0, 'Roles started the shared requests: ' + sharedRequests().join(' '));
+
+      await page.click('#analyticsDagiFilter .dagi-trigger');
+      await page.fill('.dagi-search', 'Hjørring');
+      await page.getByRole('group', { name: 'Kommune', exact: true }).getByRole('option', { name: 'Hjørring', exact: true }).click();
+      await page.selectOption('#analyticsTimeWindow', '7d');
+      await page.waitForFunction(() => /[?&]kommune=0860(&|$)/.test(location.hash) && /[?&]window=7d(&|$)/.test(location.hash));
+      assert(sharedRequests().length === 0, 'filter changes on Roles started the shared requests: ' + sharedRequests().join(' '));
+
+      await page.click('.tab-btn[data-tab="overview"]');
+      await page.locator('#analyticsContent').getByText('Total Transmissions', { exact: true }).waitFor();
+      const batch = sharedRequests();
+      assert(batch.length === 6 && new Set(batch.map(pathOf)).size === 6, 'expected one shared batch: ' + batch.join(' '));
+      for (const url of batch) {
+        const path = pathOf(url);
+        const search = new URL(url).searchParams;
+        assert(search.get('kommune') === (path.endsWith('/channels') ? null : '0860'), url);
+        if (!path.endsWith('/hash-sizes')) assert(search.get('window') === (path.endsWith('/hash-collisions') ? null : '7d'), url);
+      }
+      assert((await notice(page)) === countText(hidden), 'notice: ' + await notice(page));
+      assert(!bad.length, 'error answers: ' + bad.join(' '));
+    } finally { await ctx.close(); }
+  });
+
   for (const theme of ['light', 'dark']) {
     await step(`375x560 ${theme}, cold start on RF, real taps: pick Aarhus, see Channels say so, clear it`, async () => {
       const { ctx, page, reqs, bad } = await cold({ width: 375, height: 560 }, true, theme);
