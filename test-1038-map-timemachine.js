@@ -17,6 +17,9 @@
  *                       rebuilt; steps coalesced into one animation frame;
  *                       the role filter and the foreign toggle; the counter
  *                       and the honesty note are text; play stops at the end
+ *   #1471               the panel's room above the map's bottom published
+ *                       as --tm-panel-room, kept by a ResizeObserver,
+ *                       removed on close and destroy
  */
 'use strict';
 const fs = require('fs');
@@ -748,6 +751,63 @@ test('a popup is panned clear of the panel: its bottom padding is the panel\'s h
   h.panel().getBoundingClientRect = () => ({ top: 277, bottom: 482 });
   h.group().handlers.click({ layer: m });
   assert.deepStrictEqual(plain(h.L.popups[h.L.popups.length - 1].o.autoPanPaddingBottomRight), [5, 504 - 277 + 5]);
+});
+
+// #1471: on a phone Map Controls opened over the panel and covered its
+// Download timelapse button. The panel publishes the room it takes from the
+// bottom of its mount as --tm-panel-room (style.css stops Map Controls above
+// it), kept current by a ResizeObserver on the panel and the mount, and
+// removed with the panel.
+test('#1471 the panel publishes its room above the mount\'s bottom as --tm-panel-room, follows resizes, clears on close', async () => {
+  const today = D('2026-12-15');
+  const observers = [];
+  class FakeRO {
+    constructor(cb) { this.cb = cb; this.els = []; this.off = false; observers.push(this); }
+    observe(el) { this.els.push(el); }
+    disconnect() { this.off = true; this.els = []; }
+  }
+  const h = harness(synthetic(50, 7, today), null, { ResizeObserver: FakeRO });
+  const props = {};
+  h.mount.style = {
+    setProperty: (k, v) => { props[k] = v; },
+    removeProperty: (k) => { delete props[k]; },
+  };
+  h.mount.getBoundingClientRect = () => ({ top: 52, bottom: 504 });
+  h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  assert.strictEqual(observers.length, 1, 'one observer');
+  const ro = observers[0];
+  assert.ok(ro.els.includes(h.panel()) && ro.els.includes(h.mount), 'observes the panel and the mount');
+  h.panel().getBoundingClientRect = () => ({ top: 307.4, bottom: 482 });
+  ro.cb([]);
+  assert.strictEqual(props['--tm-panel-room'], Math.ceil(504 - 307.4) + 'px');
+  // The legend opened: a taller panel takes more room.
+  h.panel().getBoundingClientRect = () => ({ top: 260, bottom: 482 });
+  ro.cb([]);
+  assert.strictEqual(props['--tm-panel-room'], '244px');
+  h.tm.close();
+  assert.ok(!('--tm-panel-room' in props), 'removed on close');
+  assert.ok(ro.off, 'the observer stops on close');
+  // Reopened: a fresh observer, and destroy stops it too.
+  h.tm.open(null);
+  await flush();
+  assert.strictEqual(observers.length, 2);
+  h.tm.destroy();
+  assert.ok(observers[1].off && !('--tm-panel-room' in props), 'destroy stops and clears');
+});
+
+test('#1471 without ResizeObserver or a measurable panel, opening still works and publishes 0px', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(50, 7, today));
+  const props = {};
+  h.mount.style = { setProperty: (k, v) => { props[k] = v; }, removeProperty: (k) => { delete props[k]; } };
+  h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  assert.strictEqual(props['--tm-panel-room'], '0px');
+  h.tm.close();
+  assert.ok(!('--tm-panel-room' in props));
 });
 
 test('a missing theme variable falls back to another theme variable, never to a colour name', async () => {
