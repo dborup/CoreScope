@@ -19,6 +19,8 @@
  * - Edge-drawer hint only at viewport <= 768px (mobile layout, where the
  *   edge-swipe drawer is the nav UI; nav-drawer.js NARROW_MAX=768, inclusive).
  * - Row-swipe hint only on table pages: /#/packets, /#/nodes, etc.
+ * - #1491: no hint on Home's first screen with Find your area above the
+ *   chooser (onHomeFirstScreen()).
  */
 (function () {
   'use strict';
@@ -43,6 +45,15 @@
   // list's rows, so not on a detail page (#/nodes/<key>, #/packets/<hash>).
   function onListRoute() {
     return /^#\/(packets|nodes|channels|observers)\/?(\?|$)/.test(location.hash || '');
+  }
+  // #1491: Home's first screen with Find your area above the chooser has
+  // no free spot for a pill: the top one lies over the field and Find, the
+  // bottom one over the chooser buttons on a small phone. No hint shows
+  // there; they come on the next page.
+  function onHomeFirstScreen() {
+    var slot = document.getElementById('homeAreaSlot');
+    var next = slot && slot.nextElementSibling;
+    return !!(slot && slot.querySelector('.home-area') && next && next.classList.contains('home-chooser'));
   }
   // A tab swipe switches tabs only on a bottom-nav tab's route
   // (touch-gestures.js); #/nodes is reached through More and is not one.
@@ -182,6 +193,7 @@
     if (isSeen(id)) return;
     var def = HINTS[id];
     if (!def || !def.relevant()) return;
+    if (onHomeFirstScreen()) return;
     if (slotTaken(def.position)) return;
 
     var el = buildHintEl(id);

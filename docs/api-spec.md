@@ -1510,8 +1510,8 @@ Per-node RF reach report (two-way link quality). Computes **directional** link c
 path adjacency (a flood path is recorded origin→observer, so in `[A,B]` B received
 A directly). A link is **bidirectional** when both directions have observations;
 the **bottleneck** (weaker direction) rates two-way stability. Read-only; bounded
-to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
-(1-byte prefixes collide and are excluded).
+to a recent window. Identifies nodes only by **unique 1–3 byte** path prefixes
+(ambiguous prefixes, including colliding 1-byte prefixes, are excluded).
 
 ### Query Parameters
 
@@ -1525,7 +1525,8 @@ to a recent window. Identifies nodes only by **unique 2–3 byte** path prefixes
 {
   "node": { "pubkey": string, "name": string, "role": string,
             "lat": number | null, "lon": number | null, "first_seen": string (ISO) },
-  "window": { "days": number, "since": string (ISO), "truncated": boolean },
+  "window": { "days": number, "since": string (ISO), "truncated": boolean,
+              "newest_first"?: true }, // present only for a truncated V3 newest-first selection
   "reliable_tokens": [string],          // uppercase hex prefixes unique to this node ([] if unidentifiable)
   "importance": {
     "neighbor_degree":    number,        // all-time distinct neighbours over valid neighbor_edges rows (see /api/reach-rank)
@@ -1588,10 +1589,23 @@ so no rank gap or total reveals it.
   snapshot — so a cached body always reflects the current blacklist/prefix
   state and always matches `/api/reach-rank` for the same
   `rank_snapshot_at`.
-- **Scan cap.** The server processes up to **200,000** matching observations.
-  `window.truncated` is true only when an additional matching row exists.
-  `days` and `since` describe the requested window. The scan has no time
-  ordering, so a truncated report has no known coverage start or end.
+- **Scan cap.** The final selection contains at most **200,000** matching observations.
+  `window.truncated` is true only when an additional matching SQL row exists
+  (including malformed rows that consume the cap but cannot be attributed).
+  `days` and `since` describe the requested window, not the actual coverage.
+  In V3 (integer timestamps), an over-cap scan is repeated with the newest
+  matching observations first, ordered by observation timestamp descending
+  and then observation ID descending. Only the retry's rows and truncation
+  flag are used, from its own read snapshot with the same requested cutoff;
+  intervening retention or new traffic can change the selection, including
+  making it uncapped. `window.newest_first: true` identifies a truncated V3
+  result with this guarantee. It is omitted for uncapped reports and V2
+  (mixed legacy timestamp formats), where the original unordered scan is
+  unchanged. Clients must not infer the order of a truncated result without
+  this marker. No exact coverage start or end is reported. An initial scan
+  below or at the cap needs only one query; the V3 fallback can cost a second
+  scan and temporarily more allocations, but only one selection is attributed. A failed retry
+  returns `500` and is not cached, not a misleading partial first result.
   Reported directions are supported by the processed evidence. Additional
   observations could reveal more links, observers or reverse directions,
   increase counts, and change link ordering or average SNR. Request fewer
@@ -3372,15 +3386,33 @@ SQLite:
 The map time machine as an animated GIF, for posts and newsletters (#1038 M6).
 Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
 
-- **Frames:** 1080×1080, one per ISO week (`step=week`, the default) or
-  calendar month (`step=month`), from the step that holds the first
-  first-heard node to the step that holds today (UTC), at most the newest 104.
-  150 ms per frame, the last held for 3 s, looping forever.
+- **Frames:** 1080×1080, one per UTC day (`step=day`), ISO week
+  (`step=week`, the default) or calendar month (`step=month`), from the step
+  that holds the first first-heard node (with `range`, the step that holds
+  the range's first day, when that is later) to the step that holds today
+  (UTC), at most the newest 104. A node first heard before the first frame is
+  active in it, never new. 150 ms per frame, the last held for 3 s, looping
+  forever.
 - **Each frame:** the outline of Denmark (every DAGI region), or of the
   scope's region or kommune, a dot per node active in the step in its role
   colour, the nodes first heard in the step larger and brighter, a header with
-  the step ("Week 47 · Nov 2026" or "Nov 2026") and "N active · M new", and a
-  footer with the site name and "first heard by MeshView". *Active* is the time
+  the step ("17 Dec 2026", "Week 47 · Nov 2026" or "Nov 2026") and "N active ·
+  M new", and a footer with the site name and "first heard by MeshView". The
+  header's first line names the choice after the scope, short and in English:
+  the node types and the period, for example "Network growth · Denmark ·
+  Repeaters · 90 days"; "Last 104 days" (or weeks, months) when only the newest
+  104 steps are shown. Every node type and the whole history add nothing, so
+  the default GIF's header is unchanged.
+- **Milestones:** the article milestones of the `growth.events` config, as
+  validated at startup (an invalid entry is skipped with a warning), label
+  only, never the link. A milestone's label shows in the header's right-hand
+  column from the frame that holds its date for 5 frames, two at most (the
+  newest two, oldest first); one in the last frame shows there, which is held
+  for 3 s. A milestone before the range or the first frame, or after today, is
+  not shown.
+- **Frame comments:** each frame carries its numbers as a GIF comment in 7-bit
+  ASCII, `frame=<k> lo=<YYYY-MM-DD> hi=<YYYY-MM-DD> active=<N> new=<M>`, the
+  numbers its header draws, so a tool can read them without reading pixels. *Active* is the time
   machine's: first heard by the step's end and last heard in or after it (new
   ones included). Only the nodes inside the map frame are drawn and counted,
   and the first frame is the step of the earliest of them: a node outside the
@@ -3393,20 +3425,32 @@ Read-only. Offered while `share.growth.enabled` is on; otherwise `404`.
   hidden identities and nodes without a position are left out; foreign nodes
   (`dagi.IsForeign`) only with `foreign=1`. A scope keeps the nodes the growth
   series place in it.
-- **Unlike the time machine:** the GIF always shows every role, whatever role
-  filters the map or the Growth tab has on, and a node disappears in the first
-  step it is silent in, where the time machine first fades it for 30 days.
+- **Node types:** with `role`, only those types are drawn and counted (a node
+  of no known role is then left out); without it, every node.
+- **Unlike the time machine:** a node disappears in the first step it is
+  silent in, where the time machine first fades it for 30 days.
+- **Unlike the Growth tab's charts:** the charts count from the ingestor's
+  daily snapshots (a node is active on the days it was heard, nodes without a
+  position too) and end yesterday; the GIF counts from first and last heard (a
+  node is active from its first to its last heard day, silent days in between
+  included), draws only positioned nodes inside its map, and its last frame is
+  today so far. The numbers are close, not equal.
 
 ### Query parameters
 
 | Param | Values | Default |
 |-------|--------|---------|
 | `scope` | `all`, `region:<regionskode>`, `area:<kommunekode>` | the whole network |
-| `step` | `week`, `month` | `week` |
+| `step` | `day`, `week`, `month` | `week` |
 | `foreign` | `1` | foreign nodes left out |
+| `role` | a comma-separated list of `repeater`, `companion`, `room`, `sensor` (the Growth tab's `role`) | every node type |
+| `range` | `30d`, `90d`, `1y` (365 days), `all` (the Growth tab's) | `all` |
 
 Each is read only when given once. An unknown or crafted value falls back to
-the default, and unknown keys are ignored. `foreign` applies to the whole
+the default, and unknown keys are ignored. `role` keeps the node types it
+names in a fixed order and drops repeats and anything else (`observer` is no
+node type); none or all four is no filter. So one picture has one cache entry
+and one file name, however the request spells it. `foreign` applies to the whole
 network only: a scope keeps the nodes inside its Danish area, which are never
 foreign, so with a scope `foreign=1` is read as off (the same GIF and file
 name).
@@ -3414,14 +3458,19 @@ name).
 ### Response
 
 `200 image/gif`. The size grows with the nodes drawn: about 0.9 MB at 3,000
-nodes over 104 weeks, 3.7 MB at 30,000 (measured on synthetic nodes). The 4 MB
-budget is tested at 3,000 nodes and not enforced at run time. `Content-Disposition: inline;
-filename="network-growth[-<kind>-<code>]-<step>[-foreign].gif"` (built from
-the parsed values). `Cache-Control: public, max-age=600` (the share cards'). `X-CoreScope-Card`
+nodes over 104 weeks, 0.8 MB over 104 days with foreign nodes and milestones,
+3.7 MB at 30,000 over 104 weeks (measured on synthetic nodes). The 4 MiB budget
+is enforced at run time: a GIF that would pass it is `500` in plain text
+("timelapse over its size budget"), never a cut-off file, and is not cached.
+`Content-Disposition: inline;
+filename="network-growth[-<kind>-<code>][-<role>…][-<range>]-<step>[-foreign].gif"`
+(built from the parsed values, for example
+`network-growth-repeater-90d-day.gif`). `Cache-Control: public, max-age=600` (the share cards'). `X-CoreScope-Card`
 is `hit`, `miss` or `refused`.
 
-The server renders a GIF once per scope, step, foreign, UTC day and visibility
-(16 GIFs, LRU). A GIF not in the cache is charged to the share cards' per-client
+The server renders a GIF once per scope, step, foreign, node types, range,
+milestones (their dates and labels), UTC day and visibility (16 GIFs or 32 MiB,
+LRU). A GIF not in the cache is charged to the share cards' per-client
 budget (`429` past it) and drawn in a render slot of its own, one GIF at a
 time, apart from the share cards' slots, so GIF downloads never hold up a share
 card (`503` with `Retry-After`, and the charge given back, while another GIF is
