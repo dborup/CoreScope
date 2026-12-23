@@ -162,16 +162,7 @@ func TestComputeAnalyticsDistanceReleasesLockBeforeCompute(t *testing.T) {
 // runtime frame names and wait reasons, and the method names used here.
 // Re-verify it when changing the Go version or renaming those methods.
 func distanceComputeWaiting(markers ...string) bool {
-	buf := make([]byte, 1<<16)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	for _, g := range strings.Split(string(buf), "\n\n") {
+	for _, g := range strings.Split(fullStackDump(), "\n\n") {
 		if !strings.Contains(g, ".(*PacketStore).computeAnalyticsDistance(") ||
 			!strings.Contains(g, ".TestComputeAnalyticsDistanceReleasesLockBeforeCompute in goroutine ") {
 			continue

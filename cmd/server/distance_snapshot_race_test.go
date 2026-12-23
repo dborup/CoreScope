@@ -105,10 +105,8 @@ func distSnapRunCompute(s *PacketStore, region, area string) <-chan distSnapOutc
 func distSnapWaitParked(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	buf := make([]byte, 1<<20)
 	for {
-		n := runtime.Stack(buf, true)
-		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		for _, g := range strings.Split(fullStackDump(), "\n\n") {
 			if strings.Contains(g, ".(*PacketStore).computeAnalyticsDistance(") &&
 				strings.Contains(g, ".(*StoreTx).ParsedDecoded(") &&
 				strings.Contains(g, "sync.(*Once).doSlow(") &&
