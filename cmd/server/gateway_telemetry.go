@@ -555,8 +555,8 @@ func (t *gatewayTelemetryService) state(ctx context.Context, db *DB, pk string) 
 			resp.SwitchedFrom.Own = resp.SwitchedFromOwn
 		}
 	}
-	since := t.gw.now().Add(-gwTelemetryWindow).Unix()
-	resp.Series, err = db.GatewayTelemetrySeries(ctx, pk, since, gwTelemetryMaxRows)
+	now := t.gw.now()
+	resp.Series, err = db.GatewayTelemetrySeries(ctx, pk, now.Add(-gwTelemetryWindow).Unix(), now.Unix(), gwTelemetryMaxRows)
 	return resp, err
 }
 
@@ -586,7 +586,8 @@ func (t *gatewayTelemetryService) public(ctx context.Context, s *Server, pk stri
 		return out, err
 	}
 	out.Clock = telemetryClock(st)
-	out.Series, err = s.db.GatewayTelemetrySeries(ctx, pk, t.gw.now().Add(-gwTelemetryWindow).Unix(), gwTelemetryMaxRows)
+	now := t.gw.now()
+	out.Series, err = s.db.GatewayTelemetrySeries(ctx, pk, now.Add(-gwTelemetryWindow).Unix(), now.Unix(), gwTelemetryMaxRows)
 	return out, err
 }
 
@@ -1133,7 +1134,7 @@ const (
 	sqlGatewayTelemetrySeriesKeys = `SELECT id, name, channel FROM gateway_telemetry_series WHERE pubkey = ?`
 	sqlGatewayTelemetrySeries     = `SELECT r.series, r.at, r.value
 	FROM gateway_telemetry_series s JOIN gateway_telemetry_readings r ON r.series = s.id
-	WHERE s.pubkey = ? AND r.at >= ? ORDER BY s.name, s.channel, r.at`
+	WHERE s.pubkey = ? AND r.at >= ? AND r.at <= ? ORDER BY s.name, s.channel, r.at`
 )
 
 // gwTelemetryReading is one stored reading as the series read returns it.
@@ -1143,11 +1144,14 @@ type gwTelemetryReading struct {
 	value  float64
 }
 
-// GatewayTelemetrySeries reads the repeater's readings at or after since,
-// at most limit rows, the newest when there are more. Series are ordered by
+// GatewayTelemetrySeries reads the repeater's readings at or after since
+// and not after until, at most limit rows, the newest when there are more.
+// Its callers pass now as until: a reading stored while the ingestor's
+// clock ran ahead is then not the tile's latest until the clock catches
+// up, as the period GET's latest is not. Series are ordered by
 // channel, then name; points oldest first. A value JSON cannot carry (NaN,
 // ±Inf) is skipped.
-func (db *DB) GatewayTelemetrySeries(ctx context.Context, pk string, since int64, limit int) ([]GatewayTelemetrySeries, error) {
+func (db *DB) GatewayTelemetrySeries(ctx context.Context, pk string, since, until int64, limit int) ([]GatewayTelemetrySeries, error) {
 	out := []GatewayTelemetrySeries{}
 	if !db.hasGatewayTelemetry() || limit < 1 {
 		return out, nil
@@ -1161,7 +1165,7 @@ func (db *DB) GatewayTelemetrySeries(ctx context.Context, pk string, since int64
 	if err != nil || len(keys) == 0 {
 		return out, err
 	}
-	kept, err := newestGatewayTelemetry(ctx, tx, pk, since, limit)
+	kept, err := newestGatewayTelemetry(ctx, tx, pk, since, until, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1215,8 +1219,8 @@ func gatewayTelemetrySeriesKeys(ctx context.Context, tx *sql.Tx, pk string) (map
 // (one answer writes all its series at the same second). The window bounds
 // the rows read: the series a repeater answers, each at most once an
 // interval.
-func newestGatewayTelemetry(ctx context.Context, tx *sql.Tx, pk string, since int64, limit int) ([]gwTelemetryReading, error) {
-	rows, err := tx.QueryContext(ctx, sqlGatewayTelemetrySeries, pk, since)
+func newestGatewayTelemetry(ctx context.Context, tx *sql.Tx, pk string, since, until int64, limit int) ([]gwTelemetryReading, error) {
+	rows, err := tx.QueryContext(ctx, sqlGatewayTelemetrySeries, pk, since, until)
 	if err != nil {
 		return nil, err
 	}

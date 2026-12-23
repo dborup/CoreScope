@@ -578,6 +578,30 @@ func TestGatewayTelemetry_SeriesRowCap(t *testing.T) {
 	}
 }
 
+// A reading after now (stored while the ingestor's clock ran ahead) is
+// left out of today's points, for the owner and in public, so it is not
+// the tile's latest until the clock catches up.
+func TestGatewayTelemetry_SeriesStopAtNow(t *testing.T) {
+	e := newGwTelEnv(t, nil)
+	now := e.clock.Unix()
+	e.seedNode(e.target, accAID, gwTestObserver, now-3600, now-60, now-55, nil, nil, nil)
+	e.seedReading(e.target, now-100, gateway.SensorVoltage, 1, 3.92)
+	e.seedReading(e.target, now, gateway.SensorVoltage, 1, 3.93)
+	e.seedReading(e.target, now+7200, gateway.SensorVoltage, 1, 4.1)
+	e.seedReading(e.target, now+7200, "ahead", 2, 1)
+	want := []GatewayTelemetryPoint{{float64(now - 100), 3.92}, {float64(now), 3.93}}
+	check := func(who string, code int, series []GatewayTelemetrySeries, body string) {
+		t.Helper()
+		if code != http.StatusOK || len(series) != 1 || series[0].Name != gateway.SensorVoltage || !reflect.DeepEqual(series[0].Points, want) {
+			t.Fatalf("%s: %d %s", who, code, body)
+		}
+	}
+	w, got := e.get("/api/gateway/telemetry/" + e.target)
+	check("owner", w.Code, got.Series, w.Body.String())
+	w, pub := e.gwPublic(e.target)
+	check("public", w.Code, pub.Series, w.Body.String())
+}
+
 // The repeater's status is served as stored: its values and
 // rates on channel 0, its battery with the sensors' voltage on channel 1.
 func TestGatewayTelemetry_SeriesServeTheStatus(t *testing.T) {

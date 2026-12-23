@@ -112,7 +112,7 @@ func TestGatewayTelemetrySeriesQueryPlan(t *testing.T) {
 		args        []interface{}
 	}{
 		{sqlGatewayTelemetrySeriesKeys, "(pubkey=?)", []interface{}{e.target}},
-		{sqlGatewayTelemetrySeries, "PRIMARY KEY (series=? AND at>?)", []interface{}{e.target, 0}},
+		{sqlGatewayTelemetrySeries, "PRIMARY KEY (series=? AND at>? AND at<?)", []interface{}{e.target, 0, 1 << 40}},
 	} {
 		rows, err := e.srv.db.conn.Query(`EXPLAIN QUERY PLAN `+c.query, c.args...)
 		if err != nil {
@@ -170,7 +170,7 @@ func TestGatewayTelemetrySeriesNewestMatchesSort(t *testing.T) {
 			if limit < 1 {
 				continue
 			}
-			got, err := e.srv.db.GatewayTelemetrySeries(t.Context(), e.target, now-6000, limit)
+			got, err := e.srv.db.GatewayTelemetrySeries(t.Context(), e.target, now-6000, now, limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +211,7 @@ func TestGatewayTelemetrySeriesCapAcrossSeries(t *testing.T) {
 	e.seedReading(e.target, now-1000, "voltage", 1, 9) // before since
 	read := func(limit int) map[string][]GatewayTelemetryPoint {
 		t.Helper()
-		got, err := e.srv.db.GatewayTelemetrySeries(t.Context(), e.target, now-100, limit)
+		got, err := e.srv.db.GatewayTelemetrySeries(t.Context(), e.target, now-100, now, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,8 +326,9 @@ func BenchmarkGatewayTelemetrySeries7d(b *testing.B) {
 			}
 			pk := fmt.Sprintf("%064x", repeaters/2+1)
 			since := now.Add(-gwTelemetryWindow).Unix()
+			until := now.Unix() + int64(repeaters) // each repeater's readings run up to now + its index
 			ctx := b.Context()
-			got, err := db.GatewayTelemetrySeries(ctx, pk, since, gwTelemetryMaxRows)
+			got, err := db.GatewayTelemetrySeries(ctx, pk, since, until, gwTelemetryMaxRows)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -345,7 +346,7 @@ func BenchmarkGatewayTelemetrySeries7d(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := db.GatewayTelemetrySeries(ctx, pk, since, gwTelemetryMaxRows); err != nil {
+				if _, err := db.GatewayTelemetrySeries(ctx, pk, since, until, gwTelemetryMaxRows); err != nil {
 					b.Fatal(err)
 				}
 			}
