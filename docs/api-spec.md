@@ -3259,7 +3259,16 @@ regardless of sort, including suspect and persistent links. It is an object
 with `from` and `to` (`PropagationEndpoint` objects) and `km` (the distance
 between the two positions shown, rounded to 0.1 km), or `null` when no visible
 link qualifies. Ties use the unrounded distance, packet count, then endpoint
-keys (as for `sort=km`). Hidden or
+keys (as for `sort=km`).
+
+A link whose ends are now more than `rules.maxKm` (700 km) apart, because an
+end moved after the link was heard to a position ingest would call
+implausible, stays in the lists and in every count at its current distance.
+It does not decide `longestLink`, an hour's `maxKm` or an opening's `maxKm`
+(#1456), so the first `sort=km` row can be farther than `longestLink`. When
+every link of an hour or an opening is over the limit, its `maxKm` is 0, as for
+one without links; when every visible link of the window is, `longestLink` is
+`null`. Hidden or
 blacklisted endpoints never appear in this field. The `nodes` filter affects
 `longestLink` and the lists, not the network-wide buckets or openings. It does
 not affect judgement; `history.loading` still marks a provisional response.

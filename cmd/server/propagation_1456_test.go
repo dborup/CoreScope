@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -27,11 +28,20 @@ func propIngest1456(s *PacketStore, nodes []nodeInfo, txs ...*StoreTx) {
 // with the node of prefix at lat, and makes the index use it, as the next
 // ingest after a node update does.
 func propMove1456(s *PacketStore, nodes []nodeInfo, prefix string, lat float64) []nodeInfo {
+	return propMoveTo1456(s, nodes, prefix, lat, math.NaN())
+}
+
+// propMoveTo1456 is propMove1456 that also sets the longitude (NaN keeps
+// it).
+func propMoveTo1456(s *PacketStore, nodes []nodeInfo, prefix string, lat, lon float64) []nodeInfo {
 	out := append([]nodeInfo(nil), nodes...)
 	moved := false
 	for i := range out {
 		if out[i].PublicKey == propKey(prefix) {
 			out[i].Lat, moved = lat, true
+			if !math.IsNaN(lon) {
+				out[i].Lon = lon
+			}
 		}
 	}
 	if !moved {
@@ -75,7 +85,7 @@ func propServeKm1456(t *testing.T, s *PacketStore, hours int) PropagationRespons
 // The top links, the longest link, longest-first order and the hour's
 // maxKm after one end of an edge moved, farther and then nearer (the
 // issue's 222.4 km shown for ends 55.6 km apart). An observer end that
-// moves is measured from its new position too.
+// moves, in latitude and longitude, is measured from its new position too.
 func TestPropagation_MovedNodeLinks_1456(t *testing.T) {
 	nodes := []nodeInfo{
 		propNode("a1b2", "repeater", 55.0),
@@ -103,14 +113,16 @@ func TestPropagation_MovedNodeLinks_1456(t *testing.T) {
 
 	// c3d4 moves 111.2 km north: 333.6 km from a1b2, now the longest.
 	nodes = propMove1456(s, nodes, "c3d4", 58.0)
-	nodes = propMove1456(s, nodes, "0c0d", 51.5) // the observer: 166.8 km from e5f6
+	// The observer moves north-east, off lon 10.0, so a distance that
+	// ignored the far end's longitude (166.8 km) fails (#1519 review F1).
+	nodes = propMoveTo1456(s, nodes, "0c0d", 51.5, 11.0) // 181 km from e5f6
 	resp := propServeKm1456(t, s, 24)
 	propKmFits1456(t, resp)
 	e := propEdgeOf(resp, resp.TopEdges, "a1b2", "c3d4")
 	if e == nil || e.Km != 333.6 || e.To.Lat != 58.0 || e.Packets != 2 || e.HoursSeen != 1 {
 		t.Fatalf("moved farther: %+v", e)
 	}
-	if o := propEdgeOf(resp, resp.TopEdges, "e5f6", "0c0d"); o == nil || o.Km != 166.8 || o.SnrSamples != 1 {
+	if o := propEdgeOf(resp, resp.TopEdges, "e5f6", "0c0d"); o == nil || o.Km != 181 || math.Max(o.From.Lon, o.To.Lon) != 11.0 || o.SnrSamples != 1 {
 		t.Fatalf("moved observer: %+v", o)
 	}
 	if l := resp.LongestLink; l == nil || l.Km != 333.6 {
@@ -139,7 +151,7 @@ func TestPropagation_MovedNodeLinks_1456(t *testing.T) {
 	for _, x := range resp.TopEdges {
 		order = append(order, x.Km)
 	}
-	if fmt.Sprint(order) != "[278 166.8 55.6]" {
+	if fmt.Sprint(order) != "[278 181 55.6]" {
 		t.Fatalf("longest-first order: %v", order)
 	}
 	if b := resp.Buckets[21]; b.MaxKm != 55.6 || b.Edges != 1 {
@@ -243,5 +255,149 @@ func TestPropagation_MovedNodeOpenings_1456(t *testing.T) {
 	}
 	if e := propEdgeOf(resp, resp.TopEdges, "a000", "b000"); e == nil || e.Packets != 2 || e.HoursSeen != 1 || e.Km != 55.6 {
 		t.Fatalf("moved pair after it was heard near: %+v", e)
+	}
+}
+
+// propCounts1456 is every count of resp without a distance or a position:
+// the buckets without maxKm, the openings without maxKm, and per listed
+// link its ends, packets, days, hours, verdicts and first/last heard
+// (#1519 review). A move must leave it unchanged.
+func propCounts1456(resp PropagationResponse) string {
+	strip := func(list []PropagationEdge) []string {
+		out := make([]string, 0, len(list))
+		for _, e := range list {
+			e.Km = 0
+			e.From.Lat, e.From.Lon, e.To.Lat, e.To.Lon = 0, 0, 0, 0
+			out = append(out, fmt.Sprintf("%+v", e))
+		}
+		slices.Sort(out)
+		return out
+	}
+	bs := append([]PropagationHour(nil), resp.Buckets...)
+	for i := range bs {
+		bs[i].MaxKm = 0
+	}
+	os := append([]PropagationOpening(nil), resp.Openings...)
+	for i := range os {
+		os[i].MaxKm = 0
+	}
+	return fmt.Sprintf("buckets %+v\nopenings %+v\ntop %v\npersistent %v\nsuspect %v\nwithheld %d tracked %d",
+		bs, os, strip(resp.TopEdges), strip(resp.PersistentEdges), strip(resp.SuspectEdges), resp.WithheldEdges, resp.TrackedEdges)
+}
+
+// A link whose end moved more than rules.maxKm (700 km) from the other
+// end, a position ingest would call implausible, stays listed, at the
+// distance shown and with every count, but does not decide longestLink or
+// an hour's maxKm (#1519 review F2, option b). When every link of an hour
+// is over the limit the hour's maxKm is 0, as for an hour without links;
+// when every link of the window is, longestLink is null.
+func TestPropagation_MovedNodeOverMaxKm_1456(t *testing.T) {
+	nodes := []nodeInfo{
+		propNode("a1b2", "repeater", 55.0),
+		propNode("c3d4", "repeater", 57.0), // 222.4 km from a1b2
+		propNode("0e0f", "repeater", 50.0),
+		propNode("1e1f", "repeater", 52.5), // 278 km from 0e0f
+	}
+	s, _ := propTestStore(nodes, nil)
+	h2, h3 := propTestNow.Add(-2*time.Hour), propTestNow.Add(-3*time.Hour)
+	propIngest1456(s, nodes,
+		propTx(1, RouteFlood, h2, propObs("x", `["A1B2","C3D4"]`)),
+		propTx(2, RouteFlood, h2, propObs("x", `["A1B2","C3D4"]`)),
+		propTx(3, RouteFlood, h3, propObs("x", `["0E0F","1E1F"]`)))
+	before := propServeKm1456(t, s, 24)
+	counts := propCounts1456(before)
+	if l := before.LongestLink; l == nil || l.Km != 278 || before.Buckets[21].MaxKm != 222.4 {
+		t.Fatalf("before the move: longest %+v hour %+v", l, before.Buckets[21])
+	}
+
+	// c3d4 moves to 778.4 km from a1b2: listed first by distance, at that
+	// distance, but 0e0f-1e1f is the longest link, and the hour whose only
+	// link is over the limit has maxKm 0.
+	nodes = propMove1456(s, nodes, "c3d4", 62.0)
+	resp := propServeKm1456(t, s, 24)
+	propKmFits1456(t, resp)
+	if got := propCounts1456(resp); got != counts {
+		t.Fatalf("counts changed by the move:\n got %s\nwas %s", got, counts)
+	}
+	if e := propEdgeOf(resp, resp.TopEdges, "a1b2", "c3d4"); e == nil || e.Km != 778.4 || e.Packets != 2 || resp.TopEdges[0].Km != 778.4 {
+		t.Fatalf("over the limit, still listed first by distance: %+v", resp.TopEdges)
+	}
+	if l := resp.LongestLink; l == nil || l.Km != 278 || l.From.PublicKey != propKey("0e0f") {
+		t.Fatalf("longest link with one link over the limit: %+v", l)
+	}
+	if b := resp.Buckets[21]; b.MaxKm != 0 || b.Edges != 1 {
+		t.Fatalf("hour whose only link is over the limit: %+v", b)
+	}
+	if b := resp.Buckets[20]; b.MaxKm != 278 || b.Edges != 1 {
+		t.Fatalf("hour of the link within the limit: %+v", b)
+	}
+
+	// 0e0f moves too, 834 km from 1e1f: every link is over the limit. Both
+	// stay listed; there is no longest link and no hour has a maxKm.
+	propMove1456(s, nodes, "0e0f", 45.0)
+	resp = propServeKm1456(t, s, 24)
+	propKmFits1456(t, resp)
+	if got := propCounts1456(resp); got != counts {
+		t.Fatalf("counts changed by the moves:\n got %s\nwas %s", got, counts)
+	}
+	if len(resp.TopEdges) != 2 || resp.TopEdges[0].Km != 834 || resp.TopEdges[1].Km != 778.4 {
+		t.Fatalf("both links over the limit: %+v", resp.TopEdges)
+	}
+	if resp.LongestLink != nil {
+		t.Fatalf("longest link with every link over the limit: %+v", resp.LongestLink)
+	}
+	for i, b := range resp.Buckets {
+		if b.MaxKm != 0 {
+			t.Fatalf("hour %d maxKm with every link over the limit: %+v", i, b)
+		}
+	}
+}
+
+// An opening keeps its hours, peak and distinct links when an end of one
+// of its links moves more than rules.maxKm away; its maxKm leaves that
+// link out, and is 0 when every link of the opening is over the limit
+// (#1519 review F2, option b).
+func TestPropagation_MovedNodeOverMaxKmOpening_1456(t *testing.T) {
+	nodes := propM2aNodes(0, 5)
+	s, _ := propTestStore(nodes, nil)
+	id := 0
+	for i := 0; i < 5; i++ {
+		for k := 0; k < 2; k++ { // lifted: 10 packets, Yh 5
+			id++
+			p := propM2aPair(0, i)
+			propIngest1456(s, nodes, propTx(id, RouteFlood, propM2aHour(10), propObs("x", `["`+p[0]+`","`+p[1]+`"]`)))
+		}
+	}
+	nodes = propMove1456(s, nodes, "b001", 53.0) // 333.6 km from a001
+	before := s.GetPropagation(24)
+	counts := propCounts1456(before)
+	if len(before.Openings) != 1 || before.Openings[0].MaxKm != 333.6 || before.Buckets[10].MaxKm != 333.6 {
+		t.Fatalf("before: openings %+v hour %+v", before.Openings, before.Buckets[10])
+	}
+
+	nodes = propMove1456(s, nodes, "b000", 57.0) // 778.4 km from a000
+	resp := s.GetPropagation(24)
+	propKmFits1456(t, resp)
+	if got := propCounts1456(resp); got != counts {
+		t.Fatalf("counts changed by the move:\n got %s\nwas %s", got, counts)
+	}
+	if len(resp.Openings) != 1 || resp.Openings[0].MaxKm != 333.6 || resp.Buckets[10].MaxKm != 333.6 {
+		t.Fatalf("one link over the limit: openings %+v hour %+v", resp.Openings, resp.Buckets[10])
+	}
+	if e := propEdgeOf(resp, resp.TopEdges, "a000", "b000"); e == nil || e.Km != 778.4 {
+		t.Fatalf("the link over the limit is still listed: %+v", resp.TopEdges)
+	}
+
+	for _, b := range []string{"b001", "b002", "b003", "b004"} {
+		nodes = propMove1456(s, nodes, b, 57.0)
+	}
+	resp = s.GetPropagation(24)
+	if got := propCounts1456(resp); got != counts {
+		t.Fatalf("counts changed by the moves:\n got %s\nwas %s", got, counts)
+	}
+	if len(resp.Openings) != 1 || resp.Openings[0].MaxKm != 0 || resp.Openings[0].DistinctEdges != 5 || resp.Buckets[10].MaxKm != 0 ||
+		!resp.Buckets[10].Lifted || len(resp.TopEdges) != 5 || resp.LongestLink != nil {
+		t.Fatalf("every link over the limit: openings %+v hour %+v top %d longest %+v",
+			resp.Openings, resp.Buckets[10], len(resp.TopEdges), resp.LongestLink)
 	}
 }

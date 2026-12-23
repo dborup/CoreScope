@@ -277,6 +277,7 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - **Hide suspect links** hides suspect links from the Openings list and the map.
 - Packets and first and last heard are totals since the link was first tracked, not counts inside the window.
 - The distance is measured between the two nodes' positions now, as on the map. If a node has moved since the link was heard, the link keeps its packets, hours and openings but shows the distance from the new position.
+- A link whose nodes are now more than 700 km apart (a position that is most likely wrong) stays in the list and in the counts, but it is never named the longest link, in the status line, an hour or an opening. If every link in the period is that far apart, the status line names no longest link and an opening shows its longest distance as —.
 
 **How we filter** (fold-out) explains the rules. In short:
 - **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.

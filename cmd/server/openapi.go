@@ -1000,7 +1000,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"uniquePackets":   count("Transmissions first seen this hour with at least one long hop."),
 				"edges":           count("Distinct long edges heard this hour, without hidden identities' edges."),
 				"persistentEdges": count("Of edges, those persistent now."),
-				"maxKm":           num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456); 0 without one."),
+				"maxKm":           num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in edges); 0 without an edge within rules.maxKm."),
 				"hubEdges":        count("Yh: edges of the hour that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes."),
 				"lifted":          {Type: "boolean", Description: "uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges."},
 			},
@@ -1015,7 +1015,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"peakPackets":   count("uniquePackets of the peak hour."),
 				"peakHubEdges":  count("hubEdges of the peak hour."),
 				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
-				"maxKm":         num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456)."),
+				"maxKm":         num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in distinctEdges); 0 without an edge within rules.maxKm."),
 			},
 		},
 		"PropagationEndpoint": {
@@ -1032,7 +1032,7 @@ func propagationSchemas() map[string]*openAPISchema {
 		},
 		"PropagationLongestLink": {
 			Type: "object", Nullable: true,
-			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link; provisional while history.loading is true.",
+			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Leaves out a link whose ends are now more than rules.maxKm apart (#1456); it stays in the lists, so the first row of sort=km can be farther. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link is within rules.maxKm; provisional while history.loading is true.",
 			Properties: map[string]*openAPISchema{
 				"from": openAPIRef("PropagationEndpoint"),
 				"to":   openAPIRef("PropagationEndpoint"),

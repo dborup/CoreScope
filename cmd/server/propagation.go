@@ -2287,6 +2287,10 @@ type propEdgeView struct {
 	km                  float64 // 0.1 km
 	days, hours, isol   int
 	persistent, suspect bool
+	// implausible: the ends are now more than propMaxKm apart, a position
+	// ingest would not classify. The link stays listed and counted but
+	// does not decide longestLink or a maxKm (#1456).
+	implausible bool
 }
 
 // propBuild fills resp from a snapshot and the verdicts judged for it. It
@@ -2336,6 +2340,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 		// the edge's hours, packets and counts, not the distance of its
 		// first sighting (#1456). snap is this request's own copy.
 		e.km = propKmNow(r, ia, ib)
+		implausible := float64(e.km) > propMaxKm
 		var vd propEdgeJudge
 		if len(jd.edges) > 0 {
 			vd = jd.edges[e.k]
@@ -2358,12 +2363,12 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			if persistent {
 				hb.PersistentEdges++
 			}
-			if km > hb.MaxKm {
+			if !implausible && km > hb.MaxKm {
 				hb.MaxKm = km
 			}
 		})
 		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: int(vd.isol), persistent: persistent,
-			suspect: vd.suspect})
+			suspect: vd.suspect, implausible: implausible})
 	}
 	propFillHours(resp.Buckets, w.fromHour)
 	byHour := propHourEdges(resp.Buckets, views, w)
@@ -2379,10 +2384,15 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 	}
 	// The whole selected window, not the top 50 of any list. Use the same
 	// distance, packets, key tie-breaks as the longest-first list order.
-	// Only the winning edge's endpoints need formatting.
+	// Only the winning edge's endpoints need formatting. A link whose ends
+	// are now over propMaxKm apart is left out (#1456): null when every
+	// link is.
 	var longest *propEdgeView
 	for i := range views {
 		v := &views[i]
+		if v.implausible {
+			continue
+		}
 		if longest == nil || propDistanceOrder(v.e, longest.e) {
 			longest = v
 		}
@@ -2619,7 +2629,8 @@ func propHubCollapse(buckets []PropagationHour, l propHourList, r *propResolver)
 // separated by at most propOpeningGapHours unlifted hours. An opening that
 // runs past either end of the window is clipped to it. The peak hour has
 // the most hubEdges (then the most packets, then the earliest);
-// distinctEdges and maxKm cover its non-persistent, non-hidden edges.
+// distinctEdges and maxKm cover its non-persistent, non-hidden edges;
+// maxKm leaves out an edge whose ends are now over propMaxKm apart (#1456).
 func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourList) []PropagationOpening {
 	out := []PropagationOpening{}
 	var stamp []int32 // view -> 1 + index of the last opening that counted it
@@ -2651,7 +2662,7 @@ func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourLis
 				}
 				stamp[vi] = mark
 				o.DistinctEdges++
-				if km := views[vi].km; km > o.MaxKm {
+				if km := views[vi].km; !views[vi].implausible && km > o.MaxKm {
 					o.MaxKm = km
 				}
 			}
