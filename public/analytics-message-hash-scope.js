@@ -1,6 +1,14 @@
-/* === CoreScope — analytics-message-hash-scope.js (#1045) ===
- * Analytics → Scopes → Hygiene: "Messages Sent With a 1-Byte Hash or
- * Without a Scope", from GET /api/analytics/message-hash-scope.
+/* === CoreScope — analytics-message-hash-scope.js (#1045, #1522) ===
+ * Analytics → Scopes → Hygiene: "Messages by Hash Size and Scope", from
+ * GET /api/analytics/message-hash-scope.
+ *
+ * #1522: the 1-, 2- and 3-byte widths side by side, each with an
+ * "– of these, no scope" row under it (the 1-byte one is the old "Both").
+ * A width's share is of all counted messages; an "of these" share is of
+ * that width's messages, which the intro says and the row's screen-reader
+ * label spells out. A width with no messages shows "—" there. An answer
+ * from an older server has no 2/3-byte fields: those rows are left out
+ * rather than shown as zeros.
  *
  * One request per visit of the Hygiene view (and per 60 s Scopes refresh);
  * the server answers all three windows (24 h, 7 days, 30 days) from one
@@ -25,13 +33,25 @@
     { key: 'channel', label: 'Channel messages' },
     { key: 'direct', label: 'Direct messages' },
   ];
-  var MARKS = [
-    { key: 'oneByte', label: 'Sent with 1-byte hash' },
-    { key: 'noScope', label: 'No scope' },
-    { key: 'both', label: 'Both' },
-    { key: 'unknownHashSize', label: 'Hash size unknown', optional: true },
-    { key: 'unknownScope', label: 'Scope unknown', optional: true },
-  ];
+  // of: the "of these" row's denominator, a width row's key. sized: the row
+  // exists only in an answer that carries the 2/3-byte fields (#1522).
+  function width(n, key, noScopeKey, sized) {
+    return [
+      { key: key, label: 'Sent with ' + n + '-byte hash', sized: sized },
+      { key: noScopeKey, label: '– of these, no scope', of: key, sized: sized,
+        srLabel: 'Of the ' + n + '-byte messages, no scope; share of the ' + n + '-byte messages' },
+    ];
+  }
+  var MARKS = [].concat(
+    width(1, 'oneByte', 'both', false),
+    width(2, 'twoByte', 'twoByteNoScope', true),
+    width(3, 'threeByte', 'threeByteNoScope', true),
+    [
+      { key: 'noScope', label: 'No scope' },
+      { key: 'unknownHashSize', label: 'Hash size unknown', optional: true },
+      { key: 'unknownScope', label: 'Scope unknown', optional: true },
+    ]
+  );
   var BUILDING_RETRY_MS = 10000;
 
   function num(v) {
@@ -73,16 +93,25 @@
       return { window: String(w.window), label: WINDOW_LABELS[w.window] || String(w.window), note: note };
     });
     var groups = KINDS.map(function (kind) {
-      var totals = windows.map(function (w) { return num(w[kind.key] && w[kind.key].total); });
+      var countsOf = function (key) {
+        return windows.map(function (w) { return num(w[kind.key] && w[kind.key][key]); });
+      };
+      var totals = countsOf('total');
+      // An older server's answer has no 2/3-byte fields: no rows, not zeros.
+      var sized = windows.every(function (w) { return w[kind.key] && w[kind.key].twoByte != null; });
       var rows = [{ key: 'total', label: 'Total', total: true, cells: totals.map(function (t) { return { count: t, share: null }; }) }];
       MARKS.forEach(function (mark) {
-        var counts = windows.map(function (w) { return num(w[kind.key] && w[kind.key][mark.key]); });
+        if (mark.sized && !sized) return;
+        var counts = countsOf(mark.key);
         if (mark.optional && counts.every(function (c) { return c === 0; })) return;
-        rows.push({
+        var denominators = mark.of ? countsOf(mark.of) : totals;
+        var r = {
           key: mark.key,
           label: mark.label,
-          cells: counts.map(function (c, i) { return { count: c, share: share(c, totals[i]) }; }),
-        });
+          cells: counts.map(function (c, i) { return { count: c, share: share(c, denominators[i]) }; }),
+        };
+        if (mark.of) { r.sub = true; r.srLabel = mark.srLabel; }
+        rows.push(r);
       });
       return { key: kind.key, label: kind.label, rows: rows };
     });
@@ -112,11 +141,12 @@
 
   function heading() {
     var frag = document.createDocumentFragment();
-    frag.appendChild(el('h4', 'mhs-title', 'Messages Sent With a 1-Byte Hash or Without a Scope'));
+    frag.appendChild(el('h4', 'mhs-title', 'Messages by Hash Size and Scope'));
     frag.appendChild(el('p', 'text-muted mhs-intro',
       'Channel and direct messages sent as flood, counted once per transmission. ' +
-      'Share is of all counted messages in the window. The marks are the same as on the Channels page: ' +
-      '"Sent with: 1-byte" and "no scope". Channel messages this server cannot read are counted too.'));
+      'Share is of all counted messages in the window; on an "of these, no scope" row it is of that hash size\'s messages. ' +
+      'The marks are the same as on the Channels page: "Sent with: N-byte" and "no scope". ' +
+      'Channel messages this server cannot read are counted too.'));
     return frag;
   }
 
@@ -146,10 +176,18 @@
       gr.appendChild(gth);
       tbody.appendChild(gr);
       g.rows.forEach(function (r) {
-        var tr = el('tr', r.total ? 'mhs-total' : null);
+        var tr = el('tr', r.total ? 'mhs-total' : (r.sub ? 'mhs-sub' : null));
         tr.setAttribute('data-row', r.key);
-        var label = el('th', null, r.label);
+        var label = el('th', null, r.sub ? null : r.label);
         label.setAttribute('scope', 'row');
+        if (r.sub) {
+          // Sighted readers see the short label under its width; a screen
+          // reader, which may land on the row alone, reads the full one.
+          var shown = el('span', null, r.label);
+          shown.setAttribute('aria-hidden', 'true');
+          label.appendChild(shown);
+          label.appendChild(el('span', 'sr-only', r.srLabel));
+        }
         tr.appendChild(label);
         r.cells.forEach(function (cell) {
           var td = el('td', 'mhs-num');

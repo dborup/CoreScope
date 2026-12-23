@@ -36,20 +36,25 @@ function loadModule() {
   return { M: ctx.MessageHashScope, timers };
 }
 
-const counts = (o) => Object.assign({ total: 0, oneByte: 0, noScope: 0, both: 0, unknownHashSize: 0, unknownScope: 0 }, o);
+// #1522: the answer's counts carry the 2-byte and 3-byte fields too.
+const counts = (o) => Object.assign({ total: 0, oneByte: 0, noScope: 0, both: 0, unknownHashSize: 0, unknownScope: 0,
+  twoByte: 0, threeByte: 0, twoByteNoScope: 0, threeByteNoScope: 0 }, o);
+const NEW_FIELDS = ['twoByte', 'threeByte', 'twoByteNoScope', 'threeByteNoScope'];
 function sample() {
   return {
     generatedAt: '2026-12-22T10:00:00Z', ageSeconds: 125, refreshing: false,
     windows: [
       { window: '24h', days: 1, coveredDays: 1, complete: true,
-        channel: counts({ total: 4, oneByte: 1, noScope: 2, both: 1 }), direct: counts({ total: 0 }),
-        all: counts({ total: 4, oneByte: 1, noScope: 2, both: 1 }), directRouted: 2 },
+        channel: counts({ total: 4, oneByte: 1, noScope: 2, both: 1, twoByte: 3, twoByteNoScope: 1 }), direct: counts({ total: 0 }),
+        all: counts({ total: 4, oneByte: 1, noScope: 2, both: 1, twoByte: 3, twoByteNoScope: 1 }), directRouted: 2 },
       { window: '7d', days: 7, coveredDays: 3.04, complete: false,
-        channel: counts({ total: 8, oneByte: 2, noScope: 4, both: 1 }), direct: counts({ total: 2, oneByte: '2', noScope: 1, both: 1 }),
-        all: counts({ total: 10, oneByte: 4, noScope: 5, both: 2 }), directRouted: 3 },
+        channel: counts({ total: 8, oneByte: 2, noScope: 4, both: 1, twoByte: 4, twoByteNoScope: 2, threeByte: 2, threeByteNoScope: 1 }),
+        direct: counts({ total: 2, oneByte: '2', noScope: 1, both: 1 }),
+        all: counts({ total: 10, oneByte: 4, noScope: 5, both: 2, twoByte: 4, twoByteNoScope: 2, threeByte: 2, threeByteNoScope: 1 }), directRouted: 3 },
       { window: '30d', days: 30, coveredDays: 3.04, complete: false,
-        channel: counts({ total: 8, oneByte: 2, noScope: 4, both: 1, unknownHashSize: 1 }), direct: counts({ total: 2, oneByte: 2, noScope: 1, both: 1 }),
-        all: counts({ total: 10, oneByte: 4, noScope: 5, both: 2, unknownHashSize: 1 }), directRouted: 'x' },
+        channel: counts({ total: 8, oneByte: 2, noScope: 4, both: 1, unknownHashSize: 1, twoByte: 3, twoByteNoScope: 2, threeByte: 2, threeByteNoScope: 1 }),
+        direct: counts({ total: 2, oneByte: 2, noScope: 1, both: 1 }),
+        all: counts({ total: 10, oneByte: 4, noScope: 5, both: 2, unknownHashSize: 1, twoByte: 3, twoByteNoScope: 2, threeByte: 2, threeByteNoScope: 1 }), directRouted: 'x' },
     ],
   };
 }
@@ -70,15 +75,55 @@ assert.strictEqual(m.columns[1].note, 'only 3 days of data');
 assert.strictEqual(m.columns[2].note, 'only 3 days of data');
 same(m.groups.map(g => g.key), ['all', 'channel', 'direct']);
 const allRows = m.groups[0].rows;
-same(allRows.map(r => r.key), ['total', 'oneByte', 'noScope', 'both', 'unknownHashSize'],
-  'unknown hash size is its own row when any window has one; unknown scope (all zero) is hidden');
+const row = (rows, key) => rows.find(r => r.key === key);
+same(allRows.map(r => r.key), ['total', 'oneByte', 'both', 'twoByte', 'twoByteNoScope', 'threeByte', 'threeByteNoScope', 'noScope', 'unknownHashSize'],
+  '#1522: each width with its "of these, no scope" row under it, then no scope; unknown hash size is its own row ' +
+  'when any window has one; unknown scope (all zero) is hidden');
 assert.strictEqual(allRows[0].cells[0].share, null, 'the total row has no share');
-assert.strictEqual(allRows[1].cells[0].share, '25.0%');
-assert.strictEqual(allRows[2].cells[1].share, '50.0%');
-assert.strictEqual(allRows[4].cells[2].share, '10.0%');
+assert.strictEqual(row(allRows, 'oneByte').cells[0].share, '25.0%', 'a width is a share of all counted messages');
+assert.strictEqual(row(allRows, 'twoByte').cells[0].share, '75.0%');
+assert.strictEqual(row(allRows, 'threeByte').cells[0].share, '0.0%', 'no 3-byte messages of 4: a real 0%');
+assert.strictEqual(row(allRows, 'threeByte').cells[1].share, '20.0%');
+assert.strictEqual(row(allRows, 'noScope').cells[1].share, '50.0%', 'no scope is a share of all counted messages');
+assert.strictEqual(row(allRows, 'unknownHashSize').cells[2].share, '10.0%');
+// The "of these" rows: a share of their own width's messages, not of the total.
+assert.strictEqual(row(allRows, 'both').cells[0].share, '100.0%', '1 of 1 one-byte message');
+assert.strictEqual(row(allRows, 'both').cells[1].share, '50.0%', '2 of 4 one-byte messages');
+assert.strictEqual(row(allRows, 'twoByteNoScope').cells[0].share, '33.3%', '1 of 3 two-byte messages');
+assert.strictEqual(row(allRows, 'threeByteNoScope').cells[1].share, '50.0%', '1 of 2 three-byte messages');
+assert.strictEqual(row(allRows, 'threeByteNoScope').cells[0].share, '—', 'no 3-byte messages: "—", never 0% or NaN');
+assert.strictEqual(row(allRows, 'threeByteNoScope').cells[0].count, 0);
+for (const k of ['both', 'twoByteNoScope', 'threeByteNoScope']) {
+  assert.strictEqual(row(allRows, k).sub, true, k + ' is an "of these" row');
+  assert.strictEqual(row(allRows, k).label, '– of these, no scope');
+}
+assert.strictEqual(row(allRows, 'both').srLabel, 'Of the 1-byte messages, no scope; share of the 1-byte messages');
+assert.strictEqual(row(allRows, 'threeByteNoScope').srLabel, 'Of the 3-byte messages, no scope; share of the 3-byte messages');
+same(['oneByte', 'twoByte', 'threeByte', 'noScope'].map(k => row(allRows, k).label),
+  ['Sent with 1-byte hash', 'Sent with 2-byte hash', 'Sent with 3-byte hash', 'No scope']);
+assert.ok(!row(allRows, 'oneByte').sub && !row(allRows, 'noScope').sub);
 const direct = m.groups[2].rows;
-assert.strictEqual(direct[1].cells[0].share, '—', 'no messages: no share, never 0% or NaN');
-assert.strictEqual(direct[1].cells[1].count, 2, 'string counts are cast at the boundary');
+assert.strictEqual(row(direct, 'oneByte').cells[0].share, '—', 'no messages: no share, never 0% or NaN');
+assert.strictEqual(row(direct, 'both').cells[0].share, '—');
+assert.strictEqual(row(direct, 'oneByte').cells[1].count, 2, 'string counts are cast at the boundary');
+assert.strictEqual(row(direct, 'both').cells[1].share, '50.0%', '1 of 2 one-byte direct messages (a string count)');
+assert.strictEqual(row(direct, 'twoByte').cells[1].share, '0.0%');
+assert.strictEqual(row(direct, 'twoByteNoScope').cells[1].share, '—');
+
+// #1522: an answer from an older server has no 2/3-byte fields. Its page
+// shows no 2/3-byte rows, rather than zeros; the 1-byte row keeps its
+// "of these" row (the old Both), as a share of the 1-byte messages.
+const old = sample();
+old.windows.forEach(w => ['channel', 'direct', 'all'].forEach(k => NEW_FIELDS.forEach(f => { delete w[k][f]; })));
+const oldModel = M.buildModel(old);
+same(oldModel.groups[0].rows.map(r => r.key), ['total', 'oneByte', 'both', 'noScope', 'unknownHashSize'], 'older answer: no 2/3-byte rows');
+assert.strictEqual(row(oldModel.groups[0].rows, 'both').cells[1].share, '50.0%');
+const oldBox = new Node('div'); M.render(oldBox, old);
+assert.ok(!oldBox.textContent.includes('2-byte') && !oldBox.textContent.includes('3-byte'), 'older answer renders no 2/3-byte text');
+// One window without the fields is enough to leave the rows out: no half-zero rows.
+const mixed = sample(); NEW_FIELDS.forEach(f => { delete mixed.windows[1].all[f]; });
+assert.ok(!M.buildModel(mixed).groups[0].rows.some(r => r.key === 'twoByte'), 'a window without the fields leaves the rows out');
+assert.ok(M.buildModel(mixed).groups[1].rows.some(r => r.key === 'twoByte'), 'per kind: channel messages keep them');
 assert.strictEqual(m.directRouted, 0, 'a non-numeric count reads as 0');
 assert.strictEqual(m.age, '2 min ago');
 // No data at all in a window.
@@ -106,8 +151,25 @@ const withErr = sample(); withErr.lastError = '<img src=x onerror=alert(1)>'; wi
 withErr.windows[2].directRouted = 1234;
 M.render(box, withErr);
 const text = box.textContent;
-assert.ok(text.includes('Messages Sent With a 1-Byte Hash or Without a Scope'));
-assert.ok(text.includes('Sent with 1-byte hash') && text.includes('No scope') && text.includes('Both'));
+assert.ok(text.includes('Messages by Hash Size and Scope'), '#1522: the neutral heading');
+assert.ok(!text.includes('1-Byte Hash or Without'), 'the old heading is gone');
+assert.ok(text.includes('Sent with 1-byte hash') && text.includes('Sent with 2-byte hash') && text.includes('Sent with 3-byte hash'));
+assert.ok(text.includes('No scope') && text.includes('– of these, no scope'));
+assert.ok(!/\bBoth\b/.test(text), 'the Both row is replaced by the 1-byte "of these" row');
+assert.ok(text.includes('on an "of these, no scope" row it is of that hash size\'s messages'), 'the intro says what an "of these" share is of');
+// The "of these" rows: indented (class), the visible label hidden from a
+// screen reader, which reads the full label instead.
+const subRows = all(box).filter(n => n.tagName === 'tr' && n.className === 'mhs-sub');
+assert.strictEqual(subRows.length, 9, 'three "of these" rows in each of the three groups');
+const subTh = subRows.find(r => r.attrs['data-row'] === 'twoByteNoScope').children[0];
+assert.strictEqual(subTh.attrs.scope, 'row');
+assert.strictEqual(subTh.children[0].attrs['aria-hidden'], 'true');
+assert.strictEqual(subTh.children[0].textContent, '– of these, no scope');
+assert.strictEqual(subTh.children[1].className, 'sr-only');
+assert.strictEqual(subTh.children[1].textContent, 'Of the 2-byte messages, no scope; share of the 2-byte messages');
+const plainTh = all(box).find(n => n.tagName === 'tr' && n.attrs['data-row'] === 'twoByte').children[0];
+assert.strictEqual(plainTh.textContent, 'Sent with 2-byte hash');
+assert.strictEqual(plainTh.children.length, 0, 'a width row has a plain label');
 assert.ok(text.includes('Channel messages') && text.includes('Direct messages'));
 assert.ok(text.includes('only 3 days of data'));
 assert.ok(text.includes('Direct-routed messages carry no scope by design and are left out (1,234 in 30 days).'));

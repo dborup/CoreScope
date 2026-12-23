@@ -9469,7 +9469,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-area-credit:empty { display: none; }
 /* /#1038 M3 growth areas */
 
-/* #1045 Scopes → Hygiene: messages sent with a 1-byte hash or without a scope */
+/* #1045 Scopes → Hygiene: messages by hash size and scope (#1522) */
 .mhs-title { margin: 0 0 4px; }
 .mhs-intro, .mhs-notes { margin: 0 0 8px; font-size: 0.85em; }
 .mhs-table-wrap { overflow-x: auto; max-width: 100%; }
@@ -9482,4 +9482,12 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mhs-table .mhs-group th { text-align: left; font-weight: 600; padding-top: 10px; }
 .mhs-table .mhs-total th, .mhs-table .mhs-total td { font-weight: 600; }
 .mhs-table .mhs-share { display: block; font-size: 11px; }
+/* #1522: an "of these, no scope" row sits indented under its hash size. */
+.mhs-table .mhs-sub th[scope="row"] { padding-left: 1.5em; color: var(--text-muted); }
+/* On a phone the eight hash-size rows need their label column: the window
+   columns shrink to their numbers instead of a fixed width. */
+@media (max-width: 480px) {
+  .mhs-table thead .mhs-num { width: auto; }
+  .mhs-table th, .mhs-table td { padding-left: 6px; padding-right: 6px; }
+}
 .mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }
