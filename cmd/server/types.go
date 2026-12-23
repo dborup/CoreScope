@@ -920,6 +920,8 @@ type NodeDetailResponse struct {
 	AdvertCounts         *NodeAdvertCounts   `json:"advertCounts,omitempty"`
 	// #245: estimated flood / zero-hop advert intervals, same opt-in.
 	AdvertIntervals *NodeAdvertIntervals `json:"advertIntervals,omitempty"`
+	// #1340 M3: the replaced-hardware hint; omitted when there is none.
+	Replacement *NodeReplacementHint `json:"replacement,omitempty"`
 }
 
 // NodeAdvertRow is one transmission row on node detail: the /api/packets

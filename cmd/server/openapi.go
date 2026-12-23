@@ -348,7 +348,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/bulk-health":    {Summary: "Bulk node health", Description: "Returns health status for up to limit nodes in one call, each with its Heard By lists (directObservers / relayObservers, see HeardDirectObserver) and stats.avgSnr over direct receptions only.", Tag: "nodes", Response: schemaRef("BulkHealthResponse")},
 		"GET /api/nodes/network-status": {Summary: "Network status summary", Description: "Returns counts of active, stale, and offline nodes.", Tag: "nodes"},
 		"GET /api/nodes/timeline":       {Summary: "Map time machine: when each node was first and last heard", Description: "#1038 M5, one bulk read for the map time machine. Columnar: {today (UTC day number), generatedAt, k, n, r, la, lo, f, l, x}, one array per field, entry i of each is node i, sorted by f then full key. k is the shortest key prefix (8+ hex) unique across nodes and inactive_nodes, which GET /api/nodes/{prefix} resolves (a node only in inactive_nodes to its inactive 404); n name; r role; la, lo position (4 decimals); f UTC day number of first_seen (first heard by MeshView, not installed); l UTC day number of last_seen (the field /api/nodes serves as last_heard); x 1 when the stored position (before rounding) is outside every Danish DAGI kommune by more than 0.5 km (foreign_advert only when DAGI is off or unavailable). Over nodes and inactive_nodes: a key in both is one entry with the earlier f and the later l. Nodes without a position (NULL or 0) or without any date, and hidden identities, are left out. Cached 5 minutes per visibility generation; about 92 KB gzipped at 5,100 nodes.", Tag: "nodes"},
-		"GET /api/nodes/{pubkey}": {Summary: "Get node detail", Description: "Returns full detail for a single node by public key, or by a prefix of at least 8 hex characters (#772 short URL): the one nodes row whose key starts with it, else the one such inactive_nodes row (answered as that key's #199 404), 409 when two rows of the table searched match. For repeater/room nodes this includes the issue #672 usefulness axes + composite score/grade (see the Node schema). recentAdverts is the chronological list; with include=advertRoutes, recentAdvertsByRoute and advertCounts (#2073) split the node's adverts into flood / zero_hop / mixed, advertIntervals (#245) estimates the flood and zero-hop advert intervals, and the ADVERT rows of recentAdverts carry route_class. A 404 for a key with no nodes row (#199) is {error, inactive_node?, observer?}: inactive_node {public_key, name, role, last_seen, first_seen} is the inactive_nodes row when retention retired the node (no advert in retention.nodeDays; last_seen is the last advert), observer {id, name, last_seen} is the observers row when the key uploads as an observer. Both are omitted for an unknown key and for a blacklisted or hidden identity.", Tag: "nodes", Response: schemaRef("NodeDetailResponse"),
+		"GET /api/nodes/{pubkey}": {Summary: "Get node detail", Description: "Returns full detail for a single node by public key, or by a prefix of at least 8 hex characters (#772 short URL): the one nodes row whose key starts with it, else the one such inactive_nodes row (answered as that key's #199 404), 409 when two rows of the table searched match. For repeater/room nodes this includes the issue #672 usefulness axes + composite score/grade (see the Node schema). recentAdverts is the chronological list; with include=advertRoutes, recentAdvertsByRoute and advertCounts (#2073) split the node's adverts into flood / zero_hop / mixed, advertIntervals (#245) estimates the flood and zero-hop advert intervals, and the ADVERT rows of recentAdverts carry route_class. A 404 for a key with no nodes row (#199) is {error, inactive_node?, observer?}: inactive_node {public_key, name, role, last_seen, first_seen} is the inactive_nodes row when retention retired the node (no advert in retention.nodeDays; last_seen is the last advert), observer {id, name, last_seen} is the observers row when the key uploads as an observer. Both are omitted for an unknown key and for a blacklisted or hidden identity. replacement (#1340 M3, optional, NodeReplacementHint) is the replaced-hardware hint, on the 200 answer and with inactive_node on the 404.", Tag: "nodes", Response: schemaRef("NodeDetailResponse"),
 			QueryParams: []paramMeta{
 				{Name: "include", Description: "Opt-in extras, comma-separated (the parameter may also repeat). advertRoutes (#2073): adds recentAdvertsByRoute, advertCounts, advertIntervals (#245) and route_class on the recentAdverts ADVERT rows. That costs a scan of all the node's ADVERT rows (cached per node for up to 30 s), so only the node page asks for it; without it the response has neither field and no route_class. Unknown values are ignored. Hidden identities never get the extras.", Type: "string"},
 			}},
@@ -1178,6 +1178,32 @@ func heardBySchemas() map[string]*openAPISchema {
 	}
 }
 
+// nodeReplacementSchemas documents the #1340 M3 replaced-hardware hint.
+func nodeReplacementSchemas() map[string]*openAPISchema {
+	return map[string]*openAPISchema{
+		"NodeReplacementHint": {
+			Type: "object",
+			Description: "#1340 M3, optional: a likely hardware swap, never a confirmed one. replacedBy on the old key, replaces on the new key (a key in the middle of three in a row has both); the field is omitted when there is no hint. " +
+				"Computed read-only over nodes and inactive_nodes: the same name (exact, trimmed) and role, both with a position, positions within 100 m, the new key first heard after the old key was last heard and within 24 h of it, the old key silent for at least 72 h (repeaters send a flood advert every 47 h by default) and sending on a timer (a repeater or room server, or a key that uploads as an observer, whose last upload also counts; never a plain companion), no timestamp of either key in the future, " +
+				"and unique both ways (two possible keys on either side give no hint; a same-name key without a position or a usable time counts unless its known data rules it out). Hidden and blacklisted identities never appear on either side. Cached for 15 minutes per visibility generation.",
+			Properties: map[string]*openAPISchema{
+				"replacedBy": openAPIRef("NodeReplacementLink"),
+				"replaces":   openAPIRef("NodeReplacementLink"),
+			},
+		},
+		"NodeReplacementLink": {
+			Type:        "object",
+			Description: "The other key of a NodeReplacementHint.",
+			Properties: map[string]*openAPISchema{
+				"publicKey":    {Type: "string", Description: "The other key, lower case."},
+				"name":         {Type: "string", Description: "Its name (the same name, trimmed)."},
+				"oldLastSeen":  {Type: "string", Format: "date-time", Description: "RFC 3339 UTC: the old key's last heard (last_seen)."},
+				"newFirstSeen": {Type: "string", Format: "date-time", Description: "RFC 3339 UTC: the new key's first heard (first_seen), the date of the swap."},
+			},
+		},
+	}
+}
+
 // nodeAdvertRouteSchemas documents the #2073 node-detail advert route fields
 // (port of upstream Kpa-clawbot/CoreScope#2073).
 func nodeAdvertRouteSchemas() map[string]*openAPISchema {
@@ -1520,6 +1546,7 @@ func componentSchemas() map[string]interface{} {
 				"recentAdvertsByRoute": openAPIRef("NodeAdvertsByRoute"),
 				"advertCounts":         openAPIRef("NodeAdvertCounts"),
 				"advertIntervals":      openAPIRef("NodeAdvertIntervals"),
+				"replacement":          openAPIRef("NodeReplacementHint"),
 			},
 		},
 		"NodeAdvert": map[string]interface{}{
@@ -1980,6 +2007,9 @@ func componentSchemas() map[string]interface{} {
 		Properties:  map[string]*openAPISchema{"error": {Type: "string"}},
 	}
 	for name, schema := range nodeAdvertRouteSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range nodeReplacementSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range nodeReachSchemas() {

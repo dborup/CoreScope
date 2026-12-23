@@ -258,6 +258,8 @@ type Server struct {
 
 	// nodeTimeline caches GET /api/nodes/timeline (#1038 M5).
 	nodeTimeline nodeTimelineCache
+	// nodeReplacement caches the replaced-hardware hints (#1340 M3).
+	nodeReplacement nodeReplacementCache
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
@@ -2599,6 +2601,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	resp := NodeDetailResponse{
 		Node:          node,
 		RecentAdverts: recentAdverts,
+		Replacement:   s.nodeReplacementFor(pubkey), // #1340 M3
 	}
 	var floodFromScan *int
 	if advertRoutes {
