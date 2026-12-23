@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/gateway"
+	"golang.org/x/sync/singleflight"
 )
 
 // GET /api/gateway/hops/{pubkey} is what the picker of the
@@ -24,6 +26,10 @@ import (
 // gwHopsCacheTTL is how long the hops call keeps the part of its answer
 // that is the same for every node.
 const gwHopsCacheTTL = 10 * time.Second
+
+// gwHopsBuildTimeout bounds one build of the base. The build runs on a
+// context of its own, not on the request of the caller that started it.
+const gwHopsBuildTimeout = 30 * time.Second
 
 // GatewayHopsResponse is GET /api/gateway/hops/{pubkey}.
 type GatewayHopsResponse struct {
@@ -106,11 +112,28 @@ type gwHopsBase struct {
 	links     []GatewayHopLink     // by A, then B
 }
 
-// gwHopsCache keeps one gwHopsBase. Its lock is held while one is built,
-// so requests that come together build it once.
+// gwHopsCache keeps one gwHopsBase. mu guards base and is never held
+// while a base is built. build runs one build at a time: requests that
+// come during it wait for that build, each only as long as its own
+// context lets it.
 type gwHopsCache struct {
-	mu   sync.Mutex
-	base *gwHopsBase
+	mu    sync.Mutex
+	base  *gwHopsBase
+	build singleflight.Group
+	// buildFn builds the base; nil is Server.buildGatewayHopsBase. Tests
+	// put a slow one in.
+	buildFn func(ctx context.Context, now time.Time) (*gwHopsBase, error)
+}
+
+// fresh is the kept base when it is younger than gwHopsCacheTTL and was
+// built for maxHops, else nil.
+func (c *gwHopsCache) fresh(maxHops int, now time.Time) *gwHopsBase {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if b := c.base; b != nil && b.maxHops == maxHops && now.Sub(b.at) < gwHopsCacheTTL {
+		return b
+	}
+	return nil
 }
 
 // handleGatewayHops serves GET /api/gateway/hops/{pubkey} to a verified
@@ -233,19 +256,47 @@ func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target stri
 }
 
 // gatewayHopsBase is the kept base, built again when it is older than
-// gwHopsCacheTTL or gateway.maxHops changed.
+// gwHopsCacheTTL or gateway.maxHops changed. One build runs at a time;
+// a caller that comes during it waits for it until its own context ends.
+// The build is shared by every caller waiting on it, so it runs on a
+// context no request can cancel, bounded by gwHopsBuildTimeout: a client
+// that leaves fails neither the build nor the callers after it.
 func (s *Server) gatewayHopsBase(ctx context.Context, g *gatewayService, now time.Time) (*gwHopsBase, error) {
-	g.hops.mu.Lock()
-	defer g.hops.mu.Unlock()
-	if b := g.hops.base; b != nil && b.maxHops == g.limits.MaxHops && now.Sub(b.at) < gwHopsCacheTTL {
+	maxHops := g.limits.MaxHops
+	if b := g.hops.fresh(maxHops, now); b != nil {
 		return b, nil
 	}
-	b, err := s.buildGatewayHopsBase(ctx, g, now)
-	if err != nil {
-		return nil, err
+	build := g.hops.buildFn
+	if build == nil {
+		build = func(ctx context.Context, now time.Time) (*gwHopsBase, error) {
+			return s.buildGatewayHopsBase(ctx, g, now)
+		}
 	}
-	g.hops.base = b
-	return b, nil
+	shared := context.WithoutCancel(ctx)
+	ch := g.hops.build.DoChan(strconv.Itoa(maxHops), func() (interface{}, error) {
+		if b := g.hops.fresh(maxHops, now); b != nil {
+			return b, nil // a build that ended after the check above kept it
+		}
+		bctx, cancel := context.WithTimeout(shared, gwHopsBuildTimeout)
+		defer cancel()
+		b, err := build(bctx, now)
+		if err != nil {
+			return nil, err
+		}
+		g.hops.mu.Lock()
+		g.hops.base = b
+		g.hops.mu.Unlock()
+		return b, nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.(*gwHopsBase), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // buildGatewayHopsBase reads the base. Cost: one read of the repeaters a
