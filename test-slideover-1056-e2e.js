@@ -442,6 +442,8 @@ const PAGES = [
     const page = await ctx.newPage();
     page.setDefaultTimeout(8000);
     const held = { node: [], health: [], requests: [] };
+    const released = new Set();
+    const release = (kind) => { released.add(kind); while (held[kind].length) held[kind].shift()(); };
     await page.route(/\/api\/nodes\/[0-9a-f]{64}(\/health|\/requests)?(\?|$)/, async (route) => {
       const u = new URL(route.request().url());
       const kind = /\/health$/.test(u.pathname) ? 'health' : /\/requests$/.test(u.pathname) ? 'requests' : 'node';
@@ -449,8 +451,6 @@ const PAGES = [
       if (!released.has(kind)) await new Promise((resolve) => held[kind].push(resolve));
       await route.continue();
     });
-    const released = new Set();
-    const release = (kind) => { released.add(kind); while (held[kind].length) held[kind].shift()(); };
 
     await step('focus-trap@800 nodes: answers that arrive after the focus keep it and extend the trap (#1541)', async () => {
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
@@ -485,6 +485,168 @@ const PAGES = [
       const next = await page.evaluate(PANEL_FOCUS_STATE, null);
       assert(next.inPanel && next.focusedIsLast,
         'Tab should go to the control the answer added: ' + JSON.stringify({ before, after, next }));
+    });
+
+    await ctx.close();
+  }
+
+  // #1541 review: the redraw's focus hand-off on a short sheet, on the
+  // error path and with controls that move. 800x420 is short enough that
+  // "Open full detail" scrolls out of the panel's view. The first node's
+  // answer is served with telemetry on, so its sheet has the Telemetry
+  // button next to "Open full detail".
+  {
+    const ctx = await browser.newContext({ viewport: { width: 800, height: 420 } });
+    await pinPacketsTimeWindow(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', (e) => console.error('[pageerror]', e.message));
+    await page.route(/\/api\/nodes\/[0-9a-f]{64}\?/, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.telemetry = true;
+      await route.fulfill({ response: res, json: body });
+    });
+    const redraw = async () => {
+      const oldBody = await page.evaluateHandle(() => document.querySelector('.slide-over-content > :first-child'));
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction((el) => {
+        const now = document.querySelector('.slide-over-content > :first-child');
+        return now && now !== el;
+      }, oldBody, { timeout: 8000 });
+      await oldBody.dispose();
+    };
+    const FULL = '.slide-over-content > p a.btn-primary[href^="#/nodes/"]';
+    const TELEMETRY = '.slide-over-content [data-testid="node-telemetry-btn"]';
+
+    await step('redraw@800x420 nodes: sheet opens complete with the Telemetry button (#1541)', async () => {
+      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodesTable tbody tr[data-value]', { timeout: 8000 });
+      // Every cold load sends one theme-refresh (#1390): let it pass first.
+      await page.waitForTimeout(600);
+      await page.evaluate(() => {
+        const r = document.querySelector('#nodesTable tbody tr[data-value]');
+        r.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      });
+      await page.waitForFunction(() => {
+        const n = document.querySelector('.slide-over-content dl');
+        return n && !document.querySelector('.slide-over-content .node-requests [role="status"]');
+      }, null, { timeout: 8000 });
+      await page.waitForSelector(TELEMETRY, { timeout: 8000 });
+    });
+
+    await step('redraw@800x420 nodes: the hand-off to "Open full detail" does not scroll the sheet (#1541 F1)', async () => {
+      const before = await page.evaluate((sel) => {
+        const p = document.querySelector('.slide-over-panel');
+        const a = document.querySelector(sel);
+        // Open the requests help so the sheet is tall enough to scroll the
+        // link out of view.
+        const help = document.querySelector('.slide-over-content .node-requests details');
+        if (help) help.open = true;
+        a.focus();
+        p.scrollTop = p.scrollHeight;
+        const pr = p.getBoundingClientRect(), ar = a.getBoundingClientRect();
+        return { focused: document.activeElement === a, scrollTop: p.scrollTop, outOfView: ar.bottom <= pr.top || ar.top >= pr.bottom };
+      }, FULL);
+      assert(before.focused && before.scrollTop > 0 && before.outOfView,
+        'precondition: "Open full detail" focused and scrolled out of view: ' + JSON.stringify(before));
+      await redraw();
+      const after = await page.evaluate((sel) => {
+        const p = document.querySelector('.slide-over-panel');
+        // The panel is the scroll container: the body never scrolls (its
+        // old scrollTop save/restore was a no-op and is gone).
+        const so = document.querySelector('.slide-over-content');
+        return { focusedFull: document.activeElement === document.querySelector(sel), scrollTop: p.scrollTop,
+          bodyOverflowY: getComputedStyle(so).overflowY, bodyScrollTop: so.scrollTop };
+      }, FULL);
+      assert(after.bodyOverflowY === 'visible' && after.bodyScrollTop === 0,
+        'the slide-over body should not be a scroll container: ' + JSON.stringify(after));
+      assert(after.focusedFull, 'focus should move to the new "Open full detail": ' + JSON.stringify({ before, after }));
+      assert(after.scrollTop === before.scrollTop, 'the redraw scrolled the sheet: ' + JSON.stringify({ before, after }));
+    });
+
+    await step('redraw@800x420 nodes: a redraw keeps the focus on the Telemetry button (#1541)', async () => {
+      const ok = await page.evaluate((sel) => { const b = document.querySelector(sel); b.focus(); return document.activeElement === b; }, TELEMETRY);
+      assert(ok, 'precondition: Telemetry button should focus');
+      await redraw();
+      const after = await page.evaluate((sel) => ({
+        onTelemetry: document.activeElement === document.querySelector(sel),
+        focused: document.activeElement && (document.activeElement.className + ' ' + (document.activeElement.textContent || '').trim().slice(0, 30)),
+      }), TELEMETRY);
+      assert(after.onTelemetry, 'focus should stay on the Telemetry button: ' + JSON.stringify(after));
+    });
+
+    // F3: the replacement is the control with the same href and text, not
+    // the one at the same place, when a control is added before it.
+    await step('redraw@800x420 nodes: the hand-off matches by href and text before position (#1541 F3)', async () => {
+      const r = await page.evaluate((sel) => {
+        const so = document.querySelector('.slide-over-content');
+        const kept = so.querySelector('#node-requests');
+        const full = document.querySelector(sel);
+        const html = '<p><a href="#/nodes">Added before</a></p>'
+          + [...so.children].filter((c) => c !== kept).map((c) => c.outerHTML).join('');
+        full.focus();
+        window._nodesRedrawSlideOverBody(so, html, kept);
+        const byMatch = document.activeElement === document.querySelector(sel);
+        // No control with the same href and text: the one at the same place.
+        const now = document.querySelector(sel);
+        now.focus();
+        const changed = [...so.children].filter((c) => c !== kept).map((c) => c.outerHTML).join('')
+          .replace('Open full detail', 'Open the full detail');
+        window._nodesRedrawSlideOverBody(so, changed, kept);
+        const a = document.activeElement;
+        return { byMatch, byPosition: a.matches(sel) && /Open the full detail/.test(a.textContent),
+          focused: a.tagName + ' ' + (a.textContent || '').trim().slice(0, 30) };
+      }, FULL);
+      assert(r.byMatch, 'focus should go to the control with the same href and text: ' + JSON.stringify(r));
+      assert(r.byPosition, 'without a match, focus should go to the control at the same place: ' + JSON.stringify(r));
+    });
+
+    // F2: the error path. The redraw's node answer fails with a message
+    // that holds markup: it is shown as text, the requests section goes,
+    // and the focus (on a control the error body does not have) goes to
+    // the sheet, where Tab stays trapped.
+    await step('redraw@800x420 nodes: a failed redraw escapes the error, drops the requests section and focuses the sheet (#1541 F2)', async () => {
+      const before = await page.evaluate((sel) => {
+        const a = document.querySelector(sel);
+        a.focus();
+        window.invalidateApiCache('/nodes');
+        const real = window.fetch;
+        window.__xss1541 = 0;
+        window.fetch = function (url) {
+          if (/\/api\/nodes\/[0-9a-f]{64}\?/.test(String(url))) {
+            return Promise.reject(new Error('<img src=x onerror="window.__xss1541=1"><b>bold</b>'));
+          }
+          return real.apply(this, arguments);
+        };
+        return { focused: document.activeElement === a, requests: document.querySelectorAll('.slide-over-content #node-requests').length };
+      }, FULL);
+      assert(before.focused && before.requests === 1, 'precondition: full-detail focused, one requests section: ' + JSON.stringify(before));
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(() => /Error:/.test((document.querySelector('.slide-over-content') || {}).textContent || ''), null, { timeout: 8000 });
+      await page.waitForTimeout(100);
+      const after = await page.evaluate(() => {
+        const so = document.querySelector('.slide-over-content');
+        const p = document.querySelector('.slide-over-panel');
+        return {
+          markup: so.querySelectorAll('img, b').length,
+          text: so.textContent.trim().slice(0, 80),
+          xss: window.__xss1541,
+          requests: so.querySelectorAll('#node-requests').length,
+          onSheet: document.activeElement === p,
+          focused: document.activeElement && document.activeElement.tagName,
+        };
+      });
+      assert(after.markup === 0 && after.xss === 0 && /<img src=x/.test(after.text),
+        'the error message should be shown as text: ' + JSON.stringify(after));
+      assert(after.requests === 0, 'the requests section should be dropped on error: ' + JSON.stringify(after));
+      assert(after.onSheet, 'focus should go to the sheet: ' + JSON.stringify(after));
+      await page.keyboard.press('Tab');
+      const tabbed = await page.evaluate(() => {
+        const p = document.querySelector('.slide-over-panel');
+        return { inPanel: p.contains(document.activeElement), onX: document.activeElement.matches('.slide-over-close') };
+      });
+      assert(tabbed.inPanel && tabbed.onX, 'Tab from the sheet should go to the X: ' + JSON.stringify(tabbed));
     });
 
     await ctx.close();
