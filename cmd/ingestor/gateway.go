@@ -47,8 +47,10 @@ const (
 	reasonObserver     = "observer_unavailable"
 	reasonObserverBusy = "observer_busy"
 	// reasonSourceDown: the source's publisher has no open connection (at
-	// start it connects in the background). Like reasonObserverBusy, only
-	// the telemetry runner returns it, and nothing goes out or is logged.
+	// start it connects in the background). The telemetry runner checks it
+	// before the gateway: then, like reasonObserverBusy, nothing goes out
+	// or is logged. A command whose publish finds no connection is
+	// publish_failed with it, and its slot is given back.
 	reasonSourceDown   = "source_not_connected"
 	reasonNotOwner     = "not_verified_owner"
 	reasonSeen         = "seen_before"
@@ -246,12 +248,16 @@ func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.Queu
 	req := c.req
 	if err := c.pub.Publish(gateway.CommandTopic(req.Observer), c.payload); err != nil {
 		log.Printf("[gateway] publishing %s through %s failed: %v", req.RequestID, req.Source, err)
-		// No PUBACK in time: the broker may have it, so it may still go out.
-		reason := reasonPublish
-		if errors.Is(err, errPublishTimeout) {
+		reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
+		switch {
+		case errors.Is(err, errPublishTimeout):
+			// No PUBACK in time: the broker may have it, so it may still go out.
 			reason = reasonPublishTimeout
+		case errors.Is(err, errNotConnected):
+			// No broker got it: the slot goes back.
+			reason, mark = reasonSourceDown, g.store.MarkGatewayNotSent
 		}
-		if err := g.store.MarkGatewayPublishFailed(ctx, req.RequestID, reason); err != nil {
+		if err := mark(ctx, req.RequestID, reason); err != nil {
 			log.Printf("[gateway] marking %s failed: %v", req.RequestID, err)
 		}
 		return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
@@ -576,7 +582,21 @@ func (s *Store) InsertGatewayLog(ctx context.Context, e gatewayLogEntry) error {
 // MarkGatewayPublishFailed marks a published command whose publish failed.
 // A result that already arrived (the broker took it after all) wins.
 func (s *Store) MarkGatewayPublishFailed(ctx context.Context, id, reason string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, seq = `+nextSeq+`
+	return s.markGatewayPublishFailed(ctx, id, reason, "")
+}
+
+// MarkGatewayNotSent marks a published command whose publish found no
+// open connection, so no broker got it, and gives its slot back: without
+// published_at it counts against no limit, no telemetry budget and no
+// observer spacing. A result that already arrived wins, as above.
+func (s *Store) MarkGatewayNotSent(ctx context.Context, id, reason string) error {
+	return s.markGatewayPublishFailed(ctx, id, reason, `, published_at = NULL`)
+}
+
+// markGatewayPublishFailed sets the status publish_failed and reason, and
+// the constant SQL in set besides.
+func (s *Store) markGatewayPublishFailed(ctx context.Context, id, reason, set string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?`+set+`, seq = `+nextSeq+`
 		WHERE id = ? AND status = ? AND result_at IS NULL`,
 		gateway.StatusPublishFailed, nullString(reason), id, gateway.StatusPublished)
 	return err
@@ -788,17 +808,27 @@ type pahoPublisher struct {
 
 var errPublishTimeout = errors.New("no PUBACK in time")
 
+// errNotConnected is a publish that found no open connection: nothing
+// was handed to a broker.
+var errNotConnected = errors.New("not connected")
+
 func (p *pahoPublisher) Connected() bool { return p.client.IsConnectionOpen() }
 
 func (p *pahoPublisher) Publish(topic string, payload []byte) error {
 	if !p.Connected() {
-		return errors.New("not connected")
+		return errNotConnected
 	}
 	tok := p.client.Publish(topic, 1, false, payload)
 	if !tok.WaitTimeout(p.timeout) {
 		return errPublishTimeout
 	}
-	return tok.Error()
+	// paho answers so, at once, when the connection went in between: the
+	// packet was never written.
+	err := tok.Error()
+	if errors.Is(err, mqtt.ErrNotConnected) {
+		return errNotConnected
+	}
+	return err
 }
 
 // noStore is a paho message store that keeps nothing, so nothing is resent

@@ -42,7 +42,7 @@ type fakePublisher struct {
 func (f *fakePublisher) Publish(topic string, payload []byte) error {
 	f.calls = append(f.calls, published{topic, append([]byte(nil), payload...)})
 	if f.down {
-		return errors.New("not connected")
+		return errNotConnected
 	}
 	if f.onPublish != nil {
 		f.onPublish(topic, payload)
@@ -911,7 +911,7 @@ func TestGatewayPahoPublisherNotConnected(t *testing.T) {
 	if p.Connected() {
 		t.Fatal("connected before Connect")
 	}
-	if err := p.Publish(gateway.CommandTopic(gwObserver), []byte("{}")); err == nil || err.Error() != "not connected" {
+	if err := p.Publish(gateway.CommandTopic(gwObserver), []byte("{}")); !errors.Is(err, errNotConnected) {
 		t.Fatalf("publish %v", err)
 	}
 }
