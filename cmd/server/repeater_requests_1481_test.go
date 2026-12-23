@@ -274,9 +274,12 @@ func TestRepeaterRequestsServerClockBack1509(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		skew time.Duration // how far the ingestor's stamps run ahead after the step
+		// another destination is the first one seen after the step
+		otherFirst bool
 	}{
-		{"one clock", 0},
-		{"two clocks", 35 * time.Second}, // the ingestor's clock does not step back
+		{"one clock", 0, false},
+		{"two clocks", 35 * time.Second, false}, // the ingestor's clock does not step back
+		{"one clock, another destination first", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, h := requestServer(t, requestConfig1458())
@@ -285,6 +288,9 @@ func TestRepeaterRequestsServerClockBack1509(t *testing.T) {
 			c := s.store.exitHint
 			skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(25*time.Second), -5*time.Second)
 			// The server's clock steps back 35 s.
+			if tc.otherFirst {
+				skewed1481(c, PayloadREQ, eh1282Req("cd", "22"), boundary1481.Add(-14*time.Second), tc.skew)
+			}
 			skewed1481(c, PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), boundary1481.Add(-10*time.Second), tc.skew)
 			skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(-5*time.Second), tc.skew)
 			for _, tc := range []struct {
