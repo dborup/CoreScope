@@ -31,7 +31,7 @@ const names = row => row.identities.map(i => i.name);
 const v = formatStats(stats);
 assert.equal(v.headline, 'Asked 120 times a day');
 assert.equal(v.total, '(840 requests in the last 7 days)');
-assert.deepEqual(v.facts, ['Logins: 2 a day', 'Answers: 100 a day', 'Sent by flood: 25%', 'Airtime: about 42\u00a0s a day']);
+assert.deepEqual(v.facts, ['Logins and similar: 2 a day', 'Answers: 100 a day', 'Sent by flood: 25%', 'Airtime: about 42\u00a0s a day']);
 assert.equal(v.coverage, '', 'full coverage has nothing to report');
 assert.equal(v.comparison, 'Asked more often than 80% of the repeaters here.');
 assert.equal(v.sharedNote, 'Other nodes share the prefix 11, so the numbers may include them.');
@@ -40,6 +40,10 @@ assert.equal(v.heading, 'Who asks');
 assert.equal(v.incompleteNote, '');
 assert.match(v.help.join(' '), /here 11\b/);
 assert.match(v.help.join(' '), /best guess, never proof/);
+// #1540: an ANON_REQ is not always a login, and its receiver is one byte.
+assert.match(v.help.join(' '), /only the prefix of the receiver, so which node it was meant for is not certain when several share the prefix/);
+assert.match(v.help.join(' '), /A login that fails and a question for the regions, owner or clock look the same from outside, so they are counted too\./);
+assert.equal(v.help.length, 3, 'no new paragraph');
 
 // A named row, a row known only by prefix, and a prefix shared by two.
 const [one, anonymous, shared] = v.requesters;
@@ -82,7 +86,7 @@ const zero = formatStats({ ...stats, ambiguous: false, sharedPrefix: [], request
   requestsPerDay: 0, loginsPerDay: 0, responsesPerDay: 0, floodShare: 0,
   airtimeMsPerDay: 0, percentile: 0, distinctRequesters: 0, requesters: [] });
 assert.deepEqual([zero.headline, zero.total], ['No requests counted', 'in the last 7 days']);
-assert.deepEqual(zero.facts, ['Logins: 0 a day', 'Answers: 0 a day']);
+assert.deepEqual(zero.facts, ['Logins and similar: 0 a day', 'Answers: 0 a day']);
 assert.deepEqual([zero.comparison, zero.sharedNote, zero.heading], ['', '', '']);
 assert.deepEqual(zero.requesters, []);
 
@@ -110,7 +114,7 @@ assert.deepEqual([40, 888.83, 119000, 180000, 1500000].map(airtimeMsPerDay => fa
   ['Airtime: under 0.1\u00a0s a day', 'Airtime: about 0.9\u00a0s a day', 'Airtime: about 119\u00a0s a day',
     'Airtime: about 3\u00a0min a day', 'Airtime: about 25\u00a0min a day']);
 for (const airtimeMsPerDay of [undefined, 0]) {
-  assert.deepEqual(formatStats({ ...stats, floodShare: null, airtimeMsPerDay }).facts, ['Logins: 2 a day', 'Answers: 100 a day']);
+  assert.deepEqual(formatStats({ ...stats, floodShare: null, airtimeMsPerDay }).facts, ['Logins and similar: 2 a day', 'Answers: 100 a day']);
 }
 
 const bad = formatStats({ ...stats, requesters: [
