@@ -173,7 +173,7 @@ func headers1520(t *testing.T, s *PacketStore) map[string]header1520 {
 		byID[tx.hash] = st.ID
 	}
 	s.mu.RUnlock()
-	s.applyResolvedPathJobs(jobs)
+	s.applyResolvedPathJobs(jobs, false)
 	canonical := s.loadCanonicalResolvedPathsAt(snapshots, s.lruNow())
 	first := func(rp []*string) string {
 		if len(rp) == 0 || rp[0] == nil {
