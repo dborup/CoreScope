@@ -41,6 +41,45 @@ step.skip = function (name, reason, fn) {
 };
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
+// #1541: where the focus is inside the open slide-over, described so a
+// failure message names the focused control and the first and last ones.
+// With `which` it first focuses that control: 'last', 'requests-link' (the
+// requests section's link) or 'full-detail-link'.
+function PANEL_FOCUS_STATE(which) {
+  const SEL = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  const p = document.querySelector('.slide-over-panel');
+  if (!p) return { why: 'no panel' };
+  const list = () => Array.from(p.querySelectorAll(SEL))
+    .filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
+  const describe = (el) => {
+    if (!el) return null;
+    if (el === document.body) return 'body';
+    const href = el.getAttribute && el.getAttribute('href');
+    return el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : '')
+      + (href ? '[href=' + href.slice(0, 40) + ']' : '') + ' "' + (el.textContent || '').trim().slice(0, 30) + '"';
+  };
+  let target = null;
+  if (which) {
+    const f = list();
+    target = which === 'last' ? f[f.length - 1]
+      : which === 'requests-link' ? p.querySelector('#node-requests .node-requests-header a')
+      : p.querySelector('.slide-over-content > p a.btn-primary');
+    if (target) target.focus();
+  }
+  const f = list();
+  const active = document.activeElement;
+  return {
+    focused: describe(active),
+    first: describe(f[0]),
+    last: describe(f[f.length - 1]),
+    count: f.length,
+    inPanel: p.contains(active),
+    focusedIsTarget: !!target && active === target,
+    focusedIsFirst: active === f[0],
+    focusedIsLast: active === f[f.length - 1],
+  };
+}
+
 const PAGES = [
   { hash: '#/packets',   tableSel: '#pktTable',    rowSel: '#pktTable tbody tr[data-hash]',                     name: 'packets'   },
   { hash: '#/nodes',     tableSel: '#nodesTable',  rowSel: '#nodesTable tbody tr[data-value]',                  name: 'nodes'     },
@@ -349,29 +388,265 @@ const PAGES = [
     });
 
     await step('focus-trap@800 nodes: Tab from last focusable wraps back to first', async () => {
-      const setup = await page.evaluate(() => {
-        const p = document.querySelector('.slide-over-panel');
-        if (!p) return { ok: false };
-        const focusables = Array.from(p.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
-        if (!focusables.length) return { ok: false, focusableCount: 0 };
-        const last = focusables[focusables.length - 1];
-        last.focus();
-        return { ok: document.activeElement === last, focusableCount: focusables.length };
-      });
-      assert(setup.ok, 'precondition: last focusable should focus: ' + JSON.stringify(setup));
+      const setup = await page.evaluate(PANEL_FOCUS_STATE, 'last');
+      assert(setup.focusedIsTarget, 'precondition: last focusable should focus: ' + JSON.stringify(setup));
       await page.keyboard.press('Tab');
-      const wrapped = await page.evaluate(() => {
-        const p = document.querySelector('.slide-over-panel');
-        if (!p || !p.contains(document.activeElement)) return { ok: false };
-        const focusables = Array.from(p.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-        )).filter(el => el.getClientRects().length && (el.matches('summary') || !el.closest('details:not([open])')));
-        const first = focusables[0];
-        return { ok: document.activeElement === first };
+      const after = await page.evaluate(PANEL_FOCUS_STATE, null);
+      // #1541: name what had the focus and the last control on both sides
+      // of the key press, so a failure tells a new control from a lost one.
+      assert(after.inPanel && after.focusedIsFirst,
+        'Tab from last focusable should wrap back to first: ' + JSON.stringify({ before: setup, after }));
+    });
+
+    // #1541: the sheet redraws on theme-refresh / site-admin-changed
+    // (nodes.js re-runs selectNode with the live requests section; the node
+    // and its health come from the client cache, so the redraw lands right
+    // after the event). That redraw used to replace the whole body and drop
+    // the keyboard focus to <body>: the next Tab then left the trap.
+    for (const which of ['last', 'requests-link', 'full-detail-link']) {
+      await step(`focus-trap@800 nodes: a redraw keeps the focus on ${which} and Tab stays trapped (#1541)`, async () => {
+        const before = await page.evaluate(PANEL_FOCUS_STATE, which);
+        assert(before.focusedIsTarget, 'precondition: ' + which + ' should focus: ' + JSON.stringify(before));
+        const oldBody = await page.evaluateHandle(() => document.querySelector('.slide-over-content dl'));
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+        await page.waitForFunction((dl) => {
+          const now = document.querySelector('.slide-over-content dl');
+          return now && now !== dl;
+        }, oldBody, { timeout: 8000 });
+        await oldBody.dispose();
+        const after = await page.evaluate(PANEL_FOCUS_STATE, null);
+        assert(after.inPanel && after.focused === before.focused,
+          'redraw dropped the focus from ' + which + ': ' + JSON.stringify({ before, after }));
+        if (which === 'last') {
+          assert(after.focusedIsLast, 'focus should still be on the last control: ' + JSON.stringify({ before, after }));
+          await page.keyboard.press('Tab');
+          const wrapped = await page.evaluate(PANEL_FOCUS_STATE, null);
+          assert(wrapped.inPanel && wrapped.focusedIsFirst,
+            'Tab after a redraw should wrap back to first: ' + JSON.stringify({ before, after, wrapped }));
+        }
       });
-      assert(wrapped.ok, 'Tab from last focusable should wrap back to first');
+    }
+
+    await ctx.close();
+  }
+
+  // #1541: the other way a Tab from the "last" control can miss the first:
+  // an answer that arrives after the focus adds a control after it. Each of
+  // the sheet's answers (the node, its health, its requests) is held until
+  // the focus is on what is last at that moment. The focus must stay put,
+  // and Tab then goes to the new control: the panel was not complete yet,
+  // so a test must wait for it to be.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 800, height: 800 } });
+    await pinPacketsTimeWindow(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    const held = { node: [], health: [], requests: [] };
+    const released = new Set();
+    const release = (kind) => { released.add(kind); while (held[kind].length) held[kind].shift()(); };
+    await page.route(/\/api\/nodes\/[0-9a-f]{64}(\/health|\/requests)?(\?|$)/, async (route) => {
+      const u = new URL(route.request().url());
+      const kind = /\/health$/.test(u.pathname) ? 'health' : /\/requests$/.test(u.pathname) ? 'requests' : 'node';
+      // Once released, later fetches of the same answer (a redraw's) pass.
+      if (!released.has(kind)) await new Promise((resolve) => held[kind].push(resolve));
+      await route.continue();
+    });
+
+    await step('focus-trap@800 nodes: answers that arrive after the focus keep it and extend the trap (#1541)', async () => {
+      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodesTable tbody tr[data-value]', { timeout: 8000 });
+      await page.evaluate(() => {
+        const r = document.querySelector('#nodesTable tbody tr[data-value]');
+        r.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      });
+      await page.waitForFunction(() => {
+        const p = document.querySelector('.slide-over-panel');
+        return p && !p.hidden;
+      }, null, { timeout: 8000 });
+      // Node and health are held: only the X can have the focus. Release
+      // them while it does; the body must not take the focus away.
+      await page.waitForFunction(() => document.activeElement && document.activeElement.matches('.slide-over-close'));
+      release('node'); release('health');
+      await page.waitForFunction(() => document.querySelector('.slide-over-content dl'));
+      const opened = await page.evaluate(PANEL_FOCUS_STATE, null);
+      assert(opened.inPanel && opened.focusedIsFirst, 'node answer moved the focus off the X: ' + JSON.stringify(opened));
+      // The requests answer is still held (its status is shown): the
+      // section link is last. Focus it, then let the answer arrive.
+      await page.waitForFunction(() => document.querySelector('.slide-over-content .node-requests [role="status"]'));
+      const before = await page.evaluate(PANEL_FOCUS_STATE, 'last');
+      assert(before.focusedIsTarget, 'precondition: last focusable should focus: ' + JSON.stringify(before));
+      release('requests');
+      await page.waitForFunction(() => !document.querySelector('.slide-over-content .node-requests [role="status"]'));
+      const after = await page.evaluate(PANEL_FOCUS_STATE, null);
+      assert(after.inPanel && after.focused === before.focused,
+        'requests answer dropped the focus: ' + JSON.stringify({ before, after }));
+      assert(after.last !== before.last, 'requests answer should add a control after the last: ' + JSON.stringify({ before, after }));
+      await page.keyboard.press('Tab');
+      const next = await page.evaluate(PANEL_FOCUS_STATE, null);
+      assert(next.inPanel && next.focusedIsLast,
+        'Tab should go to the control the answer added: ' + JSON.stringify({ before, after, next }));
+    });
+
+    await ctx.close();
+  }
+
+  // #1541 review: the redraw's focus hand-off on a short sheet, on the
+  // error path and with controls that move. 800x420 is short enough that
+  // "Open full detail" scrolls out of the panel's view. The first node's
+  // answer is served with telemetry on, so its sheet has the Telemetry
+  // button next to "Open full detail".
+  {
+    const ctx = await browser.newContext({ viewport: { width: 800, height: 420 } });
+    await pinPacketsTimeWindow(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', (e) => console.error('[pageerror]', e.message));
+    await page.route(/\/api\/nodes\/[0-9a-f]{64}\?/, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.telemetry = true;
+      await route.fulfill({ response: res, json: body });
+    });
+    const redraw = async () => {
+      const oldBody = await page.evaluateHandle(() => document.querySelector('.slide-over-content > :first-child'));
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction((el) => {
+        const now = document.querySelector('.slide-over-content > :first-child');
+        return now && now !== el;
+      }, oldBody, { timeout: 8000 });
+      await oldBody.dispose();
+    };
+    const FULL = '.slide-over-content > p a.btn-primary[href^="#/nodes/"]';
+    const TELEMETRY = '.slide-over-content [data-testid="node-telemetry-btn"]';
+
+    await step('redraw@800x420 nodes: sheet opens complete with the Telemetry button (#1541)', async () => {
+      await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodesTable tbody tr[data-value]', { timeout: 8000 });
+      // Every cold load sends one theme-refresh (#1390): let it pass first.
+      await page.waitForTimeout(600);
+      await page.evaluate(() => {
+        const r = document.querySelector('#nodesTable tbody tr[data-value]');
+        r.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      });
+      await page.waitForFunction(() => {
+        const n = document.querySelector('.slide-over-content dl');
+        return n && !document.querySelector('.slide-over-content .node-requests [role="status"]');
+      }, null, { timeout: 8000 });
+      await page.waitForSelector(TELEMETRY, { timeout: 8000 });
+    });
+
+    await step('redraw@800x420 nodes: the hand-off to "Open full detail" does not scroll the sheet (#1541 F1)', async () => {
+      const before = await page.evaluate((sel) => {
+        const p = document.querySelector('.slide-over-panel');
+        const a = document.querySelector(sel);
+        // Open the requests help so the sheet is tall enough to scroll the
+        // link out of view.
+        const help = document.querySelector('.slide-over-content .node-requests details');
+        if (help) help.open = true;
+        a.focus();
+        p.scrollTop = p.scrollHeight;
+        const pr = p.getBoundingClientRect(), ar = a.getBoundingClientRect();
+        return { focused: document.activeElement === a, scrollTop: p.scrollTop, outOfView: ar.bottom <= pr.top || ar.top >= pr.bottom };
+      }, FULL);
+      assert(before.focused && before.scrollTop > 0 && before.outOfView,
+        'precondition: "Open full detail" focused and scrolled out of view: ' + JSON.stringify(before));
+      await redraw();
+      const after = await page.evaluate((sel) => {
+        const p = document.querySelector('.slide-over-panel');
+        // The panel is the scroll container: the body never scrolls (its
+        // old scrollTop save/restore was a no-op and is gone).
+        const so = document.querySelector('.slide-over-content');
+        return { focusedFull: document.activeElement === document.querySelector(sel), scrollTop: p.scrollTop,
+          bodyOverflowY: getComputedStyle(so).overflowY, bodyScrollTop: so.scrollTop };
+      }, FULL);
+      assert(after.bodyOverflowY === 'visible' && after.bodyScrollTop === 0,
+        'the slide-over body should not be a scroll container: ' + JSON.stringify(after));
+      assert(after.focusedFull, 'focus should move to the new "Open full detail": ' + JSON.stringify({ before, after }));
+      assert(after.scrollTop === before.scrollTop, 'the redraw scrolled the sheet: ' + JSON.stringify({ before, after }));
+    });
+
+    await step('redraw@800x420 nodes: a redraw keeps the focus on the Telemetry button (#1541)', async () => {
+      const ok = await page.evaluate((sel) => { const b = document.querySelector(sel); b.focus(); return document.activeElement === b; }, TELEMETRY);
+      assert(ok, 'precondition: Telemetry button should focus');
+      await redraw();
+      const after = await page.evaluate((sel) => ({
+        onTelemetry: document.activeElement === document.querySelector(sel),
+        focused: document.activeElement && (document.activeElement.className + ' ' + (document.activeElement.textContent || '').trim().slice(0, 30)),
+      }), TELEMETRY);
+      assert(after.onTelemetry, 'focus should stay on the Telemetry button: ' + JSON.stringify(after));
+    });
+
+    // F3: the replacement is the control with the same href and text, not
+    // the one at the same place, when a control is added before it.
+    await step('redraw@800x420 nodes: the hand-off matches by href and text before position (#1541 F3)', async () => {
+      const r = await page.evaluate((sel) => {
+        const so = document.querySelector('.slide-over-content');
+        const kept = so.querySelector('#node-requests');
+        const full = document.querySelector(sel);
+        const html = '<p><a href="#/nodes">Added before</a></p>'
+          + [...so.children].filter((c) => c !== kept).map((c) => c.outerHTML).join('');
+        full.focus();
+        window._nodesRedrawSlideOverBody(so, html, kept);
+        const byMatch = document.activeElement === document.querySelector(sel);
+        // No control with the same href and text: the one at the same place.
+        const now = document.querySelector(sel);
+        now.focus();
+        const changed = [...so.children].filter((c) => c !== kept).map((c) => c.outerHTML).join('')
+          .replace('Open full detail', 'Open the full detail');
+        window._nodesRedrawSlideOverBody(so, changed, kept);
+        const a = document.activeElement;
+        return { byMatch, byPosition: a.matches(sel) && /Open the full detail/.test(a.textContent),
+          focused: a.tagName + ' ' + (a.textContent || '').trim().slice(0, 30) };
+      }, FULL);
+      assert(r.byMatch, 'focus should go to the control with the same href and text: ' + JSON.stringify(r));
+      assert(r.byPosition, 'without a match, focus should go to the control at the same place: ' + JSON.stringify(r));
+    });
+
+    // F2: the error path. The redraw's node answer fails with a message
+    // that holds markup: it is shown as text, the requests section goes,
+    // and the focus (on a control the error body does not have) goes to
+    // the sheet, where Tab stays trapped.
+    await step('redraw@800x420 nodes: a failed redraw escapes the error, drops the requests section and focuses the sheet (#1541 F2)', async () => {
+      const before = await page.evaluate((sel) => {
+        const a = document.querySelector(sel);
+        a.focus();
+        window.invalidateApiCache('/nodes');
+        const real = window.fetch;
+        window.__xss1541 = 0;
+        window.fetch = function (url) {
+          if (/\/api\/nodes\/[0-9a-f]{64}\?/.test(String(url))) {
+            return Promise.reject(new Error('<img src=x onerror="window.__xss1541=1"><b>bold</b>'));
+          }
+          return real.apply(this, arguments);
+        };
+        return { focused: document.activeElement === a, requests: document.querySelectorAll('.slide-over-content #node-requests').length };
+      }, FULL);
+      assert(before.focused && before.requests === 1, 'precondition: full-detail focused, one requests section: ' + JSON.stringify(before));
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(() => /Error:/.test((document.querySelector('.slide-over-content') || {}).textContent || ''), null, { timeout: 8000 });
+      await page.waitForTimeout(100);
+      const after = await page.evaluate(() => {
+        const so = document.querySelector('.slide-over-content');
+        const p = document.querySelector('.slide-over-panel');
+        return {
+          markup: so.querySelectorAll('img, b').length,
+          text: so.textContent.trim().slice(0, 80),
+          xss: window.__xss1541,
+          requests: so.querySelectorAll('#node-requests').length,
+          onSheet: document.activeElement === p,
+          focused: document.activeElement && document.activeElement.tagName,
+        };
+      });
+      assert(after.markup === 0 && after.xss === 0 && /<img src=x/.test(after.text),
+        'the error message should be shown as text: ' + JSON.stringify(after));
+      assert(after.requests === 0, 'the requests section should be dropped on error: ' + JSON.stringify(after));
+      assert(after.onSheet, 'focus should go to the sheet: ' + JSON.stringify(after));
+      await page.keyboard.press('Tab');
+      const tabbed = await page.evaluate(() => {
+        const p = document.querySelector('.slide-over-panel');
+        return { inPanel: p.contains(document.activeElement), onX: document.activeElement.matches('.slide-over-close') };
+      });
+      assert(tabbed.inPanel && tabbed.onX, 'Tab from the sheet should go to the X: ' + JSON.stringify(tabbed));
     });
 
     await ctx.close();
