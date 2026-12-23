@@ -42,9 +42,9 @@
   // TXT_MSG branch), and the box may show with no check.
   var STILL_ADMIN = 'If no command gets a reply, Check access shows whether this key is still admin.';
   var BUSY_TEXT = 'Another tab of this browser is talking to this node with this key. Try again when it is done.';
-  // The transport's final statuses for a packet that never went on air
-  // (MeshSession resultText; 'busy' from its own retry).
-  var NOT_SENT = ['busy', 'refused', 'dropped', 'failed', 'publish_failed'];
+  // Whether the transport's status says nothing went on air
+  // (MeshSession.notSent, shared with the removal).
+  var MS = typeof window !== 'undefined' ? window.MeshSession : require('../public/mesh-session.js');
   // A reply came that only its clock kept out (session.js
   // clockBehind). An old reply sent again reads the same, so nothing here says
   // the key is admin. Sync clock is a quick button below (PRESETS).
@@ -93,7 +93,7 @@
       case 'no_reply':
         // Refused by CoreScope or the ingestor, dropped or failed at the
         // observer, or the observer stayed busy: nothing went out.
-        if (/^http_/.test(String(out.status)) || NOT_SENT.indexOf(out.status) >= 0) return { to: 'error', text: 'Not sent: ' + String(out.text || '') };
+        if (MS.notSent(out.status)) return { to: 'error', text: 'Not sent: ' + String(out.text || '') };
         // Not taken, so as no reply: kept to send again, and a PATH first.
         if (out.clockBehind === true) return { to: 'history', kind: 'no_reply', text: CLOCK_BEHIND, meta: 'reply not taken', pathFirst: true };
         return { to: 'history', kind: 'no_reply', text: 'No reply. ' + String(out.text || '') +
