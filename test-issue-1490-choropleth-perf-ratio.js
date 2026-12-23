@@ -4,7 +4,9 @@
  *
  *   - the logged ratio is the best decode + draw over the lowest reference
  *     of the layer, so the same page on a host k times slower or faster
- *     logs the same ratio, and a page twice as slow logs twice it;
+ *     logs the same ratio, and a page twice as slow logs twice it (the
+ *     arithmetic; that the reference follows a real host is measured, not
+ *     tested here);
  *   - a stall can only add time: one in a draw or in references does not
  *     move the ratio while one run of each is clean;
  *   - the reference uses no app code, only the browser's DOM: it runs here
@@ -48,14 +50,15 @@ test('no runs is an error, not a ratio', () => {
   assert.throws(() => perf.layerRatio([]), /no runs/);
 });
 
-test('the reference uses only the DOM: one path per shape, one forced layout, removed after', () => {
+test('the reference uses only the DOM: one path per shape, one forced layout inside the timing, removed after', () => {
+  let t = 0;
   const calls = { paths: 0, layout: 0, removed: 0, appended: 0 };
   const el = (tag) => ({
     tag, style: {}, attrs: {},
     setAttribute(k, v) { this.attrs[k] = String(v); },
     appendChild(c) { if (c.tag === 'path') { calls.paths++; assert.ok(/^M\d+ \d+(L\d+ \d+){11}z$/.test(c.attrs.d), c.attrs.d); } return c; },
     addEventListener() {},
-    getBoundingClientRect() { calls.layout++; return { width: 375, height: 300 }; },
+    getBoundingClientRect() { calls.layout++; t += LAYOUT_MS; return { width: 375, height: 300 }; },
     remove() { calls.removed++; },
   });
   const doc = {
@@ -63,11 +66,11 @@ test('the reference uses only the DOM: one path per shape, one forced layout, re
     createElementNS: (ns, tag) => { assert.strictEqual(ns, 'http://www.w3.org/2000/svg'); return el(tag); },
     body: { appendChild() { calls.appended++; } },
   };
-  let t = 0;
+  const LAYOUT_MS = 100;              // the layout is part of what is timed
   const clock = { now: () => (t += 7) };
   const src = perf.referenceWork.toString();
   const ms = new Function('document', 'performance', 'return (' + src + ')(40, 12);')(doc, clock);
-  assert.strictEqual(ms, 7);
+  assert.strictEqual(ms, 7 + LAYOUT_MS);
   assert.deepStrictEqual(calls, { paths: 40, layout: 1, removed: 1, appended: 1 });
   assert.ok(!/window|\bL\.|Dagi|Analytics/.test(src), 'the reference reaches into app code');
 });

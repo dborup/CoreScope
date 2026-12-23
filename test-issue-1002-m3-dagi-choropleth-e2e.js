@@ -66,10 +66,13 @@ const GZIP_BASE = process.env.DAGI_GZIP_BASE_URL || '';
 // #1002 M0 §9 M3: decode + draw at a 4x CPU throttle, <= 250 ms. The rate
 // is CDP's plain 4x of whatever host runs the test (#1071 review F3: no
 // host calibration, no budget that grows on a slow host).
-// postnummer has 275 ms (#1490): the same page read 139 to 256 ms on the CI
-// runners of 22 and 23 December 2026, so 250 failed on the slowest of them.
-// 275 is still under twice the fastest reading (278 ms): a page that draws
-// twice as slowly fails on every runner seen. kommune reads 72 to 134 ms.
+// postnummer has 275 ms (#1490): the same page read 125 to 256 ms on the CI
+// runners of 17 to 23 December 2026, so 250 failed on the slowest of them.
+// A fixed limit cannot do more than catch a gross slowdown: the runners
+// differ by a factor of two, so a page that draws twice as slowly still
+// passes on the fastest of them, and a kommune layer twice as slow passes on
+// most. The logged ratio to a reference sees both; it becomes the verdict
+// once CI has given readings to set its limit from.
 const CPU_THROTTLE = 4;
 const PERF_BUDGET_MS = 250;
 const POSTNUMMER_BUDGET_MS = 275;
