@@ -15,8 +15,8 @@
  *      timer; a badge whose element left the document (Map replaces its
  *      page) stops by itself without a request;
  *   4. wiring and styles: the script tag in index.html before map.js and
- *      live.js, the eslint global, the Map mount line, Live's mount and
- *      destroy, the CSS (the [hidden] rule, 44 px, colours only through
+ *      live.js, the eslint global, mount and destroy on Map and Live,
+ *      the CSS (the [hidden] rule, 44 px, colours only through
  *      variables, --prop-lifted), the customizer's description of
  *      --prop-lifted; no HTML strings in the module.
  *
@@ -197,7 +197,7 @@ test('teardown: destroy removes the element, listener and timer; a detached badg
   await e.run(60 * MIN);
   eq(e.calls.length, 1, 'nothing after destroy');
 
-  // Map: its page is replaced on navigation, the badge is not destroyed
+  // A page that is replaced without destroy(): the badge ends by itself
   B._reset();
   const f = env();
   const n = B.mount(f.host(), f.opts({ variant: 'map' }));
@@ -300,7 +300,7 @@ test('the computer slept, or the clock was set back: an old answer goes within a
 
 // ---- 4. wiring and styles ----
 
-test('wiring: index.html, eslint, the Map mount line, Live mount and destroy', () => {
+test('wiring: index.html, eslint, mount and destroy on Map and Live', () => {
   const html = read('public/index.html');
   const at = (f) => html.indexOf('<script src="' + f + '?v=__BUST__"');
   assert.ok(at('propagation-badge.js') > 0, 'script tag with __BUST__');
@@ -308,7 +308,8 @@ test('wiring: index.html, eslint, the Map mount line, Live mount and destroy', (
   eq(JSON.parse(read('.eslintrc.json')).globals.PropagationBadge, 'readonly');
   const map = read('public/map.js');
   eq((map.match(/PropagationBadge/g) || []).length, 2, 'map.js: one mount line');
-  assert.ok(/if \(window\.PropagationBadge\) PropagationBadge\.mount\(document\.getElementById\('map-wrap'\), \{ variant: 'map' \}\);/.test(map));
+  assert.ok(/if \(liftedBadge\) liftedBadge\.destroy\(\);\s+liftedBadge = null;/.test(map), 'map destroy');
+  assert.ok(/if \(window\.PropagationBadge\) liftedBadge = PropagationBadge\.mount\(document\.getElementById\('map-wrap'\), \{ variant: 'map' \}\);/.test(map));
   const live = read('public/live.js');
   assert.ok(/liftedBadge = PropagationBadge\.mount\(document\.getElementById\('liveHeader'\), \{ variant: 'live' \}\)/.test(live), 'live mount');
   assert.ok(/if \(liftedBadge\) \{ liftedBadge\.destroy\(\); liftedBadge = null; \}/.test(live), 'live destroy');

@@ -19,9 +19,9 @@
  * Every number comes from the response; the thresholds are the server's.
  * The text is set with textContent; the response names no node.
  *
- * A badge stops (timer, listener, element) on destroy(), or by itself once
- * its element has left the document (Map replaces its page on navigation),
- * so the Map needs only a mount line.
+ * A badge stops (timer, listener, element) on destroy(), which Map and Live
+ * call when they are left. One whose element has left the document without
+ * it stops by itself at its next check.
  *
  * Dependencies can be passed in opts for tests: document, fetch,
  * setTimeout, clearTimeout, now.
