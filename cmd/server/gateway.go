@@ -178,6 +178,22 @@ type GatewayRefusal struct {
 	Window string `json:"window,omitempty"`
 }
 
+// GatewayNotQueued is a 500 or 503 the send route writes itself: each comes
+// before anything is queued, and Queued (always false) says so. A proxy in
+// front of CoreScope can answer 500 or 503 with a JSON error of its own
+// after the command was queued; the page takes a 5xx as a refusal only with
+// this marker.
+type GatewayNotQueued struct {
+	Error  string `json:"error"`
+	Queued bool   `json:"queued"`
+}
+
+func writeNotQueued(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(GatewayNotQueued{Error: msg})
+}
+
 func writeGatewayRefusal(w http.ResponseWriter, code int, reason, msg string) {
 	writeGatewayRefusalOf(w, code, GatewayRefusal{Error: msg, Reason: reason})
 }
@@ -257,18 +273,27 @@ func (s *Server) cliOn(g *gatewayService) bool {
 	return g.cfg != nil && g.cfg.AllowCli && s.consoleSvc().enabled
 }
 
-// gatewayFail answers 500 with what failed, and logs it with the error, so
-// a failure in gatewayTx can be told apart. Its errors are the database's,
-// the route checks' and the queue's, none with a secret.
+// gatewayFail answers 500 with what failed, marked queued: false (each
+// comes before the queue), and logs it with the error, so a failure in
+// gatewayTx can be told apart. Its errors are the database's, the route
+// checks' and the queue's, none with a secret.
 func gatewayFail(w http.ResponseWriter, what string, err error) {
 	log.Printf("[gateway] send: %s: %v", what, err)
-	writeError(w, http.StatusInternalServerError, what)
+	writeNotQueued(w, http.StatusInternalServerError, what)
 }
 
 // gatewayTx checks a request that came through listener via (gateway.ViaConsole
 // or "") from a checked session, and queues it.
 func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
-	if s.gatewayClosed(w, r, g, sess.claims.AccountID) {
+	// gatewayClosed's rule, with the send route's own 500.
+	closed, err := s.gatewayClosedTo(r.Context(), g, sess.claims.AccountID)
+	if err != nil {
+		log.Printf("[gateway] allowCompanions check failed: %v", err)
+		writeNotQueued(w, http.StatusInternalServerError, "could not check the account")
+		return
+	}
+	if closed {
+		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	a := s.accountsSvc()
@@ -430,7 +455,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		g.refund(aid, target, info.Flood, cli)
 		if errors.Is(err, channelregistry.ErrQueueFull) {
 			setRetryAfter(w, 5*time.Second)
-			writeError(w, http.StatusServiceUnavailable, "the gateway is busy, please try again")
+			writeNotQueued(w, http.StatusServiceUnavailable, "the gateway is busy, please try again")
 			return
 		}
 		gatewayFail(w, "could not queue the packet", err)

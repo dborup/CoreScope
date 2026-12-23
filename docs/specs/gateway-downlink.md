@@ -802,6 +802,11 @@ The server also answers 400 for a body that is not `{observer, target, tx}` or d
 64-character keys, 401 without a session, 403 for a write that fails the listener's write check, and
 503 with `Retry-After` while 64 requests wait in the queue.
 
+Every 500 and 503 that the send route writes itself comes before the command is queued, and carries
+`queued: false` next to `error`. A page takes a 5xx as a refusal only with that marker. A 5xx without
+it can come from a proxy after the command was queued, so the command may have gone out. The session
+checks' 500 and 503 (accounts being upgraded) do not carry the marker and read that way too.
+
 - **Sessions.** The main listener takes the main session and a same-origin JSON write
   (`sameOriginWrite`). The console's listener takes the console's session and its strict write
   check (§10); the main session does not work there, nor the console's on the main listener. A

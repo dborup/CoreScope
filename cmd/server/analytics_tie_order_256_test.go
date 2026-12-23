@@ -82,7 +82,7 @@ func TestHashSizesMultiByteNodesTieOrder_256(t *testing.T) {
 
 	want := []string{"0b000000", "a1000000", "b2000000", "c3000000", "d4000000", "e5000000", "f6000000", "99000000"}
 	assertSameEveryRun(t, "multiByteNodes pubkeys", want, func() interface{} {
-		return mapField(s.computeAnalyticsHashSizes("", "")["multiByteNodes"], "pubkey")
+		return mapField(s.computeAnalyticsHashSizes("", "", TimeWindow{})["multiByteNodes"], "pubkey")
 	})
 }
 
@@ -115,7 +115,7 @@ func TestHashSizesTopHopsTieOrder_256(t *testing.T) {
 	sort.Strings(sorted)
 	want := append([]string{"ffff"}, sorted[:49]...)
 	assertSameEveryRun(t, "topHops hex", want, func() interface{} {
-		return mapField(s.computeAnalyticsHashSizes("", "")["topHops"], "hex")
+		return mapField(s.computeAnalyticsHashSizes("", "", TimeWindow{})["topHops"], "hex")
 	})
 }
 

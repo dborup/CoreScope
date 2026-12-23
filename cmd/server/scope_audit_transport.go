@@ -193,6 +193,33 @@ func scopeTransportRegion(raw string) ([]string, error) {
 	return out, nil
 }
 
+// scopeTransportUnknownRegions returns the codes the region filter does not
+// offer (effectiveRegions: configured regions and observer IATAs, compared
+// trimmed and upper-cased like scopeAuditRegionObservers). #1521: they are
+// refused before a build slot is taken, so a client cycling made-up codes
+// cannot hold the build slots or push kept scans out, while every offered
+// code, one without observers too, still gets its scan.
+func (s *Server) scopeTransportUnknownRegions(codes []string) ([]string, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	offered, err := s.loadEffectiveRegions()
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]struct{}, len(offered))
+	for code := range offered {
+		known[strings.ToUpper(strings.TrimSpace(code))] = struct{}{}
+	}
+	var unknown []string
+	for _, c := range codes {
+		if _, ok := known[c]; !ok {
+			unknown = append(unknown, c)
+		}
+	}
+	return unknown, nil
+}
+
 // scopeAuditRegionObservers returns the observer keys scanScopeEvidence
 // filters on (rowid on v3, id on v2) for the IATA codes, in one query.
 // Blacklisted observers are left out; the result is non-nil, so a region
@@ -531,6 +558,19 @@ func (s *Server) handleScopeTransport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := scopeTransportKey{window: window, region: strings.Join(region, ",")}
+	// #1521: only a key without a slot is checked; a kept key was checked when
+	// it took its slot (one evicted since was still checked recently).
+	if !s.scopeTransport.has(key.String()) {
+		unknown, err := s.scopeTransportUnknownRegions(region)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		if len(unknown) > 0 {
+			writeError(w, 400, "unknown region code: "+strings.Join(unknown, ", "))
+			return
+		}
+	}
 	view := s.scopeTransport.serve(r.Context(), key.String(), func(ctx context.Context, now time.Time) (*scopeTransportScan, error) {
 		return s.buildScopeTransportScanContext(ctx, key, now)
 	})

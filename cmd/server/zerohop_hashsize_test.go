@@ -228,7 +228,7 @@ func TestAnalyticsHashSizesZeroHopDeclaredSizeCounts(t *testing.T) {
 
 	store := NewPacketStore(db, nil)
 	store.Load()
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 
 	multiByteNodes, ok := result["multiByteNodes"].([]map[string]interface{})
 	if !ok {

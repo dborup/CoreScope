@@ -221,14 +221,12 @@ function pageEnv() {
     assert.ok(urls.every((u) => /\/api\/analytics\/hash-sizes$/.test(u)), 'unexpected hash-sizes URL(s): ' + urls.join(', '));
   });
 
-  // The same helper now builds every analytics query; these pin the URLs
-  // the other callers sent before it, so the refactor changes none of them.
   await test('the shared loads keep their query strings (region + area + window)', async () => {
     const env = pageEnv();
     env.setFilters('SJC', 'north');
     await env.mount('#/analytics?window=7d');
     for (const want of [
-      '/api/analytics/hash-sizes?region=SJC&area=north',
+      '/api/analytics/hash-sizes?region=SJC&area=north&window=7d',
       '/api/analytics/hash-collisions?region=SJC&area=north',
       '/api/analytics/rf?region=SJC&area=north&window=7d',
       '/api/analytics/topology?region=SJC&area=north&window=7d',
@@ -243,6 +241,14 @@ function pageEnv() {
     for (const ep of ['hash-sizes', 'hash-collisions', 'rf', 'topology', 'channels', 'relay-airtime-share']) {
       assert.ok(env.fetchLog.includes('/api/analytics/' + ep), 'missing plain /api/analytics/' + ep);
     }
+  });
+
+  await test('Hash Stats says which numbers the window does not change', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics?tab=hashsizes&window=1h');
+    const html = env.content();
+    assert.ok(/unique repeaters across the retained history</.test(html), 'By Repeaters does not say it spans the retained history');
+    assert.ok(/2\+ byte hash paths across the retained history\./.test(html), 'Multi-Byte Hash Adopters does not say it spans the retained history');
   });
 
   await test('the distance tab asks for distance?region=… and plain distance', async () => {
@@ -329,13 +335,12 @@ function pageEnv() {
     assert.ok(env2.fetchLog.includes('/api/analytics/neighbor-graph?min_count=1&min_score=0'), env2.fetchLog.join(', '));
   });
 
-  // loadAnalytics asks for the same hash-sizes URL on every mount and api()
-  // dedupes by URL, so the Prefix Tool's own request is only visible when it
-  // goes out on its own: mount Overview, drop the cache, open the tab.
+  // Open the Prefix Tool with a window selected elsewhere. Its prefix
+  // inventory covers the retained history within the selected geography.
   await test('the Prefix Tool\'s own hash-sizes request carries region and area', async () => {
     const env = pageEnv();
     env.setFilters('SJC', 'north');
-    await env.mount('#/analytics');
+    await env.mount('#/analytics?window=7d');
     env.invalidateApiCache('/analytics');
     env.fetchLog.length = 0;
     await env.clickTab('prefix-tool');
@@ -412,8 +417,8 @@ function pageEnv() {
     let compared = 0;
     for (const r of rqsV) for (const a of aqsV) for (const t of twV) {
       const cases = [
-        [r + a, oldSep(r + a)],                               // hash-sizes, hash-collisions
-        [r + a + t, oldSep(r + a + t)],                       // rf, topology, relay-airtime-share
+        [r + a, oldSep(r + a)],                               // hash-collisions, Prefix Tool hash-sizes
+        [r + a + t, oldSep(r + a + t)],                       // Hash Stats hash-sizes, rf, topology, relay-airtime-share
         [r + t, oldSep(r + t)],                               // channels
         [r, r ? '?' + r.slice(1) : ''],                       // distance
       ];

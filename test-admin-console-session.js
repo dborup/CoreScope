@@ -129,13 +129,17 @@ async function world(opts) {
       // (no PUBACK in time), 'gap' (the live feed dropped meanwhile),
       // 'unknown' (the observer could not tell), 'connlost' (the publish
       // failed after the PUBLISH was written), 'silent' (no status at
-      // all), 'lost' (the POST's answer is lost) or 'proxy504' (a proxy
-      // answers 504 for a request CoreScope queued). 'nosource': CoreScope
-      // had no connection to the broker, so it never went out.
+      // all), 'lost' (the POST's answer is lost), 'proxy504' (a proxy
+      // answers 504 for a request CoreScope queued) or 'proxy503' (a proxy
+      // answers 503 with a JSON error of its own for one). 'nosource':
+      // CoreScope had no connection to the broker, so it never went out.
+      // 'busy503': CoreScope's own queue-full 503, marked queued: false, so
+      // nothing was queued.
       // w.unaired: the numbers of those that really did not go on air.
       const unsure = w.unsure && w.unsure[n];
+      if (unsure === 'busy503') return { status: 503, data: { error: 'the gateway is busy, please try again', queued: false } };
       setTimeout(async () => {
-        if (!['silent', 'lost', 'proxy504'].includes(unsure)) w.emit({ type: 'downlink_result', data: { id, status: 'published' } });
+        if (!['silent', 'lost', 'proxy504', 'proxy503'].includes(unsure)) w.emit({ type: 'downlink_result', data: { id, status: 'published' } });
         // w.drop: the numbers of the posts the observer drops, never on air.
         if (w.drop && w.drop.has(n)) { w.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }); return; }
         if (unsure === 'nosource') { w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'source_not_connected' } }); return; }
@@ -159,6 +163,7 @@ async function world(opts) {
       }, 5);
       if (unsure === 'lost') throw new Error('the answer was lost');
       if (unsure === 'proxy504') return { status: 504, data: null };
+      if (unsure === 'proxy503') return { status: 503, data: { error: 'Upstream unavailable' } };
       return { status: 202, data: { id } };
     }
     if (method === 'POST' && path === base + 'explain-access-list') {
@@ -600,13 +605,21 @@ test('a send CoreScope refused is not the node\'s silence: not_sent at the PATH,
   w.refuse = { 2: { status: 429, data: { error: 'x', reason: 'rate_limited', window: 'instance' }, retryAfter: '40' } };
   assert.deepStrictEqual(await p.check(), { outcome: 'not_sent', step: 'login', text: 'Too many commands. Try again in 40 s.',
     status: 'http_429', retryAfter: 40, window: 'instance' });
-  // Another refusal: not sent all the same. Signed out: signed_out.
+  // Another refusal: not sent all the same. CoreScope's own queue-full 503
+  // says queued: false, with its Retry-After. Signed out: signed_out.
   w = await world();
   p = await page(w);
   await w.fake.setperm(p.key.pubKey, 3);
-  w.refuse = { 2: { status: 503, data: { error: 'queue full' } } };
+  w.refuse = { 2: { status: 503, data: { error: 'the gateway is busy, please try again', queued: false }, retryAfter: '5' } };
   assert.deepStrictEqual(await p.check(), { outcome: 'not_sent', step: 'login', text: 'The gateway queue is full. Try again shortly.',
-    status: 'http_503', retryAfter: null });
+    status: 'http_503', retryAfter: 5 });
+  // A 503 without the marker can be a proxy's after CoreScope queued the
+  // login: not a refusal, so never not_sent.
+  w = await world();
+  p = await page(w);
+  await w.fake.setperm(p.key.pubKey, 3);
+  w.refuse = { 2: { status: 503, data: { error: 'Upstream unavailable' } } };
+  assert.deepStrictEqual(await p.check(), { outcome: 'no_login', text: MS.lostAnswerText(503), status: 'network', knownKey: false });
   for (const n of [1, 2, 3]) {
     w = await world();
     p = await page(w);
@@ -773,7 +786,7 @@ test('the list asked for again: CoreScope refusing its PATH or its request ends 
     assert.strictEqual(w.posts.length, n, 'nothing after it');
     assert.deepStrictEqual(w.reports, []);
   }
-  let r = await run({ 5: { status: 503, data: { error: 'queue full' } } });
+  let r = await run({ 5: { status: 503, data: { error: 'the gateway is busy, please try again', queued: false } } });
   assert.deepStrictEqual(r.out, { outcome: 'not_sent', step: 'list', text: 'The gateway queue is full. Try again shortly.', status: 'http_503',
     retryAfter: null });
   for (const n of [4, 5]) {
@@ -1462,9 +1475,10 @@ test('a setperm whose send ran out with no final status may have gone out: the r
     lost: 'Could not reach CoreScope.',
     unknown: MS.UNKNOWN_TEXT,
     proxy504: MS.lostAnswerText(504),
+    proxy503: MS.lostAnswerText(503),
     connlost: MS.timeoutText(true, false, 'unconfirmed', 0),
   };
-  const status = { published: 'published', unconfirmed: 'unconfirmed', gap: 'published', lost: 'network', unknown: 'unknown', proxy504: 'network', connlost: 'unconfirmed' };
+  const status = { published: 'published', unconfirmed: 'unconfirmed', gap: 'published', lost: 'network', unknown: 'unknown', proxy504: 'network', proxy503: 'network', connlost: 'unconfirmed' };
   for (const kind of Object.keys(said)) {
     const { out, w, sleeps } = await run([rows[0].prefix], { 1: kind });
     assert.strictEqual(out.outcome, 'list', kind + ' ' + JSON.stringify(out));
@@ -1496,21 +1510,33 @@ test('a setperm whose send ran out with no final status may have gone out: the r
   // So does a publish that found no connection to the broker.
   ({ out, w } = await run([rows[0].prefix], { 1: 'nosource' }));
   assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, w.fake.acl.has(sKey)], ['error', 'remove', 'publish_failed', 1, true]);
+  // And CoreScope's own queue-full 503, which it marks queued: false.
+  ({ out, w } = await run([rows[0].prefix], { 1: 'busy503' }));
+  assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, w.fake.acl.has(sKey)], ['error', 'remove', 'http_503', 1, true]);
 });
 
 test('an account key removed by a setperm the page could not confirm is reported removed once the list shows it gone', async () => {
-  const w = await world();
-  const oKey = toHex((await identity('e2')).pubKey);
-  w.reported = [{ key: oKey, status: 'enrolled', reportedAt: 1 }];
-  const p = await page(w);
-  for (const k of [p.key.pubKey, oKey]) await w.fake.setperm(k, 3);
-  const checked = await p.check();
-  assert.strictEqual(checked.outcome, 'list');
-  w.unsure = { [w.posts.length + 1]: 'connlost' };
-  const out = await p.remove(checked.rows, [oKey.slice(0, 12)]);
-  assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: oKey.slice(0, 12), key: oKey, who: 'reported', gone: true, report: 'queued',
-    uncertain: { text: MS.timeoutText(true, false, 'unconfirmed', 0), status: 'unconfirmed' } }] }, JSON.stringify(out));
-  assert.deepStrictEqual(w.reports.filter((r) => r[1].key === oKey), [['admin-keys', { key: oKey, status: 'removed' }]]);
+  // No PUBACK after a lost connection, or a proxy's 503 with a JSON error of
+  // its own after CoreScope queued the setperm.
+  const uncertain = {
+    connlost: { text: MS.timeoutText(true, false, 'unconfirmed', 0), status: 'unconfirmed' },
+    proxy503: { text: MS.lostAnswerText(503), status: 'network' },
+  };
+  for (const kind of Object.keys(uncertain)) {
+    const w = await world();
+    const oKey = toHex((await identity('e2')).pubKey);
+    w.reported = [{ key: oKey, status: 'enrolled', reportedAt: 1 }];
+    const p = await page(w);
+    for (const k of [p.key.pubKey, oKey]) await w.fake.setperm(k, 3);
+    const checked = await p.check();
+    assert.strictEqual(checked.outcome, 'list');
+    w.unsure = { [w.posts.length + 1]: kind };
+    const out = await p.remove(checked.rows, [oKey.slice(0, 12)]);
+    assert.strictEqual(w.fake.acl.has(oKey), false, kind + ': the repeater removed it');
+    assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: oKey.slice(0, 12), key: oKey, who: 'reported', gone: true, report: 'queued',
+      uncertain: uncertain[kind] }] }, kind + ' ' + JSON.stringify(out));
+    assert.deepStrictEqual(w.reports.filter((r) => r[1].key === oKey), [['admin-keys', { key: oKey, status: 'removed' }]], kind);
+  }
 });
 
 // The broker can deliver a command whose PUBACK never reaches CoreScope, and
