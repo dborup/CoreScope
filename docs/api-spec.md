@@ -1953,10 +1953,14 @@ packet link remains visible.
 
 ### Response `200` (groupByHash=true)
 
+Rows are sorted by `latest` (newest first); rows with the same `latest` go by
+`id`, the newest transmission first (#1578).
+
 ```jsonc
 {
   "packets": [
     {
+      "id":                number,       // the transmission's id (as in WebSocket frames)
       "hash":              string,
       "first_seen":        string (ISO),
       "count":             number,       // observation count

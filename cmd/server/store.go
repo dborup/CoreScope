@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"container/heap"
 	"crypto/sha256"
 	"database/sql"
@@ -2781,23 +2782,40 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	type latestTx struct {
 		tx     *StoreTx
 		latest string
+		id     int
 	}
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	results := s.filterPacketsPrepared(q, filters)
 	sorted := make([]latestTx, len(results))
 	for i, tx := range results {
-		sorted[i] = latestTx{tx: tx, latest: tx.LatestSeen}
+		sorted[i] = latestTx{tx: tx, latest: tx.LatestSeen, id: tx.ID}
 	}
 	evictedGen := atomic.LoadInt64(&s.evicted)
 	s.mu.RUnlock()
 
 	total := len(sorted)
 
-	// Full sort by LatestSeen DESC so the cached slice supports all page offsets.
+	// Full sort by LatestSeen DESC so the cached slice supports all page
+	// offsets. Rows heard in the same second tie; they go by transmission
+	// id DESC (the newest transmission first), as in the SQL fallback
+	// (db.QueryGroupedPackets) and on the Packets page (compareGroupedRows
+	// in public/packets.js), so a reload keeps their order (#1578). Two
+	// passes: sorting by latest alone keeps pdqsort's fast path for runs of
+	// equal keys, then each run, a few rows long, is sorted by id.
 	slices.SortFunc(sorted, func(a, b latestTx) int {
 		return strings.Compare(b.latest, a.latest)
 	})
+	for i := 0; i < len(sorted); {
+		j := i + 1
+		for j < len(sorted) && sorted[j].latest == sorted[i].latest {
+			j++
+		}
+		if j-i > 1 {
+			slices.SortFunc(sorted[i:j], func(a, b latestTx) int { return cmp.Compare(b.id, a.id) })
+		}
+		i = j
+	}
 	txs := make([]*StoreTx, len(sorted))
 	for i := range sorted {
 		txs[i] = sorted[i].tx
@@ -2911,6 +2929,7 @@ func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, 
 		// public/packets.js.
 		distinctIatas := storeTxDistinctIatas(tx)
 		m := map[string]interface{}{
+			"id":                tx.ID,
 			"hash":              strOrNil(tx.Hash),
 			"first_seen":        strOrNil(tx.FirstSeen),
 			"count":             tx.ObservationCount,

@@ -994,9 +994,12 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	if db.hasResolvedPath() {
 		groupedRPCol = "o.resolved_path"
 	}
+	// Ties of `latest` (rows heard in the same second) go by transmission id
+	// DESC, as in the in-memory sort (PacketStore.QueryGroupedPackets), so
+	// pages and reloads keep one order (#1578).
 	var querySQL string
 	if db.isV3() {
-		querySQL = fmt.Sprintf(`SELECT t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
+		querySQL = fmt.Sprintf(`SELECT t.id, t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
 			COALESCE((SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS count,
 			COALESCE((SELECT COUNT(DISTINCT oi.observer_idx) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
 			COALESCE((SELECT MAX(strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', oi.timestamp, 'unixepoch')) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
@@ -1009,9 +1012,9 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
 		)
 		LEFT JOIN observers obs ON obs.rowid = o.observer_idx
-		%s ORDER BY latest DESC LIMIT ? OFFSET ?`, w)
+		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
 	} else {
-		querySQL = fmt.Sprintf(`SELECT t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
+		querySQL = fmt.Sprintf(`SELECT t.id, t.hash, t.first_seen, t.raw_hex, t.decoded_json, t.payload_type, t.route_type,
 			COALESCE((SELECT COUNT(*) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS count,
 			COALESCE((SELECT COUNT(DISTINCT oi.observer_id) FROM observations oi WHERE oi.transmission_id = t.id), 0) AS observer_count,
 			COALESCE((SELECT MAX(oi.timestamp) FROM observations oi WHERE oi.transmission_id = t.id), t.first_seen) AS latest,
@@ -1024,7 +1027,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
 		)
 		LEFT JOIN observers obs2 ON obs2.id = o.observer_id
-		%s ORDER BY latest DESC LIMIT ? OFFSET ?`, w)
+		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
 	}
 
 	qArgs := make([]interface{}, len(args))
@@ -1041,11 +1044,11 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	for rows.Next() {
 		var hash, firstSeen, rawHex, decodedJSON, latest, observerID, observerName, observerIATA, direction, pathJSON, resolvedPath, distinctIatasCSV sql.NullString
 		var payloadType, routeType sql.NullInt64
-		var count, observerCount int
+		var txID, count, observerCount int
 		var snr, rssi sql.NullFloat64
 		var scopeName sql.NullString
 
-		scanArgs := []interface{}{&hash, &firstSeen, &rawHex, &decodedJSON, &payloadType, &routeType,
+		scanArgs := []interface{}{&txID, &hash, &firstSeen, &rawHex, &decodedJSON, &payloadType, &routeType,
 			&count, &observerCount, &latest,
 			&observerID, &observerName, &observerIATA, &snr, &rssi, &direction, &pathJSON, &resolvedPath, &distinctIatasCSV}
 		if db.hasScopeName() {
@@ -1056,6 +1059,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		}
 
 		row := map[string]interface{}{
+			"id":                txID,
 			"hash":              nullStr(hash),
 			"first_seen":        nullStr(firstSeen),
 			"count":             count,

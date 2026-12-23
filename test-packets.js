@@ -2542,6 +2542,51 @@ console.log('\n=== packets.js: the DAGI param (#740 M3b) ===');
   });
 }
 
+console.log('\n=== packets.js: grouped rows heard in the same second (#1578) ===');
+{
+  const ctx = loadPacketsSandbox();
+  loadInCtx(ctx, 'public/table-sort.js');
+  const api = ctx._packetsTestAPI;
+  const at = s => '2026-12-23T10:00:0' + s + '.000Z';
+  // Rows in the order they arrived: a new live row is put first (unshift)
+  // before the re-sort, so it leads the rows heard in its second. A grouped
+  // row's `id` is its transmission's; the hashes are not in id order.
+  const arrival = () => [{ id: 7, hash: 'dd', latest: at(5) }, { id: 9, hash: 'aa', latest: at(5) },
+    { id: 3, hash: 'ee', latest: at(6) }, { id: 8, hash: 'ff', latest: at(5) }, { id: 12, hash: 'bb', latest: at(4) }];
+  // The server's order (cmd/server QueryGroupedPackets and its SQL
+  // fallback): latest DESC, then transmission id DESC.
+  const serverOrder = ['ee', 'aa', 'ff', 'dd', 'bb'];
+  const sortedHashes = (column, direction, rows) => {
+    api._setSortState(column, direction);
+    api._setPackets(rows);
+    api.resortGroupedPackets();
+    return [...api._packetHashes()];
+  };
+  try {
+    for (const [label, column] of [['no sort column', null], ['the Time column (the default)', 'time']]) {
+      test('a live re-sort orders a tie as a reload does, by ' + label + ' (#1578)', () => {
+        assert.deepStrictEqual(sortedHashes(column, 'desc', arrival()), serverOrder);
+        assert.deepStrictEqual(sortedHashes(column, 'desc', arrival().reverse()), serverOrder,
+          'the order of arrival must not decide a tie');
+      });
+    }
+    test('Time ascending reverses the whole order, ties too (#1578)', () => {
+      assert.deepStrictEqual(sortedHashes('time', 'asc', arrival()), serverOrder.slice().reverse());
+    });
+    test('a new live row carries its transmission id, the tie-break (#1578)', () => {
+      const g = api.newLiveGroup({ id: 10, hash: 'cc', observation_id: 55, observation_timestamp: at(5),
+        timestamp: at(1), first_seen: at(1), observer_id: 'o', path_json: '[]' });
+      assert.strictEqual(g.id, 10);
+      // Heard in the same second as aa (id 9) and ff (id 8): the newer
+      // transmission goes first, as after a reload.
+      const rows = [g].concat(arrival());
+      assert.deepStrictEqual(sortedHashes('time', 'desc', rows), ['ee', 'cc', 'aa', 'ff', 'dd', 'bb']);
+    });
+  } finally {
+    api._setSortState(null, 'desc');
+  }
+}
+
 testChannelDestinations().then(() => {
   console.log(`\n${'='.repeat(40)}`);
   console.log(`packets.js tests: ${passed} passed, ${failed} failed, ${knownBugs} known bug(s) still failing`);
