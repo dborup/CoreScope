@@ -2030,6 +2030,24 @@ input.live-node-filter-input:focus {
   transition: background 0.15s;
 }
 .vcr-prompt-btn:hover { background: rgba(59,130,246,0.3); }
+/* #1502 — the replay's page status: waiting, trying again, or why it
+ * stopped. A strip across the top of the bar, which grows by its height
+ * (live.js sets --vcr-page-status-h and republishes --vcr-bar-height), so
+ * the map credit and the feed move up with it. Out of the bar's flow: on a
+ * phone the bar is one no-wrap row, where an in-flow item is crushed. */
+.vcr-page-status {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 4px 12px 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.vcr-bar.vcr-bar--page-status { padding-top: calc(var(--vcr-page-status-h, 0px) + 8px); }
+.vcr-page-status[hidden] { display: none; }
+.vcr-page-status[data-kind="failed"] { color: var(--status-red); font-weight: 600; }
 
 /* Adjust feed position to not overlap VCR bar (#1206)
  * --vcr-bar-height is set by JS via ResizeObserver on .vcr-bar so the feed
@@ -2121,6 +2139,8 @@ input.live-node-filter-input:focus {
   .vcr-btn { padding: 4px 6px; font-size: 0.7rem; min-height: 32px; min-width: 32px; }
   .vcr-scope-btn { font-size: 0.6rem; padding: 2px 5px; min-height: 32px; min-width: 0; }
   .vcr-prompt { order: 5; width: 100%; font-size: 0.7rem; }
+  .vcr-page-status { padding: 3px 8px 0; font-size: 0.7rem; }
+  .vcr-bar.vcr-bar--page-status { padding-top: calc(var(--vcr-page-status-h, 0px) + 4px); }
 }
 
 /* Timeline time tooltip */

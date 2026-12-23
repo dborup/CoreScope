@@ -17,6 +17,11 @@ import (
 // token, while the config the operator actually meant to serve has no
 // map.dhm at all.
 //
+// Since #1527 a candidate that fails to decode stops the load instead of
+// being skipped, and LoadConfig returns no Config with the error. The tests
+// below keep #694's guarantee in that form: nothing of a rejected file can
+// be served, because nothing is returned.
+//
 // The fixture below is the reproduction from the issue: map.dhm comes
 // *before* the broken key in the document, so the decoder has already taken
 // it when it hits the error. Key order is load-bearing in every fixture
@@ -43,71 +48,32 @@ func writeConfigFile(t *testing.T, dir, name, body string) {
 	}
 }
 
-// TestLoadConfigRejectedCandidateDoesNotEnableDHM is the issue's own
-// reproduction: an enabled map.dhm with a token in a file that fails to
-// decode, and a valid file without any DHM block. DHM must stay off.
+// assertNoConfigFrom694 is the #694 guarantee under #1527: a candidate that
+// fails to decode stops the load, and LoadConfig hands back no Config at all,
+// so nothing the decoder took from the file before the error -- map.dhm and
+// its token, branding, regions, port -- can reach a served config.
+func assertNoConfigFrom694(t *testing.T, cfg *Config, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("a candidate that fails to decode was accepted: port=%d dhm=%+v branding=%v", cfg.Port, cfg.DHM, cfg.Branding)
+	}
+	if cfg != nil {
+		t.Fatalf("a Config came back alongside the error, so a partial decode can be served: %+v", cfg)
+	}
+}
+
+// TestLoadConfigRejectedCandidateDoesNotEnableDHM is the #694 reproduction:
+// an enabled map.dhm with a token in a file that fails to decode, and a
+// valid file without any DHM block behind it. Before #1527 the valid second
+// file was served; now the broken first one stops the load (it is the file
+// the owner edits), and no partial decode of it is returned.
 func TestLoadConfigRejectedCandidateDoesNotEnableDHM(t *testing.T) {
 	dir := t.TempDir()
 	writeConfigFile(t, dir, "config.json", rejectedDHMCandidate)
 	writeConfigFile(t, dir, "data/config.json", `{"port": 9090}`)
 
 	cfg, err := LoadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Port != 9090 {
-		t.Fatalf("expected the valid candidate to be served, got port %d", cfg.Port)
-	}
-	if cfg.DHM.Enabled {
-		t.Error("map.dhm from the rejected candidate enabled the terrain overlay")
-	}
-	if cfg.DHM.Token != "" {
-		t.Error("map.dhm token from the rejected candidate survived into the served config")
-	}
-	if cfg.DHM.Profile.Enabled {
-		t.Error("map.dhm.profile from the rejected candidate enabled the profile proxy")
-	}
-	if cfg.DHM.Active() {
-		t.Error("DHM is active although the served config has no map.dhm")
-	}
-}
-
-// TestLoadConfigRejectedCandidateDoesNotLeakFields covers the general leak:
-// one map field (branding) and one scalar (port).
-func TestLoadConfigRejectedCandidateDoesNotLeakFields(t *testing.T) {
-	dir := t.TempDir()
-	writeConfigFile(t, dir, "config.json", rejectedDHMCandidate)
-	writeConfigFile(t, dir, "data/config.json", `{"dbPath": "/valid/path.db"}`)
-
-	cfg, err := LoadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DBPath != "/valid/path.db" {
-		t.Fatalf("expected the valid candidate to be served, got dbPath %q", cfg.DBPath)
-	}
-	if cfg.Branding != nil {
-		t.Errorf("branding leaked from the rejected candidate: %v", cfg.Branding)
-	}
-	// The second candidate has no "port", so the served value must be the
-	// default the fresh struct starts at -- not the 8080 of the rejected one.
-	if cfg.Port != 3000 {
-		t.Errorf("port leaked from the rejected candidate: got %d, want the default 3000", cfg.Port)
-	}
-	if cfg.Regions != nil {
-		t.Errorf("regions leaked from the rejected candidate: %v", cfg.Regions)
-	}
-	// migrateDeprecatedConfig always seeds map.tiles, so the probe here is
-	// that nothing *else* reached Map.
-	for k, v := range cfg.Map {
-		if k != "tiles" {
-			t.Errorf("map.%s leaked from the rejected candidate", k)
-			continue
-		}
-		if tiles, ok := v.(map[string]interface{}); !ok || len(tiles) != 0 {
-			t.Errorf("map.tiles leaked content from the rejected candidate: %v", v)
-		}
-	}
+	assertNoConfigFrom694(t, cfg, err)
 }
 
 // TestLoadConfigValidFirstCandidateWins pins the precedence the loop has
@@ -133,61 +99,47 @@ func TestLoadConfigValidFirstCandidateWins(t *testing.T) {
 	}
 }
 
-// TestLoadConfigRejectionIsLoggedWithoutValues: the operator has to be able
-// to see which file was dropped and roughly why, and the log must never
-// carry config values -- the rejected file is exactly the one that may hold
-// a token.
-func TestLoadConfigRejectionIsLoggedWithoutValues(t *testing.T) {
+// TestLoadConfigRejectionIsReportedWithoutValues: the operator has to be
+// able to see which file stopped the start and why, and neither the error
+// nor the log may carry config values -- the rejected file is exactly the
+// one that may hold a token. (#1527: an error that stops the start, where
+// it used to be an "ignored" log line.)
+func TestLoadConfigRejectionIsReportedWithoutValues(t *testing.T) {
 	dir := t.TempDir()
 	writeConfigFile(t, dir, "config.json", rejectedDHMCandidate)
-	writeConfigFile(t, dir, "data/config.json", `{"port": 9090}`)
 
 	var cfg *Config
 	var err error
 	out := captureLog(func() { cfg, err = LoadConfig(dir) })
-	if err != nil {
-		t.Fatal(err)
+	assertNoConfigFrom694(t, cfg, err)
+	msg := err.Error()
+	if !strings.Contains(msg, filepath.Join(dir, "config.json")) {
+		t.Errorf("error does not name the rejected file; got %q", msg)
 	}
-	if cfg.Port != 9090 {
-		t.Fatalf("expected the valid candidate to be served, got port %d", cfg.Port)
-	}
-	if !strings.Contains(out, filepath.Join(dir, "config.json")) {
-		t.Errorf("rejection log does not name the rejected file; got %q", out)
-	}
-	if !strings.Contains(out, "ignored") {
-		t.Errorf("rejection log does not say the file was ignored; got %q", out)
-	}
-	if !strings.Contains(out, "areas") {
-		t.Errorf("rejection log does not name the offending field; got %q", out)
+	if !strings.Contains(msg, "areas") {
+		t.Errorf("error does not name the offending field; got %q", msg)
 	}
 	for _, secret := range []string{"leaked-dhm-token", "Leaked", "Leaked Region", "8080"} {
-		if strings.Contains(out, secret) {
-			t.Errorf("rejection log leaked a config value %q; got %q", secret, out)
+		if strings.Contains(msg, secret) || strings.Contains(out, secret) {
+			t.Errorf("a config value %q was reported; err %q, log %q", secret, msg, out)
 		}
 	}
 }
 
-// TestLoadConfigSyntaxErrorRejectionLogsOffset: a syntax error has no field
-// to name, so the offset is what the operator gets. Still no values.
-func TestLoadConfigSyntaxErrorRejectionLogsOffset(t *testing.T) {
+// TestLoadConfigSyntaxErrorRejectionReportsOffset: a syntax error has no
+// field to name, so the offset is what the operator gets. Still no values.
+func TestLoadConfigSyntaxErrorRejectionReportsOffset(t *testing.T) {
 	dir := t.TempDir()
 	writeConfigFile(t, dir, "config.json", `{"port": 8080, "branding": {"siteName": "Leaked"`)
 	writeConfigFile(t, dir, "data/config.json", `{"port": 9090}`)
 
-	var cfg *Config
-	var err error
-	out := captureLog(func() { cfg, err = LoadConfig(dir) })
-	if err != nil {
-		t.Fatal(err)
+	cfg, err := LoadConfig(dir)
+	assertNoConfigFrom694(t, cfg, err)
+	if !strings.Contains(err.Error(), "offset") {
+		t.Errorf("syntax error does not carry an offset; got %q", err)
 	}
-	if cfg.Port != 9090 {
-		t.Fatalf("expected the valid candidate to be served, got port %d", cfg.Port)
-	}
-	if !strings.Contains(out, "offset") {
-		t.Errorf("syntax rejection log does not carry an offset; got %q", out)
-	}
-	if strings.Contains(out, "Leaked") {
-		t.Errorf("syntax rejection log leaked a config value; got %q", out)
+	if strings.Contains(err.Error(), "Leaked") {
+		t.Errorf("syntax error leaked a config value; got %q", err)
 	}
 }
 
@@ -246,29 +198,15 @@ func TestConfigExampleDecodesCleanly(t *testing.T) {
 	}
 }
 
-// TestLoadConfigRejectedSoleCandidateFallsBackToDefaults is the one-file
-// variant, and the sharpest one: with nothing valid behind it, the rejected
-// file used to BE the served config -- every field it had got as far as,
-// map.dhm included. Now it is dropped whole and the shipped defaults are
-// served instead.
-func TestLoadConfigRejectedSoleCandidateFallsBackToDefaults(t *testing.T) {
+// TestLoadConfigRejectedSoleCandidateStops is the one-file variant. Before
+// #694 the rejected file used to BE the served config -- every field it had
+// got as far as, map.dhm included; after #694 it was dropped and the
+// built-in defaults were served, which have no blacklists or hidden
+// prefixes (#1527). Now the start stops, with no Config returned.
+func TestLoadConfigRejectedSoleCandidateStops(t *testing.T) {
 	dir := t.TempDir()
 	writeConfigFile(t, dir, "config.json", rejectedDHMCandidate)
 
 	cfg, err := LoadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Port != 3000 {
-		t.Errorf("rejected sole candidate set the port: got %d, want the default 3000", cfg.Port)
-	}
-	if cfg.Branding != nil {
-		t.Errorf("rejected sole candidate set branding: %v", cfg.Branding)
-	}
-	if cfg.Regions != nil {
-		t.Errorf("rejected sole candidate set regions: %v", cfg.Regions)
-	}
-	if cfg.DHM.Enabled || cfg.DHM.Token != "" || cfg.DHM.Active() {
-		t.Error("rejected sole candidate enabled DHM with its own token")
-	}
+	assertNoConfigFrom694(t, cfg, err)
 }

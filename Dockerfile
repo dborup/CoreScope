@@ -44,6 +44,7 @@ COPY internal/heritage/ ../../internal/heritage/
 COPY internal/buildings/ ../../internal/buildings/
 COPY internal/skraafoto/ ../../internal/skraafoto/
 COPY internal/scopeguide/ ../../internal/scopeguide/
+COPY internal/gateway/ ../../internal/gateway/
 RUN go mod download
 COPY cmd/server/ ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
@@ -69,6 +70,7 @@ COPY internal/dagi/ ../../internal/dagi/
 COPY internal/dhm/ ../../internal/dhm/
 COPY internal/channelregistry/ ../../internal/channelregistry/
 COPY internal/configkey/ ../../internal/configkey/
+COPY internal/gateway/ ../../internal/gateway/
 RUN go mod download
 COPY cmd/ingestor/ ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
@@ -95,6 +97,7 @@ COPY --from=builder /corescope-server /corescope-ingestor /corescope-decrypt /ap
 
 # Frontend assets + config
 COPY public/ ./public/
+COPY admin-console/ ./admin-console/
 COPY config.example.json channel-rainbow.json ./
 
 # Bake git commit SHA — manage.sh and CI write .git-commit before build

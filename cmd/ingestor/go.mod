@@ -76,6 +76,10 @@ require github.com/meshcore-analyzer/configkey v0.0.0
 
 replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
 
+require github.com/meshcore-analyzer/gateway v0.0.0
+
+replace github.com/meshcore-analyzer/gateway => ../../internal/gateway
+
 require github.com/meshcore-analyzer/dagi v0.0.0
 
 replace github.com/meshcore-analyzer/dagi => ../../internal/dagi

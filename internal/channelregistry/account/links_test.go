@@ -44,6 +44,10 @@ func lnkCmd(op string) Command {
 	case OpStationSet:
 		h := 12.5
 		c.PubKey, c.Station = lnkPK, &antennaclaim.Edit{HeightM: &h}
+	case OpAdminKeyReport:
+		c.PubKey, c.AdminKey, c.KeyStatus = lnkPK, lnkPK2, KeyPending
+	case OpAccessListReport:
+		c.PubKey, c.AccessList = lnkPK, "aabbccddeeff03"
 	case OpAdminLinkRemove:
 		c.AccountID, c.Gen, c.LinkID = "", 0, lnkLink
 	case OpAdminObjectionDecide:

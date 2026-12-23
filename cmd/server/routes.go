@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime"
 	"sort"
@@ -86,6 +87,14 @@ type Server struct {
 	// Owner accounts (#1018 M1); built lazily (tests may preset).
 	accounts     *accountService
 	accountsOnce sync.Once
+	gateway      *gatewayService
+	gatewayOnce  sync.Once
+	// The admin console's sign-in; built lazily (tests may preset).
+	console     *consoleService
+	consoleOnce sync.Once
+	// Gateway background telemetry; built lazily (tests may preset).
+	gatewayTelemetry     *gatewayTelemetryService
+	gatewayTelemetryOnce sync.Once
 
 	// Guards s.cfg.GeoFilter — read by ingest/handler goroutines, written by PUT handler
 	cfgMu        sync.RWMutex
@@ -673,6 +682,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
 	r.HandleFunc("/api/account/nodes/{pubkey}/station", s.handleAccountStation).Methods("POST")
 	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
+	r.HandleFunc("/api/account/nodes/{pubkey}/admin-keys", s.handleAccountAdminKeys).Methods("GET")
 	// #1145: a verified owner's station photo, with no upload window.
 	r.HandleFunc("/api/account/nodes/{pubkey}/photo", s.handleAccountStationPhoto).Methods("POST")
 	// #1304 M2: a verified owner manages the node's photos.
@@ -682,6 +692,26 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}/primary-on-approve", capability(http.HandlerFunc(s.handleAccountPhotoPrimaryOnApprove))).Methods("POST")
 	r.Handle("/api/account/nodes/{pubkey}/photos/{photoId}", capability(http.HandlerFunc(s.handleAccountPhotoRemove))).Methods("DELETE")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
+	// Gateway downlink (docs/specs/gateway-downlink.md): 404 unless on.
+	r.HandleFunc("/api/gateway/tx", s.handleGatewayTx).Methods("POST")
+	r.HandleFunc("/api/gateway/observers", s.handleGatewayObservers).Methods("GET")
+	// The routes to a node, through a repeater in between or not.
+	r.HandleFunc("/api/gateway/routes/{pubkey}", s.handleGatewayRoutes).Methods("GET")
+	// What the picker of the owner's own route needs.
+	r.HandleFunc("/api/gateway/hops/{pubkey}", s.handleGatewayHops).Methods("GET")
+	// The admin console's hand-over (contract §10): with no console
+	// configured it sends the tab back to the node page with
+	// `unavailable`. The console's own API is on its own listener.
+	r.HandleFunc("/api/account/console-handover", s.handleConsoleHandover).Methods("POST")
+	// Background telemetry: 404 unless gateway.telemetry is on too.
+	r.HandleFunc("/api/gateway/telemetry", s.handleGatewayTelemetrySet).Methods("POST")
+	// The Scout's list: before the {pubkey} routes; a
+	// 64-hex key is never "observer", and each route refuses anything else.
+	r.HandleFunc("/api/gateway/telemetry/observer/{key}", s.handleGatewayTelemetryObserver).Methods("GET")
+	r.HandleFunc("/api/gateway/telemetry/{pubkey}", s.handleGatewayTelemetry).Methods("GET")
+	r.HandleFunc("/api/gateway/telemetry/{pubkey}/series", s.handleGatewayTelemetryHistory).Methods("GET")
+	r.Handle("/api/admin/gateway/telemetry", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetry))).Methods("GET")
+	r.Handle("/api/admin/gateway/telemetry/{pubkey}/visibility", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetryVisibility))).Methods("POST")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
@@ -902,6 +932,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
 }
@@ -1675,6 +1706,32 @@ func (s *Server) handlePerfReset(w http.ResponseWriter, r *http.Request) {
 
 // --- Packet Handlers ---
 
+// parsePacketPageParams reads /api/packets' paging params (#1502):
+// maxObservations (a positive integer, clamped to ceiling; 0 when absent) and
+// afterId (a non-negative integer keyset cursor; 0 when absent). afterId does
+// not apply to the nodes= and groupByHash lists, so it is refused there
+// rather than ignored: a client paging by it would loop.
+func parsePacketPageParams(q url.Values, ceiling int) (maxObs, afterID int, err error) {
+	if v := q.Get("maxObservations"); v != "" {
+		n, convErr := strconv.Atoi(v)
+		if convErr != nil || n <= 0 {
+			return 0, 0, errors.New("maxObservations must be a positive integer")
+		}
+		maxObs = min(n, ceiling)
+	}
+	if v := q.Get("afterId"); v != "" {
+		n, convErr := strconv.Atoi(v)
+		if convErr != nil || n < 0 {
+			return 0, 0, errors.New("afterId must be a non-negative integer")
+		}
+		if n > 0 && (q.Get("nodes") != "" || q.Get("groupByHash") == "true") {
+			return 0, 0, errors.New("afterId is not supported with nodes or groupByHash")
+		}
+		afterID = n
+	}
+	return maxObs, afterID, nil
+}
+
 func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	excludeTypes, parseErr := parsePacketTypeExclusions(r.URL.Query())
 	if parseErr != nil {
@@ -1683,6 +1740,12 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	}
 	if excludeTypes != 0 && r.URL.Query().Get("nodes") != "" {
 		writeError(w, 400, "excludeTypes is not supported with nodes; use the single node filter")
+		return
+	}
+	// #1502: checked before every branch, so a bad value is 400 on nodes= too.
+	maxObs, afterID, pageErr := parsePacketPageParams(r.URL.Query(), s.cfg.ListLimits.ExpandedObservationsMax)
+	if pageErr != nil {
+		writeError(w, 400, pageErr.Error())
 		return
 	}
 	// Multi-node filter: comma-separated pubkeys or names, bounded before any
@@ -1751,6 +1814,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
 	}
+	q.MaxObservations, q.AfterID = maxObs, afterID
 	if q.Node != "" {
 		// #1023 M2: as for nodes above; a hidden node lists nothing.
 		visible, ok := s.visibleNodeFilters(w, []string{q.Node})
@@ -2602,6 +2666,18 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	resp := NodeDetailResponse{
 		Node:          node,
 		RecentAdverts: recentAdverts,
+	}
+	// The pages' Telemetry button, on the same
+	// opt-in and after the same identity check (advertRoutes is false for a
+	// hidden identity or a failed lookup), which is the rule's identity half:
+	// one more statement while gatewayTelemetry is on, none otherwise. A
+	// failed read leaves the button out.
+	if advertRoutes {
+		shown, err := s.nodeDetailTelemetry(r.Context(), pubkey)
+		if err != nil {
+			log.Printf("WARN nodeDetailTelemetry(%s): %v", pubkey, err)
+		}
+		resp.Telemetry = shown
 	}
 	var floodFromScan *int
 	if advertRoutes {

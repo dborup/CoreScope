@@ -142,6 +142,7 @@ run test-issue-646-og-meta.js
 run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
+run test-live-replay-pages.js
 run test-own-packets.js
 run test-own-packets-picker.js
 run test-1033-live-feed-hold.js
@@ -560,6 +561,60 @@ run test-meshguide-sync.js
 run test-1035-scope-guide.js
 run test-1035-node-scope-check.js
 run test-1035-meshguide-drift.js
+
+# Gateway downlink (docs/specs/gateway-downlink.md): the browser's MeshCore
+# crypto and packets, and the bench prototype built on them
+run test-mesh-crypto.js
+run test-mesh-remote.js
+# the transport shared by Remote access and the admin console
+run test-mesh-session.js
+run test-gateway-proto.js
+run test-gateway-proto-crypto.js
+# the Remote access section on a repeater's node page
+run test-node-remote.js
+# its background telemetry graphs, and the admin's hide checkbox
+run test-node-telemetry.js
+# the picker of the owner's own route through repeaters
+run test-own-route.js
+run test-own-route-picker.js
+# its map of the repeaters on the node page
+run test-own-route-map.js
+# the Telemetry view and the drawing it shares
+run test-node-telemetry-view.js
+# its four graph colours in Customize
+run test-node-telemetry-theme.js
+# its graphs a row, which graphs and opening range in Customize
+run test-node-telemetry-customizer.js
+# the admin console's key store and origin check
+run test-admin-console-keystore.js
+# its admin passkey, whose PRF the node keys are worked out from
+run test-admin-console-passkey.js
+# its node and key screen
+run test-admin-console-enrol.js
+# the console's access check with its stable key
+run test-admin-console-session.js
+# its screen, live feed and API helper
+run test-admin-console-check.js
+# its command box
+run test-admin-console-cli.js
+# its removal screen
+run test-admin-console-remove.js
+# moving a node to another admin passkey
+run test-admin-console-move.js
+# its settings rows and scope tools
+run test-admin-console-settings.js
+run test-admin-console-scopes.js
+# its view kit for MeshView's data
+run test-admin-console-data.js
+# the chosen node's overview from MeshView's data
+run test-admin-console-overview.js
+run test-admin-console-neighbours.js
+run test-admin-console-contrast.js
+# The console's tabs and fixed command line.
+run test-admin-console-tabs.js
+# the account page's view of the console's reports per node
+run test-account-adminkeys.js
+run test-telemetry-admin.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js

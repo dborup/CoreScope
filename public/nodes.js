@@ -104,6 +104,19 @@
     if (antennaClaimView) antennaClaimView.destroy();
     antennaClaimView = null;
   }
+  // Gateway downlink: Remote access on a repeater's full page. Its
+  // throwaway key lives as long as this view.
+  let nodeRemoteView = null;
+  function destroyNodeRemoteView() {
+    if (nodeRemoteView) nodeRemoteView.destroy();
+    nodeRemoteView = null;
+  }
+  // Gateway downlink: a repeater's public Telemetry section.
+  let nodeTelemetryView = null;
+  function destroyNodeTelemetryView() {
+    if (nodeTelemetryView) nodeTelemetryView.destroy();
+    nodeTelemetryView = null;
+  }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
   // It holds the section in place while the parts that fill in after their
   // own request (paths, neighbours, the scope card) come in (#1106).
@@ -428,6 +441,19 @@
     if (sf && typeof sf.nodeAction === 'function') {
       mountConfigAction(row, 'node-skraafoto', function () { return sf.nodeAction(n, window.MC_SKRAAFOTO_CFG); });
     }
+  }
+
+  /* The Telemetry button in a node's action row,
+   * after its Reach chip; node-telemetry.js builds it (viewButton). The full
+   * page, the side panel and the slide-over show it when the node detail
+   * answer they already loaded says telemetry: true, so opening a node asks
+   * nothing more; the full page also when its Telemetry section draws
+   * readings (mountPublic's onShown), for a verified owner whose readings
+   * the public does not see. */
+  function showTelemetryButton(row, pubkey) {
+    const NT = window.NodeTelemetry;
+    if (!row || !NT || typeof NT.viewButton !== 'function') return null;
+    return NT.viewButton(row, pubkey, row.querySelector('a[href$="/reach"]'));
   }
 
   // Tablet slide-over body. The API's node object carries `name`; advert_name
@@ -1440,6 +1466,7 @@
         </table>
 
         ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1527,12 +1554,53 @@
       });
 
       mountNodeActions(body.querySelector('.node-full-actions'), n);
+      // Looked up when called: a re-render of the same node has a new row.
+      const telemetryButton = () => showTelemetryButton(document.querySelector('#nodeFullBody .node-full-actions'), n.public_key);
+      if (nodeData.telemetry === true) telemetryButton();
       showOwnerClaim(body);
 
       // #789 M2b: shown only while owner claims are open on this site. A
       // re-render of the same node keeps the owner's flow where it was.
       if (window.AntennaClaims) antennaClaimView = window.AntennaClaims.mountOwnerSection(document.getElementById('node-antenna'), n, antennaClaimView);
       else destroyAntennaClaimView();
+      // Gateway downlink: the repeater's readings, public, once MeshView
+      // collects them. Remote access, shown only to a verified owner
+      // while the gateway is on; the owner turns the readings on and off
+      // there, and the Telemetry section follows. Both scroll themselves
+      // into view for their ?section=, since they are still hidden at the
+      // generic deep-link scroll below.
+      const hashQuery = new URLSearchParams(location.hash.split('?')[1] || '');
+      const sectionParam = hashQuery.get('section');
+      // The admin console's hand-over sends the page back with why it did
+      // not open (?console-error=): shown once, then taken out of
+      // the address so a reload or a shared link does not show it again.
+      const consoleError = hashQuery.get('console-error') || '';
+      if (consoleError) {
+        hashQuery.delete('console-error');
+        const rest = hashQuery.toString();
+        history.replaceState(null, '', location.pathname + location.search + location.hash.split('?')[0] + (rest ? '?' + rest : ''));
+      }
+      if (window.NodeTelemetry) {
+        nodeTelemetryView = window.NodeTelemetry.mountPublic(document.getElementById('node-telemetry'), n, nodeTelemetryView, {
+          scroll: sectionParam === 'node-telemetry',
+          enabled: window.NodeTelemetry.enabled,
+          onShown: telemetryButton,
+        });
+      } else destroyNodeTelemetryView();
+      if (window.NodeRemote) {
+        nodeRemoteView = window.NodeRemote.mount(document.getElementById('node-remote'), n, nodeRemoteView, {
+          directObservers: h.directObservers || [],
+          scroll: sectionParam === 'node-remote',
+          consoleError: consoleError,
+          onTelemetry: (state) => { if (nodeTelemetryView) nodeTelemetryView.update(state); },
+          // The route picked for remote access lives in the link (?route=);
+          // replaceState, so picking never re-inits.
+          route: hashQuery.get('route') || '',
+          onRoute: (key) => {
+            if (window.URLState) history.replaceState(null, '', location.pathname + location.search + window.URLState.updateHashParams({ route: key }));
+          },
+        });
+      } else destroyNodeRemoteView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
@@ -1794,6 +1862,8 @@
     document.removeEventListener('click', _onSectionLinkRetap);
     closeDetailView();
     destroyAntennaClaimView();
+    destroyNodeRemoteView();
+    destroyNodeTelemetryView();
     // Coming back to the same deep link later scrolls to it again.
     if (deepLinkScroll) deepLinkScroll.reset();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
@@ -2301,8 +2371,8 @@
       if (link) {
         e.preventDefault();
         var href = link.getAttribute('href');
-        if (href.indexOf('/analytics') !== -1 || href.indexOf('/reach') !== -1) {
-          // Analytics/Reach link — different page, force hashchange via replaceState + assign
+        if (href.indexOf('/analytics') !== -1 || href.indexOf('/reach') !== -1 || href.indexOf('/telemetry') !== -1) {
+          // Analytics/Reach/Telemetry link — different page, force hashchange via replaceState + assign
           history.replaceState(null, '', '#/');
           location.hash = href.substring(1);
         }
@@ -2438,6 +2508,37 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
+  // #1541: draw `html` into the slide-over body without dropping the
+  // keyboard focus. A theme or admin redraw used to replace the whole body:
+  // the focused control left the document, the focus fell to <body> and the
+  // next Tab escaped the sheet's trap. `kept` (the live requests section) is
+  // left in place, so a focus inside it is untouched. A focused control that
+  // is redrawn hands the focus to its replacement: the control with the same
+  // tag, href and text, else the one at the same place in tab order, else
+  // the sheet itself. `decorate(fragment)` adds controls to the new body
+  // before the hand-off, so they can take the focus too.
+  function redrawSlideOverBody(so, html, kept, decorate) {
+    const outside = (el) => !kept || !kept.contains(el);
+    const active = document.activeElement;
+    const lost = active && active !== so && so.contains(active) && outside(active);
+    const index = lost ? window.SlideOver.focusables(so).filter(outside).indexOf(active) : -1;
+    const fresh = document.createElement('template');
+    fresh.innerHTML = html;
+    if (decorate) decorate(fresh.content);
+    for (const child of [...so.childNodes]) if (child !== kept) child.remove();
+    so.insertBefore(fresh.content, so.firstChild);
+    if (!lost) return;
+    const now = window.SlideOver.focusables(so).filter(outside);
+    const same = (el) => el.tagName === active.tagName && el.textContent === active.textContent
+      && el.getAttribute('href') === active.getAttribute('href');
+    const next = now.find(same) || (index >= 0 && now[index]);
+    const sheet = so.closest('[role="dialog"]');
+    // The sheet stays where the reader scrolled it: a focus() of its own
+    // would scroll a control that is out of view back into it.
+    if (next) next.focus({ preventScroll: true });
+    else if (sheet) sheet.focus({ preventScroll: true });
+  }
+
   async function selectNode(pubkey, previousRequests) {
     // On mobile, navigate to full-screen node view
     if (isPhoneLayout()) {
@@ -2482,11 +2583,23 @@
         const n = (data && data.node) || data || {};
         const titleEl = document.querySelector('.slide-over-title');
         if (titleEl) titleEl.textContent = n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
-        const scroll = current ? so.scrollTop : 0;
-        so.innerHTML = renderSlideOverBody(n);
-        if (window.NodeRequests && window.NodeRequests.applies(n)) {
-          const requests = previousRequests && previousRequests.dataset.node === n.public_key
-            ? previousRequests : window.NodeRequests.create(n, api);
+        const applies = !!(window.NodeRequests && window.NodeRequests.applies(n));
+        const kept = applies && previousRequests && previousRequests.dataset.node === n.public_key
+          ? previousRequests : null;
+        redrawSlideOverBody(so, renderSlideOverBody(n), kept, data && data.telemetry === true ? (body) => {
+          // Next to "Open full detail →" and styled like it (a button, not
+          // a chip). The link stays on the nodes page as SlideOver sees it,
+          // so it closes the panel itself.
+          const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
+          const tb = full && showTelemetryButton(full.parentNode, n.public_key);
+          if (tb) {
+            tb.classList.remove('node-action-chip');
+            tb.style.marginLeft = '8px';
+            tb.addEventListener('click', () => window.SlideOver.close());
+          }
+        } : null);
+        if (applies) {
+          const requests = kept || window.NodeRequests.create(n, api);
           if (requests) {
             // Same-page links do not trigger SlideOver's automatic route
             // cleanup. Close before following any ordinary link from the
@@ -2500,13 +2613,12 @@
               window.SlideOver.close();
               location.hash = target;
             });
-            so.append(requests);
+            if (requests !== kept) so.append(requests);
           }
         }
-        if (current) so.scrollTop = scroll;
       } catch (e) {
         if (viewSeq !== detailViewSeq || !so.isConnected) return;
-        so.innerHTML = '<div class="text-muted">Error: ' + (e && e.message ? e.message : String(e)) + '</div>';
+        redrawSlideOverBody(so, '<div class="text-muted">Error: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</div>', null);
       }
       return;
     }
@@ -2685,6 +2797,10 @@
     }
 
     mountNodeActions(panel.querySelector('.node-detail-actions'), n);
+    if (data.telemetry === true) {
+      const tb = showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
+      if (tb) tb.style.marginLeft = '4px';
+    }
     bindCopyUrl(panel.querySelector('#panelCopyUrlBtn'), n);
 
     // Wire "Details" button via the unified navigateToNode helper
@@ -2806,6 +2922,7 @@
   window._nodesIsAdvertMessage = isAdvertMessage;
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
+  window._nodesRedrawSlideOverBody = redrawSlideOverBody;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
