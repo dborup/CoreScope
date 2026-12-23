@@ -27,6 +27,9 @@
 #   queue   requests in the queue directories that the services did not write
 #           are set aside, never handed to the services; private (0700/0600,
 #           #909) queue directories and files stay usable for the services
+#   gateway the gateway's telemetry key and two queue directories are handed
+#           to the services with their modes kept; root's requests in them
+#           are set aside
 #   record  owners/restore-owners restore mixed owners and the data dir mode
 #           exactly; set-owner is the coarse fallback; both refuse while an
 #           untrusted root-consumed file is present
@@ -387,6 +390,26 @@ check "queue 909: the services' own private request stays pending" "$U:$G 600" "
 check "queue 909: the services read, write and remove in the private dir" "{}|ok" \
     "$(as_svc "$V" 'cd /app/data/antenna-claim-requests && b=$(cat cmd-own.json) && umask 077 && echo x > result-own.json &&
         rm result-own.json cmd-own.json && echo "$b|ok"')"
+
+# The gateway's telemetry key and its two queues, as the Go services write
+# them (0600 and 0700): handed to the services with their modes kept, and
+# root's requests in them set aside like the others.
+echo "# gateway: the telemetry key and the two queues"
+V=$(vol gateway)
+layout "$V"
+as_root "$V" "cd /app/data && umask 077 && printf '%064d\n' 0 > gateway-telemetry.key && mkdir gateway-requests gateway-telemetry-requests &&
+    echo '{}' > gateway-requests/cmd-root.json && echo '{}' > gateway-telemetry-requests/cmd-root.json"
+start "$V" "${ON[@]}"
+check "gateway: exit status" 0 "$RC"
+check "gateway: the telemetry key handed to the services, mode kept" "$U:$G 600" "$(stat_of "$V" gateway-telemetry.key)"
+check "gateway: the services read the telemetry key" "ok" \
+    "$(as_svc "$V" 'cat /app/data/gateway-telemetry.key > /dev/null 2>&1 && echo ok || echo denied')"
+for q in gateway-requests gateway-telemetry-requests; do
+    check "gateway: $q handed to the services, mode kept" "$U:$G 700" "$(stat_of "$V" "$q")"
+    check "gateway: root's $q/cmd-root.json kept aside, still root's" "0:0" "$(stat_of "$V" "$q/cmd-root.json.held" | cut -d' ' -f1)"
+    check "gateway: the services write and remove in $q" "ok" \
+        "$(as_svc "$V" "cd /app/data/$q && umask 077 && echo x > result-own.json && rm result-own.json && echo ok")"
+done
 
 # ---------------------------------------------------------------------------
 echo "# record: rollback restores mixed owners exactly"

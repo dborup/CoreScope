@@ -78,7 +78,7 @@
     const perDay = validNumber(stats.requestsPerDay) ? rounded(stats.requestsPerDay) : null;
     const none = stats.requests === 0;
     const facts = [];
-    if (validNumber(stats.loginsPerDay)) facts.push('Logins: ' + rounded(stats.loginsPerDay) + ' a day');
+    if (validNumber(stats.loginsPerDay)) facts.push('Logins and similar: ' + rounded(stats.loginsPerDay) + ' a day');
     if (validNumber(stats.responsesPerDay)) facts.push('Answers: ' + rounded(stats.responsesPerDay) + ' a day');
     // A flood share or an airtime of no requests says nothing.
     if (!none && validNumber(stats.floodShare)) facts.push('Sent by flood: ' + percent(stats.floodShare * 100));
@@ -101,7 +101,7 @@
       sharedHeading: `Nodes that share the prefix ${prefix} (there may be more):`,
       help: [
         `A request is a question sent to this node over the mesh, for example for its status, telemetry or neighbours. It names the receiver only by a prefix: the first two characters of the key, here ${prefix}. Nodes with the same prefix are counted together.`,
-        'A login is sent before asking and carries the full key of the sender. Only senders that ask often and logged in before asking can be named. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the period is only partly counted or the list may be incomplete.',
+        'A login is sent before asking and carries the full key of the sender, but only the prefix of the receiver, so which node it was meant for is not certain when several share the prefix. A login that fails and a question for the regions, owner or clock look the same from outside, so they are counted too. Only senders that ask often and logged in before asking can be named. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the period is only partly counted or the list may be incomplete.',
         'By flood means sent across the whole mesh instead of along a known route. Airtime is an estimate for the requests and their relays, from the radio settings of this site. Requests that no observer heard are not counted.',
       ],
     };

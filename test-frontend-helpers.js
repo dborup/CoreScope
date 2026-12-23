@@ -4817,9 +4817,9 @@ console.log('\n=== channels.js: formatHashHex (issue #465) ===');
   });
 
   test('_children is capped at 200 on WebSocket prepend', () => {
-    assert.ok(src.includes('existing._children.length > 200'),
+    assert.ok(src.includes('group._children.length > 200'),
       '_children cap check must be present');
-    assert.ok(src.includes('existing._children.length = 200'),
+    assert.ok(src.includes('group._children.length = 200'),
       '_children must be truncated to 200');
   });
 

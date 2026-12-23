@@ -101,9 +101,11 @@ For repeaters and rooms, two optional cards can follow:
 
 ### Requests from the mesh
 
-On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. The first line gives the requests per day and the total for the period. Below it are the logins and answers per day, the share of requests sent by flood (across the whole mesh instead of along a known route) and the estimated airtime per day. A node with at least 10 requests a day is also compared with the visible repeaters: the line gives the percentage with fewer requests.
+On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. The first line gives the requests per day and the total for the period. Below it are the logins and similar requests and the answers per day, the share of requests sent by flood (across the whole mesh instead of along a known route) and the estimated airtime per day. A node with at least 10 requests a day is also compared with the visible repeaters: the line gives the percentage with fewer requests.
 
 These are counts by the first two characters of a key, the *prefix*, not authenticated counts for individual nodes. If other nodes share the node's prefix, the section says so, and **How is this counted?** lists the visible ones. Airtime covers the observed requests and their relays with the configured LoRa preset, not every transmission on the mesh. Requests that no observer heard are not counted.
+
+**Logins and similar** counts every anonymous request, because its kind is encrypted: a login that fails and a question for a repeater's regions, owner or clock look the same as a login that works. Such a request carries the sender's full key but only the receiver's prefix, so when several nodes share the prefix, which one it was meant for is not certain.
 
 If the server has not counted the whole period, a line says how many of its hours are fully counted, or that the server could not confirm it. An hour counts when the server loaded it at startup with a verified start, or starts after the server did (the hour it started in does not count). The daily numbers always divide by the full period, so they are probably too low until it is covered.
 

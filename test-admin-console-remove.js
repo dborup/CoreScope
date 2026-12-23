@@ -140,6 +140,22 @@ test('removalLines and requestedLine: removed, still listed, unknown, not sent; 
   assert.match(RM.requestedLine('failed').text, / Could not record the request on your account\. It is kept in this browser\.$/);
 });
 
+test('removalLines: a setperm the page could not confirm is never "not sent"; the list read afterwards says gone or kept, else it may have gone out', () => {
+  const unsure = { text: 'The observer took it but did not report sending it within 20 s.', status: 'published' };
+  const lines = RM.removalLines({ results: [Object.assign(gone(REP, 'queued'), { uncertain: unsure }),
+    { prefix: '555555555555', gone: false, report: 'none', uncertain: unsure }, { prefix: '777777777777', gone: null, report: 'none', uncertain: unsure }],
+  failed: null });
+  assert.deepStrictEqual(lines, [
+    { kind: 'gone', text: REP.prefix + ': removed. The node\'s access list no longer has it (seen in the node\'s memory).' },
+    { kind: 'kept', text: '555555555555: still in the node\'s access list, so the removal did not take. ' + unsure.text + ' Check access, then try again.' },
+    { kind: 'unknown', text: '777777777777: the command may have gone out, but no list came back to say whether it took. ' + unsure.text },
+  ]);
+  assert.ok(lines.every((l) => !/not sent/i.test(l.text)), JSON.stringify(lines));
+  // Through resultFor: done, with the new list, never the error line.
+  const out = { outcome: 'list', rows: [], removal: { results: [{ prefix: '555555555555', gone: false, report: 'none', uncertain: unsure }], failed: null } };
+  assert.deepStrictEqual(RM.resultFor(out), { to: 'done', list: out, lines: [lines[1]] });
+});
+
 test('resultFor: nothing sent is an error; once a setperm went out, the lines and the new list or none', () => {
   const removal = { results: [gone(STRANGER)], failed: null };
   assert.deepStrictEqual(RM.resultFor({ outcome: 'signed_out' }), { to: 'signed_out' });

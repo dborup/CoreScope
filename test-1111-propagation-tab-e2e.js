@@ -219,7 +219,7 @@ async function main() {
         await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
         await shown(page);
         await page.waitForSelector('.prop-an-map .leaflet-interactive.prop-an-edge', { timeout: 15000 });
-        assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 7 days · longest link 397 km');
+        assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 7 days · longest link within 700 km: 397 km');
         assert(/network-wide/.test(await page.textContent('.prop-an-scope-notice')));
         assert.equal(await page.locator('.prop-an-card').count(), 2);
         assert.equal(await page.locator('.prop-an-bar-lifted').count(), 3, 'the star lifted an hour');
@@ -389,7 +389,7 @@ async function main() {
     assert.equal(roomAnswer.longestLink.from.publicKey, room);
     assert.equal(roomAnswer.longestLink.to.publicKey, roomEdge.to.publicKey);
     assert.equal(roomAnswer.longestLink.km, roomEdge.km);
-    const status = '2 openings in the last 7 days · longest link for selected nodes ' + Math.round(roomAnswer.longestLink.km) + ' km';
+    const status = '2 openings in the last 7 days · longest link within 700 km for selected nodes: ' + Math.round(roomAnswer.longestLink.km) + ' km';
     for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
       for (const theme of ['light', 'dark']) {
         await step(viewport.width + 'x' + viewport.height + ' ' + theme + ': room-only My Mesh, longest link, sort, search and reload', async () => {
@@ -445,7 +445,7 @@ async function main() {
       assert((directory.nodes || []).some(n => n.public_key === key && n.role === 'room_server'), 'legacy role is not returned by the literal role query');
       const full = await (await fetch(A.base + '/api/analytics/propagation?hours=168&nodes=' + key)).json();
       assert.equal(full.longestLink.from.publicKey, key);
-      const expectedStatus = '2 openings in the last 7 days · longest link for selected nodes ' + Math.round(full.longestLink.km) + ' km';
+      const expectedStatus = '2 openings in the last 7 days · longest link within 700 km for selected nodes: ' + Math.round(full.longestLink.km) + ' km';
       const ctx = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'dark' });
       try {
         await ctx.addInitScript(saved => localStorage.setItem('meshcore-my-nodes', JSON.stringify(saved)), [{ pubkey: key, name: legacyEdge.from.name }]);
@@ -689,7 +689,7 @@ async function main() {
       const { page, errors } = await newPage(ctx);
       await page.goto(B.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
       await shown(page);
-      assert.equal(await page.textContent('.prop-an-status'), 'No openings in the last 7 days · no long links in this window');
+      assert.equal(await page.textContent('.prop-an-status'), 'No openings in the last 7 days · no long links within 700 km in this window');
       assert.equal(await page.textContent('.prop-an-no-openings'), 'No opening periods in this window.');
       assert.equal(await page.textContent('.prop-an-no-links'), 'No long links in this window.');
       assert.equal(await page.locator('.prop-an-bar-lifted').count(), 0);
@@ -735,7 +735,7 @@ async function main() {
         return !/Loading/.test(t) && /in the last 30 days/.test(t);
       });
       assert.equal(await page.getAttribute('.prop-an-win-btn[data-win="30d"]', 'aria-pressed'), 'true');
-      assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 30 days · longest link 397 km');
+      assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 30 days · longest link within 700 km: 397 km');
       assert(/^Long links per hour, 720 hours/.test(await page.getAttribute('.prop-an-svg', 'aria-label')));
       assert.equal((await hashParams(page)).pwin, '30d');
       assert.deepEqual(props, ['?hours=168', '?hours=720']);

@@ -1066,7 +1066,11 @@ ambiguous. They never add a name or key to the list.
   destination `incomplete` while that transmission's hour is in the
   window. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
-  transmissions, including self-uploads. Responses need no matching REQ.
+  transmissions, including self-uploads. The request kind is encrypted, so
+  this also counts failed logins and anonymous regions, owner and clock
+  requests; the UI says "Logins and similar". An ANON_REQ names its
+  destination by one byte, so with a shared prefix the intended receiver is
+  not certain. Responses need no matching REQ.
   `coverageHours` counts included UTC hourly buckets whose starts are at
   or after a proven edge (including the current in-progress hour). There
   are two edges, and the earlier one counts: the store's verified
