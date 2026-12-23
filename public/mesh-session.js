@@ -134,7 +134,15 @@
   }
 
   var UNCONFIRMED = 'CoreScope could not confirm that the observer got it';
-  var UNCONFIRMED_REASON = 'publish_timeout';
+  // The one failed publish that says no broker got it: CoreScope had no
+  // connection. Any other (no PUBACK in time, a connection lost after the
+  // PUBLISH was written) may still go out.
+  var NOT_PUBLISHED_REASON = 'source_not_connected';
+  function unconfirmed(status, reason) {
+    return status === 'publish_failed' && reason !== NOT_PUBLISHED_REASON;
+  }
+  // The observer's 'unknown' (contract §5: the packet may have gone out).
+  var UNKNOWN_TEXT = 'The observer could not tell whether it went out.';
 
   // A command's status on the WebSocket, as { text, kind, final }. final:
   // nothing more will happen to it; kind: 'pending', 'ok' or 'error'.
@@ -144,17 +152,56 @@
     switch (status) {
       case 'published': return { text: 'Handed to the observer…', kind: 'pending', final: false };
       case 'sent': return { text: 'Sent on air. Waiting for the answer…', kind: 'pending', final: false };
-      case 'unknown': return { text: 'The observer could not tell whether it went out. Waiting for an answer…', kind: 'pending', final: false };
+      case 'unknown': return { text: UNKNOWN_TEXT + ' Waiting for an answer…', kind: 'pending', final: false };
       case 'dropped': return { text: 'The observer dropped it' + drop + '.', kind: 'error', final: true };
       case 'failed': return { text: 'The observer could not send it' + why + '.', kind: 'error', final: true };
       case 'refused': return { text: REFUSALS[reason] || 'Refused before sending' + why + '.', kind: 'error', final: true };
       case 'publish_failed':
-        // No PUBACK in time (contract §9): the broker may have it, so it may
-        // still go out. Not final; exchange calls it 'unconfirmed'.
-        if (reason === UNCONFIRMED_REASON) return { text: UNCONFIRMED + '. It may still go out. Waiting…', kind: 'pending', final: false };
+        // No PUBACK in time (contract §9), or the connection went after the
+        // PUBLISH was written: the broker may have it, so it may still go
+        // out. Not final; exchange calls it 'unconfirmed' (unconfirmed()).
+        if (unconfirmed(status, reason)) return { text: UNCONFIRMED + '. It may still go out. Waiting…', kind: 'pending', final: false };
         return { text: 'CoreScope could not reach the observer.', kind: 'error', final: true };
       default: return { text: 'Status ' + String(status) + why + '.', kind: 'error', final: true };
     }
+  }
+
+  // Whether a step's status says its packet never went on air: one of the
+  // final statuses above, busy from send's own retry, or a refusal of the
+  // POST (http_<code>: notQueued). A step that ran out of time with any
+  // other status (no PUBACK, the observer took it and did not report, no
+  // status at all, a live feed that dropped, a POST whose answer never came
+  // or was not CoreScope's) may have sent it.
+  var NOT_SENT = ['busy', 'refused', 'dropped', 'failed', 'publish_failed'];
+  function notSent(status) {
+    return typeof status === 'string' && (status.indexOf('http_') === 0 || NOT_SENT.indexOf(status) >= 0);
+  }
+
+  // Whether a step that waited for 'sent' (no match) put its packet on air,
+  // from what send resolved: true when the observer reported it sent, false
+  // when nothing went (notSent), null when it may have: the observer could
+  // not tell ('unknown', UNKNOWN_TEXT), or the step ended with no final
+  // status (its error says how far it got).
+  function onAir(r) {
+    if (r.sent) return r.status === 'unknown' ? null : true;
+    return notSent(r.status) ? false : null;
+  }
+
+  // Whether an answer to the POST that is not a 202 with an id says nothing
+  // was queued: a 4xx from CoreScope or anything in front of it means the
+  // request went no further, and CoreScope's own 500 and 503 carry a JSON
+  // body with its error, written before it queues anything. Any other
+  // answer (a proxy's 502, 503 or 504, even with an error of its own, a
+  // 2xx without an id) can come for a request CoreScope already queued.
+  function notQueued(r) {
+    if (r.status >= 400 && r.status < 500) return true;
+    if (r.status !== 500 && r.status !== 503) return false;
+    return !!r.body && typeof r.body === 'object' && typeof r.body.error === 'string';
+  }
+
+  // What a step says when the POST's answer was not CoreScope's.
+  function lostAnswerText(code) {
+    return 'CoreScope\'s answer did not come through (HTTP ' + code + '), so this page cannot tell whether it took the command. It may have gone out.';
   }
 
   // Every packet with no hops goes at path length 0x40 (MeshRemote.NO_HOPS).
@@ -552,7 +599,7 @@
         function onResult(d) {
           // Delivery unknown is its own status, so no caller reads it as
           // publish_failed (not sent).
-          last = d.status === 'publish_failed' && d.reason === UNCONFIRMED_REASON ? 'unconfirmed' : d.status;
+          last = unconfirmed(d.status, d.reason) ? 'unconfirmed' : d.status;
           if (d.status === 'refused' && d.reason === 'observer_busy') return finish({ busy: true });
           if (d.status === 'dropped' && typeof deps.onDrop === 'function') deps.onDrop(d.reason);
           if (d.status === 'sent' && typeof deps.onSent === 'function') deps.onSent();
@@ -602,6 +649,9 @@
         deps.post(body).then(function (r) {
           if (done) return;
           if (r.status !== 202 || !r.body || typeof r.body.id !== 'string') {
+            // Not CoreScope's answer: it may have queued the command, and
+            // its id never came, so no result can be matched.
+            if (!notQueued(r)) return finish({ error: lostAnswerText(r.status), status: 'network' });
             var refused = { error: refusalText(r.status, r.body, r.retryAfter), status: 'http_' + r.status };
             // Seconds, as the Retry-After header gave them, for a caller
             // that waits for more than this one send.
@@ -703,7 +753,8 @@
 
   var api = {
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
-    refusalText: refusalText, resultText: resultText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
+    refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
+    lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
     OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,

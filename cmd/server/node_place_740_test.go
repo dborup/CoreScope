@@ -44,12 +44,13 @@ var np740Nodes = []struct {
 	{pkDagi("e"), "Malmo", 55.6050, 13.0038},                 // abroad (Sweden)
 	{pkDagi("f"), "Sea west of Hvide Sande", 56.0045, 8.045}, // ~5 km at sea
 	{pkDagi("0"), "Coarse", 56.2, 10.2},                      // in 0751 Aarhus, but one decimal in both
-	{np740Coast, "Skagen harbour", 57.7118, 10.58},           // in no kommune, but within 0.5 km of one
+	{np740Coast, "Skagen harbour", 57.7118, 10.58},           // in no kommune polygon, but within 250 m of one
 }
 
 // np740Coast lies off the simplified coast at Skagen: in no kommune
-// polygon, yet within dagi.DanishCoastKm of one, so not foreign. It is in
-// no filter's members, so it has no place either.
+// polygon, yet within dagiCoastKm of one and not on foreign land, so
+// locate gives it the nearest kommune (#1504): it is in that kommune's
+// filter and has that place.
 const np740Coast = "3333333333333333333333333333333333333333333333333333333333333334"
 
 // np740HalfCoarse has one decimal in lat only: a normal label.
@@ -144,7 +145,7 @@ func TestNodePlace740Seed(t *testing.T) {
 		{56.0045, 8.045, "", "", true},
 		{56.2, 10.2, "0751", "", false},
 		{np740HalfCoarse.lat, np740HalfCoarse.lon, "0751", "", false},
-		{57.7118, 10.58, "", "", false},
+		{57.7118, 10.58, "0813", "9990", false}, // the coast rule (#1504)
 	} {
 		p := idx.Lookup(c.lat, c.lon)
 		got := dagiCodesOf(p)
@@ -170,9 +171,9 @@ func TestNodePlace740Detail(t *testing.T) {
 		// A street postcode's group: the filter key and the group's name.
 		pkDagi("3"): {&DagiArea{"1050", "København K"}, &DagiArea{"0101", "København"}},
 		pkDagi("4"): {&DagiArea{"1800", "Frederiksberg C"}, &DagiArea{"0147", "Frederiksberg"}},
-		// Off the simplified coast but within 0.5 km: not foreign, but in
-		// no kommune polygon, so in no filter's members, and no place.
-		np740Coast:  nil,
+		// Off the simplified coast but within 250 m (#1504): the nearest
+		// kommune, in its filter, so it has that place.
+		np740Coast:  {&DagiArea{"9990", "Skagen"}, &DagiArea{"0813", "Frederikshavn"}},
 		pkDagi("e"): nil, // Malmö
 		pkDagi("f"): nil, // 5 km at sea
 		pkDagi("6"): nil, // far at sea

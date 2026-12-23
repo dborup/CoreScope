@@ -403,6 +403,7 @@ run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
 run test-issue-1491-home-first-screen.js
+run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js

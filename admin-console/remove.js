@@ -67,16 +67,23 @@
     };
   }
 
-  // One line per entry a removal sent, and one for the setperm that did not
-  // go out: { kind, text }, kind 'gone', 'kept', 'unknown' or 'failed'.
+  // One line per entry a removal sent (or may have sent: r.uncertain, the
+  // transport's words for a send it could not confirm), and one for the
+  // setperm that did not go out: { kind, text }, kind 'gone', 'kept',
+  // 'unknown' or 'failed'. Only the list read afterwards says gone or kept.
   function removalLines(removal) {
     var lines = removal.results.map(function (r) {
+      var unsure = r.uncertain ? String(r.uncertain.text || '') : '';
       if (r.gone === true) {
         return { kind: 'gone', text: r.prefix + ': removed. The node\'s access list no longer has it (seen in the node\'s memory).' +
           (r.report === 'failed' ? ' Could not record the removal on your account.' : '') };
       }
       if (r.gone === false) {
-        return { kind: 'kept', text: r.prefix + ': still in the node\'s access list, so the removal did not take. Check access, then try again.' };
+        return { kind: 'kept', text: r.prefix + ': still in the node\'s access list, so the removal did not take. ' +
+          (unsure ? unsure + ' ' : '') + 'Check access, then try again.' };
+      }
+      if (r.uncertain) {
+        return { kind: 'unknown', text: r.prefix + ': the command may have gone out, but no list came back to say whether it took. ' + unsure };
       }
       return { kind: 'unknown', text: r.prefix + ': the command went out, but no list came back to say whether it took.' };
     });
@@ -85,8 +92,8 @@
   }
 
   // Where an engine outcome goes: { to: 'done', lines, list } once a setperm
-  // went out (list: the new list for the check screen, or null when none
-  // came), { to: 'error', text } when nothing did, or { to: 'signed_out' |
+  // went out or may have (list: the new list for the check screen, or null
+  // when none came), { to: 'error', text } when nothing did, or { to: 'signed_out' |
   // 'locked' }.
   function resultFor(out) {
     if (out.outcome === 'signed_out' || out.status === 'http_401') return { to: 'signed_out' };

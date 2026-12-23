@@ -755,7 +755,12 @@ function importCase(seed) {
   const loaded = loadCustomizerWithFilters();
   if (seed) loaded.ls.setItem(SF_KEY, JSON.stringify(seed));
   const asked = [];
-  const run = (data, answer) => loaded.api.importText(typeof data === 'string' ? data : JSON.stringify(data), (msg) => { asked.push(msg); return answer; });
+  // The sandbox runs timers at once, so the answer is there on return.
+  const run = (data, answer) => {
+    let res;
+    loaded.api.importText(typeof data === 'string' ? data : JSON.stringify(data), (msg) => { asked.push(msg); return answer; }, (r) => { res = r; });
+    return res;
+  };
   return Object.assign(loaded, { asked, run });
 }
 
@@ -804,6 +809,187 @@ test('importText keeps the error messages and changes nothing on a bad file', ()
   assert.deepStrictEqual([res.ok, res.message], [false, '"savedFilters" must be an array of saved filters']);
   assert.strictEqual(c.asked.length, 0);
   assert.strictEqual(JSON.stringify(c.ls._data), before);
+});
+
+// ── #1499: saved filters past 200 ──
+console.log('\n#1499 saved filters past 200:');
+
+test('overLimitText says how many saved filters do not fit in the file', () => {
+  const { api } = loadCustomizerWithFilters();
+  assert.strictEqual(api.overLimitText(0), '');
+  assert.strictEqual(api.overLimitText(1), 'The file holds at most 200 saved filters. 1 saved filter does not fit and stays only in this browser.');
+  assert.strictEqual(api.overLimitText(12), 'The file holds at most 200 saved filters. 12 saved filters do not fit and stay only in this browser.');
+});
+
+test('the Export panel says how many saved filters do not fit', () => {
+  const src = fs.readFileSync('public/customize-v2.js', 'utf8');
+  assert.ok(/data-cv2-over-limit/.test(src) && /SavedFilters\.overLimit\(\)/.test(src), 'the panel renders the over-limit note');
+});
+
+// ── #1499: import follow-ups ──
+console.log('\n#1499 import follow-ups:');
+
+// Timers that run only when the test moves the clock.
+function fakeClock() {
+  let now = 0, seq = 0;
+  const due = new Map();
+  return {
+    setTimeout(fn, ms) { const id = ++seq; due.set(id, { at: now + (ms || 0), fn }); return id; },
+    clearTimeout(id) { due.delete(id); },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, t] of due) if (t.at <= end && (!next || t.at < next[1].at)) next = [id, t];
+        if (!next) break;
+        due.delete(next[0]); now = next[1].at; next[1].fn();
+      }
+      now = end;
+    },
+    pending() { return due.size; },
+  };
+}
+function loadCustomizerWithClock() {
+  const ctx = makeSandbox();
+  const clock = fakeClock();
+  ctx.setTimeout = clock.setTimeout; ctx.clearTimeout = clock.clearTimeout;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/payload-labels.js', 'utf8'), ctx, { filename: 'payload-labels.js' });
+  vm.runInContext(fs.readFileSync('public/my-nodes.js', 'utf8'), ctx, { filename: 'my-nodes.js' });
+  vm.runInContext(fs.readFileSync('public/customize-v2.js', 'utf8'), ctx, { filename: 'customize-v2.js' });
+  vm.runInContext(fs.readFileSync('public/filter-ux.js', 'utf8'), ctx, { filename: 'filter-ux.js' });
+  const api = ctx.window._customizerV2;
+  api.init({});
+  clock.advance(10000);
+  return { ctx, api, ls: ctx.localStorage, clock };
+}
+
+test('importConfirmText is in the singular for one name', () => {
+  const { api } = loadCustomizerWithFilters();
+  assert.strictEqual(api.importConfirmText(['My night filter']),
+    'This file replaces the packet filters saved in this browser. This saved filter is not in the file, or is different in it, and will be lost: My night filter. Import the file anyway?');
+  assert.ok(api.importConfirmText(['a', 'b']).indexOf('These saved filters are not in the file') !== -1, 'two names stay plural');
+});
+
+test('a filter saved in another tab while the question is open: nothing changes, the answer says so', () => {
+  const c = importCase([{ name: 'mine', expr: 'snr > 1', ts: 1 }]);
+  c.ls.setItem('cs-theme-overrides', JSON.stringify({ theme: { accent: '#111111' } }));
+  let res;
+  c.api.importText(JSON.stringify({ theme: { accent: '#222222' }, savedFilters: [{ name: 'file', expr: 'hops > 1' }] }), (msg) => {
+    c.asked.push(msg);
+    c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }, { name: 'tab two', expr: 'snr > 9', ts: 2 }]));
+    return true;
+  }, (r) => { res = r; });
+  const after = JSON.stringify(c.ls._data);
+  assert.strictEqual(c.asked.length, 1);
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.message, 'Your saved filters changed while this question was open. Nothing was changed; import the file again.');
+  assert.deepStrictEqual(JSON.parse(c.ls.getItem(SF_KEY)).map(f => f.name), ['mine', 'tab two'], 'the other tab\'s filter is kept');
+  assert.strictEqual(JSON.parse(c.ls.getItem('cs-theme-overrides')).theme.accent, '#111111', 'the theme is not imported either');
+  assert.ok(after.indexOf('#222222') === -1);
+});
+
+test('the losses are counted again only after the other tab\'s change can arrive', () => {
+  // Chromium hands a change from another tab to this one some milliseconds
+  // after confirm() returns, so the check waits instead of reading at once.
+  const c = loadCustomizerWithClock();
+  c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }]));
+  let res = null;
+  c.api.importText(JSON.stringify({ savedFilters: [{ name: 'file', expr: 'hops > 1' }] }), () => true, (r) => { res = r; });
+  assert.strictEqual(res, null, 'no answer before the wait');
+  assert.deepStrictEqual(JSON.parse(c.ls.getItem(SF_KEY)).map(f => f.name), ['mine'], 'nothing written before the wait');
+  c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }, { name: 'late', expr: 'snr > 2', ts: 2 }]));
+  c.clock.advance(c.api.IMPORT_SETTLE_MS);
+  assert.ok(res && !res.ok && /changed while this question was open/.test(res.message), JSON.stringify(res));
+  assert.deepStrictEqual(JSON.parse(c.ls.getItem(SF_KEY)).map(f => f.name), ['mine', 'late']);
+});
+
+test('a change in another tab that loses nothing more lets the import go on', () => {
+  const c = importCase([{ name: 'mine', expr: 'snr > 1', ts: 1 }]);
+  let res;
+  c.api.importText(JSON.stringify({ savedFilters: [{ name: 'file', expr: 'hops > 1' }] }), () => {
+    // The other tab saved the very filter the file brings.
+    c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }, { name: 'file', expr: 'hops > 1', ts: 2 }]));
+    return true;
+  }, (r) => { res = r; });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.deepStrictEqual(JSON.parse(c.ls.getItem(SF_KEY)).map(f => f.name), ['file']);
+});
+
+test('a cancelled import keeps a change that is still waiting to be saved', () => {
+  for (const answer of ['cancel', 'changed']) {
+    const c = loadCustomizerWithClock();
+    c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }]));
+    c.api.setOverride('theme', 'accent', '#abcdef');
+    let res;
+    c.api.importText(JSON.stringify({ theme: { accent: '#000000' }, savedFilters: [{ name: 'file', expr: 'hops > 1' }] }), () => {
+      if (answer === 'cancel') return false;
+      c.ls.setItem(SF_KEY, JSON.stringify([{ name: 'mine', expr: 'snr > 1', ts: 1 }, { name: 'new', expr: 'snr > 2', ts: 2 }]));
+      return true;
+    }, (r) => { res = r; });
+    c.clock.advance(5000);
+    assert.ok(res && !res.ok, answer + ': ' + JSON.stringify(res));
+    const stored = JSON.parse(c.ls.getItem('cs-theme-overrides') || '{}');
+    assert.strictEqual(stored.theme && stored.theme.accent, '#abcdef', answer + ': the pending accent was dropped: ' + JSON.stringify(stored));
+  }
+});
+
+// A status line and an Import button for showImportResult().
+function importPanel(c) {
+  const status = { textContent: '', cls: {}, classList: { toggle(k, on) { status.cls[k] = !!on; } }, scrollIntoView() {} };
+  const btn = { textContent: '', innerHTML: 'ICON Import File', focused: 0, focus() { btn.focused++; } };
+  Object.defineProperty(btn, 'textContent', { get() { return this._t || ''; }, set(v) { this._t = v; this.innerHTML = v; } });
+  c.ctx.document.getElementById = (id) => (id === 'cv2ImportStatus' ? status : id === 'cv2ImportFile' ? btn : null);
+  return { status, btn };
+}
+
+test('the answer shows after 50 ms and stays until 8 s after the import', () => {
+  const c = loadCustomizerWithClock();
+  const { status } = importPanel(c);
+  c.api.showImportResult({ ok: true, message: 'Imported.' });
+  assert.strictEqual(status.textContent, '', 'set a moment later, so screen readers see a change');
+  c.clock.advance(50);
+  assert.strictEqual(status.textContent, 'Imported.');
+  c.clock.advance(7949);
+  assert.strictEqual(status.textContent, 'Imported.', 'still there at 7999 ms');
+  c.clock.advance(1);
+  assert.strictEqual(status.textContent, '', 'gone at 8000 ms');
+  assert.strictEqual(c.api.IMPORT_ANSWER_MS, 8000);
+});
+
+test('a second answer inside the 8 s gets its own full time', () => {
+  const c = loadCustomizerWithClock();
+  const { status } = importPanel(c);
+  c.api.showImportResult({ ok: true, message: 'Imported.' });
+  c.clock.advance(6000);
+  c.api.showImportResult({ ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' });
+  c.clock.advance(4000);
+  assert.strictEqual(status.textContent, 'Import cancelled. Nothing was changed.');
+  c.clock.advance(4000);
+  assert.strictEqual(status.textContent, '');
+});
+
+test('after Cancel the Import button keeps its text; a refused file puts the reason there for 3 s', () => {
+  const c = loadCustomizerWithClock();
+  const { btn, status } = importPanel(c);
+  c.api.showImportResult({ ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' });
+  c.clock.advance(100);
+  assert.strictEqual(btn.innerHTML, 'ICON Import File', 'button untouched after Cancel');
+  assert.strictEqual(status.cls['is-error'], false, 'a cancel is not an error');
+  c.api.showImportResult({ ok: false, message: 'Invalid JSON' });
+  assert.strictEqual(btn.textContent, 'Invalid JSON');
+  assert.strictEqual(status.cls['is-error'], true);
+  c.clock.advance(3000);
+  assert.ok(/Import File<\/?/.test(btn.innerHTML) || /Import File$/.test(btn.innerHTML), 'restored: ' + btn.innerHTML);
+});
+
+test('after a successful import the focus goes back to the Import button', () => {
+  const c = loadCustomizerWithClock();
+  const { btn } = importPanel(c);
+  c.api.showImportResult({ ok: true, message: 'Imported.' });
+  assert.strictEqual(btn.focused, 1, 'the redrawn panel drops the focus; it is put back');
+  c.api.showImportResult({ ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' });
+  assert.strictEqual(btn.focused, 1, 'a cancel does not redraw the panel, so the focus is left alone');
 });
 
 // ── #968 M2: the Live kiosk section ──
