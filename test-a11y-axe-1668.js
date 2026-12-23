@@ -81,6 +81,7 @@ const ROUTES = [
   '/analytics?tab=prefix-tool',
   '/analytics?tab=my-repeaters',
   '/analytics?tab=repeater-metrics',
+  '/analytics?tab=requests',  // #1548 (the fixture's real counts)
   '/analytics?tab=foreign-traffic',
   '/analytics?tab=wardriving',
   '/analytics?tab=areas',
@@ -110,7 +111,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions',
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
-  'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
+  'repeater-metrics', 'requests', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
   'advert-intervals', 'hardware', 'power', 'owners', 'propagation', 'growth',
 ];
 

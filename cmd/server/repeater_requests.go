@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,6 +40,9 @@ type RequestPeer struct {
 	Pubkey string `json:"pubkey"`
 	Name   string `json:"name"`
 	Role   string `json:"role"`
+	// Shown although hiddenNamePrefixes hides it: only in
+	// GET /api/analytics/requests (#1548), never on a node page.
+	NameHidden bool `json:"nameHidden,omitempty"`
 }
 
 type RequestRates struct {
@@ -60,6 +64,8 @@ type RequesterIdentity struct {
 	Name      string `json:"name"`
 	KnownExit bool   `json:"knownExit"`
 	MatchedBy string `json:"matchedBy"` // probable association, never authenticated sender identity
+	// As RequestPeer.NameHidden: only in GET /api/analytics/requests.
+	NameHidden bool `json:"nameHidden,omitempty"`
 }
 
 type Requester struct {
@@ -78,6 +84,7 @@ type requestSnapshot struct {
 	at            time.Time
 	coverageHours int
 	totals        *[256]requestSummary
+	senders       *[256]senderSummary
 	nodes         map[string]RequestPeer
 	peers         [256][]string
 	repeaters     [256]int
@@ -196,7 +203,13 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 		}
 		p := &requestSnapshot{at: c.now(), nodes: make(map[string]RequestPeer, len(nodes)), exits: make(map[string]bool)}
 		p.coverageHours = s.store.requestCoverageHours(p.at, c.requestHours)
-		p.totals = c.requestWindow(p.at)
+		cfg := s.cfg.repeaterRequestStatsConfig()
+		// Floor errs toward keeping a pair; the rule decides the name.
+		nameFrom := math.Floor(cfg.ListRequestersFromPerDay * float64(cfg.WindowDays))
+		if nameFrom > math.MaxUint32 {
+			nameFrom = math.MaxUint32
+		}
+		p.totals, p.senders = c.requestWindow(p.at, uint32(nameFrom))
 		for _, n := range nodes {
 			key, ok := exitHintKey(n.PublicKey)
 			if !ok {
@@ -206,7 +219,7 @@ func (s *Server) requestSnapshot() (*requestSnapshot, error) {
 			if _, exists := p.nodes[pk]; exists {
 				continue
 			}
-			p.nodes[pk] = RequestPeer{pk, n.Name, normalizeRole(n.Role)}
+			p.nodes[pk] = RequestPeer{Pubkey: pk, Name: n.Name, Role: normalizeRole(n.Role)}
 			if p.nodes[pk].Role == "repeater" {
 				p.repeaters[key[0]]++
 			}
@@ -261,6 +274,98 @@ func (p *requestSnapshot) percentile(requests uint32, hidden map[string]struct{}
 	return 100 * float64(lower) / float64(total)
 }
 
+// requestVisibility is who a request answer may name or list. It is
+// built per request, outside the 30 s cache, so a blacklist, hidden advert
+// or rename takes effect on the next request.
+type requestVisibility struct {
+	p      *requestSnapshot
+	cfg    *Config
+	hidden map[string]struct{} // blacklisted keys and keys with a hidden name
+	// The two blacklists, read once per request (lower-case keys).
+	nodeBlacklist, observerBlacklist map[string]bool
+	// showNameHidden is the #1548 exception, used only by
+	// GET /api/analytics/requests: a node hidden by hiddenNamePrefixes is
+	// shown there, because nobody should hide the airtime they spend on
+	// other people's nodes by renaming a node. The blacklists still hide.
+	showNameHidden bool
+}
+
+func (v requestVisibility) blacklisted(pk string) bool {
+	return v.nodeBlacklist[pk] || v.observerBlacklist[pk]
+}
+
+// nameHidden: hidden by its name (node, inactive or observer name, or its
+// newest advert), not by a blacklist.
+func (v requestVisibility) nameHidden(pk string) bool {
+	if v.blacklisted(pk) {
+		return false
+	}
+	_, hidden := v.hidden[pk]
+	return hidden || v.cfg.IsNameHidden(v.p.nodes[pk].Name)
+}
+
+func (v requestVisibility) visible(pk string) bool {
+	if v.blacklisted(pk) {
+		return false
+	}
+	return v.showNameHidden || !v.nameHidden(pk)
+}
+
+// peer is the roster entry of a visible key, marked if its name hides it.
+func (v requestVisibility) peer(pk string) RequestPeer {
+	n := v.p.nodes[pk]
+	n.NameHidden = v.nameHidden(pk)
+	return n
+}
+
+// requestView is the snapshot plus the visibility of this request.
+func (s *Server) requestView(showNameHidden bool) (*requestSnapshot, requestVisibility, error) {
+	p, err := s.requestSnapshot()
+	if err != nil {
+		return nil, requestVisibility{}, err
+	}
+	hidden, err := hiddenIdentityKeys(s.db, s.cfg)
+	if err != nil {
+		return nil, requestVisibility{}, err
+	}
+	// Include the store's newest hidden advert even before the DB name
+	// catches up. Read the already published keys without scanning packets.
+	if snap := s.store.hiddenSnap.Load(); snap != nil {
+		maps.Copy(hidden, snap.pk)
+	}
+	return p, requestVisibility{p: p, cfg: s.cfg, hidden: hidden, nodeBlacklist: s.cfg.blacklistSet(), observerBlacklist: s.cfg.obsBlacklistSet(), showNameHidden: showNameHidden}, nil
+}
+
+// requesterNames is the #1335 naming rule for one (sender, receiver)
+// pair, used by the node page and by #1548. A name needs the whole window
+// counted, nothing missing at the receiver, at least
+// listRequestersFromPerDay for the pair, and a login before its first
+// request by a visible, named node. One login key gives the identity;
+// several give candidates, of which any that pass are listed.
+func (p *requestSnapshot) requesterNames(rank rankedRequester, incomplete bool, cfg RepeaterRequestStatsConfig, vis requestVisibility) (*RequesterIdentity, []RequesterIdentity) {
+	days := float64(cfg.WindowDays)
+	if incomplete || p.coverageHours != cfg.WindowDays*24 || !rank.timingKnown || float64(rank.requests)/days < cfg.ListRequestersFromPerDay {
+		return nil, nil
+	}
+	var candidates []RequesterIdentity
+	for _, k := range rank.keys {
+		if rank.firstRequest < k.firstLogin {
+			continue // a request before this login could belong to an older session
+		}
+		id := hex.EncodeToString(k.key[:])
+		n, known := p.nodes[id]
+		if !known || n.Name == "" || !vis.visible(id) {
+			continue
+		}
+		candidates = append(candidates, RequesterIdentity{Pubkey: id, Name: n.Name, KnownExit: p.exits[id], MatchedBy: "login-prefix", NameHidden: vis.nameHidden(id)})
+	}
+	if len(rank.keys) == 1 && len(candidates) == 1 {
+		return &candidates[0], nil
+	}
+	slices.SortFunc(candidates, func(a, b RequesterIdentity) int { return strings.Compare(a.Pubkey, b.Pubkey) })
+	return nil, candidates
+}
+
 func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 	pk := strings.ToLower(mux.Vars(r)["pubkey"])
 	key, ok := exitHintKey(pk)
@@ -269,25 +374,12 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not found")
 		return
 	}
-	p, err := s.requestSnapshot()
+	p, vis, err := s.requestView(false)
 	if err != nil {
 		writeError(w, 503, "node data unavailable")
 		return
 	}
-	hidden, err := hiddenIdentityKeys(s.db, s.cfg)
-	if err != nil {
-		writeError(w, 503, "node data unavailable")
-		return
-	}
-	// Include the store's newest hidden advert even before the DB name
-	// catches up. Read the already published keys without scanning packets.
-	if snap := s.store.hiddenSnap.Load(); snap != nil {
-		maps.Copy(hidden, snap.pk)
-	}
-	visible := func(pk string) bool {
-		_, blocked := hidden[pk]
-		return !blocked && !s.cfg.IsNameHidden(p.nodes[pk].Name)
-	}
+	hidden, visible := vis.hidden, vis.visible
 	switch p.nodes[pk].Role {
 	case "repeater", "room", "room_server", "sensor":
 		if !visible(pk) {
@@ -315,26 +407,10 @@ func (s *Server) handleNodeRequests(w http.ResponseWriter, r *http.Request) {
 	out.Percentile = p.percentile(v.requests, hidden)
 	for _, rank := range v.top {
 		row := Requester{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests}
-		if !v.incomplete && p.coverageHours == cfg.WindowDays*24 && rank.timingKnown && float64(rank.requests)/days >= cfg.ListRequestersFromPerDay {
-			for _, k := range rank.keys {
-				if rank.firstRequest < k.firstLogin {
-					continue // a request before this login could belong to an older session
-				}
-				id := hex.EncodeToString(k.key[:])
-				n, known := p.nodes[id]
-				if !known || n.Name == "" || !visible(id) {
-					continue
-				}
-				candidate := RequesterIdentity{id, n.Name, p.exits[id], "login-prefix"}
-				row.RequestRates = rank.rates(days)
-				if len(rank.keys) == 1 {
-					row.RequesterIdentity = &candidate
-				} else {
-					row.SharedPrefix = true
-					row.Candidates = append(row.Candidates, candidate)
-				}
-			}
-			slices.SortFunc(row.Candidates, func(a, b RequesterIdentity) int { return strings.Compare(a.Pubkey, b.Pubkey) })
+		row.RequesterIdentity, row.Candidates = p.requesterNames(rank, v.incomplete, cfg, vis)
+		if row.RequesterIdentity != nil || row.Candidates != nil {
+			row.RequestRates = rank.rates(days)
+			row.SharedPrefix = row.Candidates != nil
 		}
 		out.Requesters = append(out.Requesters, row)
 	}

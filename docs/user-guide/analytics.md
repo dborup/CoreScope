@@ -10,7 +10,7 @@ The Analytics page (**Mesh Analytics**) has charts and tables about the whole me
 
 ## The tabs
 
-A visitor sees **26 tabs**. One more, **Owners**, appears only when the site has owner accounts turned on. The tabs are in this order:
+A visitor sees **27 tabs**. One more, **Owners**, appears only when the site has owner accounts turned on. The tabs are in this order:
 
 | Tab | What it covers | Link name (`tab=`) |
 |---|---|---|
@@ -24,6 +24,7 @@ A visitor sees **26 tabs**. One more, **Owners**, appears only when the site has
 | [Nodes](#nodes) | Node status and the most active nodes | `nodes` |
 | [My Repeaters](#my-repeaters) | The repeaters you have starred | `my-repeaters` |
 | [Repeater Metrics](#repeater-metrics) | Repeaters compared, and the busiest ones | `repeater-metrics` |
+| [Requests](#requests) | Who asks the most over the mesh, and which prefixes are asked the most | `requests` |
 | [Distance](#distance) | How far the hops reach | `distance` |
 | [Propagation](#propagation) | Long links in lifted conditions (ducting) | `propagation` |
 | [Neighbor Graph](#neighbor-graph) | Which nodes hear each other | `neighbor-graph` |
@@ -233,6 +234,29 @@ A watch-list of the repeaters you have starred. Star a repeater with the ☆ on 
 Seen airtime is shown as "≥" for the same reason. It leaves out the repeater's own adverts, direct-routed traffic and packets no observer heard. A low value therefore does not prove a repeater is under the 10 % per-hour duty-cycle limit. A value flagged at the limit does mean it is over.
 
 The relayed count is not the same number as "All traffic · 24 h" on Home › My Mesh, which also counts the repeater's own adverts and traffic addressed to it.
+
+## Requests
+
+How often nodes ask each other over the mesh for status, telemetry or neighbours, for the whole network. It uses the same counts as **Requests from the mesh** on a node page ([Nodes](nodes.md#requests-from-the-mesh)), over the same period (`repeaterRequestStats.windowDays`, 7 days by default). The filters above do not apply.
+
+A request carries only the first byte of the sender's key and of the receiver's key, the *prefix*. Each row is therefore a prefix, never a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display; the tab does not judge.
+
+Two buttons pick the table:
+
+- **Who asks the most:** one row per sender prefix. Columns: **Sender**, **Requests a day** (with the total under it), **Nodes asked** (how many receiver prefixes it asked), **Asks most** (its five busiest receivers, each with its count and the nodes behind it), **By flood**, **Airtime a day** and **Probable name**. The totals come from every sender and receiver pair, not from the ten senders a node page lists.
+- **Asked the most:** one row per receiver prefix. Columns: **Receiver**, **Requests a day**, **Senders** (how many sender prefixes asked it), **Top sender**, **Airtime a day** and **Nodes with this prefix**. "(shared prefix)" means more than one key is known behind it, hidden and blocked ones included. Every prefix keeps its row, also one that belongs only to hidden or blocked nodes.
+
+"shared prefix" under a sender means the same: more than one key is known on that byte, so the row can be several nodes even when it has a name.
+
+Each table shows the 50 prefixes with the most requests; the line above it says how many there are in all. The column headers sort the rows shown. A node's name links to the **Requests from the mesh** section of its page, except for a node hidden by its name (below), which is shown as text.
+
+**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one; the line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, each receiver in **Asks most** shows its own. A change to who is hidden shows on the next visit.
+
+**Hidden nodes.** This tab is the one place on the site where a node hidden by its name (`hiddenNamePrefixes`, `🚫` by default) is still named, by the same rule as any other node, and listed behind its prefix. The tab shows who spends airtime asking other people's nodes, and renaming a node should not hide that. Its name is plain text without a link, because its node page stays hidden. A node the operator has blocked (`nodeBlacklist` or `observerBlacklist`) is never named or listed here; its prefix still keeps its row and its count, and still counts as shared. See [Hidden nodes](configuration.md#hidden-nodes).
+
+If the server has not counted the whole period, a line says so and no names are shown. If the request statistics are switched off on the server, or not ready yet after a restart, the tab says so; it does not retry by itself. If some requests could not be counted pair by pair, a line says that the totals per sender may be too low.
+
+Link: `#/analytics?tab=requests`. `rtable=receivers` opens **Asked the most**, and `rsort=` keeps the order, for example `rsort=senders:asc`.
 
 ## Distance
 
@@ -578,3 +602,4 @@ The hash size is set in each node's firmware settings.
 - Charts shrink to the screen width.
 - **Propagation:** the map is behind a **Show map** button. **Show on map** opens it. One finger scrolls the page past the map; zoom with the + and − buttons.
 - **Areas (DAGI):** each row in the compare table is reduced to the area and the sorted value.
+- **Requests:** **Nodes asked**, **Senders**, **By flood** and **Airtime a day** are left out; every other column stays. A link to a sort by one of these columns opens in the default order.

@@ -246,6 +246,8 @@
             <button class="tab-btn" data-tab="nodes">Nodes</button>
             <button class="tab-btn" data-tab="my-repeaters">My Repeaters</button>
             <button class="tab-btn" data-tab="repeater-metrics">Repeater Metrics</button>
+            <!-- #1548 — who asks the most, next to Repeater Metrics. -->
+            <button class="tab-btn" data-tab="requests">Requests</button>
             <button class="tab-btn" data-tab="distance">Distance</button>
             <!-- #1111 M2b — long links in lifted conditions, next to Distance. -->
             <button class="tab-btn" data-tab="propagation">Propagation</button>
@@ -448,6 +450,9 @@
       // map swaps tiles through ThemeWatch; a redraw would only drop the
       // selected opening's lists and the map's zoom.
       if (_currentTab === 'propagation') return;
+      // #1548: Requests is drawn on CSS variables only; a redraw would only
+      // fetch the same answer again.
+      if (_currentTab === 'requests') return;
       // #1038 M2: Growth colours are CSS classes on the --role-* tokens.
       if (_currentTab === 'growth') return;
       renderTab(_currentTab);
@@ -475,7 +480,8 @@
     resetAnalyticsLoad();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    if (_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    // Requests (#1548) counts the whole mesh over its own window too.
+    if (_currentTab !== 'requests' && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -585,6 +591,9 @@
     // with RF Health and Scopes, so a tab switch keeps the shown tab's own.
     // #1038 M3 — areas: the per-area table's level or area.
     'growth': ['role', 'range', 'scope', 'foreign', 'areas'],
+    // #1548 — the Requests tab's table and its order
+    // (public/analytics-requests.js URL_PARAMS).
+    'requests': ['rtable', 'rsort'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -776,6 +785,8 @@
       case 'propagation': if (window.AnalyticsPropagation) await AnalyticsPropagation.render(el, api, function () { return _currentTab === 'propagation'; }); break;
       // #1038 M2 — public/analytics-growth.js, one /analytics/growth per visit and scope.
       case 'growth': if (window.AnalyticsGrowth) await AnalyticsGrowth.render(el, api, function () { return _currentTab === 'growth'; }); break;
+      // #1548 — public/analytics-requests.js, one cached /analytics/requests.
+      case 'requests': if (window.AnalyticsRequests) await AnalyticsRequests.render(el, api, function () { return _currentTab === 'requests'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
