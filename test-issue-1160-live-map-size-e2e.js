@@ -72,6 +72,9 @@ const SAVED = { lat: 55.6761, lng: 12.5683, zoom: 9 };
 async function open(browser, o) {
   const ctx = await browser.newContext({ viewport: { width: o.w, height: o.h }, reducedMotion: o.motion });
   await ctx.routeWebSocket(/.*/, () => {});
+  // No map tiles from the internet: page.goto waits for `load`, and one tile
+  // that is never answered held it past its 30 s (#1575).
+  await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, (route) => route.fulfill({ status: 204, body: '' }));
   if (o.saved) await ctx.addInitScript((v) => { try { localStorage.setItem('live-map-view', v); } catch (_) {} }, JSON.stringify(o.saved));
   const page = await ctx.newPage();
   const errors = [];
