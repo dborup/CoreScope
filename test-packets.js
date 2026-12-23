@@ -1418,6 +1418,117 @@ console.log('\n=== packets.js: TableResponsive.unhidden (#258) ===');
   });
 }
 
+// #1511: the Packets list re-measures its row height when the hidden columns
+// change. TableResponsive.apply() re-runs after every render of the rows, so it
+// must say so only on a real change -- and a re-run while the user has revealed
+// the columns must not take the "hide" button away.
+console.log('\n=== packets.js: TableResponsive change event and reveal (#1511) ===');
+{
+  const ctx = loadPacketsSandbox();
+  const TR = ctx.window.TableResponsive;
+  ctx.CustomEvent = class CustomEvent { constructor(type) { this.type = type; } };
+  const fakeEl = (tag) => {
+    const classes = new Set();
+    const listeners = {};
+    const e = {
+      tagName: tag.toUpperCase(), children: [], parent: null, attrs: {}, style: {}, colSpan: 1, textContent: '',
+      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      getAttribute: (k) => (k in e.attrs ? e.attrs[k] : null),
+      setAttribute: (k, v) => { e.attrs[k] = String(v); },
+      addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+      appendChild: (c) => { c.parent = e; e.children.push(c); return c; },
+      remove: () => { if (e.parent) { e.parent.children.splice(e.parent.children.indexOf(e), 1); e.parent = null; } },
+      click: () => (listeners.click || []).forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} })),
+    };
+    return e;
+  };
+  ctx.document.createElement = fakeEl;
+  // Priority 3 hides at <= 1024 px, 4 at <= 900, 5 at <= 768; a spacer row is
+  // one cell across, as the list's are.
+  const makeTable = () => {
+    const ths = ['1', '1', '3', '4', '5'].map((p) => { const th = fakeEl('th'); th.setAttribute('data-priority', p); return th; });
+    const rows = [0, 1, 2].map(() => { const tr = fakeEl('tr'); ths.forEach(() => tr.appendChild(fakeEl('td'))); return tr; });
+    const spacer = fakeEl('tr');
+    const wide = spacer.appendChild(fakeEl('td'));
+    wide.colSpan = ths.length;
+    rows.unshift(spacer);
+    const all = () => {
+      const out = [];
+      const walk = (n) => { out.push(n); n.children.forEach(walk); };
+      ths.forEach(walk);
+      rows.forEach(walk);
+      return out;
+    };
+    const events = [];
+    const table = {
+      isConnected: true,
+      events,
+      querySelectorAll: (sel) => {
+        if (sel === 'thead > tr > th') return ths;
+        if (sel === 'tbody > tr') return rows;
+        return all().filter((n) => n.classList.contains(sel.replace(/^\./, '')));
+      },
+      querySelector: (sel) => table.querySelectorAll(sel)[0] || null,
+      dispatchEvent: (ev) => { events.push(ev.type); return true; },
+    };
+    return table;
+  };
+  const hiddenThs = (t) => t.querySelectorAll('thead > tr > th').filter((th) => th.classList.contains('col-hidden')).length;
+  const changes = (t) => t.events.filter((x) => x === 'table-columns-changed').length;
+
+  test('#1511: apply() sends table-columns-changed when the hidden columns change, and only then', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 3, 'precondition: three columns hidden at 768 px');
+    assert.strictEqual(changes(t), 1, 'the first apply hides columns');
+    TR.apply(t);
+    TR.apply(t);
+    assert.strictEqual(changes(t), 1, 'a re-apply after a render hides the same columns: no event');
+    ctx.window.innerWidth = 1000;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 1);
+    assert.strictEqual(changes(t), 2, 'a narrower set of hidden columns');
+    TR.apply(t);
+    assert.strictEqual(changes(t), 2);
+    ctx.window.innerWidth = 1440;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 0);
+    assert.strictEqual(changes(t), 3, 'every column shown');
+  });
+
+  test('#1511: "+N hidden" switched on and off sends table-columns-changed', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    const pill = t.querySelector('.col-hidden-pill');
+    assert(pill && /\+3 hidden/.test(pill.textContent), 'precondition: the pill says +3 hidden');
+    pill.click();
+    assert.strictEqual(hiddenThs(t), 0, 'the pill shows every column');
+    assert.strictEqual(changes(t), 2, 'columns shown');
+    const rehide = t.querySelector('.col-rehide-pill');
+    assert(rehide, 'precondition: a "hide" button');
+    rehide.click();
+    assert.strictEqual(hiddenThs(t), 3, '"hide" hides them again');
+    assert.strictEqual(changes(t), 3, 'columns hidden again');
+  });
+
+  test('#1511: a re-apply while the columns are revealed keeps the "hide" button', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    t.querySelector('.col-hidden-pill').click();
+    // What the MutationObserver does after each render of the rows.
+    TR.apply(t);
+    TR.apply(t);
+    assert(t.querySelector('.col-rehide-pill'), 'the "hide" button is still there');
+    assert.strictEqual(t.querySelectorAll('.col-hidden').length, 0, 'every column and cell still shown');
+    assert.strictEqual(changes(t), 2, 'no event for a re-apply that changes nothing');
+  });
+}
+
 console.log('\n=== packets.js: buildGroupRowHtml ===');
 {
   const ctx = loadPacketsSandbox();
