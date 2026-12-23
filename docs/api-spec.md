@@ -477,12 +477,22 @@ Requests without `mem=1` are never limited.
     "present":        number,       // (observer, hour) presence entries
     "entries":        number,       // the four above together
     "dropped":        number,       // new keys refused at a per-hour cap
-    "outOfWindow":    number,       // feeds older than the window (or in the future), ignored
+    "outOfWindow":    number,       // feeds outside a window (older, or in the future), ignored; see below
     "evaluations":    number,       // snapshot builds (at most one per 60 s)
     "lastEvaluateMs": number
   }
 }
 ```
+
+`exitNodeHint.outOfWindow` is a diagnostic sum, not a count of distinct
+transmissions. It adds one for each observation whose time is outside the
+hint's window, each transmission the hint refuses as outside its window,
+and each REQ, ANON_REQ or RESPONSE whose first observation the request
+stats drop as outside theirs. That last part includes retained history
+older than the request window when the store loads at startup. A
+transmission refused by both at its first observation counts once. An
+ANON_REQ that the request stats drop at its first observation can count
+again when the hint refuses it at a later one.
 
 ---
 
@@ -1042,7 +1052,18 @@ ambiguous. They never add a name or key to the list.
 - The rolling window includes the current UTC hour and the preceding
   `24 × windowDays − 1` hours. Each transmission counts once by first
   observation time. Later observations can refine route evidence only for
-  transmissions already counted. All daily rates divide by the full window, so partial
+  transmissions already counted. The ingestor's clock writes `first_seen`
+  and the server's clock sets the current hour. A transmission stamped in
+  the next hour, and at most one minute ahead of the server's clock,
+  counts in the server's current hour and leaves the window with it. One
+  stamped further ahead is dropped and counted in `outOfWindow` of
+  `/api/perf` (the `exitNodeHint` block, so shown only while the hint is
+  enabled). Its destination is then `incomplete` while the server's next
+  hour is in the window. If the server's clock goes back, stamps from
+  before and after the step can be out of order: a transmission counted
+  while the server's clock is behind the latest time it has seen makes its
+  destination `incomplete` while that transmission's hour is in the
+  window. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. The request kind is encrypted, so
   this also counts failed logins and anonymous regions, owner and clock
@@ -1058,8 +1079,10 @@ ambiguous. They never add a name or key to the list.
   (an empty database, a load cut by `maxMemoryMB`, a count that does not
   match or a failed background load), coverage grows by one hour each
   hour. It covers the full window once the window's oldest hour is the
-  first whole hour after the startup. The second edge assumes that the
-  ingestor's clock, which writes `first_seen`, is not ahead of the server's.
+  first whole hour after the startup. The second edge starts one minute
+  after the cursors were read: a transmission written just before them
+  can carry a `first_seen` up to that much later. It assumes the
+  ingestor's clock is at most one minute ahead of the server's.
   A partially covered oldest hour is excluded, even if it
   contains traffic; quiet hours with proven coverage are included. Zero means
   no bucket start is proven, not that no traffic was seen. The counters
@@ -1104,10 +1127,11 @@ ambiguous. They never add a name or key to the list.
   exit hint in that order. Both blacklists and hidden names apply on every
   request, including when the aggregate comes from the 30-second cache.
 - Each hour stores at most 256 destination totals, 2,048 requester and
-  destination byte pairs, and 512 login key and destination pairs. At
-  most ten login candidates are retained per listed prefix. If a limit
-  drops evidence, `incomplete` is true for that destination, the ranking
-  can be partial and all requester names are withheld. Totals and distinct
+  destination byte pairs, 256 such pairs stamped in the next hour, and 512
+  login key and destination pairs. At most ten login candidates are
+  retained per listed prefix. If a limit or the clock drops evidence,
+  `incomplete` is true for that destination, the ranking can be partial
+  and all requester names are withheld. Totals and distinct
   sender counts still include every valid REQ.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,

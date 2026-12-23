@@ -227,8 +227,9 @@
   // ── The account page's sections ───────────────────────────────────────
 
   // render fills host with the owned nodes, the linking flow and the
-  // notices. deps: { call, account, myNodeKeys, myNodesSyncing,
-  // refresh(flash), poll, stopPoll, waitApplied(id, onDone), flash };
+  // notices. deps: { call, account, adminConsole, myNodeKeys,
+  // myNodesSyncing, refresh(flash), poll, stopPoll, waitApplied(id,
+  // onDone), flash }; adminConsole is Account.adminConsole();
   // myNodeKeys is MyNodes' keys now (see linkable), myNodesSyncing says a
   // My nodes change is still queued; flash ({text, kind}) is the outcome
   // of the write that led to this render, shown in the status line.
@@ -352,6 +353,9 @@
     });
     actions.appendChild(leave);
     li.appendChild(actions);
+    // The admin console's reports for this node, closed until opened
+    // (account-adminkeys.js).
+    if (root.AccountAdminKeys) root.AccountAdminKeys.mount(li, l, deps);
     return li;
   }
 
