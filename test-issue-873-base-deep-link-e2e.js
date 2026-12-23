@@ -27,6 +27,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { tapRow } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13873';
 const PNG_1X1 = Buffer.from(
@@ -177,11 +178,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
     await page.waitForTimeout(1200);
   }
+  /* A row is tapped through the shared tests/e2e-tap.js tapRow (#1472,
+   * #1483): on a phone only once its box holds still and the row itself is
+   * under the finger, since the list can still glide from the last swipe.
+   * No retry: a wrong row still fails the caller's "selected" check. */
   async function tap(page, view, sel) {
-    const b = await page.locator(sel).first().boundingBox();
-    assert(b, 'not on the page: ' + sel);
-    const x = Math.round(b.x + Math.min(b.width / 2, 40)), y = Math.round(b.y + b.height / 2);
-    if (view.touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    await tapRow(page, view, sel, { minHeight: TOUCH_ROW_MIN });
     await page.waitForTimeout(300);
   }
   async function openControl(page, view) {

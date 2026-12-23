@@ -163,7 +163,7 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 
 ## Signing out and deleting
 
-- **Sign out** ends the session in this browser.
+- **Sign out** ends the session in this browser. While you are signed in, the nodes on your account count as favorites here; after signing out, only the stars set in this browser are left. Up to v0.2.13 the account's nodes were stored as favorites too, and those stars stay until you click them off.
 - **Sign out everywhere** ends every session of the account, on every device, within a few seconds. Use it if you lost a phone or signed in on a shared computer. It always works, however many changes the account made before, and the page says it is done only once the server confirms it; if it could not be applied, the page says so. A sign-in code you proved but did not finish using cannot be used after it either.
 - **Delete account** deletes the account, its list and its node links; the other owners of your nodes get a notice that a co-owner left. Station data you set for your nodes is not touched (it is not part of the account).
 - An account nobody signs in to for 24 months is deleted automatically. A sign-in with a passkey counts: the site records the account's last sign-in at most once a day.
