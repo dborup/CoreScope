@@ -394,5 +394,24 @@ test('overLimit() counts the valid filters past the 200 the file holds', () => {
   assert(SF.maxFilters === 200, 'the limit is exposed for the notice');
 });
 
+test('nameList() flattens direction isolates (U+2066-U+2069) and U+061C', () => {
+  const { SF } = freshUX();
+  for (const c of ['\u2066', '\u2067', '\u2068', '\u2069', '\u061c']) {
+    const out = SF.nameList(['a' + c + 'b']);
+    assert(out === 'a b', 'U+' + c.charCodeAt(0).toString(16) + ' → ' + JSON.stringify(out));
+  }
+  assert(SF.nameList(['x\u2067\u05e9\u05dc\u05d5\u05dd\u2069y']) === 'x \u05e9\u05dc\u05d5\u05dd y', 'a run between isolates keeps its letters');
+});
+
+test('a name of exactly 64 characters goes in the file and is shortened only when shown', () => {
+  const { SF, ls } = freshUX();
+  const n64 = 'n'.repeat(64);
+  ls.setItem(SF_KEY, JSON.stringify([{ name: n64, expr: 'snr > 1', ts: 1 }]));
+  assert(JSON.stringify(plain(SF.exportUser())) === JSON.stringify([{ name: n64, expr: 'snr > 1' }]), 'exported whole');
+  assert(SF.tooLong().length === 0, 'not too long');
+  assert(JSON.stringify(plain(SF.importLosses([{ name: 'other', expr: 'snr > 1' }]))) === JSON.stringify([n64]), 'named whole as a loss');
+  assert(SF.nameList([n64]) === 'n'.repeat(40) + '\u2026', 'shown as 40 characters and an ellipsis');
+});
+
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
 process.exit(fail > 0 ? 1 : 0);

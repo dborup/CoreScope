@@ -1997,7 +1997,9 @@
   // or change a saved filter this browser has. Names are plain text.
   function _importConfirmText(names) {
     return 'This file replaces the packet filters saved in this browser. ' +
-      'These saved filters are not in the file, or are different in it, and will be lost: ' +
+      (names.length === 1
+        ? 'This saved filter is not in the file, or is different in it, and will be lost: '
+        : 'These saved filters are not in the file, or are different in it, and will be lost: ') +
       _endSentence(window.FilterUX.SavedFilters.nameList(names)) + ' Import the file anyway?';
   }
 
@@ -2031,18 +2033,44 @@
     try { return window.FilterUX.SavedFilters.importLosses(data.savedFilters); } catch (e) { return []; }
   }
 
+  function _sameNames(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // #1499: how long an import waits after a yes before it counts the losses
+  // again. A filter another tab saved while the question was open reaches
+  // this tab's localStorage only some milliseconds after confirm() returns
+  // (measured in Chromium: not yet in a setTimeout 0, there after 10 ms).
+  var IMPORT_SETTLE_MS = 150;
+
   // Import the text of a settings file. confirmFn(message) is asked once,
   // and only when saved filters would be lost; false aborts with nothing
-  // changed. Returns { ok, cancelled, message } for the panel to show.
-  function _importText(text, confirmFn) {
+  // changed, and so does a yes after which the losses are no longer the
+  // ones asked about. done({ ok, cancelled, message }) gets the answer for
+  // the panel to show.
+  function _importText(text, confirmFn, done) {
     var data;
-    try { data = JSON.parse(text); } catch (e) { return { ok: false, message: 'Invalid JSON' }; }
+    try { data = JSON.parse(text); } catch (e) { done({ ok: false, message: 'Invalid JSON' }); return; }
     var result = validateShape(data);
-    if (!result.valid) return { ok: false, message: result.errors[0] };
+    if (!result.valid) { done({ ok: false, message: result.errors[0] }); return; }
     var losses = _savedFilterLosses(data);
-    if (losses.length && !confirmFn(_importConfirmText(losses))) {
-      return { ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' };
+    if (!losses.length) { done(_writeImport(data, losses)); return; }
+    if (!confirmFn(_importConfirmText(losses))) {
+      done({ ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' });
+      return;
     }
+    setTimeout(function () {
+      if (!_sameNames(_savedFilterLosses(data), losses)) {
+        done({ ok: false, cancelled: true, message: 'Your saved filters changed while this question was open. Nothing was changed; import the file again.' });
+        return;
+      }
+      done(_writeImport(data, losses));
+    }, IMPORT_SETTLE_MS);
+  }
+
+  function _writeImport(data, losses) {
     _cancelPendingOverrides();
     writeOverrides(data);
     var message = 'Imported.';
@@ -2050,7 +2078,31 @@
     return { ok: true, message: message };
   }
 
+  var IMPORT_ANSWER_MS = 8000;
   var _importStatusTimer = null;
+
+  // #1486: the answer goes to the live status line under the buttons, looked
+  // up again because a successful import re-renders the panel. It is set a
+  // moment after the render so screen readers see a change, not a new node.
+  // #1499: that re-render drops the focus, so it goes back to Import File.
+  function _showImportResult(res) {
+    var btn = document.getElementById('cv2ImportFile');
+    var isError = !res.ok && !res.cancelled;
+    if (isError && btn) {
+      btn.textContent = res.message;
+      setTimeout(function () { btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
+    }
+    if (res.ok && btn && btn.focus) btn.focus();
+    var status = document.getElementById('cv2ImportStatus');
+    if (!status) return;
+    status.classList.toggle('is-error', isError);
+    clearTimeout(_importStatusTimer);
+    setTimeout(function () {
+      status.textContent = res.message;
+      if (status.scrollIntoView) status.scrollIntoView({ block: 'nearest' });
+    }, 50);
+    _importStatusTimer = setTimeout(function () { status.textContent = ''; }, IMPORT_ANSWER_MS);
+  }
 
   function _debouncedWrite() {
     _updateSaveStatus('saving');
@@ -5618,37 +5670,17 @@
         if (!file) return;
         var reader = new FileReader();
         reader.onload = function () {
-          var res = _importText(reader.result, function (msg) { return confirm(msg); });
-          if (res.ok) {
-            _runPipeline();
-            _renderPanel(container);
-          }
-          _showImportResult(res);
+          _importText(reader.result, function (msg) { return confirm(msg); }, function (res) {
+            if (res.ok) {
+              _runPipeline();
+              _renderPanel(container);
+            }
+            _showImportResult(res);
+          });
         };
         reader.readAsText(file);
         importInput.value = '';
       });
-    }
-
-    // #1486: the answer goes to the live status line under the buttons, looked
-    // up again because a successful import re-renders the panel. It is set a
-    // moment after the render so screen readers see a change, not a new node.
-    function _showImportResult(res) {
-      var btn = document.getElementById('cv2ImportFile');
-      var isError = !res.ok && !res.cancelled;
-      if (isError && btn) {
-        btn.textContent = res.message;
-        setTimeout(function () { btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
-      }
-      var status = document.getElementById('cv2ImportStatus');
-      if (!status) return;
-      status.classList.toggle('is-error', isError);
-      clearTimeout(_importStatusTimer);
-      setTimeout(function () {
-        status.textContent = res.message;
-        if (status.scrollIntoView) status.scrollIntoView({ block: 'nearest' });
-      }, 50);
-      _importStatusTimer = setTimeout(function () { status.textContent = ''; }, 8000);
     }
 
     // Reset All — #1496: clear every customizer-touched piece of state,
@@ -6030,6 +6062,9 @@
     importConfirmText: _importConfirmText,
     tooLongText: _tooLongText,
     overLimitText: _overLimitText,
+    showImportResult: _showImportResult,
+    IMPORT_SETTLE_MS: IMPORT_SETTLE_MS,
+    IMPORT_ANSWER_MS: IMPORT_ANSWER_MS,
     computeEffective: computeEffective,
     setOverride: setOverride,
     clearOverride: clearOverride,

@@ -129,7 +129,7 @@
   // max characters (code points) is cut with an ellipsis.
   var NAME_SHOWN_CHARS = 40;
   function _plainName(s) {
-    var flat = String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ');
+    var flat = String(s).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ');
     var chars = Array.from ? Array.from(flat) : flat.split('');
     return chars.length > NAME_SHOWN_CHARS ? chars.slice(0, NAME_SHOWN_CHARS).join('') + '\u2026' : flat;
   }

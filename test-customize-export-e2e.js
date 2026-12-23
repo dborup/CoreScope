@@ -14,6 +14,10 @@
  *    once, Cancel leaves storage byte for byte; an import that worked says
  *    so (and how many filters it replaced) in a role=status line in view;
  *    a refused file still says why
+ *  - #1499: after Cancel the Import button keeps its text; after OK the
+ *    focus is back on it; one lost filter is asked about in the singular; a
+ *    filter saved in a second tab while the question is open stops the
+ *    import with nothing changed
  *  - #1499: the Export panel says how many saved filters do not fit past 200
  *  - #1499: on a cold start at 375x560 (no tip marked seen) no gesture tip
  *    lies over the customizer or its import answer
@@ -212,6 +216,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const fileReplace = writeFile('replace.json', { theme: { accent: '#2266aa' }, savedFilters: [{ name: 'From laptop', expr: 'hops > 1' }] });
   const fileBad = writeFile('bad.json', { savedFilters: 'nope' });
   const filePlain = writeFile('plain.json', { distanceUnit: 'km' });
+  const fileOther = writeFile('other.json', { theme: { accent: '#993311' }, savedFilters: [{ name: 'Other', expr: 'snr > 4' }] });
   const manyFilters = (n) => Array.from({ length: n }, (_, i) => ({ name: 'f' + i, expr: 'hops > ' + i, ts: i }));
   const shotDir = process.env.SHOT_DIR || '';
   const configs = [
@@ -231,6 +236,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     }, cfg.theme);
     const rp = await rctx.newPage();
     rp.setDefaultTimeout(8000);
+    // #1499: a second tab of the same browser, which saves a filter while
+    // the import question is open in the first.
+    const other = await rctx.newPage();
+    await other.goto(BASE + '/style.css', { waitUntil: 'domcontentloaded' });
     const errors = [];
     rp.on('pageerror', (e) => errors.push(e.message));
     const dialogs = [];
@@ -239,6 +248,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       dialogs.push(d.message());
       // A native dialog cannot be captured headless; keep its text instead.
       if (shotDir) fsx.writeFileSync(path.join(shotDir, 'confirm-' + tag.replace(' ', '-') + '.txt'), d.message());
+      if (answer === 'other-tab') {
+        await other.evaluate((k) => {
+          const list = JSON.parse(localStorage.getItem(k) || '[]');
+          list.push({ name: 'Tab two', expr: 'snr > 9', ts: 9 });
+          localStorage.setItem(k, JSON.stringify(list));
+        }, SF_KEY);
+      }
       if (answer) await d.accept(); else await d.dismiss();
     });
     const press = (sel) => cfg.touch ? rp.locator(sel).first().tap() : rp.locator(sel).first().click();
@@ -309,6 +325,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(/Import the file anyway\?$/.test(msg), 'ends with the question');
       assert(await storage() === before, 'storage changed after Cancel');
       await assertInView('#cv2ImportStatus');
+      const label = (await rp.locator('#cv2ImportFile').textContent()).trim();
+      assert(label === 'Import File', '#1499: the button text after Cancel is ' + JSON.stringify(label));
     });
 
     await step(tag + ': after OK the answer is in view, announced, and counts the replaced filters', async () => {
@@ -321,13 +339,30 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const stored = await rp.evaluate((k) => JSON.parse(localStorage.getItem(k)).map(f => f.name), SF_KEY);
       assert(JSON.stringify(stored) === '["From laptop"]', 'stored ' + JSON.stringify(stored));
       assert(await rp.locator('[data-cv2-too-long]').count() === 0, 'the too-long note goes when that filter is gone');
+      const focused = await rp.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
+      assert(focused === 'cv2ImportFile', '#1499: the focus after an import is on ' + focused);
       await shot('imported');
+    });
+
+    await step(tag + ': one lost filter is asked about in the singular; a filter saved in another tab meanwhile stops the import', async () => {
+      answer = 'other-tab';
+      await importFile(fileOther);
+      await waitStatus('Your saved filters changed while this question was open. Nothing was changed; import the file again.');
+      answer = false;
+      assert(dialogs.length === 3, 'one more dialog, got ' + dialogs.length);
+      assert(dialogs[2].indexOf('This saved filter is not in the file, or is different in it, and will be lost: From laptop. ') !== -1, 'singular: ' + dialogs[2]);
+      const stored = await rp.evaluate((k) => JSON.parse(localStorage.getItem(k)).map(f => f.name), SF_KEY);
+      assert(JSON.stringify(stored) === '["From laptop","Tab two"]', 'the other tab\'s filter must stay: ' + JSON.stringify(stored));
+      const theme = await rp.evaluate(() => JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').theme);
+      assert(theme && theme.accent === '#2266aa', 'nothing else imported either: ' + JSON.stringify(theme));
+      await assertInView('#cv2ImportStatus');
+      await shot('changed');
     });
 
     await step(tag + ': no dialog when nothing would be lost; the answer says Imported.', async () => {
       await importFile(filePlain);
       await waitStatus('Imported.');
-      assert(dialogs.length === 2, 'no dialog, got ' + dialogs.length);
+      assert(dialogs.length === 3, 'no dialog, got ' + dialogs.length);
       await assertInView('#cv2ImportStatus');
     });
 
@@ -336,7 +371,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const why = '"savedFilters" must be an array of saved filters';
       await waitStatus(why);
       assert((await rp.locator('#cv2ImportFile').textContent()).trim() === why, 'button text');
-      assert(dialogs.length === 2, 'no dialog for a refused file');
+      assert(dialogs.length === 3, 'no dialog for a refused file');
       await assertInView('#cv2ImportStatus');
       await shot('refused');
     });
@@ -358,6 +393,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     });
     await rctx.close();
   }
+
   // ── #1499: a cold start at 375x560, no gesture tip marked seen. The tab
   // swipe tip lay over the right half of the import answer for seconds. ──
   {
