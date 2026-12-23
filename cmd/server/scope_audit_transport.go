@@ -13,7 +13,8 @@ import (
 // flood traffic in the window, including those never asked for a declaration,
 // with carrier/non-carrier evidence for one selected scope. It reads the same
 // single evidence scan as the declaration audit (scanScopeEvidence) on demand,
-// never periodically, and never through PacketStore.mu.
+// never periodically, and never through PacketStore.mu. Since #1469 the scan
+// is built in the background by the declarations view's scopeAuditBuilder.
 //
 // Initial thresholds and limits; candidates for the customizer (AGENTS.md
 // rule 8) in a later milestone.
@@ -21,8 +22,12 @@ const (
 	// Fewer forwarded flood transmissions than this are too little traffic
 	// to report a repeater as not seen carrying a scope.
 	scopeTransportMinForwarded = 5
-	// Cached scans: one per window × normalised observer region.
-	scopeTransportCacheMax       = 8
+	// Kept scans: one per window × normalised observer region (#1469: each
+	// is one slot of the background builder, measured in TestScopeTransport1469Measure).
+	scopeTransportMaxScans = 8
+	// Scans built at once over all keys, so a client asking for many regions
+	// cannot start many builds; more answer 202 queued (#1469).
+	scopeTransportMaxBuilds      = 2
 	scopeTransportMaxRegionCodes = 32
 	scopeTransportMaxScopeLen    = 64
 	// Distinct scope names one scan tracks; later names count as unknown
@@ -112,6 +117,10 @@ type ScopeTransportResponse struct {
 	ScopesTruncated bool                     `json:"scopesTruncated"`
 	Rows            []ScopeTransportRow      `json:"rows"`
 	Truncated       bool                     `json:"truncated"`
+	// #1469, as on /api/scope-audit (#1455): set per request.
+	AgeSeconds   int64  `json:"ageSeconds"`
+	Refreshing   bool   `json:"refreshing"`
+	RefreshError string `json:"refreshError,omitempty"`
 }
 
 // scopeTransportKey is a cached scan: region is the normalised codes joined
@@ -522,16 +531,14 @@ func (s *Server) handleScopeTransport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := scopeTransportKey{window: window, region: strings.Join(region, ",")}
-	scan, err := s.scopeTransport.load(key.String(), func() (*scopeTransportScan, error) {
-		// Shared by every coalesced waiter: keep only the absolute deadline.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), scopeAuditQueryTimeout)
-		defer cancel()
-		return s.buildScopeTransportScanContext(ctx, key, time.Now())
+	view := s.scopeTransport.serve(r.Context(), key.String(), func(ctx context.Context, now time.Time) (*scopeTransportScan, error) {
+		return s.buildScopeTransportScanContext(ctx, key, now)
 	})
-	if err != nil {
-		writeError(w, 500, err.Error())
+	if view.report == nil {
+		writeScopeAuditPending(w, window, "scope transport scan", view)
 		return
 	}
+	scan := view.report
 	keys := make([]string, len(scan.rows))
 	for i, acc := range scan.rows {
 		keys[i] = acc.node.info.PublicKey
@@ -541,8 +548,12 @@ func (s *Server) handleScopeTransport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, scopeTransportResponse(scan, window, scope, func(acc *scopeTransportAcc) bool {
+	resp := scopeTransportResponse(scan, window, scope, func(acc *scopeTransportAcc) bool {
 		pk := acc.node.info.PublicKey
 		return !identityHidden(s.cfg, pk, append([]string{acc.node.info.Name}, names[pk]...)...)
-	}))
+	})
+	resp.AgeSeconds = int64(time.Since(view.at).Seconds())
+	resp.Refreshing = view.building
+	resp.RefreshError = view.lastErr
+	writeJSON(w, resp)
 }
