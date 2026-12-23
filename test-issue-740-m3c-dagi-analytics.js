@@ -210,7 +210,7 @@ function pageEnv(opts) {
     addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
     removeEventListener: (type, fn) => { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
     dispatchEvent() {},
-    RegionFilter: { init() {}, onChange: (f) => f, offChange() {}, regionQueryString: () => '', getRegionParam: () => '' },
+    RegionFilter: { init() {}, onChange: (f) => f, offChange() {}, regionQueryString: () => opts.region ? '&region=' + opts.region : '', getRegionParam: () => opts.region || '' },
     AreaFilter: { init() {}, onChange: (f) => { areaListeners.push(f); return f; }, offChange() {}, areaQueryString: () => opts.area || '', getSelectedLabel: () => '' },
   };
   ctx.history = {
@@ -388,7 +388,46 @@ const reqs = (env, path) => env.fetchLog.filter((u) => pathOf(u) === path);
     env.dagi().syncFromUrl('#/analytics?tab=clock-health&dkregion=1082');
     await flush();
     assert.ok(env.fetchLog.includes('/api/nodes/clock-skew?dkregion=1082'), env.fetchLog.join(', '));
-    assert.ok(env.fetchLog.some((u) => /^\/api\/analytics\/rf\?dkregion=1082$/.test(u)), 'shared load not reloaded');
+    assert.strictEqual(reqs(env, '/api/analytics/rf').length, 0, 'Clock Health started the shared load');
+    await env.clickTab('rf');
+    assert.deepStrictEqual(reqs(env, '/api/analytics/rf'), ['/api/analytics/rf?dkregion=1082']);
+  });
+
+  await test('the deferred shared load uses the latest kommune, window, region and Area', async () => {
+    const env = pageEnv({ region: 'CPH', area: '&area=north' });
+    const channels = '/api/analytics/channels';
+    const shared = HONOURING.overview.concat(channels);
+    const sharedRequests = () => env.fetchLog.filter((u) => shared.includes(pathOf(u)));
+    await env.mount('#/analytics?tab=clock-health&kommune=0751');
+    await env.themeRefresh();
+    env.dagi().syncFromUrl('#/analytics?tab=clock-health&kommune=0860');
+    await env.setWindow('7d');
+    assert.deepStrictEqual(sharedRequests(), [], 'an independent tab started the shared load');
+
+    await env.clickTab('overview');
+    assert.ok(env.content().includes('Total Transmissions'), 'Overview did not render');
+    for (const p of shared) {
+      const expected = { region: 'CPH' };
+      if (p !== channels) Object.assign(expected, { area: 'north', kommune: '0860' });
+      const actual = reqs(env, p).map((u) => qOf(u));
+      if (p.endsWith('/hash-sizes')) {
+        // Hash Stats has its own time-window tests.
+        for (const params of actual) params.delete('window');
+      } else if (!p.endsWith('/hash-collisions')) expected.window = '7d';
+      assert.deepStrictEqual(actual.map((params) => Object.fromEntries(params)), [expected], p);
+    }
+    await env.clickTab('topology');
+    assert.strictEqual(sharedRequests().length, shared.length, 'Topology did not reuse the batch');
+
+    await env.clickTab('clock-health');
+    env.dagi().syncFromUrl('#/analytics?tab=clock-health&kommune=0751');
+    await env.setWindow('1h');
+    assert.strictEqual(sharedRequests().length, shared.length, 'filter changes started the shared load on Clock Health');
+    await env.clickTab('rf');
+    assert.deepStrictEqual(reqs(env, '/api/analytics/rf').map((u) => Object.fromEntries(qOf(u))), [
+      { region: 'CPH', area: 'north', kommune: '0860', window: '7d' },
+      { region: 'CPH', area: 'north', kommune: '0751', window: '1h' },
+    ]);
   });
 
   console.log('\n=== 3. the hidden-count notice ===');
