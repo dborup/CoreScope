@@ -889,6 +889,70 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     api.refreshGroupHeader(group);
     assert.strictEqual(group.observer_id, 'd', 'of two live ties, the first to arrive');
   });
+  // #1552: a frame carries the reception's own time and observation id in
+  // data.packet (observation_timestamp, observation_id); its `timestamp` is
+  // the transmission's first reception. A frame of an older server has
+  // neither and works as before.
+  const frame1552 = (observation_id, observer_id, path_json, rx, extra) =>
+    liveObs(observer_id, 'AAA', path_json, 't0', { id: 1, first_seen: 't0', observation_id, observation_timestamp: rx, ...extra });
+  test('a live reception moves the row time to its own time (#1552)', () => {
+    const group = liveGroup({ latest: 't0' });
+    api.mergeLiveObservation(group, frame1552(11, 'b', '[]', 't5'));
+    assert.strictEqual(group.latest, 't5', 'the row shows the newest reception, as a reload does');
+    api.mergeLiveObservation(group, frame1552(12, 'c', '[]', 't3'));
+    assert.strictEqual(group.latest, 't5', 'an older reception does not move it back');
+  });
+  test('a frame without the new fields keeps the row time as before (#1552)', () => {
+    const group = liveGroup({ latest: 't0' });
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't0', { id: 1 }));
+    assert.strictEqual(group.latest, 't0');
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't4', { id: 1 }));
+    assert.strictEqual(group.latest, 't4');
+  });
+  test('a live child shows its reception time; an old frame its timestamp (#1552)', () => {
+    const group = liveGroup({ _children: [] });
+    api.mergeLiveObservation(group, frame1552(11, 'b', '[]', 't5'));
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't0', { id: 1 }));
+    assert.deepStrictEqual(group._children.map(c => c.timestamp), ['t0', 't5']);
+    assert.strictEqual(group._children[1].first_seen, 't0', 'first_seen stays the first reception');
+  });
+  test('newLiveGroup takes the reception time as the row time (#1552)', () => {
+    const g = api.newLiveGroup(frame1552(11, 'b', '["AA"]', 't5', { observer_iata: 'BBB', payload_type: 4 }));
+    assert.strictEqual(g.latest, 't5');
+    assert.strictEqual(g.first_seen, 't0');
+    assert.strictEqual(g.observer_id, 'b');
+    assert.deepStrictEqual([...g.distinct_iatas], ['BBB']);
+    const old = api.newLiveGroup(liveObs('b', 'BBB', '[]', 't2', { id: 1, first_seen: 't2' }));
+    assert.strictEqual(old.latest, 't2', 'an old frame: the time as today');
+  });
+  // IngestNewFromDB sends a new transmission's receptions newest first, so
+  // the order of arrival is not the order heard: the id decides a tie.
+  test('of equally long live paths, the lowest observation id heads the row (#1552)', () => {
+    const group = api.newLiveGroup(frame1552(12, 'b', '["AA"]', 't9'));
+    api.mergeLiveObservation(group, frame1552(10, 'c', '["BB"]', 't1'));
+    assert.strictEqual(group.observer_id, 'c', 'the server picks id 10');
+    api.mergeLiveObservation(group, frame1552(11, 'd', '["CC"]', 't2'));
+    assert.strictEqual(group.observer_id, 'c');
+    group._children = [];
+    api.mergeLiveObservation(group, frame1552(13, 'e', '["DD"]', 't3'));
+    api.mergeLiveObservation(group, frame1552(9, 'f', '["EE"]', 't0'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'f', 'refreshGroupHeader by id, not by arrival');
+    const legacy = api.newLiveGroup(liveObs('b', 'BBB', '["AA"]', 't0', { id: 1 }));
+    api.mergeLiveObservation(legacy, liveObs('c', 'CCC', '["BB"]', 't0', { id: 1 }));
+    assert.strictEqual(legacy.observer_id, 'b', 'without ids the first to arrive keeps it, as today');
+  });
+  test('a live child with an id ties with fetched children by id (#1552)', () => {
+    const group = liveGroup({ hash: 'hi', observer_count: 2 });
+    api.setFetchedChildren(group, { hash: 'hi', id: 1 }, [fetchedObs(41, 'a', 'AAA', '["AA"]', 't0'),
+      fetchedObs(44, 'b', 'BBB', '["BB","CC"]', 't2')]);
+    api.mergeLiveObservation(group, frame1552(45, 'c', '["DD","EE"]', 't3'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'b', 'id 44 before 45');
+    api.mergeLiveObservation(group, frame1552(43, 'd', '["FF","GG"]', 't1'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'd', 'id 43 before 44');
+  });
   test('setFetchedChildren recounts observer_count and distinct_iatas from the whole list (#1517)', () => {
     const group = liveGroup({ observer_count: 4, distinct_iatas: ['AAA', 'ZZZ'] });
     const observations = [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'CCC', '[]', 't1'),
