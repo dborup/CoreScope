@@ -147,7 +147,7 @@ test('style.css: the hint rules use CSS variables, no hard-coded colours', () =>
 test('nodes.js fills the slot on the full page, side pane, slide-over and inactive page', () => {
   assert.strictEqual((nodesJs.match(/fillReplacementSlot\(body, nodeData\)/g) || []).length, 1, 'full page');
   assert.strictEqual((nodesJs.match(/fillReplacementSlot\(panel, data\)/g) || []).length, 1, 'side pane');
-  assert.strictEqual((nodesJs.match(/closeSheetOnLink\(fillReplacementSlot\(so, data\)\)/g) || []).length, 1, 'slide-over');
+  assert.strictEqual((nodesJs.match(/closeSheetOnLink\(fillReplacementSlot\(body, data\)\)/g) || []).length, 1, 'slide-over');
   assert.strictEqual((nodesJs.match(/fillReplacementSlot\(body, e && e\.body\)/g) || []).length, 1, 'inactive page');
   assert.ok((nodesJs.match(/node-replacement-slot/g) || []).length >= 5, 'slots in the templates');
 });
