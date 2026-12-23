@@ -244,6 +244,7 @@ func TestScopeTransport1469BuildsAtOnceAreBounded(t *testing.T) {
 	release()
 	s.scopeTransport.waitIdle()
 	s.scopeTransport.buildHook = func() { builds.Add(1) }
+	s.scopeTransport.requestWait = 0 // the default wait: 1 ms lost this quick build now and then (#1521)
 	code, raw := getTransport(t, s, fmt.Sprintf("window=24h&region=R%02d", scopeTransportMaxBuilds+3))
 	if code != 200 {
 		t.Fatalf("queued region after the builds ended: status %d %v", code, raw)
