@@ -5,7 +5,8 @@
  * real tap on Play), Day speed plays across a milestone. Every header text
  * is logged with its time: the milestone stays in the header for at least
  * HOLD_MS (2 s), which is 14 day steps, the playback never stalls on it,
- * and the header fits the screen while it shows the label.
+ * and the header fits the screen while it shows the label. A milestone in
+ * the last days stays as long, also after play has stopped at the end.
  *
  * Point 6, the Growth tab: at 1280x800 and 375x560 (touch), on the daily
  * chart and the monthly chart, the point just inside the plot's top edge at
@@ -144,6 +145,37 @@ async function timeMachine(browser, viewport, touch) {
     } finally { await ctx.close(); }
   });
 }
+async function endOfHistory(browser, viewport, touch) {
+  const label = viewport.width + 'x' + viewport.height;
+  await step(label + ': a milestone a week before today stays for 2 s after play has stopped at the end', async () => {
+    const late = { date: '2026-12-08', label: '<Newest story>' };
+    const { ctx, page, errors } = await newPage(browser, viewport, touch, [late]);
+    try {
+      await page.goto(BASE + '/#/map?time=2026-12-05', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => {
+        const d = document.querySelector('[data-testid="tm-date"]');
+        return d && d.textContent === '5 Dec 2026' && typeof window.MC_GROWTH_EVENTS !== 'undefined';
+      }, null, { timeout: 20000 });
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="tm-date"]'), play = document.querySelector('[data-testid="tm-play"]');
+        window.__tmLog = [];
+        new MutationObserver(() => window.__tmLog.push({ t: performance.now(), text: el.textContent }))
+          .observe(el, { childList: true, characterData: true, subtree: true });
+        new MutationObserver(() => { if (play.getAttribute('aria-pressed') === 'false') window.__tmStop = performance.now(); })
+          .observe(play, { attributes: true, attributeFilter: ['aria-pressed'] });
+      });
+      if (touch) await tapWhenSettled(page, '[data-testid="tm-play"]');
+      else await page.click('[data-testid="tm-play"]');
+      await page.waitForFunction(() => window.__tmStop && window.__tmLog.some((e) => e.t > window.__tmStop + 500 && e.text === '15 Dec 2026'), null, { timeout: 20000 });
+      const { log, stop } = await page.evaluate(() => ({ log: window.__tmLog, stop: window.__tmStop }));
+      const last = log[log.length - 1];
+      const held = log.filter((e) => e.t < last.t);
+      assert.ok(held[held.length - 1].text === '15 Dec 2026 · ' + late.label, 'before it left: ' + held[held.length - 1].text);
+      assert.ok(last.t - stop >= HOLD_MS - 20 && last.t - stop < HOLD_MS + 1000, 'left ' + Math.round(last.t - stop) + ' ms after the stop');
+      assert.deepStrictEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+}
 async function growthTab(browser, viewport, touch) {
   const label = viewport.width + 'x' + viewport.height;
   await step(label + ': a ' + (touch ? 'tap' : 'click') + ' under a milestone marker picks its day and its month; the 44 px marker still works', async () => {
@@ -168,11 +200,12 @@ async function growthTab(browser, viewport, touch) {
             if (!prev || prev.top !== s.top || prev.left !== s.left) { prev = s; requestAnimationFrame(tick); return; }
             const l = box.querySelector('.growth-an-event-line').getBoundingClientRect();
             const b = box.querySelector('.growth-an-event-button').getBoundingClientRect();
-            resolve({ svgTop: s.top, x: l.left + l.width / 2, btn: { w: b.width, h: b.height, bottom: b.bottom } });
+            resolve({ svgTop: s.top, x: l.left + l.width / 2, btn: { w: b.width, h: b.height, bottom: b.bottom, align: getComputedStyle(box.querySelector('.growth-an-event-button')).alignContent } });
           };
           tick();
         }), i);
         assert.ok(geo.btn.w >= 44 && geo.btn.h >= 44, what + ': marker ' + geo.btn.w + 'x' + geo.btn.h);
+        assert.strictEqual(geo.btn.align, 'end', what + ': the diamond sits at the bottom of its button, on its line');
         assert.ok(geo.btn.bottom <= geo.svgTop + PAD_TOP + 0.5, what + ': the marker reaches ' + (geo.btn.bottom - geo.svgTop - PAD_TOP) + ' px into the plot');
         const y = geo.svgTop + PAD_TOP + 6;
         const hit = await page.evaluate(([x, y]) => {
@@ -203,6 +236,7 @@ async function growthTab(browser, viewport, touch) {
   try {
     for (const [viewport, touch] of [[{ width: 1280, height: 800 }, false], [{ width: 375, height: 560 }, true]]) {
       await timeMachine(browser, viewport, touch);
+      await endOfHistory(browser, viewport, touch);
       await growthTab(browser, viewport, touch);
     }
   } finally { await browser.close(); }
