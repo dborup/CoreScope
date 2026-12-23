@@ -4289,15 +4289,18 @@
         input.removeAttribute('aria-invalid');
       }
       function commit() {
-        if (off.checked || (accepted !== null && input.value === String(accepted))) return;
+        var kept = accepted === null ? '' : String(accepted);
+        if (off.checked || (accepted !== null && input.value === kept)) return;
+        // Change and blur both commit. The second must not replace the message
+        // for the typed text with the one for the field it was reset to.
+        if (input.value === kept && input.getAttribute('aria-invalid') === 'true') return;
         var value = H.threshold(input.value, check);
         if (value === undefined) {
-          input.value = accepted === null ? '' : String(accepted);
+          error.textContent = H.thresholdError(input.value, check);
+          input.value = kept;
           // Blur precedes the checkbox click. Changing checked here would
           // reverse a tap on Off while the field is still empty.
           input.setAttribute('aria-invalid', 'true');
-          error.textContent = check.max === 24 ? 'Enter a whole number from 0 to 24.'
-            : 'Enter a ' + (check.whole ? 'whole ' : '') + 'number from 0 to 2147483647.';
           if (accepted === null) error.textContent += ' Still off.';
           error.scrollIntoView({ block: 'nearest' });
           return;

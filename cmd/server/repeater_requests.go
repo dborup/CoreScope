@@ -87,16 +87,25 @@ type requestSnapshot struct {
 
 // Request counters outlive packet-store evictions. Use the #509 verified
 // startup edge, rather than the moving in-memory retention floor or the
-// presence of sparse hourly buckets. Count included UTC hours whose start
-// is covered; the current hour is still in progress. Zero means no complete
-// bucket start is proven. Read the proof before aggregating the ring so a
-// concurrent background load cannot certify a snapshot taken before it.
+// presence of sparse hourly buckets, or the time the startup poll cursors
+// were read, whichever is earlier: live ingest feeds every later
+// transmission, so coverage also grows after a start that proved nothing
+// (#1458). Count included UTC hours whose start is covered; the current
+// hour is still in progress. Zero means no complete bucket start is proven.
+// Read the proof before aggregating the ring so a concurrent background
+// load cannot certify a snapshot taken before it.
 func (s *PacketStore) requestCoverageHours(now time.Time, hours int64) int {
+	var from time.Time
+	if c := s.pollStart.Load(); c != nil {
+		from = c.at
+	}
 	s.mu.RLock()
-	from := s.retainedHistoryFrom
 	verified := s.loaded && s.backgroundLoadDone.Load() && !s.backgroundLoadFailed.Load()
+	if edge := s.retainedHistoryFrom; verified && !edge.IsZero() && (from.IsZero() || edge.Before(from)) {
+		from = edge
+	}
 	s.mu.RUnlock()
-	if !verified || from.IsZero() || from.After(now) {
+	if from.IsZero() || from.After(now) {
 		return 0
 	}
 	first := exitHintFloorHour(from.Unix())

@@ -162,3 +162,123 @@ func TestScheduleRefusesBadInput(t *testing.T) {
 		}
 	}
 }
+
+// #1460: one frame per UTC day, named as the Growth tab names a day.
+func TestScheduleDays(t *testing.T) {
+	in := fxSchedule(t, Day)
+	fr, err := Schedule(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Monday 2 November to Thursday 17 December: 46 days.
+	if len(fr) != 46 {
+		t.Fatalf("%d day frames, want 46", len(fr))
+	}
+	for i, f := range fr {
+		if f.Lo != f.Hi || f.Lo != day(t, "2026-11-02")+i {
+			t.Fatalf("frame %d is %d..%d, want one day", i, f.Lo, f.Hi)
+		}
+	}
+	for _, c := range []struct {
+		day, label, counter string
+	}{
+		{"2026-11-02", "2 Nov 2026", "1 active · 1 new"},
+		{"2026-11-04", "4 Nov 2026", "2 active · 1 new"},
+		{"2026-11-11", "11 Nov 2026", "1 active · 0 new"}, // the second repeater went silent on the 10th
+		{"2026-11-18", "18 Nov 2026", "2 active · 1 new"},
+		{"2026-12-17", "17 Dec 2026", "1 active · 0 new"}, // the room was last heard on the 16th
+	} {
+		f := fr[day(t, c.day)-fr[0].Lo]
+		if got := Label(Day, f.Lo); got != c.label {
+			t.Errorf("%s: label %q, want %q", c.day, got, c.label)
+		}
+		if got := Counter(f); got != c.counter {
+			t.Errorf("%s: counter %q, want %q", c.day, got, c.counter)
+		}
+	}
+}
+
+// #1460: a range starts the GIF at the step that holds the range's first
+// day. A node first heard before that step is active in the first frame,
+// never new; one first heard inside the first step is new there.
+func TestScheduleRange(t *testing.T) {
+	today := day(t, "2026-12-17")
+	// 30 days end on the 17th: the first day is Wednesday 18 November, in
+	// week 47 (Monday 16 to Sunday 22 November).
+	in := fxSchedule(t, Week)
+	in.Range = 30
+	fr := checkFrames(t, in, []wantFrame{
+		{"Week 47 · Nov 2026", "2 active · 1 new"}, // the first repeater (2 Nov) active, the companion (18 Nov) new
+		{"Week 48 · Nov 2026", "1 active · 0 new"},
+		{"Week 49 · Dec 2026", "2 active · 1 new"},
+		{"Week 50 · Dec 2026", "2 active · 0 new"},
+		{"Week 51 · Dec 2026", "3 active · 1 new"},
+	})
+	if fr[0].Lo != day(t, "2026-11-16") {
+		t.Errorf("first frame starts on %d, want Monday 16 November", fr[0].Lo)
+	}
+	// By day, 30 days: 18 November to 17 December, one frame each.
+	in.Step = Day
+	fr, err := Schedule(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fr) != 30 || fr[0].Lo != today-29 || fr[29].Lo != today {
+		t.Fatalf("30 days by day: %d frames from %d, want 30 from %d", len(fr), fr[0].Lo, today-29)
+	}
+	if fr[0].Active != 2 || fr[0].New != 1 {
+		t.Errorf("first day %+v, want 2 active (one first heard before the range) and 1 new", fr[0])
+	}
+	// 90 days by day: from 19 September; the history starts on 2
+	// November, so the GIF starts there (no empty frames before it).
+	in.Range = 90
+	if fr, _ := Schedule(in); len(fr) != 46 || fr[0].Lo != day(t, "2026-11-02") {
+		t.Errorf("90 days of a 46-day history: %d frames from %d, want 46 from 2 November", len(fr), fr[0].Lo)
+	}
+	// A range of one day: today alone.
+	in.Range = 1
+	if fr, _ := Schedule(in); len(fr) != 1 || fr[0].Lo != today || fr[0].Active != 1 || fr[0].New != 0 {
+		t.Errorf("one day: %+v", fr)
+	}
+}
+
+// #1460: by day, a year (or the whole history) keeps the newest MaxFrames
+// days, and says it was cut.
+func TestScheduleDaysKeepTheNewest(t *testing.T) {
+	today := day(t, "2026-12-17")
+	in := Input{Step: Day, Today: today, Range: 365, Nodes: []Node{
+		node(t, "repeater", "2026-01-05", "2026-12-17"),
+		node(t, "repeater", "2026-12-15", "2026-12-15"),
+	}}
+	for _, rng := range []int{365, 0} {
+		in.Range = rng
+		fr, cut, err := schedule(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fr) != MaxFrames || !cut || fr[0].Lo != today-MaxFrames+1 || fr[len(fr)-1].Lo != today {
+			t.Fatalf("range %d by day: %d frames from %d, cut %v; want the newest %d, cut", rng, len(fr), fr[0].Lo, cut, MaxFrames)
+		}
+		if fr[0].Active != 1 || fr[0].New != 0 {
+			t.Errorf("range %d: first frame %+v, the old node should be active, not new", rng, fr[0])
+		}
+	}
+	in.Range = 90
+	if fr, cut, _ := schedule(in); len(fr) != 90 || cut {
+		t.Errorf("90 days by day: %d frames, cut %v; want 90, not cut", len(fr), cut)
+	}
+}
+
+// #1460: a range is days, never negative.
+func TestScheduleRefusesANegativeRange(t *testing.T) {
+	in := fxSchedule(t, Day)
+	in.Range = -1
+	if _, err := Schedule(in); !errors.Is(err, ErrInput) {
+		t.Errorf("range -1: %v, want ErrInput", err)
+	}
+	in.Step = 3
+	in.Range = 0
+	if _, err := Schedule(in); !errors.Is(err, ErrInput) {
+		t.Errorf("step 3: %v, want ErrInput", err)
+	}
+}

@@ -2853,7 +2853,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
 /* === Observers Page === */
-.observers-page { padding: 20px; margin: 0 auto; }
+/* #1474: html/body are height:100%, so body's padding-bottom (bottom-nav.css)
+ * never reaches past a long page. A scrolling page reserves the bottom nav
+ * itself; --bottom-nav-reserve is 0px on a computer. Same for the Observer
+ * detail, Perf and Tools pages below. */
+.observers-page { padding: 20px 20px calc(20px + var(--bottom-nav-reserve, 0px)); margin: 0 auto; }
+.observer-detail-page { padding: 16px 16px calc(16px + var(--bottom-nav-reserve, 0px)); }
 .obs-summary { display: flex; gap: 20px; margin-bottom: 16px; flex-wrap: wrap; }
 .obs-stat { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-muted); }
 /* #1562 — "Last updated: X ago" pill on the observers-page header.
@@ -3768,6 +3773,24 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
 .node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
+/* #1335: neutral request statistics; no severity styling. */
+.node-requests { overflow-wrap: anywhere; font-size: 13px; }
+.node-requests-header { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; justify-content: space-between; }
+.node-requests-header a { color: var(--link-color); }
+.node-requests p { margin: 8px 0; }
+.node-requests-headline strong { font-size: 16px; }
+.node-requests-facts { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.node-requests h5 { font-size: inherit; margin: 14px 0 4px; }
+.node-requests-list, .node-requests-shared { list-style: none; padding: 0; margin: 0; }
+.node-requests-list > li { padding: 8px 0; border-top: 1px solid var(--border); }
+.node-requests-list a, .node-requests-shared a { color: var(--link-color); }
+.node-requests-help { margin-top: 8px; border-top: 1px solid var(--border); }
+.node-requests-help summary { padding: 8px 0; cursor: pointer; }
+.slide-over-content .node-requests { margin: 14px 0 0; }
+@media (pointer: coarse) {
+  .node-requests a { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; }
+  .node-requests-help summary { padding: 12px 0; min-height: 44px; box-sizing: border-box; }
+}
 /* #254: the Affinity Debug heading is a disclosure button. It keeps the h4
  * look and spans the heading, so the whole row toggles as before. */
 .node-full-card h4 .affinity-debug-toggle {
@@ -4639,9 +4662,11 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .perf-table .perf-warn { background: rgba(251, 191, 36, 0.06); }
 .perf-table .perf-warn td { color: var(--status-yellow); }
 
+#perfWrapper { padding: 16px 24px calc(16px + var(--bottom-nav-reserve, 0px)); } /* #1474 */
+
 /* #204 — Perf page responsive */
 @media (max-width: 640px) {
-  #perfWrapper { padding: 12px !important; }
+  #perfWrapper { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .perf-card { min-width: 0; flex: 1 1 calc(50% - 8px); }
   .perf-table { font-size: 11px; }
   .perf-table th, .perf-table td { padding: 4px 6px; }
@@ -5991,7 +6016,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
 }
 
 /* Tools landing page */
-.tools-landing { padding: 24px; max-width: 600px; }
+.tools-landing { padding: 24px 24px calc(24px + var(--bottom-nav-reserve, 0px)); max-width: 600px; } /* #1474 */
 /* auto-fill collapses to 1 column on narrow viewports with no media query
    needed -- each card gets at least 260px, as many columns as fit above that. */
 /* No align-items override -- grid's default "stretch" makes every card in
@@ -7494,6 +7519,11 @@ body.embed .warmup-pills { display: none !important; }
 .tm-gif { box-sizing: border-box; text-decoration: none; }
 .tm-gif[hidden] { display: none; }
 .tm-legend-btn[hidden] + .tm-gif { margin-left: auto; }
+/* #1460: off (no node type ticked): still a focusable target, its reason
+ * in the note under the header. */
+.tm-gif[aria-disabled="true"] { color: var(--text-muted); cursor: not-allowed; border: 1px dashed var(--border); border-radius: 6px; }
+.tm-gif-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; overflow-wrap: anywhere; }
+.tm-gif-note[hidden] { display: none; }
 .tm-play { border-color: var(--border); border-radius: 999px; background: var(--card-bg); }
 .tm-play[aria-pressed="true"] { background: var(--selected-bg); }
 .tm-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-variant-numeric: tabular-nums; }
@@ -9347,6 +9377,10 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 /* #1038 M6: Download timelapse, a link styled as the growth buttons. */
 .growth-an-timelapse { box-sizing: border-box; text-decoration: none; }
 .growth-an-timelapse[hidden] { display: none; }
+/* #1460: off (only observers chosen): still focusable, the reason under it. */
+.growth-an-timelapse[aria-disabled="true"] { color: var(--text-muted); border-style: dashed; cursor: not-allowed; }
+.growth-an-timelapse-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.growth-an-timelapse-note[hidden] { display: none; }
 .growth-an-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .growth-an-status:empty { display: none; }
 .growth-an-error { color: var(--status-red); font-weight: 600; }
@@ -9424,3 +9458,18 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-area-credit { font-size: 12px; color: var(--text-muted); }
 .growth-an-area-credit:empty { display: none; }
 /* /#1038 M3 growth areas */
+
+/* #1045 Scopes → Hygiene: messages sent with a 1-byte hash or without a scope */
+.mhs-title { margin: 0 0 4px; }
+.mhs-intro, .mhs-notes { margin: 0 0 8px; font-size: 0.85em; }
+.mhs-table-wrap { overflow-x: auto; max-width: 100%; }
+.mhs-table { margin: 0 0 8px; width: auto; }
+.mhs-table thead .mhs-num { width: 8.5em; }
+.mhs-table th[scope="row"], .mhs-table .mhs-group th { text-transform: none; letter-spacing: normal; }
+.mhs-table th[scope="row"] { font-weight: 400; text-align: left; }
+.mhs-table .mhs-num { text-align: right; white-space: nowrap; }
+.mhs-table .mhs-coverage { font-size: 11px; font-weight: 400; color: var(--text-muted); white-space: normal; }
+.mhs-table .mhs-group th { text-align: left; font-weight: 600; padding-top: 10px; }
+.mhs-table .mhs-total th, .mhs-table .mhs-total td { font-weight: 600; }
+.mhs-table .mhs-share { display: block; font-size: 11px; }
+.mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }

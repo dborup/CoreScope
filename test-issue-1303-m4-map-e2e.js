@@ -50,6 +50,8 @@ function eq(a, b, m) {
   if (x !== y) throw new Error((m || 'not equal') + ': got ' + x + ', want ' + y);
 }
 const pathOf = (u) => new URL(u).pathname;
+// The window listeners the #839 check tracks (the step's counts are in this order).
+const LISTENER_TYPES = ['resize', 'theme-changed', 'cb-preset-changed', 'orientationchange'];
 
 const hex = (n) => n.toString(16).padStart(2, '0');
 const K = (i) => hex(0xc0 + i).repeat(32);
@@ -103,7 +105,7 @@ const LINKS = [{ pubkey: K(1), tier: 'verified' }];
 async function newCtx(browser, o) {
   const touch = !!o.touch;
   const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' });
-  await ctx.addInitScript(([theme, local]) => {
+  await ctx.addInitScript(([theme, local, tracked]) => {
     try {
       if (!sessionStorage.getItem('e2e-init')) {
         sessionStorage.setItem('e2e-init', '1');
@@ -131,12 +133,28 @@ async function newCtx(browser, o) {
         }
       },
     });
-    // The #839 listener check: net window listeners by type.
+    // The #839 listener check: the live window listeners of the tracked
+    // types, each once (by listener and capture, as the browser keys them)
+    // with where it was added, so a failure names it. Removing one that is
+    // not there changes nothing, as in the browser (#1462).
     window.__wl = {};
     const add = window.addEventListener, rem = window.removeEventListener;
-    window.addEventListener = function (t, f, x) { window.__wl[t] = (window.__wl[t] || 0) + 1; return add.call(this, t, f, x); };
-    window.removeEventListener = function (t, f, x) { window.__wl[t] = (window.__wl[t] || 0) - 1; return rem.call(this, t, f, x); };
-  }, [o.theme || 'light', o.local || null]);
+    const cap = (x) => x === true || !!(x && x.capture);
+    const find = (t, f, x) => (window.__wl[t] || []).findIndex((l) => l.f === f && l.cap === cap(x));
+    window.addEventListener = function (t, f, x) {
+      if (tracked.includes(t) && f && find(t, f, x) < 0) {
+        const at = String(new Error().stack).split('\n')[2] || '';
+        const where = at.trim().replace(/^at /, '').replace(/https?:\/\/[^/]+\//, '').replace(/\?v=\w+/, '');
+        (window.__wl[t] = window.__wl[t] || []).push({ f, cap: cap(x), where: t + ': ' + (f.name || 'anonymous') + ' @ ' + where });
+      }
+      return add.call(this, t, f, x);
+    };
+    window.removeEventListener = function (t, f, x) {
+      const i = find(t, f, x);
+      if (i >= 0) window.__wl[t].splice(i, 1);
+      return rem.call(this, t, f, x);
+    };
+  }, [o.theme || 'light', o.local || null, LISTENER_TYPES]);
   const rec = { api: [], tiles: 0 };
   const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   // Tiles are answered locally (a 1x1 PNG) and counted.
@@ -316,29 +334,43 @@ async function main() {
     });
 
     await step('leaving Home with the map open leaves no Leaflet or theme listener (the #839 check)', async () => {
-      const TYPES = ['resize', 'theme-changed', 'cb-preset-changed', 'orientationchange'];
+      const counts = (page) => page.evaluate((t) => t.map((k) => (window.__wl[k] || []).length), LISTENER_TYPES);
+      const live = (page) => page.evaluate((t) => t.flatMap((k) => (window.__wl[k] || []).map((l) => l.where)), LISTENER_TYPES);
       const leave = async (open) => {
         const { ctx } = await newCtx(browser, { theme: 'light' });
         const { page, errors } = await newPage(ctx);
         await openHome(page);
+        // Both visits leave from a settled boot (#1462): the customizer has
+        // run with the server theme, and the listeners that wait for it
+        // (skraafoto's customizerReady drops its own one timer tick later)
+        // are gone, so neither count catches them halfway.
+        await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+        await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
         if (open) {
-          const base = await page.evaluate((t) => t.map((k) => window.__wl[k] || 0), TYPES);
+          const base = await counts(page);
           await tap(page, page.locator('.mm-map-toggle'), false);
           await page.waitForSelector('#myMeshMap path.mm-map-line');
-          const opened = await page.evaluate((t) => t.map((k) => window.__wl[k] || 0), TYPES);
+          const opened = await counts(page);
           assert(opened[0] > base[0], 'the open map listens to resize: ' + base + ' -> ' + opened);
         }
         await page.evaluate(() => { location.hash = '#/channels'; });
         await page.waitForFunction(() => !document.getElementById('myMeshMap'));
         await page.waitForTimeout(300);
-        const counts = await page.evaluate((t) => t.map((k) => window.__wl[k] || 0), TYPES);
+        const left = { counts: await counts(page), live: await live(page) };
+        // #1462: a second removal of a listener that is already gone (on a
+        // slow boot skraafoto's customizerReady removes its onTheme twice)
+        // changes no count.
+        await page.evaluate(() => window.removeEventListener('theme-changed', function neverAdded() {}));
+        eq(await counts(page), left.counts, 'the counts after removing a listener that was never added');
         eq(errors, []);
         await ctx.close();
-        return counts;
+        return left;
       };
       const never = await leave(false);
       const opened = await leave(true);
-      eq(opened, never, 'window listeners (' + TYPES.join(', ') + ') after leaving Home');
+      const only = (a, b) => a.live.filter((w) => !b.live.includes(w));
+      eq(opened.counts, never.counts, 'window listeners (' + LISTENER_TYPES.join(', ') + ') after leaving Home; left only after the open map: ' +
+        JSON.stringify(only(opened, never)) + ', only after the closed one: ' + JSON.stringify(only(never, opened)));
     });
 
     for (const theme of ['light', 'dark']) {

@@ -27,6 +27,9 @@ const initial = [packet(1, { channel: '#one', channelHashHex: 'AB' }),
   // stays authoritative: the frontend must not re-filter this HTTP result.
   { ...packet(4, {}), decoded_json: null }];
 const matches = { '#one': [1, 4], '#two': [2], enc_AB: [1, 3], enc_CD: [2] };
+// #1470: grouped rows served after the live ones, for the reload comparison.
+// Field list as cmd/server/store.go groupedTxsToPage writes a grouped row.
+const served = [];
 
 async function main() {
   const browser = await chromium.launch({ headless: true,
@@ -47,7 +50,8 @@ async function main() {
         requests.push(url.searchParams);
         let ids = matches[url.searchParams.get('channel')] || [1, 2, 3, 4];
         if (url.searchParams.has('hash')) ids = [Number.parseInt(url.searchParams.get('hash'), 16)];
-        const packets = initial.filter(p => ids.includes(p.id));
+        let packets = initial.filter(p => ids.includes(p.id));
+        if (!url.searchParams.get('channel') && !url.searchParams.has('hash')) packets = served.concat(packets);
         return route.fulfill({ json: { packets, total: packets.length } });
       }
       if (url.pathname === '/api/channels') return route.fulfill({ json: { channels:
@@ -69,7 +73,7 @@ async function main() {
     });
     await page.goto(ORIGIN + '/#/packets?channel=%23one');
     await page.addStyleTag({ path: path.join(PUB, 'style.css') });
-    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
+    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'packet-filter.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
       await page.addScriptTag({ path: path.join(PUB, file) });
     }
     await page.evaluate(() => {
@@ -221,6 +225,64 @@ async function main() {
     assert((await shown()).includes(hash(60)), 'empty channel selection must pass non-GRP traffic'); checks++;
     assert((await shown()).includes(hash(61)), 'empty channel selection must pass missing channel fields'); checks++;
     console.log('PASS: All Channels keeps normal unfiltered live traffic');
+
+    // #1461: a live packet has no observer_iata of its own. The page adds it
+    // from the observer list, so the region filter keeps live rows, flat and
+    // grouped. The accepted row is sent last: it shows that both are handled.
+    await page.locator('#packetFilterInput').fill('iata == "AAA"');
+    await page.waitForSelector('#packetFilterInput.filter-active');
+    send({ ...packet(70, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(71, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(70)), 'a live packet from outside the region must stay hidden'); checks++;
+    await page.locator('#fGroup').click();
+    await page.waitForSelector('#pktLeft[data-loaded="true"]');
+    send({ ...packet(72, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(73, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(72)), 'a new live group from outside the region must stay hidden'); checks++;
+    console.log('PASS: the region filter keeps live packets of the region, flat and grouped');
+
+    // #1470: a live packet that starts a new group carries the fields the
+    // grouped API row has and the filter reads. Each case sends a packet the
+    // filter rejects, then one it accepts (the sentinel, as above).
+    async function filterLive(expr, field, miss, hit) {
+      await page.locator('#packetFilterInput').fill(expr);
+      await page.waitForFunction(e => location.hash.includes('filter=' + encodeURIComponent(e)), expr);
+      if (miss) send(miss);
+      try { await flush(hit); } catch (e) { throw new Error('new live group hidden by `' + expr + '`: ' + field + ' not copied'); }
+      if (miss) { assert(!(await shown()).includes(miss.hash), '`' + expr + '` must still hide a new live group that does not match'); checks++; }
+      console.log('PASS: `' + expr + '` matches a new live group (' + field + ')');
+    }
+    const live = (id, extra) => ({ ...packet(id, { channel: '#one' }), ...extra });
+    await filterLive('snr > 5', 'snr', live(80, { snr: 2 }), live(81, { snr: 8.5 }));
+    await filterLive('rssi > -90', 'rssi', live(82, { rssi: -101 }), live(83, { rssi: -80 }));
+    await filterLive('route == DIRECT', 'route_type', live(84, { route_type: 1 }), live(85, { route_type: 2 }));
+    await filterLive('transport == true', 'route_type', live(86, { route_type: 1 }), live(87, { route_type: 0, scope_name: '#fixture' }));
+    await filterLive('hops >= 2', 'path_json', live(88, { path_json: '["AA"]' }), live(89, { path_json: '["AA","BB"]' }));
+    await filterLive('size > 2', 'raw_hex', live(90, { raw_hex: '1500' }), live(91, { raw_hex: '15000102' }));
+    // A new group has one observation, so there is no new group to reject.
+    await filterLive('observations >= 1', 'observation_count', null, live(93, {}));
+
+    // The new live row renders as the same row does after a reload. Only the
+    // time cell is left out: it shows the age, which moves between the two.
+    await page.locator('#packetFilterInput').fill('');
+    await page.waitForFunction(() => !location.hash.includes('filter='));
+    const first = new Date(Date.now() - 1000).toISOString();
+    const scoped = live(94, { route_type: 0, scope_name: '#fixture', snr: 6.25, rssi: -77,
+      path_json: '["AA"]', raw_hex: '1400aabbccdd0102', timestamp: first, first_seen: first,
+      direction: 'rx', observation_count: 1 });
+    await flush(scoped);
+    const cells = () => page.locator('tr[data-hash="' + scoped.hash + '"] td:not(.col-time)')
+      .evaluateAll(tds => tds.map(td => td.className + ': ' + td.innerHTML));
+    const liveCells = await cells();
+    served.push({ hash: scoped.hash, first_seen: first, count: 1, observer_count: 1, observation_count: 1,
+      latest: first, observer_id: scoped.observer_id, observer_name: scoped.observer_name, observer_iata: 'AAA',
+      distinct_iatas: ['AAA'], path_json: scoped.path_json, payload_type: scoped.payload_type,
+      route_type: 0, raw_hex: scoped.raw_hex, decoded_json: scoped.decoded_json, snr: 6.25, rssi: -77,
+      scope_name: '#fixture' });
+    await select('#one');
+    await select('');
+    assert.deepEqual(await cells(), liveCells, 'a new live group must render as it does after a reload'); checks++;
+    console.log('PASS: a new live group renders as the same row after a reload');
     assert.deepEqual(errors, []); checks++;
     await page.evaluate(() => window.fixturePages.packets.destroy());
     console.log(checks + ' checks passed');
