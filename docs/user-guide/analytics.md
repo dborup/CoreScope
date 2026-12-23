@@ -276,12 +276,16 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - **Show on map** highlights the link on the map.
 - **Hide suspect links** hides suspect links from the Openings list and the map.
 - Packets and first and last heard are totals since the link was first tracked, not counts inside the window.
+- The distance is measured between the two nodes' positions now, as on the map. If a node has moved since the link was heard, the link keeps its packets, hours and openings but shows the distance from the new position.
+- A link whose nodes are now more than 700 km apart (a position that is most likely wrong) stays in the list and in the counts, but it is never named the longest link, in the status line, an hour or an opening. If every link in the period is that far apart, the status line names no longest link and an opening shows its longest distance as —.
 
 **How we filter** (fold-out) explains the rules. In short:
 - **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.
 - **Suspect:** in at least 80 % of at least 4 hours, one end had no neighbour under 100 km. Often a moved or ship-borne node, sometimes a real far node.
 
 The tab reloads every 5 minutes while it is open (every 15 seconds while the history is loading).
+
+**Lifted conditions now:** the Map and Live pages show a small badge, **Lifted conditions · N long links**, while the last hour looks like an opening: at least 10 packets over long links and at least 5 links, leaving out persistent links and the 2 busiest nodes, as for a lifted hour. It counts a sliding hour in 10-minute steps, so it can start or end a little before or after the coloured hours here. Tap it to open this tab for the last 24 hours. It only counts what the site heard live: for the first hour after a restart, while the older history is still loading, and while no packets arrive, it does not show.
 
 ## Neighbor Graph
 
