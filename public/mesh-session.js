@@ -5,7 +5,8 @@
  * admin console (phase 2, the browser's stable key for the node). It sends
  * one ready-made packet at a time through an observer and waits for what
  * comes back (docs/specs/gateway-downlink.md §10):
- *   POST /api/gateway/tx {observer, target, tx, own} → 202 {id} · 4xx/503 {error, reason} · 429 with Retry-After
+ *   POST /api/gateway/tx {observer, target, tx, own} → 202 {id} · 4xx {error, reason} · 429 with Retry-After
+ *     · CoreScope's own 500/503 {error, queued: false} (503 with Retry-After)
  *   WebSocket {type: 'downlink_result', data: {id, status, reason}}: each status change of a command
  *   WebSocket {type: 'packet', data: {hash, raw_hex, …}}: every packet heard, the target's answers included
  *   {type: 'feed_gap'} (FEED_GAP, from the page, not the server): the live feed dropped or opened again, so
@@ -189,14 +190,14 @@
 
   // Whether an answer to the POST that is not a 202 with an id says nothing
   // was queued: a 4xx from CoreScope or anything in front of it means the
-  // request went no further, and CoreScope's own 500 and 503 carry a JSON
-  // body with its error, written before it queues anything. Any other
-  // answer (a proxy's 502, 503 or 504, even with an error of its own, a
-  // 2xx without an id) can come for a request CoreScope already queued.
+  // request went no further, and CoreScope marks its own 500 and 503
+  // queued: false, as each comes before it queues anything. Any other
+  // answer (a proxy's 5xx, even with a JSON error of its own, a 2xx without
+  // an id) can come for a request CoreScope already queued.
   function notQueued(r) {
     if (r.status >= 400 && r.status < 500) return true;
-    if (r.status !== 500 && r.status !== 503) return false;
-    return !!r.body && typeof r.body === 'object' && typeof r.body.error === 'string';
+    if (r.status < 500) return false;
+    return !!r.body && typeof r.body === 'object' && r.body.queued === false;
   }
 
   // What a step says when the POST's answer was not CoreScope's.

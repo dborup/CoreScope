@@ -10,7 +10,8 @@
  * Server contract (cmd/server/gateway.go):
  *   GET  /api/gateway/observers → {observers: [{id, name, iata, v, state, budget_ms, left_ms, at, usable}], spacing_ms}
  *                                 404 while the gateway is off, 401 signed out
- *   POST /api/gateway/tx {observer, target, tx} → 202 {id} · 4xx/503 {error, reason} · 429 with Retry-After
+ *   POST /api/gateway/tx {observer, target, tx} → 202 {id} · 4xx {error, reason} · 429 with Retry-After
+ *     · CoreScope's own 500/503 {error, queued: false} (503 with Retry-After)
  *   WebSocket {type: 'downlink_result', data: {id, status, reason}}: each status change of a command
  *   WebSocket {type: 'packet', data: {hash, raw_hex, …}}: every packet heard, the repeater's answers included
  *

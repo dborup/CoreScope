@@ -245,19 +245,29 @@ test('an answer comes with the time since the command went out', async () => {
 });
 
 test('a POST that is not a 202 with an id, or that fails, ends the step at once', async () => {
-  // CoreScope's own refusal (a JSON body with its error) or any 4xx: nothing
-  // was queued. Any other answer may have come for a request CoreScope
-  // already queued (a proxy's 502, 503 or 504, a 2xx without an id).
+  // Any 4xx, or a 5xx CoreScope marks queued: false (written before it
+  // queues anything): nothing was queued. Any other answer may have come
+  // for a request CoreScope already queued: a proxy's 5xx, even with a JSON
+  // error of its own, or a 2xx without an id.
   const lost = (code) => ({ error: MS.lostAnswerText(code), status: 'network' });
   const cases = [
     [{ status: 403, body: { error: 'no', reason: 'observer_not_owned' } }, { error: MS.refusalText(403, { reason: 'observer_not_owned' }), status: 'http_403' }],
-    [{ status: 503, body: { error: 'the gateway is busy, please try again' } }, { error: 'The gateway queue is full. Try again shortly.', status: 'http_503' }],
-    [{ status: 500, body: { error: 'could not queue the packet' } }, { error: 'CoreScope refused the command (HTTP 500).', status: 'http_500' }],
+    [{ status: 503, body: { error: 'the gateway is busy, please try again', queued: false } }, { error: 'The gateway queue is full. Try again shortly.', status: 'http_503' }],
+    [{ status: 503, body: { error: 'the gateway is busy, please try again', queued: false }, retryAfter: '5' }, { error: 'The gateway queue is full. Try again shortly.', status: 'http_503', retryAfter: 5 }],
+    [{ status: 500, body: { error: 'could not queue the packet', queued: false } }, { error: 'CoreScope refused the command (HTTP 500).', status: 'http_500' }],
+    // A proxy in front of CoreScope can answer 500 or 503 with a JSON error
+    // after CoreScope queued the command: without the marker it may have
+    // gone out.
+    [{ status: 503, body: { error: 'Upstream unavailable' } }, lost(503)],
+    [{ status: 500, body: { error: 'could not queue the packet' } }, lost(500)],
+    [{ status: 503, body: { error: 'the gateway is busy, please try again', queued: 'false' } }, lost(503)],
+    [{ status: 500, body: { error: 'x', queued: true } }, lost(500)],
+    [{ status: 202, body: { queued: false } }, lost(202)],
     [{ status: 413, body: null }, { error: 'CoreScope refused the command (HTTP 413).', status: 'http_413' }],
     [{ status: 504, body: null }, lost(504)],
     [{ status: 504, body: {} }, lost(504)],
     [{ status: 502, body: { message: 'bad gateway' } }, lost(502)],
-    // CoreScope answers with its JSON error only as 500 and 503.
+    // A proxy's error of its own.
     [{ status: 502, body: { error: 'Bad Gateway' } }, lost(502)],
     [{ status: 504, body: { error: 'Gateway Timeout' } }, lost(504)],
     [{ status: 503, body: null }, lost(503)],

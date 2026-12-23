@@ -62,11 +62,11 @@ Which tabs use which filter:
 |---|---|
 | Region | Overview, RF / Signal, Topology, Channels, Hash Stats, Hash Issues, Route Patterns, Nodes, My Repeaters, Repeater Metrics, Distance, Neighbor Graph, RF Health, Advert Intervals, Prefix Tool, and the Transport view of the Scope Audit |
 | Area and Denmark | Overview, RF / Signal, Topology, Hash Stats, Hash Issues, Nodes, My Repeaters, Repeater Metrics, Clock Health, Advert Intervals, Prefix Tool |
-| Time window | Overview, RF / Signal, Topology, Channels, Route Patterns |
+| Time window | Overview, RF / Signal, Topology, Channels, Hash Stats (packet statistics), Route Patterns |
 
 On the Prefix Tool the Area control is hidden, but an area picked on another tab still applies there.
 
-On the Overview tab, the time window applies to every card and chart. The **Active Channels** card ignores the Area and Denmark filters, like the Channels tab. Hash Stats and Hash Issues ignore the time window: they always cover all data.
+On the Overview tab, the time window applies to every card and chart. The **Active Channels** card ignores the Area and Denmark filters, like the Channels tab. Hash Issues covers all retained data.
 
 Several tabs have their own window buttons instead, for example Scopes (**1h**, **24h**, **7d**), Propagation, Growth and RF Health.
 
@@ -136,6 +136,8 @@ The hop figures on this tab leave out packets with an impossible route (for exam
 ## Hash Stats
 
 Every node has an ID, and a packet's path names each hop by the first 1, 2 or 3 bytes of that ID (the hash size). This tab shows which sizes are in use.
+
+The time window applies to **Hash Size Distribution**, **Hash Size Over Time** and **Top Path Hops**. **By Repeaters** and **Multi-Byte Hash Adopters** cover the retained history.
 
 - **Hash Size Distribution:** the packets with path hops, by hash size. 1 byte gives 256 possible IDs, 2 bytes 65,536 and 3 bytes 16,777,216.
 - **By Repeaters:** the same split, counting repeaters instead of packets.
