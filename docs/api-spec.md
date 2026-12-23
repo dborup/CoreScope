@@ -3889,8 +3889,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 ## GET /api/analytics/message-hash-scope
 
 How many channel messages (GRP_TXT) and direct messages (TXT_MSG) were sent
-with a 1-byte path hash and/or without a scope, over 24 h, 7 days and 30 days,
-in one answer (#1045). Read-only. No query parameters; not filtered by region.
+with a 1-, 2- or 3-byte path hash and/or without a scope, over 24 h, 7 days and
+30 days, in one answer (#1045, #1522). Read-only. No query parameters; not filtered by region.
 
 What counts:
 
@@ -3901,12 +3901,20 @@ What counts:
 - `oneByte`: the path hash width in the stored frame's path byte is 1 byte,
   the Channels page's "Sent with: 1-byte" (same helper, same bytes). A flood
   encodes the width even with zero hops, so a zero-hop flood counts.
+- `twoByte`, `threeByte` (#1522): the same for the 2-byte and 3-byte widths.
+  `oneByte + twoByte + threeByte + unknownHashSize = total` in every window
+  and kind.
 - `noScope`: sent as plain FLOOD, the Channels page's "no scope". A
   TRANSPORT_FLOOD is scoped even when its region name was not resolved.
+- `both`: `oneByte` and `noScope`. `twoByteNoScope`, `threeByteNoScope`
+  (#1522): the same for the 2-byte and 3-byte widths. Each is a subset of its
+  width's count; the page shows it as a share of that count, not of `total`.
 - `unknownHashSize`: the width cannot be read (no path byte, the reserved
   4-byte width). `unknownScope`: the route type was not decoded. Neither is
-  ever counted as `oneByte` or `noScope`; both are inside `total`, the share
-  denominator.
+  ever counted as a width or as `noScope`; both are inside `total`, the share
+  denominator of every count except the three "of these, no scope" ones.
+- The fields from #1045 keep their order and meaning; the four #1522 fields
+  follow them. A server older than #1522 answers without them.
 
 ### Response `200`
 
@@ -3933,7 +3941,8 @@ What counts:
     }
   ]
 }
-// Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope" } (numbers)
+// Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope",
+//           "twoByte", "threeByte", "twoByteNoScope", "threeByteNoScope" } (numbers)
 ```
 
 `retention.channelDays` can keep channel messages longer than everything else.
