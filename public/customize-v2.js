@@ -36,8 +36,8 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'savedFilters', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
-  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'savedFilters', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint', 'nodeTelemetry'];
+  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint', 'nodeTelemetry'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
 
@@ -120,6 +120,10 @@
     scope5: '--scope-5', scope6: '--scope-6', scope7: '--scope-7', scope8: '--scope-8',
     scope9: '--scope-9', scope10: '--scope-10', scope11: '--scope-11', scope12: '--scope-12',
     scopeNone: '--scope-none', scopeUnknown: '--scope-unknown', scopeOther: '--scope-other',
+    // The Telemetry view's graph lines: line 1, line 2,
+    // and the flood and direct pair (public/node-remote.css --nt-*).
+    telemetryLine1: '--nt-line-1', telemetryLine2: '--nt-line-2',
+    telemetryFlood: '--nt-flood', telemetryDirect: '--nt-direct',
     font: '--font', mono: '--mono'
   };
 
@@ -191,6 +195,25 @@
   var PROP_COLOR_KEYS = ['propLifted', 'propEdge', 'propEdgeSuspect', 'propEdgePersistent', 'propEdgeSelected'];
   // #1221 review r2 — likewise outside preset detection: no preset defines it.
   var MAP_AREA_COLOR_KEYS = ['geoShowColor'];
+  // Likewise outside preset detection: no preset defines
+  // them. Their Theme-tab group shows only while the server collects
+  // telemetry (/api/config/client gatewayTelemetry).
+  var TELEMETRY_COLOR_KEYS = ['telemetryLine1', 'telemetryLine2', 'telemetryFlood', 'telemetryDirect'];
+  // They are per mode: a pick in light is not drawn in dark, nor the other
+  // way round, since their defaults differ by mode, each checked on its own
+  // card with the palette validator. A key with no value for the mode
+  // is removed from <html>, so a cleared pick or a switch of mode goes back
+  // to node-remote.css without a reload.
+  function _telemetryModeValue(effectiveConfig, dark, key) {
+    var sec = (effectiveConfig || {})[dark ? 'themeDark' : 'theme'];
+    return (sec && sec[key]) || '';
+  }
+  function _applyTelemetryCSS(root, effectiveConfig, dark) {
+    TELEMETRY_COLOR_KEYS.forEach(function (k) {
+      var v = _telemetryModeValue(effectiveConfig, dark, k);
+      if (v) root.setProperty(THEME_CSS_MAP[k], v); else root.removeProperty(THEME_CSS_MAP[k]);
+    });
+  }
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -205,7 +228,7 @@
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && SEASONAL_COLOR_KEYS.indexOf(k) === -1 &&
       DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
       STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1 &&
-      MAP_AREA_COLOR_KEYS.indexOf(k) === -1;
+      MAP_AREA_COLOR_KEYS.indexOf(k) === -1 && TELEMETRY_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -584,6 +607,8 @@
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
+    telemetryLine1: 'Telemetry line 1', telemetryLine2: 'Telemetry line 2',
+    telemetryFlood: 'Flood', telemetryDirect: 'Direct',
     font: 'Body Font', mono: 'Mono Font'
   };
 
@@ -682,6 +707,10 @@
     scopeNone: 'Live, Color by scope: packets without a scope (plain flood and direct)',
     scopeUnknown: 'Live, Color by scope: scoped packets whose region is not known (T?)',
     scopeOther: 'Live, Color by scope: scopes beyond the 12 slots while all are in use',
+    telemetryLine1: 'Telemetry view: one-line graphs, Received in Packets an hour, and the tiles\u2019 curves and bars',
+    telemetryLine2: 'Telemetry view: Sent in Packets an hour',
+    telemetryFlood: 'Telemetry view: the flood line in Received, Sent and Duplicates an hour',
+    telemetryDirect: 'Telemetry view: the direct line in Received, Sent and Duplicates an hour',
     font: 'System font stack for body text', mono: 'Monospace font for hex, code, hashes'
   };
 
@@ -1094,6 +1123,54 @@
     if (key === 'scoreFloor') return 'a whole number ' + R.LIMITS.scoreFloor[0] + '-' + R.LIMITS.scoreFloor[1];
     var list = key === 'defaultView' ? R.VIEWS : key === 'trends' ? R.TRENDS : R.SKEW_FLOORS;
     return 'one of ' + list.join(', ');
+  }
+
+  // ── The Telemetry view's Display settings ──
+  // nodeTelemetry.perRow, .hiddenGraphs and .openRange, per browser:
+  // no site defaults, so nothing comes from the server). The keys, defaults
+  // and checks are the view's rule in public/node-telemetry-view.js
+  // (NodeTelemetryView.SETTINGS); the view applies per row and which graphs
+  // on theme-changed and reads the opening range when it opens. That file
+  // loads after this one, hence the lazy lookup; without it no value is
+  // accepted.
+  function _nodeTelemetryRule() {
+    var R = window.NodeTelemetryView && window.NodeTelemetryView.SETTINGS;
+    return R && typeof R.resolve === 'function' && typeof R.valid === 'function' ? R : null;
+  }
+
+  function isValidNodeTelemetrySetting(key, val) {
+    var R = _nodeTelemetryRule();
+    return !!R && R.KEYS.indexOf(key) >= 0 && R.valid(key, val);
+  }
+
+  /** The effective settings (this section over the defaults), or null
+   *  without the rule. Without a config: this browser's now, from the
+   *  stored section until the pipeline has run (a view opened on a cold
+   *  start asks before /api/config/theme has come). */
+  function nodeTelemetrySettings(effectiveConfig) {
+    var R = _nodeTelemetryRule();
+    if (!R) return null;
+    var cfg = effectiveConfig || (_initDone ? _getEffective() : computeEffective(_serverDefaults || {}, readOverrides()));
+    var sec = cfg && cfg.nodeTelemetry;
+    return R.resolve(sec && typeof sec === 'object' ? sec : {});
+  }
+
+  /** Stores a viewer's value. The default is a cleared override (no stale
+   *  dot or badge); a bad value is refused (false). */
+  function setNodeTelemetrySetting(key, val) {
+    var R = _nodeTelemetryRule();
+    if (!R || !isValidNodeTelemetrySetting(key, val)) return false;
+    if (JSON.stringify(val) === JSON.stringify(R.DEFAULTS[key])) clearOverride('nodeTelemetry', key);
+    else setOverride('nodeTelemetry', key, Array.isArray(val) ? val.slice() : val);
+    return true;
+  }
+
+  // What an import error says one key must be (R: the rule, or null).
+  function _nodeTelemetryMust(R, key) {
+    if (!R) return 'unavailable without the Telemetry view';
+    if (key === 'perRow') return 'must be 1, 2 or 4';
+    if (key === 'openRange') return 'must be ' + R.RANGE_IDS.slice(0, -1).join(', ') + ' or ' + R.RANGE_IDS[R.RANGE_IDS.length - 1];
+    return 'must be a list of graphs, each once, among ' + R.GRAPH_IDS.join(', ') + ', with at least one left shown';
   }
 
   // ── #968 M2 — Live kiosk: the screen's text size and edge margin ──
@@ -1540,6 +1617,18 @@
           else console.warn('[customizer-v2] Invalid My Mesh setting rejected:', 'myMesh.' + mmk, mmIn[mmk]);
         }
         if (Object.keys(mmOut).length) clean[key] = mmOut;
+      } else if (key === 'nodeTelemetry' && typeof delta[key] === 'object' && delta[key] !== null) {
+        // The Telemetry view's settings, by its rule,
+        // kept as the rule reads them (a copy; an older version's list
+        // in today's graph ids).
+        var ntIn = delta[key], ntOut = {}, ntRule = _nodeTelemetryRule(), ntKeys = ntRule ? ntRule.KEYS : [];
+        for (var nti = 0; nti < ntKeys.length; nti++) {
+          var ntk = ntKeys[nti];
+          if (!_own(ntIn, ntk) || ntIn[ntk] == null) continue;
+          if (isValidNodeTelemetrySetting(ntk, ntIn[ntk])) ntOut[ntk] = ntRule.resolve(ntIn)[ntk];
+          else console.warn('[customizer-v2] Invalid Telemetry view setting rejected:', 'nodeTelemetry.' + ntk, ntIn[ntk]);
+        }
+        if (Object.keys(ntOut).length) clean[key] = ntOut;
       } else if (key === 'kiosk' && typeof delta[key] === 'object' && delta[key] !== null) {
         // #968 M2 — the kiosk scale and inset, by the kiosk's rule; the
         // operator-only keys (tour, tiles, …) are never the viewer's.
@@ -1697,10 +1786,12 @@
     for (var key in THEME_CSS_MAP) {
       if (HEAT_COLOR_KEYS.indexOf(key) !== -1) continue; // _applyHeatCSS
       if (SCOPE_COLOR_KEYS.indexOf(key) !== -1) continue; // _applyScopeCSS
+      if (TELEMETRY_COLOR_KEYS.indexOf(key) !== -1) continue; // _applyTelemetryCSS
       if (themeSection[key]) root.setProperty(THEME_CSS_MAP[key], themeSection[key]);
     }
     _applyHeatCSS(root, effectiveConfig, userOverrides, dark);
     _applyScopeCSS(root, themeSection, dark);
+    _applyTelemetryCSS(root, effectiveConfig, dark);
 
     // Logo brand colors mirror --accent / --accent-hover ONLY when an
     // operator has actually overridden them via the customizer. We check
@@ -2398,6 +2489,22 @@
           }
         }
       }
+      // nodeTelemetry: 1, 2 or 4 a row, graphs among
+      // the 12 (each once, one left; received and sent from an older version
+      // read as recvsent), one of the seven ranges. The value as JSON, so
+      // the number 4 and the string "4" read apart.
+      if (key === 'nodeTelemetry' && typeof obj[key] === 'object' && obj[key] !== null) {
+        var ntrule = _nodeTelemetryRule();
+        for (var ntsk in obj[key]) {
+          if (!_own(obj[key], ntsk)) continue;
+          if (ntrule && ntrule.KEYS.indexOf(ntsk) === -1) {
+            console.warn('[customizer-v2] Unknown nodeTelemetry key in import:', ntsk);
+          } else if (!isValidNodeTelemetrySetting(ntsk, obj[key][ntsk])) {
+            errors.push('Invalid Telemetry view setting: nodeTelemetry.' + ntsk + ' = ' + JSON.stringify(obj[key][ntsk]) +
+              ' — ' + _nodeTelemetryMust(ntrule, ntsk));
+          }
+        }
+      }
       // #968 M2 — kiosk: a scale step and a bounded inset.
       if (key === 'kiosk' && typeof obj[key] === 'object' && obj[key] !== null) {
         var krule = _kioskRule();
@@ -2712,7 +2819,7 @@
       { id: 'theme', glyph: 'ph:palette', title: 'Theme', badge: _tabBadge(isDarkMode() ? 'themeDark' : 'theme') },
       { id: 'nodes', glyph: 'ph:target', title: 'Colors', badge: (function () { var n = _countOverrides('nodeColors') + _countOverrides('typeColors'); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'home', glyph: 'ph:house', title: 'Home', badge: _tabBadge('home') },
-      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + _countOverrides('myMesh') + _countOverrides('exitNodeHint') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
+      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + _countOverrides('myMesh') + _countOverrides('exitNodeHint') + _countOverrides('nodeTelemetry') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'geofilter', glyph: 'ph:map-trifold', title: 'GeoFilter' },
       { id: 'export', glyph: 'ph:download-simple', title: 'Export' }
     ];
@@ -2835,6 +2942,211 @@
     '</div>';
   }
 
+  // The DOM twin of _renderColorRow() for a colour key: the same markup and
+  // the same data-cv2-field hook, so _bindEvents wires its input and dot as
+  // any other row's. doc: the document (a fake in tests).
+  function _colorRowEl(doc, key, section, val) {
+    var el = function (tag, cls, text) {
+      var n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    var row = el('div', 'cust-color-row');
+    var left = el('div');
+    var label = el('label', null, THEME_LABELS[key] || key);
+    var dot = _overrideDotEl(section, key, doc);
+    if (dot) label.appendChild(dot);
+    left.appendChild(label);
+    left.appendChild(el('div', 'cust-hint', THEME_HINTS[key] || ''));
+    row.appendChild(left);
+    var inp = el('input');
+    inp.type = 'color';
+    inp.setAttribute('data-cv2-field', section + '.' + key);
+    var hex = _cssColorToHex(val);
+    if (hex) inp.value = hex;
+    var alpha = _cssColorAlpha(val);
+    if (alpha < 1) inp.setAttribute('data-cv2-alpha', String(alpha));
+    row.appendChild(inp);
+    row.appendChild(el('span', 'cust-hex', val || ''));
+    return row;
+  }
+
+  // The Theme tab's "Telemetry graphs" group, built with
+  // createElement/textContent: the four line colours of the Telemetry view
+  // for the mode being edited. null unless the server collects telemetry
+  // (window.MC_GATEWAY_TELEMETRY, roles.js, from /api/config/client).
+  function _buildTelemetryColors(doc) {
+    if (window.MC_GATEWAY_TELEMETRY !== true) return null;
+    var st = _themeEditState();
+    var eff = _getEffective();
+    var det = doc.createElement('details');
+    det.className = 'cust-telemetry-colors';
+    det.style.marginTop = '12px';
+    var sum = doc.createElement('summary');
+    sum.style.cssText = 'font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px';
+    sum.textContent = 'Telemetry graphs (' + TELEMETRY_COLOR_KEYS.length + ' options)';
+    det.appendChild(sum);
+    for (var i = 0; i < TELEMETRY_COLOR_KEYS.length; i++) {
+      var k = TELEMETRY_COLOR_KEYS[i];
+      // This mode's pick (not the light one under dark), else what the view
+      // draws with (node-remote.css; no server default).
+      det.appendChild(_colorRowEl(doc, k, st.section, _telemetryModeValue(eff, st.dark, k) || _cssVarValue(k)));
+    }
+    return det;
+  }
+
+  /** Fills the group into mount (the Theme panel's
+   *  [data-cv2-telemetry-colors-mount]). A panel opened before
+   *  /api/config/client has landed does not know the flag yet, so it is
+   *  rendered again once the config is in, if that turns the group on. */
+  function _fillTelemetryColors(mount, doc) {
+    mount.textContent = '';
+    var sec = _buildTelemetryColors(doc);
+    if (sec) { mount.appendChild(sec); return; }
+    if (window.MC_GATEWAY_TELEMETRY !== undefined) return;
+    Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+      if (window.MC_GATEWAY_TELEMETRY === true && mount.isConnected) _refreshPanel();
+    });
+  }
+
+  // The Display tab's "Telemetry view" group, built with
+  // createElement/textContent: graphs a row on a wide screen, the range the
+  // view opens with, and which of the 12 graphs are shown, by
+  // topic (a list stored by an older version is ticked as the view reads
+  // it). null unless the server collects telemetry (as the Theme tab's
+  // group) and the view's rule is on the page. Each control stores through
+  // setNodeTelemetrySetting; the open view follows on theme-changed.
+  function _buildNodeTelemetrySettings(doc) {
+    var R = _nodeTelemetryRule();
+    if (!R || window.MC_GATEWAY_TELEMETRY !== true) return null;
+    var cur = nodeTelemetrySettings(_getEffective());
+    var el = function (tag, cls, text) {
+      var n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    // A control's label (tag 'label', for its id) or a group's heading.
+    var label = function (tag, id, key, text) {
+      var l = el(tag, null, text);
+      l.setAttribute(tag === 'label' ? 'for' : 'id', id);
+      var d = _overrideDotEl('nodeTelemetry', key, doc);
+      if (d) l.appendChild(d);
+      return l;
+    };
+    var select = function (key, text, hint, options) {
+      var id = 'cv2-node-telemetry-' + key;
+      var f = el('div', 'cust-field');
+      f.appendChild(label('label', id, key, text));
+      var sel = el('select');
+      sel.setAttribute('id', id);
+      sel.setAttribute('data-cv2-node-telemetry', key);
+      sel.style.cssText = 'width:100%;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;' +
+        'background:var(--input-bg);color:var(--text);touch-action:manipulation';
+      options.forEach(function (o) {
+        var opt = el('option', null, o[1]);
+        opt.value = String(o[0]);
+        sel.appendChild(opt);
+      });
+      sel.value = String(cur[key]);
+      sel.addEventListener('change', function () {
+        var v = key === 'perRow' ? Number(sel.value) : sel.value;
+        if (!setNodeTelemetrySetting(key, v)) sel.value = String(nodeTelemetrySettings(_getEffective())[key]);
+      });
+      f.appendChild(sel);
+      f.appendChild(el('div', 'cust-hint', hint));
+      return f;
+    };
+
+    var sec = el('div');
+    sec.setAttribute('data-cv2-node-telemetry-section', '');
+    var title = el('p', 'cust-section-title', 'Telemetry view');
+    title.style.cssText = 'font-size:14px;margin:16px 0 8px';
+    sec.appendChild(title);
+    var intro = el('p', 'cust-hint', 'A repeater’s readings over a period, opened by its Telemetry button. ' +
+      'These apply to this browser only.');
+    intro.style.cssText = 'font-size:12px;color:var(--text-muted);margin-bottom:8px';
+    sec.appendChild(intro);
+    sec.appendChild(select('perRow', 'Graphs a row on a wide screen',
+      'Four from 1100 px wide (default). A narrower screen still shows fewer: two from 700 px, one below.',
+      [[4, '4 (default)'], [2, '2'], [1, '1']]));
+    sec.appendChild(select('openRange', 'Opens with',
+      'Default 7 d. A link that names a range wins; a repeater with a shorter history opens the longest range it has.',
+      R.RANGES.map(function (r) { return [r.id, r.label]; })));
+
+    var graphs = el('div', 'cust-field');
+    graphs.setAttribute('data-cv2-node-telemetry-graphs', '');
+    graphs.setAttribute('role', 'group');
+    graphs.setAttribute('aria-labelledby', 'cv2-node-telemetry-graphs');
+    var head = label('div', 'cv2-node-telemetry-graphs', 'hiddenGraphs', 'Graphs shown');
+    head.style.cssText = 'font-size:12px;font-weight:600;margin-bottom:3px;color:var(--text)';
+    graphs.appendChild(head);
+    graphs.appendChild(el('div', 'cust-hint', 'A graph’s two lines go together. A hidden graph leaves the readings table too, ' +
+      'and a topic with none shown is left out. The node page keeps its five tiles.'));
+    var boxes = [];
+    // At least one graph stays shown: the last one cannot be unticked.
+    var lastOn = function () {
+      var on = boxes.filter(function (b) { return b.checked; });
+      boxes.forEach(function (b) { b.disabled = on.length === 1 && b.checked; });
+    };
+    R.TOPICS.forEach(function (tp) {
+      var fs = el('fieldset');
+      fs.style.cssText = 'border:0;padding:0;margin:0;min-width:0';
+      var lg = el('legend', null, tp.title);
+      lg.style.cssText = 'padding:0;margin:8px 0 0;font-size:12px;font-weight:600;color:var(--text-muted)';
+      fs.appendChild(lg);
+      tp.graphs.forEach(function (g) {
+        var id = 'cv2-node-telemetry-graph-' + g.id;
+        var row = el('label');
+        row.setAttribute('for', id);
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:44px;margin:0;font-weight:400;cursor:pointer';
+        var box = el('input');
+        box.setAttribute('type', 'checkbox');
+        box.setAttribute('id', id);
+        box.setAttribute('name', 'cv2-node-telemetry-graph');
+        box.setAttribute('value', g.id);
+        box.setAttribute('data-cv2-node-telemetry-graph', g.id);
+        box.style.cssText = 'width:20px;height:20px;margin:0;flex:none';
+        box.checked = cur.hiddenGraphs.indexOf(g.id) < 0;
+        box.addEventListener('change', function () {
+          var hidden = boxes.filter(function (b) { return !b.checked; }).map(function (b) { return b.getAttribute('data-cv2-node-telemetry-graph'); });
+          if (!setNodeTelemetrySetting('hiddenGraphs', hidden)) box.checked = true;
+          lastOn();
+        });
+        boxes.push(box);
+        row.appendChild(box);
+        row.appendChild(el('span', null, g.title));
+        // A graph's lines, one choice: say which (five in one).
+        if (g.lines.length > 1) {
+          var keys = g.lines.map(function (l) { return l.key.toLowerCase(); });
+          var both = el('span', 'cust-hint', keys.slice(0, -1).join(', ') + ' and ' + keys[keys.length - 1]);
+          both.style.cssText = 'font-size:12px;margin:0';
+          row.appendChild(both);
+        }
+        fs.appendChild(row);
+      });
+      graphs.appendChild(fs);
+    });
+    lastOn();
+    sec.appendChild(graphs);
+    return sec;
+  }
+
+  /** Fills the group into mount (the Display panel's
+   *  [data-cv2-node-telemetry-mount]); a panel opened before
+   *  /api/config/client has landed is rendered again once the config is
+   *  in, if that turns telemetry on (as _fillTelemetryColors). */
+  function _fillNodeTelemetrySettings(mount, doc) {
+    mount.textContent = '';
+    var sec = _buildNodeTelemetrySettings(doc);
+    if (sec) { mount.appendChild(sec); return; }
+    if (window.MC_GATEWAY_TELEMETRY !== undefined) return;
+    Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+      if (window.MC_GATEWAY_TELEMETRY === true && mount.isConnected) _refreshPanel();
+    });
+  }
+
   function _detectActivePreset() {
     var eff = _getEffective();
     var effTheme = eff.theme || {};
@@ -2904,12 +3216,24 @@
     '</div>';
   }
 
-  function _renderTheme() {
+  // The section the Theme tab edits in the mode shown, and the values in
+  // effect there (in dark, the dark values over the light ones).
+  function _themeEditState() {
     var dark = isDarkMode();
-    var section = dark ? 'themeDark' : 'theme';
     var eff = _getEffective();
+    return {
+      dark: dark,
+      section: dark ? 'themeDark' : 'theme',
+      current: dark ? Object.assign({}, eff.theme || {}, eff.themeDark || {}) : (eff.theme || {})
+    };
+  }
+
+  function _renderTheme() {
+    var st = _themeEditState();
+    var dark = st.dark;
+    var section = st.section;
     var server = _getServer();
-    var current = dark ? Object.assign({}, eff.theme || {}, eff.themeDark || {}) : (eff.theme || {});
+    var current = st.current;
     var serverCurrent = dark ? Object.assign({}, server.theme || {}, server.themeDark || {}) : (server.theme || {});
     var modeLabel = dark ? (renderConfigGlyph('ph:moon') + ' Dark Mode') : (renderConfigGlyph('ph:sun') + ' Light Mode');
 
@@ -3011,6 +3335,8 @@
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
       '<details class="cust-prop-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics propagation (' + PROP_COLOR_KEYS.length + ' options)</summary>' + propRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
+      // Filled by _renderPanel (_fillTelemetryColors).
+      '<div data-cv2-telemetry-colors-mount></div>' +
       '<details class="cust-fonts" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Fonts</summary>' + fontRows + '</details>' +
     '</div>';
   }
@@ -3284,6 +3610,8 @@
       _renderFollowSettings() +
       _renderKioskSettings() +
       '<div data-cv2-live-scope-mount></div>' +
+      // Filled by _renderPanel (_fillNodeTelemetrySettings).
+      '<div data-cv2-node-telemetry-mount></div>' +
     '</div>';
   }
 
@@ -4994,6 +5322,10 @@
     var osMount = container.querySelector('[data-cv2-observer-score-mount]');
     if (osMount) _fillObserverScoreSettings(osMount, document);
     _fillExitHintSettings(container.querySelector('[data-cv2-exit-hint-section]'));
+    var ntMount = container.querySelector('[data-cv2-telemetry-colors-mount]');
+    if (ntMount) _fillTelemetryColors(ntMount, document);
+    var ntsMount = container.querySelector('[data-cv2-node-telemetry-mount]');
+    if (ntsMount) _fillNodeTelemetrySettings(ntsMount, document);
     _bindEvents(container);
   }
 
@@ -5821,9 +6153,11 @@
     var root = document.documentElement.style;
     for (var key in THEME_CSS_MAP) {
       if (HEAT_COLOR_KEYS.indexOf(key) !== -1) continue; // _applyHeatCSS
+      if (TELEMETRY_COLOR_KEYS.indexOf(key) !== -1) continue; // _applyTelemetryCSS
       if (themeSection[key]) root.setProperty(THEME_CSS_MAP[key], themeSection[key]);
     }
     _applyHeatCSS(root, earlyEffective, earlyOverrides, dark);
+    _applyTelemetryCSS(root, earlyEffective, dark);
     // Mirror accent → logo brand vars ONLY when present in overrides (so the
     // server-default accent never clobbers the sage/teal :root brand defaults).
     var ovTheme = dark
@@ -6157,6 +6491,17 @@
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
     PROP_COLOR_KEYS: PROP_COLOR_KEYS,
     MAP_AREA_COLOR_KEYS: MAP_AREA_COLOR_KEYS,
+    // Exposed for tests; see test-node-telemetry-theme.js.
+    TELEMETRY_COLOR_KEYS: TELEMETRY_COLOR_KEYS,
+    buildTelemetryColors: _buildTelemetryColors,
+    fillTelemetryColors: _fillTelemetryColors,
+    // The view reads its settings here (a cold start
+    // included); the rest is exposed for test-node-telemetry-customizer.js.
+    nodeTelemetrySettings: nodeTelemetrySettings,
+    isValidNodeTelemetrySetting: isValidNodeTelemetrySetting,
+    setNodeTelemetrySetting: setNodeTelemetrySetting,
+    buildNodeTelemetrySettings: _buildNodeTelemetrySettings,
+    fillNodeTelemetrySettings: _fillNodeTelemetrySettings,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,

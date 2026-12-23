@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,8 +311,8 @@ func TestScopeTransportCacheReusesOneScanAcrossScopes(t *testing.T) {
 	dk := "dk"
 	f.node(transportPKA, "relay", nil)
 	f.forward(5, 0, &dk, `["a10000"]`, 1, f.now)
-	builds := 0
-	f.s.scopeTransport.buildHook = func() { builds++ }
+	var builds atomic.Int32 // the hook runs in the background build (#1469)
+	f.s.scopeTransport.buildHook = func() { builds.Add(1) }
 	f.mustGet("window=24h&scope=dk")
 	// New traffic is invisible until the TTL: other scopes reuse the scan.
 	f.node(transportPKB, "late", nil)
@@ -321,25 +322,22 @@ func TestScopeTransportCacheReusesOneScanAcrossScopes(t *testing.T) {
 			t.Fatalf("%s rows=%d: scan was not reused", q, len(r.Rows))
 		}
 	}
-	if builds != 1 {
-		t.Fatalf("builds=%d want 1", builds)
+	if n := builds.Load(); n != 1 {
+		t.Fatalf("builds=%d want 1", n)
 	}
 	// Window and region are part of the key, normalised.
 	f.mustGet("window=7d")
 	f.mustGet("window=24h&region=cph")
 	f.mustGet("window=24h&region=CPH,%20cph")
-	if builds != 3 {
-		t.Fatalf("builds=%d want 3", builds)
+	if n := builds.Load(); n != 3 {
+		t.Fatalf("builds=%d want 3", n)
 	}
-	// The cache is bounded: many region keys cannot grow it without limit.
-	for i := 0; i < 3*scopeTransportCacheMax; i++ {
+	// The kept scans are bounded: many region keys cannot grow them without limit.
+	for i := 0; i < 3*scopeTransportMaxScans; i++ {
 		f.mustGet(fmt.Sprintf("window=1h&region=R%02d", i))
 	}
-	f.s.scopeTransport.mu.Lock()
-	n := len(f.s.scopeTransport.entries)
-	f.s.scopeTransport.mu.Unlock()
-	if n > scopeTransportCacheMax {
-		t.Fatalf("cache entries=%d max %d", n, scopeTransportCacheMax)
+	if n := transportSlots(f.s); n > scopeTransportMaxScans {
+		t.Fatalf("kept scans=%d max %d", n, scopeTransportMaxScans)
 	}
 }
 

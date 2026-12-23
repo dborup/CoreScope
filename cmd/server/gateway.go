@@ -1,0 +1,855 @@
+package main
+
+// Gateway downlink, server side (docs/specs/gateway-downlink.md §9).
+//
+// POST /api/gateway/tx takes a ready-made packet from a signed-in account,
+// checks it and queues it for the ingestor, which logs and publishes it. The
+// admin console's listener serves the same route under the console's own
+// session (phase 2, §10); only there may a packet be CLI (TXT_MSG). The
+// server stays read-only: everything it checks it reads, and its only
+// output is the queue file. Results reach browsers as "downlink_result"
+// WebSocket messages, polled from gateway_log.seq.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/meshcore-analyzer/channelregistry"
+	"github.com/meshcore-analyzer/gateway"
+)
+
+// gatewayMaxBody bounds a request: two keys and at most 255 bytes of hex.
+const gatewayMaxBody = 1024
+
+type gatewayService struct {
+	enabled  bool
+	cfg      *gateway.Config
+	limits   gateway.Limits
+	queue    *channelregistry.Queue
+	now      func() time.Time
+	acct     *ipRateLimiter // per account: AccountPerHour, bursts of AccountBurst
+	cli      *ipRateLimiter // per account: CliPerHour TXT_MSG, on top of acct
+	flood    *ipRateLimiter // per account and target: one flood login per FloodLoginEvery
+	instance submissionWindow
+	// blacklisted reports an observer in observerBlacklist (nil: none).
+	// Such an observer is never offered, whatever state it last reported.
+	blacklisted func(string) bool
+	// restricted: gateway.allowCompanions names something, so only the
+	// accounts of the companions in allow (lower case) may use the gateway.
+	// allow may be empty while restricted: then no account may.
+	restricted bool
+	allow      []string
+	allowSQL   string // the account_identities read for allow
+	// hops keeps the hops call's base (gateway_hops.go).
+	hops gwHopsCache
+}
+
+// gatewaySvc returns the service, building it on first use. The gateway is
+// on only when gateway.enabled is set and sign-in is open.
+func (s *Server) gatewaySvc() *gatewayService {
+	s.gatewayOnce.Do(func() {
+		if s.gateway != nil {
+			return
+		}
+		var gc *gateway.Config
+		if s.cfg != nil {
+			gc = s.cfg.Gateway
+		}
+		var q *channelregistry.Queue
+		if s.db != nil && s.db.path != "" {
+			q = channelregistry.NewQueue(gateway.QueueDir(s.db.path))
+		}
+		s.gateway = newGatewayService(gc, s.accountsSvc().enabled, q)
+		s.gateway.blacklisted = s.cfg.IsObserverBlacklisted
+	})
+	return s.gateway
+}
+
+// newGatewayService builds the service. It is on only when gc asks for it,
+// accounts are on and there is a queue to hand requests to the ingestor.
+func newGatewayService(gc *gateway.Config, accountsOn bool, q *channelregistry.Queue) *gatewayService {
+	g := &gatewayService{cfg: gc, limits: gc.Limits(), now: time.Now, queue: q}
+	g.enabled = gc.Requested() && accountsOn && q != nil
+	if gc.Requested() && !g.enabled {
+		log.Printf("[gateway] WARNING: gateway.enabled is set but the gateway stays off: it needs accounts on and a database")
+	}
+	g.acct = newKeyedBurstLimiter(g.limits.AccountPerHour, time.Hour, g.limits.AccountBurst)
+	g.cli = newKeyedRateLimiter(g.limits.CliPerHour, time.Hour)
+	g.flood = newKeyedRateLimiter(1, g.limits.FloodLoginEvery)
+	g.allowFrom(gc)
+	for _, l := range []*ipRateLimiter{g.acct, g.cli, g.flood} {
+		l.now = func() time.Time { return g.now() }
+	}
+	return g
+}
+
+// allowFrom reads gateway.allowCompanions into the service and says so in
+// the log: how many companions it keeps the gateway to, and how many
+// entries it left out.
+func (g *gatewayService) allowFrom(gc *gateway.Config) {
+	g.restricted = gc.Restricted()
+	g.allow, g.allowSQL = nil, ""
+	if !g.restricted {
+		return
+	}
+	keys, bad := gc.Companions()
+	g.allow = keys
+	if len(keys) > 0 {
+		g.allowSQL = `SELECT COUNT(*) FROM account_identities WHERE account_id = ? AND pubkey IN (?` + strings.Repeat(", ?", len(keys)-1) + `)`
+	}
+	if bad > 0 {
+		log.Printf("[gateway] WARNING: %d gateway.allowCompanions entries are not 64-hex public keys and are left out", bad)
+	}
+	if g.enabled {
+		log.Printf("[gateway] gateway.allowCompanions: only the accounts of %d companion(s) may use the gateway; to every other account it looks off", len(keys))
+	}
+}
+
+// gatewayClosedTo reports whether gateway.allowCompanions closes the
+// gateway to account aid: the list is set and none of its companions is
+// on the account. While the list is set it is one read by account_identities'
+// unique key; otherwise no read. An error counts as closed.
+func (s *Server) gatewayClosedTo(ctx context.Context, g *gatewayService, aid string) (bool, error) {
+	if !g.restricted {
+		return false, nil
+	}
+	if len(g.allow) == 0 {
+		return true, nil
+	}
+	args := make([]interface{}, 0, len(g.allow)+1)
+	args = append(args, aid)
+	for _, k := range g.allow {
+		args = append(args, k)
+	}
+	var n int
+	if err := s.accountsSvc().db.QueryRowContext(ctx, g.allowSQL, args...).Scan(&n); err != nil {
+		return true, err
+	}
+	return n == 0, nil
+}
+
+// gatewayClosed answers 404, as a gateway that is off does, when
+// gateway.allowCompanions closes the gateway to aid, and 500 when that
+// cannot be read. It reports whether it answered.
+func (s *Server) gatewayClosed(w http.ResponseWriter, r *http.Request, g *gatewayService, aid string) bool {
+	closed, err := s.gatewayClosedTo(r.Context(), g, aid)
+	if err != nil {
+		log.Printf("[gateway] allowCompanions check failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not check the account")
+		return true
+	}
+	if closed {
+		writeError(w, http.StatusNotFound, "not found")
+	}
+	return closed
+}
+
+// GatewayTxRequest is the body of POST /api/gateway/tx (§3).
+type GatewayTxRequest struct {
+	Observer string `json:"observer"`
+	Target   string `json:"target"`
+	TX       string `json:"tx"`
+	// Own: the packet's path is the owner's own route, taken
+	// when it passes ownRouteUsable, not only when offered. Nothing for a
+	// packet without hops.
+	Own bool `json:"own,omitempty"`
+}
+
+// GatewayTxResponse answers an accepted request with the command id the
+// result will carry on the WebSocket.
+type GatewayTxResponse struct {
+	ID string `json:"id"`
+}
+
+// GatewayRefusal is a refused request: a human message and a stable reason.
+type GatewayRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	// Window names the send limit behind a rate_limited refusal: one of
+	// the gwWindow values; empty for other refusals.
+	Window string `json:"window,omitempty"`
+}
+
+func writeGatewayRefusal(w http.ResponseWriter, code int, reason, msg string) {
+	writeGatewayRefusalOf(w, code, GatewayRefusal{Error: msg, Reason: reason})
+}
+
+func writeGatewayRefusalOf(w http.ResponseWriter, code int, ref GatewayRefusal) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(ref)
+}
+
+// Server-side refusal reasons. Packet-rule reasons are gateway.Reason.
+const (
+	gwReasonCliDisabled = "cli_disabled"
+	gwReasonTarget      = "target_mismatch"
+	gwReasonNotOwner    = "not_verified_owner"
+	gwReasonNotRepeater = "target_not_repeater"
+	gwReasonObserver    = "observer_unavailable"
+	gwReasonSeen        = "seen_before"
+	gwReasonLimit       = "rate_limited"
+)
+
+// The send limits a rate_limited refusal names. The account's, its CLI and
+// its flood logins to one node are the account's own sending; the
+// instance's is everyone's together, as is a limiter table full of other
+// accounts' windows.
+const (
+	gwWindowAccount  = "account"
+	gwWindowCli      = "cli"
+	gwWindowFlood    = "flood"
+	gwWindowInstance = "instance"
+)
+
+// handleGatewayTx is POST /api/gateway/tx on the main listener: the main
+// session and the same-origin write check. It never sends CLI.
+func (s *Server) handleGatewayTx(w http.ResponseWriter, r *http.Request) {
+	g := s.gatewaySvc()
+	if !g.enabled {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a := s.accountsSvc()
+	noStore(w)
+	if !sameOriginWrite(r, true, a.trusted) {
+		writeError(w, http.StatusForbidden, "cross-site request refused")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	s.gatewayTx(w, r, g, sess, "")
+}
+
+// handleConsoleGatewayTx is POST /api/gateway/tx on the admin console's
+// listener: the console's session and its strict write check. The request
+// is marked as the console's, which CLI needs (§9).
+func (s *Server) handleConsoleGatewayTx(w http.ResponseWriter, r *http.Request, c *consoleService) {
+	g := s.gatewaySvc()
+	if !g.enabled {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !consoleWrite(r, c.settings.Origin.Origin, true) {
+		writeError(w, http.StatusForbidden, "cross-origin request refused")
+		return
+	}
+	sess, ok := s.requireConsoleSession(w, r)
+	if !ok {
+		return
+	}
+	s.gatewayTx(w, r, g, sess, gateway.ViaConsole)
+}
+
+// cliOn reports whether CLI may go out at all: allowCli, and a console to
+// send it from (allowCli has no effect without one).
+func (s *Server) cliOn(g *gatewayService) bool {
+	return g.cfg != nil && g.cfg.AllowCli && s.consoleSvc().enabled
+}
+
+// gatewayFail answers 500 with what failed, and logs it with the error, so
+// a failure in gatewayTx can be told apart. Its errors are the database's,
+// the route checks' and the queue's, none with a secret.
+func gatewayFail(w http.ResponseWriter, what string, err error) {
+	log.Printf("[gateway] send: %s: %v", what, err)
+	writeError(w, http.StatusInternalServerError, what)
+}
+
+// gatewayTx checks a request that came through listener via (gateway.ViaConsole
+// or "") from a checked session, and queues it.
+func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
+	if s.gatewayClosed(w, r, g, sess.claims.AccountID) {
+		return
+	}
+	a := s.accountsSvc()
+	var body GatewayTxRequest
+	if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, gatewayMaxBody), &body); err != nil {
+		writeError(w, http.StatusBadRequest, "expected {observer, target, tx}")
+		return
+	}
+	observer := gateway.NormalizeKey(body.Observer)
+	target := strings.ToLower(gateway.NormalizeKey(body.Target))
+	if observer == "" || target == "" {
+		writeError(w, http.StatusBadRequest, "observer and target must be 64-character public keys")
+		return
+	}
+	if body.TX == "" {
+		writeError(w, http.StatusBadRequest, "expected {observer, target, tx}")
+		return
+	}
+	tx, info, rule := gateway.CheckHex(body.TX)
+	if rule != gateway.OK {
+		writeGatewayRefusal(w, http.StatusUnprocessableEntity, string(rule), "the packet breaks the downlink rules")
+		return
+	}
+	cli := info.PayloadType == gateway.PayloadTxtMsg
+	if cli && !s.cliOn(g) {
+		writeGatewayRefusal(w, http.StatusForbidden, gwReasonCliDisabled, "CLI commands are not allowed through the gateway")
+		return
+	}
+	if cli && via != gateway.ViaConsole {
+		writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonCliConsoleOnly, "CLI commands go only through the admin console")
+		return
+	}
+	if fmt.Sprintf("%02x", info.DestHash) != target[:2] {
+		writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonTarget, "the packet is not addressed to the target")
+		return
+	}
+	ctx := r.Context()
+	aid := sess.claims.AccountID
+	owns, err := a.ownsNode(ctx, aid, target, true)
+	if err != nil {
+		gatewayFail(w, "could not check the node link", err)
+		return
+	}
+	if !owns {
+		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the target may send to it")
+		return
+	}
+	repeater, err := a.isRepeater(ctx, target)
+	if err != nil {
+		gatewayFail(w, "could not read the target", err)
+		return
+	}
+	// A node the site hides (the node and observer blacklists, a hidden
+	// name) is refused as a node it does not know is, before any window is
+	// charged: nothing is sent and nothing counts (§9). A failed name
+	// lookup refuses too.
+	if repeater {
+		hidden, err := s.isIdentityHidden(ctx, target)
+		if err != nil {
+			gatewayFail(w, "could not read the target", err)
+			return
+		}
+		repeater = !hidden
+	}
+	if !repeater {
+		writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonNotRepeater, "the gateway reaches repeaters only")
+		return
+	}
+	// CLI goes only through an observer whose node the account owns: its
+	// key is its node's (§9).
+	if cli {
+		ownsObs, err := a.ownsNode(ctx, aid, strings.ToLower(observer), true)
+		if err != nil {
+			gatewayFail(w, "could not check the observer's link", err)
+			return
+		}
+		if !ownsObs {
+			writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonObserverNotOwned, "CLI goes only through an observer whose node you own")
+			return
+		}
+	}
+	now := g.now()
+	obs, found, err := s.db.GatewayObserver(ctx, observer)
+	if err != nil {
+		gatewayFail(w, "could not read the observer", err)
+		return
+	}
+	if !found || !g.usable(obs, now) {
+		writeGatewayRefusal(w, http.StatusConflict, gwReasonObserver, "the observer does not offer downlink right now")
+		return
+	}
+	if cli && !obs.CLI {
+		writeGatewayRefusal(w, http.StatusConflict, gateway.ReasonObserverNoCli, "the observer's filter does not pass CLI replies")
+		return
+	}
+	// A packet with hops goes only along a route the routes
+	// call offers for this target through this observer now: one 2-byte hop
+	// M that passes the checks of M, with evidence it hears the target, as
+	// an opt-in to background telemetry with a hop must be (routeOffered).
+	// Marked own, along the owner's own route instead: 2-byte
+	// hops, each passing the checks of M (ownRouteUsable), as an own opt-in.
+	// So the path must have that shape, 2-byte hashes, before its bytes are
+	// compared: two 1-byte hops are also two bytes, and would spell M's
+	// prefix. Refused before the windows are charged. No hops: as before.
+	// Cost: one gatewayRoutes for this target, only for a packet with one
+	// 2-byte hop (gateway_routes.go); for an own route, two indexed reads
+	// per hop, and with gateway.ownRouteNeedsEvidence ownRouteEvidence's
+	// (about 0.3 ms at a site's size).
+	if info.Hops > 0 {
+		taken := false
+		if info.HashSize == 2 && (body.Own || info.Hops == 1) {
+			var err error
+			if body.Own {
+				taken, err = s.ownRouteUsable(ctx, g, target, observer, gateway.PathHex(tx, info))
+			} else {
+				taken, err = s.routeOffered(ctx, g, target, observer, gateway.PathHex(tx, info), now)
+			}
+			if err != nil {
+				gatewayFail(w, "could not check the route", err)
+				return
+			}
+		}
+		if !taken && body.Own {
+			writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonHopInvalid, gwOwnRouteRefused)
+			return
+		}
+		if !taken {
+			writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonHopInvalid, "that route through a repeater in between is not offered for this target now")
+			return
+		}
+	}
+	txHex := hex.EncodeToString(tx)
+	seen, err := s.db.GatewayPacketSeen(ctx, variantHashes(tx))
+	if err != nil {
+		gatewayFail(w, "could not check the packet", err)
+		return
+	}
+	if seen {
+		writeGatewayRefusal(w, http.StatusConflict, gwReasonSeen, "this packet was sent or heard before; build a new one")
+		return
+	}
+	if !g.charge(w, aid, target, info.Flood, cli) {
+		return
+	}
+	id, err := gateway.NewCommandID()
+	if err != nil {
+		g.refund(aid, target, info.Flood, cli)
+		gatewayFail(w, "could not make an id", err)
+		return
+	}
+	req := gateway.Request{RequestID: id, CreatedAt: now.UnixMilli(), AccountID: aid, Observer: observer,
+		Target: target, Source: obs.Source, TX: txHex, Via: via}
+	if err := req.Validate(); err != nil {
+		g.refund(aid, target, info.Flood, cli)
+		gatewayFail(w, "could not build the request", err)
+		return
+	}
+	if err := g.queue.EnqueueValue(id, req, gateway.MaxQueued); err != nil {
+		g.refund(aid, target, info.Flood, cli)
+		if errors.Is(err, channelregistry.ErrQueueFull) {
+			setRetryAfter(w, 5*time.Second)
+			writeError(w, http.StatusServiceUnavailable, "the gateway is busy, please try again")
+			return
+		}
+		gatewayFail(w, "could not queue the packet", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(GatewayTxResponse{ID: id})
+}
+
+// charge takes the request from the account's window, the CLI window for
+// CLI, the flood window for a flood login, and the instance window, giving
+// back what it took when a later one refuses. A refusal names its window.
+func (g *gatewayService) charge(w http.ResponseWriter, aid, target string, flood, cli bool) bool {
+	tooMany := func(wait time.Duration, window string) bool {
+		setRetryAfter(w, wait)
+		writeGatewayRefusalOf(w, http.StatusTooManyRequests, GatewayRefusal{
+			Error: "too many packets right now, please try again later", Reason: gwReasonLimit, Window: window})
+		return false
+	}
+	keyed := func(l *ipRateLimiter, key, window string) (bool, time.Duration, string) {
+		ok, wait, full := l.allowKeyWhy(key)
+		if full {
+			window = gwWindowInstance
+		}
+		return ok, wait, window
+	}
+	if ok, wait, window := keyed(g.acct, aid, gwWindowAccount); !ok {
+		return tooMany(wait, window)
+	}
+	if cli {
+		if ok, wait, window := keyed(g.cli, aid, gwWindowCli); !ok {
+			g.acct.refundKey(aid)
+			return tooMany(wait, window)
+		}
+	}
+	if flood {
+		if ok, wait, window := keyed(g.flood, aid+"|"+target, gwWindowFlood); !ok {
+			g.acct.refundKey(aid)
+			if cli {
+				g.cli.refundKey(aid)
+			}
+			return tooMany(wait, window)
+		}
+	}
+	if ok, wait := g.instance.allow(g.now(), g.limits.InstancePerHour); !ok {
+		g.acct.refundKey(aid)
+		if cli {
+			g.cli.refundKey(aid)
+		}
+		if flood {
+			g.flood.refundKey(aid + "|" + target)
+		}
+		return tooMany(wait, gwWindowInstance)
+	}
+	return true
+}
+
+func (g *gatewayService) refund(aid, target string, flood, cli bool) {
+	g.acct.refundKey(aid)
+	if cli {
+		g.cli.refundKey(aid)
+	}
+	if flood {
+		g.flood.refundKey(aid + "|" + target)
+	}
+	g.instance.refund()
+}
+
+// --- observers ----------------------------------------------------------------
+
+// GatewayObserver is an observer's last reported downlink state.
+type GatewayObserver struct {
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	IATA     string `json:"iata,omitempty"`
+	V        int    `json:"v"`
+	State    string `json:"state"`
+	BudgetMs int64  `json:"budget_ms"`
+	LeftMs   int64  `json:"left_ms"`
+	At       int64  `json:"at"` // Unix seconds of the status that carried it
+	Source   string `json:"-"`
+	// CLI: the observer's slot also passes TXT_MSG, so a CLI reply gets
+	// back (status cli: true, phase 2). False on a database without it.
+	CLI    bool `json:"cli"`
+	Usable bool `json:"usable"` // on, fresh, a known version and a configured source
+}
+
+// usable reports whether commands may go to the observer: on, fresh, a
+// known version, a configured source, and not blacklisted.
+func (g *gatewayService) usable(o GatewayObserver, now time.Time) bool {
+	return o.State == gateway.StateOn && o.V == gateway.ContractVersion && g.cfg.HasSource(o.Source) &&
+		now.Sub(time.Unix(o.At, 0)) <= g.limits.ObserverFresh && !g.isBlacklisted(o.ID)
+}
+
+func (g *gatewayService) isBlacklisted(id string) bool {
+	return g.blacklisted != nil && g.blacklisted(id)
+}
+
+// variantHashes is the packet's content hash under every payload type it
+// could be replayed as (gateway.TypeVariants), for the seen-before check.
+func variantHashes(tx []byte) []string {
+	vs := gateway.TypeVariants(tx)
+	out := make([]string, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, ComputeContentHash(hex.EncodeToString(v)))
+	}
+	return out
+}
+
+// GatewayObserversResponse lists the observers that reported downlink
+// recently, usable or not, so the page can say why one is not offered.
+type GatewayObserversResponse struct {
+	Observers []GatewayObserver `json:"observers"`
+	// SpacingMs is the least time between two commands to one observer;
+	// the ingestor refuses a closer one as observer_busy.
+	SpacingMs int64 `json:"spacing_ms"`
+}
+
+// handleGatewayObservers serves GET /api/gateway/observers to a signed-in
+// account.
+func (s *Server) handleGatewayObservers(w http.ResponseWriter, r *http.Request) {
+	g := s.gatewaySvc()
+	if !g.enabled {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	noStore(w)
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	s.gatewayObservers(w, r, g, sess)
+}
+
+// handleConsoleGatewayObservers serves the same list on the admin console's
+// listener, to a signed-in console.
+func (s *Server) handleConsoleGatewayObservers(w http.ResponseWriter, r *http.Request) {
+	g := s.gatewaySvc()
+	if !g.enabled {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	sess, ok := s.requireConsoleSession(w, r)
+	if !ok {
+		return
+	}
+	s.gatewayObservers(w, r, g, sess)
+}
+
+func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession) {
+	if s.gatewayClosed(w, r, g, sess.claims.AccountID) {
+		return
+	}
+	now := g.now()
+	list, err := s.db.GatewayObservers(r.Context(), now.Add(-g.limits.ObserverFresh).Unix())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the observers")
+		return
+	}
+	// A blacklisted observer is hidden here as everywhere else.
+	shown := list[:0]
+	for _, o := range list {
+		if g.isBlacklisted(o.ID) {
+			continue
+		}
+		o.Usable = g.usable(o, now)
+		shown = append(shown, o)
+	}
+	writeJSON(w, GatewayObserversResponse{Observers: shown, SpacingMs: g.limits.ObserverSpacing.Milliseconds()})
+}
+
+// --- database reads ---------------------------------------------------------
+
+const gatewayObserverCols = `id, COALESCE(name, ''), COALESCE(iata, ''), COALESCE(downlink_v, 0),
+	COALESCE(downlink_state, ''), COALESCE(downlink_budget_ms, 0), COALESCE(downlink_left_ms, 0),
+	COALESCE(downlink_at, 0), COALESCE(downlink_source, '')`
+
+// gatewayObserverSelect is the column list, with downlink_cli when cli. A
+// caller reads hasGatewayCli once and passes the same answer to
+// scanGatewayObserver: the flag may latch between two reads.
+func gatewayObserverSelect(cli bool) string {
+	if cli {
+		return gatewayObserverCols + `, COALESCE(downlink_cli, 0) = 1`
+	}
+	return gatewayObserverCols
+}
+
+func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, cli bool) (GatewayObserver, error) {
+	var o GatewayObserver
+	dest := []interface{}{&o.ID, &o.Name, &o.IATA, &o.V, &o.State, &o.BudgetMs, &o.LeftMs, &o.At, &o.Source}
+	if cli {
+		dest = append(dest, &o.CLI)
+	}
+	err := sc.Scan(dest...)
+	return o, err
+}
+
+// GatewayObserver reads one observer's downlink state by its key (any case).
+func (db *DB) GatewayObserver(ctx context.Context, key string) (GatewayObserver, bool, error) {
+	if !db.hasGateway() {
+		return GatewayObserver{}, false, nil
+	}
+	// Ids are stored as their topics spell them; IN keeps the primary key
+	// index that UPPER(id) would lose.
+	cli := db.hasGatewayCli()
+	o, err := scanGatewayObserver(db.conn.QueryRowContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+		FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL ORDER BY downlink_at DESC LIMIT 1`,
+		strings.ToUpper(key), strings.ToLower(key)), cli)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GatewayObserver{}, false, nil
+	}
+	return o, err == nil, err
+}
+
+// GatewayObservers lists the observers whose downlink state is newer than since.
+func (db *DB) GatewayObservers(ctx context.Context, since int64) ([]GatewayObserver, error) {
+	out := []GatewayObserver{}
+	if !db.hasGateway() {
+		return out, nil
+	}
+	cli := db.hasGatewayCli()
+	rows, err := db.conn.QueryContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+		FROM observers WHERE downlink_state IS NOT NULL AND downlink_at >= ? ORDER BY downlink_at DESC LIMIT 500`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		o, err := scanGatewayObserver(rows, cli)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// GatewayPacketSeen reports whether a packet with any of the content hashes
+// was heard on air or sent through the gateway before (§9).
+func (db *DB) GatewayPacketSeen(ctx context.Context, hashes []string) (bool, error) {
+	if len(hashes) == 0 {
+		return false, nil
+	}
+	in := strings.TrimSuffix(strings.Repeat("?, ", len(hashes)), ", ")
+	args := make([]interface{}, 0, 2*len(hashes)+1)
+	for _, h := range hashes {
+		args = append(args, h)
+	}
+	q := `SELECT (SELECT COUNT(*) FROM transmissions WHERE hash IN (` + in + `))`
+	if db.hasGateway() {
+		q += ` + (SELECT COUNT(*) FROM gateway_log WHERE packet_hash IN (` + in + `) AND status <> ?)`
+		for _, h := range hashes {
+			args = append(args, h)
+		}
+		args = append(args, gateway.StatusRefused)
+	}
+	var n int
+	err := db.conn.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n > 0, err
+}
+
+// --- results on the WebSocket -----------------------------------------------
+
+// DownlinkResult is the WebSocket message for one command's status change.
+// It carries no identity: every browser gets every result. The id is random
+// and unguessable, but not secret: the observer and its broker see it too,
+// so the browser shows a result only for an id it sent itself.
+type DownlinkResult struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type gatewayResultRow struct {
+	seq int64
+	DownlinkResult
+}
+
+// GatewayResultsSince returns status changes after seq, oldest first.
+func (db *DB) GatewayResultsSince(ctx context.Context, seq int64, limit int) ([]gatewayResultRow, error) {
+	if !db.hasGateway() {
+		return nil, nil
+	}
+	rows, err := db.conn.QueryContext(ctx, `SELECT seq, id, status, COALESCE(reason, '') FROM gateway_log
+		WHERE seq > ? ORDER BY seq LIMIT ?`, seq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gatewayResultRow
+	for rows.Next() {
+		var r gatewayResultRow
+		if err := rows.Scan(&r.seq, &r.ID, &r.Status, &r.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GatewayMaxSeq is the newest seq, or 0.
+func (db *DB) GatewayMaxSeq(ctx context.Context) (int64, error) {
+	if !db.hasGateway() {
+		return 0, nil
+	}
+	var seq sql.NullInt64
+	err := db.conn.QueryRowContext(ctx, `SELECT MAX(seq) FROM gateway_log`).Scan(&seq)
+	return seq.Int64, err
+}
+
+// GatewayReplayFrom is the cursor a starting result poller takes: just
+// below the oldest of the newest rows whose last change (made, published
+// or its result) is at or after since, in Unix seconds; with none, the
+// newest seq. Bounded: it reads the gatewayReplayRows newest rows by seq,
+// on the seq index.
+func (db *DB) GatewayReplayFrom(ctx context.Context, since int64) (int64, error) {
+	if !db.hasGateway() {
+		return 0, nil
+	}
+	var first sql.NullInt64
+	err := db.conn.QueryRowContext(ctx, `SELECT MIN(seq) FROM (
+		SELECT seq, MAX(created_at, COALESCE(published_at, 0), COALESCE(result_at, 0)) AS at
+		FROM gateway_log ORDER BY seq DESC LIMIT ?) WHERE at >= ?`, gatewayReplayRows, since).Scan(&first)
+	if err != nil {
+		return 0, err
+	}
+	if first.Valid {
+		return first.Int64 - 1, nil
+	}
+	return db.GatewayMaxSeq(ctx)
+}
+
+// On start, the result poller sends again the status changes of the last
+// gatewayReplaySeconds, at most gatewayReplayRows of them. A deploy
+// restarts the server while a page may wait for a command (a step waits
+// up to 20 s), and the ingestor keeps logging its results meanwhile; a
+// page that reconnected in time then still gets its command's result.
+// Older results are not sent again. A browser shows a result only for an
+// id it sent, and a status it already has changes nothing.
+const (
+	gatewayReplaySeconds = 60
+	gatewayReplayRows    = 500
+)
+
+// gatewayResultPoller streams gateway_log status changes to the WebSocket.
+// It starts gatewayReplaySeconds back (GatewayReplayFrom). now is the
+// clock, time.Now when nil.
+type gatewayResultPoller struct {
+	db      *DB
+	hub     *Hub
+	cursor  int64
+	started bool
+	now     func() time.Time
+}
+
+// poll broadcasts every change since the last call. Bounded: at most 500
+// rows a call; the rest follow on the next tick.
+func (p *gatewayResultPoller) poll(ctx context.Context) {
+	if !p.started {
+		if !p.db.hasGateway() {
+			return
+		}
+		now := time.Now
+		if p.now != nil {
+			now = p.now
+		}
+		seq, err := p.db.GatewayReplayFrom(ctx, now().Unix()-gatewayReplaySeconds)
+		if err != nil {
+			return
+		}
+		p.cursor, p.started = seq, true
+		return
+	}
+	rows, err := p.db.GatewayResultsSince(ctx, p.cursor, 500)
+	if err != nil {
+		log.Printf("[gateway] reading results failed: %v", err)
+		return
+	}
+	if len(rows) == 0 {
+		// seq is MAX+1 and the prune keeps the row with the highest seq,
+		// so the log's MAX only falls below the cursor when the database is
+		// put back to an older copy (a rollback); every later change would
+		// then be skipped until seq climbed past it. Start over from 0: the
+		// rows there now are new (resending an old one is harmless, the
+		// browser already has that status).
+		seq, err := p.db.GatewayMaxSeq(ctx)
+		if err != nil || seq >= p.cursor {
+			return
+		}
+		p.cursor = 0
+		if rows, err = p.db.GatewayResultsSince(ctx, 0, 500); err != nil {
+			log.Printf("[gateway] reading results failed: %v", err)
+			return
+		}
+	}
+	for _, r := range rows {
+		p.cursor = r.seq
+		p.hub.Broadcast(WSMessage{Type: "downlink_result", Data: r.DownlinkResult})
+	}
+}
+
+// startGatewayResults polls every interval until stop is closed.
+func (s *Server) startGatewayResults(interval time.Duration) (stop func()) {
+	p := &gatewayResultPoller{db: s.db, hub: s.hub}
+	return runEvery(interval, p.poll)
+}
+
+// isRepeater reports whether the node's adverts call it a repeater. The
+// gateway reaches repeaters only in phase 1: a room server keeps a guest
+// login in flash and answers it in another layout (gateway spec §10).
+func (a *accountService) isRepeater(ctx context.Context, pk string) (bool, error) {
+	var role sql.NullString
+	err := a.db.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, pk).Scan(&role)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return normalizeRole(role.String) == "repeater", nil
+}
