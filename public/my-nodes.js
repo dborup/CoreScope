@@ -65,11 +65,31 @@
     return out;
   }
 
-  function accountState() {
-    var st = readJSON(ACCOUNT_KEY);
+  function toAccountState(st) {
     if (!st || typeof st !== 'object' || typeof st.identityPrefix !== 'string') return null;
     return { identityPrefix: st.identityPrefix, max: Number(st.max) > 0 ? Number(st.max) : 0, nodes: normalize(st.nodes) };
   }
+  function accountState() { return toAccountState(readJSON(ACCOUNT_KEY)); }
+
+  // accountKeys: the signed-in account's node keys, [] signed out (#1480:
+  // they count as favorites while signed in, and are never written to the
+  // browser's favorites). The same array comes back while the stored
+  // account is unchanged, so a caller can cache on it and the nodes table,
+  // which asks once per row, parses nothing per row.
+  var acctKeys = { raw: undefined, id: '', keys: [] };
+  function readAccountKeys() {
+    var s = store();
+    var raw = null;
+    if (s) { try { raw = s.getItem(ACCOUNT_KEY); } catch (e) { raw = null; } }
+    if (raw === acctKeys.raw) return acctKeys;
+    var st = null;
+    try { st = toAccountState(JSON.parse(raw)); } catch (e) { st = null; }
+    acctKeys = { raw: raw, id: st ? st.identityPrefix : '', keys: st ? st.nodes.map(function (n) { return n.pubkey; }) : [] };
+    return acctKeys;
+  }
+  function accountKeys() { return readAccountKeys().keys; }
+  // accountId: which account is signed in, '' signed out.
+  function accountId() { return readAccountKeys().id; }
 
   function emit() {
     var snapshot = list();
@@ -187,6 +207,8 @@
     ACCOUNT_KEY: ACCOUNT_KEY,
     list: list,
     keys: keys,
+    accountKeys: accountKeys,
+    accountId: accountId,
     has: has,
     add: add,
     remove: remove,
