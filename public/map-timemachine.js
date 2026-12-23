@@ -48,7 +48,7 @@
  * (time=YYYY-MM) steps by month, a day (YYYY-MM-DD) by day; speed=week
  * steps by week. Foreign nodes are hidden unless foreign=1.
  *
- * Customizer later (AGENTS.md rule 8): FADE_DAYS and PLAY_MS.
+ * Customizer later (AGENTS.md rule 8): FADE_DAYS, PLAY_MS and HOLD_MS.
  *
  * Every text node-controlled (names) is set with textContent; no
  * innerHTML. Colours come from the role colours (ROLE_COLORS, CSS
@@ -63,6 +63,11 @@
   var FADE_DAYS = 30;
   // Milliseconds per play step, by speed.
   var PLAY_MS = { day: 150, week: 300, month: 700 };
+  // While playing, a milestone stays in the header for this long in steps
+  // (ceil(HOLD_MS / PLAY_MS): 14 days, 7 weeks or 3 months), so it can be
+  // read; the steps keep their pace (#1417). When play reaches the last
+  // step, the header keeps them for the same time.
+  var HOLD_MS = 2000;
   var LINK_WRITE_MS = 1000;
   var ABSENT = 0, ACTIVE = 1, NEW = 2, FADED = 3;
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -443,6 +448,9 @@
     var isOpen = false, generation = 0;
     var pendingCursor = null, frameId = null, lastTick = 0;
     var linkTimer = null, lastLinkWrite = -Infinity;
+    // The step this run of play started from (Play, a jump or a new speed),
+    // and the timer that ends the hold after play reached the last step.
+    var playFrom = 0, endTimer = null;
     var group = null, renderer = null, panel = null, ui = {}, toggle = null, toggleBtn = null, unwatch = null;
     var roomObs = null;
     var colours = null, zoom = MARKER_ZOOM0;
@@ -711,7 +719,12 @@
     function syncReadout() {
       if (!range || !panel) return;
       var label = labelFor(st.cursor, st.speed);
-      var from = isoDay(period.lo), through = isoDay(Math.min(data.today, period.hi));
+      // Playing, the header also keeps the milestones of the last
+      // HOLD_MS of steps that this run of play has passed; paused, only
+      // those of the period shown.
+      var lo = !st.play && endTimer == null ? period.lo : Math.max(periodFor(playFrom, st.speed).lo,
+        periodFor(stepCursor(st.cursor, st.speed, 1 - Math.ceil(HOLD_MS / PLAY_MS[st.speed])), st.speed).lo);
+      var from = isoDay(lo), through = isoDay(Math.min(data.today, period.hi));
       (root.MC_GROWTH_EVENTS || []).forEach(function (event) {
         if (event.date >= from && event.date <= through) label += ' · ' + event.label;
       });
@@ -764,6 +777,7 @@
       if (pendingCursor != null) {
         var c = pendingCursor;
         pendingCursor = null;
+        playFrom = cursorAt(range, indexOf(range, c));
         applyCursor(c);
         moved = true;
         if (!st.play) writeLinkNow();
@@ -772,7 +786,8 @@
         var t = now();
         if (!moved && t - lastTick >= PLAY_MS[st.speed]) {
           if (indexOf(range, st.cursor) >= range.count - 1) {
-            setPlay(false);
+            endTimer = setT(function () { endTimer = null; if (isOpen && period) syncReadout(); }, HOLD_MS);
+            stopPlay();
             return;
           }
           lastTick = t;
@@ -783,16 +798,32 @@
       }
     }
     function seek(cursor) {
+      endHold();
       pendingCursor = cursor;
       schedule();
     }
-    function setPlay(on) {
-      if (st.play === on) return;
-      st.play = on;
-      lastTick = now();
+    function endHold() {
+      if (endTimer != null) { clearT(endTimer); endTimer = null; }
+    }
+    function stopPlay() {
+      st.play = false;
       syncControls();
       writeLinkNow();
-      if (on) schedule();
+    }
+    function setPlay(on) {
+      if (st.play === on) return;
+      endHold();
+      if (!on) {
+        stopPlay();
+        if (period) syncReadout(); // a pause drops the held milestones
+        return;
+      }
+      st.play = true;
+      lastTick = now();
+      if (pendingCursor == null) playFrom = st.cursor;
+      syncControls();
+      writeLinkNow();
+      schedule();
     }
     function togglePlay() {
       if (!range) return;
@@ -937,6 +968,7 @@
       generation++;
       if (frameId != null) { caf(frameId); frameId = null; }
       if (linkTimer != null) { clearT(linkTimer); linkTimer = null; }
+      endHold();
       pendingCursor = null;
       st.play = false;
       // The markers leave the map with the group; their states restart.
@@ -1010,7 +1042,7 @@
   }
 
   root.MapTimeMachine = {
-    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, LINK_WRITE_MS: LINK_WRITE_MS,
+    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, HOLD_MS: HOLD_MS, LINK_WRITE_MS: LINK_WRITE_MS,
     ABSENT: ABSENT, ACTIVE: ACTIVE, NEW: NEW, FADED: FADED,
     dayFromISO: dayFromISO, isoDay: isoDay, isoMonth: isoMonth,
     normalizeCursor: normalizeCursor, periodFor: periodFor, stepCursor: stepCursor,
