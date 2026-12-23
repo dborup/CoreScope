@@ -2611,7 +2611,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	if q.Limit <= 0 {
 		q.Limit = defaultPacketQueryLimit
@@ -3390,7 +3390,7 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *StoreMemoryBreakdown {
 func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byTxID[id]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3403,7 +3403,7 @@ func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
 func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3416,7 +3416,7 @@ func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
 func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	obs := s.byObsID[id]
 	if obs == nil || s.hiddenPredicateLocked().hidesTx(s.byTxID[obs.TransmissionID]) {
@@ -3431,7 +3431,7 @@ func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
 func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3484,7 +3484,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 	}
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	// Use byNode index instead of scanning all packets (O(indexed) vs O(all×pubkeys×json)).
 	hidden := s.hiddenPredicateLocked()
@@ -11080,7 +11080,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	packets := s.byNode[pubkey]
 	// #848: an advert older than the window comes from SQLite. The snapshot is
