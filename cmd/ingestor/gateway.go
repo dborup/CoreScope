@@ -125,13 +125,21 @@ func newGatewayRunner(store *Store, cfg *gateway.Config, publishers map[string]g
 	}
 }
 
-// RunOnce handles every waiting request in submission order.
+// RunOnce handles every waiting request. It checks and reserves them in
+// submission order (reserve), then publishes those that passed side by
+// side, and returns once every publish has ended. So a broker that is slow
+// to acknowledge holds up no other queued command, also not one through
+// another source, and stop (Start) waits for the publishes in flight. The
+// queue holds at most gateway.MaxQueued requests, so at most that many
+// publishes run at once.
 func (g *gatewayRunner) RunOnce(ctx context.Context) {
 	pending, err := g.queue.PendingValues()
 	if err != nil {
 		log.Printf("[gateway] reading the queue failed: %v", err)
 		return
 	}
+	var publishing sync.WaitGroup
+	defer publishing.Wait()
 	for _, rc := range pending {
 		if ctx.Err() != nil {
 			return
@@ -141,17 +149,31 @@ func (g *gatewayRunner) RunOnce(ctx context.Context) {
 			_ = g.queue.Discard(rc.Path)
 			continue
 		}
-		res := g.handle(ctx, rc.Data)
-		res.RequestID = rc.RequestID
-		if err := g.queue.CompleteValue(rc.RequestID, res); err != nil {
-			log.Printf("[gateway] completing request %s failed: %v", rc.RequestID, err)
+		c, res, ok := g.reserve(ctx, rc.Data, "")
+		if !ok {
+			g.complete(rc.RequestID, res)
+			continue
 		}
+		publishing.Add(1)
+		go func(id string, c gatewaySend) {
+			defer publishing.Done()
+			g.complete(id, g.publish(ctx, c))
+		}(rc.RequestID, c)
 	}
 }
 
-// handle checks one request, logs it and publishes it. It never trusts the
-// queue file: every rule the server applied that matters for safety is
-// applied again, and the limits are counted from the durable log.
+// complete writes a queued request's result, which takes it off the queue.
+func (g *gatewayRunner) complete(id string, res gateway.QueueResult) {
+	res.RequestID = id
+	if err := g.queue.CompleteValue(id, res); err != nil {
+		log.Printf("[gateway] completing request %s failed: %v", id, err)
+	}
+}
+
+// handle checks one browser request, logs it and publishes it, in one
+// call: what RunOnce does for a queued request in two steps. It never
+// trusts the queue file: every rule the server applied that matters for
+// safety is applied again, and the limits are counted from the durable log.
 func (g *gatewayRunner) handle(ctx context.Context, data []byte) gateway.QueueResult {
 	return g.handleAs(ctx, data, "")
 }
@@ -253,8 +275,9 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 }
 
 // publish hands a reserved command to its broker and marks the log row
-// when that fails. It runs outside handleMu, so a broker that is slow to
-// acknowledge holds up neither background telemetry nor a browser's
+// when that fails. It runs outside handleMu, and RunOnce runs each queued
+// command's publish on its own goroutine, so a broker that is slow to
+// acknowledge holds up neither background telemetry nor another browser's
 // command. The mark is one statement that changes the row's status only:
 // a check that reads the row before it still counts the slot.
 func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.QueueResult {

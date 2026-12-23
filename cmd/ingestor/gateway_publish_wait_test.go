@@ -159,3 +159,76 @@ func TestGatewayATelemetryPublishWaitingHoldsUpNoCommand(t *testing.T) {
 		t.Fatalf("telemetry %+v (returned %v)", res, ok)
 	}
 }
+
+// The queue the same way: RunOnce reserves its requests in order, then
+// publishes them side by side, so a request behind one whose publish waits
+// for its PUBACK is not held up, and is not refused as expired after two
+// such waits. RunOnce returns once every publish has ended.
+func TestGatewayTheQueueHoldsUpNoCommandBehindAWaitingPublish(t *testing.T) {
+	r := newGwRig(t)
+	if err := r.store.UpsertObserverAt(gwObserver2, "bench2", "XXX", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.UpdateObserverDownlink(gwObserver2, gwSource,
+		&gateway.DownlinkStatus{V: 1, State: gateway.StateOn, BudgetMs: 36000, LeftMs: 36000}, r.clock); err != nil {
+		t.Fatal(err)
+	}
+	pub := newHeldPublisher(gwObserver)
+	r.runner.publishers[gwSource] = pub
+	first := r.request(packet(t, gateway.PayloadReq, gateway.RouteDirect, 0x4f))
+	second := r.request(packet(t, gateway.PayloadReq, gateway.RouteDirect, 0x4f))
+	second.Observer = gwObserver2
+	for _, req := range []gateway.Request{first, second} {
+		if err := r.queue.EnqueueValue(req.RequestID, req, gateway.MaxQueued); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.runner.RunOnce(context.Background()) }()
+	select {
+	case <-pub.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first request never reached the publisher")
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(pub.release)
+		}
+	}
+	defer release()
+	result := func(id string) (gateway.QueueResult, bool) {
+		var res gateway.QueueResult
+		queued, err := r.queue.LookupValue(id, &res)
+		return res, err == nil && !queued
+	}
+	var res gateway.QueueResult
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var ok bool
+		if res, ok = result(second.RequestID); ok {
+			break
+		}
+		if time.Now().After(end) {
+			release()
+			t.Fatal("the second request waited for the first's publish")
+		}
+	}
+	if res.Status != gateway.StatusPublished {
+		t.Fatalf("second %+v", res)
+	}
+	select {
+	case <-done:
+		t.Fatal("RunOnce returned while a publish was in flight")
+	default:
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunOnce did not return after the publish ended")
+	}
+	if res, ok := result(first.RequestID); !ok || res.Status != gateway.StatusPublished {
+		t.Fatalf("first %+v (completed %v)", res, ok)
+	}
+}
