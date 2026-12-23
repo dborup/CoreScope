@@ -334,7 +334,11 @@ async function holdClock(page) {
     held.push(r);
   });
   return {
-    held,
+    // My Mesh draws its cards before it sends the request: wait for it.
+    waitHeld: async () => {
+      for (const end = Date.now() + 20000; !held.length && Date.now() < end;) await new Promise(r => setTimeout(r, 20));
+      assert.ok(held.length >= 1, 'the clock-skew answer is held');
+    },
     release: async () => {
       released = true;
       for (const r of held.splice(0)) await r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) });
@@ -349,7 +353,7 @@ async function heldClock(browser, base) {
     const clock = await holdClock(page);
     await page.goto(base + '/#/observers/' + LAG);
     await page.waitForSelector(CARD + ' .obs-score-loading', { state: 'attached', timeout: 20000 });
-    assert.ok(clock.held.length >= 1, 'the clock-skew answer is held');
+    await clock.waitHeld();
     const c = await cardOf(page);
     assert.equal(c.total, null, 'no number while loading');
     assert.equal(await page.$eval(CARD + ' .obs-score-loading', e => e.textContent), 'Loading…');
@@ -367,7 +371,7 @@ async function heldClock(browser, base) {
     const clock = await holdClock(page);
     await page.goto(base + '/#/home');
     await page.waitForFunction(() => document.querySelectorAll('.my-node-card[data-key] .mnc-name').length === 3, null, { timeout: 20000 });
-    assert.ok(clock.held.length >= 1, 'the cards were drawn while the clock-skew answer was held');
+    await clock.waitHeld();
     const slots = await page.$$eval('[data-mnc-score-slot]', ss => ss.map(s => ({ text: s.textContent, busy: s.getAttribute('aria-busy'), score: !!s.querySelector('.obs-score') })));
     assert.equal(slots.length, 3);
     for (const sl of slots) assert.deepEqual(sl, { text: 'Loading…', busy: 'true', score: false });

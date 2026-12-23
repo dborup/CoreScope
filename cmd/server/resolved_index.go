@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,12 +34,32 @@ type resolvedPathJob struct {
 	set          func([]*string)
 }
 
-func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob) {
+// minBatchedObservationPaths is the fewest observation paths read from SQL as
+// one batch. The batch query costs about as much as 7 primary key reads with
+// the pages in memory (#1560 review: break-even at 8 observations), so fewer
+// are read row by row.
+const minBatchedObservationPaths = 8
+
+// Only packet detail opts into batching. A run of observation jobs is batched;
+// a canonical job (forTx) is always looked up on its own, wherever it stands.
+func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob, batchObservations bool) {
 	if len(jobs) == 0 {
 		return
 	}
 	hops := s.hiddenHopPredicate() // #1023 M2: served, so hidden hops are null
-	for _, job := range jobs {
+	for i := 0; i < len(jobs); i++ {
+		job := jobs[i]
+		if batchObservations && !job.forTx {
+			end := i + 1
+			for end < len(jobs) && !jobs[end].forTx {
+				end++
+			}
+			if end-i >= minBatchedObservationPaths {
+				s.applyObservationResolvedPathJobs(jobs[i:end], hops)
+				i = end - 1
+				continue
+			}
+		}
 		var rp []*string
 		if job.forTx {
 			rp = s.bestResolvedPathAt(job.txID, job.observations, s.lruNow())
@@ -435,6 +456,59 @@ func (s *PacketStore) fetchResolvedPathsForTx(txID int) map[int][]*string {
 	return result
 }
 
+// applyObservationResolvedPathJobs reuses the LRU for hits and batches only
+// the remaining reads. The caller owns jobs, so misses can be compacted in
+// place without allocating another slice on a warm response.
+func (s *PacketStore) applyObservationResolvedPathJobs(jobs []resolvedPathJob, hops *hiddenPredicate) {
+	if s.db == nil || s.db.conn == nil {
+		return
+	}
+	now := s.lruNow()
+	misses := jobs[:0]
+	for _, job := range jobs {
+		s.lruMu.RLock()
+		rp, cached := s.lruGet(job.obsID, now)
+		s.lruMu.RUnlock()
+		if !cached {
+			misses = append(misses, job)
+		} else if rp != nil {
+			job.set(hops.redactPath(rp))
+		}
+	}
+	if len(misses) < minBatchedObservationPaths {
+		// A NULL path is never cached, so a warm packet often has a few misses.
+		for _, job := range misses {
+			if rp := s.fetchResolvedPathForObsAt(job.obsID, now); rp != nil {
+				job.set(hops.redactPath(rp))
+			}
+		}
+		return
+	}
+	for chunk := range slices.Chunk(misses, resolvedPathBatchSize) {
+		ids := make([]int, len(chunk))
+		for i, job := range chunk {
+			ids[i] = job.obsID
+		}
+		stored := make(map[int]string, len(chunk))
+		s.readResolvedPathsForObsIDs(ids, false, func(id int, raw string) { stored[id] = raw })
+		ids = ids[:0]
+		paths := make([][]*string, 0, len(stored))
+		for _, job := range chunk {
+			raw, found := stored[job.obsID]
+			if !found {
+				continue // A missing or NULL path is still eligible for backfill.
+			}
+			rp := unmarshalResolvedPath(raw)
+			ids = append(ids, job.obsID)
+			paths = append(paths, rp)
+			if rp != nil {
+				job.set(hops.redactPath(rp))
+			}
+		}
+		s.lruPutBatch(ids, paths)
+	}
+}
+
 // fetchResolvedPathsForObsIDs reads resolved_path for many observations in
 // one query (#165, grouped packet pages of up to 50K rows): the ids go in as
 // one JSON array parameter, so there is no bound-variable limit and one
@@ -444,15 +518,29 @@ func (s *PacketStore) fetchResolvedPathsForTx(txID int) map[int][]*string {
 // lruMaxSize and would evict every entry other endpoints rely on.
 func (s *PacketStore) fetchResolvedPathsForObsIDs(ids []int) map[int]json.RawMessage {
 	out := make(map[int]json.RawMessage)
-	if s.db == nil || s.db.conn == nil || !s.db.hasResolvedPath() || len(ids) == 0 {
+	if s.db == nil || !s.db.hasResolvedPath() {
 		return out
+	}
+	s.readResolvedPathsForObsIDs(ids, true, func(id int, raw string) {
+		if rp := resolvedPathRaw(raw); rp != nil {
+			out[id] = rp
+		}
+	})
+	return out
+}
+
+// readResolvedPathsForObsIDs shares the SQL batch reader without requiring
+// callers that decode paths to go through the grouped page's JSON validation.
+func (s *PacketStore) readResolvedPathsForObsIDs(ids []int, skipZero bool, take func(int, string)) {
+	if s.db == nil || s.db.conn == nil || len(ids) == 0 {
+		return
 	}
 	var b strings.Builder
 	b.Grow(len(ids) * 8)
-	b.WriteByte('[')
 	n := 0
+	b.WriteByte('[')
 	for _, id := range ids {
-		if id == 0 {
+		if skipZero && id == 0 {
 			continue
 		}
 		if n > 0 {
@@ -463,24 +551,21 @@ func (s *PacketStore) fetchResolvedPathsForObsIDs(ids []int) map[int]json.RawMes
 	}
 	b.WriteByte(']')
 	if n == 0 {
-		return out
+		return
 	}
 	rows, err := s.db.conn.Query(`SELECT o.id, o.resolved_path FROM observations o
 		WHERE o.id IN (SELECT value FROM json_each(?)) AND o.resolved_path IS NOT NULL`, b.String())
 	if err != nil {
-		return out
+		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int
-		var rpJSON sql.NullString
-		if rows.Scan(&id, &rpJSON) == nil && rpJSON.Valid {
-			if rp := resolvedPathRaw(rpJSON.String); rp != nil {
-				out[id] = rp
-			}
+		var raw string
+		if rows.Scan(&id, &raw) == nil {
+			take(id, raw)
 		}
 	}
-	return out
 }
 
 // resolvedPathRaw returns a stored resolved_path as JSON to embed in a
