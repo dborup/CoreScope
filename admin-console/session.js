@@ -306,14 +306,17 @@
   //                                  some setperm may already have gone out
   //   { outcome: 'signed_out' } | { outcome: 'error', step, text, status }
   //                                  before any setperm went out (step start,
-  //                                  path, or remove when none went out)
-  //   once a setperm went out: what check resolves after its login (list
+  //                                  path, or remove when the first one
+  //                                  did not go out)
+  //   once a setperm went out or may have: what check resolves after its login (list
   //   with login null, no_list, error at explain, signed_out), with
-  //   removal: { results: [{ prefix, key, who, gone, report }], failed }:
+  //   removal: { results: [{ prefix, key, who, gone, report, uncertain }], failed }:
   //   gone is whether the list read afterwards lacks the prefix (null when
   //   no list came), report what reporting it removed did ('queued',
-  //   'failed' or 'none'), failed the setperm that did not go out
-  //   ({ prefix, text, status }, the rest not sent) or null.
+  //   'failed' or 'none'), uncertain (only on a setperm whose send ran out
+  //   of time with no final status, so it may have gone out: MeshSession
+  //   notSent) the transport's { text, status }, failed the setperm that
+  //   did not go out ({ prefix, text, status }, the rest not sent) or null.
   // requestRemoval() resolves { outcome: 'removal_requested', command,
   // report } (busy, locked as above): this key's status set, and reported.
   function create(deps) {
@@ -665,8 +668,12 @@
           var c = await cliPacket(x, 'setperm ' + (t.key || t.prefix) + ' 0');
           // Only that it went out counts: its reply can go astray.
           var r = await x.transport.send(c.tx, null, progress);
-          if (!r.sent) { failed = { prefix: t.prefix, text: r.error, status: r.status }; break; }
-          sent.push(t);
+          if (r.sent) { sent.push(t); continue; }
+          if (MS.notSent(r.status)) { failed = { prefix: t.prefix, text: r.error, status: r.status }; break; }
+          // It ran out of time with no final status, so it may have gone
+          // out (MeshSession.notSent): the list read afterwards says
+          // whether it took.
+          sent.push({ prefix: t.prefix, key: t.key, who: t.who, uncertain: { text: r.error, status: r.status } });
         }
         if (sent.length === 0) return { outcome: 'error', step: 'remove', text: failed.text, status: failed.status };
         progress('Waiting ' + removeWaitMs / 1000 + ' s for the repeater to save its list…', 'pending');
@@ -682,7 +689,9 @@
         var gone = got.list ? !got.list.entries.some(function (e) { return e.prefix === s.prefix; }) : null;
         // The account's own keys (another browser's) are reported removed.
         var rep = gone && s.who === 'reported' && s.key ? await report('admin-keys', { key: s.key, status: 'removed' }) : 'none';
-        results.push({ prefix: s.prefix, key: s.key, who: s.who, gone: gone, report: rep });
+        var res = { prefix: s.prefix, key: s.key, who: s.who, gone: gone, report: rep };
+        if (s.uncertain) res.uncertain = s.uncertain;
+        results.push(res);
       }
       out.removal = { results: results, failed: failed };
       return out;

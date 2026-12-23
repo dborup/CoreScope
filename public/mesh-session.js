@@ -157,6 +157,16 @@
     }
   }
 
+  // Whether a step's status says its packet never went on air: one of the
+  // final statuses above, busy from send's own retry, or an HTTP refusal of
+  // the POST. A step that ran out of time with any other status (no PUBACK,
+  // the observer took it and did not report, no status at all, a live feed
+  // that dropped, a POST whose answer never came) may have sent it.
+  var NOT_SENT = ['busy', 'refused', 'dropped', 'failed', 'publish_failed'];
+  function notSent(status) {
+    return typeof status === 'string' && (status.indexOf('http_') === 0 || NOT_SENT.indexOf(status) >= 0);
+  }
+
   // Every packet with no hops goes at path length 0x40 (MeshRemote.NO_HOPS).
   // Path modes came in MeshCore commit 3e76161e, first released in
   // 1.14.0 (3fe2dd7f); firmware before it (1.13.0 is e2571acc) reads 0x40 as
@@ -703,7 +713,7 @@
 
   var api = {
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
-    refusalText: refusalText, resultText: resultText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
+    refusalText: refusalText, resultText: resultText, notSent: notSent, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
     OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,

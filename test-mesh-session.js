@@ -304,6 +304,37 @@ test('a live feed that dropped during the wait: the step does not know how far i
   assert.strictEqual(out.error, MS.timeoutText(true, true, null, 0), 'the next step had no gap');
 });
 
+test('notSent: only a final status or a refused POST says nothing went out; a step that ran out of time may have sent it', async () => {
+  // The final statuses (resultText), busy from send's own retry, and
+  // every HTTP refusal of the POST: nothing went on air.
+  for (const status of ['busy', 'refused', 'dropped', 'failed', 'publish_failed', 'http_401', 'http_403', 'http_409', 'http_429']) {
+    assert.strictEqual(MS.notSent(status), true, status);
+  }
+  // What a timeout leaves (no PUBACK, the observer took it, no status at
+  // all, a feed gap, a POST whose answer never came or was lost), and the
+  // statuses of a packet on air.
+  for (const status of ['unconfirmed', 'published', 'timeout', 'network', 'sent', 'unknown', undefined, null, '', 'http', 'xhttp_403']) {
+    assert.strictEqual(MS.notSent(status), false, String(status));
+  }
+  // Each kind of timeout as the transport resolves it.
+  const timedOut = async (onPost, post) => {
+    const r = rig({ answerMs: 40, onPost: onPost && ((rr, id) => setImmediate(() => onPost(rr, id))) });
+    if (post) r.deps.post = post;
+    return r.tr.send(new Uint8Array([1]), null, () => {});
+  };
+  const outs = [
+    await timedOut((rr, id) => rr.result(id, 'published')),
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_timeout' } })),
+    await timedOut((rr) => rr.emit({ type: MS.FEED_GAP })),
+    await timedOut(null, () => new Promise(() => {})),
+    await timedOut(null, () => Promise.reject(new Error('offline'))),
+  ];
+  assert.deepStrictEqual(outs.map((o) => o.status), ['published', 'unconfirmed', 'timeout', 'network', 'network']);
+  assert.ok(outs.every((o) => !o.sent && !MS.notSent(o.status)), JSON.stringify(outs));
+  const dropped = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }));
+  assert.deepStrictEqual([dropped.status, MS.notSent(dropped.status)], ['dropped', true]);
+});
+
 test('close stops a pending step and every later one, and forgets what it saw', async () => {
   const r = rig();
   const pending = r.tr.send(new Uint8Array([1]), () => null, () => {});
