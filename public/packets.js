@@ -86,9 +86,9 @@
     if (!table || !table.isConnected) return;
     if (table[REVEAL_FLAG]) {
       // user explicitly requested reveal — show every column and skip. Keep
-      // the "hide" button: every render of the rows re-applies (#1511).
+      // the "hide" button: every render of the rows re-applies (#1511). The
+      // pill click has sent table-columns-changed already.
       table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
-      notifyIfChanged(table);
       return;
     }
     clearHidden(table);
@@ -3387,6 +3387,10 @@
     if (_topRowRaf) return;
     _topRowRaf = requestAnimationFrame(function () {
       _topRowRaf = null;
+      // A resize since the render has moved the rows already, and its
+      // re-measure is due later in this frame: keep the row recorded from the
+      // layout that was drawn.
+      if (_rowHeightRaf) return;
       const tbody = document.getElementById('pktBody');
       const list = document.getElementById('pktLeft');
       const topSpacer = document.getElementById('vscroll-top');

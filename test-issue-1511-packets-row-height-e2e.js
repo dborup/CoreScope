@@ -20,13 +20,14 @@
  *  - right after the page opens, the undrawn rows are counted at the drawn
  *    height and the rows are drawn once.
  *
- * The rows are the fixture's own, minus those with an emoji: an emoji makes a
- * row 4 px taller with macOS's emoji font but not with Linux's (CI), so the
- * same suite would measure different lists on the two.
+ * The rows are the fixture's own. On macOS those with an emoji are left out:
+ * macOS's emoji font makes such a row 4 px taller (#1567), Linux's (CI) does
+ * not, and CI keeps them.
  *
  * Chromium's scroll anchoring moves the list back after each jump, which hides
  * most of it. Not every browser does that, so the list is given
  * `overflow-anchor: none`: what is measured is the list's own arithmetic.
+ * The resizes close together are run with anchoring on as well.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1511-packets-row-height-e2e.js
  */
@@ -55,7 +56,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const EMOJI = /\p{Extended_Pictographic}/u;
 
-async function openPackets(browser, w, h, loaded = LOADED) {
+async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -76,8 +77,8 @@ async function openPackets(browser, w, h, loaded = LOADED) {
   await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    const real = (body.packets || []).filter(p => !EMOJI.test(JSON.stringify(p)));
-    assert(real.length > 0, 'precondition: the fixture has recent packets without an emoji');
+    const real = (body.packets || []).filter(p => process.platform !== 'darwin' || !EMOJI.test(JSON.stringify(p)));
+    assert(real.length > 0, 'precondition: the fixture has recent packets (without an emoji on macOS)');
     body.packets = Array.from({ length: loaded }, (_, i) => ({ ...real[i % real.length],
       hash: i.toString(16).padStart(16, '0'), latest: new Date(Date.now() - i * 1000).toISOString() }));
     body.total = loaded;
@@ -85,7 +86,7 @@ async function openPackets(browser, w, h, loaded = LOADED) {
   });
   await page.goto(BASE + '/#/packets?timeWindow=180', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#pktBody tr[data-entry-idx]', { timeout: loaded > LOADED ? 60000 : 15000 });
-  await page.addStyleTag({ content: '#pktLeft { overflow-anchor: none; }' });
+  if (!anchoring) await page.addStyleTag({ content: '#pktLeft { overflow-anchor: none; }' });
   await settle(page);
   const cdp = await ctx.newCDPSession(page);
   return { ctx, page, cdp, perf };
@@ -128,11 +129,11 @@ function rowHeights(page) {
 
 // Drawn rows are not all one height (a badge can add a px), so the list counts
 // an undrawn row at their mean.
-function assertCountedIsDrawn(r, where) {
+function assertCountedIsDrawn(r, where, bound = 0.5) {
   assert(r.counted !== null, `${where}: precondition, the list is scrolled past its first drawn rows (first ${r.firstIdx})`);
   const off = Math.abs(r.counted - r.mean);
   console.log(`    ${where}: undrawn rows counted as ${r.counted.toFixed(2)} px, drawn ${r.mean.toFixed(2)} px on average`);
-  assert(off <= 0.5, `${where}: undrawn rows counted as ${r.counted.toFixed(2)} px, drawn rows are ${r.mean.toFixed(2)} px on average ${JSON.stringify(r.drawn)}`);
+  assert(off <= bound, `${where}: undrawn rows counted as ${r.counted.toFixed(2)} px, drawn rows are ${r.mean.toFixed(2)} px on average ${JSON.stringify(r.drawn)}`);
 }
 
 function mainHeight(r) {
@@ -392,27 +393,85 @@ function hiddenColumns(page) {
       }
     });
 
+    // Resizes close together: a window dragged, a phone turned through an
+    // in-between size. Each resize re-measures in the next frame; one that
+    // comes before the frame after the redraw must not take the top packet
+    // from rows the newer width has already moved.
+    for (const anchoring of [false, true]) {
+      await step(`resizes close together keep the top packet (scroll anchoring ${anchoring ? 'on' : 'off'})`, async () => {
+        const run = async (from, sizes, gap, jump) => {
+          const { ctx, page } = await openPackets(browser, from.w, from.h, LOADED, { anchoring });
+          try {
+            await jumpTo(page, jump);
+            const top = await topPacket(page);
+            for (let i = 0; i < sizes.length; i++) {
+              if (i && gap) await page.waitForTimeout(gap);
+              await page.setViewportSize({ width: sizes[i].w, height: sizes[i].h });
+            }
+            await settle(page);
+            const where = `${from.w}x${from.h} -> ${sizes.map(s => s.w + 'x' + s.h).join(' -> ')}, ${gap} ms apart`;
+            await assertSameTop(page, top, where);
+            assertCountedIsDrawn(await rowHeights(page), `after ${where}`);
+          } finally {
+            await ctx.close();
+          }
+        };
+        for (const gap of [0, 16, 50, 100, 200]) {
+          await run({ w: 768, h: 1024 }, [{ w: 700, h: 1024 }, { w: 600, h: 1024 }, { w: 768, h: 1024 }], gap, 5000);
+        }
+        // A phone turned, with a size in between as some browsers send it.
+        await run({ w: 390, h: 844 }, [{ w: 600, h: 844 }, { w: 844, h: 390 }], 0, 5000);
+        // A window edge dragged, one resize per frame.
+        await run({ w: 1000, h: 800 }, [900, 800, 700, 600, 560].map(w => ({ w, h: 800 })), 16, 5000);
+      });
+    }
+
+    // A window dragged across widths that hide no column and keep the row
+    // height: the re-measure runs each frame but never redraws the rows. (The
+    // header above the rows changes height on the way, as on master: the top
+    // packet moves with it, which is not the list's row arithmetic.)
+    await step('1440x900 mid-list: a drag across widths with no layout change redraws nothing', async () => {
+      const { ctx, page, perf } = await openPackets(browser, 1440, 900);
+      try {
+        await jumpTo(page, 5000);
+        const cols = await hiddenColumns(page);
+        const remeasures = perf.remeasures, changed = perf.changed.length;
+        for (let w = 1440; w >= 1040; w -= 8) {
+          await page.setViewportSize({ width: w, height: 900 });
+          await page.waitForTimeout(16);
+        }
+        await settle(page);
+        assert(cols === await hiddenColumns(page), 'precondition: the drag hides no column');
+        console.log(`    ${perf.remeasures - remeasures} re-measures, ${perf.changed.length - changed} changes of the counted height`);
+        assert(perf.remeasures - remeasures >= 10, `precondition: the drag ran the re-measure (${perf.remeasures - remeasures} times)`);
+        assert(perf.changed.length === changed, `the drag changed the counted height ${perf.changed.length - changed} times: ${perf.changed.slice(changed).join(', ')}`);
+      } finally {
+        await ctx.close();
+      }
+    });
+
     // The column menu hides a column without TableResponsive: Path off at
-    // 1440 px makes the rows shorter.
-    await step('1440x900 mid-list: the column menu hiding Path keeps the top packet and the row height', async () => {
+    // 1440 px makes the rows shorter. The menu button scrolls away with the
+    // rows, so a user unticks Path at the top of the list and then scrolls:
+    // the rows below are counted at the height the re-measure took from the
+    // rows drawn at the top. Their mix of heights is not quite that of the
+    // rows further down, so the bound here is 1 px, not 0.5.
+    await step('1440x900: Path unticked in the column menu, then a scroll, counts the rows at their new height', async () => {
       const { ctx, page } = await openPackets(browser, 1440, 900);
       try {
-        await jumpTo(page, 9000);
-        await page.evaluate(() => { document.getElementById('pktLeft').scrollTop += 300; });
-        await settle(page);
         const before = await rowHeights(page);
-        const top = await topPacket(page);
-        await page.evaluate(() => {
-          const cb = document.querySelector('#colToggleMenu input[data-col="path"]');
-          cb.checked = false;
-          cb.dispatchEvent(new Event('change', { bubbles: true }));
-        });
+        await page.click('#colToggleBtn');
+        await page.click('#colToggleMenu input[data-col="path"]');
+        await page.click('#pktLeft thead');  // closes the menu
+        await settle(page);
+        await page.hover('#pktLeft tbody tr[data-entry-idx]');
+        for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, 300); await page.waitForTimeout(50); }
         await settle(page);
         const after = await rowHeights(page);
         assert(mainHeight(before) !== mainHeight(after),
           `precondition: hiding Path gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
-        await assertSameTop(page, top, 'Path hidden from the column menu');
-        assertCountedIsDrawn(after, 'Path hidden from the column menu');
+        assert(after.firstIdx >= 100, `precondition: the wheel scrolled past the rows drawn at the top (first drawn packet ${after.firstIdx + 1})`);
+        assertCountedIsDrawn(after, `Path unticked, then scrolled to packet ${after.firstIdx + 1}`, 1);
       } finally {
         await ctx.close();
       }
