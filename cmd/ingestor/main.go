@@ -192,35 +192,9 @@ func main() {
 	// gateway is on; a value cut to the most is said once.
 	warnTelemetryRetention(cfg.Gateway, log.Printf)
 
-	// Gateway downlink (docs/specs/gateway-downlink.md): off unless
-	// gateway.enabled and accounts.enabled. Polled every 250 ms rather than
-	// every 2 s, so a command does not wait on the queue.
-	if cfg.GatewayEnabled() {
-		gw := newGatewayRunner(store, cfg.Gateway, newGatewayPublishers(cfg.Gateway, sources))
-		gw.blacklisted = cfg.IsObserverBlacklisted
-		gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
-		stopGateway := gw.Start(250*time.Millisecond, time.Hour)
-		defer stopGateway()
-		log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
-		// Background telemetry: off unless gateway.telemetry.enabled.
-		// Its readings keep their retention while it is off.
-		telemetryOn := false
-		if cfg.Gateway.TelemetryRequested() {
-			if stop := startTelemetry(gw); stop != nil {
-				defer stop()
-				telemetryOn = true
-			}
-		}
-		if !telemetryOn {
-			defer startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour)()
-		}
-	} else {
-		// The audit log and the telemetry readings keep their retention
-		// while the gateway is off.
-		stopGatewayLog := startGatewayLogRetention(store, cfg.Gateway.Limits().LogRetention, time.Hour)
-		defer stopGatewayLog()
-		defer startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour)()
-	}
+	// Gateway downlink and background telemetry, or the retention of what
+	// they stored while they are off.
+	defer startGatewayOrRetention(cfg, store, sources)()
 
 	// Admin-approved region scopes are a persistent overlay on the inline and
 	// external hashRegions lists. The server only queues decisions; this
@@ -659,6 +633,41 @@ func main() {
 		c.Disconnect(5000) // 5s to allow in-flight messages to drain
 	}
 	log.Println("Done.")
+}
+
+// startGatewayOrRetention starts the gateway downlink
+// (docs/specs/gateway-downlink.md) when gateway.enabled and
+// accounts.enabled, and background telemetry when gateway.telemetry.enabled
+// too. While the gateway is off, the audit log and the telemetry readings
+// keep their retention; while only telemetry is off, its readings do. stop
+// stops what it started, the last started first.
+func startGatewayOrRetention(cfg *Config, store *Store, sources []MQTTSource) (stop func()) {
+	var stops []func()
+	stop = func() {
+		for i := len(stops) - 1; i >= 0; i-- {
+			stops[i]()
+		}
+	}
+	if !cfg.GatewayEnabled() {
+		stops = append(stops, startGatewayLogRetention(store, cfg.Gateway.Limits().LogRetention, time.Hour),
+			startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour))
+		return stop
+	}
+	// Polled every 250 ms rather than every 2 s, so a command does not
+	// wait on the queue.
+	gw := newGatewayRunner(store, cfg.Gateway, newGatewayPublishers(cfg.Gateway, sources))
+	gw.blacklisted = cfg.IsObserverBlacklisted
+	gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
+	stops = append(stops, gw.Start(250*time.Millisecond, time.Hour))
+	log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
+	if cfg.Gateway.TelemetryRequested() {
+		if stopTelemetry := startTelemetry(gw); stopTelemetry != nil {
+			stops = append(stops, stopTelemetry)
+			return stop
+		}
+	}
+	stops = append(stops, startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour))
+	return stop
 }
 
 // openIngest opens the ingest buffer, then starts the startup retention
