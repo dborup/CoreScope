@@ -449,6 +449,22 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     assert.equal(env2.ctx.isFavorite(B), false, 'kept: one side has no ids');
   });
 
+  await check('#1495 2: a prefix match adopts the companion ids, so a later move is seen (F3)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B], 'a1b2c3d4', ['id-a1']);
+    env.ctx.toggleFavorite(B);
+    const v = JSON.parse(env.session['meshcore-favorites-account-hidden']);
+    v.ids = [];
+    env.session['meshcore-favorites-account-hidden'] = JSON.stringify(v);
+    const env2 = makeCtx(env);
+    await signIn(env2, [B], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env2.ctx.isFavorite(B), false);
+    assert.deepEqual(JSON.parse(env2.session['meshcore-favorites-account-hidden']).ids, ['id-a1'], 'the ids are adopted');
+    const env3 = makeCtx(env2); // the companion now belongs to another account
+    await signIn(env3, [B], 'a1b2c3d4', ['id-x1']);
+    assert.equal(env3.ctx.isFavorite(B), true, 'the other account starts with its own star on');
+  });
+
   await check('#1495 3: a sign-out in another tab forgets this tab\'s clicked-off stars (F4)', async () => {
     const env = makeCtx();
     env.store[FAV] = JSON.stringify([A, H]);
@@ -478,6 +494,15 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     env2.ctx.toggleFavorite(B); env2.ctx.toggleFavorite(B);
     otherTab(env2, KEY, null);
     assert.equal(count(), before, 'storage listeners: ' + before + ' -> ' + count());
+  });
+
+  await check('#1495 3: localStorage.clear() in another tab forgets them too (F4)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B]);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    Object.keys(env.store).forEach(k => { delete env.store[k]; });
+    env.listeners.filter(l => l.type === 'storage').forEach(l => l.fn({ key: null, newValue: null }));
+    assert.deepEqual(Object.keys(env.session).filter(k => /favorites/.test(k)), [], 'nothing left in sessionStorage');
   });
 
   await check('#1495 4: 2,000 favStar calls read localStorage at most twice per row', async () => {
