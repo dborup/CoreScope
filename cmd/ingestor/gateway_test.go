@@ -916,6 +916,46 @@ func TestGatewayPahoPublisherNotConnected(t *testing.T) {
 	}
 }
 
+// doneToken is a paho token that has ended with err.
+type doneToken struct{ err error }
+
+func (doneToken) Wait() bool                     { return true }
+func (doneToken) WaitTimeout(time.Duration) bool { return true }
+func (doneToken) Done() <-chan struct{}          { c := make(chan struct{}); close(c); return c }
+func (d doneToken) Error() error                 { return d.err }
+
+// openClient is a paho client whose connection reads as open and whose
+// publish ends at once with err: a connection that went between
+// Connected() and Publish answers paho's ErrNotConnected so, before it
+// writes anything.
+type openClient struct {
+	mqtt.Client
+	err error
+}
+
+func (openClient) IsConnectionOpen() bool { return true }
+func (c openClient) Publish(string, byte, bool, interface{}) mqtt.Token {
+	return doneToken{c.err}
+}
+
+// That answer is a publish no broker got (errNotConnected, so its slot goes
+// back); any other error stays as it is.
+func TestGatewayPahoPublisherMapsANotConnectedAnswer(t *testing.T) {
+	p := &pahoPublisher{client: openClient{err: mqtt.ErrNotConnected}, timeout: time.Second}
+	if err := p.Publish(gateway.CommandTopic(gwObserver), []byte("{}")); !errors.Is(err, errNotConnected) {
+		t.Fatalf("paho's not connected: %v", err)
+	}
+	other := errors.New("broker said no")
+	p.client = openClient{err: other}
+	if err := p.Publish(gateway.CommandTopic(gwObserver), []byte("{}")); err != other {
+		t.Fatalf("another error: %v", err)
+	}
+	p.client = openClient{}
+	if err := p.Publish(gateway.CommandTopic(gwObserver), []byte("{}")); err != nil {
+		t.Fatalf("published: %v", err)
+	}
+}
+
 func TestGatewayEnabledNeedsAccounts(t *testing.T) {
 	c := gatewayTestConfig()
 	if !c.GatewayEnabled() {
