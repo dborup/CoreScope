@@ -8,12 +8,21 @@
  * Every case drives the list with real touch swipes (CDP touch events, with a
  * touch screen and a mobile viewport) over 1,000 packets and checks:
  *  - the height the list counts an undrawn row as is that of the drawn rows;
- *  - the packet under the finger stays under it while the finger moves;
+ *  - the packet under the finger keeps its place in the list while the finger
+ *    moves it (see swipe());
  *  - after a width change, a rotation, or the "+N hidden" pill switched on or
  *    off, the packet at the top of the list stays where it was;
- *  - over 30,000 packets, scrolling never runs the re-measure, whose first
- *    step is TableResponsive.apply() (the list's own re-apply after a render
- *    calls it from inside TableResponsive, not through window.TableResponsive).
+ *  - over 30,000 packets, scrolling never runs the re-measure (counted from
+ *    the list's perf log) nor calls window.TableResponsive.apply() (the
+ *    list's own re-apply after a render calls it from inside TableResponsive);
+ *  - after a jump of the scrollbar, a resize keeps the packet at the top, and
+ *    leaving the page and coming back opens the list at its top;
+ *  - right after the page opens, the undrawn rows are counted at the drawn
+ *    height and the rows are drawn once.
+ *
+ * The rows are the fixture's own, minus those with an emoji: an emoji makes a
+ * row 4 px taller with macOS's emoji font but not with Linux's (CI), so the
+ * same suite would measure different lists on the two.
  *
  * Chromium's scroll anchoring moves the list back after each jump, which hides
  * most of it. Not every browser does that, so the list is given
@@ -30,7 +39,9 @@ const LOADED = 1000;
 // their mean, so a few px are left. Before the fix the packet under the finger
 // moved up to 80 px at 768x1024; sizes the issue saw as fine moved 10 to 21 px.
 const MAX_JUMP = 8;
-const MAX_TOP_MOVE = 4;
+// The packet at the top after a resize or a column change: the list lines it
+// up where it is drawn, so only rounding is left.
+const MAX_TOP_MOVE = 2;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -42,17 +53,31 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
+const EMOJI = /\p{Extended_Pictographic}/u;
+
 async function openPackets(browser, w, h, loaded = LOADED) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
+  // The list's perf log: the first measure of the row height, each re-measure,
+  // and each re-measure that changed the counted height.
+  const perf = { measured: [], remeasures: 0, changed: [] };
+  await page.addInitScript(() => { window.__PERF_LOG_RENDER = true; });
+  page.on('console', (m) => {
+    const t = m.text();
+    // The arguments follow the format string: the numbers are at the end.
+    const nums = (t.match(/-?\d+\.\d+/g) || []).map(Number);
+    if (t.includes('row height measured')) perf.measured.push(nums[nums.length - 1]);
+    else if (t.includes('row height re-measure')) perf.remeasures++;
+    else if (t.includes('row height changed')) perf.changed.push(nums.slice(-2).join(' -> '));
+  });
   // A narrow screen asks for the last hours only: repeat the server's own rows,
   // with hashes and times of their own, up to `loaded`.
   await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    const real = body.packets || [];
-    assert(real.length > 0, 'precondition: the fixture has recent packets');
+    const real = (body.packets || []).filter(p => !EMOJI.test(JSON.stringify(p)));
+    assert(real.length > 0, 'precondition: the fixture has recent packets without an emoji');
     body.packets = Array.from({ length: loaded }, (_, i) => ({ ...real[i % real.length],
       hash: i.toString(16).padStart(16, '0'), latest: new Date(Date.now() - i * 1000).toISOString() }));
     body.total = loaded;
@@ -63,7 +88,7 @@ async function openPackets(browser, w, h, loaded = LOADED) {
   await page.addStyleTag({ content: '#pktLeft { overflow-anchor: none; }' });
   await settle(page);
   const cdp = await ctx.newCDPSession(page);
-  return { ctx, page, cdp };
+  return { ctx, page, cdp, perf };
 }
 
 // Wait until the list has stopped moving (a fling after a swipe, a re-render
@@ -93,7 +118,11 @@ function rowHeights(page) {
     let sum = 0;
     rows.forEach(tr => { const h = tr.getBoundingClientRect().height; sum += h; drawn[Math.round(h)] = (drawn[Math.round(h)] || 0) + 1; });
     const idx = Number(rows[0].dataset.entryIdx);
-    return { counted: idx > 0 ? spacer.getBoundingClientRect().height / idx : null, firstIdx: idx, mean: sum / rows.length, drawn };
+    // Below the drawn rows, the bottom spacer holds the rest.
+    const lastIdx = Number(rows[rows.length - 1].dataset.entryIdx);
+    const below = document.querySelector('#vscroll-bottom > td').getBoundingClientRect().height;
+    return { counted: idx > 0 ? spacer.getBoundingClientRect().height / idx : null, firstIdx: idx, lastIdx, below,
+      mean: sum / rows.length, drawn };
   });
 }
 
@@ -148,7 +177,13 @@ async function assertSameTop(page, before, where) {
 }
 
 // One upward swipe with a held finger. Returns how far the packet that was
-// under the finger ended up from it, at worst.
+// under the finger moved within the list while the finger moved it, at worst:
+// its place in the list's content (its top below the list's top, plus how far
+// the list is scrolled). The list's own arithmetic moves it there -- undrawn
+// rows counted at another height than the drawn ones they replace. How closely
+// the scroll follows the finger is the browser's (Chromium resamples touch
+// input, so the scroll can lead or lag the finger by several px) and is not
+// counted; the swipe only has to scroll the list.
 async function swipe(page, cdp, distance, steps = 8) {
   const box = await page.evaluate(() => {
     const r = document.getElementById('pktLeft').getBoundingClientRect();
@@ -156,26 +191,31 @@ async function swipe(page, cdp, distance, steps = 8) {
   });
   const x = box.x;
   let y = box.bottom - 40;
+  const where = (idx) => page.evaluate((idx) => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const list = document.getElementById('pktLeft');
+    const tr = idx == null ? document.elementFromPoint(window.__swipeX, window.__swipeY)?.closest('tr[data-entry-idx]')
+      : document.querySelector('#pktBody tr[data-entry-idx="' + idx + '"]');
+    resolve(tr ? { idx: tr.dataset.entryIdx, at: tr.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop, scrollTop: list.scrollTop } : null);
+  }))), idx);
+  await page.evaluate(({ x, y }) => { window.__swipeX = x; window.__swipeY = y; }, { x, y: y - 20 });
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
   // Move past the touch slop before taking the packet under the finger.
   y -= 20;
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
-  const anchor = await page.evaluate(({ x, y }) => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
-    const tr = document.elementFromPoint(x, y)?.closest('tr[data-entry-idx]');
-    resolve(tr ? { idx: tr.dataset.entryIdx, off: tr.getBoundingClientRect().top - y } : null);
-  }))), { x, y });
+  const anchor = await where(null);
   assert(anchor, 'precondition: a packet is under the finger');
-  let worst = 0;
+  let worst = 0, last = anchor;
   for (let i = 1; i <= steps; i++) {
     y = Math.round(box.bottom - 60 - (distance * i) / steps);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
-    const d = await page.evaluate(({ idx, off, y }) => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
-      const tr = document.querySelector('#pktBody tr[data-entry-idx="' + idx + '"]');
-      resolve(tr ? Math.abs(tr.getBoundingClientRect().top - (y + off)) : null);
-    }))), { idx: anchor.idx, off: anchor.off, y });
-    if (d != null && d > worst) worst = d;
+    const now = await where(anchor.idx);
+    if (!now) continue;
+    last = now;
+    worst = Math.max(worst, Math.abs(now.at - anchor.at));
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert(last.scrollTop - anchor.scrollTop >= distance / 2,
+    `precondition: the swipe scrolled the list (${Math.round(last.scrollTop - anchor.scrollTop)} px for a ${distance} px swipe)`);
   await settle(page);
   return worst;
 }
@@ -188,8 +228,35 @@ async function swipes(page, cdp, count, h) {
 
 function assertNoJump(jumps, where) {
   const worst = Math.max(...jumps);
-  console.log(`    ${where}: largest jump away from the finger ${worst} px (${jumps.join(', ')})`);
-  assert(worst <= MAX_JUMP, `${where}: a packet moved up to ${worst} px away from the finger (swipes: ${jumps.join(', ')} px)`);
+  console.log(`    ${where}: largest jump of the packet under the finger ${worst} px (${jumps.join(', ')})`);
+  assert(worst <= MAX_JUMP, `${where}: the packet under the finger jumped up to ${worst} px within the list (swipes: ${jumps.join(', ')} px)`);
+}
+
+// Right after the page opens, the rows below the drawn ones are counted at the
+// drawn height (the list is as long as its rows), and the first measure itself
+// was right: taken once the columns this width hides were hidden and the path
+// pass had drawn its "+N" pills, so no re-measure had to change it.
+async function assertOpenedRight(page, perf, where, loaded = LOADED) {
+  const r = await rowHeights(page);
+  const below = r.below / (loaded - 1 - r.lastIdx);
+  const first = perf.measured[0];
+  console.log(`    ${where}: first measured ${first != null ? first.toFixed(2) : '?'} px; rows below the drawn ones counted as ${below.toFixed(2)} px, drawn ${r.mean.toFixed(2)} px; re-measures that changed it: ${perf.changed.length}`);
+  assert(perf.measured.length === 1, `${where}: precondition, the row height was measured once on opening (${perf.measured.length})`);
+  assert(Math.abs(below - r.mean) <= 0.5, `${where}: the rows below the drawn ones are counted as ${below.toFixed(2)} px, drawn rows are ${r.mean.toFixed(2)} px`);
+  assert(Math.abs(first - r.mean) <= 0.5 && perf.changed.length === 0,
+    `${where}: the first measure counted ${first.toFixed(2)} px, drawn rows are ${r.mean.toFixed(2)} px (re-measures that changed it: ${perf.changed.join(', ') || 'none'})`);
+}
+
+// A jump of the scrollbar (or End key, or a fast fling): the list moves past
+// every row it has drawn in one go.
+async function jumpTo(page, scrollTop) {
+  await page.evaluate((y) => { document.getElementById('pktLeft').scrollTop = y; }, scrollTop);
+  await settle(page);
+}
+
+function hiddenColumns(page) {
+  return page.evaluate(() => Array.from(document.querySelectorAll('#pktTable thead th'))
+    .map(th => (th.classList.contains('col-hidden') ? 1 : 0)).join(''));
 }
 
 (async () => {
@@ -201,8 +268,9 @@ function assertNoJump(jumps, where) {
     for (const vp of [{ w: 768, h: 1024 }, { w: 1280, h: 800 }, { w: 375, h: 560 }]) {
       await step(`${vp.w}x${vp.h}: touch swipes keep the packet under the finger`, async () => {
         const opened = await openPackets(browser, vp.w, vp.h);
-        const { ctx, page, cdp } = opened;
+        const { ctx, page, cdp, perf } = opened;
         try {
+          await assertOpenedRight(page, perf, `${vp.w}x${vp.h} opened`);
           // The first two swipes stay within the rows drawn at the start.
           const jumps = await swipes(page, cdp, 4, vp.h);
           if (vp.w === 768) tablet = opened;
@@ -241,7 +309,11 @@ function assertNoJump(jumps, where) {
     }
 
     await step('768x1024 mid-list: "+N hidden" on and off keeps the top packet and the row height', async () => {
-      assert(tablet, 'precondition: the 768x1024 page above opened and was swiped to mid-list');
+      // Run alone (ONLY=...), the page of the first step is not there.
+      if (!tablet) {
+        tablet = await openPackets(browser, 768, 1024);
+        await swipes(tablet.page, tablet.cdp, 4, 1024);
+      }
       const { ctx, page, cdp } = tablet;
       try {
         const hidden = await rowHeights(page);
@@ -268,9 +340,88 @@ function assertNoJump(jumps, where) {
       }
     });
 
-    await step('30,000 packets at 768x1024: scrolling never re-measures the row height', async () => {
-      const { ctx, page } = await openPackets(browser, 768, 1024, 30000);
+    // A jump past the drawn rows, then a resize: the packet the user sees stays
+    // at the top, whether the resize changes the hidden columns, the row height
+    // through CSS only, or nothing. Then away to Nodes, a resize there, and
+    // back: the list opens at its top, as it always has, at the new height.
+    await step('after a jump of the scrollbar, a resize keeps the top packet; Nodes and back opens at the top', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900);
       try {
+        for (const c of [
+          { to: { w: 1400, h: 900 }, jump: 9000, change: 'nothing' },
+          { to: { w: 768, h: 900 }, jump: 5000, change: 'columns and height' },
+          { to: { w: 700, h: 900 }, jump: 9000, change: 'nothing' },
+          // 640 px is a CSS breakpoint, not a column one: rows 24 -> 30 px.
+          { to: { w: 600, h: 900 }, jump: 4000, change: 'height' },
+        ]) {
+          const where = `jump to ${c.jump}, then ${c.to.w}x${c.to.h}`;
+          await jumpTo(page, c.jump);
+          const before = await rowHeights(page);
+          const cols = await hiddenColumns(page);
+          const top = await topPacket(page);
+          await page.setViewportSize({ width: c.to.w, height: c.to.h });
+          await settle(page);
+          const after = await rowHeights(page);
+          const sameCols = cols === await hiddenColumns(page);
+          const sameHeight = mainHeight(before) === mainHeight(after);
+          assert(sameCols === !c.change.includes('columns') && sameHeight === !c.change.includes('height'),
+            `precondition, ${where}: the resize changes ${c.change} (columns ${sameCols ? 'same' : 'changed'}, rows ${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+          await assertSameTop(page, top, where);
+          assertCountedIsDrawn(after, `after ${where}`);
+        }
+
+        // Away at 600 px, back at 768 px: the rows are 24 px, not 30, now.
+        await jumpTo(page, 6000);
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForSelector('#pktLeft', { state: 'detached' });
+        await page.setViewportSize({ width: 768, height: 900 });
+        await page.waitForTimeout(500);
+        await page.evaluate(() => { location.hash = '#/packets?timeWindow=180'; });
+        await page.waitForSelector('#pktBody tr[data-entry-idx]');
+        await settle(page);
+        const back = await page.evaluate(() => ({
+          scrollTop: document.getElementById('pktLeft').scrollTop,
+          first: document.querySelector('#pktBody tr[data-entry-idx]').dataset.entryIdx,
+        }));
+        console.log(`    back from Nodes at another width: scrollTop ${back.scrollTop}, first drawn packet ${Number(back.first) + 1}`);
+        assert(back.scrollTop === 0 && back.first === '0', `back from Nodes, the list opened at scrollTop ${back.scrollTop} (first drawn packet ${Number(back.first) + 1}), not at its top`);
+        await jumpTo(page, 3000);
+        assertCountedIsDrawn(await rowHeights(page), 'back from Nodes at another width');
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // The column menu hides a column without TableResponsive: Path off at
+    // 1440 px makes the rows shorter.
+    await step('1440x900 mid-list: the column menu hiding Path keeps the top packet and the row height', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900);
+      try {
+        await jumpTo(page, 9000);
+        await page.evaluate(() => { document.getElementById('pktLeft').scrollTop += 300; });
+        await settle(page);
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.evaluate(() => {
+          const cb = document.querySelector('#colToggleMenu input[data-col="path"]');
+          cb.checked = false;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await settle(page);
+        const after = await rowHeights(page);
+        assert(mainHeight(before) !== mainHeight(after),
+          `precondition: hiding Path gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+        await assertSameTop(page, top, 'Path hidden from the column menu');
+        assertCountedIsDrawn(after, 'Path hidden from the column menu');
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await step('30,000 packets at 768x1024: scrolling never re-measures the row height', async () => {
+      const { ctx, page, perf } = await openPackets(browser, 768, 1024, 30000);
+      try {
+        const remeasuresBefore = perf.remeasures;
         const r = await page.evaluate(async () => {
           const list = document.getElementById('pktLeft');
           const TR = window.TableResponsive;
@@ -290,9 +441,12 @@ function assertNoJump(jumps, where) {
           }
           return { calls, rendered };
         });
-        console.log(`    ${r.rendered} renders of the rows, ${r.calls} re-measures`);
+        await page.waitForTimeout(100); // the console messages of the last frames
+        const remeasures = perf.remeasures - remeasuresBefore;
+        console.log(`    ${r.rendered} renders of the rows, ${remeasures} re-measures, ${r.calls} calls of TableResponsive.apply()`);
         assert(r.rendered >= 20, `precondition: scrolling drew new rows (${r.rendered} renders)`);
-        assert(r.calls === 0, `scrolling re-measured the row height ${r.calls} times`);
+        assert(remeasures === 0, `scrolling re-measured the row height ${remeasures} times`);
+        assert(r.calls === 0, `scrolling called TableResponsive.apply() from the list ${r.calls} times`);
       } finally {
         await ctx.close();
       }
