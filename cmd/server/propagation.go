@@ -240,6 +240,8 @@ type propNodeKey [32]byte
 type propEdgeKey struct{ a, b propNodeKey } // a < b
 
 type propEdge struct {
+	// km is the distance at the first sighting. A request measures it
+	// from the positions it shows instead (#1456).
 	km          float32
 	obsSide     uint8 // bit 0: a was the observer end, bit 1: b
 	packets     uint32
@@ -1497,7 +1499,7 @@ type propSnapEdge struct {
 	hours         propHourBits
 	first, last   int64
 	median        float64
-	km            float32
+	km            float32 // the edge's; propBuild measures a shown one's from the positions it shows (#1456)
 	packets, snrN uint32
 	obsSide       uint8
 	hasMedian     bool
@@ -2327,6 +2329,13 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			resp.WithheldEdges++
 			continue
 		}
+		// Every km the response shows (the lists, the longest link and
+		// its order, an hour's and an opening's maxKm) goes with the
+		// endpoints' positions now (propEndpointAt), so it is measured
+		// from them: an end that moved since the edge was stored keeps
+		// the edge's hours, packets and counts, not the distance of its
+		// first sighting (#1456). snap is this request's own copy.
+		e.km = propKmNow(r, ia, ib)
 		var vd propEdgeJudge
 		if len(jd.edges) > 0 {
 			vd = jd.edges[e.k]
@@ -2472,6 +2481,13 @@ func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate
 func propEndpointAt(r *propResolver, idx int32, observer bool) PropagationEndpoint {
 	n := &r.nodes[idx]
 	return PropagationEndpoint{Inactive: int(idx) >= r.nNodes, PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
+}
+
+// propKmNow is the distance between nodes ia and ib of the resolver
+// snapshot at the positions propEndpointAt shows (#1456).
+func propKmNow(r *propResolver, ia, ib int32) float32 {
+	na, nb := &r.nodes[ia], &r.nodes[ib]
+	return float32(haversineKm(na.Lat, na.Lon, nb.Lat, nb.Lon))
 }
 
 // ---- hub collapse and openings (#1111 M2a) ----

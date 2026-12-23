@@ -3256,9 +3256,10 @@ resolution. Hidden and blacklisted endpoints are withheld from the response.
 The additive `longestLink` field is the longest visible qualifying link in
 the entire requested window or range, **before** the three list caps and
 regardless of sort, including suspect and persistent links. It is an object
-with `from` and `to` (`PropagationEndpoint` objects) and `km` (distance rounded
-to 0.1 km), or `null` when no visible link qualifies. Ties use unrounded stored
-distance, packet count, then endpoint keys (as for `sort=km`). Hidden or
+with `from` and `to` (`PropagationEndpoint` objects) and `km` (the distance
+between the two positions shown, rounded to 0.1 km), or `null` when no visible
+link qualifies. Ties use the unrounded distance, packet count, then endpoint
+keys (as for `sort=km`). Hidden or
 blacklisted endpoints never appear in this field. The `nodes` filter affects
 `longestLink` and the lists, not the network-wide buckets or openings. It does
 not affect judgement; `history.loading` still marks a provisional response.
