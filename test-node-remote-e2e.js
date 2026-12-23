@@ -48,12 +48,18 @@
 'use strict';
 const { chromium } = require('playwright');
 const path = require('path');
-const { tapWhenSettled } = require('./tests/e2e-tap');
-const { recordReRenders, settled } = require('./tests/node-page-settled');
+const { tapWhenSettled: tapCentred } = require('./tests/e2e-tap');
+const { recordReRenders, settled, readerScrolls } = require('./tests/node-page-settled');
 const { closeDropsRoutes } = require('./tests/e2e-quiet-close');
 const MC = require('./public/mesh-crypto.js');
 const MR = require('./public/mesh-remote.js');
 const { createFakeRepeater, SEED_B } = require('./tests/fake-repeater.js');
+// Every coordinate tap comes after the reader's own scroll to the control
+// (readerScrolls in tests/node-page-settled.js).
+async function tapWhenSettled(page, sel, opts) {
+  await readerScrolls(page);
+  return tapCentred(page, sel, opts);
+}
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname)) throw new Error('local server only');
@@ -697,10 +703,12 @@ const kinds = (posts) => posts.map((p) => {
     await step('Remote access\u2019s own route picked by taps on its map; the map goes with the page', async () => {
       const p = mapped.page;
       const marker = (prefix) => '[data-testid="own-route-map"] path.or-map-' + prefix;
-      // Centred until on screen and still: the page holds its deep-linked
-      // section in place for a while (as tapWhenSettled waits for a control).
+      // Centred until on screen and still, after the reader's own scroll,
+      // which ends the page's hold on its deep-linked section
+      // (readerScrolls).
       const middle = async (prefix) => {
         await settled(p);
+        await readerScrolls(p);
         let prev = null;
         for (let i = 0; i < 100; i++) {
           const c = await p.$eval(marker(prefix), (e) => {

@@ -112,10 +112,16 @@
 'use strict';
 const { chromium } = require('playwright');
 const path = require('path');
-const { tapWhenSettled } = require('./tests/e2e-tap');
-const { recordReRenders, settled } = require('./tests/node-page-settled');
+const { tapWhenSettled: tapCentred } = require('./tests/e2e-tap');
+const { recordReRenders, settled, readerScrolls } = require('./tests/node-page-settled');
 const { closeDropsRoutes } = require('./tests/e2e-quiet-close');
 const viewMock = require('./tests/node-telemetry-e2e-mock');
+// Every coordinate tap comes after the reader's own scroll to the control
+// (readerScrolls in tests/node-page-settled.js).
+async function tapWhenSettled(page, sel, opts) {
+  await readerScrolls(page);
+  return tapCentred(page, sel, opts);
+}
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname)) throw new Error('local server only');
@@ -541,6 +547,8 @@ function publicView(st) {
   // to its last, end above the button, and be what a finger at its top, middle and bottom
   // would touch. Retried while the page still moves.
   async function noteBeforeTap(page) {
+    // Its centring is the reader's scroll to the button (readerScrolls).
+    await readerScrolls(page);
     const sel = { toggle: block + ' [data-testid="node-telemetry-toggle"]', note: block + ' [data-testid="node-telemetry-public-note"]' };
     const measure = (s) => {
       const t = document.querySelector(s.toggle), n = document.querySelector(s.note);
@@ -663,7 +671,22 @@ function publicView(st) {
         // The consent is read before the first tap on Turn on: with the button
         // centred where the tap centres it, the whole note is on screen, above the button, and
         // nothing (top bar, bottom nav) covers it.
-        if (mobile) await noteBeforeTap(page);
+        if (mobile) {
+          await noteBeforeTap(page);
+          // That scroll ends the page's ?section= hold: once the page has
+          // done its own re-render, the button is still on screen and stays
+          // put for longer than two of the hold's 250 ms corrections.
+          await settled(page);
+          const at = () => page.$eval('[data-testid="node-telemetry-toggle"]', (e) => {
+            const r = e.getBoundingClientRect();
+            return [Math.round(r.top), Math.round(r.bottom), window.innerHeight];
+          });
+          const before = await at();
+          await page.waitForTimeout(600);
+          const after = await at();
+          assert(after[0] === before[0] && after[0] >= 0 && after[1] <= after[2],
+            'the button moved from ' + before + ' to ' + after + ' (top, bottom, window) with nobody touching the page');
+        }
         await press(page, '[data-testid="node-telemetry-toggle"]', mobile);
         await waitOn(page, rec);
         assert(rec.posts.length === 1, 'posts ' + rec.posts.length);
