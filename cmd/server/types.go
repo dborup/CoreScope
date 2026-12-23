@@ -837,6 +837,7 @@ type ObservationResp struct {
 }
 
 type GroupedPacketResp struct {
+	ID               int         `json:"id"`
 	Hash             string      `json:"hash"`
 	FirstSeen        string      `json:"first_seen"`
 	Count            int         `json:"count"`
