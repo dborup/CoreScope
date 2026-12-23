@@ -768,6 +768,102 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     assert.strictEqual(group.rssi, 0);
   });
 
+  // #1517: a row that grows live counts each observer once and keeps the
+  // set of regions, as groupedTxsToPage writes observer_count and
+  // distinct_iatas after a reload.
+  const liveObs = (observer_id, observer_iata, path_json, timestamp, extra) => ({ hash: 'h', observer_id,
+    observer_name: observer_id.toUpperCase(), observer_iata, path_json, snr: path_json.length, rssi: -80,
+    timestamp, ...extra });
+  const liveGroup = extra => ({ hash: 'h', count: 1, observation_count: 1, observer_count: 1,
+    observer_id: 'a', observer_name: 'A', observer_iata: 'AAA', distinct_iatas: ['AAA'],
+    path_json: '["AA"]', snr: 2, rssi: -95, latest: 't0', ...extra });
+  test('mergeLiveObservation counts an observer heard twice once (#1517)', () => {
+    const group = liveGroup();
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't1'));
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '["CC"]', 't2'));
+    api.mergeLiveObservation(group, liveObs('a', 'AAA', '[]', 't3'));
+    assert.strictEqual(group.observer_count, 2);
+    assert.strictEqual(group.observation_count, 4);
+    assert.strictEqual(group.count, 4);
+  });
+  test('mergeLiveObservation counts the first header observer after the header moves (#1517)', () => {
+    const group = liveGroup();
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '["AA","BB"]', 't1')); // b heads the row now
+    assert.strictEqual(group.observer_id, 'b');
+    api.mergeLiveObservation(group, liveObs('a', 'AAA', '[]', 't2'));
+    assert.strictEqual(group.observer_count, 2);
+  });
+  test('mergeLiveObservation counts against the children a row has (#1517)', () => {
+    const group = liveGroup({ observer_count: 2, _children: [liveObs('a', 'AAA', '["AA"]', 't0'), liveObs('b', 'BBB', '[]', 't1')] });
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't2'));
+    assert.strictEqual(group.observer_count, 2);
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't3'));
+    assert.strictEqual(group.observer_count, 3);
+    // Children fetched again from the server are the whole list: the known
+    // observers are built from them again.
+    group._children = [liveObs('a', 'AAA', '["AA"]', 't0'), liveObs('d', 'DDD', '[]', 't1')];
+    api.mergeLiveObservation(group, liveObs('d', 'DDD', '[]', 't4'));
+    assert.strictEqual(group.observer_count, 3);
+  });
+  test('mergeLiveObservation keeps the sorted set of regions (#1517)', () => {
+    const group = liveGroup();
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't1'));
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't2'));
+    api.mergeLiveObservation(group, liveObs('d', 'BBB', '[]', 't3'));
+    api.mergeLiveObservation(group, liveObs('e', '', '[]', 't4'));
+    assert.deepStrictEqual([...group.distinct_iatas], ['AAA', 'BBB', 'CCC']);
+    const legacy = liveGroup({ distinct_iatas: undefined });
+    api.mergeLiveObservation(legacy, liveObs('b', 'BBB', '[]', 't1'));
+    assert.deepStrictEqual([...legacy.distinct_iatas], ['AAA', 'BBB']);
+  });
+  // #1517 point 3: a collapsed row under the Observer sort shows what a
+  // reload shows (the best observation), also when it keeps children from
+  // an earlier expand. An expanded row, or a row under another sort, takes
+  // its header from its sorted children.
+  test('a collapsed row with children follows the best observation (#1517)', () => {
+    const group = liveGroup({ _children: [liveObs('a', 'AAA', '["AA"]', 't0')] });
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '["AA","BB","CC","DD"]', 't1'));
+    assert.strictEqual(group.observer_id, 'b');
+    assert.strictEqual(api.getPathHopCount(group), 4);
+    assert.strictEqual(group._children.length, 2, 'the children follow too');
+  });
+  test('an expanded row keeps the header its Observer sort gives (#1517)', () => {
+    const group = liveGroup({ hash: 'hx', _children: [liveObs('a', 'AAA', '["AA"]', 't0')] });
+    api._setExpanded('hx', true);
+    try {
+      api.mergeLiveObservation(group, liveObs('b', 'BBB', '["AA","BB","CC","DD"]', 't1'));
+    } finally { api._setExpanded('hx', false); }
+    assert.strictEqual(group.observer_id, 'a');
+    assert.strictEqual(group._children.length, 2);
+  });
+  test('a collapsed row under another sort follows its sorted children (#1517)', () => {
+    const group = liveGroup({ _children: [liveObs('a', 'AAA', '["AA","BB"]', 't0')] });
+    api._setObsSortMode('chrono-desc');
+    try {
+      api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't1'));
+    } finally { api._setObsSortMode('observer'); }
+    assert.strictEqual(group.observer_id, 'b', 'the newest observation heads the row');
+  });
+  test('mergeLiveObservation keeps at most 200 children, expanded or not (#1517)', () => {
+    const group = liveGroup({ _children: [] });
+    for (let i = 0; i < 250; i++) api.mergeLiveObservation(group, liveObs('o' + (i % 7), 'AAA', '[]', 't' + i));
+    assert.strictEqual(group._children.length, 200);
+    assert.strictEqual(group.observation_count, 251);
+    assert.strictEqual(group.observer_count, 8);
+  });
+  test('refreshGroupHeader on a collapsed row takes the longest path, the earliest on a tie (#1517)', () => {
+    const group = liveGroup({ observer_id: 'a', path_json: '["AA"]', _children: [
+      liveObs('a', 'AAA', '["AA"]', 't0'), liveObs('c', 'CCC', '["AA","BB"]', 't3', { score: 7, direction: 'rx' }),
+      liveObs('b', 'BBB', '["CC","DD"]', 't2')] });
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'b');
+    assert.strictEqual(group.observer_iata, 'BBB');
+    assert.strictEqual(group.score, undefined);
+    group._children[0] = liveObs('a', 'AAA', '["AA","BB","CC"]', 't0');
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'a');
+  });
+
   test('sortGroupChildren handles null/empty gracefully', () => {
     api.sortGroupChildren(null);
     api.sortGroupChildren({});
