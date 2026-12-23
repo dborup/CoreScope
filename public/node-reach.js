@@ -100,7 +100,7 @@
       '<a class="nq-back" href="#/nodes/' + encodeURIComponent(n.pubkey) + '" aria-label="Back to ' + nodeName + ' detail">← Back to ' + nodeName + '</a>' +
       '<h2 class="nq-title">' + nodeName + ' — Reach</h2>' +
       '<div class="nq-sub">' + escapeHtml(n.role || 'Unknown role') + ' · two-way RF link reach</div>' +
-      '<div class="nq-note">Reliable by design: built only from unique <b>2–3 byte</b> path-hash (multibyte) matches. 1-byte hops collide between nodes and are excluded, so the links shown are trustworthy.</div>' +
+      '<div class="nq-note">Reliable by design: built only from path hashes that match <b>one node</b>. Short 1-byte hashes usually match several nodes and are then left out, so the links shown are trustworthy.</div>' +
       '<div class="analytics-time-range nq-noprint" id="nqDays" style="margin-top:8px">' +
       dayBtn(1, days, '24h') + dayBtn(7, days, '7d') + dayBtn(14, days, '14d') + dayBtn(30, days, '30d') +
       '</div></div>';
@@ -283,7 +283,9 @@
 
     var truncated = d.window.truncated === true;
     var scanNote = truncated ? '<div class="nq-partial" role="status"><strong>Partial results.</strong> ' +
-      'The scan limit was reached. Counts cover only the observations scanned. Other links or the reverse direction of a one-way link may be missing. ' +
+      'The scan limit was reached. ' +
+      (d.window.newest_first === true ? 'Counts cover only the most recent matching observations scanned. ' : 'Counts cover only the observations scanned. ') +
+      'Other links or the reverse direction of a one-way link may be missing. ' +
       'The all-time neighbour count and rank come from a separate network snapshot.' +
       (days > 1 ? ' Try a shorter period.' : '') + '</div>' : '';
 

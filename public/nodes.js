@@ -4,9 +4,12 @@
 (function () {
   let nodes = [];
 
+  // #1480: only the browser's own My Mesh list is copied. The account's
+  // nodes count as favorites when read (app.js) and are never stored, so
+  // none stay behind after signing out.
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.list();
-    const favs = getFavorites();
+    const myNodes = MyNodes.localList();
+    const favs = getStoredFavorites();
     let changed = false;
     myNodes.forEach(mn => {
       if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
@@ -905,7 +908,8 @@
   // #259: the full-screen node view's Escape-to-go-back handler. Module level
   // so every init() registers the same reference and destroy() can remove it.
   function _nodesEsc(e) {
-    if (e.key === 'Escape') {
+    // A slide-over left open over this page (browser Back) takes the first press.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       document.removeEventListener('keydown', _nodesEsc);
       location.hash = '#/nodes';
     }
@@ -1350,6 +1354,7 @@
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
       const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      const previousRequests = keep && body.querySelector('#node-requests');
       // The ?section= hold (#1106) checks the page before it is replaced,
       // since the re-render moves the box too (#1184 review F1, F3).
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
@@ -1465,6 +1470,13 @@
         const fresh = old && document.getElementById(old.id);
         if (fresh) fresh.replaceWith(old);
       });
+      // Keep the one requests snapshot (including a pending fetch) across a
+      // same-node redraw. Insert it before layout/scroll restoration.
+      if (window.NodeRequests && window.NodeRequests.applies(n)) {
+        const requests = previousRequests && previousRequests.dataset.node === n.public_key
+          ? previousRequests : window.NodeRequests.create(n, api);
+        if (requests) body.insertBefore(requests, document.getElementById('node-packets'));
+      }
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -2426,7 +2438,7 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
-  async function selectNode(pubkey) {
+  async function selectNode(pubkey, previousRequests) {
     // On mobile, navigate to full-screen node view
     if (isPhoneLayout()) {
       location.hash = '#/nodes/' + encodeURIComponent(pubkey);
@@ -2434,13 +2446,15 @@
     }
     // Every selection starts a new detail view: pending responses from earlier
     // selections, including one for this same node, lose ownership.
-    const viewSeq = ++detailViewSeq;
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
-      selectedKey = pubkey;
-      if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
-      renderRows();
-      const so = window.SlideOver.open({
+      // Opening over another sheet first runs its onClose. Claim the new
+      // view after that callback has invalidated the old one.
+      // On a redraw leave the live section attached while node details load;
+      // a second redraw must still find it and not fetch another snapshot.
+      const current = previousRequests && previousRequests.closest('.slide-over-content');
+      const targetHash = hashNamesNode(location.hash, pubkey) ? location.hash : paneHash(pubkey);
+      const so = current || window.SlideOver.open({
         title: 'Node detail',
         // Resolver runs after onClose re-renders rows, so look the row up
         // by data-key after the new tbody is in place.
@@ -2449,25 +2463,54 @@
             + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
             + '"]');
         },
+        // The sheet may be stale: after browser Back it can lie over another
+        // node's full page. It must not end that page's view or its URL.
         onClose: function () {
           selectedKey = null;
-          history.replaceState(null, '', '#/nodes');
+          if (hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', '#/nodes');
           renderRows();
         }
       });
-      so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+      const viewSeq = ++detailViewSeq;
+      selectedKey = pubkey;
+      if (location.hash !== targetHash) history.replaceState(null, '', targetHash);
+      renderRows();
+      if (!current) so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
       try {
         const data = await fetchNodeDetail(pubkey);
-        if (selectedKey !== pubkey) return;
+        if (viewSeq !== detailViewSeq || selectedKey !== pubkey || !so.isConnected) return;
         const n = (data && data.node) || data || {};
         const titleEl = document.querySelector('.slide-over-title');
         if (titleEl) titleEl.textContent = n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
+        const scroll = current ? so.scrollTop : 0;
         so.innerHTML = renderSlideOverBody(n);
+        if (window.NodeRequests && window.NodeRequests.applies(n)) {
+          const requests = previousRequests && previousRequests.dataset.node === n.public_key
+            ? previousRequests : window.NodeRequests.create(n, api);
+          if (requests) {
+            // Same-page links do not trigger SlideOver's automatic route
+            // cleanup. Close before following any ordinary link from the
+            // section, without taking over modifier/new-tab clicks.
+            if (requests !== previousRequests) requests.addEventListener('click', e => {
+              if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+              const link = e.target.closest('a[href]');
+              if (!link) return;
+              const target = link.getAttribute('href');
+              e.preventDefault();
+              window.SlideOver.close();
+              location.hash = target;
+            });
+            so.append(requests);
+          }
+        }
+        if (current) so.scrollTop = scroll;
       } catch (e) {
+        if (viewSeq !== detailViewSeq || !so.isConnected) return;
         so.innerHTML = '<div class="text-muted">Error: ' + (e && e.message ? e.message : String(e)) + '</div>';
       }
       return;
     }
+    const viewSeq = ++detailViewSeq;
     selectedKey = pubkey;
     if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
@@ -2742,7 +2785,10 @@
           // the hash and the router opened that node's full page instead
           // of the page asked for. Only a selection the URL still names
           // is re-rendered.
-          if (selectedKey && hashNamesNode(location.hash, selectedKey)) selectNode(selectedKey);
+          if (selectedKey && hashNamesNode(location.hash, selectedKey)) {
+            const requests = document.querySelector('.slide-over-content #node-requests');
+            selectNode(selectedKey, requests);
+          }
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);

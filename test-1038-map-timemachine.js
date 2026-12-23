@@ -17,6 +17,9 @@
  *                       rebuilt; steps coalesced into one animation frame;
  *                       the role filter and the foreign toggle; the counter
  *                       and the honesty note are text; play stops at the end
+ *   #1471               the panel's room above the map's bottom published
+ *                       as --tm-panel-room, kept by a ResizeObserver,
+ *                       removed on close and destroy
  */
 'use strict';
 const fs = require('fs');
@@ -566,6 +569,160 @@ test('date header includes only events within the displayed period through today
   assert.strictEqual(h.panel().one('tm-date').textContent, 'December 2026 · <First> · Today');
 });
 
+// #1417 point 1: a period is on screen for one play step (150 ms by day),
+// too short to read its milestone. While playing, the header keeps the
+// label for HOLD_MS of steps; the steps themselves keep their pace.
+test('during play a milestone stays in the header about 2 s at every speed, at the normal pace (#1417)', async () => {
+  const today = D('2026-12-15');
+  const event = '2026-06-10';
+  for (const speed of ['day', 'week', 'month']) {
+    const h = harness(synthetic(300, 1, today), {}, { MC_GROWTH_EVENTS: [{ date: event, label: 'Press' }] });
+    const start = h.T.stepCursor(h.T.normalizeCursor(D(event), speed), speed, -2);
+    h.tm.open({ cursor: start, speed, play: true, foreign: false });
+    await flush();
+    h.frame();
+    assert.strictEqual(h.tm.state().cursor, start, speed + ': opens where the link says');
+    const ms = h.T.PLAY_MS[speed];
+    let cursor = start, shownMs = 0, firstShown = null, lastShown = null;
+    // The hold and a few steps more, all before the history's last day.
+    for (let i = 0; i < Math.ceil(h.T.HOLD_MS / ms) + 4; i++) {
+      h.frame(ms);
+      cursor = h.T.stepCursor(cursor, speed, 1);
+      assert.strictEqual(h.tm.state().cursor, cursor, speed + ' step ' + i + ': one step per PLAY_MS');
+      if (h.panel().one('tm-date').textContent.endsWith(' · Press')) {
+        shownMs += ms;
+        if (firstShown == null) firstShown = cursor;
+        lastShown = cursor;
+      }
+    }
+    assert.strictEqual(h.T.PLAY_MS[speed], { day: 150, week: 300, month: 700 }[speed], speed + ': the pace is unchanged');
+    assert.strictEqual(firstShown, h.T.normalizeCursor(D(event), speed), speed + ': first shown in the period of its date');
+    assert.ok(shownMs >= h.T.HOLD_MS && shownMs < h.T.HOLD_MS + ms, speed + ': shown ' + shownMs + ' ms');
+    assert.ok(cursor > lastShown, speed + ': gone again after the hold');
+    // Paused, a step shows only the events of its own period, as before.
+    h.panel().one('tm-play').fire('click');
+    h.tm.seek(h.T.stepCursor(firstShown, speed, 1));
+    h.frame();
+    assert.ok(!/Press/.test(h.panel().one('tm-date').textContent), speed + ': paused, the next period has no label');
+  }
+  assert.strictEqual(TM.HOLD_MS, 2000);
+});
+
+test('a pause shows only the period\'s own milestones, play stopping at the end keeps the held ones for HOLD_MS; none from before the history (#1417)', async () => {
+  const today = D('2026-12-15');
+  const data = synthetic(300, 1, today);
+  const minDay = h0 => h0.T.decode(data).minDay;
+  const h = harness(data, {}, { MC_GROWTH_EVENTS: [
+    { date: '2026-06-10', label: 'Press' }, { date: '2026-12-10', label: 'Late' },
+    { date: TM.isoDay(TM.decode(data).minDay - 3), label: 'Before' },
+  ] });
+  h.tm.open({ cursor: D('2026-06-08'), speed: 'day', play: true, foreign: false });
+  await flush();
+  h.frame();
+  for (let i = 0; i < 5; i++) h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(h.panel().one('tm-date').textContent, '13 Jun 2026 · Press', 'held while playing');
+  h.panel().one('tm-play').fire('click');
+  assert.strictEqual(h.panel().one('tm-date').textContent, '13 Jun 2026', 'a pause drops the held label');
+  assert.strictEqual(h.panel().one('tm-slider').getAttribute('aria-valuetext'), '13 Jun 2026');
+  // Play to the end: 'Late' stays in the header for HOLD_MS after the stop.
+  h.tm.seek(D('2026-12-09'));
+  h.frame();
+  h.panel().one('tm-play').fire('click');
+  for (let i = 0; i < 7; i++) h.frame(h.T.PLAY_MS.day); // six steps, then the stop
+  assert.strictEqual(h.tm.state().play, false, 'stopped at the end');
+  assert.strictEqual(h.panel().one('tm-date').textContent, '15 Dec 2026 · Late', 'stopped at the end, still readable');
+  h.frame(h.T.HOLD_MS - 1);
+  assert.strictEqual(h.panel().one('tm-date').textContent, '15 Dec 2026 · Late', 'until HOLD_MS');
+  h.frame(1);
+  assert.strictEqual(h.panel().one('tm-date').textContent, '15 Dec 2026', 'then only its own');
+  // Each thing the user does ends the hold at once, and leaves no timer.
+  for (const [what, act, want] of [
+    ['a jump', () => { h.tm.seek(today - 1); h.frame(); }, '14 Dec 2026'],
+    ['a new speed', () => { h.panel().one('tm-speed').children[1].fire('click'); h.frame(); }, null],
+  ]) {
+    h.panel().one('tm-speed').children[0].fire('click');
+    h.tm.seek(D('2026-12-09'));
+    h.frame();
+    h.panel().one('tm-play').fire('click');
+    for (let i = 0; i < 8; i++) h.frame(h.T.PLAY_MS.day);
+    assert.strictEqual(h.tm.state().play, false, what);
+    assert.ok(/Late/.test(h.panel().one('tm-date').textContent), what + ': held first');
+    act();
+    const text = h.panel().one('tm-date').textContent;
+    if (want) assert.strictEqual(text, want, what);
+    h.frame(h.T.HOLD_MS * 2);
+    assert.strictEqual(h.panel().one('tm-date').textContent, text, what + ': nothing changes later');
+  }
+  h.panel().one('tm-speed').children[0].fire('click');
+  h.tm.seek(today);
+  h.frame();
+  // Play at the end restarts at the first day: nothing from before it.
+  h.panel().one('tm-play').fire('click');
+  h.frame();
+  assert.strictEqual(h.tm.state().cursor, minDay(h));
+  assert.ok(!/Before/.test(h.panel().one('tm-date').textContent), h.panel().one('tm-date').textContent);
+});
+
+test('the held milestones are those this run of play has passed: not after Pause and Play, a new speed, or Play at the end (#1417)', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(300, 1, today), {}, { MC_GROWTH_EVENTS: [
+    { date: '2026-08-02', label: 'August' }, { date: '2026-10-10', label: 'October' }, { date: '2026-12-10', label: 'Late' }] });
+  const date = () => h.panel().one('tm-date').textContent;
+  const play = () => h.panel().one('tm-play').fire('click');
+  h.tm.open({ cursor: D('2026-08-01'), speed: 'day', play: true, foreign: false });
+  await flush();
+  h.frame();
+  for (let i = 0; i < 5; i++) h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(date(), '6 Aug 2026 · August');
+  play();
+  assert.strictEqual(date(), '6 Aug 2026');
+  play();
+  assert.strictEqual(date(), '6 Aug 2026', 'Play again brings nothing back');
+  h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(date(), '7 Aug 2026', 'nor does its first step');
+  // Day to Month in October: August left the header long ago.
+  h.tm.seek(D('2026-10-08'));
+  h.frame();
+  for (let i = 0; i < 4; i++) h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(date(), '12 Oct 2026 · October', 'a jump while playing starts a new run');
+  h.panel().one('tm-speed').children[2].fire('click');
+  h.frame();
+  assert.strictEqual(date(), 'October 2026 · October', 'the month\'s own, not August');
+  h.frame(h.T.PLAY_MS.month);
+  assert.strictEqual(date(), 'November 2026 · October', 'and it is held from here on');
+  // Play at the end: no frame with the end's milestones on the way back.
+  h.panel().one('tm-speed').children[0].fire('click');
+  play();
+  h.tm.seek(today);
+  h.frame();
+  assert.strictEqual(date(), '15 Dec 2026');
+  play();
+  assert.strictEqual(date(), '15 Dec 2026', 'Play at the end shows nothing from the end');
+  h.frame();
+  assert.strictEqual(h.tm.state().cursor, h.T.decode(synthetic(300, 1, today)).minDay);
+  assert.ok(!/·/.test(date()), date());
+});
+
+test('perf: a day play step with 3,000 nodes and 128 milestones costs well under a frame (#1417)', async () => {
+  const today = D('2026-12-15');
+  const events = Array.from({ length: 128 }, (_, i) => ({ date: TM.isoDay(today - 600 + i * 4), label: 'Milestone ' + i }));
+  const h = harness(synthetic(3000, 7, today), {}, { MC_GROWTH_EVENTS: events });
+  h.tm.open({ cursor: today - 590, speed: 'day', play: true, foreign: false });
+  await flush();
+  h.frame();
+  for (let i = 0; i < 30; i++) h.frame(h.T.PLAY_MS.day); // warm up
+  const c0 = h.tm.state().cursor, runs = [];
+  for (let r = 0; r < 9; r++) {
+    const t0 = process.hrtime.bigint();
+    for (let i = 0; i < 40; i++) h.frame(h.T.PLAY_MS.day);
+    runs.push(Number(process.hrtime.bigint() - t0) / 1e6 / 40);
+  }
+  runs.sort((a, b) => a - b);
+  console.log('    day step, 3,000 nodes, 128 milestones: median ' + runs[4].toFixed(3) + ' ms (min ' + runs[0].toFixed(3) + ', max ' + runs[8].toFixed(3) + ')');
+  assert.strictEqual(h.tm.state().cursor, c0 + 360, 'one step per frame');
+  assert.ok(runs[4] < 4, 'median ' + runs[4] + ' ms per step');
+});
+
 test('one request per mount; opening at the latest month; markers on the map; counter and note are text', async () => {
   const today = D('2026-12-15');
   const h = harness(synthetic(300, 1, today));
@@ -748,6 +905,63 @@ test('a popup is panned clear of the panel: its bottom padding is the panel\'s h
   h.panel().getBoundingClientRect = () => ({ top: 277, bottom: 482 });
   h.group().handlers.click({ layer: m });
   assert.deepStrictEqual(plain(h.L.popups[h.L.popups.length - 1].o.autoPanPaddingBottomRight), [5, 504 - 277 + 5]);
+});
+
+// #1471: on a phone Map Controls opened over the panel and covered its
+// Download timelapse button. The panel publishes the room it takes from the
+// bottom of its mount as --tm-panel-room (style.css stops Map Controls above
+// it), kept current by a ResizeObserver on the panel and the mount, and
+// removed with the panel.
+test('#1471 the panel publishes its room above the mount\'s bottom as --tm-panel-room, follows resizes, clears on close', async () => {
+  const today = D('2026-12-15');
+  const observers = [];
+  class FakeRO {
+    constructor(cb) { this.cb = cb; this.els = []; this.off = false; observers.push(this); }
+    observe(el) { this.els.push(el); }
+    disconnect() { this.off = true; this.els = []; }
+  }
+  const h = harness(synthetic(50, 7, today), null, { ResizeObserver: FakeRO });
+  const props = {};
+  h.mount.style = {
+    setProperty: (k, v) => { props[k] = v; },
+    removeProperty: (k) => { delete props[k]; },
+  };
+  h.mount.getBoundingClientRect = () => ({ top: 52, bottom: 504 });
+  h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  assert.strictEqual(observers.length, 1, 'one observer');
+  const ro = observers[0];
+  assert.ok(ro.els.includes(h.panel()) && ro.els.includes(h.mount), 'observes the panel and the mount');
+  h.panel().getBoundingClientRect = () => ({ top: 307.4, bottom: 482 });
+  ro.cb([]);
+  assert.strictEqual(props['--tm-panel-room'], Math.ceil(504 - 307.4) + 'px');
+  // The legend opened: a taller panel takes more room.
+  h.panel().getBoundingClientRect = () => ({ top: 260, bottom: 482 });
+  ro.cb([]);
+  assert.strictEqual(props['--tm-panel-room'], '244px');
+  h.tm.close();
+  assert.ok(!('--tm-panel-room' in props), 'removed on close');
+  assert.ok(ro.off, 'the observer stops on close');
+  // Reopened: a fresh observer, and destroy stops it too.
+  h.tm.open(null);
+  await flush();
+  assert.strictEqual(observers.length, 2);
+  h.tm.destroy();
+  assert.ok(observers[1].off && !('--tm-panel-room' in props), 'destroy stops and clears');
+});
+
+test('#1471 without ResizeObserver or a measurable panel, opening still works and publishes 0px', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(50, 7, today));
+  const props = {};
+  h.mount.style = { setProperty: (k, v) => { props[k] = v; }, removeProperty: (k) => { delete props[k]; } };
+  h.tm.open({ cursor: today, speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  assert.strictEqual(props['--tm-panel-room'], '0px');
+  h.tm.close();
+  assert.ok(!('--tm-panel-room' in props));
 });
 
 test('a missing theme variable falls back to another theme variable, never to a colour name', async () => {
@@ -994,14 +1208,31 @@ test('on a phone the legend is closed behind a Legend button in the header, and 
   assert.strictEqual(w.panel().one('tm-legend-btn').hidden, true);
 });
 
-section('=== #1038 M6: Download timelapse ===');
+section('=== #1038 M6 and #1460: Download timelapse ===');
 
-test('Download timelapse: a 44 px icon link in the header, the GIF of the step and foreign toggle', async () => {
-  const today = D('2026-12-15');
+// The real link builder (public/node-share.js), on its own window.
+function realShare(cfg) {
+  const window = { location: { origin: 'https://mesh.example', pathname: '/' }, MC_SHARE_CFG: cfg === undefined ? { growth: true } : cfg };
+  vm.runInContext(read('public/node-share.js'), vm.createContext({ window, URLSearchParams, encodeURIComponent, console }), { filename: 'node-share.js' });
+  return window;
+}
+const GIF = 'https://mesh.example/api/analytics/growth/timelapse.gif';
+// gifHarness: the time machine with map.js's timelapseLink option over the
+// real builder; asked records each query the time machine made.
+function gifHarness(resp, cfg) {
+  const share = realShare(cfg);
   const asked = [];
-  const h = harness(synthetic(200, 3, today), {
-    timelapseURL: (st) => { asked.push(plain(st)); return '/gif?step=' + st.step + (st.foreign ? '&foreign=1' : ''); },
-  });
+  const h = harness(resp, {
+    timelapseLink: (q) => { asked.push(plain(q)); return share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles, days: q.days }); },
+  }, { GrowthShare: share.GrowthShare });
+  h.share = share;
+  h.asked = asked;
+  return h;
+}
+
+test('Download timelapse: a 44 px icon link in the header, the GIF of the step, the ticked roles and foreign (#1460)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(200, 3, today));
   h.tm.open({ cursor: D('2026-12-31'), speed: 'month', play: false, foreign: false });
   await flush();
   h.frame();
@@ -1009,32 +1240,160 @@ test('Download timelapse: a 44 px icon link in the header, the GIF of the step a
   assert.strictEqual(a.tagName, 'A');
   assert.strictEqual(a.parentNode, h.panel().one('tm-head'), 'in the header row: no extra height');
   assert.strictEqual(a.hidden, false);
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=month');
+  // The harness's map has no observer filter: every node type ticked.
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month');
   assert.strictEqual(a.getAttribute('download'), '', 'downloads under the server\'s file name');
   assert.strictEqual(a.getAttribute('aria-label'), 'Download timelapse');
-  assert.strictEqual(a.getAttribute('title'), 'Download timelapse (GIF)');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the network, month by month (observers are not in the GIF)');
   assert.strictEqual(a.getAttribute('data-testid'), 'tm-gif');
   assert.strictEqual(htmlWrites, 0, 'no innerHTML');
-  // The step follows the speed (a day step has no GIF: week), the foreign
-  // toggle follows the checkbox.
   const speed = (v) => h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === v).fire('click');
   speed('week');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=week');
+  // #1460: a day step is a day GIF, the last 104 days.
   speed('day');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the network, day by day, the last 104 days (observers are not in the GIF)');
   const box = h.panel().one('tm-foreign').children.find((c) => c.tagName === 'INPUT');
   box.checked = true;
   box.fire('change');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week&foreign=1');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day&foreign=1');
   speed('month');
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=month&foreign=1');
-  assert.ok(asked.every((st) => Object.keys(st).sort().join() === 'foreign,step'), JSON.stringify(asked));
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month&foreign=1');
+  // A role unticked on the map while the panel is open: the link follows.
+  h.filters.observer = false;
+  h.filters.companion = false;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=repeater,room,sensor&step=month&foreign=1');
+  assert.strictEqual(a.getAttribute('title'), 'A GIF of the repeaters, rooms and sensors, month by month, foreign nodes included');
+  h.filters.companion = true;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month&foreign=1');
+  assert.ok(h.asked.every((q) => Object.keys(q).sort().join() === 'days,foreign,roles,step'), JSON.stringify(h.asked));
+});
+
+test('Download timelapse: the link follows a role changed before the history has loaded (#1460)', async () => {
+  const today = D('2026-12-15');
+  let release;
+  const share = realShare();
+  const resp = synthetic(50, 4, today);
+  const g = harness(resp, {
+    fetchData: () => new Promise((r) => { release = () => r(resp); }),
+    timelapseLink: (q) => share.GrowthShare.timelapseLink({ scope: 'all', step: q.step, foreign: q.foreign, roles: q.roles }),
+  }, { GrowthShare: share.GrowthShare });
+  g.tm.open(null);
+  await flush();
+  const a = g.panel().one('tm-gif');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=month');
+  g.filters.repeater = false;
+  g.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=companion,room,sensor&step=month', 'the link waited for the history');
+  release();
+  await flush();
+  g.frame();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=companion,room,sensor&step=month');
+});
+
+test('Download timelapse: no node type ticked: off, says why, stays in the tab order (#1460)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(50, 4, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  const note = h.panel().one('tm-gif-note');
+  assert.strictEqual(note.hidden, true);
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) h.filters[r] = false;
+  h.filters.observer = true;
+  h.tm.refilter();
+  assert.strictEqual(a.hidden, false, 'hidden instead of off');
+  assert.strictEqual(a.getAttribute('href'), null);
+  assert.strictEqual(a.getAttribute('aria-disabled'), 'true');
+  assert.strictEqual(a.getAttribute('role'), 'link');
+  assert.strictEqual(a.getAttribute('tabindex'), '0');
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent, 'Choose a node type: observers are not in the GIF.');
+  assert.strictEqual(a.getAttribute('aria-describedby'), note.getAttribute('id'));
+  assert.strictEqual(a.getAttribute('title'), note.textContent);
+  h.filters.room = true;
+  h.tm.refilter();
+  assert.strictEqual(a.getAttribute('href'), GIF + '?role=room&step=month');
+  for (const k of ['aria-disabled', 'role', 'tabindex', 'aria-describedby']) assert.strictEqual(a.getAttribute(k), null, k);
+  assert.strictEqual(note.hidden, true);
+});
+
+// PR #1466 review F3: by day, a history longer than the GIF's 104 days
+// says so under the header before the download, visible on touch, and
+// describes the link; by week, or with a shorter history, nothing shows.
+test('Download timelapse: by day, a line names the GIF\'s last 104 days when the history is longer (#1466)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(synthetic(200, 3, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif');
+  const note = h.panel().one('tm-gif-note');
+  const speed = (v) => h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === v).fire('click');
+  assert.strictEqual(note.hidden, true, 'by month: no line');
+  speed('day');
+  assert.ok(h.asked[h.asked.length - 1].days > 104, JSON.stringify(h.asked[h.asked.length - 1]));
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  assert.strictEqual(a.getAttribute('aria-describedby'), note.getAttribute('id'));
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=day', 'still a link');
+  for (const k of ['aria-disabled', 'role', 'tabindex']) assert.strictEqual(a.getAttribute(k), null, k);
+  // Off wins over the hint; ticked again, the hint is back.
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) h.filters[r] = false;
+  h.tm.refilter();
+  assert.strictEqual(note.textContent, 'Choose a node type: observers are not in the GIF.');
+  h.filters.room = true;
+  h.tm.refilter();
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  speed('week');
+  assert.strictEqual(note.hidden, true, 'by week: no line');
+  assert.strictEqual(a.getAttribute('aria-describedby'), null);
+  // A history of 104 days fits the GIF: no line by day.
+  const s = gifHarness(response([node('a', 'repeater', today - 103, today), node('b', 'room', today - 10, today)], today));
+  s.tm.open(null);
+  await flush();
+  s.frame();
+  s.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'day').fire('click');
+  assert.strictEqual(s.asked[s.asked.length - 1].days, 104);
+  assert.strictEqual(s.panel().one('tm-gif-note').hidden, true);
+  assert.strictEqual(s.panel().one('tm-gif').getAttribute('aria-describedby'), null);
+});
+
+// The server cuts after its own filter, so the line counts from the first
+// node the GIF keeps, not from the whole history's.
+test('Download timelapse: the 104 days line follows the ticked types and foreign (#1466)', async () => {
+  const today = D('2026-12-15');
+  const h = gifHarness(response([
+    node('a', 'repeater', today - 300, today), node('b', 'sensor', today - 80, today),
+    node('c', 'observer', today - 400, today), node('d', 'sensor', today - 200, today, { x: 1 }),
+  ], today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const a = h.panel().one('tm-gif'), note = h.panel().one('tm-gif-note');
+  h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'day').fire('click');
+  const last = () => h.asked[h.asked.length - 1].days;
+  assert.strictEqual(last(), 301, 'the repeater, not the older observer');
+  assert.strictEqual(note.textContent, 'GIF: the last 104 days');
+  h.filters.repeater = false;
+  h.tm.refilter();
+  assert.strictEqual(last(), 81);
+  assert.strictEqual(note.hidden, true, 'the sensors fit');
+  assert.ok(!/104/.test(a.getAttribute('title')), a.getAttribute('title'));
+  const box = h.panel().one('tm-foreign').children.find((c) => c.tagName === 'INPUT');
+  box.checked = true;
+  box.fire('change');
+  assert.strictEqual(last(), 201, 'the older foreign sensor counts now');
+  assert.strictEqual(note.hidden, false);
 });
 
 test('Download timelapse: hidden while the server does not offer it, and without the option', async () => {
   const today = D('2026-12-15');
-  let offered = false;
-  const h = harness(synthetic(50, 4, today), { timelapseURL: () => (offered ? '/gif?step=week' : '') });
+  const h = gifHarness(synthetic(50, 4, today), null);
   h.tm.open(null);
   await flush();
   h.frame();
@@ -1042,20 +1401,22 @@ test('Download timelapse: hidden while the server does not offer it, and without
   assert.strictEqual(a.hidden, true);
   assert.strictEqual(a.getAttribute('href'), null);
   // The share config arrives later: the next change shows it.
-  offered = true;
+  h.share.MC_SHARE_CFG = { growth: true };
   h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'week').fire('click');
   assert.strictEqual(a.hidden, false);
-  assert.strictEqual(a.getAttribute('href'), '/gif?step=week');
+  assert.strictEqual(a.getAttribute('href'), GIF + '?step=week');
   const w = harness(synthetic(50, 4, today));
   w.tm.open(null);
   await flush();
   w.frame();
   assert.strictEqual(w.panel().one('tm-gif').hidden, true);
+  assert.strictEqual(w.panel().one('tm-gif-note').hidden, true);
 });
 
-test('map.js hands the time machine GrowthShare\'s timelapse link', () => {
+test('map.js hands the time machine GrowthShare\'s timelapse link of the step, foreign and roles; the button state is GrowthShare\'s', () => {
+  assert.ok(!/aria-disabled/.test(read('public/map-timemachine.js')), 'the off state is set in the time machine, not in GrowthShare.showTimelapse');
   const src = read('public/map.js');
-  assert.ok(/timelapseURL: function \(st\) \{[^}]*GrowthShare\.timelapseLink\('all', st\.step, st\.foreign\)/.test(src), 'map.js does not pass timelapseURL');
+  assert.ok(/timelapseLink: function \(q\) \{[^}]*GrowthShare\.timelapseLink\(\{ scope: 'all', step: q\.step, foreign: q\.foreign, roles: q\.roles, days: q\.days \}\)/.test(src), 'map.js does not pass timelapseLink');
 });
 
 (async () => {

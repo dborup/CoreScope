@@ -42,6 +42,7 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-issue-1480-account-favorites.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
@@ -77,6 +78,7 @@ run test-issue-807-hash-size-unknown.js
 run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
+run test-node-requests.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
@@ -396,6 +398,8 @@ run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
+run test-issue-1326-home-newcomer.js
+run test-issue-1491-home-first-screen.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
@@ -417,6 +421,7 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
+run test-issue-1474-bottom-nav-reserve.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js

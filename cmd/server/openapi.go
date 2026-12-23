@@ -28,7 +28,7 @@ type routeMeta struct {
 	Response map[string]interface{} `json:"-"`
 	// Errors documents the non-200 status codes a route answers with, on top
 	// of the 400/404/405 the whole API shares (see info.description). Bodies
-	// are always the ApiError shape writeError produces (#266).
+	// default to the ApiError shape writeError produces (#266).
 	Errors []routeError `json:"-"`
 }
 
@@ -36,6 +36,8 @@ type routeMeta struct {
 type routeError struct {
 	Status      string // HTTP status code, e.g. "413"
 	Description string
+	Schema      *openAPISchema
+	Headers     map[string]openAPIHeader
 }
 
 type paramMeta struct {
@@ -105,7 +107,7 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 
 		// DAGI (#740 M2)
-		"GET /api/analytics/growth/timelapse.gif":    {Summary: "Timelapse of network growth (animated 1080x1080 GIF)", Description: "The map time machine as an animated GIF for posts and newsletters (#1038 M6): one frame per week (ISO week) or month from the first node first heard by MeshView to today, 150 ms per frame, the last held for 3 s, looping. Each frame draws the outline of Denmark (every DAGI region) or of the scope's area, a dot per node active in the step (first heard by its end and last heard in or after it) in its role colour, the nodes first heard in the step larger and brighter, the step (\"Week 47 · Nov 2026\" or \"Nov 2026\") and \"N active · M new\" in the header, the site name and \"first heard by MeshView\" in the footer. The nodes are those of GET /api/nodes/timeline: nodes and inactive_nodes, hidden identities (nodeBlacklist, the observer blacklist, hiddenNamePrefixes, hidden adverts) and nodes without a position left out; foreign nodes (outside every Danish kommune by more than 0.5 km, dagi.IsForeign) only with foreign=1. Only the nodes inside the map frame are drawn and counted, and the first frame is the step of the earliest of them, so with foreign=1 the counts can be lower than the time machine's (foreign nodes far from Denmark are left out; near the border they count). Unlike the time machine, every role is drawn, and a node disappears in the first step it is silent in (no fading). Read-only. Query keys, each read only when given once: scope (all, region:<regionskode> or area:<kommunekode>, the growth endpoint's rule; a scope keeps the nodes the growth series place in it), step (week or month, default week) and foreign (1 to include foreign nodes; the whole network only: with a scope it is read as off, the same GIF). Unknown or crafted values fall back to the defaults and unknown keys are ignored. Cached per scope, step, foreign, UTC day and visibility (16 GIFs, LRU), so a link renders once a day; a GIF not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in a render slot of its own, one GIF at a time, apart from the share cards' slots (503 with Retry-After, the charge refunded, while another GIF renders or when a render runs past 60 s). Cache-Control public, max-age=600 (the share cards'); Content-Disposition names the file from the parsed values. X-CoreScope-Card says hit, miss or refused. At most 104 frames (the newest). The size grows with the nodes drawn: about 0.9 MB at 3,000 nodes over 104 weeks, 3.7 MB at 30,000 (measured on synthetic nodes); the 4 MB budget is tested at 3,000 nodes and not enforced at run time. 404 unless share.growth.enabled. (#1038)", Tag: "analytics"},
+		"GET /api/analytics/growth/timelapse.gif":    {Summary: "Timelapse of network growth (animated 1080x1080 GIF)", Description: "The map time machine as an animated GIF for posts and newsletters (#1038 M6): one frame per UTC day, ISO week or month from the first node first heard by MeshView (with range, the step that holds the range's first day, when later; a node first heard before the first frame is active in it, never new) to today, 150 ms per frame, the last held for 3 s, looping. Each frame draws the outline of Denmark (every DAGI region) or of the scope's area, a dot per node active in the step (first heard by its end and last heard in or after it) in its role colour, the nodes first heard in the step larger and brighter, the step (\"17 Dec 2026\", \"Week 47 · Nov 2026\" or \"Nov 2026\") and \"N active · M new\" in the header, after the scope the choice (#1460: node types and period, e.g. \"Repeaters · 90 days\", or \"Last 104 days\" when cut; every type and the whole history add nothing), the article milestones of the validated growth.events (label only, no link) for 5 frames from the frame that holds their date (two at most; none outside the range or after today), the site name and \"first heard by MeshView\" in the footer. The nodes are those of GET /api/nodes/timeline: nodes and inactive_nodes, hidden identities (nodeBlacklist, the observer blacklist, hiddenNamePrefixes, hidden adverts) and nodes without a position left out; foreign nodes (outside every Danish kommune by more than 0.5 km, dagi.IsForeign) only with foreign=1. Only the nodes inside the map frame are drawn and counted, and the first frame is the step of the earliest of them, so with foreign=1 the counts can be lower than the time machine's (foreign nodes far from Denmark are left out; near the border they count). With role, only those node types are drawn and counted. Unlike the time machine, a node disappears in the first step it is silent in (no fading). Each frame carries its numbers as a 7-bit ASCII GIF comment: frame=<k> lo=<YYYY-MM-DD> hi=<YYYY-MM-DD> active=<N> new=<M>. Read-only. Query keys, each read only when given once: scope (all, region:<regionskode> or area:<kommunekode>, the growth endpoint's rule; a scope keeps the nodes the growth series place in it), step (day, week or month, default week), foreign (1 to include foreign nodes; the whole network only: with a scope it is read as off, the same GIF), role (#1460: a comma-separated list of repeater, companion, room, sensor; normalised to a fixed order, repeats and anything else such as observer dropped, none or all four no filter) and range (#1460: 30d, 90d, 1y or all, default all). Unknown or crafted values fall back to the defaults and unknown keys are ignored. Cached per scope, step, foreign, node types, range, milestones (dates and labels), UTC day and visibility (16 GIFs or 32 MiB, LRU), so a link renders once a day; a GIF not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in a render slot of its own, one GIF at a time, apart from the share cards' slots (503 with Retry-After, the charge refunded, while another GIF renders or when a render runs past 60 s). Cache-Control public, max-age=600 (the share cards'); Content-Disposition names the file from the parsed values (network-growth[-<kind>-<code>][-<role>...][-<range>]-<step>[-foreign].gif). X-CoreScope-Card says hit, miss or refused. At most 104 frames (the newest). The size grows with the nodes drawn: about 0.9 MB at 3,000 nodes over 104 weeks, 0.8 MB over 104 days with foreign nodes and milestones, 3.7 MB at 30,000 over 104 weeks (measured on synthetic nodes); the 4 MiB budget is enforced at run time: a GIF that would pass it is a 500 in plain text, never a cut-off file, and is not cached. 404 unless share.growth.enabled. (#1038)", Tag: "analytics"},
 		"GET /api/analytics/growth/{month}/card.png": {Summary: "Share card of a month of network growth (1200x630 PNG, the og:image of /p?growth=)", Description: "The link-preview card of one UTC month (YYYY-MM) of network growth (#1038 M4): the nodes first heard by MeshView that month by role (repeaters, companions, room servers, sensors when there are any), the nodes heard on the month's newest daily snapshot (left out when the month has none), and the new nodes per month of up to a year before it as bars, with the site name. The current month is drawn so far. Foreign nodes are not counted and hidden identities are in no count. The numbers are those of GET /api/analytics/growth, read-only. Query keys: scope (optional; all, region:<regionskode> or area:<kommunekode>, the growth endpoint's rule) and v, a cache-bust of at most 64 bytes that is accepted and ignored. A malformed month or scope is 400; a month before the history, after the current one or more than 120 months back, or an unknown scope code, is 404. Cards are cached (64 entries, 10 min) by the values they show; a cached card is not charged. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots shared with the other share cards. Cache-Control public, max-age=600. X-CoreScope-Card says hit, miss or refused. The card's theme is map.dhm.profile.card's. 404 unless share.growth.enabled. (#1038)", Tag: "analytics"},
 		"GET /api/dagi/{layer}/{code}/card.png":      {Summary: "Share card of a DAGI area (1200x630 PNG, the og:image of /p?kommune=, /p?landsdel=, /p?dkregion=)", Description: "The link-preview card of one DAGI area (#1030 M2): the area filled and outlined over Danish land (DAGI) and the neighbouring land (Natural Earth, public domain), a Denmark locator inset, the area's name and kind, and its nodes as active / total for repeaters, companions, room servers and observers (an observation in the last 24 h), sensors only when the area has one, with the DAGI credit (CC BY 4.0) and the site name. layer is kommune, landsdel or region; code is the area's code (1-8 digits). Postnummer has no card yet (404). The counts come from the published Areas (DAGI) analytics snapshot, which leaves hidden identities out; without one, or while it predates a blacklist or hidden-prefix change, the card has no counts. A card request never starts an analytics pass, reads no database and takes no packet-store lock. The only query key is v, a cache-bust of at most 64 bytes that is accepted and ignored. Cards are cached (64 entries, 10 min) by the values they show; a cached card is not charged. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots shared with the other share cards. Cache-Control public, max-age=600. X-CoreScope-Card says hit, miss or refused. The card's theme is map.dhm.profile.card's. 404 unless share.areas.enabled and DAGI is on. (#1030)", Tag: "config"},
 		"GET /api/config/dagi":                       {Summary: "DAGI filter values (kommune, landsdel, region, postnummer)", Description: "#740 M2: what the DAGI filters accept, from Klimadatastyrelsen's administrative boundaries (DAGI, embedded). {enabled, credit, source: {owner, dataset, license, licenseUrl, termsUrl, generation, downloaded}, layers: [{layer, param, areas: [{code, name, outsideKommune?, codes?}]}]}. Layers in order kommune (param kommune, kommunekode), landsdel (param landsdel, the DAGI id_lokalid: the asset has no NUTS code), region (param dkregion, regionskode; region is the observer IATA filter) and postnummer (param postnr). Entries are sorted by code; names are for the client to sort. Street postcodes are not listed one by one: every postnummer named like a street postcode (København K, København V, Frederiksberg C) is one entry, coded by the group's lowest code, with every member in codes; each member code selects the group. The credit must be shown with anything drawn from the data. With dagi.enabled false: {enabled: false, layers: []}. The params filter GET /api/nodes, GET /api/packets (by the ADVERT sender) and every endpoint that takes area, by the node's own position, ANDed with area, region and each other; nodes without a usable position match none.", Tag: "config"},
@@ -369,6 +371,19 @@ func routeDescriptions() map[string]routeMeta {
 			}},
 		"GET /api/nodes/{pubkey}/scope-check":      {Summary: "Recommended scopes for where a node stands", Description: "#1035 M2. For a repeater or room with an advertised position in Denmark: the region scopes meshguide.dk recommends there (postal scopes only on Fyn and Sjælland, where meshguide has postnumre) and dk, next to the node's default scope and, when an observer reported it, its configured allow-list. defaultSource says where the default comes from: confirmed (the firmware reported it, defaultConfirmedAt; * = none set), advert (the newest flood advert, defaultAdvertAt: unscoped = none, a transport code this instance has no region name for = undecoded) or inferred (nodes.default_scope from an earlier named advert); absent when nothing is known. Information only, never a verdict on the node. applicable is false with notApplicable role (companion, sensor), position (no advertised position) or outside (not in a DAGI postnummer). Rules from the vendored meshguide.dk commit named in source; source.url is the page to link to (scopeCheck.meshguideUrl). 404 for an unknown, hidden or blacklisted node and while dagi.enabled is off.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/declared-regions": {Summary: "Declared-region reports for a node", Description: "Issue #126. The regions this repeater told mobile collectors it lets flood, one report per answer, newest reported_at first, at most 100 (truncated=true when older reports exist). Each report: collector (an opaque number valid only within this response; collector keys and positions are never served), regions ([] = the repeater answered and floods nothing, with empty=true), truncated (the app's hint), reported_at (collector clock), ingested_at (ingest clock), repeater_clock (the repeater's RTC seconds as reported, or null), has_position. Reports are the collectors' claims, not authoritative. 404 unless clientRegions.enabled; 400 for a key that is not 64 hex; 404 for a blacklisted or hidden node. See docs/client-regions.md.", Tag: "nodes"},
+		"GET /api/nodes/{pubkey}/reach": {Summary: "Get per-node Reach", Description: "Observed directional links and direct observers from matching path observations in the requested window, not a measure of radio range. Requires a full 64-hex pubkey. Hidden or unknown targets return 404; hidden neighbours are omitted. The all-time neighbour count and rank come independently from the shared /api/reach-rank snapshot. At most 200,000 matching observations are selected. V3 alone retries newest first when the cap is exceeded, using only the second query's snapshot and truncation flag. Uncapped and V2 legacy scans remain unordered. Cached for 5 minutes per node and window, with visibility and rank applied on every serve. (#1418)", Tag: "nodes", Response: schemaRef("NodeReachResponse"),
+			QueryParams: []paramMeta{{Name: "days", Description: "Lookback in days, default 7; clamped to 1-30. Non-numeric values use the default.", Type: "integer"}},
+			Errors: []routeError{
+				{Status: "400", Description: "The public key must have exactly 64 hexadecimal characters."},
+				{Status: "404", Description: "The target is unknown or hidden."},
+				{Status: "429", Description: "Too many concurrent cold Reach builds. Retry after the indicated delay.",
+					Schema: openAPIRef("NodeReachBusy"),
+					Headers: map[string]openAPIHeader{"Retry-After": {
+						Description: "Seconds to wait before retrying. Matches retryAfter in the JSON body.",
+						Schema:      &openAPISchema{Type: "integer"},
+					}}},
+				{Status: "500", Description: "Reach computation or live visibility failed. No partial report is cached."},
+			}},
 		"GET /api/reach-rank": {Summary: "Reach leaderboard", Description: "Nodes ranked by all-time neighbour count: distinct neighbours over valid neighbor_edges rows (both endpoints 64-hex pubkeys, not equal; within the ingestor's edge retention) — a historical count, not a measure of radio quality, range or traffic. Only nodes with a Reach page (node row, or named observer row) that are not blacklisted or hidden are ranked. Rank is competition ranking (1, 1, 3) with ties listed in pubkey order; a search or page never renumbers. Served from a shared snapshot (60s TTL, refreshed in the background) that also backs the Rank on /api/nodes/{pubkey}/reach; snapshot_at is when it was read.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "q", Description: "Case-insensitive substring of node name or pubkey (max 64 characters)", Type: "string"},
@@ -654,6 +669,64 @@ func openAPIRef(name string) *openAPISchema {
 	return &openAPISchema{Ref: "#/components/schemas/" + name}
 }
 
+// nodeReachSchemas documents the actual NodeReachResponse wire shape (#1418).
+func nodeReachSchemas() map[string]*openAPISchema {
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	count := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
+	value := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
+	}
+	return map[string]*openAPISchema{
+		"NodeReachBusy": {Type: "object", Properties: map[string]*openAPISchema{
+			"error":      str("Reason the report could not be computed now."),
+			"retryAfter": count("Seconds to wait before retrying, also returned in the Retry-After header."),
+		}},
+		"NodeReachResponse": {Type: "object", Properties: map[string]*openAPISchema{
+			"node": openAPIRef("NodeReachInfo"),
+			"window": {Type: "object", Properties: map[string]*openAPISchema{
+				"days":         count("Requested lookback in days, clamped to 1-30."),
+				"since":        {Type: "string", Format: "date-time", Description: "Requested lower time bound in UTC, not the effective coverage start."},
+				"truncated":    {Type: "boolean", Description: "True when an additional matching SQL row exists beyond the 200,000-row cap. Malformed rows still consume the cap. A V3 capped report selects the newest observations from its retry's read snapshot; V2 remains unordered."},
+				"newest_first": {Type: "boolean", Description: "Optional true only for a truncated V3 report: the selected matching observations are newest first by timestamp, ties by descending observation ID. Absent for uncapped and V2 legacy reports; absence is not an ordering guarantee."},
+			}},
+			"reliable_tokens":  {Type: "array", Items: str("Unique uppercase hex hop prefix (1-3 bytes); an empty array means no reliable path attribution.")},
+			"importance":       openAPIRef("NodeReachImportance"),
+			"direct_observers": {Type: "array", Items: openAPIRef("NodeReachObserver")},
+			"links":            {Type: "array", Items: openAPIRef("NodeReachLink")},
+		}},
+		"NodeReachInfo": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Node's 64-hex public key."), "name": str("Node's display name."), "role": str("Node role."),
+			"lat": value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"first_seen": str("First seen in node metadata (ISO timestamp, or empty when unknown); unrelated to scan ordering."),
+		}},
+		"NodeReachImportance": {Type: "object", Properties: map[string]*openAPISchema{
+			"neighbor_degree":     count("Historical number of distinct valid neighbours, including hidden neighbours."),
+			"degree_rank":         count("Rank in /api/reach-rank, or 0 if not ranked."),
+			"nodes_with_edges":    count("Total ranked visible population."),
+			"rank_status":         {Type: "string", Enum: []string{"ranked", "unranked", "unavailable"}},
+			"rank_snapshot_at":    str("Rank snapshot UTC RFC3339 timestamp, empty when unavailable."),
+			"relay_observations":  count("Selected observations containing any reliable hop token of the target."),
+			"bidirectional_links": count("Visible neighbours with evidence in both directions."),
+			"direct_observers":    count("Number of visible observers in direct_observers."),
+		}},
+		"NodeReachObserver": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Observer public key."), "name": str("Observer display name."),
+			"count":   count("Selected observations where the target is the last hop received by this observer."),
+			"avg_snr": value("Mean of valid SNR observations, null when unavailable."),
+			"lat":     value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
+		}},
+		"NodeReachLink": {Type: "object", Properties: map[string]*openAPISchema{
+			"pubkey": str("Neighbour public key."), "name": str("Neighbour display name."), "role": str("Neighbour role."),
+			"lat": value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"we_hear": count("Evidence that the target hears this neighbour."), "they_hear": count("Evidence that the neighbour hears the target."),
+			"bottleneck":  count("Smaller of we_hear and they_hear."),
+			"bidir":       {Type: "boolean", Description: "Positive evidence in both directions."},
+			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
+		}},
+	}
+}
+
 // openAPIResponse / openAPIMediaType are typed OpenAPI 3.0 response objects.
 // They marshal to the same JSON as the map literals used for the shared 200
 // response; routeMeta.Errors uses them instead of new untyped map literals
@@ -661,18 +734,28 @@ func openAPIRef(name string) *openAPISchema {
 type openAPIResponse struct {
 	Description string                      `json:"description"`
 	Content     map[string]openAPIMediaType `json:"content,omitempty"`
+	Headers     map[string]openAPIHeader    `json:"headers,omitempty"`
+}
+
+type openAPIHeader struct {
+	Description string         `json:"description"`
+	Schema      *openAPISchema `json:"schema"`
 }
 
 type openAPIMediaType struct {
 	Schema *openAPISchema `json:"schema,omitempty"`
 }
 
-// jsonErrorResponse is an application/json response carrying the shared
-// ApiError body.
-func jsonErrorResponse(description string) openAPIResponse {
+// Most routes return the shared error body. A route can specify a richer response.
+func (e routeError) response() openAPIResponse {
+	schema := e.Schema
+	if schema == nil {
+		schema = openAPIRef("ApiError")
+	}
 	return openAPIResponse{
-		Description: description,
-		Content:     map[string]openAPIMediaType{"application/json": {Schema: openAPIRef("ApiError")}},
+		Description: e.Description,
+		Headers:     e.Headers,
+		Content:     map[string]openAPIMediaType{"application/json": {Schema: schema}},
 	}
 }
 
@@ -1900,6 +1983,9 @@ func componentSchemas() map[string]interface{} {
 	for name, schema := range nodeAdvertRouteSchemas() {
 		schemas[name] = schema
 	}
+	for name, schema := range nodeReachSchemas() {
+		schemas[name] = schema
+	}
 	for name, schema := range advertIntervalAnalyticsSchemas() {
 		schemas[name] = schema
 	}
@@ -2011,7 +2097,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 		}
 		if hasMeta {
 			for _, e := range meta.Errors {
-				responses[e.Status] = jsonErrorResponse(e.Description)
+				responses[e.Status] = e.response()
 			}
 		}
 

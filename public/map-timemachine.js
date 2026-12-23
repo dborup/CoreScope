@@ -48,7 +48,7 @@
  * (time=YYYY-MM) steps by month, a day (YYYY-MM-DD) by day; speed=week
  * steps by week. Foreign nodes are hidden unless foreign=1.
  *
- * Customizer later (AGENTS.md rule 8): FADE_DAYS and PLAY_MS.
+ * Customizer later (AGENTS.md rule 8): FADE_DAYS, PLAY_MS and HOLD_MS.
  *
  * Every text node-controlled (names) is set with textContent; no
  * innerHTML. Colours come from the role colours (ROLE_COLORS, CSS
@@ -63,11 +63,19 @@
   var FADE_DAYS = 30;
   // Milliseconds per play step, by speed.
   var PLAY_MS = { day: 150, week: 300, month: 700 };
+  // While playing, a milestone stays in the header for this long in steps
+  // (ceil(HOLD_MS / PLAY_MS): 14 days, 7 weeks or 3 months), so it can be
+  // read; the steps keep their pace (#1417). When play reaches the last
+  // step, the header keeps them for the same time.
+  var HOLD_MS = 2000;
   var LINK_WRITE_MS = 1000;
   var ABSENT = 0, ACTIVE = 1, NEW = 2, FADED = 3;
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var NOTE = 'First heard by MeshView: more observers also make nodes appear.';
   var SPEED_LABEL = { day: 'Day', week: 'Week', month: 'Month' };
+  // #1460: the map roles the timelapse GIF's link reads (GrowthShare drops
+  // observers, which are no node type in the GIF, and says so).
+  var GIF_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
   var LINK_KEYS = { time: 1, speed: 1, play: 1, foreign: 1 };
   // The legend: roles in the static map legend's order (roles.js
   // ROLE_LABELS); a role the data has beyond these follows, by name. Its
@@ -79,6 +87,10 @@
   // Space kept between a popup and the map edge or the panel, in px
   // (Leaflet's default autoPanPadding).
   var POPUP_PAD = 5;
+  // #1471: the room the open panel takes from the bottom of its mount, a
+  // CSS variable on the mount: on a phone style.css stops Map Controls
+  // above it, so Map Controls no longer covers the panel's buttons.
+  var ROOM_VAR = '--tm-panel-room';
   var legendSeq = 0;
 
   // ── Dates: UTC day numbers (days since 1970-01-01) ───────────────────
@@ -412,9 +424,13 @@
    *   roleColor(r)     the role's colour (ROLE_COLORS)
    *   roleLabel(r)     the role's legend label (ROLE_LABELS)
    *   writeLink(st)    the deep link changed (null: closed)
- *   timelapseURL(q)  #1038 M6: the timelapse GIF's link for {step: 'week' |
- *                    'month', foreign}, '' when not offered (the Download
- *                    timelapse link is hidden then)
+ *   timelapseLink(q) #1038 M6, #1460: the timelapse GIF's button for
+ *                    {step: 'day' | 'week' | 'month', foreign, roles (the
+ *                    map's ticked roles of GIF_ROLES), days (from the first
+ *                    node the GIF shows, 0 until the history loads)}: null when not offered
+ *                    (the Download timelapse link is hidden), else {href,
+ *                    title, reason, hint}; href '' is off, with the reason
+ *                    shown under the panel's header, as is a hint
    *   onOpen, onClose  the mode opened / closed (the map hides its markers)
    *   now, setTimeout, clearTimeout   injectable clock (tests) */
   function create(opts) {
@@ -432,7 +448,11 @@
     var isOpen = false, generation = 0;
     var pendingCursor = null, frameId = null, lastTick = 0;
     var linkTimer = null, lastLinkWrite = -Infinity;
+    // The step this run of play started from (Play, a jump or a new speed),
+    // and the timer that ends the hold after play reached the last step.
+    var playFrom = 0, endTimer = null;
     var group = null, renderer = null, panel = null, ui = {}, toggle = null, toggleBtn = null, unwatch = null;
+    var roomObs = null;
     var colours = null, zoom = MARKER_ZOOM0;
     var roles = [], legendSig = '', legendOpen = false;
     var narrowMq = root.matchMedia ? root.matchMedia(LEGEND_NARROW) : null;
@@ -500,6 +520,12 @@
       head.appendChild(ui.gif);
       head.appendChild(close);
       panel.appendChild(head);
+      // #1460: why the GIF is off (no node type ticked), visible on touch.
+      ui.gifNote = el(doc, 'p', 'tm-gif-note');
+      ui.gifNote.setAttribute('id', 'tm-gif-note-' + (++legendSeq));
+      ui.gifNote.setAttribute('data-testid', 'tm-gif-note');
+      ui.gifNote.hidden = true;
+      panel.appendChild(ui.gifNote);
 
       var now1 = el(doc, 'div', 'tm-now');
       ui.date = el(doc, 'span', 'tm-date');
@@ -568,6 +594,25 @@
       panel.appendChild(el(doc, 'p', 'tm-note', NOTE));
       if (L.DomEvent) { L.DomEvent.disableClickPropagation(panel); L.DomEvent.disableScrollPropagation(panel); }
       opts.mount.appendChild(panel);
+      publishRoom();
+      if (root.ResizeObserver) {
+        roomObs = new root.ResizeObserver(publishRoom);
+        roomObs.observe(panel);
+        roomObs.observe(opts.mount);
+      }
+    }
+    // panelRoom: how far the panel's top is above el's bottom (0 if either
+    // cannot be measured). Read after layout: the panel's height follows
+    // the legend, the hint lines and the window.
+    function panelRoom(el) {
+      if (!panel || !el || !panel.getBoundingClientRect || !el.getBoundingClientRect) return 0;
+      return Math.max(0, Math.ceil(el.getBoundingClientRect().bottom - panel.getBoundingClientRect().top));
+    }
+    // publishRoom (#1471): the panel's room above the mount's bottom as
+    // --tm-panel-room, on every resize of the panel or the mount.
+    function publishRoom() {
+      var s = opts.mount.style;
+      if (panel && s && s.setProperty) s.setProperty(ROOM_VAR, panelRoom(opts.mount) + 'px');
     }
     // ── legend ──
     // syncLegendOpen: a wide screen always shows it; a phone shows it while
@@ -647,17 +692,39 @@
       ui.play.disabled = ui.slider.disabled = !range;
       syncGif();
     }
-    // syncGif: the GIF has week and month steps; a day step gets weeks.
+    // gifDays: the days from the first node the GIF keeps (its types, and
+    // foreign ones only when asked) to today: the server starts there too.
+    // O(n), once per user action.
+    function gifDays(roles) {
+      if (!data) return 0;
+      var first = data.today;
+      for (var i = 0; i < data.n; i++) {
+        if (data.first[i] < first && (st.foreign || !data.foreign[i]) &&
+            data.role[i] !== 'observer' && roles.indexOf(data.role[i]) >= 0) first = data.first[i];
+      }
+      return data.today - first + 1;
+    }
+    // syncGif (#1460): the GIF of this step, the foreign toggle and the
+    // map's ticked roles; hidden while not offered, off with its reason
+    // shown when no node type is ticked (GrowthShare.showTimelapse, the
+    // Growth tab's too).
     function syncGif() {
-      var href = opts.timelapseURL ? opts.timelapseURL({ step: st.speed === 'month' ? 'month' : 'week', foreign: st.foreign }) : '';
-      ui.gif.hidden = !href;
-      if (href) ui.gif.setAttribute('href', href);
-      else ui.gif.removeAttribute('href');
+      var roles = GIF_ROLES.filter(function (r) { return !opts.roleEnabled || opts.roleEnabled(r); });
+      var days = gifDays(roles);
+      var link = opts.timelapseLink ? opts.timelapseLink({ step: st.speed, foreign: st.foreign, roles: roles, days: days }) : null;
+      var gs = root.GrowthShare;
+      if (gs && gs.showTimelapse) gs.showTimelapse(ui.gif, ui.gifNote, link);
+      else ui.gif.hidden = ui.gifNote.hidden = true;
     }
     function syncReadout() {
       if (!range || !panel) return;
       var label = labelFor(st.cursor, st.speed);
-      var from = isoDay(period.lo), through = isoDay(Math.min(data.today, period.hi));
+      // Playing, the header also keeps the milestones of the last
+      // HOLD_MS of steps that this run of play has passed; paused, only
+      // those of the period shown.
+      var lo = !st.play && endTimer == null ? period.lo : Math.max(periodFor(playFrom, st.speed).lo,
+        periodFor(stepCursor(st.cursor, st.speed, 1 - Math.ceil(HOLD_MS / PLAY_MS[st.speed])), st.speed).lo);
+      var from = isoDay(lo), through = isoDay(Math.min(data.today, period.hi));
       (root.MC_GROWTH_EVENTS || []).forEach(function (event) {
         if (event.date >= from && event.date <= through) label += ' · ' + event.label;
       });
@@ -710,6 +777,7 @@
       if (pendingCursor != null) {
         var c = pendingCursor;
         pendingCursor = null;
+        playFrom = cursorAt(range, indexOf(range, c));
         applyCursor(c);
         moved = true;
         if (!st.play) writeLinkNow();
@@ -718,7 +786,8 @@
         var t = now();
         if (!moved && t - lastTick >= PLAY_MS[st.speed]) {
           if (indexOf(range, st.cursor) >= range.count - 1) {
-            setPlay(false);
+            endTimer = setT(function () { endTimer = null; if (isOpen && period) syncReadout(); }, HOLD_MS);
+            stopPlay();
             return;
           }
           lastTick = t;
@@ -729,16 +798,32 @@
       }
     }
     function seek(cursor) {
+      endHold();
       pendingCursor = cursor;
       schedule();
     }
-    function setPlay(on) {
-      if (st.play === on) return;
-      st.play = on;
-      lastTick = now();
+    function endHold() {
+      if (endTimer != null) { clearT(endTimer); endTimer = null; }
+    }
+    function stopPlay() {
+      st.play = false;
       syncControls();
       writeLinkNow();
-      if (on) schedule();
+    }
+    function setPlay(on) {
+      if (st.play === on) return;
+      endHold();
+      if (!on) {
+        stopPlay();
+        if (period) syncReadout(); // a pause drops the held milestones
+        return;
+      }
+      st.play = true;
+      lastTick = now();
+      if (pendingCursor == null) playFrom = st.cursor;
+      syncControls();
+      writeLinkNow();
+      schedule();
     }
     function togglePlay() {
       if (!range) return;
@@ -762,8 +847,10 @@
       refilter();
       writeLinkNow();
     }
-    // refilter: the role filter or the foreign toggle changed.
+    // refilter: the role filter or the foreign toggle changed. The GIF's
+    // link follows the roles at once, also while the history loads.
     function refilter() {
+      if (panel) syncGif();
       if (!isOpen || !data || !period) return;
       rebuildIndex();
       diffAll(data, include, states, period, FADE_DAYS, onChange);
@@ -807,10 +894,7 @@
     // phone) is panned up instead. Read when a popup opens: the panel's
     // height changes with the legend and the window.
     function popupPadBottom() {
-      var c = map.getContainer && map.getContainer();
-      if (!panel || !c || !panel.getBoundingClientRect || !c.getBoundingClientRect) return POPUP_PAD;
-      var gap = c.getBoundingClientRect().bottom - panel.getBoundingClientRect().top;
-      return Math.max(POPUP_PAD, Math.ceil(gap) + POPUP_PAD);
+      return panelRoom(map.getContainer && map.getContainer()) + POPUP_PAD;
     }
 
     // ── open / close ──
@@ -884,6 +968,7 @@
       generation++;
       if (frameId != null) { caf(frameId); frameId = null; }
       if (linkTimer != null) { clearT(linkTimer); linkTimer = null; }
+      endHold();
       pendingCursor = null;
       st.play = false;
       // The markers leave the map with the group; their states restart.
@@ -892,6 +977,8 @@
       if (states) states.fill(0);
       period = null;
       if (narrowMq && narrowMq.removeEventListener) narrowMq.removeEventListener('change', syncLegendOpen);
+      if (roomObs) { roomObs.disconnect(); roomObs = null; }
+      if (opts.mount.style && opts.mount.style.removeProperty) opts.mount.style.removeProperty(ROOM_VAR);
       if (panel) { panel.remove(); panel = null; ui = {}; }
     }
     function closeMode() {
@@ -955,7 +1042,7 @@
   }
 
   root.MapTimeMachine = {
-    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, LINK_WRITE_MS: LINK_WRITE_MS,
+    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, HOLD_MS: HOLD_MS, LINK_WRITE_MS: LINK_WRITE_MS,
     ABSENT: ABSENT, ACTIVE: ACTIVE, NEW: NEW, FADED: FADED,
     dayFromISO: dayFromISO, isoDay: isoDay, isoMonth: isoMonth,
     normalizeCursor: normalizeCursor, periodFor: periodFor, stepCursor: stepCursor,

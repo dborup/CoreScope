@@ -981,9 +981,31 @@
   text-align: left;
 }
 .home-hero .home-area-row { max-width: none; }
-/* Above the chooser (a shared #/home?postnr= link on a cold start). */
-.home-area-slot:has(+ .home-chooser) .home-area { margin-top: 16px; }
+/* Above the chooser on every cold start (#1326 M1), in the chooser's
+   column. Everything below is keyed on the block being there, so with DAGI
+   off (no block) the chooser is exactly as before. */
+.home-area-slot:has(+ .home-chooser) .home-area { margin-top: 16px; max-width: 520px; }
 .home-area-slot:has(.home-area) + .home-chooser { margin-top: 32px; }
+/* Below the chooser when the client config came after the chooser's wait
+   (#1491): the same column, so nothing above it moves. */
+.home-chooser + .home-area-slot-late .home-area { max-width: 520px; }
+/* Phone: the field, Find and both chooser buttons fit above the bottom nav
+   at 375x560 without scrolling; the two buttons sit side by side, and the
+   field stays in the top half, clear of the on-screen keyboard. */
+@media (max-width: 640px) {
+  /* With a card above, the buttons scroll up clear of the bottom nav. */
+  .home-area-slot:has(.home-area) + .home-chooser {
+    margin-top: 20px; padding: 0 16px calc(16px + var(--bottom-nav-reserve, 0px));
+  }
+  .home-area-slot:has(.home-area) + .home-chooser h1 { font-size: 1.25rem; margin-bottom: 4px; }
+  .home-area-slot:has(.home-area) + .home-chooser p { margin-bottom: 12px; }
+  .home-area-slot:has(.home-area) + .home-chooser .chooser-options { flex-wrap: nowrap; gap: 8px; }
+  .home-area-slot:has(.home-area) + .home-chooser .chooser-btn {
+    flex: 1 1 0; min-width: 0; min-height: 44px;
+    padding: 12px 8px; gap: 4px;
+  }
+  .home-area-slot:has(.home-area) + .home-chooser .chooser-icon { font-size: 1.5rem; }
+}
 
 @media (max-width: 640px) {
   .home-area { padding: 0 16px; }
