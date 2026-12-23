@@ -1097,8 +1097,8 @@ tables above; they are named when it is built. Each rule says what is decided an
       then fails too;
     - after `adminIdleMinutes` (10) without a command. That time is checked against the clock at
       every use as well as by a timer, because timers stall in hidden or sleeping tabs. Only commands
-      restart it: sealing a packet for a node and taking a timestamp. Reading the key list, a status
-      or the answer checks does not.
+      restart it: sealing a packet for a node, taking a timestamp, and each step of a move, which
+      counts for both passkeys (§11). Reading the key list, a status or the answer checks does not.
 
     The screen checks every 5 s and on `pageshow` from the back-forward cache, and shows the unlock
     card once locked. While the keys are held, any script in the console can use them through those
@@ -1145,8 +1145,10 @@ tables above; they are named when it is built. Each rule says what is decided an
     (`adminConsole.listen`, off when empty) and knows its public origin exactly
     (`adminConsole.origin`). It serves only:
     - the console's own files;
-    - three shared modules from `public/` (`mesh-crypto.js`, `mesh-remote.js`, `mesh-session.js`),
-      which touch no DOM and have no HTML sink, and the tab icon;
+    - five shared modules from `public/`, none with an HTML sink: `mesh-crypto.js`, `mesh-remote.js`
+      and `mesh-session.js`, which touch no DOM, and the owner's own route, `own-route.js` and
+      `own-route-picker.js`, whose picker builds its controls in the DOM the console hands it, with
+      `createElement` and `textContent`; and the tab icon;
     - the console's own routes and WebSocket, below. The main WebSocket refuses an `Origin` on
       another host, unless the operator lists that origin in the CORS allowlist;
     - MeshView's public read endpoints, through the data door (below).
@@ -1717,12 +1719,16 @@ out and enrolled.**
      the list cannot say which went; a prefix not in the list. Only the own key has a button: its
      "Remove…" leads to "Request removal" (below).
    - **The confirmation** ("Remove…") names `setperm <key or prefix> 0`, the observer, the wait and
-     the packets: "two packets on air, four when no list comes the first time". When CoreScope does
+     the packets: "two packets on air, four when no list comes the first time", or three and five
+     when a `PATH` goes first (below). Pressing Remove after the observer for commands changed
+     sends nothing: the confirmation comes again, naming the new one. When CoreScope does
      not know the key, it adds that the node removes the first entry whose key starts with those 6
      bytes. Before the owner's companion it warns that only another admin client can give it back.
-   - **A removal** takes one entry, through the command line's observer, with no `PATH` first and no
-     new login: the key is still admin. The `setperm` goes out as a command; only that it went out counts, and its reply
-     is not awaited (above). Then it waits `removeWaitSeconds` (6) after it, past
+   - **A removal** takes one entry, through the command line's observer, with no new login: the key
+     is still admin. A `PATH` goes first only when the way back through that observer (its
+     repeater in between, or none) is not the one this key's last `PATH` gave the node, as for a
+     command. The `setperm` goes out as a command; only that it went out counts, and its
+     reply is not awaited (above). Then it waits `removeWaitSeconds` (6) after it, past
      `LAZY_CONTACTS_WRITE_DELAY` (5 s), and reads the access list again, asked again as in a check
      when no list comes.
    - **The outcome**, per entry: removed (seen in the node's memory), still listed, or not known when
@@ -1804,8 +1810,8 @@ another one, with both unlocked:
 - **Three steps, up to 11 packets** (the account limits below), through the check's observer:
   1. the old key sends `setperm <new key> 3`, with a `PATH` first. A reply other than OK stops the
      move; no reply is decided by step 2;
-  2. the new key runs a check, a full one since the new key is not enrolled yet, which must find it
-     `enrolled` and nothing blocking;
+  2. the new key runs a check, a full one (its own `PATH` and a login, also when this device has the
+     new key as enrolled from before), which must find it `enrolled` and nothing blocking;
   3. the new key removes the old one (by its full key when CoreScope knows it), waits
      `removeWaitSeconds` and reads the list again. When the old key is already gone from the list,
      this step is skipped and its removal reported.
@@ -1814,7 +1820,8 @@ another one, with both unlocked:
   ends without a key the owner can use. Between steps 1 and 3 the node holds both keys, so a move on
   a full list evicts as above. Each step counts as a command for both passkeys, so neither locks
   from idle time meanwhile. A step that stops says where and what may have changed; the old key
-  stays unless step 3 confirmed it gone.
+  stays unless step 3 confirmed it gone. The confirmation names the observer; pressing Move after
+  it changed sends nothing, and the confirmation comes again, naming the new one.
 - **After a move** the old key's record goes back to `pending`, and the new passkey is the one in
   use. The old one stays unlocked beside it until the keys lock, so the next node with the old key
   enrolled offers "Move from your previous admin passkey…". A further move locks any earlier one.
@@ -1847,7 +1854,7 @@ each viewer's display, and the console loads none of the main app's files (§10)
 **The account limits, as the console meets them:**
 - Every packet a check, command, removal or move sends counts on its own (§7): a full check 3, up to
   5; a check with an enrolled key 2, up to 4; a command 1, or 2 with a `PATH` first; a removal 2, up
-  to 4; a move up to 11.
+  to 4, or 3, up to 5, with a `PATH` first; a move up to 11.
 - With the defaults the server lets an account send 10 packets at once (`accountBurst`), then one a
   minute (`accountPerHour` 60). The ingestor holds the account to 60 sent in any sliding hour, and
   refuses the rest with `account_limit`; CLI also counts against `cliPerHour` (§9). Two full checks
