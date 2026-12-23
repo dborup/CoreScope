@@ -319,6 +319,7 @@ async function run(vp, way) {
           box: { top: b.top, bottom: b.bottom, left: b.left, right: b.right, w: b.width, h: b.height },
           vw: window.innerWidth, vh: window.innerHeight,
           scrollX: document.documentElement.scrollWidth > window.innerWidth,
+          creditBottom: (() => { const c = document.querySelector('#liveMap .leaflet-control-attribution'); return c ? c.getBoundingClientRect().bottom : null; })(),
         };
       });
       await ctx.close();
@@ -329,8 +330,60 @@ async function run(vp, way) {
       assert(/Replay stopped/.test(r.text) && /HTTP 503/.test(r.text), 'it says why: ' + r.text);
       assert(r.box.w > 0 && r.box.h > 0 && r.box.top >= 0 && r.box.bottom <= r.vh && r.box.left >= 0 && r.box.right <= r.vw, 'visible in the viewport: ' + JSON.stringify(r));
       assert(!r.scrollX, 'no sideways scroll');
+      assert(r.creditBottom == null || r.creditBottom <= r.box.top + 1, 'the map credit stays above the line, uncovered: ' + JSON.stringify(r));
     });
   }
+
+  // F3: pages follow id order, so a page can bring a packet older than the
+  // time already played (a late upload). It plays once, and neither the
+  // replay's LCD clock nor its timeline playhead jumps back for it.
+  await test('1280x800: a late packet in a later page plays once; the clock never runs back', async () => {
+    const { ctx, page, errors, now } = await openLive({ width: 1280, height: 800 });
+    const rows = makeRows(now - 30 * 60000);
+    const late = rows[250]; // in page 3, which arrives after the replay passed its time
+    const early = rows[2].timestamp;
+    late.timestamp = late.first_seen = early;
+    late.observations.forEach((o) => { o.timestamp = early; });
+    let k = 0;
+    await page.route(/\/api\/packets\?.*since=/, async (route) => {
+      if (++k === 3) await new Promise((r) => setTimeout(r, 2500));
+      await fulfill(route, rows, route.request().url(), now);
+    });
+    await instrument(page);
+    await page.evaluate(() => {
+      window.__heads = [];
+      window.__clock = [];
+      const el = document.getElementById('vcrPlayhead');
+      new MutationObserver(() => {
+        if (window._liveVCR().mode === 'REPLAY') window.__heads.push(parseFloat(el.style.left));
+      }).observe(el, { attributes: true, attributeFilter: ['style'] });
+      // The LCD clock says its time in its aria-label ("VCR time: HH:MM:SS").
+      const lcd = document.getElementById('vcrLcdCanvas');
+      new MutationObserver(() => {
+        const m = /(\d\d):(\d\d):(\d\d)/.exec(lcd.getAttribute('aria-label') || '');
+        if (m && window._liveVCR().mode === 'REPLAY') window.__clock.push(+m[1] * 3600 + +m[2] * 60 + +m[3]);
+      }).observe(lcd, { attributes: true, attributeFilter: ['aria-label'] });
+    });
+    await scrubTo(page, now - 31 * 60000);
+    await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
+    await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 60000 });
+    const r = await page.evaluate(() => ({ fed: window.__fed.slice(), heads: window.__heads.slice(), clock: window.__clock.slice() }));
+    await ctx.close();
+    assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+    assert(r.fed.length === N && new Set(r.fed).size === N, `every packet once: ${r.fed.length}/${N}`);
+    assert(r.fed.indexOf(late.hash) > 30, 'the late packet plays when its page arrives: ' + r.fed.indexOf(late.hash));
+    let worst = 0;
+    for (let i = 1; i < r.heads.length; i++) worst = Math.min(worst, r.heads[i] - r.heads[i - 1]);
+    assert(r.heads.length > 50, 'the playhead moved during the replay: ' + r.heads.length);
+    assert(worst > -3, 'the playhead never ran back (largest step back ' + worst.toFixed(1) + ' px)');
+    let back = 0;
+    for (let i = 1; i < r.clock.length; i++) {
+      const d = r.clock[i] - r.clock[i - 1];
+      if (d > -43200) back = Math.min(back, d); // a step over local midnight is not a step back
+    }
+    assert(r.clock.length > 50, 'the clock ticked during the replay: ' + r.clock.length);
+    assert(back === 0, 'the replay clock never ran back (largest step back ' + back + ' s)');
+  });
 
   // F6: the Rewind button names the scope it replays from its start.
   await test('375x560: the Rewind label follows the scope', async () => {

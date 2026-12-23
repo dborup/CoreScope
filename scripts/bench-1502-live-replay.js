@@ -62,8 +62,8 @@ async function api() {
   for (const h of JUMPS) {
     const since = encodeURIComponent(new Date(now - h * 3600e3).toISOString());
     const reqs = [
-      ['first page (#1502)', `/api/packets?limit=50&grouped=false&expand=observations&since=${since}&order=asc&offset=0&maxObservations=1000`],
-      ['later page (#1502)', `/api/packets?limit=500&grouped=false&expand=observations&since=${since}&order=asc&offset=50&maxObservations=5000`],
+      ['first page (#1502)', `/api/packets?limit=50&grouped=false&expand=observations&since=${since}&order=asc&maxObservations=1000`],
+      ['later page (#1502)', `/api/packets?limit=500&grouped=false&expand=observations&since=${since}&order=asc&afterId=${encodeURIComponent(process.env.AFTER_ID || "1")}&maxObservations=5000`],
       ['rewind, master (2,000 desc)', `/api/packets?limit=2000&grouped=false&expand=observations&since=${since}`],
       ['scrub, master (10,000 asc)', `/api/packets?limit=10000&grouped=false&expand=observations&since=${since}&order=asc`],
     ];

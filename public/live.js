@@ -1398,17 +1398,28 @@
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
     if (!kind) {
       el.hidden = true; el.textContent = ''; delete el.dataset.kind;
+      syncPageStatusRoom(el);
       return;
     }
     el.dataset.kind = kind;
     el.textContent = text;
     el.hidden = false;
+    syncPageStatusRoom(el);
     if (kind === 'failed') {
       replayStatusTimer = setTimeout(function() {
         replayStatusTimer = null;
         setReplayPageStatus(null);
       }, REPLAY_FAILED_SHOW_MS);
     }
+  }
+  // The bar makes room for the status strip on its top (live.css), and
+  // publishes its new height so the credit and the feed clear it.
+  function syncPageStatusRoom(el) {
+    const bar = document.getElementById('vcrBar');
+    if (!bar) return;
+    bar.classList.toggle('vcr-bar--page-status', !el.hidden);
+    bar.style.setProperty('--vcr-page-status-h', el.hidden ? '0px' : Math.ceil(el.getBoundingClientRect().height) + 'px');
+    if (_vcrHeightPublish) _vcrHeightPublish();
   }
   function clearReplayFailure() {
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
