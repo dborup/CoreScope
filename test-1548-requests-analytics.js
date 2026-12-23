@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+/* #1548 — Analytics › Requests: unit tests for the pure helpers of
+ * public/analytics-requests.js, with the real url-state.js and
+ * node-requests.js loaded into the same vm context (no copies).
+ *
+ * Covers:
+ *   1. the deep link (rtable, rsort): known values only, defaults left out;
+ *   2. header clicks: same column turns round, another starts in its own
+ *      direction, a column without sort does nothing;
+ *   3. sorting with stable ties;
+ *   4. the sender rows: per-day numbers, the row's name and for how much
+ *      of the row it holds, pair names only where the row has none, links
+ *      to the node pages' request section, never a link from a non-key;
+ *   5. the receiver rows: top sender, nodes behind the prefix, shared;
+ *   6. a period that is not fully counted, or incomplete: notes and no
+ *      names;
+ *   7. the cap note, and neutral wording (no ranking words);
+ *   8. no HTML built from data and no hardcoded colour in the new code.
+ *
+ * Usage: node test-1548-requests-analytics.js
+ */
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function eq(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); assert.ok(x === y, (m ? m + ': ' : '') + x + ' !== ' + y); }
+
+const ctx = { console, Math, JSON, Object, Array, String, Number, isFinite, Intl, URLSearchParams, location: { hash: '' } };
+ctx.window = ctx;
+vm.createContext(ctx);
+for (const f of ['url-state.js', 'node-requests.js', 'analytics-requests.js']) {
+  const p = path.join(__dirname, 'public', f);
+  vm.runInContext(fs.readFileSync(p, 'utf8'), ctx, { filename: p });
+}
+const AR = ctx.AnalyticsRequests;
+
+const K = (b, fill) => b + fill.repeat(31);
+const DATA = {
+  windowDays: 7, coverageHours: 168, incomplete: false, rowLimit: 50,
+  senders: { total: 60, rows: [
+    { prefix: 'ab', requests: 1400, requestsPerDay: 200, floodShare: 0.25, airtimeMsPerDay: 42000, receivers: 2,
+      topReceivers: [
+        { prefix: '11', requests: 700, nodes: [{ pubkey: K('11', '20'), name: 'Hill', role: 'repeater' }], nodeCount: 1, ambiguous: false,
+          sender: { pubkey: K('ab', '01'), name: 'Client', knownExit: false, matchedBy: 'login-prefix' } },
+        { prefix: '12', requests: 700, nodes: [], nodeCount: 0, ambiguous: true,
+          senderCandidates: [{ pubkey: K('ab', '02'), name: 'A', knownExit: true, matchedBy: 'login-prefix' }, { pubkey: K('ab', '03'), name: 'B', knownExit: false, matchedBy: 'login-prefix' }] },
+      ] },
+    { prefix: 'ef', requests: 1050, requestsPerDay: 150, floodShare: 1, airtimeMsPerDay: 0.04, receivers: 3,
+      topReceivers: [
+        { prefix: '11', requests: 840, nodes: [{ pubkey: 'not-a-key', name: 'x' }], nodeCount: 7, ambiguous: false,
+          sender: { pubkey: K('ef', '05'), name: 'One sided', knownExit: false, matchedBy: 'login-prefix' } },
+      ],
+      name: { pubkey: K('ef', '05'), name: 'One sided', knownExit: false, matchedBy: 'login-prefix', receivers: 1, requests: 840 } },
+    { prefix: '20', requests: 7, requestsPerDay: 1, floodShare: 0, airtimeMsPerDay: 0, receivers: 1, topReceivers: [] },
+  ] },
+  receivers: { total: 3, rows: [
+    { prefix: '11', requests: 1540, requestsPerDay: 220, floodShare: 0.5, airtimeMsPerDay: 90000, senders: 2,
+      topSender: { prefix: 'ef', requests: 840, sender: { pubkey: K('ef', '05'), name: 'One sided', knownExit: false, matchedBy: 'login-prefix' } },
+      nodes: [{ pubkey: K('11', '20'), name: 'Hill', role: 'repeater' }], nodeCount: 1, ambiguous: false },
+    { prefix: '14', requests: 546, requestsPerDay: 78, floodShare: 1, airtimeMsPerDay: 31000, senders: 12,
+      topSender: { prefix: '2b', requests: 84 },
+      nodes: [{ pubkey: K('14', '23'), name: 'Share a', role: 'repeater' }, { pubkey: K('14', '24'), name: 'Share b', role: 'room' }], nodeCount: 2, ambiguous: true },
+    { prefix: '13', requests: 350, requestsPerDay: 50, floodShare: 1, airtimeMsPerDay: 1000, senders: 1, nodes: [], nodeCount: 0, ambiguous: false },
+  ] },
+};
+
+test('deep link: defaults and known values only', () => {
+  eq(AR.parseView({}), { table: 'senders', sort: { column: 'requests', direction: 'desc' } });
+  eq(AR.parseView({ rtable: 'receivers', rsort: 'senders:asc' }), { table: 'receivers', sort: { column: 'senders', direction: 'asc' } });
+  // A column of the other table, or an unknown one, falls back.
+  eq(AR.parseView({ rtable: 'senders', rsort: 'senders' }).sort, { column: 'requests', direction: 'desc' });
+  eq(AR.parseView({ rtable: 'x', rsort: '<img>' }), { table: 'senders', sort: { column: 'requests', direction: 'desc' } });
+  eq(AR.viewParams(AR.parseView({})), { rtable: '', rsort: '' });
+  eq(AR.viewParams({ table: 'receivers', sort: { column: 'airtime', direction: 'desc' } }), { rtable: 'receivers', rsort: 'airtime' });
+  eq(AR.viewParams({ table: 'senders', sort: { column: 'prefix', direction: 'asc' } }), { rtable: '', rsort: 'prefix:asc' });
+  eq(AR.URL_PARAMS, ['rtable', 'rsort']);
+});
+
+test('header clicks', () => {
+  const s = { column: 'requests', direction: 'desc' };
+  eq(AR.nextSort('senders', s, 'requests'), { column: 'requests', direction: 'asc' });
+  eq(AR.nextSort('senders', s, 'prefix'), { column: 'prefix', direction: 'asc' });
+  eq(AR.nextSort('senders', s, 'flood'), { column: 'flood', direction: 'desc' });
+  eq(AR.nextSort('senders', s, 'most'), s, 'Asks most is not sortable');
+  eq(AR.nextSort('receivers', s, 'flood'), s, 'receivers have no flood column');
+});
+
+test('sorting keeps ties stable', () => {
+  const rows = [{ prefix: 'cc', requests: 5, floodShare: 1 }, { prefix: 'aa', requests: 9, floodShare: 1 }, { prefix: 'bb', requests: 9, floodShare: 0 }];
+  eq(AR.sortRows(rows, { column: 'flood', direction: 'desc' }).map(r => r.prefix), ['aa', 'cc', 'bb']);
+  eq(AR.sortRows(rows, { column: 'prefix', direction: 'asc' }).map(r => r.prefix), ['aa', 'bb', 'cc']);
+  eq(AR.sortRows(rows, { column: 'requests', direction: 'asc' }).map(r => r.prefix), ['cc', 'aa', 'bb']);
+});
+
+test('sender rows', () => {
+  const m = AR.buildModel(DATA, AR.parseView({}));
+  eq(m.coverage, '');
+  eq(m.incomplete, '');
+  eq(m.count, 'The 3 busiest of 60 sender prefixes. Sorting reorders these rows.');
+  const [ab, ef, s20] = m.rows;
+  eq([ab.code, ab.perDay, ab.total, ab.receivers, ab.flood], ['AB', '200', '1,400 requests', '2', '25%']);
+  assert.strictEqual(ab.name, null, 'two keys: no row name');
+  eq(ab.most[0].name, { lead: 'probably', names: [{ name: 'Client', href: '#/nodes/' + K('ab', '01'), knownExit: false }] });
+  eq(ab.most[0].nodes, [{ name: 'Hill', href: '#/nodes/' + K('11', '20') + '?section=node-requests' }]);
+  eq(ab.most[1].name.lead, 'shared, possibly');
+  eq(ab.most[1].name.names[0].href, '#/observers/' + K('AB', '02'), 'a known exit links to its observer page');
+  eq([ab.most[1].shared, ab.most[1].nodes.length], [true, 0]);
+  eq(ef.name.link, { name: 'One sided', href: '#/nodes/' + K('ef', '05'), knownExit: false });
+  eq(ef.name.scope, 'for 1 of the 3 nodes it asks, 840 of 1,050 requests');
+  assert.strictEqual(ef.most[0].name, null, 'the row name already says it');
+  eq([ef.most[0].nodes.length, ef.most[0].more], [0, 7], 'a non-key never becomes a link');
+  eq(ef.airtime, 'under 0.1 s');
+  eq([s20.flood, s20.airtime, s20.most.length], ['0%', '—', 0]);
+});
+
+test('a name over all receivers', () => {
+  const d = JSON.parse(JSON.stringify(DATA));
+  d.senders.rows[1].name.receivers = 3;
+  eq(AR.buildModel(d, AR.parseView({})).rows[1].name.scope, 'for all 3 nodes it asks');
+});
+
+test('receiver rows', () => {
+  const m = AR.buildModel(DATA, AR.parseView({ rtable: 'receivers' }));
+  eq(m.count, '3 receiver prefixes.');
+  const [r11, r14, r13] = m.rows;
+  eq([r11.code, r11.perDay, r11.senders, r11.top.code, r11.top.count, r11.top.name.names[0].name], ['11', '220', '2', 'EF', '840', 'One sided']);
+  eq([r14.shared, r14.nodes.map(n => n.name), r14.top.name], [true, ['Share a', 'Share b'], null]);
+  eq([r13.top, r13.nodes.length, r13.more], [null, 0, 0]);
+});
+
+test('partly counted or incomplete: notes and no names', () => {
+  const half = Object.assign({}, DATA, { coverageHours: 84 });
+  let m = AR.buildModel(half, AR.parseView({}));
+  eq(m.coverage, 'Only 84 of the last 168 hours are fully counted, so these daily numbers are probably too low, and names are left out.');
+  assert.ok(m.rows.every(r => r.name === null && r.most.every(p => p.name === null)));
+  m = AR.buildModel(Object.assign({}, DATA, { coverageHours: 0 }), AR.parseView({ rtable: 'receivers' }));
+  assert.ok(/could not confirm how much of the last 7 days/.test(m.coverage));
+  assert.ok(m.rows.every(r => !r.top || r.top.name === null));
+  m = AR.buildModel(Object.assign({}, DATA, { incomplete: true }), AR.parseView({}));
+  assert.ok(/totals per sender may be too low/.test(m.incomplete));
+  // The server withholds names per pair; the page keeps the ones it sends.
+  eq(m.rows[1].name.link.name, 'One sided');
+  eq(AR.buildModel({ windowDays: 1, coverageHours: 24, senders: { total: 0, rows: [] } }, AR.parseView({})).period, 'the last 24 hours');
+});
+
+test('neutral wording, no HTML from data, no hardcoded colour', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-requests.js'), 'utf8');
+  assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(src), 'no HTML sinks');
+  assert.ok(!/['"]#[0-9a-f]{3,8}['"]|rgba?\(/i.test(src), 'no hex colours');
+  assert.ok(!/\babuse|worst|offender|spam/i.test(src), 'neutral wording');
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
+  const block = css.slice(css.indexOf('/* #1548'));
+  assert.ok(block.length > 100 && !/:[^;]*#[0-9a-f]{3,8}\b|rgba?\(/i.test(block), 'CSS variables only');
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

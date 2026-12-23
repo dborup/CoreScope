@@ -111,6 +111,8 @@ If the server has not counted the whole period, a line says how many of its hour
 
 Use the **Link to section** link (or `#/nodes/<public key>?section=node-requests`) to share this section. The section is absent when the site's request statistics are disabled.
 
+To compare the whole mesh, use [Analytics › Requests](analytics.md#requests).
+
 ### Recent Adverts
 
 The adverts this node sent, newest first. The counts show how many were heard in the last 24 hours and 7 days, per kind of route:
