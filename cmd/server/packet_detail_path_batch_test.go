@@ -100,3 +100,53 @@ func TestPacketDetailBatchesObservationPaths(t *testing.T) {
 	checkPath(t, s.GetObservationsForHash(tx.Hash)[1], []*string{str2224(hidPK), str2224(visPK)})
 	checkReads(t, 0)
 }
+
+// A run of observation jobs is batched from minBatchedObservationPaths on, and
+// a canonical job after it keeps its own lookup.
+func TestResolvedPathJobRuns(t *testing.T) {
+	s := batch2224Store(t, true)
+	const n = 6 // minBatchedObservationPaths, spelled out: changing it is a perf decision
+	for id := 1; id <= 2*n; id++ {
+		if _, err := s.db.conn.Exec(`INSERT INTO observations VALUES (?, 1, '["aa"]', ?)`, id, hopRP(visPK)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canonical := &StoreObs{ID: 2 * n, TransmissionID: 1, PathJSON: `["aa"]`}
+	for _, test := range []struct {
+		name          string
+		before, after int // observation jobs around the canonical job
+		batch         bool
+		reads         int
+	}{
+		{"short run", n - 1, 0, true, n - 1 + 1},
+		{"batched run", n, 0, true, 1 + 1},
+		{"both sides", n, n - 1, true, 1 + 1 + n - 1},
+		{"not opted in", n, 0, false, n + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resetLRU(s)
+			got := make([][]*string, test.before+1+test.after)
+			jobs := make([]resolvedPathJob, len(got))
+			id := 0
+			for i := range jobs {
+				if i == test.before {
+					jobs[i] = resolvedPathJob{forTx: true, txID: 1, observations: []*StoreObs{canonical}}
+				} else {
+					id++
+					jobs[i] = resolvedPathJob{obsID: id}
+				}
+				jobs[i].set = func(rp []*string) { got[i] = rp }
+			}
+			resetBulkTestQueryLog()
+			s.applyResolvedPathJobs(jobs, test.batch)
+			if reads := len(bulkTestQueryLog()); reads != test.reads {
+				t.Errorf("got %d path queries, want %d", reads, test.reads)
+			}
+			for i, rp := range got {
+				if !reflect.DeepEqual(rp, []*string{str2224(visPK)}) {
+					t.Errorf("job %d of %d: %#v", i, len(got), rp)
+				}
+			}
+		})
+	}
+}

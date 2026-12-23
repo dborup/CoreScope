@@ -34,17 +34,31 @@ type resolvedPathJob struct {
 	set          func([]*string)
 }
 
-// Only packet detail opts into batching: its optional canonical job is first,
-// followed by exact observation jobs for the same packet.
+// minBatchedObservationPaths is the shortest run of observation jobs read as
+// one batch. The batch query costs as much as 4-6 primary key reads (#1560
+// review: break-even at 7 observations with the pages in memory), so a packet
+// with fewer observations is read row by row.
+const minBatchedObservationPaths = 6
+
+// Only packet detail opts into batching. A run of observation jobs is batched;
+// a canonical job (forTx) is always looked up on its own, wherever it stands.
 func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob, batchObservations bool) {
 	if len(jobs) == 0 {
 		return
 	}
 	hops := s.hiddenHopPredicate() // #1023 M2: served, so hidden hops are null
-	for i, job := range jobs {
-		if batchObservations && !job.forTx && len(jobs)-i > 2 {
-			s.applyObservationResolvedPathJobs(jobs[i:], hops)
-			return
+	for i := 0; i < len(jobs); i++ {
+		job := jobs[i]
+		if batchObservations && !job.forTx {
+			end := i + 1
+			for end < len(jobs) && !jobs[end].forTx {
+				end++
+			}
+			if end-i >= minBatchedObservationPaths {
+				s.applyObservationResolvedPathJobs(jobs[i:end], hops)
+				i = end - 1
+				continue
+			}
 		}
 		var rp []*string
 		if job.forTx {
