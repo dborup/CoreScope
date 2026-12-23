@@ -2636,6 +2636,11 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		return sortedByID[i].ID < sortedByID[j].ID
 	})
 	results = sortedByID
+	if q.AfterID > 0 {
+		// #1502: keyset cursor, a binary search on the id order above.
+		results = results[sort.Search(len(results), func(i int) bool { return results[i].ID > q.AfterID }):]
+		total = len(results)
+	}
 
 	// results is oldest-first (ASC). For DESC (default) read backwards from the tail;
 	// for ASC read forwards. Both are O(page_size) — no sort copy needed.
@@ -2648,11 +2653,9 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		pageSize = total - start
 	}
 
-	packets := make([]map[string]interface{}, 0, pageSize)
+	page := make([]*StoreTx, 0, pageSize)
 	if q.Order == "ASC" {
-		for _, tx := range results[start : start+pageSize] {
-			packets = append(packets, s.txToMapDeferredRP(tx, &jobs, q.ExpandObservations))
-		}
+		page = append(page, results[start:start+pageSize]...)
 	} else {
 		// DESC: newest items are at the tail; page 0 = last pageSize items reversed
 		endIdx := total - start
@@ -2661,10 +2664,37 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 			startIdx = 0
 		}
 		for i := endIdx - 1; i >= startIdx; i-- {
-			packets = append(packets, s.txToMapDeferredRP(results[i], &jobs, q.ExpandObservations))
+			page = append(page, results[i])
 		}
 	}
-	return &PacketResult{Packets: packets, Total: total}
+	result := &PacketResult{Total: total}
+	if q.ExpandObservations && q.MaxObservations > 0 {
+		if n := observationCapLen(page, q.MaxObservations); n < len(page) {
+			page = page[:n]
+			result.Truncated, result.NextOffset = true, start+n
+		}
+	}
+	packets := make([]map[string]interface{}, 0, len(page))
+	for _, tx := range page {
+		packets = append(packets, s.txToMapDeferredRP(tx, &jobs, q.ExpandObservations))
+	}
+	result.Packets = packets
+	return result
+}
+
+// observationCapLen is how many of page's packets, in answer order, fit in
+// maxObs observations: the page ends before the packet that would pass it,
+// and always keeps the first, so a client paging through moves on (#1502).
+// Must be called under s.mu (reads tx.Observations).
+func observationCapLen(page []*StoreTx, maxObs int) int {
+	sum := 0
+	for i, tx := range page {
+		sum += len(tx.Observations)
+		if sum > maxObs && i > 0 {
+			return i
+		}
+	}
+	return len(page)
 }
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
