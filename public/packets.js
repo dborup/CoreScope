@@ -16,6 +16,10 @@
  *
  * Re-runs on window resize (debounced) and is idempotent — safe to call after
  * every render. ResizeObserver on the wrapping element also triggers re-fit.
+ *
+ * #1511: when the set of hidden columns changes (a resize, the pill switched on
+ * or off), the table gets a `table-columns-changed` event. A re-run that hides
+ * the same columns sends none, so a render that re-applies costs nothing more.
  */
 (function () {
   if (window.TableResponsive) return;
@@ -25,6 +29,14 @@
   const HIDDEN_CLASS = 'col-hidden';
 
   function thsOf(table) { return Array.from(table.querySelectorAll('thead > tr > th')); }
+
+  const hiddenSig = new WeakMap();
+  function notifyIfChanged(table) {
+    const sig = thsOf(table).map(th => (th.classList.contains(HIDDEN_CLASS) ? 1 : 0)).join('');
+    if (hiddenSig.get(table) === sig) return;
+    hiddenSig.set(table, sig);
+    table.dispatchEvent(new CustomEvent('table-columns-changed'));
+  }
 
   function clearHidden(table) {
     table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
@@ -76,6 +88,7 @@
       // user explicitly requested reveal — show every column and skip. Keep
       // the "hide" button: every render of the rows re-applies (#1511).
       table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
+      notifyIfChanged(table);
       return;
     }
     clearHidden(table);
@@ -122,6 +135,7 @@
         ev.preventDefault();
         table[REVEAL_FLAG] = true;
         clearHidden(table);
+        notifyIfChanged(table);
         // Add a small "hide again" affordance after reveal so the user isn't stuck.
         const rehide = document.createElement('button');
         rehide.type = 'button';
@@ -148,6 +162,7 @@
       });
       host.appendChild(pill);
     }
+    notifyIfChanged(table);
   }
 
   // Track tables we've wired up so resize triggers re-apply.
@@ -1086,8 +1101,10 @@
   const getParsedDecoded = window.getParsedDecoded;
 
   // --- Virtual scroll state ---
-  let VSCROLL_ROW_HEIGHT = 36;    // measured dynamically on first render; fallback 36px
+  let VSCROLL_ROW_HEIGHT = 36;    // measured on first render and on layout changes (#1511); fallback 36px
   let _vscrollRowHeightMeasured = false;
+  let _rowHeightRaf = null;       // rAF id for a pending row height re-measure (#1511)
+  let _vscrollTopRow = 0;         // row at the top of the list at the last render, with the fraction above it (#1511)
   let _vscrollTheadHeight = 40;   // measured dynamically on first render; fallback 40px
   const VSCROLL_BUFFER = 30;      // extra rows above/below viewport
   let _displayPackets = [];       // filtered packets for current view
@@ -2916,7 +2933,11 @@
     // when narrow, shows "+N hidden" pill, reveals on click). Idempotent.
     if (window.TableResponsive) {
       var _pktTbl = document.getElementById('pktTable');
-      if (_pktTbl) window.TableResponsive.register(_pktTbl);
+      if (_pktTbl) {
+        // #1511: hidden or shown columns change the row height.
+        _pktTbl.addEventListener('table-columns-changed', _scheduleRowHeightRemeasure);
+        window.TableResponsive.register(_pktTbl);
+      }
     }
 
     // Initialize table sorting (virtual scroll — sort data array, not DOM)
@@ -3226,6 +3247,9 @@
     // Account for thead height (measured dynamically)
     const theadEl = scrollContainer.querySelector('thead');
     if (theadEl) _vscrollTheadHeight = theadEl.offsetHeight || _vscrollTheadHeight;
+    // #1511: where the top of the list is in the rows, for a re-measure after a
+    // layout change. The reads above already brought the layout up to date.
+    if (topSpacer.parentNode === tbody && _lastVisibleStart >= 0) _vscrollTopRow = _topRow(scrollContainer, tbody, offsets);
 
     const { startIdx, endIdx } = _calcVisibleRange(
       offsets, _displayPackets.length, scrollTop, viewportHeight,
@@ -3261,12 +3285,14 @@
       tbody.appendChild(topSpacer);
       tbody.insertAdjacentHTML('beforeend', visibleHtml);
       tbody.appendChild(bottomSpacer);
-      // Measure actual row height from first rendered data row (#407)
+      // Measure actual row height from the rendered rows (#407, #1511)
       if (!_vscrollRowHeightMeasured) {
-        const firstRow = topSpacer.nextElementSibling;
-        if (firstRow && firstRow !== bottomSpacer) {
-          const h = firstRow.offsetHeight;
-          if (h > 0) { VSCROLL_ROW_HEIGHT = h; _vscrollRowHeightMeasured = true; }
+        const h = _measureRowHeight(tbody, topSpacer, bottomSpacer);
+        if (h > 0) {
+          VSCROLL_ROW_HEIGHT = h;
+          _vscrollRowHeightMeasured = true;
+          topSpacer.firstChild.style.height = offsets[startIdx] * h + 'px';
+          bottomSpacer.firstChild.style.height = (totalDomRows - offsets[endIdx]) * h + 'px';
         }
       }
       if (window.__PERF_LOG_RENDER) console.log('[perf] renderVisibleRows: full rebuild %d entries, %.2fms', endIdx - startIdx, performance.now() - _rvr_t0);
@@ -3314,6 +3340,99 @@
     _closeStalePathPopover();
     _finalizePathOverflow(tbody);
     _scheduleReFinalizePathOverflow(tbody);
+  }
+
+  // #1511: hide the columns this width hides on rows just drawn, now rather
+  // than in TableResponsive's MutationObserver, which runs after this code.
+  function _applyColumns(tbody) {
+    const table = tbody.closest('table');
+    if (table && window.TableResponsive) window.TableResponsive.apply(table);
+  }
+
+  // #1511: the height every row that is not drawn is counted as. Read once the
+  // columns this width hides are hidden -- TableResponsive otherwise does that
+  // only after the rows are in -- and as the mean of the drawn rows, which are
+  // not all the same height (a badge can add a px).
+  function _measureRowHeight(tbody, topSpacer, bottomSpacer) {
+    _applyColumns(tbody);
+    let sum = 0, n = 0;
+    for (let tr = topSpacer.nextElementSibling; tr && tr !== bottomSpacer; tr = tr.nextElementSibling) {
+      sum += tr.offsetHeight;
+      n++;
+    }
+    return n && sum > 0 ? sum / n : 0;
+  }
+
+  // #1511: a change of width, a rotation or the "+N hidden" pill can give the
+  // rows another height. Count the undrawn rows at the new height and keep the
+  // packet at the top of the list where it is. Runs on those events only, never
+  // on a scroll.
+  function _scheduleRowHeightRemeasure() {
+    if (_rowHeightRaf) return;
+    _rowHeightRaf = requestAnimationFrame(function () {
+      _rowHeightRaf = null;
+      _remeasureRowHeight();
+    });
+  }
+
+  // The top of the list: its top edge, or the header's bottom while that is on
+  // screen.
+  function _listTopLine(list) {
+    const thead = list.querySelector('thead');
+    const top = list.getBoundingClientRect().top;
+    return thead ? Math.max(top, thead.getBoundingClientRect().bottom) : top;
+  }
+
+  // The row at the top of the list, counted from the first row whether drawn or
+  // not, plus the fraction of it above the top: 12.25 is row 12 with a quarter
+  // of it scrolled past. A binary search over the drawn rows.
+  function _topRow(list, tbody, offsets) {
+    const line = _listTopLine(list);
+    const rows = tbody.children; // top spacer, drawn rows, bottom spacer
+    const spacerTop = rows[0].getBoundingClientRect().top;
+    const last = rows.length - 2;
+    if (last < 1 || line < rows[1].getBoundingClientRect().top) return (line - spacerTop) / VSCROLL_ROW_HEIGHT;
+    let lo = 1, hi = last;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (rows[mid].getBoundingClientRect().top <= line) lo = mid;
+      else hi = mid - 1;
+    }
+    const r = rows[lo].getBoundingClientRect();
+    return offsets[_lastVisibleStart] + lo - 1 + (r.height > 0 ? Math.min(1, (line - r.top) / r.height) : 0);
+  }
+
+  function _remeasureRowHeight() {
+    const tbody = document.getElementById('pktBody');
+    const list = document.getElementById('pktLeft');
+    const topSpacer = document.getElementById('vscroll-top');
+    const bottomSpacer = document.getElementById('vscroll-bottom');
+    if (!tbody || !list || !topSpacer || !bottomSpacer || topSpacer.parentNode !== tbody) return;
+    if (!_displayPackets.length || _lastVisibleStart < 0) return;
+    const h = _measureRowHeight(tbody, topSpacer, bottomSpacer);
+    if (!(h > 0) || h === VSCROLL_ROW_HEIGHT) return;
+    // The browser has moved the rows since the list was last drawn (new row
+    // heights, perhaps scroll anchoring): put the row that was at the top then
+    // back there, first by the new height, then by where it is drawn.
+    const rows = _vscrollTopRow;
+    const scrollTop = list.scrollTop + rows * h - (_listTopLine(list) - topSpacer.getBoundingClientRect().top);
+    VSCROLL_ROW_HEIGHT = h;
+    _lastVisibleStart = -1;
+    _lastVisibleEnd = -1;
+    renderVisibleRows(); // the list's full height at the new row height first
+    if (!(rows > 0)) return;
+    list.scrollTop = scrollTop;
+    renderVisibleRows();
+    // Drawn rows differ by a px here and there, which adds up over the rows
+    // above.
+    const k = Math.floor(rows);
+    const i = 1 + k - _cumulativeRowOffsets()[_lastVisibleStart];
+    const tr = i >= 1 ? tbody.children[i] : null;
+    if (!tr || tr === bottomSpacer) return;
+    _applyColumns(tbody);
+    const r = tr.getBoundingClientRect();
+    list.scrollTop += r.top + (rows - k) * r.height - _listTopLine(list);
+    renderVisibleRows();
   }
 
   // #1124 (MAJOR-1): when path chips overflow `.path-hops` (capped at 22px /
@@ -5086,6 +5205,7 @@
       window.addEventListener('storage', _onStorageChange);
       _groupRowsSelect = groupRowSelectsOnActivate();
       window.addEventListener('resize', _onGroupRowModeResize);
+      window.addEventListener('resize', _scheduleRowHeightRemeasure); // #1511
       var result = init(app, routeParam);
       // Install channel color picker on packets table (M2, #271)
       if (window.ChannelColorPicker) window.ChannelColorPicker.installPacketsTable();
@@ -5096,6 +5216,8 @@
       window.removeEventListener('storage', _onStorageChange);
       window.removeEventListener('resize', _onGroupRowModeResize);
       clearTimeout(_groupRowModeTimer);
+      window.removeEventListener('resize', _scheduleRowHeightRemeasure);
+      if (_rowHeightRaf) { cancelAnimationFrame(_rowHeightRaf); _rowHeightRaf = null; }
       return destroy();
     }
   });
