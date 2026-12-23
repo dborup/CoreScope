@@ -271,6 +271,26 @@ func newConsoleServer(srv *Server, consoleDir, publicDir string, sitePort int) (
 	}, nil
 }
 
+// listenConsole binds the console's address before the site starts, so a
+// console that cannot run is known at once. Without a listener (no console,
+// a setting newConsoleServer refused, the address taken) the console is off
+// everywhere: the account config says so and the hand-over sends nobody to
+// an origin no one listens on.
+func listenConsole(srv *Server, cs *http.Server) net.Listener {
+	var ln net.Listener
+	if cs != nil {
+		var err error
+		if ln, err = net.Listen("tcp", cs.Addr); err != nil {
+			log.Printf("[console] WARNING: the admin console stays off: %v", err)
+			ln = nil
+		}
+	}
+	if ln == nil {
+		srv.consoleSvc().enabled = false
+	}
+	return ln
+}
+
 // defaultConsoleDir is admin-console beside the public directory, as in the
 // repository and the Docker image (/app/public, /app/admin-console).
 func defaultConsoleDir(publicDir string) string {

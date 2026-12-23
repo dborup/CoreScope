@@ -632,6 +632,10 @@ func main() {
 	if err != nil {
 		log.Printf("[console] WARNING: the admin console stays off: %v", err)
 	}
+	consoleListener := listenConsole(srv, consoleServer)
+	if consoleListener == nil {
+		consoleServer = nil
+	}
 
 	// Register before the listener binds (#567): once /api/healthz answers, a
 	// SIGTERM must reach this handler. Registered inside the goroutine, it
@@ -748,7 +752,7 @@ func main() {
 
 	if consoleServer != nil {
 		go func() {
-			if err := consoleServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := consoleServer.Serve(consoleListener); err != nil && err != http.ErrServerClosed {
 				log.Printf("[console] WARNING: the admin console listener stopped: %v", err)
 			}
 		}()

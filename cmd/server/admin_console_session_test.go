@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -467,6 +468,60 @@ func TestConsoleHandover_OffWhenTheConsoleIsNotUnderTheMainApp(t *testing.T) {
 		if w := e.cReq("POST", "/api/console/session", `{"token":"x"}`); w.Code != http.StatusNotFound {
 			t.Errorf("%s: console API %d", name, w.Code)
 		}
+	}
+}
+
+// A console whose listener cannot start (its address taken, or a setting
+// newConsoleServer refused) is off everywhere: the account config leaves it
+// out, and the hand-over sends the node page back instead of to an origin
+// no one listens on. One that binds stays on.
+func TestConsoleStaysOffWhenItsListenerCannotStart(t *testing.T) {
+	configSays := func(e *consoleEnv) bool {
+		t.Helper()
+		w := e.req("GET", "/api/account/config", "")
+		var cfg AccountConfigResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cfg) != nil {
+			t.Fatalf("config: %d %s", w.Code, w.Body)
+		}
+		return cfg.AdminConsole
+	}
+	handover := func(e *consoleEnv) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, e.navRequest(testNode))
+		return w.Header().Get("Location")
+	}
+
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	e := newConsoleEnv(t, nil)
+	if ln := listenConsole(e.srv, &http.Server{Addr: taken.Addr().String()}); ln != nil {
+		ln.Close()
+		t.Fatal("bound an address already taken")
+	}
+	if configSays(e) {
+		t.Fatal("the account config still offers a console that does not run")
+	}
+	if loc := handover(e); !strings.Contains(loc, "console-error=unavailable") {
+		t.Fatalf("hand-over to a console that does not run: %q", loc)
+	}
+
+	e = newConsoleEnv(t, nil)
+	if listenConsole(e.srv, nil) != nil || configSays(e) {
+		t.Fatal("a console newConsoleServer refused is still offered")
+	}
+
+	e = newConsoleEnv(t, nil)
+	ln := listenConsole(e.srv, &http.Server{Addr: "127.0.0.1:0"})
+	if ln == nil {
+		t.Fatal("a free address did not bind")
+	}
+	defer ln.Close()
+	if !configSays(e) || strings.Contains(handover(e), "console-error=") {
+		t.Fatal("a console that runs is not offered")
 	}
 }
 
