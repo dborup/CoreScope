@@ -97,7 +97,11 @@ async function realFixture(browser, vp) {
       assert(count === prefixes.length, `${bytes}-byte: card says ${count}, list shows ${prefixes.length} row(s) ${JSON.stringify(prefixes)}`);
       assert(count === (data.by_size[bytes].collisions || []).length, `${bytes}-byte: card differs from the server's list`);
       const desc = (await page.locator('#collisionRiskDesc').textContent()).trim();
-      assert(bytes === 1 ? /every repeater/i.test(desc) && /2- or 3-byte/.test(desc) : desc.includes(`set to ${bytes}-byte`),
+      // #1580: the 2-byte view counts repeaters set to 2 and 3 bytes.
+      const scopeOK = bytes === 1 ? /every repeater/i.test(desc) && /2- or 3-byte/.test(desc)
+        : bytes === 2 ? desc.includes('set to 2- or 3-byte') && desc.includes('first 2 bytes')
+          : desc.includes('set to 3-byte') && !desc.includes('2- or 3-byte');
+      assert(scopeOK,
         `${bytes}-byte scope line: ${JSON.stringify(desc)}`);
       const box = await page.locator('#collisionRiskDesc').boundingBox();
       assert(box && box.x + box.width <= vp.opts.viewport.width + 1, `${bytes}-byte scope line overflows the viewport`);

@@ -7337,8 +7337,9 @@ console.log('\n=== analytics.js: Prefix collisions card = Collision Risk rows (#
 
   test('#1564 each byte size says what it counts', () => {
     assert.ok(/every repeater/i.test(scopeText(1)) && /2- or 3-byte/.test(scopeText(1)), scopeText(1));
-    assert.ok(/set to 2-byte/i.test(scopeText(2)), scopeText(2));
-    assert.ok(/set to 3-byte/i.test(scopeText(3)), scopeText(3));
+    // #1580: the 2-byte view counts repeaters set to 2 and 3 bytes.
+    assert.ok(/set to 2- or 3-byte/i.test(scopeText(2)) && /first 2 bytes/.test(scopeText(2)), scopeText(2));
+    assert.ok(/set to 3-byte/i.test(scopeText(3)) && !/2- or 3-byte/.test(scopeText(3)), scopeText(3));
   });
 }
 

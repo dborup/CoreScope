@@ -93,17 +93,49 @@ func TestOneByteCollisionListMatchesCells1564(t *testing.T) {
 	}
 }
 
-// The 2- and 3-byte views keep counting repeaters set to that size.
-func TestMultiByteCollisionListUnchanged1564(t *testing.T) {
+// #1580: the 2-byte view counts repeaters set to 2 and 3 bytes, by their
+// first 2 bytes: a repeater set to 3 bytes still answers to its first 2 bytes
+// on a 2-byte-path packet (the same firmware rule). Cells, list and stats
+// share that set; a repeater set to 1 byte stays out. The 3-byte view keeps
+// counting repeaters set to 3 bytes.
+func TestTwoByteViewCountsThreeByteRepeaters1580(t *testing.T) {
 	bySize := setupCollisions1564(t, map[string]int{
 		"ab12000000000001": 2,
 		"ab12000000000002": 2,
-		"ab12000000000003": 3, // 3-byte, not in the 2-byte view
-		"ab13000000000004": 1, // 1-byte, not in the 2-byte view
+		"ab12000000000003": 3, // 3-byte: answers to AB12 on 2-byte paths
+		"ab13000000000004": 1, // 1-byte: not in the 2-byte view
+		"cd34000000000005": 2, // 2-byte + 3-byte share CD34 only
+		"cd34000000000006": 3,
 	})
-	list2 := bySize["2"].(map[string]interface{})["collisions"].([]collisionEntry)
-	if len(list2) != 1 || list2[0].Prefix != "AB12" || len(list2[0].Nodes) != 2 {
-		t.Fatalf("2-byte list = %+v, want one AB12 row with 2 nodes", list2)
+	size2 := bySize["2"].(map[string]interface{})
+	list2 := size2["collisions"].([]collisionEntry)
+	rows := map[string]collisionEntry{}
+	for _, c := range list2 {
+		rows[c.Prefix] = c
+	}
+	if len(list2) != 2 || len(rows["AB12"].Nodes) != 3 || len(rows["CD34"].Nodes) != 2 {
+		t.Fatalf("2-byte list = %+v, want AB12 with 3 nodes and CD34 with 2", list2)
+	}
+	cells := size2["two_byte_cells"].(map[string]*twoByteCellInfo)
+	if got := len(cells["AB"].GroupNodes); got != 3 {
+		t.Errorf("cell AB holds %d nodes, want 3 (the 1-byte AB13 stays out)", got)
+	}
+	if got := len(cells["AB"].TwoByteMap["AB12"]); got != 3 {
+		t.Errorf("cell AB, prefix AB12 holds %d nodes, want 3", got)
+	}
+	if cells["CD"].CollisionCount != 1 || cells["CD"].MaxCollision != 2 {
+		t.Errorf("cell CD = %+v, want one collision of 2", cells["CD"])
+	}
+	stats := size2["stats"].(map[string]interface{})
+	if got := stats["nodes_for_byte"]; got != 5 {
+		t.Errorf("nodes_for_byte = %v, want 5", got)
+	}
+	if got := stats["collision_count"]; got != 2 {
+		t.Errorf("collision_count = %v, want 2", got)
+	}
+	// Using 2-byte ID still counts only repeaters set to 2 bytes.
+	if got := stats["using_this_size"]; got != 3 {
+		t.Errorf("using_this_size = %v, want 3", got)
 	}
 	list3 := bySize["3"].(map[string]interface{})["collisions"].([]collisionEntry)
 	if len(list3) != 0 {

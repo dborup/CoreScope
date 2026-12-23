@@ -148,7 +148,7 @@ The time window applies to **Hash Size Distribution**, **Hash Size Over Time** a
 
 ## Hash Issues
 
-This tab shows hash prefix collisions **actually seen in traffic**: two or more repeaters that share a prefix. The 2- and 3-byte views count repeaters set to that size. The 1-byte view counts every repeater by its first byte, because a repeater set to 2 or 3 bytes still answers to its first byte when a packet uses 1-byte paths. For the "what if" question (would two repeaters collide if they used a given size?), use the [Prefix Tool](#prefix-tool).
+This tab shows hash prefix collisions **actually seen in traffic**: two or more repeaters that share a prefix. Each view counts the repeaters set to that size or a larger one, by their first bytes, because a repeater still answers to its first bytes when a packet uses a shorter path size: the 1-byte view counts every repeater by its first byte, the 2-byte view the repeaters set to 2 or 3 bytes by their first 2 bytes, and the 3-byte view the repeaters set to 3 bytes. For the "what if" question (would two repeaters collide if they used a given size?), use the [Prefix Tool](#prefix-tool).
 
 At the top:
 - **Jump to** links: **Inconsistent Sizes**, **Hash Matrix**, **Collision Risk** and **Check a prefix →**. Each section has an **↑ top** link back.
@@ -158,7 +158,7 @@ At the top:
 - **Inconsistent Hash Sizes:** repeaters and room servers that sent adverts with different hash sizes in the last 7 days. Companions are left out. This was mostly a firmware bug, fixed in repeater v1.14.1. Columns: **Node**, **Role**, **Current Hash** and **Sizes Seen**. Click a name to see the node's packets.
 - **Hash Usage Matrix:** a grid of prefixes.
   - For 1 byte, each cell is one prefix. It counts every repeater's first byte, including repeaters that use 2 or 3 bytes, so it shows real conflicts in the 1-byte space.
-  - For 2 bytes, each cell groups the prefixes that share a first byte, and its colour shows the worst collision in the group.
+  - For 2 bytes, each cell groups the prefixes that share a first byte, and its colour shows the worst collision in the group. It counts the repeaters set to 2 or 3 bytes.
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
   - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
 - **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.

@@ -10268,17 +10268,19 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		// - Exclude companions: they are mobile/temporary and don't form
 		//   the mesh backbone, so collisions with them aren't meaningful.
 		// (Fixes #441)
-		// - 1-byte also takes repeaters set to 2- or 3-byte paths (#1218,
-		//   #1564): firmware matches a hop with the packet's own path hash
-		//   size (Mesh.cpp: isHashMatch(pkt->path, pkt->getPathHashSize())),
-		//   so such a repeater still answers to its first byte on a 1-byte
-		//   path. The matrix cells and the collision list share this set.
+		// - Each size also takes repeaters set to a larger size (#1218,
+		//   #1564, #1580): firmware matches a hop with the packet's own path
+		//   hash size (Mesh.cpp: isHashMatch(pkt->path,
+		//   pkt->getPathHashSize())), so a repeater set to 2 or 3 bytes
+		//   still answers to its first byte on a 1-byte path, and one set to
+		//   3 bytes to its first 2 bytes on a 2-byte path. The matrix cells,
+		//   the collision list and the stats share this set.
 		var nodesForByte []collisionNode
 		for _, cn := range allCNodes {
 			if cn.Role != "repeater" {
 				continue
 			}
-			if cn.HashSize == bytes || (bytes == 1 && (cn.HashSize == 2 || cn.HashSize == 3)) {
+			if cn.HashSize >= bytes && cn.HashSize <= 3 {
 				nodesForByte = append(nodesForByte, cn)
 			}
 		}

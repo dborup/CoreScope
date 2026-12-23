@@ -2130,7 +2130,7 @@
       if (riskDesc) riskDesc.textContent = collisionScopeText(bytes);
       if (matrixDesc) {
         if (bytes === 1) matrixDesc.textContent = 'Cells include the first byte of all repeaters — including those using 2- or 3-byte prefixes — so this reflects real conflicts in the 1-byte hash space. Click a cell to see the nodes.';
-        else if (bytes === 2) matrixDesc.textContent = 'Each cell = first-byte group. Color shows worst 2-byte collision within. Click a cell to see the breakdown.';
+        else if (bytes === 2) matrixDesc.textContent = 'Each cell = first-byte group of the repeaters set to 2- or 3-byte paths. Color shows worst 2-byte collision within. Click a cell to see the breakdown.';
         else matrixDesc.textContent = '3-byte prefix space is too large to visualize as a matrix — collision table is shown below.';
       }
       renderHashMatrixFromServer(cData.by_size[String(bytes)], bytes);
@@ -2261,13 +2261,14 @@
 
   // --- Shared helpers for hash matrix rendering ---
 
-  // #1564: which repeaters the Prefix collisions card and the Collision Risk
-  // list count. Firmware matches a hop with the packet's path hash size
-  // (Mesh.cpp: isHashMatch(pkt->path, pkt->getPathHashSize())), so in the
-  // 1-byte space every repeater answers to its first byte.
+  // #1564, #1580: which repeaters the Prefix collisions card and the
+  // Collision Risk list count. Firmware matches a hop with the packet's path
+  // hash size (Mesh.cpp: isHashMatch(pkt->path, pkt->getPathHashSize())), so
+  // a repeater set to a larger size still answers to its first bytes.
   function collisionScopeText(bytes) {
     if (bytes === 1) return 'Counts every repeater by its first byte, including repeaters set to 2- or 3-byte paths: they still answer to their first byte when a packet uses 1-byte paths.';
-    return `Counts repeaters set to ${bytes}-byte paths, by their first ${bytes} bytes.`;
+    if (bytes === 2) return 'Counts repeaters set to 2- or 3-byte paths, by their first 2 bytes: a repeater set to 3 bytes still answers to its first 2 bytes when a packet uses 2-byte paths.';
+    return 'Counts repeaters set to 3-byte paths, by their first 3 bytes.';
   }
 
   // #1564: the card's number is the number of rows in the Collision Risk
