@@ -32,6 +32,7 @@ COPY --from=builder /corescope-server /corescope-ingestor /app/
 
 # Frontend assets + config
 COPY public/ ./public/
+COPY admin-console/ ./admin-console/
 COPY config.example.json channel-rainbow.json ./
 
 # Bake git commit SHA (CI writes .git-commit before build; fallback for non-ldflags usage)

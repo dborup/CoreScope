@@ -401,11 +401,13 @@ func (identityHandler) ServeHTTP(http.ResponseWriter, *http.Request) {}
 // Off by default: no accessLog block, or a gate not spelled exactly, means
 // no logger, no file, no goroutine and the handler chain unchanged.
 func TestAccessLogOffByDefault(t *testing.T) {
+	// #1527: a string gate used to drop the whole file (log off by
+	// default); now it stops the start.
+	assertConfigStopFor(t, `{"accessLog": {"enabled": "true"}}`, "accessLog.enabled")
 	for name, body := range map[string]string{
 		"absent":       `{"port": 3000}`,
 		"disabled":     `{"accessLog": {"enabled": false}}`,
 		"variant gate": `{"accessLog": {"Enabled": true}}`,
-		"string gate":  `{"accessLog": {"enabled": "true"}}`,
 		"no enabled":   `{"accessLog": {"path": "@DIR@/x.log"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {

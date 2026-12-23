@@ -302,8 +302,8 @@ func (s *Store) pruneBatches(ctx context.Context, tag string, stmts pruneBatchSt
 // pruneYieldRatio bounds how long a prune waits between batches while
 // ingest has work: up to pruneYieldRatio times the hold of the batch it just
 // committed (#1253). At 5, a pass that runs while ingest is saturated holds
-// the writer at most 1/6 of the time: measured, ingest keeps 78-80 % of its
-// throughput and the backlog drains at ~15 % of the unthrottled rate
+// the writer at most 1/6 of the time: measured, 16-18 %, and the backlog
+// drains at ~15 % of the unthrottled rate
 // (TestIssue1253IngestThroughputDuringStartupPass). With ingest idle the
 // pass does not wait at all, so on a live instance, whose traffic is far
 // below ingest capacity, it drains close to full speed. A var so tests can

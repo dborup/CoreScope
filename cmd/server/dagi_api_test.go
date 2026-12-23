@@ -698,9 +698,8 @@ func TestDagiConfigEnabledKey(t *testing.T) {
 		{`{"dagi":{"enabled":false}}`, false},
 		{`{"dagi":{"enabled":null}}`, false},
 		{`{"dagi":{"enabled":false,"Enabled":true}}`, false},
-		{`{"Dagi":{"enabled":false}}`, true},   // not the canonical key: ignored
-		{`{"dagi":{"Enabled":false}}`, true},   // not the canonical key: ignored
-		{`{"dagi":{"enabled":"false"}}`, true}, // not a boolean
+		{`{"Dagi":{"enabled":false}}`, true}, // not the canonical key: ignored
+		{`{"dagi":{"Enabled":false}}`, true}, // not the canonical key: ignored
 	}
 	for _, c := range cases {
 		cfg, _ := loadConfigLogged(t, c.cfg)
@@ -708,6 +707,9 @@ func TestDagiConfigEnabledKey(t *testing.T) {
 			t.Errorf("%s: DagiEnabled() = %v, want %v", c.cfg, got, c.want)
 		}
 	}
+	// #1527: a non-boolean used to drop the whole file (DAGI back on by
+	// default); now it stops the start.
+	assertConfigStopFor(t, `{"dagi":{"enabled":"false"}}`, "dagi.enabled")
 	var nilCfg *Config
 	if !nilCfg.DagiEnabled() {
 		t.Error("a nil config must default to on")

@@ -332,6 +332,120 @@ func (s *Server) heardByHiddenFilter(ctx context.Context, ids []string) (func(id
 	}, nil
 }
 
+// DirectObservers is one node's Heard By (direct) list alone, as its health
+// reports it before the hidden filter: the accumulator over the node's
+// transmissions, O(observations), without the rest of the health response.
+// The admin console picks an observer from it.
+func (s *PacketStore) DirectObservers(pubkey string) []HeardDirectObserver {
+	_, pm := s.getCachedNodesAndPM()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	heard := newHeardByAccumulator(pubkey, pm)
+	for _, tx := range s.byNode[pubkey] {
+		heard.add(tx)
+	}
+	direct, _ := heard.lists(nil)
+	return direct
+}
+
+// DirectlyHeard is, for each observer of ids (any case), the nodes of keys
+// (lowercase) it heard directly by Heard By's rule (heardDirect), with the
+// mean SNR of those receptions (nil when none was measured): the first link
+// of a route the hops call offers. It reads each observer's
+// own observations once (byObserver), not each node's transmissions, so a
+// relayed advert counts under the relay its last hop names even when the
+// store did not index it under that relay (DirectObservers walks the node's
+// index). The result is keyed by the id as given, then by node key.
+func (s *PacketStore) DirectlyHeard(ids []string, keys map[string]bool) map[string]map[string]*float64 {
+	_, pm := s.getCachedNodesAndPM()
+	given := make(map[string]string, len(ids))
+	for _, id := range ids {
+		given[strings.ToUpper(id)] = id
+	}
+	type mean struct {
+		sum float64
+		n   int
+	}
+	heard := make(map[string]map[string]*mean, len(ids))
+	matchers := map[string]relayKeyMatcher{}
+	s.mu.RLock()
+	for obsID, list := range s.byObserver {
+		id, ok := given[strings.ToUpper(obsID)]
+		if !ok {
+			continue
+		}
+		for _, o := range list {
+			tx := s.byTxID[o.TransmissionID]
+			if tx == nil {
+				continue
+			}
+			origin, advert := advertOrigin(tx)
+			last, hops, ok := pathLastHop(o.PathJSON)
+			if !advert || !ok {
+				continue
+			}
+			// The one node the reception could be heard from directly: the
+			// advertiser on no hops, else the last hop's unique node.
+			cand := strings.ToLower(origin)
+			if hops > 0 {
+				cand = uniqueRelayKey(pm, last)
+			}
+			if cand == "" || !keys[cand] || strings.EqualFold(o.ObserverID, cand) {
+				continue
+			}
+			m, ok := matchers[cand]
+			if !ok {
+				m = newRelayKeyMatcher(cand, pm)
+				matchers[cand] = m
+			}
+			// own: without hops cand is the advertiser; with hops heardDirect
+			// reads the last hop and never own.
+			if !heardDirect(o, tx, true, m) {
+				continue
+			}
+			if heard[id] == nil {
+				heard[id] = map[string]*mean{}
+			}
+			a := heard[id][cand]
+			if a == nil {
+				a = &mean{}
+				heard[id][cand] = a
+			}
+			if o.SNR != nil {
+				a.sum += *o.SNR
+				a.n++
+			}
+		}
+	}
+	s.mu.RUnlock()
+	out := make(map[string]map[string]*float64, len(heard))
+	for id, nodes := range heard {
+		out[id] = make(map[string]*float64, len(nodes))
+		for pk, a := range nodes {
+			out[id][pk] = meanOrNil(a.sum, a.n)
+		}
+	}
+	return out
+}
+
+// uniqueRelayKey is the node a path token names, as relayKeyMatcher reads
+// it: a whole key, or the one node under a 1-, 2- or 3-byte prefix; "" for
+// none.
+func uniqueRelayKey(pm *prefixMap, token string) string {
+	switch len(token) {
+	case 64:
+		return strings.ToLower(token)
+	case 2, 4, 6:
+		if pm == nil {
+			return ""
+		}
+		if c := pm.m[strings.ToLower(token)]; len(c) == 1 {
+			return strings.ToLower(c[0].PublicKey)
+		}
+	}
+	return ""
+}
+
 func heardByIDs(ids []string, direct []HeardDirectObserver, relay []HeardRelayObserver) []string {
 	for _, o := range direct {
 		ids = append(ids, o.ObserverID)

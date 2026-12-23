@@ -1,7 +1,9 @@
 package main
 
 // #1045: how many channel and direct messages were sent with a 1-byte path
-// hash and/or without a scope, over 24 h, 7 days and 30 days.
+// hash and/or without a scope, over 24 h, 7 days and 30 days. #1522 adds the
+// 2-byte and 3-byte widths, each with its own "of these, no scope" count, so
+// the three can be compared.
 //
 // What counts (owner/coordinator decision on #1045): GRP_TXT (channel) and
 // TXT_MSG (direct message) transmissions sent as flood, once per
@@ -10,13 +12,13 @@ package main
 // count is reported as DirectRouted so the page can say so.
 //
 // The marks are the Channels page's, from the same inputs:
-//   - 1-byte: packetpath.SenderHashSize over substr(raw_hex, 1, 12), the
+//   - 1/2/3-byte: packetpath.SenderHashSize over substr(raw_hex, 1, 12), the
 //     helper and the prefix behind "Sent with: N-byte". A flood encodes the
 //     width even with zero hops (firmware Mesh::sendFlood →
 //     setPathHashSizeAndCount(size, 0); docs/packet_format.md path_length),
 //     so a zero-hop 0x00 flood is 1-byte. A width SenderHashSize cannot
 //     establish (missing path byte, the reserved 0b11 width) is counted as
-//     UnknownHashSize, never as 1-byte.
+//     UnknownHashSize, never as a width.
 //   - no scope: route_type 1 (FLOOD), public/app.js isUnscopedFlood. A
 //     TRANSPORT_FLOOD (0) carries a scope whether or not its region name was
 //     resolved. A message whose route type was not decoded is UnknownScope,
@@ -57,13 +59,23 @@ const (
 // counted message (flood, or route not decoded); the other fields are subsets
 // of it. OneByte/NoScope/Both are the marks; UnknownHashSize and UnknownScope
 // are messages whose width or scope could not be established.
+//
+// #1522: TwoByte and ThreeByte are the other two widths, so OneByte + TwoByte
+// + ThreeByte + UnknownHashSize = Total. Both is OneByte's "of these, no
+// scope"; TwoByteNoScope and ThreeByteNoScope are the same for the other two
+// widths. The new fields follow the old ones, which keep their order and
+// meaning.
 type MessageHashScopeCounts struct {
-	Total           int `json:"total"`
-	OneByte         int `json:"oneByte"`
-	NoScope         int `json:"noScope"`
-	Both            int `json:"both"`
-	UnknownHashSize int `json:"unknownHashSize"`
-	UnknownScope    int `json:"unknownScope"`
+	Total            int `json:"total"`
+	OneByte          int `json:"oneByte"`
+	NoScope          int `json:"noScope"`
+	Both             int `json:"both"`
+	UnknownHashSize  int `json:"unknownHashSize"`
+	UnknownScope     int `json:"unknownScope"`
+	TwoByte          int `json:"twoByte"`
+	ThreeByte        int `json:"threeByte"`
+	TwoByteNoScope   int `json:"twoByteNoScope"`
+	ThreeByteNoScope int `json:"threeByteNoScope"`
 }
 
 func (c *MessageHashScopeCounts) add(o MessageHashScopeCounts) {
@@ -73,6 +85,10 @@ func (c *MessageHashScopeCounts) add(o MessageHashScopeCounts) {
 	c.Both += o.Both
 	c.UnknownHashSize += o.UnknownHashSize
 	c.UnknownScope += o.UnknownScope
+	c.TwoByte += o.TwoByte
+	c.ThreeByte += o.ThreeByte
+	c.TwoByteNoScope += o.TwoByteNoScope
+	c.ThreeByteNoScope += o.ThreeByteNoScope
 }
 
 // MessageHashScopeWindow is one window. CoveredDays is how much of it the
@@ -167,21 +183,26 @@ func classifyMessageHashScope(routeType sql.NullInt64, head string, n int) (c Me
 		return c, true
 	}
 	c.Total = n
-	oneByte := false
+	// size counts the width; noScope its "of these, no scope" (#1522).
+	var size, noScope *int
 	switch packetpath.SenderHashSize(messageHashScopeFrame(head)) {
-	case 0:
-		c.UnknownHashSize = n
 	case 1:
-		oneByte = true
-		c.OneByte = n
+		size, noScope = &c.OneByte, &c.Both
+	case 2:
+		size, noScope = &c.TwoByte, &c.TwoByteNoScope
+	case 3:
+		size, noScope = &c.ThreeByte, &c.ThreeByteNoScope
+	default:
+		size = &c.UnknownHashSize
 	}
+	*size = n
 	switch {
 	case !routeType.Valid || (routeType.Int64 != RouteFlood && routeType.Int64 != RouteTransportFlood):
 		c.UnknownScope = n
 	case routeType.Int64 == RouteFlood:
 		c.NoScope = n
-		if oneByte {
-			c.Both = n
+		if noScope != nil {
+			*noScope = n
 		}
 	}
 	return c, false
@@ -433,12 +454,16 @@ func messageHashScopeSchemas() map[string]*openAPISchema {
 	count := func(d string) *openAPISchema { return &openAPISchema{Type: "integer", Description: d} }
 	return map[string]*openAPISchema{
 		"MessageHashScopeCounts": {Type: "object", Properties: map[string]*openAPISchema{
-			"total":           count("Counted messages (flood, or route not decoded); the share denominator."),
-			"oneByte":         count("Sent with a 1-byte path hash."),
-			"noScope":         count("Sent as plain FLOOD, without a scope."),
-			"both":            count("1-byte path hash and no scope."),
-			"unknownHashSize": count("Path hash width not readable from the stored frame."),
-			"unknownScope":    count("Route type not decoded, so the scope is unknown."),
+			"total":            count("Counted messages (flood, or route not decoded); the share denominator of every count except the three \"of these, no scope\" ones, whose denominator is their own width's count."),
+			"oneByte":          count("Sent with a 1-byte path hash."),
+			"noScope":          count("Sent as plain FLOOD, without a scope."),
+			"both":             count("1-byte path hash and no scope (oneByte's \"of these, no scope\")."),
+			"unknownHashSize":  count("Path hash width not readable from the stored frame."),
+			"unknownScope":     count("Route type not decoded, so the scope is unknown."),
+			"twoByte":          count("Sent with a 2-byte path hash. oneByte + twoByte + threeByte + unknownHashSize = total."),
+			"threeByte":        count("Sent with a 3-byte path hash."),
+			"twoByteNoScope":   count("2-byte path hash and no scope; a subset of twoByte and of noScope."),
+			"threeByteNoScope": count("3-byte path hash and no scope; a subset of threeByte and of noScope."),
 		}},
 		"MessageHashScopeWindow": {Type: "object", Properties: map[string]*openAPISchema{
 			"window":             {Type: "string", Enum: []string{"24h", "7d", "30d"}},

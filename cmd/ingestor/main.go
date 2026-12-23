@@ -25,6 +25,8 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
+	"github.com/meshcore-analyzer/gateway"
 	"github.com/meshcore-analyzer/pprofbind"
 	"github.com/meshcore-analyzer/regions"
 )
@@ -176,6 +178,7 @@ func main() {
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
 	accounts.blacklisted = cfg.IsNodeBlacklisted
+	accounts.limits.AdminKeysMax = cfg.Gateway.Limits().AdminKeysMax
 	if cfg.Accounts.Requested() {
 		oc := newOwnerSnapshotConfig(cfg)
 		accounts.snapshot = &oc
@@ -184,6 +187,14 @@ func main() {
 	store.accounts = accounts
 	stopAccounts := accounts.Start(2*time.Second, time.Hour)
 	defer stopAccounts()
+
+	// The telemetry readings keep their retention whether or not the
+	// gateway is on; a value cut to the most is said once.
+	warnTelemetryRetention(cfg.Gateway, log.Printf)
+
+	// Gateway downlink and background telemetry, or the retention of what
+	// they stored while they are off.
+	defer startGatewayOrRetention(cfg, store, sources)()
 
 	// Admin-approved region scopes are a persistent overlay on the inline and
 	// external hashRegions lists. The server only queues decisions; this
@@ -624,6 +635,42 @@ func main() {
 	log.Println("Done.")
 }
 
+// startGatewayOrRetention starts the gateway downlink
+// (docs/specs/gateway-downlink.md) when gateway.enabled and
+// accounts.enabled, and background telemetry when gateway.telemetry.enabled
+// too. While the gateway is off, the audit log and the telemetry readings
+// keep their retention; while only telemetry is off, its readings do. stop
+// stops what it started, the last started first.
+func startGatewayOrRetention(cfg *Config, store *Store, sources []MQTTSource) (stop func()) {
+	var stops []func()
+	stop = func() {
+		for i := len(stops) - 1; i >= 0; i-- {
+			stops[i]()
+		}
+	}
+	if !cfg.GatewayEnabled() {
+		stops = append(stops, startGatewayLogRetention(store, cfg.Gateway.Limits().LogRetention, time.Hour),
+			startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour))
+		return stop
+	}
+	// Polled every 250 ms rather than every 2 s, so a command does not
+	// wait on the queue.
+	gw := newGatewayRunner(store, cfg.Gateway, newGatewayPublishers(cfg.Gateway, sources))
+	gw.secrets = gatewaySecrets(sources)
+	gw.blacklisted = cfg.IsObserverBlacklisted
+	gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
+	stops = append(stops, gw.Start(250*time.Millisecond, time.Hour))
+	log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
+	if cfg.Gateway.TelemetryRequested() {
+		if stopTelemetry := startTelemetry(gw); stopTelemetry != nil {
+			stops = append(stops, stopTelemetry)
+			return stop
+		}
+	}
+	stops = append(stops, startTelemetryRetention(store, cfg.Gateway.TelemetryRetention(), time.Hour))
+	return stop
+}
+
 // openIngest opens the ingest buffer, then starts the startup retention
 // pass in the background (#1253), and returns a channel that is closed when
 // that pass has finished or stopped. afterPass (may be nil) runs on the
@@ -635,8 +682,8 @@ func main() {
 // until every aged row was deleted: ~35 min for ~185k transmissions on a test
 // instance. It now shares the writer with ingest through the bounded prune
 // batches (pruneBatches), and yields it between batches while ingest has
-// work (Store.yieldToIngest, buf.Busy), so ingest keeps ~80 % of its
-// throughput during the pass instead of one writer call per batch.
+// work (Store.yieldToIngest, buf.Busy), so ingest has the writer
+// for about 5/6 of the pass instead of one writer call per batch.
 // Cancelling ctx (shutdown) stops the transmission and route_mask_changes
 // prunes at the next batch boundary, and the table retention before its next
 // table; the committed batches stay deleted and the rest goes on the next
@@ -915,6 +962,13 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	topic := m.Topic()
 	parts := strings.Split(topic, "/")
 
+	// Gateway commands (meshcore/downlink/<KEY>) are never ingested, even if
+	// a broker delivers one: they are CoreScope's own outgoing commands, and
+	// one could carry a raw-looking field (docs/specs/gateway-downlink.md §9).
+	if len(parts) >= 2 && parts[1] == "downlink" {
+		return
+	}
+
 	var msg map[string]interface{}
 	if err := json.Unmarshal(m.Payload(), &msg); err != nil {
 		return
@@ -1052,6 +1106,13 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		// (which can be stale/skewed even when well-formed). See #1465.
 		if err := store.UpsertObserverAt(observerID, name, iata, meta, ""); err != nil {
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
+		} else if cfg.GatewayEnabled() {
+			// Only a live status refreshes the downlink state: its time
+			// decides whether the observer is offered (§9).
+			originID, _ := msg["origin_id"].(string)
+			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), time.Now().UTC()); err != nil {
+				log.Printf("MQTT [%s] observer downlink state error: %v", tag, err)
+			}
 		}
 		// Insert metrics sample from status message
 		if meta != nil {
@@ -1073,6 +1134,16 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 		return
 	}
 
+	// Gateway results: meshcore/<region>/<observer_id>/txresult. Always
+	// handled here and never as a packet, whatever the payload holds; only
+	// stored while the gateway is on (§9).
+	if len(parts) >= 4 && parts[3] == gateway.ResultSuffix {
+		if cfg.GatewayEnabled() {
+			handleTxResult(store, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
+		}
+		return
+	}
+
 	// IATA filter applies to packet messages only — not status messages above.
 	if len(source.IATAFilter) > 0 && len(parts) > 1 {
 		region := parts[1]
@@ -1091,6 +1162,10 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	// Format 1: Raw packet (meshcoretomqtt / Cisien format)
 	rawHex, _ := msg["raw"].(string)
 	if rawHex != "" {
+		// Background telemetry answers are ordinary packets to our key.
+		if tr := telemetryHook.Load(); tr != nil {
+			tr.Observe(rawHex)
+		}
 		validateSigs := cfg.ShouldValidateSignatures()
 		decoded, err := DecodePacket(rawHex, channelKeys, validateSigs)
 		if err != nil {

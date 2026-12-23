@@ -105,13 +105,10 @@ func TestLoadConfigInvalidJSON(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "config.json"), []byte("{invalid"), 0644)
 
+	// #1527: invalid JSON stops the start; it no longer means defaults.
 	cfg, err := LoadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Should return defaults when JSON is invalid
-	if cfg.Port != 3000 {
-		t.Errorf("expected default port 3000, got %d", cfg.Port)
+	if err == nil || cfg != nil {
+		t.Fatalf("expected an error and no config for invalid JSON, got cfg=%v err=%v", cfg, err)
 	}
 }
 

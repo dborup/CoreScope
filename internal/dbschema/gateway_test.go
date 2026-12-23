@@ -1,0 +1,259 @@
+package dbschema
+
+import (
+	"database/sql"
+	"testing"
+)
+
+// A database migrated before phase 2 has the first six observer columns and
+// the log table; the next start adds downlink_cli (contract §6) and keeps the
+// stored state.
+func TestGatewaySchemaAddsCliToAnOlderMigration(t *testing.T) {
+	db := minimalDB(t)
+	for _, col := range []string{"downlink_v", "downlink_state", "downlink_budget_ms", "downlink_left_ms", "downlink_at", "downlink_source"} {
+		if _, err := db.Exec(`ALTER TABLE observers ADD COLUMN ` + col + ` ` + gatewayObserverColumnTypes[col]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO observers (id, downlink_state, downlink_source) VALUES ('X', 'on', 'gw')`); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := TableHasColumn(db, "observers", "downlink_cli"); has {
+		t.Fatal("setup: downlink_cli already there")
+	}
+	if err := EnsureGateway(db); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := TableHasColumn(db, "observers", "downlink_cli"); err != nil || !has {
+		t.Fatalf("downlink_cli not added (%v)", err)
+	}
+	var state string
+	var cli *int64
+	if err := db.QueryRow(`SELECT downlink_state, downlink_cli FROM observers WHERE id = 'X'`).Scan(&state, &cli); err != nil {
+		t.Fatal(err)
+	}
+	if state != "on" || cli != nil {
+		t.Fatalf("state %q cli %v after the migration", state, cli)
+	}
+	if gatewayObserverColumnTypes["downlink_cli"] != "INTEGER" {
+		t.Errorf("downlink_cli type %q", gatewayObserverColumnTypes["downlink_cli"])
+	}
+}
+
+func TestGatewaySchemaApplied(t *testing.T) {
+	db := minimalDB(t)
+	if err := Apply(db, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	for _, col := range GatewayObserverColumns {
+		has, err := TableHasColumn(db, "observers", col)
+		if err != nil || !has {
+			t.Errorf("observers.%s missing (%v)", col, err)
+		}
+	}
+	for _, col := range []string{"id", "seq", "created_at", "account_id", "observer", "target", "source",
+		"route", "payload_type", "len", "packet_hash", "sender_key", "status", "reason", "exp",
+		"published_at", "airtime_ms", "left_ms", "result_at", "observer_at", "kind", "via"} {
+		has, err := TableHasColumn(db, "gateway_log", col)
+		if err != nil || !has {
+			t.Errorf("gateway_log.%s missing (%v)", col, err)
+		}
+	}
+	for _, idx := range []string{"idx_gateway_log_seq", "idx_gateway_log_created", "idx_gateway_log_hash",
+		"idx_gateway_log_observer", "idx_gateway_log_account"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
+			t.Errorf("index %s missing", idx)
+		}
+	}
+	for table, cols := range map[string][]string{
+		"gateway_telemetry_key": {"id", "pubkey", "created_at"},
+		"gateway_telemetry_nodes": {"pubkey", "account_id", "observer", "enabled_at", "last_try_at", "last_ok_at", "last_flood_at", "path_at", "last_error", "try_id", "awaiting", "sensors_at", "last_status", "last_status_at", "misses",
+			"owner_at", "firmware", "firmware_at", "neighbours_at", "neighbours_answer_at", "neighbours_total", "owner_retry", "neighbours_retry",
+			"clock_at", "clock_retry", "clock_offset", "forwarding_off", "clock_answer_at", "last_ok_observer"},
+		"gateway_telemetry_series":     {"id", "pubkey", "name", "channel"},
+		"gateway_telemetry_readings":   {"series", "at", "value"},
+		"gateway_telemetry_daily":      {"series", "day", "n", "sum", "min", "max"},
+		"gateway_telemetry_hidden":     {"pubkey", "hidden_at"},
+		"gateway_telemetry_floods":     {"at", "pubkey", "observer"},
+		"gateway_telemetry_neighbours": {"pubkey", "prefix", "heard_secs", "snr"},
+	} {
+		for _, col := range cols {
+			has, err := TableHasColumn(db, table, col)
+			if err != nil || !has {
+				t.Errorf("%s.%s missing (%v)", table, col, err)
+			}
+		}
+	}
+	for _, idx := range []string{"idx_gateway_telemetry_floods_at", "idx_gateway_telemetry_floods_observer"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
+			t.Errorf("index %s missing", idx)
+		}
+	}
+	// The readings table from before is not created,
+	// nor its two indexes.
+	for _, name := range []string{"gateway_telemetry", "idx_gateway_telemetry_node", "idx_gateway_telemetry_at"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s created (%d, %v)", name, n, err)
+		}
+	}
+	// One key row only.
+	if _, err := db.Exec(`INSERT INTO gateway_telemetry_key (id, pubkey, created_at) VALUES (2, 'x', 1)`); err == nil {
+		t.Error("a second key row was taken")
+	}
+	// One row per neighbour of a repeater.
+	ins := `INSERT INTO gateway_telemetry_neighbours (pubkey, prefix, heard_secs, snr) VALUES ('p', 'a1a1a1a1a1a1', 1, 2.5)`
+	if _, err := db.Exec(ins); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ins); err == nil {
+		t.Error("a neighbour was taken twice")
+	}
+	// Idempotent.
+	if err := Apply(db, nil); err != nil {
+		t.Fatalf("second Apply: %v", err)
+	}
+}
+
+// The readings' shape (with a daily rollup): one series
+// per (repeater, name, channel); one reading per series and second, and one
+// day row per series and day, both keyed without a rowid. An older
+// database's gateway_telemetry is left alone here: the ingestor drops it at
+// start.
+func TestGatewayTelemetryReadingsShape(t *testing.T) {
+	db := minimalDB(t)
+	if _, err := db.Exec(`CREATE TABLE gateway_telemetry (pubkey TEXT NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL,
+		channel INTEGER NOT NULL, value REAL NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(db, nil); err != nil {
+		t.Fatal(err)
+	}
+	var old int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'gateway_telemetry'`).Scan(&old); err != nil || old != 1 {
+		t.Fatalf("the schema step touched the older table: %d %v", old, err)
+	}
+	mustExec := func(q string, args ...interface{}) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO gateway_telemetry_series (pubkey, name, channel) VALUES ('p', 'voltage', 1)`)
+	if _, err := db.Exec(`INSERT INTO gateway_telemetry_series (pubkey, name, channel) VALUES ('p', 'voltage', 1)`); err == nil {
+		t.Error("a series was taken twice")
+	}
+	mustExec(`INSERT INTO gateway_telemetry_series (pubkey, name, channel) VALUES ('p', 'voltage', 2)`)
+	mustExec(`INSERT INTO gateway_telemetry_readings (series, at, value) VALUES (1, 100, 4.1)`)
+	if _, err := db.Exec(`INSERT INTO gateway_telemetry_readings (series, at, value) VALUES (1, 100, 4.2)`); err == nil {
+		t.Error("two readings of one series in one second")
+	}
+	mustExec(`INSERT INTO gateway_telemetry_readings (series, at, value) VALUES (2, 100, 4.2)`)
+	if _, err := db.Exec(`INSERT INTO gateway_telemetry_readings (series, at, value) VALUES (1, 101, NULL)`); err == nil {
+		t.Error("a reading without a value")
+	}
+	mustExec(`INSERT INTO gateway_telemetry_daily (series, day, n, sum, min, max) VALUES (1, 0, 1, 4.1, 4.1, 4.1)`)
+	if _, err := db.Exec(`INSERT INTO gateway_telemetry_daily (series, day, n, sum, min, max) VALUES (1, 0, 1, 4.1, 4.1, 4.1)`); err == nil {
+		t.Error("two day rows of one series and day")
+	}
+	for _, table := range []string{"gateway_telemetry_readings", "gateway_telemetry_daily"} {
+		if _, err := db.Exec(`SELECT rowid FROM ` + table); err == nil {
+			t.Errorf("%s has a rowid", table)
+		}
+	}
+	if err := Apply(db, nil); err != nil {
+		t.Fatalf("second Apply: %v", err)
+	}
+}
+
+// seq orders the result stream the server polls; two rows may not share one.
+func TestGatewayLogSeqIsUnique(t *testing.T) {
+	db := minimalDB(t)
+	if err := Apply(db, nil); err != nil {
+		t.Fatal(err)
+	}
+	ins := `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target, source, route,
+		payload_type, len, packet_hash, status) VALUES (?, ?, 1, 'a', 'O', 't', 's', 2, 0, 22, 'h', 'published')`
+	if _, err := db.Exec(ins, "a1", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ins, "a2", 1); err == nil {
+		t.Fatal("a repeated seq was accepted")
+	}
+}
+
+// A database an earlier ingestor migrated gets the newer columns: the log's
+// kind, the nodes' back-off counters (0), the awaited request's id (none),
+// when the sensors were last asked and the last status (none), and the
+// daily requests' (none, and not to be asked once more), and the neighbours
+// table, and the clock's (none, not to be asked once more). The oldest had
+// none of them; the next had the counters but no try_id; then came try_id,
+// the status's columns, the daily ones, the once more's and, last, the
+// clock's, each case below having all but what came after it.
+func TestGatewaySchemaAddsNewerColumns(t *testing.T) {
+	firstCols := ", try_id TEXT, awaiting INTEGER NOT NULL DEFAULT 0, sensors_at INTEGER, last_status BLOB, last_status_at INTEGER," +
+		" misses INTEGER NOT NULL DEFAULT 0"
+	for name, backoff := range map[string]string{"no counters": "",
+		"counters, no try_id": ", awaiting INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0",
+		"no status":           ", try_id TEXT, awaiting INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0",
+		"no daily columns":    firstCols,
+		"no once more": firstCols + ", owner_at INTEGER, firmware TEXT, firmware_at INTEGER, neighbours_at INTEGER, neighbours_answer_at INTEGER," +
+			" neighbours_total INTEGER",
+		"no clock": firstCols + ", owner_at INTEGER, firmware TEXT, firmware_at INTEGER, neighbours_at INTEGER," +
+			" neighbours_answer_at INTEGER, neighbours_total INTEGER, owner_retry INTEGER NOT NULL DEFAULT 0," +
+			" neighbours_retry INTEGER NOT NULL DEFAULT 0"} {
+		t.Run(name, func(t *testing.T) {
+			db := minimalDB(t)
+			for _, stmt := range []string{
+				`CREATE TABLE gateway_log (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, created_at INTEGER NOT NULL,
+					account_id TEXT NOT NULL, observer TEXT NOT NULL, target TEXT NOT NULL, source TEXT NOT NULL,
+					route INTEGER NOT NULL, payload_type INTEGER NOT NULL, len INTEGER NOT NULL, packet_hash TEXT NOT NULL,
+					sender_key TEXT, status TEXT NOT NULL, reason TEXT, exp INTEGER, published_at INTEGER,
+					airtime_ms INTEGER, left_ms INTEGER, result_at INTEGER, observer_at INTEGER)`,
+				`CREATE TABLE gateway_telemetry_nodes (pubkey TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+					observer TEXT NOT NULL, enabled_at INTEGER NOT NULL, last_try_at INTEGER, last_ok_at INTEGER,
+					last_flood_at INTEGER, path_at INTEGER, last_error TEXT` + backoff + `)`,
+				`INSERT INTO gateway_telemetry_nodes (pubkey, account_id, observer, enabled_at) VALUES ('p', 'a', 'O', 1)`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Apply(db, nil); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			for _, c := range [][2]string{{"gateway_log", "kind"}, {"gateway_log", "via"}, {"gateway_telemetry_nodes", "awaiting"},
+				{"gateway_telemetry_nodes", "try_id"}, {"gateway_telemetry_nodes", "sensors_at"}, {"gateway_telemetry_nodes", "last_status"},
+				{"gateway_telemetry_nodes", "last_status_at"}, {"gateway_telemetry_nodes", "misses"},
+				{"gateway_telemetry_nodes", "owner_at"}, {"gateway_telemetry_nodes", "firmware"}, {"gateway_telemetry_nodes", "firmware_at"},
+				{"gateway_telemetry_nodes", "neighbours_at"}, {"gateway_telemetry_nodes", "neighbours_answer_at"},
+				{"gateway_telemetry_nodes", "neighbours_total"}, {"gateway_telemetry_nodes", "owner_retry"},
+				{"gateway_telemetry_nodes", "neighbours_retry"}, {"gateway_telemetry_neighbours", "snr"},
+				{"gateway_telemetry_nodes", "clock_at"}, {"gateway_telemetry_nodes", "clock_retry"},
+				{"gateway_telemetry_nodes", "clock_offset"}, {"gateway_telemetry_nodes", "forwarding_off"},
+				{"gateway_telemetry_nodes", "clock_answer_at"}, {"gateway_telemetry_nodes", "last_ok_observer"}} {
+				if has, err := TableHasColumn(db, c[0], c[1]); err != nil || !has {
+					t.Errorf("%s.%s not added (%v)", c[0], c[1], err)
+				}
+			}
+			var daily int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM gateway_telemetry_nodes WHERE pubkey = 'p' AND owner_at IS NULL AND firmware IS NULL
+				AND firmware_at IS NULL AND neighbours_at IS NULL AND neighbours_answer_at IS NULL AND neighbours_total IS NULL
+				AND owner_retry = 0 AND neighbours_retry = 0 AND clock_at IS NULL AND clock_retry = 0
+				AND clock_offset IS NULL AND forwarding_off IS NULL AND clock_answer_at IS NULL AND last_ok_observer IS NULL`).Scan(&daily); err != nil || daily != 1 {
+				t.Fatalf("old row's daily columns not empty (%v)", err)
+			}
+			var awaiting, misses int
+			var tryID sql.NullString
+			var sensorsAt, lastStatusAt sql.NullInt64
+			var lastStatus []byte
+			if err := db.QueryRow(`SELECT awaiting, try_id, sensors_at, last_status, last_status_at, misses FROM gateway_telemetry_nodes WHERE pubkey = 'p'`).
+				Scan(&awaiting, &tryID, &sensorsAt, &lastStatus, &lastStatusAt, &misses); err != nil || awaiting != 0 || tryID.Valid ||
+				sensorsAt.Valid || lastStatus != nil || lastStatusAt.Valid || misses != 0 {
+				t.Fatalf("old row: %d %v %v %x %v %d %v", awaiting, tryID, sensorsAt, lastStatus, lastStatusAt, misses, err)
+			}
+		})
+	}
+}

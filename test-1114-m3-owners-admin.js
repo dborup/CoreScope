@@ -3,7 +3,8 @@
  * public/account-owners-admin.js (Tools → Node owners, ?view=summary),
  * loaded into a vm context:
  *
- *   1. parseView: ?view=summary is the summary, anything else the list;
+ *   1. parseView: ?view=summary is the summary, ?view=telemetry the
+ *      telemetry section (gateway telemetry), anything else the list;
  *   2. changeText: each kind of recent change, and an unknown kind;
  *   3. photosHeading: the pending photos with both counts;
  *   4. the new CSS uses variables only.
@@ -30,12 +31,14 @@ const A = ctx.AccountOwnersAdmin;
 
 console.log('\n=== #1114 M3 owner summary (account-owners-admin.js) ===\n');
 
-test('parseView: ?view=summary only', () => {
+test('parseView: ?view=summary or ?view=telemetry only', () => {
   assert.strictEqual(A.parseView('#/tools/node-owners?view=summary'), 'summary');
+  assert.strictEqual(A.parseView('#/tools/node-owners?view=telemetry'), 'telemetry');
+  assert.strictEqual(A.parseView('#/tools/node-owners?filter=all&view=telemetry&x=1'), 'telemetry');
   assert.strictEqual(A.parseView('#/tools/node-owners?filter=all&view=summary'), 'summary');
   assert.strictEqual(A.parseView('#/tools/node-owners?view=summary&x=1'), 'summary');
   for (const h of ['', '#/tools/node-owners', '#/tools/node-owners?filter=objections', '#/tools/node-owners?view=summaryX',
-    '#/tools/node-owners?view=links', '#/tools/node-owners?xview=summary', undefined, null]) {
+    '#/tools/node-owners?view=links', '#/tools/node-owners?xview=summary', '#/tools/node-owners?view=telemetryX', undefined, null]) {
     assert.strictEqual(A.parseView(h), 'links', String(h));
   }
 });

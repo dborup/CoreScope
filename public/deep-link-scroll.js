@@ -29,7 +29,8 @@
  * deps: { win, setTimeout, clearTimeout, delayMs, holdMs = 0,
  * checkMs = 250 }.
  *
- * A scroll() that returns false ends the hold.
+ * A scroll() that returns false ends the hold. A scroll() with a dispose()
+ * method has it called when the hold ends, however it ends.
  *
  * aligner(find) returns a scroll() for schedule: find() gives { box, el },
  * the scroll box and the section, looked up on every run (a re-render
@@ -37,9 +38,14 @@
  * already, box is at its end (el is the last section), box is still moving
  * (its own smooth scroll), or el is hidden or not laid out. It returns
  * false, so the hold ends, once box was scrolled by something else while
- * el kept its place in the page (a script, a scrollbar drag). The
- * aligner's first scroll is smooth, as the arrival scroll always was; the
- * corrections after it are instant, so none is still on its way when the
+ * el kept its place in the page (a script, a scrollbar drag), but not
+ * when the browser pulled box up to its end because the page got shorter.
+ * Its own scroll is over at box's next scrollend, or once a scroll event
+ * finds box at the scrollTop it went to (within 1 px), not
+ * only at the next run that sees box stand still: a script's scroll right
+ * after it was taken for its own, and the next runs put el back under a
+ * tap that was already aimed (#1453). The aligner's first scroll is
+ * smooth, as the arrival scroll always was; the corrections after it are instant, so none is still on its way when the
  * reader takes over (a running smooth scroll outlives the input that ends
  * the hold).
  *
@@ -65,12 +71,14 @@
     var current = null;
 
     function stop() {
+      var scroll = current;
       current = null;
       if (timer !== null) { deps.clearTimeout(timer); timer = null; }
       if (onInput) {
         for (var i = 0; i < INPUT_EVENTS.length; i++) win.removeEventListener(INPUT_EVENTS[i], onInput, LISTEN);
         onInput = null;
       }
+      if (scroll && typeof scroll.dispose === 'function') scroll.dispose();
     }
 
     function schedule(key, scroll) {
@@ -81,11 +89,13 @@
       onInput = function () { stop(); };
       for (var i = 0; i < INPUT_EVENTS.length; i++) win.addEventListener(INPUT_EVENTS[i], onInput, LISTEN);
       var holdMs = deps.holdMs || 0, checkMs = deps.checkMs || 250, held = 0;
+      // The last run scrolls before stop(), so stop() disposes what that
+      // scroll left behind.
       function run() {
         timer = null;
-        if (held >= holdMs) stop();
-        else { held += checkMs; timer = deps.setTimeout(run, checkMs); }
-        if (scroll() === false) stop();
+        var more = held < holdMs;
+        if (more) { held += checkMs; timer = deps.setTimeout(run, checkMs); }
+        if (scroll() === false || !more) stop();
       }
       timer = deps.setTimeout(run, deps.delayMs);
       return true;
@@ -106,41 +116,86 @@
   // How far (px) the section may sit from the top of the box and still be
   // there: sub-pixel layout, and the borders of the cards.
   var TOLERANCE_PX = 3;
+  // How far (px) the box may stop from the scrollTop its own scroll went to
+  // and have arrived: scrollTop snaps to device pixels. Tighter than
+  // TOLERANCE_PX: a smooth scroll's easing frames a few px short of the
+  // target come before its last one (Firefox: 2.9 px short, then 3.2 px on).
+  var ARRIVED_PX = 1;
+  var SCROLL_LISTEN = { passive: true };
 
   function aligner(find) {
     // last: the box's scrollTop and the section's place in the scrolled
-    // content at the previous run; mine: the box may still be moving from
-    // this aligner's own scroll (smooth, or an instant one since the last
-    // run).
-    var last = null, mine = false, scrolled = false;
-    return function (beforeRender) {
+    // content at the previous run; mine: this aligner's own scroll
+    // may still be moving the box (smooth, or an instant one since the last
+    // run), with the box and the listener that sees it end.
+    var last = null, mine = null, scrolled = false;
+    function settle() {
+      if (!mine) return;
+      mine.box.removeEventListener('scroll', mine.onScroll, SCROLL_LISTEN);
+      mine.box.removeEventListener('scrollend', mine.onScroll, SCROLL_LISTEN);
+      mine = null;
+    }
+    // follow: box's scroll events until this aligner's own scroll is over:
+    // its scrollend (another script's instant scroll in the middle of a
+    // smooth one ends both, past the top), or a scroll event with the box
+    // at the scrollTop the scroll went to (within ARRIVED_PX), whichever
+    // comes first; a browser without scrollend has only the latter. Not at
+    // the first frame with the section at the top: a smooth scroll keeps the target it had at the call, so content above
+    // that shrinks in the meantime makes it pass the section and run on
+    // (#1498 review F2). From there on, a move of the box is someone
+    // else's (#1453). A scroll event costs one scrollTop read; the section
+    // is measured once, when the scroll is over.
+    function follow(box, to) {
+      var onScroll = function (e) {
+        var top = box.scrollTop;
+        if (e.type !== 'scrollend' && Math.abs(top - to) > ARRIVED_PX) return;
+        settle();
+        var t = find();
+        if (t && t.box === box && t.el) last = { top: top, at: top + t.el.getBoundingClientRect().top - box.getBoundingClientRect().top };
+        else last = null;
+      };
+      mine = { box: box, onScroll: onScroll };
+      box.addEventListener('scroll', onScroll, SCROLL_LISTEN);
+      box.addEventListener('scrollend', onScroll, SCROLL_LISTEN);
+    }
+    var scroll = function (beforeRender) {
       var t = find();
       var box = t && t.box, el = t && t.el;
       if (!box || !el || el.hidden || !el.getClientRects().length) { last = null; return true; }
-      var top = box.scrollTop;
+      var top = box.scrollTop, end = box.scrollHeight - box.clientHeight;
       var off = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
       var at = top + off;
       if (last && top !== last.top) {
         // The box scrolled while the section kept its place in the page,
         // and not by this aligner: the reader or a page script did it (a
-        // scrollbar drag sends no input event). Let go.
-        if (!mine && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
-        // Its own scroll on its way, or scroll anchoring.
+        // scrollbar drag sends no input event). Let go. Not for a move
+        // within the tolerance: the end of its own smooth scroll, which
+        // eases out after a scroll event found it at its target. Not for
+        // the box pulled up onto its end: only the end moving up (the page
+        // got shorter) does that, the browser clamping scrollTop (#1498
+        // review F1).
+        var clamped = top < last.top && top >= end - 1;
+        if (!mine && !clamped && Math.abs(top - last.top) > TOLERANCE_PX && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
+        // Its own scroll on its way, a clamp, or scroll anchoring.
         if (!beforeRender) { last = { top: top, at: at }; return true; }
       }
       // The page renders again next (theme-refresh and the like), and
       // restores or clamps scrollTop: that moves the box, not the reader.
       // The next run starts over from the new page.
-      if (beforeRender) { last = null; mine = false; return true; }
-      mine = false;
+      if (beforeRender) { last = null; settle(); return true; }
+      settle();
       last = { top: top, at: at };
       if (Math.abs(off) <= TOLERANCE_PX) return true;
-      if (off > 0 && top >= box.scrollHeight - box.clientHeight - 1) return true;
+      if (off > 0 && top >= end - 1) return true;
+      follow(box, Math.max(0, Math.min(at, end)));
       el.scrollIntoView({ behavior: scrolled ? 'auto' : 'smooth', block: 'start' });
       scrolled = true;
-      mine = true;
       return true;
     };
+    // dispose: the hold is over (create()'s stop), also in the middle of
+    // its own scroll (#1498 review F3).
+    scroll.dispose = settle;
+    return scroll;
   }
 
   // retap: a link (a[data-section-link]) to the hash the page is already on

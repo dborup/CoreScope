@@ -204,6 +204,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensurePeerNodesTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure peer_nodes: %w", err)
 	}
+	if err := ensureGatewaySchema(rw, logf); err != nil {
+		return fmt.Errorf("ensure gateway: %w", err)
+	}
 	return nil
 }
 
@@ -1766,7 +1769,10 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // #1018 M2a adds the node links, the notices to co-owners and the
 // objections to the administrator.
 // #1170 M1 adds the account's passkeys.
-var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys"}
+// Gateway phase 2 adds the admin keys and access lists the admin
+// console reported.
+var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys",
+	"account_admin_keys", "account_access_lists"}
 
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
@@ -1926,6 +1932,33 @@ var accountDDL = []string{
 		last_used_at INTEGER NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_account_passkeys_account ON account_passkeys(account_id, created_at)`,
+	// Gateway phase 2 (contract §11 step 5): what the admin console
+	// reported about the account's phase 2 keys on a node (the ingestor keeps
+	// at most gateway.adminKeysMax per account and node, counted in the
+	// report's transaction), and the last access list an admin session of
+	// the account read from the node, its entries in wire form (a 6-byte key
+	// prefix and the permissions byte each, as hex). The account's own word,
+	// for display. first_at is when the key was first reported; reported_at
+	// and request_id are the command that set the status, the last write
+	// winning by both, as read_at and request_id are for the list.
+	`CREATE TABLE IF NOT EXISTS account_admin_keys (
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		admin_key TEXT NOT NULL CHECK(length(admin_key) = 64),
+		status TEXT NOT NULL CHECK(status IN ('pending', 'enrolled', 'removal_requested', 'removed')),
+		first_at INTEGER NOT NULL,
+		reported_at INTEGER NOT NULL,
+		request_id TEXT NOT NULL,
+		PRIMARY KEY (account_id, pubkey, admin_key)
+	) WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS account_access_lists (
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		entries TEXT NOT NULL CHECK(length(entries) BETWEEN 14 AND 322 AND length(entries) % 14 = 0),
+		read_at INTEGER NOT NULL,
+		request_id TEXT NOT NULL,
+		PRIMARY KEY (account_id, pubkey)
+	) WITHOUT ROWID`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for

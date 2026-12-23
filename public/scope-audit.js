@@ -86,7 +86,8 @@
     return n < 3600 ? Math.floor(n / 60) + 'm' : n < 86400 ? Math.floor(n / 3600) + 'h' : Math.floor(n / 86400) + 'd';
   }
   function count(value) { return Math.max(0, Number(value) || 0); }
-  // #1455: the declarations report is built in the background on the server.
+  // #1455: the declarations report is built in the background on the server;
+  // #1469: the transport scan too, answered the same way.
   var POLL_MS = 5000;
   function formatAge(seconds) {
     var n = Math.floor(count(seconds));
@@ -107,9 +108,14 @@
     if (data.refreshError) text += ' The last refresh failed (' + String(data.refreshError) + '); this is the last finished report.';
     return text;
   }
-  function buildingText(window, elapsedSeconds) {
-    return 'The ' + windowValue(window) + ' report is being built in the background' + (count(elapsedSeconds) ? ' (started ' + formatAge(elapsedSeconds) + ' ago)' : '') +
-      '. It appears here when it is ready.' + (windowValue(window) === '1h' ? '' : ' On a busy server this can take a few minutes; the 1h window is faster.');
+  // status is the 202 answer's: "building", or "queued" (#1469, transport
+  // view: the server's build slots are busy and nothing was started yet).
+  function buildingText(window, elapsedSeconds, status) {
+    var w = windowValue(window);
+    var text = status === 'queued'
+      ? 'The ' + w + ' report waits for a free build slot: other reports are being built. It is built and appears here when a slot is free.'
+      : 'The ' + w + ' report is being built in the background' + (count(elapsedSeconds) ? ' (started ' + formatAge(elapsedSeconds) + ' ago)' : '') + '. It appears here when it is ready.';
+    return text + (w === '1h' ? '' : ' On a busy server this can take a few minutes; the 1h window is faster.');
   }
   // #1370 evidence policy: the server's minEvidenceTransmissions (2 when an
   // older server leaves it out). Below it nothing is a finding.
@@ -173,7 +179,7 @@
       columns: ['Repeater', 'Declaration (separate)', 'Seen carrying', 'Carrier / non-carrier', 'Transport evidence'],
       intro: ['Every repeater seen forwarding flood traffic in the selected window, including repeaters never asked for a declaration. Choose a scope to see who was seen carrying it. The global region filter limits the population to observers in those regions; counts, rows and details all use it.',
         'Limitations: transport evidence is what observers heard forwarded, not what a repeater is configured to do. Not seen carrying a scope is never a configuration fault: quiet traffic, observer coverage and the paths that happened to be heard explain absence.',
-        'Only TRANSPORT_FLOOD and FLOOD count; each transmission counts once per repeater. A hop prefix shared by several repeaters is credited to none of them, so repeaters seen only through shared prefixes are not listed. Unknown scopes, frames stored without headers and too little traffic are reported as their own categories. Results are cached for 30 seconds.']
+        'Only TRANSPORT_FLOOD and FLOOD count; each transmission counts once per repeater. A hop prefix shared by several repeaters is credited to none of them, so repeaters seen only through shared prefixes are not listed. Unknown scopes, frames stored without headers and too little traffic are reported as their own categories. Results are built in the background and refreshed at most every 30 seconds; the page says how old they are.']
     }
   };
   function mount(container, options) {
@@ -446,7 +452,8 @@
       var c = data.coverage || {};
       if (!c.complete) pop += c.oldestObservation ? ' Captures start at ' + String(c.oldestObservation) + ': the window is not fully covered.' : ' No stored observations: the window is not covered.';
       if (data.truncated) pop += ' Rows are truncated.';
-      population.textContent = pop;
+      var age = reportAgeText(data);
+      population.textContent = age ? pop + ' ' + age : pop;
       scopeList.textContent = '';
       (data.scopes || []).forEach(function(sc) { var o = add(scopeList, 'option'); o.value = String(sc.name); });
     }
@@ -482,10 +489,10 @@
         var path = location ? '/scope-check' : transport ? transportPath(state, regionParam()) : '/scope-audit?window=' + encodeURIComponent(state.window);
         var data = await options.api(path, { ttl: 30000, bust: !!bust, retry503: false });
         if (token !== generation || !active || !container.isConnected) return;
-        // #1455: no finished report yet; ask again until the build is done.
-        if (!location && !transport && data && data.status === 'building' && !Array.isArray(data.rows)) {
+        // #1455/#1469: no finished report yet; ask again until the build is done.
+        if (!location && data && (data.status === 'building' || data.status === 'queued') && !Array.isArray(data.rows)) {
           rows = []; render(); summary.textContent = ''; population.textContent = '';
-          message.textContent = buildingText(state.window, data.elapsedSeconds);
+          message.textContent = buildingText(state.window, data.elapsedSeconds, data.status);
           poll(token);
           return;
         }
@@ -497,6 +504,7 @@
         } else if (transport) {
           responseScope = normalizeScope(data.scope); minForwarded = count(data.minForwarded);
           showTransportSummary(data);
+          if (data.refreshing) poll(token);
         } else {
           var s = data.summary || {};
           minEvidenceTx = minEvidence(data.minEvidenceTransmissions);
@@ -511,7 +519,7 @@
         message.textContent = location && (err.status === 403 || err.status === 404)
           ? (err.status === 403 ? 'The operator keeps this list private.' : 'This list needs the DAGI areas, which are off on this instance.')
           : 'Failed to load scope audit: ' + String((err.body && err.body.error) || err.message || err) + '. Use Refresh to retry.' +
-            (!location && !transport && state.window !== '1h' ? ' The 1h window is faster.' : '');
+            (!location && state.window !== '1h' ? ' The 1h window is faster.' : '');
       }
     }
     // One pending poll at most; a newer load, a view change or leaving the
@@ -520,7 +528,7 @@
       clearTimeout(pollTimer);
       pollTimer = setTimeout(function() {
         pollTimer = null;
-        if (token === generation && active && container.isConnected && state.view === 'declared') load(state.window, true);
+        if (token === generation && active && container.isConnected && state.view !== 'location') load(state.window, true);
       }, POLL_MS);
     }
     applyView();

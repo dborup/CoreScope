@@ -920,6 +920,11 @@ type NodeDetailResponse struct {
 	AdvertCounts         *NodeAdvertCounts   `json:"advertCounts,omitempty"`
 	// #245: estimated flood / zero-hop advert intervals, same opt-in.
 	AdvertIntervals *NodeAdvertIntervals `json:"advertIntervals,omitempty"`
+	// True when the public would see readings in
+	// the node's Telemetry view (nodeDetailTelemetry), for the pages'
+	// Telemetry button. Same opt-in, and only while gatewayTelemetry is on;
+	// omitted otherwise.
+	Telemetry bool `json:"telemetry,omitempty"`
 }
 
 // NodeAdvertRow is one transmission row on node detail: the /api/packets
@@ -1878,6 +1883,10 @@ type ClientConfigResponse struct {
 	// recruiting card (#1034 M3) decides from it whether to show, again
 	// without the 29 KB /api/config/dagi.
 	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
+	// GatewayTelemetry is true while the gateway's background telemetry is
+	// on (docs/specs/gateway-downlink.md): a repeater's page then asks
+	// for its public readings. Omitted while it is off, so no page asks.
+	GatewayTelemetry bool `json:"gatewayTelemetry,omitempty"`
 	// LinkMargin (#1397, always present) is the SF the link margin assumes
 	// and its SNR threshold; the browser's margin is SNR minus it.
 	LinkMargin LinkMarginClientConfig `json:"linkMargin"`
