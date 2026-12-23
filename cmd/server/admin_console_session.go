@@ -396,6 +396,9 @@ func (s *Server) handleConsoleExchange(w http.ResponseWriter, r *http.Request, c
 		refuse()
 		return
 	}
+	// The token is spent here, before the session row is read: one use is
+	// one use, so a passing error below (accounts upgrading, a 503) ends it
+	// too, and the user presses the node page's button again for a new one.
 	switch c.mark(hc.ID, hc.ExpiresAt, nowMs) {
 	case markUsed:
 		refuse()
