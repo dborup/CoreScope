@@ -19,6 +19,13 @@
  *      reached from a cold start on Home with real taps.
  *   3. An answer from an older server without the 2/3-byte fields: no
  *      2/3-byte rows (rather than zeros).
+ *   4. #1522 review F1/F2: analytics.js wraps every .analytics-table in a
+ *      min-width: 480px scroll box one frame after the tab renders. Both
+ *      orders are forced: the answer first (frames held until the table
+ *      exists) and the frame first (the answer held back). In each, at
+ *      375x560 and 360x640 the table's own scroll container does not scroll
+ *      sideways and a size label takes at most two lines; at 1280x800 the
+ *      table keeps its natural width.
  *
  * Optional SCREENSHOT_DIR writes one screenshot per viewport and theme.
  */
@@ -105,16 +112,60 @@ async function checkReal(browser) {
   await ctx.close();
 }
 
-async function fixedContext(browser, ctxOpts, theme, answer) {
+// order: 'answer-first' holds analytics.js's wrap pass (the frame callback
+// that wraps .analytics-table in .analytics-table-scroll) until the Hygiene
+// table has been on the page, unchanged, for 800 ms, so the pass sees the
+// final table; the page renders it more than once on a deep link.
+// 'frame-first' holds the answer back until that pass is long done. Without
+// an order the race runs as it falls.
+async function fixedContext(browser, ctxOpts, theme, answer, order) {
   const ctx = await browser.newContext(ctxOpts);
   await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (_) {} }, theme);
-  await ctx.route((url) => url.pathname === API, (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) }));
+  if (order === 'answer-first') {
+    await ctx.addInitScript(() => {
+      const raf = window.requestAnimationFrame.bind(window);
+      const held = [];
+      let quiet = null;
+      window.__mhsReleasedAfterTable = 0;
+      const release = () => { while (held.length) { window.__mhsReleasedAfterTable++; raf(held.shift()); } };
+      new MutationObserver((records) => {
+        const box = document.getElementById('scopes-message-hash-scope');
+        if (!box || !box.querySelector('table') || !records.some((r) => box.contains(r.target))) return;
+        clearTimeout(quiet);
+        quiet = setTimeout(release, 800);
+      }).observe(document, { childList: true, subtree: true });
+      window.requestAnimationFrame = (cb) => {
+        if (/analytics-table-scroll/.test(String(cb))) { held.push(cb); return 0; }
+        return raf(cb);
+      };
+    });
+  }
+  await ctx.route((url) => url.pathname === API, async (route) => {
+    if (order === 'frame-first') await new Promise((r) => setTimeout(r, 1500));
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+  });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   return { ctx, page, errors };
 }
+
+// The table's closest box that scrolls sideways (#1522 review F2): whatever
+// wraps it, that is where an overflow would show.
+const scrollBox = (page) => page.$eval('#scopes-message-hash-scope table.mhs-table', (t) => {
+  let e = t.parentElement;
+  while (e && e !== document.body && !/(auto|scroll)/.test(getComputedStyle(e).overflowX)) e = e.parentElement;
+  return { cls: e.className, sw: e.scrollWidth, cw: e.clientWidth, table: Math.round(t.getBoundingClientRect().width),
+    wrapped: !!t.closest('.analytics-table-scroll') };
+});
+// The label column stays readable on a phone (#1522 review F2): "Sent with
+// 2-byte hash" on at most two lines, so the window columns cannot squeeze it.
+const labelFit = (page) => page.$eval('#scopes-message-hash-scope tbody[data-kind="all"] tr[data-row="twoByte"] th', (th) => {
+  const cs = getComputedStyle(th);
+  const text = th.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  return { width: Math.round(th.getBoundingClientRect().width), lines: Math.round(text / (parseFloat(cs.lineHeight) || 16)) };
+});
+const settle = (page) => page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 1200)));
 
 const cells = (page, kind, key, part) => page.$$eval('#scopes-message-hash-scope tbody[data-kind="' + kind + '"] tr[data-row="' + key + '"] td .mhs-' + part,
   (els) => els.map((e) => e.textContent));
@@ -179,9 +230,9 @@ async function checkFixed(browser, label, ctxOpts, theme) {
       scope: th.getAttribute('scope'), hidden: th.querySelector('[aria-hidden="true"]').textContent,
       srText: th.querySelector('.sr-only').textContent, srVisible: th.querySelector('.sr-only').getBoundingClientRect().width > 1,
       indent: parseFloat(getComputedStyle(th).paddingLeft) > parseFloat(getComputedStyle(th.closest('tbody').querySelector('tr[data-row="twoByte"] th')).paddingLeft) }));
-    assert.deepEqual(sr, { scope: 'row', hidden: '– of these, no scope', srText: 'Of the 2-byte messages, no scope; share of the 2-byte messages', srVisible: false, indent: true });
+    assert.deepEqual(sr, { scope: 'row', hidden: '– of these, no scope (% of 2-byte)', srText: 'Of the 2-byte messages, no scope; share of the 2-byte messages', srVisible: false, indent: true });
     const name = await page.locator('#scopes-message-hash-scope tbody[data-kind="all"] tr[data-row="twoByteNoScope"] th').evaluate((th) => th.innerText);
-    assert.match(name, /of these, no scope/, 'the short label is what a sighted reader sees');
+    assert.match(name, /of these, no scope \(% of 2-byte\)/, 'the short label, with what its share is of, is what a sighted reader sees');
     assert.doesNotMatch(await page.locator('#scopes-message-hash-scope').textContent(), /\bBoth\b/, 'the Both row is replaced');
     if (SHOTS) {
       fs.mkdirSync(SHOTS, { recursive: true });
@@ -199,8 +250,13 @@ async function checkFixed(browser, label, ctxOpts, theme) {
     });
     assert.ok(wrap.left >= 0 && wrap.right <= width + 1, 'table box ' + JSON.stringify(wrap) + ' inside ' + width);
     // #1522: the eight size rows are readable without scrolling the table sideways either.
-    const fit = await page.$eval('#scopes-message-hash-scope .mhs-table-wrap', (e) => ({ sw: e.scrollWidth, cw: e.clientWidth }));
+    await settle(page);
+    const fit = await scrollBox(page);
     assert.ok(fit.sw <= fit.cw + 1, 'the table scrolls sideways in its box: ' + JSON.stringify(fit));
+    if (width < 480) {
+      const lab = await labelFit(page);
+      assert.ok(lab.lines <= 2, 'the size label wraps onto more than two lines: ' + JSON.stringify(lab));
+    }
     assert.deepEqual(errors, []);
   });
   await ctx.close();
@@ -222,6 +278,35 @@ async function checkOld(browser) {
   await ctx.close();
 }
 
+// #1522 review F1/F2: the fit holds whichever of the answer and analytics.js's
+// wrap pass comes first.
+async function checkOrder(browser, label, viewport, order) {
+  const opts = viewport.width < 480 ? { viewport, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport };
+  const { ctx, page, errors } = await fixedContext(browser, opts, 'light', FIXED, order);
+  await page.goto(BASE + HASH, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#scopes-message-hash-scope table.mhs-table', { timeout: 30000 });
+  if (order === 'answer-first') await page.waitForFunction(() => window.__mhsReleasedAfterTable > 0, null, { timeout: 15000 });
+  await settle(page);
+  await step(label + ' ' + order + ': the table fits its own scroll box', async () => {
+    if (order === 'answer-first') {
+      const released = await page.evaluate(() => window.__mhsReleasedAfterTable);
+      assert.ok(released > 0, 'the wrap pass ran after the final table existed (' + released + ' passes released)');
+    }
+    const fit = await scrollBox(page);
+    const sw = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(sw <= viewport.width + 1, 'page scrollWidth ' + sw + ' > ' + viewport.width);
+    assert.equal(fit.wrapped, false, 'not inside the #206 min-width wrapper: ' + JSON.stringify(fit));
+    assert.ok(fit.sw <= fit.cw + 1, 'the table scrolls sideways in its box: ' + JSON.stringify(fit));
+    if (viewport.width < 480) {
+      const lab = await labelFit(page);
+      assert.ok(lab.lines <= 2, 'the size label wraps onto more than two lines: ' + JSON.stringify(lab));
+    }
+    if (viewport.width >= 480) assert.ok(fit.table < 800, 'the table keeps its natural width at ' + viewport.width + ': ' + JSON.stringify(fit));
+    assert.deepEqual(errors, []);
+  });
+  await ctx.close();
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || undefined,
@@ -233,6 +318,11 @@ async function main() {
     for (const theme of ['light', 'dark']) {
       await checkFixed(browser, '1280x800 ' + theme, { viewport: { width: 1280, height: 800 } }, theme);
       await checkFixed(browser, '375x560 ' + theme, { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, theme);
+    }
+    for (const order of ['answer-first', 'frame-first']) {
+      await checkOrder(browser, '375x560', { width: 375, height: 560 }, order);
+      await checkOrder(browser, '360x640', { width: 360, height: 640 }, order);
+      await checkOrder(browser, '1280x800', { width: 1280, height: 800 }, order);
     }
   } finally {
     await browser.close();

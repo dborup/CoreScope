@@ -93,9 +93,10 @@ assert.strictEqual(row(allRows, 'twoByteNoScope').cells[0].share, '33.3%', '1 of
 assert.strictEqual(row(allRows, 'threeByteNoScope').cells[1].share, '50.0%', '1 of 2 three-byte messages');
 assert.strictEqual(row(allRows, 'threeByteNoScope').cells[0].share, '—', 'no 3-byte messages: "—", never 0% or NaN');
 assert.strictEqual(row(allRows, 'threeByteNoScope').cells[0].count, 0);
-for (const k of ['both', 'twoByteNoScope', 'threeByteNoScope']) {
+// #1522 review F3: the visible label alone says the share is of its own size.
+for (const [k, n] of [['both', 1], ['twoByteNoScope', 2], ['threeByteNoScope', 3]]) {
   assert.strictEqual(row(allRows, k).sub, true, k + ' is an "of these" row');
-  assert.strictEqual(row(allRows, k).label, '– of these, no scope');
+  assert.strictEqual(row(allRows, k).label, '– of these, no scope (% of ' + n + '-byte)');
 }
 assert.strictEqual(row(allRows, 'both').srLabel, 'Of the 1-byte messages, no scope; share of the 1-byte messages');
 assert.strictEqual(row(allRows, 'threeByteNoScope').srLabel, 'Of the 3-byte messages, no scope; share of the 3-byte messages');
@@ -164,7 +165,9 @@ assert.strictEqual(subRows.length, 9, 'three "of these" rows in each of the thre
 const subTh = subRows.find(r => r.attrs['data-row'] === 'twoByteNoScope').children[0];
 assert.strictEqual(subTh.attrs.scope, 'row');
 assert.strictEqual(subTh.children[0].attrs['aria-hidden'], 'true');
-assert.strictEqual(subTh.children[0].textContent, '– of these, no scope');
+assert.strictEqual(subTh.children[0].textContent, '– of these, no scope (% of 2-byte)');
+assert.strictEqual(subTh.children[0].children[0].className, 'mhs-of', '"(% of 2-byte)" in its own span that does not wrap');
+assert.strictEqual(subTh.children[0].children[0].textContent, '(% of 2-byte)');
 assert.strictEqual(subTh.children[1].className, 'sr-only');
 assert.strictEqual(subTh.children[1].textContent, 'Of the 2-byte messages, no scope; share of the 2-byte messages');
 const plainTh = all(box).find(n => n.tagName === 'tr' && n.attrs['data-row'] === 'twoByte').children[0];
@@ -178,6 +181,11 @@ assert.ok(text.includes('previous result: <img src=x onerror=alert(1)>'), 'error
 const table = all(box).find(n => n.tagName === 'table');
 assert.ok(table, 'table rendered');
 assert.ok(all(box).some(n => n.className === 'mhs-table-wrap'), 'the table scrolls in its own box on a phone');
+// #1522 review F1: not an .analytics-table, so the #206 scroll wrapper (and its
+// min-width: 480px) and the column resizer in analytics.js never pick it up,
+// whichever renders first; the table sizes itself to fit a phone.
+assert.ok(!/(^|\s)analytics-table(\s|$)/.test(table.className), 'mhs table is not an .analytics-table: ' + table.className);
+assert.ok(/(^|\s)mhs-table(\s|$)/.test(table.className));
 assert.strictEqual(all(table).filter(n => n.tagName === 'tbody').length, 3);
 
 // Building state renders a message, not a table.

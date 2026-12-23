@@ -3,7 +3,8 @@
  * GET /api/analytics/message-hash-scope.
  *
  * #1522: the 1-, 2- and 3-byte widths side by side, each with an
- * "– of these, no scope" row under it (the 1-byte one is the old "Both").
+ * "– of these, no scope (% of N-byte)" row under it (the 1-byte one is the
+ * old "Both").
  * A width's share is of all counted messages; an "of these" share is of
  * that width's messages, which the intro says and the row's screen-reader
  * label spells out. A width with no messages shows "—" there. An answer
@@ -38,7 +39,7 @@
   function width(n, key, noScopeKey, sized) {
     return [
       { key: key, label: 'Sent with ' + n + '-byte hash', sized: sized },
-      { key: noScopeKey, label: '– of these, no scope', of: key, sized: sized,
+      { key: noScopeKey, label: '– of these, no scope (% of ' + n + '-byte)', of: key, sized: sized,
         srLabel: 'Of the ' + n + '-byte messages, no scope; share of the ' + n + '-byte messages' },
     ];
   }
@@ -152,7 +153,11 @@
 
   function renderTable(model) {
     var wrap = el('div', 'mhs-table-wrap');
-    var table = el('table', 'data-table analytics-table mhs-table');
+    // Not an .analytics-table (#1522 review F1): analytics.js wraps those in
+    // a min-width: 480px scroll box and makes their columns resizable a frame
+    // after the tab renders, so a phone's fit would depend on whether this
+    // answer came first. .mhs-table carries their look in style.css.
+    var table = el('table', 'data-table mhs-table');
     var thead = el('thead');
     var hr = el('tr');
     hr.appendChild(el('th', null, ''));
@@ -183,7 +188,10 @@
         if (r.sub) {
           // Sighted readers see the short label under its width; a screen
           // reader, which may land on the row alone, reads the full one.
-          var shown = el('span', null, r.label);
+          // "(% of N-byte)" stays on one line when the label wraps on a phone.
+          var cut = r.label.indexOf(' (');
+          var shown = el('span', null, cut < 0 ? r.label : r.label.slice(0, cut + 1));
+          if (cut >= 0) shown.appendChild(el('span', 'mhs-of', r.label.slice(cut + 1)));
           shown.setAttribute('aria-hidden', 'true');
           label.appendChild(shown);
           label.appendChild(el('span', 'sr-only', r.srLabel));

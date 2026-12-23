@@ -403,8 +403,8 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
 
 **Hygiene** (link: `#/analytics?tab=scopes&sub=hygiene`):
 - **Messages by Hash Size and Scope:** a table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages.
-  - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
-  - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
+  - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope (% of N-byte)**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
+  - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row (its label ends in "% of 1-byte", "% of 2-byte" or "% of 3-byte") is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
   - 1-byte + 2-byte + 3-byte + **Hash size unknown** = **Total**.
   - A server older than this version does not send the 2-byte and 3-byte counts; the page then shows only the 1-byte rows.
   - Counted: channel and direct messages sent as flood, once per message, however many observers heard it. Channel messages this server cannot read count too, so the total can be higher than on the Channels page. A zero-hop flood counts too: the sender still chose a hash size.
