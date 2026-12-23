@@ -656,6 +656,7 @@ func startGatewayOrRetention(cfg *Config, store *Store, sources []MQTTSource) (s
 	// Polled every 250 ms rather than every 2 s, so a command does not
 	// wait on the queue.
 	gw := newGatewayRunner(store, cfg.Gateway, newGatewayPublishers(cfg.Gateway, sources))
+	gw.secrets = gatewaySecrets(sources)
 	gw.blacklisted = cfg.IsObserverBlacklisted
 	gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
 	stops = append(stops, gw.Start(250*time.Millisecond, time.Hour))

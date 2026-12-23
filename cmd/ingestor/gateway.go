@@ -94,7 +94,10 @@ type gatewayRunner struct {
 	cfg        *gateway.Config
 	limits     gateway.Limits
 	publishers map[string]gatewayPublisher // by mqttSources name
-	now        func() time.Time
+	// secrets is each source's secrets by name (gatewaySecrets), masked in
+	// what its publisher's errors say before they are logged (errForLog).
+	secrets map[string][]string
+	now     func() time.Time
 	// blacklisted reports an observer in observerBlacklist (nil: none). Its
 	// messages are dropped, but its last downlink state stays in the table.
 	blacklisted func(string) bool
@@ -247,7 +250,7 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.QueueResult {
 	req := c.req
 	if err := c.pub.Publish(gateway.CommandTopic(req.Observer), c.payload); err != nil {
-		log.Printf("[gateway] publishing %s through %s failed: %v", req.RequestID, req.Source, err)
+		log.Printf("[gateway] publishing %s through %s failed: %s", req.RequestID, req.Source, errForLog(err, g.secrets[req.Source]...))
 		reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
 		switch {
 		case errors.Is(err, errPublishTimeout):
@@ -865,6 +868,17 @@ func gatewaySources(gw *gateway.Config, sources []MQTTSource) []MQTTSource {
 	return out
 }
 
+// gatewaySecrets is each source's secrets (mqttSourceSecrets) by name, for
+// gatewayRunner.secrets. A name used twice gets no publisher
+// (gatewaySources), so which entry's secrets it keeps does not matter.
+func gatewaySecrets(sources []MQTTSource) map[string][]string {
+	out := make(map[string][]string, len(sources))
+	for _, src := range sources {
+		out[src.Name] = mqttSourceSecrets(src)
+	}
+	return out
+}
+
 // newGatewayPublishers opens one publish-only connection per configured
 // downlink source. The source's own credentials are used; the broker's
 // DOWNLINK_PUBLISHERS must name that user.
@@ -886,6 +900,7 @@ func newGatewayPublishers(gw *gateway.Config, sources []MQTTSource) map[string]g
 // gatewayClientOptions is the publisher connection's options: the source's
 // broker and credentials, its own client id, a clean session and noStore.
 func gatewayClientOptions(src MQTTSource) *mqtt.ClientOptions {
+	secrets := mqttSourceSecrets(src)
 	return buildMQTTOpts(src).
 		SetClientID(gatewayClientID(src)).
 		SetCleanSession(true).
@@ -897,7 +912,7 @@ func gatewayClientOptions(src MQTTSource) *mqtt.ClientOptions {
 		}).
 		SetOnConnectHandler(func(mqtt.Client) { log.Printf("[gateway] publisher for %s connected", src.Name) }).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-			log.Printf("[gateway] publisher for %s lost its connection: %v", src.Name, err)
+			log.Printf("[gateway] publisher for %s lost its connection: %s", src.Name, errForLog(err, secrets...))
 		})
 }
 
