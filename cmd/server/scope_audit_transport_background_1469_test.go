@@ -225,6 +225,7 @@ func TestScopeTransport1469BuildsAtOnceAreBounded(t *testing.T) {
 	s.scopeTransport.buildHook = func() { builds.Add(1); wait() }
 	statuses := map[string]int{}
 	for i := 0; i < scopeTransportMaxBuilds+4; i++ {
+		knownTransportRegions(s, fmt.Sprintf("R%02d", i)) // #1521: unknown codes are refused
 		code, raw := getTransport(t, s, fmt.Sprintf("window=24h&region=R%02d", i))
 		if code != 202 {
 			t.Fatalf("region %d: status %d", i, code)
@@ -263,6 +264,7 @@ func TestScopeTransport1469KeptScansAreBounded(t *testing.T) {
 	s.scopeTransport.buildHook = func() { builds.Add(1) }
 	getTransport(t, s, "window=24h") // the all-observers scan
 	for i := 0; i < 3*scopeTransportMaxScans; i++ {
+		knownTransportRegions(s, fmt.Sprintf("R%02d", i)) // #1521: unknown codes are refused
 		if code, raw := getTransport(t, s, fmt.Sprintf("window=1h&region=R%02d", i)); code != 200 {
 			t.Fatalf("region %d: status %d %v", i, code, raw)
 		}

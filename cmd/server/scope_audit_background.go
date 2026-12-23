@@ -140,6 +140,16 @@ func (b *scopeAuditBuilder[T]) serve(ctx context.Context, key string, build scop
 		queued: queued && slot.report == nil && slot.done == nil}
 }
 
+// has reports whether key holds a slot. #1521: a handler checks a new key
+// against data it reads from the database only before the key takes a slot,
+// so requests for kept keys pay nothing for the check.
+func (b *scopeAuditBuilder[T]) has(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.slots[key]
+	return ok
+}
+
 func (b *scopeAuditBuilder[T]) slotLimit() int {
 	if b.maxSlots > 0 {
 		return b.maxSlots
