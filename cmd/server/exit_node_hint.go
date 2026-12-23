@@ -302,7 +302,8 @@ type exitHintCounter struct {
 	requests                atomic.Pointer[requestSnapshot]
 	dropped                 int64
 	outOfWindow             int64
-	requestDropped          [256]int64       // per destination, the hour of the latest request-stats drop (#1481)
+	requestDropped          [256]int64       // per destination, withhold names while this hour is in the window (#1481)
+	latestNow               int64            // the latest server time observe has seen, unix nanos (#1509)
 	now                     func() time.Time // a test seam
 
 	ttl         time.Duration
@@ -503,6 +504,8 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 	defer c.mu.Unlock()
 	now := c.now()
 	nowH := exitHintFloorHour(now.Unix())
+	behind := now.UnixNano() < c.latestNow
+	c.latestNow = max(c.latestNow, now.UnixNano())
 	if obsOK {
 		if obsHour <= nowH-c.hintHours || obsHour > nowH {
 			c.outOfWindow++
@@ -550,14 +553,19 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 			c.requestDropped[dest] = max(c.requestDropped[dest], nowH+1)
 		}
 	}
+	// #1509: the server's clock went back. Stamps from before and after
+	// the step can be out of order, so withhold dest's names while this
+	// transmission's hour is in the window.
+	if behind && stats && i == 0 {
+		c.requestDropped[dest] = max(c.requestDropped[dest], statsHour)
+	}
 	if !hint && !stats {
 		return
 	}
+	// A stats hour finds its slot taken by a later hour only after the
+	// clock went back, which the marker above already covers.
 	b := c.bucketLocked(statsHour, nowH)
 	if b == nil {
-		if stats && i == 0 {
-			c.requestDropped[dest] = max(c.requestDropped[dest], statsHour)
-		}
 		return
 	}
 	if pt == PayloadREQ {

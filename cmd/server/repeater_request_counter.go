@@ -91,10 +91,11 @@ type requestLogin struct {
 }
 
 // #1481: first_seen comes from the ingestor's clock, the hour from the
-// server's. A transmission stamped at most requestClockTolerance into the
-// next hour counts in the server's current hour, and leaves the window
-// with it. One stamped further ahead is dropped, counted in outOfWindow,
-// and withholds the destination's names while its hour is in the window.
+// server's. A transmission stamped in the next hour, and at most
+// requestClockTolerance ahead of the server's clock, counts in the
+// server's current hour and leaves the window with it. One stamped
+// further ahead is dropped, counted in outOfWindow, and withholds the
+// destination's names while the server's next hour is in the window.
 const (
 	requestClockTolerance  = time.Minute
 	requestMaxCarriedPairs = 256
