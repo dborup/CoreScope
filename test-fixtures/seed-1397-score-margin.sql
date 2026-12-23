@@ -4,9 +4,10 @@
 --
 -- One flood GRP_TXT (transmission id 1397000, out of the fixture's id range)
 -- heard by five fixture observers (observers.rowid 1-4 and 16), one hop each. The
--- scored one is the newest, so the detail shows it first and the grouped
--- row's longest-path pick (a tie, the first loaded) carries its SNR. With the
--- default SF8 threshold of -10 dB (margin = SNR + 10):
+-- scored one is the newest, so the detail shows it first. It is also inserted
+-- first, so it has the lowest observation id and the grouped row's
+-- longest-path pick (a tie, the first received, #1520) carries its SNR. With
+-- the default SF8 threshold of -10 dB (margin = SNR + 10):
 --   rowid 1  snr  5.25  rssi  -101  score 571   margin +15.3 dB
 --   rowid 2  snr -8.5   rssi  -118  no score    margin  +1.5 dB  (older observer software)
 --   rowid 3  snr -12    rssi  -121  score 0     margin  -2.0 dB  (below the SF8 limit)

@@ -139,7 +139,7 @@ const sample = {
     const root = page.locator(section);
     const contents = await root.innerText();
     for (const t of ['REQUESTS FROM THE MESH', 'Asked 120 times a day', '(840 requests in the last 7 days)',
-      'Sent by flood: 25%', 'Airtime: about 42 s a day', 'more often than 80% of the repeaters here',
+      'Logins and similar: 2 a day', 'Sent by flood: 25%', 'Airtime: about 42 s a day', 'more often than 80% of the repeaters here',
       'Other nodes share the prefix 11', 'Who asks', 'Prefix 12: probably ' + hostileName, 'Prefix CD', '133 requests',
       'Prefix AB: shared, possibly Probable exit (known exit) or Other candidate', '7 requests for the whole prefix']) {
       assert(contents.replace(/\s+/g, ' ').includes(t), 'missing ' + t + ' in ' + contents);
@@ -160,6 +160,7 @@ const sample = {
     await root.locator('summary').tap();
     await root.getByText('best guess, never proof').waitFor({ state: 'visible' });
     await root.getByRole('link', { name: 'Other receiver' }).waitFor({ state: 'visible' });
+    await root.getByText('look the same from outside, so they are counted too').waitFor({ state: 'visible' }); // #1540
     await noOverflow();
     const small = await root.evaluate(e => matchMedia('(pointer: coarse)').matches
       ? [...e.querySelectorAll('a, summary')].filter(x => x.getBoundingClientRect().height < 43.5).map(x => x.textContent) : []);
