@@ -79,6 +79,8 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "from", Description: "First UTC hour of a range, RFC3339 whole hour (e.g. 2026-12-04T09:00:00Z), within the last rules.maxHours hours. Requires to; 400 otherwise.", Type: "string"},
 				{Name: "to", Description: "Last UTC hour of the range, inclusive, RFC3339 whole hour, not before from and not in the future. Requires from; 400 otherwise.", Type: "string"},
 			}},
+		"GET /api/analytics/propagation/now": {Summary: "Lifted conditions now (#1111 M3)", Description: "Whether the last hour looks like a tropospheric opening, for the badge on the Map and Live pages. packets (X) counts the transmissions first seen in the window that were counted over at least one long edge that is neither persistent nor hidden; hubEdges (Yh) counts those edges, distinct, after dropping every edge that touches one of the window's thresholds.hubDrop highest-degree nodes (a node needs degree >= 2; equal degrees go to the smaller key), as in GET /api/analytics/propagation. Long, persistent and hidden mean the same as there. The window is the current thresholds.slotMinutes slot and the slots before it, windowMinutes in all (so it covers the last windowMinutes minus up to one slot). Only observations this process ingested live are counted, never the startup load, a background fill or the history walk. state is lifted when packets >= thresholds.minPackets and hubEdges >= thresholds.minHubEdges, else normal; it is unknown (and lifted false) until windowMinutes of live ingest are held after a start, after a live poll that could not be classified, or after a pause of thresholds.staleMinutes, and while nothing was ingested for thresholds.staleMinutes. The counts are given in every state. Cached for 60 seconds; served from memory, no database query. No node is named.", Tag: "analytics", Response: schemaRef("PropagationNowResponse")},
+
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
 		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "growth.events, when present, lists the site media milestones in date order, with date (YYYY-MM-DD), label and optional HTTPS url. Includes estimatedPositions: {enabled: boolean, observers: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. observers is the switch for the #1122 postnummer placement of observers without a position alone (GET /api/observers positionSource \"postnummer\" and the wardriving observer coverage): the config key estimatedPositions.observers when set, otherwise the same value as enabled, so {enabled: false, observers: true} places observers and estimates nothing else. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound. observerScore (always present) is {weights: {reporting, position, packets, clock, neighbors}, packetGapMinutes, neighborsStaleHours, offlineCap}, the resolved weights and thresholds of the #1183 observer score the browser computes: whole numbers, the weights add up to 100, offlineCap is 0-100; the defaults 30/20/20/20/10, 60, 48 and 30 when config.json has no usable observerScore section. observerScoreSet (always present) is whether config.json has a usable observerScore section; false means observerScore is the defaults. dagi (#1039) is whether the DAGI endpoints answer: dagi.enabled (missing: on) and an embedded DAGI asset that loads; Home hides its Find your area block when it is false. dagiGapLinks (#1034 M3, omitted unless dagi is true and dagi.gapLinks sets a link) is {observerGuideUrl?, hardwareUrl?}, the same links as GET /api/config/dagi's gapLinks; the Home recruiting card shows only with it, so Home never fetches /api/config/dagi for it. linkMargin (#1397, always present) is {sf, snrThresholdDb}: the spreading factor the link margin assumes (analytics.loraPreset.sf, default 8, the same key as the airtime metric) and the firmware's SNR threshold for it in dB (snr_threshold in RadioLibWrappers.cpp: SF7 -7.5 to SF12 -20; null for SF6, which the firmware does not score). The packet view's margin is an observation's snr minus snrThresholdDb.", Tag: "config"},
 		"GET /api/config/regions":        {Summary: "Get configured regions", Tag: "config"},
@@ -1077,6 +1079,28 @@ func propagationSchemas() map[string]*openAPISchema {
 				"evictedEdges":    count("Edges dropped by the edge cap since startup."),
 				"judgement":       openAPIRef("PropagationJudgement"),
 				"history":         openAPIRef("PropagationHistory"),
+			},
+		},
+		"PropagationNowResponse": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"lifted":        {Type: "boolean", Description: "True only when state is lifted."},
+				"state":         {Type: "string", Enum: []string{"lifted", "normal", "unknown"}, Description: "unknown until windowMinutes of live ingest are held, while ingest is stale, and while the history load that persistent edges are judged on still runs; the badge shows only for lifted."},
+				"windowMinutes": count("Length of the sliding window, minutes."),
+				"packets":       count("X: transmissions first seen in the window counted over a long edge that is neither persistent nor hidden."),
+				"hubEdges":      count("Yh: distinct such edges after the hub collapse."),
+				"thresholds":    openAPIRef("PropagationNowThresholds"),
+				"evaluatedAt":   {Type: "string", Description: "RFC3339 time the answer was computed (it is cached for 60 seconds)."},
+			},
+		},
+		"PropagationNowThresholds": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"minPackets":   count("lifted needs packets >= this (X)."),
+				"minHubEdges":  count("... and hubEdges >= this (Yh)."),
+				"hubDrop":      count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
+				"slotMinutes":  count("The window slides in slots of this many minutes."),
+				"staleMinutes": count("state is unknown when nothing was ingested for this many minutes."),
 			},
 		},
 		"PropagationHistory": {

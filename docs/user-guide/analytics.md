@@ -283,6 +283,8 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 
 The tab reloads every 5 minutes while it is open (every 15 seconds while the history is loading).
 
+**Lifted conditions now:** the Map and Live pages show a small badge, **Lifted conditions · N long links**, while the last hour looks like an opening: at least 10 packets over long links and at least 5 links, leaving out persistent links and the 2 busiest nodes, as for a lifted hour. It counts a sliding hour in 10-minute steps, so it can start or end a little before or after the coloured hours here. Tap it to open this tab for the last 24 hours. It only counts what the site heard live: for the first hour after a restart, while the older history is still loading, and while no packets arrive, it does not show.
+
 ## Neighbor Graph
 
 An interactive picture of which nodes hear each other directly, built from the paths in packets. Each line is a link between two nodes. Its score says how sure the site is that the two nodes really are neighbours.
