@@ -1040,8 +1040,8 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('VCR rewind and scrub fetch pages, never one 10,000-packet answer (#1502)', () => {
-    assert.ok(src.includes('newReplayPager(from).next()'), 'vcrRewind pages from the window start');
-    assert.ok(src.includes('newReplayPager(fetchFrom).next()'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(from))'), 'vcrRewind pages from the window start');
+    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(fetchFrom))'), 'vcrReplayFromTs pages from the scrub point');
     assert.ok(!/limit=10000|LIVE_MAP_MAX_NODES\}&grouped/.test(src), 'no single big replay fetch is left');
     assert.ok(!src.includes('const existingIds = new Set(VCR.buffer.map'),
       'the rewind replaces the buffer (its pages run on to now), so no id dedup against it');

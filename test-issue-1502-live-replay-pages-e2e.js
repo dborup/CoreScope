@@ -2,22 +2,27 @@
  * E2E (#1502): a Live jump back in time fetches pages that follow the replay.
  *
  * /api/packets?…since=… is answered by a stand-in for the server with the
- * #1502 semantics (ascending id order, offset, limit, maxObservations ending
- * the page before the packet that would pass it, truncated + nextOffset).
- * 300 packets of 30 observations: the first page is cut by observations
- * (33 packets), the rest come in two more pages. Packets share timestamps in
- * runs, one of them across the first page boundary.
+ * #1502 semantics (ascending id order, afterId, limit, maxObservations
+ * ending the page before the packet that would pass it, truncated) and a
+ * Date header 10 minutes ahead of the browser (a server clock the browser
+ * does not share). 300 packets of 30 observations: the first page is cut by
+ * observations (33 packets), the rest come in two more pages. Packets share
+ * timestamps in runs, one of them across the first page boundary.
  *
  * Covered, at 1280x800 and at 375x560 (touch):
  *   - scrub-and-play and the Rewind button both ask for a small first page
  *     (limit 50, maxObservations 1000) and never for limit=10000 or 2000;
- *     every page has the same until (the replay's start), so it ends;
- *   - each next page starts at the previous answer's nextOffset (or
- *     offset + packets) and is asked for while the replay still has
- *     packets to play (REPLAY, not at the end of the buffer);
+ *   - each next page starts after the last id of the previous answer
+ *     (afterId, no offset), and later pages end one second after the
+ *     server's Date of the first answer, not the browser clock (F8);
+ *   - page 2 is asked for while the replay has nearly all of page 1 still
+ *     to play: fails if the prefetch in startReplay is removed (F4);
  *   - the feed shows every packet once, in the order one answer would have
  *     played (time, then id), across both page boundaries;
  *   - after the last page the replay returns to LIVE;
+ *   - the Rewind button says it replays the scope from its start (F6);
+ *   - a failed page is tried again and the replay goes on; while it waits
+ *     for a page, and when it gives up, a role=status line says so (F2);
  *   - a new replay started while the old one waits for a page gets its
  *     first page once (the old replay's wait does not pull it in again).
  *
@@ -55,25 +60,37 @@ function makeRows(t0) {
   return rows;
 }
 
+const SERVER_AHEAD_MS = 10 * 60000;
+
 function serve(rows, url) {
   const q = new URL(url).searchParams;
-  const limit = Number(q.get('limit')), offset = Number(q.get('offset') || 0);
+  const limit = Number(q.get('limit'));
+  const after = Number(q.get('afterId') || 0);
   const maxObs = Number(q.get('maxObservations') || 0);
-  let page = q.get('order') === 'asc' ? rows.slice(offset, offset + limit) : rows.slice().reverse().slice(offset, offset + limit);
-  const out = { packets: page, total: rows.length, limit, offset };
+  const kept = rows.filter((r) => r.id > after);
+  const page = q.get('order') === 'asc' ? kept.slice(0, limit) : kept.slice().reverse().slice(0, limit);
+  const out = { packets: page, total: kept.length, limit, offset: 0 };
   if (maxObs) {
     let sum = 0;
     for (let i = 0; i < page.length; i++) {
       sum += page[i].observations.length;
-      if (sum > maxObs && i > 0) { out.packets = page.slice(0, i); out.truncated = true; out.nextOffset = offset + i; break; }
+      if (sum > maxObs && i > 0) { out.packets = page.slice(0, i); out.truncated = true; out.nextOffset = i; break; }
     }
   }
   return out;
 }
 
-let browser;
+// The server's answer: JSON and a Date header from the server's own clock.
+function fulfill(route, rows, url, browserNow) {
+  return route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    headers: { Date: new Date(browserNow + SERVER_AHEAD_MS).toUTCString() },
+    body: JSON.stringify(serve(rows, url)),
+  });
+}
 
-async function run(vp, way) {
+async function openLive(vp) {
   const touch = vp.width < 500;
   const ctx = await browser.newContext({ viewport: vp, isMobile: touch, hasTouch: touch });
   const page = await ctx.newPage();
@@ -83,46 +100,74 @@ async function run(vp, way) {
   await page.waitForSelector('.live-page', { timeout: 15000 });
   await page.waitForFunction(() => window._liveVCR && document.getElementById('vcrRewindBtn'), null, { timeout: 15000 });
   await page.waitForTimeout(800);
-
   const now = await page.evaluate(() => Date.now());
-  const rows = makeRows(now - 30 * 60000);
-  const requests = [];
-  await page.route(/\/api\/packets\?.*since=/, async (route) => {
-    const url = route.request().url();
-    const vcr = await page.evaluate(() => ({ mode: window._liveVCR().mode, playhead: window._liveVCR().playhead, buffer: window._liveVCR().buffer.length })).catch(() => null);
-    requests.push({ url, vcr });
-    await route.fulfill({ json: serve(rows, url) });
-  });
-  // Every feed card the replay adds, in order.
+  return { ctx, page, errors, now };
+}
+
+// In the page: every feed card the replay adds, every replay page request
+// with the number of cards fed when it was made (synchronously, at the
+// fetch call), and every text the page status line shows.
+async function instrument(page) {
   await page.evaluate(() => {
     window.__fed = [];
+    window.__pageReqs = [];
+    window.__status = [];
     const feed = document.querySelector('#liveFeed .panel-content') || document.getElementById('liveFeed');
     new MutationObserver((ms) => {
       for (const m of ms) for (const n of m.addedNodes) {
         if (n.nodeType === 1 && n.getAttribute('data-hash') && window._liveVCR().mode === 'REPLAY') window.__fed.push(n.getAttribute('data-hash'));
       }
     }).observe(feed, { childList: true, subtree: true });
+    const st = document.getElementById('vcrPageStatus');
+    new MutationObserver(() => {
+      if (!st.hidden && st.textContent) window.__status.push({ kind: st.dataset.kind, text: st.textContent, role: st.getAttribute('role') });
+    }).observe(st, { childList: true, characterData: true, subtree: true, attributes: true });
+    const of = window.fetch;
+    window.fetch = function (u) {
+      if (/\/api\/packets\?.*since=/.test(String(u))) window.__pageReqs.push({ url: String(u), fed: window.__fed.length });
+      return of.apply(this, arguments);
+    };
     while (window._liveVCR().speed !== 8) window._liveVcrSpeedCycle();
   });
+}
 
-  await page.evaluate(({ way, since }) => {
+async function scrubTo(page, since) {
+  await page.evaluate((since) => {
     const V = window._liveVCR();
-    if (way === 'scrub') {
-      window._liveVcrPause();
-      V.scrubTs = since;
-      document.getElementById('vcrPauseBtn').click();
-    } else {
-      V.timelineScope = 3600000;
-      document.getElementById('vcrRewindBtn').click();
-    }
-  }, { way, since: now - 31 * 60000 });
+    window._liveVcrPause(); V.scrubTs = since; document.getElementById('vcrPauseBtn').click();
+  }, since);
+}
+
+let browser;
+
+async function run(vp, way) {
+  const { ctx, page, errors, now } = await openLive(vp);
+  const rows = makeRows(now - 30 * 60000);
+  const requests = [];
+  await page.route(/\/api\/packets\?.*since=/, async (route) => {
+    const url = route.request().url();
+    const vcr = await page.evaluate(() => ({ mode: window._liveVCR().mode })).catch(() => null);
+    requests.push({ url, vcr });
+    await fulfill(route, rows, url, now);
+  });
+  await instrument(page);
+  const label = await page.evaluate(() => {
+    const b = document.getElementById('vcrRewindBtn');
+    return { title: b.title, aria: b.getAttribute('aria-label') };
+  });
+
+  if (way === 'scrub') {
+    await scrubTo(page, now - 31 * 60000);
+  } else {
+    await page.evaluate(() => { window._liveVCR().timelineScope = 3600000; document.getElementById('vcrRewindBtn').click(); });
+  }
 
   await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
   await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 60000 });
   await page.waitForTimeout(200);
-  const fed = await page.evaluate(() => window.__fed.slice());
+  const got = await page.evaluate(() => ({ fed: window.__fed.slice(), pageReqs: window.__pageReqs.slice() }));
   await ctx.close();
-  return { requests, fed, rows, errors };
+  return { requests, fed: got.fed, pageReqs: got.pageReqs, rows, errors, now, label };
 }
 
 (async () => {
@@ -137,17 +182,25 @@ async function run(vp, way) {
         for (const q of qs) {
           assert(q.get('order') === 'asc' && q.get('expand') === 'observations', 'ascending, expanded: ' + q);
           assert(q.get('limit') !== '10000' && q.get('limit') !== '2000', 'no single big answer: ' + q);
-          assert(q.get('until') === qs[0].get('until') && Date.parse(q.get('until')) > Date.parse(q.get('since')), 'every page ends at the replay start: ' + q);
+          assert(q.get('offset') === null, 'no offset cursor (eviction moves it): ' + q);
         }
-        assert(qs[0].get('limit') === '50' && qs[0].get('maxObservations') === '1000' && qs[0].get('offset') === '0', 'small first page: ' + qs[0]);
+        assert(qs[0].get('limit') === '50' && qs[0].get('maxObservations') === '1000' && qs[0].get('afterId') === null, 'small first page: ' + qs[0]);
+        assert(qs[0].get('until') === null, 'the first page is not bounded by the browser clock: ' + qs[0]);
+        // Later pages end 1 s after the server's Date (seconds) of the first answer.
+        const serverUntil = new Date(Math.floor((r.now + SERVER_AHEAD_MS) / 1000) * 1000 + 1000).toISOString();
+        for (const q of qs.slice(1)) assert(q.get('until') === serverUntil, `until is the server's clock ${serverUntil}: ` + q);
         // The first answer is cut after 33 packets (33 × 30 > 1000).
-        assert(qs[1].get('offset') === '33', 'the second page starts at nextOffset 33: ' + qs[1]);
+        assert(qs[1].get('afterId') === String(7000000 + 32), 'the second page starts after the last id of the first: ' + qs[1]);
         assert(qs[1].get('maxObservations') === '5000', 'later pages are bounded by observations: ' + qs[1]);
-        assert(qs[2].get('offset') === String(33 + 166), 'the third page follows the second (cut at 166): ' + qs[2]);
+        assert(qs[2].get('afterId') === String(7000000 + 33 + 166 - 1), 'the third page follows the second (cut at 166): ' + qs[2]);
         for (let i = 1; i < r.requests.length; i++) {
           const v = r.requests[i].vcr;
           assert(v && v.mode === 'REPLAY', `page ${i + 1} was asked for during the replay: ` + JSON.stringify(v));
         }
+        // F4: page 1 holds 33 groups. With the prefetch, page 2 is asked for
+        // on the first tick; without it, only after all 33 have played.
+        assert(r.pageReqs.length >= 2 && r.pageReqs[1].fed < 10, 'page 2 asked for well before page 1 ran out: ' + JSON.stringify(r.pageReqs.map((x) => x.fed)));
+        assert(r.label.title === 'Replay the last 1 h from its start' && r.label.aria === r.label.title, 'Rewind says what it replays: ' + JSON.stringify(r.label));
         const want = r.rows.slice().sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp) || a.id - b.id).map((x) => x.hash);
         const seen = new Set(r.fed);
         assert(seen.size === r.fed.length, 'no packet twice in the feed');
@@ -179,7 +232,7 @@ async function run(vp, way) {
       // it is still in flight when A's second page settles.
       if (k === 2) await new Promise((r) => setTimeout(r, 2000));
       if (k === 3) await new Promise((r) => setTimeout(r, 3500));
-      await route.fulfill({ json: serve(k <= 2 ? rowsA : rowsB, url) });
+      await fulfill(route, k <= 2 ? rowsA : rowsB, url, now);
     });
     await page.evaluate(() => { while (window._liveVCR().speed !== 8) window._liveVcrSpeedCycle(); });
     await page.evaluate((since) => {
@@ -202,6 +255,94 @@ async function run(vp, way) {
     assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
     assert(r.a === 0, 'no entry of the old replay in the new buffer: ' + JSON.stringify(r));
     assert(r.n === r.unique, 'every observation once: ' + JSON.stringify(r));
+  });
+
+  // F2: a failed page is tried again after growing waits, keeps its place,
+  // and the user sees a role=status line while it waits and retries.
+  await test('1280x800: a page that fails twice is tried again; the replay goes on with every packet once', async () => {
+    const { ctx, page, errors, now } = await openLive({ width: 1280, height: 800 });
+    const rows = makeRows(now - 30 * 60000);
+    let n = 0;
+    const urls = [];
+    await page.route(/\/api\/packets\?.*since=/, async (route) => {
+      const url = route.request().url();
+      const k = ++n;
+      urls.push(url);
+      if (k === 2 || k === 3) return route.fulfill({ status: 500, body: 'boom' });
+      if (k === 4) await new Promise((r) => setTimeout(r, 1500)); // the replay now waits for it
+      await fulfill(route, rows, url, now);
+    });
+    await instrument(page);
+    await page.evaluate(() => { window.LiveReplayPages.RETRY_DELAYS = [150, 300, 600]; });
+    await scrubTo(page, now - 31 * 60000);
+    await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
+    await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 60000 });
+    await page.waitForTimeout(200);
+    const r = await page.evaluate(() => {
+      const st = document.getElementById('vcrPageStatus');
+      return { fed: window.__fed.slice(), status: window.__status.slice(), hidden: st.hidden };
+    });
+    await ctx.close();
+    assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+    const after = urls.map((u) => new URL(u).searchParams.get('afterId'));
+    assert(after[1] === after[2] && after[2] === after[3], 'every try asks for the same page (the place is kept): ' + after.join());
+    assert(r.fed.length === N && new Set(r.fed).size === N, `every packet once after the retries: ${r.fed.length}/${N}`);
+    const retries = r.status.filter((x) => x.kind === 'retry');
+    assert(retries.length >= 2 && retries.every((x) => x.role === 'status'), 'a role=status line per try: ' + JSON.stringify(r.status));
+    assert(/Trying again in/.test(retries[0].text) && /1 of 3/.test(retries[0].text) && /2 of 3/.test(retries[retries.length - 1].text), 'it says when it tries again: ' + JSON.stringify(retries));
+    assert(r.status.some((x) => x.kind === 'waiting' && /Loading more packets/.test(x.text)), 'it says when it waits for a page: ' + JSON.stringify(r.status));
+    assert(r.hidden, 'the line goes away once the replay has its pages');
+  });
+
+  for (const vp of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
+    await test(`${vp.width}x${vp.height}: a page that fails every try ends the replay with a visible message`, async () => {
+      const { ctx, page, errors, now } = await openLive(vp);
+      const rows = makeRows(now - 30 * 60000);
+      let n = 0;
+      await page.route(/\/api\/packets\?.*since=/, async (route) => {
+        const url = route.request().url();
+        if (++n >= 2) return route.fulfill({ status: 503, body: 'down' });
+        await fulfill(route, rows, url, now);
+      });
+      await instrument(page);
+      await page.evaluate(() => { window.LiveReplayPages.RETRY_DELAYS = [100, 200, 300]; });
+      await scrubTo(page, now - 31 * 60000);
+      await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
+      await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 30000 });
+      await page.waitForTimeout(300);
+      const r = await page.evaluate(() => {
+        const st = document.getElementById('vcrPageStatus');
+        const b = st.getBoundingClientRect();
+        return {
+          fed: window.__fed.length, n: window.__pageReqs.length,
+          hidden: st.hidden, kind: st.dataset.kind, role: st.getAttribute('role'), text: st.textContent,
+          box: { top: b.top, bottom: b.bottom, left: b.left, right: b.right, w: b.width, h: b.height },
+          vw: window.innerWidth, vh: window.innerHeight,
+          scrollX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      await ctx.close();
+      assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+      assert(r.n === 1 + 4, 'the first page and four tries of the second: ' + r.n);
+      assert(r.fed === 33, 'page 1 played to its end: ' + r.fed);
+      assert(!r.hidden && r.kind === 'failed' && r.role === 'status', 'a role=status failure line: ' + JSON.stringify(r));
+      assert(/Replay stopped/.test(r.text) && /HTTP 503/.test(r.text), 'it says why: ' + r.text);
+      assert(r.box.w > 0 && r.box.h > 0 && r.box.top >= 0 && r.box.bottom <= r.vh && r.box.left >= 0 && r.box.right <= r.vw, 'visible in the viewport: ' + JSON.stringify(r));
+      assert(!r.scrollX, 'no sideways scroll');
+    });
+  }
+
+  // F6: the Rewind button names the scope it replays from its start.
+  await test('375x560: the Rewind label follows the scope', async () => {
+    const { ctx, page, errors } = await openLive({ width: 375, height: 560 });
+    await page.tap('.vcr-scope-btn[data-scope="21600000"]');
+    const r = await page.evaluate(() => {
+      const b = document.getElementById('vcrRewindBtn');
+      return { title: b.title, aria: b.getAttribute('aria-label') };
+    });
+    await ctx.close();
+    assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+    assert(r.title === 'Replay the last 6 h from its start' && r.aria === r.title, JSON.stringify(r));
   });
 
   await browser.close();

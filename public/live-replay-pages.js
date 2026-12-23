@@ -8,12 +8,23 @@
  * (maxObservations), and the server says when it cut one (truncated,
  * nextOffset).
  *
- * Pages follow the server's ascending id order with an offset cursor, so a
- * page boundary between equal timestamps neither drops nor repeats a packet.
+ * Pages follow the server's ascending id order with an "after this id"
+ * cursor (afterId). An offset would count from the store's oldest packet,
+ * and the store evicts its oldest packets while a long replay plays, so an
+ * offset would skip packets; the last id of a page does not move. A page
+ * boundary between equal timestamps neither drops nor repeats a packet.
+ *
  * The groups of a new page are merged into the groups not played yet, in the
  * order one answer would have played them. A packet whose page arrives after
  * the replay has passed its time (an observer that uploads hours late gives
- * an old timestamp a new id) plays as soon as its page arrives.
+ * an old timestamp a new id, or an observer clock that runs behind) plays as
+ * soon as its page arrives. The replay clock does not run back for it
+ * (clockAfter): the clock shows the latest time played so far.
+ *
+ * The first page is not bounded by time. Later pages end one second after
+ * the server's clock (the HTTP Date) when the first page was answered, so
+ * they hold what one answer held then, the paging ends even at 1/4x, and a
+ * browser clock that runs behind leaves out nothing.
  *
  * Pure: no DOM, no globals besides window.LiveReplayPages. live.js wires it.
  */
@@ -26,47 +37,57 @@
   // Entries the replay keeps; older played ones are dropped above it.
   var BUFFER_MAX = 20000;
 
-  // until (optional, exclusive): the replay's start time, so the pages hold
-  // what one answer held then and the paging ends even when the replay
-  // plays slower than the mesh sends.
-  function pageUrl(since, offset, size, until) {
+  // Waits before each new try of a failed page; the paging gives up after
+  // the last one (live.js says so to the user).
+  var RETRY_DELAYS = [1000, 2000, 4000, 8000];
+
+  // afterId (0 = from the start) and until (optional) as described above.
+  function pageUrl(since, afterId, size, until) {
     return '/api/packets?limit=' + size.limit +
       '&grouped=false&expand=observations' +
       '&since=' + encodeURIComponent(since) +
       (until ? '&until=' + encodeURIComponent(until) : '') +
-      '&order=asc&offset=' + offset +
+      '&order=asc' +
+      (afterId > 0 ? '&afterId=' + afterId : '') +
       '&maxObservations=' + size.maxObservations;
   }
 
-  // Where the next page starts after `data`, the answer at `offset`, and
-  // whether that answer was the last page: one short of the limit the server
-  // applied (it clamps limit to listLimits.packetsMax and echoes it).
-  function nextCursor(offset, size, data) {
+  // The cursor after `data`, the answer after `afterId`, and whether that
+  // answer was the last page: one short of the limit the server applied (it
+  // clamps limit to listLimits.packetsMax and echoes it), or one whose
+  // cursor would not move on. A page the server cut by observations is not
+  // the last.
+  function nextCursor(afterId, size, data) {
     var pkts = (data && data.packets) || [];
-    var next = offset + pkts.length;
-    if (data && data.truncated && pkts.length) {
-      var n = Number(data.nextOffset);
-      return { offset: n > offset ? n : next, done: false };
-    }
+    var last = pkts.length ? Number(pkts[pkts.length - 1].id) : NaN;
+    var next = last > afterId ? last : afterId;
+    if (next === afterId) return { afterId: afterId, done: true };
+    if (data && data.truncated) return { afterId: next, done: false };
     var applied = data && Number(data.limit) > 0 ? Math.min(size.limit, Number(data.limit)) : size.limit;
-    return { offset: next, done: pkts.length < applied };
+    return { afterId: next, done: pkts.length < applied };
   }
 
-  // fetchJson(url) -> Promise of the parsed answer. next() -> Promise of the
-  // next page's packets ([] once done); a call while a page is in flight
-  // returns that page's promise. A failed page can be asked for again.
+  // fetchJson(url) -> Promise of the parsed answer, with serverDateMs (the
+  // HTTP Date, ms) when known. next() -> Promise of the next page's packets
+  // ([] once done); a call while a page is in flight returns that page's
+  // promise. A failed page keeps the cursor and can be asked for again.
   function createPager(opts) {
     var first = opts.first || FIRST_PAGE;
     var page = opts.page || PAGE;
-    var pager = { offset: 0, done: false, inFlight: null, pages: 0 };
+    var now = opts.now || Date.now;
+    var pager = { afterId: 0, until: null, done: false, inFlight: null, pages: 0 };
     pager.next = function () {
       if (pager.inFlight) return pager.inFlight;
       if (pager.done) return Promise.resolve([]);
       var size = pager.pages === 0 ? first : page;
-      var at = pager.offset;
-      pager.inFlight = opts.fetchJson(pageUrl(opts.since, at, size, opts.until)).then(function (data) {
+      var at = pager.afterId;
+      pager.inFlight = opts.fetchJson(pageUrl(opts.since, at, size, pager.until)).then(function (data) {
+        if (pager.until == null) {
+          var t = data && Number(data.serverDateMs) > 0 ? Number(data.serverDateMs) : now();
+          pager.until = new Date(t + 1000).toISOString();
+        }
         var c = nextCursor(at, size, data);
-        pager.offset = c.offset;
+        pager.afterId = c.afterId;
         pager.done = c.done;
         pager.pages++;
         pager.inFlight = null;
@@ -78,6 +99,18 @@
       return pager.inFlight;
     };
     return pager;
+  }
+
+  // The replay clock after playing a group at groupTs: never back.
+  function clockAfter(clock, groupTs) {
+    return clock == null || groupTs > clock ? groupTs : clock;
+  }
+
+  // The Rewind button's title and aria-label for a window of `ms`.
+  function rewindLabel(ms) {
+    var h = ms / 3600000;
+    var span = h >= 1 ? (Math.round(h * 10) / 10) + ' h' : Math.round(ms / 60000) + ' min';
+    return 'Replay the last ' + span + ' from its start';
   }
 
   // Buffer entries ({ts, pkt}) grouped by hash and sorted by each group's
@@ -146,5 +179,8 @@
     groupEntries: groupEntries,
     mergeGroups: mergeGroups,
     trimCount: trimCount,
+    RETRY_DELAYS: RETRY_DELAYS,
+    clockAfter: clockAfter,
+    rewindLabel: rewindLabel,
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -671,6 +671,7 @@
     timelineFetchedScope: 0, // last fetched scope to avoid redundant fetches
     replayGen: 0,            // generation counter — incremented on each replay/rewind to discard stale async results
     pager: null,             // #1502 — the server pages of the current replay (live-replay-pages.js)
+    replayClock: null,       // #1502 — latest time the replay has played; never runs back
   };
   // #1599 — drop live WS packets during a manual replay handoff without
   // entering VCR PAUSED (which freezes the canvas engine and kills the very
@@ -1295,6 +1296,9 @@
     stopReplay();
     VCR.replayGen++; // invalidate any in-flight async chunk processing
     VCR.pager = null;
+    VCR.replayClock = null;
+    replayWaiting = false;
+    setReplayPageStatus(null);
     VCR.playhead = -1;
     VCR.speed = 1;
     VCR.missedCount = 0;
@@ -1336,7 +1340,7 @@
 
     // #1502 — packets from the scrub point forward, in pages that follow
     // the replay: a small first page, the rest while it plays.
-    newReplayPager(fetchFrom).next()
+    fetchReplayPageRetrying(newReplayPager(fetchFrom))
       .then(expandToBufferEntriesAsync)
       .then(function(replayEntries) {
         if (gen !== VCR.replayGen) return; // stale async result — user changed mode
@@ -1355,35 +1359,108 @@
       .catch(() => { if (gen === VCR.replayGen) vcrResumeLive(); });
   }
 
-  // #1502 — the pager of a new replay from `since` (ISO), owned by VCR,
-  // up to now: the packets one answer held, and a replay that ends.
+  // #1502 — the pager of a new replay from `since` (ISO), owned by VCR.
+  // Later pages end at the server's clock when the first page was answered
+  // (its HTTP Date), so the replay ends and a slow browser clock loses
+  // nothing (live-replay-pages.js).
   function newReplayPager(since) {
     replayAddPage = null; // the last replay's closure takes no more pages
+    replayWaiting = false;
+    clearReplayFailure();
     VCR.pager = window.LiveReplayPages.createPager({
       since: since,
-      until: new Date().toISOString(),
       fetchJson: function(url) {
         return fetch(url).then(function(r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
+          const date = Date.parse(r.headers.get('Date') || '');
+          return r.json().then(function(data) {
+            if (data && date > 0) data.serverDateMs = date;
+            return data;
+          });
         });
       },
     });
     return VCR.pager;
   }
 
+  // #1502 — the replay's page status line (role=status): waiting for a
+  // page, trying a failed one again, or why the replay stopped. null hides
+  // it; a failure stays up for REPLAY_FAILED_SHOW_MS, past the return to
+  // LIVE, unless a new replay starts.
+  const REPLAY_FAILED_SHOW_MS = 15000;
+  const REPLAY_WAITING_TEXT = 'Loading more packets…';
+  let replayStatusTimer = null;
+  let replayWaiting = false; // the replay has played all it has and waits for a page
+  function setReplayPageStatus(kind, text) {
+    const el = document.getElementById('vcrPageStatus');
+    if (!el) return;
+    if (kind === null && el.dataset.kind === 'failed' && replayStatusTimer) return;
+    if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
+    if (!kind) {
+      el.hidden = true; el.textContent = ''; delete el.dataset.kind;
+      return;
+    }
+    el.dataset.kind = kind;
+    el.textContent = text;
+    el.hidden = false;
+    if (kind === 'failed') {
+      replayStatusTimer = setTimeout(function() {
+        replayStatusTimer = null;
+        setReplayPageStatus(null);
+      }, REPLAY_FAILED_SHOW_MS);
+    }
+  }
+  function clearReplayFailure() {
+    if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
+    setReplayPageStatus(null);
+  }
+
+  // #1502 review F2 — the pager's next page, tried again after each of
+  // LiveReplayPages.RETRY_DELAYS when it fails. The pager keeps its cursor,
+  // so a try that succeeds goes on where the replay was. Gives up (rejects)
+  // after the last wait, and says so; stops quietly once another replay or
+  // LIVE owns VCR.
+  function fetchReplayPageRetrying(pager) {
+    const LRP = window.LiveReplayPages;
+    const gen = VCR.replayGen;
+    const current = function() { return gen === VCR.replayGen && pager === VCR.pager; };
+    let tries = 0;
+    function attempt() {
+      return pager.next().then(function(pkts) {
+        if (tries && current()) setReplayPageStatus(null);
+        return pkts;
+      }, function(err) {
+        if (!current()) throw err;
+        const why = (err && err.message) || 'network error';
+        if (tries >= LRP.RETRY_DELAYS.length) {
+          setReplayPageStatus('failed', 'Replay stopped: packets could not be loaded (' + why + ').');
+          throw err;
+        }
+        const wait = LRP.RETRY_DELAYS[tries++];
+        setReplayPageStatus('retry', 'Could not load packets (' + why + '). Trying again in ' +
+          Math.round(wait / 1000) + ' s (' + tries + ' of ' + LRP.RETRY_DELAYS.length + ')…');
+        return new Promise(function(resolve) { setTimeout(resolve, wait); }).then(function() {
+          if (!current()) throw err;
+          setReplayPageStatus(replayWaiting ? 'waiting' : null, REPLAY_WAITING_TEXT);
+          return attempt();
+        });
+      });
+    }
+    return attempt();
+  }
+
   // #1502 — fetch the current replay's next page and hand its entries to
   // the running replay (replayAddPage), or to the buffer if none runs. One
-  // load per pager at a time; a failed page ends the paging, as a failed
-  // next page always did. Resolves true if the page added packets.
+  // load per pager at a time. A page that fails every try ends the paging
+  // (the replay plays what it has, then goes LIVE) with a visible message.
+  // Resolves true if the page added packets.
   let replayAddPage = null;
   function loadReplayPage() {
     const pager = VCR.pager;
-    // Before its first page is in, a pager belongs to the call that made it.
-    if (!pager || pager.done || pager.pages === 0) return Promise.resolve(false);
+    if (!pager || pager.done) return Promise.resolve(false);
     if (pager.load) return pager.load;
     const gen = VCR.replayGen;
-    pager.load = pager.next()
+    pager.load = fetchReplayPageRetrying(pager)
       .then(expandToBufferEntriesAsync)
       .then(function(entries) {
         pager.load = null;
@@ -1431,6 +1508,16 @@
     startReplay();
   }
 
+  // #1502 review F6 — Rewind replays the whole scope from its start (1x),
+  // and its title and label say so.
+  function updateRewindLabel() {
+    const btn = document.getElementById('vcrRewindBtn');
+    if (!btn) return;
+    const label = window.LiveReplayPages.rewindLabel(VCR.timelineScope);
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+
   function vcrRewind(ms) {
     stopReplay();
     VCR.replayGen++;
@@ -1439,7 +1526,7 @@
     // the replay up to now (so they carry the packets the live buffer
     // held). Nothing in the window: replay the live buffer, as before.
     const from = new Date(Date.now() - ms).toISOString();
-    newReplayPager(from).next()
+    fetchReplayPageRetrying(newReplayPager(from))
       .then(expandToBufferEntriesAsync)
       .then(function(newEntries) {
         if (gen !== VCR.replayGen) return; // stale async result
@@ -1463,6 +1550,7 @@
 
     // Pre-aggregate VCR buffer by hash so each tick renders a full tree
     let replayGroups = LRP.groupEntries(VCR.buffer);
+    VCR.replayClock = null;
     console.log('[vcr] ' + replayGroups.length + ' groups from ' + VCR.buffer.length + ' buffer entries. Top 3:', replayGroups.slice(0,3).map(g => g.packets.length + ' obs'));
     let groupIdx = 0;
     let playedTs = null;
@@ -1486,7 +1574,15 @@
       if (groupIdx >= replayGroups.length) {
         // Played everything loaded: wait for the page in flight, or end.
         if (VCR.pager && !VCR.pager.done) {
+          replayWaiting = true;
+          const st = document.getElementById('vcrPageStatus');
+          if (st && (st.hidden || st.dataset.kind === 'waiting')) setReplayPageStatus('waiting', REPLAY_WAITING_TEXT);
           loadReplayPage().then(function() {
+            if (run === replayRun && gen === VCR.replayGen) {
+              replayWaiting = false;
+              const el = document.getElementById('vcrPageStatus');
+              if (el && el.dataset.kind === 'waiting') setReplayPageStatus(null);
+            }
             // Not if another replay (a scrub, a rewind) started meanwhile.
             if (run === replayRun && gen === VCR.replayGen && VCR.mode === 'REPLAY') tick();
           });
@@ -1497,10 +1593,14 @@
       }
       const group = replayGroups[groupIdx];
       playedTs = group.ts;
+      // #1502 review F3 — pages follow id order, so a page can bring a
+      // packet older than the time already played (a late upload, an
+      // observer clock behind). It plays at once; the clock stays put.
+      VCR.replayClock = LRP.clockAfter(VCR.replayClock, group.ts);
       // #880 — a follow owns the map: the replay keeps its clock but does
       // not animate (as live packets are buffered, not drawn, in LIVE).
       if (!followState) renderPacketTree(group.packets);
-      updateVCRClock(group.ts);
+      updateVCRClock(VCR.replayClock);
       updateVCRLcd();
       VCR.playhead = Math.min(VCR.buffer.length, VCR.playhead + group.packets.length);
       updateVCRUI();
@@ -1995,6 +2095,8 @@
     } else if (VCR.scrubTs != null) {
       // Scrubbed to a specific time — hold there
       x = ((VCR.scrubTs - startTs) / scopeMs) * cw;
+    } else if (VCR.mode === 'REPLAY' && VCR.replayClock != null) {
+      x = ((VCR.replayClock - startTs) / scopeMs) * cw; // #1502 F3: never back
     } else if (VCR.playhead >= 0 && VCR.playhead < VCR.buffer.length) {
       const playTs = VCR.buffer[VCR.playhead].ts;
       x = ((playTs - startTs) / scopeMs) * cw;
@@ -2789,7 +2891,7 @@
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
         <div class="vcr-bar" id="vcrBar" data-map-chrome data-map-yield>
           <div class="vcr-controls">
-            <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
+            <button id="vcrRewindBtn" class="vcr-btn" title="Replay the last 1 h from its start" aria-label="Replay the last 1 h from its start">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>
             <button id="vcrLiveBtn" class="vcr-btn vcr-live-btn" title="Jump to live" aria-label="Snap to Live">LIVE</button>
             <button id="vcrSpeedBtn" class="vcr-btn" title="Playback speed" aria-label="Speed 1x">1x</button>
@@ -2820,6 +2922,7 @@
             <div class="vcr-lcd-row vcr-lcd-pkts" id="vcrLcdPkts"></div>
           </div>
           <div id="vcrPrompt" class="vcr-prompt hidden"></div>
+          <div id="vcrPageStatus" class="vcr-page-status" role="status" aria-live="polite" hidden></div>
         </div>
       </div>`;
 
@@ -3967,6 +4070,7 @@
       // Rewind by current scope
       vcrRewind(VCR.timelineScope);
     });
+    updateRewindLabel();
 
     // Scope buttons (#1234: exclude .vcr-scope-more which is the dropdown trigger)
     document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(btn => {
@@ -3975,6 +4079,7 @@
         btn.classList.add('active');
         btn.setAttribute('aria-checked', 'true');
         VCR.timelineScope = parseInt(btn.dataset.scope);
+        updateRewindLabel();
         fetchTimelineTimestamps().then(() => updateTimeline());
       });
     });
@@ -7706,7 +7811,8 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null; VCR.replayClock = null;
+    if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
   }
 
   let _themeRefreshHandler = null;

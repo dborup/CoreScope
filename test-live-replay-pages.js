@@ -21,7 +21,7 @@ function test(name, fn) {
   } catch (e) { done(e); }
 }
 
-const ctx = { window: {}, console, Promise, Math, Number, Array, Object, String, Map, Set, Error, JSON, encodeURIComponent, URLSearchParams };
+const ctx = { window: {}, console, Promise, Math, Number, Array, Object, String, Map, Set, Error, JSON, Date, encodeURIComponent, URLSearchParams };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/live-replay-pages.js'), 'utf8'), ctx, { filename: 'live-replay-pages.js' });
 const P = ctx.window.LiveReplayPages;
@@ -32,16 +32,20 @@ test('module is exposed', () => { assert.ok(P, 'window.LiveReplayPages'); });
 
 // --- A stand-in for /api/packets?expand=observations&order=asc with the
 // server's #1502 semantics (pinned by the Go tests): ascending id order,
-// offset/limit, and maxObservations ending the page before the packet that
-// would pass it, keeping at least one.
+// afterId keeping ids above it, limit, and maxObservations ending the page
+// before the packet that would pass it, keeping at least one. evict(n)
+// drops the n oldest packets, as the store's eviction does.
 function makeServer(txs) {
   const calls = [];
+  let store = txs.slice();
   function fetchJson(url) {
     const q = new URLSearchParams(url.split('?')[1]);
     calls.push(url);
     const limit = Number(q.get('limit')), offset = Number(q.get('offset') || 0);
+    const after = Number(q.get('afterId') || 0);
     const maxObs = q.get('maxObservations') ? Number(q.get('maxObservations')) : 0;
-    let page = txs.slice(offset, offset + limit);
+    const rows = store.filter((t) => t.id > after);
+    let page = rows.slice(offset, offset + limit);
     let truncated = false;
     if (maxObs) {
       let sum = 0, n = page.length;
@@ -51,11 +55,11 @@ function makeServer(txs) {
       }
       if (n < page.length) { page = page.slice(0, n); truncated = true; }
     }
-    const out = { packets: page, total: txs.length, limit, offset };
+    const out = { packets: page, total: rows.length, limit, offset };
     if (truncated) { out.truncated = true; out.nextOffset = offset + page.length; }
     return Promise.resolve(JSON.parse(JSON.stringify(out)));
   }
-  return { fetchJson, calls };
+  return { fetchJson, calls, evict: (n) => { store = store.slice(n); } };
 }
 
 // Deterministic data: bursts of packets that share a timestamp, so page
@@ -122,52 +126,106 @@ test('groupEntries keeps packets without a hash apart', () => {
   assert.strictEqual(g[2].ts, 3);
 });
 
-test('pageUrl asks for one ascending, expanded page from the cursor', () => {
-  const u = P.pageUrl('2026-12-22T12:00:00.000Z', 150, { limit: 500, maxObservations: 5000 });
-  assert.ok(u.startsWith('/api/packets?'), u);
-  const q = new URLSearchParams(u.split('?')[1]);
-  assert.strictEqual(q.get('limit'), '500');
-  assert.strictEqual(q.get('offset'), '150');
-  assert.strictEqual(q.get('maxObservations'), '5000');
+function qs(url) { return new URLSearchParams(url.split('?')[1]); }
+
+test('pageUrl asks for one ascending, expanded page after the cursor', () => {
+  const q = qs(P.pageUrl('2026-12-22T12:00:00.000Z', 150, { limit: 500, maxObservations: 5000 }));
   assert.strictEqual(q.get('since'), '2026-12-22T12:00:00.000Z');
   assert.strictEqual(q.get('order'), 'asc');
   assert.strictEqual(q.get('expand'), 'observations');
-  assert.strictEqual(q.get('grouped'), 'false');
+  assert.strictEqual(q.get('afterId'), '150');
+  assert.strictEqual(q.get('offset'), null, 'no offset: eviction would move it (#1502 F1)');
+  assert.strictEqual(q.get('limit'), '500');
+  assert.strictEqual(q.get('maxObservations'), '5000');
+  assert.strictEqual(qs(P.pageUrl('S', 0, P.FIRST_PAGE)).get('afterId'), null, 'the first page has no cursor');
 });
 
-test('the first page is small; later pages are bounded by observations', () => {
-  assert.ok(P.FIRST_PAGE.limit <= 100 && P.FIRST_PAGE.maxObservations <= 2000, JSON.stringify(P.FIRST_PAGE));
-  assert.ok(P.PAGE.limit > P.FIRST_PAGE.limit && P.PAGE.maxObservations <= 20000, JSON.stringify(P.PAGE));
-  assert.ok(P.PREFETCH_GROUPS > 0 && P.PREFETCH_GROUPS < P.PAGE.limit);
+test('nextCursor: the next page starts after the last id of this one', () => {
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 50 }, { packets: [{ id: 11 }, { id: 14 }], truncated: true, nextOffset: 2 })), { afterId: 14, done: false });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(0, { limit: 3 }, { packets: [{ id: 1 }, { id: 2 }, { id: 3 }] })), { afterId: 3, done: false });
 });
-
-test('nextCursor: a cut answer continues at nextOffset', () => {
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 50 }, { packets: [1, 2, 3], truncated: true, nextOffset: 13 })), { offset: 13, done: false });
-});
-test('nextCursor: a full page is not the last; a short or empty one is', () => {
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(0, { limit: 3 }, { packets: [1, 2, 3] })), { offset: 3, done: false });
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(3, { limit: 3 }, { packets: [1] })), { offset: 4, done: true });
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(4, { limit: 3 }, { packets: [] })), { offset: 4, done: true });
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(4, { limit: 3 }, {})), { offset: 4, done: true });
+test('nextCursor: a short or empty page is the last; a cut one is not', () => {
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(3, { limit: 3 }, { packets: [{ id: 4 }] })), { afterId: 4, done: true });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(4, { limit: 3 }, { packets: [] })), { afterId: 4, done: true });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(4, { limit: 3 }, {})), { afterId: 4, done: true });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(4, { limit: 50 }, { packets: [{ id: 5 }], truncated: true })), { afterId: 5, done: false });
 });
 test('nextCursor: a page short of the limit the server applied is not the last (#1502 review)', () => {
   // The server clamps limit to listLimits.packetsMax and echoes it.
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(0, { limit: 500 }, { packets: [1, 2, 3], limit: 3 })), { offset: 3, done: false });
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(3, { limit: 500 }, { packets: [1, 2], limit: 3 })), { offset: 5, done: true });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(0, { limit: 500 }, { packets: [{ id: 1 }, { id: 2 }, { id: 3 }], limit: 3 })), { afterId: 3, done: false });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(3, { limit: 500 }, { packets: [{ id: 4 }, { id: 5 }], limit: 3 })), { afterId: 5, done: true });
+});
+test('nextCursor: a cursor that would not move on ends the paging', () => {
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 50 }, { packets: [], truncated: true })), { afterId: 10, done: true });
+  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 2 }, { packets: [{ id: 9 }, { id: 10 }] })), { afterId: 10, done: true });
 });
 test('pageUrl bounds the pages by until when given (the replay ends)', () => {
-  const q = new URLSearchParams(P.pageUrl('S', 0, P.PAGE, '2026-12-22T13:00:00.000Z').split('?')[1]);
-  assert.strictEqual(q.get('until'), '2026-12-22T13:00:00.000Z');
-  assert.strictEqual(new URLSearchParams(P.pageUrl('S', 0, P.PAGE).split('?')[1]).get('until'), null);
+  assert.strictEqual(qs(P.pageUrl('S', 0, P.PAGE, '2026-12-22T13:00:00.000Z')).get('until'), '2026-12-22T13:00:00.000Z');
+  assert.strictEqual(qs(P.pageUrl('S', 0, P.PAGE)).get('until'), null);
 });
-test('pager: passes until to every page', () => {
+
+// #1502 review F1: the store evicts its oldest packets between two pages.
+test('pager: eviction of the oldest packets between pages skips nothing', () => {
+  const srv = makeServer(makeTxs(20));
+  const pager = P.createPager({ since: 'S', fetchJson: srv.fetchJson, first: { limit: 4, maxObservations: 1000 }, page: { limit: 4, maxObservations: 1000 } });
+  return pager.next().then((p1) => {
+    assert.deepStrictEqual(p1.map((p) => p.id), [1, 2, 3, 4]);
+    srv.evict(3);
+    return pager.next();
+  }).then((p2) => {
+    assert.deepStrictEqual(p2.map((p) => p.id), [5, 6, 7, 8], 'the page after the eviction continues at 5');
+  });
+});
+
+// #1502 review F8: until is the server's clock, not the browser's.
+test('pager: later pages end at the server time of the first answer, not the browser clock', () => {
   const urls = [];
-  const pager = P.createPager({ since: 'S', until: 'U', fetchJson: (u) => { urls.push(u); return Promise.resolve({ packets: [] }); } });
-  return pager.next().then(() => assert.strictEqual(new URLSearchParams(urls[0].split('?')[1]).get('until'), 'U'));
+  const serverNow = Date.UTC(2026, 11, 22, 13, 0, 0);
+  const pager = P.createPager({
+    since: 'S',
+    first: { limit: 1, maxObservations: 10 }, page: { limit: 1, maxObservations: 10 },
+    fetchJson: (u) => { urls.push(u); return Promise.resolve({ packets: [{ id: urls.length }], serverDateMs: serverNow + urls.length * 60000 }); },
+  });
+  return pager.next().then(() => pager.next()).then(() => pager.next()).then(() => {
+    assert.strictEqual(qs(urls[0]).get('until'), null, 'the first page is not bounded by a client clock');
+    const until = new Date(serverNow + 60000 + 1000).toISOString();
+    assert.strictEqual(qs(urls[1]).get('until'), until, 'one second past the first answer\'s Date');
+    assert.strictEqual(qs(urls[2]).get('until'), until, 'every later page has the same until');
+  });
 });
-test('nextCursor: a nextOffset that would not move on is not trusted', () => {
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 50 }, { packets: [1, 2], truncated: true, nextOffset: 10 })), { offset: 12, done: false });
-  assert.deepStrictEqual(Object.assign({}, P.nextCursor(10, { limit: 50 }, { packets: [], truncated: true, nextOffset: 10 })), { offset: 10, done: true });
+
+test('pager: without a server time the first answer\'s arrival on the client clock is used', () => {
+  const urls = [];
+  const pager = P.createPager({
+    since: 'S', now: () => Date.UTC(2026, 0, 1),
+    first: { limit: 1, maxObservations: 10 }, page: { limit: 1, maxObservations: 10 },
+    fetchJson: (u) => { urls.push(u); return Promise.resolve({ packets: [{ id: urls.length }] }); },
+  });
+  return pager.next().then(() => pager.next()).then(() => {
+    assert.strictEqual(qs(urls[1]).get('until'), new Date(Date.UTC(2026, 0, 1) + 1000).toISOString());
+  });
+});
+
+// #1502 review F2: a failed page is tried again with growing waits.
+test('RETRY_DELAYS: a few tries, each wait longer than the last', () => {
+  const d = Array.from(P.RETRY_DELAYS);
+  assert.ok(d.length >= 3 && d.length <= 5, 'a few tries: ' + d);
+  for (let i = 1; i < d.length; i++) assert.ok(d[i] > d[i - 1], 'growing: ' + d);
+  assert.ok(d.reduce((a, b) => a + b, 0) <= 30000, 'gives up within 30 s: ' + d);
+});
+
+// #1502 review F3: the replay clock never runs backwards.
+test('clockAfter: a group older than the clock does not move it back', () => {
+  assert.strictEqual(P.clockAfter(null, 5), 5);
+  assert.strictEqual(P.clockAfter(5, 9), 9);
+  assert.strictEqual(P.clockAfter(9, 5), 9);
+});
+
+// #1502 review F6: the Rewind button says where it starts.
+test('rewindLabel names the window the Rewind replays from its start', () => {
+  assert.strictEqual(P.rewindLabel(3600000), 'Replay the last 1 h from its start');
+  assert.strictEqual(P.rewindLabel(86400000), 'Replay the last 24 h from its start');
+  assert.strictEqual(P.rewindLabel(30 * 60000), 'Replay the last 30 min from its start');
 });
 
 test('pager: one request at a time, small first page, then stops', () => {
@@ -181,7 +239,7 @@ test('pager: one request at a time, small first page, then stops', () => {
     return pager.next();
   }).then((p2) => {
     assert.strictEqual(p2.length, 40);
-    assert.strictEqual(new URLSearchParams(srv.calls[1].split('?')[1]).get('offset'), '50');
+    assert.strictEqual(qs(srv.calls[1]).get('afterId'), '50');
     return pager.next();
   }).then((p3) => {
     assert.strictEqual(p3.length, 30);
@@ -199,7 +257,7 @@ test('pager: a failed page can be asked for again', () => {
   const pager = P.createPager({ since: 'S', fetchJson: (u) => (fail ? (fail = false, Promise.reject(new Error('net'))) : srv.fetchJson(u)), first: { limit: 50, maxObservations: 1000 }, page: P.PAGE });
   return pager.next().then(() => { throw new Error('should reject'); }, () => pager.next()).then((p) => {
     assert.strictEqual(p.length, 10);
-    assert.strictEqual(new URLSearchParams(srv.calls[0].split('?')[1]).get('offset'), '0');
+    assert.strictEqual(qs(srv.calls[0]).get('afterId'), null, 'the same first page again');
   });
 });
 
