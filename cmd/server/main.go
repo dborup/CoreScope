@@ -111,11 +111,9 @@ func main() {
 	// Load config
 	cfg, err := LoadConfig(configDir)
 	if err != nil {
-		var invalidPolicy *invalidEstimatedPositionsConfigError
-		if errors.As(err, &invalidPolicy) {
-			log.Fatalf("[config] fatal: %v", err)
-		}
-		log.Printf("[config] warning: %v (using defaults)", err)
+		// #1527: a config.json that exists but cannot be used stops the
+		// start; only a missing file means the built-in defaults.
+		log.Fatalf("[config] fatal: %v", err)
 	}
 
 	// CLI flags override config

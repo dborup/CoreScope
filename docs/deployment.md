@@ -593,22 +593,40 @@ See `config.example.json` in the repository for all available options including:
 - Map tile providers (OSM, Stamen, Carto, etc.)
 - Owner antenna heights and station details (`antennaClaims`, including the opt-in `detailsEnabled`; a change needs a restart of the server and the ingestor)
 
-**A `config.json` that does not parse is ignored whole** (#694). The server
-tries `config.json` and then `data/config.json`; a file that fails to decode
-is dropped in full -- not partially applied, and never merged into the file
-accepted after it -- and the reason is logged as, e.g.:
+**A `config.json` that cannot be used stops the server** (#1527). The server
+reads the first of `config.json` and `data/config.json` that exists. If that
+file cannot be read, is empty, is not valid JSON or has a value of the wrong
+type anywhere (for example `"enabled": "true"`, or a number in quotes), the
+server does not start. It does not fall back to the second file or to the
+built-in defaults: the defaults have no `nodeBlacklist`, `observerBlacklist`
+or `hiddenNamePrefixes`, so starting on them would publish the nodes you have
+hidden. (The ingestor already stops on a file it cannot decode.) The reason
+is logged as, e.g.:
 
 ```
-[config] data/config.json ignored: wrong JSON type for field areas at byte offset 155
+[config] fatal: config /app/config.json: wrong JSON type for field retention.packetDays at byte offset 412; the server does not start on a config.json it cannot use; fix the file and start again
 ```
 
-The log line names the file and the offending field or byte offset, never a
-value, so it is safe to paste into an issue. If every candidate is rejected
-the built-in defaults are served, so a typo shows up as "my settings are not
-applied" rather than as half a config. Note that this includes the
-documentation notes: a `"_comment"` string is fine inside a block that maps
-to a fixed set of fields, but not inside one whose keys are all objects of
-the same shape (`areas`), where it makes the whole file fail to decode.
+The line names the file and the offending field or byte offset, never a
+value, so it is safe to paste into an issue. Unknown keys are still accepted.
+No `config.json` at all still starts on the built-in defaults, and so does a
+file that holds only `{}`; an empty (0-byte) file stops the start.
+
+In the Docker image, supervisord tries the server ten times and then gives up
+with `gave up: corescope-server entered FATAL state, too many start retries
+too quickly`. The container keeps running, so it does not restart in a loop,
+but the site answers with an error until the file is fixed. Read the reason
+with `docker logs corescope 2>&1 | grep '\[config\] fatal'`, fix the file
+and run `docker restart corescope`.
+
+**Check a config before a restart.** There is no check command for the
+types yet. `python3 -m json.tool /your/data/config.json > /dev/null` catches
+invalid JSON only, not a value of the wrong type, so watch the start log
+after the restart.
+
+A `"_comment"` string is fine inside a block that maps to a fixed set of
+fields, but not inside one whose keys are all objects of the same shape
+(`areas`): there it is a value of the wrong type, and the server stops.
 
 ### Disable estimated node positions
 
