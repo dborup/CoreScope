@@ -591,7 +591,8 @@ func TestRepeaterRequestsLateBoundary1335(t *testing.T) {
 			s, h := requestServer(t, &Config{})
 			c := s.store.exitHint
 			hour := eh1282Now.Truncate(time.Hour)
-			c.now = func() time.Time { return hour.Add(-time.Second) }
+			// Stamped beyond the clock tolerance (#1481), so not admitted.
+			c.now = func() time.Time { return hour.Add(-skewBeyond1481) }
 			tx := eh1282Tx(PayloadREQ, eh1282Req("ab", "11"), hour, eh1282Exit, eh1282Other, eh1282Repeater)
 			tx.RawHex = "0011"
 			tx.Observations[1].wireRoute = RouteFlood + 1

@@ -223,7 +223,11 @@ type Command struct {
 	Passkey      *Passkey `json:"passkey,omitempty"`      // OpPasskeyAdd
 	CredentialID string   `json:"credentialId,omitempty"` // OpPasskeyRemove, OpPasskeyUsed
 	SignCount    *int64   `json:"signCount,omitempty"`    // OpPasskeyUsed
-	CreatedAt    int64    `json:"createdAt"`
+	// Gateway phase 2 admin keys.
+	AdminKey   string `json:"adminKey,omitempty"`   // OpAdminKeyReport: the phase 2 key, 64 lowercase hex
+	KeyStatus  string `json:"keyStatus,omitempty"`  // OpAdminKeyReport
+	AccessList string `json:"accessList,omitempty"` // OpAccessListReport: the entries in wire form, hex
+	CreatedAt  int64  `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -259,6 +263,9 @@ const (
 	fCredentialID
 	fSignCount
 	fShowNamePublic
+	fAdminKey
+	fKeyStatus
+	fAccessList
 )
 
 func (c Command) fields() cmdField {
@@ -294,6 +301,9 @@ func (c Command) fields() cmdField {
 	set(c.CredentialID != "", fCredentialID)
 	set(c.SignCount != nil, fSignCount)
 	set(c.ShowNamePublic != nil, fShowNamePublic)
+	set(c.AdminKey != "", fAdminKey)
+	set(c.KeyStatus != "", fKeyStatus)
+	set(c.AccessList != "", fAccessList)
 	return f
 }
 
@@ -326,6 +336,8 @@ var opFields = map[string]cmdField{
 	OpPasskeyRemove:        fCredentialID,
 	OpPasskeyUsed:          fCredentialID | fSignCount,
 	OpSignInTouch:          fIdentityID,
+	OpAdminKeyReport:       fPubKey | fAdminKey | fKeyStatus,
+	OpAccessListReport:     fPubKey | fAccessList,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -385,6 +397,10 @@ func (c Command) Validate() error {
 		ok = ValidCredentialID(c.CredentialID) && c.SignCount != nil && validSignCount(*c.SignCount)
 	case OpSignInTouch:
 		ok = c.IdentityID == "" || ValidIdentityID(c.IdentityID)
+	case OpAdminKeyReport:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidPubKey(c.AdminKey) && ValidKeyStatus(c.KeyStatus)
+	case OpAccessListReport:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && ValidAccessList(c.AccessList)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
@@ -560,6 +576,9 @@ type Limits struct {
 	Probation time.Duration // a new co-owner's edits go to review this long; 0 is off
 	// Companions per account (#1129).
 	MaxIdentities int
+	// Gateway phase 2 admin keys kept per account and node. Not
+	// an accounts setting: the ingestor sets it from gateway.adminKeysMax.
+	AdminKeysMax int
 }
 
 // Limits resolves the configured limits. Safe on a nil *Config.

@@ -15,6 +15,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
+	"github.com/meshcore-analyzer/gateway"
 	"github.com/meshcore-analyzer/geofilter"
 	"github.com/meshcore-analyzer/lora"
 )
@@ -184,6 +185,11 @@ type Config struct {
 	// same block is read by the server; this process creates the session
 	// key file when accounts.enabled is set.
 	Accounts *account.Config `json:"accounts,omitempty"`
+
+	// Gateway: the downlink that sends a signed-in account's packet through
+	// an opted-in observer (docs/specs/gateway-downlink.md). The same block
+	// is read by the server. Off unless gateway.enabled and accounts.enabled.
+	Gateway *gateway.Config `json:"gateway,omitempty"`
 
 	// ResolvedPathBackfill tunes the start-up re-resolution of NULL
 	// observations.resolved_path rows (#188, resolved_path_backfill.go).
@@ -656,6 +662,7 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.AntennaClaims.ApplyGates(keys.On)
 		cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
 		cfg.Accounts.ApplyGates(keys.On)
+		cfg.Gateway.ApplyGates(keys.On)
 		cfg.ChannelProposals.ApplyGates(keys.On)
 		if cfg.ClientRxCoverage != nil {
 			cfg.ClientRxCoverage.Enabled = keys.On("clientRxCoverage", "enabled")

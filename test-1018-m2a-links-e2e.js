@@ -124,6 +124,7 @@ function accountBody(rec) {
       { id: L(81), kind: 'co_owner_left', pubkey: HILL, nodeName: 'Hilltop', createdAt: Date.UTC(2026, 10, 2), read: true },
     ],
     unreadNotices: rec.read ? 0 : 1,
+    gatewayClosed: rec.gatewayClosed || undefined,
   };
 }
 
@@ -165,7 +166,7 @@ function accountBody(rec) {
       const body = req.postData() ? JSON.parse(req.postData()) : null;
       if (m !== 'GET') rec.posts.push({ m, p, body });
       if (/\/owners$/.test(p)) return json(r, 200, { verifiedOwners: owners[p.split('/')[3]] || 0 });
-      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, adminConsole: !!rec.adminConsole });
       if (p === '/api/account' && m === 'GET') return json(r, 200, rec.flow ? flowAccountBody(rec) : accountBody(rec));
       if (rec.flow) {
         const f = rec.flow;
@@ -294,6 +295,8 @@ function accountBody(rec) {
       assert(!text.includes(OTHER_COMPANION.slice(0, 8)) && !text.includes('Bo'), 'another owner named');
       const objects = page.locator('[data-testid="account-object"]');
       assert(await objects.count() === 1, 'Object only where allowed: ' + await objects.count());
+      const adminKeys = await card.locator('[data-testid="account-admin-keys"]').count();
+      assert(adminKeys === 0, 'no admin keys block where the config offers no admin console: ' + adminKeys);
       await page.goto(BASE + '/#/account?tab=links&node=' + HILL, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-testid="account-owner-card"]', { timeout: 10000 });
       await shot(page, `links-2-owner-card-${theme}`);
@@ -570,6 +573,27 @@ function accountBody(rec) {
     assert(!errors.length, 'page errors: ' + errors.join(' | '));
     await ctx.close();
   });
+
+  // gateway.allowCompanions: with the console on, a
+  // verified repeater gets the admin keys block, unless the server says the
+  // gateway is closed to this account.
+  for (const closed of [false, true]) {
+    await step('375x560: with the console on, ' + (closed ? 'an account the gateway is closed to gets no admin keys block' : 'the admin keys block shows'), async () => {
+      const { ctx, rec } = await newCtx('light', { width: 375, height: 560 }, {});
+      rec.adminConsole = true;
+      rec.gatewayClosed = closed;
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await page.goto(BASE + '/#/account?tab=links&node=' + HILL, { waitUntil: 'domcontentloaded' });
+      const card = page.locator('[data-testid="account-owner-card"]');
+      await card.waitFor({ timeout: 15000 });
+      const n = await card.locator('[data-testid="account-admin-keys"]').count();
+      assert(n === (closed ? 0 : 1), n + ' admin keys blocks');
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+      await ctx.close();
+    });
+  }
 
   await step('1280x800: the account page keeps the 480 px card', async () => {
     const { ctx } = await newCtx('light', { width: 1280, height: 800 }, {});
