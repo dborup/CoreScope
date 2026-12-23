@@ -135,6 +135,8 @@
 
   var UNCONFIRMED = 'CoreScope could not confirm that the observer got it';
   var UNCONFIRMED_REASON = 'publish_timeout';
+  // The observer's 'unknown' (contract §5: the packet may have gone out).
+  var UNKNOWN_TEXT = 'The observer could not tell whether it went out.';
 
   // A command's status on the WebSocket, as { text, kind, final }. final:
   // nothing more will happen to it; kind: 'pending', 'ok' or 'error'.
@@ -144,7 +146,7 @@
     switch (status) {
       case 'published': return { text: 'Handed to the observer…', kind: 'pending', final: false };
       case 'sent': return { text: 'Sent on air. Waiting for the answer…', kind: 'pending', final: false };
-      case 'unknown': return { text: 'The observer could not tell whether it went out. Waiting for an answer…', kind: 'pending', final: false };
+      case 'unknown': return { text: UNKNOWN_TEXT + ' Waiting for an answer…', kind: 'pending', final: false };
       case 'dropped': return { text: 'The observer dropped it' + drop + '.', kind: 'error', final: true };
       case 'failed': return { text: 'The observer could not send it' + why + '.', kind: 'error', final: true };
       case 'refused': return { text: REFUSALS[reason] || 'Refused before sending' + why + '.', kind: 'error', final: true };
@@ -158,13 +160,39 @@
   }
 
   // Whether a step's status says its packet never went on air: one of the
-  // final statuses above, busy from send's own retry, or an HTTP refusal of
-  // the POST. A step that ran out of time with any other status (no PUBACK,
-  // the observer took it and did not report, no status at all, a live feed
-  // that dropped, a POST whose answer never came) may have sent it.
+  // final statuses above, busy from send's own retry, or a refusal of the
+  // POST (http_<code>: notQueued). A step that ran out of time with any
+  // other status (no PUBACK, the observer took it and did not report, no
+  // status at all, a live feed that dropped, a POST whose answer never came
+  // or was not CoreScope's) may have sent it.
   var NOT_SENT = ['busy', 'refused', 'dropped', 'failed', 'publish_failed'];
   function notSent(status) {
     return typeof status === 'string' && (status.indexOf('http_') === 0 || NOT_SENT.indexOf(status) >= 0);
+  }
+
+  // Whether a step that waited for 'sent' (no match) put its packet on air,
+  // from what send resolved: true when the observer reported it sent, false
+  // when nothing went (notSent), null when it may have: the observer could
+  // not tell ('unknown', UNKNOWN_TEXT), or the step ended with no final
+  // status (its error says how far it got).
+  function onAir(r) {
+    if (r.sent) return r.status === 'unknown' ? null : true;
+    return notSent(r.status) ? false : null;
+  }
+
+  // Whether an answer to the POST that is not a 202 with an id says nothing
+  // was queued: CoreScope's own refusals carry a JSON body with its error,
+  // and a 4xx from anything in front of it means the request went no
+  // further. Any other answer (a proxy's 502, 503 or 504, a 2xx without an
+  // id) can come for a request CoreScope already queued.
+  function notQueued(r) {
+    if (r.status >= 400 && r.status < 500) return true;
+    return !!r.body && typeof r.body === 'object' && typeof r.body.error === 'string';
+  }
+
+  // What a step says when the POST's answer was not CoreScope's.
+  function lostAnswerText(code) {
+    return 'CoreScope\'s answer did not come through (HTTP ' + code + '), so this page cannot tell whether it took the command. It may have gone out.';
   }
 
   // Every packet with no hops goes at path length 0x40 (MeshRemote.NO_HOPS).
@@ -612,6 +640,9 @@
         deps.post(body).then(function (r) {
           if (done) return;
           if (r.status !== 202 || !r.body || typeof r.body.id !== 'string') {
+            // Not CoreScope's answer: it may have queued the command, and
+            // its id never came, so no result can be matched.
+            if (!notQueued(r)) return finish({ error: lostAnswerText(r.status), status: 'network' });
             var refused = { error: refusalText(r.status, r.body, r.retryAfter), status: 'http_' + r.status };
             // Seconds, as the Retry-After header gave them, for a caller
             // that waits for more than this one send.
@@ -713,7 +744,8 @@
 
   var api = {
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
-    refusalText: refusalText, resultText: resultText, notSent: notSent, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
+    refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
+    lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
     OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,

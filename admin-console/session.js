@@ -313,9 +313,9 @@
   //   removal: { results: [{ prefix, key, who, gone, report, uncertain }], failed }:
   //   gone is whether the list read afterwards lacks the prefix (null when
   //   no list came), report what reporting it removed did ('queued',
-  //   'failed' or 'none'), uncertain (only on a setperm whose send ran out
-  //   of time with no final status, so it may have gone out: MeshSession
-  //   notSent) the transport's { text, status }, failed the setperm that
+  //   'failed' or 'none'), uncertain (only on a setperm that may have gone
+  //   out: the observer could not tell, or its send ended with no final
+  //   status, MeshSession.onAir) { text, status }, failed the setperm that
   //   did not go out ({ prefix, text, status }, the rest not sent) or null.
   // requestRemoval() resolves { outcome: 'removal_requested', command,
   // report } (busy, locked as above): this key's status set, and reported.
@@ -668,12 +668,13 @@
           var c = await cliPacket(x, 'setperm ' + (t.key || t.prefix) + ' 0');
           // Only that it went out counts: its reply can go astray.
           var r = await x.transport.send(c.tx, null, progress);
-          if (r.sent) { sent.push(t); continue; }
-          if (MS.notSent(r.status)) { failed = { prefix: t.prefix, text: r.error, status: r.status }; break; }
-          // It ran out of time with no final status, so it may have gone
-          // out (MeshSession.notSent): the list read afterwards says
-          // whether it took.
-          sent.push({ prefix: t.prefix, key: t.key, who: t.who, uncertain: { text: r.error, status: r.status } });
+          var aired = MS.onAir(r);
+          if (aired === true) { sent.push(t); continue; }
+          if (aired === false) { failed = { prefix: t.prefix, text: r.error, status: r.status }; break; }
+          // The observer could not tell, or it ended with no final status,
+          // so it may have gone out (MeshSession.onAir): the list read
+          // afterwards says whether it took.
+          sent.push({ prefix: t.prefix, key: t.key, who: t.who, uncertain: { text: r.error || MS.UNKNOWN_TEXT, status: r.status } });
         }
         if (sent.length === 0) return { outcome: 'error', step: 'remove', text: failed.text, status: failed.status };
         progress('Waiting ' + removeWaitMs / 1000 + ' s for the repeater to save its list…', 'pending');

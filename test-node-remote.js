@@ -671,7 +671,11 @@ async function refusals() {
   eq(res.error, 'Too many commands. Try again in 12 s.', 'a refused POST');
   r = await rig({ http: { status: 200, body: { id: 'x' } } });
   res = await r.session.ping(r.say);
-  eq(res.error, 'CoreScope refused the command (HTTP 200).', 'an id with any status but 202 is not taken');
+  eq(res.error, ctx.window.MeshSession.lostAnswerText(200), 'an id with any status but 202 is not taken, and may come for a queued command');
+  r = await rig({ http: { status: 504, body: null } });
+  res = await r.session.ping(r.say);
+  eq(res.error, 'CoreScope\'s answer did not come through (HTTP 504), so this page cannot tell whether it took the command. It may have gone out.',
+    'a proxy\'s 504 is not CoreScope refusing it');
   r = await rig({ network: true });
   res = await r.session.ping(r.say);
   eq(res.error, 'Could not reach CoreScope.', 'no network');

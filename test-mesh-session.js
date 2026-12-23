@@ -245,15 +245,29 @@ test('an answer comes with the time since the command went out', async () => {
 });
 
 test('a POST that is not a 202 with an id, or that fails, ends the step at once', async () => {
+  // CoreScope's own refusal (a JSON body with its error) or any 4xx: nothing
+  // was queued. Any other answer may have come for a request CoreScope
+  // already queued (a proxy's 502, 503 or 504, a 2xx without an id).
+  const lost = (code) => ({ error: MS.lostAnswerText(code), status: 'network' });
   const cases = [
-    [{ status: 200, body: { id: 'x' } }, { error: 'CoreScope refused the command (HTTP 200).', status: 'http_200' }],
-    [{ status: 202, body: {} }, { error: 'CoreScope refused the command (HTTP 202).', status: 'http_202' }],
-    [{ status: 202, body: null }, { error: 'CoreScope refused the command (HTTP 202).', status: 'http_202' }],
+    [{ status: 403, body: { error: 'no', reason: 'observer_not_owned' } }, { error: MS.refusalText(403, { reason: 'observer_not_owned' }), status: 'http_403' }],
+    [{ status: 503, body: { error: 'the gateway is busy, please try again' } }, { error: 'The gateway queue is full. Try again shortly.', status: 'http_503' }],
+    [{ status: 500, body: { error: 'could not queue the packet' } }, { error: 'CoreScope refused the command (HTTP 500).', status: 'http_500' }],
+    [{ status: 413, body: null }, { error: 'CoreScope refused the command (HTTP 413).', status: 'http_413' }],
+    [{ status: 504, body: null }, lost(504)],
+    [{ status: 504, body: {} }, lost(504)],
+    [{ status: 502, body: { message: 'bad gateway' } }, lost(502)],
+    [{ status: 503, body: null }, lost(503)],
+    [{ status: 200, body: { id: 'x' } }, lost(200)],
+    [{ status: 202, body: {} }, lost(202)],
+    [{ status: 202, body: null }, lost(202)],
   ];
   for (const [http, want] of cases) {
     const r = rig({ http, answerMs: 5000 });
     assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), anyAnswer, () => {}), want, JSON.stringify(http));
   }
+  assert.match(MS.lostAnswerText(504), /^CoreScope's answer did not come through \(HTTP 504\), so this page cannot tell whether it took the command\. It may have gone out\.$/);
+  assert.ok(!MS.notSent('network'));
   const r = rig({ answerMs: 5000 });
   r.deps.post = () => Promise.reject(new Error('offline'));
   assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), anyAnswer, () => {}),
@@ -333,6 +347,19 @@ test('notSent: only a final status or a refused POST says nothing went out; a st
   assert.ok(outs.every((o) => !o.sent && !MS.notSent(o.status)), JSON.stringify(outs));
   const dropped = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }));
   assert.deepStrictEqual([dropped.status, MS.notSent(dropped.status)], ['dropped', true]);
+});
+
+test('onAir: true only when the observer reported it sent; its "unknown" and a step with no final status may have sent it', async () => {
+  assert.strictEqual(MS.onAir({ sent: true, status: 'sent' }), true);
+  assert.strictEqual(MS.onAir({ sent: true, status: 'unknown' }), null, 'the observer could not tell');
+  for (const status of ['busy', 'refused', 'dropped', 'failed', 'publish_failed', 'http_403']) assert.strictEqual(MS.onAir({ error: 'x', status }), false, status);
+  for (const status of ['unconfirmed', 'published', 'timeout', 'network', undefined]) assert.strictEqual(MS.onAir({ error: 'x', status }), null, String(status));
+  // As the transport resolves the observer's unknown for a step without a match.
+  const r = rig({ answerMs: 400, onPost: (rr, id) => setImmediate(() => rr.result(id, 'unknown')) });
+  const out = await r.tr.send(new Uint8Array([1]), null, () => {});
+  assert.deepStrictEqual([out, MS.onAir(out)], [{ sent: true, status: 'unknown' }, null]);
+  assert.strictEqual(MS.UNKNOWN_TEXT, 'The observer could not tell whether it went out.');
+  assert.strictEqual(MS.resultText('unknown').text, MS.UNKNOWN_TEXT + ' Waiting for an answer…');
 });
 
 test('close stops a pending step and every later one, and forgets what it saw', async () => {
