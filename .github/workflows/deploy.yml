@@ -201,13 +201,15 @@ jobs:
       # The full ingestor suite runs without -race (too slow), so the
       # force-reconnect tests (upstream #1897) get their own -race pass: a
       # Disconnect moved into a goroutine races paho's retry loop, and the
-      # race detector backs up the behavioural real-paho tests.
+      # race detector backs up the behavioural real-paho tests. The #1571
+      # watchdog tests run here too: the lost-message race in
+      # MarkReconnected shows up almost only under -race.
 
       - name: Race-check Go ingestor force-reconnect
         run: |
           set -e -o pipefail
           cd cmd/ingestor
-          go test -race -count=1 -timeout 5m -run 'ForceReconnect' ./...
+          go test -race -count=1 -timeout 5m -run 'ForceReconnect|_1571$' ./...
 
       - name: Record ingestor coverage identity
         run: node scripts/report-go-server-shards.js --ingestor-receipt

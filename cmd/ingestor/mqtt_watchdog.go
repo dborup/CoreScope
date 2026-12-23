@@ -330,6 +330,12 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 // last message (StartedAt), until the next message arrives. The text
 // states the real silence since that message and the time since the
 // reconnect.
+// livenessBetweenClockLoadsHook, when set, runs in checkSourceLiveness
+// between its loads of LastMessageBeforeReconnectUnix and StartedAt. Tests
+// only (#1571): it lets a test run a reconnect in exactly that window and
+// pin the load order. Nil in production.
+var livenessBetweenClockLoadsHook atomic.Pointer[func(*SourceLivenessState)]
+
 func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now time.Time) (string, LivenessKind) {
 	if s == nil || s.IsConnectedFn == nil {
 		return "", LivenessOK
@@ -345,7 +351,11 @@ func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now ti
 		// Read the kept message time before StartedAt: MarkReconnected
 		// stores them in the opposite order, so a newly kept time always
 		// comes with its own StartedAt.
-		if before := atomic.LoadInt64(&s.LastMessageBeforeReconnectUnix); before != 0 {
+		before := atomic.LoadInt64(&s.LastMessageBeforeReconnectUnix)
+		if hook := livenessBetweenClockLoadsHook.Load(); hook != nil {
+			(*hook)(s)
+		}
+		if before != 0 {
 			sinceReconnect := now.Sub(time.Unix(atomic.LoadInt64(&s.StartedAt), 0))
 			if sinceReconnect < threshold {
 				return "", LivenessOK
