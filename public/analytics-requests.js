@@ -10,7 +10,9 @@
  *
  * Deep link: #/analytics?tab=requests&rtable=receivers&rsort=senders:asc.
  * rtable picks the table (senders by default), rsort its order (requests,
- * most first, by default). Values are only compared with ===.
+ * most first, by default). Values are only compared with ===. A value that
+ * does not apply, such as a column a phone hides, falls back to the
+ * default and is taken out of the URL.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup.
@@ -57,17 +59,18 @@
   function percent(v) { return NR().percent ? NR().percent(v) : Math.round(v) + '%'; }
   function airtime(ms) { return NR().airtime ? NR().airtime(ms) : Math.round(ms / 1000) + ' s'; }
 
-  function sortable(table, key) {
-    return list(TABLES[table].columns).some(function (c) { return c.key === key && c.sort; });
+  // narrow: a phone, where the wide columns are hidden (style.css 640 px).
+  function sortable(table, key, narrow) {
+    return list(TABLES[table].columns).some(function (c) { return c.key === key && c.sort && !(narrow && c.wide); });
   }
 
   // The view from the hash's query parameters.
-  function parseView(params) {
+  function parseView(params, narrow) {
     params = params || {};
     var table = params.rtable === 'receivers' ? 'receivers' : 'senders';
     var parsed = root.URLState && root.URLState.parseSort(params.rsort);
     var sort = { column: 'requests', direction: 'desc' };
-    if (parsed && sortable(table, parsed.column)) sort = parsed;
+    if (parsed && sortable(table, parsed.column, narrow)) sort = parsed;
     return { table: table, sort: sort };
   }
 
@@ -144,6 +147,13 @@
     return { nodes: nodes, more: count - nodes.length, shared: v.ambiguous === true };
   }
 
+  // receivers counts receiver prefixes, not proven nodes (N2).
+  function nameScope(all, part, requests, total) {
+    if (part >= all) return 'for all ' + plural(all, 'receiver prefix', 'receiver prefixes') + ' it asks';
+    return 'for ' + part.toLocaleString('en-US') + ' of the ' + plural(all, 'receiver prefix', 'receiver prefixes') + ' it asks, ' +
+      requests.toLocaleString('en-US') + ' of ' + plural(total, 'request', 'requests');
+  }
+
   // Pure: what each row shows. canName is false while the period is not
   // fully counted, so no name is shown even from an older answer.
   function senderRow(r, canName) {
@@ -151,6 +161,8 @@
     var row = {
       prefix: String(r.prefix || ''),
       code: prefixText(r.prefix),
+      // More than one key is known on this byte (N4).
+      shared: r.ambiguous === true,
       perDay: rounded(num(r.requestsPerDay)),
       total: plural(num(r.requests), 'request', 'requests'),
       receivers: num(r.receivers).toLocaleString('en-US'),
@@ -171,14 +183,7 @@
       name: null,
     };
     if (name) {
-      var all = num(r.receivers), part = num(r.name.receivers);
-      row.name = {
-        link: name,
-        scope: part >= all
-          ? 'for all ' + plural(all, 'node', 'nodes') + ' it asks'
-          : 'for ' + part.toLocaleString('en-US') + ' of the ' + plural(all, 'node', 'nodes') + ' it asks, ' +
-            num(r.name.requests).toLocaleString('en-US') + ' of ' + plural(num(r.requests), 'request', 'requests'),
-      };
+      row.name = { link: name, scope: nameScope(num(r.receivers), num(r.name.receivers), num(r.name.requests), num(r.requests)) };
     }
     return row;
   }
@@ -271,7 +276,10 @@
   function senderCell(key, row) {
     var td = h('td');
     switch (key) {
-      case 'prefix': td.appendChild(h('strong', 'req-an-code', row.code)); break;
+      case 'prefix':
+        td.appendChild(h('strong', 'req-an-code', row.code));
+        if (row.shared) td.appendChild(h('span', 'req-an-sub req-an-shared', 'shared prefix'));
+        break;
       case 'requests':
         td.appendChild(document.createTextNode(row.perDay));
         td.appendChild(h('span', 'req-an-sub', row.total));
@@ -372,6 +380,13 @@
     return t;
   }
 
+  function errorText(err) {
+    var status = err && err.status;
+    if (status === 404) return 'Request statistics are switched off on this server.';
+    if (status === 503) return 'The request statistics are not ready yet. Try again in a minute.';
+    return 'Could not load the request statistics.';
+  }
+
   function hashParams(getHash) {
     var hs = String(getHash() || '');
     var q = hs.indexOf('?') >= 0 ? hs.slice(hs.indexOf('?') + 1) : '';
@@ -393,11 +408,20 @@
     var setHash = deps.setHash || defaultSetHash;
     var urlState = deps.urlState || root.URLState;
     var live = function () { return el.isConnected && (!current || current()); };
-    var view = parseView(hashParams(getHash));
+    var narrow = deps.narrow != null ? deps.narrow
+      : !!(root.matchMedia && root.matchMedia('(max-width: 640px)').matches);
+    var view = parseView(hashParams(getHash), narrow);
     el.textContent = '';
     el.appendChild(h('div', 'text-center text-muted req-an-loading', 'Loading…'));
-    return Promise.resolve().then(function () { return fetchJSON(PATH, { ttl: 30000 }); }).then(function (d) {
+    // retry503:false, as on the node page: no minute of retries behind a
+    // warm-up banner; the error below says to try again.
+    return Promise.resolve().then(function () { return fetchJSON(PATH, { ttl: 30000, retry503: false }); }).then(function (d) {
       if (!live()) return;
+      // A value that did not apply leaves the URL (N5).
+      if (urlState) {
+        var canonical = urlState.updateHashParams(viewParams(view), getHash());
+        if (canonical !== getHash()) setHash(canonical);
+      }
       el.textContent = '';
       var wrap = h('div', 'req-an');
       wrap.appendChild(h('h3', 'req-an-title', 'Requests over the mesh'));
@@ -405,7 +429,7 @@
       var period = buildModel(d, view).period;
       intro.appendChild(h('p', null, 'Nodes ask each other over the mesh for status, telemetry or neighbours. These tables count those requests in ' + period + ', from what the observers heard.'));
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
-      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It is given only where the node page would give it.'));
+      intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It follows the node page\'s rule: the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them. A node page lists only its ten busiest senders, so a name can appear here that no node page shows.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
       var switcher = h('div', 'req-an-switch');
@@ -461,17 +485,17 @@
         draw(focusSort);
       }
       draw();
-    }, function () {
+    }, function (err) {
       if (!live()) return;
       el.textContent = '';
-      el.appendChild(h('div', 'text-center text-muted req-an-error', 'Could not load the request statistics.'));
+      el.appendChild(h('div', 'text-center text-muted req-an-error', errorText(err)));
     });
   }
 
   root.AnalyticsRequests = {
     PATH: PATH, URL_PARAMS: URL_PARAMS, TABLES: TABLES,
     parseView: parseView, viewParams: viewParams, nextSort: nextSort, sortRows: sortRows,
-    buildModel: buildModel, coverageNote: coverageNote,
+    buildModel: buildModel, coverageNote: coverageNote, errorText: errorText,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

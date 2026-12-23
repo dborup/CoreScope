@@ -9571,7 +9571,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .req-an-table th, .req-an-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .req-an-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
 .req-an-table .req-an-num { text-align: right; font-variant-numeric: tabular-nums; }
-.req-an-table th[data-col="prefix"] { width: 72px; }
+/* Wide enough for "Receiver" and its sort arrow (PR #1554 N6). */
+.req-an-table th[data-col="prefix"] { width: 88px; }
 .req-an-table th.req-an-num { width: 96px; }
 .req-an-sort { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
 .req-an-num .req-an-sort { justify-content: flex-end; }
@@ -9587,7 +9588,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 @media (max-width: 640px) {
   .req-an-table .req-an-wide { display: none; }
   .req-an-table th, .req-an-table td { padding: 6px 4px; }
-  .req-an-table th[data-col="prefix"] { width: 64px; }
+  .req-an-table th[data-col="prefix"] { width: 76px; }
   .req-an-table th.req-an-num { width: 80px; }
   .req-an-sort, .req-an-switch-btn { min-height: 44px; }
 }

@@ -240,13 +240,15 @@ A request carries only the first byte of the sender's key and of the receiver's 
 Two buttons pick the table:
 
 - **Who asks the most:** one row per sender prefix. Columns: **Sender**, **Requests a day** (with the total under it), **Nodes asked** (how many receiver prefixes it asked), **Asks most** (its five busiest receivers, each with its count and the visible nodes behind it), **By flood**, **Airtime a day** and **Probable name**. The totals come from every sender and receiver pair, not from the ten senders a node page lists.
-- **Asked the most:** one row per receiver prefix. Columns: **Receiver**, **Requests a day**, **Senders** (how many sender prefixes asked it), **Top sender**, **Airtime a day** and **Nodes with this prefix**. "(shared prefix)" means more than one key is known behind it, hidden ones included.
+- **Asked the most:** one row per receiver prefix. Columns: **Receiver**, **Requests a day**, **Senders** (how many sender prefixes asked it), **Top sender**, **Airtime a day** and **Nodes with this prefix**. "(shared prefix)" means more than one key is known behind it, hidden ones included. A prefix that belongs only to hidden or blacklisted nodes is not listed.
+
+"shared prefix" under a sender means the same: more than one key is known on that byte, so the row can be several nodes even when it has a name.
 
 Each table shows the 50 prefixes with the most requests; the line above it says how many there are in all. The column headers sort the rows shown. A node's name links to the **Requests from the mesh** section of its page.
 
-**Names** follow the rule of the node page exactly: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A sender row gets a probable name only when every receiver where a name is found gives the same one; the line under the name says for how many of its receivers and how many of its requests it holds. When names differ between receivers, each receiver in **Asks most** shows its own. Hidden and blacklisted nodes never appear, and a change to them shows on the next visit.
+**Names** follow the rule of the node page: the whole period counted, at least 100 requests a day for that sender and receiver (`listRequestersFromPerDay`), and a login before the first request. A name is a best guess, never proof. A node page lists only its ten busiest senders, so this tab can name a sender that no node page shows. A sender row gets a probable name only when every receiver where a name is found gives the same one; the line under the name says for how many of its receiver prefixes and how many of its requests it holds. When names differ between receivers, each receiver in **Asks most** shows its own. Hidden and blacklisted nodes never appear, and a change to them shows on the next visit. A sender's totals still count its requests to a prefix that only hidden nodes have, without naming or listing it.
 
-If the server has not counted the whole period, a line says so and no names are shown. If some requests could not be counted pair by pair, a line says that the totals per sender may be too low.
+If the server has not counted the whole period, a line says so and no names are shown. If the request statistics are switched off on the server, or not ready yet after a restart, the tab says so; it does not retry by itself. If some requests could not be counted pair by pair, a line says that the totals per sender may be too low.
 
 Link: `#/analytics?tab=requests`. `rtable=receivers` opens **Asked the most**, and `rsort=` keeps the order, for example `rsort=senders:asc`.
 
@@ -594,4 +596,4 @@ The hash size is set in each node's firmware settings.
 - Charts shrink to the screen width.
 - **Propagation:** the map is behind a **Show map** button. **Show on map** opens it. One finger scrolls the page past the map; zoom with the + and − buttons.
 - **Areas (DAGI):** each row in the compare table is reduced to the area and the sorted value.
-- **Requests:** the tables keep the prefix, the requests a day and the names; **Nodes asked**, **Senders**, **By flood** and **Airtime a day** are left out.
+- **Requests:** **Nodes asked**, **Senders**, **By flood** and **Airtime a day** are left out; every other column stays. A link to a sort by one of these columns opens in the default order.

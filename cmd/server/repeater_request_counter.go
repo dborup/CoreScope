@@ -330,6 +330,7 @@ type senderSummary struct {
 	// pairs that reach the naming rate and have a login to name them by.
 	// src is the receiver here.
 	top, keyed []rankedRequester
+	keyedFull  bool
 }
 
 // Most requests first, then the lowest byte.
@@ -342,8 +343,10 @@ func rankedOrder(a, b rankedRequester) int {
 
 // Keep the requestSenderReceivers busiest receivers in order. Any other
 // pair is kept in keyed only if it reaches nameFrom requests, the least a
-// name needs; senderKeys then drops those without a login.
-func (v *senderSummary) rank(r rankedRequester, nameFrom uint32) {
+// name needs, and has a login to name it by; at most requestSenderKeyed
+// of them, past which keyedFull withholds the row's name (F2: with a
+// naming rate of 0 every pair would qualify).
+func (v *senderSummary) rank(r rankedRequester, nameFrom uint32, logged func(dest byte) bool) {
 	if i, _ := slices.BinarySearchFunc(v.top, r, rankedOrder); i < requestSenderReceivers {
 		if v.top == nil {
 			v.top = make([]rankedRequester, 0, requestSenderReceivers+1)
@@ -355,12 +358,19 @@ func (v *senderSummary) rank(r rankedRequester, nameFrom uint32) {
 		r = v.top[requestSenderReceivers]
 		v.top = v.top[:requestSenderReceivers]
 	}
-	if r.requests >= nameFrom {
+	switch {
+	case r.requests < nameFrom || !logged(r.src):
+	case len(v.keyed) == requestSenderKeyed:
+		v.keyedFull = true
+	default:
 		v.keyed = append(v.keyed, r)
 	}
 }
 
-const requestSenderReceivers = 5
+const (
+	requestSenderReceivers = 5
+	requestSenderKeyed     = 32
+)
 
 // Copy one hour at a time under the counter's lock. Never read a packet
 // or hold the lock while sorting, querying metadata or encoding a response.
@@ -426,13 +436,22 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 			result[dest].incomplete = true
 		}
 	}
+	// (sender byte, receiver) pairs with a login, keyed like pairs.
+	var logged [1 << 16 / 64]uint64
+	for _, login := range logins {
+		k := uint16(login.sender[0])<<8 | uint16(login.dest)
+		logged[k>>6] |= 1 << (k & 63)
+	}
 	for k, v := range pairs {
 		sum := &result[byte(k)]
 		sum.top = append(sum.top, rankedRequester{src: byte(k >> 8), requestCounts: v.requestCounts, firstRequest: v.firstRequest, timingKnown: v.timingKnown})
 		from := &senders[byte(k>>8)]
 		from.add(v.requestCounts)
 		from.receivers++
-		from.rank(rankedRequester{src: byte(k), requestCounts: v.requestCounts, firstRequest: v.firstRequest, timingKnown: v.timingKnown}, nameFrom)
+		from.rank(rankedRequester{src: byte(k), requestCounts: v.requestCounts, firstRequest: v.firstRequest, timingKnown: v.timingKnown}, nameFrom, func(dest byte) bool {
+			pk := k&0xff00 | uint16(dest)
+			return logged[pk>>6]&(1<<(pk&63)) != 0
+		})
 	}
 	for i := range result {
 		sum := &result[i]
@@ -466,7 +485,7 @@ func (c *exitHintCounter) requestWindow(now time.Time, nameFrom uint32) (*[256]r
 }
 
 // Attach the logins to each sender's kept pairs, not only to a
-// receiver's top ten, and drop the extra pairs that have none. One key
+// receiver's top ten; every pair in keyed has at least one. One key
 // more than requesterLimit marks a pair whose names are withheld, as too
 // many keys withhold a receiver's names on the node page.
 func senderKeys(senders *[256]senderSummary, logins []timedLogin) {
@@ -490,8 +509,5 @@ func senderKeys(senders *[256]senderSummary, logins []timedLogin) {
 		} else if len(v.keys) <= requesterLimit {
 			v.keys = append(v.keys, requestCandidate{login.sender, login.at})
 		}
-	}
-	for i := range senders {
-		senders[i].keyed = slices.DeleteFunc(senders[i].keyed, func(v rankedRequester) bool { return v.keys == nil })
 	}
 }

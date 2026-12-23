@@ -2,7 +2,10 @@
  * 375x560, light and dark, against a contract-shaped answer routed by
  * Playwright (names, shared prefixes and a hostile name regardless of the
  * fixture's login history); then the real local endpoint as-is, deep links,
- * the keyboard, a partly counted period and leaving the tab.
+ * the keyboard, a partly counted period and leaving the tab. PR #1554
+ * review: a 404 or 503 says so after one request (F3), a shared sender
+ * prefix says so (N4), a phone drops a sort it cannot show from the URL
+ * (N5) and no header runs into the next one at 375 px (N6).
  * External requests are blocked in Chromium.
  */
 'use strict';
@@ -19,7 +22,7 @@ const node = (pubkey, name, role) => ({ pubkey, name, role });
 const sample = {
   windowDays: 7, coverageHours: 168, incomplete: false, rowLimit: 50,
   senders: { total: 60, rows: [
-    { prefix: 'ab', requests: 1400, requestsPerDay: 200, floodShare: 0.25, airtimeMsPerDay: 42000, receivers: 2,
+    { prefix: 'ab', requests: 1400, requestsPerDay: 200, floodShare: 0.25, airtimeMsPerDay: 42000, receivers: 2, ambiguous: true,
       topReceivers: [
         { prefix: '11', requests: 700, nodes: [node(key('11', '20'), longName, 'repeater')], nodeCount: 1, ambiguous: false,
           sender: id(key('ab', '01'), hostileName, false) },
@@ -53,14 +56,15 @@ const flat = s => s.replace(/\s+/g, ' ');
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
   let passed = 0;
   async function check(name, run, opts = {}) {
-    const { width = 1280, height = 800, theme = 'light', answer = sample, real = false } = opts;
+    const { width = 1280, height = 800, theme = 'light', answer = sample, real = false, status = 200 } = opts;
     const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: width <= 640 });
     const calls = [];
     const errors = [];
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1|\[::1\])/i, route => route.abort());
     await ctx.route(url => url.pathname === '/api/analytics/requests', route => {
       calls.push(route.request().url());
-      return real ? route.continue() : route.fulfill({ json: answer });
+      if (real) return route.continue();
+      return status === 200 ? route.fulfill({ json: answer }) : route.fulfill({ status, json: { error: 'x' } });
     });
     await ctx.addInitScript(theme => {
       localStorage.setItem('meshcore-theme', theme);
@@ -113,6 +117,14 @@ const flat = s => s.replace(/\s+/g, ' ');
     assert(out.page === 0 && out.table <= 0.5 && out.outside === 0, 'sideways overflow ' + JSON.stringify(out));
   }
 
+  // N6: no header label, sort arrow included, runs past its own button.
+  async function noHeaderSpill(page) {
+    const spill = await page.evaluate(() => [...document.querySelectorAll('.req-an thead th')].filter(th => th.getBoundingClientRect().width)
+      .filter(th => [th, ...th.querySelectorAll('button')].some(x => x.scrollWidth > x.clientWidth + 0.5))
+      .map(th => th.dataset.col));
+    assert.deepEqual(spill, [], 'header labels spill');
+  }
+
   try {
     for (const [width, height] of [[1280, 800], [375, 560]]) {
       for (const theme of ['light', 'dark']) {
@@ -122,11 +134,15 @@ const flat = s => s.replace(/\s+/g, ' ');
           const root = page.locator('.req-an');
           const text = flat(await root.innerText());
           for (const t of ['Requests over the mesh', 'A row is a prefix, not a proven node', 'Asking often can be fine', 'the time window above do not apply here',
-            'The 3 busiest of 60 sender prefixes', 'probably One sided', 'for 1 of the 3 nodes it asks, 840 of 1,050 requests',
+            'The 3 busiest of 60 sender prefixes', 'probably One sided', 'for 1 of the 3 receiver prefixes it asks, 840 of 1,050 requests',
+            'a name can appear here that no node page shows',
             'shared, possibly Probable exit (known exit) or Other candidate', hostileName]) {
             assert(text.includes(t), 'missing ' + t + ' in ' + text);
           }
           assert(!/abuse|worst|offender/i.test(text), 'neutral wording');
+          // N4: two keys known on AB.
+          assert.equal(await root.locator('tr[data-prefix="ab"] td[data-col="prefix"] .req-an-shared').innerText(), 'shared prefix');
+          assert.equal(await root.locator('tr[data-prefix="ef"] td[data-col="prefix"] .req-an-shared').count(), 0);
           assert.equal(await root.locator('img').count(), 0, 'a name was parsed as HTML');
           assert.equal(await page.evaluate(() => window.__reqXss), undefined);
           assert.equal(await root.locator(`a[href="#/nodes/${key('11', '20')}?section=node-requests"]`).count(), 2);
@@ -137,6 +153,7 @@ const flat = s => s.replace(/\s+/g, ' ');
           const wide = await root.locator('thead th.req-an-wide').evaluateAll(ths => ths.map(th => getComputedStyle(th).display));
           assert.deepEqual(wide, width <= 640 ? ['none', 'none', 'none'] : ['table-cell', 'table-cell', 'table-cell']);
           await noSidewaysScroll(page);
+          await noHeaderSpill(page);
           if (width <= 640) {
             const small = await root.evaluate(e => [...e.querySelectorAll('button')].filter(b => b.getBoundingClientRect().height && b.getBoundingClientRect().height < 43.5).map(b => b.textContent));
             assert.deepEqual(small, [], 'touch targets under 44px');
@@ -150,6 +167,15 @@ const flat = s => s.replace(/\s+/g, ' ');
 
           await tap(page, '.req-an-switch-btn[data-table="receivers"]');
           await page.waitForSelector('.req-an-table[data-table="receivers"]');
+          // The longest label with its sort arrow.
+          await tap(page, '.req-an th button[data-sort="prefix"]');
+          await page.waitForSelector('.req-an th[aria-sort="ascending"] button[data-sort="prefix"]');
+          await noHeaderSpill(page);
+          await tap(page, '.req-an th button[data-sort="prefix"]');
+          await page.waitForSelector('.req-an th[aria-sort="descending"] button[data-sort="prefix"]');
+          await tap(page, '.req-an th button[data-sort="requests"]');
+          await page.waitForSelector('.req-an th[aria-sort="descending"] button[data-sort="requests"]');
+          await page.waitForFunction(() => !/rsort=/.test(location.hash));
           const params = await hashParams(page);
           assert.equal(params.tab, 'requests');
           assert.equal(params.rtable, 'receivers');
@@ -188,6 +214,33 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal(p.rtable, undefined);
       assert.equal(p.rsort, undefined);
     });
+
+    await check('375x560: a sort the phone cannot show leaves the URL', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=requests&rtable=receivers&rsort=senders:asc');
+      await page.waitForSelector('.req-an-table[data-table="receivers"] th[aria-sort="descending"] button[data-sort="requests"]');
+      await page.waitForFunction(() => !/rsort=/.test(location.hash));
+      const p = await hashParams(page);
+      assert.equal(p.rtable, 'receivers');
+      assert.equal(p.tab, 'requests');
+    }, { width: 375, height: 560 });
+
+    await check('an unknown sort leaves the URL', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=requests&rsort=bogus');
+      await page.waitForSelector('.req-an th[aria-sort="descending"] button[data-sort="requests"]');
+      await page.waitForFunction(() => !/rsort=/.test(location.hash));
+      assert.equal((await hashParams(page)).tab, 'requests');
+    });
+
+    for (const [status, words] of [[404, 'Request statistics are switched off on this server.'], [503, 'The request statistics are not ready yet. Try again in a minute.']]) {
+      await check(`a ${status} says so after one request, without a warm-up banner`, async (page, calls) => {
+        await page.goto(BASE + '/#/analytics?tab=requests');
+        await page.waitForSelector('.req-an-error');
+        assert.equal(await page.locator('.req-an-error').innerText(), words);
+        await page.waitForTimeout(2500);
+        assert.equal(calls.length, 1, 'requests: ' + calls.join(', '));
+        assert.equal(await page.locator('#cs-warmup-banner-1659:visible').count(), 0, 'warm-up banner shown');
+      }, { status });
+    }
 
     await check('a partly counted period says so and names nobody', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=requests');

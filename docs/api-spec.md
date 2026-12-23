@@ -3345,7 +3345,7 @@ apply.
     "rows": [
       { "prefix": "ef", "requests": 1050, "requestsPerDay": 150,
         "floodShare": 1, "airtimeMsPerDay": 9000,
-        "receivers": 3,
+        "receivers": 3, "ambiguous": false,
         "topReceivers": [
           { "prefix": "11", "requests": 840,
             "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" }],
@@ -3381,7 +3381,10 @@ apply.
 - **Senders.** A sender's totals are summed over every (sender, receiver)
   pair in the window, not over the ten senders each receiver keeps.
   `receivers` is the number of receiver prefixes it asked. `topReceivers`
-  are its five busiest receivers.
+  are its five busiest receivers. `ambiguous` is true when more than one
+  key is known on the sender's prefix, counted as for receivers below: the
+  row can then be the requests of several nodes, even where it has a
+  `name`.
 - **Receivers.** `senders` is the number of distinct sender prefixes.
   `topSender` is the busiest one: the first entry of the node page's
   `requesters`.
@@ -3390,19 +3393,31 @@ apply.
   first; `nodeCount` counts all visible ones. `ambiguous` is true when more
   than one key is known behind the prefix, counting hidden, blacklisted,
   inactive and observer-only keys and keys with unreadable metadata, which
-  are never listed.
+  are never listed. A prefix known only from inactive or observer rows, or
+  from no row at all, keeps its receiver row with no `nodes` and is not
+  `ambiguous`.
 - **Names.** A pair's `sender` (or `senderCandidates`, when several
   logged-in keys share the sender's prefix) follows exactly the rule of the
   node page's `requesters`: the whole window counted, nothing missing at
   the receiver, at least `listRequestersFromPerDay` for that pair, and a
   login before the pair's first request by a visible, named node. A row's
   `name` is given only when every pair that the rule names, at all of the
-  sender's receivers, names this one key. Its `receivers` and `requests`
+  sender's receivers, names this one key. Beyond its five busiest
+  receivers a sender keeps at most 32 pairs that have a login and reach
+  the naming rate; a sender with more gets no row `name` (its
+  `topReceivers` keep theirs). The node page lists only a receiver's ten
+  busiest senders, so this answer can name a pair that no node page
+  shows. Its `receivers` and `requests`
   say for how many receivers and how many requests the name holds, never
   the whole row's count. A pair whose names do not agree, or that has
   `senderCandidates`, leaves the row without a `name`.
 - **Visibility.** Blacklisted and hidden nodes (a hidden name prefix or a
-  hidden advert) never appear as a name or in `nodes`. Visibility is
+  hidden advert) never appear as a name or in `nodes`. A receiver prefix
+  with no visible node and at least one such key, whose node page answers
+  `404`, is left out of `receivers` (rows and `total`) and of every
+  sender's `topReceivers`, and its pairs never count toward a sender's
+  `name`. The sender's own totals (`requests`, `receivers`, rates) keep
+  those requests, unnamed, as a node page keeps a sender prefix's counts. Visibility is
   checked on every request, so a change takes effect on the next one; the
   counters are cached for 30 s with the node page's.
 - **`incomplete`** is true when a counter cap or a dropped transmission

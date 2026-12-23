@@ -15,7 +15,11 @@
  *   6. a period that is not fully counted, or incomplete: notes and no
  *      names;
  *   7. the cap note, and neutral wording (no ranking words);
- *   8. no HTML built from data and no hardcoded colour in the new code.
+ *   8. no HTML built from data and no hardcoded colour in the new code;
+ *   9. PR #1554 review: a phone never sorts by a column it hides (N5), a
+ *      shared sender prefix says so (N4), the name's scope counts
+ *      receiver prefixes (N2), a clear text for a 404 or 503 (F3), and an
+ *      intro that does not claim more than the node page does (F4).
  *
  * Usage: node test-1548-requests-analytics.js
  */
@@ -45,7 +49,7 @@ const K = (b, fill) => b + fill.repeat(31);
 const DATA = {
   windowDays: 7, coverageHours: 168, incomplete: false, rowLimit: 50,
   senders: { total: 60, rows: [
-    { prefix: 'ab', requests: 1400, requestsPerDay: 200, floodShare: 0.25, airtimeMsPerDay: 42000, receivers: 2,
+    { prefix: 'ab', requests: 1400, requestsPerDay: 200, floodShare: 0.25, airtimeMsPerDay: 42000, receivers: 2, ambiguous: true,
       topReceivers: [
         { prefix: '11', requests: 700, nodes: [{ pubkey: K('11', '20'), name: 'Hill', role: 'repeater' }], nodeCount: 1, ambiguous: false,
           sender: { pubkey: K('ab', '01'), name: 'Client', knownExit: false, matchedBy: 'login-prefix' } },
@@ -83,6 +87,23 @@ test('deep link: defaults and known values only', () => {
   eq(AR.URL_PARAMS, ['rtable', 'rsort']);
 });
 
+test('a phone never sorts by a column it hides', () => {
+  const dflt = { column: 'requests', direction: 'desc' };
+  eq(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true).sort, dflt);
+  eq(AR.parseView({ rsort: 'airtime:asc' }, true).sort, dflt);
+  eq(AR.parseView({ rsort: 'flood' }, false).sort, { column: 'flood', direction: 'desc' });
+  eq(AR.parseView({ rtable: 'receivers', rsort: 'prefix:asc' }, true).sort, { column: 'prefix', direction: 'asc' });
+  // The fallback leaves the URL.
+  eq(AR.viewParams(AR.parseView({ rtable: 'receivers', rsort: 'senders' }, true)), { rtable: 'receivers', rsort: '' });
+});
+
+test('error texts', () => {
+  eq(AR.errorText({ status: 404 }), 'Request statistics are switched off on this server.');
+  eq(AR.errorText({ status: 503 }), 'The request statistics are not ready yet. Try again in a minute.');
+  eq(AR.errorText(new Error('network')), 'Could not load the request statistics.');
+  eq(AR.errorText(undefined), 'Could not load the request statistics.');
+});
+
 test('header clicks', () => {
   const s = { column: 'requests', direction: 'desc' };
   eq(AR.nextSort('senders', s, 'requests'), { column: 'requests', direction: 'asc' });
@@ -113,7 +134,8 @@ test('sender rows', () => {
   eq(ab.most[1].name.names[0].href, '#/observers/' + K('AB', '02'), 'a known exit links to its observer page');
   eq([ab.most[1].shared, ab.most[1].nodes.length], [true, 0]);
   eq(ef.name.link, { name: 'One sided', href: '#/nodes/' + K('ef', '05'), knownExit: false });
-  eq(ef.name.scope, 'for 1 of the 3 nodes it asks, 840 of 1,050 requests');
+  eq(ef.name.scope, 'for 1 of the 3 receiver prefixes it asks, 840 of 1,050 requests');
+  eq([ab.shared, ef.shared, s20.shared], [true, false, false], 'a shared sender prefix says so');
   assert.strictEqual(ef.most[0].name, null, 'the row name already says it');
   eq([ef.most[0].nodes.length, ef.most[0].more], [0, 7], 'a non-key never becomes a link');
   eq(ef.airtime, 'under 0.1 s');
@@ -123,7 +145,10 @@ test('sender rows', () => {
 test('a name over all receivers', () => {
   const d = JSON.parse(JSON.stringify(DATA));
   d.senders.rows[1].name.receivers = 3;
-  eq(AR.buildModel(d, AR.parseView({})).rows[1].name.scope, 'for all 3 nodes it asks');
+  eq(AR.buildModel(d, AR.parseView({})).rows[1].name.scope, 'for all 3 receiver prefixes it asks');
+  d.senders.rows[1].receivers = 1;
+  d.senders.rows[1].name.receivers = 1;
+  eq(AR.buildModel(d, AR.parseView({})).rows[1].name.scope, 'for all 1 receiver prefix it asks');
 });
 
 test('receiver rows', () => {
@@ -155,6 +180,10 @@ test('neutral wording, no HTML from data, no hardcoded colour', () => {
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(src), 'no HTML sinks');
   assert.ok(!/['"]#[0-9a-f]{3,8}['"]|rgba?\(/i.test(src), 'no hex colours');
   assert.ok(!/\babuse|worst|offender|spam/i.test(src), 'neutral wording');
+  // F4: the node page lists ten senders, so this page can name more.
+  assert.ok(!/only where the node page would give it/.test(src), 'no claim the node page would give every name');
+  assert.ok(/a name can appear here that no node page shows/.test(src), 'the intro says so');
+  assert.ok(/retry503: false/.test(src), 'no minute of 503 retries (F3)');
   const css = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
   const block = css.slice(css.indexOf('/* #1548'));
   assert.ok(block.length > 100 && !/:[^;]*#[0-9a-f]{3,8}\b|rgba?\(/i.test(block), 'CSS variables only');

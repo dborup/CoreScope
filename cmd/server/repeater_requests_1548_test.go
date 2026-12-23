@@ -3,9 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -105,50 +103,6 @@ var req1548Golden = map[string]string{
 	req1548ShareA: `{"prefix":"14","windowDays":1,"coverageHours":24,"requests":78,"logins":0,"responses":0,"loginsPerDay":0,"responsesPerDay":0,"flood":78,"direct":0,"relays":78,"requestsPerDay":78,"floodShare":1,"airtimeMsPerDay":31469.568,"percentile":0,"ambiguous":true,"sharedPrefix":[{"pubkey":"1424242424242424242424242424242424242424242424242424242424242424","name":"share b","role":"room"}],"distinctRequesters":12,"requesters":[{"prefix":"2b","requests":12},{"prefix":"2a","requests":11},{"prefix":"29","requests":10},{"prefix":"28","requests":9},{"prefix":"27","requests":8},{"prefix":"26","requests":7},{"prefix":"25","requests":6},{"prefix":"24","requests":5},{"prefix":"23","requests":4},{"prefix":"22","requests":3}],"incomplete":false}`,
 }
 
-// Every one of the 256 × 256 (sender, receiver) pairs in the window, 32
-// hours of 2048 pairs, with 512 logins in each hour. Cold builds of the
-// shared request snapshot through the node page, which exists before and
-// after #1548, plus the heap it keeps for its 30 s.
-func req1548Full(b *testing.B) (*Server, http.Handler) {
-	s, h := requestServer(b, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 7, 100}})
-	requestProof1335(s.store, eh1282Now.Add(-8*24*time.Hour))
-	for i := range 2000 {
-		requestNode(b, s.db, eh1282SynthID(i), "node", "repeater")
-	}
-	c := s.store.exitHint
-	for pair := range 256 * 256 {
-		at := eh1282Now.Add(-time.Duration(pair/exitHintMaxReqPairs) * time.Hour)
-		if pair%exitHintMaxReqPairs < exitHintMaxAnonSenders {
-			req1548Login(c, eh1282SynthID(pair), fmt.Sprintf("%02x", pair>>8), at)
-		}
-		tx := eh1282Tx(PayloadREQ, eh1282Req(fmt.Sprintf("%02x", pair&0xff), fmt.Sprintf("%02x", pair>>8)), at, eh1282Other)
-		tx.RawHex = "1122"
-		eh1282Feed(c, tx)
-	}
-	return s, h
-}
-
-func BenchmarkRequestSnapshot1548(b *testing.B) {
-	s, h := req1548Full(b)
-	c := s.store.exitHint
-	requestGET(b, h, requestTarget, 200)
-	var before, after runtime.MemStats
-	c.requests.Store(nil)
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	requestGET(b, h, requestTarget, 200)
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	retained := float64(int64(after.HeapAlloc) - int64(before.HeapAlloc))
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		c.requests.Store(nil)
-		requestGET(b, h, requestTarget, 200)
-	}
-	b.ReportMetric(retained, "snapshot-B")
-}
-
 func req1548GET(t testing.TB, get func(string) *httptest.ResponseRecorder) RequestAnalytics {
 	t.Helper()
 	w := get("/api/analytics/requests")
@@ -198,7 +152,7 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 	if a.WindowDays != 1 || a.CoverageHours != 24 || a.Incomplete || a.RowLimit != 50 {
 		t.Fatalf("header: %+v", a)
 	}
-	if a.Senders.Total != 15 || len(a.Senders.Rows) != 15 || a.Receivers.Total != 4 || len(a.Receivers.Rows) != 4 {
+	if a.Senders.Total != 15 || len(a.Senders.Rows) != 15 || a.Receivers.Total != 3 || len(a.Receivers.Rows) != 3 {
 		t.Fatalf("totals: senders %d/%d receivers %d/%d", a.Senders.Total, len(a.Senders.Rows), a.Receivers.Total, len(a.Receivers.Rows))
 	}
 	var order []string
@@ -242,7 +196,8 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 	})
 	t.Run("totals from all pairs, not the top ten", func(t *testing.T) {
 		s20 := req1548Sender(t, a, "20")
-		if s20.Requests != 51 || s20.Receivers != 2 || len(s20.TopReceivers) != 2 || s20.TopReceivers[0].Prefix != "13" || s20.TopReceivers[1].Requests != 1 {
+		// The sender keeps its requests to the hidden-only 13, unnamed and unlisted.
+		if s20.Requests != 51 || s20.Receivers != 2 || len(s20.TopReceivers) != 1 || s20.TopReceivers[0].Prefix != "14" || s20.TopReceivers[0].Requests != 1 {
 			t.Fatalf("20: %+v", s20)
 		}
 	})
@@ -255,16 +210,17 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 		if r12.Requests != 280 || r12.Senders != 3 || r12.TopSender.Prefix != "c1" || r12.TopSender.Sender != nil {
 			t.Fatalf("12: %+v", r12)
 		}
-		// A blacklisted receiver is never listed; its prefix row stays.
-		r13 := req1548Receiver(t, a, "13")
-		if r13.Requests != 50 || len(r13.Nodes) != 0 || r13.NodeCount != 0 {
-			t.Fatalf("13: %+v", r13)
+		// 13 is held by a blacklisted repeater only: no row (F1).
+		for _, r := range a.Receivers.Rows {
+			if r.Prefix == "13" {
+				t.Fatalf("hidden-only prefix listed: %+v", r)
+			}
 		}
 		r14 := req1548Receiver(t, a, "14")
 		if r14.Senders != 12 || r14.TopSender.Prefix != "2b" || !r14.Ambiguous || strings.Join(req1548Keys(r14.Nodes), ",") != "share a,share b" || r14.NodeCount != 2 {
 			t.Fatalf("14: %+v", r14)
 		}
-		if a.Receivers.Rows[0].Prefix != "12" || a.Receivers.Rows[3].Prefix != "13" {
+		if a.Receivers.Rows[0].Prefix != "12" || a.Receivers.Rows[2].Prefix != "14" {
 			t.Fatalf("receiver order: %+v", a.Receivers.Rows)
 		}
 	})
@@ -391,21 +347,231 @@ func TestRequestAnalyticsDisabled1548(t *testing.T) {
 	}
 }
 
-// The per-request part of GET /api/analytics/requests on a warm snapshot:
-// visibility, names and the two capped tables.
-func BenchmarkRequestAnalyticsWarm1548(b *testing.B) {
-	_, h := req1548Full(b)
-	get := func() {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/requests", nil))
-		if w.Code != 200 {
-			b.Fatal(w.Code)
+func req1548Rows(a RequestAnalytics) (receivers []string, pairs []string) {
+	for _, r := range a.Receivers.Rows {
+		receivers = append(receivers, fmt.Sprintf("%s=%d", r.Prefix, r.Requests))
+	}
+	for _, r := range a.Senders.Rows {
+		for _, p := range r.TopReceivers {
+			pairs = append(pairs, r.Prefix+">"+p.Prefix)
 		}
 	}
-	get()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		get()
+	return receivers, pairs
+}
+
+// F1: a receiver prefix held only by hidden or blacklisted keys is left out
+// of the receiver rows and their total, out of every sender's receivers,
+// and its pairs never name a sender, as the node page answers 404 there.
+// A sender's own totals keep those requests, unnamed.
+func TestRequestAnalyticsHiddenReceiver1548(t *testing.T) {
+	s, cfg, _, get := req1548Scenario(t)
+	c := s.store.exitHint
+	at := eh1282Now.Add(-10 * time.Minute)
+	// A second visible client on ef logs in at the blacklisted 13: its pair
+	// would otherwise name another key and take ef's row name away.
+	efOther := "ef" + strings.Repeat("07", 31)
+	requestNode(t, s.db, efOther, "ef other", "companion")
+	req1548Login(c, efOther, "13", at.Add(-time.Minute))
+	req1548Send(c, "ef", "13", 120, at)
+	// Five busier receivers push 11 and 13 out of ef's top five: both are
+	// kept only for the name.
+	for i := range requestSenderReceivers {
+		req1548Send(c, "ef", fmt.Sprintf("%02x", 0x70+i), 150, at)
+	}
+	// 15: a blacklisted key without a node row.
+	cfg.SetNodeBlacklist([]string{req1548Hidden, req1548Secret, "15" + strings.Repeat("08", 31)})
+	req1548Send(c, "ef", "15", 40, at)
+	c.requests.Store(nil)
+	if w := get("/api/nodes/" + req1548Hidden + "/requests"); w.Code != 404 {
+		t.Fatalf("node page for the hidden repeater: %d", w.Code)
+	}
+	a := req1548GET(t, get)
+	receivers, pairs := req1548Rows(a)
+	if got := strings.Join(receivers, " "); got != "12=280 11=220 70=150 71=150 72=150 73=150 74=150 14=78" || a.Receivers.Total != 8 {
+		t.Fatalf("receivers: %s (total %d)", got, a.Receivers.Total)
+	}
+	for _, p := range pairs {
+		if strings.HasSuffix(p, ">13") || strings.HasSuffix(p, ">15") {
+			t.Fatalf("hidden-only receiver in a sender's receivers: %v", pairs)
+		}
+	}
+	ef := req1548Sender(t, a, "ef")
+	if ef.Requests != 1060 || ef.Receivers != 9 || len(ef.TopReceivers) != 5 || ef.TopReceivers[0].Prefix != "70" {
+		t.Fatalf("ef: %+v", ef)
+	}
+	if ef.Name == nil || ef.Name.Pubkey != req1548OneSided || ef.Name.Receivers != 1 || ef.Name.Requests != 120 {
+		t.Fatalf("ef name: %+v", ef.Name)
+	}
+	if body := get("/api/analytics/requests").Body.String(); strings.Contains(body, efOther) || strings.Contains(body, "ef other") {
+		t.Fatalf("pair at a hidden receiver named: %s", body)
+	}
+	// Unblacklisted on the next request: the row is back.
+	cfg.SetNodeBlacklist([]string{req1548Secret})
+	if receivers, _ := req1548Rows(req1548GET(t, get)); !strings.Contains(strings.Join(receivers, " "), "13=170") {
+		t.Fatalf("13 should be back: %v", receivers)
+	}
+}
+
+// F1: a prefix known only from inactive or observer rows, and one no known
+// node has, keep their rows. They list nobody and are not ambiguous.
+func TestRequestAnalyticsInactiveReceiver1548(t *testing.T) {
+	s, _, _, get := req1548Scenario(t)
+	mustExec(t, s.db, `CREATE TABLE IF NOT EXISTS inactive_nodes (public_key TEXT PRIMARY KEY, name TEXT)`)
+	mustExec(t, s.db, `INSERT INTO inactive_nodes (public_key, name) VALUES (?, 'gone')`, "16"+strings.Repeat("09", 31))
+	mustExec(t, s.db, `INSERT INTO inactive_nodes (public_key, name) VALUES (?, 'gone too')`, "12"+strings.Repeat("0a", 31))
+	c := s.store.exitHint
+	at := eh1282Now.Add(-10 * time.Minute)
+	req1548Send(c, "20", "16", 5, at)
+	req1548Send(c, "20", "17", 4, at)
+	c.requests.Store(nil)
+	a := req1548GET(t, get)
+	for _, want := range []struct {
+		prefix   string
+		requests uint32
+	}{{"16", 5}, {"17", 4}} {
+		r := req1548Receiver(t, a, want.prefix)
+		if r.Requests != want.requests || r.NodeCount != 0 || len(r.Nodes) != 0 || r.Ambiguous {
+			t.Fatalf("%s: %+v", want.prefix, r)
+		}
+	}
+	// Beside a visible node an inactive key still shares the prefix, as on
+	// the node page.
+	if r12 := req1548Receiver(t, a, "12"); !r12.Ambiguous || r12.NodeCount != 1 {
+		t.Fatalf("12: %+v", r12)
+	}
+	if !strings.Contains(get("/api/nodes/"+req1548Second+"/requests").Body.String(), `"ambiguous":true`) {
+		t.Fatal("node page should call 12 ambiguous too")
+	}
+	if strings.Contains(get("/api/analytics/requests").Body.String(), "gone") {
+		t.Fatal("inactive name leaked")
+	}
+}
+
+// N4: a sender prefix that more than one known key has says so.
+func TestRequestAnalyticsSharedSender1548(t *testing.T) {
+	_, _, _, get := req1548Scenario(t)
+	a := req1548GET(t, get)
+	if !req1548Sender(t, a, "ab").Ambiguous {
+		t.Fatal("ab is held by two clients")
+	}
+	if req1548Sender(t, a, "ef").Ambiguous || req1548Sender(t, a, "20").Ambiguous {
+		t.Fatal("ef has one known key, 20 none")
+	}
+}
+
+// N1 (M8): a receiver that dropped counts in the window withholds its
+// pairs' names on this page too, as on its node page.
+func TestRequestAnalyticsIncompleteReceiver1548(t *testing.T) {
+	s, _, _, get := req1548Scenario(t)
+	c := s.store.exitHint
+	c.mu.Lock()
+	c.requestDropped[0x11] = exitHintFloorHour(eh1282Now.Unix())
+	c.mu.Unlock()
+	c.requests.Store(nil)
+	a := req1548GET(t, get)
+	ef := req1548Sender(t, a, "ef")
+	if !a.Incomplete || ef.Name != nil || ef.TopReceivers[0].Prefix != "11" || ef.TopReceivers[0].Sender != nil || ef.TopReceivers[0].SenderCandidates != nil {
+		t.Fatalf("ef at an incomplete 11: %+v", ef)
+	}
+	if r11 := req1548Receiver(t, a, "11"); r11.TopSender.Sender != nil {
+		t.Fatalf("11 top sender named: %+v", r11.TopSender)
+	}
+	if strings.Contains(get("/api/nodes/"+requestTarget+"/requests").Body.String(), "pubkey") {
+		t.Fatal("node page should withhold the names too")
+	}
+}
+
+// N1 (M4, M5, M6): pairs outside a receiver's top ten. Eleven keys at one
+// pair withhold its names; a pair at exactly the naming rate names.
+func TestRequestAnalyticsPairKeys1548(t *testing.T) {
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 1}})
+	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
+	c := s.store.exitHint
+	at := eh1282Now.Add(-10 * time.Minute)
+	for i := range requesterLimit {
+		req1548Send(c, fmt.Sprintf("%02x", 0x30+i), "31", 5, at)
+	}
+	// 40 asks 31 twice, outside 31's top ten; eleven named clients on 40
+	// log in there.
+	for i := range requesterLimit + 1 {
+		key := "40" + strings.Repeat(fmt.Sprintf("%02x", 0x50+i), 31)
+		requestNode(t, s.db, key, fmt.Sprintf("forty %d", i), "companion")
+		req1548Login(c, key, "31", at.Add(-time.Minute))
+	}
+	req1548Send(c, "40", "31", 2, at)
+	// 41 asks five receivers five times and 3f once, at the naming rate
+	// of one a day; its one client logs in at 3f.
+	for i := range requestSenderReceivers {
+		req1548Send(c, "41", fmt.Sprintf("%02x", 0x60+i), 5, at)
+	}
+	key41 := "41" + strings.Repeat("0b", 31)
+	requestNode(t, s.db, key41, "forty-one", "companion")
+	req1548Login(c, key41, "3f", at.Add(-time.Minute))
+	req1548Send(c, "41", "3f", 1, at)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	a := req1548GET(t, get)
+	s40 := req1548Sender(t, a, "40")
+	if len(s40.TopReceivers) != 1 || s40.TopReceivers[0].Sender != nil || s40.TopReceivers[0].SenderCandidates != nil || s40.Name != nil {
+		t.Fatalf("eleven keys at 40 > 31 must withhold names: %+v", s40)
+	}
+	s41 := req1548Sender(t, a, "41")
+	if s41.Name == nil || s41.Name.Pubkey != key41 || s41.Name.Receivers != 1 || s41.Name.Requests != 1 || len(s41.TopReceivers) != requestSenderReceivers {
+		t.Fatalf("41 > 3f at the rate must name: %+v %+v", s41, s41.Name)
+	}
+}
+
+// F2: with listRequestersFromPerDay 0 every pair is at the naming rate.
+// Only pairs with a login are kept beyond a sender's busiest receivers,
+// at most requestSenderKeyed of them; past that the row name is withheld.
+func TestRequestAnalyticsKeptPairsCapped1548(t *testing.T) {
+	s, h := requestServer(t, &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}})
+	requestProof1335(s.store, eh1282Now.Truncate(time.Hour).Add(-23*time.Hour))
+	c := s.store.exitHint
+	at := eh1282Now.Add(-10 * time.Minute)
+	key50, key51 := "50"+strings.Repeat("0c", 31), "51"+strings.Repeat("0d", 31)
+	requestNode(t, s.db, key50, "fifty", "companion")
+	requestNode(t, s.db, key51, "fifty-one", "companion")
+	// 50: 200 receivers, a login at three of them beyond its busiest five.
+	// 51: a login at requestSenderKeyed+requestSenderReceivers+1 receivers.
+	for i := range 200 {
+		dest := fmt.Sprintf("%02x", i)
+		if i >= 100 && i < 103 {
+			req1548Login(c, key50, dest, at.Add(-time.Minute))
+		}
+		req1548Send(c, "50", dest, 1, at)
+	}
+	for i := range requestSenderKeyed + requestSenderReceivers + 1 {
+		dest := fmt.Sprintf("%02x", i)
+		req1548Login(c, key51, dest, at.Add(-time.Minute))
+		req1548Send(c, "51", dest, 1, at)
+	}
+	p, err := s.requestSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := p.senders[0x50]; len(v.keyed) != 3 || v.keyedFull {
+		t.Fatalf("50 kept %d pairs (full %v)", len(v.keyed), v.keyedFull)
+	}
+	if v := p.senders[0x51]; len(v.keyed) != requestSenderKeyed || !v.keyedFull {
+		t.Fatalf("51 kept %d pairs (full %v)", len(v.keyed), v.keyedFull)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/analytics/requests", nil))
+	var a RequestAnalytics
+	if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil {
+		t.Fatal(err)
+	}
+	if s50 := req1548Sender(t, a, "50"); s50.Name == nil || s50.Name.Receivers != 3 {
+		t.Fatalf("50: %+v", s50.Name)
+	}
+	// 51's pairs past the cap are unknown: its row gets no name, but each
+	// listed pair still does.
+	s51 := req1548Sender(t, a, "51")
+	if s51.Name != nil || s51.TopReceivers[0].Sender == nil {
+		t.Fatalf("51: %+v", s51)
 	}
 }
