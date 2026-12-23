@@ -134,6 +134,80 @@ func TestMQTTStallWatchdog_LoopLogsNothingAfterReconnectOfQuietSource(t *testing
 	}
 }
 
+// A watchdog tick runs concurrently with MarkReconnected. A tick that
+// lands after the reconnect has stamped StartedAt and cleared the message
+// clock, but before anything else, must already know that the source has
+// received messages. This recreates that state field by field, so it
+// fails deterministically if the history is only recorded later in
+// MarkReconnected.
+func TestMQTTStallWatchdog_TickMidReconnectIsNotNeverReceived(t *testing.T) {
+	defer snapshotAndResetRegistry(t)()
+
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	reconnect := t0.Add(93 * time.Minute)
+	s := &SourceLivenessState{
+		Tag:           "quiet-observer-mid-reconnect",
+		Broker:        "tcp://quiet:1883",
+		IsConnectedFn: func() bool { return true },
+	}
+	atomic.StoreInt64(&s.FirstConnectedAt, t0.Unix())
+	atomic.StoreInt64(&s.StartedAt, t0.Unix())
+	if err := registerLivenessState(s); err != nil {
+		t.Fatalf("setup: registerLivenessState: %v", err)
+	}
+	s.MarkMessage(reconnect.Add(-time.Minute))
+
+	// The first two steps of MarkReconnected, and nothing after them.
+	atomic.StoreInt64(&s.StartedAt, reconnect.Unix())
+	atomic.StoreInt64(&s.LastMessageUnix, 0)
+
+	if msg, kind := checkSourceLiveness(s, quietSourceThreshold, reconnect.Add(time.Second)); kind != LivenessOK {
+		t.Fatalf("a tick in the middle of the reconnect of a source with earlier messages must stay quiet; got kind=%v msg=%q", kind, msg)
+	}
+}
+
+// The same race with real goroutines: a checker spins until the reconnect
+// has cleared the message clock and checks at once. Every check must be
+// quiet. Without the race detector the window is rarely hit; with -race,
+// recording the history only inside MarkReconnected gave hundreds of
+// false alarms per 200,000 reconnects.
+func TestMQTTStallWatchdog_ConcurrentTickDuringReconnect(t *testing.T) {
+	const reconnects = 50000
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	reconnect := t0.Add(time.Hour)
+
+	var wrong atomic.Int64
+	var firstWrong atomic.Value
+	for i := 0; i < reconnects; i++ {
+		s := &SourceLivenessState{
+			Tag:           "quiet-observer-race",
+			Broker:        "tcp://quiet:1883",
+			IsConnectedFn: func() bool { return true },
+		}
+		atomic.StoreInt64(&s.FirstConnectedAt, t0.Unix())
+		atomic.StoreInt64(&s.StartedAt, t0.Unix())
+		s.MarkMessage(reconnect.Add(-time.Minute))
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for atomic.LoadInt64(&s.LastMessageUnix) != 0 {
+			}
+			if msg, kind := checkSourceLiveness(s, quietSourceThreshold, reconnect.Add(time.Second)); kind != LivenessOK {
+				if wrong.Add(1) == 1 {
+					firstWrong.Store(msg)
+				}
+			}
+		}()
+		s.MarkReconnected(reconnect)
+		wg.Wait()
+	}
+	if n := wrong.Load(); n != 0 {
+		t.Fatalf("%d of %d ticks that raced a reconnect were not quiet; first: %q", n, reconnects, firstWrong.Load())
+	}
+}
+
 // A source that has never received a message still gets the alarm after
 // threshold from registration when it reconnects before every tick (the
 // broker-flap shape of TestMQTTStallWatchdog_ColdStartSurvivesBrokerFlap,
