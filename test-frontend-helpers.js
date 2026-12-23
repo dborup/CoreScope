@@ -7254,10 +7254,10 @@ console.log('\n=== analytics.js: hashStatCardsHtml collision details ===');
 
   test('hashStatCardsHtml is exposed', () => assert.ok(hashStatCardsHtml, '_analyticsHashStatCardsHtml must be exposed'));
 
-  test('collision count > 0 renders clickable card with onclick', () => {
+  test('collision count > 0 renders a native button without an inline handler', () => {
     const html = hashStatCardsHtml(100, 50, '3-byte', 16777216, 48, 3);
-    assert.ok(html.includes('onclick='), 'should have onclick when collisions > 0');
-    assert.ok(html.includes('collisionRiskSection'), 'should scroll to collisionRiskSection');
+    assert.ok(/<button\b[^>]*type="button"[^>]*aria-controls="collisionRiskSection"[^>]*>[\s\S]*Prefix collisions[\s\S]*<\/button>/.test(html), 'should render a native button controlling collisionRiskSection');
+    assert.ok(!html.includes('onclick='), 'inline handlers are blocked by CSP');
     assert.ok(html.includes('cursor:pointer'), 'should show pointer cursor');
     assert.ok(html.includes('#ph-caret-down') || html.includes('▼'), 'should show expand indicator');
   });
@@ -7265,6 +7265,7 @@ console.log('\n=== analytics.js: hashStatCardsHtml collision details ===');
   test('collision count 0 renders non-clickable card', () => {
     const html = hashStatCardsHtml(100, 50, '1-byte', 256, 48, 0);
     assert.ok(!html.includes('onclick='), 'should not have onclick when collisions = 0');
+    assert.ok(!html.includes('<button') && !html.includes('tabindex=') && !html.includes('aria-controls='), 'zero collisions must be a non-focusable statistic');
     assert.ok(!html.includes('cursor:pointer'), 'should not show pointer cursor');
   });
 }
