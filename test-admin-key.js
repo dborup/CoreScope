@@ -92,10 +92,22 @@ test('bodies are JSON, errors carry the status and the server message', async ()
   assert.strictEqual(calls[0].opts.body, '{"a":1}');
   assert.strictEqual(calls[0].opts.headers['Content-Type'], 'application/json');
   assert.ok(err && err.status === 409 && err.message === 'claim is approved', String(err && err.message));
+  assert.strictEqual(err.reason, '', 'no reason in the body');
   const bad = load({ status: 500, text: 'not json' });
   let e2 = null;
   try { await bad.AK.create().request('GET', '/x'); } catch (e) { e2 = e; }
   assert.ok(e2 && e2.status === 500 && /500/.test(e2.message), String(e2 && e2.message));
+  assert.strictEqual(e2.reason, '', 'no body, no reason');
+  // A gateway refusal's reason (gateway telemetry: hiding_off) comes through, so a
+  // 403 with a reason is not taken for a key that was not accepted.
+  const why = load({ status: 403, text: '{"error":"hiding graphs is off","reason":"hiding_off"}' });
+  let e3 = null;
+  try { await why.AK.create().request('POST', '/admin/gateway/telemetry/x/visibility', { admin: true, body: { hidden: true } }); } catch (e) { e3 = e; }
+  assert.ok(e3 && e3.status === 403 && e3.reason === 'hiding_off', String(e3 && e3.reason));
+  const odd = load({ status: 400, text: '{"error":"x","reason":7}' });
+  let e4 = null;
+  try { await odd.AK.create().request('GET', '/x'); } catch (e) { e4 = e; }
+  assert.strictEqual(e4.reason, '', 'a reason that is not a string');
 });
 
 test('a signal is passed through for aborts', async () => {

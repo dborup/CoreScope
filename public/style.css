@@ -8808,9 +8808,10 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-node[hidden] { display: none; }
 .own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
 .own-an-node-role { color: var(--text-muted); font-size: 12px; }
-.own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
-.own-an-tier[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
-.own-an-tier[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+/* #1529: a small badge with a soft edge, so it does not outweigh the name. */
+.own-an-tier { font-size: 10px; line-height: 13px; white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }
+.own-an-tier[data-tier="verified"] { color: var(--status-green-text); border-color: color-mix(in srgb, var(--status-green-text) 45%, transparent); }
+.own-an-tier[data-tier="self_reported"] { color: var(--status-amber-text); border-color: color-mix(in srgb, var(--status-amber-text) 45%, transparent); }
 .own-an-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .own-an-pager .btn { min-height: 44px; min-width: 44px; }
 .own-an-page { font-size: 13px; color: var(--text-muted); text-align: center; flex: 1 1 140px; }
@@ -8855,7 +8856,16 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-bar-label { overflow-wrap: anywhere; min-width: 0; }
 .own-an-bar-text { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
-.own-an-more-nodes { margin-top: 6px; min-height: 44px; }
+/* #1529: a text link right under the last row, not a boxed button. The 44 px
+   tap area reaches down into the empty space below it (the negative margin),
+   never up over the row above; z-index: the next row's box must not take the
+   lower edge. */
+.own-an-more { position: relative; z-index: 1; display: inline-flex; align-items: flex-start; gap: 4px; min-height: 44px; margin: 2px 0 -14px; padding: 4px 8px 0 0; border: 0; background: none; color: var(--link-color); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; touch-action: manipulation; }
+.own-an-more-areas { margin-bottom: -10px; }
+.own-an-more::after { content: '\25BE'; }
+.own-an-more[aria-expanded="true"]::after { content: '\25B4'; }
+@media (hover: hover) { .own-an-more:hover { text-decoration: underline; } }
+.own-an-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
 .own-an-add { display: inline-block; min-height: 24px; }
 /* #1188 M3 coverage: the total meter, the area bars, the table's sort
@@ -8864,7 +8874,6 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-cov-total .own-an-meter { height: 10px; border-radius: 5px; }
 .own-an-cov-parts { margin-top: 4px; }
 .own-an-areas-head { margin-top: 20px; }
-.own-an-more-areas { min-height: 44px; }
 .own-an-th-btn { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
 .own-an-areas-table thead th:nth-child(n+2) .own-an-th-btn { justify-content: flex-end; }
 .own-an-areas-table th[aria-sort] .own-an-th-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

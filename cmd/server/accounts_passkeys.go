@@ -98,12 +98,23 @@ type passkeyRP struct {
 	wa     *webauthn.WebAuthn
 }
 
+// configPublicBase is branding.publicBaseUrl as configured in config.json,
+// or "": the main app's address, which the passkeys' relying party and the
+// admin console's host name are checked against.
+func configPublicBase(cfg *Config) string {
+	if cfg == nil {
+		return ""
+	}
+	base, _ := cfg.Branding["publicBaseUrl"].(string)
+	return base
+}
+
 // newPasskeyRP resolves the relying party from branding.publicBaseUrl and
 // siteName; nil (with a warning) when it cannot.
 func newPasskeyRP(cfg *Config) *passkeyRP {
-	var base, site string
+	var site string
+	base := configPublicBase(cfg)
 	if cfg != nil {
-		base, _ = cfg.Branding["publicBaseUrl"].(string)
 		site, _ = cfg.Branding["siteName"].(string)
 	}
 	u, err := url.Parse(strings.TrimSpace(base))
@@ -721,7 +732,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		a.queuePasskeyUse(aid, who.gen, row.id, count, nowMs)
 	}
 	a.touchLastSignIn(signInTouch{aid: aid, gen: who.gen, accountLast: who.lastLogin}, nowMs)
-	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
+	setSessionCookie(w, account.CookieName, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: who.pubkey[:identityPrefixLen], IdentityName: who.name, ExpiresAt: claims.ExpiresAt})
 }
 

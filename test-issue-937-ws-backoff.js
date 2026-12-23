@@ -253,5 +253,34 @@ test('a malformed frame still reaches no listener', () => {
   assert.strictEqual(calls, 0);
 });
 
+test('the open socket closing tells the page (corescope:ws-close), once; a socket replaced on purpose does not', () => {
+  const b = booted();
+  const seen = [];
+  b.ctx.window.dispatchEvent = (e) => { seen.push(e.type); return true; };
+  const s = b.current(); s.open();
+  s.serverClose();
+  assert.deepStrictEqual(seen, ['corescope:ws-open', 'corescope:ws-close'],
+    'a page waiting for a command\'s result learns that what comes until the next open is lost');
+  b.advance(pendingDelay(b));
+  b.current().open();
+  seen.length = 0;
+  const old = b.current();
+  b.ctx.connectWS();
+  old.serverClose();
+  assert.deepStrictEqual(seen, [], 'the socket connectWS replaced is not the page\'s any more');
+});
+
+test('isWSOpen says whether the shared socket is open now: not while it connects, after it closed, or while its reconnect waits', () => {
+  const b = booted();
+  assert.strictEqual(b.ctx.isWSOpen(), false, 'connecting');
+  b.current().open();
+  assert.strictEqual(b.ctx.isWSOpen(), true, 'open');
+  b.current().serverClose();
+  assert.strictEqual(b.ctx.isWSOpen(), false, 'closed, the reconnect pending');
+  b.advance(pendingDelay(b));
+  b.current().open();
+  assert.strictEqual(b.ctx.isWSOpen(), true, 'open again');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
