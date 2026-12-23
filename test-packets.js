@@ -953,6 +953,20 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     api.refreshGroupHeader(group);
     assert.strictEqual(group.observer_id, 'd', 'id 43 before 44');
   });
+  // #1578: takeHeaderFrom keeps the id of the header it takes, so a later
+  // live tie compares with that header and not with an earlier one.
+  test('takeHeaderFrom remembers the observation id of the header (#1578)', () => {
+    const group = api.newLiveGroup(frame1552(20, 'b', '["AA"]', 't2'));
+    api.setFetchedChildren(group, { hash: 'h', id: 1 }, [fetchedObs(10, 'c', 'CCC', '["BB"]', 't1'),
+      fetchedObs(20, 'b', 'AAA', '["AA"]', 't2')]);
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'c', 'id 10 heads the row');
+    // Heard after id 10: with the header's id still 20, id 15 would take it.
+    api.mergeLiveObservation(group, frame1552(15, 'd', '["CC"]', 't3'));
+    assert.strictEqual(group.observer_id, 'c', 'a live tie with id 15 must not take the header of id 10');
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'c', 'refreshGroupHeader agrees');
+  });
   test('setFetchedChildren recounts observer_count and distinct_iatas from the whole list (#1517)', () => {
     const group = liveGroup({ observer_count: 4, distinct_iatas: ['AAA', 'ZZZ'] });
     const observations = [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'CCC', '[]', 't1'),
