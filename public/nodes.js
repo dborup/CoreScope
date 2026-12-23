@@ -1332,18 +1332,28 @@
     };
   }
 
-  // The full node page's parts that fill in after a request and that a
-  // re-render of the same node keeps until their answer comes (paths, clock
-  // skew). Neighbors render again from their cache in the same task.
+  // The parts of the full node page and of the side pane that fill in after
+  // a request and that a re-render of the same node keeps until their answer
+  // comes (paths, clock skew). Neighbors render again from their cache in
+  // the same task.
   const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+  const PANE_LATE_PARTS = ['pathsSection', 'node-clock-skew'];
 
-  // What a render of the full node page keeps from the page it replaces:
-  // the reader's scrollTop and the parts above (byId looks them up). Only a
-  // re-render of the node already shown keeps anything; a first render and
-  // another node start fresh (null).
-  function fullNodeKeep(body, pubkey, byId) {
-    if (body.getAttribute('data-node') !== pubkey) return null;
-    return { scrollTop: body.scrollTop, parts: FULL_NODE_LATE_PARTS.map(byId) };
+  // What a render of the full node page or the side pane (`view`) keeps
+  // from the view it replaces: the reader's scrollTop and the parts named by
+  // `ids` (byId looks them up). Only a re-render of the node already shown
+  // keeps anything; a first render and another node start fresh (null).
+  function nodeViewKeep(view, pubkey, byId, ids) {
+    if (view.getAttribute('data-node') !== pubkey) return null;
+    return { scrollTop: view.scrollTop, parts: ids.map(byId) };
+  }
+
+  // Put the kept parts back in place of their fresh, empty copies.
+  function restoreKeptParts(keep) {
+    if (keep) keep.parts.forEach(old => {
+      const fresh = old && document.getElementById(old.id);
+      if (fresh && fresh !== old) fresh.replaceWith(old);
+    });
   }
 
   // The heading of #fullPathsSection for an answer of /nodes/<pk>/paths (null
@@ -1410,7 +1420,7 @@
       // back once the page is in, and the parts that fill in after a request
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
-      const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      const keep = nodeViewKeep(body, pubkey, id => document.getElementById(id), FULL_NODE_LATE_PARTS);
       // #1543: the redraw below replaces the page; the focus goes back to
       // the same control or its replacement once the page is in.
       const handOff = holdFocus(body, body);
@@ -1529,10 +1539,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
-      if (keep) keep.parts.forEach(old => {
-        const fresh = old && document.getElementById(old.id);
-        if (fresh) fresh.replaceWith(old);
-      });
+      restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
       if (window.NodeRequests && window.NodeRequests.applies(n)) {
@@ -1830,7 +1837,10 @@
           el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
             `<button id="showAllFullPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
           document.getElementById('showAllFullPaths').addEventListener('click', function() {
+            // #1573: the button goes; the focus goes to the first path it showed.
+            const shown = holdFocus(el, body);
             el.innerHTML = renderPaths(pathData.paths);
+            shown();
           });
         }
         handOff();
@@ -1838,7 +1848,9 @@
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
         setPathsHeading(null);
+        const handOff = holdFocus(el, body);
         el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+        handOff();
       });
 
       if (keep) body.scrollTop = keep.scrollTop;
@@ -1995,8 +2007,12 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
+      // #1543: a redraw keeps this section and the answer refills it; a
+      // focus in it goes to its replacement.
+      var view = container.closest ? container.closest('#nodeFullBody, #nodesRight') : null;
+      var handOff = view ? holdFocus(view, view) : function () {};
       // Hidden again: a re-render may have kept the section shown before.
-      if (!cs || !cs.severity) { container.style.display = 'none'; return; }
+      if (!cs || !cs.severity) { container.style.display = 'none'; handOff(); return; }
       container.style.display = '';
       var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
       var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);
@@ -2034,6 +2050,7 @@
         (sparkHtml ? '<div class="skew-sparkline-wrap" style="margin-top:8px">' + sparkHtml + '<div style="font-size:10px;color:var(--text-muted)">Skew over time (' + (cs.samples || []).length + ' samples)</div></div>' : '') +
         bimodalWarning +
         buildEvidencePanel(cs);
+      handOff();
     } catch (e) {
       // Non-fatal — section stays hidden
     }
@@ -2558,24 +2575,34 @@
   // (or escaped the sheet's trap). Called before the redraw, it returns the
   // hand-off to call after it. When the focus was lost, it goes back to the
   // same control if the redraw put it back (a kept section), else to the
-  // control with the same tag, href and text, else to the one at the same
-  // place in tab order, else to `fallback`.
+  // control with the same tag, href and text and the same rank among those
+  // (a hop link repeats in many paths), else to the one at the same place in
+  // tab order (after "Show all N paths": the first newly shown control),
+  // else to `fallback`.
   function holdFocus(root, fallback) {
     const active = document.activeElement;
     if (!active || active === root || !root.contains(active)) return () => {};
-    const index = window.SlideOver.focusables(root).indexOf(active);
+    const tag = active.tagName, text = active.textContent, href = active.getAttribute('href');
+    const same = (el) => el.tagName === tag && el.textContent === text && el.getAttribute('href') === href;
+    const before = window.SlideOver.focusables(root);
+    const index = before.indexOf(active);
+    const rank = before.filter(same).indexOf(active);
     return function handOff() {
       // Only a focus the redraw dropped is moved.
       if (document.activeElement && document.activeElement !== document.body) return;
       const now = window.SlideOver.focusables(root);
-      const same = (el) => el.tagName === active.tagName && el.textContent === active.textContent
-        && el.getAttribute('href') === active.getAttribute('href');
-      const next = (now.includes(active) && active) || now.find(same) || (index >= 0 && now[index]);
+      const next = (now.includes(active) && active) || now.filter(same)[Math.max(rank, 0)]
+        || (index >= 0 && now[index]);
       // The view stays where the reader scrolled it: a focus() of its own
       // would scroll a control that is out of view back into it.
       if (next) next.focus({ preventScroll: true });
       else if (fallback && fallback.isConnected) {
-        if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
+        // Focusable only for this hand-off: once the focus moves on, a click
+        // on the container must not focus it.
+        if (!fallback.hasAttribute('tabindex')) {
+          fallback.setAttribute('tabindex', '-1');
+          fallback.addEventListener('blur', () => fallback.removeAttribute('tabindex'), { once: true });
+        }
         fallback.focus({ preventScroll: true });
       }
     };
@@ -2696,7 +2723,7 @@
     } catch (e) {
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
       removeDetailMap();
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
+      panel.innerHTML = '<div class="text-muted">Error: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</div>';
     }
   }
 
@@ -2731,7 +2758,12 @@
     const dupMap = buildDupNameMap(_allNodes);
     const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
 
+    // #1543: as on the full page, a redraw of the node shown keeps the
+    // paths and clock-skew sections until their answers refill them, so a
+    // focus in them has its control to come back to.
+    const keep = nodeViewKeep(panel, n.public_key, id => document.getElementById(id), PANE_LATE_PARTS);
     removeDetailMap();
+    panel.setAttribute('data-node', n.public_key);
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">
@@ -2795,6 +2827,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
+    restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
     // Init map -- same real+estimate side-by-side treatment as loadFullNode.
@@ -2886,9 +2919,13 @@
     api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
       const el = document.getElementById('pathsContent');
       if (!el) return;
+      // #1543: a redraw keeps this section and the answer refills it; a
+      // focused path link goes to its replacement.
+      const handOff = holdFocus(el, panel);
       if (!pathData || !pathData.paths || !pathData.paths.length) {
         el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
         document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
+        handOff();
         return;
       }
       document.querySelector('#pathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique path${pathData.totalPaths !== 1 ? 's' : ''}, ${pathData.totalTransmissions} transmissions)`;
@@ -2915,12 +2952,22 @@
         el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
           `<button id="showAllPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
         document.getElementById('showAllPaths').addEventListener('click', function() {
+          // #1573: the button goes; the focus goes to the first path it showed.
+          const shown = holdFocus(el, panel);
           el.innerHTML = renderPaths(pathData.paths);
+          shown();
         });
       }
+      handOff();
     }).catch(() => {
       const el = document.getElementById('pathsContent');
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      if (!el) return;
+      // A kept section must not go on showing the old counts.
+      const head = document.querySelector('#pathsSection h4');
+      if (head) head.textContent = 'Paths Through This Node';
+      const handOff = holdFocus(el, panel);
+      el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      handOff();
     });
   }
 
@@ -2983,6 +3030,7 @@
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
+  window._nodesHoldFocus = holdFocus;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
@@ -3029,7 +3077,7 @@
   window._nodesRenderRelayActivity = renderRelayActivity;
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
-  window._nodesFullNodeKeep = fullNodeKeep;
+  window._nodesNodeViewKeep = nodeViewKeep;
   window._nodesFullPathsHeading = fullPathsHeading;
   window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
