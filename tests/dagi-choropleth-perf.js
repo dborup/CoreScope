@@ -3,8 +3,8 @@
  * test-issue-1490-choropleth-perf-ratio.js.
  *
  * The step holds decode + draw, at a plain 4x CDP CPU throttle, to a fixed
- * 250 ms (#1071 review F3: no host calibration), so the runner is part of
- * the result: one CI job read 255.6 ms for a page nobody had changed. A
+ * limit per layer (#1071 review F3: no host calibration), so the runner is
+ * part of the result: the same page read 139 to 256 ms on CI. A
  * limit relative to a reference timed in the same pages would take the
  * runner out, but it can only be set from what CI measures, so for now the
  * step only logs it: after each draw, at the same 4x, it times this

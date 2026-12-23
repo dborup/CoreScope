@@ -55,8 +55,10 @@ t('N3: M2 measurementNote states the asserted 250 / 100 ms budgets', () => {
 });
 
 t('N3: M3 measurementNote states the asserted budget', () => {
-  const b = constant(read('test-issue-1002-m3-dagi-choropleth-e2e.js'), 'PERF_BUDGET_MS');
-  assert(noteOf('test-issue-1002-m3-dagi-choropleth-e2e.js').includes('budget of ' + b + ' ms'));
+  const src = read('test-issue-1002-m3-dagi-choropleth-e2e.js');
+  const note = noteOf('test-issue-1002-m3-dagi-choropleth-e2e.js');
+  const kommune = constant(src, 'PERF_BUDGET_MS'), postnummer = constant(src, 'POSTNUMMER_BUDGET_MS');
+  assert(note.includes('budget of ' + kommune + ' ms for kommune and ' + postnummer + ' ms for postnummer'));
 });
 
 if (failed) { console.log(failed + ' failed'); process.exit(1); }
