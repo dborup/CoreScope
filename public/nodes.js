@@ -2438,6 +2438,29 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
+  // #1541: draw `html` into the slide-over body without dropping the
+  // keyboard focus. A theme or admin redraw used to replace the whole body:
+  // the focused control left the document, the focus fell to <body> and the
+  // next Tab escaped the sheet's trap. `kept` (the live requests section) is
+  // left in place, so a focus inside it is untouched. A focused control that
+  // is redrawn hands the focus to its replacement: the control at the same
+  // place in tab order, or the sheet itself when there is none.
+  function redrawSlideOverBody(so, html, kept) {
+    const outside = (el) => !kept || !kept.contains(el);
+    const active = document.activeElement;
+    const lost = active && active !== so && so.contains(active) && outside(active);
+    const index = lost ? window.SlideOver.focusables(so).filter(outside).indexOf(active) : -1;
+    const fresh = document.createElement('template');
+    fresh.innerHTML = html;
+    for (const child of [...so.childNodes]) if (child !== kept) child.remove();
+    so.insertBefore(fresh.content, so.firstChild);
+    if (!lost) return;
+    const next = index >= 0 && window.SlideOver.focusables(so).filter(outside)[index];
+    const sheet = so.closest('[role="dialog"]');
+    if (next) next.focus();
+    else if (sheet) sheet.focus();
+  }
+
   async function selectNode(pubkey, previousRequests) {
     // On mobile, navigate to full-screen node view
     if (isPhoneLayout()) {
@@ -2483,10 +2506,12 @@
         const titleEl = document.querySelector('.slide-over-title');
         if (titleEl) titleEl.textContent = n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
         const scroll = current ? so.scrollTop : 0;
-        so.innerHTML = renderSlideOverBody(n);
-        if (window.NodeRequests && window.NodeRequests.applies(n)) {
-          const requests = previousRequests && previousRequests.dataset.node === n.public_key
-            ? previousRequests : window.NodeRequests.create(n, api);
+        const applies = !!(window.NodeRequests && window.NodeRequests.applies(n));
+        const kept = applies && previousRequests && previousRequests.dataset.node === n.public_key
+          ? previousRequests : null;
+        redrawSlideOverBody(so, renderSlideOverBody(n), kept);
+        if (applies) {
+          const requests = kept || window.NodeRequests.create(n, api);
           if (requests) {
             // Same-page links do not trigger SlideOver's automatic route
             // cleanup. Close before following any ordinary link from the
@@ -2500,13 +2525,13 @@
               window.SlideOver.close();
               location.hash = target;
             });
-            so.append(requests);
+            if (requests !== kept) so.append(requests);
           }
         }
         if (current) so.scrollTop = scroll;
       } catch (e) {
         if (viewSeq !== detailViewSeq || !so.isConnected) return;
-        so.innerHTML = '<div class="text-muted">Error: ' + (e && e.message ? e.message : String(e)) + '</div>';
+        redrawSlideOverBody(so, '<div class="text-muted">Error: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</div>', null);
       }
       return;
     }

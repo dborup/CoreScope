@@ -375,14 +375,7 @@
     // Focus trap: keep Tab cycling inside the panel while open.
     panel.addEventListener('keydown', function (e) {
       if (e.key !== 'Tab' || !isOpen()) return;
-      // What is hidden, or held by a closed <details>, is in the DOM but
-      // cannot take focus.
-      const focusables = [...panel.querySelectorAll(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-      )].filter(el => {
-        const shut = el.closest('details:not([open])');
-        return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
-      });
+      const focusables = focusablesIn(panel);
       if (!focusables.length) return;
       const first = focusables[0], last = focusables[focusables.length - 1];
       const active = document.activeElement;
@@ -427,6 +420,17 @@
       var oldPage = pageOf(e && e.oldURL ? e.oldURL.split('#')[1] || '' : '');
       var newPage = pageOf(e && e.newURL ? e.newURL.split('#')[1] || '' : location.hash);
       if (oldPage !== newPage) close();
+    });
+  }
+
+  // The controls Tab visits inside `root`, in tab order. What is hidden, or
+  // held by a closed <details>, is in the DOM but cannot take focus.
+  function focusablesIn(root) {
+    return [...root.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    )].filter(el => {
+      const shut = el.closest('details:not([open])');
+      return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
     });
   }
 
@@ -644,7 +648,7 @@
     }, 120);
   });
 
-  window.SlideOver = { open: open, close: close, isOpen: isOpen, shouldUse: shouldUse, BP: BP };
+  window.SlideOver = { open: open, close: close, isOpen: isOpen, shouldUse: shouldUse, focusables: focusablesIn, BP: BP };
 })();
 
 
