@@ -6,12 +6,15 @@ package main
 // too, and hidden or blacklisted keys never appear on either side.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +73,7 @@ func TestReplacementRule_Rejections(t *testing.T) {
 		{"different name", func(c []replacementCand) []replacementCand { c[1].Name = "Hill 2"; return c }},
 		{"different role", func(c []replacementCand) []replacementCand { c[1].Role = "companion"; return c }},
 		{"both still send (overlap)", func(c []replacementCand) []replacementCand { c[0].Last = rpT(0.5); c[1].First = rpT(100); return c }},
+		{"new first heard in the same second the old was last heard", func(c []replacementCand) []replacementCand { c[1].First = c[0].Last; return c }},
 		{"old heard again after the new key appeared", func(c []replacementCand) []replacementCand { c[0].Last = rpT(150); c[1].First = rpT(170); return c }},
 		{"old off for only a day (silent < 72 h)", func(c []replacementCand) []replacementCand { c[0].Last = rpT(24); c[1].First = rpT(23); return c }},
 		{"old without position", func(c []replacementCand) []replacementCand { c[0].HasPos = false; return c }},
@@ -158,14 +162,21 @@ func TestReplacementRule_CommonNameElsewhere(t *testing.T) {
 	if got := rpPairs(c); got["old"] != "new" || len(got) != 1 {
 		t.Fatalf("want only old->new, got %v", got)
 	}
-	// A name so common that the group passes the cap says nothing.
-	c = c[:0]
-	for i := 0; i <= replacementMaxGroup; i++ {
-		c = append(c, rpCand(fmt.Sprintf("n%d", i), "Node", "companion", float64(i*10000), rpT(3000), rpT(2000)))
+	// A name so common that the group passes the cap says nothing. Repeaters,
+	// so that only the cap (not replacementPeriodic) rejects the pair; the
+	// others are 10 km apart and far from the pair, so they block nothing.
+	group := func(others int) []replacementCand {
+		var c []replacementCand
+		for i := 0; i < others; i++ {
+			c = append(c, rpCand(fmt.Sprintf("n%d", i), "Node", "repeater", float64(i*10000), rpT(3000), rpT(2000)))
+		}
+		return append(c, rpCand("old", "Node", "repeater", -50000, rpT(2000), rpT(200)), rpCand("new", "Node", "repeater", -50000, rpT(199), rpT(1)))
 	}
-	c = append(c, rpCand("old", "Node", "companion", -50000, rpT(2000), rpT(200)), rpCand("new", "Node", "companion", -50000, rpT(199), rpT(1)))
-	if got := rpPairs(c); len(got) != 0 {
-		t.Fatalf("name over the group cap: want none, got %v", got)
+	if got := rpPairs(group(replacementMaxGroup - 2)); got["old"] != "new" || len(got) != 1 {
+		t.Fatalf("group at the cap (%d keys): want old->new, got %v", replacementMaxGroup, got)
+	}
+	if got := rpPairs(group(replacementMaxGroup - 1)); len(got) != 0 {
+		t.Fatalf("group over the cap (%d keys): want none, got %v", replacementMaxGroup+1, got)
 	}
 }
 
@@ -232,6 +243,9 @@ func TestReplacementRule_UncertainSiblingBlocks(t *testing.T) {
 			return c
 		}(),
 		"a time in the future": rpCand("u", "Hill", "repeater", 10, rpT(195), rpNow.Add(5*time.Hour)),
+		// Its first heard alone would rule it out (95 h after the old key),
+		// but a key with a wrong clock is not evidence either way.
+		"a time in the future, the other outside the window": rpCand("u", "Hill", "repeater", 10, rpT(105), rpNow.Add(5*time.Hour)),
 		"no position, old key silent just before the new one": func() replacementCand {
 			c := rpCand("u", "Hill", "repeater", 0, rpT(3000), rpT(201))
 			c.HasPos = false
@@ -387,14 +401,36 @@ func TestNodeDetailReplacement_HiddenNeverShown(t *testing.T) {
 			t.Fatalf("blacklisted new key leaked: %+v", resp.Replacement)
 		}
 	})
-	t.Run("hidden name prefix", func(t *testing.T) {
-		oldPK, newPK := rpKey('a'), rpKey('b')
-		_, router, db := rpServer(t, &Config{Port: 3000, HiddenNamePrefixes: []string{"secret"}})
-		seedSwap(t, db, "nodes", oldPK, newPK, "secret Hill")
-		for _, pk := range []string{oldPK, newPK} {
-			if code, resp, _ := rpNodeDetail(t, router, pk); code == 200 && resp.Replacement != nil {
-				t.Fatalf("hidden node leaked: %+v", resp.Replacement)
-			}
+	// Only one side hidden: the raw names differ by a leading blank, so the
+	// rule (trimmed names) pairs them, the node page hides only "Hill"
+	// (raw prefix match), and " Hill" answers 200. Its hint must not name
+	// the hidden key. The control without the prefix shows the hint.
+	t.Run("hidden name prefix on one side", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			prefixes []string
+			want     bool
+		}{{"control, nothing hidden", nil, true}, {"old hidden by prefix", []string{"Hill"}, false}} {
+			t.Run(tc.name, func(t *testing.T) {
+				oldPK, newPK := rpKey('a'), rpKey('b')
+				_, router, db := rpServer(t, &Config{Port: 3000, HiddenNamePrefixes: tc.prefixes})
+				seedSwap(t, db, "nodes", oldPK, newPK, "Hill")
+				if _, err := db.conn.Exec(`UPDATE nodes SET name = ' Hill' WHERE public_key = ?`, newPK); err != nil {
+					t.Fatal(err)
+				}
+				if tc.prefixes != nil {
+					if code, _, _ := rpNodeDetail(t, router, oldPK); code != 404 {
+						t.Fatalf("setup: the hidden old key answers %d, want 404", code)
+					}
+				}
+				code, resp, _ := rpNodeDetail(t, router, newPK)
+				if code != 200 {
+					t.Fatalf("setup: the visible new key answers %d, want 200", code)
+				}
+				if got := resp.Replacement != nil; got != tc.want {
+					t.Fatalf("hint = %v, want %v (%+v)", got, tc.want, resp.Replacement)
+				}
+			})
 		}
 	})
 	t.Run("blacklist added after the cache was built", func(t *testing.T) {
@@ -482,6 +518,180 @@ func TestNodeReplacementIndex_Cached(t *testing.T) {
 	_ = srv
 }
 
+// The build-time filter (hiddenRows().hidesIdentity) is the only thing that
+// drops a pair whose hidden side the live re-check in nodeReplacementFor
+// cannot see: an observer-blacklisted key, a key whose observer name has a
+// hidden prefix, and (with a store) a key hidden by a hidden advert. Each
+// case has a control on the same data with nothing hidden.
+func TestNodeDetailReplacement_HiddenBeyondTheLiveCheck(t *testing.T) {
+	oldPK, newPK := rpKey('a'), rpKey('b')
+	for _, tc := range []struct {
+		name   string
+		cfg    func() *Config
+		obsNm  string // the old key's observer name
+		hidden bool
+	}{
+		{"observer blacklist: control", func() *Config { return &Config{Port: 3000} }, "Hill OBS", false},
+		{"observer blacklist", func() *Config {
+			return &Config{Port: 3000, ObserverBlacklist: []string{strings.ToUpper(oldPK)}}
+		}, "Hill OBS", true},
+		{"observer name prefix: control", func() *Config {
+			return &Config{Port: 3000, HiddenNamePrefixes: []string{"secret"}}
+		}, "Hill OBS", false},
+		{"observer name prefix", func() *Config {
+			return &Config{Port: 3000, HiddenNamePrefixes: []string{"secret"}}
+		}, "secret OBS", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, router, db := rpServer(t, tc.cfg())
+			oldLast, _ := seedSwap(t, db, "nodes", oldPK, newPK, "Hill")
+			if _, err := db.conn.Exec(`INSERT INTO observers (id, name, last_seen) VALUES (?, ?, ?)`,
+				strings.ToUpper(oldPK), tc.obsNm, rpISO(oldLast)); err != nil {
+				t.Fatal(err)
+			}
+			code, resp, _ := rpNodeDetail(t, router, newPK)
+			if code != 200 {
+				t.Fatalf("setup: the new key answers %d", code)
+			}
+			if got := resp.Replacement != nil; got == tc.hidden {
+				t.Fatalf("hint = %v with the old key hidden = %v (%+v)", got, tc.hidden, resp.Replacement)
+			}
+		})
+	}
+}
+
+// With a store the build filters through the store's hidden snapshot: an
+// advert under a hidden name hides its sender although its nodes row keeps a
+// plain name, which the live re-check cannot see.
+func TestNodeDetailReplacement_HiddenAdvertWithStore(t *testing.T) {
+	newPK := rpKey('b')
+	for _, tc := range []struct {
+		advertName string
+		hidden     bool
+	}{{"HideMe", false}, {"\U0001F6ABHideMe", true}} {
+		t.Run(fmt.Sprintf("advert %q", tc.advertName), func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			oldLast := now.Add(-240 * time.Hour)
+			f := hidSetupWith(t, "prefix", "HideMe", func(db *DB) {
+				insertHidTx(t, db, "a1d00000000013a0", PayloadADVERT, hidAdvertJSON(tc.advertName), now.Add(-time.Hour))
+				tlInsert(t, db, "nodes", newPK, "HideMe", "repeater", 55.6138, 12.5338, rpISO(oldLast.Add(5*time.Minute)), rpISO(now), 0)
+			})
+			if _, err := f.srv.db.conn.Exec(`UPDATE nodes SET first_seen = ?, last_seen = ? WHERE public_key = ?`,
+				rpISO(now.Add(-2000*time.Hour)), rpISO(oldLast), hidPK); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.store.hiddenRowPredicate().hidesKey(hidPK); got != tc.hidden {
+				t.Fatalf("setup: snapshot hides the old key = %v, want %v", got, tc.hidden)
+			}
+			code, resp, _ := rpNodeDetail(t, f.router, newPK)
+			if code != 200 {
+				t.Fatalf("setup: the new key answers %d", code)
+			}
+			if got := resp.Replacement != nil; got == tc.hidden {
+				t.Fatalf("hint = %v with the old key hidden = %v (%+v)", got, tc.hidden, resp.Replacement)
+			}
+		})
+	}
+}
+
+// A hidden set that cannot be read fails the build: no hint, and the node
+// page still answers. Without a store the set is read from the DB; an
+// observers table without a name column breaks that read only.
+func TestNodeReplacementIndex_HiddenReadErrorFailsClosed(t *testing.T) {
+	srv, router, db := rpServer(t, &Config{Port: 3000, HiddenNamePrefixes: []string{"secret"}})
+	seedSwap(t, db, "nodes", rpKey('a'), rpKey('b'), "Hill")
+	if _, err := db.conn.Exec(`DROP TABLE observers; CREATE TABLE observers (id TEXT PRIMARY KEY, last_seen TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.nodeReplacementIndex(); err == nil {
+		t.Fatal("want the hidden-set read error from the build")
+	}
+	if code, resp, _ := rpNodeDetail(t, router, rpKey('b')); code != 200 || resp.Replacement != nil {
+		t.Fatalf("want 200 without a hint, got %d %+v", code, resp.Replacement)
+	}
+}
+
+// The cached index is keyed by visibility: after a blacklist change the next
+// call rebuilds, and the index itself (not only the live re-check) drops
+// the pair.
+func TestNodeReplacementIndex_KeyedByVisibility(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	srv, _, db := rpServer(t, cfg)
+	seedSwap(t, db, "nodes", rpKey('a'), rpKey('b'), "Hill")
+	var builds atomic.Int32
+	nodeReplacementBuildHook = func() { builds.Add(1) }
+	defer func() { nodeReplacementBuildHook = nil }()
+	if idx, err := srv.nodeReplacementIndex(); err != nil || idx[rpKey('b')] == nil {
+		t.Fatalf("setup: want the pair, got %v %v", idx, err)
+	}
+	cfg.SetNodeBlacklist([]string{rpKey('a')})
+	idx, err := srv.nodeReplacementIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds.Load() != 2 {
+		t.Fatalf("a blacklist change must rebuild: %d builds", builds.Load())
+	}
+	if idx[rpKey('a')] != nil || idx[rpKey('b')] != nil {
+		t.Fatalf("index still holds the blacklisted pair: %+v", idx)
+	}
+}
+
+// The build has a deadline: when it passes, the build fails like any other
+// failed build, and the node page is still served, without a hint.
+func TestNodeReplacementIndex_BuildDeadline(t *testing.T) {
+	_, router, db := rpServer(t, nil)
+	seedSwap(t, db, "nodes", rpKey('a'), rpKey('b'), "Hill")
+	defer func(d time.Duration) { nodeReplacementBuildTimeout = d }(nodeReplacementBuildTimeout)
+	nodeReplacementBuildTimeout = time.Nanosecond
+	nodeReplacementBuildHook = func() { time.Sleep(time.Millisecond) }
+	defer func() { nodeReplacementBuildHook = nil }()
+	if code, resp, _ := rpNodeDetail(t, router, rpKey('b')); code != 200 || resp.Replacement != nil {
+		t.Fatalf("want 200 without a hint after the deadline, got %d %+v", code, resp.Replacement)
+	}
+}
+
+// A request that read the visibility key before another build moved it,
+// and then waited on the flight lock, reads the key again: it is served
+// the index built under the new key instead of building once more.
+func TestNodeReplacementIndex_WaiterRereadsKey(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	srv, _, db := rpServer(t, cfg)
+	seedSwap(t, db, "nodes", rpKey('a'), rpKey('b'), "Hill")
+	var builds atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	nodeReplacementBuildHook = func() {
+		if builds.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	defer func() { nodeReplacementBuildHook = nil }()
+	var wg sync.WaitGroup
+	call := func() {
+		defer wg.Done()
+		if _, err := srv.nodeReplacementIndex(); err != nil {
+			t.Error(err)
+		}
+	}
+	wg.Add(2)
+	go call() // A: builds under the old key, held in the hook
+	<-entered
+	go call() // C: reads the old key, then waits on the flight lock
+	time.Sleep(50 * time.Millisecond)
+	cfg.SetNodeBlacklist([]string{rpKey('c')}) // the key moves during A's build
+	wg.Add(1)
+	go call() // B: reads the new key
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	// A's build is not cached (its key moved); one more build under the new
+	// key serves both waiters.
+	if n := builds.Load(); n != 2 {
+		t.Fatalf("want 2 builds, got %d", n)
+	}
+}
+
 // BenchmarkNodeReplacementBuild5K: one index build over 5,000 nodes and
 // 5,000 inactive rows (the real network keeps about 70% inactive-only),
 // with realistic name reuse, read from a file DB opened read-only.
@@ -530,7 +740,7 @@ func BenchmarkNodeReplacementBuild5K(b *testing.B) {
 	srv := NewServer(fileDB, &Config{Port: 3000}, NewHub())
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := srv.buildNodeReplacementIndex(now); err != nil {
+		if _, err := srv.buildNodeReplacementIndex(context.Background(), now); err != nil {
 			b.Fatal(err)
 		}
 	}

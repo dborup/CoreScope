@@ -17,7 +17,7 @@
   'use strict';
 
   var KEY_RE = /^[0-9a-f]{8,64}$/i;
-  var WHY = 'Same name and role, within 100 m; the new key was first heard within 24 h after the old one went silent. Not confirmed by the owner.';
+  var WHY = 'Same name and role, within 100 m. The old key has been silent for at least 3 days; the new key was first heard within 24 h after it went silent. Not confirmed by the owner.';
 
   function defaultFormatDate(iso) {
     return typeof iso === 'string' && iso.length >= 10 ? iso.slice(0, 10) : '—';

@@ -8,11 +8,13 @@
  *   RETIRED -> NEW2     the old key only in inactive_nodes
  *   HID_OLD -> HID_NEW  the old key is blacklisted by this suite's config
  *
- * At 1280x800 and 375x560 touch:
+ * At 1280x800 and 375x560 touch, each in a fresh context (a cold start):
  *   1. OLD's full page: "Probably replaced by <NEW> on <date>"; the link
- *      opens NEW's page, which says "Probably replaced <OLD> on <date>";
- *      the name is text (no <i> element), visible inside the viewport, no
- *      sideways scroll;
+ *      (clicked at 1280, a finger tap at 375) opens NEW's page, which says
+ *      "Probably replaced <OLD> on <date>"; at 375 its link is tapped back
+ *      to OLD. The name is text (no <i> element), the reason names the 3
+ *      days of silence, the hint is inside the viewport, no sideways
+ *      scroll;
  *   2. RETIRED's inactive page links NEW2;
  *   3. HID_NEW's page shows no hint (the blacklisted key never appears);
  * At 1280x800 also the side pane (#/nodes?node=OLD), and at 900x800 the
@@ -29,7 +31,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
-const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+const { requiredFile, stop, startServer, tapInPlace } = require('./tests/e2e-1055-live');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const OLD = '13400a0000000000000000000000000000000000000000000000000000000001';
@@ -72,7 +74,7 @@ async function hintSnapshot(page, root) {
       links: Array.from(box.querySelectorAll('a')).map(a => ({ href: a.getAttribute('href'), title: a.getAttribute('title') })),
       why: box.querySelector('.node-replacement-why').textContent,
       markup: box.querySelectorAll('i, img, script').length,
-      left: r.left, right: r.right, width: window.innerWidth,
+      left: r.left, right: r.right, height: r.height, width: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
     };
   }, sel);
@@ -87,7 +89,14 @@ async function shot(page, name) {
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1340-' + name + '.png') });
 }
 
-async function fullPageCase(page, base, width, tag) {
+// A click at 1280; at 375 a finger tap where the link is (tapInPlace: on
+// screen, not covered; an inline link is one text line tall).
+async function follow(page, sel, phone) {
+  if (phone) await tapInPlace(page, sel, 14);
+  else await page.click(sel);
+}
+
+async function fullPageCase(page, base, width, tag, phone) {
   await page.goto(base + '/#/nodes/' + OLD);
   let h = await hintSnapshot(page, '#nodeFullBody');
   assert.equal(h.lines.length, 1);
@@ -98,10 +107,12 @@ async function fullPageCase(page, base, width, tag) {
   assert.equal(h.links[0].title, 'E2E 1340 <i>Swap</i> · ' + NEW, 'the name is text in the title');
   assert.equal(h.markup, 0, 'the name made no element');
   assert.match(h.why, /Not confirmed/);
+  assert.match(h.why, /silent for at least 3 days/);
+  assert.ok(h.height <= 160, 'OLD: the hint stays compact (' + h.height + ' px)');
   checkLayout(h, width, 'OLD');
   await shot(page, tag + '-old');
 
-  await page.click('#nodeFullBody .node-replacement a');
+  await follow(page, '#nodeFullBody .node-replacement a', phone);
   await page.waitForFunction(k => location.hash === '#/nodes/' + k, NEW);
   await page.waitForFunction(k => {
     const b = document.getElementById('nodeFullBody');
@@ -114,6 +125,12 @@ async function fullPageCase(page, base, width, tag) {
   assert.equal(h.links[0].href, '#/nodes/' + OLD);
   checkLayout(h, width, 'NEW');
   await shot(page, tag + '-new');
+  if (!phone) return;
+  await follow(page, '#nodeFullBody .node-replacement a', phone);
+  await page.waitForFunction(k => {
+    const b = document.getElementById('nodeFullBody');
+    return location.hash === '#/nodes/' + k && b && b.getAttribute('data-node') === k && b.querySelector('.node-replacement');
+  }, OLD, { timeout: 15000 });
 }
 
 async function inactiveCase(page, base, width) {
@@ -139,9 +156,10 @@ async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1340-m3-'));
   console.log('\n=== #1340 M3 replaced-hardware hint E2E ===');
-  const srv = await startServer(serverBin, dir, {}, SEED, { nodeBlacklist: [HID_OLD] });
-  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  let srv = null, browser = null;
   try {
+    srv = await startServer(serverBin, dir, {}, SEED, { nodeBlacklist: [HID_OLD] });
+    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
     await step('API: the hint on both keys, the inactive 404, none next to the blacklisted key', async () => {
       const get = async pk => (await fetch(srv.base + '/api/nodes/' + pk)).json();
       assert.equal((await get(OLD)).replacement.replacedBy.publicKey, NEW);
@@ -155,7 +173,7 @@ async function main() {
       await step(size + ': full page of the old key links the new key and back', async () => {
         const page = await newPage(browser, vp, phone);
         try {
-          await fullPageCase(page, srv.base, vp.width, phone ? '375' : '1280');
+          await fullPageCase(page, srv.base, vp.width, phone ? '375' : '1280', phone);
           assert.deepEqual(page._errors, []);
         } finally { await page.context().close(); }
       });
@@ -202,8 +220,9 @@ async function main() {
       } finally { await page.context().close(); }
     });
   } finally {
-    await browser.close();
-    await stop(srv.child);
+    if (browser) await browser.close();
+    if (srv) await stop(srv.child);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

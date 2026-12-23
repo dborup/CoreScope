@@ -94,6 +94,10 @@ const (
 // The rule needs 72 h of silence, so minutes of staleness change nothing.
 var nodeReplacementTTL = 15 * time.Minute
 
+// nodeReplacementBuildTimeout bounds one build's reads, so a stalled read
+// does not hold every node view on the flight lock (a var for tests).
+var nodeReplacementBuildTimeout = 3 * time.Second
+
 // nodeReplacementBuildHook, when set, runs at the start of every build.
 var nodeReplacementBuildHook func()
 
@@ -264,11 +268,16 @@ func (s *Server) nodeReplacementIndex() (map[string]*NodeReplacementHint, error)
 	}
 	c.flight.Lock()
 	defer c.flight.Unlock()
+	// Read the key again: a build that ran while this request waited may
+	// have been cached under a newer key than the one read above.
+	key = s.currentNodeTimelineKey()
 	if idx, ok, err := c.get(key, time.Now()); ok {
 		return idx, err
 	}
 	now := time.Now().UTC()
-	idx, err := s.buildNodeReplacementIndex(now)
+	ctx, cancel := context.WithTimeout(context.Background(), nodeReplacementBuildTimeout)
+	defer cancel()
+	idx, err := s.buildNodeReplacementIndex(ctx, now)
 	if err != nil {
 		c.mu.Lock()
 		c.err, c.errAt = err, time.Now()
@@ -288,15 +297,17 @@ func (s *Server) nodeReplacementIndex() (map[string]*NodeReplacementHint, error)
 // buildNodeReplacementIndex reads both node tables, applies the rule and
 // drops every pair with a hidden key; the result maps each key of a pair to
 // its hint.
-func (s *Server) buildNodeReplacementIndex(now time.Time) (map[string]*NodeReplacementHint, error) {
+// ctx bounds the reads (nodeReplacementBuildTimeout); a build that runs
+// out of time fails, and the node view is served without a hint.
+func (s *Server) buildNodeReplacementIndex(ctx context.Context, now time.Time) (map[string]*NodeReplacementHint, error) {
 	if nodeReplacementBuildHook != nil {
 		nodeReplacementBuildHook()
 	}
-	current, inactive, err := s.readNodeTimelineTables(context.Background())
+	current, inactive, err := s.readNodeTimelineTables(ctx)
 	if err != nil {
 		return nil, err
 	}
-	observers, err := s.readReplacementObservers(context.Background())
+	observers, err := s.readReplacementObservers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +423,10 @@ func (s *Server) readReplacementObservers(ctx context.Context) (map[string]time.
 // cached index, with a linked key that the live blacklist or hidden
 // prefixes hide dropped (the index is also keyed by them; this check costs
 // two map lookups). An index error is logged and serves no hint.
+// The name checked here is the one cached in the index: after a rename into
+// a hidden prefix, the link stays until the store's hidden snapshot moves
+// the key epoch (hiddenIdentityTTL, 30 s), or until nodeReplacementTTL
+// without a store.
 func (s *Server) nodeReplacementFor(pubkey string) *NodeReplacementHint {
 	idx, err := s.nodeReplacementIndex()
 	if err != nil {

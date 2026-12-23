@@ -69,6 +69,8 @@ test('replacedBy: "Probably replaced by <new> on <date>", linking the new key', 
   assert.strictEqual(a.getAttribute('href'), '#/nodes/' + NEW);
   assert.strictEqual(a.getAttribute('title'), 'DK_Hill_OBS · ' + NEW);
   assert.match(el.textContent, /Not confirmed/);
+  // The rule's strongest condition is said where the hint is seen (#1514 F4).
+  assert.match(el.textContent, /old key has been silent for at least 3 days/);
 });
 
 test('replaces: "Probably replaced <old> on <date>", linking the old key', () => {
@@ -100,7 +102,12 @@ test('a hostile name is text in a title attribute, never markup', () => {
   const el = R.render({ replacedBy: link(NEW, { name: evil }) }, { doc });
   const a = all(el, e => e.tagName === 'A')[0];
   assert.strictEqual(a.getAttribute('title'), evil + ' · ' + NEW);
-  assert.ok(!el.textContent.includes('<img'), 'the name is not in the visible text');
+  // The visible text is exactly the line and the reason: the name is not in
+  // it, and only div and a elements were made (createElement is the only
+  // way the stub makes elements; innerHTML throws).
+  assert.strictEqual(all(el, e => e.tagName === 'DIV' && e.className === 'node-replacement-line')[0].textContent,
+    'Probably replaced by 2b8a3daf… on 2026-12-11');
+  assert.deepStrictEqual([...new Set(all(el, () => true).map(e => e.tagName))].sort(), ['A', 'DIV']);
 });
 
 test('formatDate is injected; the default is the ISO date', () => {
