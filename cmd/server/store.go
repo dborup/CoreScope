@@ -4043,6 +4043,14 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			}
 			broadcastMap["decoded"] = decoded
 			broadcastMap["packet"] = pkt
+			// #1552: the reception this frame reports, its observation's id
+			// and own time. `id`, `timestamp` and `first_seen` stay the
+			// transmission's id and first reception for the readers that
+			// use them. Set after the top-level copy above, so they ride
+			// only in data.packet (the object the Packets page reads): a
+			// frame grows by one copy of them, not two.
+			pkt["observation_id"] = obs.ID
+			pkt["observation_timestamp"] = strOrNil(obs.Timestamp)
 			result = append(result, broadcastMap)
 		}
 	}
@@ -4361,6 +4369,9 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		}
 		broadcastMap["decoded"] = decoded
 		broadcastMap["packet"] = pkt
+		// #1552: the reception, only in data.packet (see IngestNewFromDB).
+		pkt["observation_id"] = obs.ID
+		pkt["observation_timestamp"] = strOrNil(obs.Timestamp)
 		broadcastMaps = append(broadcastMaps, broadcastMap)
 	}
 

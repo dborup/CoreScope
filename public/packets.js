@@ -1772,30 +1772,7 @@
             if (existing) {
               mergeLiveObservation(existing, p);
             } else {
-              // New group: the fields of a grouped API row (groupedTxsToPage
-              // in cmd/server/store.go) that the row and the filter read, so
-              // `snr > 5` or the Scope cell is the same before a reload (#1470).
-              const newGroup = {
-                hash: h,
-                count: 1,
-                observer_count: 1,
-                observation_count: 1,
-                first_seen: p.first_seen,
-                latest: p.timestamp,
-                observer_id: p.observer_id,
-                observer_name: p.observer_name,
-                observer_iata: p.observer_iata,
-                distinct_iatas: p.observer_iata ? [p.observer_iata] : [],
-                path_json: p.path_json,
-                resolved_path: p.resolved_path,
-                payload_type: p.payload_type,
-                route_type: p.route_type,
-                scope_name: p.scope_name,
-                snr: p.snr,
-                rssi: p.rssi,
-                raw_hex: p.raw_hex,
-                decoded_json: p.decoded_json,
-              };
+              const newGroup = newLiveGroup(p);
               packets.unshift(newGroup);
               if (h) hashIndex.set(h, newGroup);
             }
@@ -4935,17 +4912,76 @@
     try { return getParsedPath(c).length; } catch { return 0; }
   }
 
+  // The time of the reception a live frame reports (#1552): its own
+  // observation_timestamp. A frame's `timestamp` is the transmission's first
+  // reception; a frame of an older server has only that.
+  function liveReceptionTime(p) {
+    return p.observation_timestamp || p.timestamp;
+  }
+
+  // The observation id a live frame reports (#1552), or undefined for a
+  // frame of an older server. Never the frame's `id`: that is the
+  // transmission's.
+  function frameObservationId(p) {
+    const id = p.observation_id;
+    return id != null && Number.isFinite(Number(id)) ? Number(id) : undefined;
+  }
+
+  // The observation id of a child, or undefined: a fetched child's `id` is
+  // its observation's; a live child's is its frame's observation_id.
+  function observationIdOf(c) {
+    if (c._liveSeq != null) return frameObservationId(c);
+    return c.id != null && Number.isFinite(Number(c.id)) ? Number(c.id) : undefined;
+  }
+
+  // A row for a packet first heard live: the fields of a grouped API row
+  // (groupedTxsToPage in cmd/server/store.go) that the row and the filter
+  // read, so `snr > 5` or the Scope cell is the same before a reload (#1470).
+  // Its time is the reception's, as `latest` is after a reload (#1552).
+  function newLiveGroup(p) {
+    return {
+      hash: p.hash,
+      count: 1,
+      observer_count: 1,
+      observation_count: 1,
+      first_seen: p.first_seen,
+      latest: liveReceptionTime(p),
+      observer_id: p.observer_id,
+      observer_name: p.observer_name,
+      observer_iata: p.observer_iata,
+      distinct_iatas: p.observer_iata ? [p.observer_iata] : [],
+      path_json: p.path_json,
+      resolved_path: p.resolved_path,
+      payload_type: p.payload_type,
+      route_type: p.route_type,
+      scope_name: p.scope_name,
+      snr: p.snr,
+      rssi: p.rssi,
+      raw_hex: p.raw_hex,
+      decoded_json: p.decoded_json,
+      _headerObsId: frameObservationId(p),
+    };
+  }
+
   // The header of a grouped row is the observation with the longest path;
   // on equal length the one that came first keeps it. That is the rule of
   // pickBestObservation in cmd/server/store.go, applied to a transmission
   // whose observations arrive live, in the order the server ingests them.
   // The fields of one observation move together, as groupedTxsToPage
   // writes them (#1497).
-  // A live observation never wins a tie here: the header is the server's
-  // pick, a fetched child or an earlier live observation, and each of those
-  // was heard first by heardBefore below, so refreshGroupHeader agrees (#1517).
+  // A live observation wins a tie only when both it and the header have an
+  // observation id and its id is lower (#1552): a new transmission's frames
+  // come newest first. Without ids (the header is the server's pick, or an
+  // older server sent the frame) the header stays, as heardBefore below
+  // orders a live child after it, so refreshGroupHeader agrees (#1517).
   function adoptBestObservation(group, obs) {
-    if (getPathHopCount(obs) <= getPathHopCount(group)) return;
+    const lo = getPathHopCount(obs), lg = getPathHopCount(group);
+    if (lo < lg) return;
+    if (lo === lg) {
+      const io = frameObservationId(obs);
+      if (io == null || group._headerObsId == null || io >= group._headerObsId) return;
+    }
+    group._headerObsId = frameObservationId(obs);
     group.observer_id = obs.observer_id;
     group.observer_name = obs.observer_name;
     group.observer_iata = obs.observer_iata;
@@ -5000,6 +5036,7 @@
   // observation, region and score included, so `iata == "SJC"` tests the
   // observer the row shows (#1461).
   function takeHeaderFrom(group, obs) {
+    group._headerObsId = observationIdOf(obs);
     group.observer_id = obs.observer_id;
     group.observer_name = obs.observer_name;
     group.observer_iata = obs.observer_iata;
@@ -5023,10 +5060,14 @@
 
   // Of two children with equally long paths, whether a was heard before b:
   // the server's rule, the lowest observation id (#1546). A fetched child's
-  // `id` is its observation's id. A live child has none (the `id` of a
-  // WebSocket frame is the transmission's), so it comes after every fetched
-  // child, and live children keep their order of arrival (#1517).
+  // `id` is its observation's id; a live child's is its frame's
+  // observation_id (#1552). A live child from an older server has none (the
+  // `id` of a WebSocket frame is the transmission's), so it comes after
+  // every fetched child, and such live children keep their order of
+  // arrival (#1517).
   function heardBefore(a, b) {
+    const ia = observationIdOf(a), ib = observationIdOf(b);
+    if (ia != null && ib != null) return ia < ib;
     const aLive = a._liveSeq != null, bLive = b._liveSeq != null;
     if (aLive !== bLive) return bLive;
     if (aLive) return a._liveSeq < b._liveSeq;
@@ -5089,7 +5130,8 @@
   function mergeLiveObservation(group, obs) {
     group.count = (group.count || 1) + 1;
     group.observation_count = (group.observation_count || 1) + 1;
-    group.latest = obs.timestamp > group.latest ? obs.timestamp : group.latest;
+    const rx = liveReceptionTime(obs);
+    group.latest = rx > group.latest ? rx : group.latest;
     const ids = knownObserverIds(group);
     if (obs.observer_id && !ids.has(String(obs.observer_id))) {
       ids.add(String(obs.observer_id));
@@ -5110,7 +5152,8 @@
     // Children, expanded or not, take every observation, so a row keeps
     // following live packets after it is collapsed again (#1517).
     if (group._children) {
-      group._children.unshift(clearParsedCache({...obs, _isObservation: true, _liveSeq: ++liveObsSeq}));
+      // Its time is the reception's own, as a fetched child's is (#1552).
+      group._children.unshift(clearParsedCache({...obs, timestamp: liveReceptionTime(obs), _isObservation: true, _liveSeq: ++liveObsSeq}));
       if (group._children.length > 200) group._children.length = 200;
     }
     if (headerFollowsChildren(group)) {
@@ -5210,6 +5253,7 @@
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,
+      newLiveGroup,
       refreshGroupHeader,
       setFetchedChildren,
       _setObsSortMode: function(m) { obsSortMode = m; },
