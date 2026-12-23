@@ -127,15 +127,19 @@ async function world(opts) {
       // status, so the page cannot tell whether it went on air:
       // 'published' (the observer took it and never reported), 'unconfirmed'
       // (no PUBACK in time), 'gap' (the live feed dropped meanwhile),
-      // 'unknown' (the observer could not tell), 'silent' (no status at
+      // 'unknown' (the observer could not tell), 'connlost' (the publish
+      // failed after the PUBLISH was written), 'silent' (no status at
       // all), 'lost' (the POST's answer is lost) or 'proxy504' (a proxy
-      // answers 504 for a request CoreScope queued).
+      // answers 504 for a request CoreScope queued). 'nosource': CoreScope
+      // had no connection to the broker, so it never went out.
       // w.unaired: the numbers of those that really did not go on air.
       const unsure = w.unsure && w.unsure[n];
       setTimeout(async () => {
         if (!['silent', 'lost', 'proxy504'].includes(unsure)) w.emit({ type: 'downlink_result', data: { id, status: 'published' } });
         // w.drop: the numbers of the posts the observer drops, never on air.
         if (w.drop && w.drop.has(n)) { w.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }); return; }
+        if (unsure === 'nosource') { w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'source_not_connected' } }); return; }
+        if (unsure === 'connlost') w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_failed' } });
         if (unsure === 'unconfirmed') w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_timeout' } });
         if (unsure === 'gap') w.emit({ type: MS.FEED_GAP });
         if (unsure === 'unknown') w.emit({ type: 'downlink_result', data: { id, status: 'unknown' } });
@@ -1458,8 +1462,9 @@ test('a setperm whose send ran out with no final status may have gone out: the r
     lost: 'Could not reach CoreScope.',
     unknown: MS.UNKNOWN_TEXT,
     proxy504: MS.lostAnswerText(504),
+    connlost: MS.timeoutText(true, false, 'unconfirmed', 0),
   };
-  const status = { published: 'published', unconfirmed: 'unconfirmed', gap: 'published', lost: 'network', unknown: 'unknown', proxy504: 'network' };
+  const status = { published: 'published', unconfirmed: 'unconfirmed', gap: 'published', lost: 'network', unknown: 'unknown', proxy504: 'network', connlost: 'unconfirmed' };
   for (const kind of Object.keys(said)) {
     const { out, w, sleeps } = await run([rows[0].prefix], { 1: kind });
     assert.strictEqual(out.outcome, 'list', kind + ' ' + JSON.stringify(out));
@@ -1488,6 +1493,24 @@ test('a setperm whose send ran out with no final status may have gone out: the r
   w.drop = new Set([1]);
   out = await p.remove(rows, [rows[0].prefix]);
   assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, sleeps.includes(SES.REMOVE_WAIT_MS)], ['error', 'remove', 'dropped', 1, false]);
+  // So does a publish that found no connection to the broker.
+  ({ out, w } = await run([rows[0].prefix], { 1: 'nosource' }));
+  assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, w.fake.acl.has(sKey)], ['error', 'remove', 'publish_failed', 1, true]);
+});
+
+test('an account key removed by a setperm the page could not confirm is reported removed once the list shows it gone', async () => {
+  const w = await world();
+  const oKey = toHex((await identity('e2')).pubKey);
+  w.reported = [{ key: oKey, status: 'enrolled', reportedAt: 1 }];
+  const p = await page(w);
+  for (const k of [p.key.pubKey, oKey]) await w.fake.setperm(k, 3);
+  const checked = await p.check();
+  assert.strictEqual(checked.outcome, 'list');
+  w.unsure = { [w.posts.length + 1]: 'connlost' };
+  const out = await p.remove(checked.rows, [oKey.slice(0, 12)]);
+  assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: oKey.slice(0, 12), key: oKey, who: 'reported', gone: true, report: 'queued',
+    uncertain: { text: MS.timeoutText(true, false, 'unconfirmed', 0), status: 'unconfirmed' } }] }, JSON.stringify(out));
+  assert.deepStrictEqual(w.reports.filter((r) => r[1].key === oKey), [['admin-keys', { key: oKey, status: 'removed' }]]);
 });
 
 // The broker can deliver a command whose PUBACK never reaches CoreScope, and

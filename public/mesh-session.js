@@ -134,7 +134,13 @@
   }
 
   var UNCONFIRMED = 'CoreScope could not confirm that the observer got it';
-  var UNCONFIRMED_REASON = 'publish_timeout';
+  // The one failed publish that says no broker got it: CoreScope had no
+  // connection. Any other (no PUBACK in time, a connection lost after the
+  // PUBLISH was written) may still go out.
+  var NOT_PUBLISHED_REASON = 'source_not_connected';
+  function unconfirmed(status, reason) {
+    return status === 'publish_failed' && reason !== NOT_PUBLISHED_REASON;
+  }
   // The observer's 'unknown' (contract §5: the packet may have gone out).
   var UNKNOWN_TEXT = 'The observer could not tell whether it went out.';
 
@@ -151,9 +157,10 @@
       case 'failed': return { text: 'The observer could not send it' + why + '.', kind: 'error', final: true };
       case 'refused': return { text: REFUSALS[reason] || 'Refused before sending' + why + '.', kind: 'error', final: true };
       case 'publish_failed':
-        // No PUBACK in time (contract §9): the broker may have it, so it may
-        // still go out. Not final; exchange calls it 'unconfirmed'.
-        if (reason === UNCONFIRMED_REASON) return { text: UNCONFIRMED + '. It may still go out. Waiting…', kind: 'pending', final: false };
+        // No PUBACK in time (contract §9), or the connection went after the
+        // PUBLISH was written: the broker may have it, so it may still go
+        // out. Not final; exchange calls it 'unconfirmed' (unconfirmed()).
+        if (unconfirmed(status, reason)) return { text: UNCONFIRMED + '. It may still go out. Waiting…', kind: 'pending', final: false };
         return { text: 'CoreScope could not reach the observer.', kind: 'error', final: true };
       default: return { text: 'Status ' + String(status) + why + '.', kind: 'error', final: true };
     }
@@ -181,12 +188,14 @@
   }
 
   // Whether an answer to the POST that is not a 202 with an id says nothing
-  // was queued: CoreScope's own refusals carry a JSON body with its error,
-  // and a 4xx from anything in front of it means the request went no
-  // further. Any other answer (a proxy's 502, 503 or 504, a 2xx without an
-  // id) can come for a request CoreScope already queued.
+  // was queued: a 4xx from CoreScope or anything in front of it means the
+  // request went no further, and CoreScope's own 500 and 503 carry a JSON
+  // body with its error, written before it queues anything. Any other
+  // answer (a proxy's 502, 503 or 504, even with an error of its own, a
+  // 2xx without an id) can come for a request CoreScope already queued.
   function notQueued(r) {
     if (r.status >= 400 && r.status < 500) return true;
+    if (r.status !== 500 && r.status !== 503) return false;
     return !!r.body && typeof r.body === 'object' && typeof r.body.error === 'string';
   }
 
@@ -590,7 +599,7 @@
         function onResult(d) {
           // Delivery unknown is its own status, so no caller reads it as
           // publish_failed (not sent).
-          last = d.status === 'publish_failed' && d.reason === UNCONFIRMED_REASON ? 'unconfirmed' : d.status;
+          last = unconfirmed(d.status, d.reason) ? 'unconfirmed' : d.status;
           if (d.status === 'refused' && d.reason === 'observer_busy') return finish({ busy: true });
           if (d.status === 'dropped' && typeof deps.onDrop === 'function') deps.onDrop(d.reason);
           if (d.status === 'sent' && typeof deps.onSent === 'function') deps.onSent();

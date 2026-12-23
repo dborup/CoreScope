@@ -257,6 +257,9 @@ test('a POST that is not a 202 with an id, or that fails, ends the step at once'
     [{ status: 504, body: null }, lost(504)],
     [{ status: 504, body: {} }, lost(504)],
     [{ status: 502, body: { message: 'bad gateway' } }, lost(502)],
+    // CoreScope answers with its JSON error only as 500 and 503.
+    [{ status: 502, body: { error: 'Bad Gateway' } }, lost(502)],
+    [{ status: 504, body: { error: 'Gateway Timeout' } }, lost(504)],
     [{ status: 503, body: null }, lost(503)],
     [{ status: 200, body: { id: 'x' } }, lost(200)],
     [{ status: 202, body: {} }, lost(202)],
@@ -339,14 +342,21 @@ test('notSent: only a final status or a refused POST says nothing went out; a st
   const outs = [
     await timedOut((rr, id) => rr.result(id, 'published')),
     await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_timeout' } })),
+    // Any other failed publish but no connection at all (paho's "connection
+    // lost before Publish completed" comes for a PUBLISH already written).
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_failed' } })),
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed' } })),
     await timedOut((rr) => rr.emit({ type: MS.FEED_GAP })),
     await timedOut(null, () => new Promise(() => {})),
     await timedOut(null, () => Promise.reject(new Error('offline'))),
   ];
-  assert.deepStrictEqual(outs.map((o) => o.status), ['published', 'unconfirmed', 'timeout', 'network', 'network']);
+  assert.deepStrictEqual(outs.map((o) => o.status), ['published', 'unconfirmed', 'unconfirmed', 'unconfirmed', 'timeout', 'network', 'network']);
   assert.ok(outs.every((o) => !o.sent && !MS.notSent(o.status)), JSON.stringify(outs));
   const dropped = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }));
   assert.deepStrictEqual([dropped.status, MS.notSent(dropped.status)], ['dropped', true]);
+  // No open connection to the broker: no broker got it.
+  const down = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'source_not_connected' } }));
+  assert.deepStrictEqual([down.error, down.status, MS.notSent(down.status)], ['CoreScope could not reach the observer.', 'publish_failed', true]);
 });
 
 test('onAir: true only when the observer reported it sent; its "unknown" and a step with no final status may have sent it', async () => {
@@ -397,7 +407,12 @@ test('busy: sent again once, then given up', async () => {
 test('no PUBACK in time: delivery unknown; the step keeps waiting, and a timeout says it may have gone out', async () => {
   assert.deepStrictEqual(MS.resultText('publish_failed', 'publish_timeout'),
     { text: 'CoreScope could not confirm that the observer got it. It may still go out. Waiting…', kind: 'pending', final: false });
-  assert.deepStrictEqual(MS.resultText('publish_failed'), { text: 'CoreScope could not reach the observer.', kind: 'error', final: true });
+  // Only no connection at all is final; any other failed publish may have
+  // gone out, as no PUBACK does.
+  assert.deepStrictEqual(MS.resultText('publish_failed', 'source_not_connected'), { text: 'CoreScope could not reach the observer.', kind: 'error', final: true });
+  for (const reason of ['publish_failed', undefined, 'other']) {
+    assert.deepStrictEqual(MS.resultText('publish_failed', reason), MS.resultText('publish_failed', 'publish_timeout'), String(reason));
+  }
   assert.strictEqual(MS.timeoutText(true, true, 'unconfirmed', 20),
     'CoreScope could not confirm that the observer got it, and no answer came within 20 s. It may have gone out.');
   assert.strictEqual(MS.timeoutText(true, false, 'unconfirmed', 20),
@@ -410,6 +425,8 @@ test('no PUBACK in time: delivery unknown; the step keeps waiting, and a timeout
   // The observer's result still comes: without a match, done at sent.
   r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_timeout'); rr.result(id, 'sent'); }) });
   assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), null, () => {}), { sent: true, status: 'sent' });
+  r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_failed'); rr.result(id, 'sent'); }) });
+  assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), null, () => {}), { sent: true, status: 'sent' }, 'a connection lost after the PUBLISH');
   // And with one, the answer counts.
   r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_timeout'); rr.heard(packet(ME[0], TARGET[0]), 'h0'); }) });
   const out = await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});

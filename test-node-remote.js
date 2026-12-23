@@ -279,9 +279,11 @@ function helpers() {
   eq([NR.refusalText(401), NR.refusalText(404), NR.refusalText(503)],
     ['You are signed out. Sign in again to use remote access.', 'Remote access is off on this site.', 'The gateway queue is full. Try again shortly.'], '401, 404, 503');
   eq(plain(['published', 'sent', 'unknown', 'dropped', 'failed', 'refused', 'publish_failed', 'odd'].map(function (s) {
-    const t = NR.resultText(s, s === 'dropped' ? 'budget' : ''); return [t.kind, t.final];
+    const t = NR.resultText(s, s === 'dropped' ? 'budget' : s === 'publish_failed' ? 'source_not_connected' : ''); return [t.kind, t.final];
   })), [['pending', false], ['pending', false], ['pending', false], ['error', true], ['error', true], ['error', true], ['error', true], ['error', true]],
   'statuses: published/sent/unknown wait, the rest end it');
+  eq(plain(['publish_timeout', 'publish_failed', ''].map(function (r) { const t = NR.resultText('publish_failed', r); return [t.kind, t.final]; })),
+    [['pending', false], ['pending', false], ['pending', false]], 'a failed publish with a connection may still go out: it waits');
   eq(NR.resultText('dropped', 'budget').text, 'The observer dropped it: its airtime for the hour is used up.', 'a drop reason the observer gives, explained');
   eq(NR.resultText('dropped', 'odd_one').text, 'The observer dropped it (odd_one).', 'an unknown drop reason, named');
   eq(NR.resultText('refused', 'account_limit').text, 'Your account has sent as many commands as it may this hour. Try again later.', 'an ingestor refusal on the WebSocket, explained');
