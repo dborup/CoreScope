@@ -133,7 +133,7 @@ Turn off **Group by Hash** first, so the filters test every observation.
 ### What to look out for
 
 - **Look at many packets, not one.** The SNR changes from packet to packet. Compare many packets over hours or days.
-- **The packet list cannot be filtered by score yet.** The list rows carry no score, so a filter such as `score > 500` hides every row and the list is empty. Use the score in the packet detail.
+- **The packet list cannot be filtered by score yet.** The list rows carry no score, so a filter such as `score > 500` hides every row and the list is empty. Use the score in the packet detail. Packets that arrive live carry no score either, also as new observations of an expanded group. The packet detail fetches the score when you open the packet.
 - **A grouped row uses one observation.** With **Group by Hash** on, the packet detail may open on another observation than the row shows, so the margin there can differ from the one the filter used.
 - **A negative margin can happen.** The threshold is the firmware's approximation, so you may see packets with a margin below 0. They were received all the same; their score is 0.
 - **Some radios score high.** Radios with an LR1110, LR1121 or LR2021 chip work the score out as if the network ran at SF10, whatever SF it really uses. On an SF8 network their scores come out higher than in the table. The margin is not affected, because the site works it out from the SNR.
