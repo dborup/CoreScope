@@ -57,6 +57,7 @@
   let nodesLoadPromise = null;
   const mapTimers = new Set(); // pending mapTimeout() ids, cleared by destroy()
   let areaNodesHandler = null;   // AreaFilter listeners, removed by destroy()
+  let liftedBadge = null;        // #1111 M3 "Lifted conditions now", removed by destroy()
   let areaOutlineHandler = null;
   let dagiChangeHandler = null;  // #740 M3b: DagiFilter listener and the
   let dagiOutline = null;        // selected area's outline, both of this mount
@@ -362,6 +363,7 @@
           </fieldset>
         </div>
       </div>`;
+    if (window.PropagationBadge) liftedBadge = PropagationBadge.mount(document.getElementById('map-wrap'), { variant: 'map' }); // #1111 M3
 
     // Init Leaflet — restore saved position or use configurable defaults (#115)
     let defaultCenter = [37.6, -122.1];
@@ -4449,6 +4451,8 @@
     mapThemeObs = tileProviderHandler = null;
     if (creditObs) creditObs.disconnect();
     creditObs = null;
+    if (liftedBadge) liftedBadge.destroy();
+    liftedBadge = null;
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
     // #1771 review fix: invalidate the Important Links overlay's in-flight

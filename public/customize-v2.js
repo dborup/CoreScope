@@ -36,7 +36,7 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'savedFilters', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
   var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi', 'myMesh', 'exitNodeHint'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
@@ -666,7 +666,7 @@
     powerDaylightOnly: 'Analytics, Power cut: solar without a battery',
     powerGoesDown: 'Analytics, Power cut: mains only',
     powerUnknown: 'Analytics, Power cut: no power sources given',
-    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards',
+    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards; the lifted conditions badge on Map and Live',
     propEdge: 'Analytics, Propagation map: a long link (also the link ends)',
     propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
     propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
@@ -1339,6 +1339,15 @@
         var myNodes = window.MyNodes.exportLocal();
         if (myNodes.length) parsed.myNodes = myNodes;
       } catch (e) { /* ignore */ }
+      // #342 M1: the user's own saved packet filters (never the built-in
+      // starters). filter-ux.js loads after this file, so an early read at
+      // page load simply has none. They live in their own store only, so a
+      // copy inside STORAGE_KEY (hand-edited) is never read back.
+      delete parsed.savedFilters;
+      try {
+        var filters = window.FilterUX.SavedFilters.exportUser();
+        if (filters.length) parsed.savedFilters = filters;
+      } catch (e) { /* ignore */ }
       return parsed;
     } catch (e) {
       return {};
@@ -1604,10 +1613,15 @@
     if (Array.isArray(delta.myNodes)) {
       try { window.MyNodes.importLocal(delta.myNodes); } catch (e) { /* ignore */ }
     }
-    // Build theme-only delta (without favorites/myNodes)
+    // #342 M1: saved filters replace the user's own, like favorites. Only
+    // valid entries get in, and a section with none changes nothing.
+    if (Array.isArray(delta.savedFilters)) {
+      try { window.FilterUX.SavedFilters.importUser(delta.savedFilters); } catch (e) { /* ignore */ }
+    }
+    // Build theme-only delta (without favorites/myNodes/savedFilters)
     var themeDelta = {};
     for (var k in delta) {
-      if (_own(delta, k) && k !== 'favorites' && k !== 'myNodes') {
+      if (_own(delta, k) && k !== 'favorites' && k !== 'myNodes' && k !== 'savedFilters') {
         themeDelta[k] = delta[k];
       }
     }
@@ -1978,6 +1992,55 @@
     _pendingOverrides = {};
     _updateSaveStatus('saved');
   }
+
+  // #342 M1 review (F2): the one confirm before an import that would delete
+  // or change a saved filter this browser has. Names are plain text.
+  function _importConfirmText(names) {
+    return 'This file replaces the packet filters saved in this browser. ' +
+      'These saved filters are not in the file, or are different in it, and will be lost: ' +
+      _endSentence(window.FilterUX.SavedFilters.nameList(names)) + ' Import the file anyway?';
+  }
+
+  // A list that ends in a shortened name already ends with an ellipsis.
+  function _endSentence(list) {
+    return /\u2026$/.test(list) ? list : list + '.';
+  }
+
+  // #342 M1 review (F1): the Export panel names saved filters that are too
+  // long to go in the file.
+  function _tooLongText(names) {
+    if (!names.length) return '';
+    var list = window.FilterUX.SavedFilters.nameList(names);
+    return names.length === 1
+      ? '1 saved filter is too long to go in the file and stays only in this browser: ' + _endSentence(list)
+      : names.length + ' saved filters are too long to go in the file and stay only in this browser: ' + _endSentence(list);
+  }
+
+  function _savedFilterLosses(data) {
+    if (!Array.isArray(data.savedFilters)) return [];
+    try { return window.FilterUX.SavedFilters.importLosses(data.savedFilters); } catch (e) { return []; }
+  }
+
+  // Import the text of a settings file. confirmFn(message) is asked once,
+  // and only when saved filters would be lost; false aborts with nothing
+  // changed. Returns { ok, cancelled, message } for the panel to show.
+  function _importText(text, confirmFn) {
+    var data;
+    try { data = JSON.parse(text); } catch (e) { return { ok: false, message: 'Invalid JSON' }; }
+    var result = validateShape(data);
+    if (!result.valid) return { ok: false, message: result.errors[0] };
+    var losses = _savedFilterLosses(data);
+    if (losses.length && !confirmFn(_importConfirmText(losses))) {
+      return { ok: false, cancelled: true, message: 'Import cancelled. Nothing was changed.' };
+    }
+    _cancelPendingOverrides();
+    writeOverrides(data);
+    var message = 'Imported.';
+    if (losses.length) message += ' ' + losses.length + (losses.length === 1 ? ' saved filter' : ' saved filters') + ' replaced.';
+    return { ok: true, message: message };
+  }
+
+  var _importStatusTimer = null;
 
   function _debouncedWrite() {
     _updateSaveStatus('saving');
@@ -2357,6 +2420,13 @@
           errors.push('"myNodes" must be an array of node objects');
         }
       }
+      // #342 M1: entries are checked one by one on import (filter-ux.js
+      // SavedFilters.sanitize); only the section's type is an error here.
+      if (key === 'savedFilters') {
+        if (!Array.isArray(obj[key])) {
+          errors.push('"savedFilters" must be an array of saved filters');
+        }
+      }
     }
     return { valid: errors.length === 0, errors: errors };
   }
@@ -2523,6 +2593,11 @@
       '.cust-add-btn:hover{background:var(--hover-bg)}',
       '.cust-export-btns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}',
       '.cust-export-btns button{padding:6px 14px;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:500}',
+      '@media(max-width:600px){.cust-export-btns button,.cust-reset-all{min-height:44px}}',
+      '.cust-export-note,.cust-import-status{font-size:12px;color:var(--text);margin:8px 0;padding:6px 10px;border-left:3px solid var(--status-amber);background:var(--surface-2);border-radius:4px;overflow-wrap:anywhere}',
+      '.cust-import-status{border-left-color:var(--accent)}',
+      '.cust-import-status.is-error{border-left-color:var(--status-red)}',
+      '.cust-import-status:empty{margin:0;padding:0;border:0}',
       '.cust-copy-btn{background:var(--accent);color:#fff}',
       '.cust-copy-btn:hover{opacity:.9}',
       '.cust-dl-btn{background:var(--surface-2);color:var(--text);border:1px solid var(--border)!important}',
@@ -4736,16 +4811,20 @@
     var delta = readOverrides();
     var json = JSON.stringify(delta, null, 2);
     var hasDelta = _hasResettableCustomization();
+    var tooLong = '';
+    try { tooLong = _tooLongText(window.FilterUX.SavedFilters.tooLong()); } catch (e) { /* filter-ux.js not loaded */ }
 
     return '<div class="cust-panel' + (_activeTab === 'export' ? ' active' : '') + '" data-panel="export">' +
       '<p class="cust-section-title">Export / Import</p>' +
-      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Your customizations are stored in your browser. Export to share or back up.</p>' +
+      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Your customizations are stored in your browser. Export to share or back up. The file also holds your favorites, the My Mesh nodes kept in this browser and your saved packet filters, written as you typed them, so check what a filter names before you share the file.</p>' +
+      (tooLong ? '<p class="cust-export-note" data-cv2-too-long>' + esc(tooLong) + '</p>' : '') +
       '<div class="cust-export-btns">' +
         '<button class="cust-dl-btn" id="cv2Download"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-floppy-disk"/></svg> Download JSON</button>' +
         '<button class="cust-dl-btn" id="cv2ImportFile"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File</button>' +
         '<input type="file" id="cv2ImportInput" accept=".json,application/json" style="display:none">' +
         '<button class="cust-copy-btn" id="cv2Copy"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-clipboard-text"/></svg> Copy</button>' +
       '</div>' +
+      '<p class="cust-import-status" id="cv2ImportStatus" role="status"></p>' +
       (hasDelta ? '<div style="margin-top:12px"><button class="cust-reset-all" id="cv2ResetAll"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-trash"/></svg> Reset All Customizations</button></div>' : '') +
       '<details style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted)">Raw JSON</summary>' +
         '<textarea id="cv2ExportJson" style="width:100%;min-height:200px;font-family:var(--mono);font-size:12px;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;padding:12px;color:var(--text);resize:vertical;box-sizing:border-box;margin-top:8px">' + esc(json) + '</textarea>' +
@@ -5525,28 +5604,37 @@
         if (!file) return;
         var reader = new FileReader();
         reader.onload = function () {
-          try {
-            var data = JSON.parse(reader.result);
-            var result = validateShape(data);
-            if (!result.valid) {
-              importBtn.textContent = result.errors[0];
-              setTimeout(function () { importBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
-              return;
-            }
-            _cancelPendingOverrides();
-            writeOverrides(data);
+          var res = _importText(reader.result, function (msg) { return confirm(msg); });
+          if (res.ok) {
             _runPipeline();
             _renderPanel(container);
-            importBtn.textContent = 'Imported!';
-            setTimeout(function () { importBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 2000);
-          } catch (e) {
-            importBtn.textContent = 'Invalid JSON';
-            setTimeout(function () { importBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
           }
+          _showImportResult(res);
         };
         reader.readAsText(file);
         importInput.value = '';
       });
+    }
+
+    // #1486: the answer goes to the live status line under the buttons, looked
+    // up again because a successful import re-renders the panel. It is set a
+    // moment after the render so screen readers see a change, not a new node.
+    function _showImportResult(res) {
+      var btn = document.getElementById('cv2ImportFile');
+      var isError = !res.ok && !res.cancelled;
+      if (isError && btn) {
+        btn.textContent = res.message;
+        setTimeout(function () { btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File'; }, 3000);
+      }
+      var status = document.getElementById('cv2ImportStatus');
+      if (!status) return;
+      status.classList.toggle('is-error', isError);
+      clearTimeout(_importStatusTimer);
+      setTimeout(function () {
+        status.textContent = res.message;
+        if (status.scrollIntoView) status.scrollIntoView({ block: 'nearest' });
+      }, 50);
+      _importStatusTimer = setTimeout(function () { status.textContent = ''; }, 8000);
     }
 
     // Reset All — #1496: clear every customizer-touched piece of state,
@@ -5923,6 +6011,10 @@
     get initDone() { return _initDone; },
     readOverrides: readOverrides,
     writeOverrides: writeOverrides,
+    // #342 M1 review — exposed for tests; see test-customizer-v2.js.
+    importText: _importText,
+    importConfirmText: _importConfirmText,
+    tooLongText: _tooLongText,
     computeEffective: computeEffective,
     setOverride: setOverride,
     clearOverride: clearOverride,
