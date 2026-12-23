@@ -1,0 +1,1230 @@
+/* console.css — the admin console's styles. Its own file: the console's CSP
+ * allows styles only from 'self', so no inline style anywhere. */
+/* CoreScope's standard colours and fonts, copied from its
+ * shipped theme (cmd/server/routes.go themeLightDefaults / themeDarkDefaults)
+ * and its palette (public/style.css --palette-*). The console does not follow
+ * an instance's theme. test-admin-console-contrast.js checks both. Links and
+ * filled buttons use palette blue-600 (blue-400 for dark links): CoreScope's
+ * #4a9eff on white is 2.75:1. The mark's eight dots are the console's own and
+ * sit on the dark top bar in both schemes. */
+:root {
+  color-scheme: light;
+  --console-page: #f4f5f7;
+  --console-surface: #ffffff;
+  --console-input-bg: #ffffff;
+  --console-code-bg: #f3f4f6;
+  --console-text: #1a1a2e;
+  --console-muted: #374151;
+  --console-border: #e2e5ea;
+  --console-field-border: #6b7280;
+  --console-link: #2563eb;
+  --console-warn: #b45309;
+  --console-error: #b91c1c;
+  --console-ok: #15803d;
+  --console-accent: #2563eb;
+  --console-on-accent: #f9fafb;
+  --console-nav-bg: #0f0f23;
+  --console-nav-bg2: #1a1a2e;
+  --console-nav-text: #ffffff;
+  --console-nav-muted: #cbd5e1;
+  --console-nav-line: #334155;
+  --console-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --console-mono: "SF Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+  --mark-red: #ff7b72;
+  --mark-orange: #ffa657;
+  --mark-yellow: #e3b341;
+  --mark-green: #56d364;
+  --mark-teal: #39c5bb;
+  --mark-blue: #79c0ff;
+  --mark-purple: #d2a8ff;
+  --mark-pink: #ff9bce;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --console-page: #0f0f23;
+    --console-surface: #232340;
+    --console-input-bg: #1e1e34;
+    --console-code-bg: #1e1e34;
+    --console-text: #e2e8f0;
+    --console-muted: #d1d5db;
+    --console-border: #334155;
+    --console-link: #60a5fa;
+    --console-warn: #fcd34d;
+    --console-error: #f87171;
+    --console-ok: #4ade80;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--console-page);
+  color: var(--console-text);
+  font: 16px/1.5 var(--console-font);
+}
+
+/* The top bar, as CoreScope's: the way back to MeshView, the
+ * console's name and the mark; under it the account line. */
+.console-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 0.4rem 1rem;
+  color: var(--console-nav-text);
+  background: linear-gradient(135deg, var(--console-nav-bg) 0%, var(--console-nav-bg2) 100%);
+}
+
+.console-top-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-width: 0;
+}
+
+.console-top h1 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.console-back[hidden] {
+  display: none;
+}
+
+.console-back a {
+  display: inline-block;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  color: var(--console-nav-muted);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.console-back a:hover,
+.console-back a:focus-visible {
+  color: var(--console-nav-text);
+  text-decoration: underline;
+}
+
+.console-idbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.35rem 1rem;
+  border-bottom: 1px solid var(--console-border);
+  color: var(--console-muted);
+  font-size: 0.9rem;
+}
+
+.console-idbar p {
+  margin: 0;
+}
+
+.console-idbar .console-button {
+  min-height: 36px;
+  padding: 0.2rem 0.75rem;
+  font-size: 0.9rem;
+}
+
+/* Said in full where there is room; a phone gets the short words. */
+.console-short {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .console-long {
+    display: none;
+  }
+
+  .console-short {
+    display: inline;
+  }
+}
+
+.console {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+
+.console-mark {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--console-nav-line);
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.console-mark[hidden] {
+  display: none;
+}
+
+.console-mark-swatch {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: var(--console-nav-muted);
+}
+
+.console-mark-words {
+  font-weight: 600;
+}
+
+.console-mark-swatch[data-colour="red"] { background: var(--mark-red); }
+.console-mark-swatch[data-colour="orange"] { background: var(--mark-orange); }
+.console-mark-swatch[data-colour="yellow"] { background: var(--mark-yellow); }
+.console-mark-swatch[data-colour="green"] { background: var(--mark-green); }
+.console-mark-swatch[data-colour="teal"] { background: var(--mark-teal); }
+.console-mark-swatch[data-colour="blue"] { background: var(--mark-blue); }
+.console-mark-swatch[data-colour="purple"] { background: var(--mark-purple); }
+.console-mark-swatch[data-colour="pink"] { background: var(--mark-pink); }
+
+.console-status:empty {
+  display: none;
+}
+
+.console-account {
+  color: var(--console-text);
+}
+
+.console-account[hidden] {
+  display: none;
+}
+
+.console-button {
+  font: inherit;
+  padding: 0.35rem 0.9rem;
+  color: var(--console-text);
+  background: var(--console-surface);
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.console-button:hover,
+.console-button:focus-visible {
+  border-color: var(--console-muted);
+}
+
+.console-button[hidden] {
+  display: none;
+}
+
+.console-button:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.console h2 {
+  font-size: 1.15rem;
+  margin: 1.5rem 0 0.5rem;
+}
+
+.console h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.5rem;
+}
+
+.console-admin[hidden],
+.console-admin [hidden] {
+  display: none;
+}
+
+.console-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+/* Every field in the console, the settings rows' and the scope tools' too,
+ * in the input colours of the scheme in use. */
+.console-field select,
+.console-field input,
+.console-setting-controls select,
+.console-setting-controls input,
+.console-scopes-field input {
+  font: inherit;
+  max-width: 100%;
+  padding: 0.35rem 0.5rem;
+  color: var(--console-text);
+  background: var(--console-input-bg);
+  border: 1px solid var(--console-field-border);
+  border-radius: 6px;
+}
+
+.console-key {
+  font-family: var(--console-mono);
+  overflow-wrap: anywhere;
+}
+
+.console-command {
+  padding: 0.5rem 0.75rem;
+  background: var(--console-code-bg);
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+}
+
+.console-command code {
+  font-family: var(--console-mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.console-enrol {
+  margin-top: 1rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface);
+}
+
+.console-check {
+  font-weight: 600;
+}
+
+.console-note {
+  color: var(--console-muted);
+}
+
+.console-warning {
+  color: var(--console-warn);
+}
+
+.console-error {
+  color: var(--console-error);
+  font-weight: 600;
+}
+
+.console-report-list {
+  padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+/* The access check: the outcome, then the node's list, one entry a
+ * line; an entry to check is marked with the warning colour and a bar. */
+.console-access {
+  margin-top: 1rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface);
+}
+
+.console-access .console-button {
+  min-height: 44px;
+}
+
+.console-result {
+  font-weight: 600;
+}
+
+/* The owner's own route: own-route-picker.js draws it with
+ * the node page's classes, so here they take the console's colours and
+ * fields. Every button and field is at least 44px tall. */
+.console-own {
+  margin: 0.5rem 0;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+}
+
+.console-own .nr-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+}
+
+.console-own .nr-hint,
+.console-own .or-step-how,
+.console-own .or-choice-how {
+  color: var(--console-muted);
+}
+
+.console-own .or-unproven .or-step-how,
+.console-own .or-unproven .or-choice-how,
+.console-own .or-state[data-ok="false"] {
+  color: var(--console-warn);
+}
+
+.console-own .or-state:empty {
+  display: none;
+}
+
+.console-own .or-steps {
+  margin: 0.5rem 0;
+  padding-left: 1.4rem;
+  overflow-wrap: anywhere;
+}
+
+.console-own .or-step-name,
+.console-own .or-choice-name {
+  font-weight: 600;
+  margin-right: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.console-own .or-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.console-own select,
+.console-own input {
+  font: inherit;
+  font-size: 16px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0.35rem 0.5rem;
+  color: var(--console-text);
+  background: var(--console-input-bg);
+  border: 1px solid var(--console-field-border);
+  border-radius: 6px;
+}
+
+.console-own button {
+  font: inherit;
+  min-height: 44px;
+  padding: 0.35rem 0.9rem;
+  text-align: left;
+  color: var(--console-text);
+  background: var(--console-surface);
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.console-own .or-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.console-own button:hover,
+.console-own button:focus-visible {
+  border-color: var(--console-muted);
+}
+
+.console-own button:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.console-access[data-verdict="ok"] .console-result {
+  color: var(--console-ok);
+}
+
+.console-access[data-verdict="check"] .console-result {
+  color: var(--console-warn);
+}
+
+.console-access-rows {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  font-family: var(--console-mono);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.console-access-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border-left: 3px solid transparent;
+}
+
+/* An entry and its "Remove…" button: side by side when there is
+ * room, the button on its own line on a phone. */
+.console-access-entry {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.console-access-rows .console-access-remove {
+  font-family: var(--console-font);
+  font-size: 0.9rem;
+}
+
+.console-access-rows li + li {
+  border-top: 1px solid var(--console-border);
+}
+
+.console-access-rows li[data-flag="yes"] {
+  color: var(--console-warn);
+  border-left: 4px solid var(--console-warn);
+}
+
+/* An entry's parts: the prefix and its role chip, then a "new" chip,
+ * on one line; whose it is and the mark each on a line of their own. */
+.console-access-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.4rem;
+}
+
+.console-access-prefix {
+  order: 0;
+  font-weight: 600;
+}
+
+.console-access-role {
+  order: 1;
+}
+
+.console-access-new {
+  order: 2;
+}
+
+.console-access-who {
+  order: 3;
+  flex: 1 0 100%;
+  font-family: var(--console-font);
+}
+
+.console-access-flag {
+  order: 4;
+  flex: 1 0 100%;
+  font-family: var(--console-font);
+  font-weight: 600;
+}
+
+.console-chip {
+  display: inline-block;
+  padding: 0 0.45rem;
+  font-family: var(--console-font);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  border: 1px solid var(--console-field-border);
+  border-radius: 999px;
+}
+
+.console-access-rows li[data-flag="yes"] .console-chip {
+  border-color: var(--console-warn);
+}
+
+/* Above the list: the observer a removal goes through, and a way to
+ * the command line's picker on Terminal. */
+.console-access-via {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  color: var(--console-muted);
+}
+
+.console-access-via .console-button {
+  min-height: 44px;
+}
+
+/* The removal: a confirmation under the list, then what the
+ * list read after it says, one line a key. */
+.console-remove {
+  margin-top: 0.75rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--console-warn);
+  border-radius: 8px;
+  background: var(--console-surface);
+  overflow-wrap: anywhere; /* a full key in the command */
+}
+
+.console-remove h4 {
+  font-size: 1rem;
+  margin: 0.5rem 0;
+}
+
+.console-remove-actions,
+.console-move-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.console-remove-result {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+.console-remove-result li {
+  padding: 0.35rem 0.5rem;
+  border-left: 3px solid var(--console-border);
+}
+
+.console-remove-result li[data-kind="gone"] {
+  border-left-color: var(--console-ok);
+}
+
+.console-remove-result li[data-kind="kept"],
+.console-remove-result li[data-kind="unknown"] {
+  color: var(--console-warn);
+  border-left-color: var(--console-warn);
+}
+
+.console-remove-result li[data-kind="failed"] {
+  color: var(--console-error);
+  border-left-color: var(--console-error);
+}
+
+/* The tabs: CoreScope's tab row, which stays at the top
+ * while the page scrolls; one panel shown at a time. */
+.console-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  margin: 1rem 0 0;
+  overflow-x: auto;
+  background: var(--console-page);
+  border-bottom: 1px solid var(--console-border);
+}
+
+.console-tab {
+  flex: 0 0 auto;
+  min-height: 44px;
+  margin-bottom: -1px;
+  padding: 0.4rem 0.9rem;
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--console-muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.console-tab:hover {
+  color: var(--console-text);
+}
+
+.console-tab[aria-selected="true"] {
+  color: var(--console-link);
+  border-bottom-color: var(--console-accent);
+  font-weight: 600;
+}
+
+.console-tab:focus-visible {
+  outline: 2px solid var(--console-link);
+  outline-offset: -2px;
+}
+
+@media (max-width: 560px) {
+  /* A little smaller on a phone, so the five tabs and a count beside its
+   * word fit in one row of 375 px (measured in Chrome). */
+  .console-tab {
+    flex: 1 1 auto;
+    padding: 0.4rem 0.15rem;
+    font-size: 0.9rem;
+  }
+
+  .console-tab-count {
+    margin-left: 0.2rem;
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+}
+
+.console-panel {
+  padding-top: 0.25rem;
+}
+
+/* The count on a tab: entries that need a look. */
+.console-tab-count {
+  display: inline-block;
+  min-width: 1.4em;
+  margin-left: 0.35rem;
+  padding: 0 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--console-on-accent);
+  background: var(--console-accent);
+  border-radius: 999px;
+}
+
+.console-tab-count[hidden] {
+  display: none;
+}
+
+/* The node header: the heading with the key's status and when the
+ * node was last heard. */
+.console-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+}
+
+.console-node-head h2 {
+  margin-right: 0.15rem;
+}
+
+.console-node-status {
+  font-weight: 600;
+  color: var(--console-warn);
+  border-color: var(--console-warn);
+}
+
+.console-node-status[data-status="enrolled"] {
+  color: var(--console-ok);
+  border-color: var(--console-ok);
+}
+
+.console-node-heard {
+  color: var(--console-muted);
+  font-size: 0.9rem;
+}
+
+/* The steps before commands: where the user is, and what comes. */
+.console-steps {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: console-step;
+}
+
+.console-steps li {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  color: var(--console-muted);
+  border-top: 3px solid var(--console-border);
+  counter-increment: console-step;
+}
+
+.console-steps li::before {
+  content: counter(console-step) ". ";
+  font-weight: 600;
+}
+
+.console-steps li[data-state="done"] {
+  color: var(--console-ok);
+  border-top-color: var(--console-ok);
+}
+
+.console-steps li[data-state="done"]::before {
+  content: "\2713  ";
+}
+
+.console-steps li[data-state="current"] {
+  color: var(--console-text);
+  border-top-color: var(--console-accent);
+}
+
+.console-step-title {
+  font-weight: 600;
+}
+
+.console-step-sub {
+  display: block;
+  font-size: 0.85rem;
+}
+
+/* On a phone the steps go one under another, each on a line. */
+@media (max-width: 560px) {
+  .console-steps {
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .console-steps li {
+    padding: 0.2rem 0.5rem;
+    border-top: 0;
+    border-left: 3px solid var(--console-border);
+  }
+
+  .console-steps li[data-state="done"] {
+    border-left-color: var(--console-ok);
+  }
+
+  .console-steps li[data-state="current"] {
+    border-left-color: var(--console-accent);
+  }
+
+  .console-step-sub {
+    display: inline;
+  }
+
+  .console-step-sub::before {
+    content: "\00B7  ";
+  }
+}
+
+/* Once enrolled: the card is its status line, the command behind
+ * "Show the setperm command". */
+.console-enrol[data-status="enrolled"] .console-key-status {
+  font-weight: 600;
+  color: var(--console-ok);
+}
+
+/* Before the box shows: one line and a way to Access. */
+.console-tab-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  color: var(--console-muted);
+}
+
+.console-tab-wait .console-button {
+  min-height: 44px;
+}
+
+.console-cli-part .console-button {
+  min-height: 44px;
+  margin-top: 0.5rem;
+}
+
+/* The command line: the box's field and Send, fixed at
+ * the bottom of the page on Terminal, Settings and Scopes. */
+.console-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 1rem;
+  padding: 0.5rem 0 0.6rem;
+  background: var(--console-page);
+  border-top: 1px solid var(--console-border);
+}
+
+.console-dock p {
+  margin: 0 0 0.35rem;
+}
+
+.console-dock #console-cli-progress:empty {
+  display: none;
+}
+
+/* The newest reply, for Settings and Scopes; Terminal shows the history
+ * right above. A reply of several lines (a scope list) shows whole, up to
+ * about ten lines, then it scrolls. */
+.console-cli-last {
+  max-height: 12.5em;
+  overflow-y: auto;
+  color: var(--console-muted);
+  font-family: var(--console-mono);
+  font-size: 0.85rem;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* On a phone about five lines, so the command line stays on the screen. */
+@media (max-width: 560px) {
+  .console-cli-last {
+    max-height: 6.25em;
+  }
+}
+
+.console-admin[data-tab="terminal"] .console-cli-last {
+  display: none;
+}
+
+/* The observer, on Terminal: a touch target like the rest. */
+.console-cli-via select {
+  min-height: 44px;
+}
+
+.console-cli-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.console-cli-form > p {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.console-cli-form .console-cli-line input {
+  width: 100%;
+}
+
+/* The field's label is for screen readers; the bar says what it is. */
+.console-cli-line label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.console-cli-form .console-button {
+  min-height: 44px;
+  margin: 0;
+}
+
+/* The quick buttons: rows that wrap, each button a touch target. */
+.console-cli-presets-label {
+  margin: 0.5rem 0 0;
+  color: var(--console-muted);
+  font-size: 0.9rem;
+}
+
+.console-cli-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.console-cli-part .console-cli-preset {
+  margin-top: 0.25rem;
+}
+
+.console-cli-preset[data-kind="action"] {
+  border-style: dashed;
+}
+
+/* The settings rows, on the Settings tab. */
+.console-setting {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0 0;
+}
+
+.console-setting + .console-setting {
+  border-top: 1px solid var(--console-border);
+}
+
+.console-setting label {
+  font-weight: 600;
+}
+
+/* The groups' headings, and each row's command name. */
+.console-settings-group {
+  margin: 1rem 0 0;
+  font-size: 1rem;
+}
+
+.console-setting-key {
+  margin-left: 0.5rem;
+  color: var(--console-muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+/* The node's value as last read, under the setting's name. */
+.console-setting-now {
+  margin: 0.15rem 0 0;
+  color: var(--console-muted);
+  font-size: 0.9rem;
+}
+
+/* Every setting's help text, in one closed group after the rows. */
+.console-settings-help {
+  margin-top: 1.25rem;
+}
+
+.console-settings-help dt {
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+
+.console-settings-help dd {
+  margin: 0.15rem 0 0;
+  color: var(--console-muted);
+}
+
+.console-setting-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.console-setting-controls input,
+.console-setting-controls select {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  font: inherit;
+  margin-top: 0.5rem;
+}
+
+/* The scope tools: a name and a parent field side by side when
+ * they fit, the buttons in rows like the quick buttons. */
+.console-scopes-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+}
+
+.console-scopes-field {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 10rem;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.console-scopes-field input {
+  min-height: 44px;
+  box-sizing: border-box;
+  font: inherit;
+  font-weight: normal;
+  font-family: var(--console-mono);
+  margin-top: 0.25rem;
+}
+
+.console-cli .console-field input {
+  min-height: 44px;
+  box-sizing: border-box;
+  font-family: var(--console-mono);
+}
+
+.console-cli-history {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.console-cli-history li {
+  padding: 0.35rem 0.5rem;
+  /* The newest scrolls into view above the command line. */
+  scroll-margin-bottom: 10rem;
+  border-left: 3px solid transparent;
+}
+
+.console-cli-history li + li {
+  border-top: 1px solid var(--console-border);
+}
+
+.console-cli-history li[data-kind="no_reply"] {
+  border-left-color: var(--console-warn);
+}
+
+.console-cli-command {
+  margin: 0;
+  font-family: var(--console-mono);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.console-cli-reply {
+  margin: 0.25rem 0 0;
+  padding: 0.35rem 0.5rem;
+  font-family: var(--console-mono);
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--console-code-bg);
+  border-radius: 6px;
+}
+
+.console-cli-history li[data-kind="no_reply"] .console-cli-reply {
+  color: var(--console-warn);
+  font-family: inherit;
+}
+
+/* The admin passkey's screens: the unlocked bar, the unlock card,
+ * folded explanations and the checks before setperm. */
+.console-keys-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.console-keys-bar[hidden] {
+  display: none;
+}
+
+.console-keys-bar p {
+  margin: 0.25rem 0;
+}
+
+.console-keys-state {
+  font-weight: 600;
+}
+
+.console-card {
+  margin-top: 1rem;
+  padding: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface);
+}
+
+.console-primary {
+  min-height: 44px;
+  color: var(--console-on-accent);
+  background: var(--console-accent);
+  border-color: var(--console-accent);
+}
+
+.console-primary:hover,
+.console-primary:focus-visible {
+  border-color: var(--console-text);
+}
+
+.console-more {
+  margin-top: 0.75rem;
+}
+
+.console-more > summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--console-muted);
+}
+
+/* A flex summary loses the browser's own marker: draw one, so it reads as
+ * something that opens. */
+.console-more > summary::before {
+  content: "\25B8";
+  margin-right: 0.4rem;
+}
+
+.console-more[open] > summary::before {
+  content: "\25BE";
+}
+
+.console-check-list {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+/* Moving to another admin passkey: a card under the key, the full
+ * new key in its first step. */
+.console-move {
+  overflow-wrap: anywhere;
+}
+
+/* The chosen node's overview from MeshView's data. */
+.console-overview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.console-overview-bar a {
+  color: var(--console-link);
+}
+
+.console-overview h3 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.console-data-details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.75rem;
+  margin: 0.5rem 0 0;
+}
+
+.console-data-details dt {
+  color: var(--console-muted);
+}
+
+.console-data-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.console-data-scroll {
+  overflow-x: auto;
+}
+
+.console-data-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+.console-data-table th,
+.console-data-table td {
+  padding: 0.3rem 0.5rem 0.3rem 0;
+  text-align: left;
+  border-bottom: 1px solid var(--console-border);
+  vertical-align: top;
+}
+
+.console-data-table th {
+  color: var(--console-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.console-data-table td:first-child {
+  overflow-wrap: anywhere;
+}
+
+/* A neighbours reply as named rows in the command history. The
+   reply box keeps its background; the rows read as text, the prefixes and
+   the reply as sent as code. */
+.console-cli-view {
+  font-family: inherit;
+  white-space: normal;
+}
+
+.console-neighbours .console-note {
+  margin: 0 0 0.35rem;
+}
+
+.console-neighbours .console-data-table td:nth-child(2),
+.console-neighbours-raw pre {
+  font-family: var(--console-mono);
+}
+
+/* The prefix, the time and the SNR stay whole; the name wraps, and a
+   table too wide scrolls in its box. */
+.console-neighbours .console-data-table td:not(:first-child) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+/* The node's recent packets: the type, the time, the SNR and the
+   hops stay whole; who heard it wraps, a long name too, so the table fits
+   a phone. */
+.console-packets td:not(:nth-child(3)) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.console-packets td:nth-child(3) {
+  overflow-wrap: anywhere;
+}
+
+/* The fold is a .console-more (its summary and marker), closer to the
+   rows. */
+.console-neighbours-raw {
+  margin-top: 0.35rem;
+}
+
+.console-neighbours-raw pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

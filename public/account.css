@@ -137,6 +137,15 @@
 .acct-chip[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
 .acct-owner-meta { font-size: 13px; margin: 4px 0; }
 .acct-owner-warn { font-size: 13px; margin: 4px 0; color: var(--status-amber-text); }
+/* Gateway — the admin console's reports on the owner card
+ * (account-adminkeys.js): closed until opened. */
+.acct-adminkeys { margin-top: 8px; font-size: 14px; }
+.acct-adminkeys-title { padding: 12px 0; cursor: pointer; font-weight: 600; -webkit-tap-highlight-color: transparent; }
+.acct-adminkeys-rows { list-style: none; margin: 4px 0; padding: 0; }
+.acct-adminkeys-rows li { padding: 4px 0; font-size: 13px; }
+.acct-adminkeys-rows li[data-flag="yes"] { color: var(--status-amber-text); font-weight: 600; }
+.acct-adminkeys-sum { font-size: 13px; margin: 4px 0; }
+.acct-adminkeys-error { color: var(--danger); }
 .acct-coowner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; padding: 4px 0; }
 .acct-coowner-label { font-weight: 600; }
 .acct-check, .acct-radio { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; }
@@ -165,6 +174,11 @@
 /* #1114 M3 — the Summary section of Tools → Node owners. */
 .owners-summary-totals { margin: 8px 0; font-size: 14px; color: var(--text); }
 .owners-summary-heading { margin: 16px 0 4px; font-size: 16px; }
+/* Gateway — the Telemetry section of Tools → Node owners
+ * (telemetry-admin.js): a 44 px "Hide the graphs" checkbox per repeater. */
+.telemetry-admin-hide { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.telemetry-admin-hide input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.telemetry-admin-hide input:disabled, .telemetry-admin-hide input:disabled + span { cursor: not-allowed; color: var(--text-muted); }
 
 /* #1018 M2b — one-click linking over Bluetooth or USB (account-oneclick.js):
  * the form, the progress list and the warnings. */

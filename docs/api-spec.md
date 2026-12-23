@@ -53,6 +53,7 @@
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
 - [GET /api/analytics/propagation](#get-apianalyticspropagation)
+- [GET /api/analytics/propagation/now](#get-apianalyticspropagationnow)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
 - [GET /api/analytics/growth](#get-apianalyticsgrowth)
 - [GET /api/analytics/growth/timelapse.gif](#get-apianalyticsgrowthtimelapsegif)
@@ -476,12 +477,22 @@ Requests without `mem=1` are never limited.
     "present":        number,       // (observer, hour) presence entries
     "entries":        number,       // the four above together
     "dropped":        number,       // new keys refused at a per-hour cap
-    "outOfWindow":    number,       // feeds older than the window (or in the future), ignored
+    "outOfWindow":    number,       // feeds outside a window (older, or in the future), ignored; see below
     "evaluations":    number,       // snapshot builds (at most one per 60 s)
     "lastEvaluateMs": number
   }
 }
 ```
+
+`exitNodeHint.outOfWindow` is a diagnostic sum, not a count of distinct
+transmissions. It adds one for each observation whose time is outside the
+hint's window, each transmission the hint refuses as outside its window,
+and each REQ, ANON_REQ or RESPONSE whose first observation the request
+stats drop as outside theirs. That last part includes retained history
+older than the request window when the store loads at startup. A
+transmission refused by both at its first observation counts once. An
+ANON_REQ that the request stats drop at its first observation can count
+again when the hint refuses it at a later one.
 
 ---
 
@@ -800,7 +811,11 @@ claimed-nodes lookups do not.
     "hash_size":     number | null,
     "hash_size_inconsistent": boolean,
     "hash_sizes_seen": [number] | undefined,
-    "flood_advert_count_7d": number   // route_type 1 only (see below)
+    "flood_advert_count_7d": number,  // route_type 1 only (see below)
+    "place": {                        // #740 M1; absent unless set (see "Node place" below)
+      "postnummer": { "code": string, "name": string } | undefined,
+      "kommune":    { "code": string, "name": string }
+    } | undefined
   },
   "recentAdverts": [Packet],  // last 20 packets for this node, newest ingest first;
                               // with include=advertRoutes ADVERT rows also carry route_class
@@ -825,6 +840,41 @@ claimed-nodes lookups do not.
   }
 }
 ```
+
+#### Node place
+
+`node.place` (#740 M1) is the Danish postnummer and kommune the node's own
+position (`lat`/`lon`) is in, from the DAGI layers (the same
+ones as `GET /api/config/dagi` and the `?postnr=`/`?kommune=` filters), for example
+`{"postnummer": {"code": "8600", "name": "Silkeborg"}, "kommune": {"code": "0740", "name": "Silkeborg"}}`.
+The node page shows it as "8600 Silkeborg · Silkeborg Kommune".
+
+- `postnummer.code` is the DAGI filter key, so it is the value
+  `#/nodes?postnr=` and `?postnr=` take: a block-sized street postcode is
+  its group (1050 København K, 1550 København V, 1800 Frederiksberg C).
+  `postnummer` is absent for a position in a kommune but in no postnummer.
+- It is read from the per-node DAGI membership cache, which is refreshed
+  when the node list is (30 s). No polygon test runs on the request. The
+  node list (`GET /api/nodes`) does not carry it.
+- It follows the filter's membership: a node with a place is listed by
+  `?kommune=<kommune.code>` and, when `postnummer` is given, by
+  `?postnr=<postnummer.code>`, and is counted in those areas on the Areas
+  tab.
+
+`place` is absent when:
+
+- the node has no position, or 0/0, or an invalid one;
+- the position is in no kommune polygon: abroad, at sea, and also just off
+  the coast (a harbour or pier within 0.5 km of a kommune, which
+  `foreign_source: "dagi"` does not call foreign), because the filters do
+  not list such a node in any kommune;
+- both `lat` and `lon` have at most one decimal (about ±5 km), so a
+  postnummer would claim more than the position holds;
+- the node has only a position estimated from its neighbours
+  (`estimated_lat`/`estimated_lon` never get a place);
+- DAGI is off (`dagi.enabled: false`, or the asset does not load);
+- the cache is not built yet (right after a start) or was built before the
+  node's position changed. The answer does not wait for it.
 
 Where `AdvertIntervalEstimate` is:
 
@@ -1002,7 +1052,18 @@ ambiguous. They never add a name or key to the list.
 - The rolling window includes the current UTC hour and the preceding
   `24 × windowDays − 1` hours. Each transmission counts once by first
   observation time. Later observations can refine route evidence only for
-  transmissions already counted. All daily rates divide by the full window, so partial
+  transmissions already counted. The ingestor's clock writes `first_seen`
+  and the server's clock sets the current hour. A transmission stamped in
+  the next hour, and at most one minute ahead of the server's clock,
+  counts in the server's current hour and leaves the window with it. One
+  stamped further ahead is dropped and counted in `outOfWindow` of
+  `/api/perf` (the `exitNodeHint` block, so shown only while the hint is
+  enabled). Its destination is then `incomplete` while the server's next
+  hour is in the window. If the server's clock goes back, stamps from
+  before and after the step can be out of order: a transmission counted
+  while the server's clock is behind the latest time it has seen makes its
+  destination `incomplete` while that transmission's hour is in the
+  window. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. Responses need no matching REQ.
   `coverageHours` counts included UTC hourly buckets whose starts are at
@@ -1014,8 +1075,10 @@ ambiguous. They never add a name or key to the list.
   (an empty database, a load cut by `maxMemoryMB`, a count that does not
   match or a failed background load), coverage grows by one hour each
   hour. It covers the full window once the window's oldest hour is the
-  first whole hour after the startup. The second edge assumes that the
-  ingestor's clock, which writes `first_seen`, is not ahead of the server's.
+  first whole hour after the startup. The second edge starts one minute
+  after the cursors were read: a transmission written just before them
+  can carry a `first_seen` up to that much later. It assumes the
+  ingestor's clock is at most one minute ahead of the server's.
   A partially covered oldest hour is excluded, even if it
   contains traffic; quiet hours with proven coverage are included. Zero means
   no bucket start is proven, not that no traffic was seen. The counters
@@ -1060,10 +1123,11 @@ ambiguous. They never add a name or key to the list.
   exit hint in that order. Both blacklists and hidden names apply on every
   request, including when the aggregate comes from the 30-second cache.
 - Each hour stores at most 256 destination totals, 2,048 requester and
-  destination byte pairs, and 512 login key and destination pairs. At
-  most ten login candidates are retained per listed prefix. If a limit
-  drops evidence, `incomplete` is true for that destination, the ranking
-  can be partial and all requester names are withheld. Totals and distinct
+  destination byte pairs, 256 such pairs stamped in the next hour, and 512
+  login key and destination pairs. At most ten login candidates are
+  retained per listed prefix. If a limit or the clock drops evidence,
+  `incomplete` is true for that destination, the ranking can be partial
+  and all requester names are withheld. Totals and distinct
   sender counts still include every valid REQ.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
@@ -3256,13 +3320,61 @@ resolution. Hidden and blacklisted endpoints are withheld from the response.
 The additive `longestLink` field is the longest visible qualifying link in
 the entire requested window or range, **before** the three list caps and
 regardless of sort, including suspect and persistent links. It is an object
-with `from` and `to` (`PropagationEndpoint` objects) and `km` (distance rounded
-to 0.1 km), or `null` when no visible link qualifies. Ties use unrounded stored
-distance, packet count, then endpoint keys (as for `sort=km`). Hidden or
+with `from` and `to` (`PropagationEndpoint` objects) and `km` (the distance
+between the two positions shown, rounded to 0.1 km), or `null` when no visible
+link qualifies. Ties use the unrounded distance, packet count, then endpoint
+keys (as for `sort=km`).
+
+A link whose ends are now more than `rules.maxKm` (700 km) apart, because an
+end moved after the link was heard to a position ingest would call
+implausible, stays in the lists and in every count at its current distance.
+It does not decide `longestLink`, an hour's `maxKm` or an opening's `maxKm`
+(#1456), so the first `sort=km` row can be farther than `longestLink`. When
+every link of an hour or an opening is over the limit, its `maxKm` is 0, as for
+one without links; when every visible link of the window is, `longestLink` is
+`null`. Hidden or
 blacklisted endpoints never appear in this field. The `nodes` filter affects
 `longestLink` and the lists, not the network-wide buckets or openings. It does
 not affect judgement; `history.loading` still marks a provisional response.
 Everything is served from the existing in-memory propagation snapshot.
+
+---
+
+## GET /api/analytics/propagation/now
+
+"Lifted conditions now" (#1111 M3): whether the last hour looks like a
+tropospheric opening. The Map and Live pages poll it every 10 minutes while
+visible and show a badge only for `state: "lifted"`. Documented in OpenAPI
+(`PropagationNowResponse`).
+
+```json
+{
+  "lifted": true,
+  "state": "lifted",
+  "windowMinutes": 60,
+  "packets": 42,
+  "hubEdges": 12,
+  "thresholds": { "minPackets": 10, "minHubEdges": 5, "hubDrop": 2, "slotMinutes": 10, "staleMinutes": 15 },
+  "evaluatedAt": "2026-12-22T12:00:00Z"
+}
+```
+
+- `packets` (X): transmissions first seen in the window that were counted
+  over at least one long edge that is neither persistent nor hidden (the
+  rules of `GET /api/analytics/propagation`).
+- `hubEdges` (Yh): those edges, distinct, after dropping every edge that
+  touches one of the window's `hubDrop` highest-degree nodes.
+- The window is the current 10-minute slot and the five before it, so it
+  covers the last 50 to 60 minutes.
+- `state` is `lifted` when `packets >= minPackets` and
+  `hubEdges >= minHubEdges`, otherwise `normal`. It is `unknown` (and
+  `lifted` false) until 60 minutes of live ingest are held: after a start,
+  after a live poll that could not be classified, and after a pause of
+  `staleMinutes`; while nothing was ingested for `staleMinutes`; and while
+  the history that persistent edges are judged on is still loading. Only
+  observations ingested live count, never the startup load or the history
+  walk. The counts are given in every state.
+- No node is named. Served from memory and cached for 60 seconds.
 
 ---
 

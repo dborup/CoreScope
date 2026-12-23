@@ -740,6 +740,34 @@ console.log('\n=== packets.js: sortGroupChildren ===');
   const ctx = loadPacketsSandbox();
   const api = ctx._packetsTestAPI;
 
+  // #1497: the live header follows pickBestObservation in cmd/server/store.go.
+  const adoptGroup = () => ({ hash: 'h', count: 1, observer_id: 'a', observer_name: 'A', observer_iata: 'AAA',
+    path_json: '["AA"]', resolved_path: ['k1'], snr: 2, rssi: -95, decoded_json: '{}' });
+  const adoptObs = extra => ({ observer_id: 'b', observer_name: 'B', observer_iata: 'BBB',
+    path_json: '["AA","BB"]', resolved_path: ['k1', null], snr: 9, rssi: -70, decoded_json: '{"x":1}', ...extra });
+  const dataFields = o => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')));
+  test('adoptBestObservation takes a longer path with its observer, region, SNR and RSSI (#1497)', () => {
+    const group = adoptGroup();
+    api.getPathHopCount(group); // a cached parse must not survive the swap
+    api.adoptBestObservation(group, adoptObs());
+    assert.deepStrictEqual(dataFields(group), { hash: 'h', count: 1, observer_id: 'b', observer_name: 'B', observer_iata: 'BBB',
+      path_json: '["AA","BB"]', resolved_path: ['k1', null], snr: 9, rssi: -70, decoded_json: '{}' });
+    assert.strictEqual(api.getPathHopCount(group), 2);
+  });
+  test('adoptBestObservation keeps the header for a shorter or equal path (#1497)', () => {
+    for (const path_json of ['[]', '["BB"]', 'not json']) {
+      const group = adoptGroup();
+      api.adoptBestObservation(group, adoptObs({ path_json }));
+      assert.deepStrictEqual(dataFields(group), adoptGroup(), path_json);
+    }
+  });
+  test('adoptBestObservation copies an SNR of 0 as a value (#1497)', () => {
+    const group = adoptGroup();
+    api.adoptBestObservation(group, adoptObs({ snr: 0, rssi: 0 }));
+    assert.strictEqual(group.snr, 0);
+    assert.strictEqual(group.rssi, 0);
+  });
+
   test('sortGroupChildren handles null/empty gracefully', () => {
     api.sortGroupChildren(null);
     api.sortGroupChildren({});

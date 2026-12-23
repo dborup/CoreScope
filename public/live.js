@@ -23,6 +23,7 @@
   let _dprMedia = null;
   let _dprChangeHandler = null;
   let activeAnimations = [];
+  let liftedBadge = null; // #1111 M3: "Lifted conditions now" (propagation-badge.js)
   let activePulses = [];
   let activeGhosts = [];
   let isAnimating = false;
@@ -2792,6 +2793,8 @@
     // The persisted view toggles are restored and wired before the first
     // await (#88, #125): see wireLiveControls().
     wireLiveControls();
+    // #1111 M3: hung under the header, so it follows it (fullscreen, phone).
+    if (window.PropagationBadge) liftedBadge = PropagationBadge.mount(document.getElementById('liveHeader'), { variant: 'live' });
 
     // Fetch configurable map defaults (#115)
     let mapCenter = [37.45, -122.0];
@@ -7665,6 +7668,7 @@
     // localStorage preference — restoring fullscreen on return to /live
     // is intentional.
     if (document.body) document.body.classList.remove('live-fullscreen');
+    if (liftedBadge) { liftedBadge.destroy(); liftedBadge = null; }
     nodeMarkers = {}; nodeData = {};
     activeNodeDetailKey = null;
     recentPaths = [];

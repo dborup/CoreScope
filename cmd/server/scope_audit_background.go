@@ -10,7 +10,8 @@ import (
 
 // #1455: the declarations audit is built in the background, at most one build
 // per window at a time, and requests serve the last finished report with its
-// age. On a small, memory-starved server one 24h scan can take longer than any
+// age. #1469: the transport view's scans (per window and region) use the same
+// builder, with a bound on kept scans and on builds running at once. On a small, memory-starved server one 24h scan can take longer than any
 // sensible request; building it inside the request with a 20 s limit meant a
 // failed build cached nothing and every visit started over.
 //
@@ -39,35 +40,45 @@ const scopeAuditRetryAfter = scopeAuditTTL
 // scopeAuditRetryPoll is the Retry-After of a "building" answer.
 const scopeAuditRetryPoll = 5 * time.Second
 
-// scopeAuditSlot is the state of one window. report is only ever replaced by
+// scopeAuditSlot is the state of one key. report is only ever replaced by
 // a finished build; a failed or cut-short build records failedAt/lastErr.
-type scopeAuditSlot struct {
-	report     *ScopeAuditResponse
+type scopeAuditSlot[T any] struct {
+	report     *T
 	at         time.Time     // the report's window end (its generatedAt): its age counts from here
 	finishedAt time.Time     // when that build finished: scopeAuditTTL counts from here, so a build slower than the TTL is not restarted at once
 	done       chan struct{} // non-nil while a build runs; closed when it ends
 	startedAt  time.Time
 	failedAt   time.Time
 	lastErr    string
+	usedAt     time.Time // last request: the least recently used idle slot is evicted first
 }
 
 // scopeAuditView is what one request sees, copied out under the lock.
-type scopeAuditView struct {
-	report    *ScopeAuditResponse
+type scopeAuditView[T any] struct {
+	report    *T
 	at        time.Time
 	building  bool
+	queued    bool // no report and no build: every build slot is busy, nothing was started
 	startedAt time.Time
 	failed    bool // the last build after the served report (or with none) failed
 	lastErr   string
 }
 
-// scopeAuditBuilder holds one slot per audit window (at most three: the
-// handler rejects any other window before calling serve). Memory: one kept
-// report per window; see BenchmarkScopeAudit1455KeptReport.
-type scopeAuditBuilder struct {
-	mu    sync.Mutex
-	slots map[string]*scopeAuditSlot
-	wg    sync.WaitGroup
+// scopeAuditBuilder holds one slot per key, at most maxSlots. The handlers
+// validate their parameters before calling serve, so only valid keys get a
+// slot. Memory: one kept report per slot; see BenchmarkScopeAudit1455KeptReport.
+type scopeAuditBuilder[T any] struct {
+	mu      sync.Mutex
+	slots   map[string]*scopeAuditSlot[T]
+	running int
+	wg      sync.WaitGroup
+	// maxSlots bounds the kept reports (zero: scopeAuditCacheDefaultMax, the
+	// three windows). A new key evicts the least recently used slot without a
+	// running build; a running build is never evicted.
+	maxSlots int
+	// maxBuilds bounds the builds running at once (zero: only maxSlots does).
+	// A key that cannot start a build is answered queued, without a slot.
+	maxBuilds int
 	// Test seams; zero means the production constant.
 	buildTimeout time.Duration
 	requestWait  time.Duration
@@ -75,27 +86,34 @@ type scopeAuditBuilder struct {
 	buildHook func()
 }
 
-type scopeAuditBuildFunc func(ctx context.Context, now time.Time) (*ScopeAuditResponse, error)
+type scopeAuditBuildFunc[T any] func(ctx context.Context, now time.Time) (*T, error)
 
-// serve returns the window's state, starting a background build when the
+// serve returns the key's state, starting a background build when the
 // last report finished more than scopeAuditTTL ago (or is missing), no build is
-// running and no failure is cooling down. When a build runs it waits for it
-// up to requestWait, only scopeAuditStaleWait when a finished report exists,
-// or until ctx ends. It never builds under the lock.
-func (b *scopeAuditBuilder) serve(ctx context.Context, window string, build scopeAuditBuildFunc) scopeAuditView {
+// running, no failure is cooling down and maxBuilds allows one more. When a
+// build runs it waits for it up to requestWait, only scopeAuditStaleWait when a
+// finished report exists, or until ctx ends. It never builds under the lock.
+func (b *scopeAuditBuilder[T]) serve(ctx context.Context, key string, build scopeAuditBuildFunc[T]) scopeAuditView[T] {
 	now := time.Now()
 	b.mu.Lock()
-	if b.slots == nil {
-		b.slots = make(map[string]*scopeAuditSlot, 3)
-	}
-	slot := b.slots[window]
+	slot := b.slots[key]
 	if slot == nil {
-		slot = &scopeAuditSlot{}
-		b.slots[window] = slot
+		if !b.canStartLocked() || !b.makeRoomLocked() {
+			b.mu.Unlock()
+			return scopeAuditView[T]{queued: true}
+		}
+		if b.slots == nil {
+			b.slots = make(map[string]*scopeAuditSlot[T], b.slotLimit())
+		}
+		slot = &scopeAuditSlot[T]{}
+		b.slots[key] = slot
 	}
+	slot.usedAt = now
 	fresh := slot.report != nil && now.Sub(slot.finishedAt) < scopeAuditTTL
 	cooling := !slot.failedAt.IsZero() && now.Sub(slot.failedAt) < scopeAuditRetryAfter
-	if !fresh && slot.done == nil && !cooling {
+	// queued: a build is due but maxBuilds are running, so none was started.
+	queued := !fresh && slot.done == nil && !cooling && !b.canStartLocked()
+	if !fresh && slot.done == nil && !cooling && !queued {
 		b.startLocked(slot, build, now)
 	}
 	done, stale := slot.done, slot.report != nil
@@ -118,14 +136,47 @@ func (b *scopeAuditBuilder) serve(ctx context.Context, window string, build scop
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return scopeAuditView{report: slot.report, at: slot.at, building: slot.done != nil, startedAt: slot.startedAt, failed: !slot.failedAt.IsZero(), lastErr: slot.lastErr}
+	return scopeAuditView[T]{report: slot.report, at: slot.at, building: slot.done != nil, startedAt: slot.startedAt, failed: !slot.failedAt.IsZero(), lastErr: slot.lastErr,
+		queued: queued && slot.report == nil && slot.done == nil}
+}
+
+func (b *scopeAuditBuilder[T]) slotLimit() int {
+	if b.maxSlots > 0 {
+		return b.maxSlots
+	}
+	return scopeAuditCacheDefaultMax
+}
+
+func (b *scopeAuditBuilder[T]) canStartLocked() bool {
+	return b.maxBuilds <= 0 || b.running < b.maxBuilds
+}
+
+// makeRoomLocked frees a slot for a new key when all are taken: an evicted
+// slot is the least recently used one without a running build. It reports
+// false when every slot has a running build.
+func (b *scopeAuditBuilder[T]) makeRoomLocked() bool {
+	if len(b.slots) < b.slotLimit() {
+		return true
+	}
+	victim := ""
+	for k, s := range b.slots {
+		if s.done == nil && (victim == "" || s.usedAt.Before(b.slots[victim].usedAt)) {
+			victim = k
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	delete(b.slots, victim)
+	return true
 }
 
 // startLocked runs one build detached from any request: it ends only at its
 // own limit. now is the window end, so the report's age counts from there.
-func (b *scopeAuditBuilder) startLocked(slot *scopeAuditSlot, build scopeAuditBuildFunc, now time.Time) {
+func (b *scopeAuditBuilder[T]) startLocked(slot *scopeAuditSlot[T], build scopeAuditBuildFunc[T], now time.Time) {
 	done := make(chan struct{})
 	slot.done, slot.startedAt = done, now
+	b.running++
 	timeout := b.buildTimeout
 	if timeout <= 0 {
 		timeout = scopeAuditBuildTimeout
@@ -134,7 +185,7 @@ func (b *scopeAuditBuilder) startLocked(slot *scopeAuditSlot, build scopeAuditBu
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
-		var report *ScopeAuditResponse
+		var report *T
 		var err error
 		defer func() {
 			// The build no longer runs in a request goroutine, where net/http
@@ -152,6 +203,7 @@ func (b *scopeAuditBuilder) startLocked(slot *scopeAuditSlot, build scopeAuditBu
 				slot.lastErr, slot.failedAt = err.Error(), time.Now()
 			}
 			slot.done = nil
+			b.running--
 			close(done)
 			b.mu.Unlock()
 		}()
@@ -165,4 +217,4 @@ func (b *scopeAuditBuilder) startLocked(slot *scopeAuditSlot, build scopeAuditBu
 }
 
 // waitIdle blocks until no build is running (tests).
-func (b *scopeAuditBuilder) waitIdle() { b.wg.Wait() }
+func (b *scopeAuditBuilder[T]) waitIdle() { b.wg.Wait() }

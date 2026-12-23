@@ -836,27 +836,23 @@ var dhmLeafletRecordedBBoxes = []struct {
 }
 
 // encoding/json keeps decoding after a type error, so a config.json that
-// LoadConfig rejects (and falls back from) can still have filled Map —
-// token included. The fallback path must strip it as well.
-func TestDHMConfig_PartiallyParsedConfigStillStripsToken(t *testing.T) {
+// LoadConfig rejects can still have filled Map — token included. Since
+// #1527 the rejection stops the start and no Config comes back, so the
+// partly filled Map cannot reach /api/config/client.
+func TestDHMConfig_PartiallyParsedConfigReturnsNoMap(t *testing.T) {
 	dir := t.TempDir()
 	cfgJSON := `{"map":{"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}},"areas":["not-an-object"]}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || cfg != nil {
+		t.Fatalf("a partly parsed config.json was accepted: cfg=%v err=%v", cfg, err)
 	}
-	if _, ok := cfg.Map["dhm"]; ok {
-		t.Fatalf("map.dhm (with token) left in the client-visible map block after a partial parse")
-	}
-	srv, router := setupTestServer(t)
-	srv.cfg.Map = cfg.Map
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	if strings.Contains(w.Body.String(), dhmTestToken) {
-		t.Fatalf("token leaked via /api/config/client after a partial parse")
+	for _, secret := range []string{dhmTestToken, dhmTestAPIKey} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("the error carries a secret from the rejected file: %v", err)
+		}
 	}
 }
 

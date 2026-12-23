@@ -118,7 +118,7 @@ test('before any route is known the bare instance name is shown', () => {
 });
 
 test('every registered page name has a label', () => {
-  ['home','packets','packet-detail','map','live','channels','nodes','node-analytics','node-reach',
+  ['home','packets','packet-detail','map','live','channels','nodes','node-analytics','node-reach','node-telemetry',
    'observers','observer-detail','analytics','perf','tools-landing','traces','path-inspector',
    'observer-neighbors-tool','new-nodes-tool','node-changes-tool','network-digest-tool',
    'position-gaps-tool','gps-sanity-tool','compare','audio-lab','privacy','ping-scores',
