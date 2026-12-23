@@ -200,9 +200,16 @@ type SourceLivenessState struct {
 	// ACL-denied — the #1212 shape) can no longer suppress the
 	// "NEVER received" alarm by re-stamping StartedAt on every reconnect.
 	FirstConnectedAt int64 // atomic; unix seconds of first registration
-	StartedAt        int64 // atomic; unix seconds when the source was registered / last reconnected (transient-stall tracking)
-	LastAlertUnix    int64 // atomic; unix seconds of last emit (WARN or heartbeat); 0 means quiet
-	IsConnectedFn    func() bool
+	// ReceivedBeforeReconnect is set to 1 by MarkReconnected when the
+	// LastMessageUnix it clears is non-zero, and is never reset. A
+	// source has received a message since registration iff
+	// LastMessageUnix != 0 or this is set. checkSourceLiveness uses the
+	// cold-start "NEVER received" rule only while both are zero, so the
+	// reconnect of a quiet source is not mistaken for a cold start.
+	ReceivedBeforeReconnect int32 // atomic; 0 or 1
+	StartedAt               int64 // atomic; unix seconds when the source was registered / last reconnected (transient-stall tracking)
+	LastAlertUnix           int64 // atomic; unix seconds of last emit (WARN or heartbeat); 0 means quiet
+	IsConnectedFn           func() bool
 	// ForceReconnectFn (#1335) is called by the watchdog when a source
 	// transitions INTO LivenessStalled. It must force the paho client
 	// to drop its current TCP socket and re-establish (typically
@@ -263,9 +270,17 @@ func (s *SourceLivenessState) MarkReceipt(now time.Time) {
 // alarm. Cold-start grace now reads FirstConnectedAt instead, so the
 // alarm fires after the FIRST grace window regardless of reconnect
 // churn.
+//
+// The cleared LastMessageUnix must not look like a cold start for a
+// source that has received messages before: the swap keeps that fact in
+// ReceivedBeforeReconnect, and the swap cannot lose a message stamped
+// at the same moment. StartedAt is stamped first, so a watchdog tick
+// that sees the flag also sees the new reconnect time.
 func (s *SourceLivenessState) MarkReconnected(now time.Time) {
-	atomic.StoreInt64(&s.LastMessageUnix, 0)
 	atomic.StoreInt64(&s.StartedAt, now.Unix())
+	if atomic.SwapInt64(&s.LastMessageUnix, 0) != 0 {
+		atomic.StoreInt32(&s.ReceivedBeforeReconnect, 1)
+	}
 	atomic.StoreInt64(&s.LastAlertUnix, 0)
 	// #1810 round-1 (Taleb #5): clear DisconnectedSinceUnix so the
 	// next LivenessDisconnected observation is treated as a NEW outage
@@ -292,6 +307,11 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 // so operators can grep for it independently of generic stalls. Using
 // FirstConnectedAt (not the reconnect-reset StartedAt) ensures broker
 // flap cannot silence this alarm.
+//
+// After a reconnect LastMessageUnix is 0 as well. If the source received
+// messages before (ReceivedBeforeReconnect), that is not a cold start:
+// the ordinary stall rule applies, timed from the reconnect (StartedAt),
+// until the next message arrives.
 func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now time.Time) (string, LivenessKind) {
 	if s == nil || s.IsConnectedFn == nil {
 		return "", LivenessOK
@@ -303,6 +323,9 @@ func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now ti
 		return "", LivenessDisconnected
 	}
 	last := atomic.LoadInt64(&s.LastMessageUnix)
+	if last == 0 && atomic.LoadInt32(&s.ReceivedBeforeReconnect) != 0 {
+		last = atomic.LoadInt64(&s.StartedAt)
+	}
 	if last == 0 {
 		firstConnected := atomic.LoadInt64(&s.FirstConnectedAt)
 		if firstConnected == 0 {
