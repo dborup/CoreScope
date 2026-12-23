@@ -186,7 +186,8 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 	g.handleMu.Lock()
 	defer g.handleMu.Unlock()
 	var req gateway.Request
-	if err := json.Unmarshal(data, &req); err != nil || req.Validate() != nil {
+	if err := json.Unmarshal(data, &req); err != nil {
+		// A file that does not parse has nothing to log.
 		return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: reasonBadRequest}, false
 	}
 	now := g.now()
@@ -204,6 +205,15 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 		return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}, false
 	}
 
+	// One that parses but does not validate is logged as any refusal is,
+	// with the fields it has (missing ones empty), when its id can be the
+	// row's: a command id, as every row's is. Without one it is not logged.
+	if req.Validate() != nil {
+		if !gateway.ValidCommandID(req.RequestID) {
+			return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: reasonBadRequest}, false
+		}
+		return refuse(reasonBadRequest)
+	}
 	if age := now.Sub(time.UnixMilli(req.CreatedAt)); age > gateway.RequestTTL || age < -gateway.RequestTTL {
 		return refuse(reasonExpired)
 	}
