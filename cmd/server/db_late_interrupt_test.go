@@ -7,7 +7,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -87,28 +86,15 @@ func driverConnMutex(t *testing.T, c *sql.Conn) (uintptr, *sync.Mutex) {
 	return ptr, mu
 }
 
-// allGoroutines returns the whole stack dump, growing the buffer until
-// nothing is cut off: a truncated dump could hide the parked goroutine.
-func allGoroutines() string {
-	buf := make([]byte, 1<<16)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return string(buf[:n])
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
 func stackHas(s string) bool {
-	return strings.Contains(allGoroutines(), s)
+	return strings.Contains(fullStackDump(), s)
 }
 
 // goroutineBlocked reports whether some goroutine is waiting for a
 // sync.Mutex with every one of want in its stack and none of not.
 func goroutineBlocked(want []string, not []string) bool {
 next:
-	for _, g := range strings.Split(allGoroutines(), "\n\n") {
+	for _, g := range strings.Split(fullStackDump(), "\n\n") {
 		if !strings.Contains(g, "sync.(*Mutex).Lock") {
 			continue
 		}

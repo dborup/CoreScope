@@ -2145,6 +2145,14 @@
       syncHashUrl(bytes);
     }
 
+    // The cards are replaced on every byte-size switch. Delegate once to
+    // the stable matrix container, rather than relying on inline handlers
+    // (blocked by CSP) or adding new listeners on each refresh.
+    el.querySelector('#hashMatrix')?.addEventListener('click', e => {
+      if (!e.target.closest('button[aria-controls="collisionRiskSection"]')) return;
+      el.querySelector('#collisionRiskSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
     // Wire up selector
     document.getElementById('hashByteSelector')?.querySelectorAll('.hash-byte-btn').forEach(btn => {
       btn.addEventListener('click', () => refreshHashViews(Number(btn.dataset.bytes)));
@@ -2261,6 +2269,12 @@
     const pct = spaceSize > 0 && usedCount > 0 ? ((usedCount / spaceSize) * 100) : 0;
     const pctStr = spaceSize > 65536 ? pct.toFixed(6) : spaceSize > 256 ? pct.toFixed(3) : pct.toFixed(1);
     const spaceLabel = spaceSize >= 1e6 ? (spaceSize / 1e6).toFixed(1) + 'M' : spaceSize.toLocaleString();
+    const hasCollisions = collisionCount > 0;
+    const collisionDetails = `<span class="analytics-stat-label" style="display:block">Prefix collisions</span>
+        <span class="analytics-stat-value" style="display:block;color:${hasCollisions ? 'var(--status-red)' : 'var(--status-green)'}">${collisionCount}${hasCollisions ? ' <span style="font-size:11px;opacity:0.7"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span>' : ''}</span>`;
+    const collisionCard = hasCollisions
+      ? `<button type="button" class="analytics-stat-card" aria-controls="collisionRiskSection" title="Click to see collision details" style="flex:1;min-width:110px;display:flex;flex-direction:column;align-items:center;font:inherit;border-color:var(--status-red);cursor:pointer">${collisionDetails}</button>`
+      : `<div class="analytics-stat-card" style="flex:1;min-width:110px">${collisionDetails}</div>`;
     return `<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px">
       <div class="analytics-stat-card" style="flex:1;min-width:110px">
         <div class="analytics-stat-label">Nodes tracked</div>
@@ -2275,10 +2289,7 @@
         <div class="analytics-stat-value" style="font-size:16px">${pctStr}%</div>
         <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${usedCount > 256 ? usedCount + ' of ' : 'of '}${spaceLabel} possible</div>
       </div>
-      <div class="analytics-stat-card" style="flex:1;min-width:110px;border-color:${collisionCount > 0 ? 'var(--status-red)' : 'var(--border)'}${collisionCount > 0 ? ';cursor:pointer' : ''}" ${collisionCount > 0 ? 'onclick="document.getElementById(\'collisionRiskSection\')?.scrollIntoView({behavior:\'smooth\',block:\'start\'})"' : ''} ${collisionCount > 0 ? 'title="Click to see collision details"' : ''}>
-        <div class="analytics-stat-label">Prefix collisions</div>
-        <div class="analytics-stat-value" style="color:${collisionCount > 0 ? 'var(--status-red)' : 'var(--status-green)'}">${collisionCount}${collisionCount > 0 ? ' <span style="font-size:11px;opacity:0.7"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg></span>' : ''}</div>
-      </div>
+      ${collisionCard}
     </div>`;
   }
 

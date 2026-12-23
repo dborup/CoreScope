@@ -53,6 +53,15 @@
  * shorter, clamps it. So scroll(true), just before the re-render, does that
  * check on the page as it still is, never scrolls, and the next run starts
  * over from the new page (#1184 review F1, F3).
+ *
+ * The aligner turns scroll anchoring off on box (overflow-anchor: none) from
+ * its first run until the hold ends, however it ends, and then gives box its
+ * own inline value back. Chromium's anchoring puts back the px a clamp took
+ * once the page grows again below: box moved with el in place, which the
+ * aligner took for someone else's scroll, and let go with el 85 to 443 px
+ * off the top (#1512). While the hold runs, the aligner keeps el in place
+ * itself; once the reader takes over, anchoring keeps their place when late
+ * content arrives above.
  * Guarded by test-deep-link-scroll.js.
  */
 (function (root) {
@@ -129,6 +138,20 @@
     // may still be moving the box (smooth, or an instant one since the last
     // run), with the box and the listener that sees it end.
     var last = null, mine = null, scrolled = false;
+    // anchored: the box whose scroll anchoring this aligner turned off, and
+    // the inline overflow-anchor it had before.
+    var anchored = null;
+    function anchor() {
+      if (!anchored) return;
+      anchored.box.style.overflowAnchor = anchored.was;
+      anchored = null;
+    }
+    function unanchor(box) {
+      if (anchored && anchored.box === box) return;
+      anchor();
+      anchored = { box: box, was: box.style.overflowAnchor };
+      box.style.overflowAnchor = 'none';
+    }
     function settle() {
       if (!mine) return;
       mine.box.removeEventListener('scroll', mine.onScroll, SCROLL_LISTEN);
@@ -161,6 +184,7 @@
     var scroll = function (beforeRender) {
       var t = find();
       var box = t && t.box, el = t && t.el;
+      if (box && !beforeRender) unanchor(box);
       if (!box || !el || el.hidden || !el.getClientRects().length) { last = null; return true; }
       var top = box.scrollTop, end = box.scrollHeight - box.clientHeight;
       var off = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
@@ -176,7 +200,8 @@
         // review F1).
         var clamped = top < last.top && top >= end - 1;
         if (!mine && !clamped && Math.abs(top - last.top) > TOLERANCE_PX && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
-        // Its own scroll on its way, a clamp, or scroll anchoring.
+        // Its own scroll on its way, or a clamp (scroll anchoring is off
+        // while the hold runs).
         if (!beforeRender) { last = { top: top, at: at }; return true; }
       }
       // The page renders again next (theme-refresh and the like), and
@@ -194,7 +219,7 @@
     };
     // dispose: the hold is over (create()'s stop), also in the middle of
     // its own scroll (#1498 review F3).
-    scroll.dispose = settle;
+    scroll.dispose = function () { settle(); anchor(); };
     return scroll;
   }
 

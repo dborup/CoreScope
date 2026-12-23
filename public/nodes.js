@@ -456,6 +456,22 @@
     return NT.viewButton(row, pubkey, row.querySelector('a[href$="/reach"]'));
   }
 
+  // Same-page links in the slide-over do not trigger SlideOver's automatic
+  // route cleanup: close the sheet before following an ordinary link from
+  // el, without taking over modifier/new-tab clicks. el may be null.
+  function closeSheetOnLink(el) {
+    if (!el) return;
+    el.addEventListener('click', e => {
+      if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      const link = e.target.closest('a[href]');
+      if (!link) return;
+      const target = link.getAttribute('href');
+      e.preventDefault();
+      window.SlideOver.close();
+      location.hash = target;
+    });
+  }
+
   // Tablet slide-over body. The API's node object carries `name`; advert_name
   // is only the legacy fallback.
   function renderSlideOverBody(n) {
@@ -463,7 +479,8 @@
     const lastHeard = n.last_heard || n.last_seen;
     const relayed = (n.role === 'repeater' || n.role === 'room')
       ? '<dt>Last Relayed</dt><dd>' + renderRelayActivity(n) + '</dd>' : '';
-    return '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
+    return '<div class="node-replacement-slot"></div>' +
+      '<dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
         '<dt>Name</dt><dd>' + escapeHtml(name || '—') + '</dd>' +
         '<dt>Role</dt><dd>' + escapeHtml((n.role || '').toString() || '—') + '</dd>' +
         '<dt>Public key</dt><dd class="mono" style="word-break:break-all">' + escapeHtml(n.public_key || '—') + '</dd>' +
@@ -1170,6 +1187,19 @@
   }
 
   /**
+   * #1340 M3: fills the .node-replacement-slot under root with the
+   * replaced-hardware hint of a node-detail answer (data.replacement), built
+   * by NodeReplacement with the DOM only. Leaves the slot empty without one.
+   */
+  function fillReplacementSlot(root, data) {
+    const slot = root && root.querySelector('.node-replacement-slot');
+    if (!slot || !window.NodeReplacement) return null;
+    const el = window.NodeReplacement.render(data && data.replacement, { doc: document, formatDate: formatAbsoluteTimestamp });
+    if (el) slot.appendChild(el);
+    return el;
+  }
+
+  /**
    * #199: the node page for a key with no nodes row. The 404 body of
    * /api/nodes/{pubkey} carries the key's inactive_nodes row (retired after
    * retention.nodeDays without an advert) and/or its observer row. Returns
@@ -1210,6 +1240,7 @@
         '<dl style="margin:0 0 16px;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px">' +
           rows.map(r => '<dt>' + r[0] + '</dt><dd style="margin:0">' + r[1] + '</dd>').join('') +
         '</dl>' +
+        '<div class="node-replacement-slot"></div>' +
         '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">' +
           observerLink +
           '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
@@ -1394,6 +1425,7 @@
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
           ${renderOwnerHeader(n)}
           ${dupSection}
+          <div class="node-replacement-slot"></div>
           <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
           ${renderHashInconsistencyWarning(n)}
           <div class="node-detail-key mono" style="font-size:11px;word-break:break-all;margin-bottom:6px">${n.public_key}</div>
@@ -1493,6 +1525,7 @@
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
+      fillReplacementSlot(body, nodeData);
       if (keep) keep.parts.forEach(old => {
         const fresh = old && document.getElementById(old.id);
         if (fresh) fresh.replaceWith(old);
@@ -1816,6 +1849,7 @@
         if (titleEl) titleEl.textContent = missing.title;
         removeDetailMap();
         body.innerHTML = missing.html;
+        fillReplacementSlot(body, e && e.body);
         return;
       }
       if (titleEl) {
@@ -2586,7 +2620,9 @@
         const applies = !!(window.NodeRequests && window.NodeRequests.applies(n));
         const kept = applies && previousRequests && previousRequests.dataset.node === n.public_key
           ? previousRequests : null;
-        redrawSlideOverBody(so, renderSlideOverBody(n), kept, data && data.telemetry === true ? (body) => {
+        redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
+          closeSheetOnLink(fillReplacementSlot(body, data));
+          if (!(data && data.telemetry === true)) return;
           // Next to "Open full detail →" and styled like it (a button, not
           // a chip). The link stays on the nodes page as SlideOver sees it,
           // so it closes the panel itself.
@@ -2597,22 +2633,11 @@
             tb.style.marginLeft = '8px';
             tb.addEventListener('click', () => window.SlideOver.close());
           }
-        } : null);
+        });
         if (applies) {
           const requests = kept || window.NodeRequests.create(n, api);
           if (requests) {
-            // Same-page links do not trigger SlideOver's automatic route
-            // cleanup. Close before following any ordinary link from the
-            // section, without taking over modifier/new-tab clicks.
-            if (requests !== previousRequests) requests.addEventListener('click', e => {
-              if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-              const link = e.target.closest('a[href]');
-              if (!link) return;
-              const target = link.getAttribute('href');
-              e.preventDefault();
-              window.SlideOver.close();
-              location.hash = target;
-            });
+            if (requests !== previousRequests) closeSheetOnLink(requests);
             if (requests !== kept) so.append(requests);
           }
         }
@@ -2685,6 +2710,7 @@
         </div>
         <div class="node-detail-actions"></div>
         ${renderStatusExplanation(n)}
+        <div class="node-replacement-slot"></div>
 
         ${(hasLoc || hasEstLoc) ? `<div class="node-map-qr-wrap">
           <div class="node-map-container node-detail-map" id="nodeMap" style="border-radius:8px;overflow:hidden;"></div>
@@ -2735,6 +2761,7 @@
 
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
+    fillReplacementSlot(panel, data);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
     // Init map -- same real+estimate side-by-side treatment as loadFullNode.

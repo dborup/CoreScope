@@ -3,8 +3,8 @@
  * and the node page.
  *
  * The CI fixture has no node in Denmark, so:
- *   0. with the real server answer, a fixture node has no Place row (and
- *      the API sends no place for it);
+ *   0. with the real server answer, a fixture node has no Place row on the
+ *      page or in the side pane (and the API sends no place for it);
  * then GET /api/nodes/{pk} is answered in the browser: the real answer for
  * a positioned fixture node with node.place added. At 1280x800 (mouse) and
  * 375x560 (touch), light and dark:
@@ -144,6 +144,12 @@ async function noSideways(page, sel) {
     await page.goto(BASE + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodeFullBody table', { timeout: 15000 });
     assert(await page.locator('#row-node-place').count() === 0, 'a Place row without a place');
+    // #1493 review (J2): the side pane leaves its Place row out too.
+    await page.goto(BASE + '/#/nodes?node=' + PK, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodesRight .detail-meta', { timeout: 15000 });
+    assert(await page.locator('#pane-node-place').count() === 0, 'a pane Place value without a place');
+    const dts = await page.locator('#nodesRight .detail-meta dt').allInnerTexts();
+    assert(dts.length > 0 && !dts.some((t) => t.trim() === 'Place'), 'pane rows ' + JSON.stringify(dts));
     await ctx.close();
   });
 

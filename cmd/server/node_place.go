@@ -21,16 +21,17 @@ type NodePlace struct {
 // nil for none: no usable position (none, 0/0, NaN, out of range), a coarse
 // one (coarsePosition), a node the snapshot does not hold or holds at
 // another position (it moved since the refresh, so the place would be the
-// old one's), or a position in no kommune polygon. A position estimated
+// old one's), or a position locate puts in no kommune (abroad, or at sea
+// beyond the coast rule's 250 m). A position estimated
 // from neighbours never reaches the snapshot (it holds the nodes table's
 // lat/lon only).
 //
 // The rule is the DAGI filter's (memberKey): a node has a place exactly
 // when it is a member of that kommune, and of that postnummer when one is
 // given, so the postnummer link, ?kommune= and the area counts list the
-// node. A node just off the coast (a harbour, a pier, a coast the 225 m
-// simplification moved inland) is not foreign by dagi.IsForeign, but is
-// in no filter's members, so it has no place either.
+// node. A node just off the coast (a harbour, a pier, a coast the
+// simplification moved inland) is located in the nearest kommune by
+// locate's coast rule (#1504), so it is a member there and has that place.
 func (s *dagiMembershipSnapshot) NodePlace(pubkey string, lat, lon float64) *NodePlace {
 	if s == nil || !isValidNodePosition(lat, lon) || coarsePosition(lat, lon) {
 		return nil

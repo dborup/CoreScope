@@ -71,6 +71,7 @@
     "OwnPacketsPicker": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",
+    "NodeReplacement": "readonly",
     "PAYLOAD_COLORS": "readonly",
     "PAYLOAD_TYPES": "readonly",
     "PERF_SLOW_MS": "readonly",
