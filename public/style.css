@@ -8805,9 +8805,10 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-node[hidden] { display: none; }
 .own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
 .own-an-node-role { color: var(--text-muted); font-size: 12px; }
-.own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
-.own-an-tier[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
-.own-an-tier[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+/* #1529: a small badge with a soft edge, so it does not outweigh the name. */
+.own-an-tier { font-size: 10px; line-height: 13px; white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }
+.own-an-tier[data-tier="verified"] { color: var(--status-green-text); border-color: color-mix(in srgb, var(--status-green-text) 45%, transparent); }
+.own-an-tier[data-tier="self_reported"] { color: var(--status-amber-text); border-color: color-mix(in srgb, var(--status-amber-text) 45%, transparent); }
 .own-an-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .own-an-pager .btn { min-height: 44px; min-width: 44px; }
 .own-an-page { font-size: 13px; color: var(--text-muted); text-align: center; flex: 1 1 140px; }

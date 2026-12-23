@@ -308,6 +308,8 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
           above: box.top - last.bottom, below: next.top - box.bottom, height: b.offsetHeight };
       });
       assert(link.border === '0px' && /rgba\(0, 0, 0, 0\)|transparent/.test(link.bg), 'boxed: ' + JSON.stringify(link));
+      const tiers = await page.$$eval('.own-an-tier', (ts) => ts.map((t) => [t.textContent, t.dataset.tier, getComputedStyle(t).borderTopWidth, getComputedStyle(t).fontSize, getComputedStyle(t).paddingLeft].join('|')));
+      assert(JSON.stringify([...new Set(tiers)].sort()) === '["Self-reported|self_reported|1px|10px|5px","Verified|verified|1px|10px|5px"]', 'the tier badges: ' + JSON.stringify([...new Set(tiers)]));
       assert(link.takes <= 34, 'takes ' + link.takes + ' px of the list');
       assert(link.above >= 0 && link.below >= 0, 'the tap area lies over a neighbour: ' + JSON.stringify(link));
       assert(link.height >= 44, 'tap area ' + link.height + ' px');
