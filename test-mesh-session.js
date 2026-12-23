@@ -245,15 +245,32 @@ test('an answer comes with the time since the command went out', async () => {
 });
 
 test('a POST that is not a 202 with an id, or that fails, ends the step at once', async () => {
+  // CoreScope's own refusal (a JSON body with its error) or any 4xx: nothing
+  // was queued. Any other answer may have come for a request CoreScope
+  // already queued (a proxy's 502, 503 or 504, a 2xx without an id).
+  const lost = (code) => ({ error: MS.lostAnswerText(code), status: 'network' });
   const cases = [
-    [{ status: 200, body: { id: 'x' } }, { error: 'CoreScope refused the command (HTTP 200).', status: 'http_200' }],
-    [{ status: 202, body: {} }, { error: 'CoreScope refused the command (HTTP 202).', status: 'http_202' }],
-    [{ status: 202, body: null }, { error: 'CoreScope refused the command (HTTP 202).', status: 'http_202' }],
+    [{ status: 403, body: { error: 'no', reason: 'observer_not_owned' } }, { error: MS.refusalText(403, { reason: 'observer_not_owned' }), status: 'http_403' }],
+    [{ status: 503, body: { error: 'the gateway is busy, please try again' } }, { error: 'The gateway queue is full. Try again shortly.', status: 'http_503' }],
+    [{ status: 500, body: { error: 'could not queue the packet' } }, { error: 'CoreScope refused the command (HTTP 500).', status: 'http_500' }],
+    [{ status: 413, body: null }, { error: 'CoreScope refused the command (HTTP 413).', status: 'http_413' }],
+    [{ status: 504, body: null }, lost(504)],
+    [{ status: 504, body: {} }, lost(504)],
+    [{ status: 502, body: { message: 'bad gateway' } }, lost(502)],
+    // CoreScope answers with its JSON error only as 500 and 503.
+    [{ status: 502, body: { error: 'Bad Gateway' } }, lost(502)],
+    [{ status: 504, body: { error: 'Gateway Timeout' } }, lost(504)],
+    [{ status: 503, body: null }, lost(503)],
+    [{ status: 200, body: { id: 'x' } }, lost(200)],
+    [{ status: 202, body: {} }, lost(202)],
+    [{ status: 202, body: null }, lost(202)],
   ];
   for (const [http, want] of cases) {
     const r = rig({ http, answerMs: 5000 });
     assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), anyAnswer, () => {}), want, JSON.stringify(http));
   }
+  assert.match(MS.lostAnswerText(504), /^CoreScope's answer did not come through \(HTTP 504\), so this page cannot tell whether it took the command\. It may have gone out\.$/);
+  assert.ok(!MS.notSent('network'));
   const r = rig({ answerMs: 5000 });
   r.deps.post = () => Promise.reject(new Error('offline'));
   assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), anyAnswer, () => {}),
@@ -304,6 +321,57 @@ test('a live feed that dropped during the wait: the step does not know how far i
   assert.strictEqual(out.error, MS.timeoutText(true, true, null, 0), 'the next step had no gap');
 });
 
+test('notSent: only a final status or a refused POST says nothing went out; a step that ran out of time may have sent it', async () => {
+  // The final statuses (resultText), busy from send's own retry, and
+  // every HTTP refusal of the POST: nothing went on air.
+  for (const status of ['busy', 'refused', 'dropped', 'failed', 'publish_failed', 'http_401', 'http_403', 'http_409', 'http_429']) {
+    assert.strictEqual(MS.notSent(status), true, status);
+  }
+  // What a timeout leaves (no PUBACK, the observer took it, no status at
+  // all, a feed gap, a POST whose answer never came or was lost), and the
+  // statuses of a packet on air.
+  for (const status of ['unconfirmed', 'published', 'timeout', 'network', 'sent', 'unknown', undefined, null, '', 'http', 'xhttp_403']) {
+    assert.strictEqual(MS.notSent(status), false, String(status));
+  }
+  // Each kind of timeout as the transport resolves it.
+  const timedOut = async (onPost, post) => {
+    const r = rig({ answerMs: 40, onPost: onPost && ((rr, id) => setImmediate(() => onPost(rr, id))) });
+    if (post) r.deps.post = post;
+    return r.tr.send(new Uint8Array([1]), null, () => {});
+  };
+  const outs = [
+    await timedOut((rr, id) => rr.result(id, 'published')),
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_timeout' } })),
+    // Any other failed publish but no connection at all (paho's "connection
+    // lost before Publish completed" comes for a PUBLISH already written).
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_failed' } })),
+    await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed' } })),
+    await timedOut((rr) => rr.emit({ type: MS.FEED_GAP })),
+    await timedOut(null, () => new Promise(() => {})),
+    await timedOut(null, () => Promise.reject(new Error('offline'))),
+  ];
+  assert.deepStrictEqual(outs.map((o) => o.status), ['published', 'unconfirmed', 'unconfirmed', 'unconfirmed', 'timeout', 'network', 'network']);
+  assert.ok(outs.every((o) => !o.sent && !MS.notSent(o.status)), JSON.stringify(outs));
+  const dropped = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }));
+  assert.deepStrictEqual([dropped.status, MS.notSent(dropped.status)], ['dropped', true]);
+  // No open connection to the broker: no broker got it.
+  const down = await timedOut((rr, id) => rr.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'source_not_connected' } }));
+  assert.deepStrictEqual([down.error, down.status, MS.notSent(down.status)], ['CoreScope could not reach the observer.', 'publish_failed', true]);
+});
+
+test('onAir: true only when the observer reported it sent; its "unknown" and a step with no final status may have sent it', async () => {
+  assert.strictEqual(MS.onAir({ sent: true, status: 'sent' }), true);
+  assert.strictEqual(MS.onAir({ sent: true, status: 'unknown' }), null, 'the observer could not tell');
+  for (const status of ['busy', 'refused', 'dropped', 'failed', 'publish_failed', 'http_403']) assert.strictEqual(MS.onAir({ error: 'x', status }), false, status);
+  for (const status of ['unconfirmed', 'published', 'timeout', 'network', undefined]) assert.strictEqual(MS.onAir({ error: 'x', status }), null, String(status));
+  // As the transport resolves the observer's unknown for a step without a match.
+  const r = rig({ answerMs: 400, onPost: (rr, id) => setImmediate(() => rr.result(id, 'unknown')) });
+  const out = await r.tr.send(new Uint8Array([1]), null, () => {});
+  assert.deepStrictEqual([out, MS.onAir(out)], [{ sent: true, status: 'unknown' }, null]);
+  assert.strictEqual(MS.UNKNOWN_TEXT, 'The observer could not tell whether it went out.');
+  assert.strictEqual(MS.resultText('unknown').text, MS.UNKNOWN_TEXT + ' Waiting for an answer…');
+});
+
 test('close stops a pending step and every later one, and forgets what it saw', async () => {
   const r = rig();
   const pending = r.tr.send(new Uint8Array([1]), () => null, () => {});
@@ -339,7 +407,12 @@ test('busy: sent again once, then given up', async () => {
 test('no PUBACK in time: delivery unknown; the step keeps waiting, and a timeout says it may have gone out', async () => {
   assert.deepStrictEqual(MS.resultText('publish_failed', 'publish_timeout'),
     { text: 'CoreScope could not confirm that the observer got it. It may still go out. Waiting…', kind: 'pending', final: false });
-  assert.deepStrictEqual(MS.resultText('publish_failed'), { text: 'CoreScope could not reach the observer.', kind: 'error', final: true });
+  // Only no connection at all is final; any other failed publish may have
+  // gone out, as no PUBACK does.
+  assert.deepStrictEqual(MS.resultText('publish_failed', 'source_not_connected'), { text: 'CoreScope could not reach the observer.', kind: 'error', final: true });
+  for (const reason of ['publish_failed', undefined, 'other']) {
+    assert.deepStrictEqual(MS.resultText('publish_failed', reason), MS.resultText('publish_failed', 'publish_timeout'), String(reason));
+  }
   assert.strictEqual(MS.timeoutText(true, true, 'unconfirmed', 20),
     'CoreScope could not confirm that the observer got it, and no answer came within 20 s. It may have gone out.');
   assert.strictEqual(MS.timeoutText(true, false, 'unconfirmed', 20),
@@ -352,6 +425,8 @@ test('no PUBACK in time: delivery unknown; the step keeps waiting, and a timeout
   // The observer's result still comes: without a match, done at sent.
   r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_timeout'); rr.result(id, 'sent'); }) });
   assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), null, () => {}), { sent: true, status: 'sent' });
+  r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_failed'); rr.result(id, 'sent'); }) });
+  assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), null, () => {}), { sent: true, status: 'sent' }, 'a connection lost after the PUBLISH');
   // And with one, the answer counts.
   r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'publish_failed', 'publish_timeout'); rr.heard(packet(ME[0], TARGET[0]), 'h0'); }) });
   const out = await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});

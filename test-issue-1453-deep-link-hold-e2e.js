@@ -19,7 +19,13 @@
  *      arrival, which runs on to its old target: the section still ends
  *      at the top;
  *   4. F3: the page left (reset) in the middle of the arrival leaves no
- *      scroll listener on the box.
+ *      scroll listener on the box;
+ *   5. #1512: case 2 with the browser's scroll anchoring on, as on the node
+ *      page: Chromium puts back the clamped px once the tail grows again,
+ *      and the hold still puts the section up; the box has its scroll
+ *      anchoring back once the hold is over;
+ *   6. #1512: after the reader takes over (a wheel, a tap), content that
+ *      grows above keeps their place (scroll anchoring is back on).
  *
  * At 1280x800 and 375x560 (touch). Runs Chromium (CHROMIUM_PATH;
  * CHROMIUM_REQUIRE=1 fails instead of skipping without it). E2E_BROWSER=
@@ -122,10 +128,9 @@ async function main() {
       await step(label + ' F1: a clamp by the page shrinking after the arrival keeps the hold', async () => {
         // The section sits 300 px from the end, so the arrival is clamped.
         const { ctx, page, errors } = await open(browser, ctxOpts, 1500, 100);
-        // Without scroll anchoring: Chromium's anchoring puts back the
-        // clamped px once the tail grows again, a move of the box with the
-        // section in place that the hold takes for someone else's scroll.
-        // That is a separate case, on master too (PR#1498 review F6).
+        // Without scroll anchoring, so the step checks the clamp alone:
+        // with it, Chromium also puts back the clamped px once the tail
+        // grows again (#1512, the next step).
         await page.evaluate(() => { document.getElementById('box').style.overflowAnchor = 'none'; window.__h.start(); });
         await page.waitForFunction(() => window.__h.ends >= 1, null, { timeout: 5000 });
         await delay(300); // a hold run sees the box still, at its end
@@ -141,6 +146,67 @@ async function main() {
         await page.waitForFunction(() => Math.abs(window.__h.off()) <= 3, null, { timeout: 2000 }).catch(() => {});
         const end = await state(page);
         assert.ok(Math.abs(end.off) <= 3, 'the section was not put up after the clamp: ' + JSON.stringify(end));
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      });
+
+      // #1512: the same clamp with scroll anchoring on, as on the node page.
+      // Chromium's anchoring put back the 11 clamped px once the tail grew
+      // again, a move of the box with the section in place: the hold let go
+      // and left the section 400 px off the top (160 px at 375x560; 85 to
+      // 443 px on the node page). The hold turns anchoring off on the box
+      // while it runs.
+      await step(label + ' #1512: the clamp put back by the browser\'s scroll anchoring keeps the hold', async () => {
+        const { ctx, page, errors } = await open(browser, ctxOpts, 1500, 100);
+        const anchoring = () => page.evaluate(() => getComputedStyle(document.getElementById('box')).overflowAnchor);
+        assert.equal(await anchoring(), 'auto', 'precondition: scroll anchoring is off before the hold');
+        await page.evaluate(() => window.__h.start());
+        await page.waitForFunction(() => window.__h.ends >= 1, null, { timeout: 5000 });
+        await delay(300);
+        const clampedAt = await page.evaluate(() => {
+          const top = Math.round(document.getElementById('box').scrollTop);
+          document.getElementById('tail').style.height = '89px';
+          return top;
+        });
+        await delay(600);
+        const mid = await state(page);
+        assert.ok(mid.top < clampedAt, 'precondition: the browser did not clamp: ' + JSON.stringify(mid) + ' was ' + clampedAt);
+        await page.evaluate(() => { document.getElementById('tail').style.height = '2000px'; });
+        await page.waitForFunction(() => Math.abs(window.__h.off()) <= 3, null, { timeout: 2000 }).catch(() => {});
+        const end = await state(page);
+        assert.ok(Math.abs(end.off) <= 3, 'the hold let go on the anchoring\'s put-back: ' + JSON.stringify(end));
+        // The hold (holdMs 4000 from the first run) is over within 4.5 s of start().
+        await page.waitForFunction(() => getComputedStyle(document.getElementById('box')).overflowAnchor === 'auto', null, { timeout: 5000 }).catch(() => {});
+        assert.equal(await anchoring(), 'auto', 'scroll anchoring stayed off after the hold');
+        assert.equal(await page.evaluate(() => document.getElementById('box').style.overflowAnchor), '', 'the box\'s own (empty) inline value was not given back');
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      });
+
+      // #1512: a reader who took over must not be moved when late content
+      // arrives above. Their input ends the hold, which gives the box its
+      // scroll anchoring back: content that grows above then keeps what
+      // they read in place.
+      await step(label + ' #1512: after the reader takes over, content that grows above keeps their place', async () => {
+        const { ctx, page, errors } = await open(browser, ctxOpts, 1500, 2000);
+        await page.evaluate(() => window.__h.start());
+        await page.waitForFunction(() => window.__h.ends >= 1, null, { timeout: 5000 });
+        await delay(300);
+        assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('box')).overflowAnchor), 'none', 'precondition: scroll anchoring on during the hold');
+        const vp = ctxOpts.viewport;
+        if (ctxOpts.hasTouch) {
+          await page.touchscreen.tap(Math.round(vp.width / 2), Math.round(vp.height / 2));
+        } else {
+          await page.mouse.move(vp.width / 2, vp.height / 2);
+          await page.mouse.wheel(0, 120);
+          await page.waitForFunction(() => window.__h.off() < -60, null, { timeout: 3000 });
+        }
+        await delay(400); // the wheel's smooth scroll is over
+        const before = await state(page);
+        await page.evaluate(() => { document.getElementById('above').style.height = '1800px'; }); // late content above
+        await delay(600);
+        const after = await state(page);
+        assert.ok(Math.abs(after.off - before.off) <= 3, 'the reader was moved: ' + JSON.stringify(before) + ' → ' + JSON.stringify(after));
         assert.deepEqual(errors, []);
         await ctx.close();
       });

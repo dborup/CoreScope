@@ -294,7 +294,9 @@ func TestScopeTransportRegionFilterAppliesToCountsRowsAndDetails(t *testing.T) {
 	if len(all.Rows) != 3 || len(all.Region) != 0 || all.Population.RegionObservers != nil || all.Population.Transmissions != 20 {
 		t.Fatalf("All rows=%d region=%v population=%+v", len(all.Rows), all.Region, all.Population)
 	}
-	// A region with no observer matches nothing instead of widening to all.
+	// A region with no observer matches nothing instead of widening to all
+	// (a configured one: #1521 refuses codes the region filter does not offer).
+	knownTransportRegions(f.s, "XXX")
 	none := f.mustGet("window=24h&scope=dk&region=XXX")
 	if len(none.Rows) != 0 || *none.Population.RegionObservers != 0 || none.Population.Transmissions != 0 {
 		t.Fatalf("empty region=%+v", none)
@@ -334,6 +336,7 @@ func TestScopeTransportCacheReusesOneScanAcrossScopes(t *testing.T) {
 	}
 	// The kept scans are bounded: many region keys cannot grow them without limit.
 	for i := 0; i < 3*scopeTransportMaxScans; i++ {
+		knownTransportRegions(f.s, fmt.Sprintf("R%02d", i)) // #1521: unknown codes are refused
 		f.mustGet(fmt.Sprintf("window=1h&region=R%02d", i))
 	}
 	if n := transportSlots(f.s); n > scopeTransportMaxScans {

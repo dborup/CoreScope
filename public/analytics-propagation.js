@@ -370,10 +370,16 @@
     // Missing (an older response) is not the same as a known empty window.
     // The returned rows are capped, so never guess the maximum from them.
     if (omitLinkSummary || r.longestLink === undefined) return head;
+    // A link whose ends are now over rules.maxKm apart stays listed but is
+    // never the longest (#1456): name the limit, or the line contradicts
+    // the list below it (#1525). A server without the limit left none out.
+    var limit = pos(obj(r.rules).maxKm);
+    var within = limit ? ' within ' + kmText(limit) : '';
     var scope = selectedNodes ? ' for selected nodes' : '';
-    if (r.longestLink === null) return head + ' · no long links' + scope + ' in this window';
+    if (r.longestLink === null) return head + ' · no long links' + within + scope + ' in this window';
     var longest = pos(obj(r.longestLink).km);
-    return longest ? head + ' · longest link' + scope + ' ' + kmText(longest) : head;
+    if (!longest) return head;
+    return head + ' · longest link' + within + scope + (limit ? ': ' : ' ') + kmText(longest);
   }
 
   // indexCaveat: after a restart, or on an instance that keeps less than

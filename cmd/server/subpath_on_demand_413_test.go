@@ -663,7 +663,7 @@ func TestSubpathCountingReleasesStoreLock_413(t *testing.T) {
 
 			// Wait until the request is parked on the graph lock.
 			deadline := time.Now().Add(10 * time.Second)
-			for !strings.Contains(allStacks413(), "(*NeighborGraph).Neighbors") {
+			for !strings.Contains(fullStackDump(), "(*NeighborGraph).Neighbors") {
 				if time.Now().After(deadline) {
 					t.Fatal("the request never reached hop resolution")
 				}
@@ -710,11 +710,6 @@ func TestSubpathCountingReleasesStoreLock_413(t *testing.T) {
 		}
 		s.mu.Unlock()
 	})
-}
-
-func allStacks413() string {
-	buf := make([]byte, 1<<20)
-	return string(buf[:runtime.Stack(buf, true)])
 }
 
 // ─── Concurrency: snapshot reads vs. writers (run with -race) ───────────────

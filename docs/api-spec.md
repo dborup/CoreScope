@@ -62,6 +62,7 @@
 - [GET /api/scope-stats](#get-apiscope-stats)
 - [GET /api/analytics/message-hash-scope](#get-apianalyticsmessage-hash-scope)
 - [GET /api/scope-audit](#get-apiscope-audit)
+- [GET /api/scope-audit/transport](#get-apiscope-audittransport)
 - [GET /api/regions/observed](#get-apiregionsobserved)
 - [GET /api/resolve-hops](#get-apiresolve-hops)
 - [GET /api/traces/:hash](#get-apitraceshash)
@@ -837,6 +838,10 @@ claimed-nodes lookups do not.
     "window": 20,             // most adverts per class considered
     "flood":    AdvertIntervalEstimate,
     "zero_hop": AdvertIntervalEstimate
+  },
+  "replacement": {            // optional (#1340 M3); absent when there is no hint
+    "replacedBy": ReplacementLink,  // on the old key
+    "replaces":   ReplacementLink   // on the new key
   }
 }
 ```
@@ -864,10 +869,11 @@ The node page shows it as "8600 Silkeborg · Silkeborg Kommune".
 `place` is absent when:
 
 - the node has no position, or 0/0, or an invalid one;
-- the position is in no kommune polygon: abroad, at sea, and also just off
-  the coast (a harbour or pier within 0.5 km of a kommune, which
-  `foreign_source: "dagi"` does not call foreign), because the filters do
-  not list such a node in any kommune;
+- the position is in no kommune: abroad (also just across the land
+  border), or at sea more than 250 m off the coast. A harbour or pier up to
+  250 m off the coast is in the nearest kommune and in the nearest
+  postnummer within 250 m that has land in that kommune (none if there is
+  none), and the filters list the node there;
 - both `lat` and `lon` have at most one decimal (about ±5 km), so a
   postnummer would claim more than the position holds;
 - the node has only a position estimated from its neighbours
@@ -892,6 +898,54 @@ Where `AdvertIntervalEstimate` is:
 ```
 
 Where `Packet` is a transmission object (see [Packet Object](#packet-object)).
+
+#### Replaced hardware hint
+
+`replacement` (#1340 M3) is a **likely** hardware swap, never a confirmed
+one: the UI words it as "Probably replaced by …". It is on the `200` answer
+and, next to `inactive_node`, on the `404` of a retired key. A
+`ReplacementLink` is:
+
+```jsonc
+{
+  "publicKey":    string,       // the other key, lower case
+  "name":         string,       // its name (trimmed; the same as this node's)
+  "oldLastSeen":  string (ISO), // the old key's last heard (last_seen), UTC
+  "newFirstSeen": string (ISO)  // the new key's first heard (first_seen): the swap date
+}
+```
+
+The rule, computed read-only on the server over `nodes` ∪ `inactive_nodes`
+(merged per key like `GET /api/nodes/timeline`: earliest `first_seen`,
+latest `last_seen`, the current row's name, role and position):
+
+- the same name (exact, after trimming spaces) and role; an unknown role and
+  an empty name never match; both keys need a position;
+- positions within **100 m**;
+- the new key was first heard **after** the old key was last heard, and
+  within **24 h** of it (overlap means both sent at once: two stations);
+- the old key has been silent for at least **72 h**: repeaters and room
+  servers send a flood advert every 47 h by default, so a shorter silence
+  (or a node that is only off for a day) is not a replacement;
+- the old key sends on a timer: a repeater or room server, or a key that
+  uploads as an observer (its last upload then counts as last heard too). A
+  companion adverts only when its user asks, so a quiet companion that is
+  not an observer is never an old key;
+- no timestamp of either key later than now + 10 min (a wrong clock is not
+  evidence);
+- unique both ways: two possible new keys for the old key, or two possible
+  old keys for the new key, give no hint. A same-name key without a
+  position, without a readable time or with a time in the future counts as
+  possible unless what is known rules it out (more than 100 m away, or known
+  times outside the window). A name shared by more than 32 keys of one role
+  is skipped.
+
+Three keys in a row give two direct links (a → b on a and b, b → c on b and
+c). Hidden and blacklisted identities never appear on either side; they
+still count in the uniqueness test, so hiding one candidate never makes the
+other a hint. The hints are built in one pass, cached for 15 minutes per
+visibility generation; a node view looks its key up in that map. The
+thresholds are constants for now and belong in the customizer later.
 
 #### Advert route classes
 
@@ -4064,6 +4118,91 @@ A hop prefix that matches more than one node credits nobody; it is counted in
 
 ```json
 { "error": "window must be 1h, 24h, or 7d" }
+```
+
+---
+
+## GET /api/scope-audit/transport
+
+Every repeater seen forwarding flood traffic in a window, including repeaters
+never asked for a declaration (`declaration: null`, not the same as an empty
+declaration), with carrier evidence for one selected scope (#414). Observed
+behaviour only, never a configuration verdict. One read-only scan per window
+and region serves every scope; identity visibility is applied to every serve.
+
+Scans are built in the background like `/api/scope-audit` (#1469): one build
+per window and region at a time, at most once every 30 seconds after the last
+build finished. At most 8 scans are kept (the least recently used finished one
+goes first) and at most 2 are built at once. A request waits up to 5 seconds
+for the first scan of its window and region, and up to half a second for a
+newer one. The answer is the last finished scan with its age.
+
+| Status | When |
+|--------|------|
+| `200`  | a finished scan exists, also while a newer one is built or after a refresh failed |
+| `202`  | no finished scan yet; no `rows`, a `Retry-After` header (5 seconds). `"status": "building"`: the scan is being built, `{ "window", "status", "startedAt", "elapsedSeconds", "retryAfterSeconds" }`. `"status": "queued"`: 2 other scans are being built, so none was started; `startedAt` is absent and `elapsedSeconds` is 0. Ask again after `Retry-After` |
+| `400`  | unknown `window`, more than 32 region codes, a region code that `/api/config/regions` does not list (#1521; refused before a build is started), or `scope` is `*` or longer than 64 bytes |
+| `500`  | the first build failed (not retried for 30 seconds), or the region codes could not be checked |
+
+| Parameter | Type   | Default | Description |
+|-----------|--------|---------|-------------|
+| `window`  | string | `24h`   | `1h`, `24h` or `7d` |
+| `scope`   | string | —       | region scope name, exact case, optional leading `#`; without it rows have no carrier evidence |
+| `region`  | string | —       | comma-separated observer IATA codes, case-insensitive; `All` or empty means every observer. Every code must be listed by `/api/config/regions`; a listed code without observers matches nothing |
+
+### Response `202`
+
+```json
+{ "window": "24h", "status": "building", "startedAt": "2026-01-01T12:00:00Z", "elapsedSeconds": 3, "retryAfterSeconds": 5 }
+```
+
+```json
+{ "window": "24h", "status": "queued", "elapsedSeconds": 0, "retryAfterSeconds": 5 }
+```
+
+### Response `200`
+
+```jsonc
+{
+  "window": "24h",
+  "generatedAt": string,          // RFC 3339, the scan's window end
+  "since": string,                // window start, RFC 3339
+  "ageSeconds": number,           // since generatedAt, when this was sent
+  "refreshing": boolean,          // a newer scan is being built
+  "refreshError": string,         // why the last refresh failed; absent when it did not
+  "scope": string,                // the selected scope, "" for none
+  "region": [string],             // normalised codes, [] for every observer
+  "minForwarded": number,         // below this, "low-evidence"
+  "coverage": { "oldestObservation": string | null, "complete": boolean },
+  "population": {
+    "transmissions": number, "observations": number,
+    "scopeTransmissions": number | null, // null without scope
+    "ambiguousHops": number, "legacyObservations": number,
+    "regionObservers": number | null     // null without region
+  },
+  "summary": { "total", "carrier", "ambiguous", "incomplete", "lowEvidence",
+               "noScopeTraffic", "notSeenCarrying", "neverQueried", "declared" }, // numbers
+  "scopes": [{ "name": string, "count": number }],
+  "scopesTruncated": boolean,
+  "rows": [{
+    "publicKey": string, "name": string, "role": string,
+    "declaration": null | { "configuredScope", "configuredScopeAt", "declaredScopes", "allowsUnscoped",
+                            "staleDeclaration", "declaresScope" }, // declaresScope null without scope
+    "forwarded": number,
+    "carrier": number | null, "nonCarrier": number | null, "ambiguousScopeHops": number | null, // null without scope
+    "unscoped": number, "unknownScope": number,
+    "observedScopes": [{ "name": string, "count": number }], "observedScopesTruncated": boolean,
+    "ambiguousHops": number, "legacyObservations": number,
+    "evidence": "forwarding" | "carrier" | "not-seen-carrying" | "ambiguous" | "incomplete" | "low-evidence" | "no-scope-traffic"
+  }],
+  "truncated": boolean            // more than 5000 rows
+}
+```
+
+### Response `400`
+
+```json
+{ "error": "unknown region code: XYZ" }
 ```
 
 ---

@@ -14,6 +14,7 @@ const assert = require('assert');
 const MC = require('./public/mesh-crypto.js');
 const MR = require('./public/mesh-remote.js');
 const MS = require('./public/mesh-session.js');
+const RM = require('./admin-console/remove.js');
 const KS = require('./admin-console/keystore.js');
 const SES = require('./admin-console/session.js');
 const { createFakeRepeater, SEED_B } = require('./tests/fake-repeater.js');
@@ -88,7 +89,8 @@ async function world(opts) {
   const w = {
     B, node: toHex(B.pubKey), store: memStore(), listeners: [], posts: [], calls: [], reports: [], heard: [],
     held: new Set(), telemetry: '', companions: [], reported: [], prevList: null, coOwners: false,
-    storeLists: false, status: {}, onPost: null, ids: 0, lose: null, losing: false, drop: null, handling: Promise.resolve(),
+    storeLists: false, status: {}, onPost: null, ids: 0, lose: null, losing: false, drop: null, unsure: null, unaired: null,
+    handling: Promise.resolve(),
   };
   let hashSeq = 0;
   w.emit = (msg) => w.listeners.slice().forEach((fn) => fn(msg));
@@ -121,11 +123,28 @@ async function world(opts) {
       const n = w.posts.length;
       if (w.refuse && w.refuse[n]) return w.refuse[n];
       const id = 'c' + (++w.ids) + '0'.repeat(31);
+      // w.unsure: post number → how its result goes astray with no final
+      // status, so the page cannot tell whether it went on air:
+      // 'published' (the observer took it and never reported), 'unconfirmed'
+      // (no PUBACK in time), 'gap' (the live feed dropped meanwhile),
+      // 'unknown' (the observer could not tell), 'connlost' (the publish
+      // failed after the PUBLISH was written), 'silent' (no status at
+      // all), 'lost' (the POST's answer is lost) or 'proxy504' (a proxy
+      // answers 504 for a request CoreScope queued). 'nosource': CoreScope
+      // had no connection to the broker, so it never went out.
+      // w.unaired: the numbers of those that really did not go on air.
+      const unsure = w.unsure && w.unsure[n];
       setTimeout(async () => {
-        w.emit({ type: 'downlink_result', data: { id, status: 'published' } });
+        if (!['silent', 'lost', 'proxy504'].includes(unsure)) w.emit({ type: 'downlink_result', data: { id, status: 'published' } });
         // w.drop: the numbers of the posts the observer drops, never on air.
         if (w.drop && w.drop.has(n)) { w.emit({ type: 'downlink_result', data: { id, status: 'dropped', reason: 'budget' } }); return; }
-        w.emit({ type: 'downlink_result', data: { id, status: 'sent' } });
+        if (unsure === 'nosource') { w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'source_not_connected' } }); return; }
+        if (unsure === 'connlost') w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_failed' } });
+        if (unsure === 'unconfirmed') w.emit({ type: 'downlink_result', data: { id, status: 'publish_failed', reason: 'publish_timeout' } });
+        if (unsure === 'gap') w.emit({ type: MS.FEED_GAP });
+        if (unsure === 'unknown') w.emit({ type: 'downlink_result', data: { id, status: 'unknown' } });
+        if (w.unaired && w.unaired.has(n)) return;
+        if (!unsure) w.emit({ type: 'downlink_result', data: { id, status: 'sent' } });
         // The repeater handles one packet at a time, as the firmware's loop
         // does. w.losing is one flag, so a post whose handling ended while
         // the next one was handled cleared it, and let through an answer
@@ -138,6 +157,8 @@ async function world(opts) {
         w.handling = handled.catch(() => {});
         await handled;
       }, 5);
+      if (unsure === 'lost') throw new Error('the answer was lost');
+      if (unsure === 'proxy504') return { status: 504, data: null };
       return { status: 202, data: { id } };
     }
     if (method === 'POST' && path === base + 'explain-access-list') {
@@ -1416,6 +1437,136 @@ test('a setperm that does not go out: the rest are not sent, the list is read al
   out = await p.remove(rows, [rows[0].prefix, rows[1].prefix]);
   assert.deepStrictEqual(out, { outcome: 'error', step: 'remove', text: REFUSED_TEXT, status: 'http_403' });
   assert.deepStrictEqual([w.posts.length, sleeps.includes(SES.REMOVE_WAIT_MS), w.listeners.length], [1, false, 0]);
+});
+
+test('a setperm whose send ran out with no final status may have gone out: the removal waits, reads the list and says what it shows', async () => {
+  const sKey = toHex((await identity('e1')).pubKey);
+  const tKey = toHex((await identity('e3')).pubKey);
+  const rows = [row(sKey.slice(0, 12), 'unknown'), row(tKey.slice(0, 12), 'unknown')];
+  const run = async (prefixes, unsure, unaired) => {
+    const w = await world();
+    const sleeps = [];
+    const p = await page(w, { sleep: async (ms) => { sleeps.push(ms); } });
+    for (const k of [p.key.pubKey, sKey, tKey]) await w.fake.setperm(k, 3);
+    w.unsure = unsure;
+    w.unaired = unaired ? new Set(unaired) : null;
+    const out = await p.remove(rows, prefixes);
+    return { out, w, sleeps };
+  };
+  // The setperm went on air, but the page never heard so: the list read
+  // afterwards shows it took.
+  const said = {
+    published: MS.timeoutText(true, false, 'published', 0),
+    unconfirmed: MS.timeoutText(true, false, 'unconfirmed', 0),
+    gap: MS.timeoutText(true, false, 'published', 0, true),
+    lost: 'Could not reach CoreScope.',
+    unknown: MS.UNKNOWN_TEXT,
+    proxy504: MS.lostAnswerText(504),
+    connlost: MS.timeoutText(true, false, 'unconfirmed', 0),
+  };
+  const status = { published: 'published', unconfirmed: 'unconfirmed', gap: 'published', lost: 'network', unknown: 'unknown', proxy504: 'network', connlost: 'unconfirmed' };
+  for (const kind of Object.keys(said)) {
+    const { out, w, sleeps } = await run([rows[0].prefix], { 1: kind });
+    assert.strictEqual(out.outcome, 'list', kind + ' ' + JSON.stringify(out));
+    assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: rows[0].prefix, key: '', who: 'unknown', gone: true, report: 'none',
+      uncertain: { text: said[kind], status: status[kind] } }] }, kind);
+    assert.strictEqual(w.fake.acl.has(sKey), false, kind + ': it went out');
+    assert.deepStrictEqual(typesOf(w.posts), [MR.PAYLOAD.TXT_MSG, MR.PAYLOAD.REQ], kind + ': the setperm, then the list request');
+    assert.ok(sleeps.includes(SES.REMOVE_WAIT_MS), kind + ': the wait before the list');
+    assert.deepStrictEqual(w.listeners.length, 0);
+  }
+  // It did not go out (no status at all: the ingestor never took it), and
+  // the list says the entry is still there.
+  let { out, w } = await run([rows[0].prefix], { 1: 'silent' }, [1]);
+  assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: rows[0].prefix, key: '', who: 'unknown', gone: false, report: 'none',
+    uncertain: { text: MS.timeoutText(true, false, null, 0), status: 'timeout' } }] });
+  assert.strictEqual(w.fake.acl.has(sKey), true);
+  // The next entry is still sent after one the page could not confirm.
+  ({ out, w } = await run([rows[0].prefix, rows[1].prefix], { 1: 'unconfirmed' }));
+  assert.deepStrictEqual(out.removal.results.map((r) => [r.prefix, r.gone, !!r.uncertain]), [[rows[0].prefix, true, true], [rows[1].prefix, true, false]]);
+  assert.deepStrictEqual(typesOf(w.posts), [MR.PAYLOAD.TXT_MSG, MR.PAYLOAD.TXT_MSG, MR.PAYLOAD.REQ]);
+  // A final status still means nothing went out: an error, no list read.
+  w = await world();
+  const sleeps = [];
+  const p = await page(w, { sleep: async (ms) => { sleeps.push(ms); } });
+  for (const k of [p.key.pubKey, sKey]) await w.fake.setperm(k, 3);
+  w.drop = new Set([1]);
+  out = await p.remove(rows, [rows[0].prefix]);
+  assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, sleeps.includes(SES.REMOVE_WAIT_MS)], ['error', 'remove', 'dropped', 1, false]);
+  // So does a publish that found no connection to the broker.
+  ({ out, w } = await run([rows[0].prefix], { 1: 'nosource' }));
+  assert.deepStrictEqual([out.outcome, out.step, out.status, w.posts.length, w.fake.acl.has(sKey)], ['error', 'remove', 'publish_failed', 1, true]);
+});
+
+test('an account key removed by a setperm the page could not confirm is reported removed once the list shows it gone', async () => {
+  const w = await world();
+  const oKey = toHex((await identity('e2')).pubKey);
+  w.reported = [{ key: oKey, status: 'enrolled', reportedAt: 1 }];
+  const p = await page(w);
+  for (const k of [p.key.pubKey, oKey]) await w.fake.setperm(k, 3);
+  const checked = await p.check();
+  assert.strictEqual(checked.outcome, 'list');
+  w.unsure = { [w.posts.length + 1]: 'connlost' };
+  const out = await p.remove(checked.rows, [oKey.slice(0, 12)]);
+  assert.deepStrictEqual(out.removal, { failed: null, results: [{ prefix: oKey.slice(0, 12), key: oKey, who: 'reported', gone: true, report: 'queued',
+    uncertain: { text: MS.timeoutText(true, false, 'unconfirmed', 0), status: 'unconfirmed' } }] }, JSON.stringify(out));
+  assert.deepStrictEqual(w.reports.filter((r) => r[1].key === oKey), [['admin-keys', { key: oKey, status: 'removed' }]]);
+});
+
+// The broker can deliver a command whose PUBACK never reaches CoreScope, and
+// the observer may never report it: the console shows what the list says.
+test('a removal delivered without a PUBACK or the observer\'s report is shown as removed, never "Not sent"', async () => {
+  const w = await world();
+  const stranger = toHex((await identity('e1')).pubKey);
+  const p = await page(w);
+  await w.fake.setperm(p.key.pubKey, 3);
+  await w.fake.setperm(stranger, 3);
+  const checked = await p.check();
+  assert.strictEqual(checked.outcome, 'list');
+  w.unsure = { [w.posts.length + 1]: 'unconfirmed' };
+  const out = await p.remove(checked.rows, [stranger.slice(0, 12)]);
+  assert.strictEqual(w.fake.acl.has(stranger), false, 'the repeater really removed the key');
+  const shown = RM.resultFor(out);
+  assert.strictEqual(shown.to, 'done', JSON.stringify(out));
+  assert.deepStrictEqual(shown.lines.map((l) => l.kind), ['gone']);
+  assert.ok(!/not sent/i.test(JSON.stringify(shown)), JSON.stringify(shown));
+});
+
+// Something in front of CoreScope can answer 502, 503 or 504 for a request
+// CoreScope already queued, when its answer is late or lost.
+test('a removal whose answer a proxy replaced with a 504 after CoreScope queued it is shown as removed, never "Not sent"', async () => {
+  const w = await world();
+  const stranger = toHex((await identity('e1')).pubKey);
+  const p = await page(w);
+  await w.fake.setperm(p.key.pubKey, 3);
+  await w.fake.setperm(stranger, 3);
+  const checked = await p.check();
+  assert.strictEqual(checked.outcome, 'list');
+  w.unsure = { [w.posts.length + 1]: 'proxy504' };
+  const out = await p.remove(checked.rows, [stranger.slice(0, 12)]);
+  assert.strictEqual(w.fake.acl.has(stranger), false, 'the removal took effect');
+  const shown = RM.resultFor(out);
+  assert.strictEqual(shown.to, 'done', JSON.stringify(out));
+  assert.deepStrictEqual(shown.lines.map((l) => l.kind), ['gone']);
+  assert.ok(!/not sent|refused/i.test(JSON.stringify(shown)), JSON.stringify(shown));
+});
+
+test('the observer\'s "unknown" and no list after it: the line says the command may have gone out, never that it went out', async () => {
+  const w = await world();
+  const stranger = toHex((await identity('e1')).pubKey);
+  const p = await page(w);
+  await w.fake.setperm(p.key.pubKey, 3);
+  await w.fake.setperm(stranger, 3);
+  w.unsure = { 1: 'unknown' };
+  w.unaired = new Set([1]);
+  w.refuse = { 2: { status: 429, data: { error: 'rate_limited' } } };
+  const out = await p.remove([row(stranger.slice(0, 12), 'unknown')], [stranger.slice(0, 12)]);
+  assert.strictEqual(w.fake.acl.has(stranger), true, 'the observer never transmitted');
+  assert.deepStrictEqual([out.outcome, out.step, out.removal.results[0].uncertain], ['not_sent', 'list', { text: MS.UNKNOWN_TEXT, status: 'unknown' }]);
+  const line = RM.resultFor(out).lines[0];
+  assert.strictEqual(line.kind, 'unknown');
+  assert.match(line.text, /may have gone out/);
+  assert.ok(!/the command went out/.test(line.text), line.text);
 });
 
 test('a PATH first when asked, and a refused one ends it; no list after the removal: gone unknown; CoreScope cannot match it: an error, with the removal', async () => {

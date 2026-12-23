@@ -2699,6 +2699,11 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 /* Node Detail */
 .node-detail { padding: 4px 0; }
 .node-detail-name { font-size: 20px; font-weight: 700; margin: 12px 0 4px; }
+/* #1340 M3: the replaced-hardware hint on the node pages (a likelihood). */
+.node-replacement { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--bg-secondary); border-radius: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.node-replacement-line + .node-replacement-line { margin-top: 2px; }
+.node-replacement-link { font-size: 12px; }
+.node-replacement-why { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
 .node-detail-role { margin-bottom: 12px; }
 .node-detail-section {
   background: var(--card-bg); border: 1px solid var(--border);

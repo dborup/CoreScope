@@ -920,6 +920,8 @@ type NodeDetailResponse struct {
 	AdvertCounts         *NodeAdvertCounts   `json:"advertCounts,omitempty"`
 	// #245: estimated flood / zero-hop advert intervals, same opt-in.
 	AdvertIntervals *NodeAdvertIntervals `json:"advertIntervals,omitempty"`
+	// #1340 M3: the replaced-hardware hint; omitted when there is none.
+	Replacement *NodeReplacementHint `json:"replacement,omitempty"`
 	// True when the public would see readings in
 	// the node's Telemetry view (nodeDetailTelemetry), for the pages'
 	// Telemetry button. Same opt-in, and only while gatewayTelemetry is on;

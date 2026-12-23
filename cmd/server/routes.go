@@ -269,6 +269,8 @@ type Server struct {
 
 	// nodeTimeline caches GET /api/nodes/timeline (#1038 M5).
 	nodeTimeline nodeTimelineCache
+	// nodeReplacement caches the replaced-hardware hints (#1340 M3).
+	nodeReplacement nodeReplacementCache
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
@@ -1130,17 +1132,24 @@ func (s *Server) handleGPSSanity(w http.ResponseWriter, r *http.Request) {
 // the configured `regions` entries plus every observer IATA in the database,
 // which stands in for its own label when the operator named none.
 func (s *Server) effectiveRegions() map[string]string {
+	regions, _ := s.loadEffectiveRegions()
+	return regions
+}
+
+// loadEffectiveRegions is effectiveRegions with the observer query's error;
+// on error the map still holds the configured regions.
+func (s *Server) loadEffectiveRegions() (map[string]string, error) {
 	regions := make(map[string]string)
 	for k, v := range s.cfg.Regions {
 		regions[k] = v
 	}
-	codes, _ := s.db.GetDistinctIATAs()
+	codes, err := s.db.GetDistinctIATAs()
 	for _, c := range codes {
 		if _, ok := regions[c]; !ok {
 			regions[c] = c
 		}
 	}
-	return regions
+	return regions, err
 }
 
 func (s *Server) handleConfigRegions(w http.ResponseWriter, r *http.Request) {
@@ -2666,6 +2675,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	resp := NodeDetailResponse{
 		Node:          node,
 		RecentAdverts: recentAdverts,
+		Replacement:   s.nodeReplacementFor(pubkey), // #1340 M3
 	}
 	// The pages' Telemetry button, on the same
 	// opt-in and after the same identity check (advertRoutes is false for a
