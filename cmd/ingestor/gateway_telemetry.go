@@ -1049,10 +1049,12 @@ func (t *telemetryRunner) record(n *telemetryNode, ans telemetryAnswer, flood bo
 	if k, err := res.RowsAffected(); err != nil || k != 1 {
 		return // no longer opted in, or the owner's link ended
 	}
-	// An answer by flood counts against the budget of the observer that asked.
+	// An answer by flood counts against the budget of the observer that
+	// asked (observer), not the row's now: a move or a route switch in the
+	// answer window may have changed that.
 	if flood {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO gateway_telemetry_floods (at, pubkey, observer) VALUES (?, ?, ?)`,
-			now.Unix(), n.pubkey, n.observer); err != nil {
+			now.Unix(), n.pubkey, observer); err != nil {
 			log.Printf("[telemetry] storing a flood answer failed: %v", err)
 			return
 		}
