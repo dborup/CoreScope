@@ -257,6 +257,14 @@ func (s *Server) cliOn(g *gatewayService) bool {
 	return g.cfg != nil && g.cfg.AllowCli && s.consoleSvc().enabled
 }
 
+// gatewayFail answers 500 with what failed, and logs it with the error, so
+// a failure in gatewayTx can be told apart. Its errors are the database's,
+// the route checks' and the queue's, none with a secret.
+func gatewayFail(w http.ResponseWriter, what string, err error) {
+	log.Printf("[gateway] send: %s: %v", what, err)
+	writeError(w, http.StatusInternalServerError, what)
+}
+
 // gatewayTx checks a request that came through listener via (gateway.ViaConsole
 // or "") from a checked session, and queues it.
 func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
@@ -301,7 +309,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	aid := sess.claims.AccountID
 	owns, err := a.ownsNode(ctx, aid, target, true)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not check the node link")
+		gatewayFail(w, "could not check the node link", err)
 		return
 	}
 	if !owns {
@@ -310,7 +318,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	}
 	repeater, err := a.isRepeater(ctx, target)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read the target")
+		gatewayFail(w, "could not read the target", err)
 		return
 	}
 	if !repeater {
@@ -322,7 +330,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	if cli {
 		ownsObs, err := a.ownsNode(ctx, aid, strings.ToLower(observer), true)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check the observer's link")
+			gatewayFail(w, "could not check the observer's link", err)
 			return
 		}
 		if !ownsObs {
@@ -333,7 +341,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	now := g.now()
 	obs, found, err := s.db.GatewayObserver(ctx, observer)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read the observer")
+		gatewayFail(w, "could not read the observer", err)
 		return
 	}
 	if !found || !g.usable(obs, now) {
@@ -367,7 +375,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 				taken, err = s.routeOffered(ctx, g, target, observer, gateway.PathHex(tx, info), now)
 			}
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "could not check the route")
+				gatewayFail(w, "could not check the route", err)
 				return
 			}
 		}
@@ -383,7 +391,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	txHex := hex.EncodeToString(tx)
 	seen, err := s.db.GatewayPacketSeen(ctx, variantHashes(tx))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not check the packet")
+		gatewayFail(w, "could not check the packet", err)
 		return
 	}
 	if seen {
@@ -396,14 +404,14 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	id, err := gateway.NewCommandID()
 	if err != nil {
 		g.refund(aid, target, info.Flood, cli)
-		writeError(w, http.StatusInternalServerError, "could not make an id")
+		gatewayFail(w, "could not make an id", err)
 		return
 	}
 	req := gateway.Request{RequestID: id, CreatedAt: now.UnixMilli(), AccountID: aid, Observer: observer,
 		Target: target, Source: obs.Source, TX: txHex, Via: via}
 	if err := req.Validate(); err != nil {
 		g.refund(aid, target, info.Flood, cli)
-		writeError(w, http.StatusInternalServerError, "could not build the request")
+		gatewayFail(w, "could not build the request", err)
 		return
 	}
 	if err := g.queue.EnqueueValue(id, req, gateway.MaxQueued); err != nil {
@@ -413,7 +421,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 			writeError(w, http.StatusServiceUnavailable, "the gateway is busy, please try again")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not queue the packet")
+		gatewayFail(w, "could not queue the packet", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -357,6 +360,28 @@ func TestGatewayTx_OnlyARepeater(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &ref)
 	if w.Code != http.StatusForbidden || ref.Reason != gwReasonNotOwner {
 		t.Fatalf("not owner of a room: %d %s", w.Code, w.Body)
+	}
+}
+
+// A 500 in the send handler says in the log what failed and why, so it can
+// be told apart; the answer names only what failed.
+func TestGatewayTx_LogsWhatFailed(t *testing.T) {
+	e := newGwEnv(t, nil)
+	if _, err := e.srv.db.conn.Exec(`ALTER TABLE transmissions RENAME TO transmissions_gone`); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	w := e.req("POST", "/api/gateway/tx", gwBody(gwTestObserver, e.target, e.req1()), withCookie(e.tok))
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "could not check the packet") || strings.Contains(w.Body.String(), "transmissions") {
+		t.Fatalf("send: %d %s", w.Code, w.Body)
+	}
+	if got := buf.String(); !strings.Contains(got, "[gateway] send: could not check the packet: ") || !strings.Contains(got, "transmissions") {
+		t.Fatalf("log %q", got)
+	}
+	if n := len(e.queued()); n != 0 {
+		t.Fatalf("%d queued", n)
 	}
 }
 
