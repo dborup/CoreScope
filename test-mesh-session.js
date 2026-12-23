@@ -370,6 +370,20 @@ test('a refused POST and a final status end the step with their text', async () 
   assert.deepStrictEqual(drops, ['budget']);
 });
 
+test('a command the observer reports sent tells the caller (onSent), once; no other status does', async () => {
+  let sent = 0;
+  let r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'published'); rr.result(id, 'sent'); }) });
+  r.deps.onSent = () => sent++;
+  assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), null, () => {}), { sent: true, status: 'sent' });
+  assert.strictEqual(sent, 1);
+  for (const status of ['published', 'unknown', 'dropped', 'failed']) {
+    r = rig({ answerMs: 40, onPost: (rr, id) => setImmediate(() => rr.result(id, status, 'budget')) });
+    r.deps.onSent = () => sent++;
+    await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  }
+  assert.strictEqual(sent, 1, 'only sent');
+});
+
 test('a refused POST carries its Retry-After in seconds, when it gave one', async () => {
   let r = rig({ http: { status: 429, body: { error: 'rate_limited' }, retryAfter: '7.2' } });
   assert.deepStrictEqual(await r.tr.send(new Uint8Array([1]), anyAnswer, () => {}),

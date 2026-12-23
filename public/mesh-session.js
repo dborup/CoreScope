@@ -456,6 +456,7 @@
   //   answerMs      how long one step waits (default ANSWER_MS)
   //   maxSeen       bound of the remembered packet hashes (tests)
   //   onDrop(reason)  optional: the observer dropped a command (§5 reason)
+  //   onSent()        optional: the observer reported a command sent
   //   quietMs       optional: after an answer that came by flood, the next
   //                 send waits until no copy of it was heard for this long
   //                 (QUIET_MS on the node page), and after a DIRECT answer
@@ -554,6 +555,7 @@
           last = d.status === 'publish_failed' && d.reason === UNCONFIRMED_REASON ? 'unconfirmed' : d.status;
           if (d.status === 'refused' && d.reason === 'observer_busy') return finish({ busy: true });
           if (d.status === 'dropped' && typeof deps.onDrop === 'function') deps.onDrop(d.reason);
+          if (d.status === 'sent' && typeof deps.onSent === 'function') deps.onSent();
           var t = resultText(d.status, d.reason);
           if (t.final) return finish({ error: t.text, status: d.status });
           if (!match && (d.status === 'sent' || d.status === 'unknown')) return finish({ sent: true, status: d.status });

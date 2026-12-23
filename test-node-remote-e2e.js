@@ -234,7 +234,9 @@ const kinds = (posts) => posts.map((p) => {
         if (o.restartOnPost) { const ws = rec.sockets[rec.sockets.length - 1]; if (ws) await ws.close(); return; }
         setTimeout(async () => {
           wsSend({ type: 'downlink_result', data: { id: id, status: 'published' } });
-          if (o.dropBudget) return wsSend({ type: 'downlink_result', data: { id: id, status: 'dropped', reason: 'budget' } });
+          if (o.dropBudget === true || (o.dropBudget === 'first' && rec.ids === 1)) {
+            return wsSend({ type: 'downlink_result', data: { id: id, status: 'dropped', reason: 'budget' } });
+          }
           wsSend({ type: 'downlink_result', data: { id: id, status: 'sent' } });
           await rec.fake.handle(MC.fromHex(body.tx));
         }, 30);
@@ -464,6 +466,28 @@ const kinds = (posts) => posts.map((p) => {
       assert(hidden === false && text === SPENT_HINT, 'the warning: ' + JSON.stringify([hidden, text]));
       await shot(page, 'remote-budget-drop');
       assert(rec.posts.length === 1, rec.posts.length + ' posts');
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, dropBudget: 'first' });
+    await step('after a budget drop, a command through that observer that goes out reads its airtime again', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 20000 });
+      const before = await page.$eval('[data-testid="node-remote-observer"]', (s) => s.selectedOptions[0].textContent);
+      await tapWhenSettled(page, '[data-testid="node-remote-ping"]');
+      await page.waitForFunction(() => /dropped it/.test(document.querySelector('[data-testid="node-remote-status"]').textContent), null, { timeout: 10000 });
+      assert((await airtime(page))[0] === false, 'warned after the drop');
+      assert(rec.gwReads === 1, rec.gwReads + ' observer reads before the next ping');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="node-remote-ping"]').disabled, null, { timeout: 10000 });
+      await tapWhenSettled(page, '[data-testid="node-remote-ping"]');
+      await page.waitForFunction((b) => document.querySelector('[data-testid="node-remote-observer"]').selectedOptions[0].textContent === b,
+        before, { timeout: 15000 });
+      const [hidden, text] = await airtime(page);
+      assert(hidden === true && text === '', 'the warning is gone: ' + JSON.stringify([hidden, text]));
+      assert(rec.gwReads === 2, rec.gwReads + ' observer reads: one more, after the command went out');
+      await page.waitForFunction(() => /^It answered after/.test(document.querySelector('[data-testid="node-remote-status"]').textContent), null, { timeout: 15000 });
+      assert(rec.posts.length === 2, rec.posts.length + ' posts');
     });
     await ctx.close();
   }

@@ -196,7 +196,7 @@
   //                 {hashSize, hops}; none or no hops: straight to the target
   //   and the transport's (MeshSession.createTransport): target, observer(),
   //   post(body), listen(fn), now(), sleep(ms), setTimer/clearTimer,
-  //   spacingMs, answerMs, maxSeen, onDrop(reason), quietMs, settleMaxMs
+  //   spacingMs, answerMs, maxSeen, onDrop(reason), onSent(), quietMs, settleMaxMs
   // }
   function createSession(deps) {
     var st = { me: null, secret: null, lastTag: 0, lastLoginClock: 0, closed: false };
@@ -546,16 +546,35 @@
     });
     // The observer said its hour's airtime is used up: so it reads now, not
     // at the next page load, on each of its options.
-    function onDrop(reason, key) {
-      var p = byKey[key];
-      if (reason !== 'budget' || !p || !view.alive) return;
+    function setLeft(id, leftMs) {
       Object.keys(byKey).forEach(function (k) {
         var e = byKey[k];
-        if (upper(e.c.id) !== upper(p.c.id)) return;
-        e.c.leftMs = 0;
+        if (upper(e.c.id) !== id) return;
+        e.c.leftMs = leftMs;
         e.option.textContent = MS.observerLabel(e.c);
       });
       showPicked();
+    }
+    var dropped = {};
+    function onDrop(reason, key) {
+      var p = byKey[key];
+      if (reason !== 'budget' || !p || !view.alive) return;
+      dropped[upper(p.c.id)] = true;
+      setLeft(upper(p.c.id), 0);
+    }
+    // A command through an observer a drop marked spent went out after all:
+    // its hour's airtime came back. The page reads the observers' reports
+    // again, once, and shows what its own says.
+    function onSent(key) {
+      var p = byKey[key];
+      var id = p ? upper(p.c.id) : '';
+      if (!id || !dropped[id] || !view.alive) return;
+      delete dropped[id];
+      getJSON('/api/gateway/observers').then(function (res) {
+        var list = res.status === 200 && res.body && Array.isArray(res.body.observers) ? res.body.observers : [];
+        var o = list.filter(function (x) { return x && upper(x.id) === id; })[0];
+        if (o && view.alive) setLeft(id, Math.max(0, num(o.left_ms) || 0));
+      }).catch(function () { /* it stays marked spent */ });
     }
     var actions = el('div', 'nr-row');
     var pingBtn = el('button', 'btn btn-secondary nr-btn', 'Ping');
@@ -651,6 +670,7 @@
           // The picker is locked while a command runs, so its value is the
           // option the dropped command went through.
           onDrop: function (reason) { onDrop(reason, select.value); },
+          onSent: function () { onSent(select.value); },
         });
       }
       return view.session;
