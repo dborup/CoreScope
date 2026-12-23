@@ -229,9 +229,9 @@ func TestObserverGPSPostnummerRule(t *testing.T) {
 
 // The 250 m strip (#1224 N6), on an open coast and on the land border:
 // 200 m from land gets the nearest code, 350 m gets none, so a strip of
-// 500 m, 1 km or 2 km fails here. The land border case is the documented
-// approximation: the 200 m point is in Germany, south of the border at
-// 9.1°E (Bylderup-Bov), and gets the Danish code beside it.
+// 500 m, 1 km or 2 km fails here. On the land border the 200 m point is in
+// Germany, south of the border at 9.1°E (Bylderup-Bov): foreign land, so
+// it gets none either (#1504; before, it got the Danish code beside it).
 func TestObserverGPSPostnummerStrip(t *testing.T) {
 	idx := dagiTestIndex(t)
 	land := &idx.layers[DagiKommune]
@@ -245,7 +245,7 @@ func TestObserverGPSPostnummerStrip(t *testing.T) {
 		wantCode string
 	}{
 		{"west coast, Ulfborg", [2]float64{56.3, 8.2747}, [2]float64{56.3, 8.2705}, "6990"},
-		{"land border, Bylderup-Bov", [2]float64{54.87018, 9.1}, [2]float64{54.8688, 9.1}, "6372"},
+		{"land border, Bylderup-Bov", [2]float64{54.87018, 9.1}, [2]float64{54.8688, 9.1}, ""},
 	} {
 		for _, p := range [][2]float64{c.in, c.out} {
 			x, y, _ := idx.units(p[0], p[1])
@@ -259,7 +259,9 @@ func TestObserverGPSPostnummerStrip(t *testing.T) {
 		if near(c.out, 0.3) || !near(c.out, 0.45) {
 			t.Fatalf("%s: %v is not 300-450 m from land", c.name, c.out)
 		}
-		if area, ok := idx.gpsPostnummer(c.in[0], c.in[1]); !ok || area.Code != c.wantCode {
+		if area, ok := idx.gpsPostnummer(c.in[0], c.in[1]); c.wantCode == "" && ok {
+			t.Errorf("%s, 200 m on foreign land: %+v, want none", c.name, area)
+		} else if c.wantCode != "" && (!ok || area.Code != c.wantCode) {
 			t.Errorf("%s, 200 m: %+v %v, want %s", c.name, area, ok, c.wantCode)
 		}
 		if area, ok := idx.gpsPostnummer(c.out[0], c.out[1]); ok {

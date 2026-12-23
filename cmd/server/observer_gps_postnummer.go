@@ -10,17 +10,20 @@ package main
 // The rule (gpsPostnummer, #1224 F1). A GPS position is precise, so unlike
 // a #1122 estimate it is not snapped across a border:
 //   - inside a postnummer: that code (a street postcode its group);
-//   - outside every postnummer but within observerGPSCoastKm (dhm.SeaBufferM,
-//     the 250 m strip of sea the Danish layers already count as Denmark,
-//     #1123) of Danish land, the DAGI kommuner: the nearest code, as the
-//     #1122 placement gives it. That keeps an observer on a pier or a boat
-//     in a harbour placed;
+//   - inside a kommune polygon, in a gap of the postnummer layer: the
+//     nearest code (gapPostnummer);
+//   - placed in a kommune by locate's coast rule (#1504: outside every
+//     kommune but within dagiCoastKm, the 250 m strip of sea the Danish
+//     layers already count as Denmark, #1123, and not on foreign land):
+//     locate's postnummer, the nearest within the strip that has land in
+//     that kommune, or none (coastPostnummer). That keeps an observer on a
+//     pier or a boat in a harbour placed, in the same postnummer the node
+//     filters give a node there;
 //   - anything else (at sea beyond the strip, Germany, Sweden): nothing,
-//     and the cell stays "GPS". Flensburg, Helsingborg and Malmö get none.
+//     and the cell stays "GPS". Flensburg, Helsingborg, Malmö and the
+//     German side of the land border get none.
 // The postnummer layer is clipped to the kommune land (scripts/build-dagi.py),
 // so "inside Denmark" without the strip would be the postnummer test itself.
-// The one approximation left is at the land border: a position in Germany
-// within 250 m of it is placed in the Danish code beside it.
 //
 // It is computed while the default /api/observers response is built
 // (buildObserversDefaultResponse), so once per cache fill (30 s); the
@@ -39,43 +42,48 @@ import (
 	"context"
 	"log"
 	"strings"
-
-	"github.com/meshcore-analyzer/dhm"
 )
 
-// observerGPSCoastKm is how far off Danish land (the DAGI kommuner) a GPS
-// position may lie and still get the nearest postnummer: the 250 m sea
-// strip of #1123, in km.
-const observerGPSCoastKm = dhm.SeaBufferM / 1000.0
-
 // gpsPostnummer is the postnummer of a GPS position under the rule in the
-// file comment: the code it is in, else (within observerGPSCoastKm of
-// Danish land) the nearest; ok false for none. Both tests are the existing
-// grid-indexed ones (find, nearest), and the coast test runs only for a
-// position outside every postnummer. Land is the kommune layer: the same
-// land as the 5 regions, but its 99 features have small bboxes, so the
-// search skips nearly all of them (#1224 F2).
+// file comment, as the filter keys it (a street postcode's group key and
+// name); ok false for none. It is locate's answer (the coast rule
+// included, #1504), and a position inside a kommune polygon but in a gap
+// of the postnummer layer gets the nearest code (gapPostnummer). A coast
+// position locate gives no postnummer keeps none: the nearest code there
+// can be on the far shore of a fjord (coastPostnummer).
 func (idx *dagiIndex) gpsPostnummer(lat, lon float64) (DagiArea, bool) {
-	x, y, ok := idx.units(lat, lon)
-	if !ok {
-		return DagiArea{}, false
-	}
-	if idx.layers[DagiPostnummer].find(x, y) < 0 {
-		land := &idx.layers[DagiKommune]
-		if land.find(x, y) < 0 && land.nearest(lat, lon, x, y, observerGPSCoastKm, idx.quantum) < 0 {
+	at := idx.locate(lat, lon)
+	i := at[DagiPostnummer]
+	if i < 0 {
+		if at[DagiKommune] < 0 {
+			return DagiArea{}, false
+		}
+		x, y, _ := idx.units(lat, lon)
+		if idx.layers[DagiKommune].find(x, y) < 0 {
+			return DagiArea{}, false
+		}
+		if i = idx.gapPostnummer(lat, lon, x, y); i < 0 {
 			return DagiArea{}, false
 		}
 	}
-	// Inside a postnummer the cap is not read. In the strip the nearest
-	// code is nearly always within the strip too, and a search that finds
-	// one there has the 10 km answer (the nearest of all), so only a miss
-	// pays for the 10 km search.
-	for _, capKm := range []float64{observerGPSCoastKm, observerPostnummerCapKm} {
-		if area, _, _, ok := idx.postnummerPlacement(lat, lon, capKm); ok {
-			return area, true
+	// A group's members all carry the group's name (dagi.go).
+	f := &idx.layers[DagiPostnummer].features[i]
+	return DagiArea{Code: f.key, Name: f.area.Name}, true
+}
+
+// gapPostnummer is the postnummer feature whose border is nearest a
+// position in a gap of the postnummer layer, within dagiCoastKm, else
+// within observerPostnummerCapKm; -1 for none. A search that finds one in
+// the strip has the answer the wider one would give, so only a miss pays
+// for the 10 km search.
+func (idx *dagiIndex) gapPostnummer(lat, lon, x, y float64) int32 {
+	li := &idx.layers[DagiPostnummer]
+	for _, capKm := range []float64{dagiCoastKm, observerPostnummerCapKm} {
+		if i := li.nearest(lat, lon, x, y, capKm, idx.quantum); i >= 0 {
+			return i
 		}
 	}
-	return DagiArea{}, false
+	return -1
 }
 
 // observerGPSPostnummer is, by lowercase observer id, the postnummer of
