@@ -273,6 +273,37 @@ test('a timeout says how far the command got', async () => {
     { error: MS.timeoutText(true, true, 'sent', 0), status: 'sent', timedOut: true });
 });
 
+test('a live feed that dropped during the wait: the step does not know how far its command got', async () => {
+  // A server restart (a deploy) while the step waits: the result the
+  // ingestor logged meanwhile never reached this page.
+  const gapped = (onPost) => rig({ answerMs: 40, onPost: (rr, id) => setImmediate(() => onPost(rr, id)) });
+  let r = gapped((rr) => rr.emit({ type: MS.FEED_GAP }));
+  let out = await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  assert.deepStrictEqual(out, { error: MS.timeoutText(true, true, null, 0, true), status: 'timeout', timedOut: true });
+  assert.match(out.error, /dropped while this page waited.*It may have gone out\.$/);
+  assert.ok(!/did not go out/.test(out.error), 'never "did not go out" when the page may have missed it');
+  r = gapped((rr, id) => { rr.result(id, 'sent'); rr.emit({ type: MS.FEED_GAP }); });
+  out = await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  assert.deepStrictEqual(out, { error: MS.timeoutText(true, true, 'sent', 0, true), status: 'sent', timedOut: true });
+  assert.match(out.error, /^Sent on air, but the connection to CoreScope dropped .* may have missed the answer\.$/);
+  // A gap before the POST's answer counts too; one after the step ended
+  // changes nothing.
+  r = rig({ answerMs: 40 });
+  const post = r.deps.post;
+  r.deps.post = (b) => { r.emit({ type: MS.FEED_GAP }); return post(b); };
+  out = await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  assert.strictEqual(out.error, MS.timeoutText(true, true, null, 0, true));
+  r = rig({ answerMs: 40, onPost: (rr, id) => setImmediate(() => rr.result(id, 'sent')) });
+  out = await r.tr.send(new Uint8Array([1]), null, () => {});
+  r.emit({ type: MS.FEED_GAP });
+  assert.deepStrictEqual(out, { sent: true, status: 'sent' });
+  // The step after a gap starts clean.
+  r = gapped((rr, id) => { if (id === 'c1') rr.emit({ type: MS.FEED_GAP }); });
+  await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  out = await r.tr.send(new Uint8Array([2]), anyAnswer, () => {});
+  assert.strictEqual(out.error, MS.timeoutText(true, true, null, 0), 'the next step had no gap');
+});
+
 test('close stops a pending step and every later one, and forgets what it saw', async () => {
   const r = rig();
   const pending = r.tr.send(new Uint8Array([1]), () => null, () => {});

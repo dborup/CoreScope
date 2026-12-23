@@ -637,7 +637,7 @@
           },
           own: isOwn,
           post: postTx,
-          listen: function (fn) { root.onWS(fn); return function () { root.offWS(fn); }; },
+          listen: listenFeed(root),
           now: function () { return Date.now(); },
           sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); },
           setTimer: function (fn, ms) { return setTimeout(fn, ms); },
@@ -934,8 +934,33 @@
     return api;
   }
 
+  // The session's listen on win's shared WebSocket (app.js onWS). The
+  // socket closing or opening again (app.js's corescope:ws-close and
+  // corescope:ws-open) reaches fn as {type: MS.FEED_GAP}: what came
+  // meanwhile is lost, so a step that runs out of time says it does not
+  // know how far its command got.
+  function listenFeed(win) {
+    return function (fn) {
+      function gap() { fn({ type: MS.FEED_GAP }); }
+      var events = typeof win.addEventListener === 'function';
+      win.onWS(fn);
+      if (events) {
+        win.addEventListener('corescope:ws-close', gap);
+        win.addEventListener('corescope:ws-open', gap);
+      }
+      return function () {
+        win.offWS(fn);
+        if (events) {
+          win.removeEventListener('corescope:ws-close', gap);
+          win.removeEventListener('corescope:ws-open', gap);
+        }
+      };
+    };
+  }
+
   root.NodeRemote = {
     mount: mount,
+    listenFeed: listenFeed,
     createSession: createSession,
     candidates: MS.candidates,
     observerLabel: MS.observerLabel,

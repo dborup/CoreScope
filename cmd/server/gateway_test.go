@@ -762,6 +762,78 @@ func TestGatewayResultPoller(t *testing.T) {
 	}
 }
 
+// A server restart while a page waits for a command (a deploy): the
+// poller starts a minute back, so the results the ingestor logged meanwhile
+// still go out, and older ones do not. A result that came in the minute
+// counts, also for a command made before it.
+func TestGatewayResultPollerReplaysTheLastMinute(t *testing.T) {
+	now := time.Unix(1_900_000_000, 0)
+	run := func(t *testing.T, rows func(add func(id string, created int64), result func(id string, at int64))) []string {
+		e := newGwEnv(t, nil)
+		c := &Client{send: make(chan []byte, 16), release: func() {}}
+		e.srv.hub.Register(c)
+		defer e.srv.hub.Unregister(c)
+		add := func(id string, created int64) {
+			if _, err := e.srv.db.conn.Exec(`INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target, source, route, payload_type, len, packet_hash, status, published_at)
+				VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM gateway_log), ?, ?, ?, ?, ?, 2, 0, 22, ?, ?, ?)`,
+				id, created, accAID, gwTestObserver, e.target, gwTestSource, id, gateway.StatusPublished, created); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result := func(id string, at int64) {
+			if _, err := e.srv.db.conn.Exec(`UPDATE gateway_log SET status = ?, result_at = ?, seq = (SELECT MAX(seq) + 1 FROM gateway_log) WHERE id = ?`,
+				gateway.StatusSent, at, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows(add, result)
+		p := &gatewayResultPoller{db: e.srv.db, hub: e.srv.hub, now: func() time.Time { return now }}
+		p.poll(context.Background())
+		p.poll(context.Background())
+		var got []string
+		for len(c.send) > 0 {
+			var m struct {
+				Data DownlinkResult `json:"data"`
+			}
+			if err := json.Unmarshal(<-c.send, &m); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m.Data.ID[:1]+":"+m.Data.Status)
+		}
+		return got
+	}
+	id := func(ch string) string { return strings.Repeat(ch, 32) }
+	t.Run("the last minute's commands", func(t *testing.T) {
+		got := run(t, func(add func(string, int64), _ func(string, int64)) {
+			add(id("0"), 0)
+			add(id("a"), now.Unix()-120)
+			add(id("b"), now.Unix()-30)
+		})
+		if strings.Join(got, " ") != "b:published" {
+			t.Fatalf("sent again %v, want only the command of 30 s ago", got)
+		}
+	})
+	t.Run("a result in the last minute", func(t *testing.T) {
+		got := run(t, func(add func(string, int64), result func(string, int64)) {
+			add(id("0"), 0)
+			add(id("c"), now.Unix()-200)
+			result(id("c"), now.Unix()-10)
+		})
+		if strings.Join(got, " ") != "c:sent" {
+			t.Fatalf("sent again %v, want the result of 10 s ago", got)
+		}
+	})
+	t.Run("nothing in the last minute", func(t *testing.T) {
+		got := run(t, func(add func(string, int64), result func(string, int64)) {
+			add(id("d"), now.Unix()-300)
+			result(id("d"), now.Unix()-61)
+		})
+		if len(got) != 0 {
+			t.Fatalf("sent again %v, want nothing", got)
+		}
+	})
+}
+
 func TestGatewayResultPollerWaitsForTheMigration(t *testing.T) {
 	e := newGwEnv(t, nil)
 	e.srv.db.hasGatewayFlag.v.Store(false)

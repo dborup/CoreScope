@@ -8,6 +8,8 @@
  *   POST /api/gateway/tx {observer, target, tx, own} → 202 {id} · 4xx/503 {error, reason} · 429 with Retry-After
  *   WebSocket {type: 'downlink_result', data: {id, status, reason}}: each status change of a command
  *   WebSocket {type: 'packet', data: {hash, raw_hex, …}}: every packet heard, the target's answers included
+ *   {type: 'feed_gap'} (FEED_GAP, from the page, not the server): the live feed dropped or opened again, so
+ *                  messages meanwhile may be lost; a step that then runs out of time does not say how far it got
  *
  * The key is injected, so the transport never holds one:
  *   key.pubKey()   the session key's public key (Uint8Array), or null before it exists
@@ -192,9 +194,13 @@
   // the step waits for the repeater's answer (else only for 'sent'), last
   // the latest status on the WebSocket (null: none came; 'unconfirmed': no
   // PUBACK in time, see resultText).
-  function timeoutText(taken, wantsAnswer, last, secs) {
+  // gap: the live feed dropped or opened again during the wait (a server
+  // restart, a deploy), so a status or the answer may have come unseen, and
+  // an uncertain delivery is said to be unknown, never not sent.
+  function timeoutText(taken, wantsAnswer, last, secs, gap) {
     var within = ' within ' + secs + ' s';
     if (!taken) return 'CoreScope did not answer' + within + '.';
+    if (gap) return last === 'sent' && wantsAnswer ? FEED_GAP_SENT_TEXT : FEED_GAP_TEXT;
     // No status at all: the ingestor never took it (stalled, restarting), and
     // a request that waits too long is refused, never sent late.
     if (last == null) return 'CoreScope took the command but did not hand it to the observer' + within + ', so it most likely did not go out.';
@@ -208,6 +214,10 @@
     }
     return 'No answer' + within + '.';
   }
+
+  var FEED_GAP = 'feed_gap';
+  var FEED_GAP_TEXT = 'The connection to CoreScope dropped while this page waited, so it did not see how the command went. It may have gone out.';
+  var FEED_GAP_SENT_TEXT = 'Sent on air, but the connection to CoreScope dropped while this page waited, so it may have missed the answer.';
 
   function upper(s) { return String(s == null ? '' : s).toUpperCase(); }
 
@@ -527,6 +537,7 @@
         var timer = null;
         var early = [];
         var last = null;
+        var gap = false;
         var started = deps.now();
         var unlisten = function () {};
         function finish(r) {
@@ -550,6 +561,7 @@
         }
         st.abort = function () { finish({ error: 'Stopped.' }); };
         unlisten = deps.listen(function (msg) {
+          if (!done && msg && msg.type === FEED_GAP) { gap = true; return; }
           if (done || !msg || !msg.data) return;
           if (msg.type === 'downlink_result') {
             // Every browser gets every command's results; ours come last.
@@ -573,7 +585,7 @@
         timer = deps.setTimer(function () {
           var secs = Math.round(answerMs / 1000);
           finish({
-            error: timeoutText(id !== null, !!match, last, secs),
+            error: timeoutText(id !== null, !!match, last, secs, gap),
             status: id === null ? 'network' : last || 'timeout',
             timedOut: true,
           });
@@ -689,7 +701,7 @@
 
   var api = {
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
-    refusalText: refusalText, resultText: resultText, timeoutText: timeoutText,
+    refusalText: refusalText, resultText: resultText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
     OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,

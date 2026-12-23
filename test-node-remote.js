@@ -221,6 +221,38 @@ function helpers() {
     ['The observer took it but did not report sending it within 20 s.', 'The observer took it but did not report sending it within 20 s.'],
     'handed over, never reported sent');
   eq(NR.timeoutText(true, false, 'unknown', 20), 'The observer did not report sending it within 20 s.', 'a step that waits only for sent');
+  const GAP = 'The connection to CoreScope dropped while this page waited, so it did not see how the command went. It may have gone out.';
+  eq([null, 'published', 'unknown', 'unconfirmed'].map(function (s) { return NR.timeoutText(true, true, s, 20, true); }), [GAP, GAP, GAP, GAP],
+    'the live feed dropped during the wait: unknown, never "did not go out"');
+  eq(NR.timeoutText(true, false, null, 20, true), GAP, 'also for a step that waits only for sent');
+  eq(NR.timeoutText(true, true, 'sent', 20, true), 'Sent on air, but the connection to CoreScope dropped while this page waited, so it may have missed the answer.',
+    'sent, then the feed dropped: the answer may have come unseen');
+  eq(NR.timeoutText(false, true, null, 20, true), 'CoreScope did not answer within 20 s.', 'no id: the POST never came back, gap or not');
+
+  console.log('\nThe session\'s listener on the shared WebSocket');
+  (function () {
+    const ws = [], ev = {};
+    const win = {
+      onWS: function (fn) { ws.push(fn); }, offWS: function (fn) { ws.splice(ws.indexOf(fn), 1); },
+      addEventListener: function (t, fn) { (ev[t] = ev[t] || []).push(fn); },
+      removeEventListener: function (t, fn) { ev[t] = (ev[t] || []).filter(function (f) { return f !== fn; }); },
+    };
+    const fire = function (t) { (ev[t] || []).slice().forEach(function (f) { f(); }); };
+    const got = [];
+    const off = NR.listenFeed(win)(function (m) { got.push(m.type); });
+    ws.forEach(function (f) { f({ type: 'packet', data: {} }); });
+    fire('corescope:ws-close');
+    fire('corescope:ws-open');
+    eq(plain(got), ['packet', 'feed_gap', 'feed_gap'], 'messages, and the socket closing or opening again as a gap');
+    eq(ctx.window.MeshSession.FEED_GAP, 'feed_gap', 'the transport\'s own name for it');
+    off();
+    fire('corescope:ws-close');
+    eq([ws.length, (ev['corescope:ws-close'] || []).length, (ev['corescope:ws-open'] || []).length, got.length], [0, 0, 0, 3], 'unsubscribed from all three');
+    const bare = [];
+    const off2 = NR.listenFeed({ onWS: function (fn) { bare.push(fn); }, offWS: function () { bare.length = 0; } })(function () {});
+    off2();
+    eq(bare.length, 0, 'a window without events still listens to the socket');
+  })();
   eq(NR.timeoutText(true, true, 'sent', 20), 'Sent on air, but no answer was heard within 20 s. The repeater may not hear this observer, or no observer heard its answer.',
     'sent, no answer: nothing of firmware before 1.14');
   eq(NR.timeoutText(true, true, 'unknown', 20), 'No answer within 20 s.', 'the observer could not tell, no answer');

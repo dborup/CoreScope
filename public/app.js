@@ -1187,6 +1187,9 @@ function connectWS() {
     clearTimeout(wsWatchdogTimer);
     wsWatchdogTimer = null;
     Logo.setConnected(false);
+    // What comes before the next open is lost: a page waiting for a result
+    // (mesh-session.js) says it does not know how its command went.
+    window.dispatchEvent(new Event('corescope:ws-close'));
     // WS_RECONNECT_MS comes from roles.js (operator setting `wsReconnectMs`).
     // It used to be honoured only by the live map's private socket; now that
     // every view shares this one, the setting applies here or nowhere.

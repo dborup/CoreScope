@@ -72,13 +72,17 @@
 
   var HEARTBEAT = '{"type":"heartbeat"}';
   var FEED_OPEN_MS = 10000;
+  // MeshSession.FEED_GAP (mesh-session.js), as createFeed tells it.
+  var FEED_GAP = 'feed_gap';
 
   // createFeed is the console's live feed: one WebSocket, open while at
   // least one user holds it (acquire/release), each JSON message handed to
   // every listener (a frame that is not a JSON object is dropped). deps:
   // {WebSocket, url, setTimeout, clearTimeout, openMs}. A socket that
-  // closes is not reopened until the next acquire. listen's unsubscribe
-  // makes a new array, so a listener may leave while it is called.
+  // closes is not reopened until the next acquire; an open one that closes
+  // tells every listener {type: FEED_GAP}, since what comes
+  // until then is lost. listen's unsubscribe makes a new array, so a
+  // listener may leave while it is called.
   function createFeed(deps) {
     var sock = null, opening = null, users = 0, listeners = [];
     var openMs = deps.openMs || FEED_OPEN_MS;
@@ -108,7 +112,9 @@
         s.onerror = function () { fail(); };
         s.onclose = function () {
           fail();
-          if (sock === s) sock = null;
+          if (sock !== s) return;
+          sock = null;
+          emit({ type: FEED_GAP });
         };
         s.onmessage = function (e) {
           if (sock !== s || e.data === HEARTBEAT) return;

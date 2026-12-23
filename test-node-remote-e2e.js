@@ -229,6 +229,9 @@ const kinds = (posts) => posts.map((p) => {
         const id = (++rec.ids).toString(16).padStart(32, '0');
         await json(r, 202, { id: id });
         observer = body.observer;
+        // A server restart (a deploy) right after it took the command: the
+        // live feed drops, and its result never reaches this page.
+        if (o.restartOnPost) { const ws = rec.sockets[rec.sockets.length - 1]; if (ws) await ws.close(); return; }
         setTimeout(async () => {
           wsSend({ type: 'downlink_result', data: { id: id, status: 'published' } });
           if (o.dropBudget) return wsSend({ type: 'downlink_result', data: { id: id, status: 'dropped', reason: 'budget' } });
@@ -857,6 +860,29 @@ const kinds = (posts) => posts.map((p) => {
       assert(/Battery\s*4\.12 V/.test(table), table);
       assert(await listeners(page) === idle, 'no listener left after it');
       await shot(page, 'node-remote-n6-asked-again');
+    });
+    await ctx.close();
+  }
+
+  // ── 9: a server restart while a command waits ───────────────────────────
+  {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, restartOnPost: true });
+    await step('a server restart while Ping waits: the page says it did not see how it went, never that it did not go out', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 20000 });
+      const idle = await listeners(page);
+      await tapWhenSettled(page, '[data-testid="node-remote-ping"]');
+      await page.waitForFunction(() => /dropped while this page waited/.test(document.querySelector('[data-testid="node-remote-status"]').textContent),
+        null, { timeout: 30000 });
+      const [text, kind] = await statusText(page);
+      assert(text === 'The connection to CoreScope dropped while this page waited, so it did not see how the command went. It may have gone out.',
+        text + ' / ' + kind);
+      assert(!/did not go out/.test(text), text);
+      assert(rec.posts.length === 1, rec.posts.length + ' posts: nothing is resent');
+      assert(rec.sockets.length >= 2, 'the page opened the live feed again (' + rec.sockets.length + ')');
+      assert(await page.$eval('[data-testid="node-remote-ping"]', (b) => !b.disabled), 'Ping can be tapped again');
+      assert(await listeners(page) === idle, 'no listener left after it');
+      await shot(page, 'node-remote-restart-unknown');
     });
     await ctx.close();
   }

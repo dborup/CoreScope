@@ -718,13 +718,49 @@ func (db *DB) GatewayMaxSeq(ctx context.Context) (int64, error) {
 	return seq.Int64, err
 }
 
+// GatewayReplayFrom is the cursor a starting result poller takes: just
+// below the oldest of the newest rows whose last change (made, published
+// or its result) is at or after since, in Unix seconds; with none, the
+// newest seq. Bounded: it reads the gatewayReplayRows newest rows by seq,
+// on the seq index.
+func (db *DB) GatewayReplayFrom(ctx context.Context, since int64) (int64, error) {
+	if !db.hasGateway() {
+		return 0, nil
+	}
+	var first sql.NullInt64
+	err := db.conn.QueryRowContext(ctx, `SELECT MIN(seq) FROM (
+		SELECT seq, MAX(created_at, COALESCE(published_at, 0), COALESCE(result_at, 0)) AS at
+		FROM gateway_log ORDER BY seq DESC LIMIT ?) WHERE at >= ?`, gatewayReplayRows, since).Scan(&first)
+	if err != nil {
+		return 0, err
+	}
+	if first.Valid {
+		return first.Int64 - 1, nil
+	}
+	return db.GatewayMaxSeq(ctx)
+}
+
+// On start, the result poller sends again the status changes of the last
+// gatewayReplaySeconds, at most gatewayReplayRows of them. A deploy
+// restarts the server while a page may wait for a command (a step waits
+// up to 20 s), and the ingestor keeps logging its results meanwhile; a
+// page that reconnected in time then still gets its command's result.
+// Older results are not sent again. A browser shows a result only for an
+// id it sent, and a status it already has changes nothing.
+const (
+	gatewayReplaySeconds = 60
+	gatewayReplayRows    = 500
+)
+
 // gatewayResultPoller streams gateway_log status changes to the WebSocket.
-// It starts at the newest seq, so a restart does not replay old results.
+// It starts gatewayReplaySeconds back (GatewayReplayFrom). now is the
+// clock, time.Now when nil.
 type gatewayResultPoller struct {
 	db      *DB
 	hub     *Hub
 	cursor  int64
 	started bool
+	now     func() time.Time
 }
 
 // poll broadcasts every change since the last call. Bounded: at most 500
@@ -734,7 +770,11 @@ func (p *gatewayResultPoller) poll(ctx context.Context) {
 		if !p.db.hasGateway() {
 			return
 		}
-		seq, err := p.db.GatewayMaxSeq(ctx)
+		now := time.Now
+		if p.now != nil {
+			now = p.now
+		}
+		seq, err := p.db.GatewayReplayFrom(ctx, now().Unix()-gatewayReplaySeconds)
 		if err != nil {
 			return
 		}

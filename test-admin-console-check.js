@@ -1165,6 +1165,25 @@ test('createFeed: a socket that does not open in time, fails or closes; the next
   assert.strictEqual(S.made[4].closed, 1);
 });
 
+test('createFeed: an open socket that closes tells every listener of the gap; one that never opened does not', async () => {
+  const S = fakeSockets(), T = fakeTimers();
+  const feed = CON.createFeed({ WebSocket: S.FakeSocket, url: 'ws://h/ws', setTimeout: T.set, clearTimeout: T.clear });
+  const got = [];
+  feed.listen((m) => got.push(m));
+  let p = feed.acquire();
+  S.made[0].onclose();
+  await assert.rejects(p, /did not open/);
+  assert.deepStrictEqual(got, [], 'a socket that never opened lost nothing');
+  p = feed.acquire();
+  S.made[1].open();
+  await p;
+  S.made[1].onclose(); // the server restarted
+  assert.deepStrictEqual(got, [{ type: MS.FEED_GAP }], 'what came until the next open is lost: a waiting step says it does not know');
+  S.made[1].onclose();
+  assert.strictEqual(got.length, 1, 'once');
+  feed.release();
+});
+
 test('createFeed: holders that let go while it opens leave it closed', async () => {
   const S = fakeSockets(), T = fakeTimers();
   const feed = CON.createFeed({ WebSocket: S.FakeSocket, url: 'ws://h/ws', setTimeout: T.set, clearTimeout: T.clear });
