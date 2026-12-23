@@ -3926,14 +3926,14 @@ func TestHashCollisionsOnlyRepeaters(t *testing.T) {
 		t.Fatal("missing by_size[1]")
 	}
 
-	stats, ok := size1["stats"].(map[string]interface{})
+	stats, ok := size1["stats"].(collisionSizeStats)
 	if !ok {
 		t.Fatal("missing stats")
 	}
 
 	// Only Repeater1 and Repeater2 should be in nodesForByte (hash_size=1, role=repeater).
 	// UnknownNode (hash_size=0), Companion1, Room1, Sensor1 must all be excluded.
-	nodesForByte := stats["nodes_for_byte"]
+	nodesForByte := stats.NodesForByte
 	if nodesForByte != 2 {
 		t.Errorf("expected nodes_for_byte=2 (only repeaters with hash_size=1), got %v", nodesForByte)
 	}
@@ -4019,9 +4019,9 @@ func TestHashCollisionsOneByteIncludesMultiBytePrefixRepeaters(t *testing.T) {
 	// The 2-byte view takes the 2- and 3-byte repeaters, never the 1-byte
 	// ones (#1580); the 3-byte view only the 3-byte repeater.
 	for size, want := range map[string]int{"2": 2, "3": 1} {
-		stats := bySize[size].(map[string]interface{})["stats"].(map[string]interface{})
-		if n, _ := stats["nodes_for_byte"].(int); n != want {
-			t.Errorf("expected %s-byte view nodes_for_byte=%d, got %v", size, want, stats["nodes_for_byte"])
+		stats := bySize[size].(map[string]interface{})["stats"].(collisionSizeStats)
+		if n := stats.NodesForByte; n != want {
+			t.Errorf("expected %s-byte view nodes_for_byte=%d, got %v", size, want, stats.NodesForByte)
 		}
 	}
 }

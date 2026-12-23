@@ -45,7 +45,7 @@ func TestOneByteCollisionListMatchesCells1564(t *testing.T) {
 	size1 := bySize["1"].(map[string]interface{})
 	cells := size1["one_byte_cells"].(map[string][]collisionNode)
 	list := size1["collisions"].([]collisionEntry)
-	stats := size1["stats"].(map[string]interface{})
+	stats := size1["stats"].(collisionSizeStats)
 
 	byPrefix := map[string]collisionEntry{}
 	for _, c := range list {
@@ -72,14 +72,14 @@ func TestOneByteCollisionListMatchesCells1564(t *testing.T) {
 	if shared != 2 || len(list) != 2 {
 		t.Fatalf("want 2 shared cells (1F, 2A) and 2 rows, got %d cells and %d rows", shared, len(list))
 	}
-	if got := stats["collision_count"]; got != 2 {
+	if got := stats.CollisionCount; got != 2 {
 		t.Errorf("collision_count = %v, want 2", got)
 	}
-	if got := stats["unique_prefixes"]; got != 3 {
+	if got := stats.UniquePrefixes; got != 3 {
 		t.Errorf("unique_prefixes = %v, want 3 (1F, 2A, 3B)", got)
 	}
 	// Using 1-byte ID still counts only repeaters set to 1 byte.
-	if got := stats["using_this_size"]; got != 2 {
+	if got := stats.UsingThisSize; got != 2 {
 		t.Errorf("using_this_size = %v, want 2", got)
 	}
 	for _, pk := range []string{"1f11223344556677", "1f22aabbccddeeff"} {
@@ -126,15 +126,15 @@ func TestTwoByteViewCountsThreeByteRepeaters1580(t *testing.T) {
 	if cells["CD"].CollisionCount != 1 || cells["CD"].MaxCollision != 2 {
 		t.Errorf("cell CD = %+v, want one collision of 2", cells["CD"])
 	}
-	stats := size2["stats"].(map[string]interface{})
-	if got := stats["nodes_for_byte"]; got != 5 {
+	stats := size2["stats"].(collisionSizeStats)
+	if got := stats.NodesForByte; got != 5 {
 		t.Errorf("nodes_for_byte = %v, want 5", got)
 	}
-	if got := stats["collision_count"]; got != 2 {
+	if got := stats.CollisionCount; got != 2 {
 		t.Errorf("collision_count = %v, want 2", got)
 	}
 	// Using 2-byte ID still counts only repeaters set to 2 bytes.
-	if got := stats["using_this_size"]; got != 3 {
+	if got := stats.UsingThisSize; got != 3 {
 		t.Errorf("using_this_size = %v, want 3", got)
 	}
 	list3 := bySize["3"].(map[string]interface{})["collisions"].([]collisionEntry)

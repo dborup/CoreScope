@@ -10150,6 +10150,24 @@ type collisionEntry struct {
 	WithCoords     int             `json:"with_coords"`
 }
 
+// collisionSizeStats is the "stats" of one hash size in
+// /api/analytics/hash-collisions.
+type collisionSizeStats struct {
+	TotalNodes     int     `json:"total_nodes"`
+	NodesForByte   int     `json:"nodes_for_byte"`
+	UsingThisSize  int     `json:"using_this_size"`
+	UniquePrefixes int     `json:"unique_prefixes"`
+	CollisionCount int     `json:"collision_count"`
+	SpaceSize      int     `json:"space_size"`
+	PctUsed        float64 `json:"pct_used"`
+	// bytes is the hash size; uncelled holds its repeaters when it has no
+	// matrix cells (3-byte), so the hidden filter can recount
+	// UniquePrefixes over the visible ones (#1587). The 1- and 2-byte cells
+	// already hold every repeater of their size.
+	bytes    int
+	uncelled []collisionNode
+}
+
 // prefixCellInfo holds per-prefix-cell data for the matrix view.
 type prefixCellInfo struct {
 	Nodes []collisionNode `json:"nodes"`
@@ -10390,9 +10408,17 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		case 3:
 			spaceSize = 16777216
 		}
-		pctUsed := 0.0
-		if spaceSize > 0 {
-			pctUsed = float64(uniquePrefixes) / float64(spaceSize) * 100
+		stats := collisionSizeStats{
+			TotalNodes:     len(allCNodes),
+			NodesForByte:   nodeCount,
+			UsingThisSize:  usingThisSize,
+			CollisionCount: collisionCount,
+			SpaceSize:      spaceSize,
+			bytes:          bytes,
+		}
+		stats.setUniquePrefixes(uniquePrefixes)
+		if bytes == 3 {
+			stats.uncelled = nodesForByte
 		}
 
 		// For 1-byte and 2-byte, include the full prefix cell data for matrix rendering
@@ -10443,15 +10469,7 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		}
 
 		sizeData := map[string]interface{}{
-			"stats": map[string]interface{}{
-				"total_nodes":     len(allCNodes),
-				"nodes_for_byte":  nodeCount,
-				"using_this_size": usingThisSize,
-				"unique_prefixes": uniquePrefixes,
-				"collision_count": collisionCount,
-				"space_size":      spaceSize,
-				"pct_used":        pctUsed,
-			},
+			"stats":      stats,
 			"collisions": collisions,
 		}
 		if oneByteCells != nil {
@@ -10466,6 +10484,16 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 	return map[string]interface{}{
 		"inconsistent_nodes": inconsistentNodes,
 		"by_size":            collisionsBySize,
+	}
+}
+
+// setUniquePrefixes sets the number of prefixes in use and its share of the
+// prefix space.
+func (st *collisionSizeStats) setUniquePrefixes(n int) {
+	st.UniquePrefixes = n
+	st.PctUsed = 0
+	if st.SpaceSize > 0 {
+		st.PctUsed = float64(n) / float64(st.SpaceSize) * 100
 	}
 }
 
