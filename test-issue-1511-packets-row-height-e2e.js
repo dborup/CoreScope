@@ -21,9 +21,12 @@
  *    height and the rows are drawn once;
  *  - with taller rows drawn above the top packet, a resize still keeps it:
  *    the re-measure's final line-up makes up the difference;
- *  - (#1581) a row or "+N" pill with the keyboard focus keeps it through the
- *    redraw a resize causes, without moving the list; focus outside the rows
- *    stays there, and a focused row the redraw no longer draws takes nobody's.
+ *  - (#1581) a row (grouped, flat, or a child of an expanded group) or a
+ *    "+N" pill with the keyboard focus keeps it through the redraw a resize
+ *    causes, without moving the list; focus outside the rows stays there, and
+ *    a focused row the redraw no longer draws takes nobody's. The path
+ *    popover of a focused pill stays by it and as the user left it (open,
+ *    closed, pinned) through a resize and a scroll.
  *
  * The rows are the fixture's own. On macOS those with an emoji are left out:
  * macOS's emoji font makes such a row 4 px taller (#1567), Linux's (CI) does
@@ -61,7 +64,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const EMOJI = /\p{Extended_Pictographic}/u;
 
-async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true } = {}) {
+async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true, heardThrice = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -79,14 +82,47 @@ async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, 
   });
   // A narrow screen asks for the last hours only: repeat the server's own rows,
   // with hashes and times of their own, up to `loaded`.
+  const hashOf = (i) => i.toString(16).padStart(16, '0');
+  const realHash = new Map(); // a grouped row's hash -> the fixture packet it repeats
   await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
     const real = (body.packets || []).filter(p => process.platform !== 'darwin' || !EMOJI.test(JSON.stringify(p)));
     assert(real.length > 0, 'precondition: the fixture has recent packets (without an emoji on macOS)');
     body.packets = Array.from({ length: loaded }, (_, i) => ({ ...real[i % real.length],
-      hash: i.toString(16).padStart(16, '0'), latest: new Date(Date.now() - i * 1000).toISOString() }));
+      hash: hashOf(i), latest: new Date(Date.now() - i * 1000).toISOString(),
+      ...(heardThrice ? { count: 3, observation_count: 3 } : {}) }));
+    body.packets.forEach((p, i) => realHash.set(p.hash, real[i % real.length].hash));
     body.total = loaded;
+    await route.fulfill({ response: res, json: body });
+  });
+  // #1581: the flat list (Group by Hash off) the same way, each packet heard
+  // twice: two rows, with ids of their own, share a hash.
+  await page.route(/\/api\/packets\?(?!.*groupByHash=true)/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const real = (body.packets || []).filter(p => process.platform !== 'darwin' || !EMOJI.test(JSON.stringify(p)));
+    assert(real.length > 0, 'precondition: the fixture has observations (without an emoji on macOS)');
+    body.packets = Array.from({ length: loaded }, (_, i) => {
+      const at = new Date(Date.now() - i * 1000).toISOString();
+      return { ...real[i % real.length], id: 1000000 + i, hash: hashOf(i >> 1), timestamp: at, first_seen: at };
+    });
+    body.total = loaded;
+    await route.fulfill({ response: res, json: body });
+  });
+  // #1581: with heardThrice, every grouped row can expand, and expanding it
+  // asks for its packet: the fixture packet it repeats, heard three times
+  // (each fixture packet is heard once).
+  await page.route(/\/api\/packets\/[0-9a-f]{16}(\?|$)/, async (route) => {
+    const hash = new URL(route.request().url()).pathname.split('/').pop();
+    if (!realHash.has(hash)) return route.continue();
+    const res = await route.fetch({ url: BASE + '/api/packets/' + realHash.get(hash) });
+    const body = await res.json();
+    const o = body.observations[0];
+    body.packet = { ...body.packet, hash };
+    body.observations = [0, 1, 2].map(k => ({ ...o, id: 2000000 + parseInt(hash, 16) * 3 + k, hash,
+      timestamp: new Date(Date.now() - k * 1000).toISOString() }));
+    body.observation_count = 3;
     await route.fulfill({ response: res, json: body });
   });
   await page.goto(BASE + '/#/packets?timeWindow=180', { waitUntil: 'domcontentloaded' });
@@ -271,9 +307,37 @@ function focusState(page) {
     const el = document.activeElement;
     const tr = el && el.closest ? el.closest('#pktBody tr[data-entry-idx]') : null;
     return { tag: el ? el.tagName : null, id: (el && el.id) || '', hash: tr ? tr.dataset.hash : null,
-      entryIdx: tr ? tr.dataset.entryIdx : null, row: !!tr && el === tr,
+      dataId: tr ? tr.dataset.id || '' : null, entryIdx: tr ? tr.dataset.entryIdx : null, row: !!tr && el === tr,
       pill: !!(el && el.classList && el.classList.contains('path-overflow-pill')) };
   });
+}
+
+// #1581: the focused pill and the path popover: whether it is open, and
+// whether the pill names it (aria-describedby).
+function popState(page) {
+  return page.evaluate(() => {
+    const el = document.activeElement;
+    const pop = document.getElementById('pathPopover');
+    return { pill: !!(el && el.classList.contains('path-overflow-pill')), connected: !!(el && el.isConnected),
+      hash: el && el.closest('tr') ? el.closest('tr').dataset.hash : null, open: !!pop,
+      described: !!(el && el.getAttribute('aria-describedby') === 'pathPopover') };
+  });
+}
+
+// #1581: the open popover stands by the focused pill: 4 px below it (above it
+// when there is no room below), at its left edge unless the screen's right
+// edge pushes it in.
+async function assertPopoverByPill(page, where) {
+  const g = await page.evaluate(() => {
+    const pill = document.activeElement, pop = document.getElementById('pathPopover');
+    if (!pop || !pill) return null;
+    const a = pill.getBoundingClientRect(), b = pop.getBoundingClientRect();
+    return { below: +(b.top - a.bottom).toFixed(1), above: +(a.top - b.bottom).toFixed(1),
+      left: +(b.left - a.left).toFixed(1), pushedIn: b.right >= window.innerWidth - 9 };
+  });
+  assert(g, `${where}: no popover`);
+  const byIt = (Math.abs(g.below - 4) <= 1.5 || Math.abs(g.above - 4) <= 1.5) && (Math.abs(g.left) <= 1.5 || g.pushedIn);
+  assert(byIt, `${where}: the popover is not by its pill (px from the pill: ${JSON.stringify(g)})`);
 }
 
 // Focus the "+N" pill of a row well inside the list, without scrolling.
@@ -602,6 +666,62 @@ async function focusRowAt(page, at) {
       }
     });
 
+    // #1581: a flat-mode row and a child row of an expanded group are known by
+    // data-id as well: another row of the same packet (the other observation,
+    // or the group's header) shares the data-hash. (On a phone a group row
+    // selects rather than expands: no child rows there.)
+    for (const c of [
+      { kind: 'flat', from: { w: 1440, h: 900 }, to: { w: 768, h: 900 } },
+      { kind: 'flat', from: { w: 375, h: 560 }, to: { w: 560, h: 375 } },
+      { kind: 'child', from: { w: 1440, h: 900 }, to: { w: 768, h: 900 } },
+    ]) await step(`${c.from.w}x${c.from.h} -> ${c.to.w}x${c.to.h} mid-list: a focused ${c.kind === 'flat' ? 'flat-mode row' : 'child row of an expanded group'} keeps the focus, not another row of its packet`, async () => {
+      const kind = c.kind;
+      const { ctx, page } = await openPackets(browser, c.from.w, c.from.h, LOADED, { heardThrice: kind === 'child' });
+      try {
+        if (kind === 'flat') {
+          await page.evaluate(() => document.getElementById('fGroup').click());
+          await page.waitForFunction(() => document.querySelectorAll('#pktBody tr[data-id]:not(.group-child)').length > 10);
+        }
+        await jumpTo(page, 5000);
+        if (kind === 'child') {
+          // Expand a group in the middle of the list with Enter.
+          const hash = await page.evaluate(() => {
+            const r = document.getElementById('pktLeft').getBoundingClientRect();
+            const tr = Array.from(document.querySelectorAll('#pktBody tr[data-hash]:not([data-id])'))
+              .find(t => t.getBoundingClientRect().top > r.top + r.height * 0.3);
+            tr.focus({ preventScroll: true });
+            return tr.dataset.hash;
+          });
+          await page.keyboard.press('Enter');
+          await page.waitForFunction((h) => document.querySelectorAll(`#pktBody tr.group-child[data-parent-hash="${h}"]`).length === 3, hash);
+          await settle(page);
+        }
+        // A row whose packet has a row drawn above it.
+        const target = await page.evaluate((kind) => {
+          const r = document.getElementById('pktLeft').getBoundingClientRect();
+          const tr = Array.from(document.querySelectorAll(kind === 'flat' ? '#pktBody tr[data-id]' : '#pktBody tr.group-child'))
+            .find(t => { const b = t.getBoundingClientRect(); return b.top > r.top + 60 && b.bottom < r.bottom - 60 &&
+              t.previousElementSibling && t.previousElementSibling.dataset.hash === t.dataset.hash; });
+          if (!tr) return null;
+          tr.focus({ preventScroll: true });
+          return { hash: tr.dataset.hash, dataId: tr.dataset.id, entryIdx: tr.dataset.entryIdx };
+        }, kind);
+        assert(target, `precondition: a ${kind} row on screen shares its hash with the row above it`);
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.setViewportSize({ width: c.to.w, height: c.to.h });
+        await settle(page);
+        const after = await rowHeights(page);
+        assert(mainHeight(before) !== mainHeight(after), `precondition: the resize gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+        const f = await focusState(page);
+        assert(f.row && f.hash === target.hash && f.dataId === target.dataId,
+          `the focused ${kind} row (id ${target.dataId}) lost the focus to ${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash}, id ${f.dataId})`);
+        await assertSameTop(page, top, `focused ${kind} row, ${c.from.w} -> ${c.to.w}`);
+      } finally {
+        await ctx.close();
+      }
+    });
+
     // The "+N" pill only shows while the Path column does, and the rows are
     // the same height at every width that shows it. A media rule gives them
     // another height below 1300 px, as the 640 px breakpoint does at narrower
@@ -631,18 +751,61 @@ async function focusRowAt(page, at) {
       }
     });
 
+    // #1581: the redraw replaces the focused pill and closes its popover, and
+    // the new pill takes the focus. The popover comes back as the user left
+    // it: open by the new pill, closed after Escape, or pinned.
+    await step('1440x900 <-> 1280x900 mid-list: a resize leaves the focused pill\'s popover as the user left it (open, closed, pinned)', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900, LOADED, { touch: false });
+      const resizeTo = async (w) => {
+        const before = await rowHeights(page);
+        await page.setViewportSize({ width: w, height: 900 });
+        await settle(page);
+        await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+        const after = await rowHeights(page);
+        assert(mainHeight(before) !== mainHeight(after), `precondition: the resize to ${w} gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+      };
+      try {
+        await page.addStyleTag({ content: '@media (max-width: 1300px) { #pktBody td { padding-top: 6px; padding-bottom: 6px; } }' });
+        await jumpTo(page, 5000);
+        const target = await focusPillOnScreen(page);
+        assert((await popState(page)).open, 'precondition: focusing the pill opens its popover');
+        await resizeTo(1280);
+        let s = await popState(page);
+        assert(s.pill && s.hash === target.hash && s.open && s.described, `open popover, after a resize: ${JSON.stringify(s)}`);
+        await assertPopoverByPill(page, 'open popover, after a resize');
+
+        await page.keyboard.press('Escape');
+        assert(!(await popState(page)).open, 'precondition: Escape closes the popover');
+        await resizeTo(1440);
+        s = await popState(page);
+        assert(s.pill && s.hash === target.hash && !s.open, `closed popover, after a resize: ${JSON.stringify(s)}`);
+
+        await page.keyboard.press('Enter');
+        assert((await popState(page)).open, 'precondition: Enter pins the popover open');
+        await resizeTo(1280);
+        s = await popState(page);
+        assert(s.pill && s.hash === target.hash && s.open && s.described, `pinned popover, after a resize: ${JSON.stringify(s)}`);
+        await assertPopoverByPill(page, 'pinned popover, after a resize');
+        // Still pinned: the pointer over the pill and away leaves it open.
+        const box = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+        await page.mouse.move(box.x, box.y);
+        await page.mouse.move(box.x - 300, box.y + 2);
+        await page.waitForTimeout(400);
+        s = await popState(page);
+        assert(s.pill && s.open, `pinned popover, after a resize and the pointer over the pill and away: ${JSON.stringify(s)}`);
+        await page.keyboard.press('Enter');
+        assert(!(await popState(page)).open, 'Enter on the pill after a resize left the pinned popover open');
+      } finally {
+        await ctx.close();
+      }
+    });
+
     // #1581: the pill pass after each render (a scroll too) replaces every
     // pill. A focused pill hands the focus to its successor, and the popover
     // stays as the user left it: closed, open, or pinned.
     await step('1440x900 mid-list: a scroll keeps a focused "+N" pill focused, its popover as the user left it', async () => {
       const { ctx, page } = await openPackets(browser, 1440, 900, LOADED, { touch: false });
-      const state = () => page.evaluate(() => {
-        const el = document.activeElement;
-        const pop = document.getElementById('pathPopover');
-        return { pill: !!(el && el.classList.contains('path-overflow-pill')), connected: !!(el && el.isConnected),
-          hash: el && el.closest('tr') ? el.closest('tr').dataset.hash : null, open: !!pop,
-          described: !!(el && el.getAttribute('aria-describedby') === 'pathPopover') };
-      });
+      const state = () => popState(page);
       // A few rows: the focused row stays drawn, the list draws others, and
       // the pill pass runs (up to 1 s later).
       const scrollABit = async () => {
@@ -659,6 +822,16 @@ async function focusRowAt(page, at) {
         let s = await state();
         assert(await page.evaluate((p) => !p.isConnected, pill0), 'precondition: the pill pass replaced the pill');
         assert(s.pill && s.hash === target.hash && s.open && s.described, `open popover, after a scroll: ${JSON.stringify(s)}`);
+        await assertPopoverByPill(page, 'open popover, after a scroll');
+        // The list scrolled by the keyboard, from the focused pill.
+        const scrolled = await page.evaluate(() => document.getElementById('pktLeft').scrollTop);
+        for (let k = 0; k < 3; k++) await page.keyboard.press('ArrowDown');
+        await settle(page);
+        await page.waitForTimeout(1300);
+        s = await state();
+        assert(await page.evaluate((y) => document.getElementById('pktLeft').scrollTop > y + 50, scrolled), 'precondition: ArrowDown on the pill scrolls the list');
+        assert(s.pill && s.hash === target.hash && s.open && s.described, `open popover, after ArrowDown on the pill: ${JSON.stringify(s)}`);
+        await assertPopoverByPill(page, 'open popover, after ArrowDown on the pill');
 
         await page.keyboard.press('Escape');
         s = await state();
@@ -678,6 +851,7 @@ async function focusRowAt(page, at) {
         await page.waitForTimeout(400);
         s = await state();
         assert(s.pill && s.hash === target.hash && s.open && s.described, `pinned popover, after a scroll and the pointer over the pill and away: ${JSON.stringify(s)}`);
+        await assertPopoverByPill(page, 'pinned popover, after a scroll');
         // The popover belongs to the new pill: Enter on it closes it.
         await page.keyboard.press('Enter');
         s = await state();

@@ -3387,7 +3387,8 @@
   // #1581: the keyboard focus in the rows, kept through a redraw that
   // replaces every row: the row by its packet (data-hash, and data-id for an
   // observation's row), the control in it by its cell and its place among the
-  // cell's controls. Null if the focus is not in the rows.
+  // cell's controls, and for a "+N" pill its popover's state. Null if the
+  // focus is not in the rows.
   function _rowFocus(tbody) {
     const el = document.activeElement;
     const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
@@ -3398,6 +3399,7 @@
       id: tr.dataset.id || '',
       cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
       control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
+      popover: _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null,
     };
   }
 
@@ -3412,7 +3414,13 @@
     if (!tr) return;
     const td = f.cell >= 0 ? tr.cells[f.cell] : null;
     const control = td && f.control >= 0 ? window.SlideOver.focusables(td)[f.control] : null;
-    (control || tr).focus({ preventScroll: true });
+    // A pill gets its popover back as the user left it (open, closed or
+    // pinned), not the one its focusin would open.
+    if (control && f.popover && _pathPopover && control.classList.contains('path-overflow-pill')) {
+      _pathPopover.refocus(control, f.popover);
+    } else {
+      (control || tr).focus({ preventScroll: true });
+    }
   }
 
   function _remeasureRowHeight() {
@@ -3610,6 +3618,11 @@
     var existing = null, anchor = null, pinned = false, showTimer = null, hideTimer = null;
     var handingOff = false;
     function pillOf(el) { return el && el.closest ? el.closest('.path-overflow-pill') : null; }
+    // Focus a pill without its focusin opening a popover.
+    function focusQuietly(pill) {
+      handingOff = true;
+      try { pill.focus({ preventScroll: true }); } finally { handingOff = false; }
+    }
     function inPopover(el) { return !!(existing && el && existing.contains(el)); }
     // pillOf() is how the E2E tells these document listeners from other pages'.
     function onOutsidePress(ev) { if (existing && !inPopover(ev.target) && !pillOf(ev.target)) dismiss(); }
@@ -3693,16 +3706,26 @@
     _pathPopover = {
       isOpen: function () { return !!existing; },
       // #1581: the pill pass replaced a focused pill. The new one takes the
-      // focus, and the popover stays as it was: open (on the new pill),
-      // pinned, or closed.
+      // focus, and the popover stays as it was: open (by the new pill, which
+      // a scroll may have moved), pinned, or closed.
       handOff: function (from, to) {
         if (existing && anchor === from) {
           clearTimeout(hideTimer); // set by the old pill's focusout as it went
           anchor = to;
           to.setAttribute('aria-describedby', existing.id);
+          _positionPathPopover(existing, to);
         }
-        handingOff = true;
-        try { to.focus({ preventScroll: true }); } finally { handingOff = false; }
+        focusQuietly(to);
+      },
+      // #1581: a pill's popover state, for a redraw that replaces the pill
+      // and closes its popover; refocus() gives it to the new pill.
+      stateOf: function (pill) {
+        var mine = !!existing && anchor === pill;
+        return { open: mine, pinned: mine && pinned };
+      },
+      refocus: function (pill, state) {
+        focusQuietly(pill);
+        if (state.open) open(pill, state.pinned);
       },
       close: function (onlyIfStale) {
         if (!existing) return;
