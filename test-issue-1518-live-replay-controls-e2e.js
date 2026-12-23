@@ -19,6 +19,12 @@
  *     twice goes LIVE each time and plays nothing of the old replay (review
  *     F1: destroy() reset replayGen, so the second Play took the old replay
  *     up again).
+ *   - #1577: Rewind whose first page is held, then Speed to 4x, leave for
+ *     Nodes and come back (real taps on the nav): the Speed button shows the
+ *     4x chosen last; a new Rewind plays only its own page, and the old
+ *     visit's first page, answered after the new Rewind was pressed, plays
+ *     nothing (destroy() set replayGen back to 0, so the old page passed the
+ *     new visit's check).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1518-live-replay-controls-e2e.js
  */
@@ -35,16 +41,16 @@ async function test(name, fn) {
 function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
 
 const N = 200, OBS = 2, FIRST_PAGE = 50;
-function makeRows(t0) {
+function makeRows(t0, { n = N, tag = '15180', idBase = 8000000 } = {}) {
   const rows = [];
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; i < n; i++) {
     const ts = new Date(t0 + i * 40).toISOString();
-    const hash = ('15180' + String(i).padStart(5, '0')).padEnd(16, 'b');
+    const hash = (tag + String(i).padStart(5, '0')).padEnd(16, 'b');
     const observations = [];
     for (let j = 0; j < OBS; j++) {
       observations.push({ id: i * 10 + j, observer_id: 'obs-1518-' + j, observer_name: 'E2E-1518-' + j, timestamp: ts, snr: 5, rssi: -90, path_json: '[]' });
     }
-    rows.push({ id: 8000000 + i, hash, raw_hex: '15000102030405060708090a0b0c0d0e0f', timestamp: ts, first_seen: ts, path_json: '[]',
+    rows.push({ id: idBase + i, hash, raw_hex: '15000102030405060708090a0b0c0d0e0f', timestamp: ts, first_seen: ts, path_json: '[]',
       payload_type: 5, decoded_json: JSON.stringify({ type: 'GRP_TXT', channel: '#e2e', text: 'replay ' + i }), observation_count: OBS, observations });
   }
   return rows;
@@ -68,6 +74,35 @@ function serve(rows, url) {
 
 let browser;
 
+// Every feed card added in REPLAY mode from now on, by hash, in window[name].
+function watchFeed(page, name) {
+  return page.evaluate((name) => {
+    window[name] = [];
+    const feed = document.querySelector('#liveFeed .panel-content') || document.getElementById('liveFeed');
+    new MutationObserver((ms) => {
+      for (const m of ms) for (const n of m.addedNodes) {
+        if (n.nodeType === 1 && n.getAttribute('data-hash') && window._liveVCR().mode === 'REPLAY') window[name].push(n.getAttribute('data-hash'));
+      }
+    }).observe(feed, { childList: true, subtree: true });
+  }, name);
+}
+
+// To Nodes and back to Live with the nav a user has at this size.
+async function leaveAndComeBack(page, vp) {
+  if (vp.width < 500) {
+    await page.tap('[data-bottom-nav-tab="more"]');
+    await page.tap('[data-bottom-nav-more-route="nodes"]');
+  } else {
+    await page.click('.top-nav .nav-link[data-route="nodes"]');
+  }
+  await page.waitForFunction(() => location.hash.startsWith('#/nodes') && !document.querySelector('.live-page'), null, { timeout: 15000 });
+  if (vp.width < 500) await page.tap('[data-bottom-nav-tab="live"]');
+  else await page.click('.top-nav .nav-link[data-route="live"]');
+  await page.waitForSelector('.live-page', { timeout: 15000 });
+  await page.waitForFunction(() => window._liveVCR && document.getElementById('vcrPauseBtn'), null, { timeout: 15000 });
+  await page.waitForTimeout(800);
+}
+
 async function openReplay(vp) {
   const touch = vp.width < 500;
   const ctx = await browser.newContext({ viewport: vp, isMobile: touch, hasTouch: touch });
@@ -85,17 +120,8 @@ async function openReplay(vp) {
     pageReqs.push(route.request().url());
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(serve(rows, route.request().url())) });
   });
-  // Every feed card the replay adds, by hash.
-  await page.evaluate(() => {
-    window.__fed = [];
-    const feed = document.querySelector('#liveFeed .panel-content') || document.getElementById('liveFeed');
-    new MutationObserver((ms) => {
-      for (const m of ms) for (const n of m.addedNodes) {
-        if (n.nodeType === 1 && n.getAttribute('data-hash') && window._liveVCR().mode === 'REPLAY') window.__fed.push(n.getAttribute('data-hash'));
-      }
-    }).observe(feed, { childList: true, subtree: true });
-    while (window._liveVCR().speed !== 2) window._liveVcrSpeedCycle();
-  });
+  await watchFeed(page, '__fed'); // every feed card the replay adds, by hash
+  await page.evaluate(() => { while (window._liveVCR().speed !== 2) window._liveVcrSpeedCycle(); });
   // Start from a scrub to the window's start (as the #1502 suite does).
   await page.evaluate((since) => {
     const V = window._liveVCR();
@@ -177,29 +203,8 @@ function checkFeed(fed, rows, pageReqs) {
       await playPastFirstPage(page);
       await press('#vcrPauseBtn');
       assert(await page.evaluate(() => window._liveVCR().mode) === 'PAUSED', 'paused before leaving');
-      // To Nodes and back with the nav a user has at this size.
-      if (vp.width < 500) {
-        await page.tap('[data-bottom-nav-tab="more"]');
-        await page.tap('[data-bottom-nav-more-route="nodes"]');
-      } else {
-        await page.click('.top-nav .nav-link[data-route="nodes"]');
-      }
-      await page.waitForFunction(() => location.hash.startsWith('#/nodes') && !document.querySelector('.live-page'), null, { timeout: 15000 });
-      if (vp.width < 500) await page.tap('[data-bottom-nav-tab="live"]');
-      else await page.click('.top-nav .nav-link[data-route="live"]');
-      await page.waitForSelector('.live-page', { timeout: 15000 });
-      await page.waitForFunction(() => window._liveVCR && document.getElementById('vcrPauseBtn'), null, { timeout: 15000 });
-      await page.waitForTimeout(800);
-      // Every replay card from now on, in the new page's feed.
-      await page.evaluate(() => {
-        window.__fedBack = [];
-        const feed = document.querySelector('#liveFeed .panel-content') || document.getElementById('liveFeed');
-        new MutationObserver((ms) => {
-          for (const m of ms) for (const n of m.addedNodes) {
-            if (n.nodeType === 1 && n.getAttribute('data-hash') && window._liveVCR().mode === 'REPLAY') window.__fedBack.push(n.getAttribute('data-hash'));
-          }
-        }).observe(feed, { childList: true, subtree: true });
-      });
+      await leaveAndComeBack(page, vp);
+      await watchFeed(page, '__fedBack'); // every replay card from now on, in the new page's feed
       const modes = [];
       for (let i = 0; i < 4; i++) {
         await press('#vcrPauseBtn');
@@ -211,6 +216,57 @@ function checkFeed(fed, rows, pageReqs) {
       assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
       assert(modes.join() === 'PAUSED,LIVE,PAUSED,LIVE', 'every Play goes LIVE: ' + JSON.stringify(modes));
       assert(back.mode === 'LIVE' && back.fed === 0, 'nothing of the old replay plays: ' + JSON.stringify(back));
+    });
+
+    await test(`${size}: #1577 a Rewind whose first page is held when leaving Live plays nothing in the next visit; Speed keeps the last choice`, async () => {
+      const touch = vp.width < 500;
+      const ctx = await browser.newContext({ viewport: vp, isMobile: touch, hasTouch: touch });
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e && e.stack || e)));
+      const press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+      await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.live-page', { timeout: 15000 });
+      await page.waitForFunction(() => window._liveVCR && document.getElementById('vcrRewindBtn'), null, { timeout: 15000 });
+      await page.waitForTimeout(800);
+      const now = await page.evaluate(() => Date.now());
+      const oldRows = makeRows(now - 20 * 60000, { n: 20, tag: '15771', idBase: 8100000 });
+      const newRows = makeRows(now - 10 * 60000, { n: 20, tag: '15772', idBase: 8200000 });
+      // The first two Rewind pages (old visit, new visit) are held; later ones are the new visit's.
+      const held = [];
+      await page.route(/\/api\/packets\?.*since=/, async (route) => {
+        if (held.length < 2) { held.push(route); return; }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(serve(newRows, route.request().url())) });
+      });
+      const answer = (route, rows) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(serve(rows, route.request().url())) });
+
+      await press('#vcrRewindBtn');
+      for (let i = 0; i < 50 && held.length < 1; i++) await page.waitForTimeout(100);
+      assert(held.length === 1, 'the first visit asked for its first page: ' + held.length);
+      await press('#vcrSpeedBtn'); // 1x → 2x
+      await press('#vcrSpeedBtn'); // 2x → 4x, the last choice
+      await leaveAndComeBack(page, vp);
+      const speedBack = await page.evaluate(() => ({ speed: window._liveVCR().speed, label: document.getElementById('vcrSpeedBtn').textContent }));
+      await watchFeed(page, '__fed1577');
+
+      await press('#vcrRewindBtn');
+      for (let i = 0; i < 50 && held.length < 2; i++) await page.waitForTimeout(100);
+      assert(held.length === 2, 'the new visit asked for its own first page: ' + held.length);
+      await answer(held[0], oldRows); // the old visit's first page lands now
+      await page.waitForTimeout(1000);
+      const afterOld = await page.evaluate(() => ({ mode: window._liveVCR().mode, fed: window.__fed1577.slice(),
+        buffer: window._liveVCR().buffer.map((e) => e.pkt && e.pkt.hash).filter((h) => h && h.startsWith('15771')).length }));
+      await answer(held[1], newRows);
+      await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
+      await page.waitForFunction(() => window._liveVCR().mode !== 'REPLAY', null, { timeout: 60000 });
+      const fed = await page.evaluate(() => window.__fed1577.slice());
+      await ctx.close();
+      assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+      assert(speedBack.speed === 4 && speedBack.label === '4x', 'after coming back, Speed shows the last choice: ' + JSON.stringify(speedBack));
+      assert(afterOld.mode === 'LIVE' && afterOld.fed.length === 0 && afterOld.buffer === 0, 'the old first page plays nothing: ' + JSON.stringify(afterOld));
+      const oldFed = fed.filter((h) => h.startsWith('15771'));
+      assert(oldFed.length === 0, 'no packet of the old visit in the feed: ' + oldFed.length);
+      assert(fed.join() === newRows.map((r) => r.hash).join(), `the new Rewind plays its own page once, in order: ${fed.length}/${newRows.length}`);
     });
   }
   await browser.close();
