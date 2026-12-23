@@ -77,8 +77,8 @@ function engine(o) {
       progress('Sending the command…');
       return answer(o.command);
     },
-    async check(observer, spacingMs, progress) {
-      calls.push(['check', h.pub, observer, spacingMs]);
+    async check(observer, spacingMs, progress, full) {
+      calls.push(['check', h.pub, observer, spacingMs, full]);
       if (o.onCheck) o.onCheck();
       progress('Logging in with your admin key…');
       return answer(o.check);
@@ -113,9 +113,10 @@ test('run: the old key adds the new one, the new one checks the list and removes
   assert.deepStrictEqual(r.out, { outcome: 'moved', noReply: false, removal: REMOVED.removal, oldReport: null });
   assert.deepStrictEqual(r.calls, [
     ['command', OLD, BENCH.id, 'setperm ' + NEW + ' 3', 2500, true],
-    ['check', NEW, BENCH.id, 2500],
+    ['check', NEW, BENCH.id, 2500, true],
     ['remove', NEW, BENCH.id, ROWS, [OLD.slice(0, 12)], 2500, false],
-  ], 'one observer; a PATH before the setperm; the removal right after the check\'s own PATH and login');
+  ], 'one observer; a PATH before the setperm; a full check, which logs in also when this device has the new key as enrolled; ' +
+    'the removal right after the check\'s own PATH and login');
   assert.deepStrictEqual(r.from.statuses, [[NODE, 'pending']], 'the old key is not admin there any more');
   assert.deepStrictEqual(r.to.statuses, []);
   assert.deepStrictEqual(r.progress, [[1, 'Sending the command…'], [2, 'Logging in with your admin key…'], [3, 'Removing ' + OLD.slice(0, 12) + '…']]);

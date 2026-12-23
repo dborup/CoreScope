@@ -104,9 +104,12 @@
     // check says whether it did.
     var noReply = r.kind === 'no_reply';
 
+    // Step 2 is a full check: it logs in also when this device still has
+    // the new key as enrolled from before, so the node's own answer says
+    // whether that key is admin now.
     at(2);
     touch();
-    var c = await session(a.to).check(a.observer, a.spacingMs, function (t) { touch(); a.progress(2, t); });
+    var c = await session(a.to).check(a.observer, a.spacingMs, function (t) { touch(); a.progress(2, t); }, true);
     if (c.outcome === 'signed_out' || c.outcome === 'locked') return { outcome: c.outcome };
     if (c.outcome !== 'list' || c.blocked || !c.enrolled) return { outcome: 'stopped', step: 2, out: c, noReply: noReply };
 
