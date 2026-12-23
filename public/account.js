@@ -383,7 +383,7 @@
       state.account = acc;
       // While a My nodes change is queued the server's list is behind this
       // browser's: keep MyNodes, the re-read after the last one adopts it.
-      if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes);
+      if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes, identityIds(acc));
       MyNodes.setWriter(writer);
       return acc;
     }, function (err) {
@@ -392,10 +392,19 @@
     });
   }
 
+  // identityIds: the ids of every companion of the account (#1129), which
+  // tell the same account apart from another one whatever companion signed
+  // in (#1495).
+  function identityIds(acc) {
+    return ((acc && acc.identities) || []).map(function (i) { return i && i.id; });
+  }
+
   function signedOut() {
     state.account = null;
     MyNodes.setWriter(null);
     MyNodes.clearAccount();
+    // #1495: the account's clicked-off stars go at the sign-out itself.
+    if (typeof root.forgetAccountFavorites === 'function') root.forgetAccountFavorites();
   }
 
   // writer sends a MyNodes change to the account; a refused session falls
@@ -1157,7 +1166,7 @@
       var merged = MyNodes.mergedForMigration(max);
       mig.disabled = true;
       sendMyNodes({ op: 'set', nodes: merged.map(toServerNode) }).then(function () {
-        MyNodes.setAccount(state.account.identityPrefix, merged, max);
+        MyNodes.setAccount(state.account.identityPrefix, merged, max, identityIds(state.account));
         MyNodes.dismissMigration();
         renderAccount();
         showStatus({ text: 'Added. Your list is saved to your account.', kind: 'success' });

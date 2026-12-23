@@ -149,6 +149,8 @@ func TestRepeaterRequestsLiveCoverageRealLoad1458(t *testing.T) {
 // from the time those cursors were read count as covered.
 func TestRepeaterRequestsLiveCoverage1458(t *testing.T) {
 	start := eh1282Now.Truncate(time.Hour).Add(-23 * time.Hour)
+	// Live coverage starts the clock tolerance after the cursors (#1481).
+	cursors := func(edge time.Time) time.Time { return edge.Add(-requestClockTolerance) }
 	for _, tc := range []struct {
 		name          string
 		live, startup time.Time // zero: no cursors, no startup proof
@@ -156,15 +158,15 @@ func TestRepeaterRequestsLiveCoverage1458(t *testing.T) {
 		want          int
 	}{
 		{"neither", time.Time{}, time.Time{}, false, 0},
-		{"live from window start", start, time.Time{}, false, 24},
+		{"live from window start", cursors(start), time.Time{}, false, 24},
 		{"live before window", start.Add(-72 * time.Hour), time.Time{}, false, 24},
-		{"partial first hour", start.Add(time.Nanosecond), time.Time{}, false, 23},
-		{"current hour only", eh1282Now.Truncate(time.Hour), time.Time{}, false, 1},
-		{"live after now", eh1282Now.Add(time.Nanosecond), time.Time{}, false, 0},
-		{"failed background load", start.Add(5 * time.Hour), start, true, 19},
+		{"partial first hour", cursors(start.Add(time.Nanosecond)), time.Time{}, false, 23},
+		{"current hour only", cursors(eh1282Now.Truncate(time.Hour)), time.Time{}, false, 1},
+		{"live after now", cursors(eh1282Now.Add(time.Nanosecond)), time.Time{}, false, 0},
+		{"failed background load", cursors(start.Add(5 * time.Hour)), start, true, 19},
 		{"failed, no cursors", time.Time{}, start, true, 0},
-		{"startup earlier", start.Add(5 * time.Hour), start.Add(3 * time.Hour), false, 21},
-		{"live earlier", start.Add(3 * time.Hour), start.Add(5 * time.Hour), false, 21},
+		{"startup earlier", cursors(start.Add(5 * time.Hour)), start.Add(3 * time.Hour), false, 21},
+		{"live earlier", cursors(start.Add(3 * time.Hour)), start.Add(5 * time.Hour), false, 21},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, h := requestServer(t, requestConfig1458())
