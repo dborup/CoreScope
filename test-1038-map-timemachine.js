@@ -566,6 +566,95 @@ test('date header includes only events within the displayed period through today
   assert.strictEqual(h.panel().one('tm-date').textContent, 'December 2026 · <First> · Today');
 });
 
+// #1417 point 1: a period is on screen for one play step (150 ms by day),
+// too short to read its milestone. While playing, the header keeps the
+// label for HOLD_MS of steps; the steps themselves keep their pace.
+test('during play a milestone stays in the header about 2 s at every speed, at the normal pace (#1417)', async () => {
+  const today = D('2026-12-15');
+  const event = '2026-06-10';
+  for (const speed of ['day', 'week', 'month']) {
+    const h = harness(synthetic(300, 1, today), {}, { MC_GROWTH_EVENTS: [{ date: event, label: 'Press' }] });
+    const start = h.T.stepCursor(h.T.normalizeCursor(D(event), speed), speed, -2);
+    h.tm.open({ cursor: start, speed, play: true, foreign: false });
+    await flush();
+    h.frame();
+    assert.strictEqual(h.tm.state().cursor, start, speed + ': opens where the link says');
+    const ms = h.T.PLAY_MS[speed];
+    let cursor = start, shownMs = 0, firstShown = null, lastShown = null;
+    // The hold and a few steps more, all before the history's last day.
+    for (let i = 0; i < Math.ceil(h.T.HOLD_MS / ms) + 4; i++) {
+      h.frame(ms);
+      cursor = h.T.stepCursor(cursor, speed, 1);
+      assert.strictEqual(h.tm.state().cursor, cursor, speed + ' step ' + i + ': one step per PLAY_MS');
+      if (h.panel().one('tm-date').textContent.endsWith(' · Press')) {
+        shownMs += ms;
+        if (firstShown == null) firstShown = cursor;
+        lastShown = cursor;
+      }
+    }
+    assert.strictEqual(h.T.PLAY_MS[speed], { day: 150, week: 300, month: 700 }[speed], speed + ': the pace is unchanged');
+    assert.strictEqual(firstShown, h.T.normalizeCursor(D(event), speed), speed + ': first shown in the period of its date');
+    assert.ok(shownMs >= h.T.HOLD_MS && shownMs < h.T.HOLD_MS + ms, speed + ': shown ' + shownMs + ' ms');
+    assert.ok(cursor > lastShown, speed + ': gone again after the hold');
+    // Paused, a step shows only the events of its own period, as before.
+    h.panel().one('tm-play').fire('click');
+    h.tm.seek(h.T.stepCursor(firstShown, speed, 1));
+    h.frame();
+    assert.ok(!/Press/.test(h.panel().one('tm-date').textContent), speed + ': paused, the next period has no label');
+  }
+  assert.strictEqual(TM.HOLD_MS, 2000);
+});
+
+test('a pause, or play stopping at the end, shows only the period\'s own milestones; play never shows one before the history (#1417)', async () => {
+  const today = D('2026-12-15');
+  const data = synthetic(300, 1, today);
+  const minDay = h0 => h0.T.decode(data).minDay;
+  const h = harness(data, {}, { MC_GROWTH_EVENTS: [
+    { date: '2026-06-10', label: 'Press' }, { date: '2026-12-10', label: 'Late' },
+    { date: TM.isoDay(TM.decode(data).minDay - 3), label: 'Before' },
+  ] });
+  h.tm.open({ cursor: D('2026-06-08'), speed: 'day', play: true, foreign: false });
+  await flush();
+  h.frame();
+  for (let i = 0; i < 5; i++) h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(h.panel().one('tm-date').textContent, '13 Jun 2026 · Press', 'held while playing');
+  h.panel().one('tm-play').fire('click');
+  assert.strictEqual(h.panel().one('tm-date').textContent, '13 Jun 2026', 'a pause drops the held label');
+  assert.strictEqual(h.panel().one('tm-slider').getAttribute('aria-valuetext'), '13 Jun 2026');
+  // Play to the end: the last step holds 'Late'; stopping drops it.
+  h.tm.seek(today - 2);
+  h.frame();
+  h.panel().one('tm-play').fire('click');
+  for (let i = 0; i < 4; i++) h.frame(h.T.PLAY_MS.day);
+  assert.strictEqual(h.tm.state().play, false, 'stopped at the end');
+  assert.strictEqual(h.panel().one('tm-date').textContent, '15 Dec 2026', 'stopped at the end, no held label');
+  // Play at the end restarts at the first day: nothing from before it.
+  h.panel().one('tm-play').fire('click');
+  h.frame();
+  assert.strictEqual(h.tm.state().cursor, minDay(h));
+  assert.ok(!/Before/.test(h.panel().one('tm-date').textContent), h.panel().one('tm-date').textContent);
+});
+
+test('perf: a day play step with 3,000 nodes and 128 milestones costs well under a frame (#1417)', async () => {
+  const today = D('2026-12-15');
+  const events = Array.from({ length: 128 }, (_, i) => ({ date: TM.isoDay(today - 600 + i * 4), label: 'Milestone ' + i }));
+  const h = harness(synthetic(3000, 7, today), {}, { MC_GROWTH_EVENTS: events });
+  h.tm.open({ cursor: today - 590, speed: 'day', play: true, foreign: false });
+  await flush();
+  h.frame();
+  for (let i = 0; i < 30; i++) h.frame(h.T.PLAY_MS.day); // warm up
+  const c0 = h.tm.state().cursor, runs = [];
+  for (let r = 0; r < 9; r++) {
+    const t0 = process.hrtime.bigint();
+    for (let i = 0; i < 40; i++) h.frame(h.T.PLAY_MS.day);
+    runs.push(Number(process.hrtime.bigint() - t0) / 1e6 / 40);
+  }
+  runs.sort((a, b) => a - b);
+  console.log('    day step, 3,000 nodes, 128 milestones: median ' + runs[4].toFixed(3) + ' ms (min ' + runs[0].toFixed(3) + ', max ' + runs[8].toFixed(3) + ')');
+  assert.strictEqual(h.tm.state().cursor, c0 + 360, 'one step per frame');
+  assert.ok(runs[4] < 4, 'median ' + runs[4] + ' ms per step');
+});
+
 test('one request per mount; opening at the latest month; markers on the map; counter and note are text', async () => {
   const today = D('2026-12-15');
   const h = harness(synthetic(300, 1, today));
