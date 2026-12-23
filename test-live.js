@@ -708,7 +708,7 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     assert.strictEqual(r.VCR.mode, 'PAUSED');
     r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
     r.ctx.__pages.live.destroy(); // to Nodes
-    assert.strictEqual(r.VCR.replayGen, 0, 'precondition: destroy() resets the generation');
+    r.VCR.replayGen = 0; // the worst case: a new visit's generation climbs back to the old one
     const modes = [];
     for (let i = 0; i < 4; i++) { r.toggle(); modes.push(r.VCR.mode); }
     assert.deepStrictEqual(modes, ['PAUSED', 'LIVE', 'PAUSED', 'LIVE'], 'every Play goes LIVE');
@@ -734,6 +734,70 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     await settle();
     assert.strictEqual(r.VCR.mode, 'REPLAY', 'the new replay is not sent LIVE by the old one');
     assert.strictEqual(r.VCR.replayClock, null, 'and nothing of the old replay plays');
+  });
+
+  // #1577 — a Rewind or scrub whose first page is still loading when the
+  // user leaves Live must not play in the next visit. destroy() used to set
+  // replayGen to 0, so the next visit's Rewind/scrub counted up to the same
+  // generation and the old first page passed its check.
+  function leaveAndReturnWithHeldFirstPage(start) {
+    const r = makeReplay();
+    const held = [];
+    r.ctx.fetch = (url) => new Promise((res) => { held.push({ url, res }); });
+    const answer = (i, ids) => held[i].res({
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: () => Promise.resolve({ packets: ids.map((id, k) => ({ id, hash: 'p' + id, timestamp: new Date(Date.UTC(2026, 0, 2) + k * 1000).toISOString(), raw_hex: '00', path_json: '[]' })) }),
+    });
+    const leave = () => {
+      r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+      r.ctx.__pages.live.destroy();
+    };
+    leave(); // a fresh visit, as after the first navigation to Live
+    start(r); // visit 1: its first page is held
+    assert.strictEqual(held.length, 1, 'precondition: visit 1 asked for its first page');
+    leave(); // to Nodes while the first page is held
+    start(r); // visit 2: the same press
+    assert.strictEqual(held.length, 2, 'precondition: visit 2 asked for its own first page');
+    return { r, answer };
+  }
+  const bufferIds = (VCR) => Array.from(VCR.buffer, (e) => e.pkt.id);
+
+  for (const [name, start] of [
+    ['Rewind', (r) => r.ctx.window._liveVcrRewind(3600000)],
+    ['a scrub', (r) => r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000)],
+  ]) {
+    test(`#1577: ${name} whose first page is held when leaving Live does not play in the next visit`, async () => {
+      const { r, answer } = leaveAndReturnWithHeldFirstPage(start);
+      answer(0, [901, 902, 903]); // the old visit's first page lands now
+      await settle();
+      assert.ok(!bufferIds(r.VCR).some((id) => id >= 900), 'no packet of the old visit lands in the buffer: ' + bufferIds(r.VCR));
+      assert.strictEqual(r.VCR.replayClock, null, 'nothing of the old visit plays');
+      answer(1, [11, 12, 13]); // then the new visit's page
+      await settle();
+      assert.deepStrictEqual(bufferIds(r.VCR), [11, 12, 13], 'the new replay plays only its own page');
+      assert.strictEqual(r.VCR.mode, 'REPLAY');
+    });
+  }
+
+  test('#1577: destroy() moves the replay generation on, never back', () => {
+    const r = makeReplay();
+    r.VCR.replayGen = 5;
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy();
+    assert.ok(r.VCR.replayGen > 5, 'replayGen after destroy: ' + r.VCR.replayGen);
+  });
+
+  test('#1577: after coming back to Live the speed is the last one chosen, not the one from the first load', () => {
+    const r = makeReplay(); // loaded with no saved speed (1x)
+    r.speed(); // 1x → 2x, saved
+    r.speed(); // 2x → 4x, saved
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy();
+    assert.strictEqual(r.VCR.speed, 4);
+    r.ctx.localStorage.setItem('live-vcr-speed', 'junk');
+    r.ctx.__pages.live.destroy();
+    assert.strictEqual(r.VCR.speed, 1, 'an unknown saved value falls back to 1x');
   });
 
   test('Pause, then LIVE ends the replay; a later Pause/Play does not take it up', () => {
