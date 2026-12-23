@@ -23,6 +23,11 @@
  *   - the Rewind button says it replays the scope from its start (F6);
  *   - a failed page is tried again and the replay goes on; while it waits
  *     for a page, and when it gives up, a role=status line says so (F2);
+ *     the retry line stays up while a try runs (round 3 R6);
+ *   - a page given up while loaded packets still play says so without
+ *     saying the replay stopped; when the replay then ends and goes LIVE,
+ *     the line says why, for 15 s (round 3 R1, at 1x on a fake clock);
+ *   - at 375x560 the status line covers none of the bar's controls (R3);
  *   - a new replay started while the old one waits for a page gets its
  *     first page once (the old replay's wait does not pull it in again).
  *
@@ -90,10 +95,12 @@ function fulfill(route, rows, url, browserNow) {
   });
 }
 
-async function openLive(vp) {
+async function openLive(vp, opts) {
   const touch = vp.width < 500;
   const ctx = await browser.newContext({ viewport: vp, isMobile: touch, hasTouch: touch });
   const page = await ctx.newPage();
+  // A fake clock that flows at real speed until the test runs it forward.
+  if (opts && opts.clock) await page.clock.install();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e && e.stack || e)));
   await page.goto(`${BASE}/#/live`, { waitUntil: 'domcontentloaded' });
@@ -136,6 +143,22 @@ async function scrubTo(page, since) {
     const V = window._liveVCR();
     window._liveVcrPause(); V.scrubTs = since; document.getElementById('vcrPauseBtn').click();
   }, since);
+}
+
+// In the page: the bar's visible controls that the status line overlaps
+// (round 3 R3). Each needs its own room below the line.
+function coveredControls() {
+  const st = document.getElementById('vcrPageStatus');
+  const s = st.getBoundingClientRect();
+  const out = [];
+  for (const el of document.querySelectorAll('#vcrBar button, #vcrBar canvas, #vcrBar input, #vcrBar select, #vcrBar .vcr-lcd')) {
+    const b = el.getBoundingClientRect();
+    if (!b.width || !b.height || getComputedStyle(el).visibility === 'hidden') continue;
+    const w = Math.min(b.right, s.right) - Math.max(b.left, s.left);
+    const h = Math.min(b.bottom, s.bottom) - Math.max(b.top, s.top);
+    if (w > 0.5 && h > 0.5) out.push((el.id || el.className) + ' ' + Math.round(w) + 'x' + Math.round(h));
+  }
+  return out;
 }
 
 let browser;
@@ -241,6 +264,11 @@ async function run(vp, way) {
     }, now - 31 * 60000);
     await page.waitForFunction(() => window._liveVCR().playhead > 0, null, { timeout: 10000 });
     await page.waitForTimeout(1000); // A has played its 33 groups and waits for page 2
+    // F2: while the replay waits for a slow page, a role=status line says so.
+    const waiting = await page.evaluate(() => {
+      const st = document.getElementById('vcrPageStatus');
+      return { hidden: st.hidden, kind: st.dataset.kind, role: st.getAttribute('role'), text: st.textContent };
+    });
     await page.evaluate((since) => {
       const V = window._liveVCR();
       window._liveVcrPause(); V.scrubTs = since; document.getElementById('vcrPauseBtn').click();
@@ -253,6 +281,7 @@ async function run(vp, way) {
     });
     await ctx.close();
     assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+    assert(!waiting.hidden && waiting.kind === 'waiting' && waiting.role === 'status' && /Loading more packets/.test(waiting.text), 'it says when it waits for a page: ' + JSON.stringify(waiting));
     assert(r.a === 0, 'no entry of the old replay in the new buffer: ' + JSON.stringify(r));
     assert(r.n === r.unique, 'every observation once: ' + JSON.stringify(r));
   });
@@ -290,7 +319,8 @@ async function run(vp, way) {
     const retries = r.status.filter((x) => x.kind === 'retry');
     assert(retries.length >= 2 && retries.every((x) => x.role === 'status'), 'a role=status line per try: ' + JSON.stringify(r.status));
     assert(/Trying again in/.test(retries[0].text) && /1 of 3/.test(retries[0].text) && /2 of 3/.test(retries[retries.length - 1].text), 'it says when it tries again: ' + JSON.stringify(retries));
-    assert(r.status.some((x) => x.kind === 'waiting' && /Loading more packets/.test(x.text)), 'it says when it waits for a page: ' + JSON.stringify(r.status));
+    // R6: a try that runs keeps the retry line up (the "Loading more
+    // packets…" line belongs to a page that is slow, not failed).
     assert(r.hidden, 'the line goes away once the replay has its pages');
   });
 
@@ -305,7 +335,9 @@ async function run(vp, way) {
         await fulfill(route, rows, url, now);
       });
       await instrument(page);
-      await page.evaluate(() => { window.LiveReplayPages.RETRY_DELAYS = [100, 200, 300]; });
+      // The last wait is long, so page 1's 33 groups (at 8x) have played
+      // and the replay waits when the page is given up.
+      await page.evaluate(() => { window.LiveReplayPages.RETRY_DELAYS = [100, 200, 2500]; });
       await scrubTo(page, now - 31 * 60000);
       await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
       await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 30000 });
@@ -320,17 +352,101 @@ async function run(vp, way) {
           vw: window.innerWidth, vh: window.innerHeight,
           scrollX: document.documentElement.scrollWidth > window.innerWidth,
           creditBottom: (() => { const c = document.querySelector('#liveMap .leaflet-control-attribution'); return c ? c.getBoundingClientRect().bottom : null; })(),
+          gaveUp: window.__status.filter((x) => x.kind === 'gaveup').length,
         };
       });
+      const covered = await page.evaluate(coveredControls);
       await ctx.close();
       assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
       assert(r.n === 1 + 4, 'the first page and four tries of the second: ' + r.n);
+      assert(r.gaveUp === 0, 'the replay was already waiting, so the stop is final at once (no "playing what is loaded")');
+      assert(covered.length === 0, 'the status line covers no control of the bar (R3): ' + covered.join(', '));
       assert(r.fed === 33, 'page 1 played to its end: ' + r.fed);
       assert(!r.hidden && r.kind === 'failed' && r.role === 'status', 'a role=status failure line: ' + JSON.stringify(r));
       assert(/Replay stopped/.test(r.text) && /HTTP 503/.test(r.text), 'it says why: ' + r.text);
       assert(r.box.w > 0 && r.box.h > 0 && r.box.top >= 0 && r.box.bottom <= r.vh && r.box.left >= 0 && r.box.right <= r.vw, 'visible in the viewport: ' + JSON.stringify(r));
       assert(!r.scrollX, 'no sideways scroll');
       assert(r.creditBottom == null || r.creditBottom <= r.box.top + 1, 'the map credit stays above the line, uncovered: ' + JSON.stringify(r));
+    });
+  }
+
+  // Round 3 R1: at 1x the prefetch asks for page 2 with nearly all of page 1
+  // still to play, so a page that fails every try is given up (after
+  // 1+2+4+8 s) while packets still play. The line must not say the replay
+  // stopped then; when it really ends and goes LIVE, it says why, for 15 s.
+  // 60 packets 1.2 s apart, page 1 holds 50; a fake clock runs it forward.
+  // Also R6: from the first retry to the give-up the line never hides.
+  for (const vp of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
+    await test(`${vp.width}x${vp.height}: a page given up while packets still play says so; going LIVE says why`, async () => {
+      const { ctx, page, errors, now } = await openLive(vp, { clock: true });
+      const rows = makeRows(now - 30 * 60000).slice(0, 60).map((r, i) => {
+        const ts = new Date(now - 30 * 60000 + i * 1200).toISOString();
+        return Object.assign({}, r, { timestamp: ts, first_seen: ts, observation_count: 1,
+          observations: [Object.assign({}, r.observations[0], { timestamp: ts })] });
+      });
+      let n = 0;
+      await page.route(/\/api\/packets\?.*since=/, async (route) => {
+        const url = route.request().url();
+        if (++n >= 2) return route.fulfill({ status: 503, body: 'down' });
+        await fulfill(route, rows, url, now);
+      });
+      await instrument(page);
+      await page.evaluate((coveredSrc) => {
+        while (window._liveVCR().speed !== 1) window._liveVcrSpeedCycle();
+        window.__trace = [];
+        const st = document.getElementById('vcrPageStatus');
+        const rec = () => window.__trace.push({ t: Date.now(), mode: window._liveVCR().mode, hidden: st.hidden, kind: st.dataset.kind || null,
+          text: st.textContent, fed: window.__fed.length, covered: st.hidden ? [] : window.__covered() });
+        window.__covered = new Function('return (' + coveredSrc + ')')();
+        new MutationObserver(rec).observe(st, { childList: true, characterData: true, subtree: true, attributes: true });
+        let last = window._liveVCR().mode;
+        setInterval(() => { const m = window._liveVCR().mode; if (m !== last) { last = m; rec(); } }, 50);
+      }, coveredControls.toString());
+      const t0 = await page.evaluate(() => Date.now());
+      await scrubTo(page, now - 31 * 60000);
+      await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
+      let liveAt = null;
+      for (let i = 0; i < 400; i++) {
+        await page.clock.runFor(500);
+        await page.waitForTimeout(15);
+        const st = await page.evaluate(() => ({ mode: window._liveVCR().mode, t: Date.now() }));
+        if (st.mode === 'LIVE' && liveAt == null) liveAt = st.t;
+        if (liveAt != null && st.t - liveAt > 16500) break;
+      }
+      const r = await page.evaluate(() => ({ trace: window.__trace.slice(), fed: window.__fed.length, reqs: window.__pageReqs.length,
+        hidden: document.getElementById('vcrPageStatus').hidden }));
+      await ctx.close();
+      const tr = r.trace;
+      const show = (x) => `${x.t - t0}ms ${x.mode} ${x.hidden ? '(hidden)' : x.kind + ': ' + x.text} fed=${x.fed}`;
+      const dump = tr.map(show).join('\n    ');
+      assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+      assert(liveAt != null, 'the replay went LIVE:\n    ' + dump);
+      assert(r.reqs === 1 + 1 + 4, 'the first page, then page 2 and its four tries: ' + r.reqs);
+      assert(r.fed === 50, 'page 1 played to its end: ' + r.fed);
+      const gave = tr.findIndex((x) => !x.hidden && x.kind === 'gaveup');
+      assert(gave >= 0, 'a line when the page is given up:\n    ' + dump);
+      const g = tr[gave];
+      assert(g.mode === 'REPLAY' && g.fed < 50, 'given up while packets still play: ' + show(g));
+      assert(/Could not load more packets/.test(g.text) && /HTTP 503/.test(g.text) && !/stop/i.test(g.text), 'it does not claim the replay stopped: ' + g.text);
+      assert(!tr.some((x) => x.mode === 'REPLAY' && x.kind === 'failed'), 'no "Replay stopped" while it plays:\n    ' + dump);
+      // R6: the retry line stays up while each try runs.
+      const firstRetry = tr.findIndex((x) => !x.hidden && x.kind === 'retry');
+      assert(firstRetry >= 0 && firstRetry < gave, 'retry lines before the give-up:\n    ' + dump);
+      assert(!tr.slice(firstRetry, gave).some((x) => x.hidden), 'the line never hides between tries (R6):\n    ' + dump);
+      // The line stays up from the give-up to the end of the replay.
+      assert(!tr.slice(gave).some((x) => x.mode === 'REPLAY' && x.hidden), 'the give-up line stays up while the replay plays:\n    ' + dump);
+      const atLive = tr.find((x) => x.mode === 'LIVE');
+      const lastLive = tr.filter((x) => x.mode === 'LIVE');
+      const stopped = lastLive.find((x) => !x.hidden && x.kind === 'failed');
+      assert(stopped && /Replay stopped/.test(stopped.text) && /HTTP 503/.test(stopped.text), 'going LIVE says why:\n    ' + dump);
+      assert(atLive && !atLive.hidden && atLive.kind === 'failed', 'the reason is up when the mode turns LIVE: ' + show(atLive));
+      const hideAt = lastLive.find((x) => x.hidden && x.t > stopped.t);
+      assert(hideAt && hideAt.t - stopped.t >= 14500 && hideAt.t - stopped.t <= 16000, 'the reason stays up for 15 s: ' + (hideAt ? hideAt.t - stopped.t : 'never hidden'));
+      assert(r.hidden, 'then the line goes away');
+      if (vp.width < 500) {
+        const cov = tr.filter((x) => x.covered && x.covered.length);
+        assert(cov.length === 0, 'the status line covers no control of the bar (R3): ' + cov.map((x) => show(x) + ' → ' + x.covered.join(', ')).join('\n    '));
+      }
     });
   }
 
@@ -367,7 +483,8 @@ async function run(vp, way) {
     await scrubTo(page, now - 31 * 60000);
     await page.waitForFunction(() => window._liveVCR().mode === 'REPLAY', null, { timeout: 10000 });
     await page.waitForFunction(() => window._liveVCR().mode === 'LIVE', null, { timeout: 60000 });
-    const r = await page.evaluate(() => ({ fed: window.__fed.slice(), heads: window.__heads.slice(), clock: window.__clock.slice() }));
+    const r = await page.evaluate(() => ({ fed: window.__fed.slice(), heads: window.__heads.slice(), clock: window.__clock.slice(), status: window.__status.slice(),
+      hidden: document.getElementById('vcrPageStatus').hidden }));
     await ctx.close();
     assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
     assert(r.fed.length === N && new Set(r.fed).size === N, `every packet once: ${r.fed.length}/${N}`);
@@ -383,6 +500,7 @@ async function run(vp, way) {
     }
     assert(r.clock.length > 50, 'the clock ticked during the replay: ' + r.clock.length);
     assert(back === 0, 'the replay clock never ran back (largest step back ' + back + ' s)');
+    assert(r.hidden, 'no status line is left up');
   });
 
   // F6: the Rewind button names the scope it replays from its start.

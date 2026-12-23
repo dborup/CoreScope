@@ -1385,9 +1385,10 @@
   }
 
   // #1502 — the replay's page status line (role=status): waiting for a
-  // page, trying a failed one again, or why the replay stopped. null hides
-  // it; a failure stays up for REPLAY_FAILED_SHOW_MS, past the return to
-  // LIVE, unless a new replay starts.
+  // page, trying a failed one again, a page given up while loaded packets
+  // still play ('gaveup'), or why the replay stopped. null hides it; a
+  // failure stays up for REPLAY_FAILED_SHOW_MS, past the return to LIVE,
+  // unless a new replay starts.
   const REPLAY_FAILED_SHOW_MS = 15000;
   const REPLAY_WAITING_TEXT = 'Loading more packets…';
   let replayStatusTimer = null;
@@ -1422,6 +1423,13 @@
     bar.style.setProperty('--vcr-page-status-h', el.hidden ? '0px' : Math.ceil(el.getBoundingClientRect().height) + 'px');
     if (_vcrHeightPublish) _vcrHeightPublish();
   }
+  // Once per pager: a replay already waiting hears it when the page is
+  // given up, and tick then ends that replay without saying it again.
+  function setReplayStoppedStatus(pager) {
+    if (pager.stopShown) return;
+    pager.stopShown = true;
+    setReplayPageStatus('failed', 'Replay stopped: packets could not be loaded (' + pager.failed + ').');
+  }
   function clearReplayFailure() {
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
     setReplayPageStatus(null);
@@ -1429,9 +1437,13 @@
 
   // #1502 review F2 — the pager's next page, tried again after each of
   // LiveReplayPages.RETRY_DELAYS when it fails. The pager keeps its cursor,
-  // so a try that succeeds goes on where the replay was. Gives up (rejects)
-  // after the last wait, and says so; stops quietly once another replay or
-  // LIVE owns VCR.
+  // so a try that succeeds goes on where the replay was. The retry line
+  // stays up until the try returns (round 3 R6: no hide and show per try).
+  // Gives up (rejects) after the last wait and keeps why in pager.failed.
+  // A replay that still has loaded packets to play says so without saying
+  // it stopped; tick says why when it really ends (R1). Without such a
+  // replay (the first page, or one already waiting) the stop is final at
+  // once. Stops quietly once another replay or LIVE owns VCR.
   function fetchReplayPageRetrying(pager) {
     const LRP = window.LiveReplayPages;
     const gen = VCR.replayGen;
@@ -1445,7 +1457,9 @@
         if (!current()) throw err;
         const why = (err && err.message) || 'network error';
         if (tries >= LRP.RETRY_DELAYS.length) {
-          setReplayPageStatus('failed', 'Replay stopped: packets could not be loaded (' + why + ').');
+          pager.failed = why;
+          if (replayAddPage && !replayWaiting) setReplayPageStatus('gaveup', 'Could not load more packets (' + why + '). Playing what is loaded.');
+          else setReplayStoppedStatus(pager);
           throw err;
         }
         const wait = LRP.RETRY_DELAYS[tries++];
@@ -1453,7 +1467,6 @@
           Math.round(wait / 1000) + ' s (' + tries + ' of ' + LRP.RETRY_DELAYS.length + ')…');
         return new Promise(function(resolve) { setTimeout(resolve, wait); }).then(function() {
           if (!current()) throw err;
-          setReplayPageStatus(replayWaiting ? 'waiting' : null, REPLAY_WAITING_TEXT);
           return attempt();
         });
       });
@@ -1600,6 +1613,9 @@
           });
           return;
         }
+        // R1 — a page given up while this replay still played: say now,
+        // as it goes LIVE, why it stopped.
+        if (VCR.pager && VCR.pager.failed) setReplayStoppedStatus(VCR.pager);
         vcrResumeLive();
         return;
       }

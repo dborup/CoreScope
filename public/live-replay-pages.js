@@ -24,7 +24,9 @@
  * The first page is not bounded by time. Later pages end one second after
  * the server's clock (the HTTP Date) when the first page was answered, so
  * they hold what one answer held then, the paging ends even at 1/4x, and a
- * browser clock that runs behind leaves out nothing.
+ * browser clock that runs behind leaves out nothing. Unlike one answer, they
+ * leave out a packet stamped more than that second past the server's clock
+ * (an observer clock that runs ahead).
  *
  * Pure: no DOM, no globals besides window.LiveReplayPages. live.js wires it.
  */
