@@ -14,6 +14,13 @@
  *    once, Cancel leaves storage byte for byte; an import that worked says
  *    so (and how many filters it replaced) in a role=status line in view;
  *    a refused file still says why
+ *  - #1499: after Cancel the Import button keeps its text; after OK the
+ *    focus is back on it; one lost filter is asked about in the singular; a
+ *    filter saved in a second tab while the question is open stops the
+ *    import with nothing changed
+ *  - #1499: the Export panel says how many saved filters do not fit past 200
+ *  - #1499: on a cold start at 375x560 (no tip marked seen) no gesture tip
+ *    lies over the customizer or its import answer
  *  SHOT_DIR=<dir> also saves screenshots of the notice and the answers, and
  *  the confirm text.
  *
@@ -209,6 +216,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const fileReplace = writeFile('replace.json', { theme: { accent: '#2266aa' }, savedFilters: [{ name: 'From laptop', expr: 'hops > 1' }] });
   const fileBad = writeFile('bad.json', { savedFilters: 'nope' });
   const filePlain = writeFile('plain.json', { distanceUnit: 'km' });
+  const fileOther = writeFile('other.json', { theme: { accent: '#993311' }, savedFilters: [{ name: 'Other', expr: 'snr > 4' }] });
+  const manyFilters = (n) => Array.from({ length: n }, (_, i) => ({ name: 'f' + i, expr: 'hops > ' + i, ts: i }));
   const shotDir = process.env.SHOT_DIR || '';
   const configs = [
     { w: 1280, h: 800, touch: false, theme: 'light' }, { w: 1280, h: 800, touch: false, theme: 'dark' },
@@ -227,6 +236,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     }, cfg.theme);
     const rp = await rctx.newPage();
     rp.setDefaultTimeout(8000);
+    // #1499: a second tab of the same browser, which saves a filter while
+    // the import question is open in the first.
+    const other = await rctx.newPage();
+    await other.goto(BASE + '/style.css', { waitUntil: 'domcontentloaded' });
     const errors = [];
     rp.on('pageerror', (e) => errors.push(e.message));
     const dialogs = [];
@@ -235,6 +248,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       dialogs.push(d.message());
       // A native dialog cannot be captured headless; keep its text instead.
       if (shotDir) fsx.writeFileSync(path.join(shotDir, 'confirm-' + tag.replace(' ', '-') + '.txt'), d.message());
+      if (answer === 'other-tab') {
+        await other.evaluate((k) => {
+          const list = JSON.parse(localStorage.getItem(k) || '[]');
+          list.push({ name: 'Tab two', expr: 'snr > 9', ts: 9 });
+          localStorage.setItem(k, JSON.stringify(list));
+        }, SF_KEY);
+      }
       if (answer) await d.accept(); else await d.dismiss();
     });
     const press = (sel) => cfg.touch ? rp.locator(sel).first().tap() : rp.locator(sel).first().click();
@@ -264,6 +284,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       return r;
     };
 
+    const openCustomizer = async () => {
+      if (cfg.touch) {
+        await press('[data-bottom-nav-tab="more"]');
+        await press('[data-mpa-mirror="customizeToggle"]');
+      } else await press('#customizeToggle');
+      await rp.waitForSelector('.cust-overlay:not(.hidden)');
+    };
+
     await step(tag + ': the Export panel names a saved filter too long for the file, as text', async () => {
       await rp.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
       await rp.evaluate(([k, list]) => {
@@ -272,11 +300,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       }, [SF_KEY, LOCAL]);
       await rp.reload({ waitUntil: 'load' });
       await rp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
-      if (cfg.touch) {
-        await press('[data-bottom-nav-tab="more"]');
-        await press('[data-mpa-mirror="customizeToggle"]');
-      } else await press('#customizeToggle');
-      await rp.waitForSelector('.cust-overlay:not(.hidden)');
+      await openCustomizer();
       await press('.cust-tab[data-tab="export"]');
       await rp.waitForSelector('[data-cv2-too-long]');
       const note = await rp.locator('[data-cv2-too-long]').textContent();
@@ -301,6 +325,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(/Import the file anyway\?$/.test(msg), 'ends with the question');
       assert(await storage() === before, 'storage changed after Cancel');
       await assertInView('#cv2ImportStatus');
+      const label = (await rp.locator('#cv2ImportFile').textContent()).trim();
+      assert(label === 'Import File', '#1499: the button text after Cancel is ' + JSON.stringify(label));
     });
 
     await step(tag + ': after OK the answer is in view, announced, and counts the replaced filters', async () => {
@@ -313,13 +339,30 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const stored = await rp.evaluate((k) => JSON.parse(localStorage.getItem(k)).map(f => f.name), SF_KEY);
       assert(JSON.stringify(stored) === '["From laptop"]', 'stored ' + JSON.stringify(stored));
       assert(await rp.locator('[data-cv2-too-long]').count() === 0, 'the too-long note goes when that filter is gone');
+      const focused = await rp.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName));
+      assert(focused === 'cv2ImportFile', '#1499: the focus after an import is on ' + focused);
       await shot('imported');
+    });
+
+    await step(tag + ': one lost filter is asked about in the singular; a filter saved in another tab meanwhile stops the import', async () => {
+      answer = 'other-tab';
+      await importFile(fileOther);
+      await waitStatus('Your saved filters changed while this question was open. Nothing was changed; import the file again.');
+      answer = false;
+      assert(dialogs.length === 3, 'one more dialog, got ' + dialogs.length);
+      assert(dialogs[2].indexOf('This saved filter is not in the file, or is different in it, and will be lost: From laptop. ') !== -1, 'singular: ' + dialogs[2]);
+      const stored = await rp.evaluate((k) => JSON.parse(localStorage.getItem(k)).map(f => f.name), SF_KEY);
+      assert(JSON.stringify(stored) === '["From laptop","Tab two"]', 'the other tab\'s filter must stay: ' + JSON.stringify(stored));
+      const theme = await rp.evaluate(() => JSON.parse(localStorage.getItem('cs-theme-overrides') || '{}').theme);
+      assert(theme && theme.accent === '#2266aa', 'nothing else imported either: ' + JSON.stringify(theme));
+      await assertInView('#cv2ImportStatus');
+      await shot('changed');
     });
 
     await step(tag + ': no dialog when nothing would be lost; the answer says Imported.', async () => {
       await importFile(filePlain);
       await waitStatus('Imported.');
-      assert(dialogs.length === 2, 'no dialog, got ' + dialogs.length);
+      assert(dialogs.length === 3, 'no dialog, got ' + dialogs.length);
       await assertInView('#cv2ImportStatus');
     });
 
@@ -328,15 +371,89 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const why = '"savedFilters" must be an array of saved filters';
       await waitStatus(why);
       assert((await rp.locator('#cv2ImportFile').textContent()).trim() === why, 'button text');
-      assert(dialogs.length === 2, 'no dialog for a refused file');
+      assert(dialogs.length === 3, 'no dialog for a refused file');
       await assertInView('#cv2ImportStatus');
       await shot('refused');
+    });
+
+    await step(tag + ': the Export panel says how many saved filters do not fit past 200', async () => {
+      await rp.evaluate(([k, list]) => localStorage.setItem(k, JSON.stringify(list)), [SF_KEY, manyFilters(203)]);
+      await press('.cust-close');
+      await rp.waitForSelector('.cust-overlay.hidden', { state: 'attached' });
+      await openCustomizer();
+      await rp.waitForSelector('[data-cv2-over-limit]');
+      const note = (await rp.locator('[data-cv2-over-limit]').textContent()).trim();
+      assert(note === 'The file holds at most 200 saved filters. 3 saved filters do not fit and stay only in this browser.', 'note: ' + note);
+      await assertInView('[data-cv2-over-limit]');
+      await shot('over-limit');
     });
 
     await step(tag + ': no page errors', async () => {
       assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
     });
     await rctx.close();
+  }
+
+  // ── #1499: a cold start at 375x560, no gesture tip marked seen. The tab
+  // swipe tip lay over the right half of the import answer for seconds. ──
+  {
+    const tag = '375x560 cold';
+    const cctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
+    await cctx.addInitScript(() => { localStorage.setItem('meshcore-user-level', 'experienced'); });
+    const cp = await cctx.newPage();
+    cp.setDefaultTimeout(8000);
+    const errors = [];
+    cp.on('pageerror', (e) => errors.push(e.message));
+    const tap = (sel) => cp.locator(sel).first().tap();
+    // Visible tips, and whether the answer's right half is on top.
+    const probe = () => cp.evaluate(() => {
+      const tips = Array.from(document.querySelectorAll('[data-gesture-hint]')).filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.width && r.height && getComputedStyle(el).visibility !== 'hidden';
+      }).map(el => el.getAttribute('data-gesture-hint'));
+      const st = document.getElementById('cv2ImportStatus');
+      let rightOnTop = null;
+      if (st && st.textContent) {
+        const b = st.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.right - 12, b.top + b.height / 2);
+        rightOnTop = !!hit && st.contains(hit);
+      }
+      return { tips, rightOnTop };
+    });
+
+    await step(tag + ': a tip shows on the packets page before the customizer opens', async () => {
+      await cp.goto(BASE + '/#/packets', { waitUntil: 'load' });
+      await cp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
+      await cp.waitForSelector('[data-gesture-hint]', { timeout: 6000 });
+    });
+
+    await step(tag + ': no gesture tip lies over the customizer or its import answer', async () => {
+      await tap('[data-bottom-nav-tab="more"]');
+      await tap('[data-mpa-mirror="customizeToggle"]');
+      await cp.waitForSelector('.cust-overlay:not(.hidden)');
+      await tap('.cust-tab[data-tab="export"]');
+      const [chooser] = await Promise.all([cp.waitForEvent('filechooser'), tap('#cv2ImportFile')]);
+      await chooser.setFiles(filePlain);
+      await cp.waitForFunction(() => { const el = document.getElementById('cv2ImportStatus'); return el && el.textContent === 'Imported.'; });
+      // The tip used to stay for its full 8 s; watch the answer for 3 s.
+      for (let i = 0; i < 12; i++) {
+        const r = await probe();
+        assert(r.tips.length === 0, 'a tip is up while the customizer is open: ' + r.tips.join(', '));
+        assert(r.rightOnTop === true, 'the right half of the answer is covered');
+        await cp.waitForTimeout(250);
+      }
+      if (shotDir) await cp.screenshot({ path: path.join(shotDir, 'cold-375x560.png') });
+    });
+
+    await step(tag + ': the tip that was up is not marked seen', async () => {
+      const seen = await cp.evaluate(() => Object.keys(localStorage).filter(k => k.indexOf('meshcore-gesture-hints-') === 0 && localStorage.getItem(k) === 'seen'));
+      assert(seen.length === 0, 'marked seen: ' + seen.join(', '));
+    });
+
+    await step(tag + ': no page errors', async () => {
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    });
+    await cctx.close();
   }
   fsx.rmSync(tmp, { recursive: true, force: true });
 
