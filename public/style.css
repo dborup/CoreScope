@@ -8852,7 +8852,15 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-bar-label { overflow-wrap: anywhere; min-width: 0; }
 .own-an-bar-text { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
-.own-an-more-nodes { margin-top: 6px; min-height: 44px; }
+/* #1529: a text link right under the last row, not a boxed button. The 44 px
+   tap area reaches down into the empty space below it (the negative margin),
+   never up over the row above. */
+.own-an-more { display: inline-flex; align-items: flex-start; gap: 4px; min-height: 44px; margin: 2px 0 -14px; padding: 4px 8px 0 0; border: 0; background: none; color: var(--link-color); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; touch-action: manipulation; }
+.own-an-more-areas { margin-bottom: -10px; }
+.own-an-more::after { content: '\25BE'; }
+.own-an-more[aria-expanded="true"]::after { content: '\25B4'; }
+.own-an-more:hover { text-decoration: underline; }
+.own-an-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 4px; }
 .own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
 .own-an-add { display: inline-block; min-height: 24px; }
 /* #1188 M3 coverage: the total meter, the area bars, the table's sort
@@ -8861,7 +8869,6 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-cov-total .own-an-meter { height: 10px; border-radius: 5px; }
 .own-an-cov-parts { margin-top: 4px; }
 .own-an-areas-head { margin-top: 20px; }
-.own-an-more-areas { min-height: 44px; }
 .own-an-th-btn { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
 .own-an-areas-table thead th:nth-child(n+2) .own-an-th-btn { justify-content: flex-end; }
 .own-an-areas-table th[aria-sort] .own-an-th-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

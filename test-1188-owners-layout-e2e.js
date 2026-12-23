@@ -297,6 +297,20 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       assert(await visible() === 5, await visible() + ' of 9 nodes visible');
       assert(await page.$eval(first + ' .own-an-more-nodes', (b) => b.textContent + '|' + b.getAttribute('aria-expanded')) === 'Show all 9 nodes|false', 'the cap button');
       assert((await page.$$('.own-an-owner:nth-child(2) .own-an-more-nodes')).length === 0, 'a button for 3 nodes');
+      // #1529: a text link close under the last row, not a boxed button, and
+      // its 44 px tap area never lies over the row above.
+      const link = await page.$eval(first + ' .own-an-more-nodes', (b) => {
+        const cs = getComputedStyle(b), own = b.closest('.own-an-owner');
+        const rows = [...own.querySelectorAll('.own-an-node')].filter((n) => n.getBoundingClientRect().height > 0);
+        const last = rows[rows.length - 1].getBoundingClientRect(), box = b.getBoundingClientRect();
+        const next = own.nextElementSibling.querySelector('.own-an-owner-head').getBoundingClientRect();
+        return { border: cs.borderTopWidth, bg: cs.backgroundColor, takes: own.getBoundingClientRect().bottom - last.bottom,
+          above: box.top - last.bottom, below: next.top - box.bottom, height: b.offsetHeight };
+      });
+      assert(link.border === '0px' && /rgba\(0, 0, 0, 0\)|transparent/.test(link.bg), 'boxed: ' + JSON.stringify(link));
+      assert(link.takes <= 34, 'takes ' + link.takes + ' px of the list');
+      assert(link.above >= 0 && link.below >= 0, 'the tap area lies over a neighbour: ' + JSON.stringify(link));
+      assert(link.height >= 44, 'tap area ' + link.height + ' px');
       await tap(page, first + ' .own-an-more-nodes');
       assert(await visible() === 9, await visible() + ' of 9 nodes visible after Show all');
       assert(await page.$eval(first + ' .own-an-more-nodes', (b) => b.textContent + '|' + b.getAttribute('aria-expanded')) === 'Show fewer nodes|true', 'the open cap button');
@@ -446,6 +460,8 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
     const vis = () => page.$$eval('.own-an-area-bars .own-an-bar', (bs) => bs.filter((b) => b.getBoundingClientRect().height > 0).length);
     assert(await vis() === 10, await vis() + ' bars visible');
     assert(await page.$eval('.own-an-more-areas', (b) => b.textContent) === 'Show all 14', 'the button');
+    const gap = await page.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); return { h: r('.own-an-more-areas').height, below: r('details.own-an-areas-fold').top - r('.own-an-more-areas').bottom }; });
+    assert(gap.h >= 44 && gap.below >= 0, 'the areas link lies over the table fold: ' + JSON.stringify(gap));
     await tap(page, '.own-an-more-areas');
     assert(await vis() === 14 && !(await page.$('.own-an-more-areas')), 'Show all');
     assert(await page.evaluate(() => document.activeElement && document.activeElement.closest('.own-an-bar') && document.activeElement.closest('.own-an-bar').dataset.key), 'focus is lost');
