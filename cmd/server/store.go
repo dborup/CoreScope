@@ -2637,7 +2637,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	if q.Limit <= 0 {
 		q.Limit = defaultPacketQueryLimit
@@ -3423,7 +3423,7 @@ func (s *PacketStore) GetStoreMemoryBreakdown() *StoreMemoryBreakdown {
 func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byTxID[id]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3436,7 +3436,7 @@ func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
 func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3449,7 +3449,7 @@ func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
 func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	obs := s.byObsID[id]
 	if obs == nil || s.hiddenPredicateLocked().hidesTx(s.byTxID[obs.TransmissionID]) {
@@ -3464,7 +3464,7 @@ func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
 func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface{} {
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, true) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
 	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
@@ -3517,7 +3517,7 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 	}
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	// Use byNode index instead of scanning all packets (O(indexed) vs O(all×pubkeys×json)).
 	hidden := s.hiddenPredicateLocked()
@@ -4043,6 +4043,14 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			}
 			broadcastMap["decoded"] = decoded
 			broadcastMap["packet"] = pkt
+			// #1552: the reception this frame reports, its observation's id
+			// and own time. `id`, `timestamp` and `first_seen` stay the
+			// transmission's id and first reception for the readers that
+			// use them. Set after the top-level copy above, so they ride
+			// only in data.packet (the object the Packets page reads): a
+			// frame grows by one copy of them, not two.
+			pkt["observation_id"] = obs.ID
+			pkt["observation_timestamp"] = strOrNil(obs.Timestamp)
 			result = append(result, broadcastMap)
 		}
 	}
@@ -4361,6 +4369,9 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		}
 		broadcastMap["decoded"] = decoded
 		broadcastMap["packet"] = pkt
+		// #1552: the reception, only in data.packet (see IngestNewFromDB).
+		pkt["observation_id"] = obs.ID
+		pkt["observation_timestamp"] = strOrNil(obs.Timestamp)
 		broadcastMaps = append(broadcastMaps, broadcastMap)
 	}
 
@@ -11113,7 +11124,7 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 
 	s.mu.RLock()
 	var jobs []resolvedPathJob
-	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
+	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
 
 	packets := s.byNode[pubkey]
 	// #848: an advert older than the window comes from SQLite. The snapshot is
