@@ -242,6 +242,8 @@ type propNodeKey [32]byte
 type propEdgeKey struct{ a, b propNodeKey } // a < b
 
 type propEdge struct {
+	// km is the distance at the first sighting. A request measures it
+	// from the positions it shows instead (#1456).
 	km          float32
 	obsSide     uint8 // bit 0: a was the observer end, bit 1: b
 	packets     uint32
@@ -1512,7 +1514,7 @@ type propSnapEdge struct {
 	hours         propHourBits
 	first, last   int64
 	median        float64
-	km            float32
+	km            float32 // the edge's; propBuild measures a shown one's from the positions it shows (#1456)
 	packets, snrN uint32
 	obsSide       uint8
 	hasMedian     bool
@@ -2325,6 +2327,10 @@ type propEdgeView struct {
 	km                  float64 // 0.1 km
 	days, hours, isol   int
 	persistent, suspect bool
+	// implausible: the ends are now more than propMaxKm apart, a position
+	// ingest would not classify. The link stays listed and counted but
+	// does not decide longestLink or a maxKm (#1456).
+	implausible bool
 }
 
 // propBuild fills resp from a snapshot and the verdicts judged for it. It
@@ -2367,6 +2373,14 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			resp.WithheldEdges++
 			continue
 		}
+		// Every km the response shows (the lists, the longest link and
+		// its order, an hour's and an opening's maxKm) goes with the
+		// endpoints' positions now (propEndpointAt), so it is measured
+		// from them: an end that moved since the edge was stored keeps
+		// the edge's hours, packets and counts, not the distance of its
+		// first sighting (#1456). snap is this request's own copy.
+		e.km = propKmNow(r, ia, ib)
+		implausible := float64(e.km) > propMaxKm
 		var vd propEdgeJudge
 		if len(jd.edges) > 0 {
 			vd = jd.edges[e.k]
@@ -2380,12 +2394,12 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 			if persistent {
 				hb.PersistentEdges++
 			}
-			if km > hb.MaxKm {
+			if !implausible && km > hb.MaxKm {
 				hb.MaxKm = km
 			}
 		})
 		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: int(vd.isol), persistent: persistent,
-			suspect: vd.suspect})
+			suspect: vd.suspect, implausible: implausible})
 	}
 	propFillHours(resp.Buckets, w.fromHour)
 	byHour := propHourEdges(resp.Buckets, views, w)
@@ -2401,10 +2415,15 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 	}
 	// The whole selected window, not the top 50 of any list. Use the same
 	// distance, packets, key tie-breaks as the longest-first list order.
-	// Only the winning edge's endpoints need formatting.
+	// Only the winning edge's endpoints need formatting. A link whose ends
+	// are now over propMaxKm apart is left out (#1456): null when every
+	// link is.
 	var longest *propEdgeView
 	for i := range views {
 		v := &views[i]
+		if v.implausible {
+			continue
+		}
 		if longest == nil || propDistanceOrder(v.e, longest.e) {
 			longest = v
 		}
@@ -2503,6 +2522,13 @@ func (r *propResolver) visible(idx int32, now time.Time, hidden *hiddenPredicate
 func propEndpointAt(r *propResolver, idx int32, observer bool) PropagationEndpoint {
 	n := &r.nodes[idx]
 	return PropagationEndpoint{Inactive: int(idx) >= r.nNodes, PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
+}
+
+// propKmNow is the distance between nodes ia and ib of the resolver
+// snapshot at the positions propEndpointAt shows (#1456).
+func propKmNow(r *propResolver, ia, ib int32) float32 {
+	na, nb := &r.nodes[ia], &r.nodes[ib]
+	return float32(haversineKm(na.Lat, na.Lon, nb.Lat, nb.Lon))
 }
 
 // ---- hub collapse and openings (#1111 M2a) ----
@@ -2655,7 +2681,8 @@ func (h propHubs) count(ends [][2]int32, es []int32) int {
 // separated by at most propOpeningGapHours unlifted hours. An opening that
 // runs past either end of the window is clipped to it. The peak hour has
 // the most hubEdges (then the most packets, then the earliest);
-// distinctEdges and maxKm cover its non-persistent, non-hidden edges.
+// distinctEdges and maxKm cover its non-persistent, non-hidden edges;
+// maxKm leaves out an edge whose ends are now over propMaxKm apart (#1456).
 func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourList) []PropagationOpening {
 	out := []PropagationOpening{}
 	var stamp []int32 // view -> 1 + index of the last opening that counted it
@@ -2687,7 +2714,7 @@ func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourLis
 				}
 				stamp[vi] = mark
 				o.DistinctEdges++
-				if km := views[vi].km; km > o.MaxKm {
+				if km := views[vi].km; !views[vi].implausible && km > o.MaxKm {
 					o.MaxKm = km
 				}
 			}

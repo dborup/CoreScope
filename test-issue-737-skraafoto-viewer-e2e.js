@@ -1188,6 +1188,11 @@ function searchAnswer(q, o) {
       await tapToNode(page, nodes.fixed.pk, { dismiss: true });
       await page.tap('[data-testid="node-terrain-profile"]');
       await page.waitForSelector(PANEL + '.is-open[data-phase="pick-b"]', { timeout: 30000 });
+      // The tab hint, not shown on Home's first screen (#1491) or the list,
+      // comes here 800 ms after the route change: before or after the taps
+      // below, by the machine's speed. Dismissed before the wait for the
+      // map, as it fades by itself after 8 s.
+      if (await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-tab-swipe') !== 'seen')) await dismissHints(page, 'tab-swipe');
       await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
       await page.waitForTimeout(500);
       const spot = await mapSpot(page);
