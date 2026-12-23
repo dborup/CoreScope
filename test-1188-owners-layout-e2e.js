@@ -313,6 +313,23 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       assert(link.takes <= 34, 'takes ' + link.takes + ' px of the list');
       assert(link.above >= 0 && link.below >= 0, 'the tap area lies over a neighbour: ' + JSON.stringify(link));
       assert(link.height >= 44, 'tap area ' + link.height + ' px');
+      // What a finger hits, not the box: every other pixel down the link.
+      const hits = await page.$eval(first + ' .own-an-more-nodes', (b) => {
+        b.scrollIntoView({ block: 'center' });
+        const r = b.getBoundingClientRect(); let n = 0, all = 0;
+        for (let y = r.top + 1; y < r.bottom; y += 2) { all++; if (document.elementFromPoint(r.left + 10, y) === b) n++; }
+        return [n, all];
+      });
+      assert(hits[0] === hits[1] && hits[1] >= 22, 'only ' + hits[0] + ' of ' + hits[1] + ' points down the link hit it');
+      // By keyboard: Tab from the last node shown reaches it, Enter and Space toggle it.
+      await page.focus(first + ' .own-an-node:nth-child(5) a');
+      await page.keyboard.press('Tab');
+      const ring = await page.evaluate(() => { const e = document.activeElement, cs = getComputedStyle(e); return e.className + '|' + e.tagName + '|' + cs.outlineStyle + '|' + cs.outlineWidth; });
+      assert(ring === 'own-an-more own-an-more-nodes|BUTTON|solid|2px', 'focus after Tab: ' + ring);
+      await page.keyboard.press('Enter');
+      assert(await visible() === 9, 'Enter does not open the rest');
+      await page.keyboard.press('Space');
+      assert(await visible() === 5, 'Space does not fold them again');
       await tap(page, first + ' .own-an-more-nodes');
       assert(await visible() === 9, await visible() + ' of 9 nodes visible after Show all');
       assert(await page.$eval(first + ' .own-an-more-nodes', (b) => b.textContent + '|' + b.getAttribute('aria-expanded')) === 'Show fewer nodes|true', 'the open cap button');
@@ -462,7 +479,8 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
     const vis = () => page.$$eval('.own-an-area-bars .own-an-bar', (bs) => bs.filter((b) => b.getBoundingClientRect().height > 0).length);
     assert(await vis() === 10, await vis() + ' bars visible');
     assert(await page.$eval('.own-an-more-areas', (b) => b.textContent) === 'Show all 14', 'the button');
-    const gap = await page.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); return { h: r('.own-an-more-areas').height, below: r('details.own-an-areas-fold').top - r('.own-an-more-areas').bottom }; });
+    const gap = await page.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const cs = getComputedStyle(document.querySelector('.own-an-more-areas')); return { border: cs.borderTopWidth, bg: cs.backgroundColor, h: r('.own-an-more-areas').height, below: r('details.own-an-areas-fold').top - r('.own-an-more-areas').bottom }; });
+    assert(gap.border === '0px' && gap.bg === 'rgba(0, 0, 0, 0)', 'the areas button is boxed: ' + JSON.stringify(gap));
     assert(gap.h >= 44 && gap.below >= 0, 'the areas link lies over the table fold: ' + JSON.stringify(gap));
     await tap(page, '.own-an-more-areas');
     assert(await vis() === 14 && !(await page.$('.own-an-more-areas')), 'Show all');

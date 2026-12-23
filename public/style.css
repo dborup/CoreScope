@@ -8855,13 +8855,14 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
 /* #1529: a text link right under the last row, not a boxed button. The 44 px
    tap area reaches down into the empty space below it (the negative margin),
-   never up over the row above. */
-.own-an-more { display: inline-flex; align-items: flex-start; gap: 4px; min-height: 44px; margin: 2px 0 -14px; padding: 4px 8px 0 0; border: 0; background: none; color: var(--link-color); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; touch-action: manipulation; }
+   never up over the row above; z-index: the next row's box must not take the
+   lower edge. */
+.own-an-more { position: relative; z-index: 1; display: inline-flex; align-items: flex-start; gap: 4px; min-height: 44px; margin: 2px 0 -14px; padding: 4px 8px 0 0; border: 0; background: none; color: var(--link-color); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; touch-action: manipulation; }
 .own-an-more-areas { margin-bottom: -10px; }
 .own-an-more::after { content: '\25BE'; }
 .own-an-more[aria-expanded="true"]::after { content: '\25B4'; }
-.own-an-more:hover { text-decoration: underline; }
-.own-an-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 4px; }
+@media (hover: hover) { .own-an-more:hover { text-decoration: underline; } }
+.own-an-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
 .own-an-add { display: inline-block; min-height: 24px; }
 /* #1188 M3 coverage: the total meter, the area bars, the table's sort
