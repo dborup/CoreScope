@@ -14,6 +14,8 @@
  *    once, Cancel leaves storage byte for byte; an import that worked says
  *    so (and how many filters it replaced) in a role=status line in view;
  *    a refused file still says why
+ *  - #1499: on a cold start at 375x560 (no tip marked seen) no gesture tip
+ *    lies over the customizer or its import answer
  *  SHOT_DIR=<dir> also saves screenshots of the notice and the answers, and
  *  the confirm text.
  *
@@ -337,6 +339,67 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
     });
     await rctx.close();
+  }
+  // ── #1499: a cold start at 375x560, no gesture tip marked seen. The tab
+  // swipe tip lay over the right half of the import answer for seconds. ──
+  {
+    const tag = '375x560 cold';
+    const cctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
+    await cctx.addInitScript(() => { localStorage.setItem('meshcore-user-level', 'experienced'); });
+    const cp = await cctx.newPage();
+    cp.setDefaultTimeout(8000);
+    const errors = [];
+    cp.on('pageerror', (e) => errors.push(e.message));
+    const tap = (sel) => cp.locator(sel).first().tap();
+    // Visible tips, and whether the answer's right half is on top.
+    const probe = () => cp.evaluate(() => {
+      const tips = Array.from(document.querySelectorAll('[data-gesture-hint]')).filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.width && r.height && getComputedStyle(el).visibility !== 'hidden';
+      }).map(el => el.getAttribute('data-gesture-hint'));
+      const st = document.getElementById('cv2ImportStatus');
+      let rightOnTop = null;
+      if (st && st.textContent) {
+        const b = st.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.right - 12, b.top + b.height / 2);
+        rightOnTop = !!hit && st.contains(hit);
+      }
+      return { tips, rightOnTop };
+    });
+
+    await step(tag + ': a tip shows on the packets page before the customizer opens', async () => {
+      await cp.goto(BASE + '/#/packets', { waitUntil: 'load' });
+      await cp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
+      await cp.waitForSelector('[data-gesture-hint]', { timeout: 6000 });
+    });
+
+    await step(tag + ': no gesture tip lies over the customizer or its import answer', async () => {
+      await tap('[data-bottom-nav-tab="more"]');
+      await tap('[data-mpa-mirror="customizeToggle"]');
+      await cp.waitForSelector('.cust-overlay:not(.hidden)');
+      await tap('.cust-tab[data-tab="export"]');
+      const [chooser] = await Promise.all([cp.waitForEvent('filechooser'), tap('#cv2ImportFile')]);
+      await chooser.setFiles(filePlain);
+      await cp.waitForFunction(() => { const el = document.getElementById('cv2ImportStatus'); return el && el.textContent === 'Imported.'; });
+      // The tip used to stay for its full 8 s; watch the answer for 3 s.
+      for (let i = 0; i < 12; i++) {
+        const r = await probe();
+        assert(r.tips.length === 0, 'a tip is up while the customizer is open: ' + r.tips.join(', '));
+        assert(r.rightOnTop === true, 'the right half of the answer is covered');
+        await cp.waitForTimeout(250);
+      }
+      if (shotDir) await cp.screenshot({ path: path.join(shotDir, 'cold-375x560.png') });
+    });
+
+    await step(tag + ': the tip that was up is not marked seen', async () => {
+      const seen = await cp.evaluate(() => Object.keys(localStorage).filter(k => k.indexOf('meshcore-gesture-hints-') === 0 && localStorage.getItem(k) === 'seen'));
+      assert(seen.length === 0, 'marked seen: ' + seen.join(', '));
+    });
+
+    await step(tag + ': no page errors', async () => {
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
+    });
+    await cctx.close();
   }
   fsx.rmSync(tmp, { recursive: true, force: true });
 

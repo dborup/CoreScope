@@ -21,6 +21,7 @@
  * - Row-swipe hint only on table pages: /#/packets, /#/nodes, etc.
  * - #1491: no hint on Home's first screen with Find your area above the
  *   chooser (onHomeFirstScreen()).
+ * - #1499: no hint while the customizer is open (customizerOpen()).
  */
 (function () {
   'use strict';
@@ -54,6 +55,13 @@
     var slot = document.getElementById('homeAreaSlot');
     var next = slot && slot.nextElementSibling;
     return !!(slot && slot.querySelector('.home-area') && next && next.classList.contains('home-chooser'));
+  }
+  // #1499: on a phone the customizer panel fills the screen, and a pill lay
+  // over its import answer. No hint shows while it is open, and one already
+  // up goes, not marked seen, at the next placement (placeAll()).
+  function customizerOpen() {
+    var panel = document.querySelector('.cust-overlay');
+    return !!(panel && !panel.classList.contains('hidden'));
   }
   // A tab swipe switches tabs only on a bottom-nav tab's route
   // (touch-gestures.js); #/nodes is reached through More and is not one.
@@ -194,6 +202,7 @@
     var def = HINTS[id];
     if (!def || !def.relevant()) return;
     if (onHomeFirstScreen()) return;
+    if (customizerOpen()) return;
     if (slotTaken(def.position)) return;
 
     var el = buildHintEl(id);
@@ -304,6 +313,7 @@
   function placeAll() {
     var ids = Object.keys(_shown);
     if (!ids.length) return;
+    if (customizerOpen()) { ids.forEach(remove); return; }
     var vw = innerWidth, floor = innerHeight;
     var nav = document.querySelector('[data-bottom-nav]');
     var nr = nav && nav.getBoundingClientRect();
@@ -366,14 +376,18 @@
   }
   function onPointerCancel() { _tap = null; }
 
-  function dismiss(id) {
+  // Take a shown hint off the page without marking it seen.
+  function remove(id) {
     var el = _shown[id];
+    if (!el) return;
+    if (el._gestureHintFadeTimer) clearTimeout(el._gestureHintFadeTimer);
+    if (el.parentNode) el.parentNode.removeChild(el);
+    delete _shown[id];
+  }
+
+  function dismiss(id) {
     markSeen(id);
-    if (el) {
-      if (el._gestureHintFadeTimer) clearTimeout(el._gestureHintFadeTimer);
-      if (el.parentNode) el.parentNode.removeChild(el);
-      delete _shown[id];
-    }
+    remove(id);
   }
 
   function scheduleHints() {
@@ -388,14 +402,9 @@
 
   function onRouteChange() {
     // Remove hints that are no longer relevant for the new route.
-    Object.keys(_shown).slice().forEach(function (id) {
+    Object.keys(_shown).forEach(function (id) {
       var def = HINTS[id];
-      if (!def || !def.relevant()) {
-        var el = _shown[id];
-        if (el && el._gestureHintFadeTimer) clearTimeout(el._gestureHintFadeTimer);
-        if (el && el.parentNode) el.parentNode.removeChild(el);
-        delete _shown[id];
-      }
+      if (!def || !def.relevant()) remove(id);
     });
     // Re-evaluate: show any not-yet-seen relevant hints.
     scheduleHints();
@@ -436,12 +445,7 @@
     reset: function () {
       clearAll();
       // Remove any visible.
-      Object.keys(_shown).slice().forEach(function (id) {
-        var el = _shown[id];
-        if (el && el._gestureHintFadeTimer) clearTimeout(el._gestureHintFadeTimer);
-        if (el && el.parentNode) el.parentNode.removeChild(el);
-        delete _shown[id];
-      });
+      Object.keys(_shown).forEach(remove);
     },
     _keys: function () {
       return Object.keys(HINTS).map(function (id) { return HINTS[id].key; });
