@@ -974,9 +974,12 @@ async function main() {
       assert.strictEqual(await T('console-enrol').isVisible(), false);
       await con.waitForFunction(() => document.getElementById('console-reports').hidden);
 
-      // pagehide locks the keys; the screen follows within its poll.
+      // pagehide locks the keys; the screen follows within its poll. Its
+      // note comes once the account's reports for the node are read, after
+      // the locked state.
       await con.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
       await con.waitForFunction(() => document.getElementById('console-admin').getAttribute('data-keys') === 'locked', null, { timeout: 8000 });
+      await con.waitForFunction(() => document.getElementById('console-key-note').textContent !== '', null, { timeout: 8000 });
       assert.strictEqual(await T('console-key-note').textContent(), 'The keys locked after a while without a command.');
 
       // A reload: this browser keeps a node record now, so unlocking
