@@ -57,6 +57,30 @@ const sample = {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
   let passed = 0;
+  // #1534: what the page showed, for a failure message.
+  async function pageState(page, calls) {
+    const seen = await page.evaluate(() => {
+      const short = t => (t || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const sheet = document.querySelector('.slide-over-panel');
+      const requests = document.getElementById('node-requests');
+      return {
+        hash: location.hash,
+        sheet: sheet ? 'open ' + JSON.stringify(short(sheet.innerText)) : 'closed',
+        rows: document.querySelectorAll('#nodesBody tr[data-key]').length,
+        search: (document.getElementById('nodeSearch') || {}).value,
+        section: !requests ? 'absent' : requests.hidden ? 'hidden' : JSON.stringify(short(requests.innerText)),
+      };
+    }).catch(e => ({ error: e.message }));
+    if (seen.error) return 'page state unreadable: ' + seen.error;
+    return `page state: hash ${JSON.stringify(seen.hash)}; slide-over ${seen.sheet}; rows ${seen.rows}; `
+      + `search ${JSON.stringify(seen.search === undefined ? null : seen.search)}; requests asked ${JSON.stringify(calls)}; `
+      + `section ${seen.section}`;
+  }
+  async function withState(page, calls, run) {
+    try { return await run(); } catch (err) {
+      throw new Error(err.message + '\n' + await pageState(page, calls), { cause: err });
+    }
+  }
   async function check(name, run, opts = {}) {
     const { width = 1280, height = 800, theme = 'light', answer, status = 200, real = false, touch = true } = opts;
     const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch,
@@ -79,7 +103,7 @@ const sample = {
     page.on('pageerror', e => errors.push(e.message));
     page.setDefaultTimeout(10000);
     try {
-      await run(page, calls);
+      await withState(page, calls, () => run(page, calls));
       assert.deepEqual(errors, [], 'page errors');
       passed++;
       console.log('  ✓ ' + name);
@@ -96,6 +120,14 @@ const sample = {
       await tap(page, '[data-bottom-nav-more-route="nodes"]');
     } else await tap(page, '.nav-link[data-route="nodes"]');
     await page.locator('#nodeSearch').fill(node.public_key);
+    // #1534: the search redraws the list 250 ms after the typing. A tap aimed
+    // at the node's row in the list before the redraw lands on whatever the
+    // redraw put at that spot: for the room (second row before, only row
+    // after) that is empty table, and no slide-over opens.
+    await page.waitForFunction(pk => {
+      const rows = document.querySelectorAll('#nodesBody tr[data-key]');
+      return location.hash.includes('search=') && rows.length === 1 && rows[0].dataset.key === pk;
+    }, node.public_key);
     await tap(page, `tr[data-key="${node.public_key}"] td:visible`);
     if (width >= 1024) await tap(page, '#nodesRight .node-detail-btn');
   }
@@ -107,7 +139,7 @@ const sample = {
     const root = page.locator(section);
     const contents = await root.innerText();
     for (const t of ['REQUESTS FROM THE MESH', 'Asked 120 times a day', '(840 requests in the last 7 days)',
-      'Sent by flood: 25%', 'Airtime: about 42 s a day', 'more often than 80% of the repeaters here',
+      'Logins and similar: 2 a day', 'Sent by flood: 25%', 'Airtime: about 42 s a day', 'more often than 80% of the repeaters here',
       'Other nodes share the prefix 11', 'Who asks', 'Prefix 12: probably ' + hostileName, 'Prefix CD', '133 requests',
       'Prefix AB: shared, possibly Probable exit (known exit) or Other candidate', '7 requests for the whole prefix']) {
       assert(contents.replace(/\s+/g, ' ').includes(t), 'missing ' + t + ' in ' + contents);
@@ -128,6 +160,7 @@ const sample = {
     await root.locator('summary').tap();
     await root.getByText('best guess, never proof').waitFor({ state: 'visible' });
     await root.getByRole('link', { name: 'Other receiver' }).waitFor({ state: 'visible' });
+    await root.getByText('look the same from outside, so they are counted too').waitFor({ state: 'visible' }); // #1540
     await noOverflow();
     const small = await root.evaluate(e => matchMedia('(pointer: coarse)').matches
       ? [...e.querySelectorAll('a, summary')].filter(x => x.getBoundingClientRect().height < 43.5).map(x => x.textContent) : []);
@@ -138,6 +171,16 @@ const sample = {
   }
 
   try {
+    // #1534: a timed-out wait says what the page showed, so a lost tap and a
+    // slow answer can be told apart in a CI log.
+    await check('a timed-out wait names the hash, sheet, rows, search and requests', async (page, calls) => {
+      await page.goto(BASE + '/#/nodes');
+      await page.locator('#nodesBody tr[data-key]').first().waitFor();
+      const err = await withState(page, calls, () => page.locator('#no-such-thing').waitFor({ timeout: 300 }))
+        .then(() => null, e => e);
+      assert(err, 'the wait should time out');
+      assert.match(err.message, /Timeout 300ms exceeded[\s\S]*page state: hash "#\/nodes"; slide-over closed; rows \d+; search ""; requests asked \[\]/);
+    });
     const heights = { 375: 560, 360: 640 };
     for (const width of [1280, 375, 360, 768]) {
       for (const theme of ['light', 'dark']) {

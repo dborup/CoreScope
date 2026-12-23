@@ -97,6 +97,10 @@ type AccountConfigResponse struct {
 	// Passkeys (#1170): accounts.passkeys.enabled with a usable
 	// branding.publicBaseUrl. Absent while off.
 	Passkeys bool `json:"passkeys,omitempty"`
+	// AdminConsole: the admin console is on, so the node page's form can
+	// hand over to it (POST /api/account/console-handover).
+	// Absent otherwise.
+	AdminConsole bool `json:"adminConsole,omitempty"`
 }
 
 // AccountLoginRequest is the body of POST /api/account/login.
@@ -178,6 +182,10 @@ type AccountResponse struct {
 	UnreadNotices int             `json:"unreadNotices"`
 	// Passkeys (#1170 M1), oldest first; absent while passkeys are off.
 	Passkeys []AccountPasskey `json:"passkeys,omitempty"`
+	// GatewayClosed: the gateway is on, but gateway.allowCompanions closes
+	// it to this account, so the account page offers no admin console.
+	// Absent otherwise.
+	GatewayClosed bool `json:"gatewayClosed,omitempty"`
 }
 
 // AccountMyNodesRequest is POST /api/account/my-nodes: op "set" replaces the
@@ -447,16 +455,20 @@ func fromTrustedProxy(r *http.Request, trusted []*net.IPNet) bool {
 	return peer != nil && ipInAny(peer, trusted)
 }
 
-func setSessionCookie(w http.ResponseWriter, tok string, expMs, nowMs int64) {
+// setSessionCookie sets the session cookie name: account.CookieName for the
+// main app, account.ConsoleCookieName for the admin console (contract §10).
+// Each side passes its own name, so neither renews or clears the other's
+// cookie, which reaches the console's port too on a test instance.
+func setSessionCookie(w http.ResponseWriter, name, tok string, expMs, nowMs int64) {
 	http.SetCookie(w, &http.Cookie{
-		Name: account.CookieName, Value: tok, Path: "/",
+		Name: name, Value: tok, Path: "/",
 		MaxAge: int((expMs - nowMs) / 1000), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
+func clearSessionCookie(w http.ResponseWriter, name string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: account.CookieName, Value: "", Path: "/", MaxAge: -1,
+		Name: name, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
 }
@@ -526,7 +538,28 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (accountSession
 	if err != nil {
 		return sess, errNoSession
 	}
-	gen, dn, iid, pk, err := readSessionRow(r.Context(), a.db, claims)
+	sess, err = s.checkSessionRow(r.Context(), claims)
+	if err != nil {
+		return sess, err
+	}
+	if claims.NeedsRenewal(nowMs, a.limits) {
+		if next, err := account.NewClaims(claims.AccountID, sess.identityID, claims.Gen, claims.AuthAt, nowMs, a.limits); err == nil {
+			if tok, err := account.SignSession(key, next); err == nil {
+				setSessionCookie(w, account.CookieName, tok, next.ExpiresAt, nowMs)
+				sess.claims = next
+			}
+		}
+	}
+	return sess, nil
+}
+
+// checkSessionRow is a session's one read (sessionRowSQL), shared by the
+// main session, the admin console's session and its hand-over: the account
+// must exist and carry claims' generation, and the companion the claims
+// name must still be on the account and not be blacklisted.
+func (s *Server) checkSessionRow(ctx context.Context, claims account.SessionClaims) (accountSession, error) {
+	var sess accountSession
+	gen, dn, iid, pk, err := readSessionRow(ctx, s.accountsSvc().db, claims)
 	if isMissingIdentitiesTable(err) {
 		return sess, errAccountsUpgrading
 	}
@@ -540,14 +573,6 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (accountSession
 		return sess, errNoSession
 	}
 	sess.claims, sess.displayName, sess.identityID, sess.identityPubKey = claims, dn.String, iid, pk
-	if claims.NeedsRenewal(nowMs, a.limits) {
-		if next, err := account.NewClaims(claims.AccountID, iid, claims.Gen, claims.AuthAt, nowMs, a.limits); err == nil {
-			if tok, err := account.SignSession(key, next); err == nil {
-				setSessionCookie(w, tok, next.ExpiresAt, nowMs)
-				sess.claims = next
-			}
-		}
-	}
 	return sess, nil
 }
 
@@ -559,7 +584,7 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (account
 	}
 	if errors.Is(err, errNoSession) {
 		if _, cerr := r.Cookie(account.CookieName); cerr == nil {
-			clearSessionCookie(w)
+			clearSessionCookie(w, account.CookieName)
 		}
 		writeError(w, http.StatusUnauthorized, "not signed in")
 		return sess, false
@@ -589,6 +614,7 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		CompanionSignIn:  a.companionSignIn && a.publicHost != "",
 		SignatureAdd:     a.enabled && a.publicHost != "",
 		Passkeys:         a.enabled && a.passkeys != nil,
+		AdminConsole:     s.consoleSvc().enabled,
 	})
 }
 
@@ -885,7 +911,7 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not start the session")
 		return
 	}
-	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
+	setSessionCookie(w, account.CookieName, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: pk[:identityPrefixLen], IdentityName: identityName.String, ExpiresAt: claims.ExpiresAt})
 }
 
@@ -941,7 +967,7 @@ func (s *Server) handleAccountSignOut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "cross-site request refused")
 		return
 	}
-	clearSessionCookie(w)
+	clearSessionCookie(w, account.CookieName)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -957,6 +983,13 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[accounts] read failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read the account")
 		return
+	}
+	if g := s.gatewaySvc(); g.enabled {
+		closed, err := s.gatewayClosedTo(r.Context(), g, sess.claims.AccountID)
+		if err != nil {
+			log.Printf("[gateway] allowCompanions check failed: %v", err)
+		}
+		resp.GatewayClosed = closed
 	}
 	writeJSON(w, resp)
 }
@@ -1057,18 +1090,27 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 	if !ok {
 		return sess, false
 	}
+	return sess, s.queueAccountCommand(w, sess, endSession, build, respond)
+}
+
+// queueAccountCommand builds, charges and queues one write of a signed-in
+// session, and answers 202: the part of accountWrite after its checks,
+// shared with the admin console's account writes (consoleAccountWrite).
+func (s *Server) queueAccountCommand(w http.ResponseWriter, sess accountSession, endSession bool, build func(*account.Command) bool,
+	respond func(account.Command) interface{}) bool {
+	a := s.accountsSvc()
 	cmd := account.Command{RequestID: channelregistry.NewID(), AccountID: sess.claims.AccountID, Gen: sess.claims.Gen, CreatedAt: a.now().UnixMilli()}
 	if !build(&cmd) {
-		return sess, false
+		return false
 	}
 	if account.SkipsWriteBudget(cmd.Op) {
 		id, ok := a.queueRevocation(w, cmd)
 		if !ok {
-			return sess, false
+			return false
 		}
 		cmd.RequestID = id
 	} else if !a.queueWrite(w, cmd) {
-		return sess, false
+		return false
 	}
 	if cmd.Op == account.OpLink {
 		a.rememberLinkOwner(cmd.RequestID, cmd.AccountID)
@@ -1077,7 +1119,7 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 		a.rememberOwnerEdit(cmd.RequestID)
 	}
 	if endSession {
-		clearSessionCookie(w)
+		clearSessionCookie(w, account.CookieName)
 	}
 	var body interface{} = AccountAcceptedResponse{RequestID: cmd.RequestID}
 	if respond != nil {
@@ -1086,7 +1128,7 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(body)
-	return sess, true
+	return true
 }
 
 // queueWrite charges cmd to its account's window, then to the global one,

@@ -2067,21 +2067,17 @@ func (s *PacketStore) loadBackgroundChunks() {
 }
 
 // pickBestObservation selects the observation with the longest path
-// and sets it as the transmission's display observation.
+// and sets it as the transmission's display observation. Among equally
+// long paths the first received wins (outranksHeader), so the choice does not
+// depend on the order of tx.Observations: live ingest appends in arrival
+// order and the loads read newest first, and both must give one header
+// (#1520).
 func pickBestObservation(tx *StoreTx) {
 	if len(tx.Observations) == 0 {
 		setTxPath(tx, tx.PathJSON)
 		return
 	}
-	best := tx.Observations[0]
-	bestLen := pathLen(best.PathJSON)
-	for _, obs := range tx.Observations[1:] {
-		l := pathLen(obs.PathJSON)
-		if l > bestLen {
-			best = obs
-			bestLen = l
-		}
-	}
+	best := bestObservation(tx.Observations)
 	tx.ObserverID = best.ObserverID
 	tx.ObserverName = best.ObserverName
 	tx.ObserverIATA = best.ObserverIATA
@@ -2089,6 +2085,36 @@ func pickBestObservation(tx *StoreTx) {
 	tx.RSSI = best.RSSI
 	tx.Direction = best.Direction
 	setTxPath(tx, best.PathJSON)
+}
+
+// bestObservation returns the observation that gives a transmission its
+// header (outranksHeader), or nil when there is none. pickBestObservation
+// and the resolved_path lookups (resolved_index.go) both choose with it, so a
+// row's resolved_path belongs to the observation whose path it shows.
+func bestObservation(observations []*StoreObs) *StoreObs {
+	if len(observations) == 0 {
+		return nil
+	}
+	best := observations[0]
+	bestLen := pathLen(best.PathJSON)
+	for _, obs := range observations[1:] {
+		if l := pathLen(obs.PathJSON); outranksHeader(obs, l, best, bestLen) {
+			best, bestLen = obs, l
+		}
+	}
+	return best
+}
+
+// outranksHeader reports whether observation a, whose path has aLen hops,
+// makes a better header than b with bLen: the longer path, and among equally
+// long paths the first received, the lower observation id. Every
+// observation in the store carries its database id, which the ingestor
+// assigns as observations arrive, so live ingest, every load path and the
+// browser's live row (#1516) agree. The observer's own timestamp is not used:
+// a slow observer clock must not take the header. It is a total order, so
+// the result does not depend on the order of the observations (#1520).
+func outranksHeader(a *StoreObs, aLen int, b *StoreObs, bLen int) bool {
+	return aLen > bLen || (aLen == bLen && a.ID < b.ID)
 }
 
 // setTxPath sets tx's path and its parsed hops. It runs where tx is written
@@ -2636,6 +2662,11 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		return sortedByID[i].ID < sortedByID[j].ID
 	})
 	results = sortedByID
+	if q.AfterID > 0 {
+		// #1502: keyset cursor, a binary search on the id order above.
+		results = results[sort.Search(len(results), func(i int) bool { return results[i].ID > q.AfterID }):]
+		total = len(results)
+	}
 
 	// results is oldest-first (ASC). For DESC (default) read backwards from the tail;
 	// for ASC read forwards. Both are O(page_size) — no sort copy needed.
@@ -2648,11 +2679,9 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		pageSize = total - start
 	}
 
-	packets := make([]map[string]interface{}, 0, pageSize)
+	page := make([]*StoreTx, 0, pageSize)
 	if q.Order == "ASC" {
-		for _, tx := range results[start : start+pageSize] {
-			packets = append(packets, s.txToMapDeferredRP(tx, &jobs, q.ExpandObservations))
-		}
+		page = append(page, results[start:start+pageSize]...)
 	} else {
 		// DESC: newest items are at the tail; page 0 = last pageSize items reversed
 		endIdx := total - start
@@ -2661,10 +2690,37 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 			startIdx = 0
 		}
 		for i := endIdx - 1; i >= startIdx; i-- {
-			packets = append(packets, s.txToMapDeferredRP(results[i], &jobs, q.ExpandObservations))
+			page = append(page, results[i])
 		}
 	}
-	return &PacketResult{Packets: packets, Total: total}
+	result := &PacketResult{Total: total}
+	if q.ExpandObservations && q.MaxObservations > 0 {
+		if n := observationCapLen(page, q.MaxObservations); n < len(page) {
+			page = page[:n]
+			result.Truncated, result.NextOffset = true, start+n
+		}
+	}
+	packets := make([]map[string]interface{}, 0, len(page))
+	for _, tx := range page {
+		packets = append(packets, s.txToMapDeferredRP(tx, &jobs, q.ExpandObservations))
+	}
+	result.Packets = packets
+	return result
+}
+
+// observationCapLen is how many of page's packets, in answer order, fit in
+// maxObs observations: the page ends before the packet that would pass it,
+// and always keeps the first, so a client paging through moves on (#1502).
+// Must be called under s.mu (reads tx.Observations).
+func observationCapLen(page []*StoreTx, maxObs int) int {
+	sum := 0
+	for i, tx := range page {
+		sum += len(tx.Observations)
+		if sum > maxObs && i > 0 {
+			return i
+		}
+	}
+	return len(page)
 }
 
 // QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
@@ -2803,15 +2859,22 @@ func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int
 }
 
 // headerObservationID returns the id of the observation pickBestObservation
-// copied onto tx (same observer and path), or 0 when none matches.
+// copied onto tx (same observer and path), or 0 when none matches. When one
+// observer heard the same path more than once, pickBestObservation took the
+// lowest id of them, and so does this (#1520).
 // Caller holds s.mu.
 func headerObservationID(tx *StoreTx) int {
+	var header *StoreObs
 	for _, o := range tx.Observations {
-		if o != nil && o.ObserverID == tx.ObserverID && o.PathJSON == tx.PathJSON {
-			return o.ID
+		if o != nil && o.ObserverID == tx.ObserverID && o.PathJSON == tx.PathJSON &&
+			(header == nil || o.ID < header.ID) {
+			header = o
 		}
 	}
-	return 0
+	if header == nil {
+		return 0
+	}
+	return header.ID
 }
 
 // pagePacketResult returns a window of a PacketResult without re-allocating the slice.
@@ -5117,11 +5180,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 // held. The jobs run only after unlocking. No mutable StoreTx is read by them.
 func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, includeObservations ...bool) map[string]interface{} {
 	m := txToMap(tx, includeObservations...)
-	observations := make([]resolvedPathObservation, len(tx.Observations))
-	for i, obs := range tx.Observations {
-		observations[i] = resolvedPathObservation{id: obs.ID, pathJSON: obs.PathJSON}
-	}
-	*jobs = append(*jobs, resolvedPathJob{forTx: true, txID: tx.ID, observations: observations, set: func(rp []*string) { m["resolved_path"] = rp }})
+	*jobs = append(*jobs, resolvedPathJob{forTx: true, txID: tx.ID, observations: slices.Clone(tx.Observations), set: func(rp []*string) { m["resolved_path"] = rp }})
 	// Also add resolved_path to observation sub-maps if present
 	if len(includeObservations) > 0 && includeObservations[0] {
 		if obsList, ok := m["observations"].([]map[string]interface{}); ok {

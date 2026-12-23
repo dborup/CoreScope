@@ -361,6 +361,14 @@
 
   var state = { config: null, account: null, boot: null, booted: false, configP: null };
 
+  // adminConsole: the server can hand over to its admin console from this
+  // host, known once boot has read the config, and the
+  // account may use it: gateway.allowCompanions can close the gateway, and
+  // with it the console, to an account (gatewayClosed).
+  function adminConsole() {
+    return !!(state.config && state.config.adminConsole) && !(state.account && state.account.gatewayClosed);
+  }
+
   // boot reads the config and, with accounts on, the account; it resolves
   // once MyNodes holds the right list. Once per page load.
   function boot() {
@@ -1134,6 +1142,7 @@
     root.AccountLinks.render(host, {
       call: call,
       account: state.account,
+      adminConsole: adminConsole(),
       myNodeKeys: MyNodes.keys(),
       myNodesSyncing: v.linksSyncing,
       flash: flash,
@@ -1345,6 +1354,7 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    adminConsole: adminConsole,
     // booted: boot() has settled once on this page, so enabled() is known
     // now (#1396: a re-render sets what depends on it in its own task).
     booted: function () { return state.booted; },
