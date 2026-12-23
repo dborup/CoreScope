@@ -4640,6 +4640,13 @@ Broadcast on every new packet ingestion.
 - `data.decoded` is always present with at least `header.payloadTypeName`.
 - `data.packet` is included for raw packet ingestion (Format 1 / MQTT), may be absent for companion bridge messages.
 - `data.path_json` is the JSON-stringified version of `data.decoded.path.hops`.
+- `data.timestamp` and `data.first_seen` (and the same fields in `data.packet`)
+  are the transmission's first reception, not the time of the reception the
+  frame reports. `data.id` is the transmission's id.
+- `data.packet.observation_id` (number) and `data.packet.observation_timestamp`
+  (string, ISO) are the id and the time of the reception (observation) the
+  frame reports. They are in `data.packet` only, not repeated at the top level
+  of `data`. A server older than #1552 sends neither.
 
 #### Fields consumed by frontend pages:
 
@@ -4656,6 +4663,8 @@ Broadcast on every new packet ingestion.
 | `data.observer`           | ✓       |            |        |             |
 | `data.observer_name`      | ✓       |            |        |             |
 | `data.packet`             |         | ✓          |        |             |
+| `data.packet.observation_id` |      | ✓          |        |             |
+| `data.packet.observation_timestamp` | | ✓        |        |             |
 | `data.observation_count`  |         | ✓          |        |             |
 | `data.path_json`          | ✓       |            |        |             |
 | `data.observed_path_hash_sizes` |       |            |        | ✓           |
