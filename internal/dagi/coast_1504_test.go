@@ -49,3 +49,31 @@ func TestCoastKm1504(t *testing.T) {
 		t.Errorf("CoastKm = %v, want dhm.SeaBufferM (250 m)", CoastKm)
 	}
 }
+
+// NearestWhere skips a nearer feature accept refuses and takes the nearest
+// it accepts; a nil accept is Nearest (#1504 review F1).
+func TestNearestWhere1504(t *testing.T) {
+	p, err := DefaultPlaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lat, lon := 55.5251, 9.5731 // Kolding Fjord: Kolding and Fredericia within 250 m
+	x, y := lon/p.quantum, lat/p.quantum
+	g := &p.kommune.Grid
+	shape := func(i int32) *Shape { return &p.kommune.Features[i].Shape }
+	first := func(a, b int32) bool { return a < b }
+	near := g.Nearest(lat, lon, x, y, CoastKm, p.quantum, shape, first)
+	if near < 0 || g.NearestWhere(lat, lon, x, y, CoastKm, p.quantum, shape, first, nil) != near {
+		t.Fatalf("NearestWhere(nil) is not Nearest (%d)", near)
+	}
+	next := g.NearestWhere(lat, lon, x, y, CoastKm, p.quantum, shape, first, func(i int32) bool { return i != near })
+	if next < 0 || next == near {
+		t.Fatalf("refusing %s: got %d", p.kommune.Features[near].Code, next)
+	}
+	if got := []string{p.kommune.Features[near].Code, p.kommune.Features[next].Code}; got[0] != "0621" || got[1] != "0607" {
+		t.Errorf("nearest, next = %v, want [0621 0607]", got)
+	}
+	if g.NearestWhere(lat, lon, x, y, CoastKm, p.quantum, shape, first, func(int32) bool { return false }) != -1 {
+		t.Error("refusing all: want -1")
+	}
+}

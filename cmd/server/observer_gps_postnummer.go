@@ -10,12 +10,15 @@ package main
 // The rule (gpsPostnummer, #1224 F1). A GPS position is precise, so unlike
 // a #1122 estimate it is not snapped across a border:
 //   - inside a postnummer: that code (a street postcode its group);
-//   - in a kommune, or placed in one by locate's coast rule (#1504: outside
-//     every kommune but within dagiCoastKm, the 250 m strip of sea the
-//     Danish layers already count as Denmark, #1123, and not on foreign
-//     land): the nearest code. That keeps an observer on a pier or a boat
-//     in a harbour placed, in the same postnummer the node filters give a
-//     node there;
+//   - inside a kommune polygon, in a gap of the postnummer layer: the
+//     nearest code (gapPostnummer);
+//   - placed in a kommune by locate's coast rule (#1504: outside every
+//     kommune but within dagiCoastKm, the 250 m strip of sea the Danish
+//     layers already count as Denmark, #1123, and not on foreign land):
+//     locate's postnummer, the nearest within the strip that has land in
+//     that kommune, or none (coastPostnummer). That keeps an observer on a
+//     pier or a boat in a harbour placed, in the same postnummer the node
+//     filters give a node there;
 //   - anything else (at sea beyond the strip, Germany, Sweden): nothing,
 //     and the cell stays "GPS". Flensburg, Helsingborg, Malmö and the
 //     German side of the land border get none.
@@ -44,8 +47,10 @@ import (
 // gpsPostnummer is the postnummer of a GPS position under the rule in the
 // file comment, as the filter keys it (a street postcode's group key and
 // name); ok false for none. It is locate's answer (the coast rule
-// included, #1504), and a position in a kommune but in a gap of the
-// postnummer layer gets the nearest code (nearestPostnummer).
+// included, #1504), and a position inside a kommune polygon but in a gap
+// of the postnummer layer gets the nearest code (gapPostnummer). A coast
+// position locate gives no postnummer keeps none: the nearest code there
+// can be on the far shore of a fjord (coastPostnummer).
 func (idx *dagiIndex) gpsPostnummer(lat, lon float64) (DagiArea, bool) {
 	at := idx.locate(lat, lon)
 	i := at[DagiPostnummer]
@@ -54,13 +59,31 @@ func (idx *dagiIndex) gpsPostnummer(lat, lon float64) (DagiArea, bool) {
 			return DagiArea{}, false
 		}
 		x, y, _ := idx.units(lat, lon)
-		if i = idx.nearestPostnummer(lat, lon, x, y); i < 0 {
+		if idx.layers[DagiKommune].find(x, y) < 0 {
+			return DagiArea{}, false
+		}
+		if i = idx.gapPostnummer(lat, lon, x, y); i < 0 {
 			return DagiArea{}, false
 		}
 	}
 	// A group's members all carry the group's name (dagi.go).
 	f := &idx.layers[DagiPostnummer].features[i]
 	return DagiArea{Code: f.key, Name: f.area.Name}, true
+}
+
+// gapPostnummer is the postnummer feature whose border is nearest a
+// position in a gap of the postnummer layer, within dagiCoastKm, else
+// within observerPostnummerCapKm; -1 for none. A search that finds one in
+// the strip has the answer the wider one would give, so only a miss pays
+// for the 10 km search.
+func (idx *dagiIndex) gapPostnummer(lat, lon, x, y float64) int32 {
+	li := &idx.layers[DagiPostnummer]
+	for _, capKm := range []float64{dagiCoastKm, observerPostnummerCapKm} {
+		if i := li.nearest(lat, lon, x, y, capKm, idx.quantum); i >= 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // observerGPSPostnummer is, by lowercase observer id, the postnummer of

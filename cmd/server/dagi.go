@@ -37,6 +37,7 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"sync"
 
@@ -150,6 +151,10 @@ type dagiIndex struct {
 	// feature it lies in (one topology, so exactly one of each): what a
 	// coast position given that kommune is in (#1504).
 	kommuneParent [][2]int32
+	// postnummerKommuner is, per postnummer feature, the kommuner its
+	// filter key has land in (dagiPostnummerKommuner), worked out on first
+	// use: only a coast position reads it (#1504 review F1).
+	postnummerKommuner []func() []int32
 }
 
 // dagiCoastKm is how far outside every kommune polygon a position may lie
@@ -223,6 +228,26 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 			return nil, fmt.Errorf("kommune %s: in no landsdel", f.area.Code)
 		}
 		idx.kommuneParent[i] = [2]int32{li, ri}
+	}
+	pl := &idx.layers[DagiPostnummer]
+	own := make([]func() []int32, len(pl.features))
+	idx.postnummerKommuner = make([]func() []int32, len(pl.features))
+	for i := range own {
+		own[i] = sync.OnceValue(func() []int32 { return idx.dagiPostnummerKommuner(int32(i)) })
+	}
+	for i := range idx.postnummerKommuner {
+		idx.postnummerKommuner[i] = sync.OnceValue(func() []int32 {
+			var out []int32
+			for _, m := range pl.members(pl.features[i].key) {
+				for _, k := range own[m]() {
+					if !slices.Contains(out, k) {
+						out = append(out, k)
+					}
+				}
+			}
+			slices.Sort(out)
+			return out
+		})
 	}
 	return idx, nil
 }
@@ -360,11 +385,12 @@ func (idx *dagiIndex) locate(lat, lon float64) [dagiLayerCount]int32 {
 // polygon (dagi.Coast, which the ingestor's Places.Locate shares): within
 // dagiCoastKm of a kommune and not on foreign land, it is in the nearest
 // kommune, that kommune's landsdel and region, and, unless it lies in a
-// postnummer already, the nearest postnummer (nearestPostnummer). That
-// keeps a node on a pier, in a harbour or on reclaimed land placed, which
-// the simplified coast leaves out, and the German side of the land border
-// out. Beyond the tolerance (at sea, abroad) at is left as it is. Only a
-// position outside every kommune pays for it.
+// postnummer already, a postnummer of that kommune's shore
+// (coastPostnummer). That keeps a node on a pier, in a harbour or on
+// reclaimed land placed, which the simplified coast leaves out, and the
+// German side of the land border out. Beyond the tolerance (at sea,
+// abroad) at is left as it is. Only a position outside every kommune pays
+// for it.
 func (idx *dagiIndex) coast(at *[dagiLayerCount]int32, lat, lon, x, y float64) {
 	kl := &idx.layers[DagiKommune]
 	k := dagi.Coast(&kl.Grid, func(i int32) *dagi.Shape { return &kl.features[i].Shape }, idx.quantum, lat, lon, x, y)
@@ -374,23 +400,72 @@ func (idx *dagiIndex) coast(at *[dagiLayerCount]int32, lat, lon, x, y float64) {
 	par := idx.kommuneParent[k]
 	at[DagiKommune], at[DagiLandsdel], at[DagiRegion] = k, par[0], par[1]
 	if at[DagiPostnummer] < 0 {
-		at[DagiPostnummer] = idx.nearestPostnummer(lat, lon, x, y)
+		at[DagiPostnummer] = idx.coastPostnummer(k, lat, lon, x, y)
 	}
 }
 
-// nearestPostnummer is the postnummer feature whose border is nearest the
-// position, within dagiCoastKm, else within observerPostnummerCapKm; -1
-// for none. A position next to a kommune nearly always has one within the
-// strip, and a search that finds one there has the answer the wider one
-// would give, so only a miss pays for the 10 km search.
-func (idx *dagiIndex) nearestPostnummer(lat, lon, x, y float64) int32 {
+// coastPostnummer is the postnummer of a coast position located in kommune
+// k: the nearest within dagiCoastKm whose filter key has land in k
+// (postnummerKommuner); -1 for none. The kommune and the postnummer are
+// two simplified layers, so where a kommune border meets the coast the
+// nearest postnummer can be the neighbour's (Kolding Fjord: Kolding
+// Kommune and 7000 Fredericia); this keeps the pair one kommune's, or
+// leaves the postnummer out. There is no wider search: a coast position
+// with no such postnummer within the strip has none, as a land position in
+// a gap of the postnummer layer has none (#1504 review F1, F3).
+func (idx *dagiIndex) coastPostnummer(k int32, lat, lon, x, y float64) int32 {
 	li := &idx.layers[DagiPostnummer]
-	for _, capKm := range []float64{dagiCoastKm, observerPostnummerCapKm} {
-		if i := li.nearest(lat, lon, x, y, capKm, idx.quantum); i >= 0 {
-			return i
+	return li.Grid.NearestWhere(lat, lon, x, y, dagiCoastKm, idx.quantum,
+		func(i int32) *dagi.Shape { return &li.features[i].Shape },
+		func(a, b int32) bool { return dagiPrecedes(&li.features[a], &li.features[b]) },
+		func(i int32) bool { return slices.Contains(idx.postnummerKommuner[i](), k) })
+}
+
+// dagiPostnummerDepthKm is how far from every other kommune a vertex of a
+// postnummer in a kommune must lie for the postnummer to have land in that
+// kommune (dagiPostnummerKommuner). The postnummer layer is simplified at
+// 225 m and the kommune layer at 60 m (scripts/build-dagi.py), so a
+// postnummer can reach up to about 285 m into a neighbouring kommune it
+// has no land in: 7000 Fredericia reaches 16 m into Kolding Kommune at
+// Kolding Fjord, 6340 Kruså 2 m into Sønderborg at Flensborg Fjord.
+const dagiPostnummerDepthKm = 0.3
+
+// dagiPostnummerKommuner is the kommuner postnummer feature p has land in,
+// in feature order: those holding a vertex of p, or its label point,
+// farther than dagiPostnummerDepthKm from every other kommune. A vertex is
+// where p's border turns, so land of p lies beside it; the label point
+// covers a postnummer whose vertices all lie near a kommune border (2730
+// Herlev, which is Herlev Kommune). A postnummer that reaches
+// into a kommune by less than the depth counts as having no land there,
+// which leaves a coast position there without a postnummer rather than
+// with the neighbour's. A small street postcode near another kommune can
+// have none; its group's other members give the key its kommune
+// (postnummerKommuner). Each vertex is read once: 45,576 in all, 5–12 ms
+// for every postnummer together, and only those a coast position meets
+// are ever worked out.
+func (idx *dagiIndex) dagiPostnummerKommuner(p int32) []int32 {
+	kl := &idx.layers[DagiKommune]
+	f := &idx.layers[DagiPostnummer].features[p]
+	var out []int32
+	test := func(x, y float64) {
+		k := kl.find(x, y)
+		if k < 0 || slices.Contains(out, k) {
+			return
+		}
+		other := kl.Grid.NearestWhere(y*idx.quantum, x*idx.quantum, x, y, dagiPostnummerDepthKm, idx.quantum,
+			func(i int32) *dagi.Shape { return &kl.features[i].Shape },
+			func(a, b int32) bool { return a < b },
+			func(i int32) bool { return i != k })
+		if other < 0 {
+			out = append(out, k)
 		}
 	}
-	return -1
+	test(f.label[0], f.label[1])
+	for i := range f.Segs {
+		test(f.Segs[i].X0, f.Segs[i].Y0)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // place turns feature indices into the reported membership.

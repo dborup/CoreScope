@@ -402,8 +402,13 @@ func (s *Shape) BorderKm(x, y, rx, ry, kmX, kmY float64) float64 {
 // precedes the layer's precedence (Precedes). Distances are on a local
 // equirectangular plane at lat, well within a metre at 10 km.
 func (g *Grid) Nearest(lat, lon, x, y, capKm, quantum float64, shape func(i int32) *Shape, precedes func(a, b int32) bool) int32 {
-	kmY := 110.574 * quantum                             // km per latitude unit
-	kmX := 111.320 * quantum * math.Cos(lat*math.Pi/180) // km per longitude unit
+	return g.NearestWhere(lat, lon, x, y, capKm, quantum, shape, precedes, nil)
+}
+
+// NearestWhere is Nearest among the features accept takes (nil takes all):
+// accept is asked only of a feature nearer than the best taken so far.
+func (g *Grid) NearestWhere(lat, lon, x, y, capKm, quantum float64, shape func(i int32) *Shape, precedes func(a, b int32) bool, accept func(i int32) bool) int32 {
+	kmX, kmY := Scale(lat, quantum)
 	if !(kmX > 0) || g.NX == 0 {
 		return -1
 	}
@@ -428,13 +433,19 @@ func (g *Grid) Nearest(lat, lon, x, y, capKm, quantum float64, shape func(i int3
 					continue
 				}
 				d := f.BorderKm(x, y, rx, ry, kmX, kmY)
-				if d <= capKm && (d < bestKm || (d == bestKm && precedes(i, best))) {
+				if d <= capKm && (d < bestKm || (d == bestKm && precedes(i, best))) && (accept == nil || accept(i)) {
 					best, bestKm = i, d
 				}
 			}
 		}
 	}
 	return best
+}
+
+// Scale is the km per asset unit of longitude and of latitude at lat, on
+// the local equirectangular plane Nearest measures on.
+func Scale(lat, quantum float64) (kmX, kmY float64) {
+	return 111.320 * quantum * math.Cos(lat*math.Pi/180), 110.574 * quantum
 }
 
 // DanishCoastKm is how far outside every Danish kommune a position may lie

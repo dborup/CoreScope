@@ -10,6 +10,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"testing"
 
@@ -149,9 +150,30 @@ func TestDagiCoast1504CoastGrid(t *testing.T) {
 		}
 		return false
 	})
+	// Every (kommune, postnummer filter key) pair a point just inland of a
+	// coast edge has, at a quarter, half and three quarters along it.
+	pl := &idx.layers[DagiPostnummer]
+	type shorePair struct {
+		kommune int32
+		key     string
+	}
+	shorePairs := map[shorePair]bool{}
+	for _, e := range edges {
+		dx, dy := float64(e[2]-e[0]), float64(e[3]-e[1])
+		l := math.Hypot(dx, dy)
+		for _, f := range []float64{0.25, 0.5, 0.75} {
+			mx, my := float64(e[0])+f*dx, float64(e[1])+f*dy
+			for _, side := range []float64{3, -3} {
+				x, y := mx-side*dy/l, my+side*dx/l
+				if k, pn := kl.find(x, y), pl.find(x, y); k >= 0 && pn >= 0 {
+					shorePairs[shorePair{k, pl.features[pn].key}] = true
+				}
+			}
+		}
+	}
 	step := max(1, len(edges)/6000)
 	var nodes []nodeInfo
-	offshore, placed, foreign, beyond := 0, 0, 0, 0
+	offshore, placed, foreign, beyond, noPostnummer := 0, 0, 0, 0, 0
 	for ei := 0; ei < len(edges); ei += step {
 		e := edges[ei]
 		mx, my := float64(e[0]+e[2])/2, float64(e[1]+e[3])/2
@@ -183,10 +205,19 @@ func TestDagiCoast1504CoastGrid(t *testing.T) {
 				}
 			case inside:
 				placed++
-				for l := DagiLayer(0); l < dagiLayerCount; l++ {
+				for _, l := range []DagiLayer{DagiKommune, DagiLandsdel, DagiRegion} {
 					if _, ok := idx.memberKey(at, l); !ok {
 						t.Errorf("%.5f,%.5f within the tolerance: no %s", lat, lon, l)
 					}
+				}
+				// The postnummer is one with land in the kommune, on the
+				// kommune's own shore, or none (#1504 review F1).
+				switch pn := at[DagiPostnummer]; {
+				case pn < 0:
+					noPostnummer++
+				case !shorePairs[shorePair{at[DagiKommune], pl.features[pn].key}]:
+					t.Errorf("%.5f,%.5f: kommune %s with postnummer %s, a pair no shore point has", lat, lon,
+						kl.features[at[DagiKommune]].area.Code, pl.features[pn].key)
 				}
 			case outside:
 				beyond++
@@ -196,8 +227,11 @@ func TestDagiCoast1504CoastGrid(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("coast edges %d (every %d): samples %d, offshore %d, placed %d, foreign %d, beyond %d",
-		len(edges), step, len(nodes), offshore, placed, foreign, beyond)
+	t.Logf("coast edges %d (every %d): samples %d, offshore %d, placed %d (%d without a postnummer), foreign %d, beyond %d",
+		len(edges), step, len(nodes), offshore, placed, noPostnummer, foreign, beyond)
+	if noPostnummer > dagiCoast1504NoPostnummer {
+		t.Errorf("%d placed samples without a postnummer, want at most %d", noPostnummer, dagiCoast1504NoPostnummer)
+	}
 	if placed < 5000 || beyond < 5000 || foreign < 20 {
 		t.Errorf("thin grid: placed %d, beyond %d, foreign %d", placed, beyond, foreign)
 	}
@@ -290,5 +324,166 @@ func TestDagiCoast1504Membership(t *testing.T) {
 	}
 	if p, _ := m.Place("de"); p != (DagiPlace{}) {
 		t.Errorf("Padborg DE: place %+v", p)
+	}
+}
+
+// dagiCoast1504NoPostnummer pins the coast-grid samples placed in a kommune
+// with no postnummer of that kommune within dagiCoastKm (coastPostnummer).
+const dagiCoast1504NoPostnummer = 2
+
+// #1504 review F1: where a kommune border meets the coast, the nearest
+// postnummer can be the neighbour kommune's (the postnummer layer is
+// simplified at 225 m, the kommune layer at 60 m). A coast position gets a
+// postnummer with land in its own kommune: Kolding Fjord got Kolding
+// Kommune with 7000 Fredericia, Flensborg Fjord Sønderborg with 6340
+// Kruså (Aabenraa Kommune). Golden codes: the town postnumre of the
+// picked kommune's shore there.
+func TestDagiCoast1504PostnummerOfKommune(t *testing.T) {
+	idx := dagiTestIndex(t)
+	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
+	for _, c := range []struct {
+		name               string
+		lat, lon           float64
+		kommune, neighbour string // the plain nearest postnummer is the neighbour's
+		want               string
+	}{
+		{"Kolding Fjord", 55.5251, 9.5731, "0621", "7000", "6000"},
+		{"Flensborg Fjord", 54.8761, 9.5261, "0540", "6340", "6300"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x, y, _ := idx.units(c.lat, c.lon)
+			if kl.find(x, y) >= 0 {
+				t.Fatalf("precondition: in a kommune polygon")
+			}
+			if i := pl.nearest(c.lat, c.lon, x, y, dagiCoastKm, idx.quantum); i < 0 || pl.features[i].key != c.neighbour {
+				t.Fatalf("precondition: the nearest postnummer is not %s", c.neighbour)
+			}
+			got := dagiCodesOf(idx.Lookup(c.lat, c.lon))
+			if got.kommune != c.kommune || got.postnummer != c.want {
+				t.Errorf("Lookup = %+v, want kommune %s postnummer %s", got, c.kommune, c.want)
+			}
+			if area, ok := idx.gpsPostnummer(c.lat, c.lon); !ok || area.Code != c.want {
+				t.Errorf("gpsPostnummer = %+v %v, want %s", area, ok, c.want)
+			}
+		})
+	}
+}
+
+// #1504 review F3: a coast position with no postnummer of its kommune
+// within dagiCoastKm gets none: no wider search, as a land position in a
+// gap of the postnummer layer gets none. Off Struer Kommune's shore at
+// Oddesund, the nearest postnummer is 7760 Hurup Thy (Thisted Kommune)
+// and Struer's 7790 Thyholm is some 300 m farther.
+func TestDagiCoast1504NoWiderPostnummer(t *testing.T) {
+	idx := dagiTestIndex(t)
+	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
+	lat, lon := 56.67698, 8.40761
+	x, y, _ := idx.units(lat, lon)
+	k := kl.nearest(lat, lon, x, y, dagiCoastKm, idx.quantum)
+	if kl.find(x, y) >= 0 || k < 0 || kl.features[k].area.Code != "0671" {
+		t.Fatalf("precondition: not just off Struer Kommune")
+	}
+	if i := pl.nearest(lat, lon, x, y, dagiCoastKm, idx.quantum); i < 0 || pl.features[i].key != "7760" {
+		t.Fatalf("precondition: the nearest postnummer is not 7760")
+	}
+	member := pl.Grid.NearestWhere(lat, lon, x, y, 1, idx.quantum,
+		func(i int32) *dagi.Shape { return &pl.features[i].Shape },
+		func(a, b int32) bool { return a < b },
+		func(i int32) bool { return slices.Contains(idx.postnummerKommuner[i](), k) })
+	if member < 0 || pl.features[member].key != "7790" || pl.nearest(lat, lon, x, y, dagiCoastKm, idx.quantum) == member {
+		t.Fatalf("precondition: Struer's 7790 is not the nearest of its postnumre, beyond the strip")
+	}
+	want := dagiCodes{kommune: "0671", landsdel: dagiLandsdelVestjylland, region: "1082"}
+	if got := dagiCodesOf(idx.Lookup(lat, lon)); got != want {
+		t.Errorf("Lookup = %+v, want %+v", got, want)
+	}
+	if area, ok := idx.gpsPostnummer(lat, lon); ok {
+		t.Errorf("gpsPostnummer = %+v, want none", area)
+	}
+}
+
+// #1504 review F4: an observer inside a kommune polygon but in a gap of
+// the postnummer layer still gets the nearest code (gapPostnummer), while
+// locate and the filters give it none. Near Højer, Tønder Kommune.
+func TestDagiCoast1504GPSPostnummerGap(t *testing.T) {
+	idx := dagiTestIndex(t)
+	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
+	lat, lon := 54.89360, 8.76834
+	x, y, _ := idx.units(lat, lon)
+	if k := kl.find(x, y); k < 0 || kl.features[k].area.Code != "0550" || pl.find(x, y) >= 0 {
+		t.Fatalf("precondition: not in Tønder Kommune in a gap of the postnummer layer")
+	}
+	if got := dagiCodesOf(idx.Lookup(lat, lon)); got.kommune != "0550" || got.postnummer != "" {
+		t.Errorf("Lookup = %+v, want kommune 0550 and no postnummer", got)
+	}
+	if area, ok := idx.gpsPostnummer(lat, lon); !ok || area.Code != "6280" {
+		t.Errorf("gpsPostnummer = %+v %v, want 6280", area, ok)
+	}
+}
+
+// #1504 review F5: the tolerance itself, by behaviour. In Storebælt off
+// Slagelse Kommune, 275–295 m from the nearest kommune and not on foreign
+// land: unplaced, on the server and in the ingestor's snapshot.
+func TestDagiCoast1504BeyondTolerance(t *testing.T) {
+	idx := dagiTestIndex(t)
+	kl := &idx.layers[DagiKommune]
+	lat, lon := 55.19809, 11.40178
+	x, y, _ := idx.units(lat, lon)
+	k := kl.nearest(lat, lon, x, y, 0.295, idx.quantum)
+	if kl.find(x, y) >= 0 || k < 0 || kl.features[k].area.Code != "0330" || kl.nearest(lat, lon, x, y, 0.275, idx.quantum) >= 0 {
+		t.Fatalf("precondition: not 275–295 m off Slagelse Kommune")
+	}
+	if e, n := dhm.ToUTM32(lat, lon); dhm.ForeignLand(e, n) {
+		t.Fatalf("precondition: on foreign land")
+	}
+	if got := dagiCodesOf(idx.Lookup(lat, lon)); got != (dagiCodes{}) {
+		t.Errorf("Lookup = %+v, want none", got)
+	}
+	if area, ok := idx.gpsPostnummer(lat, lon); ok {
+		t.Errorf("gpsPostnummer = %+v, want none", area)
+	}
+	places, err := dagi.DefaultPlaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := places.Locate(lat, lon); !ok || got != (dagi.Place{}) {
+		t.Errorf("Places.Locate = %+v %v, want none", got, ok)
+	}
+}
+
+// The kommuner a postnummer key has land in (postnummerKommuner): a
+// postnummer reaching a few metres into a neighbour kommune (the two
+// layers' simplification) does not count there, and one whose vertices
+// all lie near a kommune border still counts in its own (its label
+// point). Every key has a kommune.
+func TestDagiCoast1504PostnummerKommuner(t *testing.T) {
+	idx := dagiTestIndex(t)
+	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
+	codes := func(key string) []string {
+		var out []string
+		for _, k := range idx.postnummerKommuner[pl.members(key)[0]]() {
+			out = append(out, kl.features[k].area.Code)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		key, in, notIn string
+	}{
+		{"7000", "0607", "0621"}, // Fredericia: not Kolding
+		{"6340", "0580", "0540"}, // Kruså: Aabenraa, not Sønderborg
+		{"6000", "0621", ""},     // Kolding
+		{"6300", "0540", ""},     // Gråsten: Sønderborg
+		{"2730", "0163", ""},     // Herlev: every vertex near a kommune border
+		{"1550", "0101", ""},     // København V: a street-postcode group
+	} {
+		got := codes(c.key)
+		if !slices.Contains(got, c.in) || (c.notIn != "" && slices.Contains(got, c.notIn)) {
+			t.Errorf("%s: kommuner %v, want %s and not %q", c.key, got, c.in, c.notIn)
+		}
+	}
+	for i := range pl.features {
+		if len(idx.postnummerKommuner[i]()) == 0 {
+			t.Errorf("postnummer %s (%s): no kommune", pl.features[i].area.Code, pl.features[i].key)
+		}
 	}
 }

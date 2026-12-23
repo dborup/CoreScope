@@ -866,8 +866,9 @@ The node page shows it as "8600 Silkeborg · Silkeborg Kommune".
 - the node has no position, or 0/0, or an invalid one;
 - the position is in no kommune: abroad (also just across the land
   border), or at sea more than 250 m off the coast. A harbour or pier up to
-  250 m off the coast is in the nearest kommune and postnummer, and the
-  filters list the node there;
+  250 m off the coast is in the nearest kommune and in the nearest
+  postnummer within 250 m that has land in that kommune (none if there is
+  none), and the filters list the node there;
 - both `lat` and `lon` have at most one decimal (about ±5 km), so a
   postnummer would claim more than the position holds;
 - the node has only a position estimated from its neighbours
