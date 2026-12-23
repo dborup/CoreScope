@@ -1,0 +1,82 @@
+{
+  "_comment": "Shared downlink packet vectors (contract docs/specs/gateway-downlink.md section 14). Read by the firmware tests and by the CoreScope Go tests.",
+  "packets": [
+    {
+      "name": "guest login, ANON_REQ, DIRECT, no hops",
+      "hex": "1e004f79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad04966474d8cacbf67aed91c35f851aab0c39e510f6",
+      "expect": "ok",
+      "len": 53,
+      "airtime_ms": 574
+    },
+    {
+      "name": "first login, ANON_REQ, FLOOD",
+      "hex": "1d004f79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad04966474d8cacbf67aed91c35f851aab0c39e510f6",
+      "expect": "ok",
+      "len": 53,
+      "airtime_ms": 574
+    },
+    {
+      "name": "PATH, DIRECT, no hops",
+      "hex": "22004f797fe9b912b15e3027a8e46b4b2a1095ba1299",
+      "expect": "ok",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "status request, REQ, DIRECT, one hop d4",
+      "hex": "0201d44f792eaef9afa7d7005c99cd690a35792ce0619b",
+      "expect": "ok",
+      "len": 23,
+      "airtime_ms": 345
+    },
+    {
+      "name": "CLI \"01|ver\", TXT_MSG, DIRECT, no hops",
+      "hex": "0a004f793c663d9b48f8e5034f79e8ec34b4019fa22e",
+      "expect": "ok",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "REQ sent as FLOOD",
+      "hex": "01004f792eaef9afa7d7005c99cd690a35792ce0619b",
+      "expect": "route",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "header says ADVERT",
+      "hex": "12004f792eaef9afa7d7005c99cd690a35792ce0619b",
+      "expect": "type",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "header version 1",
+      "hex": "42004f792eaef9afa7d7005c99cd690a35792ce0619b",
+      "expect": "bad_packet",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "path hash size code 3 (reserved)",
+      "hex": "02c04f792eaef9afa7d7005c99cd690a35792ce0619b",
+      "expect": "bad_packet",
+      "len": 22,
+      "airtime_ms": 312
+    },
+    {
+      "name": "FLOOD login that already has a hop in its path",
+      "hex": "1d01d44f79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad04966474d8cacbf67aed91c35f851aab0c39e510f6",
+      "expect": "bad_packet",
+      "len": 54,
+      "airtime_ms": 574
+    },
+    {
+      "name": "REQ with 15 cipher bytes (not a multiple of 16)",
+      "hex": "02004f792eaef9afa7d7005c99cd690a35792ce061",
+      "expect": "bad_packet",
+      "len": 21,
+      "airtime_ms": 312
+    }
+  ]
+}

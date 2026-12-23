@@ -483,8 +483,6 @@ func TestDagiGapLinksConfig1034(t *testing.T) {
 			&DagiGapLinks{HardwareURL: "/hardware/"}, true},
 		// Empty is the documented "no link" (config.example.json ships it).
 		{"empty strings, no warning", `{"dagi":{"gapLinks":{"observerGuideUrl":"","hardwareUrl":""}}}`, nil, false},
-		{"not a string", `{"dagi":{"gapLinks":{"hardwareUrl":7}}}`, nil, true},
-		{"not an object", `{"dagi":{"gapLinks":true}}`, nil, true},
 		{"other case ignored", `{"dagi":{"GapLinks":{"hardwareUrl":"/hardware/"}}}`, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -508,6 +506,10 @@ func TestDagiGapLinksConfig1034(t *testing.T) {
 			}
 		})
 	}
+	// #1527: a wrong JSON type used to drop the whole file; now it stops
+	// the start.
+	assertConfigStopFor(t, `{"dagi":{"gapLinks":{"hardwareUrl":7}}}`, "dagi.gapLinks.hardwareUrl")
+	assertConfigStopFor(t, `{"dagi":{"gapLinks":true}}`, "dagi.gapLinks")
 }
 
 // ---------- 8. perf (AGENTS.md rule 0) ----------

@@ -209,6 +209,12 @@ func openStoreWith(dbPath string, sampleIntervalSec int, now func() time.Time) (
 	if err := dbschema.Apply(db, log.Printf); err != nil {
 		return nil, fmt.Errorf("dbschema.Apply: %w", err)
 	}
+	// Background telemetry's old readings table is dropped, not
+	// copied. A failure leaves an unused table, so it is logged
+	// and the start goes on; the next start tries again.
+	if err := dropOldTelemetryTable(context.Background(), db, log.Printf); err != nil {
+		log.Printf("[telemetry] dropping gateway_telemetry, the old readings table, failed: %v", err)
+	}
 
 	s := &Store{db: db, path: dbPath, sampleIntervalSec: sampleIntervalSec}
 	if err := s.prepareStatements(); err != nil {

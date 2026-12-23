@@ -16,6 +16,7 @@ func auditFixture(t *testing.T) (*Server, func(string, string, string, string), 
 	s, _ := setupTestServer(t)
 	// #1455: background audit builds end before the test's database closes.
 	t.Cleanup(s.scopeAudit.waitIdle)
+	t.Cleanup(s.scopeTransport.waitIdle) // #1469
 	for _, q := range []string{"ALTER TABLE nodes ADD COLUMN configured_scope TEXT", "ALTER TABLE nodes ADD COLUMN configured_scope_at TEXT", "ALTER TABLE transmissions ADD COLUMN scope_name TEXT", "DELETE FROM observations", "DELETE FROM transmissions", "DELETE FROM nodes"} {
 		if _, err := s.db.conn.Exec(q); err != nil {
 			t.Fatal(err)
