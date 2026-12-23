@@ -14,6 +14,10 @@
  * rows the page itself fetches, so a wrong order, a missing filter or a
  * stale URL fails here.
  *
+ * The server rebuilds its relay numbers every 5 minutes. The page and
+ * expected() therefore get the same /api/nodes and /api/observers answers
+ * from one open() to the next (sameAnswers, #1568).
+ *
  * Usage: BASE_URL=http://localhost:13581 node test-busiest-repeaters-e2e.js
  */
 'use strict';
@@ -31,10 +35,28 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
 
+// Answers of /api/nodes and /api/observers since the last open(), by URL. A
+// second request for a URL gets the stored answer; one that is not 200 (the
+// server still warming up) is passed on and not stored.
+const answers = new Map();
+async function sameAnswers(route) {
+  const url = route.request().url();
+  try {
+    if (!answers.has(url)) {
+      const r = await route.fetch();
+      const answer = { status: r.status(), headers: r.headers(), body: await r.body() };
+      if (answer.status !== 200) return await route.fulfill(answer);
+      if (!answers.has(url)) answers.set(url, answer);
+    }
+    await route.fulfill(answers.get(url));
+  } catch (e) { /* the page left while the request was on its way */ }
+}
+
 // The tab renders again on the first theme refresh; wait for that, then for
 // the table (or its empty state).
 async function open(page, query) {
   await page.goto('about:blank');
+  answers.clear();
   await page.goto(BASE + '/#/analytics?tab=repeater-metrics' + (query || ''), { waitUntil: 'load' });
   await page.waitForFunction(() => window.__themeRefreshed, null, { timeout: 8000 }).catch(() => {});
   await page.waitForSelector('#busiestRepeatersTable table, #busiestRepeatersTable .text-muted', { timeout: 30000 });
@@ -55,9 +77,10 @@ function readRows(page) {
   }));
 }
 
-// What the table should hold, from the same endpoints the tab uses.
-function expected(page, sortKey, includeObservers) {
-  return page.evaluate(async ({ sortKey, includeObservers }) => {
+// What the table should hold, from the answers the tab got.
+async function expected(page, sortKey, includeObservers) {
+  const asked = answers.size;
+  const exp = await page.evaluate(async ({ sortKey, includeObservers }) => {
     // fetchAllNodes pages through /api/nodes like the tab does.
     const [nodesResp, obsResp] = await Promise.all([
       window.fetchAllNodes('&sortBy=lastSeen'),
@@ -75,6 +98,8 @@ function expected(page, sortKey, includeObservers) {
       byPk: Object.fromEntries(rows.map((r) => [r.pk, r])),
     };
   }, { sortKey, includeObservers });
+  assert(asked > 0 && answers.size === asked, 'expected() asked for a URL the tab did not: ' + Array.from(answers.keys()).slice(asked).join(', '));
+  return exp;
 }
 
 function assertOrdered(rows, key) {
@@ -92,6 +117,7 @@ function assertOrdered(rows, key) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(30000);
+  await page.route((u) => /^\/api\/(nodes|observers)$/.test(u.pathname), sameAnswers);
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message)));
 

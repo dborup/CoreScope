@@ -119,8 +119,8 @@
   // page shows a "still loading" state and retries on the server's
   // interval until ANALYTICS_WARMUP_MAX_MS has passed since the load
   // began, and only then shows the error. Like the distance tab (#120),
-  // every load and destroy() bump _loadGen, so a response or retry from an
-  // older load never renders, and at most one retry timer exists.
+  // resetting the load and destroy() bump _loadGen, so a response or retry
+  // from an older load never renders, and at most one retry timer exists.
   var ANALYTICS_WARMUP_MAX_MS = 120000;
   var _loadRetryTimer = null;
   var _loadGen = 0;
@@ -139,6 +139,11 @@
   function _cancelLoadRetry() {
     _loadGen++;
     if (_loadRetryTimer) { clearTimeout(_loadRetryTimer); _loadRetryTimer = null; }
+  }
+  function resetAnalyticsLoad() {
+    _cancelLoadRetry();
+    _analyticsData = { deferred: true };
+    _loadStatusHtml = LOADING_HTML;
   }
   var _wardrivingRefreshTimer = null;
   function _stopWardrivingRefresh() {
@@ -460,17 +465,17 @@
     }
     _updateDagiNotice();
 
-    // Independent tabs fetch their own data; the bulk load must not defer
-    // their first render or start them a second time when its answers land.
-    if (!LOAD_TABS.has(_currentTab)) renderTab(_currentTab);
-    loadAnalytics();
+    resetAnalyticsLoad();
+    renderTab(_currentTab);
   }
 
   function reloadForFilters() {
-    loadAnalytics();
+    // Discard the previous batch even on an independent tab. The first
+    // shared tab to render uses the latest filters.
+    resetAnalyticsLoad();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    if (_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -670,13 +675,11 @@
     return values;
   }
 
-  async function loadAnalytics(startedAt) {
+  async function loadAnalytics(startedAt = Date.now()) {
     if (_dagiPending) return;
-    _cancelLoadRetry();
     const gen = _loadGen;
-    if (startedAt === undefined) { startedAt = Date.now(); _loadStatusHtml = LOADING_HTML; }
+    _analyticsData = {}; // Pending: later tab clicks share this batch.
     try {
-      _analyticsData = {};
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
       // Time window picker (#842) — append &window=… when set.
@@ -740,7 +743,11 @@
     const el = document.getElementById('analyticsContent');
     const d = _analyticsData;
     if (_dagiPending) { el.innerHTML = LOADING_HTML; return; }
-    if (LOAD_TABS.has(tab) && !d.rfData) { el.innerHTML = _loadStatusHtml; return; }
+    if (LOAD_TABS.has(tab) && !d.rfData) {
+      el.innerHTML = _loadStatusHtml;
+      if (d.deferred) loadAnalytics();
+      return;
+    }
     switch (tab) {
       case 'overview': renderOverview(el, d); break;
       case 'rf': renderRF(el, d.rfData); break;
