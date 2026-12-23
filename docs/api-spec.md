@@ -62,6 +62,7 @@
 - [GET /api/scope-stats](#get-apiscope-stats)
 - [GET /api/analytics/message-hash-scope](#get-apianalyticsmessage-hash-scope)
 - [GET /api/scope-audit](#get-apiscope-audit)
+- [GET /api/scope-audit/transport](#get-apiscope-audittransport)
 - [GET /api/regions/observed](#get-apiregionsobserved)
 - [GET /api/resolve-hops](#get-apiresolve-hops)
 - [GET /api/traces/:hash](#get-apitraceshash)
@@ -3150,7 +3151,9 @@ Hop distance analytics.
 
 ## GET /api/analytics/hash-sizes
 
-Hash size analysis across the network.
+Hash size analysis across the network. The time window limits `total`,
+`distribution`, `hourly` and `topHops`. Repeater and adopter statistics
+cover the retained history within the applicable geographic filters.
 
 ### Query Parameters
 
@@ -3158,6 +3161,8 @@ Hash size analysis across the network.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — restricts to packets from nodes in the area |
+| `window` | string | all data | `1h`, `24h`, `3d`, `7d` or `30d`. Filters by when each packet was first seen |
+| `from`, `to` | RFC3339 | — | Absolute window bounds, which take precedence over `window`. Each bound is optional |
 
 ### Response `200`
 
@@ -4117,6 +4122,91 @@ A hop prefix that matches more than one node credits nobody; it is counted in
 
 ```json
 { "error": "window must be 1h, 24h, or 7d" }
+```
+
+---
+
+## GET /api/scope-audit/transport
+
+Every repeater seen forwarding flood traffic in a window, including repeaters
+never asked for a declaration (`declaration: null`, not the same as an empty
+declaration), with carrier evidence for one selected scope (#414). Observed
+behaviour only, never a configuration verdict. One read-only scan per window
+and region serves every scope; identity visibility is applied to every serve.
+
+Scans are built in the background like `/api/scope-audit` (#1469): one build
+per window and region at a time, at most once every 30 seconds after the last
+build finished. At most 8 scans are kept (the least recently used finished one
+goes first) and at most 2 are built at once. A request waits up to 5 seconds
+for the first scan of its window and region, and up to half a second for a
+newer one. The answer is the last finished scan with its age.
+
+| Status | When |
+|--------|------|
+| `200`  | a finished scan exists, also while a newer one is built or after a refresh failed |
+| `202`  | no finished scan yet; no `rows`, a `Retry-After` header (5 seconds). `"status": "building"`: the scan is being built, `{ "window", "status", "startedAt", "elapsedSeconds", "retryAfterSeconds" }`. `"status": "queued"`: 2 other scans are being built, so none was started; `startedAt` is absent and `elapsedSeconds` is 0. Ask again after `Retry-After` |
+| `400`  | unknown `window`, more than 32 region codes, a region code that `/api/config/regions` does not list (#1521; refused before a build is started), or `scope` is `*` or longer than 64 bytes |
+| `500`  | the first build failed (not retried for 30 seconds), or the region codes could not be checked |
+
+| Parameter | Type   | Default | Description |
+|-----------|--------|---------|-------------|
+| `window`  | string | `24h`   | `1h`, `24h` or `7d` |
+| `scope`   | string | —       | region scope name, exact case, optional leading `#`; without it rows have no carrier evidence |
+| `region`  | string | —       | comma-separated observer IATA codes, case-insensitive; `All` or empty means every observer. Every code must be listed by `/api/config/regions`; a listed code without observers matches nothing |
+
+### Response `202`
+
+```json
+{ "window": "24h", "status": "building", "startedAt": "2026-01-01T12:00:00Z", "elapsedSeconds": 3, "retryAfterSeconds": 5 }
+```
+
+```json
+{ "window": "24h", "status": "queued", "elapsedSeconds": 0, "retryAfterSeconds": 5 }
+```
+
+### Response `200`
+
+```jsonc
+{
+  "window": "24h",
+  "generatedAt": string,          // RFC 3339, the scan's window end
+  "since": string,                // window start, RFC 3339
+  "ageSeconds": number,           // since generatedAt, when this was sent
+  "refreshing": boolean,          // a newer scan is being built
+  "refreshError": string,         // why the last refresh failed; absent when it did not
+  "scope": string,                // the selected scope, "" for none
+  "region": [string],             // normalised codes, [] for every observer
+  "minForwarded": number,         // below this, "low-evidence"
+  "coverage": { "oldestObservation": string | null, "complete": boolean },
+  "population": {
+    "transmissions": number, "observations": number,
+    "scopeTransmissions": number | null, // null without scope
+    "ambiguousHops": number, "legacyObservations": number,
+    "regionObservers": number | null     // null without region
+  },
+  "summary": { "total", "carrier", "ambiguous", "incomplete", "lowEvidence",
+               "noScopeTraffic", "notSeenCarrying", "neverQueried", "declared" }, // numbers
+  "scopes": [{ "name": string, "count": number }],
+  "scopesTruncated": boolean,
+  "rows": [{
+    "publicKey": string, "name": string, "role": string,
+    "declaration": null | { "configuredScope", "configuredScopeAt", "declaredScopes", "allowsUnscoped",
+                            "staleDeclaration", "declaresScope" }, // declaresScope null without scope
+    "forwarded": number,
+    "carrier": number | null, "nonCarrier": number | null, "ambiguousScopeHops": number | null, // null without scope
+    "unscoped": number, "unknownScope": number,
+    "observedScopes": [{ "name": string, "count": number }], "observedScopesTruncated": boolean,
+    "ambiguousHops": number, "legacyObservations": number,
+    "evidence": "forwarding" | "carrier" | "not-seen-carrying" | "ambiguous" | "incomplete" | "low-evidence" | "no-scope-traffic"
+  }],
+  "truncated": boolean            // more than 5000 rows
+}
+```
+
+### Response `400`
+
+```json
+{ "error": "unknown region code: XYZ" }
 ```
 
 ---

@@ -109,7 +109,7 @@ func readAllDefaultSnapshots(s *PacketStore) {
 	s.GetAnalyticsTopology("", "")
 	s.GetAnalyticsChannels("", "")
 	s.GetAnalyticsDistance("", "")
-	s.GetAnalyticsHashSizes("", "")
+	s.GetAnalyticsHashSizes("", "", TimeWindow{})
 	s.GetAnalyticsHashCollisions("", "")
 	s.GetAnalyticsRoles()
 	s.GetObserverCalibrations()
