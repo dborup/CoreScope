@@ -104,7 +104,7 @@ type GatewayTelemetryHistory struct {
 type GatewayTelemetryHistorySeries struct {
 	Name    string                   `json:"name"`
 	Channel int                      `json:"channel"`
-	Latest  *GatewayTelemetryPoint   `json:"latest"`            // the newest reading before To
+	Latest  *GatewayTelemetryPoint   `json:"latest"`            // the newest reading before To and not after now
 	Points  []GatewayTelemetryPoint  `json:"points,omitempty"`  // BucketSecs == 0
 	Buckets []GatewayTelemetryBucket `json:"buckets,omitempty"` // BucketSecs > 0
 }
@@ -347,8 +347,8 @@ func gwHistoryShown(keys map[int64]gwTelemetrySeriesKey) ([]gwHistorySeries, int
 }
 
 // GatewayTelemetryHistory reads a repeater's readings for the period GET
-// in one read transaction: its series, its first
-// reading, each series' latest before the period's end, the period's
+// in one read transaction: its series, its first reading, each series'
+// latest before the period's end and not after now, the period's
 // points or buckets, and the restarts. found is false when the repeater has
 // no series (never collected, or every reading pruned), and without the
 // telemetry tables. Name, Range and RetentionDays are the handler's.
@@ -374,7 +374,15 @@ func (db *DB) GatewayTelemetryHistory(ctx context.Context, pk string, rg gwHisto
 	out.From, out.To = gwHistoryWindow(rg, end, now, out.FirstAt)
 	out.BucketSecs = rg.bucket
 	shown, uptime := gwHistoryShown(keys)
-	latest, err := gwHistoryLatest(ctx, tx, pk, out.To)
+	// Never after now, though an averaged range's last bucket reaches past
+	// it: a reading stored while the ingestor's clock ran ahead would stay
+	// the latest until the clock caught up, and newer readings would show
+	// as older.
+	latestTo := out.To
+	if latestTo > now+1 {
+		latestTo = now + 1
+	}
+	latest, err := gwHistoryLatest(ctx, tx, pk, latestTo)
 	if err != nil {
 		return out, false, err
 	}
@@ -416,7 +424,7 @@ func (db *DB) GatewayTelemetryHistory(ctx context.Context, pk string, rg gwHisto
 }
 
 // gwHistoryLatest reads each of the repeater's series' newest reading
-// before to; a value JSON cannot carry is left out.
+// before to (at most now + 1); a value JSON cannot carry is left out.
 func gwHistoryLatest(ctx context.Context, tx *sql.Tx, pk string, to int64) (map[int64]GatewayTelemetryPoint, error) {
 	rows, err := tx.QueryContext(ctx, sqlGwHistoryLatest, to, pk)
 	if err != nil {

@@ -292,7 +292,7 @@ func bruteHistory(rs []gwBruteReading, rg gwHistoryRange, end *int64, now int64)
 		var s GatewayTelemetryHistorySeries
 		s.Name, s.Channel = k.name, k.channel
 		for _, r := range rows {
-			if r.at < out.To {
+			if r.at < out.To && r.at <= now {
 				s.Latest = &GatewayTelemetryPoint{float64(r.at), r.v}
 			}
 		}
@@ -515,6 +515,32 @@ func TestGatewayTelemetryHistoryLatestAndFirstAt(t *testing.T) {
 		e2.seedReading(e2.target, now-10, gateway.SensorVoltage, 1, 3.9)
 		if _, got := e2.history(e2.target, "range=24h"); got.RetentionDays != want {
 			t.Fatalf("retentionDays %d: %d", days, got.RetentionDays)
+		}
+	}
+}
+
+// A reading after now (stored while the ingestor's clock ran ahead, then
+// set back) is never a series' latest, whatever the range's last bucket
+// reaches to: the latest is the newest reading at or before now. A series
+// with only such a reading has no latest and is left out.
+func TestGatewayTelemetryHistoryLatestIsNeverAfterNow(t *testing.T) {
+	e := newGwTelEnv(t, nil)
+	now := e.clock.Unix()
+	future := now + 3600
+	e.seedReading(e.target, now-100, gateway.SensorVoltage, 1, 3.8)
+	e.seedReading(e.target, future, gateway.SensorVoltage, 1, 9.9)
+	e.seedReading(e.target, future, "ahead", 2, 1)
+	want := GatewayTelemetryPoint{float64(now - 100), 3.8}
+	for name, rg := range gwHistoryRanges {
+		w, got := e.history(e.target, "range="+name)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if rg.bucket > 0 && future >= got.To {
+			t.Fatalf("%s: the reading after now is past the period's end %d: the test proves nothing", name, got.To)
+		}
+		if len(got.Series) != 1 || got.Series[0].Name != gateway.SensorVoltage || got.Series[0].Latest == nil || *got.Series[0].Latest != want {
+			t.Fatalf("%s: %s", name, w.Body)
 		}
 	}
 }
