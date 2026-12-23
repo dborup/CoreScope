@@ -9392,10 +9392,14 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .growth-an-notes { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--border); }
 .growth-an-chart { position: relative; }
 .growth-an-event-line { stroke: var(--text-muted); stroke-dasharray: 4 3; pointer-events: stroke; }
+/* #1417: the markers' lane above the plot. A 44 px marker overlaps only
+   the SVG's 10 px top padding (PAD.t), never the plot, so a tap under it
+   picks the day or month. The diamond sits at the bottom, on its line. */
+.growth-an-chart-events { padding-top: 34px; }
 .growth-an-event-button { position: absolute; top: 0; transform: translateX(-50%); pointer-events: auto;
-  width: 44px; height: 44px; display: grid; align-content: start; padding: 2px 0; border: 0;
+  width: 44px; height: 44px; display: grid; align-content: end; padding: 2px 0 0; border: 0;
   background: transparent; color: var(--text); cursor: pointer; }
-.growth-an-event-button::before { content: ''; width: 7px; height: 7px; margin: 4px auto;
+.growth-an-event-button::before { content: ''; width: 7px; height: 7px; margin: 4px auto 0;
   background: currentColor; transform: rotate(45deg); }
 .growth-an-event-button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
 .growth-an-events { margin: 0; padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
