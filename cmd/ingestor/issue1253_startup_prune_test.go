@@ -321,11 +321,15 @@ func issue1253LastPruneHold() (count int64, hold time.Duration) {
 //     and a stalled consumer only adds time the prune did not hold;
 //   - that every queued job ran exactly once: none twice by the end of the
 //     pass, and each once after the queue is drained. At full speed a lost
-//     job fails as soon as ingest goes idle short of 2,000.
+//     job fails as soon as ingest goes idle short of 2,000;
+//   - that ingest really gets the writer while the prune yields: at full
+//     speed at least issue1253MinPerBatch messages per batch. A prune that
+//     waits long enough but keeps the writer through the wait starves
+//     ingest to one message per batch, and its writer share does not show it.
 //
-// It does not count the messages stored during the pass (#1510): that
-// number depends on how slow ingest is next to the prune on the runner, not
-// on the prune. The "slow ingest" run keeps it that way.
+// It asks for no more messages than that (#1510): how many are stored
+// depends on how slow ingest is next to the prune on the runner, not on the
+// prune. The "slow ingest" run keeps it that way.
 //
 // issue1253MaxPruneShare is the most writer time the startup pass may hold
 // while ingest has work. pruneYieldRatio 5 measures 15-17 %, ratio 2 29-33 %.
@@ -341,6 +345,11 @@ const issue1253MaxPruneShare = 0.38
 // 19 % of the time; 10 is a runner twice as slow, independent of how fast
 // this machine is.
 const issue1253SlowIngestPerBatch = 10
+
+// issue1253MinPerBatch is the fewest messages per prune batch the "full
+// speed" run accepts. The hook itself waits for one, so a starved ingest
+// gets exactly one. The slowest runner seen stored 18.6 (#1510).
+const issue1253MinPerBatch = 3
 
 func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	if testing.Short() {
@@ -446,7 +455,7 @@ func issue1253ThroughputPass(t *testing.T, perBatch int) {
 
 		n := stored.Load()
 		if batches == fullBatches {
-			during = n // logged only: it depends on the runner (#1510)
+			during = n // the runner decides the number (#1510); only a floor is checked
 		}
 		if batches >= fullBatches || n >= msgs {
 			return // a job that ran twice fails on runs below
@@ -497,7 +506,7 @@ func issue1253ThroughputPass(t *testing.T, perBatch int) {
 	// most for ingest, so a pass that commits no batch for twice that is
 	// stuck.
 	done := openIngest(ctx, store, issue1253Config(), TableRetention{}, 0, buf, nil)
-	for seen, ended := int64(-1), false; !ended; {
+	for seen, ended := int64(0), false; !ended; {
 		select {
 		case <-done:
 			ended = true
@@ -567,6 +576,9 @@ func issue1253ThroughputPass(t *testing.T, perBatch int) {
 	} else if share > issue1253MaxPruneShare {
 		t.Errorf("the prune held the writer %v of %v (%.0f %%) across %d batches while ingest had work; want <= %.0f %% (pruneYieldRatio %d aims at about 1/6)",
 			pruneHold.Round(time.Millisecond), window.Round(time.Millisecond), 100*share, busyBatches, 100*issue1253MaxPruneShare, pruneYieldRatio)
+	}
+	if perBatch == 0 && during < issue1253MinPerBatch*fullBatches {
+		t.Errorf("ingest stored %d messages by full batch %d, want at least %d: about one per batch means the writer is not free while the prune yields", during, fullBatches, issue1253MinPerBatch*fullBatches)
 	}
 	if left := countAgedTransmissions(t, store); left != 0 {
 		t.Errorf("%d aged transmissions left after the pass, want 0", left)

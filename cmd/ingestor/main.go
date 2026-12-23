@@ -635,8 +635,8 @@ func main() {
 // until every aged row was deleted: ~35 min for ~185k transmissions on a test
 // instance. It now shares the writer with ingest through the bounded prune
 // batches (pruneBatches), and yields it between batches while ingest has
-// work (Store.yieldToIngest, buf.Busy), so ingest keeps ~80 % of its
-// throughput during the pass instead of one writer call per batch.
+// work (Store.yieldToIngest, buf.Busy), so ingest has the writer
+// for about 5/6 of the pass instead of one writer call per batch.
 // Cancelling ctx (shutdown) stops the transmission and route_mask_changes
 // prunes at the next batch boundary, and the table retention before its next
 // table; the committed batches stay deleted and the rest goes on the next
