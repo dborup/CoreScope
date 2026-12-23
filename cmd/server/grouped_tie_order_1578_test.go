@@ -241,3 +241,206 @@ func BenchmarkGroupedSort1578(b *testing.B) {
 		}
 	}
 }
+
+// #1578 review F1/F2: one second comes in two string forms. first_seen is
+// written in whole seconds ("…:05Z", time.RFC3339), observation times are
+// rendered by strftime('%Y-%m-%dT%H:%M:%fZ') ("…:05.000Z"). A transmission
+// whose newest reception falls in the second of its first_seen kept
+// LatestSeen = first_seen ("…:05Z" > "…:05.000Z" as strings), so it did not
+// tie with a row heard in the same second and the id rule never ran.
+//
+// Two pairs, each tied on the second and each of the two forms:
+//   - second T:  A (id 20) first seen and heard at T; B (id 21) first seen
+//     at T-5 s and heard at T. Want B, A.
+//   - second T2: C (id 31) first seen at T2 and never heard (no
+//     observation, so `latest` is first_seen); D (id 30) first seen at
+//     T2-5 s and heard at T2. Want C, D.
+//
+// Each pair is exactly two rows (a run of two must be sorted too), and the
+// pairs give the lower id the later first_seen once each, so the store's
+// order (by first_seen) is wrong for one of them before the id rule.
+type mixedForm1578 struct {
+	t, t2 time.Time
+}
+
+func newMixedForm1578() mixedForm1578 {
+	t := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Second)
+	return mixedForm1578{t: t, t2: t.Add(-time.Minute)}
+}
+
+func (m mixedForm1578) insertTxs(t *testing.T, db *DB) {
+	rmInsertTx(t, db, 20, "mix-a", 1, 2, m.t.Format(time.RFC3339))
+	rmInsertTx(t, db, 21, "mix-b", 1, 2, m.t.Add(-5*time.Second).Format(time.RFC3339))
+	rmInsertTx(t, db, 31, "mix-c", 1, 2, m.t2.Format(time.RFC3339))
+	rmInsertTx(t, db, 30, "mix-d", 1, 2, m.t2.Add(-5*time.Second).Format(time.RFC3339))
+}
+
+// insertFirstObs inserts every reception but B's newest one.
+func (m mixedForm1578) insertFirstObs(t *testing.T, db *DB) {
+	rmInsertObs(t, db, 200, 20, 1, `[]`, "110000", m.t.Unix())
+	rmInsertObs(t, db, 210, 21, 1, `[]`, "110000", m.t.Add(-5*time.Second).Unix())
+	rmInsertObs(t, db, 300, 30, 1, `[]`, "110000", m.t2.Unix())
+}
+
+// insertLateObs inserts B's newest reception, at T.
+func (m mixedForm1578) insertLateObs(t *testing.T, db *DB) {
+	rmInsertObs(t, db, 211, 21, 2, `["AA"]`, "110000", m.t.Unix())
+}
+
+func (m mixedForm1578) db(t *testing.T) *DB {
+	db := rmChangesDB(t, 1, 2, "110000")
+	m.insertTxs(t, db)
+	m.insertFirstObs(t, db)
+	m.insertLateObs(t, db)
+	return db
+}
+
+// check asserts the order (the "adv" of rmChangesDB is older than both
+// pairs) and that each pair's rows carry one `latest` string, the
+// observation form.
+func (m mixedForm1578) check(t *testing.T, label string, res *PacketResult) {
+	t.Helper()
+	got := make([]string, 0, len(res.Packets))
+	latest := map[string]string{}
+	for _, p := range res.Packets {
+		h, _ := p["hash"].(string)
+		got = append(got, h)
+		latest[h], _ = p["latest"].(string)
+	}
+	want := []string{"mix-b", "mix-a", "mix-c", "mix-d", "adv"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: grouped order\n got  %v\n want %v\n latest %v", label, got, want, latest)
+	}
+	ms := "2006-01-02T15:04:05.000Z"
+	for h, w := range map[string]string{"mix-a": m.t.Format(ms), "mix-b": m.t.Format(ms),
+		"mix-c": m.t2.Format(ms), "mix-d": m.t2.Format(ms)} {
+		if latest[h] != w {
+			t.Errorf("%s: %s latest = %q, want %q", label, h, latest[h], w)
+		}
+	}
+}
+
+func TestGroupedTieOrder1578_MixedForms_Load(t *testing.T) {
+	m := newMixedForm1578()
+	s := NewPacketStore(m.db(t), nil)
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	m.check(t, "Load", s.QueryGroupedPackets(PacketQuery{Limit: 50}))
+}
+
+func TestGroupedTieOrder1578_MixedForms_LoadChunked(t *testing.T) {
+	m := newMixedForm1578()
+	s := NewPacketStore(m.db(t), nil)
+	if err := s.LoadChunked(2); err != nil {
+		t.Fatal(err)
+	}
+	m.check(t, "LoadChunked", s.QueryGroupedPackets(PacketQuery{Limit: 50}))
+}
+
+// The background loader of older windows (loadChunkWhere) seeds its own
+// transmissions; a store started with an empty hot window loads them there.
+func TestGroupedTieOrder1578_MixedForms_LoadChunkWhere(t *testing.T) {
+	m := newMixedForm1578()
+	s := NewPacketStore(m.db(t), nil)
+	if err := s.loadChunkWhere("1 = 1", nil, "test-1578"); err != nil {
+		t.Fatal(err)
+	}
+	m.check(t, "loadChunkWhere", s.QueryGroupedPackets(PacketQuery{Limit: 50}))
+}
+
+// Live ingest: the transmissions arrive after Load (IngestNewFromDB), and
+// B's newest reception later still (IngestNewObservations).
+func TestGroupedTieOrder1578_MixedForms_LiveIngest(t *testing.T) {
+	m := newMixedForm1578()
+	db := rmChangesDB(t, 1, 2, "110000")
+	s := NewPacketStore(db, nil)
+	if err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	m.insertTxs(t, db)
+	m.insertFirstObs(t, db)
+	s.IngestNewFromDB(1, 100)
+	m.insertLateObs(t, db)
+	s.IngestNewObservations(210, 100)
+	s.invalidateGroupedCache1578()
+	m.check(t, "live ingest", s.QueryGroupedPackets(PacketQuery{Limit: 50}))
+}
+
+func TestGroupedTieOrder1578_MixedForms_SQLFallback(t *testing.T) {
+	m := newMixedForm1578()
+	res, err := m.db(t).QueryGroupedPackets(PacketQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.check(t, "SQL fallback", res)
+}
+
+func TestLatestSeenForm1578(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                               "",
+		"2026-12-23T10:00:05Z":           "2026-12-23T10:00:05.000Z",
+		"2026-12-23T10:00:05.000Z":       "2026-12-23T10:00:05.000Z",
+		"2026-12-23T10:00:05.123Z":       "2026-12-23T10:00:05.123Z",
+		"2026-12-23T10:00:05.123456789Z": "2026-12-23T10:00:05.123Z",
+		"2026-12-23T11:00:05+01:00":      "2026-12-23T10:00:05.000Z",
+		"2026-12-23 10:00:05":            "2026-12-23T10:00:05.000Z",
+		"not a time":                     "not a time",
+	} {
+		if got := latestSeenForm(in); got != want {
+			t.Errorf("latestSeenForm(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// BenchmarkLoad1578 measures a cold Load of 30,000 transmissions (one
+// reception each, half of them in the second of their first_seen, the case
+// latestSeenForm rewrites), the path that now normalises LatestSeen.
+func BenchmarkLoad1578(b *testing.B) {
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	db := setupTestDB(b)
+	if _, err := db.conn.Exec(`INSERT INTO observers (rowid, id, name, iata) VALUES (1, 'obs-a', 'obs-a', 'TST')`); err != nil {
+		b.Fatal(err)
+	}
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	sqlTx, err := db.conn.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 1; i <= 30000; i++ {
+		first := base.Add(time.Duration(i) * 200 * time.Millisecond).Truncate(time.Second)
+		heard := first.Add(time.Duration(i%2) * 3 * time.Second)
+		if _, err := sqlTx.Exec(`INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
+			VALUES (?, '11020a0b', ?, ?, 1, 4, '{}')`, i, fmt.Sprintf("%016x", uint64(i)*0x9E3779B97F4A7C15), first.Format(time.RFC3339)); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := sqlTx.Exec(`INSERT INTO observations (id, transmission_id, observer_idx, path_json, timestamp) VALUES (?, ?, 1, '[]', ?)`,
+			i, i, heard.Unix()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := sqlTx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s := NewPacketStore(db, nil)
+		if err := s.Load(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkLatestSeenForm1578 is the per-row cost of the two common forms.
+func BenchmarkLatestSeenForm1578(b *testing.B) {
+	for _, in := range []string{"2026-12-23T10:00:05Z", "2026-12-23T10:00:05.000Z"} {
+		b.Run(in[19:], func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = latestSeenForm(in)
+			}
+		})
+	}
+}

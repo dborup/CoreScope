@@ -695,7 +695,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 				RawHex:      nullStrVal(rawHex),
 				Hash:        hashStr,
 				FirstSeen:   nullStrVal(firstSeen),
-				LatestSeen:  nullStrVal(firstSeen),
+				LatestSeen:  latestSeenForm(nullStrVal(firstSeen)),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
 				DecodedJSON: nullStrVal(decodedJSON),
@@ -766,9 +766,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
 			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 			s.analyticsHistory.observedFrom = earlierNodeAnalyticsEvidence(s.analyticsHistory.observedFrom, obs.Timestamp)
-			if obs.Timestamp > tx.LatestSeen {
-				tx.LatestSeen = obs.Timestamp
-			}
+			tx.raiseLatestSeen(obs.Timestamp)
 
 			s.byObsID[oid] = obs
 			if oid > s.maxObsID {

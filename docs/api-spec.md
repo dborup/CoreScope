@@ -1966,7 +1966,7 @@ Rows are sorted by `latest` (newest first); rows with the same `latest` go by
       "first_seen":        string (ISO),
       "count":             number,       // observation count
       "observer_count":    number,       // unique observers
-      "latest":            string (ISO),
+      "latest":            string (ISO),  // newest reception, else first_seen; as "YYYY-MM-DDTHH:MM:SS.sssZ" (#1578)
       "observer_id":       string | null,
       "observer_name":     string | null,
       "path_json":         string | null,

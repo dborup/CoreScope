@@ -329,9 +329,7 @@ func (s *PacketStore) moveObservations(winner, loser *StoreTx, m *hashMerge) {
 		}
 		o.TransmissionID = winner.ID
 		s.trackedBytes += winner.addObservation(o, knownObserver)
-		if o.Timestamp > winner.LatestSeen {
-			winner.LatestSeen = o.Timestamp
-		}
+		winner.raiseLatestSeen(o.Timestamp)
 	}
 	if loser.LatestSeen > winner.LatestSeen {
 		winner.LatestSeen = loser.LatestSeen
