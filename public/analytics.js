@@ -85,6 +85,7 @@
   function _stopScopeAudit() { if (_scopeAuditView) { _scopeAuditView.destroy(); _scopeAuditView = null; } }
   function _stopScopesRefresh() {
     if (_scopesRefreshTimer) { clearInterval(_scopesRefreshTimer); _scopesRefreshTimer = null; }
+    if (window.MessageHashScope) window.MessageHashScope.stop();
   }
   var _foreignTrafficRefreshTimer = null;
   function _stopForeignTrafficRefresh() {
@@ -5688,6 +5689,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         '</div>' +
         '<div id="scopes-panel-audit" style="display:' + (selectedSubtab === 'audit' ? '' : 'none') + '"></div>' +
         '<div id="scopes-panel-hygiene" style="display:' + (selectedSubtab === 'hygiene' ? '' : 'none') + '">' +
+          '<div id="scopes-message-hash-scope" style="margin-bottom:16px"></div>' +
           '<div id="scopes-no-scope"></div>' +
           '<div id="scopes-never-relay-scope" style="margin-top:16px"></div>' +
         '</div>';
@@ -5727,6 +5729,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           });
           if (auditView) auditView.setActive(selectedSubtab === 'audit');
           if (selectedSubtab === 'audit' || statsLoadedWindow !== selectedWindow) load(selectedWindow);
+          else if (selectedSubtab === 'hygiene') loadMessageHashScope();
         });
       }
 
@@ -5949,7 +5952,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       });
     }
 
+    // #1045: the Hygiene view's message counts (24 h / 7 days / 30 days),
+    // fetched only while that view is shown (public/analytics-message-hash-scope.js).
+    function loadMessageHashScope() {
+      if (selectedSubtab !== 'hygiene' || !window.MessageHashScope) return;
+      window.MessageHashScope.load(document.getElementById('scopes-message-hash-scope'), api);
+    }
+
     async function load(w) {
+      loadMessageHashScope();
       if (selectedSubtab === 'audit') {
         if (auditView) return auditView.load(w);
         el.querySelector('#scopes-panel-audit').textContent = 'Scope Audit could not initialize. Reload to retry.';

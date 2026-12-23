@@ -49,6 +49,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13845';
 const PNG_1X1 = Buffer.from(
@@ -190,11 +191,20 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.evaluate(() => window.MeshConfigReady).catch(() => {});
     await page.waitForTimeout(1200);
   }
+  /* A phone tap goes through the shared helper (#1472): the list can still
+   * glide from the last swipe, so a box read at once was stale by the time
+   * the finger landed and the row below (or above) got selected. The helper
+   * taps only once the row's box holds still between two reads and the row
+   * itself is under the finger. No retry: a wrong row still fails the
+   * caller's "selected" check. */
   async function tap(page, view, sel) {
-    const b = await page.locator(sel).first().boundingBox();
-    assert(b, 'not on the page: ' + sel);
-    const x = Math.round(b.x + Math.min(b.width / 2, 40)), y = Math.round(b.y + b.height / 2);
-    if (view.touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    if (view.touch) {
+      await tapWhenSettled(page, sel, { minHeight: TOUCH_ROW_MIN });
+    } else {
+      const b = await page.locator(sel).first().boundingBox();
+      assert(b, 'not on the page: ' + sel);
+      await page.mouse.click(Math.round(b.x + Math.min(b.width / 2, 40)), Math.round(b.y + b.height / 2));
+    }
     await page.waitForTimeout(300);
   }
   async function openControl(page, view) {

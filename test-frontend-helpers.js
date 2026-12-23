@@ -5872,14 +5872,16 @@ console.log('\n=== app.js: favorites ===');
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
+  // #1480: getFavorites builds its array in the sandbox's realm; spread it
+  // into this realm before deepStrictEqual compares prototypes.
 
   test('getFavorites returns empty array when no data', () => {
-    assert.deepStrictEqual(ctx.getFavorites(), []);
+    assert.deepStrictEqual([...ctx.getFavorites()], []);
   });
 
   test('getFavorites returns saved array', () => {
     ctx.localStorage.setItem('meshcore-favorites', '["pk1","pk2"]');
-    assert.deepStrictEqual(ctx.getFavorites(), ['pk1', 'pk2']);
+    assert.deepStrictEqual([...ctx.getFavorites()], ['pk1', 'pk2']);
   });
 
   test('getFavorites handles corrupt JSON', () => {
@@ -5903,14 +5905,14 @@ console.log('\n=== app.js: favorites ===');
     ctx.localStorage.setItem('meshcore-favorites', '[]');
     const result = ctx.toggleFavorite('pk1');
     assert.strictEqual(result, true);
-    assert.deepStrictEqual(ctx.getFavorites(), ['pk1']);
+    assert.deepStrictEqual([...ctx.getFavorites()], ['pk1']);
   });
 
   test('toggleFavorite removes existing key', () => {
     ctx.localStorage.setItem('meshcore-favorites', '["pk1","pk2"]');
     const result = ctx.toggleFavorite('pk1');
     assert.strictEqual(result, false);
-    assert.deepStrictEqual(ctx.getFavorites(), ['pk2']);
+    assert.deepStrictEqual([...ctx.getFavorites()], ['pk2']);
   });
 
   test('favStar returns filled star for favorite', () => {
