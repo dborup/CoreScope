@@ -532,6 +532,12 @@ func (t *telemetryRunner) runNode(ctx context.Context, n *telemetryNode, now tim
 		}
 		return
 	}
+	// A repeater the site hides is not asked, as the gateway sends it no
+	// command: nothing goes out and nothing is noted, its row and readings
+	// stay, and it is asked again once shown.
+	if hidden, err := t.targetHidden(ctx, n.pubkey); err != nil || hidden {
+		return
+	}
 	if pathDue {
 		rand4 := make([]byte, 4)
 		if t.random(rand4) != nil {
@@ -690,6 +696,12 @@ func (t *telemetryRunner) send(ctx context.Context, n *telemetryNode, tx []byte,
 	res := t.gw.handleAs(ctx, data, logKindTelemetry)
 	res.RequestID = id
 	return res
+}
+
+// targetHidden reports whether the identity rule hides the repeater pk
+// (gateway.IdentityHidden).
+func (t *telemetryRunner) targetHidden(ctx context.Context, pk string) (bool, error) {
+	return gateway.IdentityHidden(ctx, t.store.db, pk, t.gw.hidden)
 }
 
 // routeUsable reports whether route may carry packets between observer
@@ -1278,6 +1290,11 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 	var role sql.NullString
 	if err := t.store.db.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, req.Target).Scan(&role); err != nil ||
 		strings.ToLower(strings.TrimSpace(role.String)) != "repeater" {
+		return refuse(reasonNotRepeater)
+	}
+	// A repeater the site hides (the identity rule) is refused as one that
+	// is not a repeater is, as the gateway's commands to it are.
+	if hidden, err := t.targetHidden(ctx, req.Target); err != nil || hidden {
 		return refuse(reasonNotRepeater)
 	}
 	if strings.EqualFold(req.Target[:2], hex.EncodeToString(t.id.PubKey[:1])) {

@@ -346,6 +346,36 @@ func TestGatewayTelemetry_OnlyAVerifiedOwner(t *testing.T) {
 	}
 }
 
+// A repeater the site hides (here the node blacklist and a hidden name;
+// the rule is isIdentityHidden, as for commands) cannot be turned on, as it gets no command: refused as one that is
+// not a repeater, and nothing is queued. Turning off still works, so an
+// owner can stop collecting.
+func TestGatewayTelemetry_OnRefusesAHiddenRepeater(t *testing.T) {
+	e := newGwTelEnv(t, nil)
+	for name, hide := range map[string]func(){
+		"blacklisted":   func() { e.srv.cfg.SetNodeBlacklist([]string{strings.ToUpper(e.target)}) },
+		"a hidden name": func() { e.srv.cfg.SetHiddenNamePrefixes([]string{"Hill"}) },
+	} {
+		hide()
+		if code, ref, _ := e.turnOn(); code != http.StatusUnprocessableEntity || ref.Reason != gwReasonNotRepeater {
+			t.Errorf("%s, on: %d %+v", name, code, ref)
+		}
+		e.srv.cfg.SetNodeBlacklist(nil)
+		e.srv.cfg.SetHiddenNamePrefixes(nil)
+	}
+	if n := len(e.telQueued()); n != 0 {
+		t.Fatalf("%d queued for a hidden repeater", n)
+	}
+	e.srv.cfg.SetNodeBlacklist([]string{e.target})
+	if code, ref, _ := e.set(gwTelBody(e.target, "", false)); code != http.StatusAccepted {
+		t.Fatalf("hidden, off: %d %+v", code, ref)
+	}
+	e.srv.cfg.SetNodeBlacklist(nil)
+	if code, ref, _ := e.turnOn(); code != http.StatusAccepted {
+		t.Fatalf("shown again, on: %d %+v", code, ref)
+	}
+}
+
 // Turning on needs a repeater (phase 1 reaches repeaters only, spec §10);
 // turning off needs only the owner, as in the ingestor, so collecting can
 // always be stopped.

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -137,6 +138,38 @@ const (
 	sqlHopIdentity           = sqlHopIdentityHead + SQLInactiveName + sqlHopIdentityTail
 	sqlHopIdentityNoInactive = sqlHopIdentityHead + `''` + sqlHopIdentityTail
 )
+
+// IdentityHidden reports whether hidden (the identity rule; nil hides none)
+// hides the node key, asked as RouteUsable asks for a hop: by its key, node
+// name, observer name and inactive name (SQLInactiveName). A key with no
+// node row is asked by its key alone. Background telemetry asks it for its
+// target, at the opt-in and before each send.
+func IdentityHidden(ctx context.Context, q RowQuerier, key string, hidden func(pubkey string, names ...string) bool) (bool, error) {
+	if hidden == nil {
+		return false, nil
+	}
+	inactive, err := HasInactiveNodes(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	query := sqlHopIdentityHead + `''` + sqlNodeIdentityTail
+	if inactive {
+		query = sqlHopIdentityHead + SQLInactiveName + sqlNodeIdentityTail
+	}
+	var k, name, observerName, inactiveName string
+	switch err := q.QueryRowContext(ctx, query, key).Scan(&k, &name, &observerName, &inactiveName); {
+	case errors.Is(err, sql.ErrNoRows):
+		return hidden(key), nil
+	case err != nil:
+		return false, err
+	}
+	return hidden(k, name, observerName, inactiveName), nil
+}
+
+// sqlNodeIdentityTail is sqlHopIdentityTail for one node by its key, any
+// role.
+const sqlNodeIdentityTail = `
+	FROM nodes n WHERE n.public_key = ?`
 
 // HasInactiveNodes reports whether the database has inactive_nodes. The
 // ingestor makes it; a test schema may not have it.

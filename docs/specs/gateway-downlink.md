@@ -2146,13 +2146,18 @@ repeaters in between, the owner's own route and the automatic switch.
   owner can turn off a node that stopped being a repeater, or whose observer went away. The server
   refuses with `not_verified_owner`, `target_not_repeater`, `observer_unavailable`, `hop_invalid` or 429 as for
   `POST /api/gateway/tx`, or answers `202 {id}`; the owner's page polls
-  `GET /api/gateway/telemetry/{pubkey}?request=<id>` for the outcome.
+  `GET /api/gateway/telemetry/{pubkey}?request=<id>` for the outcome. As for commands (§9), a
+  repeater the site hides (the node and observer blacklists, `hiddenNamePrefixes`) is refused with
+  `target_not_repeater`, the same way as one that is not a repeater.
 - The ingestor checks again and refuses with `expired` (more than a minute away from its clock),
   `gateway_closed` (only to turn it on; §9), `not_verified_owner`, `not_enabled` (an opt-out with nothing to turn off), `target_not_repeater`,
   `same_hash` (the repeater's key starts with the same byte as MeshView's, so its answers could
   not be told from packets to MeshView), `observer_unavailable` or `hop_invalid`.
 - An opt-in clears the back-off but asks no sooner: the next request is due an interval after the
   last one MeshView sent that repeater, through any observer, for any owner.
+- A repeater the site hides after its opt-in is not asked: the ingestor skips it while it is
+  hidden, sends it nothing and notes nothing, keeps its row and readings, and asks it again once
+  it is shown.
 - **Opting out takes effect at once:** an answer that arrives after the opt-out, or after the
   owner's link ended, is not stored. The readings already stored stay public for the retention. A
   repeater whose owner's link ended is dropped at its next due request, and the hourly prune drops

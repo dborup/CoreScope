@@ -182,6 +182,17 @@ func (s *Server) handleGatewayTelemetrySet(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusInternalServerError, "could not read the target")
 			return
 		}
+		// A repeater the site hides is refused as one that is not a repeater
+		// is, as commands to it are (gatewayTx); the ingestor checks again
+		// and asks no hidden repeater.
+		if repeater {
+			hidden, err := s.isIdentityHidden(ctx, target)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not read the target")
+				return
+			}
+			repeater = !hidden
+		}
 		if !repeater {
 			writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonNotRepeater, "background telemetry reaches repeaters only")
 			return
