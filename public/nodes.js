@@ -2644,11 +2644,14 @@
           ? previousRequests : null;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
+          // #1549: "Open full detail →" stays on the nodes page as SlideOver
+          // sees it, so the sheet does not close on the route change and
+          // would cover the full page. A plain click closes it first.
+          const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
+          closeSheetOnLink(full);
           if (!(data && data.telemetry === true)) return;
           // Next to "Open full detail →" and styled like it (a button, not
-          // a chip). The link stays on the nodes page as SlideOver sees it,
-          // so it closes the panel itself.
-          const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
+          // a chip). It closes the panel itself, like the link.
           const tb = full && showTelemetryButton(full.parentNode, n.public_key);
           if (tb) {
             tb.classList.remove('node-action-chip');
