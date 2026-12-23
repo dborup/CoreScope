@@ -801,7 +801,11 @@ claimed-nodes lookups do not.
     "hash_size":     number | null,
     "hash_size_inconsistent": boolean,
     "hash_sizes_seen": [number] | undefined,
-    "flood_advert_count_7d": number   // route_type 1 only (see below)
+    "flood_advert_count_7d": number,  // route_type 1 only (see below)
+    "place": {                        // #740 M1; absent unless set (see "Node place" below)
+      "postnummer": { "code": string, "name": string } | undefined,
+      "kommune":    { "code": string, "name": string }
+    } | undefined
   },
   "recentAdverts": [Packet],  // last 20 packets for this node, newest ingest first;
                               // with include=advertRoutes ADVERT rows also carry route_class
@@ -826,6 +830,41 @@ claimed-nodes lookups do not.
   }
 }
 ```
+
+#### Node place
+
+`node.place` (#740 M1) is the Danish postnummer and kommune the node's own
+position (`lat`/`lon`) is in, from the DAGI layers (the same
+ones as `GET /api/config/dagi` and the `?postnr=`/`?kommune=` filters), for example
+`{"postnummer": {"code": "8600", "name": "Silkeborg"}, "kommune": {"code": "0740", "name": "Silkeborg"}}`.
+The node page shows it as "8600 Silkeborg · Silkeborg Kommune".
+
+- `postnummer.code` is the DAGI filter key, so it is the value
+  `#/nodes?postnr=` and `?postnr=` take: a block-sized street postcode is
+  its group (1050 København K, 1550 København V, 1800 Frederiksberg C).
+  `postnummer` is absent for a position in a kommune but in no postnummer.
+- It is read from the per-node DAGI membership cache, which is refreshed
+  when the node list is (30 s). No polygon test runs on the request. The
+  node list (`GET /api/nodes`) does not carry it.
+- It follows the filter's membership: a node with a place is listed by
+  `?kommune=<kommune.code>` and, when `postnummer` is given, by
+  `?postnr=<postnummer.code>`, and is counted in those areas on the Areas
+  tab.
+
+`place` is absent when:
+
+- the node has no position, or 0/0, or an invalid one;
+- the position is in no kommune polygon: abroad, at sea, and also just off
+  the coast (a harbour or pier within 0.5 km of a kommune, which
+  `foreign_source: "dagi"` does not call foreign), because the filters do
+  not list such a node in any kommune;
+- both `lat` and `lon` have at most one decimal (about ±5 km), so a
+  postnummer would claim more than the position holds;
+- the node has only a position estimated from its neighbours
+  (`estimated_lat`/`estimated_lon` never get a place);
+- DAGI is off (`dagi.enabled: false`, or the asset does not load);
+- the cache is not built yet (right after a start) or was built before the
+  node's position changed. The answer does not wait for it.
 
 Where `AdvertIntervalEstimate` is:
 

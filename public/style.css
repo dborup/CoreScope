@@ -2086,6 +2086,9 @@ body.scroll-locked { overflow: hidden; }
  * dark backgrounds. Force theme-aware color via --accent. */
 .loc-map-link { color: var(--link-color); font-size: 0.85em; text-decoration: none; }
 .loc-map-link:hover { text-decoration: underline; }
+/* #740 M1: the node's postnummer link (Place row, pane and page). No table
+ * or detail-meta rule reaches it, so without this it is UA blue/purple. */
+.node-place-postnr, .node-place-postnr:visited { color: var(--link-color); }
 .observation-current { background: var(--accent-bg, rgba(0,122,255,0.1)); font-weight: 600; }
 .detail-obs-row:hover { background: var(--hover-bg, rgba(255,255,255,0.05)); }
 /* Cell padding lives here, not inline, so the narrow-phone rule below can
