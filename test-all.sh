@@ -205,6 +205,7 @@ run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
+run test-1111-lifted-badge.js
 run test-1295-propagation-range.js
 run test-1038-growth-tab.js
 run test-1038-growth-area.js
