@@ -128,8 +128,10 @@ func newGatewayRunner(store *Store, cfg *gateway.Config, publishers map[string]g
 // RunOnce handles every waiting request. It checks and reserves them in
 // submission order (reserve), then publishes those that passed side by
 // side, and returns once every publish has ended. So a broker that is slow
-// to acknowledge holds up no other queued command, also not one through
-// another source, and stop (Start) waits for the publishes in flight. The
+// to acknowledge holds up no other command of the same round, also not one
+// through another source; one that arrives meanwhile waits for the round
+// to end, at most the publisher's timeout, once, which stays well under
+// gateway.RequestTTL. Stop (Start) waits for the publishes in flight. The
 // queue holds at most gateway.MaxQueued requests, so at most that many
 // publishes run at once.
 func (g *gatewayRunner) RunOnce(ctx context.Context) {
