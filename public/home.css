@@ -986,6 +986,9 @@
    off (no block) the chooser is exactly as before. */
 .home-area-slot:has(+ .home-chooser) .home-area { margin-top: 16px; max-width: 520px; }
 .home-area-slot:has(.home-area) + .home-chooser { margin-top: 32px; }
+/* Below the chooser when the client config came after the chooser's wait
+   (#1491): the same column, so nothing above it moves. */
+.home-chooser + .home-area-slot-late .home-area { max-width: 520px; }
 /* Phone: the field, Find and both chooser buttons fit above the bottom nav
    at 375x560 without scrolling; the two buttons sit side by side, and the
    field stays in the top half, clear of the on-screen keyboard. */
