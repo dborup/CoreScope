@@ -94,8 +94,14 @@ func TestMQTTStallWatchdog_OnReconnectResetsClocks(t *testing.T) {
 	// 2-hour-old timestamp from before the outage.
 	atomic.StoreInt64(&state.LastMessageUnix, now.Add(-2*time.Hour).Unix())
 	atomic.StoreInt64(&state.StartedAt, now.Add(-3*time.Hour).Unix())
-	// Stale alert cooldown from before the outage too — must NOT carry forward.
-	atomic.StoreInt64(&state.LastAlertUnix, now.Add(-90*time.Minute).Unix())
+	// An alert cooldown from before the outage, raised after the last
+	// message. No message has arrived since, so the incident continues:
+	// the reconnect keeps the alert instead of re-arming the edge (a
+	// forced reconnect that brings no message must not open a new stall
+	// edge and force again). TestMQTTStallWatchdog_ReconnectRearmsAlertOnlyAfterMessage
+	// covers the re-arm after a message.
+	alertAt := now.Add(-90 * time.Minute).Unix()
+	atomic.StoreInt64(&state.LastAlertUnix, alertAt)
 
 	state.MarkReconnected(now)
 
@@ -103,10 +109,10 @@ func TestMQTTStallWatchdog_OnReconnectResetsClocks(t *testing.T) {
 		t.Errorf("LastMessageUnix must be cleared on reconnect so a stale pre-outage timestamp does not trip the watchdog; got %d", last)
 	}
 	if started := atomic.LoadInt64(&state.StartedAt); started != now.Unix() {
-		t.Errorf("StartedAt must be re-stamped on reconnect so the cold-start grace window restarts; got %d want %d", started, now.Unix())
+		t.Errorf("StartedAt must be re-stamped on the first reconnect after a message so the stall grace restarts; got %d want %d", started, now.Unix())
 	}
-	if alert := atomic.LoadInt64(&state.LastAlertUnix); alert != 0 {
-		t.Errorf("LastAlertUnix must be cleared on reconnect so edge-trigger re-arms; got %d", alert)
+	if alert := atomic.LoadInt64(&state.LastAlertUnix); alert != alertAt {
+		t.Errorf("with no message since the alert, the reconnect must keep it; got %d want %d", alert, alertAt)
 	}
 
 	// Now drive checkSourceLiveness immediately after reconnect: must NOT alarm.

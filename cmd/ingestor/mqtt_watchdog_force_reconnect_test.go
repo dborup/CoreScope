@@ -85,8 +85,11 @@ func TestMQTTStallWatchdog_ForceReconnectThrottled(t *testing.T) {
 	// First stall edge → fires.
 	processLivenessTransition(s, LivenessStalled, "stall 1", now, emit)
 	waitForReconnect(t, &reconnectCount, 1, 2*time.Second)
-	// Simulate paho reconnect cycle: MarkReconnected clears the alert
-	// cooldown, then the source goes stalled again 5s later.
+	// Simulate a recovery and a paho reconnect cycle: a message arrives,
+	// so the reconnect re-arms the alert edge, then the source goes
+	// stalled again 5s later. (A reconnect with no message since the
+	// alert keeps the edge closed; see MarkReconnected.)
+	s.MarkMessage(now.Add(3 * time.Second))
 	s.MarkReconnected(now.Add(5 * time.Second))
 	processLivenessTransition(s, LivenessStalled, "stall 2", now.Add(10*time.Second), emit)
 	// Give a stray goroutine a chance to land (it shouldn't, due to throttle).
@@ -97,6 +100,7 @@ func TestMQTTStallWatchdog_ForceReconnectThrottled(t *testing.T) {
 	}
 
 	// After the throttle window, a fresh stall edge MAY fire again.
+	s.MarkMessage(now.Add(20 * time.Second))
 	s.MarkReconnected(now.Add(30 * time.Second))
 	processLivenessTransition(s, LivenessStalled, "stall 3", now.Add(forceReconnectThrottle+30*time.Second), emit)
 	waitForReconnect(t, &reconnectCount, 2, 2*time.Second)
