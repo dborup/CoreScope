@@ -330,14 +330,33 @@ func issue1253LastPruneHold() (count int64, hold time.Duration) {
 // those by chance, so the limit sits between ratio 2 and ratio 1.
 const issue1253MaxPruneShare = 0.38
 
+// issue1253SlowIngestPerBatch is how many messages the "slow ingest" run
+// lets the consumer complete per committed prune batch until the pass ends
+// (#1510). A CI runner stored 18.6 per batch while the prune held the writer
+// 19 % of the time; 10 is a runner twice as slow, independent of how fast
+// this machine is.
+const issue1253SlowIngestPerBatch = 10
+
 func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	if testing.Short() {
 		t.Skip("throughput measurement")
 	}
+	t.Run("full speed", func(t *testing.T) { issue1253ThroughputPass(t, issue1253BacklogTx, 0) })
+	// 40 batches: enough intervals to measure the share, in a third of the time.
+	t.Run("slow ingest", func(t *testing.T) {
+		issue1253ThroughputPass(t, 40*pruneBatchTransmissions, issue1253SlowIngestPerBatch)
+	})
+}
+
+// issue1253ThroughputPass runs the startup pass over backlog aged
+// transmissions against 2,000 queued messages. With perBatch > 0 a message waits for a token, and every
+// committed batch hands out perBatch of them, until the pass ends; the
+// consumer counts as busy while it waits, so the prune still yields.
+func issue1253ThroughputPass(t *testing.T, backlog, perBatch int) {
 	store := openPruneStore(t, "issue1253-throughput.db")
-	seedIssue1253Backlog(t, store)
+	seedIssue1253BacklogN(t, store, backlog)
 	const msgs = 2000
-	const fullBatches = issue1253BacklogTx / pruneBatchTransmissions
+	fullBatches := backlog / pruneBatchTransmissions
 	// stallLimit bounds a wait for one completion. It is far above the 8 s
 	// consumer pause #1423 requires to pass.
 	const stallLimit = time.Minute
@@ -347,6 +366,10 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	const idleConfirm = 50 * time.Millisecond
 	buf := NewIngestBuffer(msgs)
 	buf.Start()
+	tokens, opened := make(chan struct{}, msgs), make(chan struct{})
+	var openOnce sync.Once
+	open := func() { openOnce.Do(func() { close(opened) }) }
+	t.Cleanup(open)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -386,6 +409,12 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 			}
 			for i := range msgs {
 				buf.Submit(func() {
+					if perBatch > 0 {
+						select {
+						case <-tokens:
+						case <-opened:
+						}
+					}
 					handleMessage(store, "test", MQTTSource{Name: "test"}, issue1253Packet(i), nil, nil, &Config{})
 					stored.Add(1)
 					// Only the first completion since the previous hook needs
@@ -396,6 +425,9 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 					}
 				})
 			}
+		}
+		for range perBatch {
+			tokens <- struct{}{} // never blocks: msgs tokens is the most handed out
 		}
 
 		n := stored.Load()
@@ -452,6 +484,7 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	case <-time.After(5 * time.Minute):
 		t.Fatalf("the startup pass did not end within 5 min: stored %d of %d messages", stored.Load(), msgs)
 	}
+	open()
 	// Even a failed yield must not leave the consumer writing to a closed
 	// DB, and a stuck consumer must fail here rather than at the package
 	// timeout.
