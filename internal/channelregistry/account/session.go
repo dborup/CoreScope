@@ -97,10 +97,15 @@ const maxTokenLen = 512
 
 // SignSession returns the token for c.
 func SignSession(key []byte, c SessionClaims) (string, error) {
+	return signToken(key, c)
+}
+
+// signToken returns base64url(JSON of v) "." base64url(HMAC-SHA256(key, it)).
+func signToken(key []byte, v any) (string, error) {
 	if len(key) < KeyLen {
 		return "", ErrKeyTooShort
 	}
-	payload, err := json.Marshal(c)
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
@@ -114,31 +119,40 @@ func mac(key []byte, payload string) []byte {
 	return h.Sum(nil)
 }
 
-// VerifySession checks tok's signature and lifetime at nowMs: it must be
-// unexpired and within max of the proof that signed in (the hard cap,
-// owner decision 3). It does not check the generation: that needs the
-// account row (the caller's one primary-key read).
-func VerifySession(key []byte, tok string, nowMs, maxMs int64) (SessionClaims, error) {
-	var c SessionClaims
+// openToken checks tok's signature under key and decodes its payload into
+// v, refusing unknown fields. Every failure is ErrTokenInvalid.
+func openToken(key []byte, tok string, v any) error {
 	if len(key) < KeyLen || len(tok) == 0 || len(tok) > maxTokenLen {
-		return c, ErrTokenInvalid
+		return ErrTokenInvalid
 	}
 	p, sig, ok := strings.Cut(tok, ".")
 	if !ok {
-		return c, ErrTokenInvalid
+		return ErrTokenInvalid
 	}
 	got, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil || !hmac.Equal(got, mac(key, p)) {
-		return c, ErrTokenInvalid
+		return ErrTokenInvalid
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(p)
 	if err != nil {
-		return c, ErrTokenInvalid
+		return ErrTokenInvalid
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
-		return SessionClaims{}, ErrTokenInvalid
+	if err := dec.Decode(v); err != nil {
+		return ErrTokenInvalid
+	}
+	return nil
+}
+
+// VerifySession checks tok's signature and lifetime at nowMs: it must be
+// unexpired and within max of the proof that signed in (the hard cap).
+// It does not check the generation: that needs the
+// account row (the caller's one primary-key read).
+func VerifySession(key []byte, tok string, nowMs, maxMs int64) (SessionClaims, error) {
+	var c SessionClaims
+	if err := openToken(key, tok, &c); err != nil {
+		return SessionClaims{}, err
 	}
 	if c.V != TokenVersion || !ValidAccountID(c.AccountID) || (c.IdentityID != "" && !ValidIdentityID(c.IdentityID)) || c.Gen < 1 || c.AuthAt <= 0 ||
 		c.IssuedAt < c.AuthAt || c.ExpiresAt <= c.IssuedAt {
