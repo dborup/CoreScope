@@ -380,7 +380,7 @@ func TestScopeAudit1455SlowBuildIsNotRestartedAtOnce(t *testing.T) {
 // Review fix: a panicking build is a failed build, not a crashed server, and
 // a build that returns no report and no error is a failure too.
 func TestScopeAudit1455PanicAndEmptyBuildAreFailures(t *testing.T) {
-	var b scopeAuditBuilder
+	var b scopeAuditBuilder[ScopeAuditResponse]
 	t.Cleanup(b.waitIdle)
 	v := b.serve(context.Background(), "24h", func(context.Context, time.Time) (*ScopeAuditResponse, error) { panic("boom") })
 	if v.report != nil || v.building || !v.failed || !strings.Contains(v.lastErr, "panicked: boom") {
@@ -394,7 +394,7 @@ func TestScopeAudit1455PanicAndEmptyBuildAreFailures(t *testing.T) {
 
 // The age counts from the window end, not from when a slow build finished.
 func TestScopeAudit1455AgeCountsFromTheWindowEnd(t *testing.T) {
-	var b scopeAuditBuilder
+	var b scopeAuditBuilder[ScopeAuditResponse]
 	t.Cleanup(b.waitIdle)
 	var windowEnd, built time.Time
 	v := b.serve(context.Background(), "24h", func(_ context.Context, now time.Time) (*ScopeAuditResponse, error) {

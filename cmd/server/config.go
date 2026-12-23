@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
+	"github.com/meshcore-analyzer/gateway"
 	"github.com/meshcore-analyzer/geofilter"
 	regionutil "github.com/meshcore-analyzer/regions"
 )
@@ -185,6 +187,12 @@ type Config struct {
 	// enabled AND a strong apiKey is set; the ingestor reads the same block
 	// and creates the session key file.
 	Accounts *account.Config `json:"accounts,omitempty"`
+
+	// Gateway configures the downlink that sends a signed-in account's
+	// packet through an opted-in observer (docs/specs/gateway-downlink.md).
+	// Off unless gateway.enabled and sign-in is open; the ingestor reads the
+	// same block.
+	Gateway *gateway.Config `json:"gateway,omitempty"`
 
 	// HashRegions mirrors the ingestor's region-scope config (same
 	// config.json key). The server never derives HMAC keys from it — it
@@ -995,6 +1003,17 @@ func describeConfigDecodeError(err error) string {
 	return "it could not be decoded as JSON"
 }
 
+// configFileError is the error for a config.json that exists but cannot be
+// used (#1527). The reason names the file, and the field or byte offset,
+// never a value.
+func configFileError(path, format string, args ...interface{}) error {
+	return fmt.Errorf("config %s: %s; the server does not start on a config.json it cannot use; fix the file and start again",
+		path, fmt.Sprintf(format, args...))
+}
+
+// LoadConfig reads the first of <dir>/config.json and <dir>/data/config.json
+// that exists. With neither, it returns the built-in defaults. One that
+// exists but cannot be read or decoded is an error and no Config (#1527).
 func LoadConfig(baseDirs ...string) (*Config, error) {
 	if len(baseDirs) == 0 {
 		baseDirs = []string{"."}
@@ -1005,35 +1024,40 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		paths = append(paths, filepath.Join(d, "data", "config.json"))
 	}
 
-	cfg := newDefaultConfig()
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		// #1527: the first candidate that exists is the config, and one
+		// that cannot be read or decoded stops the start. It used to be
+		// skipped, so the server fell through to the next file or to the
+		// built-in defaults -- which have no nodeBlacklist,
+		// observerBlacklist or hiddenNamePrefixes, so a typo anywhere
+		// published the nodes the owner had hidden. Not falling through
+		// also keeps the server on the file SaveGeoFilter writes and the
+		// Docker ingestor reads. No Config is returned with the error, so
+		// nothing a failed decode filled in can be served (#694).
+		if err != nil {
+			// The PathError's own text repeats the path; keep only why.
+			reason := err
+			if inner := errors.Unwrap(err); inner != nil {
+				reason = inner
+			}
+			return nil, configFileError(p, "it could not be read (%v)", reason)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return nil, configFileError(p, "the file is empty (write {} for the built-in defaults)")
 		}
 		if err := validateEstimatedPositionsConfig(data); err != nil {
 			return nil, fmt.Errorf("config %s: %w", p, err)
 		}
-		// #694: every candidate decodes into its OWN Config, and the loop
-		// commits it only once the decode succeeded. encoding/json fills
-		// fields as it walks the document and keeps going past a type
-		// error, so a candidate decoded into the shared struct left its
-		// fields -- and its maps, which the next decode merges into rather
-		// than replaces -- behind for whichever file was accepted next.
-		// With map.dhm that was a rejected file switching the terrain
-		// overlay and the profile proxy on, with its own token, under a
-		// config that has no map.dhm at all.
-		candidate := newDefaultConfig()
-		if err := json.Unmarshal(data, candidate); err != nil {
-			log.Printf("[config] %s ignored: %s", p, describeConfigDecodeError(err))
-			continue
+		cfg := newDefaultConfig()
+		if err := json.Unmarshal(data, cfg); err != nil {
+			return nil, configFileError(p, "%s", describeConfigDecodeError(err))
 		}
-		// Committed: everything below runs on the accepted candidate only.
-		cfg = candidate
 		if err := cfg.applyCanonicalKeys(configkey.New(data, log.Printf)); err != nil {
-			log.Printf("[config] %s ignored: %v", p, err)
-			cfg = newDefaultConfig()
-			continue
+			return nil, configFileError(p, "%s", describeConfigDecodeError(err))
 		}
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
@@ -1046,10 +1070,11 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		cfg.loadHashRegionsFile(p)
 		return cfg, nil
 	}
+	cfg := newDefaultConfig()
 	cfg.NormalizeTimestampConfig()
 	cfg.migrateDeprecatedConfig()
-	// No candidate was committed, so Map is whatever newDefaultConfig left
-	// it: nil. extractTypedMapBlocks stays on this path as a no-op guard --
+	// No config file exists, so Map is whatever newDefaultConfig left it:
+	// nil. extractTypedMapBlocks stays on this path as a no-op guard --
 	// the contract is that no path out of LoadConfig may hand back a Config
 	// whose client-visible Map still holds map.dhm (#680, #694) or
 	// map.heritage (#723) or map.masts (#724).
@@ -1310,6 +1335,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.AntennaClaims.ApplyGates(keys.On)
 	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)
+	c.Gateway.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
 	if c.Privacy != nil {
 		c.Privacy.Enabled = keys.On("privacy", "enabled")

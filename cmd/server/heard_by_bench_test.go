@@ -15,6 +15,14 @@ import (
 func heardByBenchStore(tb testing.TB, nodeCount, txCount, obsPerTx int) (*PacketStore, []string) {
 	tb.Helper()
 	db := setupTestDB(tb)
+	store := NewPacketStore(db, nil)
+	return store, heardByBenchFill(tb, db, store, nodeCount, txCount, obsPerTx)
+}
+
+// heardByBenchFill adds the fixture's nodes to db and its transmissions to
+// store, and returns the nodes' keys.
+func heardByBenchFill(tb testing.TB, db *DB, store *PacketStore, nodeCount, txCount, obsPerTx int) []string {
+	tb.Helper()
 	keys := make([]string, nodeCount)
 	seen := time.Now().UTC().Format(time.RFC3339)
 	if _, err := db.conn.Exec("BEGIN"); err != nil {
@@ -29,7 +37,6 @@ func heardByBenchStore(tb testing.TB, nodeCount, txCount, obsPerTx int) (*Packet
 	if _, err := db.conn.Exec("COMMIT"); err != nil {
 		tb.Fatal(err)
 	}
-	store := NewPacketStore(db, nil)
 	base := time.Now().UTC().Add(-12 * time.Hour)
 	obsID := 0
 	for t := 0; t < txCount; t++ {
@@ -65,7 +72,7 @@ func heardByBenchStore(tb testing.TB, nodeCount, txCount, obsPerTx int) (*Packet
 		store.packets = append(store.packets, tx)
 		store.byHash[tx.Hash], store.byTxID[tx.ID] = tx, tx
 	}
-	return store, keys
+	return keys
 }
 
 // BenchmarkHeardByBulkHealth30K is the #76 perf proof for /api/nodes/bulk-health
