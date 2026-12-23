@@ -9579,6 +9579,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .req-an-table th[aria-sort] .req-an-sort { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .req-an-table th[aria-sort="ascending"] .req-an-sort::after { content: " \2191"; }
 .req-an-table th[aria-sort="descending"] .req-an-sort::after { content: " \2193"; }
+.req-an-table a { color: var(--link-color); }
 .req-an-code { font-family: var(--mono, monospace); }
 .req-an-sub { display: block; color: var(--text-muted); font-size: 12px; }
 .req-an-muted { color: var(--text-muted); }

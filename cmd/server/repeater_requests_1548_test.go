@@ -416,6 +416,56 @@ func TestRequestAnalyticsBlacklistedReceiver1548(t *testing.T) {
 	}
 }
 
+// A key on observerBlacklist only is withheld like one on nodeBlacklist: never
+// named or listed, but its row, its count and the doubt it casts on a shared
+// prefix stay. Without the list the same nodes are named.
+func TestRequestAnalyticsObserverBlacklisted1548(t *testing.T) {
+	key := func(b, fill string) string { return b + strings.Repeat(fill, 31) }
+	sender, receiver, shadow := key("d5", "4a"), key("16", "4b"), key("11", "4c")
+	for _, listed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listed=%v", listed), func(t *testing.T) {
+			s, cfg, _, get := req1548Scenario(t)
+			if listed {
+				// Upper case, as an operator may paste it.
+				cfg.ObserverBlacklist = []string{strings.ToUpper(sender), strings.ToUpper(receiver), shadow}
+			}
+			requestNode(t, s.db, sender, "obs black s", "companion")
+			requestNode(t, s.db, receiver, "obs black r", "repeater")
+			requestNode(t, s.db, shadow, "obs black x", "repeater")
+			c := s.store.exitHint
+			at := eh1282Now.Add(-10 * time.Minute)
+			req1548Login(c, sender, "12", at.Add(-time.Minute))
+			req1548Send(c, "d5", "12", 140, at)
+			req1548Send(c, "ef", "16", 60, at)
+			c.requests.Store(nil)
+
+			a := req1548GET(t, get)
+			d5, r16, r11 := req1548Sender(t, a, "d5"), req1548Receiver(t, a, "16"), req1548Receiver(t, a, "11")
+			if d5.Requests != 140 || r16.Requests != 60 || !r11.Ambiguous {
+				t.Fatalf("row, count or doubt lost: d5 %+v, 16 %+v, 11 %+v", d5, r16, r11)
+			}
+			if !listed {
+				if d5.Name == nil || d5.Name.Pubkey != sender || r16.NodeCount != 1 || r16.Nodes[0].Pubkey != receiver || r11.NodeCount != 2 {
+					t.Fatalf("control: d5 %+v, 16 %+v, 11 %+v", d5, r16, r11)
+				}
+				return
+			}
+			if d5.Name != nil || d5.TopReceivers[0].Sender != nil || d5.TopReceivers[0].SenderCandidates != nil {
+				t.Fatalf("d5 named: %+v", d5)
+			}
+			if r16.NodeCount != 0 || len(r16.Nodes) != 0 || r11.NodeCount != 1 {
+				t.Fatalf("listed: 16 %+v, 11 %+v", r16, r11)
+			}
+			body := strings.ToLower(get("/api/analytics/requests").Body.String())
+			for _, leak := range []string{sender, receiver, shadow, "obs black"} {
+				if strings.Contains(body, leak) {
+					t.Fatalf("%s leaked: %s", leak, body)
+				}
+			}
+		})
+	}
+}
+
 // The #1548 exception: a node hidden by hiddenNamePrefixes is named and
 // listed in this table by the same certainty rule as any other node, and
 // marked. A node that is also blacklisted is not. The node page still
