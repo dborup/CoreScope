@@ -316,10 +316,11 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "timeRange", Description: "Time range filter (e.g. 1h, 24h, 7d)", Type: "string"},
 				{Name: "search", Description: "Full-text search", Type: "string"},
 				{Name: "groupByHash", Description: "Group duplicate packets by hash", Type: "boolean"},
+				{Name: "maxObservations", Description: "With expand=observations: the most observations in one answer (#1502), clamped to listLimits.expandedObservationsMax (default 20000). The page ends before the packet that would pass it but always holds one packet; a cut answer carries truncated: true and nextOffset. Answers under the cap are unchanged. Not a positive integer is 400.", Type: "integer"},
 				{Name: "nodes", Description: "Comma-separated public keys or node names (multi-node filter; exact, case-sensitive match). Entries are trimmed, empty entries are dropped and duplicates collapse. At most 50 distinct entries, 100 comma-separated entries and 4096 characters (#335); over any bound is 400 before any lookup. An all-empty list returns no packets.", Type: "string"},
 			}, dagiParamMetas("Only ADVERT packets whose sender is in it; an unknown code is ignored, as an unknown area is. With a DAGI filter the response carries dagi.unpositionedHidden.")...),
 			Errors: []routeError{
-				{Status: "400", Description: "Invalid filter: malformed or repeated excludeTypes, excludeTypes combined with nodes, or a nodes list over its bounds (50 distinct entries, 100 comma-separated entries, 4096 characters; #335)."},
+				{Status: "400", Description: "Invalid filter: malformed or repeated excludeTypes, excludeTypes combined with nodes, a nodes list over its bounds (50 distinct entries, 100 comma-separated entries, 4096 characters; #335), or a maxObservations that is not a positive integer (#1502)."},
 			}},
 		"GET /api/packets/{id}":       {Summary: "Get packet detail", Description: "Each observation carries snr, rssi and score: the firmware's packet score, 0-1000, null when the observer's software sent none or sends a constant one (client_version starting with meshcore-dev/meshcore-ha, which reports 1000 for every packet; its snr and rssi are kept) (#1397; POST /api/packets/observations carries it too).", Tag: "packets"},
 		"GET /api/packets/timestamps": {Summary: "Get packet timestamp ranges", Tag: "packets"},

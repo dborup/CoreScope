@@ -148,6 +148,9 @@ type ListLimitsConfig struct {
 	AnalyticsMax       int `json:"analyticsMax"`
 	ChannelMessagesMax int `json:"channelMessagesMax"`
 	BulkHealthMax      int `json:"bulkHealthMax"`
+	// ExpandedObservationsMax is the ceiling for maxObservations on an
+	// expanded /api/packets answer (#1502).
+	ExpandedObservationsMax int `json:"expandedObservationsMax"`
 }
 
 // Config mirrors the Node.js config.json structure (read-only fields).
@@ -1237,6 +1240,9 @@ func (c *Config) applyListLimitsDefaults() {
 	}
 	if c.ListLimits.BulkHealthMax <= 0 {
 		c.ListLimits.BulkHealthMax = 200
+	}
+	if c.ListLimits.ExpandedObservationsMax <= 0 {
+		c.ListLimits.ExpandedObservationsMax = 20000
 	}
 }
 

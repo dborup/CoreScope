@@ -805,6 +805,10 @@ type PacketQuery struct {
 	Channel            string // channel_hash filter (#812). Plain names like "#test"/"public" or "enc_<HEX>" for encrypted
 	Order              string // ASC or DESC
 	ExpandObservations bool   // when true, include observation sub-maps in txToMap output
+	// MaxObservations caps the observations in one expanded answer (#1502):
+	// the page ends before the packet that would pass it, but always holds
+	// at least one packet. 0 = no cap. Ignored without ExpandObservations.
+	MaxObservations int
 
 	// AreaNodes is Area resolved to its member pubkeys (resolveAreaNodes /
 	// areaMemberSet) — the DB layer has no config.Areas. nil applies no area
@@ -830,6 +834,11 @@ type PacketResult struct {
 	Offset  int                      `json:"offset"`
 	// Dagi is set when a DAGI filter applied (#740).
 	Dagi *DagiFilterInfo `json:"dagi,omitempty"`
+	// Truncated says MaxObservations ended the page before the packet limit;
+	// NextOffset is where the next page starts (#1502). Both are absent from
+	// an answer that was not cut.
+	Truncated  bool `json:"truncated,omitempty"`
+	NextOffset int  `json:"nextOffset,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).

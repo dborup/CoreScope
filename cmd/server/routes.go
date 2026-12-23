@@ -1748,6 +1748,14 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
 	}
+	if v := r.URL.Query().Get("maxObservations"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeError(w, 400, "maxObservations must be a positive integer")
+			return
+		}
+		q.MaxObservations = min(n, s.cfg.ListLimits.ExpandedObservationsMax)
+	}
 	if q.Node != "" {
 		// #1023 M2: as for nodes above; a hidden node lists nothing.
 		visible, ok := s.visibleNodeFilters(w, []string{q.Node})

@@ -1761,6 +1761,7 @@ Paginated packet (transmission) list with filtering.
 | `order`      | string | `DESC`  | Sort direction: `asc` or `desc`                    |
 | `groupByHash`| string | —       | Set to `"true"` for grouped response               |
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
+| `maxObservations` | integer | — | With `expand=observations`: the most observations in one answer (#1502) |
 
 `excludeTypes=11` excludes CONTROL transmissions before `limit`, `offset`, and
 `total` are calculated, for both raw and `groupByHash=true` responses. It uses
@@ -1786,6 +1787,17 @@ entries returns an empty page, as before. Results, ordering (`order`) and
 pagination (`limit`, `offset`) are unchanged for lists within the bounds. No
 UI page sends `nodes`; the Packets page uses the single `node` filter.
 
+`maxObservations=N` (#1502) caps an expanded answer by observations as well as
+by `limit`. The page ends before the packet that would take it over `N`, but
+always holds at least one packet, so a client paging through moves on. A cut
+answer adds `"truncated": true` and `"nextOffset"` (the `offset` of the next
+page); an answer under the cap is byte-for-byte the answer without the
+parameter. `N` is clamped to `listLimits.expandedObservationsMax` (default
+20000); a value that is not a positive integer returns HTTP 400. Without
+`expand=observations`, and on the SQLite fallback (a `since`/`until` older
+than the in-memory window, which returns no observation arrays), it changes
+nothing. Live's replay pages with it; no other page sends it.
+
 The Packets page refetches when its type selection or Hide CONTROL checkbox
 changes, so excluded traffic cannot fill the fetched page. Live updates are
 still filtered locally. Pinned-hash views omit these exclusions so a direct
@@ -1798,7 +1810,9 @@ packet link remains visible.
   "packets": [Packet],    // see Packet Object below (observations stripped unless expand=observations)
   "total":   number,
   "limit":   number,
-  "offset":  number
+  "offset":  number,
+  "truncated":  true,     // only when maxObservations cut the page (#1502)
+  "nextOffset": number    // only with truncated
 }
 ```
 
