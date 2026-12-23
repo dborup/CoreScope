@@ -262,6 +262,141 @@ func TestRepeaterRequestsSkewLiveEdge1481(t *testing.T) {
 	}
 }
 
+// #1509 review F1: the server's clock steps back across an hour boundary.
+// The first REQ sits in a bucket after the server's hour, which the window
+// skips, so a later login would look earlier than the first REQ seen. With
+// one clock the stamps themselves are inverted, also after the server
+// passes the boundary again. A transmission counted while the server's
+// clock is behind the latest time it has seen therefore makes its
+// destination incomplete while its hour is in the window. Master names the
+// row with one shared clock too.
+func TestRepeaterRequestsServerClockBack1509(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		skew time.Duration // how far the ingestor's stamps run ahead after the step
+	}{
+		{"one clock", 0},
+		{"two clocks", 35 * time.Second}, // the ingestor's clock does not step back
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h := requestServer(t, requestConfig1458())
+			requestNode(t, s.db, eh1282Exit, "client", "companion")
+			requestProof1335(s.store, boundary1481.Add(-48*time.Hour))
+			c := s.store.exitHint
+			skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(25*time.Second), -5*time.Second)
+			// The server's clock steps back 35 s.
+			skewed1481(c, PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), boundary1481.Add(-10*time.Second), tc.skew)
+			skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(-5*time.Second), tc.skew)
+			for _, tc := range []struct {
+				at         time.Time
+				incomplete bool
+			}{
+				{boundary1481.Add(-2 * time.Second), true}, // still behind
+				// With one clock the stamps stay inverted after the server
+				// passes the boundary again.
+				{boundary1481.Add(10 * time.Minute), true},
+				// The hour of the transmissions counted while behind left the
+				// window; the login left with it.
+				{boundary1481.Add(23 * time.Hour), false},
+			} {
+				c.now = func() time.Time { return tc.at }
+				c.requests.Store(nil)
+				got := requestStatsGET(t, h)
+				for _, row := range got.Requesters {
+					if row.RequesterIdentity != nil || len(row.Candidates) != 0 {
+						t.Errorf("at %s: named %+v, but the first REQ preceded the login", tc.at.Format(time.TimeOnly), row)
+					}
+				}
+				if got.Incomplete != tc.incomplete {
+					t.Errorf("at %s: incomplete=%v, want %v", tc.at.Format(time.TimeOnly), got.Incomplete, tc.incomplete)
+				}
+			}
+		})
+	}
+}
+
+// #1509 review F2 (M13): a dropped login withholds names too. Two keys
+// share the prefix ab. Only the second key's login is stamped beyond the
+// tolerance; its REQ arrives later in the hour. Naming the first key alone
+// would be wrong.
+func TestRepeaterRequestsDroppedLogin1509(t *testing.T) {
+	second := "ab" + strings.Repeat("03", 31)
+	s, h := requestServer(t, requestConfig1458())
+	requestNode(t, s.db, eh1282Exit, "client", "companion")
+	requestNode(t, s.db, second, "other", "companion")
+	requestProof1335(s.store, boundary1481.Add(-48*time.Hour))
+	c := s.store.exitHint
+	skewed1481(c, PayloadANON_REQ, eh1282Anon("srcPubKey", second, "11"), boundary1481.Add(-time.Second), skewBeyond1481)
+	skewed1481(c, PayloadANON_REQ, eh1282Anon("srcPubKey", eh1282Exit, "11"), boundary1481.Add(time.Minute), 0)
+	skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(3*time.Minute), 0)
+	c.now = func() time.Time { return boundary1481.Add(10 * time.Minute) }
+	got := requestStatsGET(t, h)
+	if !got.Incomplete || got.Logins != 1 || got.Requests != 1 {
+		t.Errorf("incomplete=%v logins=%d requests=%d, want true, 1, 1", got.Incomplete, got.Logins, got.Requests)
+	}
+	for _, row := range got.Requesters {
+		if row.RequesterIdentity != nil || len(row.Candidates) != 0 {
+			t.Errorf("named %+v, but the other key's login was dropped", row)
+		}
+	}
+}
+
+// #1509 review F2 (M11): the carried map holds at most
+// requestMaxCarriedPairs. A refused pair marks its destination incomplete
+// and still counts in the totals.
+func TestRepeaterRequestsCarriedFull1509(t *testing.T) {
+	s, h := requestServer(t, requestConfig1458())
+	requestNode(t, s.db, eh1282Exit, "client", "companion")
+	requestProof1335(s.store, boundary1481.Add(-24*time.Hour))
+	c := s.store.exitHint
+	for i := 0; i < requestMaxCarriedPairs; i++ {
+		skewed1481(c, PayloadREQ, eh1282Req(fmt.Sprintf("%02x", i), "22"), boundary1481.Add(-time.Second), skewWithin1481)
+	}
+	scenario1481(c, skewWithin1481)
+	c.now = func() time.Time { return boundary1481.Add(10 * time.Second) }
+	got := requestStatsGET(t, h)
+	if !got.Incomplete || got.Requests != 2 {
+		t.Errorf("incomplete=%v requests=%d, want true and 2", got.Incomplete, got.Requests)
+	}
+	for _, row := range got.Requesters {
+		if row.RequesterIdentity != nil || len(row.Candidates) != 0 {
+			t.Errorf("named %+v, but the first REQ was refused at the cap", row)
+		}
+	}
+}
+
+// #1509 review F2 (M8): a REQ in the stats window whose ring slot already
+// holds a later hour is dropped, and its destination is incomplete. The
+// slot can hold a later hour only after the server's clock stepped back a
+// whole ring, so the step-back marker covers it.
+func TestRepeaterRequestsSlotTaken1509(t *testing.T) {
+	s, h := requestServer(t, requestConfig1458())
+	requestProof1335(s.store, boundary1481.Add(-48*time.Hour))
+	c := s.store.exitHint
+	ring := time.Duration(len(c.buckets)) * time.Hour
+	at := boundary1481.Add(10 * time.Minute)
+	skewed1481(c, PayloadREQ, eh1282Req("ab", "22"), at.Add(ring), 0)
+	skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), at, 0)
+	got := requestStatsGET(t, h)
+	if !got.Incomplete || got.Requests != 0 {
+		t.Errorf("incomplete=%v requests=%d, want true and 0", got.Incomplete, got.Requests)
+	}
+}
+
+// #1509 review F2 (M6): with the hint on, a REQ stamped beyond the
+// tolerance is counted in outOfWindow by the hint only, not again by the
+// request stats.
+func TestRepeaterRequestsBeyondCountedOnce1509(t *testing.T) {
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}}
+	s, _ := requestServer(t, cfg)
+	c := s.store.exitHint
+	skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(-time.Second), skewBeyond1481)
+	// One for the REQ, one for its observation's presence in the next hour.
+	if st := c.stats(); st.OutOfWindow != 2 {
+		t.Errorf("outOfWindow = %d, want 2", st.OutOfWindow)
+	}
+}
+
 // Per observation with both consumers on: a REQ in the server's hour, one
 // stamped just ahead, and one beyond the tolerance.
 func BenchmarkRepeaterRequestsObserve1481(b *testing.B) {
