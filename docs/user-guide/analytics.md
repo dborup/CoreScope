@@ -148,7 +148,7 @@ The time window applies to **Hash Size Distribution**, **Hash Size Over Time** a
 
 ## Hash Issues
 
-This tab shows hash prefix collisions **actually seen in traffic**: two or more repeaters that share a prefix at the size they use. For the "what if" question (would two repeaters collide if they used a given size?), use the [Prefix Tool](#prefix-tool).
+This tab shows hash prefix collisions **actually seen in traffic**: two or more repeaters that share a prefix. The 2- and 3-byte views count repeaters set to that size. The 1-byte view counts every repeater by its first byte, because a repeater set to 2 or 3 bytes still answers to its first byte when a packet uses 1-byte paths. For the "what if" question (would two repeaters collide if they used a given size?), use the [Prefix Tool](#prefix-tool).
 
 At the top:
 - **Jump to** links: **Inconsistent Sizes**, **Hash Matrix**, **Collision Risk** and **Check a prefix →**. Each section has an **↑ top** link back.
@@ -160,8 +160,8 @@ At the top:
   - For 1 byte, each cell is one prefix. It counts every repeater's first byte, including repeaters that use 2 or 3 bytes, so it shows real conflicts in the 1-byte space.
   - For 2 bytes, each cell groups the prefixes that share a first byte, and its colour shows the worst collision in the group.
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
-  - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**.
-- **Collision Risk:** the prefixes that collide, worst first.
+  - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
+- **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.
   - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**.
   - The assessment uses the distance between the colliding nodes:
     - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision.

@@ -2037,7 +2037,7 @@
         <span style="color:var(--border)">|</span>
         <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Check a prefix →</a>
       </nav>
-      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions <strong>actually observed in packet traffic</strong> — among <strong>repeaters</strong> grouped by their configured hash size. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
+      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions <strong>actually observed in packet traffic</strong> — among <strong>repeaters</strong>; the Collision Risk section says which repeaters each byte size counts. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
 
       <div class="analytics-card" id="inconsistentHashSection">
         <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Inconsistent Hash Sizes</h3><a data-hash-section="" href="#/analytics?tab=collisions" style="font-size:11px;color:var(--text-muted)">↑ top</a></div>
@@ -2063,6 +2063,7 @@
 
       <div class="analytics-card" id="collisionRiskSection">
         <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0" id="collisionRiskTitle"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-bomb"/></svg> Collision Risk</h3><a data-hash-section="" href="#/analytics?tab=collisions" style="font-size:11px;color:var(--text-muted)">↑ top</a></div>
+        <p class="text-muted" id="collisionRiskDesc" style="margin:4px 0 8px;font-size:0.8em"></p>
         <div id="collisionList"><div class="text-muted" style="padding:8px">Loading…</div></div>
       </div>
     `;
@@ -2125,6 +2126,8 @@
       const riskTitle = document.getElementById('collisionRiskTitle');
       if (matrixTitle) matrixTitle.innerHTML = bytes === 3 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-list-numbers"/></svg> Hash Usage Matrix' : `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-list-numbers"/></svg> ${bytes}-Byte Hash Usage Matrix`;
       if (riskTitle) riskTitle.innerHTML = `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-bomb"/></svg> ${bytes}-Byte Collision Risk`;
+      const riskDesc = document.getElementById('collisionRiskDesc');
+      if (riskDesc) riskDesc.textContent = collisionScopeText(bytes);
       if (matrixDesc) {
         if (bytes === 1) matrixDesc.textContent = 'Cells include the first byte of all repeaters — including those using 2- or 3-byte prefixes — so this reflects real conflicts in the 1-byte hash space. Click a cell to see the nodes.';
         else if (bytes === 2) matrixDesc.textContent = 'Each cell = first-byte group. Color shows worst 2-byte collision within. Click a cell to see the breakdown.';
@@ -2258,6 +2261,21 @@
 
   // --- Shared helpers for hash matrix rendering ---
 
+  // #1564: which repeaters the Prefix collisions card and the Collision Risk
+  // list count. Firmware matches a hop with the packet's path hash size
+  // (Mesh.cpp: isHashMatch(pkt->path, pkt->getPathHashSize())), so in the
+  // 1-byte space every repeater answers to its first byte.
+  function collisionScopeText(bytes) {
+    if (bytes === 1) return 'Counts every repeater by its first byte, including repeaters set to 2- or 3-byte paths: they still answer to their first byte when a packet uses 1-byte paths.';
+    return `Counts repeaters set to ${bytes}-byte paths, by their first ${bytes} bytes.`;
+  }
+
+  // #1564: the card's number is the number of rows in the Collision Risk
+  // list it links to, for every byte size.
+  function collisionRowCount(sizeData) {
+    return (sizeData.collisions || []).length;
+  }
+
   function hashStatCardsHtml(totalNodes, usingCount, sizeLabel, spaceSize, usedCount, collisionCount) {
     const pct = spaceSize > 0 && usedCount > 0 ? ((usedCount / spaceSize) * 100) : 0;
     const pctStr = spaceSize > 65536 ? pct.toFixed(6) : spaceSize > 256 ? pct.toFixed(3) : pct.toFixed(1);
@@ -2387,8 +2405,9 @@
 
     // 3-byte: show a summary panel instead of a matrix
     if (bytes === 3) {
-      el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, stats.collision_count || 0) +
-        `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${(stats.collision_count || 0) > 0 ? ' See collision details below.' : ''}</p>` +
+      const threeCollisions = collisionRowCount(sizeData);
+      el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, threeCollisions) +
+        `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${threeCollisions > 0 ? ' See collision details below.' : ''}</p>` +
         `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ This tab only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
       return;
     }
@@ -2397,7 +2416,7 @@
       const oneByteCells = sizeData.one_byte_cells || {};
       const oneByteCount = stats.using_this_size || 0;
       const oneUsed = Object.values(oneByteCells).filter(v => v.length > 0).length;
-      const oneCollisions = Object.values(oneByteCells).filter(v => v.length > 1).length;
+      const oneCollisions = collisionRowCount(sizeData);
 
       renderHashMatrixPanel(el,
         hashStatCardsHtml(totalNodes, oneByteCount, '1-byte', 256, oneUsed, oneCollisions),
@@ -2442,7 +2461,7 @@
       const twoByteCells = sizeData.two_byte_cells || {};
       const twoByteCount = stats.using_this_size || 0;
       const uniqueTwoBytePrefixes = stats.unique_prefixes || 0;
-      const twoCollisions = Object.values(twoByteCells).filter(v => v.collision_count > 0).length;
+      const twoCollisions = collisionRowCount(sizeData);
 
       renderHashMatrixPanel(el,
         hashStatCardsHtml(totalNodes, twoByteCount, '2-byte', 65536, uniqueTwoBytePrefixes, twoCollisions),
@@ -3793,6 +3812,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;
     window._analyticsRenderCollisionsFromServer = renderCollisionsFromServer;
+    window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
+    window._analyticsCollisionScopeText = collisionScopeText;
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;

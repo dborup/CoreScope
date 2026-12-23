@@ -7270,6 +7270,78 @@ console.log('\n=== analytics.js: hashStatCardsHtml collision details ===');
   });
 }
 
+// ===== analytics.js: Prefix collisions card counts the Collision Risk rows (#1564) =====
+console.log('\n=== analytics.js: Prefix collisions card = Collision Risk rows (#1564) ===');
+{
+  const ctx = makeSandbox();
+  const matrixEl = { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'hashMatrix' ? matrixEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderHashMatrixFromServer;
+  const scopeText = ctx.window._analyticsCollisionScopeText;
+  const node = (pk, hs) => ({ public_key: pk, name: pk, role: 'repeater', hash_size: hs });
+  const row = prefix => ({ prefix, appearances: 2, classification: 'unknown', nodes: [] });
+  function card() {
+    const m = matrixEl.innerHTML.match(/<(button|div)\b[^>]*>\s*<span class="analytics-stat-label"[^>]*>Prefix collisions<\/span>\s*<span class="analytics-stat-value"[^>]*>(\d+)/);
+    assert.ok(m, 'Prefix collisions card not rendered');
+    return { tag: m[1], count: Number(m[2]) };
+  }
+
+  test('#1564 render helpers are exposed', () => {
+    assert.strictEqual(typeof render, 'function');
+    assert.strictEqual(typeof scopeText, 'function');
+  });
+
+  test('#1564 1-byte: a shared cell with no list row is not a link to an empty list', () => {
+    // Older server: cell 1F holds a 1-byte and a 2-byte repeater, list empty.
+    render({ stats: { total_nodes: 2, using_this_size: 1, collision_count: 0 },
+      one_byte_cells: { '1F': [node('1f01', 1), node('1f02', 2)] }, collisions: [] }, 1);
+    const c = card();
+    assert.strictEqual(c.count, 0, 'card must show the number of Collision Risk rows');
+    assert.strictEqual(c.tag, 'div', 'zero rows must not be a control');
+  });
+
+  test('#1564 1-byte: card counts the rows the list shows', () => {
+    render({ stats: { total_nodes: 2, using_this_size: 1, collision_count: 1 },
+      one_byte_cells: { '1F': [node('1f01', 1), node('1f02', 2)] }, collisions: [row('1F')] }, 1);
+    const c = card();
+    assert.strictEqual(c.count, 1);
+    assert.strictEqual(c.tag, 'button');
+  });
+
+  test('#1564 2-byte: two colliding prefixes in one group count as two', () => {
+    const ns = [node('ab12a', 2), node('ab12b', 2), node('ab34a', 2), node('ab34b', 2)];
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 2, collision_count: 2 },
+      two_byte_cells: { AB: { group_nodes: ns, max_collision: 2, collision_count: 2,
+        two_byte_map: { AB12: ns.slice(0, 2), AB34: ns.slice(2) } } },
+      collisions: [row('AB12'), row('AB34')] }, 2);
+    assert.strictEqual(card().count, 2, 'card counted first-byte groups, the list shows prefixes');
+  });
+
+  test('#1564 3-byte: card follows the rows, not a stale stats count', () => {
+    // Hidden identities (#1023) filter the rows but not stats.collision_count.
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 3, collision_count: 2 },
+      collisions: [row('AB1234')] }, 3);
+    assert.strictEqual(card().count, 1);
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 4, collision_count: 1 },
+      collisions: [] }, 3);
+    assert.strictEqual(card().count, 0);
+    assert.ok(!matrixEl.innerHTML.includes('See collision details below'), 'no pointer to an empty list');
+  });
+
+  test('#1564 each byte size says what it counts', () => {
+    assert.ok(/every repeater/i.test(scopeText(1)) && /2- or 3-byte/.test(scopeText(1)), scopeText(1));
+    assert.ok(/set to 2-byte/i.test(scopeText(2)), scopeText(2));
+    assert.ok(/set to 3-byte/i.test(scopeText(3)), scopeText(3));
+  });
+}
+
 // ===== analytics.js: renderCollisionsFromServer node links (#757) =====
 console.log('\n=== analytics.js: renderCollisionsFromServer collision table ===');
 {
