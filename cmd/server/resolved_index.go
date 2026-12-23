@@ -20,17 +20,14 @@ import (
 	"time"
 )
 
-type resolvedPathObservation struct {
-	id       int
-	pathJSON string
-}
-
 // A job owns immutable lookup inputs and a response setter, not a StoreTx or
-// a shared observation slice. Setters only mutate this request's response.
+// a shared observation slice: observations is its own copy of the tx's
+// slice, whose elements ingest never changes (see
+// fetchResolvedPathForTxBestAt). Setters only mutate this request's response.
 type resolvedPathJob struct {
 	forTx        bool
 	txID         int
-	observations []resolvedPathObservation
+	observations []*StoreObs
 	obsID        int
 	set          func([]*string)
 }
@@ -43,7 +40,7 @@ func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob) {
 	for _, job := range jobs {
 		var rp []*string
 		if job.forTx {
-			rp = s.resolvedPathForSnapshot(job.txID, job.observations)
+			rp = s.bestResolvedPathAt(job.txID, job.observations, s.lruNow())
 		} else {
 			rp = s.fetchResolvedPathForObs(job.obsID)
 		}
@@ -53,28 +50,20 @@ func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob) {
 	}
 }
 
-// Same longest-present-path choice and LRU behavior as the live-store helper,
-// but all inputs were copied under s.mu before SQL is attempted.
-func (s *PacketStore) resolvedPathForSnapshot(txID int, observations []resolvedPathObservation) []*string {
-	return s.bestResolvedPathAt(txID, len(observations), func(i int) resolvedPathObservation { return observations[i] }, s.lruNow())
-}
-
-func (s *PacketStore) bestResolvedPathAt(txID, count int, at func(int) resolvedPathObservation, now int64) []*string {
-	if count == 0 {
+// bestResolvedPathAt returns the resolved path of the observation
+// pickBestObservation shows for the tx (bestObservation), or else the one of
+// the best observation that has a stored path. observations were read under
+// s.mu; SQL runs outside it.
+func (s *PacketStore) bestResolvedPathAt(txID int, observations []*StoreObs, now int64) []*string {
+	header := bestObservation(observations)
+	if header == nil {
 		return nil
 	}
-	longest := at(0)
-	for i := 1; i < count; i++ {
-		obs := at(i)
-		if pathLen(obs.pathJSON) > pathLen(longest.pathJSON) {
-			longest = obs
-		}
-	}
-	if rp := s.fetchResolvedPathForObsAt(longest.id, now); rp != nil {
+	if rp := s.fetchResolvedPathForObsAt(header.ID, now); rp != nil {
 		return rp
 	}
 	paths := s.fetchResolvedPathsForTx(txID)
-	best, bestID := longestStoredResolvedPath(count, at, paths)
+	best, bestID := longestStoredResolvedPath(observations, paths)
 	if bestID != 0 {
 		s.lruMu.Lock()
 		s.lruPut(bestID, best)
@@ -83,18 +72,25 @@ func (s *PacketStore) bestResolvedPathAt(txID, count int, at func(int) resolvedP
 	return best
 }
 
-// longestStoredResolvedPath preserves the scalar helper's first-in-snapshot
-// tie rule. Rows added after the snapshot never become candidates.
-func longestStoredResolvedPath(count int, at func(int) resolvedPathObservation, stored map[int][]*string) ([]*string, int) {
-	var best []*string
-	bestLen, bestID := -1, 0
-	for i := 0; i < count; i++ {
-		obs := at(i)
-		if rp := stored[obs.id]; rp != nil && pathLen(obs.pathJSON) > bestLen {
-			best, bestLen, bestID = rp, pathLen(obs.pathJSON), obs.id
+// longestStoredResolvedPath returns the stored resolved path of the best of
+// observations that has one, by pickBestObservation's rule (outranksHeader),
+// and its observation id. Rows added after the snapshot never become
+// candidates.
+func longestStoredResolvedPath(observations []*StoreObs, stored map[int][]*string) ([]*string, int) {
+	var best *StoreObs
+	bestLen := -1
+	for _, obs := range observations {
+		if stored[obs.ID] == nil {
+			continue
+		}
+		if l := pathLen(obs.PathJSON); best == nil || outranksHeader(obs, l, best, bestLen) {
+			best, bestLen = obs, l
 		}
 	}
-	return best, bestID
+	if best == nil {
+		return nil, 0
+	}
+	return stored[best.ID], best.ID
 }
 
 const resolvedPathBatchSize = 500 // below SQLite's older 999-bound-variable limit
@@ -117,12 +113,7 @@ func (s *PacketStore) loadCanonicalResolvedPathsAt(snapshots map[int][]*StoreObs
 		if len(observations) == 0 {
 			continue
 		}
-		longest, longestLen := observations[0], pathLen(observations[0].PathJSON)
-		for _, obs := range observations[1:] {
-			if l := pathLen(obs.PathJSON); l > longestLen {
-				longest, longestLen = obs, l
-			}
-		}
+		longest := bestObservation(observations)
 		s.lruMu.RLock()
 		rp, cached := s.lruGet(longest.ID, now)
 		s.lruMu.RUnlock()
@@ -249,10 +240,7 @@ func (s *PacketStore) loadFallbackResolvedPathsAt(txIDs []int, snapshots map[int
 				}
 				continue
 			}
-			obs := snapshots[txID]
-			rp, id := longestStoredResolvedPath(len(obs), func(i int) resolvedPathObservation {
-				return resolvedPathObservation{id: obs[i].ID, pathJSON: obs[i].PathJSON}
-			}, stored[txID])
+			rp, id := longestStoredResolvedPath(snapshots[txID], stored[txID])
 			if rp != nil {
 				out[txID] = rp
 				if id != 0 {
@@ -567,9 +555,7 @@ func (s *PacketStore) fetchResolvedPathForTxBest(tx *StoreTx) []*string {
 // tx.Observations under that lock (#470). Ingest only appends, so the
 // elements of such a snapshot never change.
 func (s *PacketStore) fetchResolvedPathForTxBestAt(txID int, observations []*StoreObs, now int64) []*string {
-	return s.bestResolvedPathAt(txID, len(observations), func(i int) resolvedPathObservation {
-		return resolvedPathObservation{id: observations[i].ID, pathJSON: observations[i].PathJSON}
-	}, now)
+	return s.bestResolvedPathAt(txID, observations, now)
 }
 
 // --- Simple LRU cache for resolved paths ---

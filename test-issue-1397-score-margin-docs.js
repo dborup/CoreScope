@@ -216,8 +216,11 @@ test('the code backs the "where from" and "look out for" claims', () => {
   const grouped = /type GroupedPacketResp struct \{([\s\S]*?)\n\}/.exec(types)[1];
   assert.ok(/SNR\s/.test(grouped) && !/Score/.test(grouped), 'a grouped list row now has a score: update the guide');
   assert.ok(read('public/packet-filter.js').includes('list rows have none yet'), 'the score field help no longer says list rows have none');
-  const pick = /func pickBestObservation\(tx \*StoreTx\) \{([\s\S]*?)\n\}/.exec(read('cmd/server/store.go'))[1];
-  assert.ok(/if l > bestLen/.test(pick) && /tx\.SNR = best\.SNR/.test(pick), 'the grouped row no longer takes the longest-path observation\'s SNR');
+  const storeGo = read('cmd/server/store.go');
+  const pick = /func pickBestObservation\(tx \*StoreTx\) \{([\s\S]*?)\n\}/.exec(storeGo)[1];
+  const outranks = /func outranksHeader\([^)]*\) bool \{([\s\S]*?)\n\}/.exec(storeGo); // #1520: the rule moved here
+  assert.ok(/best := bestObservation\(tx\.Observations\)/.test(pick) && /tx\.SNR = best\.SNR/.test(pick) &&
+    outranks && /return aLen > bLen \|\|/.test(outranks[1]), 'the grouped row no longer takes the longest-path observation\'s SNR');
   assert.ok(read('cmd/server/observation_score_filter.go').includes('const constantScoreClientPrefix = "meshcore-dev/meshcore-ha"'), 'meshcore-ha score handling changed');
   assert.ok(/const DefaultSF = 8\b/.test(loraGo), 'the default SF is no longer 8');
   assert.ok(/SF:\s+lora\.DefaultSF,/.test(read('cmd/server/relay_airtime_share.go')), 'the default preset no longer uses lora.DefaultSF');
