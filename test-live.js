@@ -1029,9 +1029,9 @@ console.log('\n=== live.js: source-level safety checks ===');
       'rescaleMarkers should read current zoom level');
   });
 
-  test('startReplay pre-aggregates by hash', () => {
-    assert.ok(src.includes('const hashGroups = new Map()'),
-      'startReplay should group buffer entries by hash');
+  test('startReplay pre-aggregates by hash (LiveReplayPages.groupEntries, #1502)', () => {
+    assert.ok(src.includes('let replayGroups = LRP.groupEntries(VCR.buffer);'),
+      'startReplay should group buffer entries by hash through the shared helper');
   });
 
   test('orientation change retries resize with delays', () => {
@@ -1039,9 +1039,12 @@ console.log('\n=== live.js: source-level safety checks ===');
       'orientation change handler should retry resize at multiple intervals');
   });
 
-  test('VCR rewind deduplicates buffer entries by ID', () => {
-    assert.ok(src.includes('const existingIds = new Set(VCR.buffer.map(b => b.pkt.id)'),
-      'vcrRewind should dedup by packet ID');
+  test('VCR rewind and scrub fetch pages, never one 10,000-packet answer (#1502)', () => {
+    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(from))'), 'vcrRewind pages from the window start');
+    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(fetchFrom))'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(!/limit=10000|LIVE_MAP_MAX_NODES\}&grouped/.test(src), 'no single big replay fetch is left');
+    assert.ok(!src.includes('const existingIds = new Set(VCR.buffer.map'),
+      'the rewind replaces the buffer (its pages run on to now), so no id dedup against it');
   });
 
   test('feed items include transport badge', () => {
