@@ -40,7 +40,10 @@
  *  5. Perf (AGENTS.md rule 0), 375x560 at a plain 4x CDP CPU throttle
  *     (Emulation.setCPUThrottlingRate, not relative to the host): decode +
  *     draw of the kommune and postnummer layers <= PERF_BUDGET_MS, from the
- *     choropleth's own timing, best of 3 runs; the first frame is logged.
+ *     choropleth's own timing, best of 3 runs; the first frame is logged,
+ *     and so is a reference workload timed after each draw at the same
+ *     throttle, with the best draw over it (#1490: the data for a limit
+ *     that does not depend on the runner; tests/dagi-choropleth-perf.js).
  *  6. Bytes on the wire per layer (logged, measured, no estimate): what the
  *     server under test sends to a browser that takes gzip, and the same
  *     from DAGI_GZIP_BASE_URL when set (a server with compression.gzip).
@@ -55,6 +58,7 @@ const http = require('http');
 const zlib = require('zlib');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const perf = require('./tests/dagi-choropleth-perf');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
@@ -505,6 +509,7 @@ function populate(resp) {
         await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44, timeoutMs: 30000 });
         await page.waitForFunction(() => { const t = window.AnalyticsDagiAreas.mapTiming(); return t && t.paintMs != null; }, null, { timeout: 60000 });
         const t = await page.evaluate(() => window.AnalyticsDagiAreas.mapTiming());
+        t.ref = await page.evaluate(`(${perf.referenceWork})(${perf.REF_SHAPES}, ${perf.REF_VERTS})`);
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
         t.work = t.decodeMs + t.drawMs;
         runs.push(t);
@@ -513,6 +518,8 @@ function populate(resp) {
       runs.sort((a, b) => a.work - b.work);
       const best = runs[0];
       out.push(`${layer}: best decode + draw ${best.work.toFixed(1)} ms (decode ${best.decodeMs.toFixed(1)}, draw ${best.drawMs.toFixed(1)}; first frame at ${best.paintMs.toFixed(1)}; ${best.shapes} shapes); runs ${runs.map((r) => r.work.toFixed(1)).join(', ')}`);
+      const rel = perf.layerRatio(runs);
+      out.push(`${layer}: reference ${runs.map((r) => r.ref.toFixed(1)).join(', ')} ms after the draws (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle); best decode + draw / lowest reference ${rel.ratio.toFixed(3)} (logged, #1490)`);
       assert(best.shapes > 0, layer + ': nothing drawn');
       if (best.work > PERF_BUDGET_MS) fails.push(`${layer}: ${best.work.toFixed(1)} ms > ${PERF_BUDGET_MS} ms`);
     }
