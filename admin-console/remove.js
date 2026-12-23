@@ -130,7 +130,7 @@
   // hold(on), hide()}.
   function mount(win, deps) {
     var doc = win.document;
-    var st = { handle: null, node: '', row: null, rows: [], spacingMs: 0, observer: '', gen: 0, running: false, held: false };
+    var st = { handle: null, node: '', row: null, rows: [], spacingMs: 0, observer: '', gen: 0, running: false, held: false, asking: false };
     function $(id) { return doc.getElementById(id); }
     function show(id, on) { var e = $(id); if (e) e.hidden = !on; }
     function text(id, t) { var e = $(id); if (e) e.textContent = t; }
@@ -139,7 +139,7 @@
 
     function renderControls() {
       var needsObserver = st.row && st.row.who !== 'own';
-      $('console-remove-go').disabled = st.running || st.held || !!(needsObserver && !deps.observer());
+      $('console-remove-go').disabled = st.running || st.held || st.asking || !!(needsObserver && !deps.observer());
       $('console-remove-cancel').disabled = st.running;
     }
 
@@ -173,8 +173,14 @@
       st.spacingMs = spacingMs;
       var c = row.who !== 'own' ? deps.observer() : null;
       st.observer = c ? deps.MS.candidateKey(c) : '';
+      // The state above already names this entry and observer, while the
+      // confirmation on screen still names the last: Remove stays off
+      // until this one is drawn.
+      st.asking = true;
+      renderControls();
       return (c ? session(handle, node).pathDue(c) : Promise.resolve(false)).then(function (pathFirst) {
         if (gen !== st.gen || st.running) return;
+        st.asking = false;
         var a = askText(row, deps.removeTarget(rows, row.prefix), deps.waitMs, pathFirst);
         shown('console-remove-text', a.text);
         shown('console-remove-observer', c ? 'Observer: ' + deps.MS.observerLabel(c) : '');
@@ -275,13 +281,16 @@
     }
 
     function go() {
-      if (st.running || st.held || !st.row || !st.handle) return Promise.resolve();
+      // st.asking: a press that came anyway, before the confirmation for the
+      // entry now in st was drawn.
+      if (st.running || st.held || st.asking || !st.row || !st.handle) return Promise.resolve();
       return st.row.who === 'own' ? request() : remove();
     }
 
     // hide closes the confirmation; a run still going ends unseen.
     function hide() {
       st.gen++;
+      st.asking = false;
       st.handle = null;
       st.node = '';
       st.row = null;

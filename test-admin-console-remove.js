@@ -265,6 +265,40 @@ test('a confirmation that moved on while its PATH was asked about is not drawn',
   assert.match(t.el('console-remove-warning').textContent, /^This is your companion\./);
 });
 
+test('Remove is off from the moment another confirmation is asked until it is drawn: a press meanwhile sends nothing', async () => {
+  // Another entry asked: the old confirmation stays on screen while its PATH
+  // is asked about, and Remove is off.
+  const t = await asked(STRANGER, { outs: [listOut({ results: [gone(COMP)], failed: null })] });
+  const d = deferred();
+  t.pathFirst = d;
+  const second = t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
+  assert.strictEqual(t.el('console-remove-go').disabled, true, 'off while the companion\'s confirmation is not drawn');
+  await go(t);
+  assert.deepStrictEqual([t.removes.length, t.feed.log], [0, []], 'a press before the redraw sends nothing');
+  d.resolve(false);
+  await second;
+  assert.match(t.el('console-remove-warning').textContent, /^This is your companion\./, 'the companion\'s warning is shown before it can go');
+  assert.strictEqual(t.el('console-remove-go').disabled, false, 'on once drawn');
+  await go(t);
+  assert.deepStrictEqual(t.removes.map((r) => r.prefixes[0]), [COMP.prefix], 'the entry drawn is the one removed');
+  // The observer changed: the re-confirmation is off until drawn too.
+  const u = await asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
+  const e = deferred();
+  u.pathFirst = e;
+  u.observer = HILL;
+  const press = go(u);
+  await settle();
+  assert.strictEqual(u.el('console-remove-go').disabled, true, 'off while the new observer\'s confirmation is not drawn');
+  await go(u);
+  assert.strictEqual(u.removes.length, 0, 'a press before it is drawn sends nothing');
+  e.resolve(false);
+  await press;
+  await settle();
+  assert.strictEqual(u.el('console-remove-observer').textContent, 'Observer: Hill · SNR 7.5 dB');
+  await go(u);
+  assert.deepStrictEqual(u.removes.map((r) => r.observer), [HILL], 'it goes through the observer drawn');
+});
+
 test('a removal: the feed held while it runs; the engine gets the key, the node, the observer, the list, the entry and the spacing, no PATH', async () => {
   const d = deferred();
   const t = await asked(STRANGER, { outs: [d] });
