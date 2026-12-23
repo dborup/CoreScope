@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -830,6 +831,37 @@ func TestGatewayResultPoller(t *testing.T) {
 // poller starts a minute back, so the results the ingestor logged meanwhile
 // still go out, and older ones do not. A result that came in the minute
 // counts, also for a command made before it.
+// The replay is bounded: with 600 status changes in the last minute it
+// starts at the newest 500 of them (gatewayReplayRows), so one start-up
+// sends at most 500 results again, however many there were.
+func TestGatewayReplayFromKeepsTheBound(t *testing.T) {
+	e := newGwEnv(t, nil)
+	now := int64(1_900_000_000)
+	tx, err := e.srv.db.conn.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total, bound = 600, 500
+	for i := 1; i <= total; i++ {
+		id := fmt.Sprintf("%032x", i)
+		if _, err := tx.Exec(`INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target, source, route, payload_type, len, packet_hash, status, published_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 2, 0, 22, ?, ?, ?)`,
+			id, i, now-10, accAID, gwTestObserver, e.target, gwTestSource, id, gateway.StatusPublished, now-10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	from, err := e.srv.db.GatewayReplayFrom(context.Background(), now-gatewayReplaySeconds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(total - bound); from != want {
+		t.Fatalf("replay from seq %d, want %d: %d rows sent again", from, want, int64(total)-from)
+	}
+}
+
 func TestGatewayResultPollerReplaysTheLastMinute(t *testing.T) {
 	now := time.Unix(1_900_000_000, 0)
 	run := func(t *testing.T, rows func(add func(id string, created int64), result func(id string, at int64))) []string {
