@@ -14,7 +14,11 @@
  *   - Pause, then Play: Pause stops the feed; Play goes on in REPLAY (not
  *     LIVE) from the next packet, and the feed shows every packet once, in
  *     order;
- *   - Pause, then LIVE: LIVE stays its own button and ends the replay.
+ *   - Pause, then LIVE: LIVE stays its own button and ends the replay;
+ *   - Pause, leave for Nodes and come back (real taps on the nav): Pause/Play
+ *     twice goes LIVE each time and plays nothing of the old replay (review
+ *     F1: destroy() reset replayGen, so the second Play took the old replay
+ *     up again).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1518-live-replay-controls-e2e.js
  */
@@ -166,6 +170,47 @@ function checkFeed(fed, rows, pageReqs) {
       assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
       assert(live.mode === 'LIVE', 'LIVE goes live: ' + JSON.stringify(live));
       assert(fedLater === live.fed && live.fed < N, `the replay does not go on: ${live.fed} → ${fedLater}`);
+    });
+
+    await test(`${size}: after leaving Live and coming back, Pause/Play never takes up the old replay`, async () => {
+      const { ctx, page, errors, press } = await openReplay(vp);
+      await playPastFirstPage(page);
+      await press('#vcrPauseBtn');
+      assert(await page.evaluate(() => window._liveVCR().mode) === 'PAUSED', 'paused before leaving');
+      // To Nodes and back with the nav a user has at this size.
+      if (vp.width < 500) {
+        await page.tap('[data-bottom-nav-tab="more"]');
+        await page.tap('[data-bottom-nav-more-route="nodes"]');
+      } else {
+        await page.click('.top-nav .nav-link[data-route="nodes"]');
+      }
+      await page.waitForFunction(() => location.hash.startsWith('#/nodes') && !document.querySelector('.live-page'), null, { timeout: 15000 });
+      if (vp.width < 500) await page.tap('[data-bottom-nav-tab="live"]');
+      else await page.click('.top-nav .nav-link[data-route="live"]');
+      await page.waitForSelector('.live-page', { timeout: 15000 });
+      await page.waitForFunction(() => window._liveVCR && document.getElementById('vcrPauseBtn'), null, { timeout: 15000 });
+      await page.waitForTimeout(800);
+      // Every replay card from now on, in the new page's feed.
+      await page.evaluate(() => {
+        window.__fedBack = [];
+        const feed = document.querySelector('#liveFeed .panel-content') || document.getElementById('liveFeed');
+        new MutationObserver((ms) => {
+          for (const m of ms) for (const n of m.addedNodes) {
+            if (n.nodeType === 1 && n.getAttribute('data-hash') && window._liveVCR().mode === 'REPLAY') window.__fedBack.push(n.getAttribute('data-hash'));
+          }
+        }).observe(feed, { childList: true, subtree: true });
+      });
+      const modes = [];
+      for (let i = 0; i < 4; i++) {
+        await press('#vcrPauseBtn');
+        modes.push(await page.evaluate(() => window._liveVCR().mode));
+      }
+      await page.waitForTimeout(1500);
+      const back = await page.evaluate(() => ({ mode: window._liveVCR().mode, fed: window.__fedBack.length, lcd: document.getElementById('vcrLcdMode').textContent }));
+      await ctx.close();
+      assert(errors.length === 0, 'page errors: ' + errors.join('\n'));
+      assert(modes.join() === 'PAUSED,LIVE,PAUSED,LIVE', 'every Play goes LIVE: ' + JSON.stringify(modes));
+      assert(back.mode === 'LIVE' && back.fed === 0, 'nothing of the old replay plays: ' + JSON.stringify(back));
     });
   }
   await browser.close();

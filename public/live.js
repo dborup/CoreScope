@@ -2066,7 +2066,7 @@
       updateVCRUI();
       updateTimeline();
     }
-    // In REPLAY mode, new packets just go to buffer, will be reached when playhead catches up
+    // In REPLAY mode, new packets only go to the buffer: the running replay does not play them
   }
 
   // === Timeline ===
@@ -7873,6 +7873,10 @@
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
     VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null; VCR.replayClock = null;
+    // #1518 review F1 — leaving Live ends the replay for good: replayGen
+    // starts at 0 again, so the old replay's resume() and its page callback
+    // must not pass their checks when a new visit's generation climbs back.
+    replayCtl = null; replayRun++; replayWaiting = false; replayAddPage = null;
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
   }
 
