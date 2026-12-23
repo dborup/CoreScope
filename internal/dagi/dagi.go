@@ -28,6 +28,8 @@ import (
 	"math"
 	"sort"
 	"sync"
+
+	"github.com/meshcore-analyzer/dhm"
 )
 
 // Assets holds the checked-in layer files, under AssetDir.
@@ -443,6 +445,37 @@ func (g *Grid) Nearest(lat, lon, x, y, capKm, quantum float64, shape func(i int3
 // IsForeign is the one rule that reads it.
 const DanishCoastKm = 0.5
 
+// CoastKm is how far outside every kommune polygon a position may lie and
+// still be located in the nearest kommune (#1504): the 250 m strip of sea
+// the Danish layers already count as Denmark (dhm.SeaBufferM, #1123), in
+// km. It keeps a node on a pier, in a harbour or on reclaimed land that
+// the simplified coast left out in its kommune.
+const CoastKm = dhm.SeaBufferM / 1000.0
+
+// Coast is the kommune a position in no kommune polygon is located in
+// (#1504), for the kommune layer whose grid is kommuner, in precedence
+// order (BuildLayer), and whose feature i has shape(i): the nearest within
+// CoastKm, unless the position is on foreign land; -1 for none. x, y are
+// the position's asset units. Foreign land is dhm's polygon
+// (dhm.ForeignLand): Swedish and German land, their coastal sea and
+// everything that is not Danish near the DK-DE land border, so the German
+// side of Padborg stays out although the land border is within CoastKm.
+// The server's lookup (cmd/server dagiIndex.locate) and Places.Locate both
+// call it, so a node counts in the same kommune on both. The cost is one
+// grid-indexed nearest search with a 250 m window, and a foreign-land test
+// only when that finds a kommune.
+func Coast(kommuner *Grid, shape func(i int32) *Shape, quantum, lat, lon, x, y float64) int32 {
+	// The features are in precedence order, so the lower index wins a tie.
+	k := kommuner.Nearest(lat, lon, x, y, CoastKm, quantum, shape, func(a, b int32) bool { return a < b })
+	if k < 0 {
+		return -1
+	}
+	if e, n := dhm.ToUTM32(lat, lon); dhm.ForeignLand(e, n) {
+		return -1
+	}
+	return k
+}
+
 // SameBuild reports whether b comes from the same build of the same DAGI
 // download as a: the same credit (it names the fetch month), generation and
 // download date. nil when it does.
@@ -524,14 +557,22 @@ var DefaultPlaces = sync.OnceValues(func() (*Places, error) {
 
 // Locate is the kommune and region a position is in. ok is false for a
 // position that is no real position (ValidPosition); a real one outside
-// every kommune (abroad, at sea) has empty codes.
+// every kommune (abroad, at sea) has empty codes, unless the coast rule
+// (Coast, #1504) gives it the nearest kommune, and then that kommune's
+// region.
 func (p *Places) Locate(lat, lon float64) (Place, bool) {
 	if !ValidPosition(lat, lon) {
 		return Place{}, false
 	}
 	x, y := lon/p.quantum, lat/p.quantum
 	var out Place
-	if i := p.kommune.Find(x, y); i >= 0 {
+	i := p.kommune.Find(x, y)
+	if i < 0 {
+		if i = Coast(&p.kommune.Grid, func(i int32) *Shape { return &p.kommune.Features[i].Shape }, p.quantum, lat, lon, x, y); i >= 0 {
+			f := &p.kommune.Features[i]
+			return Place{Kommune: f.Code, Region: f.Region}, true
+		}
+	} else {
 		out.Kommune = p.kommune.Features[i].Code
 	}
 	if i := p.region.Find(x, y); i >= 0 {

@@ -313,7 +313,7 @@ func TestDagiNearestMatchesFullScan(t *testing.T) {
 					dist[i] = math.Min(dist[i], dagiSegDistance(s.X0*kmX, s.Y0*kmY, s.X1*kmX, s.Y1*kmY, x*kmX, y*kmY))
 				}
 			}
-			for _, capKm := range []float64{observerGPSCoastKm, 1, observerPostnummerCapKm} {
+			for _, capKm := range []float64{dagiCoastKm, 1, observerPostnummerCapKm} {
 				want := int32(-1)
 				for i := range li.features {
 					if dist[i] <= capKm && (want < 0 || dist[i] < dist[want] || (dist[i] == dist[want] && dagiPrecedes(&li.features[i], &li.features[want]))) {

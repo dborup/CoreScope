@@ -89,7 +89,7 @@ The table under the map can hold:
 | **Total Packets** | How many packets involve this node; hover the ⓘ for what counts. |
 | **Packets Today**, **Avg Hops** | Today's packets, and the average number of hops its packets took. |
 | **Location** / **Neighbor Estimate** | The position it advertises, and the position estimated from its neighbours, with the distance between them. |
-| **Place** | On sites with the Danish areas on: the postnummer and kommune of the position it advertises, for example "8600 Silkeborg · Silkeborg Kommune". Tap the postnummer to list the nodes in it (the [Danish area filter](area-filter.md#danish-areas-dagi)). It is not shown for a node abroad or at sea (also not for one on a harbour pier just off the coast, which the area filter does not count in any kommune), for a position given with only one decimal (about 5 km), or for a position estimated from neighbours. Also in the side panel. |
+| **Place** | On sites with the Danish areas on: the postnummer and kommune of the position it advertises, for example "8600 Silkeborg · Silkeborg Kommune". Tap the postnummer to list the nodes in it (the [Danish area filter](area-filter.md#danish-areas-dagi)). A node on a pier or in a harbour up to 250 m off the coast gets the nearest kommune and postnummer, as the area filter counts it. It is not shown for a node abroad or further out at sea, for a position given with only one decimal (about 5 km), or for a position estimated from neighbours. Also in the side panel. |
 | **Hash Prefix** | Its prefix and size, with a warning when the size varies. |
 
 ### Owners and antenna

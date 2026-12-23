@@ -82,7 +82,9 @@ type DagiArea struct {
 // is in no feature of it: abroad, at sea, or without a position. Every layer
 // is land: postnummer too, which DAGI draws out into the sea but the asset
 // clips to the kommune coast (scripts/build-dagi.py), so a point offshore
-// has no layer at all. The pointers are shared and read-only.
+// has no layer at all, unless the coast rule (locate, #1504) puts a point
+// up to 250 m off the coast in the nearest kommune. The pointers are shared
+// and read-only.
 type DagiPlace struct {
 	Kommune    *DagiArea `json:"kommune,omitempty"`
 	Landsdel   *DagiArea `json:"landsdel,omitempty"`
@@ -144,7 +146,15 @@ type dagiIndex struct {
 	quantum float64
 	credit  string
 	source  DagiSource
+	// kommuneParent is, per kommune feature, the landsdel and region
+	// feature it lies in (one topology, so exactly one of each): what a
+	// coast position given that kommune is in (#1504).
+	kommuneParent [][2]int32
 }
+
+// dagiCoastKm is how far outside every kommune polygon a position may lie
+// and still be located in the nearest kommune (dagi.CoastKm, #1504).
+const dagiCoastKm = dagi.CoastKm
 
 // DagiSource is where the asset came from and its terms, from the kommune
 // file's header (loadDagiIndex checks the others agree on the credit, the
@@ -198,10 +208,21 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 		}
 		idx.layers[l] = li
 	}
-	for _, f := range idx.layers[DagiKommune].features {
-		if _, ok := idx.layers[DagiRegion].byCode[f.region]; !ok {
+	kl := &idx.layers[DagiKommune]
+	idx.kommuneParent = make([][2]int32, len(kl.features))
+	for i := range kl.features {
+		f := &kl.features[i]
+		ri, ok := idx.layers[DagiRegion].byCode[f.region]
+		if !ok {
 			return nil, fmt.Errorf("kommune %s: unknown region %q", f.area.Code, f.region)
 		}
+		// The landsdel is the one a point well inside the kommune is in.
+		x, y := dagiLabelPoint(f, idx.quantum)
+		li := idx.layers[DagiLandsdel].find(x, y)
+		if li < 0 {
+			return nil, fmt.Errorf("kommune %s: in no landsdel", f.area.Code)
+		}
+		idx.kommuneParent[i] = [2]int32{li, ri}
 	}
 	return idx, nil
 }
@@ -319,6 +340,7 @@ func (idx *dagiIndex) units(lat, lon float64) (x, y float64, ok bool) {
 }
 
 // locate is the feature index per layer of a WGS84 position, -1 for none.
+// A position in no kommune polygon gets the coast rule (coast).
 func (idx *dagiIndex) locate(lat, lon float64) [dagiLayerCount]int32 {
 	out := [dagiLayerCount]int32{-1, -1, -1, -1}
 	x, y, ok := idx.units(lat, lon)
@@ -328,7 +350,47 @@ func (idx *dagiIndex) locate(lat, lon float64) [dagiLayerCount]int32 {
 	for l := range idx.layers {
 		out[l] = idx.layers[l].find(x, y)
 	}
+	if out[DagiKommune] < 0 {
+		idx.coast(&out, lat, lon, x, y)
+	}
 	return out
+}
+
+// coast is the #1504 rule for a position (asset units x, y) in no kommune
+// polygon (dagi.Coast, which the ingestor's Places.Locate shares): within
+// dagiCoastKm of a kommune and not on foreign land, it is in the nearest
+// kommune, that kommune's landsdel and region, and, unless it lies in a
+// postnummer already, the nearest postnummer (nearestPostnummer). That
+// keeps a node on a pier, in a harbour or on reclaimed land placed, which
+// the simplified coast leaves out, and the German side of the land border
+// out. Beyond the tolerance (at sea, abroad) at is left as it is. Only a
+// position outside every kommune pays for it.
+func (idx *dagiIndex) coast(at *[dagiLayerCount]int32, lat, lon, x, y float64) {
+	kl := &idx.layers[DagiKommune]
+	k := dagi.Coast(&kl.Grid, func(i int32) *dagi.Shape { return &kl.features[i].Shape }, idx.quantum, lat, lon, x, y)
+	if k < 0 {
+		return
+	}
+	par := idx.kommuneParent[k]
+	at[DagiKommune], at[DagiLandsdel], at[DagiRegion] = k, par[0], par[1]
+	if at[DagiPostnummer] < 0 {
+		at[DagiPostnummer] = idx.nearestPostnummer(lat, lon, x, y)
+	}
+}
+
+// nearestPostnummer is the postnummer feature whose border is nearest the
+// position, within dagiCoastKm, else within observerPostnummerCapKm; -1
+// for none. A position next to a kommune nearly always has one within the
+// strip, and a search that finds one there has the answer the wider one
+// would give, so only a miss pays for the 10 km search.
+func (idx *dagiIndex) nearestPostnummer(lat, lon, x, y float64) int32 {
+	li := &idx.layers[DagiPostnummer]
+	for _, capKm := range []float64{dagiCoastKm, observerPostnummerCapKm} {
+		if i := li.nearest(lat, lon, x, y, capKm, idx.quantum); i >= 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // place turns feature indices into the reported membership.

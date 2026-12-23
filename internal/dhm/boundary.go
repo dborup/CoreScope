@@ -208,3 +208,12 @@ func (b *boundary) cellRange(lo, hi, origin float64, n int) (int, int) {
 	c1 := min(n-1, int(math.Floor((hi+eps-origin)/boundaryCellM)))
 	return c0, c1
 }
+
+// ForeignLand reports whether the EPSG:25832 point (e, n) is on the
+// foreign polygon (foreign_land.txt: Swedish, German, Polish and Norwegian
+// land and its coastal sea, and everything that is not Danish near the
+// DK-DE land border), its boundary included. Unlike Covers it does not
+// read RasterExtent, so a Danish point near the edge of the extent is not
+// foreign. NaN and ±Inf are not foreign. cmd/server's DAGI lookup reads it
+// to keep the German side of the land border out of its coast rule (#1504).
+func ForeignLand(e, n float64) bool { return foreignLand().has(e, n) }
