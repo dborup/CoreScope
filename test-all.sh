@@ -143,6 +143,7 @@ run test-issue-646-og-meta.js
 run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
+run test-live-replay-pages.js
 run test-own-packets.js
 run test-own-packets-picker.js
 run test-1033-live-feed-hold.js

@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime"
 	"sort"
@@ -1706,6 +1707,32 @@ func (s *Server) handlePerfReset(w http.ResponseWriter, r *http.Request) {
 
 // --- Packet Handlers ---
 
+// parsePacketPageParams reads /api/packets' paging params (#1502):
+// maxObservations (a positive integer, clamped to ceiling; 0 when absent) and
+// afterId (a non-negative integer keyset cursor; 0 when absent). afterId does
+// not apply to the nodes= and groupByHash lists, so it is refused there
+// rather than ignored: a client paging by it would loop.
+func parsePacketPageParams(q url.Values, ceiling int) (maxObs, afterID int, err error) {
+	if v := q.Get("maxObservations"); v != "" {
+		n, convErr := strconv.Atoi(v)
+		if convErr != nil || n <= 0 {
+			return 0, 0, errors.New("maxObservations must be a positive integer")
+		}
+		maxObs = min(n, ceiling)
+	}
+	if v := q.Get("afterId"); v != "" {
+		n, convErr := strconv.Atoi(v)
+		if convErr != nil || n < 0 {
+			return 0, 0, errors.New("afterId must be a non-negative integer")
+		}
+		if n > 0 && (q.Get("nodes") != "" || q.Get("groupByHash") == "true") {
+			return 0, 0, errors.New("afterId is not supported with nodes or groupByHash")
+		}
+		afterID = n
+	}
+	return maxObs, afterID, nil
+}
+
 func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	excludeTypes, parseErr := parsePacketTypeExclusions(r.URL.Query())
 	if parseErr != nil {
@@ -1714,6 +1741,12 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	}
 	if excludeTypes != 0 && r.URL.Query().Get("nodes") != "" {
 		writeError(w, 400, "excludeTypes is not supported with nodes; use the single node filter")
+		return
+	}
+	// #1502: checked before every branch, so a bad value is 400 on nodes= too.
+	maxObs, afterID, pageErr := parsePacketPageParams(r.URL.Query(), s.cfg.ListLimits.ExpandedObservationsMax)
+	if pageErr != nil {
+		writeError(w, 400, pageErr.Error())
 		return
 	}
 	// Multi-node filter: comma-separated pubkeys or names, bounded before any
@@ -1782,6 +1815,7 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
 	}
+	q.MaxObservations, q.AfterID = maxObs, afterID
 	if q.Node != "" {
 		// #1023 M2: as for nodes above; a hidden node lists nothing.
 		visible, ok := s.visibleNodeFilters(w, []string{q.Node})
