@@ -67,17 +67,6 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-func distBuildGoroutines() string {
-	buf := make([]byte, 1<<16)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return string(buf[:n])
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
 // distBuildParked reports whether a goroutine with frame on its stack is
 // blocked with the given runtime wait reason ("sync.Mutex.Lock",
 // "sync.RWMutex.Lock", "sync.RWMutex.RLock").
@@ -93,7 +82,7 @@ func distBuildParked(waitReason, frame string) bool {
 // waitReason of "sync." matches any mutex wait.
 func distBuildParkedCount(waitReason, frame string) int {
 	n := 0
-	for _, g := range strings.Split(distBuildGoroutines(), "\n\n") {
+	for _, g := range strings.Split(fullStackDump(), "\n\n") {
 		header, _, _ := strings.Cut(g, "\n")
 		if strings.Contains(header, "["+waitReason) && strings.Contains(g, frame) {
 			n++
@@ -116,7 +105,7 @@ func distBuildWait(t *testing.T, what string, cond func() bool) {
 	deadline := time.Now().Add(distBuildDeadline)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %v waiting for %s; goroutines:\n%s", distBuildDeadline, what, distBuildGoroutines())
+			t.Fatalf("timed out after %v waiting for %s; goroutines:\n%s", distBuildDeadline, what, fullStackDump())
 		}
 		runtime.Gosched()
 	}
@@ -127,7 +116,7 @@ func distBuildWaitClosed(t *testing.T, what string, ch <-chan struct{}) {
 	select {
 	case <-ch:
 	case <-time.After(distBuildDeadline):
-		t.Fatalf("timed out after %v waiting for %s; goroutines:\n%s", distBuildDeadline, what, distBuildGoroutines())
+		t.Fatalf("timed out after %v waiting for %s; goroutines:\n%s", distBuildDeadline, what, fullStackDump())
 	}
 }
 
@@ -169,7 +158,7 @@ func newDistBuildStore(t *testing.T) *PacketStore {
 		t.Fatal("Load()'s background index builds did not finish")
 	}
 	distBuildWait(t, "Load()'s index-build goroutines to return", func() bool {
-		return !strings.Contains(distBuildGoroutines(), "created by "+indexBuildsCreator)
+		return !strings.Contains(fullStackDump(), "created by "+indexBuildsCreator)
 	})
 	store.mu.Lock()
 	store.oldestLoaded = time.Now().UTC().Add(-96 * time.Hour).Format(time.RFC3339)
