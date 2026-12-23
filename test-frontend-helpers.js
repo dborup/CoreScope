@@ -7343,6 +7343,81 @@ console.log('\n=== analytics.js: Prefix collisions card = Collision Risk rows (#
   });
 }
 
+// ===== analytics.js: Collision Risk list — first 25 rows, own size, path note (#1564 review) =====
+console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path note (#1564) ===');
+{
+  const ctx = makeSandbox();
+  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const node = (pk, hs, extra) => Object.assign({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk, role: 'repeater', hash_size: hs }, extra || {});
+  const rows = (n, bytes) => Array.from({ length: n }, (_, i) => {
+    const prefix = i.toString(16).toUpperCase().padStart(bytes * 2, '0');
+    return { prefix, byte_size: bytes, appearances: 2, classification: 'unknown', with_coords: 0,
+      nodes: [node(prefix.toLowerCase() + 'a', bytes), node(prefix.toLowerCase() + 'b', bytes)] };
+  });
+  const shownPrefixes = () => [...listEl.innerHTML.matchAll(/<tr>\s*<td class="mono">([0-9A-F]+)<\/td>/g)].map(m => m[1]);
+
+  test('#1564 a long list shows the first 25 rows, worst first, with "25 of N" and a Show all button', () => {
+    const list = rows(230, 1);
+    render({ collisions: list }, 1);
+    const html = listEl.innerHTML;
+    assert.deepStrictEqual(shownPrefixes(), list.slice(0, 25).map(c => c.prefix), 'first 25 rows in the server order');
+    assert.ok(/25 of 230/.test(html), 'says "25 of 230"');
+    const btn = html.match(/<button\b[^>]*class="[^"]*collision-show-all[^"]*"[^>]*>([^<]*)<\/button>/);
+    assert.ok(btn, 'Show all button');
+    assert.ok(/aria-expanded="false"/.test(btn[0]), 'button starts collapsed');
+    assert.ok(/aria-controls="collisionListMore"/.test(btn[0]), 'button names the rows it shows');
+    assert.strictEqual(btn[1].trim(), 'Show all 230');
+  });
+
+  test('#1564 25 rows or fewer: every row, no button, no count line', () => {
+    render({ collisions: rows(25, 2) }, 2);
+    assert.strictEqual(shownPrefixes().length, 25);
+    assert.ok(!/collision-show-all/.test(listEl.innerHTML), 'no button for 25 rows');
+    assert.ok(!/25 of 25/.test(listEl.innerHTML));
+    render({ collisions: rows(26, 2) }, 2);
+    assert.strictEqual(shownPrefixes().length, 25);
+    assert.ok(/Show all 26/.test(listEl.innerHTML) && /25 of 26/.test(listEl.innerHTML));
+  });
+
+  test('#1564 each colliding node carries a tag with its own path size', () => {
+    render({ collisions: [{ prefix: '1F', byte_size: 1, appearances: 3, classification: 'unknown', with_coords: 0,
+      nodes: [node('1f01', 1), node('1f02', 2), node('1f03', 3)] }] }, 1);
+    const tags = [...listEl.innerHTML.matchAll(/<span class="badge badge-hash-(\d) collision-own-size"[^>]*>(\d)-byte<\/span>/g)].map(m => m[1] + ':' + m[2]);
+    assert.deepStrictEqual(tags, ['1:1', '2:2', '3:3']);
+  });
+
+  test('#1564 the assessment says the collision holds on N-byte paths', () => {
+    const near = { lat: 55.6, lon: 12.5 };
+    // Two repeaters set to 2 bytes, 1 km apart, in the 1-byte view.
+    render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab01', 2, near), node('ab02', 2, { lat: 55.61, lon: 12.5 })] }] }, 1);
+    let html = listEl.innerHTML;
+    assert.ok(!/likely true collision,/.test(html), 'badge must not call it a true collision without the path size');
+    assert.ok(/likely true collision on 1-byte paths/.test(html), 'badge title names 1-byte paths');
+    assert.ok(/<div class="collision-path-note[^"]*"[^>]*>Holds on 1-byte paths<\/div>/.test(html), 'visible note: both are set to 2 bytes');
+    assert.ok(/true prefix collision on 1-byte paths/.test(html), 'legend names 1-byte paths');
+    // All set to the view's size: the title still names the size, no extra note.
+    render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab01', 1, near), node('ab02', 1, near)] }] }, 1);
+    html = listEl.innerHTML;
+    assert.ok(/likely true collision on 1-byte paths/.test(html));
+    assert.ok(!/collision-path-note/.test(html), 'no note when every node is set to this size');
+    // #1580: a 3-byte repeater in the 2-byte view.
+    render({ collisions: [{ prefix: 'AB12', byte_size: 2, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab1201', 2, near), node('ab1202', 3, near)] }] }, 2);
+    assert.ok(/Holds on 2-byte paths/.test(listEl.innerHTML));
+  });
+}
+
 // ===== analytics.js: renderCollisionsFromServer node links (#757) =====
 console.log('\n=== analytics.js: renderCollisionsFromServer collision table ===');
 {

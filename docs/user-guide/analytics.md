@@ -162,9 +162,10 @@ At the top:
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
   - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
 - **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.
-  - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**.
+  - A long list shows the first 25 rows, with "25 of N" and a **Show all N** button; **Show fewer** folds it again. The **Prefix collisions** card always shows the full number.
+  - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**. Each colliding node has a tag with its own path size (**1-byte**, **2-byte** or **3-byte**). When a row holds a repeater set to a larger size than the view, the assessment says **Holds on N-byte paths**: those repeaters collide only when a packet uses that path size.
   - The assessment uses the distance between the colliding nodes:
-    - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision.
+    - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
     - **Regional**: 50–200 km apart. At the edge of LoRa range.
     - **Distant**: more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
     - **Unknown**: not enough positions to tell.

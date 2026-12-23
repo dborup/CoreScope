@@ -2521,6 +2521,55 @@
     }
   }
 
+  // #1564 review: on a large mesh the 1-byte list runs to hundreds of rows.
+  // Show the first rows, worst first in the server's order, and the rest on
+  // request. Hardcoded for now; a customizer setting later (AGENTS rule 8).
+  const COLLISION_LIST_PREVIEW = 25;
+
+  // #1564 review: a node's own path hash size, so a row in the 1-byte view
+  // shows which colliding repeaters are set to 2 or 3 bytes.
+  function collisionOwnSizeTag(size) {
+    if (!(size >= 1 && size <= 3)) return '';
+    return ` <span class="badge badge-hash-${size} collision-own-size" title="Set to ${size}-byte paths">${size}-byte</span>`;
+  }
+
+  function collisionRowHtml(c, bytes, showAppearances, t50, t200) {
+    const scope = `on ${bytes}-byte paths`;
+    let badge, tooltip;
+    if (c.classification === 'local') {
+      badge = `<span class="badge" style="background:var(--status-green);color:#fff" title="All nodes within ${t50} — likely true collision ${scope}, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
+      tooltip = `Nodes close enough for direct RF — probably genuine prefix collision ${scope}`;
+    } else if (c.classification === 'regional') {
+      badge = `<span class="badge" style="background:var(--status-yellow);color:#fff" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
+      tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
+    } else if (c.classification === 'distant') {
+      badge = `<span class="badge" style="background:var(--status-red);color:#fff" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
+      tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
+    } else {
+      badge = '<span class="badge" style="background:#6b7280;color:#fff"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
+      tooltip = 'Not enough coordinate data to classify';
+    }
+    const nodes = c.nodes || [];
+    // A node set to a larger size answers to these first bytes only when a
+    // packet uses this path size (#1218, #1580): say so where it applies.
+    const note = nodes.some(m => m.hash_size > bytes)
+      ? `<div class="collision-path-note text-muted" title="A repeater set to a larger size still answers to its first ${bytes} byte${bytes > 1 ? 's' : ''} when a packet uses ${bytes}-byte paths">Holds ${scope}</div>`
+      : '';
+    const distStr = c.with_coords >= 2 ? formatDistanceRound(c.max_dist_km) : '<span class="text-muted">—</span>';
+    return `<tr>
+          <td class="mono">${c.prefix}</td>
+          ${showAppearances ? `<td>${(c.appearances || 0).toLocaleString()}</td>` : ''}
+          <td>${distStr}</td>
+          <td title="${tooltip}">${badge}${note}</td>
+          <td>${nodes.map(m => {
+            const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
+              ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
+              : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
+            return `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}${loc}`;
+          }).join('<br>')}</td>
+        </tr>`;
+  }
+
   function renderCollisionsFromServer(sizeData, bytes) {
     const el = document.getElementById('collisionList');
     if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return; }
@@ -2537,7 +2586,15 @@
     const showAppearances = bytes < 3;
     const t50 = formatDistanceRound(50);
     const t200 = formatDistanceRound(200);
-    el.innerHTML = `<table class="analytics-table">
+    const total = collisions.length;
+    const preview = collisions.slice(0, COLLISION_LIST_PREVIEW);
+    const rest = collisions.slice(COLLISION_LIST_PREVIEW);
+    const rowHtml = c => collisionRowHtml(c, bytes, showAppearances, t50, t200);
+    const moreBar = rest.length ? `<div class="collision-more-bar">
+      <span class="text-muted" id="collisionListCount">${COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}</span>
+      <button type="button" class="btn-secondary collision-show-all" aria-expanded="false" aria-controls="collisionListMore">Show all ${total.toLocaleString()}</button>
+    </div>` : '';
+    el.innerHTML = `<table class="analytics-table collision-risk-table">
       <thead><tr>
         <th scope="col">Prefix</th>
         ${showAppearances ? '<th scope="col">Appearances</th>' : ''}
@@ -2545,42 +2602,34 @@
         <th scope="col">Assessment</th>
         <th scope="col">Colliding Nodes</th>
       </tr></thead>
-      <tbody>${collisions.map(c => {
-        let badge, tooltip;
-        if (c.classification === 'local') {
-          badge = `<span class="badge" style="background:var(--status-green);color:#fff" title="All nodes within ${t50} — likely true collision, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
-          tooltip = 'Nodes close enough for direct RF — probably genuine prefix collision';
-        } else if (c.classification === 'regional') {
-          badge = `<span class="badge" style="background:var(--status-yellow);color:#fff" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
-          tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
-        } else if (c.classification === 'distant') {
-          badge = `<span class="badge" style="background:var(--status-red);color:#fff" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
-          tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
-        } else {
-          badge = '<span class="badge" style="background:#6b7280;color:#fff"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
-          tooltip = 'Not enough coordinate data to classify';
-        }
-        const nodes = c.nodes || [];
-        const distStr = c.with_coords >= 2 ? formatDistanceRound(c.max_dist_km) : '<span class="text-muted">—</span>';
-        return `<tr>
-          <td class="mono">${c.prefix}</td>
-          ${showAppearances ? `<td>${(c.appearances || 0).toLocaleString()}</td>` : ''}
-          <td>${distStr}</td>
-          <td title="${tooltip}">${badge}</td>
-          <td>${nodes.map(m => {
-            const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
-              ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
-              : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
-            return `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${loc}`;
-          }).join('<br>')}</td>
-        </tr>`;
-      }).join('')}</tbody>
+      <tbody>${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody id="collisionListMore" hidden></tbody>' : ''}
     </table>
+    ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
-      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision, same mesh area &nbsp;
+      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision on ${bytes}-byte paths, same mesh area &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
     </div>`;
+    if (rest.length) wireCollisionShowAll(el, () => rest.map(rowHtml), total);
+  }
+
+  // The rows past the preview are built on the first "Show all" and then
+  // only shown or hidden: the button is never rebuilt, so it keeps focus.
+  function wireCollisionShowAll(el, restRowsHtml, total) {
+    const btn = el.querySelector('.collision-show-all');
+    const more = el.querySelector('#collisionListMore');
+    const count = el.querySelector('#collisionListCount');
+    if (!btn || !more || !count) return;
+    btn.addEventListener('click', () => {
+      const expand = btn.getAttribute('aria-expanded') !== 'true';
+      if (expand && !more.childElementCount) more.innerHTML = restRowsHtml().join('');
+      more.hidden = !expand;
+      btn.setAttribute('aria-expanded', String(expand));
+      btn.textContent = expand ? 'Show fewer' : `Show all ${total.toLocaleString()}`;
+      count.textContent = `${expand ? total.toLocaleString() : COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}`;
+      // Collapsing pulls the button up past the hidden rows.
+      if (!expand) btn.scrollIntoView({ block: 'nearest' });
+    });
   }
     async function renderSubpaths(el) {
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';

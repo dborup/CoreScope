@@ -17,6 +17,13 @@
  *     shared cell but no list rows is a 0 that is not a control.
  *  3. Prefix Tool: the About text no longer claims the Hash Issues
  *     definition (review finding 1).
+ *  4. Stubbed long list (review finding 3): 230 rows show the first 25,
+ *     worst first, "25 of 230" and a "Show all 230" button (aria-expanded,
+ *     keeps the focus, real taps); the card still says 230 and lands on the
+ *     list. Each node carries its own path size and a row whose repeaters
+ *     are set to a larger size says it holds on 1-byte paths (finding 2);
+ *     a 3-byte repeater in the 2-byte view says 2-byte paths (#1580). On a
+ *     375 px phone the Colliding Nodes column is on screen.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1564-collision-card-count-e2e.js
  */
@@ -96,7 +103,8 @@ async function realFixture(browser, vp) {
     for (const bytes of [1, 2, 3]) {
       await selectBytes(page, vp, bytes);
       const { count, tag, prefixes } = await cardAndRows(page);
-      assert(count === prefixes.length, `${bytes}-byte: card says ${count}, list shows ${prefixes.length} row(s) ${JSON.stringify(prefixes)}`);
+      // The list shows at most 25 rows until Show all; the card counts them all.
+      assert(prefixes.length === Math.min(count, 25), `${bytes}-byte: card says ${count}, list shows ${prefixes.length} row(s) ${JSON.stringify(prefixes)}`);
       assert(count === (data.by_size[bytes].collisions || []).length, `${bytes}-byte: card differs from the server's list`);
       const desc = (await page.locator('#collisionRiskDesc').textContent()).trim();
       // #1580: the 2-byte view counts repeaters set to 2 and 3 bytes.
@@ -161,6 +169,93 @@ async function stubbed(browser, vp) {
   }
 }
 
+function longListFixture() {
+  const n = (pk, hs, lat) => ({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk.toUpperCase(), role: 'repeater', hash_size: hs, lat, lon: 12.5 });
+  const rows = Array.from({ length: 230 }, (_, i) => {
+    const p = i.toString(16).toUpperCase().padStart(2, '0');
+    // Row 0: two repeaters set to 2 bytes, 1 km apart: Local in the 1-byte view.
+    const nodes = i === 0 ? [n('00a1', 2, 55.6), n('00b2', 2, 55.61)] : [n(p.toLowerCase() + 'a1', 1, 0), n(p.toLowerCase() + 'b2', 1, 0)];
+    return { prefix: p, byte_size: 1, appearances: 2, nodes, classification: i === 0 ? 'local' : 'incomplete', max_dist_km: i === 0 ? 1.1 : 0, with_coords: i === 0 ? 2 : 0 };
+  });
+  const two = [n('ab12a1', 2, 55.6), n('ab12b2', 3, 55.6)];
+  return { inconsistent_nodes: [], by_size: {
+    1: { stats: { total_nodes: 460, using_this_size: 458, unique_prefixes: 230, collision_count: 230 }, one_byte_cells: {}, collisions: rows },
+    2: { stats: { total_nodes: 460, using_this_size: 1, unique_prefixes: 1, collision_count: 1 },
+      two_byte_cells: { AB: { group_nodes: two, max_collision: 2, collision_count: 1, two_byte_map: { AB12: two } } },
+      collisions: [{ prefix: 'AB12', byte_size: 2, appearances: 2, nodes: two, classification: 'local', max_dist_km: 0.1, with_coords: 2 }] },
+    3: { stats: { total_nodes: 460, using_this_size: 0, unique_prefixes: 0, collision_count: 0 }, collisions: [] },
+  } };
+}
+
+async function assertFitsPhone(page, vp, label) {
+  const head = await page.locator('#collisionList thead th').last().boundingBox();
+  assert(head.x + head.width <= vp.opts.viewport.width + 1, `${label}: Colliding Nodes ends at ${Math.round(head.x + head.width)}px on a ${vp.opts.viewport.width}px phone`);
+  const sw = await page.evaluate(() => document.documentElement.scrollWidth);
+  assert(sw <= vp.opts.viewport.width + 1, `${label}: page scrolls sideways: ${sw}px`);
+}
+
+async function longList(browser, vp) {
+  const { ctx, page, errors } = await newPage(browser, vp);
+  try {
+    const fixture = longListFixture();
+    await ctx.route('**/api/analytics/hash-collisions*', route => route.fulfill({ json: fixture }));
+    await openCollisions(page);
+    await selectBytes(page, vp, 1);
+    const want = fixture.by_size[1].collisions.map(c => c.prefix);
+    let r = await cardAndRows(page);
+    assert(r.count === 230 && r.tag === 'BUTTON', `card says ${r.count} (${r.tag}), want 230`);
+    assert(JSON.stringify(r.prefixes) === JSON.stringify(want.slice(0, 25)), `first 25 rows in the server order, got ${r.prefixes.length}`);
+    const countLine = page.locator('#collisionListCount');
+    assert((await countLine.textContent()).trim() === '25 of 230', 'count line says 25 of 230');
+    const btn = page.locator('#collisionList .collision-show-all');
+    assert((await btn.textContent()).trim() === 'Show all 230', 'Show all 230');
+    assert(await btn.getAttribute('aria-expanded') === 'false', 'starts collapsed');
+    const box = await btn.boundingBox();
+    if (vp.mobile) assert(box.height >= 44, `Show all is ${box.height}px tall on a phone`);
+
+    await btn.scrollIntoViewIfNeeded();
+    await (vp.mobile ? btn.tap() : btn.click());
+    await page.waitForFunction(() => document.querySelectorAll('#collisionList tbody tr').length === 230);
+    r = await cardAndRows(page);
+    assert(JSON.stringify(r.prefixes) === JSON.stringify(want), 'all 230 rows in the server order');
+    assert(await btn.getAttribute('aria-expanded') === 'true', 'expanded after Show all');
+    assert((await btn.textContent()).trim() === 'Show fewer', 'button offers Show fewer');
+    assert((await countLine.textContent()).trim() === '230 of 230', 'count line says 230 of 230');
+    assert(await btn.evaluate(el => document.activeElement === el), 'focus stays on the button after Show all');
+    assert(r.count === 230, 'card number stays 230');
+
+    await (vp.mobile ? btn.tap() : btn.click());
+    await page.waitForFunction(() => [...document.querySelectorAll('#collisionList tbody tr')].filter(tr => tr.offsetParent).length === 25);
+    assert(await btn.getAttribute('aria-expanded') === 'false', 'collapsed again');
+    assert(await btn.evaluate(el => document.activeElement === el), 'focus stays on the button after Show fewer');
+    assert(await btn.isVisible() && (await btn.boundingBox()).y < vp.opts.viewport.height, 'the button stays on screen after collapsing');
+    await assertActivatesList(page, vp);
+
+    // Finding 2: own size per node, and the path note on the Local row.
+    const first = page.locator('#collisionList tbody tr').first();
+    const tags = await first.locator('.collision-own-size').allTextContents();
+    assert(JSON.stringify(tags.map(t => t.trim().toLowerCase())) === '["2-byte","2-byte"]', `own size tags ${JSON.stringify(tags)}`);
+    assert((await first.locator('.collision-path-note').textContent()).trim() === 'Holds on 1-byte paths', 'Local row says 1-byte paths');
+    const title = await first.locator('td .badge').first().getAttribute('title');
+    assert(/true collision on 1-byte paths/.test(title), `Local badge title ${JSON.stringify(title)}`);
+    assert(await page.locator('#collisionList tbody tr').nth(1).locator('.collision-path-note').count() === 0, 'no note when every node is set to 1 byte');
+
+    if (vp.mobile) await assertFitsPhone(page, vp, '1-byte');
+
+    // #1580: a 3-byte repeater collides in the 2-byte view.
+    await selectBytes(page, vp, 2);
+    const row2 = page.locator('#collisionList tbody tr').first();
+    assert((await row2.locator('.collision-path-note').textContent()).trim() === 'Holds on 2-byte paths', '2-byte row with a 3-byte repeater');
+    assert(JSON.stringify((await row2.locator('.collision-own-size').allTextContents()).map(t => t.trim().toLowerCase())) === '["2-byte","3-byte"]', '2-byte row own sizes');
+    assert(await page.locator('#collisionList .collision-show-all').count() === 0, 'no Show all for one row');
+    // After a byte switch the table is rebuilt outside the first render's scroll wrapper.
+    if (vp.mobile) await assertFitsPhone(page, vp, '2-byte');
+    assert(!errors.length, 'page errors: ' + errors.join('; '));
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function prefixToolText(browser, vp) {
   const { ctx, page, errors } = await newPage(browser, vp);
   try {
@@ -198,6 +293,7 @@ async function prefixToolText(browser, vp) {
   for (const vp of VIEWPORTS) {
     await step(`${vp.label}: card equals the Collision Risk rows for 1-, 2- and 3-byte (CI fixture)`, () => realFixture(browser, vp));
     await step(`${vp.label}: card counts prefixes, never a list it cannot show (stubbed)`, () => stubbed(browser, vp));
+    await step(`${vp.label}: a long list shows 25 rows and Show all, with own sizes and the path note (stubbed)`, () => longList(browser, vp));
   }
 
   await step('Prefix Tool: About text no longer claims the Hash Issues definition', () => prefixToolText(browser, VIEWPORTS[0]));
