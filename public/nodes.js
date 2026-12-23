@@ -1411,6 +1411,9 @@
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
       const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      // #1543: the redraw below replaces the page; the focus goes back to
+      // the same control or its replacement once the page is in.
+      const handOff = holdFocus(body, body);
       const previousRequests = keep && body.querySelector('#node-requests');
       // The ?section= hold (#1106) checks the page before it is replaced,
       // since the re-render moves the box too (#1184 review F1, F3).
@@ -1793,8 +1796,12 @@
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
         setPathsHeading(pathData);
+        // #1543: a redraw keeps this section and the answer refills it; a
+        // focused path link goes to its replacement.
+        const handOff = holdFocus(el, body);
         if (!pathData || !pathData.paths || !pathData.paths.length) {
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
+          handOff();
           return;
         }
         const COLLAPSE_LIMIT = 10;
@@ -1826,6 +1833,7 @@
             el.innerHTML = renderPaths(pathData.paths);
           });
         }
+        handOff();
       }).catch(() => {
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
@@ -1834,6 +1842,7 @@
       });
 
       if (keep) body.scrollTop = keep.scrollTop;
+      handOff();
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -2542,35 +2551,48 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
-  // #1541: draw `html` into the slide-over body without dropping the
-  // keyboard focus. A theme or admin redraw used to replace the whole body:
-  // the focused control left the document, the focus fell to <body> and the
-  // next Tab escaped the sheet's trap. `kept` (the live requests section) is
-  // left in place, so a focus inside it is untouched. A focused control that
-  // is redrawn hands the focus to its replacement: the control with the same
-  // tag, href and text, else the one at the same place in tab order, else
-  // the sheet itself. `decorate(fragment)` adds controls to the new body
-  // before the hand-off, so they can take the focus too.
-  function redrawSlideOverBody(so, html, kept, decorate) {
-    const outside = (el) => !kept || !kept.contains(el);
+  // #1541, #1543: keep the keyboard focus across a redraw of `root` (the
+  // slide-over body, the side pane, the full node page). A theme or admin
+  // redraw replaces the markup: the focused control left the document, the
+  // focus fell to <body> and the next Tab started from the top of the page
+  // (or escaped the sheet's trap). Called before the redraw, it returns the
+  // hand-off to call after it. When the focus was lost, it goes back to the
+  // same control if the redraw put it back (a kept section), else to the
+  // control with the same tag, href and text, else to the one at the same
+  // place in tab order, else to `fallback`.
+  function holdFocus(root, fallback) {
     const active = document.activeElement;
-    const lost = active && active !== so && so.contains(active) && outside(active);
-    const index = lost ? window.SlideOver.focusables(so).filter(outside).indexOf(active) : -1;
+    if (!active || active === root || !root.contains(active)) return () => {};
+    const index = window.SlideOver.focusables(root).indexOf(active);
+    return function handOff() {
+      // Only a focus the redraw dropped is moved.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const now = window.SlideOver.focusables(root);
+      const same = (el) => el.tagName === active.tagName && el.textContent === active.textContent
+        && el.getAttribute('href') === active.getAttribute('href');
+      const next = (now.includes(active) && active) || now.find(same) || (index >= 0 && now[index]);
+      // The view stays where the reader scrolled it: a focus() of its own
+      // would scroll a control that is out of view back into it.
+      if (next) next.focus({ preventScroll: true });
+      else if (fallback && fallback.isConnected) {
+        if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
+        fallback.focus({ preventScroll: true });
+      }
+    };
+  }
+
+  // #1541: draw `html` into the slide-over body without dropping the
+  // keyboard focus. `kept` (the live requests section) is left in place, so
+  // a focus inside it is untouched. `decorate(fragment)` adds controls to
+  // the new body before the hand-off, so they can take the focus too.
+  function redrawSlideOverBody(so, html, kept, decorate) {
+    const handOff = holdFocus(so, so.closest('[role="dialog"]'));
     const fresh = document.createElement('template');
     fresh.innerHTML = html;
     if (decorate) decorate(fresh.content);
     for (const child of [...so.childNodes]) if (child !== kept) child.remove();
     so.insertBefore(fresh.content, so.firstChild);
-    if (!lost) return;
-    const now = window.SlideOver.focusables(so).filter(outside);
-    const same = (el) => el.tagName === active.tagName && el.textContent === active.textContent
-      && el.getAttribute('href') === active.getAttribute('href');
-    const next = now.find(same) || (index >= 0 && now[index]);
-    const sheet = so.closest('[role="dialog"]');
-    // The sheet stays where the reader scrolled it: a focus() of its own
-    // would scroll a control that is out of view back into it.
-    if (next) next.focus({ preventScroll: true });
-    else if (sheet) sheet.focus({ preventScroll: true });
+    handOff();
   }
 
   async function selectNode(pubkey, previousRequests) {
@@ -2648,18 +2670,26 @@
       return;
     }
     const viewSeq = ++detailViewSeq;
+    const panel = document.getElementById('nodesRight');
+    // #1543: a redraw of the node already shown (theme-refresh, an admin
+    // change) keeps the pane until the new one is drawn, so the focus has a
+    // control to come back to and is not dropped while the answer loads.
+    const redraw = selectedKey === pubkey && !!panel.querySelector('.node-detail');
     selectedKey = pubkey;
     if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
-    const panel = document.getElementById('nodesRight');
     panel.classList.remove('empty');
-    removeDetailMap();
-    panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+    if (!redraw) {
+      removeDetailMap();
+      panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+    }
 
     try {
       const data = await fetchNodeDetail(pubkey);
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
+      const handOff = holdFocus(panel, panel);
       renderDetail(panel, data);
+      handOff();
     } catch (e) {
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
       removeDetailMap();
