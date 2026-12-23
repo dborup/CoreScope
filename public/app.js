@@ -1797,7 +1797,8 @@ function navigate() {
       // Keep that choice; an unchanged navigation link still yields to the heading.
       const active = document.activeElement;
       if (active && active !== document.body && active !== previousFocus) return;
-      var heading = app.querySelector('h1, h2, h3, [role="heading"]');
+      // A page can name its landing heading (Home's chooser, #1491).
+      var heading = app.querySelector('[data-route-focus]') || app.querySelector('h1, h2, h3, [role="heading"]');
       if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
       else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }
     });

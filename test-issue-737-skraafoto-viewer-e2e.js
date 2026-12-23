@@ -1009,12 +1009,16 @@ function searchAnswer(q, o) {
    * the taps start once it has run (themeSettled). The row is tapped
    * through a locator, which scrolls by itself and finds it again.
    * o.dismiss taps "Got it" on each gesture hint as it comes up: on `/`
-   * and on the list, which between them show every hint a phone has. */
+   * and on the list, which between them show every hint a phone has. With
+   * Find your area above the chooser `/` shows none (#1491): they then
+   * come on the list, and on the map for coldStartProfile. */
+  const QUIET_HOME = '.home-area-slot:has(.home-area) + .home-chooser';
   async function tapToNode(page, pk, o) {
     o = o || {};
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
     await themeSettled(page);
-    if (o.dismiss) await dismissHints(page);
+    await page.waitForSelector('#chooseNew', { timeout: 10000 });
+    if (o.dismiss && !(await page.$(QUIET_HOME))) await dismissHints(page);
     await page.tap('[data-bottom-nav-tab="more"]');
     await page.tap('[data-bottom-nav-more-route="nodes"]');
     const cell = page.locator(`tr[data-key="${pk}"] td:visible`).first();
