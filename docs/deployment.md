@@ -600,7 +600,7 @@ type anywhere (for example `"enabled": "true"`, or a number in quotes), the
 server does not start. It does not fall back to the second file or to the
 built-in defaults: the defaults have no `nodeBlacklist`, `observerBlacklist`
 or `hiddenNamePrefixes`, so starting on them would publish the nodes you have
-hidden. (The ingestor already stops on a file it cannot decode.) The reason
+hidden. (The ingestor also stops on a file it cannot decode, but it does not read every block: it may keep running and storing packets while the site is down.) The reason
 is logged as, e.g.:
 
 ```
