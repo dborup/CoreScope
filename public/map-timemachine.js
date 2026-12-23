@@ -48,7 +48,7 @@
  * (time=YYYY-MM) steps by month, a day (YYYY-MM-DD) by day; speed=week
  * steps by week. Foreign nodes are hidden unless foreign=1.
  *
- * Customizer later (AGENTS.md rule 8): FADE_DAYS and PLAY_MS.
+ * Customizer later (AGENTS.md rule 8): FADE_DAYS, PLAY_MS and HOLD_MS.
  *
  * Every text node-controlled (names) is set with textContent; no
  * innerHTML. Colours come from the role colours (ROLE_COLORS, CSS
@@ -63,6 +63,10 @@
   var FADE_DAYS = 30;
   // Milliseconds per play step, by speed.
   var PLAY_MS = { day: 150, week: 300, month: 700 };
+  // While playing, a milestone stays in the header for this long in steps
+  // (ceil(HOLD_MS / PLAY_MS): 14 days, 7 weeks or 3 months), so it can be
+  // read; the steps keep their pace (#1417).
+  var HOLD_MS = 2000;
   var LINK_WRITE_MS = 1000;
   var ABSENT = 0, ACTIVE = 1, NEW = 2, FADED = 3;
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -687,7 +691,12 @@
     function syncReadout() {
       if (!range || !panel) return;
       var label = labelFor(st.cursor, st.speed);
-      var from = isoDay(period.lo), through = isoDay(Math.min(data.today, period.hi));
+      // Playing, the header also keeps the milestones of the last
+      // HOLD_MS of steps, from the history's first period on; paused,
+      // only those of the period shown.
+      var lo = !st.play ? period.lo : Math.max(periodFor(cursorAt(range, 0), st.speed).lo,
+        periodFor(stepCursor(st.cursor, st.speed, 1 - Math.ceil(HOLD_MS / PLAY_MS[st.speed])), st.speed).lo);
+      var from = isoDay(lo), through = isoDay(Math.min(data.today, period.hi));
       (root.MC_GROWTH_EVENTS || []).forEach(function (event) {
         if (event.date >= from && event.date <= through) label += ' · ' + event.label;
       });
@@ -767,6 +776,7 @@
       st.play = on;
       lastTick = now();
       syncControls();
+      if (period) syncReadout(); // a pause drops the held milestones
       writeLinkNow();
       if (on) schedule();
     }
@@ -987,7 +997,7 @@
   }
 
   root.MapTimeMachine = {
-    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, LINK_WRITE_MS: LINK_WRITE_MS,
+    SPEEDS: SPEEDS, FADE_DAYS: FADE_DAYS, PLAY_MS: PLAY_MS, HOLD_MS: HOLD_MS, LINK_WRITE_MS: LINK_WRITE_MS,
     ABSENT: ABSENT, ACTIVE: ACTIVE, NEW: NEW, FADED: FADED,
     dayFromISO: dayFromISO, isoDay: isoDay, isoMonth: isoMonth,
     normalizeCursor: normalizeCursor, periodFor: periodFor, stepCursor: stepCursor,
