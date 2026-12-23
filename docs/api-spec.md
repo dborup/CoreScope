@@ -3151,7 +3151,9 @@ Hop distance analytics.
 
 ## GET /api/analytics/hash-sizes
 
-Hash size analysis across the network.
+Hash size analysis across the network. The time window limits `total`,
+`distribution`, `hourly` and `topHops`. Repeater and adopter statistics
+cover the retained history within the applicable geographic filters.
 
 ### Query Parameters
 
@@ -3159,6 +3161,8 @@ Hash size analysis across the network.
 |----------|--------|---------|-------------------------------------|
 | `region` | string | —       | Comma-separated IATA codes          |
 | `area`   | string | —       | Area key — restricts to packets from nodes in the area |
+| `window` | string | all data | `1h`, `24h`, `3d`, `7d` or `30d`. Filters by when each packet was first seen |
+| `from`, `to` | RFC3339 | — | Absolute window bounds, which take precedence over `window`. Each bound is optional |
 
 ### Response `200`
 

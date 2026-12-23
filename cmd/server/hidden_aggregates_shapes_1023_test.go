@@ -23,7 +23,7 @@ func TestHiddenAggregates1023_CopyOnWrite(t *testing.T) {
 	}{
 		{"distance", func() interface{} { return f.store.GetAnalyticsDistance("", "") },
 			func(v interface{}) interface{} { return visibleDistance(p, v.(jsonObject)) }},
-		{"hash sizes", func() interface{} { return f.store.GetAnalyticsHashSizes("", "") },
+		{"hash sizes", func() interface{} { return f.store.GetAnalyticsHashSizes("", "", TimeWindow{}) },
 			func(v interface{}) interface{} { return visibleHashSizes(p, v.(jsonObject)) }},
 		{"hash collisions", func() interface{} { return f.store.GetAnalyticsHashCollisions("", "") },
 			func(v interface{}) interface{} { return visibleHashCollisions(p, v.(jsonObject)) }},
