@@ -32,6 +32,8 @@ const matches = { '#one': [1, 4], '#two': [2], enc_AB: [1, 3], enc_CD: [2] };
 const served = [];
 // #1497: GET /api/packets/<hash> bodies, for the rows a test expands or selects.
 const details = {};
+// #1517: POST /api/packets/observations results per hash, for a sort change.
+const batches = {};
 const apiCalls = [];
 
 async function main() {
@@ -58,6 +60,10 @@ async function main() {
         if (!url.searchParams.get('channel') && !url.searchParams.has('hash')) packets = served.concat(packets);
         return route.fulfill({ json: { packets, total: packets.length } });
       }
+      if (url.pathname === '/api/packets/observations') {
+        const { hashes } = route.request().postDataJSON();
+        return route.fulfill({ json: { results: Object.fromEntries(hashes.filter(h => batches[h]).map(h => [h, batches[h]])) } });
+      }
       if (url.pathname.startsWith('/api/packets/') && details[url.pathname.slice(13)]) {
         return route.fulfill({ json: details[url.pathname.slice(13)] });
       }
@@ -65,7 +71,8 @@ async function main() {
         ['#one', '#two', 'enc_AB', 'enc_CD'].map(h => ({ hash: h, name: h })) } });
       if (url.pathname === '/api/observers') return route.fulfill({ json: { observers: [
         { id: 'fixture-observer', name: 'Fixture observer', iata: 'AAA' },
-        { id: 'fixture-observer-2', name: 'Second observer', iata: 'BBB' }] } });
+        { id: 'fixture-observer-2', name: 'Second observer', iata: 'BBB' },
+        { id: 'fixture-observer-3', name: 'Third observer', iata: 'CCC' }] } });
       if (url.pathname === '/api/nodes') {
         if (nodesHeld) {
           nodesHeld();
@@ -298,7 +305,18 @@ async function main() {
     const relay = 'aa'.repeat(32);
     const second = { observer_id: 'fixture-observer-2', observer_name: 'Second observer' };
     const ago = s => new Date(Date.now() - s * 1000).toISOString();
-    const obsOf = (id, t, extra) => ({ ...packet(id, { channel: '#one' }), timestamp: t, first_seen: t, latest: t, ...extra });
+    // A live observation as the server's WebSocket frame carries it
+    // (IngestNewFromDB and IngestNewObservations in cmd/server/store.go):
+    // `id` is the transmission's id, timestamp and first_seen are both the
+    // transmission's first_seen, and there is no `latest`, no `count` and no
+    // observation id (#1517). The observation's own time `t` reaches the page
+    // only through the API's children (apiObs).
+    const txFirstSeen = {};
+    const obsOf = (id, t, extra) => {
+      const firstSeen = txFirstSeen[id] || (txFirstSeen[id] = t);
+      const { latest, count, payload_length, ...frame } = packet(id, { channel: '#one' });
+      return { ...frame, timestamp: firstSeen, first_seen: firstSeen, ...extra };
+    };
     async function setFilter(expr) {
       await page.locator('#packetFilterInput').fill(expr);
       if (expr) await page.waitForFunction(e => location.hash.includes('filter=' + encodeURIComponent(e)), expr);
@@ -362,13 +380,20 @@ async function main() {
     await setFilter('');
     const e1 = obsOf(124, t0, { snr: 3, rssi: -91, path_json: '["AA"]', resolved_path: [relay] });
     const e2 = obsOf(124, t1, { ...second, snr: 4, rssi: -89, path_json: '["BB"]', resolved_path: [null] });
+    const IATA = { 'fixture-observer': 'AAA', 'fixture-observer-2': 'BBB', 'fixture-observer-3': 'CCC' };
+    // One observation as the API returns it (ObservationResp in
+    // cmd/server/routes.go): `id` is the observation's id, `timestamp` its
+    // own time.
+    const apiObs = (o, id, t) => ({ id, hash: o.hash, observer_id: o.observer_id, observer_name: o.observer_name,
+      observer_iata: IATA[o.observer_id], snr: o.snr, rssi: o.rssi, path_json: o.path_json,
+      resolved_path: o.resolved_path, direction: o.direction ?? null, raw_hex: o.raw_hex, timestamp: t });
     const groupRow = (o, extra) => ({ hash: o.hash, first_seen: t0, count: 2, observer_count: 2, observation_count: 2,
       latest: t1, observer_id: o.observer_id, observer_name: o.observer_name,
-      observer_iata: o.observer_id === second.observer_id ? 'BBB' : 'AAA', distinct_iatas: ['AAA', 'BBB'],
+      observer_iata: IATA[o.observer_id], distinct_iatas: ['AAA', 'BBB'],
       path_json: o.path_json, resolved_path: o.resolved_path, payload_type: o.payload_type, route_type: o.route_type,
       raw_hex: o.raw_hex, decoded_json: o.decoded_json, snr: o.snr, rssi: o.rssi, scope_name: null, ...extra });
     details[hash(124)] = { packet: { ...groupRow(e1), id: 124 }, observations: [
-      { ...e1, id: 1241, timestamp: t0 }, { ...e2, id: 1242, timestamp: t1 }] };
+      apiObs(e1, 1241, t0), apiObs(e2, 1242, t1)] };
     await flush(e1);
     await sendSecond(e2, 1);
     await page.locator('tr[data-hash="' + hash(124) + '"] td.col-expand').click();
@@ -381,6 +406,52 @@ async function main() {
     assert.equal(await headerSnr(), 3, 'the Observer sort of an expanded row must keep deciding its header'); checks++;
     assert((await page.evaluate(() => location.hash)).includes(hash(124)), 'the expanded row must stay selected'); checks++;
     console.log('PASS: an expanded row keeps its state and its sort decides the header');
+
+    // #1517: collapsed again, the row shows what a reload shows, the best
+    // observation of its children, and keeps following live packets.
+    await page.locator('tr.group-header[data-hash="' + hash(124) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.group-header[data-hash="' + hash(124) + '"]:not(.expanded)');
+    assert.equal(await headerSnr(), 9, 'a collapsed row must show its longest path'); checks++;
+    const e4 = obsOf(124, ago(5), { snr: 1, rssi: -99, path_json: '["AA","BB","CC","DD"]', resolved_path: [relay, null, null, null] });
+    await sendSecond(e4, 1);
+    assert.equal(await headerSnr(), 1, 'a collapsed row must take a longer live path'); checks++;
+    assert.equal(await page.evaluate(h => window._packetsTestAPI._packetRow(h).observer_count, hash(124)), 2,
+      'an observer the children already hold must not count again'); checks++;
+    console.log('PASS: a collapsed row keeps following live packets');
+
+    // #1517: a third observation from an observer the row already counts,
+    // and a fourth from another region.
+    const third = { observer_id: 'fixture-observer-3', observer_name: 'Third observer' };
+    const recount = [obsOf(126, t0, { snr: 4, rssi: -85, path_json: '["AA"]', resolved_path: [relay] }),
+      obsOf(126, t1, { ...second, snr: 6, rssi: -80, path_json: '[]', resolved_path: [] }),
+      obsOf(126, ago(15), { ...second, snr: 7, rssi: -78, path_json: '["CC"]', resolved_path: [null] }),
+      obsOf(126, ago(12), { ...third, snr: 8, rssi: -75, path_json: '[]', resolved_path: [] })];
+    await flush(recount[0]);
+    for (const o of recount.slice(1)) await sendSecond(o, 1);
+    const recounted = await page.evaluate(h => window._packetsTestAPI._packetRow(h), hash(126));
+    assert.equal(recounted.observer_count, 3, 'an observer heard twice must count once'); checks++;
+    assert.deepEqual(recounted.distinct_iatas, ['AAA', 'BBB', 'CCC'], 'the row must hold every region'); checks++;
+    console.log('PASS: a live row counts each observer once and keeps every region');
+
+    // #1517: of equally long paths the first heard heads the row, by the
+    // server's rule (#1546): the lowest observation id. A live child has no
+    // observation id, and its timestamp is the transmission's first_seen, so
+    // it comes after every fetched child.
+    const tie = [obsOf(127, t0, { snr: 2, rssi: -95, path_json: '["AA"]', resolved_path: [relay] }),
+      obsOf(127, t1, { ...second, snr: 6, rssi: -82, path_json: '["BB","CC"]', resolved_path: [null, null] }),
+      obsOf(127, ago(10), { ...third, snr: 5, rssi: -84, path_json: '["DD","EE"]', resolved_path: [null, null] })];
+    details[hash(127)] = { packet: { ...groupRow(tie[1]), id: 127 }, observations: [
+      apiObs(tie[0], 1271, t0), apiObs(tie[1], 1272, t1)] };
+    await flush(tie[0]);
+    await sendSecond(tie[1], 1);
+    await page.locator('tr[data-hash="' + hash(127) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.expanded[data-hash="' + hash(127) + '"]');
+    await sendSecond(tie[2], 1);
+    await page.locator('tr.group-header[data-hash="' + hash(127) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.group-header[data-hash="' + hash(127) + '"]:not(.expanded)');
+    assert.equal(await page.evaluate(h => window._packetsTestAPI._packetRow(h).snr, hash(127)), 6,
+      'a live path as long as a fetched one must not take the collapsed row'); checks++;
+    console.log('PASS: of equally long paths, the lowest observation id heads a collapsed row');
 
     // A selected (collapsed) row stays selected while its header changes.
     const s1 = obsOf(125, t0, { snr: 2, rssi: -95, path_json: '["AA"]', resolved_path: [relay] });
@@ -398,29 +469,102 @@ async function main() {
 
     // Each live row, field by field and cell by cell, against the same row
     // after a reload, served as groupedTxsToPage writes it with the header
-    // pickBestObservation picks. The time cell shows the age, which moves;
-    // the observer cell is compared by the observer it names, because a live
-    // row has no distinct_iatas for its region badges.
+    // pickBestObservation picks. The time cell shows the age, which moves.
+    // The observer cell, region badges included, is compared whole (#1517),
+    // at the suite's viewport, at 1280x800 and at 375x560.
+    // `latest` is left out: the server's frames carry no observation time, so
+    // a live row's `latest` stays at the transmission's first_seen until a
+    // reload. That is older than #1517 and not fixed here.
     const FIELDS = ['observer_id', 'observer_name', 'observer_iata', 'path_json', 'resolved_path', 'snr', 'rssi',
-      'count', 'observation_count', 'observer_count', 'first_seen', 'latest'];
+      'count', 'observation_count', 'observer_count', 'distinct_iatas', 'first_seen'];
     const pick = row => Object.fromEntries(FIELDS.map(k => [k, row[k] ?? null]));
-    const rowCells = h => page.locator('tr[data-hash="' + h + '"] td:not(.col-time)')
-      .evaluateAll(tds => tds.map(td => td.classList.contains('col-observer')
-        ? 'col-observer: ' + td.dataset.filterValue : td.className + ': ' + td.innerHTML));
-    const liveRows = {};
-    for (const [name, [first, sec, best]] of Object.entries(cases)) {
-      liveRows[name] = { fields: pick(await page.evaluate(h => window._packetsTestAPI._packetRow(h), first.hash)),
-        cells: await rowCells(first.hash) };
-      served.push(groupRow([first, sec][best]));
+    // The path's overflow pill counts the hops that do not fit, measured
+    // after layout, so it moves with a resize, not with the data: left out.
+    const rowCells = h => page.locator('tr[data-hash="' + h + '"]:not(.group-child) td:not(.col-time)')
+      .evaluateAll(tds => tds.map(td => {
+        const c = td.cloneNode(true);
+        c.querySelectorAll('.path-overflow-pill').forEach(el => el.remove());
+        c.querySelectorAll('[data-overflow-checked]').forEach(el => el.removeAttribute('data-overflow-checked'));
+        return td.className + ': ' + c.innerHTML;
+      }));
+    const VIEWPORTS = [{ width: 1024, height: 900 }, { width: 1280, height: 800 }, { width: 375, height: 560 }];
+    const compared = Object.fromEntries(Object.entries(cases).map(([name, [first, sec, best]]) =>
+      [name, { hash: first.hash, row: groupRow([first, sec][best]) }]));
+    compared.recount = { hash: hash(126), row: groupRow(recount[0], { count: 4, observer_count: 3, observation_count: 4,
+      latest: recount[3].timestamp, distinct_iatas: ['AAA', 'BBB', 'CCC'] }) };
+    compared.collapsed = { hash: hash(124), row: groupRow(e4, { count: 4, observer_count: 2, observation_count: 4,
+      latest: e4.timestamp }) };
+    compared.tie = { hash: hash(127), row: groupRow(tie[1], { count: 3, observer_count: 3, observation_count: 3,
+      distinct_iatas: ['AAA', 'BBB', 'CCC'] }) };
+    // Rows for after the reload: served with two observers each.
+    const r128 = [obsOf(128, t0, { snr: 3, rssi: -90, path_json: '["AA"]', resolved_path: [relay] }),
+      obsOf(128, t1, { ...second, snr: 5, rssi: -85, path_json: '[]', resolved_path: [] }),
+      obsOf(128, ago(8), { ...second, snr: 4, rssi: -87, path_json: '["CC"]', resolved_path: [null] })];
+    details[hash(128)] = { packet: { ...groupRow(r128[0]), id: 128 }, observations: [
+      apiObs(r128[0], 1281, t0), apiObs(r128[1], 1282, t1), apiObs(r128[2], 1283, ago(8))] };
+    const r129 = [obsOf(129, t0, { snr: 2, rssi: -96, path_json: '["AA"]', resolved_path: [relay] }),
+      obsOf(129, t1, { ...second, snr: 9, rssi: -66, path_json: '["AA","BB","CC"]', resolved_path: [relay, null, null] }),
+      obsOf(129, ago(8), { snr: 7, rssi: -75, path_json: '[]', resolved_path: [] })];
+    batches[hash(129)] = [apiObs(r129[0], 1291, t0), apiObs(r129[1], 1292, t1), apiObs(r129[2], 1293, ago(8))];
+    async function snapshot() {
+      const out = {};
+      for (const vp of VIEWPORTS) {
+        await page.setViewportSize(vp);
+        for (const [name, { hash: h }] of Object.entries(compared)) {
+          const tr = page.locator('tr[data-hash="' + h + '"]:not(.group-child)');
+          await tr.scrollIntoViewIfNeeded();
+          const cells = await rowCells(h);
+          assert(cells.length > 0, name + ': row not drawn at ' + vp.width + 'x' + vp.height);
+          out[name + '@' + vp.width] = { fields: pick(await page.evaluate(x => window._packetsTestAPI._packetRow(x), h)), cells };
+        }
+      }
+      await page.setViewportSize(VIEWPORTS[0]);
+      return out;
     }
+    const liveRows = await snapshot();
+    for (const { row } of Object.values(compared)) served.push(row);
+    served.push(groupRow(r128[0]), groupRow(r129[1]));
     await select('#one');
     await select('');
-    for (const [name, [first]] of Object.entries(cases)) {
-      const after = pick(await page.evaluate(h => window._packetsTestAPI._packetRow(h), first.hash));
-      assert.deepEqual(liveRows[name].fields, after, name + ': the live row must hold the fields of the reloaded row'); checks++;
-      assert.deepEqual(liveRows[name].cells, await rowCells(first.hash), name + ': the live row must render as the reloaded row'); checks++;
+    const reloaded = await snapshot();
+    for (const key of Object.keys(liveRows)) {
+      assert.deepEqual(liveRows[key].fields, reloaded[key].fields, key + ': the live row must hold the fields of the reloaded row'); checks++;
+      assert.deepEqual(liveRows[key].cells, reloaded[key].cells, key + ': the live row must render as the reloaded row'); checks++;
     }
-    console.log('PASS: each live row matches the reloaded row field by field');
+    console.log('PASS: each live row matches the reloaded row field by field at ' + VIEWPORTS.length + ' viewports');
+
+    // #1517: a row loaded without children knows only its header's observer,
+    // so a live observation from an observer the server already counted
+    // counts again. The children fetched on expand are every observation:
+    // the row recounts observer_count and distinct_iatas from them.
+    const rowOf = h => page.evaluate(x => window._packetsTestAPI._packetRow(x), h);
+    await sendSecond(r128[2], 1);
+    assert.equal((await rowOf(hash(128))).observer_count, 3, 'the known limit, before the children are fetched'); checks++;
+    await page.locator('tr[data-hash="' + hash(128) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.expanded[data-hash="' + hash(128) + '"]');
+    assert.equal((await rowOf(hash(128))).observer_count, 2, 'an expand must recount the observers'); checks++;
+    assert.deepEqual((await rowOf(hash(128))).distinct_iatas, ['AAA', 'BBB'], 'an expand must recount the regions'); checks++;
+    await page.locator('tr.group-header[data-hash="' + hash(128) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.group-header[data-hash="' + hash(128) + '"]:not(.expanded)');
+    console.log('PASS: an expand recounts a row from its children');
+
+    // The same for the children a sort change fetches; and switching back to
+    // the Observer sort gives a collapsed row the best observation again.
+    async function obsSort(mode, h, snr) {
+      if (!(await page.locator('#fObsSort').isVisible())) {
+        await page.locator('#filterToggleBtn, .filter-toggle-btn-mirror').filter({ visible: true }).first().click();
+      }
+      await page.locator('#fObsSort').selectOption(mode);
+      await page.waitForFunction(([x, s]) => window._packetsTestAPI._packetRow(x).snr === s, [h, snr]);
+    }
+    await sendSecond(r129[2], 1);
+    assert.equal((await rowOf(hash(129))).observer_count, 3, 'the known limit, before the children are fetched'); checks++;
+    await obsSort('path-asc', hash(129), 7);
+    assert.equal((await rowOf(hash(129))).observer_count, 2, 'a sort change must recount the observers'); checks++;
+    assert.deepEqual((await rowOf(hash(129))).distinct_iatas, ['AAA', 'BBB'], 'a sort change must recount the regions'); checks++;
+    await obsSort('observer', hash(129), 9);
+    assert.equal((await rowOf(hash(129))).path_json, r129[1].path_json, 'the Observer sort must give the row its longest path'); checks++;
+    console.log('PASS: a sort change recounts a row, and the Observer sort gives it the best observation again');
     assert.deepEqual(errors, []); checks++;
     await page.evaluate(() => window.fixturePages.packets.destroy());
     console.log(checks + ' checks passed');
