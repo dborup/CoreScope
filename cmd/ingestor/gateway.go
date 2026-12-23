@@ -101,9 +101,11 @@ type gatewayRunner struct {
 	// way): a repeater in between it hides is refused as an unknown one is.
 	// nil: none hidden.
 	hidden func(pubkey string, names ...string) bool
-	// handleMu serializes handle: background telemetry calls it from its own
+	// handleMu makes a request's checks and the insert of its log row one
+	// step (reserve): background telemetry calls handleAs from its own
 	// goroutine, and the spacing and limit checks read the log before the
-	// insert that would change them.
+	// insert that would change them. The publish, which may wait for the
+	// broker up to the publisher's timeout, runs outside it.
 	handleMu sync.Mutex
 }
 
@@ -153,11 +155,34 @@ func (g *gatewayRunner) handle(ctx context.Context, data []byte) gateway.QueueRe
 // logKindTelemetry for the telemetry runner's, which counts against
 // telemetry's own budget instead of the account's and the instance's.
 func (g *gatewayRunner) handleAs(ctx context.Context, data []byte, kind string) gateway.QueueResult {
+	c, res, ok := g.reserve(ctx, data, kind)
+	if !ok {
+		return res
+	}
+	return g.publish(ctx, c)
+}
+
+// gatewaySend is a command that passed the checks and holds its slot: its
+// log row is in, as published.
+type gatewaySend struct {
+	req     gateway.Request
+	info    gateway.Info
+	size    int // the packet's length in bytes
+	pub     gatewayPublisher
+	payload []byte
+}
+
+// reserve checks one request and, when it passes, writes its log row as
+// published. From then on the row is the command's slot: every limit and
+// the observer's spacing count it. Under handleMu, so two commands never
+// pass on one slot. ok is false when the request was refused; res is then
+// the answer.
+func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (c gatewaySend, res gateway.QueueResult, ok bool) {
 	g.handleMu.Lock()
 	defer g.handleMu.Unlock()
 	var req gateway.Request
 	if err := json.Unmarshal(data, &req); err != nil || req.Validate() != nil {
-		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reasonBadRequest}
+		return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: reasonBadRequest}, false
 	}
 	now := g.now()
 	tx, info, rule := gateway.CheckHex(req.TX)
@@ -166,12 +191,12 @@ func (g *gatewayRunner) handleAs(ctx context.Context, data []byte, kind string) 
 		Target: req.Target, Source: req.Source, Route: info.Route, PayloadType: info.PayloadType,
 		Len: len(tx), PacketHash: ComputeContentHash(req.TX), SenderKey: info.SenderKey, Kind: kind, Via: req.Via,
 	}
-	refuse := func(reason string) gateway.QueueResult {
+	refuse := func(reason string) (gatewaySend, gateway.QueueResult, bool) {
 		entry.Status, entry.Reason = gateway.StatusRefused, reason
 		if err := g.store.InsertGatewayLog(ctx, entry); err != nil {
 			log.Printf("[gateway] logging refused request %s failed: %v", req.RequestID, err)
 		}
-		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}
+		return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: reason}, false
 	}
 
 	if age := now.Sub(time.UnixMilli(req.CreatedAt)); age > gateway.RequestTTL || age < -gateway.RequestTTL {
@@ -207,9 +232,19 @@ func (g *gatewayRunner) handleAs(ctx context.Context, data []byte, kind string) 
 	entry.PublishedAt = now.Unix()
 	if err := g.store.InsertGatewayLog(ctx, entry); err != nil {
 		log.Printf("[gateway] logging request %s failed, not publishing: %v", req.RequestID, err)
-		return gateway.QueueResult{Status: gateway.StatusRefused, Reason: "log_failed"}
+		return c, gateway.QueueResult{Status: gateway.StatusRefused, Reason: "log_failed"}, false
 	}
-	if err := pub.Publish(gateway.CommandTopic(req.Observer), payload); err != nil {
+	return gatewaySend{req: req, info: info, size: len(tx), pub: pub, payload: payload}, res, true
+}
+
+// publish hands a reserved command to its broker and marks the log row
+// when that fails. It runs outside handleMu, so a broker that is slow to
+// acknowledge holds up neither background telemetry nor a browser's
+// command. The mark is one statement that changes the row's status only:
+// a check that reads the row before it still counts the slot.
+func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.QueueResult {
+	req := c.req
+	if err := c.pub.Publish(gateway.CommandTopic(req.Observer), c.payload); err != nil {
 		log.Printf("[gateway] publishing %s through %s failed: %v", req.RequestID, req.Source, err)
 		// No PUBACK in time: the broker may have it, so it may still go out.
 		reason := reasonPublish
@@ -222,7 +257,7 @@ func (g *gatewayRunner) handleAs(ctx context.Context, data []byte, kind string) 
 		return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
 	}
 	log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
-		req.RequestID, req.Observer, req.Source, info.PayloadType, info.Route, len(tx))
+		req.RequestID, req.Observer, req.Source, c.info.PayloadType, c.info.Route, c.size)
 	return gateway.QueueResult{Status: gateway.StatusPublished}
 }
 
