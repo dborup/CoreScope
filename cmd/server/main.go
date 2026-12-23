@@ -94,6 +94,7 @@ func main() {
 		port          int
 		dbPath        string
 		publicDir     string
+		consoleDir    string
 		pollMs        int
 		wsHistoryFile string
 		regionDryRun  bool
@@ -103,6 +104,7 @@ func main() {
 	flag.IntVar(&port, "port", 0, "HTTP port (overrides config)")
 	flag.StringVar(&dbPath, "db", "", "SQLite database path (overrides config/env)")
 	flag.StringVar(&publicDir, "public", "public", "Directory to serve static files from")
+	flag.StringVar(&consoleDir, "console", "", "Directory of the admin console's files (gateway.adminConsole; default: admin-console beside -public)")
 	flag.IntVar(&pollMs, "poll-ms", 1000, "SQLite poll interval for WebSocket broadcast (ms)")
 	flag.StringVar(&wsHistoryFile, "ws-history-file", "", "WebSocket history file (default: beside packet database; off disables persistence)")
 	flag.BoolVar(&regionDryRun, "region-placement-dryrun", false, "Print the read-only #488 region placement report for -db and the regionPlacement config, then exit")
@@ -425,6 +427,18 @@ func main() {
 	poller.cfg = cfg
 	go poller.Start()
 
+	// Gateway downlink results: only while the gateway is on.
+	if srv.gatewaySvc().enabled {
+		stopGatewayResults := srv.startGatewayResults(time.Second)
+		defer stopGatewayResults()
+	}
+	// The automatic switch of telemetry routes: only while
+	// background telemetry is on.
+	if srv.gatewayTelemetrySvc().enabled {
+		stopTelemetrySwitch := srv.startTelemetrySwitch(telemetrySwitchEvery, srv.loadSettled)
+		defer stopTelemetrySwitch()
+	}
+
 	// Start periodic eviction
 	stopEviction := store.StartEvictionTicker()
 	defer stopEviction()
@@ -597,7 +611,8 @@ func main() {
 	if cfg.GZipEnabled() {
 		log.Printf("[server] HTTP gzip compression enabled")
 	}
-	handler := wrapHTTPHandler(cfg, store, router, accessLog)
+	// With an admin console, the site refuses the console's host name.
+	handler := wrapHTTPHandler(cfg, store, refuseConsoleHost(srv, router), accessLog)
 	if cfg.WSCompressionEnabled() {
 		log.Printf("[server] WebSocket permessage-deflate compression enabled")
 	}
@@ -607,6 +622,17 @@ func main() {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
+	}
+
+	// The admin console's own listener (contract §10, D2c), when configured.
+	// A broken console setting leaves the console off, not the site.
+	consoleServer, err := newConsoleServer(srv, consoleDir, publicDir, cfg.Port)
+	if err != nil {
+		log.Printf("[console] WARNING: the admin console stays off: %v", err)
+	}
+	consoleListener := listenConsole(srv, consoleServer)
+	if consoleListener == nil {
+		consoleServer = nil
 	}
 
 	// Register before the listener binds (#567): once /api/healthz answers, a
@@ -643,6 +669,11 @@ func main() {
 		defer cancel()
 		if err := httpServer.Shutdown(ctx); err != nil {
 			log.Printf("[server] HTTP shutdown error: %v", err)
+		}
+		if consoleServer != nil {
+			if err := consoleServer.Shutdown(ctx); err != nil {
+				log.Printf("[console] HTTP shutdown error: %v", err)
+			}
 		}
 
 		// 3. Close WebSocket hub
@@ -716,6 +747,14 @@ func main() {
 		<-store.StartupLoadDone()
 		migrateContentHashesAsync(store, 5000, 100*time.Millisecond)
 	}()
+
+	if consoleServer != nil {
+		go func() {
+			if err := consoleServer.Serve(consoleListener); err != nil && err != http.ErrServerClosed {
+				log.Printf("[console] WARNING: the admin console listener stopped: %v", err)
+			}
+		}()
+	}
 
 	ln, err := listenHTTP("tcp", httpServer.Addr)
 	if err != nil {

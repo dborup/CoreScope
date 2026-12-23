@@ -339,6 +339,6 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 	// fresh like the passkey sign-in does (#1172 F3), and this companion's
 	// own, which #/account shows (#1170 R3).
 	a.touchLastSignIn(signInTouch{aid: aid, gen: gen, accountLast: lastLogin, iid: iid, identityLast: idLastLogin.Int64}, nowMs)
-	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
+	setSessionCookie(w, account.CookieName, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: pk[:identityPrefixLen], IdentityName: name.String, ExpiresAt: claims.ExpiresAt})
 }

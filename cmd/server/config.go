@@ -22,6 +22,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
+	"github.com/meshcore-analyzer/gateway"
 	"github.com/meshcore-analyzer/geofilter"
 	regionutil "github.com/meshcore-analyzer/regions"
 )
@@ -186,6 +187,12 @@ type Config struct {
 	// enabled AND a strong apiKey is set; the ingestor reads the same block
 	// and creates the session key file.
 	Accounts *account.Config `json:"accounts,omitempty"`
+
+	// Gateway configures the downlink that sends a signed-in account's
+	// packet through an opted-in observer (docs/specs/gateway-downlink.md).
+	// Off unless gateway.enabled and sign-in is open; the ingestor reads the
+	// same block.
+	Gateway *gateway.Config `json:"gateway,omitempty"`
 
 	// HashRegions mirrors the ingestor's region-scope config (same
 	// config.json key). The server never derives HMAC keys from it — it
@@ -1328,6 +1335,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.AntennaClaims.ApplyGates(keys.On)
 	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)
+	c.Gateway.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
 	if c.Privacy != nil {
 		c.Privacy.Enabled = keys.On("privacy", "enabled")
