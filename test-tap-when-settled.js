@@ -20,6 +20,10 @@
  *     double-tap window, so Chromium does not read the pair as a double tap
  *     and drop the text typed next (review PR#908 F1); a tap elsewhere, or
  *     on another page, does not wait;
+ *   - the box is read once the page has had a frame after the centring,
+ *     so a scroll the page undoes at once (Leaflet's map container, #1450)
+ *     does not move where the finger goes, and a page that never runs a
+ *     frame fails at the bound instead of hanging;
  *   - a control that is still :active (scaled by `.btn:active` after the
  *     previous tap on it) is not settled: the helper waits until it is
  *     released and measures it at rest (review PR#1062 F1: Leave, then
@@ -32,13 +36,25 @@
  *     deep-link scroll) has run before the wait ends, even when every
  *     timer runs late; the scroll listener is removed afterwards (CI flake
  *     in test-1018-advert-auto-approve-e2e.js at 375x560).
+ *   - tapRow, the one row tap of the layer-list suites (#1472, #1483): a
+ *     touch view goes through tapWhenSettled, a desktop view clicks 40 px
+ *     into the row with the mouse; the #845 and #873 suites' own tap(),
+ *     taken from their source and run here: a row still gliding from the
+ *     last swipe is tapped once it holds still, where it rests, and a
+ *     32 px row (the coarse-pointer minimum) is tapped, not rejected (CI
+ *     flake #1472: the box was read while the list still moved, and the
+ *     row next to it got selected); the #839 suite's layer-row taps go
+ *     through tapRow too, and none of the three reads the box itself.
  *
  * Run: node test-tap-when-settled.js
  */
 'use strict';
 
 const assert = require('assert');
-const { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS } = require('./tests/e2e-tap');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { tapWhenSettled, tapRow, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS } = require('./tests/e2e-tap');
 
 const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
 
@@ -50,9 +66,16 @@ const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
 function fakePage(reads, opts) {
   opts = opts || {};
   const rec = { taps: [], at: [], centred: [], reads: 0 };
+  // undoScroll (px, optional): the centring scrolls the control's box up
+  // by that much, and the page scrolls back in its next frame, before that
+  // frame's animation frame callbacks (Leaflet's _onScroll on the map
+  // container, #1450). Without it a frame changes nothing.
+  // noFrames: the page never runs an animation frame (a paused page clock).
+  let scrolled = false;
+  global.requestAnimationFrame = (cb) => { if (!opts.noFrames) setTimeout(() => { scrolled = false; cb(); }, 0); };
   const el = {
     tagName: 'BUTTON', id: '', className: 'btn ac-copy',
-    scrollIntoView(o) { rec.centred.push(o); },
+    scrollIntoView(o) { rec.centred.push(o); if (opts.undoScroll) scrolled = true; },
     contains(t) { return t === el; },
     matches(q) { return q === ':active' && !!cur().pressed; },
   };
@@ -75,6 +98,7 @@ function fakePage(reads, opts) {
       const r = cur();
       rec.reads++;
       if (r.throws) throw new Error('element is not attached to the DOM');
+      if (scrolled && r.box) return Object.assign({}, r.box, { y: r.box.y - opts.undoScroll });
       return r.box;
     },
   };
@@ -116,6 +140,33 @@ async function test(name, fn) {
     const { page, rec } = fakePage([{ box: under, covered: true }], { centring: true });
     await tapWhenSettled(page, '.ac-copy', FAST);
     assert.strictEqual(rec.taps.length, 1);
+  });
+
+  await test('a centring scroll that the page undoes in its next frame is not where the finger goes (#1450)', async () => {
+    // The Map at 375x560: scrollIntoView scrolled the overflow:hidden map
+    // container by 74 px and Leaflet put it back a frame later; every read
+    // right after the centring saw the marker 74 px up, and the tap landed
+    // on the bare map above it.
+    const { page, rec } = fakePage([{ box: BOX }], { undoScroll: 74 });
+    const b = await tapWhenSettled(page, '.leaflet-marker-icon', FAST);
+    assert.deepStrictEqual(b, BOX);
+    assert.deepStrictEqual(rec.taps, [[312, 472]]);
+  });
+
+  await test('a page that never runs an animation frame fails at the bound, with no tap (#1450 review)', async () => {
+    // Playwright's evaluate timeout does not cover the in-page promise.
+    const { page, rec } = fakePage([{ box: BOX }], { noFrames: true });
+    const t0 = Date.now();
+    let err = null, guard;
+    await Promise.race([
+      // A bound past two probes (1 s each): a probe that went on without
+      // its frame would have read the box twice and tapped by then.
+      tapWhenSettled(page, '.ac-copy', { intervalMs: 1, timeoutMs: 2500 }).catch((e) => { err = e; }),
+      new Promise((r) => { guard = setTimeout(r, 6000); }),
+    ]);
+    clearTimeout(guard);
+    assert.ok(err && /never settled under a tap within 2500 ms/.test(err.message), 'no failure after ' + (Date.now() - t0) + ' ms: ' + err);
+    assert.strictEqual(rec.taps.length, 0);
   });
 
   await test('no tap while the box still moves', async () => {
@@ -298,6 +349,74 @@ async function test(name, fn) {
     assert.strictEqual(await waitForArrivalScroll(page, { quietMs: 300 }), 412);
     assert.ok(src.startsWith('(function settleScroll(win, o)') && src.includes(')(window, '), src.slice(0, 80));
     assert.deepStrictEqual(JSON.parse(src.slice(src.lastIndexOf('(window, ') + 9, -1)), Object.assign({}, ARRIVAL_DEFAULTS, { quietMs: 300 }));
+  });
+
+  // #1472, #1483: the layer-list suites tap a row through tapRow. Their own
+  // tap() is taken from their source and run on the fake page, with the
+  // helper and the suite's own row minimum.
+  const LAYER_SUITES = ['test-issue-845-layer-groups-e2e.js', 'test-issue-873-base-deep-link-e2e.js'];
+  const suiteSrc = (file) => fs.readFileSync(path.join(__dirname, file), 'utf8');
+  function suiteTap(file) {
+    const src = suiteSrc(file);
+    const fn = src.match(/\n  async function tap\(page, view, sel\) \{\n[\s\S]*?\n  \}\n/);
+    const min = src.match(/\nconst TOUCH_ROW_MIN = (\d+);/);
+    assert.ok(fn && min, 'tap() or TOUCH_ROW_MIN not found in ' + file);
+    const ctx = vm.createContext({ tapRow, TOUCH_ROW_MIN: Number(min[1]), assert: (c, m) => assert.ok(c, m) });
+    return vm.runInContext('(' + fn[0].trim() + ')', ctx);
+  }
+  const glidingRow = (y) => ({ box: { x: 10, y, width: 300, height: 32 } });
+
+  for (const file of LAYER_SUITES) {
+    await test(file + ': a row gliding after a swipe is tapped where it comes to rest, 32 px rows included (#1472, #1483)', async () => {
+      const tap = suiteTap(file);
+      const { page, rec } = fakePage([glidingRow(300), glidingRow(282), glidingRow(270), glidingRow(264), glidingRow(262)]);
+      page.waitForTimeout = async () => {};
+      page.mouse = { async click() { throw new Error('a phone tap went to the mouse'); } };
+      await tap(page, { touch: true }, 'label[data-tile-id="x"]');
+      assert.deepStrictEqual(rec.taps, [[160, 278]], 'tapped at ' + JSON.stringify(rec.taps) + ', not on the row at rest (y 262..294)');
+    });
+
+    await test(file + ': a desktop tap is one mouse click 40 px into the row, no touch', async () => {
+      const tap = suiteTap(file);
+      const { page, rec } = fakePage([glidingRow(262)]);
+      const clicks = [];
+      page.waitForTimeout = async () => {};
+      page.mouse = { async click(x, y) { clicks.push([x, y]); } };
+      await tap(page, { touch: false }, 'label[data-tile-id="x"]');
+      assert.deepStrictEqual(clicks, [[50, 278]]);
+      assert.deepStrictEqual(rec.taps, []);
+    });
+  }
+
+  await test('tapRow on a desktop view: a row with no box fails, and no click is made', async () => {
+    const { page } = fakePage([{ box: null }]);
+    let clicked = false;
+    page.mouse = { async click() { clicked = true; } };
+    await assert.rejects(tapRow(page, { touch: false }, '.row'), /not on the page: \.row/);
+    assert.strictEqual(clicked, false);
+  });
+
+  await test('tapRow on a touch view passes its options on: a row under the minimum height fails once settled', async () => {
+    const { page, rec } = fakePage([glidingRow(262)]);
+    await assert.rejects(tapRow(page, { touch: true }, '.row', Object.assign({ minHeight: 44 }, FAST)), /needs a height of at least 44 px/);
+    assert.deepStrictEqual(rec.taps, []);
+  });
+
+  await test('the layer-list suites tap their rows through the one tapRow and read no box for a tap themselves (#1483)', async () => {
+    for (const file of LAYER_SUITES.concat('test-issue-839-map-phone-e2e.js')) {
+      const src = suiteSrc(file);
+      assert.ok(/\nconst \{ tapRow \} = require\('\.\/tests\/e2e-tap'\);\n/.test(src), file + ' does not take tapRow from tests/e2e-tap.js');
+      assert.ok(!/tapWhenSettled|async function tapRow/.test(src), file + ' has its own copy of the row tap');
+    }
+    for (const file of LAYER_SUITES) {
+      const fn = suiteSrc(file).match(/\n  async function tap\(page, view, sel\) \{\n[\s\S]*?\n  \}\n/)[0];
+      assert.ok(!/boundingBox|touchscreen|mouse/.test(fn), file + ' tap() reads the box itself: ' + fn);
+    }
+    const src839 = suiteSrc('test-issue-839-map-phone-e2e.js');
+    assert.strictEqual((src839.match(/await tapRow\(page, \{ touch: true \}, INT_LABEL, \{ minHeight: TOUCH_ROW_MIN \}\);/g) || []).length, 2,
+      'the #839 suite taps the swiped-to layer row (finding 1, #841 F8) through tapRow');
+    assert.ok(!/center\(page, INT_LABEL\)/.test(src839), 'the #839 suite still taps the layer row at a box read once');
+    assert.ok(/\nconst TOUCH_ROW_MIN = 32;/.test(src839));
   });
 
   console.log(`\ntests/e2e-tap.js: ${passed} passed, 0 failed`);

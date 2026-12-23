@@ -145,7 +145,7 @@ function loadNodes() {
     debouncedOnWS: () => null, onWS: noop, offWS: noop, debounce: (fn) => fn,
     api: () => Promise.resolve({}), invalidateApiCache: noop,
     CLIENT_TTL: { nodeList: 1, nodeDetail: 1, nodeHealth: 1 },
-    initTabBar: noop, getFavorites: () => [], favStar: () => '', bindFavStars: noop,
+    initTabBar: noop, getFavorites: () => [], getStoredFavorites: () => [], favStar: () => '', bindFavStars: noop,
     makeColumnsResizable: noop,
     getHashParams: () => new URLSearchParams(''),
     AreaFilter: {

@@ -53,9 +53,34 @@ function doubleTapWait(prev, x, y, now) {
 
 // probe centres the control and reads where a finger at its middle lands.
 // It answers null while the control has no box or cannot be centred.
+//
+// The box is read only after the page's next animation frame since the
+// centring (#1450). A page can undo the centring scroll: Leaflet sets
+// its map container's scrollTop back to 0 from that container's scroll
+// event, which fires in the next frame, before its animation frame
+// callbacks. Read at once, every box showed the marker 74 px higher (the
+// map at 375x560), the reads agreed, and the finger landed on the bare map
+// above the marker once the scroll was undone. A finger never centres
+// anything, so the app loses no tap here.
+//
+// The wait is bounded here, in Node: Playwright's evaluate timeout covers
+// finding the element, not the promise the page returns, and a page that
+// runs no frame (a paused page clock) would hang the suite with no
+// "never settled" message. An in-page timer would not do: the page clock
+// fakes it too.
+const PROBE_MS = 1000;
+function within(p, ms) {
+  let timer;
+  const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('no answer within ' + ms + ' ms')), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
 async function probe(loc) {
   try {
-    await loc.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }), null, { timeout: 1000 });
+    await within(loc.evaluate(e => new Promise(resolve => {
+      e.scrollIntoView({ block: 'center', inline: 'nearest' });
+      requestAnimationFrame(resolve);
+    }), null, { timeout: PROBE_MS }), PROBE_MS);
     const b = await loc.boundingBox({ timeout: 1000 });
     if (!b || !(b.width > 0) || !(b.height > 0)) return { box: b || null, hit: null, onTarget: false, pressed: false };
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -111,6 +136,34 @@ async function tapWhenSettled(page, sel, opts) {
   }
   throw new Error(sel + ' never settled under a tap within ' + timeoutMs + ' ms; last read: ' +
     (last ? JSON.stringify({ box: last.box, hit: last.hit, pressed: last.pressed }) : 'no box'));
+}
+
+/* tapRow: one tap on a row of a list the suite has just swiped or wheeled
+ * into view, as each view taps it (#1472, #1483).
+ *
+ * The layer-list suites (#845, #873, #839) bring a row into the list and
+ * then tap it. Read at once, the row's box can be out of date by the time
+ * the finger lands: after a CDP swipe that lifts while it moves, Chromium's
+ * momentum scroll keeps the list gliding for about 300 ms, and the finger
+ * landed on the row next to it (#1472, 20 of 25 runs with a 50 ms delay
+ * between the read and the touch). So a touch view (view.touch) taps
+ * through tapWhenSettled: only once the row's box holds still between two
+ * reads and the row itself is under the finger. opts goes to it (the
+ * suites pass minHeight: their 32 px coarse-pointer row minimum).
+ *
+ * A desktop view clicks with the mouse, at most 40 px into the row (on its
+ * radio or checkbox and label text, clear of a hint at the row's right).
+ *
+ * No retry: a tap that selects the wrong row still fails the caller's own
+ * check. Returns the box it tapped or clicked. Guarded by
+ * test-tap-when-settled.js.
+ */
+async function tapRow(page, view, sel, opts) {
+  if (view && view.touch) return tapWhenSettled(page, sel, opts);
+  const b = await page.locator(sel).first().boundingBox();
+  if (!b) throw new Error('not on the page: ' + sel);
+  await page.mouse.click(Math.round(b.x + Math.min(b.width / 2, 40)), Math.round(b.y + b.height / 2));
+  return b;
 }
 
 /* waitForArrivalScroll: let a deep link's own scroll finish before the
@@ -172,4 +225,4 @@ async function waitForArrivalScroll(page, opts) {
   return page.evaluate('(' + settleScroll + ')(window, ' + JSON.stringify(o) + ')');
 }
 
-module.exports = { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS };
+module.exports = { tapWhenSettled, tapRow, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS };

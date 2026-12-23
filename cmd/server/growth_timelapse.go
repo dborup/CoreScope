@@ -13,11 +13,17 @@ package main
 // Properties, each pinned by growth_timelapse_1038_test.go:
 //   - Off unless share.growth.enabled (the growth card's switch): then 404.
 //   - Query keys: scope (all, region:<regionskode> or area:<kommunekode>,
-//     the Growth tab's, parseGrowthScope), step (week or month) and foreign
-//     (1: draw foreign nodes too), each read only when given once. Unknown
-//     or crafted values fall back to the defaults (the whole network, week,
-//     foreign off); unknown keys are ignored. Nothing from the request is
-//     echoed: the download name is built from the parsed values. foreign
+//     the Growth tab's, parseGrowthScope), step (day, week or month),
+//     foreign (1: draw foreign nodes too), and since #1460 role (node types,
+//     the Growth tab's role list: repeater, companion, room, sensor) and
+//     range (30d, 90d, 1y or all, the Growth tab's), each read only when
+//     given once. Unknown or crafted values fall back to the defaults (the
+//     whole network, week, foreign off, every node type, the whole
+//     history); unknown keys are ignored. The values are normalised (the
+//     node types in a fixed order, duplicates and observers dropped, all
+//     four no filter), so one picture has one cache key and one file name.
+//     Nothing from the request is echoed: the download name is built from
+//     the parsed values. foreign
 //     counts only for the whole network: a scope keeps the nodes inside its
 //     Danish area, never foreign, so with a scope foreign=1 is the same GIF
 //     and is read as off (one cache entry, one flight, one file name; PR
@@ -29,12 +35,19 @@ package main
 //     in it (idx.locate, memberKey) and draws its own outline; the whole
 //     network draws every DAGI region (Denmark's bounding box without DAGI).
 //     A node whose stored dates the GIF cannot draw (before 1970 or after
-//     timelapse.MaxDay) is left out rather than failing the render.
+//     timelapse.MaxDay) is left out rather than failing the render. With a
+//     node-type filter only those types are drawn and counted (a node of no
+//     known role is left out then); the header names the choice.
+//   - Milestones (#1460): the validated growth.events list (growth_events.go,
+//     read once: the server never reloads its config), by UTC day, label
+//     only, never the link. Their dates and labels are part of the cache
+//     key (timelapseEventsKey).
 //   - Read-only (#1283): two reads of the node tables per render, no write.
 //   - Cost (AGENTS.md rule 0): a render reads the two node tables (a few
 //     thousand rows, as the time machine) and draws O(n + frames) frames
 //     (internal/timelapse's file comment). It is cached per (scope, step,
-//     foreign, UTC day, visibility), at most timelapseCacheEntries GIFs, so
+//     foreign, node types, range, milestones, UTC day, visibility), at most
+//     timelapseCacheEntries GIFs and timelapseCacheBytes, so
 //     a share link is rendered once a day; a blacklist, hidden-prefix or
 //     hidden-advert change is a new key. A miss is charged to the share
 //     cards' per-IP limiter and drawn in the GIF's own render slot
@@ -44,7 +57,10 @@ package main
 //     the work is cached. timelapseRenderTimeout ends the read and the
 //     render (the renderer checks before each frame) and frees the slot;
 //     the slot taken or a render out of time is a 503 with the charge
-//     refunded. One render at a time bounds the memory a render holds.
+//     refunded. One render at a time bounds the memory a render holds. A
+//     GIF over timelapse.MaxBytes is a 500 in plain text, never a cut-off
+//     file, and is not cached (#1460). The worst case the plan names, 104
+//     day frames of 3,000 nodes with foreign on, is about 0.8 MB.
 //
 // Customizer later (AGENTS.md rule 8): none for now. The frame delay and
 // the step stay fixed (#1038 M6 plan); the colours are the theme's.
@@ -53,10 +69,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/meshcore-analyzer/areacard"
@@ -95,6 +113,9 @@ type growthTimelapse struct {
 	flight dhm.Flight[[]byte]
 	admit  *dhm.Admission
 	render func(context.Context, timelapse.Input, timelapse.Options) ([]byte, error)
+	// milestones and eventsKey are growth.events', read once (#1460).
+	milestones []timelapse.Milestone
+	eventsKey  uint64
 }
 
 // timelapseKey is one GIF's identity: what it shows and on which UTC day,
@@ -103,13 +124,43 @@ type timelapseKey struct {
 	Scope    string
 	Step     timelapse.Step
 	Foreign  bool
+	Roles    uint8  // timelapseRequest.roles
+	Range    int    // days, 0 the whole history
+	Events   uint64 // timelapseEventsKey of the milestones
 	Day      int
 	Vis      visibilityGen
 	KeyEpoch uint64
 }
 
 func (k timelapseKey) String() string {
-	return fmt.Sprintf("%s|%d|%t|%d|%d|%d|%d", k.Scope, k.Step, k.Foreign, k.Day, k.Vis.blacklist, k.Vis.hiddenPrefixes, k.KeyEpoch)
+	return fmt.Sprintf("%s|%d|%t|%d|%d|%x|%d|%d|%d|%d", k.Scope, k.Step, k.Foreign, k.Roles, k.Range, k.Events, k.Day, k.Vis.blacklist, k.Vis.hiddenPrefixes, k.KeyEpoch)
+}
+
+// timelapseEventsKey is the milestones' part of the cache key: their dates
+// and labels, what the GIF draws (not their links, which it never does).
+func timelapseEventsKey(events []GrowthEvent) uint64 {
+	h := fnv.New64a()
+	for _, e := range events {
+		h.Write([]byte(e.Date))
+		h.Write([]byte{0})
+		h.Write([]byte(e.Label))
+		h.Write([]byte{0})
+	}
+	return h.Sum64()
+}
+
+// timelapseMilestones is the validated growth.events list (readGrowthConfig:
+// dates are calendar days, labels checked) as the GIF's milestones.
+func timelapseMilestones(events []GrowthEvent) []timelapse.Milestone {
+	var out []timelapse.Milestone
+	for _, e := range events {
+		d, err := time.Parse(time.DateOnly, e.Date)
+		if err != nil {
+			continue
+		}
+		out = append(out, timelapse.Milestone{Day: timelineDay(d), Label: e.Label})
+	}
+	return out
 }
 
 // newGrowthTimelapse is the timelapse's state for the card look: the area
@@ -126,18 +177,73 @@ func (s *Server) newGrowthTimelapse(look cardSettings) *growthTimelapse {
 		log.Printf("[share] growth timelapse: theme colour %q is not a colour the GIF can read; using the default", k)
 	}
 	return &growthTimelapse{
-		pal:    pal,
-		cache:  dhm.NewCache[timelapseKey](timelapseCacheEntries, timelapseCacheBytes, timelapseCacheTTL),
-		admit:  dhm.NewAdmission(timelapseRenderSlots),
-		render: timelapse.Render,
+		pal:        pal,
+		cache:      dhm.NewCache[timelapseKey](timelapseCacheEntries, timelapseCacheBytes, timelapseCacheTTL),
+		admit:      dhm.NewAdmission(timelapseRenderSlots),
+		render:     timelapse.Render,
+		milestones: timelapseMilestones(s.cfg.Growth.Events),
+		eventsKey:  timelapseEventsKey(s.cfg.Growth.Events),
 	}
 }
 
 // timelapseRequest is one parsed request.
 type timelapseRequest struct {
-	kind, id string // netgrowth scope kind and DAGI code ("" for all)
-	step     timelapse.Step
-	foreign  bool
+	kind, id  string // netgrowth scope kind and DAGI code ("" for all)
+	step      timelapse.Step
+	foreign   bool
+	roles     uint8 // bit i: timelapse.NodeRoles[i]; 0 is every role
+	rangeDays int   // 30, 90 or 365; 0 is the whole history
+}
+
+// timelapseRanges are the Growth tab's ranges (analytics-growth.js RANGES),
+// "all" being the default.
+var timelapseRanges = map[string]int{"30d": 30, "90d": 90, "1y": 365}
+
+// timelapseAllRoles is every node type: no filter, stored as 0.
+const timelapseAllRoles = 1<<4 - 1
+
+// parseTimelapseRoles reads a role list ("repeater,room"): the node types
+// it names, in any order and with repeats; anything else, observers
+// included (no node type), is dropped. None or all four is 0, no filter.
+func parseTimelapseRoles(v string) uint8 {
+	var m uint8
+	for _, p := range strings.Split(v, ",") {
+		for i, r := range timelapse.NodeRoles {
+			if p == r {
+				m |= 1 << i
+			}
+		}
+	}
+	if m == timelapseAllRoles {
+		return 0
+	}
+	return m
+}
+
+// roleNames is the node types of the filter in the fixed order, nil for
+// every type.
+func (q timelapseRequest) roleNames() []string {
+	var out []string
+	for i, r := range timelapse.NodeRoles {
+		if q.roles&(1<<i) != 0 {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// keeps reports whether the filter draws a node of netgrowth role r ("" for
+// no known role: drawn only without a filter).
+func (q timelapseRequest) keeps(r string) bool {
+	if q.roles == 0 {
+		return true
+	}
+	for i, name := range timelapse.NodeRoles {
+		if r == name {
+			return q.roles&(1<<i) != 0
+		}
+	}
+	return false
 }
 
 // scopeParam is the scope as a query value, "" for every node.
@@ -154,9 +260,20 @@ func (q timelapseRequest) fileName() string {
 	if q.kind != netgrowth.ScopeAll {
 		n += "-" + q.kind + "-" + q.id
 	}
-	if q.step == timelapse.Month {
+	for _, r := range q.roleNames() {
+		n += "-" + r
+	}
+	for name, days := range timelapseRanges {
+		if days == q.rangeDays {
+			n += "-" + name
+		}
+	}
+	switch q.step {
+	case timelapse.Month:
 		n += "-month"
-	} else {
+	case timelapse.Day:
+		n += "-day"
+	default:
 		n += "-week"
 	}
 	if q.foreign {
@@ -178,9 +295,14 @@ func parseTimelapseRequest(q url.Values, idx *dagiIndex) timelapseRequest {
 	if kind, id, err := parseGrowthScope(one("scope"), idx); err == nil {
 		req.kind, req.id = kind, id
 	}
-	if one("step") == "month" {
+	switch one("step") {
+	case "month":
 		req.step = timelapse.Month
+	case "day":
+		req.step = timelapse.Day
 	}
+	req.roles = parseTimelapseRoles(one("role"))
+	req.rangeDays = timelapseRanges[one("range")]
 	// A scope's nodes are inside a Danish area, so never foreign: with a
 	// scope, foreign=1 is the same GIF and the same request.
 	req.foreign = one("foreign") == "1" && req.kind == netgrowth.ScopeAll
@@ -227,10 +349,12 @@ func (s *Server) timelapseInput(ctx context.Context, idx *dagiIndex, req timelap
 		Today: timelineDay(now),
 		Land:  timelapseLand(idx, req),
 		Nodes: make([]timelapse.Node, 0, len(entries)),
+		Roles: req.roleNames(),
+		Range: req.rangeDays,
 	}
 	for i := range entries {
 		e := &entries[i]
-		if e.Foreign && !req.foreign {
+		if e.Foreign && !req.foreign || !req.keeps(netgrowth.Role(e.Role)) {
 			continue
 		}
 		// A stored date the GIF cannot draw (a zero-time first_seen is a day
@@ -267,8 +391,8 @@ func (s *Server) handleGrowthTimelapse(w http.ResponseWriter, r *http.Request) {
 	idx := s.dagiIndex()
 	req := parseTimelapseRequest(r.URL.Query(), idx)
 	now := growthNow()
-	key := timelapseKey{Scope: req.scopeParam(), Step: req.step, Foreign: req.foreign, Day: timelineDay(now),
-		Vis: currentVisibilityGen(s.cfg), KeyEpoch: s.hiddenKeyEpoch()}
+	key := timelapseKey{Scope: req.scopeParam(), Step: req.step, Foreign: req.foreign, Roles: req.roles, Range: req.rangeDays,
+		Events: t.eventsKey, Day: timelineDay(now), Vis: currentVisibilityGen(s.cfg), KeyEpoch: s.hiddenKeyEpoch()}
 	if b, ok := t.cache.Get(key, c.now()); ok {
 		writeTimelapse(w, b, "hit", req)
 		return
@@ -301,6 +425,10 @@ func (s *Server) handleGrowthTimelapse(w http.ResponseWriter, r *http.Request) {
 		c.limiter.refund(r)
 		setRetryAfter(w, terrainBusyRetry)
 		refuseCard(w, http.StatusServiceUnavailable, "card renders busy")
+	case errors.Is(err, timelapse.ErrTooBig):
+		// Over the size budget (#1460): a clean refusal, not a cut-off GIF;
+		// nothing was cached.
+		refuseCard(w, http.StatusInternalServerError, "timelapse over its size budget")
 	default:
 		refuseCard(w, http.StatusInternalServerError, "internal error")
 	}
@@ -312,6 +440,7 @@ func (s *Server) renderTimelapse(ctx context.Context, t *growthTimelapse, idx *d
 	if err != nil {
 		return nil, err
 	}
+	in.Milestones = t.milestones
 	return t.render(ctx, in, timelapse.Options{Palette: &t.pal, Site: site})
 }
 

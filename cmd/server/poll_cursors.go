@@ -1,12 +1,20 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // pollCursors is an immutable handoff from the startup load to the poller.
 // Loaded maxima are not safe cursors: different chunks see different snapshots.
 type pollCursors struct {
 	transmissionID int
 	observationID  int
+	// at is read after both maxima. Every row at or below them was written
+	// earlier, with a first_seen from the ingestor's clock (#1370), so a
+	// transmission first seen at or after at reaches the store through the
+	// poller from these cursors (#1458).
+	at time.Time
 }
 
 // capturePollCursors runs before any packet-load cursor (and outside s.mu).
@@ -19,6 +27,7 @@ func (s *PacketStore) capturePollCursors() error {
 		(SELECT COALESCE(MAX(id), 0) FROM observations)`).Scan(&cursors.transmissionID, &cursors.observationID); err != nil {
 		return fmt.Errorf("capture startup poll cursors: %w", err)
 	}
+	cursors.at = time.Now()
 	s.pollStart.Store(&cursors)
 	return nil
 }

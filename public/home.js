@@ -115,11 +115,39 @@
     window.addEventListener('theme-changed', _brandHandler);
   }
 
+  // #1491: the chooser's first draw waits for /api/config/client, for at
+  // most CHOOSER_CONFIG_WAIT_MS, so Find your area (DAGI on) and the
+  // chooser come in one frame and no button moves under a tap. A config
+  // that has already settled (a normal load, any later visit) costs no
+  // wait: the draw runs as a microtask, before the first paint. A later
+  // config puts the block below the chooser, where it moves nothing.
+  // Not a customizer value: it only bounds a wait the visitor never sees
+  // on a healthy server.
+  const CHOOSER_CONFIG_WAIT_MS = 500;
+  // A draw still waiting is dropped by a newer one, or by leaving Home
+  // (#app outlives the page, so the next page must not get the chooser).
+  let chooserGen = 0;
+  let chooserPending = false;
+
   function showChooser(container) {
+    const gen = ++chooserGen;
+    chooserPending = true;
+    const ready = typeof window.meshConfigReadyWithin === 'function'
+      ? window.meshConfigReadyWithin(CHOOSER_CONFIG_WAIT_MS) : Promise.resolve(true);
+    ready.then((inTime) => {
+      if (gen !== chooserGen) return;
+      chooserPending = false;
+      drawChooser(container, inTime);
+    });
+  }
+
+  function drawChooser(container, inTime) {
+    // The h1 leads (#1491): it is the one heading every case has (DAGI
+    // off, a late or missing config), so the route focus always lands on it.
     container.innerHTML = `
       <div class="home-area-slot" id="homeAreaSlot"></div>
       <section class="home-chooser">
-        <h1>${escapeHtml(chooserTitle())}</h1>
+        <h1 data-route-focus>${escapeHtml(chooserTitle())}</h1>
         <p>How familiar are you with MeshCore?</p>
         <div class="chooser-options">
           <button class="chooser-btn new" id="chooseNew">
@@ -133,12 +161,22 @@
             <span>Just the analyzer, skip the guides</span>
           </button>
         </div>
-      </section>`;
+      </section>${inTime ? '' : '\n      <div class="home-area-slot home-area-slot-late" id="homeAreaSlotLate"></div>'}`;
     document.getElementById('chooseNew').addEventListener('click', () => { setLevel('new'); renderHome(container); });
     document.getElementById('chooseExp').addEventListener('click', () => { setLevel('experienced'); renderHome(container); });
-    // #1039 M1: a shared #/home?postnr= link shows its answer first, above
-    // the chooser, which stays unanswered below.
-    mountArea(document.getElementById('homeAreaSlot'), true);
+    // #1326 M1: Find your area sits above the chooser on every cold start
+    // (empty, or with the answer of a shared #/home?postnr= link, #1039);
+    // the chooser stays unanswered below it. With the config in, the block
+    // mounts a microtask later, before the next paint: the same frame (#1491).
+    mountArea(document.getElementById(inTime ? 'homeAreaSlot' : 'homeAreaSlotLate'));
+    // The route focus ran while the page was still empty and fell back to
+    // #app: it moves to the h1, unless the visitor has moved it meanwhile.
+    const active = document.activeElement;
+    if (!active || active === document.body || active === container) {
+      const h1 = container.querySelector('[data-route-focus]');
+      h1.setAttribute('tabindex', '-1');
+      h1.focus({ preventScroll: true });
+    }
   }
 
   // #1248: theme-refresh comes once on every cold load (~0.3–0.4 s after the
@@ -155,7 +193,7 @@
   function refreshHome(container) {
     if (!localStorage.getItem(PREF_KEY)) {
       const h1 = container.querySelector('.home-chooser > h1');
-      if (h1) setText(h1, chooserTitle()); else showChooser(container);
+      if (h1) setText(h1, chooserTitle()); else if (!chooserPending) showChooser(container);
       return;
     }
     const hero = container.querySelector('.home-hero');
@@ -364,7 +402,7 @@
     });
 
     setupSearch(container);
-    mountArea(document.getElementById('homeAreaSlot'), false);
+    mountArea(document.getElementById('homeAreaSlot'));
     loadStats();
     // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
     if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
@@ -488,6 +526,8 @@
     pendingTimer = null;
     areaGen++;
     lookupSeq++;
+    chooserGen++;
+    chooserPending = false;
     clearTimeout(areaShareTimer);
     areaShareTimer = null;
   }
@@ -498,9 +538,10 @@
   // Home re-render (the level toggle, a My Mesh change) asks nothing again.
   // /api/config/dagi (29 KB, once per page session, shared with the DAGI
   // filter) is fetched on the first focus or keystroke, or for a
-  // #/home?postnr= link; never on a plain Home render. The block is shown only when /api/config/client
-  // says DAGI is on. Everything is built with createElement and
-  // textContent: no area name, code or node name reaches an HTML sink.
+  // #/home?postnr= link; never on a plain Home or chooser render. The block
+  // is shown only when /api/config/client says DAGI is on. Everything is
+  // built with createElement and textContent: no area name, code or node
+  // name reaches an HTML sink.
   const AREA_TTL_MS = 60000;
   const AREA_SHARE_FEEDBACK_MS = 1500;
 
@@ -530,12 +571,12 @@
     const h2 = areaEl('h2', 'home-area-heading');
     h2.id = 'homeAreaTitle';
     h2.appendChild(mapPinIcon());
-    h2.appendChild(document.createTextNode(' Find your area'));
+    h2.appendChild(document.createTextNode(' ' + HomeArea.TEXT.heading));
     section.appendChild(h2);
     const form = areaEl('form', 'home-area-form');
     form.noValidate = true;
     form.setAttribute('role', 'search');
-    const label = areaEl('label', 'home-area-label', 'Postnummer');
+    const label = areaEl('label', 'home-area-label', HomeArea.TEXT.label);
     label.htmlFor = 'homeAreaInput';
     form.appendChild(label);
     const row = areaEl('div', 'home-area-row');
@@ -546,9 +587,9 @@
     input.setAttribute('inputmode', 'numeric');
     input.autocomplete = 'postal-code';
     input.maxLength = 4;
-    input.placeholder = 'e.g. 8000';
+    input.placeholder = HomeArea.TEXT.placeholder;
     input.setAttribute('aria-describedby', 'homeAreaHint');
-    const find = areaEl('button', 'home-area-find', 'Find');
+    const find = areaEl('button', 'home-area-find', HomeArea.TEXT.find);
     find.type = 'submit';
     row.appendChild(input);
     row.appendChild(find);
@@ -591,10 +632,9 @@
     safeLink: (u) => (window.AnalyticsDagiAreas ? AnalyticsDagiAreas.safeLink(u) : ''),
   };
 
-  function mountArea(slot, chooser) {
+  function mountArea(slot) {
     if (!slot || !window.HomeArea || !window.DagiFilter) return;
     const code = HomeArea.hashCode(location.hash);
-    if (chooser && !code) return;
     const gen = ++areaGen;
     Promise.resolve(window.MeshConfigReady).then(() => {
       if (gen !== areaGen || !slot.isConnected || window.MC_DAGI !== true) return;
@@ -636,7 +676,7 @@
     const seq = ++lookupSeq;
     const p = HomeArea.parse(raw);
     if (p.state === 'ok') {
-      areaHint(ui, 'Looking up ' + p.code + '…', false);
+      areaHint(ui, HomeArea.lookingUp(p.code), false);
       // In the hash at once, so a re-render (the level toggle) during the
       // request mounts the same lookup again; an unknown code leaves it below.
       writeAreaHash(p.code);
@@ -654,7 +694,7 @@
       }
       writeAreaHash(r.resolved.typed);
       // The polite hint announces the result to screen readers.
-      areaHint(ui, 'Showing ' + r.view.title, false);
+      areaHint(ui, HomeArea.showing(r.view.title), false);
       renderAreaCard(ui, r);
       if (scroll && typeof ui.card.scrollIntoView === 'function') ui.card.scrollIntoView({ block: 'start' });
     });

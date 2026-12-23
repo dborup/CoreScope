@@ -803,17 +803,65 @@ function favDropdownPosition(toggleRect, navRect, viewportWidth) {
   }
   return { top: (navRect ? navRect.bottom : 0) + GAP, right: EDGE };
 }
+// #1480: meshcore-favorites holds only this browser's own stars. While
+// signed in, the account's My Mesh nodes count as favorites when favorites
+// are read (MyNodes.accountKeys), and are never written there, so signing
+// out on a shared computer leaves none of them behind. Stored stars are
+// never deleted for the user: older versions copied account nodes in, and
+// those cannot be told from stars set by hand.
 const FAV_KEY = 'meshcore-favorites';
-function getFavorites() {
-  try { return JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); } catch { return []; }
+// Account nodes whose star was clicked off on this page load, each with
+// whether that click also removed a stored star: turning the star on again
+// puts that one back. Kept in memory only (storing them would leave the
+// account's keys behind again), and only for the account they belong to.
+const favHiddenAccountKeys = new Map();
+let favHiddenAccount = '';
+let favHiddenRev = 0;
+let favCache = { raw: undefined, acct: null, rev: -1, list: [], set: new Set() };
+function parseFavorites(raw) {
+  try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
-function isFavorite(pubkey) { return getFavorites().includes(pubkey); }
+function getStoredFavorites() {
+  let raw = null;
+  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
+  return parseFavorites(raw);
+}
+const NO_ACCOUNT_KEYS = Object.freeze([]);
+function accountFavoriteKeys() {
+  if (typeof MyNodes === 'undefined' || !MyNodes.accountKeys) return NO_ACCOUNT_KEYS;
+  const id = MyNodes.accountId();
+  if (id !== favHiddenAccount) { favHiddenAccount = id; favHiddenAccountKeys.clear(); favHiddenRev++; }
+  return MyNodes.accountKeys();
+}
+// favState is cached on the stored string and the account's key array, so
+// the nodes table (one isFavorite per row) parses nothing per row, while a
+// write by another tab is still seen at once.
+function favState() {
+  let raw = null;
+  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
+  const acct = accountFavoriteKeys();
+  if (favCache.raw === raw && favCache.acct === acct && favCache.rev === favHiddenRev) return favCache;
+  const set = new Set(parseFavorites(raw));
+  acct.forEach(k => { if (!favHiddenAccountKeys.has(k)) set.add(k); });
+  favCache = { raw, acct, rev: favHiddenRev, list: [...set], set };
+  return favCache;
+}
+function getFavorites() { return favState().list.slice(); }
+function isFavorite(pubkey) { return favState().set.has(pubkey); }
 function toggleFavorite(pubkey) {
-  const favs = getFavorites();
+  const wasOn = isFavorite(pubkey);
+  const isAccountNode = accountFavoriteKeys().includes(pubkey);
+  const favs = getStoredFavorites();
   const idx = favs.indexOf(pubkey);
-  if (idx >= 0) favs.splice(idx, 1); else favs.push(pubkey);
-  localStorage.setItem(FAV_KEY, JSON.stringify(favs));
-  return idx < 0; // true if now favorited
+  if (wasOn) {
+    if (idx >= 0) { favs.splice(idx, 1); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+    if (isAccountNode) { favHiddenAccountKeys.set(pubkey, idx >= 0); favHiddenRev++; }
+    return false;
+  }
+  const store = !isAccountNode || favHiddenAccountKeys.get(pubkey) === true;
+  if (favHiddenAccountKeys.delete(pubkey)) favHiddenRev++;
+  if (store && idx < 0) { favs.push(pubkey); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+  return true; // now favorited
 }
 function favStarIconHtml(on) {
   var id = on ? 'ph-star-fill' : 'ph-star';
@@ -1702,7 +1750,8 @@ function navigate() {
       // Keep that choice; an unchanged navigation link still yields to the heading.
       const active = document.activeElement;
       if (active && active !== document.body && active !== previousFocus) return;
-      var heading = app.querySelector('h1, h2, h3, [role="heading"]');
+      // A page can name its landing heading (Home's chooser, #1491).
+      var heading = app.querySelector('[data-route-focus]') || app.querySelector('h1, h2, h3, [role="heading"]');
       if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
       else { app.setAttribute('tabindex', '-1'); app.focus({ preventScroll: true }); }
     });

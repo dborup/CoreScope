@@ -222,6 +222,46 @@ async function preview(browser, theme, touch) {
     await input.press('Enter');
     await page.waitForFunction(() => window.SITE_CONFIG.exitNodeHint?.minSessionReqPerDay === 150.5);
     assert.deepEqual(await stored(), { [limit]: 150.5 });
+    // #1459: Enter leaves the field, and the field shows the saved value.
+    assert.equal(await input.evaluate(el => el === document.activeElement), false, 'Enter leaves the field');
+    assert.equal(await input.inputValue(), '150.5');
+    await input.fill('150,50');
+    await input.press('Enter');
+    assert.equal(await input.inputValue(), '150.5', 'the saved value replaces the typed text');
+    // #1459: a pasted thousands separator is refused, not saved as 1.
+    const logins = page.locator(field('minLoginsHeardByOthers'));
+    const loginsError = page.locator('#cv2-exit-minLoginsHeardByOthers-error');
+    const rateError = page.locator('#cv2-exit-' + limit + '-error');
+    for (const [box, error, text, kept, message] of [
+      [input, rateError, '1,000', '150.5', /without a thousands separator.*For a decimal/],
+      [logins, loginsError, '1.000', '1', /^Type the number without a thousands separator, for example 1000\.$/],
+      [logins, loginsError, '2,5', '1', /^Enter a whole number, 0 or more\.$/],
+      [input, rateError, '-1', '150.5', /^Enter a number, 0 or more\.$/],
+    ]) {
+      await box.fill(text);
+      await box.blur();
+      assert.equal(await box.inputValue(), kept, text + ' keeps the last value');
+      assert.match(await error.textContent(), message, text);
+      assert.equal(await box.getAttribute('aria-invalid'), 'true');
+    }
+    // A field that starts Off keeps the message for what was typed: change and
+    // blur both commit, and the second one sees the emptied field.
+    const anon = page.locator(field('minAnonReqPerDay'));
+    const anonError = page.locator('#cv2-exit-minAnonReqPerDay-error');
+    await press(off('minAnonReqPerDay'));
+    await press(field('minAnonReqPerDay'));
+    await anon.pressSequentially('1,000');
+    await anon.press('Enter');
+    assert.equal(await anon.inputValue(), '');
+    assert.match(await anonError.textContent(), /without a thousands separator.*Still off\.$/);
+    await anon.focus();
+    await page.keyboard.press('Tab');
+    assert.match(await anonError.textContent(), /without a thousands separator/, 'leaving the field keeps the message');
+    await press(off('minAnonReqPerDay'));
+    assert.equal(await page.locator(off('minAnonReqPerDay')).isChecked(), true);
+    assert.equal(await anonError.textContent(), '');
+    if (!touch && theme === 'light') await shot('thousands');
+    assert.deepEqual(await stored(), { [limit]: 150.5 }, 'nothing refused is saved');
     // The 145/day observer starts below the 100/day observer in the unflagged
     // group. Only the former crosses 130, so a badge-only update leaves a gap.
     await input.fill('130');
@@ -273,6 +313,28 @@ async function preview(browser, theme, touch) {
     await page.locator(hint).first().scrollIntoViewIfNeeded();
     assert.match(await page.locator('[data-testid="obs-local-limits"]').textContent(), /limits set in this browser/i);
     await shot('badges');
+    if (touch) {
+      // #1459: the row panel covers the header's note, so it carries its own.
+      await press('#obsTable tr[data-observer-id="' + ids[0] + '"] [data-testid="obs-cell-name"]');
+      const panelNote = page.locator('[data-testid="obs-hint-detail"] [data-testid="obs-local-limits"]');
+      await panelNote.waitFor();
+      assert.equal(await panelNote.textContent(), 'Exit-node limits set in this browser');
+      await page.waitForFunction(() => {
+        const r = document.querySelector('[data-testid="obs-hint-detail"] [data-testid="obs-local-limits"]').getBoundingClientRect();
+        const key = r.left + ',' + r.top;
+        const same = window.__noteLast === key;
+        window.__noteLast = key;
+        return same;
+      }, null, { polling: 150 });
+      assert.ok(await panelNote.evaluate(el => {
+        el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.left + 5, r.top + r.height / 2));
+      }), 'the note is visible in the panel');
+      await shot('panel-note');
+      await page.evaluate(() => window.SlideOver.close());
+      await page.waitForFunction(() => !window.SlideOver.isOpen());
+    }
     await page.reload();
     await badges(ids.slice(0, 3));
     await open();
@@ -366,6 +428,8 @@ async function preview(browser, theme, touch) {
     const detailNote = page.locator('[data-testid="obs-exit-hint"] [data-testid="obs-local-limits"]');
     assert.match(await detailNote.textContent(), /limits set in this browser/i);
     await open();
+    // #1459: the count from the list must not outlive the list.
+    assert.equal(await page.locator('[data-cv2-exit-preview]').textContent(), 'Open Observers to preview these limits.');
     await press(reset(limit));
     await result.locator('[data-hint-state="fail"]').waitFor();
     assert.match(await result.textContent(), /≥ 160/);
