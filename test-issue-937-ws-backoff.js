@@ -270,5 +270,17 @@ test('the open socket closing tells the page (corescope:ws-close), once; a socke
   assert.deepStrictEqual(seen, [], 'the socket connectWS replaced is not the page\'s any more');
 });
 
+test('isWSOpen says whether the shared socket is open now: not while it connects, after it closed, or while its reconnect waits', () => {
+  const b = booted();
+  assert.strictEqual(b.ctx.isWSOpen(), false, 'connecting');
+  b.current().open();
+  assert.strictEqual(b.ctx.isWSOpen(), true, 'open');
+  b.current().serverClose();
+  assert.strictEqual(b.ctx.isWSOpen(), false, 'closed, the reconnect pending');
+  b.advance(pendingDelay(b));
+  b.current().open();
+  assert.strictEqual(b.ctx.isWSOpen(), true, 'open again');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

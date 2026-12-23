@@ -1246,6 +1246,10 @@ function setupWSResumeCheck() {
 
 function onWS(fn) { wsListeners.push(fn); }
 function offWS(fn) { wsListeners = wsListeners.filter(f => f !== fn); }
+// isWSOpen: whether the shared socket is open now. A page about to wait for
+// a result (node-remote.js listenFeed) treats a socket that is not as a gap
+// from the start: what comes before the next open is lost.
+function isWSOpen() { return !!ws && ws.readyState === 1; }
 
 // --- Pull-to-reconnect (#1063) ---
 // Touch-device pull-down at scrollTop=0 reconnects the WebSocket

@@ -252,6 +252,16 @@ function helpers() {
     const off2 = NR.listenFeed({ onWS: function (fn) { bare.push(fn); }, offWS: function () { bare.length = 0; } })(function () {});
     off2();
     eq(bare.length, 0, 'a window without events still listens to the socket');
+    // A socket already down when the wait starts (its reconnect pending)
+    // fires neither event in time: a gap from the start. An open one is none.
+    const down = [];
+    const off3 = NR.listenFeed(Object.assign({}, win, { isWSOpen: function () { return false; } }))(function (m) { down.push(m.type); });
+    eq(plain(down), ['feed_gap'], 'the socket was down before the wait: a gap at once');
+    off3();
+    const up = [];
+    const off4 = NR.listenFeed(Object.assign({}, win, { isWSOpen: function () { return true; } }))(function (m) { up.push(m.type); });
+    eq(plain(up), [], 'an open socket: no gap');
+    off4();
   })();
   eq(NR.timeoutText(true, true, 'sent', 20), 'Sent on air, but no answer was heard within 20 s. The repeater may not hear this observer, or no observer heard its answer.',
     'sent, no answer: nothing of firmware before 1.14');

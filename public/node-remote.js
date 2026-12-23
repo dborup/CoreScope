@@ -968,6 +968,9 @@
         win.addEventListener('corescope:ws-close', gap);
         win.addEventListener('corescope:ws-open', gap);
       }
+      // A socket already down when the wait starts (its reconnect still
+      // pending) fires neither event in time: a gap from the start.
+      if (typeof win.isWSOpen === 'function' && !win.isWSOpen()) gap();
       return function () {
         win.offWS(fn);
         if (events) {
