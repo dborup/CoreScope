@@ -73,7 +73,7 @@ function makeEnv({ fixture, pages = null, area = '', dagi = '', region = '', ser
   ctx.timeAgo = () => ''; ctx.truncate = (s) => s; ctx.escapeHtml = (s) => String(s || '');
   ctx.payloadTypeName = () => ''; ctx.payloadTypeColor = () => '';
   ctx.debounce = (fn) => fn; ctx.initTabBar = () => {};
-  ctx.getFavorites = () => []; ctx.favStar = () => ''; ctx.bindFavStars = () => {};
+  ctx.getFavorites = () => []; ctx.getStoredFavorites = () => []; ctx.favStar = () => ''; ctx.bindFavStars = () => {};
   ctx.makeColumnsResizable = () => {};
   ctx.CLIENT_TTL = { nodeList: 0, nodeDetail: 0, nodeHealth: 0 };
   ctx.RegionFilter = { init(){}, onChange(){ return () => {}; }, offChange(){}, getRegionParam(){ return region; } };
@@ -88,7 +88,7 @@ function makeEnv({ fixture, pages = null, area = '', dagi = '', region = '', ser
   }
   ctx.getFleetSkew = () => Promise.resolve({});
   // loadNodes() reads the claimed My Mesh nodes (#1020); none here.
-  ctx.MyNodes = { list: () => [], keys: () => [] };
+  ctx.MyNodes = { list: () => [], localList: () => [], keys: () => [] };
   ctx.onWS = () => {}; ctx.offWS = () => {}; ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, h) => { pageMod = h; };

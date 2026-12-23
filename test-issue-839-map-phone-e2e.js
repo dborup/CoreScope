@@ -52,6 +52,7 @@ const vm = require('vm');
 const { touchSwipe, TOUCH_SLOP_PX } = require('./tests/e2e-touch-swipe');
 const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
 const { waitForMapReady } = require('./tests/e2e-map-phone-settle');
+const { tapRow } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13839';
 const PNG_1X1 = Buffer.from(
@@ -126,6 +127,10 @@ const PHONES = [
 ];
 const LIST = '.leaflet-control-layers-list';
 const INT_LABEL = '.leaflet-control-layers-overlays label[data-overlay-id="masts-interference"]';
+// The coarse-pointer row minimum (as the #845 suite's). A layer row is
+// tapped through tapRow (#1483): once its box holds still after the swipes
+// and the row itself is under the finger.
+const TOUCH_ROW_MIN = 32;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -302,7 +307,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         const how = await bringIntoBox(page, LIST, INT_LABEL);
         const hit = await hitsItself(page, INT_LABEL);
         assert(hit.ok, 'a tap on "Nearby transmitters (interference)" lands on ' + hit.on);
-        await tapAt(page, await center(page, INT_LABEL));
+        await tapRow(page, { touch: true }, INT_LABEL, { minHeight: TOUCH_ROW_MIN });
         await page.waitForTimeout(600);
         const on = await page.evaluate((s) => document.querySelector(s + ' input').checked, INT_LABEL);
         assert(on, 'the tap did not switch the interference layer on');
@@ -355,7 +360,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         const s0 = await top();
         assert(s0 > 0, 'the list did not scroll, so this case proves nothing');
         // A real tap on a row: the layer it adds refits the list.
-        await tapAt(page, await center(page, INT_LABEL));
+        await tapRow(page, { touch: true }, INT_LABEL, { minHeight: TOUCH_ROW_MIN });
         await page.waitForTimeout(400);
         const s1 = await top();
         assert(Math.abs(s1 - s0) <= 1, `a tap on a row threw the list from scrollTop ${s0} to ${s1}`);

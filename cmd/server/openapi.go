@@ -79,6 +79,8 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "from", Description: "First UTC hour of a range, RFC3339 whole hour (e.g. 2026-12-04T09:00:00Z), within the last rules.maxHours hours. Requires to; 400 otherwise.", Type: "string"},
 				{Name: "to", Description: "Last UTC hour of the range, inclusive, RFC3339 whole hour, not before from and not in the future. Requires from; 400 otherwise.", Type: "string"},
 			}},
+		"GET /api/analytics/propagation/now": {Summary: "Lifted conditions now (#1111 M3)", Description: "Whether the last hour looks like a tropospheric opening, for the badge on the Map and Live pages. packets (X) counts the transmissions first seen in the window that were counted over at least one long edge that is neither persistent nor hidden; hubEdges (Yh) counts those edges, distinct, after dropping every edge that touches one of the window's thresholds.hubDrop highest-degree nodes (a node needs degree >= 2; equal degrees go to the smaller key), as in GET /api/analytics/propagation. Long, persistent and hidden mean the same as there. The window is the current thresholds.slotMinutes slot and the slots before it, windowMinutes in all (so it covers the last windowMinutes minus up to one slot). Only observations this process ingested live are counted, never the startup load, a background fill or the history walk. state is lifted when packets >= thresholds.minPackets and hubEdges >= thresholds.minHubEdges, else normal; it is unknown (and lifted false) until windowMinutes of live ingest are held after a start, after a live poll that could not be classified, or after a pause of thresholds.staleMinutes, and while nothing was ingested for thresholds.staleMinutes. The counts are given in every state. Cached for 60 seconds; served from memory, no database query. No node is named.", Tag: "analytics", Response: schemaRef("PropagationNowResponse")},
+
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
 		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "growth.events, when present, lists the site media milestones in date order, with date (YYYY-MM-DD), label and optional HTTPS url. Includes estimatedPositions: {enabled: boolean, observers: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. observers is the switch for the #1122 postnummer placement of observers without a position alone (GET /api/observers positionSource \"postnummer\" and the wardriving observer coverage): the config key estimatedPositions.observers when set, otherwise the same value as enabled, so {enabled: false, observers: true} places observers and estimates nothing else. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound. observerScore (always present) is {weights: {reporting, position, packets, clock, neighbors}, packetGapMinutes, neighborsStaleHours, offlineCap}, the resolved weights and thresholds of the #1183 observer score the browser computes: whole numbers, the weights add up to 100, offlineCap is 0-100; the defaults 30/20/20/20/10, 60, 48 and 30 when config.json has no usable observerScore section. observerScoreSet (always present) is whether config.json has a usable observerScore section; false means observerScore is the defaults. dagi (#1039) is whether the DAGI endpoints answer: dagi.enabled (missing: on) and an embedded DAGI asset that loads; Home hides its Find your area block when it is false. dagiGapLinks (#1034 M3, omitted unless dagi is true and dagi.gapLinks sets a link) is {observerGuideUrl?, hardwareUrl?}, the same links as GET /api/config/dagi's gapLinks; the Home recruiting card shows only with it, so Home never fetches /api/config/dagi for it. linkMargin (#1397, always present) is {sf, snrThresholdDb}: the spreading factor the link margin assumes (analytics.loraPreset.sf, default 8, the same key as the airtime metric) and the firmware's SNR threshold for it in dB (snr_threshold in RadioLibWrappers.cpp: SF7 -7.5 to SF12 -20; null for SF6, which the firmware does not score). The packet view's margin is an observation's snr minus snrThresholdDb.", Tag: "config"},
 		"GET /api/config/regions":        {Summary: "Get configured regions", Tag: "config"},
@@ -1000,7 +1002,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"uniquePackets":   count("Transmissions first seen this hour with at least one long hop."),
 				"edges":           count("Distinct long edges heard this hour, without hidden identities' edges."),
 				"persistentEdges": count("Of edges, those persistent now."),
-				"maxKm":           num("Longest of those edges, 0.1 km; 0 without one."),
+				"maxKm":           num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in edges); 0 without an edge within rules.maxKm."),
 				"hubEdges":        count("Yh: edges of the hour that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes."),
 				"lifted":          {Type: "boolean", Description: "uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges."},
 			},
@@ -1015,7 +1017,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"peakPackets":   count("uniquePackets of the peak hour."),
 				"peakHubEdges":  count("hubEdges of the peak hour."),
 				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
-				"maxKm":         num("Longest of those edges, 0.1 km."),
+				"maxKm":         num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in distinctEdges); 0 without an edge within rules.maxKm."),
 			},
 		},
 		"PropagationEndpoint": {
@@ -1032,11 +1034,11 @@ func propagationSchemas() map[string]*openAPISchema {
 		},
 		"PropagationLongestLink": {
 			Type: "object", Nullable: true,
-			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link; provisional while history.loading is true.",
+			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Leaves out a link whose ends are now more than rules.maxKm apart (#1456); it stays in the lists, so the first row of sort=km can be farther. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link is within rules.maxKm; provisional while history.loading is true.",
 			Properties: map[string]*openAPISchema{
 				"from": openAPIRef("PropagationEndpoint"),
 				"to":   openAPIRef("PropagationEndpoint"),
-				"km":   num("Distance between the advertised positions when first classified, 0.1 km."),
+				"km":   num("Distance between from and to as shown (the advertised positions now), 0.1 km. An end that moved since the link was heard keeps the link's counts, not its old distance (#1456)."),
 			},
 		},
 		"PropagationEdge": {
@@ -1044,7 +1046,7 @@ func propagationSchemas() map[string]*openAPISchema {
 			Properties: map[string]*openAPISchema{
 				"from":          openAPIRef("PropagationEndpoint"),
 				"to":            openAPIRef("PropagationEndpoint"),
-				"km":            num("Great-circle distance between the advertised positions when first classified, 0.1 km."),
+				"km":            num("Great-circle distance between from and to as shown (the advertised positions now), 0.1 km. An end that moved since the link was heard keeps the link's hours, packets and verdicts, not its old distance (#1456)."),
 				"packets":       count("Transmissions over this edge since it entered the edge map (each counted once)."),
 				"firstSeen":     {Type: "string", Description: "RFC3339 first_seen of the first such transmission."},
 				"lastSeen":      {Type: "string", Description: "RFC3339 first_seen of the newest such transmission."},
@@ -1077,6 +1079,28 @@ func propagationSchemas() map[string]*openAPISchema {
 				"evictedEdges":    count("Edges dropped by the edge cap since startup."),
 				"judgement":       openAPIRef("PropagationJudgement"),
 				"history":         openAPIRef("PropagationHistory"),
+			},
+		},
+		"PropagationNowResponse": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"lifted":        {Type: "boolean", Description: "True only when state is lifted."},
+				"state":         {Type: "string", Enum: []string{"lifted", "normal", "unknown"}, Description: "unknown until windowMinutes of live ingest are held, while ingest is stale, and while the history load that persistent edges are judged on still runs; the badge shows only for lifted."},
+				"windowMinutes": count("Length of the sliding window, minutes."),
+				"packets":       count("X: transmissions first seen in the window counted over a long edge that is neither persistent nor hidden."),
+				"hubEdges":      count("Yh: distinct such edges after the hub collapse."),
+				"thresholds":    openAPIRef("PropagationNowThresholds"),
+				"evaluatedAt":   {Type: "string", Description: "RFC3339 time the answer was computed (it is cached for 60 seconds)."},
+			},
+		},
+		"PropagationNowThresholds": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"minPackets":   count("lifted needs packets >= this (X)."),
+				"minHubEdges":  count("... and hubEdges >= this (Yh)."),
+				"hubDrop":      count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
+				"slotMinutes":  count("The window slides in slots of this many minutes."),
+				"staleMinutes": count("state is unknown when nothing was ingested for this many minutes."),
 			},
 		},
 		"PropagationHistory": {
@@ -1427,6 +1451,7 @@ func componentSchemas() map[string]interface{} {
 				"estimated_lat":               map[string]interface{}{"type": "number", "nullable": true, "description": "Node detail endpoint only: an approximate position from the same neighbor-centroid estimate (geo-sanity-filtered via Config.NeighborMaxEdgeKm) that backs Position-Fix Coverage Gaps, View Path's approx markers, and Suspicious GPS Positions. Present whenever the node has a trustworthy neighbor cluster to estimate from, regardless of whether it also has a real (lat/lon) fix -- lets the detail page show both side by side to visually cross-check a node flagged by Suspicious GPS Positions."},
 				"estimated_lon":               map[string]interface{}{"type": "number", "nullable": true, "description": "Paired with estimated_lat."},
 				"estimated_contributor_count": map[string]interface{}{"type": "integer", "description": "Number of positioned neighbors the estimated_lat/estimated_lon centroid was averaged from. Present only alongside estimated_lat/estimated_lon."},
+				"place":                       nodePlaceOpenAPISchema,
 				"estimated_distance_km":       map[string]interface{}{"type": "number", "description": "Distance between the node's own reported lat/lon and estimated_lat/estimated_lon. Present only when the node has BOTH a real fix and an estimate -- absent when either is missing."},
 				"default_scope":               map[string]interface{}{"type": "string", "nullable": true, "description": "The region this node floods to by default. null: no default_scope is currently known for this node (neither packet-inferred nor firmware-confirmed). \"\" is not produced by any current write path -- present only in databases written before the empty-scope guards existed (#1534). \"*\": the firmware's explicit \"no default region set\" sentinel. Any other value: a normalized \"#\"-prefixed region name, e.g. \"#dk\". The value may be packet-inferred (from an observed transport-scoped advert) or firmware-confirmed (see default_scope_confirmed_at) -- confirmed evidence, once set, can never be silently downgraded by a later inferred write, including when the confirmation exists on the node's row in the OTHER retention table (active vs. recently-pruned) rather than the one this response reflects."},
 				"default_scope_confirmed_at":  map[string]interface{}{"type": "string", "nullable": true, "format": "date-time", "description": "RFC3339 UTC timestamp of the most recent observer /neighbors report that self-reported this node's default_scope (self.default_scope, added to the firmware 2026-07-29). Non-empty: default_scope is firmware-confirmed provenance for the row this response reflects, not a packet-inferred guess. null: no current confirmed provenance on this specific row -- default_scope, if present, is packet-inferred only; this does not by itself mean no confirmation exists anywhere for the node, since inferred writes are cross-table-protected against a confirmation held on the node's other retention-table row even when it is not the one exposed here. A database written before this validation existed may contain historical rows where this field is an empty string rather than null."},
@@ -2332,3 +2357,9 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 	}
 	return p
 }
+
+// nodePlaceOpenAPISchema is the node detail's place (#740 M1).
+var nodePlaceOpenAPISchema = &openAPISchema{Type: "object", Description: "#740 M1, node detail only (not the node list): the Danish postnummer and kommune of the node's own lat/lon, from the per-node DAGI membership cache; the page shows \"8600 Silkeborg · Silkeborg Kommune\". It follows the DAGI filter's membership: the node is listed by ?kommune=<kommune.code> and, when postnummer is given, by ?postnr=<postnummer.code>. Absent with no position, 0/0 or an invalid one, in no kommune polygon (abroad, at sea, and also a harbour or pier just off the coast that the filters list in no kommune), when both lat and lon have at most one decimal, for a position only estimated from neighbours, with DAGI off, and while the cache is not built yet or predates the node's current position.", Properties: map[string]*openAPISchema{
+	"postnummer": {Type: "object", Description: "The postnummer as the DAGI filter keys it (a street postcode's group key and name), the value #/nodes?postnr= takes. Absent for a position in a kommune but in no postnummer.", Properties: map[string]*openAPISchema{"code": {Type: "string"}, "name": {Type: "string"}}},
+	"kommune":    {Type: "object", Description: "The kommune (DAGI kommunekode and name, e.g. 0740 Silkeborg). Always present in place.", Properties: map[string]*openAPISchema{"code": {Type: "string"}, "name": {Type: "string"}}},
+}}

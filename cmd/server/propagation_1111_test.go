@@ -544,7 +544,7 @@ func TestPropagation_OnePollManyObservations_1111(t *testing.T) {
 	for _, o := range tx.Observations {
 		batch = append(batch, propObsRef{tx, o})
 	}
-	s.prop.addObsBatch(r, batch)
+	s.prop.addObsBatch(r, batch, 0)
 	resp := s.GetPropagation(24)
 	for _, p := range [][2]string{{"a1b2", "c3d4"}, {"a1b2", "b3b3"}} {
 		if e := propEdgeOf(resp, resp.TopEdges, p[0], p[1]); e == nil || e.Packets != 1 {
@@ -565,7 +565,7 @@ func TestPropagation_EvictedEdgeComesBackCounted_1111(t *testing.T) {
 	clear(s.prop.edges)
 	o := propObs("o2", `["A1B2","C3D4"]`)
 	tx.Observations = append(tx.Observations, o)
-	s.prop.addObsBatch(r, []propObsRef{{tx, o}})
+	s.prop.addObsBatch(r, []propObsRef{{tx, o}}, 0)
 	resp := s.GetPropagation(24)
 	if e := propEdgeOf(resp, resp.TopEdges, "a1b2", "c3d4"); e == nil || e.Packets != 1 {
 		t.Fatalf("recreated edge: %+v", e)

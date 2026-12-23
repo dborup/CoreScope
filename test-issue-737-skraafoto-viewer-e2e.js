@@ -1009,12 +1009,16 @@ function searchAnswer(q, o) {
    * the taps start once it has run (themeSettled). The row is tapped
    * through a locator, which scrolls by itself and finds it again.
    * o.dismiss taps "Got it" on each gesture hint as it comes up: on `/`
-   * and on the list, which between them show every hint a phone has. */
+   * and on the list, which between them show every hint a phone has. With
+   * Find your area above the chooser `/` shows none (#1491): they then
+   * come on the list, and on the map for coldStartProfile. */
+  const QUIET_HOME = '.home-area-slot:has(.home-area) + .home-chooser';
   async function tapToNode(page, pk, o) {
     o = o || {};
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
     await themeSettled(page);
-    if (o.dismiss) await dismissHints(page);
+    await page.waitForSelector('#chooseNew', { timeout: 10000 });
+    if (o.dismiss && !(await page.$(QUIET_HOME))) await dismissHints(page);
     await page.tap('[data-bottom-nav-tab="more"]');
     await page.tap('[data-bottom-nav-more-route="nodes"]');
     const cell = page.locator(`tr[data-key="${pk}"] td:visible`).first();
@@ -1184,6 +1188,11 @@ function searchAnswer(q, o) {
       await tapToNode(page, nodes.fixed.pk, { dismiss: true });
       await page.tap('[data-testid="node-terrain-profile"]');
       await page.waitForSelector(PANEL + '.is-open[data-phase="pick-b"]', { timeout: 30000 });
+      // The tab hint, not shown on Home's first screen (#1491) or the list,
+      // comes here 800 ms after the route change: before or after the taps
+      // below, by the machine's speed. Dismissed before the wait for the
+      // map, as it fades by itself after 8 s.
+      if (await page.evaluate(() => localStorage.getItem('meshcore-gesture-hints-tab-swipe') !== 'seen')) await dismissHints(page, 'tab-swipe');
       await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
       await page.waitForTimeout(500);
       const spot = await mapSpot(page);

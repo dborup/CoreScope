@@ -603,6 +603,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/channels", s.handleAnalyticsChannels).Methods("GET")
 	r.HandleFunc("/api/analytics/distance", s.handleAnalyticsDistance).Methods("GET")
 	r.HandleFunc("/api/analytics/propagation", s.handleAnalyticsPropagation).Methods("GET") // #1111 M1
+	r.HandleFunc("/api/analytics/propagation/now", s.handleAnalyticsPropagationNow).Methods("GET") // #1111 M3
 	r.HandleFunc("/api/analytics/hash-sizes", s.handleAnalyticsHashSizes).Methods("GET")
 	r.HandleFunc("/api/analytics/hash-collisions", s.handleAnalyticsHashCollisions).Methods("GET")
 	r.HandleFunc("/api/analytics/subpaths", s.handleAnalyticsSubpaths).Methods("GET")
@@ -2645,6 +2646,13 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	nodeLat, hasLat := node["lat"].(float64)
 	nodeLon, hasLon := node["lon"].(float64)
 	hasRealFix := hasLat && hasLon && !(nodeLat == 0 && nodeLon == 0)
+	// #740 M1: the postnummer and kommune of the node's own position, from
+	// the DAGI membership cache (one map lookup; absent while it is cold).
+	if hasRealFix && s.store != nil {
+		if p := s.store.nodePlace(pubkey, nodeLat, nodeLon); p != nil {
+			node["place"] = p
+		}
+	}
 	if _, lat, lon, contributorCount, _, ok := s.estimateNodePosition(pubkey); ok {
 		node["estimated_lat"] = lat
 		node["estimated_lon"] = lon

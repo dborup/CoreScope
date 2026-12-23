@@ -426,6 +426,49 @@ test('milestones use calendar coordinates, filter the range and render plain tex
   eq(h.find('growth-an-chart')[1].find('growth-an-event-line').length, 1);
 });
 
+// #1417 point 6: a 44 px marker over the plot swallowed the tap meant for
+// the day or month under it. With markers, the chart gets a lane above the
+// SVG for them: 44 px less the SVG's own top padding, which holds no plot.
+test('milestone markers sit in a lane above the plot, only while there are markers (#1417)', async () => {
+  const h = harness({ answer: () => Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  h.win.MC_GROWTH_EVENTS = [{ date: '2026-12-13', label: 'Article' }];
+  await h.run();
+  const charts = h.find('growth-an-chart');
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [true, true]);
+  h.win.MC_GROWTH_EVENTS = [{ date: '2020-01-01', label: 'Before the range' }];
+  h.find('growth-an-range-btn').find((x) => x.getAttribute('data-range') === '30d').click();
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [false, false]);
+  const lane = /\.growth-an-chart-events\s*\{[^}]*padding-top:\s*(\d+)px/.exec(CSS);
+  assert.ok(lane, 'no lane rule in style.css');
+  eq(Number(lane[1]) + G.PAD.t, 44);
+  // Both charts pick on click too: Chrome's touch adjustment moves a tap
+  // near the marker onto it unless the chart is a tap target of its own.
+  const svgs = [h.find('growth-an-svg-days')[0], h.find('growth-an-svg-months')[0]];
+  svgs.forEach((svg) => { svg.getBoundingClientRect = () => ({ left: 0, width: 960 }); });
+  const ro = h.find('growth-an-readout');
+  svgs[0].fire('click', { clientX: 0 });
+  assert.ok(/^11 Dec 2026:/.test(ro[0].textContent), ro[0].textContent);
+  const lastMonth = ro[1].textContent;
+  svgs[1].fire('click', { clientX: 0 });
+  assert.ok(ro[1].textContent && ro[1].textContent !== lastMonth, ro[1].textContent);
+  assert.ok(/\.growth-an-event-button\s*\{[^}]*width:\s*44px;\s*height:\s*44px/.test(CSS), 'the marker keeps its 44 px target');
+});
+
+test('a failed reload leaves no empty marker lane above the error (#1417)', async () => {
+  let fail = false;
+  const h = harness({ hash: '#/analytics?tab=growth&scope=region:1084',
+    answer: () => fail ? Promise.reject(new Error('boom')) : Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  h.win.MC_GROWTH_EVENTS = [{ date: '2026-12-13', label: 'Article' }];
+  await h.run();
+  const charts = h.find('growth-an-chart');
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [true, true]);
+  fail = true;
+  h.find('growth-an-scope-clear')[0].click();
+  await flush(); await flush();
+  assert.ok(/Could not load the growth data/.test(h.text()));
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [false, false]);
+});
+
 test('render: one request, both charts, the notes, the "first heard by MeshView" label', async () => {
   const h = harness();
   await h.run();
