@@ -922,7 +922,7 @@ function publicView(st) {
 
   await step('no section and no block when telemetry is off', async () => {
     // 404 from the server; then the client config says off, so the page
-    // does not ask for the public readings at all.
+    // asks nothing: not the public readings, not the owner block's state.
     for (const o of [{ telemetry: { status: 404 } }, { telemetry: { status: 404 }, telemetryOff: true }]) {
       const { ctx, page, rec } = await newCtx(Object.assign({ viewport: DESK }, o));
       try {
@@ -930,7 +930,7 @@ function publicView(st) {
         await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 15000 });
         await page.waitForFunction(() => document.querySelector('[data-testid="node-telemetry"]'), null, { timeout: 5000 });
         await page.waitForTimeout(500);
-        const want = o.telemetryOff ? 1 : 2;
+        const want = o.telemetryOff ? 0 : 2;
         assert(rec.gets.length === want, 'gets ' + rec.gets.length + ', want ' + want);
         assert(await page.$eval('[data-testid="node-telemetry"]', (e) => e.hidden), 'the owner block shown');
         assert(await page.$eval('#node-telemetry', (e) => e.hidden), 'the Telemetry section shown');

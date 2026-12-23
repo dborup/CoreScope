@@ -687,6 +687,36 @@ delete ctx.document;
   eq(plain(await NT.scoutList(OBS_LOW)), [], 'an empty list: [] (and no section)');
   W.fetch = () => Promise.reject(new Error('offline'));
   eq(await NT.scoutList(OBS_LOW), null, 'a failed request: null, never a rejection');
+
+  // The owner's block waits for the same gate: with the gateway on and
+  // telemetry off its state would answer 404, a red line in the console.
+  const ownerAsked = [];
+  W.fetch = (url) => {
+    ownerAsked.push(url);
+    return Promise.resolve({ status: 404, headers: { get: () => null }, json: () => Promise.resolve({ error: 'not found' }) });
+  };
+  const PK = 'cd'.repeat(32);
+  const owner = (over) => {
+    const host = { hidden: false, isConnected: true };
+    const h = NT.mount(host, Object.assign({ pubkey: PK, observer: () => '', picker: () => false, observerName: () => '' }, over));
+    return { host, h };
+  };
+  const ticks = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  W.MC_GATEWAY_TELEMETRY = false;
+  const off = owner();
+  await ticks();
+  eq([ownerAsked, off.host.hidden], [[], true], 'the client config says off: the owner block asks nothing and stays hidden');
+  off.host.isConnected = false; // gone from the page (destroy needs timers this sandbox lacks)
+  W.MC_GATEWAY_TELEMETRY = true;
+  const gated = owner({ enabled: () => Promise.resolve(false) });
+  await ticks();
+  eq(ownerAsked, [], 'its own gate says off: nothing asked');
+  gated.host.isConnected = false; // gone from the page (destroy needs timers this sandbox lacks)
+  const on = owner();
+  await ticks();
+  eq(ownerAsked.slice().sort(), ['/api/gateway/routes/' + PK, '/api/gateway/telemetry/' + PK], 'on: the routes and the state, once each');
+  eq(on.host.hidden, true, 'a 404 keeps the block hidden');
+  on.host.isConnected = false; // gone from the page (destroy needs timers this sandbox lacks)
   delete W.fetch;
   delete W.MeshConfigReady;
   delete W.MC_GATEWAY_TELEMETRY;

@@ -1140,6 +1140,9 @@
   //                      block asks it no second time
   //   ctx.map            optional: the own route picker's map
   //                      OwnRouteMap.forNode), the node page's
+  //   ctx.enabled()      optional: → Promise<bool>, whether the server
+  //                      collects telemetry (the shared gate by default);
+  //                      nothing is asked when it does not
   // The routes to pick from come from one GET
   // /api/gateway/routes/{pubkey} as the block opens (not on a closed
   // account), or from ctx.routes(); without them it turns on through
@@ -1471,21 +1474,26 @@
     }
 
     host.hidden = true;
-    // The routes, asked with the state; a failed or missing answer leaves
-    // view.routes null (the observer picked above).
-    // A closed account asks none.
-    var asked = closed ? null : typeof ctx.routes === 'function' ? Promise.resolve(ctx.routes())
-      : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()));
-    var routes = closed ? Promise.resolve(null) : asked.then(function (r) {
-      return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(r.body.routes, ago) : null;
-    }, function () { return null; });
-    Promise.all([api('GET', url), routes]).then(function (got) {
-      var r = got[0];
-      // Only a verified owner's answer has the key and the grant.
-      if (!alive() || r.status !== 200 || !r.body || typeof r.body !== 'object' || typeof r.body.key !== 'string') return;
-      take(r.body);
-      view.routes = got[1];
-      render();
+    // Nothing is asked until the gate says the server collects telemetry:
+    // with the gateway on and telemetry off, the state answers 404.
+    Promise.resolve(typeof ctx.enabled === 'function' ? ctx.enabled() : enabled()).then(function (on) {
+      if (!on || !alive()) return null;
+      // The routes, asked with the state; a failed or missing answer leaves
+      // view.routes null (the observer picked above).
+      // A closed account asks none.
+      var asked = closed ? null : typeof ctx.routes === 'function' ? Promise.resolve(ctx.routes())
+        : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()));
+      var routes = closed ? Promise.resolve(null) : asked.then(function (r) {
+        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(r.body.routes, ago) : null;
+      }, function () { return null; });
+      return Promise.all([api('GET', url), routes]).then(function (got) {
+        var r = got[0];
+        // Only a verified owner's answer has the key and the grant.
+        if (!alive() || r.status !== 200 || !r.body || typeof r.body !== 'object' || typeof r.body.key !== 'string') return;
+        take(r.body);
+        view.routes = got[1];
+        render();
+      });
     }).catch(function () { /* the block stays hidden */ });
     return {
       destroy: function () {
