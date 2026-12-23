@@ -11,10 +11,14 @@
  * replaced with a fixed mix of Details cells (plain text with g, j and Å, a node
  * name with 🗝️, a channel message with a channel pill and 🤠, a GRP_DATA row
  * with a <code> blob, a "no key" row) at 768x1024, 640x900 and 375x560:
- *  - every row has one height, the height of the rows without an emoji today
- *    (24, 28 and 30 px);
+ *  - every row has one height: the height a plain row (text and icon, no
+ *    emoji) had before #1567, measured in the page under the old CSS, so the
+ *    test does not depend on the machine's fonts (24, 28 and 30 px on macOS
+ *    and in Linux Chromium);
  *  - nothing in the Details cell is cut off: the channel pill, the icon and the
  *    first line of text lie inside the clip box;
+ *  - with a 15 px and an 18 px table font at 375x560 the line grows with the
+ *    font: no text or icon is cut off and rows stay one height;
  *  - at 1280x800 the rule above 768 px (#1511, line-height 18px) is unchanged.
  *
  * Linux's emoji font (CI) is not taller than the text font, so real emoji alone
@@ -49,6 +53,7 @@ async function step(name, fn) {
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 // The Details cells, through getDetailPreview(): [payload_type, decoded].
+// The first is the plain row (text and icon only), the others are compared with it.
 const KINDS = [
   [4, { type: 'ADVERT', name: 'Plain gjÅ node', pubKey: 'aa'.repeat(32), flags: { repeater: true } }],
   [4, { type: 'ADVERT', name: 'Key Route H-BRK 🗝️', pubKey: 'bb'.repeat(32), flags: { room: true } }],
@@ -61,7 +66,7 @@ const KINDS = [
 ];
 const ROWS = KINDS.length * 4;
 
-async function openPackets(browser, bt, w, h) {
+async function openPackets(browser, bt, w, h, { fontPx = 0 } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true,
     ...(bt === 'chromium' ? { isMobile: true } : {}) });
   const page = await ctx.newPage();
@@ -79,7 +84,10 @@ async function openPackets(browser, bt, w, h) {
     body.total = ROWS;
     await route.fulfill({ response: res, json: body });
   });
-  await page.goto(BASE + '/#/packets?timeWindow=0', { waitUntil: 'domcontentloaded' });
+  // 3 hours, a window the page offers at every width: at 768 px and below
+  // there is no "All time", and timeWindow=0 falls back to 15 minutes, which
+  // the freshened fixture has left behind a quarter of an hour later.
+  await page.goto(BASE + '/#/packets?timeWindow=180', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#pktBody tr[data-entry-idx]');
   // The stub fallback font: the app's own Aldrich webfont for "¤" only, made
   // taller than the text font. Only where ascent-override exists: WebKit has
@@ -97,6 +105,9 @@ async function openPackets(browser, bt, w, h) {
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     return true;
   }, STUB);
+  // A larger table font, as a browser's text-size setting or a user style
+  // sheet gives without zooming the page (px line heights stay as they are).
+  if (fontPx) await page.addStyleTag({ content: `.data-table { font-size: ${fontPx}px !important; }` });
   await page.waitForTimeout(300);
   return { ctx, page, stub };
 }
@@ -113,12 +124,15 @@ function rows(page) {
       // The clip is one line: what wraps onto later lines (line-clamp at
       // 641-768 px) or runs past the ellipsis is hidden on purpose.
       const shown = (r) => r.top < c.bottom - 2 && r.left < c.right;
-      let cut = 0, what = '';
+      // The pill's box (its background and 2 px padding) is kept apart from
+      // what is drawn as text or icon.
+      let cut = 0, what = '', pill = 0;
       clip.querySelectorAll('.chan-tag, .ph-icon, code').forEach((e) => {
         const r = e.getBoundingClientRect();
         if (!shown(r)) return;
         const o = out(r);
-        if (o > cut) { cut = o; what = e.className.baseVal != null ? 'icon' : (e.className || e.tagName); }
+        if (e.classList.contains('chan-tag')) pill = Math.max(pill, o);
+        else if (o > cut) { cut = o; what = e.className.baseVal != null ? 'icon' : e.tagName; }
       });
       const walk = document.createTreeWalker(clip, NodeFilter.SHOW_TEXT);
       for (let n; (n = walk.nextNode());) {
@@ -132,8 +146,8 @@ function rows(page) {
         }
       }
       const text = clip.textContent;
-      return { idx: Number(tr.dataset.entryIdx), h: tr.getBoundingClientRect().height,
-        emoji: EM.test(text), stub: text.includes(stub), text: text.trim().slice(0, 24), cut, what,
+      return { plain: text.includes('Plain gjÅ node'), idx: Number(tr.dataset.entryIdx), h: tr.getBoundingClientRect().height,
+        emoji: EM.test(text), stub: text.includes(stub), text: text.trim().slice(0, 24), cut, what, pill,
         lineHeight: getComputedStyle(clip).lineHeight };
     });
   }, STUB);
@@ -152,6 +166,14 @@ function heights(list) {
   return by;
 }
 
+// Nothing drawn as text or icon reaches outside the clip by more than 0.5 px
+// (rounding), and the channel pill's box by no more than pillPx.
+function assertNotCut(list, pillPx) {
+  const bad = list.filter(r => r.cut > 0.5 || r.pill > pillPx);
+  assert(bad.length === 0, 'cut off by the Details clip: ' + bad.map(r => `"${r.text}" ` +
+    (r.cut > 0.5 ? `${r.what} by ${r.cut.toFixed(1)} px` : `pill by ${r.pill.toFixed(1)} px`)).join('; '));
+}
+
 async function shot(page, bt, w, h) {
   if (!SHOT_DIR) return;
   await page.screenshot({ path: path.join(SHOT_DIR, `1567-${bt}-${w}x${h}.png`) });
@@ -168,40 +190,69 @@ async function shot(page, bt, w, h) {
       continue;
     }
     try {
-      for (const vp of [{ w: 768, h: 1024, row: 24 }, { w: 640, h: 900, row: 28 }, { w: 375, h: 560, row: 30 }]) {
-        await step(`${bt} ${vp.w}x${vp.h}: rows with an emoji, a taller fallback font, a pill or <code> are ${vp.row} px like the rest, nothing cut off`, async () => {
+      for (const vp of [{ w: 768, h: 1024 }, { w: 640, h: 900 }, { w: 375, h: 560 }]) {
+        await step(`${bt} ${vp.w}x${vp.h}: rows with an emoji, a taller fallback font, a pill or <code> are as tall as plain rows were before, nothing cut off`, async () => {
           const { ctx, page, stub } = await openPackets(browser, bt, vp.w, vp.h);
           try {
             const list = await rows(page);
             await shot(page, bt, vp.w, vp.h);
             assert(list.length >= KINDS.length, `precondition: every kind of row is drawn (${list.length} rows)`);
-            assert(list.some(r => r.emoji) && list.some(r => r.stub) && list.some(r => !r.emoji && !r.stub),
-              'precondition: rows with an emoji, with "¤" and with neither are drawn');
+            assert(list.some(r => r.emoji) && list.some(r => r.stub) && list.some(r => r.plain),
+              'precondition: rows with an emoji, with "¤" and plain rows are drawn');
             // Chromium (CI's browser) must run the stub, or the test cannot fail on Linux.
             assert(stub || bt !== 'chromium', 'precondition: Chromium has ascent-override for the stub fallback font');
             if (!stub) console.log(`    ${bt}: no ascent-override, so no stub fallback font; real emoji only`);
 
-            // The stub proves the test can fail on a platform whose emoji font
-            // is not taller: under line-height: normal its rows grow.
-            const grown = !stub ? null : await page.evaluate(async (stub) => {
+            // The reference is measured here, not hard-coded, so the test does
+            // not depend on the machine's fonts: the height of a plain row
+            // (text and icon only, no emoji) under the Details CSS rows had
+            // before #1567 (line-height normal, the icon at -0.125em). The
+            // stub also proves the test can fail on a platform whose emoji
+            // font is not taller: under that CSS its rows grow.
+            const before = await page.evaluate(async (stub) => {
               const s = document.createElement('style');
-              s.textContent = '#pktBody .col-details-clip { line-height: normal !important; }';
+              s.textContent = '#pktBody .col-details-clip { line-height: normal !important; } #pktBody .col-details-clip .ph-icon { vertical-align: -0.125em !important; }';
               document.head.appendChild(s);
               await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
               const hs = Array.from(document.querySelectorAll('#pktBody tr[data-entry-idx]'))
-                .map(tr => ({ stub: tr.querySelector('.col-details-clip').textContent.includes(stub), h: tr.getBoundingClientRect().height }));
+                .filter(tr => tr.dataset.entryIdx !== '0')
+                .map(tr => { const c = tr.querySelector('.col-details-clip');
+                  return { stub: c.textContent.includes(stub), plain: c.textContent.includes('Plain gjÅ node'), h: tr.getBoundingClientRect().height }; });
               s.remove();
               await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-              return Math.max(...hs.filter(x => x.stub).map(x => x.h)) - Math.max(...hs.filter(x => !x.stub).map(x => x.h));
+              const max = (a) => Math.max(...a.map(x => x.h));
+              return { plain: [...new Set(hs.filter(x => x.plain).map(x => Math.round(x.h)))],
+                grown: max(hs.filter(x => x.stub)) - max(hs.filter(x => !x.stub)) };
             }, STUB);
-            if (stub) assert(grown >= 2, `precondition: the stub fallback font grows a row under line-height: normal (by ${grown} px)`);
+            assert(before.plain.length === 1, `precondition: plain rows have one height under the old CSS: ${before.plain}`);
+            if (stub) assert(before.grown >= 2, `precondition: the stub fallback font grows a row under the old CSS (by ${before.grown} px)`);
 
             const by = heights(list);
-            console.log(`    ${bt} ${vp.w}x${vp.h}: row heights ${JSON.stringify(Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])))}, Details line-height ${list[0].lineHeight}`);
-            assert(Object.keys(by).length === 1 && Number(Object.keys(by)[0]) === vp.row,
-              `rows are not all ${vp.row} px: ${JSON.stringify(by)}`);
-            const cut = list.filter(r => r.cut > 0.5);
-            assert(cut.length === 0, 'cut off by the Details clip: ' + cut.map(r => `"${r.text}" ${r.what} by ${r.cut.toFixed(1)} px`).join('; '));
+            console.log(`    ${bt} ${vp.w}x${vp.h}: row heights ${JSON.stringify(Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])))}, plain rows before #1567 ${before.plain[0]} px, Details line-height ${list[0].lineHeight}`);
+            assert(Object.keys(by).length === 1 && Number(Object.keys(by)[0]) === before.plain[0],
+              `rows are not all ${before.plain[0]} px (a plain row before #1567): ${JSON.stringify(by)}`);
+            assertNotCut(list, 0.5);
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
+
+      // A fixed px line height does not grow with the font: a larger table
+      // font must not be cut off by the one-line clip, and rows stay one height.
+      for (const fontPx of [15, 18]) {
+        await step(`${bt} 375x560 with a ${fontPx} px table font: nothing cut off, one row height`, async () => {
+          const { ctx, page } = await openPackets(browser, bt, 375, 560, { fontPx });
+          try {
+            const list = await rows(page);
+            await shot(page, bt, 375, 560 + fontPx);
+            assert(list.length >= KINDS.length, `precondition: every kind of row is drawn (${list.length} rows)`);
+            const by = heights(list);
+            console.log(`    ${bt} 375x560 ${fontPx}px: row heights ${JSON.stringify(Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])))}, Details line-height ${list[0].lineHeight}`);
+            // Text and icons must be whole. The pill's box may lose 1 px, as
+            // it did at every font size before #1567 (2 px at 15 px).
+            assertNotCut(list, 1.5);
+            assert(Object.keys(by).length === 1, `rows are not all one height: ${JSON.stringify(by)}`);
           } finally {
             await ctx.close();
           }
@@ -217,8 +268,7 @@ async function shot(page, bt, w, h) {
           const by = heights(list);
           console.log(`    ${bt} 1280x800: row heights ${JSON.stringify(Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])))}`);
           assert(Object.keys(by).length === 1, `rows are not all one height: ${JSON.stringify(by)}`);
-          const cut = list.filter(r => r.cut > 0.5);
-          assert(cut.length === 0, 'cut off by the Details clip: ' + cut.map(r => `"${r.text}" ${r.what} by ${r.cut.toFixed(1)} px`).join('; '));
+          assertNotCut(list, 0.5);
         } finally {
           await ctx.close();
         }
