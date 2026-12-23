@@ -197,24 +197,30 @@ async function main() {
 
     await step('a theme-refresh during the wait does not start the wait again', async () => {
       const ctx = await context(browser, BASE, PHONES[0], { never: true });
+      // Counts the waits: a time limit here failed on a slow CI runner.
+      await ctx.addInitScript(() => {
+        let real;
+        window.__waits = [];
+        Object.defineProperty(window, 'meshConfigReadyWithin', { configurable: true,
+          set: (f) => { real = f; },
+          get: () => real && ((ms) => { window.__waits.push(performance.now()); return real(ms); }) });
+      });
       const page = await ctx.newPage();
       track(page);
       await page.goto('/#/home', { waitUntil: 'domcontentloaded' });
-      // Inside the wait (the chooser comes about 500 ms after Home's init).
+      // Inside the wait (the chooser comes about 500 ms after it starts).
       const sent = await page.evaluate(() => new Promise((resolve) => {
         const go = () => {
-          if (document.getElementById('chooseNew')) return resolve(-1);
-          if (performance.now() < 400) return requestAnimationFrame(go);
+          if (document.getElementById('chooseNew')) return resolve(false);
+          if (!window.__waits.length) return setTimeout(go, 5);
           window.dispatchEvent(new CustomEvent('theme-refresh'));
-          resolve(Math.round(performance.now()));
+          resolve(true);
         };
         go();
       }));
-      assert(sent > 0, 'the chooser came before the refresh could be sent');
+      assert(sent, 'the chooser came before the refresh could be sent');
       await page.waitForSelector('#chooseNew', { timeout: 5000 });
-      const at = (await boxLog(page))['#chooseNew'][0].t;
-      // A restarted wait would draw it 500 ms after the refresh.
-      assert(at < sent + 300, 'the chooser came at ' + at + ' ms, the refresh was sent at ' + sent + ' ms');
+      assert.equal(await page.evaluate(() => window.__waits.length), 1, 'waits started');
       await ctx.releaseHeld();
       await ctx.close();
     });
