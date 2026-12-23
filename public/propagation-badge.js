@@ -10,8 +10,11 @@
  * Live answer from the same result), and none while the page is hidden; a
  * page that becomes visible again with an answer older than POLL_MS asks
  * once. A request without an answer after TIMEOUT_MS counts as failed, and
- * an answer older than two polls is not shown while the next is awaited. Nothing here reacts to WebSocket traffic. The server caches the
- * answer for 60 s, so every client is answered from one computation.
+ * an answer older than two polls is not shown while the next is awaited.
+ * The age is looked at every CHECK_MS, without a request: a timer stands
+ * still while the computer sleeps, and the clock can be set. Nothing here
+ * reacts to WebSocket traffic. The server caches the answer for 60 s, so
+ * every client is answered from one computation.
  *
  * Every number comes from the response; the thresholds are the server's.
  * The text is set with textContent; the response names no node.
@@ -30,6 +33,7 @@
   var HREF = '#/analytics?tab=propagation&pwin=24h';
   var POLL_MS = 10 * 60 * 1000;
   var TIMEOUT_MS = 30 * 1000;
+  var CHECK_MS = 60 * 1000;
 
   // The last answer, when it was asked for, and the request in flight:
   // shared by every badge of the page.
@@ -138,17 +142,19 @@
       d.clearTimeout(timer);
       timer = null;
       if (!alive() || d.doc.hidden) return;
-      timer = d.setTimeout(tick, Math.max(0, shared.at + POLL_MS - d.now()));
+      timer = d.setTimeout(tick, Math.min(CHECK_MS, Math.max(0, shared.at + POLL_MS - d.now())));
     }
     function tick() {
       timer = null;
       if (!alive() || d.doc.hidden) return;
-      if (shared.at && d.now() - shared.at < POLL_MS && !shared.inflight) {
+      // Below zero: the clock was set back, so the answer's age is unknown.
+      var age = d.now() - shared.at;
+      if (shared.at && age >= 0 && age < POLL_MS && !shared.inflight) {
         apply(el, view(shared.resp));
         arm();
         return;
       }
-      if (d.now() - shared.at >= 2 * POLL_MS) el.hidden = true;
+      if (age < 0 || age >= 2 * POLL_MS) el.hidden = true;
       load(d).then(function () {
         if (!alive()) return;
         apply(el, view(shared.resp));

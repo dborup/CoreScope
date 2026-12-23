@@ -257,14 +257,20 @@ async function tapOrClick(h, touch, selector) {
       await gotoPage(h, '#/map');
       await h.settle();
       assert(await shown(h.page), 'lifted at first');
+      // The route answers in real time and the page's clock is a fake one, so
+      // wait for each request before moving the clock past its time limit.
+      const sent = async (n) => { for (let i = 0; i < 100 && h.requests < n; i++) await h.page.waitForTimeout(50); };
       h.state = 'hang';
-      await h.page.clock.runFor(10 * 60000 + 31000);
-      await h.settle();
+      await h.page.clock.runFor(10 * 60000);
+      await sent(2);
       assert(h.requests === 2, 'the second request went out, saw ' + h.requests);
+      await h.page.clock.runFor(31000);
+      await h.settle();
       assert(!(await shown(h.page)), 'still lifted from the old answer');
       h.state = 'lifted';
-      await h.page.clock.runFor(10 * 60000);
-      await h.settle();
+      await h.page.clock.runFor(10 * 60000 - 30000);
+      await sent(3);
+      for (let i = 0; i < 100 && !(await shown(h.page)); i++) await h.page.waitForTimeout(50);
       assert(h.requests === 3 && await shown(h.page), 'polling went on, requests ' + h.requests);
       await h.ctx.close();
     });

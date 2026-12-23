@@ -273,6 +273,31 @@ test('back after more than two polls: the old answer is hidden until the new one
   }
 });
 
+test('the computer slept, or the clock was set back: an old answer goes within a minute, with one request', async () => {
+  for (const [name, jump] of [['slept 10 hours', 600 * MIN], ['clock set back 1 hour', -60 * MIN]]) {
+    B._reset();
+    const e = env();
+    let skew = 0, hang = false;
+    const ok = e.opts();
+    const m = B.mount(e.host(), Object.assign({}, ok, { now: () => e.clock.now() + skew,
+      fetch: (u, i) => { const r = ok.fetch(u, i); return hang ? new Promise(() => {}) : r; } }));
+    await flush(); await flush();
+    await e.run(2 * MIN);
+    assert.ok(visible(m.el));
+    skew = jump; // the time moved, the timers did not, and the page saw no event
+    hang = true;
+    await e.run(MIN);
+    eq(e.calls.length, 2, name + ': one new request');
+    assert.ok(m.el.hidden, name + ': the old answer is gone while the new one is awaited');
+    hang = false;
+    await e.run(B.TIMEOUT_MS);
+    await e.run(10 * MIN - B.TIMEOUT_MS);
+    eq(e.calls.length, 3, name + ': polling goes on every 10 minutes');
+    assert.ok(visible(m.el), name + ': shown again');
+    m.destroy();
+  }
+});
+
 // ---- 4. wiring and styles ----
 
 test('wiring: index.html, eslint, the Map mount line, Live mount and destroy', () => {
