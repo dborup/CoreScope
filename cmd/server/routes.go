@@ -3649,10 +3649,11 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		if !scopeOK {
 			return
 		}
-		if region == "" && area == "" {
+		window := ParseTimeWindow(r)
+		if region == "" && area == "" && window.IsZero() {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompHashSizes)) // #492
 		}
-		writeJSON(w, visibleHashSizes(s.hiddenIdentities(), s.store.GetAnalyticsHashSizes(region, area))) // #1023 M3
+		writeJSON(w, visibleHashSizes(s.hiddenIdentities(), s.store.GetAnalyticsHashSizesWithWindow(region, area, window))) // #1023 M3
 		return
 	}
 	writeJSON(w, map[string]interface{}{

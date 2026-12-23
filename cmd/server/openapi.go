@@ -402,7 +402,12 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
 		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
 		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
-		"GET /api/analytics/hash-sizes":      {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network.", Tag: "analytics"},
+		"GET /api/analytics/hash-sizes": {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network. The selected window bounds total, distribution, hourly and topHops by when each packet was first seen. Repeater and adopter statistics span all retained history.", Tag: "analytics",
+			QueryParams: []paramMeta{
+				{Name: "window", Description: "Relative window: 1h, 24h/1d, 3d, 7d/1w or 30d (default: all retained data)", Type: "string"},
+				{Name: "from", Description: "RFC3339 start. An explicit from or to takes precedence over window.", Type: "string"},
+				{Name: "to", Description: "RFC3339 end. An explicit from or to takes precedence over window.", Type: "string"},
+			}},
 		"GET /api/analytics/hash-collisions": {Summary: "Hash collision detection", Description: "Identifies nodes sharing hash prefixes.", Tag: "analytics"},
 		"GET /api/analytics/subpaths":        {Summary: "Subpath analysis", Description: "Common routing subpaths through the mesh.", Tag: "analytics"},
 		"GET /api/analytics/subpaths-bulk":   {Summary: "Bulk subpath analysis", Tag: "analytics"},
