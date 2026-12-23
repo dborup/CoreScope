@@ -92,7 +92,7 @@ Links to a node, a packet, a packet's path, a terrain profile or a Danish area c
 
 ### Privacy and Hidden Nodes
 
-An owner can hide a node from the dashboard by renaming it to start with `🚫` (`hiddenNamePrefixes`) and sending an advert. A hidden node is left out of the node list, search and node page, its adverts are not served, and it is not named in the paths of the packets it relayed. Renamed back, it is shown again. Hiding is not deleting: the adverts are still sent on the radio. See [Hidden nodes](docs/user-guide/configuration.md#hidden-nodes).
+An owner can hide a node from the dashboard by renaming it to start with `🚫` (`hiddenNamePrefixes`) and sending an advert. A hidden node is left out of the node list, search and node page, its adverts are not served, and it is not named in the paths of the packets it relayed. One exception: Analytics → Requests names it, so nobody can hide how much they ask other people's nodes for. Renamed back, it is shown again. Hiding is not deleting: the adverts are still sent on the radio. See [Hidden nodes](docs/user-guide/configuration.md#hidden-nodes).
 
 The operator can also publish a fixed privacy notice at `#/privacy` (`privacy.enabled`, off by default).
 

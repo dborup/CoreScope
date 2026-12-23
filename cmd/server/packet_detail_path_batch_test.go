@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -187,4 +188,68 @@ func TestResolvedPathJobFewMisses(t *testing.T) {
 	resetLRU(s)
 	read(1)   // cold: every row is a miss
 	read(few) // warm: only the unresolved rows
+}
+
+// A warm packet reads its few uncached rows one by one, and those rows are
+// redacted like the batched ones (#1584, #1560 review N3). The rows were
+// unresolved when the LRU was warmed, so they are not cached; the ingestor
+// then backfills them with a path through a hidden node. The query count
+// shows which branch served them.
+func TestPacketDetailRedactsFewBackfilledPaths(t *testing.T) {
+	const n = 10 // one run of observation jobs, at least minBatchedObservationPaths
+	for _, test := range []struct {
+		misses, reads int
+	}{
+		{1, 1},
+		{7, 7}, // the most rows read one by one
+		{8, 1}, // the same cover for the batch query
+	} {
+		t.Run(fmt.Sprintf("%d misses", test.misses), func(t *testing.T) {
+			s := batch2224Store(t, true)
+			s.config = &Config{}
+			s.config.SetNodeBlacklist([]string{hidPK})
+			tx := &StoreTx{ID: 1, Hash: "warm"}
+			s.byTxID = map[int]*StoreTx{tx.ID: tx}
+			s.byHash = map[string]*StoreTx{tx.Hash: tx}
+			for id := 1; id <= n; id++ {
+				var resolved any
+				if id > test.misses {
+					resolved = hopRP(visPK)
+				}
+				tx.Observations = append(tx.Observations, &StoreObs{ID: id, TransmissionID: tx.ID, PathJSON: `["aa"]`})
+				if _, err := s.db.conn.Exec(`INSERT INTO observations VALUES (?, ?, '["aa"]', ?)`, id, tx.ID, resolved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(observations []map[string]any) {
+				t.Helper()
+				if len(observations) != n {
+					t.Fatalf("got %d observations, want %d", len(observations), n)
+				}
+				for _, row := range observations {
+					want := []*string{str2224(visPK)}
+					if id, ok := row["id"].(int); !ok {
+						t.Fatalf("observation id = %#v", row["id"])
+					} else if id <= test.misses {
+						want = []*string{nil, str2224(visPK)}
+					}
+					if got := row["resolved_path"]; !reflect.DeepEqual(got, want) {
+						t.Errorf("observation %v resolved_path = %#v, want %#v", row["id"], got, want)
+					}
+				}
+			}
+
+			s.GetObservationsForHash(tx.Hash) // Warm the LRU; unresolved rows are not cached.
+			if _, err := s.db.conn.Exec(`UPDATE observations SET resolved_path = ? WHERE resolved_path IS NULL`, hopRP(hidPK, visPK)); err != nil {
+				t.Fatal(err)
+			}
+			resetBulkTestQueryLog()
+			observations := s.GetObservationsForHash(tx.Hash)
+			if got := len(bulkTestQueryLog()); got != test.reads {
+				t.Fatalf("got %d path queries, want %d", got, test.reads)
+			}
+			check(observations)
+			check(s.GetObservationsForHash(tx.Hash)) // Now cached: LRU hits are redacted too.
+		})
+	}
 }

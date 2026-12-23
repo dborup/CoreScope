@@ -52,6 +52,7 @@
 - [GET /api/analytics/topology](#get-apianalyticstopology)
 - [GET /api/analytics/channels](#get-apianalyticschannels)
 - [GET /api/analytics/distance](#get-apianalyticsdistance)
+- [GET /api/analytics/requests](#get-apianalyticsrequests)
 - [GET /api/analytics/propagation](#get-apianalyticspropagation)
 - [GET /api/analytics/propagation/now](#get-apianalyticspropagationnow)
 - [GET /api/analytics/hash-sizes](#get-apianalyticshash-sizes)
@@ -3382,6 +3383,129 @@ are observed interval estimates, not confirmed firmware settings.
 | `409`  | `snapshot=` is not the published snapshot: `{ "error": string, "generated_at": string }` |
 | `500`  | Identity metadata could not be read (fail closed) |
 | `503`  | No snapshot published yet (warming up) |
+
+---
+
+## GET /api/analytics/requests
+
+Who asks the most, and which receivers are asked the most, over the whole
+mesh (#1548). It reads the same counters as
+[`/api/nodes/:pubkey/requests`](#get-apinodespubkeyrequests), over the same
+window, and needs no packet scan. A REQ carries one byte of the sender's key
+and one of the receiver's, so every row is a **prefix**, never a proven
+node: several nodes can share one, and their requests are counted
+together. No query parameters. The region, area and time filters do not
+apply.
+
+### Response `200`
+
+```jsonc
+{
+  "windowDays": 7, "coverageHours": 168, "incomplete": false, "rowLimit": 50,
+  "senders": {
+    "total": 60,
+    "rows": [
+      { "prefix": "ef", "requests": 1050, "requestsPerDay": 150,
+        "floodShare": 1, "airtimeMsPerDay": 9000,
+        "receivers": 3, "ambiguous": false,
+        "topReceivers": [
+          { "prefix": "11", "requests": 840,
+            "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" }],
+            "nodeCount": 1, "ambiguous": false,
+            "sender": { "pubkey": "<full key>", "name": "Example",
+                        "knownExit": false, "matchedBy": "login-prefix" } },
+          { "prefix": "14", "requests": 150, "nodes": [], "nodeCount": 0,
+            "ambiguous": true,
+            "senderCandidates": [ { "pubkey": "…", "name": "…", "knownExit": true, "matchedBy": "login-prefix" } ] }
+        ],
+        "name": { "pubkey": "<full key>", "name": "Example", "knownExit": false,
+                  "matchedBy": "login-prefix", "receivers": 1, "requests": 840 } }
+    ]
+  },
+  "receivers": {
+    "total": 41,
+    "rows": [
+      { "prefix": "11", "requests": 1540, "requestsPerDay": 220,
+        "floodShare": 0.5, "airtimeMsPerDay": 90000, "senders": 2,
+        "topSender": { "prefix": "ef", "requests": 840,
+                       "sender": { "pubkey": "…", "name": "Example", "knownExit": false, "matchedBy": "login-prefix" } },
+        "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" },
+                  { "pubkey": "<full key>", "name": "🚫 Valley", "role": "repeater",
+                    "nameHidden": true }],
+        "nodeCount": 2, "ambiguous": true }
+    ]
+  }
+}
+```
+
+- **Rows.** Each table lists at most `rowLimit` (50) prefixes, most
+  requests first, then the lowest prefix. `total` is the number of
+  prefixes with at least one request. Rates divide by the full window, as
+  on the node page.
+- **Senders.** A sender's totals are summed over every (sender, receiver)
+  pair in the window, not over the ten senders each receiver keeps.
+  `receivers` is the number of receiver prefixes it asked. `topReceivers`
+  are its five busiest receivers. `ambiguous` is true when more than one
+  key is known on the sender's prefix, counted as for receivers below: the
+  row can then be the requests of several nodes, even where it has a
+  `name`.
+- **Receivers.** `senders` is the number of distinct sender prefixes.
+  `topSender` is the busiest one: the first entry of the node page's
+  `requesters`.
+- **Nodes behind a prefix.** `nodes` lists at most five current nodes
+  with the receiver's prefix that are not blacklisted (see Visibility),
+  repeaters, room servers and sensors first; `nodeCount` counts all of
+  them. `ambiguous` is true when more than one key is known behind the
+  prefix, counting blacklisted, hidden, inactive and observer-only keys and
+  keys with unreadable metadata; blacklisted, inactive and observer-only
+  keys are never listed. A prefix known only from inactive or observer rows, or
+  from no row at all, keeps its receiver row with no `nodes` and is not
+  `ambiguous`.
+- **Names.** A pair's `sender` (or `senderCandidates`, when several
+  logged-in keys share the sender's prefix) follows exactly the rule of the
+  node page's `requesters`: the whole window counted, nothing missing at
+  the receiver, at least `listRequestersFromPerDay` for that pair, and a
+  login before the pair's first request by a named node that this answer
+  may show (see Visibility). A row's
+  `name` is given only when every pair that the rule names, at all of the
+  sender's receivers, names this one key. Beyond its five busiest
+  receivers a sender keeps at most 32 pairs that have a login and reach
+  the naming rate; a sender with more gets no row `name` (its
+  `topReceivers` keep theirs). The node page lists only a receiver's ten
+  busiest senders, so this answer can name a pair that no node page
+  shows. Its `receivers` and `requests`
+  say for how many receivers and how many requests the name holds, never
+  the whole row's count. A pair whose names do not agree, or that has
+  `senderCandidates`, leaves the row without a `name`.
+- **Visibility.** A row stays whoever holds the prefix: a receiver prefix
+  keeps its row, count and rank even when only hidden or blacklisted nodes
+  have it, and every sender keeps all its receivers.
+  - A key on `nodeBlacklist` or `observerBlacklist` is never a name, a
+    candidate or an entry of `nodes`, but it still counts for `ambiguous`.
+  - **Exception, in this endpoint only:** a node hidden by
+    `hiddenNamePrefixes` (its node, inactive or observer name, or its
+    newest advert) is shown here as if it were visible. It can be a
+    `name`, a `sender`, one of `senderCandidates` or an entry of `nodes`,
+    by the same rule as any other node, and its entry carries
+    `"nameHidden": true`. The table shows who spends airtime asking other
+    people's nodes, and renaming a node must not hide that. A node that is
+    also blacklisted stays withheld. Everywhere else, the node page
+    included, the node stays hidden: its node page answers `404`, so the
+    page shows its name as text without a link. `nameHidden` is left out
+    when false, and no other endpoint sends it.
+
+  Visibility is checked on every request, so a change takes effect on the
+  next one; the counters are cached for 30 s with the node page's.
+- **`incomplete`** is true when a counter cap or a dropped transmission
+  left a pair or login uncounted somewhere in the window: sender totals may
+  then be too low, and names are withheld where it happened.
+- **`coverageHours`** is the node page's: while it is below
+  `24 × windowDays` no name is given anywhere.
+
+| Status | When |
+|--------|------|
+| `404`  | `repeaterRequestStats.enabled` is false |
+| `503`  | Node metadata could not be read |
 
 ---
 

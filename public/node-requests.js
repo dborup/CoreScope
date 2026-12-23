@@ -205,7 +205,8 @@
     return section;
   }
 
-  const api = { applies, formatStats, create };
+  // rounded, percent and airtime are shared with Analytics › Requests (#1548).
+  const api = { applies, formatStats, create, rounded, percent, airtime };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NodeRequests = api;
 })(typeof window !== 'undefined' ? window : null);
