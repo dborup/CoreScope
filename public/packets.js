@@ -73,8 +73,9 @@
   function apply(table) {
     if (!table || !table.isConnected) return;
     if (table[REVEAL_FLAG]) {
-      // user explicitly requested reveal — clear hidden state and skip
-      clearHidden(table);
+      // user explicitly requested reveal — show every column and skip. Keep
+      // the "hide" button: every render of the rows re-applies (#1511).
+      table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
       return;
     }
     clearHidden(table);
