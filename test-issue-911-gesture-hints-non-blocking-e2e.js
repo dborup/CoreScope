@@ -11,8 +11,8 @@
  *      tab-swipe pill covers) reaches the button and dismisses that hint
  *      alone (on the chooser without Find your area: dagi answered off);
  *   1b. Home with Find your area above the chooser (#1326 M1, DAGI on): no
- *      hint takes a tap, no control's middle is covered, and a tap on the
- *      button's middle reaches it;
+ *      hint shows there (#1491: every pill would cover a control), and a tap
+ *      on the button's middle reaches it;
  *   2. Nodes: the first tap on the search field, on a point the edge-swipe
  *      pill covers, focuses it and dismisses the edge-swipe hint alone;
  *   3. the real flow Home > More > Nodes: the taps on More and Nodes
@@ -232,7 +232,7 @@ async function middleOf(page, sel) {
   // buttons move up, clear of both pills. The tap-through case below needs
   // a pill over the button, so it runs on the chooser without the block
   // (/api/config/client answered with dagi false); the block's own screen
-  // is checked for swallowed taps in the next step.
+  // is checked in the next step (#1491: no hint shows there).
   async function dagiOff(ctx) {
     await ctx.route(u => new URL(u).pathname === '/api/config/client', async r => {
       const res = await r.fetch();
@@ -271,12 +271,13 @@ async function middleOf(page, sel) {
       await ctx.close();
     });
 
-    await step(vp.name + ': Home with Find your area above the chooser (#1326): no hint takes a tap, no control is covered, the button is one tap', async () => {
+    await step(vp.name + ': Home with Find your area above the chooser (#1326, #1491): no hint shows, the button is one tap', async () => {
       const { ctx, page, errors } = await coldPhone(vp);
       await page.goto(BASE + '/#/', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#homeAreaInput', { timeout: 15000 });
-      await waitHints(page, ['tab-swipe', 'edge-drawer']);
-      await assertNothingSwallowed(page, 'Home with the area block');
+      await page.waitForSelector('#homeAreaSlot #homeAreaInput', { timeout: 15000 });
+      // The hints are scheduled 800 ms after the page settles.
+      await page.waitForTimeout(2000);
+      assert((await hintsShown(page)).length === 0, 'a hint shows on the first screen: ' + (await hintsShown(page)).join(','));
       const p = await middleOf(page, '#chooseExp');
       await tap(page, p.x, p.y);
       await page.waitForFunction(() => !document.getElementById('chooseExp'), null, { timeout: 3000 })
@@ -307,6 +308,8 @@ async function middleOf(page, sel) {
 
     await step(vp.name + ': Home > More > Nodes, a row under the row-swipe pill opens on the first tap, no list hint follows, Back to nodes', async () => {
       const { ctx, page, errors } = await coldPhone(vp);
+      // The chooser without Find your area, where the Home hints show (#1491).
+      await dagiOff(ctx);
       await page.goto(BASE + '/#/', { waitUntil: 'domcontentloaded' });
       await waitHints(page, ['tab-swipe', 'edge-drawer']);
       let p = await middleOf(page, '[data-bottom-nav-tab="more"]');

@@ -916,6 +916,9 @@
         dates.get(date).events.push(event);
       });
       if (!dates.size) return;
+      // The markers get a lane above the plot, so none covers a day or
+      // month the pointer could pick (#1417).
+      box.classList.add('growth-an-chart-events');
       var entries = h('div', 'growth-an-event-groups');
       entries.setAttribute('role', 'group');
       entries.setAttribute('aria-label', 'Media milestones');
@@ -971,6 +974,7 @@
     function drawDays() {
       var m = dailyModel(st.data, st.view);
       ui.dayBox.textContent = '';
+      ui.dayBox.classList.remove('growth-an-chart-events');
       ui.dayReadout.textContent = '';
       ui.dayLegend.textContent = '';
       ui.backfillNote.hidden = true;
@@ -1011,6 +1015,9 @@
       var pick = function (ev) { var i = pointerIndex(svg, ev, w, m.span, false); if (i >= 0) show(i); };
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
+      // A click listener makes the chart a tap target of its own: a finger
+      // near a milestone marker then picks here, not the marker (#1417).
+      svg.addEventListener('click', pick);
       ui.dayBox.appendChild(svg);
       drawEvents(ui.dayBox, svg, w, hgt, function (date) {
         return date < m.from || date > m.last ? NaN : x((dayMs(date) - dayMs(m.from)) / DAY_MS);
@@ -1027,6 +1034,7 @@
     function drawMonths() {
       var m = monthlyModel(st.data, st.view, now());
       ui.monthBox.textContent = '';
+      ui.monthBox.classList.remove('growth-an-chart-events');
       ui.monthReadout.textContent = '';
       ui.monthLegend.textContent = '';
       setShareMonth('');
@@ -1068,6 +1076,9 @@
       var pick = function (ev) { var i = pointerIndex(svg, ev, w, n, true); if (i >= 0) show(i); };
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
+      // A click listener makes the chart a tap target of its own: a finger
+      // near a milestone marker then picks here, not the marker (#1417).
+      svg.addEventListener('click', pick);
       ui.monthBox.appendChild(svg);
       var slots = new Map(m.bars.map(function (bar, i) { return [bar.month, i]; }));
       var today = dayKey(now());
@@ -1264,6 +1275,7 @@
     function showError(e) {
       st.data = null;
       ui.dayBox.textContent = ''; ui.monthBox.textContent = '';
+      ui.dayBox.classList.remove('growth-an-chart-events'); ui.monthBox.classList.remove('growth-an-chart-events');
       ui.dayHistory.textContent = ''; ui.monthHistory.textContent = '';
       ui.dayReadout.textContent = ''; ui.monthReadout.textContent = '';
       ui.dayLegend.textContent = ''; ui.monthLegend.textContent = '';
@@ -1357,7 +1369,7 @@
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
     historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,
-    niceTicks: niceTicks, xTicks: xTicks, dayTickLabels: dayTickLabels, tickTextWidth: tickTextWidth, TICK_GAP_PX: TICK_GAP_PX,
+    PAD: PAD, niceTicks: niceTicks, xTicks: xTicks, dayTickLabels: dayTickLabels, tickTextWidth: tickTextWidth, TICK_GAP_PX: TICK_GAP_PX,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);
