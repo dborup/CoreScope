@@ -363,6 +363,43 @@ func TestGatewayTx_OnlyARepeater(t *testing.T) {
 	}
 }
 
+// A target the site hides is refused as a node it does not know is: by the
+// node blacklist (any case) or a hidden name prefix, with nothing queued and
+// nothing charged, so the one send the burst allows still goes once it is
+// shown again. A non-owner still gets the owner refusal first.
+func TestGatewayTx_RefusesAHiddenTarget(t *testing.T) {
+	e := newGwEnv(t, func(c *gateway.Config) { c.AccountBurst = 1 })
+	refused := func(name string) {
+		t.Helper()
+		code, ref, _ := e.send(e.req1())
+		if code != http.StatusUnprocessableEntity || ref.Reason != gwReasonNotRepeater {
+			t.Fatalf("%s: %d %+v", name, code, ref)
+		}
+	}
+	e.srv.cfg.SetNodeBlacklist([]string{strings.ToUpper(e.target)})
+	refused("blacklisted")
+	e.srv.cfg.SetNodeBlacklist(nil)
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"Hill"})
+	refused("a hidden name")
+	if n := len(e.queued()); n != 0 {
+		t.Fatalf("%d queued for a hidden target", n)
+	}
+	e.srv.cfg.SetHiddenNamePrefixes(nil)
+	if code, ref, _ := e.send(e.req1()); code != http.StatusAccepted {
+		t.Fatalf("shown again, the burst's one send: %d %+v (a refusal was charged)", code, ref)
+	}
+	other := pk789("7")
+	e.addNode(other, "Hill two", "repeater", true)
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"Hill"})
+	tx := gwPacket(t, gateway.PayloadReq, gateway.RouteDirect, destOf(t, other))
+	w := e.req("POST", "/api/gateway/tx", gwBody(gwTestObserver, other, tx), withCookie(e.tok))
+	var ref GatewayRefusal
+	json.Unmarshal(w.Body.Bytes(), &ref)
+	if w.Code != http.StatusForbidden || ref.Reason != gwReasonNotOwner {
+		t.Fatalf("a hidden node the account does not own: %d %s", w.Code, w.Body)
+	}
+}
+
 // A 500 in the send handler says in the log what failed and why, so it can
 // be told apart; the answer names only what failed.
 func TestGatewayTx_LogsWhatFailed(t *testing.T) {

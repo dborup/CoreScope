@@ -321,6 +321,18 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		gatewayFail(w, "could not read the target", err)
 		return
 	}
+	// A node the site hides (the node and observer blacklists, a hidden
+	// name) is refused as a node it does not know is, before any window is
+	// charged: nothing is sent and nothing counts (§9). A failed name
+	// lookup refuses too.
+	if repeater {
+		hidden, err := s.isIdentityHidden(ctx, target)
+		if err != nil {
+			gatewayFail(w, "could not read the target", err)
+			return
+		}
+		repeater = !hidden
+	}
 	if !repeater {
 		writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonNotRepeater, "the gateway reaches repeaters only")
 		return

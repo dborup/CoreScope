@@ -790,7 +790,7 @@ about a later check: a non-owner of the target learns nothing about the observer
 | 403 | `cli_console_only` | for CLI: it came through the admin console's listener (§10) |
 | 422 | `target_mismatch` | the destination hash equals the first byte of `target` |
 | 403 | `not_verified_owner` | the account has an **active, verified** link to `target`: the node's own signed advert carried the link code, which proves control of the node. `self_reported` links do not count |
-| 422 | `target_not_repeater` | the target's adverts call it a repeater (`role` in `nodes`, ignoring case and surrounding spaces). A room server keeps a guest login in flash and answers it in another layout, and companions and sensors are not built for remote access. A node missing from `nodes` is refused too |
+| 422 | `target_not_repeater` | the target's adverts call it a repeater (`role` in `nodes`, ignoring case and surrounding spaces). A room server keeps a guest login in flash and answers it in another layout, and companions and sensors are not built for remote access. A node missing from `nodes` is refused too, and so is one the site hides (the node and observer blacklists, `hiddenNamePrefixes`), the same way, before any limit is charged |
 | 403 | `observer_not_owned` | for CLI: the account has an active verified link to the observer's node, whose key is the observer's |
 | 409 | `observer_unavailable` | the observer reported `downlink.state: "on"` with `v` 1 within `observerFreshMinutes`, through a source in `sources`, and is not in `observerBlacklist` |
 | 409 | `observer_no_cli` | for CLI: the observer's status says `cli: true` (§6); unknown reads as false |
