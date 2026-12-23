@@ -28,6 +28,8 @@ type nodeNotFoundResponse struct {
 	Error        string            `json:"error"`
 	InactiveNode *inactiveNodeInfo `json:"inactive_node,omitempty"`
 	Observer     *observerRef      `json:"observer,omitempty"`
+	// #1340 M3: with inactive_node, the replaced-hardware hint.
+	Replacement *NodeReplacementHint `json:"replacement,omitempty"`
 }
 
 type inactiveNodeInfo struct {
@@ -91,6 +93,10 @@ func (s *Server) lookupMissingNode(ctx context.Context, pubkey string) (nodeNotF
 	}
 	if identityHidden(s.cfg, pk, names...) {
 		return nodeNotFoundResponse{Error: "Not found"}, nil
+	}
+	// #1340 M3: a retired key's page says what probably replaced it.
+	if resp.InactiveNode != nil {
+		resp.Replacement = s.nodeReplacementFor(pk)
 	}
 	return resp, nil
 }

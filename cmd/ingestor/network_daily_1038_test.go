@@ -490,8 +490,10 @@ func TestNetworkDailyForeignByPosition1038(t *testing.T) {
 	if g := got["2026-12-14 all  observer 1"]; g != "1/0" {
 		t.Errorf("foreign observers %q, want 1/0 (placed by its node)", g)
 	}
-	if g := got["2026-12-14 region 1084 repeater 0"]; g != "3/0" {
-		t.Errorf("Hovedstaden (Copenhagen, Bornholm, Christiansø) %q, want 3/0", g)
+	// The point 250 m off Kronborg is in Helsingør by the coast rule
+	// (dagi.Coast, #1504), as on the server's filters.
+	if g := got["2026-12-14 region 1084 repeater 0"]; g != "4/0" {
+		t.Errorf("Hovedstaden (Copenhagen, Bornholm, Christiansø, off Kronborg) %q, want 4/0", g)
 	}
 	// Each point alone, so a miss names the place.
 	nc := f.config(nil, nil, nil, 0)

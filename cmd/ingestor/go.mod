@@ -87,3 +87,7 @@ replace github.com/meshcore-analyzer/dagi => ../../internal/dagi
 require github.com/meshcore-analyzer/lora v0.0.0
 
 replace github.com/meshcore-analyzer/lora => ../../internal/lora
+
+require github.com/meshcore-analyzer/dhm v0.0.0
+
+replace github.com/meshcore-analyzer/dhm => ../../internal/dhm

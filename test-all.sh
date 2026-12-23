@@ -403,6 +403,7 @@ run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
 run test-issue-1491-home-first-screen.js
+run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
@@ -503,6 +504,7 @@ run test-geofilter-draft.js
 run test-hash-color.js
 run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
+run test-1340-node-replacement.js
 run test-issue-740-node-place.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js

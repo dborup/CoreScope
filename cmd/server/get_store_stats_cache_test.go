@@ -114,17 +114,8 @@ const (
 // callers in obsCountsFlightFrame and statsFlightFrame. Re-verify it when
 // changing the Go version, golang.org/x/sync, or those function names.
 func statsFlightWaiters(frame string) int {
-	buf := make([]byte, 1<<16)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
 	waiters := 0
-	for _, g := range strings.Split(string(buf), "\n\n") {
+	for _, g := range strings.Split(fullStackDump(), "\n\n") {
 		if strings.Contains(g, frame) &&
 			strings.Contains(g, "singleflight.(*Group).Do(") &&
 			strings.Contains(g, "sync.(*WaitGroup).Wait(") &&

@@ -17,6 +17,8 @@
  *     framed around "actually observed" / packet traffic wording.
  *  4. #1914: shared Hash Issues links restore the selected byte size and
  *     its server data; selection survives navigation and refreshes.
+ *  5. Prefix collisions navigates to the selected risk section by click,
+ *     keyboard or touch under CSP; zero collisions remains a statistic.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1306-collisions-terminology-e2e.js
  */
@@ -81,6 +83,115 @@ async function assertHashView(page, bytes, collisionData) {
   assert(JSON.stringify(prefixes) === JSON.stringify((expected.collisions || []).map(c => c.prefix)), 'Collision risk rows differ from the selected server data');
   if (!prefixes.length) {
     assert((await page.locator('#collisionList').textContent()).includes('No ' + bytes + '-byte'), 'Empty collision result should name the selected byte size');
+  }
+}
+
+// Nonempty matrix counts for all three render paths, independent of the
+// real fixture's collision distribution. 1/2-byte cards derive their
+// counts from cells; 3-byte uses stats.collision_count.
+function collisionControlFixture() {
+  const nodes = [1, 2].map(n => ({ public_key: 'ab1234' + String(n).padStart(58, '0'), name: 'Repeater ' + n, role: 'repeater' }));
+  const risk = prefix => ({ prefix, appearances: 1, classification: 'unknown', nodes });
+  const stats = { total_nodes: 2, using_this_size: 2, unique_prefixes: 1, collision_count: 1 };
+  return { inconsistent_nodes: [], by_size: {
+    1: { stats, one_byte_cells: { AB: nodes }, collisions: [risk('AB')] },
+    2: { stats, two_byte_cells: { AB: { group_nodes: nodes, max_collision: 2, collision_count: 1, two_byte_map: { AB12: nodes } } }, collisions: [risk('AB12')] },
+    3: { stats, collisions: [risk('AB1234')] }
+  } };
+}
+
+async function assertCollisionControl(browser, mobile) {
+  const ctx = await browser.newContext(mobile
+    ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+    : { viewport: { width: 1280, height: 800 } });
+  try {
+    const origin = new URL(BASE).origin;
+    // Keep this test local and enforce inline-handler CSP even if the
+    // local server is configured to run with a looser development policy.
+    await ctx.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await ctx.route(url => url.origin === origin && url.pathname === '/', async route => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      headers['content-security-policy'] = [headers['content-security-policy'], "script-src-attr 'none'"].filter(Boolean).join(', ');
+      await route.fulfill({ response, headers });
+    });
+    const fixture = collisionControlFixture();
+    let collisionRequests = 0;
+    await ctx.route('**/api/analytics/hash-collisions*', route => {
+      collisionRequests++;
+      return route.fulfill({ json: fixture });
+    });
+    await ctx.addInitScript(() => {
+      window.addEventListener('theme-refresh', () => { window.__collisionsThemeReady = true; }, { once: true });
+      window.__collisionCspViolations = [];
+      document.addEventListener('securitypolicyviolation', e => {
+        if (e.effectiveDirective === 'script-src-attr') window.__collisionCspViolations.push(e.blockedURI);
+      });
+    });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15000);
+    const card = page.locator('#hashMatrix .analytics-stat-card').filter({ hasText: 'Prefix collisions' });
+    const risk = page.locator('#collisionRiskSection');
+    const installScrollProbe = () => risk.evaluate(el => {
+      const original = el.scrollIntoView.bind(el);
+      el.dataset.testScrollCount = '0';
+      el.scrollIntoView = options => {
+        el.dataset.testScrollCount = String(Number(el.dataset.testScrollCount) + 1);
+        original(options);
+      };
+    });
+    const scrollCount = () => risk.getAttribute('data-test-scroll-count').then(Number);
+    const activate = locator => mobile ? locator.tap() : locator.click();
+    async function checkScroll(expected) {
+      // Let the browser dispatch securitypolicyviolation for a blocked
+      // inline handler before reporting the result of the actual action.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const csp = await page.evaluate(() => window.__collisionCspViolations);
+      assert(await scrollCount() === expected, `Expected ${expected} risk scroll(s), got ${await scrollCount()} (CSP violations: ${JSON.stringify(csp)})`);
+      assert(!csp.length, 'Prefix collisions must not trigger an inline-handler CSP violation');
+    }
+
+    await openCollisions(page);
+    await assertHashView(page, 1, fixture);
+    await installScrollProbe();
+    let expectedScrolls = 0;
+    const initialRequests = collisionRequests;
+    for (const bytes of [1, 2, 3, 1]) {
+      if (hashParams(page).get('bytes') !== String(bytes)) await activate(page.locator(`.hash-byte-btn[data-bytes="${bytes}"]`));
+      await assertHashView(page, bytes, fixture);
+      // Exercise the nested value/icon, not just the button surface.
+      await activate(card.locator('.analytics-stat-value'));
+      await checkScroll(++expectedScrolls);
+      assert(await card.evaluate(el => el.tagName === 'BUTTON' && el.type === 'button' && el.tabIndex === 0), 'Nonzero collisions must render a focusable native button');
+      assert(await card.getAttribute('aria-controls') === 'collisionRiskSection', 'Collision control must name its target section');
+      const before = hashParams(page).get('bytes');
+      if (!mobile) {
+        await card.press('Enter');
+        await checkScroll(++expectedScrolls);
+        await card.press('Space');
+        await checkScroll(++expectedScrolls);
+      }
+      assert(hashParams(page).get('bytes') === before, 'Activating the card must retain byte size');
+    }
+    assert(collisionRequests === initialRequests, 'Byte switching and activating cards must not refetch collision data');
+
+    await refreshCollisions(page, () => page.evaluate(() => window.dispatchEvent(new Event('theme-refresh'))));
+    await assertHashView(page, 1, fixture);
+    await installScrollProbe();
+    await activate(card);
+    await checkScroll(1);
+
+    // A cold re-entry with a zero-count response must not expose an action,
+    // even after previously showing an actionable card.
+    fixture.by_size[3] = { stats: { ...fixture.by_size[3].stats, collision_count: 0 }, collisions: [] };
+    await openCollisions(page, '&bytes=3');
+    await assertHashView(page, 3, fixture);
+    await installScrollProbe();
+    assert(await card.evaluate(el => el.tagName === 'DIV' && el.tabIndex < 0 && !el.hasAttribute('aria-controls')), 'Zero collisions must not be a focusable control');
+    await activate(card);
+    await checkScroll(0);
+  } finally {
+    await ctx.close();
   }
 }
 
@@ -267,6 +378,9 @@ async function assertHashView(page, bytes, collisionData) {
       await page.unroute(routePattern);
     }
   });
+
+  await step('Prefix collisions card supports click and keyboard under CSP (desktop)', () => assertCollisionControl(browser, false));
+  await step('Prefix collisions card supports touch under CSP (phone)', () => assertCollisionControl(browser, true));
 
   await browser.close();
 
