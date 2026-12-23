@@ -52,7 +52,7 @@ Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Ob
 
 ## Find your area
 
-On a site that has the Danish areas turned on, Home has a **Find your area** box. Type a four-digit **Postnummer** (for example 8000) and click **Find**.
+On a site that has the Danish areas turned on, Home has a **Find your area** box. It is on the first screen too, above the question about how familiar you are with MeshCore, so you can look up your area before you answer. Type a four-digit **Postnummer** (for example 8000) and click **Find**.
 
 The answer shows the area's name and population, then:
 
