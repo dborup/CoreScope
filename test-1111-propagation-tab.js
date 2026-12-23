@@ -218,26 +218,43 @@ test('nearestOpening: the band under the tap, else the nearest by bars', () => {
 
 // ── 7. text ──
 test('statusText: openings in the window and the server longest link', () => {
-  eq(P.statusText(resp(), '7d'), '2 openings in the last 7 days · longest link 455 km');
-  eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link 455 km');
+  eq(P.statusText(resp(), '7d'), '2 openings in the last 7 days · longest link within 700 km: 455 km');
+  eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link within 700 km: 455 km');
   eq(P.statusText({ openings: [], longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
   // An older payload lacks the maximum: do not infer it from capped rows.
   eq(P.statusText({ openings: [], topEdges: [edge(A, B)] }, '14d'), 'No openings in the last 14 days');
   eq(P.statusText({ openings: [], persistentEdges: [edge(D, E, { persistent: true })] }, '72h'), 'No openings in the last 72 hours');
   // #1298 review N2: the hours the server served when it clamped the picked window.
-  eq(P.statusText(resp({ hours: 336 }), '30d'), '2 openings in the last 14 days · longest link 455 km');
-  eq(P.statusText(resp({ hours: 480 }), '30d'), '2 openings in the last 20 days · longest link 455 km');
-  eq(P.statusText(resp({ hours: 100 }), '7d'), '2 openings in the last 100 hours · longest link 455 km');
-  eq(P.statusText(resp({ hours: 720 }), '30d'), '2 openings in the last 30 days · longest link 455 km');
+  eq(P.statusText(resp({ hours: 336 }), '30d'), '2 openings in the last 14 days · longest link within 700 km: 455 km');
+  eq(P.statusText(resp({ hours: 480 }), '30d'), '2 openings in the last 20 days · longest link within 700 km: 455 km');
+  eq(P.statusText(resp({ hours: 100 }), '7d'), '2 openings in the last 100 hours · longest link within 700 km: 455 km');
+  eq(P.statusText(resp({ hours: 720 }), '30d'), '2 openings in the last 30 days · longest link within 700 km: 455 km');
 });
 
 test('#1419 statusText uses the server longestLink independently of capped rows', () => {
   const longestLink = edge(D, E, { km: 599, persistent: true });
   const data = resp({ longestLink });
-  eq(P.statusText(data, '7d'), '2 openings in the last 7 days · longest link 599 km');
+  eq(P.statusText(data, '7d'), '2 openings in the last 7 days · longest link within 700 km: 599 km');
   eq(P.statusText(resp({ longestLink, topEdges: [longestLink], suspectEdges: [] }), '7d'), P.statusText(data, '7d'));
-  eq(P.statusText(resp({ longestLink, topEdges: [], suspectEdges: [], persistentEdges: [longestLink] }), '7d'), '2 openings in the last 7 days · longest link 599 km');
-  eq(P.statusText(resp({ longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }), '7d'), '2 openings in the last 7 days · no long links in this window');
+  eq(P.statusText(resp({ longestLink, topEdges: [], suspectEdges: [], persistentEdges: [longestLink] }), '7d'), '2 openings in the last 7 days · longest link within 700 km: 599 km');
+  eq(P.statusText(resp({ longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }), '7d'), '2 openings in the last 7 days · no long links within 700 km in this window');
+});
+
+// #1525: a link whose ends are now over rules.maxKm apart is listed but
+// never the longest (#1456). Say so: the limit comes from the server.
+test('#1525 statusText names the server limit the longest link is judged within', () => {
+  eq(P.statusText(resp(), '7d'), '2 openings in the last 7 days · longest link within 700 km: 455 km');
+  eq(P.statusText(resp({ longestLink: null }), '7d'), '2 openings in the last 7 days · no long links within 700 km in this window');
+  eq(P.statusText(resp(), '7d', false, true), '2 openings in the last 7 days · longest link within 700 km for selected nodes: 455 km');
+  eq(P.statusText(resp({ longestLink: null }), '7d', false, true), '2 openings in the last 7 days · no long links within 700 km for selected nodes in this window');
+  // The number is the server's, not the page's.
+  const r650 = { rules: Object.assign({}, RULES, { maxKm: 650 }) };
+  eq(P.statusText(resp(r650), '7d'), '2 openings in the last 7 days · longest link within 650 km: 455 km');
+  eq(P.statusText(resp(Object.assign({ longestLink: null }, r650)), '7d'), '2 openings in the last 7 days · no long links within 650 km in this window');
+  // A server without rules.maxKm (before #1456) left no link out.
+  const noLimit = { rules: Object.assign({}, RULES, { maxKm: undefined }) };
+  eq(P.statusText(resp(noLimit), '7d'), '2 openings in the last 7 days · longest link 455 km');
+  eq(P.statusText(resp(Object.assign({ longestLink: null }, noLimit)), '7d'), '2 openings in the last 7 days · no long links in this window');
 });
 
 test('indexCaveat: only when the index is younger than the persistence window', () => {
@@ -359,7 +376,7 @@ test('render: one request opens the tab; status, timeline, cards, rows and the m
   const h = harness();
   await h.run();
   eq(h.requests, ['/analytics/propagation?hours=168']);
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link 455 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km: 455 km']);
   eq(h.find('prop-an-caveat')[0].hidden, true);
   eq(h.find('prop-an-card').length, 2);
   eq(h.find('prop-an-bar-lifted').length, 3);
@@ -453,16 +470,16 @@ test('#1419 a room-only My Mesh filters the links and survives a deep link reloa
   await flush(); await flush();
   eq(h.params().nodes, D);
   eq(h.requests, [win, win + '&nodes=' + D]);
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 521 km']);
   eq(h.find('prop-an-chip').map(c => c.getAttribute('data-key')), [D]);
   eq(loads.sort(), ['&role=repeater&geoFilter=0', '&role=room&geoFilter=0', '&role=room_server&geoFilter=0']);
   const sort = h.find('prop-an-sort')[0]; sort.value = 'km'; sort.fire('change'); await flush();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 521 km']);
   const reloaded = harness({ hash: h.hash, answers: { [win + '&sort=km&nodes=' + D]: filtered } });
   await reloaded.run();
   eq(reloaded.find('prop-an-chip').map(c => c.getAttribute('data-key')), [D]);
   eq(reloaded.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
-  eq(reloaded.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 521 km']);
+  eq(reloaded.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 521 km']);
 });
 
 test('#1419 never displays a stale selection or an opening maximum as the whole-window maximum', async () => {
@@ -484,9 +501,9 @@ test('#1419 never displays a stale selection or an opening maximum as the whole-
   h.find('prop-an-mine')[0].click(); await flush();
   eq(h.text('prop-an-status'), ['2 openings in the last 7 days']);
   finish(filtered); await flush();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 599 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 599 km']);
   h.find('prop-an-card').find(c => c.getAttribute('data-open') === P.openingKey(opening)).click(); await flush();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 599 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 599 km']);
   saved = A;
   let finishA;
   answers[win + '&nodes=' + A] = () => new Promise(resolve => { finishA = resolve; });
@@ -499,7 +516,7 @@ test('#1419 never displays a stale selection or an opening maximum as the whole-
   eq(h.requests.slice(-1), [range + '&sort=km&nodes=' + A]);
   eq(h.requests.filter(p => p === win + '&sort=km&nodes=' + A).length, 0, 'sort must not request the window again');
   finishA(resp({longestLink: edge(A, B, { km: 411 })})); await flush();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 411 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 411 km']);
 });
 
 test('#1419 late whole-window summaries cannot replace a newer opening node selection; errors retry on refresh', async () => {
@@ -532,7 +549,7 @@ test('#1419 late whole-window summaries cannot replace a newer opening node sele
   eq(h.find('prop-an-rows')[0].getAttribute('aria-busy'), null);
   answers[win + '&nodes=' + D] = resp({longestLink: edge(D, E, { km: 511 })});
   await h.fireTimer();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link for selected nodes 511 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km for selected nodes: 511 km']);
   eq(h.find('prop-an-row').map(r => r.getAttribute('data-edge')), [D + '-' + E]);
 });
 
@@ -579,7 +596,7 @@ test('filtered empty lists preserve the network-wide opening status', async () =
   const h = harness({ hash: '#/analytics?tab=propagation&nodes=' + F,
     data: resp({ longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [] }) });
   await h.run();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · no long links for selected nodes in this window']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · no long links within 700 km for selected nodes in this window']);
   eq(h.text('prop-an-no-links'), ['No long links for the selected nodes.']);
 });
 
@@ -850,7 +867,7 @@ test('render: empty state on an instance without long links', async () => {
     longestLink: null, topEdges: [], suspectEdges: [], persistentEdges: [], withheldEdges: 0, trackedEdges: 0, evictedEdges: 0 };
   const h = harness({ data: empty });
   await h.run();
-  eq(h.text('prop-an-status'), ['No openings in the last 7 days · no long links in this window']);
+  eq(h.text('prop-an-status'), ['No openings in the last 7 days · no long links within 700 km in this window']);
   eq(h.text('prop-an-no-openings'), ['No opening periods in this window.']);
   eq(h.text('prop-an-no-links'), ['No long links in this window.']);
   eq(h.find('prop-an-caveat')[0].hidden, false);
@@ -1119,7 +1136,7 @@ test('statusText / indexCaveat: "Loading history… (N of D days)" while the ser
   eq(P.indexCaveat(loading, NOW, null), '', 'no caveat while loading: the status says it');
   const done = resp({ history: { loading: false, daysLoaded: 30, days: 30 } });
   eq(P.historyLoading(done), false);
-  eq(P.statusText(done, '7d'), '2 openings in the last 7 days · longest link 455 km');
+  eq(P.statusText(done, '7d'), '2 openings in the last 7 days · longest link within 700 km: 455 km');
   eq(P.historyLoading(resp({ history: { loading: 'yes' } })), false);
 });
 
@@ -1139,7 +1156,7 @@ test('render: while loading, the status says so and refreshes every LOADING_REFR
   eq(h.opts[1].bust, true, 'a refresh while loading skips the cache');
   eq(h.timers.filter((t) => t.fn).map((t) => t.ms), [P.LOADING_REFRESH_MS]);
   await h.fireTimer();
-  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link 455 km']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link within 700 km: 455 km']);
   eq(h.timers.filter((t) => t.fn).map((t) => t.ms), [P.REFRESH_MS]);
   await h.fireTimer();
   eq(h.opts[3].bust, undefined, 'once loaded, refreshes use the cache again');
