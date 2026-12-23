@@ -4,9 +4,12 @@
 (function () {
   let nodes = [];
 
+  // #1480: only the browser's own My Mesh list is copied. The account's
+  // nodes count as favorites when read (app.js) and are never stored, so
+  // none stay behind after signing out.
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.list();
-    const favs = getFavorites();
+    const myNodes = MyNodes.localList();
+    const favs = getStoredFavorites();
     let changed = false;
     myNodes.forEach(mn => {
       if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
@@ -100,6 +103,19 @@
   function destroyAntennaClaimView() {
     if (antennaClaimView) antennaClaimView.destroy();
     antennaClaimView = null;
+  }
+  // Gateway downlink: Remote access on a repeater's full page. Its
+  // throwaway key lives as long as this view.
+  let nodeRemoteView = null;
+  function destroyNodeRemoteView() {
+    if (nodeRemoteView) nodeRemoteView.destroy();
+    nodeRemoteView = null;
+  }
+  // Gateway downlink: a repeater's public Telemetry section.
+  let nodeTelemetryView = null;
+  function destroyNodeTelemetryView() {
+    if (nodeTelemetryView) nodeTelemetryView.destroy();
+    nodeTelemetryView = null;
   }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
   // It holds the section in place while the parts that fill in after their
@@ -289,6 +305,21 @@
     return full ? '<tr><td>' + label + '</td><td>' + html + '</td></tr>' : '<dt>' + label + '</dt><dd>' + html + '</dd>';
   }
 
+  // #740 M1: the "Place" value of the side pane and the node page, from
+  // node.place (GET /api/nodes/{pk}): "8600 Silkeborg · Silkeborg Kommune",
+  // the postnummer a link to the existing #/nodes?postnr= DAGI filter. ''
+  // without a place. DAGI lists Christiansø (0411) as a kommune feature,
+  // but it belongs to no kommune, so it has no "Kommune" suffix.
+  var NO_KOMMUNE_SUFFIX = { '0411': true };
+  function renderNodePlace(place) {
+    var k = place && place.kommune;
+    if (!k || !k.name) return '';
+    var kommune = '<span class="node-place-kommune">' + escapeHtml(NO_KOMMUNE_SUFFIX[k.code] ? k.name : k.name + ' Kommune') + '</span>';
+    var pn = place.postnummer;
+    if (!pn || !pn.code) return kommune;
+    return '<a href="#/nodes?postnr=' + encodeURIComponent(pn.code) + '" class="node-place-postnr">' + escapeHtml(pn.code + ' ' + (pn.name || '')) + '</a> · ' + kommune;
+  }
+
   function renderNodeTimestampHtml(isoString) {
     if (typeof formatTimestampWithTooltip !== 'function' || typeof getTimestampMode !== 'function') {
       return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
@@ -410,6 +441,19 @@
     if (sf && typeof sf.nodeAction === 'function') {
       mountConfigAction(row, 'node-skraafoto', function () { return sf.nodeAction(n, window.MC_SKRAAFOTO_CFG); });
     }
+  }
+
+  /* The Telemetry button in a node's action row,
+   * after its Reach chip; node-telemetry.js builds it (viewButton). The full
+   * page, the side panel and the slide-over show it when the node detail
+   * answer they already loaded says telemetry: true, so opening a node asks
+   * nothing more; the full page also when its Telemetry section draws
+   * readings (mountPublic's onShown), for a verified owner whose readings
+   * the public does not see. */
+  function showTelemetryButton(row, pubkey) {
+    const NT = window.NodeTelemetry;
+    if (!row || !NT || typeof NT.viewButton !== 'function') return null;
+    return NT.viewButton(row, pubkey, row.querySelector('a[href$="/reach"]'));
   }
 
   // Tablet slide-over body. The API's node object carries `name`; advert_name
@@ -890,7 +934,8 @@
   // #259: the full-screen node view's Escape-to-go-back handler. Module level
   // so every init() registers the same reference and destroy() can remove it.
   function _nodesEsc(e) {
-    if (e.key === 'Escape') {
+    // A slide-over left open over this page (browser Back) takes the first press.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       document.removeEventListener('keydown', _nodesEsc);
       location.hash = '#/nodes';
     }
@@ -1299,6 +1344,7 @@
       // real fix either -- otherwise it'd plot a bogus marker off the
       // coast of Africa instead of falling back to the estimate below.
       const hasLoc = n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0);
+      const placeHtml = renderNodePlace(n.place);
       // Neighbor-centroid estimate (same technique Position-Fix Coverage
       // Gaps, View Path's approx markers, and Suspicious GPS Positions
       // use). Shown alongside a real fix too, not just as a fallback when
@@ -1334,6 +1380,7 @@
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
       const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      const previousRequests = keep && body.querySelector('#node-requests');
       // The ?section= hold (#1106) checks the page before it is replaced,
       // since the re-render moves the box too (#1184 review F1, F3).
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
@@ -1412,12 +1459,14 @@
           <tr><td>Packets Today</td><td>${stats.packetsToday || 0}</td></tr>
           ${stats.avgHops ? `<tr><td>Avg Hops</td><td>${stats.avgHops}</td></tr>` : ''}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
+          ${placeHtml ? `<tr id="row-node-place"><td>Place</td><td>${placeHtml}</td></tr>` : ''}
           ${hasEstLoc ? `<tr><td>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></td><td>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></td></tr>` : ''}
           ${renderEstimatePolicy(hasLoc, true)}
           ${renderHashPrefix(n, true)}
         </table>
 
         ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1448,6 +1497,13 @@
         const fresh = old && document.getElementById(old.id);
         if (fresh) fresh.replaceWith(old);
       });
+      // Keep the one requests snapshot (including a pending fetch) across a
+      // same-node redraw. Insert it before layout/scroll restoration.
+      if (window.NodeRequests && window.NodeRequests.applies(n)) {
+        const requests = previousRequests && previousRequests.dataset.node === n.public_key
+          ? previousRequests : window.NodeRequests.create(n, api);
+        if (requests) body.insertBefore(requests, document.getElementById('node-packets'));
+      }
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1498,12 +1554,53 @@
       });
 
       mountNodeActions(body.querySelector('.node-full-actions'), n);
+      // Looked up when called: a re-render of the same node has a new row.
+      const telemetryButton = () => showTelemetryButton(document.querySelector('#nodeFullBody .node-full-actions'), n.public_key);
+      if (nodeData.telemetry === true) telemetryButton();
       showOwnerClaim(body);
 
       // #789 M2b: shown only while owner claims are open on this site. A
       // re-render of the same node keeps the owner's flow where it was.
       if (window.AntennaClaims) antennaClaimView = window.AntennaClaims.mountOwnerSection(document.getElementById('node-antenna'), n, antennaClaimView);
       else destroyAntennaClaimView();
+      // Gateway downlink: the repeater's readings, public, once MeshView
+      // collects them. Remote access, shown only to a verified owner
+      // while the gateway is on; the owner turns the readings on and off
+      // there, and the Telemetry section follows. Both scroll themselves
+      // into view for their ?section=, since they are still hidden at the
+      // generic deep-link scroll below.
+      const hashQuery = new URLSearchParams(location.hash.split('?')[1] || '');
+      const sectionParam = hashQuery.get('section');
+      // The admin console's hand-over sends the page back with why it did
+      // not open (?console-error=): shown once, then taken out of
+      // the address so a reload or a shared link does not show it again.
+      const consoleError = hashQuery.get('console-error') || '';
+      if (consoleError) {
+        hashQuery.delete('console-error');
+        const rest = hashQuery.toString();
+        history.replaceState(null, '', location.pathname + location.search + location.hash.split('?')[0] + (rest ? '?' + rest : ''));
+      }
+      if (window.NodeTelemetry) {
+        nodeTelemetryView = window.NodeTelemetry.mountPublic(document.getElementById('node-telemetry'), n, nodeTelemetryView, {
+          scroll: sectionParam === 'node-telemetry',
+          enabled: window.NodeTelemetry.enabled,
+          onShown: telemetryButton,
+        });
+      } else destroyNodeTelemetryView();
+      if (window.NodeRemote) {
+        nodeRemoteView = window.NodeRemote.mount(document.getElementById('node-remote'), n, nodeRemoteView, {
+          directObservers: h.directObservers || [],
+          scroll: sectionParam === 'node-remote',
+          consoleError: consoleError,
+          onTelemetry: (state) => { if (nodeTelemetryView) nodeTelemetryView.update(state); },
+          // The route picked for remote access lives in the link (?route=);
+          // replaceState, so picking never re-inits.
+          route: hashQuery.get('route') || '',
+          onRoute: (key) => {
+            if (window.URLState) history.replaceState(null, '', location.pathname + location.search + window.URLState.updateHashParams({ route: key }));
+          },
+        });
+      } else destroyNodeRemoteView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
@@ -1765,6 +1862,8 @@
     document.removeEventListener('click', _onSectionLinkRetap);
     closeDetailView();
     destroyAntennaClaimView();
+    destroyNodeRemoteView();
+    destroyNodeTelemetryView();
     // Coming back to the same deep link later scrolls to it again.
     if (deepLinkScroll) deepLinkScroll.reset();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
@@ -2272,8 +2371,8 @@
       if (link) {
         e.preventDefault();
         var href = link.getAttribute('href');
-        if (href.indexOf('/analytics') !== -1 || href.indexOf('/reach') !== -1) {
-          // Analytics/Reach link — different page, force hashchange via replaceState + assign
+        if (href.indexOf('/analytics') !== -1 || href.indexOf('/reach') !== -1 || href.indexOf('/telemetry') !== -1) {
+          // Analytics/Reach/Telemetry link — different page, force hashchange via replaceState + assign
           history.replaceState(null, '', '#/');
           location.hash = href.substring(1);
         }
@@ -2409,7 +2508,7 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
-  async function selectNode(pubkey) {
+  async function selectNode(pubkey, previousRequests) {
     // On mobile, navigate to full-screen node view
     if (isPhoneLayout()) {
       location.hash = '#/nodes/' + encodeURIComponent(pubkey);
@@ -2417,13 +2516,15 @@
     }
     // Every selection starts a new detail view: pending responses from earlier
     // selections, including one for this same node, lose ownership.
-    const viewSeq = ++detailViewSeq;
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
-      selectedKey = pubkey;
-      if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
-      renderRows();
-      const so = window.SlideOver.open({
+      // Opening over another sheet first runs its onClose. Claim the new
+      // view after that callback has invalidated the old one.
+      // On a redraw leave the live section attached while node details load;
+      // a second redraw must still find it and not fetch another snapshot.
+      const current = previousRequests && previousRequests.closest('.slide-over-content');
+      const targetHash = hashNamesNode(location.hash, pubkey) ? location.hash : paneHash(pubkey);
+      const so = current || window.SlideOver.open({
         title: 'Node detail',
         // Resolver runs after onClose re-renders rows, so look the row up
         // by data-key after the new tbody is in place.
@@ -2432,25 +2533,66 @@
             + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
             + '"]');
         },
+        // The sheet may be stale: after browser Back it can lie over another
+        // node's full page. It must not end that page's view or its URL.
         onClose: function () {
           selectedKey = null;
-          history.replaceState(null, '', '#/nodes');
+          if (hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', '#/nodes');
           renderRows();
         }
       });
-      so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+      const viewSeq = ++detailViewSeq;
+      selectedKey = pubkey;
+      if (location.hash !== targetHash) history.replaceState(null, '', targetHash);
+      renderRows();
+      if (!current) so.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
       try {
         const data = await fetchNodeDetail(pubkey);
-        if (selectedKey !== pubkey) return;
+        if (viewSeq !== detailViewSeq || selectedKey !== pubkey || !so.isConnected) return;
         const n = (data && data.node) || data || {};
         const titleEl = document.querySelector('.slide-over-title');
         if (titleEl) titleEl.textContent = n.name || n.advert_name || (n.public_key ? n.public_key.slice(0, 10) : 'Node');
+        const scroll = current ? so.scrollTop : 0;
         so.innerHTML = renderSlideOverBody(n);
+        if (data && data.telemetry === true) {
+          // Next to "Open full detail →" and styled like it (a button, not
+          // a chip). The link stays on the nodes page as SlideOver sees it,
+          // so it closes the panel itself.
+          const full = so.querySelector('a.btn-primary[href^="#/nodes/"]');
+          const tb = full && showTelemetryButton(full.parentNode, n.public_key);
+          if (tb) {
+            tb.classList.remove('node-action-chip');
+            tb.style.marginLeft = '8px';
+            tb.addEventListener('click', () => window.SlideOver.close());
+          }
+        }
+        if (window.NodeRequests && window.NodeRequests.applies(n)) {
+          const requests = previousRequests && previousRequests.dataset.node === n.public_key
+            ? previousRequests : window.NodeRequests.create(n, api);
+          if (requests) {
+            // Same-page links do not trigger SlideOver's automatic route
+            // cleanup. Close before following any ordinary link from the
+            // section, without taking over modifier/new-tab clicks.
+            if (requests !== previousRequests) requests.addEventListener('click', e => {
+              if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+              const link = e.target.closest('a[href]');
+              if (!link) return;
+              const target = link.getAttribute('href');
+              e.preventDefault();
+              window.SlideOver.close();
+              location.hash = target;
+            });
+            so.append(requests);
+          }
+        }
+        if (current) so.scrollTop = scroll;
       } catch (e) {
+        if (viewSeq !== detailViewSeq || !so.isConnected) return;
         so.innerHTML = '<div class="text-muted">Error: ' + (e && e.message ? e.message : String(e)) + '</div>';
       }
       return;
     }
+    const viewSeq = ++detailViewSeq;
     selectedKey = pubkey;
     if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
@@ -2488,6 +2630,7 @@
     // Same "real fix" convention and estimate-alongside-real-fix behavior
     // as loadFullNode above -- see its comments.
     const hasLoc = n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0);
+    const placeHtml = renderNodePlace(n.place);
     const estimatesEnabled = window.EstimatedPositions?.enabled() !== false;
     const hasEstLoc = estimatesEnabled && n.estimated_lat != null && n.estimated_lon != null;
 
@@ -2534,6 +2677,7 @@
             <dt>Packets Today</dt><dd>${stats.packetsToday || 0}</dd>
             ${stats.avgHops ? `<dt>Avg Hops</dt><dd>${stats.avgHops}</dd>` : ''}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
+            ${placeHtml ? `<dt>Place</dt><dd id="pane-node-place">${placeHtml}</dd>` : ''}
             ${hasEstLoc ? `<dt>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></dt><dd>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></dd>` : ''}
             ${renderEstimatePolicy(hasLoc, false)}
             ${renderHashPrefix(n, false)}
@@ -2623,6 +2767,10 @@
     }
 
     mountNodeActions(panel.querySelector('.node-detail-actions'), n);
+    if (data.telemetry === true) {
+      const tb = showTelemetryButton(panel.querySelector('.node-detail-role'), n.public_key);
+      if (tb) tb.style.marginLeft = '4px';
+    }
     bindCopyUrl(panel.querySelector('#panelCopyUrlBtn'), n);
 
     // Wire "Details" button via the unified navigateToNode helper
@@ -2723,7 +2871,10 @@
           // the hash and the router opened that node's full page instead
           // of the page asked for. Only a selection the URL still names
           // is re-rendered.
-          if (selectedKey && hashNamesNode(location.hash, selectedKey)) selectNode(selectedKey);
+          if (selectedKey && hashNamesNode(location.hash, selectedKey)) {
+            const requests = document.querySelector('.slide-over-content #node-requests');
+            selectNode(selectedKey, requests);
+          }
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -2742,6 +2893,7 @@
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
+  window._nodesRenderNodePlace = renderNodePlace;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

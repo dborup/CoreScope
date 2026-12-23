@@ -54,6 +54,9 @@ window.ObserverDetailNaiveBanner = {
   // days selector's reloads (the section does not depend on the range).
   let scoreDataP = null;
   let scoreDataFor = null;
+  // The Scout's list, asked once a visit (a new time
+  // range draws it again from the same answer); null until the first load.
+  let scoutListP = null;
 
   function destroyCharts() {
     charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -79,6 +82,7 @@ window.ObserverDetailNaiveBanner = {
   function init(app, routeParam) {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
+    scoutListP = null;
     sectionHashWritten = null;
     scoreDataP = null;
     scoreDataFor = null;
@@ -89,7 +93,7 @@ window.ObserverDetailNaiveBanner = {
     }
 
     app.innerHTML = `
-      <div class="observer-detail-page" style="padding:16px">
+      <div class="observer-detail-page">
         <div class="page-header" style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
           <a href="#/observers" class="btn-icon" title="Back to Observers" aria-label="Back">←</a>
           <h2 style="margin:0" id="obsTitle">Observer Detail</h2>
@@ -154,6 +158,7 @@ window.ObserverDetailNaiveBanner = {
     if (deepLinkScroll) deepLinkScroll.reset();
     destroyCharts();
     currentId = null;
+    scoutListP = null;
     airtimeSeq++;
   }
 
@@ -178,6 +183,12 @@ window.ObserverDetailNaiveBanner = {
       const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
       analyticsP.catch(function() {});
+      // The repeaters this observer is asked
+      // through for their readings, one request a visit and only while the
+      // server collects telemetry (NodeTelemetry.scoutList); null or an
+      // empty list draws no section. It never rejects.
+      if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
+      const scoutP = scoutListP;
       const obs = await obsP;
       // Only the latest load of the current visit owns the detail view.
       if (generation !== detailGeneration) return;
@@ -194,6 +205,10 @@ window.ObserverDetailNaiveBanner = {
       }
       const scoreDataDoneP = fillScoreDataSection(obs, generation, scoreDataP);
       loadAirtimeCards(loadId);
+      scoutP.then(function(list) {
+        if (generation !== detailGeneration) return;
+        fillScoutRegion(list);
+      });
       skewP.then(function(arr) {
         if (generation !== detailGeneration) return;
         var obsSkew = null;
@@ -247,6 +262,18 @@ window.ObserverDetailNaiveBanner = {
         errEl.firstChild.textContent = 'Error: ' + e.message;
       }
     }
+  }
+
+  // The Telemetry section, the Scout's list
+  // (NodeTelemetry.scoutSection, built with createElement), or nothing when
+  // there is no repeater to show or the list was not asked.
+  function fillScoutRegion(list) {
+    const region = document.getElementById('obsTelemetryRegion');
+    const NT = window.NodeTelemetry;
+    if (!region || !NT) return;
+    const box = list ? NT.scoutSection(list, NT.agoText) : null;
+    region.textContent = '';
+    if (box) region.appendChild(box);
   }
 
   // #497 — same bulk URL and TTL as the observer list, so it is usually a cache
@@ -716,6 +743,7 @@ window.ObserverDetailNaiveBanner = {
         <h4 class="obs-dn-heading" id="obsNeighborsHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors <span class="text-muted obs-dn-summary" id="obsNeighborsSummary" data-testid="obs-neighbors-summary"></span></h4>
         <div id="obsNeighborsRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
       </div>
+      <div id="obsTelemetryRegion"></div>
       <div id="obsChartsRegion" class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
           <h3 style="margin:0 0 8px;font-size:0.95em">Packets Over Time</h3>

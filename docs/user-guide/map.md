@@ -192,6 +192,10 @@ These layers come from Danmarks Højdemodel (DHM), the Danish national height mo
 - **Show contour lines by default**, and **Contour lines from zoom**.
 - **Elevation colours opacity (%)**: 60 % by default.
 
+## Time machine
+
+The clock button beside the zoom buttons opens the time machine: the nodes as they were first heard, step by step, by **Day**, **Week** or **Month**, with **Foreign** for nodes outside Denmark. Its download icon saves the same view as an animated GIF for a post or a newsletter: the step you chose, the node types ticked under [Node Types](#node-types) and **Foreign**. Ticking a node type on or off while the time machine is open changes the GIF at once. A GIF has at most 104 frames, so by day it shows the last 104 days; with **Day** chosen and node types first heard longer ago, the panel says so under its header ("GIF: the last 104 days") before you download. Observers are not a node type in the GIF; with no other node type ticked the icon is off and the panel says why. The GIF is offered when the server offers growth cards. See [Growth](analytics.md#growth) for what the GIF shows and how its numbers relate to the charts.
+
 ## Links to a map view
 
 The address of the Map page can carry the view and the layers, so a link opens the same map for someone else.
@@ -205,6 +209,10 @@ The address of the Map page can carry the view and the layers, so a link opens t
 - Layers: `masts=0` turns antenna sites off and `mastsInt=1` turns the interference rings on. `terrain=terrain` or `terrain=surface` picks a hillshade. `contours=1`, `elevation=1` and `heritage=1` turn on contour lines, elevation colours and ancient monuments.
 
 Without a view in the link, the map opens where you left it last time, or at the site's default view. A link that names a Danish area is the exception: it fits the map to the area, even over the view you left. When the link also carries a view of its own (`lat`, `lon` and `zoom`, a node, a packet's route or a profile), that view wins and the area's outline is drawn without moving the map.
+
+## Lifted conditions
+
+While the last hour looks like a tropospheric opening (many long links at once, see [Propagation](analytics.md#propagation)), a badge **Lifted conditions · N long links** appears at the top of the map (**Lifted · N links** on a phone). Tap it to see the links on the Analytics Propagation tab. It steps aside while a popup or the path profile's hint is open, and is not shown otherwise.
 
 ## Tips
 

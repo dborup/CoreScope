@@ -43,7 +43,20 @@ func goldenCases(t testing.TB) []goldenCase {
 		n.Pos = denmarkPos(22 + len(towns)*i)
 		local = append(local, n)
 	}
+	// #1460: the repeaters by day over 90 days, as the server filters
+	// them; and a week GIF with milestones, one in the last frame.
+	var repeaters []Node
+	for _, n := range fxNodes(400, today-120, today) {
+		if n.Role == "repeater" {
+			repeaters = append(repeaters, n)
+		}
+	}
+	marked := Input{Scope: "Denmark", Step: Week, Today: today, Land: fxDenmark(t), Nodes: fxNodes(400, today-7*11, today), Milestones: []Milestone{
+		{Day: today - 9, Label: "MeshView in the local paper"}, {Day: today, Label: "A label of forty characters, quite long!"},
+	}}
 	return []goldenCase{
+		{name: "repeaters-90d-day", in: Input{Scope: "Denmark", Step: Day, Today: today, Range: 90, Roles: []string{"repeater"}, Land: fxDenmark(t), Nodes: repeaters}, dark: true},
+		{name: "milestones-week", in: marked, dark: true},
 		{name: "denmark-week", in: Input{Scope: "Denmark", Step: Week, Today: today, Land: fxDenmark(t), Nodes: fxNodes(400, today-7*11, today)}, dark: true},
 		{name: "denmark-week-light", in: Input{Scope: "Denmark", Step: Week, Today: today, Land: fxDenmark(t), Nodes: fxNodes(400, today-7*11, today)}},
 		{name: "kommune-month", in: Input{Scope: name, Step: Month, Today: today, Land: lemvig, Nodes: local}, dark: true},
@@ -127,7 +140,10 @@ func TestGolden(t *testing.T) {
 			}
 			seen := compose(t, decode(t, b))
 			last := len(seen) - 1
-			runs := "static\n" + formatRuns(tr.static) + "first\n" + formatRuns(tr.frames[0].runs) + "last\n" + formatRuns(tr.frames[last].runs)
+			// The milestone labels (#1460) follow each frame's header; a
+			// case without milestones has none, so its file is as before.
+			runs := "static\n" + formatRuns(tr.static) + "first\n" + formatRuns(tr.frames[0].runs) + formatRuns(tr.frames[0].marks) +
+				"last\n" + formatRuns(tr.frames[last].runs) + formatRuns(tr.frames[last].marks)
 			base := filepath.Join(dir, c.name)
 			frames := map[string]*image.Paletted{"first": seen[0], "last": seen[last]}
 			if *update {

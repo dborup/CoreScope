@@ -42,6 +42,7 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-issue-1480-account-favorites.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
@@ -77,6 +78,7 @@ run test-issue-807-hash-size-unknown.js
 run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
+run test-node-requests.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
@@ -119,7 +121,9 @@ run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js
 run test-scope-audit.js
 run test-1370-scope-audit-evidence.js
+run test-issue-1045-message-hash-scope.js
 run test-1455-scope-audit-background.js
+run test-1469-scope-transport-background.js
 run test-analytics-nodes-without-scope.js
 run test-issue-560-role-breakdown.js
 run test-analytics-table-ids-unique.js
@@ -202,6 +206,7 @@ run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
+run test-1111-lifted-badge.js
 run test-1295-propagation-range.js
 run test-1038-growth-tab.js
 run test-1038-growth-area.js
@@ -395,6 +400,8 @@ run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
+run test-issue-1326-home-newcomer.js
+run test-issue-1491-home-first-screen.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
@@ -402,6 +409,7 @@ run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
+run test-issue-1490-choropleth-perf-ratio.js
 run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-fit-area-links.js
@@ -416,6 +424,7 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
+run test-issue-1474-bottom-nav-reserve.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js
@@ -493,6 +502,7 @@ run test-geofilter-draft.js
 run test-hash-color.js
 run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
+run test-issue-740-node-place.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js
 run test-issue-217-full-names.js
@@ -550,6 +560,60 @@ run test-meshguide-sync.js
 run test-1035-scope-guide.js
 run test-1035-node-scope-check.js
 run test-1035-meshguide-drift.js
+
+# Gateway downlink (docs/specs/gateway-downlink.md): the browser's MeshCore
+# crypto and packets, and the bench prototype built on them
+run test-mesh-crypto.js
+run test-mesh-remote.js
+# the transport shared by Remote access and the admin console
+run test-mesh-session.js
+run test-gateway-proto.js
+run test-gateway-proto-crypto.js
+# the Remote access section on a repeater's node page
+run test-node-remote.js
+# its background telemetry graphs, and the admin's hide checkbox
+run test-node-telemetry.js
+# the picker of the owner's own route through repeaters
+run test-own-route.js
+run test-own-route-picker.js
+# its map of the repeaters on the node page
+run test-own-route-map.js
+# the Telemetry view and the drawing it shares
+run test-node-telemetry-view.js
+# its four graph colours in Customize
+run test-node-telemetry-theme.js
+# its graphs a row, which graphs and opening range in Customize
+run test-node-telemetry-customizer.js
+# the admin console's key store and origin check
+run test-admin-console-keystore.js
+# its admin passkey, whose PRF the node keys are worked out from
+run test-admin-console-passkey.js
+# its node and key screen
+run test-admin-console-enrol.js
+# the console's access check with its stable key
+run test-admin-console-session.js
+# its screen, live feed and API helper
+run test-admin-console-check.js
+# its command box
+run test-admin-console-cli.js
+# its removal screen
+run test-admin-console-remove.js
+# moving a node to another admin passkey
+run test-admin-console-move.js
+# its settings rows and scope tools
+run test-admin-console-settings.js
+run test-admin-console-scopes.js
+# its view kit for MeshView's data
+run test-admin-console-data.js
+# the chosen node's overview from MeshView's data
+run test-admin-console-overview.js
+run test-admin-console-neighbours.js
+run test-admin-console-contrast.js
+# The console's tabs and fixed command line.
+run test-admin-console-tabs.js
+# the account page's view of the console's reports per node
+run test-account-adminkeys.js
+run test-telemetry-admin.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js

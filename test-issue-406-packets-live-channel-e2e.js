@@ -27,6 +27,12 @@ const initial = [packet(1, { channel: '#one', channelHashHex: 'AB' }),
   // stays authoritative: the frontend must not re-filter this HTTP result.
   { ...packet(4, {}), decoded_json: null }];
 const matches = { '#one': [1, 4], '#two': [2], enc_AB: [1, 3], enc_CD: [2] };
+// #1470: grouped rows served after the live ones, for the reload comparison.
+// Field list as cmd/server/store.go groupedTxsToPage writes a grouped row.
+const served = [];
+// #1497: GET /api/packets/<hash> bodies, for the rows a test expands or selects.
+const details = {};
+const apiCalls = [];
 
 async function main() {
   const browser = await chromium.launch({ headless: true,
@@ -43,17 +49,23 @@ async function main() {
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname.startsWith('/api/')) apiCalls.push(url.pathname);
       if (url.pathname === '/api/packets') {
         requests.push(url.searchParams);
         let ids = matches[url.searchParams.get('channel')] || [1, 2, 3, 4];
         if (url.searchParams.has('hash')) ids = [Number.parseInt(url.searchParams.get('hash'), 16)];
-        const packets = initial.filter(p => ids.includes(p.id));
+        let packets = initial.filter(p => ids.includes(p.id));
+        if (!url.searchParams.get('channel') && !url.searchParams.has('hash')) packets = served.concat(packets);
         return route.fulfill({ json: { packets, total: packets.length } });
+      }
+      if (url.pathname.startsWith('/api/packets/') && details[url.pathname.slice(13)]) {
+        return route.fulfill({ json: details[url.pathname.slice(13)] });
       }
       if (url.pathname === '/api/channels') return route.fulfill({ json: { channels:
         ['#one', '#two', 'enc_AB', 'enc_CD'].map(h => ({ hash: h, name: h })) } });
       if (url.pathname === '/api/observers') return route.fulfill({ json: { observers: [
-        { id: 'fixture-observer', name: 'Fixture observer', iata: 'AAA' }] } });
+        { id: 'fixture-observer', name: 'Fixture observer', iata: 'AAA' },
+        { id: 'fixture-observer-2', name: 'Second observer', iata: 'BBB' }] } });
       if (url.pathname === '/api/nodes') {
         if (nodesHeld) {
           nodesHeld();
@@ -69,7 +81,7 @@ async function main() {
     });
     await page.goto(ORIGIN + '/#/packets?channel=%23one');
     await page.addStyleTag({ path: path.join(PUB, 'style.css') });
-    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
+    for (const file of ['payload-labels.js', 'roles.js', 'my-nodes.js', 'app.js', 'packet-helpers.js', 'packet-filter.js', 'geo-distance.js', 'hop-resolver.js', 'hop-display.js']) {
       await page.addScriptTag({ path: path.join(PUB, file) });
     }
     await page.evaluate(() => {
@@ -221,6 +233,194 @@ async function main() {
     assert((await shown()).includes(hash(60)), 'empty channel selection must pass non-GRP traffic'); checks++;
     assert((await shown()).includes(hash(61)), 'empty channel selection must pass missing channel fields'); checks++;
     console.log('PASS: All Channels keeps normal unfiltered live traffic');
+
+    // #1461: a live packet has no observer_iata of its own. The page adds it
+    // from the observer list, so the region filter keeps live rows, flat and
+    // grouped. The accepted row is sent last: it shows that both are handled.
+    await page.locator('#packetFilterInput').fill('iata == "AAA"');
+    await page.waitForSelector('#packetFilterInput.filter-active');
+    send({ ...packet(70, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(71, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(70)), 'a live packet from outside the region must stay hidden'); checks++;
+    await page.locator('#fGroup').click();
+    await page.waitForSelector('#pktLeft[data-loaded="true"]');
+    send({ ...packet(72, { channel: '#one' }), observer_id: 'unknown-observer', observer_name: 'Elsewhere' });
+    await flush(packet(73, { channel: '#one' }));
+    assert(!(await shown()).includes(hash(72)), 'a new live group from outside the region must stay hidden'); checks++;
+    console.log('PASS: the region filter keeps live packets of the region, flat and grouped');
+
+    // #1470: a live packet that starts a new group carries the fields the
+    // grouped API row has and the filter reads. Each case sends a packet the
+    // filter rejects, then one it accepts (the sentinel, as above).
+    async function filterLive(expr, field, miss, hit) {
+      await page.locator('#packetFilterInput').fill(expr);
+      await page.waitForFunction(e => location.hash.includes('filter=' + encodeURIComponent(e)), expr);
+      if (miss) send(miss);
+      try { await flush(hit); } catch (e) { throw new Error('new live group hidden by `' + expr + '`: ' + field + ' not copied'); }
+      if (miss) { assert(!(await shown()).includes(miss.hash), '`' + expr + '` must still hide a new live group that does not match'); checks++; }
+      console.log('PASS: `' + expr + '` matches a new live group (' + field + ')');
+    }
+    const live = (id, extra) => ({ ...packet(id, { channel: '#one' }), ...extra });
+    await filterLive('snr > 5', 'snr', live(80, { snr: 2 }), live(81, { snr: 8.5 }));
+    await filterLive('rssi > -90', 'rssi', live(82, { rssi: -101 }), live(83, { rssi: -80 }));
+    await filterLive('route == DIRECT', 'route_type', live(84, { route_type: 1 }), live(85, { route_type: 2 }));
+    await filterLive('transport == true', 'route_type', live(86, { route_type: 1 }), live(87, { route_type: 0, scope_name: '#fixture' }));
+    await filterLive('hops >= 2', 'path_json', live(88, { path_json: '["AA"]' }), live(89, { path_json: '["AA","BB"]' }));
+    await filterLive('size > 2', 'raw_hex', live(90, { raw_hex: '1500' }), live(91, { raw_hex: '15000102' }));
+    // A new group has one observation, so there is no new group to reject.
+    await filterLive('observations >= 1', 'observation_count', null, live(93, {}));
+
+    // The new live row renders as the same row does after a reload. Only the
+    // time cell is left out: it shows the age, which moves between the two.
+    await page.locator('#packetFilterInput').fill('');
+    await page.waitForFunction(() => !location.hash.includes('filter='));
+    const first = new Date(Date.now() - 1000).toISOString();
+    const scoped = live(94, { route_type: 0, scope_name: '#fixture', snr: 6.25, rssi: -77,
+      path_json: '["AA"]', raw_hex: '1400aabbccdd0102', timestamp: first, first_seen: first,
+      direction: 'rx', observation_count: 1 });
+    await flush(scoped);
+    const cells = () => page.locator('tr[data-hash="' + scoped.hash + '"] td:not(.col-time)')
+      .evaluateAll(tds => tds.map(td => td.className + ': ' + td.innerHTML));
+    const liveCells = await cells();
+    served.push({ hash: scoped.hash, first_seen: first, count: 1, observer_count: 1, observation_count: 1,
+      latest: first, observer_id: scoped.observer_id, observer_name: scoped.observer_name, observer_iata: 'AAA',
+      distinct_iatas: ['AAA'], path_json: scoped.path_json, payload_type: scoped.payload_type,
+      route_type: 0, raw_hex: scoped.raw_hex, decoded_json: scoped.decoded_json, snr: 6.25, rssi: -77,
+      scope_name: '#fixture' });
+    await select('#one');
+    await select('');
+    assert.deepEqual(await cells(), liveCells, 'a new live group must render as it does after a reload'); checks++;
+    console.log('PASS: a new live group renders as the same row after a reload');
+    // #1497: a second observation of a live group. The header takes the
+    // observation the server's pickBestObservation (cmd/server/store.go)
+    // takes: the longest path, and on equal length the one that came first.
+    // Observer, region, path, resolved path, SNR and RSSI move together.
+    const relay = 'aa'.repeat(32);
+    const second = { observer_id: 'fixture-observer-2', observer_name: 'Second observer' };
+    const ago = s => new Date(Date.now() - s * 1000).toISOString();
+    const obsOf = (id, t, extra) => ({ ...packet(id, { channel: '#one' }), timestamp: t, first_seen: t, latest: t, ...extra });
+    async function setFilter(expr) {
+      await page.locator('#packetFilterInput').fill(expr);
+      if (expr) await page.waitForFunction(e => location.hash.includes('filter=' + encodeURIComponent(e)), expr);
+      else await page.waitForFunction(() => !location.hash.includes('filter='));
+    }
+    // Sends the second observation, then a new group the filter accepts:
+    // when that one is shown, the batch with the second observation is done.
+    let sentinelId = 140;
+    async function sendSecond(obs, sentinelSnr) {
+      send(obs);
+      await flush(live(sentinelId++, { snr: sentinelSnr }));
+    }
+    const t0 = ago(30), t1 = ago(20);
+    const cases = {
+      longer: [obsOf(120, t0, { snr: 2, rssi: -95, path_json: '["AA"]', resolved_path: [relay] }),
+        obsOf(120, t1, { ...second, snr: 9, rssi: -70, path_json: '["AA","BB"]', resolved_path: [relay, null] }), 1],
+      shorter: [obsOf(121, t0, { snr: 9, rssi: -70, path_json: '["AA","BB"]', resolved_path: [relay, null] }),
+        obsOf(121, t1, { ...second, snr: 2, rssi: -95, path_json: '["AA"]', resolved_path: [relay] }), 0],
+      equal: [obsOf(122, t0, { snr: 4, rssi: -88, path_json: '["AA"]', resolved_path: [relay] }),
+        obsOf(122, t1, { ...second, snr: 7, rssi: -80, path_json: '["BB"]', resolved_path: [null] }), 0],
+      // SNR 0 is a value: the filter tests it, it is not "no SNR".
+      snrZero: [obsOf(123, t0, { snr: 3, rssi: -90, path_json: '[]', resolved_path: [] }),
+        obsOf(123, t1, { ...second, snr: 0, rssi: -100, path_json: '["AA"]', resolved_path: [relay] }), 1],
+    };
+    const callsBefore = apiCalls.length;
+    await setFilter('snr < 5');
+    await flush(cases.longer[0]);
+    await sendSecond(cases.longer[1], 1);
+    assert(!(await shown()).includes(hash(120)), '`snr < 5` must hide the row once the longer path with SNR 9 heads it'); checks++;
+    await setFilter('snr > 5');
+    assert((await shown()).includes(hash(120)), '`snr > 5` must show the row the longer path with SNR 9 heads'); checks++;
+    console.log('PASS: a longer second path heads the live row, the filter follows it');
+    await flush(cases.shorter[0]);
+    await sendSecond(cases.shorter[1], 8);
+    assert((await shown()).includes(hash(121)), 'a shorter second path must not take the row from `snr > 5`'); checks++;
+    await setFilter('snr < 5');
+    assert(!(await shown()).includes(hash(121)), '`snr < 5` must still hide the row the longer first path heads'); checks++;
+    console.log('PASS: a shorter second path leaves the header');
+    await flush(cases.equal[0]);
+    await sendSecond(cases.equal[1], 1);
+    assert((await shown()).includes(hash(122)), 'an equal second path must not take the row from `snr < 5`'); checks++;
+    await setFilter('snr > 5');
+    assert(!(await shown()).includes(hash(122)), 'with equal paths the first observation keeps the header'); checks++;
+    console.log('PASS: with equal paths the first observation keeps the header');
+    await setFilter('snr < 5');
+    await flush(cases.snrZero[0]);
+    await sendSecond(cases.snrZero[1], 1);
+    await setFilter('snr == 0');
+    assert((await shown()).includes(hash(123)), '`snr == 0` must show the row an SNR 0 observation heads'); checks++;
+    await setFilter('snr > 0');
+    assert(!(await shown()).includes(hash(123)), '`snr > 0` must hide the row an SNR 0 observation heads'); checks++;
+    console.log('PASS: an SNR of 0 heads the row as a value');
+    assert.deepEqual(apiCalls.slice(callsBefore), [], 'a second observation must not call the server'); checks++;
+    console.log('PASS: no server call for a second observation');
+    // A new live group with SNR 0 (the gap #1470 left).
+    await filterLive('snr == 0', 'snr 0', live(130, { snr: 3 }), live(131, { snr: 0 }));
+
+    // An expanded row keeps its state, and the reader's sort of the children
+    // (Observer, the default: the earliest observer first) still decides the
+    // header, as before #1497.
+    await setFilter('');
+    const e1 = obsOf(124, t0, { snr: 3, rssi: -91, path_json: '["AA"]', resolved_path: [relay] });
+    const e2 = obsOf(124, t1, { ...second, snr: 4, rssi: -89, path_json: '["BB"]', resolved_path: [null] });
+    const groupRow = (o, extra) => ({ hash: o.hash, first_seen: t0, count: 2, observer_count: 2, observation_count: 2,
+      latest: t1, observer_id: o.observer_id, observer_name: o.observer_name,
+      observer_iata: o.observer_id === second.observer_id ? 'BBB' : 'AAA', distinct_iatas: ['AAA', 'BBB'],
+      path_json: o.path_json, resolved_path: o.resolved_path, payload_type: o.payload_type, route_type: o.route_type,
+      raw_hex: o.raw_hex, decoded_json: o.decoded_json, snr: o.snr, rssi: o.rssi, scope_name: null, ...extra });
+    details[hash(124)] = { packet: { ...groupRow(e1), id: 124 }, observations: [
+      { ...e1, id: 1241, timestamp: t0 }, { ...e2, id: 1242, timestamp: t1 }] };
+    await flush(e1);
+    await sendSecond(e2, 1);
+    await page.locator('tr[data-hash="' + hash(124) + '"] td.col-expand').click();
+    await page.waitForSelector('tr.expanded[data-hash="' + hash(124) + '"]');
+    await page.waitForFunction(h => location.hash.includes(h), hash(124));
+    const e3 = obsOf(124, ago(10), { ...second, snr: 9, rssi: -60, path_json: '["AA","BB","CC"]', resolved_path: [relay, null, null] });
+    await sendSecond(e3, 1);
+    const headerSnr = () => page.evaluate(h => window._packetsTestAPI._packetRow(h).snr, hash(124));
+    assert(await page.locator('tr.expanded[data-hash="' + hash(124) + '"]').count(), 'an expanded row must stay expanded'); checks++;
+    assert.equal(await headerSnr(), 3, 'the Observer sort of an expanded row must keep deciding its header'); checks++;
+    assert((await page.evaluate(() => location.hash)).includes(hash(124)), 'the expanded row must stay selected'); checks++;
+    console.log('PASS: an expanded row keeps its state and its sort decides the header');
+
+    // A selected (collapsed) row stays selected while its header changes.
+    const s1 = obsOf(125, t0, { snr: 2, rssi: -95, path_json: '["AA"]', resolved_path: [relay] });
+    const s2 = obsOf(125, t1, { ...second, snr: 8, rssi: -71, path_json: '["AA","BB"]', resolved_path: [relay, null] });
+    details[hash(125)] = { packet: { ...s1, id: 125 }, observations: [{ ...s1, id: 1251 }] };
+    await flush(s1);
+    await page.locator('tr[data-hash="' + hash(125) + '"] td.col-size').click();
+    await page.waitForFunction(h => location.hash.includes(h), hash(125));
+    await page.waitForSelector('#pktRight:not(.empty)');
+    await sendSecond(s2, 1);
+    assert.equal(await page.evaluate(h => window._packetsTestAPI._packetRow(h).snr, hash(125)), 8, 'the longer path must head the selected row'); checks++;
+    assert((await page.evaluate(() => location.hash)).includes(hash(125)), 'the selected row must stay selected'); checks++;
+    assert.equal(await page.locator('#pktRight:not(.empty)').count(), 1, 'the detail pane must stay open'); checks++;
+    console.log('PASS: a selected row stays selected while its header changes');
+
+    // Each live row, field by field and cell by cell, against the same row
+    // after a reload, served as groupedTxsToPage writes it with the header
+    // pickBestObservation picks. The time cell shows the age, which moves;
+    // the observer cell is compared by the observer it names, because a live
+    // row has no distinct_iatas for its region badges.
+    const FIELDS = ['observer_id', 'observer_name', 'observer_iata', 'path_json', 'resolved_path', 'snr', 'rssi',
+      'count', 'observation_count', 'observer_count', 'first_seen', 'latest'];
+    const pick = row => Object.fromEntries(FIELDS.map(k => [k, row[k] ?? null]));
+    const rowCells = h => page.locator('tr[data-hash="' + h + '"] td:not(.col-time)')
+      .evaluateAll(tds => tds.map(td => td.classList.contains('col-observer')
+        ? 'col-observer: ' + td.dataset.filterValue : td.className + ': ' + td.innerHTML));
+    const liveRows = {};
+    for (const [name, [first, sec, best]] of Object.entries(cases)) {
+      liveRows[name] = { fields: pick(await page.evaluate(h => window._packetsTestAPI._packetRow(h), first.hash)),
+        cells: await rowCells(first.hash) };
+      served.push(groupRow([first, sec][best]));
+    }
+    await select('#one');
+    await select('');
+    for (const [name, [first]] of Object.entries(cases)) {
+      const after = pick(await page.evaluate(h => window._packetsTestAPI._packetRow(h), first.hash));
+      assert.deepEqual(liveRows[name].fields, after, name + ': the live row must hold the fields of the reloaded row'); checks++;
+      assert.deepEqual(liveRows[name].cells, await rowCells(first.hash), name + ': the live row must render as the reloaded row'); checks++;
+    }
+    console.log('PASS: each live row matches the reloaded row field by field');
     assert.deepEqual(errors, []); checks++;
     await page.evaluate(() => window.fixturePages.packets.destroy());
     console.log(checks + ' checks passed');

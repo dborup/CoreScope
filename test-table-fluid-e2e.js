@@ -87,6 +87,66 @@ function expectHidden(pageName, w) {
     });
   }
 
+  // #1507: hiding columns also hid the two rows that hold the height of the
+  // packets not drawn, so a narrow list ended after about 120 of them.
+  for (const vp of [{ w: 390, h: 844, touch: true }, { w: 1024, h: 768 }, { w: 1440, h: 900 }]) {
+    await step(`packets@${vp.w}: the list scrolls to the last loaded packet and back`, async () => {
+      const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, hasTouch: !!vp.touch, isMobile: !!vp.touch });
+      try {
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(15000);
+        // A narrow screen asks for the last hours only: repeat the server's own
+        // rows, with hashes and times of their own, up to 400.
+        const loaded = 400;
+        await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
+          const res = await route.fetch();
+          const body = await res.json();
+          const real = body.packets || [];
+          assert(real.length > 0, 'precondition: the fixture has recent packets');
+          body.packets = Array.from({ length: loaded }, (_, i) => ({ ...real[i % real.length],
+            hash: i.toString(16).padStart(16, '0'), latest: new Date(Date.now() - i * 1000).toISOString() }));
+          body.total = loaded;
+          await route.fulfill({ response: res, json: body });
+        });
+        await page.goto(BASE + '/#/packets?timeWindow=180', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#pktBody tr[data-entry-idx]');
+        await page.waitForTimeout(500);
+        const jump = (end) => page.evaluate(async (end) => {
+          const list = document.getElementById('pktLeft');
+          for (let i = 0; i < 8; i++) {
+            list.scrollTop = end ? list.scrollHeight : 0;
+            await new Promise(r => requestAnimationFrame(() => setTimeout(r, 60)));
+          }
+          const box = list.getBoundingClientRect();
+          const seen = Array.from(document.querySelectorAll('#pktBody tr[data-entry-idx]')).filter(tr => {
+            const r = tr.getBoundingClientRect();
+            return r.height > 0 && r.bottom > box.top && r.top < box.bottom;
+          }).map(tr => Number(tr.dataset.entryIdx));
+          return { first: Math.min(...seen), last: Math.max(...seen) };
+        }, end);
+        const end = await jump(true);
+        assert(end.last === loaded - 1, `the end of the list shows packet ${end.last + 1} of ${loaded}`);
+        const top = await jump(false);
+        assert(top.first === 0, `back at the top the first row is packet ${top.first + 1}`);
+      } finally {
+        await ctx.close();
+      }
+    });
+  }
+
+  await step('packets@390: the message for an empty list is visible', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    try {
+      const page = await ctx.newPage();
+      await page.goto(BASE + '/#/packets?timeWindow=180&filter=' + encodeURIComponent('hops > 200'), { waitUntil: 'domcontentloaded' });
+      await page.getByText('No packets found', { exact: false }).first().waitFor({ state: 'visible', timeout: 8000 });
+      const hiddenColumns = await page.locator('#pktTable thead th.col-hidden').count();
+      assert(hiddenColumns > 0, 'precondition: columns are hidden at 390 px');
+    } finally {
+      await ctx.close();
+    }
+  });
+
   for (const vp of VIEWPORTS) {
     const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h } });
     const page = await ctx.newPage();

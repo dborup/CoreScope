@@ -740,6 +740,34 @@ console.log('\n=== packets.js: sortGroupChildren ===');
   const ctx = loadPacketsSandbox();
   const api = ctx._packetsTestAPI;
 
+  // #1497: the live header follows pickBestObservation in cmd/server/store.go.
+  const adoptGroup = () => ({ hash: 'h', count: 1, observer_id: 'a', observer_name: 'A', observer_iata: 'AAA',
+    path_json: '["AA"]', resolved_path: ['k1'], snr: 2, rssi: -95, decoded_json: '{}' });
+  const adoptObs = extra => ({ observer_id: 'b', observer_name: 'B', observer_iata: 'BBB',
+    path_json: '["AA","BB"]', resolved_path: ['k1', null], snr: 9, rssi: -70, decoded_json: '{"x":1}', ...extra });
+  const dataFields = o => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')));
+  test('adoptBestObservation takes a longer path with its observer, region, SNR and RSSI (#1497)', () => {
+    const group = adoptGroup();
+    api.getPathHopCount(group); // a cached parse must not survive the swap
+    api.adoptBestObservation(group, adoptObs());
+    assert.deepStrictEqual(dataFields(group), { hash: 'h', count: 1, observer_id: 'b', observer_name: 'B', observer_iata: 'BBB',
+      path_json: '["AA","BB"]', resolved_path: ['k1', null], snr: 9, rssi: -70, decoded_json: '{}' });
+    assert.strictEqual(api.getPathHopCount(group), 2);
+  });
+  test('adoptBestObservation keeps the header for a shorter or equal path (#1497)', () => {
+    for (const path_json of ['[]', '["BB"]', 'not json']) {
+      const group = adoptGroup();
+      api.adoptBestObservation(group, adoptObs({ path_json }));
+      assert.deepStrictEqual(dataFields(group), adoptGroup(), path_json);
+    }
+  });
+  test('adoptBestObservation copies an SNR of 0 as a value (#1497)', () => {
+    const group = adoptGroup();
+    api.adoptBestObservation(group, adoptObs({ snr: 0, rssi: 0 }));
+    assert.strictEqual(group.snr, 0);
+    assert.strictEqual(group.rssi, 0);
+  });
+
   test('sortGroupChildren handles null/empty gracefully', () => {
     api.sortGroupChildren(null);
     api.sortGroupChildren({});
@@ -779,6 +807,120 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     assert.strictEqual(group.rssi, -50);
     assert.strictEqual(group.path_json, '["x"]');
     assert.strictEqual(group.direction, 'rx');
+  });
+
+  // #1461: the header must take every field the row, the filter and the
+  // detail read from the shown observation, region and score included.
+  test('sortGroupChildren copies observer_iata and score from first child (#1461)', () => {
+    const group = {
+      observer_id: 'old', observer_iata: 'SFO', score: 900,
+      _children: [
+        { observer_name: 'A', observer_id: 'a', observer_iata: 'SJC', score: 120, timestamp: '2024-01-01T01:00:00Z' },
+      ]
+    };
+    api.sortGroupChildren(group);
+    assert.strictEqual(group.observer_iata, 'SJC');
+    assert.strictEqual(group.score, 120);
+  });
+
+  test('sortGroupChildren clears a stale header score when the first child has none (#1461)', () => {
+    const group = {
+      observer_iata: 'SFO', score: 900,
+      _children: [
+        { observer_name: 'A', observer_id: 'a', observer_iata: null, score: null, timestamp: '2024-01-01T01:00:00Z' },
+      ]
+    };
+    api.sortGroupChildren(group);
+    assert.strictEqual(group.observer_iata, null);
+    assert.strictEqual(group.score, null);
+  });
+}
+
+console.log('\n=== packets.js: expanded group and the region filter (#1461) ===');
+{
+  const ctx = loadPacketsSandbox();
+  loadInCtx(ctx, 'public/packet-filter.js');
+  const api = ctx._packetsTestAPI;
+  const PF = ctx.window.PacketFilter;
+
+  // A grouped row as /api/packets?groupByHash=true sends it: the header names
+  // the SFO observer and has no score. Expanding fetches /api/packets/{hash};
+  // its observations become the children (as pktToggleGroup builds them) and
+  // the default sort puts the earliest observer, the SJC one, first.
+  function expandedGroup() {
+    const header = {
+      hash: 'h1461', count: 2, observation_count: 2, payload_type: 4,
+      observer_id: 'obs-sfo', observer_name: 'B-sfo', observer_iata: 'SFO',
+      snr: 2, rssi: -100, path_json: '["aa"]', first_seen: '2024-01-01T01:00:00Z',
+    };
+    const pkt = { hash: 'h1461', payload_type: 4, raw_hex: '1100', observer_id: 'obs-sfo', observer_iata: 'SFO' };
+    const observations = [
+      { id: 2, observer_id: 'obs-sfo', observer_name: 'B-sfo', observer_iata: 'SFO', snr: 2, rssi: -100, score: 300, path_json: '["aa"]', direction: 'rx', timestamp: '2024-01-01T01:00:05Z' },
+      { id: 1, observer_id: 'obs-sjc', observer_name: 'A-sjc', observer_iata: 'SJC', snr: 9, rssi: -70, score: 800, path_json: '["bb","cc"]', direction: 'rx', timestamp: '2024-01-01T01:00:00Z' },
+    ];
+    header._children = observations.map(o => api.observationPacket(pkt, o));
+    api.sortGroupChildren(header);
+    return header;
+  }
+
+  const passes = (expr, p) => {
+    const c = PF.compile(expr);
+    assert.strictEqual(c.error, null, expr);
+    return c.filter(p);
+  };
+
+  test('expanded row shows the SJC observer and every filter field follows it', () => {
+    const g = expandedGroup();
+    assert.strictEqual(g.observer_id, 'obs-sjc');
+    assert.strictEqual(g.observer_iata, 'SJC');
+    assert.strictEqual(g.score, 800);
+    assert.strictEqual(g.snr, 9);
+    assert.strictEqual(g.rssi, -70);
+    assert.strictEqual(g.path_json, '["bb","cc"]');
+    assert.strictEqual(g.direction, 'rx');
+  });
+
+  test('region filter keeps the expanded row that shows an SJC observer', () => {
+    const g = expandedGroup();
+    assert.strictEqual(passes('iata == "SJC"', g), true);
+    assert.strictEqual(passes('observer_iata == "SJC"', g), true);
+    assert.strictEqual(passes('iata == "SFO"', g), false);
+    assert.strictEqual(passes('observer == "A-sjc"', g), true);
+  });
+
+  // A live (WS) packet has no observer_iata, and its timestamp is the packet's
+  // first_seen, so in an expanded group it can become the shown observation.
+  test('a live packet from an SJC observer keeps the expanded row under the region filter', () => {
+    api._setObservers([{ id: 'obs-sjc', name: 'A-sjc', iata: 'SJC' }, { id: 'obs-none', name: 'C' }]);
+    const frame = { type: 'packet', data: { packet: { hash: 'h1461', payload_type: 4, observer_id: 'obs-sjc',
+      observer_name: 'A-sjc', snr: 9, rssi: -70, path_json: '["bb"]', timestamp: '2024-01-01T00:59:59Z' } } };
+    const live = api.livePackets([{ type: 'moment', data: {} }, frame]);
+    assert.strictEqual(live.length, 1);
+    assert.strictEqual(passes('iata == "SJC"', live[0]), true);
+    assert.strictEqual('observer_iata' in frame.data.packet, false, 'the shared WS message is not changed');
+    const g = expandedGroup();
+    g._children.unshift(live[0]);
+    api.sortGroupChildren(g);
+    assert.strictEqual(g.path_json, '["bb"]');
+    assert.strictEqual(passes('iata == "SJC"', g), true);
+  });
+
+  test('a live packet keeps its own region, and an unknown observer gets none', () => {
+    api._setObservers([{ id: 'obs-sjc', name: 'A-sjc', iata: 'SJC' }, { id: 'obs-none', name: 'C' }]);
+    const of = (p) => api.livePackets([{ type: 'packet', data: { packet: p } }])[0].observer_iata;
+    assert.strictEqual(of({ observer_id: 'obs-sjc', observer_iata: 'SFO' }), 'SFO');
+    assert.strictEqual(of({ observer_id: 'obs-none' }), undefined);
+    assert.strictEqual(of({ observer_id: 'obs-gone' }), undefined);
+    assert.strictEqual(of({}), undefined);
+  });
+
+  test('score, SNR, RSSI and hops filters use the shown observation', () => {
+    const g = expandedGroup();
+    assert.strictEqual(passes('score >= 800', g), true);
+    assert.strictEqual(passes('score < 500', g), false);
+    assert.strictEqual(passes('snr > 5', g), true);
+    assert.strictEqual(passes('rssi > -80', g), true);
+    assert.strictEqual(passes('hops == 2', g), true);
   });
 }
 

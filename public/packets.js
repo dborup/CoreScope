@@ -55,6 +55,10 @@
     const out = [];
     const rows = table.querySelectorAll('tbody > tr');
     rows.forEach(r => {
+      // A row that is one cell across the table (the virtual scroll's spacers,
+      // a "no packets" message) belongs to no column: hiding its cell would
+      // take the height of every undrawn row, or the message, with it (#1507).
+      if (r.children.length === 1 && r.children[0].colSpan > 1) return;
       // colSpan-aware mapping: walk cells, accumulate colspans.
       let i = 0;
       for (const cell of r.children) {
@@ -371,9 +375,14 @@
     // Focus trap: keep Tab cycling inside the panel while open.
     panel.addEventListener('keydown', function (e) {
       if (e.key !== 'Tab' || !isOpen()) return;
-      const focusables = panel.querySelectorAll(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
+      // What is hidden, or held by a closed <details>, is in the DOM but
+      // cannot take focus.
+      const focusables = [...panel.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+      )].filter(el => {
+        const shut = el.closest('details:not([open])');
+        return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
+      });
       if (!focusables.length) return;
       const first = focusables[0], last = focusables[focusables.length - 1];
       const active = document.activeElement;
@@ -393,6 +402,8 @@
     // Single Escape handler shared across all uses.
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && isOpen()) {
+        // This press is used up: a page under the sheet must not act on it.
+        e.preventDefault();
         e.stopPropagation();
         close();
       }
@@ -669,6 +680,18 @@
       iata = o && o.iata;
     }
     return iata ? `<span class="badge-iata">${escapeHtml(iata)}</span>` : '';
+  }
+  // The packets in a batch of WS messages. A live packet names its observer but
+  // not the observer's region, which the API rows carry: add it here, so the
+  // region filter tests live rows and an expanded group's header too (#1461).
+  function livePackets(msgs) {
+    return msgs
+      .filter(m => m.type === 'packet' && m.data?.packet)
+      .map(m => {
+        const p = m.data.packet;
+        const o = !p.observer_iata && p.observer_id ? observerMap.get(p.observer_id) : null;
+        return o && o.iata ? {...p, observer_iata: o.iata} : p;
+      });
   }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
@@ -1699,9 +1722,7 @@
         if (btn) btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-play"/></svg> ' + pauseBuffer.length;
         return;
       }
-      const newPkts = msgs
-        .filter(m => m.type === 'packet' && m.data?.packet)
-        .map(m => m.data.packet);
+      const newPkts = livePackets(msgs);
       if (!newPkts.length) return;
 
       // Check if new packets pass current filters
@@ -1752,7 +1773,6 @@
               if (p.observer_id && p.observer_id !== existing.observer_id) {
                 existing.observer_count = (existing.observer_count || 1) + 1;
               }
-              // Don't update path — header always shows first observer's path
               // Update decoded_json to latest
               if (p.decoded_json) {
                 existing.decoded_json = p.decoded_json;
@@ -1766,19 +1786,32 @@
                 // Invalidate row counts — child count changed, so virtual scroll
                 // heights are stale until next renderTableRows() (#410)
                 _invalidateRowCounts();
+              } else if (!existing._children) {
+                // No sorted children decide the header: keep the observation
+                // the server shows after a reload (#1497).
+                adoptBestObservation(existing, p);
               }
             } else {
-              // New group
+              // New group: the fields of a grouped API row (groupedTxsToPage
+              // in cmd/server/store.go) that the row and the filter read, so
+              // `snr > 5` or the Scope cell is the same before a reload (#1470).
               const newGroup = {
                 hash: h,
                 count: 1,
                 observer_count: 1,
+                observation_count: 1,
+                first_seen: p.first_seen,
                 latest: p.timestamp,
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
+                observer_iata: p.observer_iata,
                 path_json: p.path_json,
                 resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
+                route_type: p.route_type,
+                scope_name: p.scope_name,
+                snr: p.snr,
+                rssi: p.rssi,
                 raw_hex: p.raw_hex,
                 decoded_json: p.decoded_json,
               };
@@ -4926,6 +4959,24 @@
     try { return getParsedPath(c).length; } catch { return 0; }
   }
 
+  // The header of a grouped row is the observation with the longest path;
+  // on equal length the one that came first keeps it. That is the rule of
+  // pickBestObservation in cmd/server/store.go, applied to a transmission
+  // whose observations arrive live, in the order the server ingests them.
+  // The fields of one observation move together, as groupedTxsToPage
+  // writes them (#1497).
+  function adoptBestObservation(group, obs) {
+    if (getPathHopCount(obs) <= getPathHopCount(group)) return;
+    group.observer_id = obs.observer_id;
+    group.observer_name = obs.observer_name;
+    group.observer_iata = obs.observer_iata;
+    group.path_json = obs.path_json;
+    group.resolved_path = obs.resolved_path;
+    group.snr = obs.snr;
+    group.rssi = obs.rssi;
+    clearParsedCache(group);
+  }
+
   function sortGroupChildren(group) {
     if (!group || !group._children || !group._children.length) return;
     const mode = obsSortMode;
@@ -4962,11 +5013,15 @@
       });
     }
 
-    // Update header row to match first sorted child
+    // Update header row to match first sorted child. Copy every field the
+    // row and the filter read from the shown observation, region and score
+    // included, so `iata == "SJC"` tests the observer the row shows (#1461).
     const first = group._children[0];
     if (first) {
       group.observer_id = first.observer_id;
       group.observer_name = first.observer_name;
+      group.observer_iata = first.observer_iata;
+      group.score = first.score;
       group.snr = first.snr;
       group.rssi = first.rssi;
       group.path_json = first.path_json;
@@ -5057,7 +5112,9 @@
       hashSizeDetailHtml,
       scopeDetailHtml,
       sortGroupChildren,
+      livePackets,
       getPathHopCount,
+      adoptBestObservation,
       renderDecodedPacket,
       kv,
       buildFieldTable,
@@ -5098,6 +5155,11 @@
       renderTableRows,
       _setPackets: function(p) { packets = p; },
       _packetHashes: function() { return packets.map(p => p.hash); },
+      // A copy of one grouped row's data fields, without the caches (#1497).
+      _packetRow: function(h) {
+        const p = hashIndex.get(h);
+        return p ? JSON.parse(JSON.stringify(p, (k, v) => k.startsWith('_') ? undefined : v)) : null;
+      },
       _areaMembersReady: function() { return !memberScopes || memberScopes.areaReady(); },
       _dagiMembersReady: function() { return !memberScopes || memberScopes.dagiReady(); },
       _passesMemberFilters: passesMemberFilters,

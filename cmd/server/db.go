@@ -96,6 +96,9 @@ type DB struct {
 	hasObserverMetricsFlag         schemaFlag    // observer_metrics table (#1196) -- read via hasObserverMetrics()
 	hasNeighborsTotalFlag          schemaFlag    // observers.last_neighbors_total (#633) -- read via hasNeighborsTotal()
 	hasObserverRoleFlag            schemaFlag    // observers.role + role_seen_at (#1247) -- read via hasObserverRole()
+	hasGatewayFlag                 schemaFlag    // gateway_log table + observers.downlink_* -- read via hasGateway()
+	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
+	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -242,6 +245,24 @@ func (db *DB) observerRoleCols() string {
 	return "NULL, 0"
 }
 
+// hasGateway reports whether the ingestor has created the gateway downlink
+// schema: the gateway_log table and the observers.downlink_* columns (added
+// together by dbschema.ensureGatewaySchema). Same contract as the other flags.
+func (db *DB) hasGateway() bool { return db.hasGatewayFlag.get() }
+
+// hasGatewayTelemetry reports whether the ingestor has created the
+// background telemetry schema (dbschema.ensureGatewayTelemetrySchema): its
+// six tables and the nodes' back-off and daily columns. A database an
+// ingestor from before telemetry migrated has the gateway without them.
+// Same contract as the other flags.
+func (db *DB) hasGatewayTelemetry() bool { return db.hasGatewayTelemetryFlag.get() }
+
+// hasGatewayCli reports whether observers.downlink_cli exists: whether an
+// observer's slot passes CLI replies. A database migrated before that column
+// gets it after the log table, so hasGateway does not imply it. Same
+// contract as the other flags.
+func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -305,7 +326,8 @@ func (db *DB) healSchemaFlags() {
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
-		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag,
+		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag, &db.hasGatewayFlag,
+		&db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -362,14 +384,18 @@ func (db *DB) detectSchema() {
 	// added by the ingestor, absent together with the whole table on an older
 	// database — a missing table is an empty pragma_table_info, not an
 	// error), the observer_metrics table (#1196),
-	// observers.last_neighbors_total (#633) and observers.role_seen_at
-	// (#1247).
+	// observers.last_neighbors_total (#633), observers.role_seen_at (#1247),
+	// and the gateway's three steps: the downlink schema, background
+	// telemetry and the CLI column.
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
 		probeObserverMetrics
 		probeNeighborsTotal
 		probeObserverRole
+		probeGateway
+		probeGatewayTelemetry
+		probeGatewayCli
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
@@ -377,7 +403,15 @@ func (db *DB) detectSchema() {
 		+ EXISTS(SELECT 1 FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by') * 2
 		+ EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observer_metrics') * 4
 		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'last_neighbors_total') * 8
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'role_seen_at') * 16`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'role_seen_at') * 16
+		+ (EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gateway_log')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_source')) * 32
+		+ ((SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+			AND name IN ('gateway_telemetry_key', 'gateway_telemetry_nodes', 'gateway_telemetry_series',
+				'gateway_telemetry_readings', 'gateway_telemetry_daily', 'gateway_telemetry_hidden',
+				'gateway_telemetry_floods', 'gateway_telemetry_neighbours')) = 8
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_nodes') WHERE name = 'own_hops')) * 64
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -392,6 +426,26 @@ func (db *DB) detectSchema() {
 		}
 		if found&probeObserverRole != 0 {
 			db.hasObserverRoleFlag.forceTrue()
+		}
+		// The ingestor adds the observer columns first (downlink_source
+		// last), then the log table, so both mean the whole migration is in.
+		if found&probeGateway != 0 {
+			db.hasGatewayFlag.forceTrue()
+		}
+		// Background telemetry: all eight of its tables (the ingestor creates
+		// gateway_telemetry_neighbours last), and the nodes' own_hops
+		// column, the last it adds (read last; before it
+		// switched_from_hop, path_ok and
+		// last_ok_observer).
+		// The readings are the
+		// series, readings and daily tables; the table from
+		// before, gateway_telemetry, is not looked for.
+		if found&probeGatewayTelemetry != 0 {
+			db.hasGatewayTelemetryFlag.forceTrue()
+		}
+		// Phase 2: whether an observer's slot passes CLI replies.
+		if found&probeGatewayCli != 0 {
+			db.hasGatewayCliFlag.forceTrue()
 		}
 	}
 
@@ -491,7 +545,13 @@ func (db *DB) nodeSelectCols() string {
 // observationEpochSQL normalizes observations aliased as o. Keep the v3
 // timestamp column bare so its index can serve time-window predicates.
 func (db *DB) observationEpochSQL() string {
-	if db.isV3() {
+	return observationEpochSQLForSchema(db.isV3())
+}
+
+// Some multi-stage reads must keep their initially chosen schema even if
+// the asynchronous schema healer promotes the sticky flag during a query.
+func observationEpochSQLForSchema(v3 bool) string {
+	if v3 {
 		return "o.timestamp"
 	}
 	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"

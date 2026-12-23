@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -22,53 +21,7 @@ func TestScopeAudit1455Measure(t *testing.T) {
 	if os.Getenv("CORESCOPE_1455_MEASURE") == "" {
 		t.Skip("set CORESCOPE_1455_MEASURE=1 to run the #1455 measurement")
 	}
-	db := setupTestDB(t)
-	for _, q := range []string{"ALTER TABLE nodes ADD COLUMN configured_scope TEXT", "ALTER TABLE nodes ADD COLUMN configured_scope_at TEXT", "ALTER TABLE transmissions ADD COLUMN scope_name TEXT", "CREATE INDEX IF NOT EXISTS m1455_obs_ts ON observations(timestamp)", "CREATE INDEX IF NOT EXISTS m1455_obs_tx ON observations(transmission_id)"} {
-		if _, err := db.conn.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	now := time.Now().UTC()
-	stamp := now.Format(time.RFC3339)
-	tx, err := db.conn.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := make([]string, 2000)
-	insNode, _ := tx.Prepare(`INSERT INTO nodes(public_key,name,role,configured_scope,configured_scope_at) VALUES(?,'relay','repeater',?,?)`)
-	for i := range keys {
-		keys[i] = fmt.Sprintf("%06x%058x", i+1, 0)
-		var scope interface{}
-		if i < 300 {
-			scope = "dk,dk-nord"
-		}
-		if _, err := insNode.Exec(keys[i], scope, stamp); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insNode.Close()
-	insTx, _ := tx.Prepare(`INSERT INTO transmissions(id,hash,raw_hex,first_seen,route_type,scope_name) VALUES(?,?,'0001020304',?,0,'dk')`)
-	insObs, _ := tx.Prepare(`INSERT INTO observations(transmission_id,path_json,raw_hex,timestamp) VALUES(?,?,'0001020304',?)`)
-	const transmissions, perTx = 207000, 3
-	day := int64(24 * time.Hour / time.Second)
-	for i := 1; i <= transmissions; i++ {
-		at := now.Unix() - int64(i)*day/transmissions
-		if _, err := insTx.Exec(i, fmt.Sprint(i), stamp); err != nil {
-			t.Fatal(err)
-		}
-		path := fmt.Sprintf(`["%s","%s","%s","%s"]`, keys[i%2000][:6], keys[(i+7)%2000][:6], keys[(i+13)%2000][:6], keys[(i+29)%2000][:6])
-		for j := 0; j < perTx; j++ {
-			if _, err := insObs.Exec(i, path, at); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	insTx.Close()
-	insObs.Close()
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	db.detectSchema()
+	db := scopeAuditMeasureDB(t)
 	get := func(s *Server, window string) (int, time.Duration) {
 		w := httptest.NewRecorder()
 		start := time.Now()

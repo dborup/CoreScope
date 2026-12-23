@@ -31,6 +31,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { Target, El, makeDoc, loadPublic, flush } = require('./tests/fake-dom');
 
 let passed = 0, failed = 0;
@@ -425,6 +426,49 @@ test('milestones use calendar coordinates, filter the range and render plain tex
   eq(h.find('growth-an-chart')[1].find('growth-an-event-line').length, 1);
 });
 
+// #1417 point 6: a 44 px marker over the plot swallowed the tap meant for
+// the day or month under it. With markers, the chart gets a lane above the
+// SVG for them: 44 px less the SVG's own top padding, which holds no plot.
+test('milestone markers sit in a lane above the plot, only while there are markers (#1417)', async () => {
+  const h = harness({ answer: () => Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  h.win.MC_GROWTH_EVENTS = [{ date: '2026-12-13', label: 'Article' }];
+  await h.run();
+  const charts = h.find('growth-an-chart');
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [true, true]);
+  h.win.MC_GROWTH_EVENTS = [{ date: '2020-01-01', label: 'Before the range' }];
+  h.find('growth-an-range-btn').find((x) => x.getAttribute('data-range') === '30d').click();
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [false, false]);
+  const lane = /\.growth-an-chart-events\s*\{[^}]*padding-top:\s*(\d+)px/.exec(CSS);
+  assert.ok(lane, 'no lane rule in style.css');
+  eq(Number(lane[1]) + G.PAD.t, 44);
+  // Both charts pick on click too: Chrome's touch adjustment moves a tap
+  // near the marker onto it unless the chart is a tap target of its own.
+  const svgs = [h.find('growth-an-svg-days')[0], h.find('growth-an-svg-months')[0]];
+  svgs.forEach((svg) => { svg.getBoundingClientRect = () => ({ left: 0, width: 960 }); });
+  const ro = h.find('growth-an-readout');
+  svgs[0].fire('click', { clientX: 0 });
+  assert.ok(/^11 Dec 2026:/.test(ro[0].textContent), ro[0].textContent);
+  const lastMonth = ro[1].textContent;
+  svgs[1].fire('click', { clientX: 0 });
+  assert.ok(ro[1].textContent && ro[1].textContent !== lastMonth, ro[1].textContent);
+  assert.ok(/\.growth-an-event-button\s*\{[^}]*width:\s*44px;\s*height:\s*44px/.test(CSS), 'the marker keeps its 44 px target');
+});
+
+test('a failed reload leaves no empty marker lane above the error (#1417)', async () => {
+  let fail = false;
+  const h = harness({ hash: '#/analytics?tab=growth&scope=region:1084',
+    answer: () => fail ? Promise.reject(new Error('boom')) : Promise.resolve(resp({ days: days(5, '2026-12-15') })) });
+  h.win.MC_GROWTH_EVENTS = [{ date: '2026-12-13', label: 'Article' }];
+  await h.run();
+  const charts = h.find('growth-an-chart');
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [true, true]);
+  fail = true;
+  h.find('growth-an-scope-clear')[0].click();
+  await flush(); await flush();
+  assert.ok(/Could not load the growth data/.test(h.text()));
+  eq(charts.map((c) => c.classList.contains('growth-an-chart-events')), [false, false]);
+});
+
 test('render: one request, both charts, the notes, the "first heard by MeshView" label', async () => {
   const h = harness();
   await h.run();
@@ -690,18 +734,29 @@ test('Share: hidden for a scope (until M3), without months, on observers only an
   assert.ok(h.find('growth-an-share')[0].hidden, 'shown after an error');
 });
 
-// ── #1038 M6: Download timelapse ──
-function gifHarness(o, url) {
+// ── #1038 M6 and #1460: Download timelapse ──
+// The real link builder (public/node-share.js), on its own window.
+const SHARE_SRC = fs.readFileSync(path.join(__dirname, 'public', 'node-share.js'), 'utf8');
+function realShare(cfg) {
+  const window = { location: { origin: 'https://mesh.example', pathname: '/' }, MC_SHARE_CFG: cfg === undefined ? { growth: true } : cfg };
+  vm.runInContext(SHARE_SRC, vm.createContext({ window, URLSearchParams, encodeURIComponent, console }), { filename: 'node-share.js' });
+  return window;
+}
+const GIF = 'https://mesh.example/api/analytics/growth/timelapse.gif';
+function gifHarness(o, cfg) {
   const h = harness(o);
+  h.share = realShare(cfg);
   h.asked = [];
-  h.deps.timelapseURL = (scope, step, foreign) => {
-    h.asked.push([scope, step, foreign]);
-    return url !== undefined ? url : '/gif?' + scope + '&' + step + (foreign ? '&foreign' : '');
-  };
+  const gs = h.share.GrowthShare;
+  h.deps.growthShare = Object.assign({}, gs, { timelapseLink: (sel) => { h.asked.push(sel); return gs.timelapseLink(sel); } });
   return h;
 }
+const press = async (h, cls, attr, v) => {
+  h.find(cls).filter((b) => attr == null || b.getAttribute(attr) === v)[0].click();
+  await flush();
+};
 
-test('Download timelapse: beside Share, a link to the GIF of the scope and the foreign toggle', async () => {
+test('Download timelapse: beside Share, the GIF of the range, the node types, the scope and the foreign toggle (#1460)', async () => {
   const h = gifHarness();
   await h.run();
   const a = h.find('growth-an-timelapse')[0];
@@ -710,36 +765,99 @@ test('Download timelapse: beside Share, a link to the GIF of the scope and the f
   assert.ok(a.classList.contains('growth-an-btn'), 'not a 44 px growth button');
   eq(a.textContent, 'Download timelapse');
   eq(a.getAttribute('download'), '');
-  eq(a.getAttribute('href'), '/gif?all&week');
-  eq(a.title, 'A GIF of the network growing week by week, the whole network');
   assert.ok(a.parentNode === h.find('growth-an-share')[0].parentNode, 'not next to Share');
-  h.find('growth-an-foreign')[0].click();
-  await flush();
-  eq(a.getAttribute('href'), '/gif?all&week&foreign');
+  // The default range, 90 days: by day. Observers are shown by default,
+  // and the tooltip says they are not in the GIF.
+  const obs = ' (observers are not in the GIF)';
+  eq(a.getAttribute('href'), GIF + '?range=90d&step=day');
+  eq(a.getAttribute('title'), 'A GIF of the network, day by day, the last 90 days' + obs);
+  for (const [range, href, title] of [
+    ['30d', '?range=30d&step=day', 'A GIF of the network, day by day, the last 30 days'],
+    ['1y', '?range=1y&step=week', 'A GIF of the network, week by week, the last year'],
+    ['all', '?step=week', 'A GIF of the network, week by week'],
+    ['90d', '?range=90d&step=day', 'A GIF of the network, day by day, the last 90 days'],
+  ]) {
+    await press(h, 'growth-an-range-btn', 'data-range', range);
+    eq(a.getAttribute('href'), GIF + href, range);
+    eq(a.getAttribute('title'), title + obs, range);
+  }
+  // Node types: observers are none; the tooltip says so while they are on.
+  await press(h, 'growth-an-role-btn', 'data-role', 'companion');
+  eq(a.getAttribute('href'), GIF + '?role=repeater,room,sensor&range=90d&step=day');
+  eq(a.getAttribute('title'), 'A GIF of the repeaters, rooms and sensors, day by day, the last 90 days (observers are not in the GIF)');
+  await press(h, 'growth-an-role-btn', 'data-role', 'observer');
+  eq(a.getAttribute('href'), GIF + '?role=repeater,room,sensor&range=90d&step=day', 'observers changed the link');
+  eq(a.getAttribute('title'), 'A GIF of the repeaters, rooms and sensors, day by day, the last 90 days');
+  await press(h, 'growth-an-foreign');
+  eq(a.getAttribute('href'), GIF + '?role=repeater,room,sensor&range=90d&step=day&foreign=1');
+  eq(a.getAttribute('title'), 'A GIF of the repeaters, rooms and sensors, day by day, the last 90 days, foreign nodes included');
   eq(h.requests.length, 1, 'the link made a request');
-  // A scope: Share is the whole network's only, the GIF follows the scope.
-  const s = gifHarness({ hash: '#/analytics?tab=growth&scope=area:0101' });
+  // A scope: the GIF follows it, named in the tooltip; foreign is the
+  // whole network's only.
+  const s = gifHarness({ hash: '#/analytics?tab=growth&scope=area:0101&range=1y&role=repeater&foreign=1' });
   await s.run();
   const b = s.find('growth-an-timelapse')[0];
   assert.ok(!b.hidden, 'hidden for a scope');
-  assert.ok(s.find('growth-an-share')[0].hidden);
-  eq(b.getAttribute('href'), '/gif?area:0101&week');
-  assert.ok(/^A GIF of the network growing week by week, /.test(b.title) && b.title !== a.title, b.title);
-  s.find('growth-an-scope-clear')[0].click();
-  await flush(); await flush();
-  eq(b.getAttribute('href'), '/gif?all&week');
+  eq(b.getAttribute('href'), GIF + '?scope=area%3A0101&role=repeater&range=1y&step=week');
+  assert.ok(/^A GIF of the repeaters, week by week, the last year, \S/.test(b.getAttribute('title')), b.getAttribute('title'));
+  eq(s.asked[s.asked.length - 1].scopeName, G.scopeLabel('area:0101', null));
+  await press(s, 'growth-an-scope-clear');
+  await flush();
+  eq(b.getAttribute('href'), GIF + '?role=repeater&range=1y&step=week&foreign=1');
+});
+
+test('Download timelapse: with only Observers chosen it is off, says why, and stays in the tab order (#1460)', async () => {
+  const h = gifHarness();
+  await h.run();
+  const a = h.find('growth-an-timelapse')[0];
+  const note = h.find('growth-an-timelapse-note')[0];
+  assert.ok(note.hidden, 'a note while the GIF is on');
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) await press(h, 'growth-an-role-btn', 'data-role', r);
+  eq(h.params().role, 'observer');
+  assert.ok(!a.hidden, 'hidden instead of off');
+  eq(a.getAttribute('href'), null);
+  eq(a.getAttribute('aria-disabled'), 'true');
+  eq(a.getAttribute('role'), 'link');
+  eq(a.getAttribute('tabindex'), '0');
+  assert.ok(!note.hidden, 'the reason is not shown');
+  eq(note.textContent, 'Choose a node type: observers are not in the GIF.');
+  eq(a.getAttribute('aria-describedby'), note.getAttribute('id'));
+  eq(a.getAttribute('title'), note.textContent);
+  // A node type again: on, the note gone.
+  await press(h, 'growth-an-role-btn', 'data-role', 'sensor');
+  eq(a.getAttribute('href'), GIF + '?role=sensor&range=90d&step=day');
+  for (const k of ['aria-disabled', 'role', 'tabindex', 'aria-describedby']) eq(a.getAttribute(k), null, k);
+  assert.ok(note.hidden, 'the note stays');
 });
 
 test('Download timelapse: hidden while the server does not offer it', async () => {
-  const h = gifHarness({}, '');
+  const h = gifHarness({}, null);
   await h.run();
   const a = h.find('growth-an-timelapse')[0];
   assert.ok(a.hidden, 'shown without a link');
   eq(a.getAttribute('href'), null);
+  for (const r of ['repeater', 'companion', 'room', 'sensor']) await press(h, 'growth-an-role-btn', 'data-role', r);
+  assert.ok(a.hidden && h.find('growth-an-timelapse-note')[0].hidden, 'off and its note shown though the GIF is not offered');
 });
 
-test('Download timelapse: the default link is GrowthShare.timelapseLink', () => {
-  assert.ok(/root\.GrowthShare\.timelapseLink\(scope, step, foreign\)/.test(SRC));
+test('timelapseSel: 30 and 90 days by day, 1 year and All by week; the roles and the scope as shown (#1460)', () => {
+  const v = G.parseView({ role: 'room,observer', scope: 'region:1081', foreign: '1' });
+  for (const [range, step] of [['30d', 'day'], ['90d', 'day'], ['1y', 'week'], ['all', 'week']]) {
+    const sel = G.timelapseSel(Object.assign({}, v, { range }), null);
+    eq([sel.range, sel.step], [range, step]);
+    eq(sel.roles, ['room', 'observer']);
+    eq([sel.scope, sel.foreign, sel.scopeName], ['region:1081', true, G.scopeLabel('region:1081', null)]);
+  }
+  eq(G.timelapseSel(G.parseView({}), null).scopeName, '');
+});
+
+test('Download timelapse: the default is window.GrowthShare, link and button state alike (one builder)', async () => {
+  assert.ok(/deps\.growthShare \|\| root\.GrowthShare/.test(SRC));
+  assert.ok(!/aria-disabled/.test(SRC), 'the off state is set here, not in GrowthShare.showTimelapse');
+  // Without GrowthShare (node-share.js not loaded) the button is hidden.
+  const h = harness();
+  await h.run();
+  assert.ok(h.find('growth-an-timelapse')[0].hidden && h.find('growth-an-timelapse-note')[0].hidden);
 });
 
 test('Share: the default shareOrCopy is DagiFilter.shareOrCopy, the link GrowthShare.copyURL', () => {

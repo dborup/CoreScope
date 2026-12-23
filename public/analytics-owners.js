@@ -816,7 +816,7 @@
         });
         bars.appendChild(ul);
         if (rest.length) {
-          var more = h('button', 'btn btn-secondary own-an-more-areas', 'Show all ' + w.bars.length);
+          var more = h('button', 'own-an-more own-an-more-areas', 'Show all ' + w.bars.length);
           more.type = 'button';
           more.addEventListener('click', function () {
             barsAll = true;
@@ -1056,7 +1056,7 @@
     });
     li.appendChild(ul);
     if (rest.length) {
-      var more = h('button', 'btn btn-secondary own-an-more-nodes');
+      var more = h('button', 'own-an-more own-an-more-nodes');
       more.type = 'button';
       var showText = 'Show all ' + r.nodes.length + ' nodes';
       more.textContent = showText;

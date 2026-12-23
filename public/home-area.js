@@ -21,9 +21,21 @@
   var CODE = /^[0-9]{4}$/;
   var DIGITS = /^[0-9]{1,3}$/;
 
+  // #1326 M1 (owner decision 2): English sentences, with the Danish term
+  // "postnummer" used as a name (lower case inside a sentence), as the DAGI
+  // filter control does with its layer names. The field takes 4 digits
+  // only, so no text promises a kommune. Every text the block shows is here;
+  // home.js has none of its own.
+  var TEXT = {
+    heading: 'Find your area',
+    label: 'Postnummer',
+    placeholder: 'e.g. 8000',
+    find: 'Find',
+  };
+
   var MESSAGES = {
-    empty: 'Enter a 4-digit postnummer',
-    short: 'Enter a 4-digit postnummer',
+    empty: 'Enter a postnummer (4 digits)',
+    short: 'Enter a postnummer (4 digits)',
     invalid: 'A postnummer is 4 digits, like 8000',
     error: 'Could not load this area. Try again.',
   };
@@ -58,9 +70,15 @@
 
   /** What a state says to the user. */
   function message(p) {
-    if (p && p.state === 'unknown') return 'No Danish postnummer ' + p.code;
+    if (p && p.state === 'unknown') return 'There is no postnummer ' + p.code;
     return MESSAGES[p && p.state] || MESSAGES.empty;
   }
+
+  /** The hint while a checked code is being looked up. */
+  function lookingUp(code) { return 'Looking up postnummer ' + code + '\u2026'; }
+
+  /** The hint (a polite live region) once the card shows. */
+  function showing(title) { return 'Showing ' + title; }
 
   function fail(state, code) {
     var p = { ok: false, state: state, code: code };
@@ -191,8 +209,11 @@
   }
 
   root.HomeArea = {
+    TEXT: TEXT,
     parse: parse,
     message: message,
+    lookingUp: lookingUp,
+    showing: showing,
     resolve: resolve,
     preview: preview,
     requestPath: requestPath,

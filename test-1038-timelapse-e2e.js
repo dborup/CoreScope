@@ -15,12 +15,14 @@
  *   1. Map, then the time machine button: the panel's Download timelapse
  *      link is in its header, names itself, and hands out
  *      /api/analytics/growth/timelapse.gif?step=month (the time machine
- *      opens by month); Week moves it to step=week, Day keeps week, the
- *      Foreign box adds foreign=1. On a phone it is a 44 px target and the
- *      page has no sideways scroll.
+ *      opens by month); Week moves it to step=week, Day to step=day
+ *      (#1460), the Foreign box adds foreign=1. On a phone it is a 44 px
+ *      target and the page has no sideways scroll.
  *   2. Analytics, then Growth: Download timelapse beside Share hands out
- *      ?step=week; the foreign toggle adds foreign=1; a scope deep link
- *      hands out that scope. 44 px target, no sideways scroll on a phone.
+ *      the default range's GIF, ?range=90d&step=day (#1460); the foreign
+ *      toggle adds foreign=1; a scope deep link hands out that scope. 44 px
+ *      target, no sideways scroll on a phone. (test-1460-timelapse-settings-
+ *      e2e.js covers the node types and the other ranges.)
  *   3. A click or tap on either downloads the GIF under the server's file
  *      name, and the link answers 200 image/gif: a GIF89a, 1080x1080,
  *      looping, a cache hit the second time. The server's copy of the
@@ -185,9 +187,9 @@ async function main() {
             await press(page, touch, '.tm-speed-btn[data-speed="week"]');
             assert.equal(await href(page, TM), BASE + GIF + '?step=week');
             await press(page, touch, '.tm-speed-btn[data-speed="day"]');
-            assert.equal(await href(page, TM), BASE + GIF + '?step=week', 'a day step gets weeks');
+            assert.equal(await href(page, TM), BASE + GIF + '?step=day', 'a day step is a day GIF (#1460)');
             await press(page, touch, '.tm-foreign');
-            assert.equal(await href(page, TM), BASE + GIF + '?step=week&foreign=1');
+            assert.equal(await href(page, TM), BASE + GIF + '?step=day&foreign=1');
             await press(page, touch, '.tm-foreign');
             await press(page, touch, '.tm-speed-btn[data-speed="month"]');
             assert.equal(await href(page, TM), BASE + GIF + '?step=month');
@@ -212,19 +214,23 @@ async function main() {
             await openGrowth(page, touch);
             assert.equal((await page.textContent(GT)).trim(), 'Download timelapse');
             assert(await page.$eval(GT, (a) => !!a.parentElement.querySelector('.growth-an-share')), 'not beside Share');
-            assert.equal(await href(page, GT), BASE + GIF + '?step=week');
+            // #1460: the default range, 90 days, by day.
+            assert.equal(await href(page, GT), BASE + GIF + '?range=90d&step=day');
             await press(page, touch, '.growth-an-foreign');
-            assert.equal(await href(page, GT), BASE + GIF + '?step=week&foreign=1');
+            assert.equal(await href(page, GT), BASE + GIF + '?range=90d&step=day&foreign=1');
             await press(page, touch, '.growth-an-foreign');
-            assert.equal(await href(page, GT), BASE + GIF + '?step=week');
+            assert.equal(await href(page, GT), BASE + GIF + '?range=90d&step=day');
             await page.locator(GT).scrollIntoViewIfNeeded();
             if (touch) await box44(page, GT);
             assert(await sideways(page) <= 0, 'sideways scroll');
             await shot(page, '1038-m6-growth-' + w + '-' + theme);
             const { name, bytes } = await download(page, touch, GT);
-            assert.equal(name, 'network-growth-week.gif');
+            assert.equal(name, 'network-growth-90d-day.gif');
             assert.equal(gifInfo(bytes).w, 1080);
+            // The whole history by week (#1460: All is by week).
+            await press(page, touch, '.growth-an-range-btn[data-range="all"]');
             gifURL = await href(page, GT);
+            assert.equal(gifURL, BASE + GIF + '?step=week');
           } finally { await ctx.close(); }
         });
       }
@@ -233,7 +239,7 @@ async function main() {
     await step('a scope deep link hands out the scope\'s GIF', async () => {
       const { ctx, page } = await cold({ width: 1280, height: 800 }, false, 'light');
       try {
-        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1084', { waitUntil: 'domcontentloaded' });
+        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1084&range=all', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(GT, { state: 'visible' });
         assert.equal(await href(page, GT), BASE + GIF + '?scope=region%3A1084&step=week');
         const r = await fetch(await href(page, GT));
@@ -241,7 +247,7 @@ async function main() {
         assert.equal(r.headers.get('content-disposition'), 'inline; filename="network-growth-region-1084-week.gif"');
         // PR #1442 review F4: with a scope, Include foreign nodes changes
         // nothing in the GIF, so the link and the server leave it out.
-        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1084&foreign=1', { waitUntil: 'domcontentloaded' });
+        await page.goto(BASE + '/#/analytics?tab=growth&scope=region:1084&range=all&foreign=1', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(GT, { state: 'visible' });
         assert.equal(await page.getAttribute('.growth-an-foreign', 'aria-pressed'), 'true', 'the deep link did not turn foreign on');
         assert.equal(await href(page, GT), BASE + GIF + '?scope=region%3A1084&step=week');
@@ -253,10 +259,13 @@ async function main() {
     });
 
     await step('the link answers 200 image/gif, a hit the second time; foreign nodes only with foreign=1, and only inside the frame', async () => {
+      // The Growth tab's All link (#1460: its download above was the 90-day
+      // GIF): rendered once a day, a hit the second time.
+      await (await fetch(gifURL)).arrayBuffer();
       const r = await fetch(gifURL);
       assert.equal(r.status, 200);
       assert.equal(r.headers.get('content-type'), 'image/gif');
-      assert.equal(r.headers.get('x-corescope-card'), 'hit', 'rendered once a day: the downloads above filled the cache');
+      assert.equal(r.headers.get('x-corescope-card'), 'hit', 'rendered once a day');
       const plainBody = Buffer.from(await r.arrayBuffer());
       const plain = gifInfo(plainBody);
       assert.deepEqual([plain.w, plain.h, plain.loops], [1080, 1080, true]);

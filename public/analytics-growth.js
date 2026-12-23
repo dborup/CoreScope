@@ -40,8 +40,12 @@
  * needs no redraw.
  *
  * Download timelapse (#1038 M6), beside Share: a link to the timelapse GIF
- * (window.GrowthShare.timelapseLink) of the charts' scope and the foreign
- * toggle, by week; shown while the server offers it (share.growth).
+ * (window.GrowthShare.timelapseLink) of what the tab shows (#1460): the
+ * scope, the node types, the range (30 and 90 days by day, 1 year and All
+ * by week) and the foreign toggle; shown while the server offers it
+ * (share.growth). Observers are no node type in the GIF: with only
+ * Observers chosen the button is off, still focusable, and a note under it
+ * says why.
  *
  * Share (#1038 M4): a button under the monthly chart shares the month in
  * the readout (the newest by default) through window.GrowthShare
@@ -125,6 +129,18 @@
   function rangeOf(k) {
     for (var i = 0; i < RANGES.length; i++) if (RANGES[i].key === k) return RANGES[i];
     return null;
+  }
+
+  // timelapseSel (#1460) is the timelapse GIF's selection for a view
+  // (GrowthShare.timelapseLink): 30 and 90 days by day, 1 year and All by
+  // week; the roles as shown (observers included: GrowthShare drops them
+  // and says so); the scope's name for the tooltip.
+  function timelapseSel(v, label) {
+    return {
+      scope: v.scope, range: v.range, roles: v.roles.slice(), foreign: v.foreign,
+      step: v.range === '30d' || v.range === '90d' ? 'day' : 'week',
+      scopeName: v.scope === 'all' ? '' : scopeLabel(v.scope, label),
+    };
   }
 
   // parseView reads the tab's hash params; an unknown value is the default.
@@ -605,7 +621,8 @@
   // in the page. Answers after the user left the tab (current() false) or
   // after a newer request are dropped. deps (tests): doc, win, now, getHash,
   // setHash, urlState, raf, narrow, names ({ready, label}: the area names),
-  // shareURL, shareOrCopy, timelapseURL, setTimeout, clearTimeout.
+  // shareURL, shareOrCopy, growthShare (window.GrowthShare: the timelapse
+  // GIF's button, #1460), setTimeout, clearTimeout.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var doc = deps.doc || root.document;
@@ -619,9 +636,7 @@
     var shareURL = deps.shareURL || function (month, scope) {
       return root.GrowthShare ? root.GrowthShare.copyURL(month, scope) : '';
     };
-    var timelapseURL = deps.timelapseURL || function (scope, step, foreign) {
-      return root.GrowthShare ? root.GrowthShare.timelapseLink(scope, step, foreign) : '';
-    };
+    var growthShare = function () { return deps.growthShare || root.GrowthShare || null; };
     var shareOrCopy = deps.shareOrCopy || function (link, title, done) {
       if (root.DagiFilter && root.DagiFilter.shareOrCopy) root.DagiFilter.shareOrCopy(link, title, done);
       else if (root.copyToClipboard) root.copyToClipboard(link, done);
@@ -745,6 +760,11 @@
     ui.timelapse.hidden = true;
     shareRow.appendChild(ui.timelapse);
     sm.appendChild(shareRow);
+    // #1460: why the GIF is off (only observers chosen), visible on touch.
+    ui.timelapseNote = h('p', 'growth-an-legend growth-an-timelapse-note');
+    ui.timelapseNote.setAttribute('id', 'growthTimelapseNote');
+    ui.timelapseNote.hidden = true;
+    sm.appendChild(ui.timelapseNote);
     wrap.appendChild(sm);
 
     // ── per area (#1038 M3) ──
@@ -858,17 +878,14 @@
       syncTimelapse();
     }
 
-    // syncTimelapse: Download timelapse follows the charts' scope and the
-    // foreign toggle, by week (the tab has no step); hidden while the
-    // server does not offer the GIF (share.growth).
+    // syncTimelapse (#1460): Download timelapse follows the scope, the
+    // node types, the range and the foreign toggle (timelapseSel); hidden
+    // while the server does not offer the GIF (share.growth), off with its
+    // reason shown when no node type is chosen (GrowthShare.showTimelapse).
     function syncTimelapse() {
-      var v = st.view;
-      var href = timelapseURL(v.scope, 'week', v.foreign);
-      ui.timelapse.hidden = !href;
-      if (href) ui.timelapse.setAttribute('href', href);
-      else ui.timelapse.removeAttribute('href');
-      ui.timelapse.title = 'A GIF of the network growing week by week, ' +
-        (v.scope === 'all' ? 'the whole network' : scopeLabel(v.scope, names.label));
+      var gs = growthShare();
+      if (!gs) { ui.timelapse.hidden = ui.timelapseNote.hidden = true; return; }
+      gs.showTimelapse(ui.timelapse, ui.timelapseNote, gs.timelapseLink(timelapseSel(st.view, names.label)));
     }
 
     // syncAreaScope: "Show the charts for X" only while the charts show
@@ -899,6 +916,9 @@
         dates.get(date).events.push(event);
       });
       if (!dates.size) return;
+      // The markers get a lane above the plot, so none covers a day or
+      // month the pointer could pick (#1417).
+      box.classList.add('growth-an-chart-events');
       var entries = h('div', 'growth-an-event-groups');
       entries.setAttribute('role', 'group');
       entries.setAttribute('aria-label', 'Media milestones');
@@ -954,6 +974,7 @@
     function drawDays() {
       var m = dailyModel(st.data, st.view);
       ui.dayBox.textContent = '';
+      ui.dayBox.classList.remove('growth-an-chart-events');
       ui.dayReadout.textContent = '';
       ui.dayLegend.textContent = '';
       ui.backfillNote.hidden = true;
@@ -994,6 +1015,9 @@
       var pick = function (ev) { var i = pointerIndex(svg, ev, w, m.span, false); if (i >= 0) show(i); };
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
+      // A click listener makes the chart a tap target of its own: a finger
+      // near a milestone marker then picks here, not the marker (#1417).
+      svg.addEventListener('click', pick);
       ui.dayBox.appendChild(svg);
       drawEvents(ui.dayBox, svg, w, hgt, function (date) {
         return date < m.from || date > m.last ? NaN : x((dayMs(date) - dayMs(m.from)) / DAY_MS);
@@ -1010,6 +1034,7 @@
     function drawMonths() {
       var m = monthlyModel(st.data, st.view, now());
       ui.monthBox.textContent = '';
+      ui.monthBox.classList.remove('growth-an-chart-events');
       ui.monthReadout.textContent = '';
       ui.monthLegend.textContent = '';
       setShareMonth('');
@@ -1051,6 +1076,9 @@
       var pick = function (ev) { var i = pointerIndex(svg, ev, w, n, true); if (i >= 0) show(i); };
       svg.addEventListener('pointerdown', pick);
       svg.addEventListener('pointermove', pick);
+      // A click listener makes the chart a tap target of its own: a finger
+      // near a milestone marker then picks here, not the marker (#1417).
+      svg.addEventListener('click', pick);
       ui.monthBox.appendChild(svg);
       var slots = new Map(m.bars.map(function (bar, i) { return [bar.month, i]; }));
       var today = dayKey(now());
@@ -1247,6 +1275,7 @@
     function showError(e) {
       st.data = null;
       ui.dayBox.textContent = ''; ui.monthBox.textContent = '';
+      ui.dayBox.classList.remove('growth-an-chart-events'); ui.monthBox.classList.remove('growth-an-chart-events');
       ui.dayHistory.textContent = ''; ui.monthHistory.textContent = '';
       ui.dayReadout.textContent = ''; ui.monthReadout.textContent = '';
       ui.dayLegend.textContent = ''; ui.monthLegend.textContent = '';
@@ -1335,12 +1364,12 @@
   root.AnalyticsGrowth = {
     ROLES: ROLES, NODE_ROLES: NODE_ROLES, RANGES: RANGES, DEFAULT_RANGE: DEFAULT_RANGE, FETCH_DAYS: FETCH_DAYS,
     URL_PARAMS: URL_PARAMS, SHARE_FEEDBACK_MS: SHARE_FEEDBACK_MS,
-    parseView: parseView, viewParams: viewParams, requestPath: requestPath, scopeLabel: scopeLabel,
+    parseView: parseView, viewParams: viewParams, requestPath: requestPath, scopeLabel: scopeLabel, timelapseSel: timelapseSel,
     areasPath: areasPath, areaModel: areaModel, areaPick: areaPick, areaSentence: areaSentence, areaName: areaName,
     dailyModel: dailyModel, segments: segments, monthlyModel: monthlyModel,
     fmtDay: fmtDay, fmtDayShort: fmtDayShort, fmtMonth: fmtMonth, fmtMonthShort: fmtMonthShort,
     historyText: historyText, staleText: staleText, dayReadout: dayReadout, monthReadout: monthReadout,
-    niceTicks: niceTicks, xTicks: xTicks, dayTickLabels: dayTickLabels, tickTextWidth: tickTextWidth, TICK_GAP_PX: TICK_GAP_PX,
+    PAD: PAD, niceTicks: niceTicks, xTicks: xTicks, dayTickLabels: dayTickLabels, tickTextWidth: tickTextWidth, TICK_GAP_PX: TICK_GAP_PX,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);
