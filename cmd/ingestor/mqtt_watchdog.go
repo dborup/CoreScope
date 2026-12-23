@@ -189,15 +189,14 @@ type SourceLivenessState struct {
 	Tag             string
 	Broker          string
 	LastMessageUnix int64 // atomic; unix seconds of last successfully WRITTEN MQTT message (handleMessage post-write)
-	// ReceivedAnyMessage is set to 1 by MarkMessage BEFORE it stores the
-	// first non-zero LastMessageUnix, and is never reset. A reconnect
-	// clears LastMessageUnix; a watchdog tick that reads the cleared
-	// clock therefore always reads this flag as set if the source has
-	// had a message, whatever the interleaving with MarkReconnected.
-	// checkSourceLiveness uses the cold-start "NEVER received" rule only
-	// while this is 0, so the reconnect of a quiet source is not
-	// mistaken for a cold start.
-	ReceivedAnyMessage int32 // atomic; 0 or 1
+	// LastMessageBeforeReconnectUnix is the LastMessageUnix value that the
+	// first reconnect after it cleared. MarkReconnected stores it before
+	// it clears the clock and never resets it to 0, so it is non-zero iff
+	// the source received a message before some reconnect. While
+	// LastMessageUnix is 0, checkSourceLiveness uses it to tell a quiet
+	// source after a reconnect (stall rule, real silence in the text)
+	// from a source that has never received a message (cold-start rule).
+	LastMessageBeforeReconnectUnix int64 // atomic; unix seconds
 	// LastReceiptUnix (PR #1609 M1) is stamped at MQTT receipt time —
 	// BEFORE the message is handed to the buffer/writer. STUB: unused
 	// in production until the green commit wires MarkReceipt at the
@@ -209,7 +208,7 @@ type SourceLivenessState struct {
 	// ACL-denied — the #1212 shape) can no longer suppress the
 	// "NEVER received" alarm by re-stamping StartedAt on every reconnect.
 	FirstConnectedAt int64 // atomic; unix seconds of first registration
-	StartedAt        int64 // atomic; unix seconds when the source was registered / last reconnected (transient-stall tracking)
+	StartedAt        int64 // atomic; unix seconds of registration, re-stamped by the first reconnect after a message: where the post-reconnect stall rule starts timing
 	LastAlertUnix    int64 // atomic; unix seconds of last emit (WARN or heartbeat); 0 means quiet
 	IsConnectedFn    func() bool
 	// ForceReconnectFn (#1335) is called by the watchdog when a source
@@ -244,15 +243,8 @@ type SourceLivenessState struct {
 }
 
 // MarkMessage records the time of a received MQTT message. Cheap; safe to
-// call from the message-handling hot path: after the first message it
-// adds one atomic load to the store.
-//
-// The flag is published before the clock, so LastMessageUnix is never
-// non-zero while ReceivedAnyMessage is still 0.
+// call from the message-handling hot path.
 func (s *SourceLivenessState) MarkMessage(now time.Time) {
-	if atomic.LoadInt32(&s.ReceivedAnyMessage) == 0 {
-		atomic.StoreInt32(&s.ReceivedAnyMessage, 1)
-	}
 	atomic.StoreInt64(&s.LastMessageUnix, now.Unix())
 }
 
@@ -268,9 +260,22 @@ func (s *SourceLivenessState) MarkReceipt(now time.Time) {
 
 // MarkReconnected clears stale liveness state so the watchdog does not
 // false-alarm on a pre-outage timestamp after paho re-establishes the
-// connection (PR #1216 r1 item 2). Resets LastMessageUnix, re-stamps
-// StartedAt (transient-stall window restarts), and clears LastAlertUnix
-// (edge-trigger re-arms).
+// connection (PR #1216 r1 item 2). Resets LastMessageUnix.
+//
+// On the first reconnect after a message it also keeps that message's
+// time in LastMessageBeforeReconnectUnix and re-stamps StartedAt, so the
+// stall rule waits threshold from this reconnect before it alarms. Later
+// reconnects with no message in between change neither: a broker that
+// keeps dropping the connection cannot postpone the alarm, and the log
+// text keeps the real silence. Both are stored before the clock is
+// cleared, StartedAt first, so a watchdog tick that reads the cleared
+// clock sees them; the compare-and-swap retries if a message lands in
+// between, so that message is not cleared without being kept.
+//
+// LastAlertUnix is cleared (the edge re-arms) only if a message arrived
+// after the alert. Otherwise the incident continues: a forced reconnect
+// that brings no message must not open a new stall edge and force again,
+// and repeat forced reconnects follow the hourly heartbeat.
 //
 // PR #1216 r2 item 2: FirstConnectedAt is INTENTIONALLY not touched here.
 // Under broker flap (CONNECT ok, SUBSCRIBE ACL-denied — exact #1212
@@ -279,17 +284,20 @@ func (s *SourceLivenessState) MarkReceipt(now time.Time) {
 // alarm. Cold-start grace now reads FirstConnectedAt instead, so the
 // alarm fires after the FIRST grace window regardless of reconnect
 // churn.
-//
-// The cleared LastMessageUnix does not look like a cold start for a
-// source that has received messages before: MarkMessage set
-// ReceivedAnyMessage before the clock was ever non-zero. StartedAt is
-// stamped before the clock is cleared, so a watchdog tick that sees the
-// cleared clock also sees the new reconnect time and times the stall
-// rule from it.
 func (s *SourceLivenessState) MarkReconnected(now time.Time) {
-	atomic.StoreInt64(&s.StartedAt, now.Unix())
-	atomic.StoreInt64(&s.LastMessageUnix, 0)
-	atomic.StoreInt64(&s.LastAlertUnix, 0)
+	for {
+		last := atomic.LoadInt64(&s.LastMessageUnix)
+		if last != 0 {
+			atomic.StoreInt64(&s.StartedAt, now.Unix())
+			atomic.StoreInt64(&s.LastMessageBeforeReconnectUnix, last)
+			if alert := atomic.LoadInt64(&s.LastAlertUnix); alert != 0 && last >= alert {
+				atomic.CompareAndSwapInt64(&s.LastAlertUnix, alert, 0)
+			}
+		}
+		if atomic.CompareAndSwapInt64(&s.LastMessageUnix, last, 0) {
+			break
+		}
+	}
 	// #1810 round-1 (Taleb #5): clear DisconnectedSinceUnix so the
 	// next LivenessDisconnected observation is treated as a NEW outage
 	// and starts its escalation timer from scratch. Without this, a
@@ -317,9 +325,11 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 // flap cannot silence this alarm.
 //
 // After a reconnect LastMessageUnix is 0 as well. If the source received
-// messages before (ReceivedAnyMessage), that is not a cold start:
-// the ordinary stall rule applies, timed from the reconnect (StartedAt),
-// until the next message arrives.
+// messages before (LastMessageBeforeReconnectUnix), that is not a cold
+// start: the stall rule applies, timed from the first reconnect after the
+// last message (StartedAt), until the next message arrives. The text
+// states the real silence since that message and the time since the
+// reconnect.
 func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now time.Time) (string, LivenessKind) {
 	if s == nil || s.IsConnectedFn == nil {
 		return "", LivenessOK
@@ -331,10 +341,19 @@ func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now ti
 		return "", LivenessDisconnected
 	}
 	last := atomic.LoadInt64(&s.LastMessageUnix)
-	if last == 0 && atomic.LoadInt32(&s.ReceivedAnyMessage) != 0 {
-		last = atomic.LoadInt64(&s.StartedAt)
-	}
 	if last == 0 {
+		// Read the kept message time before StartedAt: MarkReconnected
+		// stores them in the opposite order, so a newly kept time always
+		// comes with its own StartedAt.
+		if before := atomic.LoadInt64(&s.LastMessageBeforeReconnectUnix); before != 0 {
+			sinceReconnect := now.Sub(time.Unix(atomic.LoadInt64(&s.StartedAt), 0))
+			if sinceReconnect < threshold {
+				return "", LivenessOK
+			}
+			msg := fmt.Sprintf("MQTT [%s] WATCHDOG: client reports connected to %s but no messages received for %s (threshold %s, %s since reconnect) — possible half-open socket or upstream stall",
+				s.Tag, s.Broker, now.Sub(time.Unix(before, 0)).Round(time.Second), threshold, sinceReconnect.Round(time.Second))
+			return msg, LivenessStalled
+		}
 		firstConnected := atomic.LoadInt64(&s.FirstConnectedAt)
 		if firstConnected == 0 {
 			// Registration didn't stamp FirstConnectedAt — conservative: stay quiet.
@@ -521,22 +540,13 @@ func runLivenessWatchdogLoop(tick <-chan time.Time, done <-chan struct{}, thresh
 			}
 			livenessRegistryMu.RUnlock()
 			for _, s := range states {
-				// #1749: handle disconnect-escalation bookkeeping
-				// BEFORE the transition dispatch. checkSourceLiveness
-				// returns LivenessDisconnected when paho reports
-				// !IsConnected; we track how long that has persisted
-				// and escalate with a forced reconnect when paho's
-				// own auto-reconnect machinery has clearly failed
-				// (multiplier × threshold without recovery).
-				msg, kind := checkSourceLiveness(s, threshold, now)
 				// #1749: a panic in emit (blocked log pipe, full
 				// Docker JSON-file driver, etc.) MUST NOT kill the
 				// watchdog goroutine. Recover per-source so one bad
 				// source — or one bad log call — does not silence
-				// all monitoring across all sources. Both
-				// maybeEscalateDisconnected and processLivenessTransition
-				// call emit, so both must be inside the recover scope.
-				func(state *SourceLivenessState, k LivenessKind, m string) {
+				// all monitoring across all sources. The whole
+				// per-source tick runs inside the recover scope.
+				func(state *SourceLivenessState) {
 					defer func() {
 						if r := recover(); r != nil {
 							// #1810 round-1 (Taleb #2 + #3):
@@ -555,12 +565,28 @@ func runLivenessWatchdogLoop(tick <-chan time.Time, done <-chan struct{}, thresh
 							fmt.Fprintf(os.Stderr, "[ingestor] WATCHDOG RECOVERED panic processing source %q: %v\n", state.Tag, r)
 						}
 					}()
-					maybeEscalateDisconnected(state, k, threshold, now, emit)
-					processLivenessTransition(state, k, m, now, emit)
-				}(s, kind, msg)
+					watchdogTickSource(state, threshold, now, emit)
+				}(s)
 			}
 		}
 	}
+}
+
+// watchdogTickSource is one watchdog tick for one source: the liveness
+// verdict, the disconnect escalation and the alert transition. The loop
+// runs it under its per-source recover; tests call it directly to step
+// one source through many ticks on a simulated clock.
+//
+// #1749: disconnect-escalation bookkeeping runs BEFORE the transition
+// dispatch. checkSourceLiveness returns LivenessDisconnected when paho
+// reports !IsConnected; maybeEscalateDisconnected tracks how long that
+// has persisted and escalates with a forced reconnect when paho's own
+// auto-reconnect machinery has clearly failed (multiplier × threshold
+// without recovery).
+func watchdogTickSource(s *SourceLivenessState, threshold time.Duration, now time.Time, emit func(...any)) {
+	msg, kind := checkSourceLiveness(s, threshold, now)
+	maybeEscalateDisconnected(s, kind, threshold, now, emit)
+	processLivenessTransition(s, kind, msg, now, emit)
 }
 
 // maybeEscalateDisconnected (#1749) tracks how long a source has
@@ -680,7 +706,10 @@ func processLivenessTransition(s *SourceLivenessState, kind LivenessKind, msg st
 			}
 		}
 	case LivenessOK:
-		if lastAlert != 0 {
+		// A recovery needs a message. Right after a reconnect the clock is
+		// cleared and the source is quiet within its grace; an alert that
+		// the reconnect kept open stays open until a message arrives.
+		if lastAlert != 0 && atomic.LoadInt64(&s.LastMessageUnix) != 0 {
 			// Recovered: emit INFO once, clear the cooldown.
 			emit(fmt.Sprintf("MQTT [%s] WATCHDOG INFO: messages flowing again (recovered)", s.Tag))
 			atomic.StoreInt64(&s.LastAlertUnix, 0)

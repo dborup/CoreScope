@@ -74,13 +74,21 @@ func TestMQTTStallWatchdog_SilenceAfterReconnectIsStalledFromReconnect(t *testin
 	if strings.Contains(msg, "NEVER") {
 		t.Errorf("stall message must not claim the source never received a message; got %q", msg)
 	}
-	if !strings.Contains(msg, "for 5m30s") {
-		t.Errorf("stall time must run from the reconnect (5m30s), not from registration; got %q", msg)
+	// The last message came 2m before the reconnect: the source has been
+	// silent for 7m30s, 5m30s of them since the reconnect.
+	if !strings.Contains(msg, "for 7m30s") {
+		t.Errorf("stall text must state the real silence since the last message (7m30s); got %q", msg)
+	}
+	if !strings.Contains(msg, "5m30s since reconnect") {
+		t.Errorf("stall text must state the time since the reconnect (5m30s); got %q", msg)
 	}
 }
 
 // A second reconnect with no message in between must not forget the
-// messages from before the first one.
+// messages from before the first one, and must not restart the stall
+// clock: the silence is timed from the first reconnect after the last
+// message, so a broker that keeps dropping the connection cannot postpone
+// the alarm.
 func TestMQTTStallWatchdog_SecondReconnectKeepsMessageHistory(t *testing.T) {
 	defer snapshotAndResetRegistry(t)()
 
@@ -93,9 +101,9 @@ func TestMQTTStallWatchdog_SecondReconnectKeepsMessageHistory(t *testing.T) {
 	if msg, kind := checkSourceLiveness(s, quietSourceThreshold, second.Add(time.Minute)); kind != LivenessOK {
 		t.Fatalf("one minute after a second reconnect, a source with earlier messages must stay quiet; got kind=%v msg=%q", kind, msg)
 	}
-	msg, kind := checkSourceLiveness(s, quietSourceThreshold, second.Add(quietSourceThreshold+30*time.Second))
+	msg, kind := checkSourceLiveness(s, quietSourceThreshold, first.Add(quietSourceThreshold+30*time.Second))
 	if kind != LivenessStalled {
-		t.Fatalf("past threshold after the second reconnect, the source must be stalled, not never-received; got kind=%v msg=%q", kind, msg)
+		t.Fatalf("past threshold after the FIRST reconnect since the last message, the source must be stalled even though a second reconnect came later; got kind=%v msg=%q", kind, msg)
 	}
 }
 
@@ -134,43 +142,12 @@ func TestMQTTStallWatchdog_LoopLogsNothingAfterReconnectOfQuietSource(t *testing
 	}
 }
 
-// A watchdog tick runs concurrently with MarkReconnected. A tick that
-// lands after the reconnect has stamped StartedAt and cleared the message
-// clock, but before anything else, must already know that the source has
-// received messages. This recreates that state field by field, so it
-// fails deterministically if the history is only recorded later in
-// MarkReconnected.
-func TestMQTTStallWatchdog_TickMidReconnectIsNotNeverReceived(t *testing.T) {
-	defer snapshotAndResetRegistry(t)()
-
-	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
-	reconnect := t0.Add(93 * time.Minute)
-	s := &SourceLivenessState{
-		Tag:           "quiet-observer-mid-reconnect",
-		Broker:        "tcp://quiet:1883",
-		IsConnectedFn: func() bool { return true },
-	}
-	atomic.StoreInt64(&s.FirstConnectedAt, t0.Unix())
-	atomic.StoreInt64(&s.StartedAt, t0.Unix())
-	if err := registerLivenessState(s); err != nil {
-		t.Fatalf("setup: registerLivenessState: %v", err)
-	}
-	s.MarkMessage(reconnect.Add(-time.Minute))
-
-	// The first two steps of MarkReconnected, and nothing after them.
-	atomic.StoreInt64(&s.StartedAt, reconnect.Unix())
-	atomic.StoreInt64(&s.LastMessageUnix, 0)
-
-	if msg, kind := checkSourceLiveness(s, quietSourceThreshold, reconnect.Add(time.Second)); kind != LivenessOK {
-		t.Fatalf("a tick in the middle of the reconnect of a source with earlier messages must stay quiet; got kind=%v msg=%q", kind, msg)
-	}
-}
-
-// The same race with real goroutines: a checker spins until the reconnect
-// has cleared the message clock and checks at once. Every check must be
-// quiet. Without the race detector the window is rarely hit; with -race,
-// recording the history only inside MarkReconnected gave hundreds of
-// false alarms per 200,000 reconnects.
+// A watchdog tick runs concurrently with MarkReconnected. A checker spins
+// until the reconnect has cleared the message clock and checks at once.
+// Every check must be quiet: the history and the reconnect time must be
+// stored before the clock is cleared. Without the race detector the window
+// is rarely hit; with -race, an earlier version that stored the history
+// after the clear gave hundreds of false alarms per 200,000 reconnects.
 func TestMQTTStallWatchdog_ConcurrentTickDuringReconnect(t *testing.T) {
 	const reconnects = 50000
 	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
@@ -238,5 +215,231 @@ func TestMQTTStallWatchdog_NeverReceivedSurvivesReconnectBeforeEveryTick(t *test
 		if msg, kind := checkSourceLiveness(s, quietSourceThreshold, now); kind != want {
 			t.Fatalf("%s after registration (reconnect %d), a source with no message ever must give kind=%v; got kind=%v msg=%q", now.Sub(t0), i, want, kind, msg)
 		}
+	}
+}
+
+// watchdogSim steps one source through the real per-source watchdog tick
+// (watchdogTickSource) on a simulated clock. A forced reconnect is followed
+// 2 s later by MarkReconnected, as OnConnect does in production.
+type watchdogSim struct {
+	s     *SourceLivenessState
+	mu    sync.Mutex
+	now   time.Time
+	lines []simLine
+}
+
+type simLine struct {
+	at   time.Time
+	text string
+}
+
+func newWatchdogSim(tag string, t0 time.Time) *watchdogSim {
+	s := &SourceLivenessState{
+		Tag:              tag,
+		Broker:           "tcp://quiet:1883",
+		IsConnectedFn:    func() bool { return true },
+		ForceReconnectFn: func() {},
+	}
+	atomic.StoreInt64(&s.FirstConnectedAt, t0.Unix())
+	atomic.StoreInt64(&s.StartedAt, t0.Unix())
+	return &watchdogSim{s: s}
+}
+
+func (w *watchdogSim) emit(args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(args) > 0 {
+		if str, ok := args[0].(string); ok {
+			w.lines = append(w.lines, simLine{at: w.now, text: str})
+		}
+	}
+}
+
+func (w *watchdogSim) tick(now time.Time) {
+	w.mu.Lock()
+	w.now = now
+	w.mu.Unlock()
+	before := atomic.LoadInt64(&w.s.LastForceReconnectUnix)
+	watchdogTickSource(w.s, quietSourceThreshold, now, w.emit)
+	if atomic.LoadInt64(&w.s.LastForceReconnectUnix) != before {
+		w.s.MarkReconnected(now.Add(2 * time.Second))
+	}
+}
+
+// matching returns the logged lines that contain substr. The forced
+// reconnect's own "reconnect attempt issued" line comes from a goroutine;
+// no assertion counts it.
+func (w *watchdogSim) matching(substr string) []simLine {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []simLine
+	for _, l := range w.lines {
+		if strings.Contains(l.text, substr) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// stallEdges are the first-detection stall WARNs (heartbeats excluded).
+func (w *watchdogSim) stallEdges() []simLine {
+	var out []simLine
+	for _, l := range w.matching("no messages received for") {
+		if !strings.Contains(l.text, "heartbeat") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (w *watchdogSim) summary() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var b strings.Builder
+	for _, l := range w.lines {
+		b.WriteString(l.at.Format("15:04:05 "))
+		b.WriteString(l.text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// Probe A: a source with message history whose only observer goes offline
+// for good. The forced reconnect after the stall edge must not start a
+// loop of new stall edges and forced reconnects. Repeat forced reconnects
+// follow the hourly heartbeat, as for a source without a reconnect, and
+// nothing claims the source never received a message or recovered.
+func TestMQTTStallWatchdog_DeadQuietSourceDoesNotLoopForcedReconnects(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	w := newWatchdogSim("quiet-observer-dead", t0)
+	w.s.MarkMessage(t0.Add(time.Minute))
+	w.s.MarkMessage(t0.Add(60 * time.Minute))
+
+	for m := 61; m <= 181; m++ {
+		w.tick(t0.Add(time.Duration(m) * time.Minute))
+	}
+
+	edges := w.stallEdges()
+	heartbeats := w.matching("WATCHDOG heartbeat")
+	forced := w.matching("WATCHDOG forcing reconnect")
+	if len(edges) != 1 {
+		t.Errorf("a source that has gone silent for good must get exactly one stall WARN in 2 h; got %d\n%s", len(edges), w.summary())
+	}
+	if want := 1 + len(heartbeats); len(forced) != want || len(heartbeats) > 2 {
+		t.Errorf("forced reconnects must follow the stall edge and the hourly heartbeat only (want %d, heartbeats %d); got %d\n%s", want, len(heartbeats), len(forced), w.summary())
+	}
+	if n := len(w.matching("NEVER")); n != 0 {
+		t.Errorf("a source with message history must never get the NEVER alarm; got %d\n%s", n, w.summary())
+	}
+	if n := len(w.matching("recovered")); n != 0 {
+		t.Errorf("no message arrived, so nothing may claim recovery; got %d\n%s", n, w.summary())
+	}
+}
+
+// Probe D: a source with message history whose broker drops and
+// re-accepts the connection every 2 min. It is connected at every tick and
+// gets no message. The stall must be timed from the first reconnect after
+// the last message, so the alarm comes threshold later instead of never,
+// and the flapping must not re-fire the WARN on every reconnect.
+func TestMQTTStallWatchdog_FlappingSourceWithHistoryIsAlarmed(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	w := newWatchdogSim("quiet-observer-flapping", t0)
+	lastMsg := t0.Add(60 * time.Minute)
+	w.s.MarkMessage(lastMsg)
+	firstReconnect := lastMsg.Add(2 * time.Minute)
+
+	for m := 61; m <= 240; m++ {
+		at := t0.Add(time.Duration(m) * time.Minute)
+		if m%2 == 0 && !at.Before(firstReconnect) {
+			w.s.MarkReconnected(at)
+		}
+		w.tick(at.Add(30 * time.Second))
+	}
+
+	edges := w.stallEdges()
+	if len(edges) != 1 {
+		t.Fatalf("a flapping source with history must get exactly one stall WARN in 3 h; got %d\n%s", len(edges), w.summary())
+	}
+	if latest := firstReconnect.Add(quietSourceThreshold + time.Minute); edges[0].at.After(latest) {
+		t.Errorf("the stall WARN must come within threshold plus one tick of the first reconnect after the last message (by %s); got %s\n%s",
+			latest.Format("15:04:05"), edges[0].at.Format("15:04:05"), w.summary())
+	}
+	if n := len(w.matching("NEVER")); n != 0 {
+		t.Errorf("a source with message history must never get the NEVER alarm; got %d\n%s", n, w.summary())
+	}
+}
+
+// Probe E: after a reconnect, the stall text must state how long the
+// source has really been silent, not only the time since the reconnect.
+func TestMQTTStallWatchdog_StallTextAfterReconnectStatesRealSilence(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	w := newWatchdogSim("quiet-observer-text", t0)
+	lastMsg := t0.Add(30 * time.Minute)
+	w.s.MarkMessage(lastMsg)
+	reconnect := lastMsg.Add(60 * time.Minute) // after an outage
+	w.s.MarkReconnected(reconnect)
+
+	msg, kind := checkSourceLiveness(w.s, quietSourceThreshold, reconnect.Add(6*time.Minute))
+	if kind != LivenessStalled {
+		t.Fatalf("6m after the reconnect with no message, the source must be stalled; got kind=%v msg=%q", kind, msg)
+	}
+	if !strings.Contains(msg, "no messages received for 1h6m0s") {
+		t.Errorf("stall text must state the real silence (1h6m0s); got %q", msg)
+	}
+	if !strings.Contains(msg, "6m0s since reconnect") {
+		t.Errorf("stall text must state the time since the reconnect (6m0s); got %q", msg)
+	}
+}
+
+// The alert that a stall raised stays open across a reconnect until a
+// message arrives: the quiet minutes right after the reconnect are not a
+// recovery, and the first message after it is.
+func TestMQTTStallWatchdog_RecoveredOnlyOnMessageAfterReconnect(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	w := newWatchdogSim("quiet-observer-recovers", t0)
+	lastMsg := t0.Add(60 * time.Minute)
+	w.s.MarkMessage(lastMsg)
+
+	// Stall edge at +5m, forced reconnect 2 s later, then quiet ticks
+	// inside the grace after the reconnect.
+	for m := 61; m <= 68; m++ {
+		w.tick(t0.Add(time.Duration(m) * time.Minute))
+	}
+	if n := len(w.stallEdges()); n != 1 {
+		t.Fatalf("setup: want one stall WARN before the reconnect grace; got %d\n%s", n, w.summary())
+	}
+	if n := len(w.matching("recovered")); n != 0 {
+		t.Fatalf("quiet ticks after a reconnect are not a recovery; got %d recovered lines\n%s", n, w.summary())
+	}
+
+	msgAt := t0.Add(68*time.Minute + 30*time.Second)
+	w.s.MarkMessage(msgAt)
+	w.tick(t0.Add(69 * time.Minute))
+	if n := len(w.matching("recovered")); n != 1 {
+		t.Fatalf("the first message after the reconnect must close the alert with one recovered line; got %d\n%s", n, w.summary())
+	}
+}
+
+// A reconnect re-arms the alert edge only if a message arrived after the
+// alert. Without one, the incident continues and the alert stays.
+func TestMQTTStallWatchdog_ReconnectRearmsAlertOnlyAfterMessage(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	alert := t0.Add(65 * time.Minute)
+
+	kept := newWatchdogSim("alert-kept", t0).s
+	kept.MarkMessage(t0.Add(60 * time.Minute))
+	atomic.StoreInt64(&kept.LastAlertUnix, alert.Unix())
+	kept.MarkReconnected(alert.Add(time.Minute))
+	if got := atomic.LoadInt64(&kept.LastAlertUnix); got != alert.Unix() {
+		t.Errorf("with no message since the alert, a reconnect must keep it; got LastAlertUnix=%d want %d", got, alert.Unix())
+	}
+
+	rearmed := newWatchdogSim("alert-rearmed", t0).s
+	rearmed.MarkMessage(t0.Add(60 * time.Minute))
+	atomic.StoreInt64(&rearmed.LastAlertUnix, alert.Unix())
+	rearmed.MarkMessage(alert.Add(30 * time.Second))
+	rearmed.MarkReconnected(alert.Add(time.Minute))
+	if got := atomic.LoadInt64(&rearmed.LastAlertUnix); got != 0 {
+		t.Errorf("a message after the alert closed that incident, so a reconnect must re-arm the edge; got LastAlertUnix=%d", got)
 	}
 }
