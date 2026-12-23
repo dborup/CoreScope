@@ -670,6 +670,7 @@
     timelineTimestamps: [], // historical timestamps from DB for sparkline
     timelineFetchedScope: 0, // last fetched scope to avoid redundant fetches
     replayGen: 0,            // generation counter — incremented on each replay/rewind to discard stale async results
+    pager: null,             // #1502 — the server pages of the current replay (live-replay-pages.js)
   };
   // #1599 — drop live WS packets during a manual replay handoff without
   // entering VCR PAUSED (which freezes the canvas engine and kills the very
@@ -1293,6 +1294,7 @@
   function vcrResumeLive() {
     stopReplay();
     VCR.replayGen++; // invalidate any in-flight async chunk processing
+    VCR.pager = null;
     VCR.playhead = -1;
     VCR.speed = 1;
     VCR.missedCount = 0;
@@ -1332,16 +1334,14 @@
     if (pathsLayer) pathsLayer.clearLayers();
     loadNodes(targetTs);
 
-    // Fetch packets from scrub point forward (ASC order, no limit clipping from the wrong end)
-    fetch(`/api/packets?limit=10000&grouped=false&expand=observations&since=${encodeURIComponent(fetchFrom)}&order=asc`)
-      .then(r => r.json())
-      .then(data => {
-        const pkts = data.packets || [];
-        return expandToBufferEntriesAsync(pkts);
-      })
+    // #1502 — packets from the scrub point forward, in pages that follow
+    // the replay: a small first page, the rest while it plays.
+    newReplayPager(fetchFrom).next()
+      .then(expandToBufferEntriesAsync)
       .then(function(replayEntries) {
         if (gen !== VCR.replayGen) return; // stale async result — user changed mode
         if (replayEntries.length === 0) {
+          VCR.pager = null;
           vcrSetMode('PAUSED');
           return;
         }
@@ -1352,7 +1352,51 @@
         VCR.dragPct = null;
         startReplay();
       })
-      .catch(() => { vcrResumeLive(); });
+      .catch(() => { if (gen === VCR.replayGen) vcrResumeLive(); });
+  }
+
+  // #1502 — the pager of a new replay from `since` (ISO), owned by VCR,
+  // up to now: the packets one answer held, and a replay that ends.
+  function newReplayPager(since) {
+    replayAddPage = null; // the last replay's closure takes no more pages
+    VCR.pager = window.LiveReplayPages.createPager({
+      since: since,
+      until: new Date().toISOString(),
+      fetchJson: function(url) {
+        return fetch(url).then(function(r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        });
+      },
+    });
+    return VCR.pager;
+  }
+
+  // #1502 — fetch the current replay's next page and hand its entries to
+  // the running replay (replayAddPage), or to the buffer if none runs. One
+  // load per pager at a time; a failed page ends the paging, as a failed
+  // next page always did. Resolves true if the page added packets.
+  let replayAddPage = null;
+  function loadReplayPage() {
+    const pager = VCR.pager;
+    // Before its first page is in, a pager belongs to the call that made it.
+    if (!pager || pager.done || pager.pages === 0) return Promise.resolve(false);
+    if (pager.load) return pager.load;
+    const gen = VCR.replayGen;
+    pager.load = pager.next()
+      .then(expandToBufferEntriesAsync)
+      .then(function(entries) {
+        pager.load = null;
+        if (gen !== VCR.replayGen || pager !== VCR.pager || !entries.length) return false;
+        if (replayAddPage) replayAddPage(entries);
+        else VCR.buffer = VCR.buffer.concat(entries);
+        return true;
+      }, function() {
+        pager.load = null;
+        pager.done = true;
+        return false;
+      });
+    return pager.load;
   }
 
   function showVCRPrompt(count) {
@@ -1391,21 +1435,16 @@
     stopReplay();
     VCR.replayGen++;
     var gen = VCR.replayGen;
-    // Fetch packets from DB for the time window
-    const now = Date.now();
-    const from = new Date(now - ms).toISOString();
-    fetch(`/api/packets?limit=${window.LIVE_MAP_MAX_NODES}&grouped=false&expand=observations&since=${encodeURIComponent(from)}`)
-      .then(r => r.json())
-      .then(data => {
-        const pkts = (data.packets || []).reverse(); // oldest first
-        // Prepend to buffer (avoid duplicates by ID)
-        const existingIds = new Set(VCR.buffer.map(b => b.pkt.id).filter(Boolean));
-        const filtered = pkts.filter(p => !existingIds.has(p.id));
-        return expandToBufferEntriesAsync(filtered);
-      })
+    // #1502 — the window from the DB, oldest first, in pages that follow
+    // the replay up to now (so they carry the packets the live buffer
+    // held). Nothing in the window: replay the live buffer, as before.
+    const from = new Date(Date.now() - ms).toISOString();
+    newReplayPager(from).next()
+      .then(expandToBufferEntriesAsync)
       .then(function(newEntries) {
         if (gen !== VCR.replayGen) return; // stale async result
-        VCR.buffer = [].concat(newEntries, VCR.buffer);
+        if (newEntries.length) VCR.buffer = newEntries;
+        else VCR.pager = null;
         VCR.playhead = 0;
         VCR.speed = 1;
         vcrSetMode('REPLAY');
@@ -1415,34 +1454,49 @@
       .catch(() => {});
   }
 
+  let replayRun = 0;
   function startReplay() {
     stopReplay();
+    const run = ++replayRun;
+    const gen = VCR.replayGen;
+    const LRP = window.LiveReplayPages;
 
     // Pre-aggregate VCR buffer by hash so each tick renders a full tree
-    const hashGroups = new Map();
-    for (const entry of VCR.buffer) {
-      const hash = entry.pkt.hash || ('nohash-' + hashGroups.size);
-      if (hashGroups.has(hash)) {
-        hashGroups.get(hash).packets.push(entry.pkt);
-        if (entry.ts > hashGroups.get(hash).ts) hashGroups.get(hash).ts = entry.ts;
-      } else {
-        hashGroups.set(hash, { packets: [entry.pkt], ts: entry.ts });
-      }
-    }
-    const replayGroups = [...hashGroups.values()].sort((a, b) => a.ts - b.ts);
+    let replayGroups = LRP.groupEntries(VCR.buffer);
     console.log('[vcr] ' + replayGroups.length + ' groups from ' + VCR.buffer.length + ' buffer entries. Top 3:', replayGroups.slice(0,3).map(g => g.packets.length + ' obs'));
     let groupIdx = 0;
+    let playedTs = null;
+
+    // #1502 — a page that arrives joins the groups not played yet; played
+    // entries above BUFFER_MAX are dropped from the buffer's front.
+    replayAddPage = function(entries) {
+      VCR.buffer = VCR.buffer.concat(entries);
+      replayGroups = LRP.mergeGroups(replayGroups.slice(groupIdx), LRP.groupEntries(entries));
+      groupIdx = 0;
+      const drop = LRP.trimCount(VCR.buffer, playedTs, LRP.BUFFER_MAX);
+      if (drop) {
+        VCR.buffer.splice(0, drop);
+        VCR.playhead = Math.max(0, VCR.playhead - drop);
+      }
+    };
 
     function tick() {
       if (VCR.mode !== 'REPLAY') return;
+      if (replayGroups.length - groupIdx <= LRP.PREFETCH_GROUPS) loadReplayPage();
       if (groupIdx >= replayGroups.length) {
-        fetchNextReplayPage().then(hasMore => {
-          if (hasMore) vcrResumeLive();
-          else vcrResumeLive();
-        });
+        // Played everything loaded: wait for the page in flight, or end.
+        if (VCR.pager && !VCR.pager.done) {
+          loadReplayPage().then(function() {
+            // Not if another replay (a scrub, a rewind) started meanwhile.
+            if (run === replayRun && gen === VCR.replayGen && VCR.mode === 'REPLAY') tick();
+          });
+          return;
+        }
+        vcrResumeLive();
         return;
       }
       const group = replayGroups[groupIdx];
+      playedTs = group.ts;
       // #880 — a follow owns the map: the replay keeps its clock but does
       // not animate (as live packets are buffered, not drawn, in LIVE).
       if (!followState) renderPacketTree(group.packets);
@@ -1462,26 +1516,6 @@
       VCR.replayTimer = setTimeout(tick, delay);
     }
     tick();
-  }
-
-  function fetchNextReplayPage() {
-    // Get timestamp of last packet in buffer to fetch the next page
-    const last = VCR.buffer[VCR.buffer.length - 1];
-    if (!last) return Promise.resolve(false);
-    var gen = VCR.replayGen;
-    const since = new Date(last.ts + 1).toISOString(); // +1ms to avoid dupe
-    return fetch(`/api/packets?limit=10000&grouped=false&expand=observations&since=${encodeURIComponent(since)}&order=asc`)
-      .then(r => r.json())
-      .then(data => {
-        const pkts = data.packets || [];
-        if (pkts.length === 0) return false;
-        return expandToBufferEntriesAsync(pkts).then(function(newEntries) {
-          if (gen !== VCR.replayGen) return false; // stale
-          VCR.buffer = VCR.buffer.concat(newEntries);
-          return true;
-        });
-      })
-      .catch(() => false);
   }
 
   function stopReplay() {
@@ -7672,7 +7706,7 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null;
   }
 
   let _themeRefreshHandler = null;
