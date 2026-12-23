@@ -236,6 +236,8 @@ func TestGatewayTx_CsrfSessionAndBody(t *testing.T) {
 		"too large":      `{"observer":"` + gwTestObserver + `","target":"` + e.target + `","tx":"` + strings.Repeat("00", 600) + `"}`,
 		"short observer": gwBody("B0B0", e.target, e.req1()),
 		"bad target":     gwBody(gwTestObserver, strings.Repeat("z", 64), e.req1()),
+		"no tx":          `{"observer":"` + gwTestObserver + `","target":"` + e.target + `"}`,
+		"empty tx":       gwBody(gwTestObserver, e.target, ""),
 	} {
 		if w := e.req("POST", "/api/gateway/tx", b, withCookie(e.tok)); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)

@@ -275,6 +275,10 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		writeError(w, http.StatusBadRequest, "observer and target must be 64-character public keys")
 		return
 	}
+	if body.TX == "" {
+		writeError(w, http.StatusBadRequest, "expected {observer, target, tx}")
+		return
+	}
 	tx, info, rule := gateway.CheckHex(body.TX)
 	if rule != gateway.OK {
 		writeGatewayRefusal(w, http.StatusUnprocessableEntity, string(rule), "the packet breaks the downlink rules")
