@@ -110,8 +110,10 @@ const (
 	propSNRMin  = -24 // 1 dB bins, -24..+23 dB
 	propSNRBins = 48
 
-	// "Lifted conditions now" (owner decision 2). Defined here so M3 and its
-	// customizer entry share one source; nothing in M1 evaluates them.
+	// "Lifted conditions now" (owner decision 2): the badge (M3,
+	// propagation_now.go) and the tab's lifted hours (M2a) share these
+	// thresholds. The badge's X leaves out transmissions over persistent
+	// or hidden edges only; the tab's uniquePackets counts them (M1).
 	propLiftedWindowMinutes = 60
 	propLiftedMinPackets    = 10 // X
 	propLiftedMinHubEdges   = 5  // Yh, after the hub collapse
@@ -299,6 +301,10 @@ type propagationIndex struct {
 	storeObsGen uint64 // s.byObserverGen when byObserver was last merged
 	hist        propHistory
 	refs        []propObsRef // scratch (addTxAfter)
+	// now is the "lifted conditions now" ring, fed by live polls only
+	// (#1111 M3); nowCache its single-key answer cache (own lock).
+	now      propNowRing
+	nowCache propNowCache
 }
 
 func newPropagationIndex() *propagationIndex {
@@ -1103,7 +1109,7 @@ func (ix *propagationIndex) addTxAfter(r *propResolver, tx *StoreTx, after int64
 	}
 	if len(refs) > 0 {
 		ix.hist.keep(refs)
-		ix.addObsBatch(r, refs)
+		ix.addObsBatch(r, refs, 0) // not a live poll: the badge's ring is not fed
 	}
 	clear(refs)
 	ix.refs = refs[:0]
@@ -1112,16 +1118,18 @@ func (ix *propagationIndex) addTxAfter(r *propResolver, tx *StoreTx, after int64
 // addObs classifies one new observation of tx (live ingest). The long edges
 // tx already counted come from its mark; without one (evicted, or never
 // long) and only when o itself has a long edge, they are recomputed from
-// tx's other observations without counting them again.
-func (ix *propagationIndex) addObs(r *propResolver, tx *StoreTx, o *StoreObs, pending map[*StoreObs]struct{}) {
+// tx's other observations without counting them again. It returns the long
+// edges counted for tx for the first time (#1111 M3), valid until the next
+// call.
+func (ix *propagationIndex) addObs(r *propResolver, tx *StoreTx, o *StoreObs, pending map[*StoreObs]struct{}) []propEdgeKey {
 	hour, ts, ok := propTxTime(tx)
 	if !ok {
-		return
+		return nil
 	}
 	ix.seen(hour)
 	ix.pairs = ix.classifyObs(r, tx, o, ix.pairs[:0])
 	if len(ix.pairs) == 0 {
-		return
+		return nil
 	}
 	prior, marked := ix.marks[tx.ID]
 	revive := len(prior)
@@ -1174,6 +1182,7 @@ func (ix *propagationIndex) addObs(r *propResolver, tx *StoreTx, o *StoreObs, pe
 		}
 		ix.remember(tx.ID, edges)
 	}
+	return edges[before:]
 }
 
 func propHasLong(pairs []propPair) bool {
@@ -1233,6 +1242,7 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	if s.prop == nil || len(added) == 0 {
 		return
 	}
+	now := s.propNow().Unix()
 	s.prop.mu.Lock()
 	defer s.prop.mu.Unlock()
 	after := s.prop.hist.obsMax
@@ -1240,6 +1250,7 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 		added = propObsAfter(added, after)
 	}
 	r := s.propResolverLocked(nodes)
+	s.prop.now.poll(now, r != nil) // #1111 M3
 	if r == nil {
 		s.prop.gap.skip("live", len(added), time.Now())
 		return
@@ -1247,7 +1258,7 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	if after > 0 {
 		s.prop.hist.keep(added)
 	}
-	s.prop.addObsBatch(r, added)
+	s.prop.addObsBatch(r, added, propNowSlotOf(now))
 }
 
 // Count permanent losses only, not the history walk's deferred batches.
@@ -1307,7 +1318,9 @@ func propObsAfter(added []propObsRef, after int64) []propObsRef {
 // addObsBatch classifies the observations one live poll added. They are
 // all in tx.Observations already, so the ones not classified yet are kept
 // in pending: addObs must not take them for counted ones (review F1).
-func (ix *propagationIndex) addObsBatch(r *propResolver, added []propObsRef) {
+// nowSlot is the poll's 10-minute slot for the badge's ring (#1111 M3), 0
+// when the batch is not a live poll.
+func (ix *propagationIndex) addObsBatch(r *propResolver, added []propObsRef, nowSlot int32) {
 	var pending map[*StoreObs]struct{}
 	if len(added) > 1 {
 		pending = make(map[*StoreObs]struct{}, len(added))
@@ -1317,7 +1330,9 @@ func (ix *propagationIndex) addObsBatch(r *propResolver, added []propObsRef) {
 	}
 	for _, a := range added {
 		delete(pending, a.obs)
-		ix.addObs(r, a.tx, a.obs, pending)
+		if fresh := ix.addObs(r, a.tx, a.obs, pending); nowSlot != 0 && len(fresh) > 0 {
+			ix.now.addTx(a.tx, fresh, nowSlot)
+		}
 	}
 }
 
@@ -2191,7 +2206,7 @@ func propNewRangeResponse(fromHour, toHour int32, maxHours int, now time.Time) (
 	w.nowHour = int32(now.Unix() / 3600)
 	w.fromHour, w.toHour = fromHour, toHour
 	w.fromUnix = int64(w.fromHour) * 3600
-	w.persistFrom = (w.nowHour/24 - propPersistWindowDays + 1) * 24 // independent of the window
+	w.persistFrom = propPersistFrom(w.nowHour) // independent of the window
 	hours := int(toHour - fromHour + 1)
 	resp := PropagationResponse{
 		Hours: hours, From: propHourString(fromHour), To: propHourString(toHour),
@@ -2201,6 +2216,31 @@ func propNewRangeResponse(fromHour, toHour int32, maxHours int, now time.Time) (
 		Judgement: PropagationJudgement{WorkBudget: propJudgeBudget},
 	}
 	return resp, w
+}
+
+// propPersistFrom is the first hour of the propPersistWindowDays UTC days
+// ending with nowHour's: the days persistence and the suspect rule judge.
+func propPersistFrom(nowHour int32) int32 {
+	return (nowHour/24 - propPersistWindowDays + 1) * 24
+}
+
+// propDaysHours counts the UTC days and the hours of b set in [from, to].
+func propDaysHours(b *propHourBits, from, to int32) (days, hours int) {
+	lastDay := int32(-1)
+	b.each(from, to, func(h int32) {
+		if d := h / 24; d != lastDay {
+			days++
+			lastDay = d
+		}
+		hours++
+	})
+	return days, hours
+}
+
+// propIsLifted is the lifted rule (owner decision 2), for an hour of the
+// tab and for the badge's window.
+func propIsLifted(packets, hubEdges int) bool {
+	return packets >= propLiftedMinPackets && hubEdges >= propLiftedMinHubEdges
 }
 
 func propHourString(h int32) string {
@@ -2331,16 +2371,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hi
 		if len(jd.edges) > 0 {
 			vd = jd.edges[e.k]
 		}
-		days := 0
-		lastDay := int32(-1)
-		hoursN := 0
-		e.hours.each(w.persistFrom, w.nowHour, func(h int32) {
-			if d := h / 24; d != lastDay {
-				days++
-				lastDay = d
-			}
-			hoursN++
-		})
+		days, hoursN := propDaysHours(&e.hours, w.persistFrom, w.nowHour)
 		persistent := days >= propPersistMinDays
 		km := math.Round(float64(e.km)*10) / 10
 		e.hours.each(w.fromHour, w.toHour, func(h int32) {
@@ -2518,26 +2549,54 @@ func propHourEdges(buckets []PropagationHour, views []propEdgeView, w propWindow
 	return l
 }
 
-// propHubCollapse sets hubEdges and lifted per hour (owner decision 2):
-// Yh is the hour's edges left after dropping every edge that touches one
-// of its propLiftedHubDrop highest-degree nodes. Only a node with degree
-// >= 2 is a hub (five unrelated edges are Yh 5); equal degrees go to the
-// smaller key. O(edge-hours in the window).
+// propHubCollapse sets hubEdges and lifted per hour (owner decision 2).
+// O(edge-hours in the window).
 func propHubCollapse(buckets []PropagationHour, l propHourList, r *propResolver) {
 	if r == nil {
 		return
 	}
-	deg := make([]int32, len(r.nodes))
+	h := newPropHubs(r)
+	for i := range buckets {
+		hubEdges := h.count(l.ends, l.at(i))
+		buckets[i].HubEdges = hubEdges
+		buckets[i].Lifted = propIsLifted(buckets[i].UniquePackets, hubEdges)
+	}
+}
+
+// propHubs counts the edges of a set left after the hub collapse: Yh is
+// the set's edges left after dropping every edge that touches one of its
+// propLiftedHubDrop highest-degree nodes. Only a node with degree >= 2 is
+// a hub (five unrelated edges are Yh 5); equal degrees go to the smaller
+// key. One degree array serves every set (the tab's hours, the badge's
+// window): count leaves it zeroed.
+type propHubs struct {
+	deg []int32
+	raw []propNodeKey
+}
+
+func newPropHubs(r *propResolver) propHubs {
+	return propHubs{deg: make([]int32, len(r.nodes)), raw: r.raw}
+}
+
+// count is Yh of the edges es, given as indices into ends (each edge's two
+// node indices). The helpers are closures over locals, not methods: bump
+// runs twice per edge-hour, and as a method it was not inlined (the tab's
+// request at an opening was ~15 % slower, single core).
+func (h propHubs) count(ends [][2]int32, es []int32) int {
+	if len(es) == 0 {
+		return 0
+	}
+	deg, raw := h.deg, h.raw
 	better := func(a, b int32) bool { // a ranks above b
 		if deg[a] != deg[b] {
 			return deg[a] > deg[b]
 		}
-		return string(r.raw[a][:]) < string(r.raw[b][:])
+		return string(raw[a][:]) < string(raw[b][:])
 	}
 	var hubs [propLiftedHubDrop]int32
 	nHubs := 0
 	// bump counts one more edge at n and keeps hubs the top nodes of
-	// degree >= 2. Degrees only grow within an hour, so only n can enter
+	// degree >= 2. Degrees only grow within a set, so only n can enter
 	// the top or move up in it.
 	bump := func(n int32) {
 		deg[n]++
@@ -2566,37 +2625,30 @@ func propHubCollapse(buckets []PropagationHour, l propHourList, r *propResolver)
 		}
 		hubs[j] = n
 	}
-	for i := range buckets {
-		es := l.at(i)
-		hubEdges := 0
-		if len(es) > 0 {
-			nHubs = 0
-			for _, vi := range es {
-				e := &l.ends[vi]
-				bump(e[0])
-				bump(e[1])
-			}
-			for _, vi := range es {
-				e := &l.ends[vi]
-				hub := false
-				for _, h := range hubs[:nHubs] {
-					if h == e[0] || h == e[1] {
-						hub = true
-						break
-					}
-				}
-				if !hub {
-					hubEdges++
-				}
-			}
-			for _, vi := range es {
-				e := &l.ends[vi]
-				deg[e[0]], deg[e[1]] = 0, 0
+	for _, vi := range es {
+		e := &ends[vi]
+		bump(e[0])
+		bump(e[1])
+	}
+	hubEdges := 0
+	for _, vi := range es {
+		e := &ends[vi]
+		hub := false
+		for _, x := range hubs[:nHubs] {
+			if x == e[0] || x == e[1] {
+				hub = true
+				break
 			}
 		}
-		buckets[i].HubEdges = hubEdges
-		buckets[i].Lifted = buckets[i].UniquePackets >= propLiftedMinPackets && hubEdges >= propLiftedMinHubEdges
+		if !hub {
+			hubEdges++
+		}
 	}
+	for _, vi := range es {
+		e := &ends[vi]
+		deg[e[0]], deg[e[1]] = 0, 0
+	}
+	return hubEdges
 }
 
 // propOpenings returns the runs of lifted hours in the window, merging runs

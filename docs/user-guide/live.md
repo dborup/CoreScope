@@ -78,6 +78,10 @@ Customize → Display → **Live Map** sets, for this browser: **Replay speed** 
 
 - **Moments** — short cards for a new node, a repeater back online, a record link or the busiest repeater, when the operator has turned them on. See [Live Moments](moments.md).
 
+## Lifted conditions
+
+While the last hour looks like a tropospheric opening (many long links at once, see [Propagation](analytics.md#propagation)), a badge **Lifted conditions · N long links** appears under the header, also in fullscreen. Tap it to see the links on the Analytics Propagation tab. It hides while the controls panel is open on a phone, and is not shown otherwise.
+
 ## Tips
 
 - Use VCR pause when you spot something interesting — then step through packet by packet

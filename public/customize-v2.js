@@ -666,7 +666,7 @@
     powerDaylightOnly: 'Analytics, Power cut: solar without a battery',
     powerGoesDown: 'Analytics, Power cut: mains only',
     powerUnknown: 'Analytics, Power cut: no power sources given',
-    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards',
+    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards; the lifted conditions badge on Map and Live',
     propEdge: 'Analytics, Propagation map: a long link (also the link ends)',
     propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
     propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
