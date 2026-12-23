@@ -506,10 +506,24 @@ async function main() {
       obsOf(129, t1, { ...second, snr: 9, rssi: -66, path_json: '["AA","BB","CC"]', resolved_path: [relay, null, null] }),
       obsOf(129, ago(8), { snr: 7, rssi: -75, path_json: '[]', resolved_path: [] })];
     batches[hash(129)] = [apiObs(r129[0], 1291, t0), apiObs(r129[1], 1292, t1), apiObs(r129[2], 1293, ago(8))];
+    // A resize can make the list re-measure its row height and redraw its
+    // rows in a later frame (#1511): a row located before that is detached.
+    // Wait until three frames in a row replace no row.
+    const rowsSettled = () => page.evaluate(() => new Promise((resolve) => {
+      const body = document.getElementById('pktBody');
+      let quiet = 0, frames = 0;
+      const mo = new MutationObserver(() => { quiet = 0; });
+      mo.observe(body, { childList: true });
+      const tick = () => requestAnimationFrame(() => {
+        if (++quiet >= 3 || ++frames >= 300) { mo.disconnect(); resolve(); } else tick();
+      });
+      tick();
+    }));
     async function snapshot() {
       const out = {};
       for (const vp of VIEWPORTS) {
         await page.setViewportSize(vp);
+        await rowsSettled();
         for (const [name, { hash: h }] of Object.entries(compared)) {
           const tr = page.locator('tr[data-hash="' + h + '"]:not(.group-child)');
           await tr.scrollIntoViewIfNeeded();

@@ -579,6 +579,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/observers/clock-skew", s.handleObserverClockSkew).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/neighbors", s.handleNodeNeighbors).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/requests", s.handleNodeRequests).Methods("GET")
+	r.HandleFunc("/api/analytics/requests", s.handleRequestAnalytics).Methods("GET") // #1548
 	// #811 M3: the node share card; 404 unless share.nodes.enabled.
 	r.HandleFunc("/api/nodes/{pubkey}/card.png", s.handleNodeCard).Methods("GET")
 	r.HandleFunc("/api/dagi/{layer}/{code}/card.png", s.handleAreaCard).Methods("GET")        // #1030 M2

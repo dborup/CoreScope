@@ -79,6 +79,7 @@ run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
+run test-1548-requests-analytics.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
