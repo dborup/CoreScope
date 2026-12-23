@@ -77,7 +77,7 @@ var dagiAnalyticsRecomputes = []struct {
 }{
 	{"rf", func(s *PacketStore, scope string) { s.computeAnalyticsRF("", scope, TimeWindow{}) }},
 	{"topology", func(s *PacketStore, scope string) { s.computeAnalyticsTopology("", scope, TimeWindow{}) }},
-	{"hash-sizes", func(s *PacketStore, scope string) { s.computeAnalyticsHashSizes("", scope) }},
+	{"hash-sizes", func(s *PacketStore, scope string) { s.computeAnalyticsHashSizes("", scope, TimeWindow{}) }},
 }
 
 // dagiAnalyticsScopes are the scope keys the handlers compute with: the

@@ -29,7 +29,7 @@ func TestHashSizesWindowFiltersPacketsWithDagi(t *testing.T) {
 		}
 	}
 	srv, router := newDagiServerSeeded(t, dagiSeedConfig(), "memory", seed)
-	global := srv.store.GetAnalyticsHashSizes("", "")
+	global := srv.store.GetAnalyticsHashSizes("", "", TimeWindow{})
 	rc := newAnalyticsRecomputer("hash-sizes-test", time.Minute, func() interface{} {
 		return global
 	})

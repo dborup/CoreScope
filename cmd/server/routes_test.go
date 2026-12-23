@@ -2836,7 +2836,7 @@ func TestHashAnalyticsZeroHopAdvert(t *testing.T) {
 	store.WaitIndexesReady(5 * time.Second)
 
 	// Capture baseline from seed data (bypass cache via computeAnalyticsHashSizes)
-	baseline := store.computeAnalyticsHashSizes("", "")
+	baseline := store.computeAnalyticsHashSizes("", "", TimeWindow{})
 	baseTotal, _ := baseline["total"].(int)
 	baseDist, _ := baseline["distribution"].(map[string]int)
 	baseDist1 := baseDist["1"]
@@ -2862,7 +2862,7 @@ func TestHashAnalyticsZeroHopAdvert(t *testing.T) {
 	store.packets = append(store.packets, tx)
 	store.byPayloadType[4] = append(store.byPayloadType[4], tx)
 
-	result := store.computeAnalyticsHashSizes("", "")
+	result := store.computeAnalyticsHashSizes("", "", TimeWindow{})
 
 	// distributionByRepeaters should include the zero-hop advert's node
 	distByRepeaters, ok := result["distributionByRepeaters"].(map[string]int)
@@ -2923,7 +2923,7 @@ func TestAnalyticsHashSizeSameNameDifferentPubkey(t *testing.T) {
 		store.byPayloadType[4] = append(store.byPayloadType[4], tx)
 	}
 
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 
 	distByRepeaters, ok := result["distributionByRepeaters"].(map[string]int)
 	if !ok {

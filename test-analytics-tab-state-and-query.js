@@ -243,6 +243,14 @@ function pageEnv() {
     }
   });
 
+  await test('Hash Stats says which numbers the window does not change', async () => {
+    const env = pageEnv();
+    await env.mount('#/analytics?tab=hashsizes&window=1h');
+    const html = env.content();
+    assert.ok(/unique repeaters across the retained history</.test(html), 'By Repeaters does not say it spans the retained history');
+    assert.ok(/2\+ byte hash paths across the retained history\./.test(html), 'Multi-Byte Hash Adopters does not say it spans the retained history');
+  });
+
   await test('the distance tab asks for distance?region=… and plain distance', async () => {
     const env = pageEnv();
     env.setFilters('SJC');

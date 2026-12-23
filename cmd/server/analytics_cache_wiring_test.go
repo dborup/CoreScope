@@ -57,7 +57,7 @@ func cachedResultFamilies() []cachedResultFamily {
 		{"distance", func(s *PacketStore) map[string]*cachedResult { return s.distCache },
 			func(s *PacketStore, i int) { s.GetAnalyticsDistance("", wiringArea(i)) }},
 		{"hash-sizes", func(s *PacketStore) map[string]*cachedResult { return s.hashCache },
-			func(s *PacketStore, i int) { s.GetAnalyticsHashSizes("", wiringArea(i)) }},
+			func(s *PacketStore, i int) { s.GetAnalyticsHashSizes("", wiringArea(i), TimeWindow{}) }},
 		{"hash-collisions", func(s *PacketStore) map[string]*cachedResult { return s.collisionCache },
 			func(s *PacketStore, i int) { s.GetAnalyticsHashCollisions("", wiringArea(i)) }},
 		{"subpaths", func(s *PacketStore) map[string]*cachedResult { return s.subpathCache },

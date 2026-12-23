@@ -9660,13 +9660,9 @@ func (s *PacketStore) computeAnalyticsDistance(region, area string) map[string]i
 
 // --- Hash Sizes Analytics ---
 
-func (s *PacketStore) GetAnalyticsHashSizes(region, area string) map[string]interface{} {
-	return s.GetAnalyticsHashSizesWithWindow(region, area, TimeWindow{})
-}
-
-// GetAnalyticsHashSizesWithWindow bounds packet counts, hourly buckets and
-// top hops. Repeater and adopter statistics span the retained history.
-func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+// GetAnalyticsHashSizes bounds packet counts, hourly buckets and top hops by
+// window. Repeater and adopter statistics span the retained history.
+func (s *PacketStore) GetAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
 	// Canonicalize before choosing the global snapshot and home-attribution
 	// path: the All sentinel is deliberately unfiltered, not a home region.
 	region = strings.Join(normalizeRegionCodes(region), ",")
@@ -9709,7 +9705,7 @@ func (s *PacketStore) GetAnalyticsHashSizesWithWindow(region, area string, windo
 // steady-state recomputer (issue #1240) produces the same shape as the
 // cached GetAnalyticsHashSizes call.
 func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area string, window TimeWindow) map[string]interface{} {
-	result := s.computeAnalyticsHashSizesWithWindow(region, area, window)
+	result := s.computeAnalyticsHashSizes(region, area, window)
 	globalAdopterHS := make(map[string]int)
 	if region == "" {
 		if mbNodes, ok := result["multiByteNodes"].([]map[string]interface{}); ok {
@@ -9725,7 +9721,7 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 		// Pull the global multiByteNodes set without the region/area filter.
 		// Use a separate compute call (not the cached path) to avoid
 		// recursive locking on hashCache and to keep this side-effect free.
-		globalRes := s.computeAnalyticsHashSizes("", "")
+		globalRes := s.computeAnalyticsHashSizes("", "", TimeWindow{})
 		if mbNodes, ok := globalRes["multiByteNodes"].([]map[string]interface{}); ok {
 			for _, n := range mbNodes {
 				pk, _ := n["pubkey"].(string)
@@ -9760,11 +9756,7 @@ func (s *PacketStore) computeAnalyticsHashSizesWithCapability(region, area strin
 	return result
 }
 
-func (s *PacketStore) computeAnalyticsHashSizes(region, area string) map[string]interface{} {
-	return s.computeAnalyticsHashSizesWithWindow(region, area, TimeWindow{})
-}
-
-func (s *PacketStore) computeAnalyticsHashSizesWithWindow(region, area string, window TimeWindow) map[string]interface{} {
+func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window TimeWindow) map[string]interface{} {
 	var regionObs map[string]bool
 	if region != "" {
 		regionObs = s.resolveRegionObservers(region)
