@@ -837,6 +837,10 @@ claimed-nodes lookups do not.
     "window": 20,             // most adverts per class considered
     "flood":    AdvertIntervalEstimate,
     "zero_hop": AdvertIntervalEstimate
+  },
+  "replacement": {            // optional (#1340 M3); absent when there is no hint
+    "replacedBy": ReplacementLink,  // on the old key
+    "replaces":   ReplacementLink   // on the new key
   }
 }
 ```
@@ -893,6 +897,54 @@ Where `AdvertIntervalEstimate` is:
 ```
 
 Where `Packet` is a transmission object (see [Packet Object](#packet-object)).
+
+#### Replaced hardware hint
+
+`replacement` (#1340 M3) is a **likely** hardware swap, never a confirmed
+one: the UI words it as "Probably replaced by …". It is on the `200` answer
+and, next to `inactive_node`, on the `404` of a retired key. A
+`ReplacementLink` is:
+
+```jsonc
+{
+  "publicKey":    string,       // the other key, lower case
+  "name":         string,       // its name (trimmed; the same as this node's)
+  "oldLastSeen":  string (ISO), // the old key's last heard (last_seen), UTC
+  "newFirstSeen": string (ISO)  // the new key's first heard (first_seen): the swap date
+}
+```
+
+The rule, computed read-only on the server over `nodes` ∪ `inactive_nodes`
+(merged per key like `GET /api/nodes/timeline`: earliest `first_seen`,
+latest `last_seen`, the current row's name, role and position):
+
+- the same name (exact, after trimming spaces) and role; an unknown role and
+  an empty name never match; both keys need a position;
+- positions within **100 m**;
+- the new key was first heard **after** the old key was last heard, and
+  within **24 h** of it (overlap means both sent at once: two stations);
+- the old key has been silent for at least **72 h**: repeaters and room
+  servers send a flood advert every 47 h by default, so a shorter silence
+  (or a node that is only off for a day) is not a replacement;
+- the old key sends on a timer: a repeater or room server, or a key that
+  uploads as an observer (its last upload then counts as last heard too). A
+  companion adverts only when its user asks, so a quiet companion that is
+  not an observer is never an old key;
+- no timestamp of either key later than now + 10 min (a wrong clock is not
+  evidence);
+- unique both ways: two possible new keys for the old key, or two possible
+  old keys for the new key, give no hint. A same-name key without a
+  position, without a readable time or with a time in the future counts as
+  possible unless what is known rules it out (more than 100 m away, or known
+  times outside the window). A name shared by more than 32 keys of one role
+  is skipped.
+
+Three keys in a row give two direct links (a → b on a and b, b → c on b and
+c). Hidden and blacklisted identities never appear on either side; they
+still count in the uniqueness test, so hiding one candidate never makes the
+other a hint. The hints are built in one pass, cached for 15 minutes per
+visibility generation; a node view looks its key up in that map. The
+thresholds are constants for now and belong in the customizer later.
 
 #### Advert route classes
 

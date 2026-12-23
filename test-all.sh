@@ -504,6 +504,7 @@ run test-geofilter-draft.js
 run test-hash-color.js
 run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
+run test-1340-node-replacement.js
 run test-issue-740-node-place.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js

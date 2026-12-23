@@ -215,6 +215,9 @@ type nodeTimelineRow struct {
 	first, last       int
 	hasFirst, hasLast bool
 	foreign           bool
+	// firstAt, lastAt: the same timestamps to the second (zero when not
+	// parsed), for the replaced-hardware hint (#1340 M3).
+	firstAt, lastAt time.Time
 }
 
 // buildNodeTimeline reads both tables and builds the response.
@@ -466,6 +469,8 @@ func readNodeTimelineRows(ctx context.Context, conn *sql.DB, table string) (map[
 		}
 		r.first, r.hasFirst = parseUTCDay(first.String)
 		r.last, r.hasLast = parseUTCDay(last.String)
+		r.firstAt, _ = parseStoredTime(first.String)
+		r.lastAt, _ = parseStoredTime(last.String)
 		out[strings.ToLower(pk)] = r
 	}
 	if err := rows.Err(); err != nil {
@@ -476,6 +481,20 @@ func readNodeTimelineRows(ctx context.Context, conn *sql.DB, table string) (map[
 
 // timelineDay is t's UTC day number (days since 1970-01-01), utcDay's.
 func timelineDay(t time.Time) int { return int(utcDay(t)) }
+
+// parseStoredTime reads a stored timestamp to the second: RFC 3339 (with or
+// without fractional seconds or an offset) or SQLite's "YYYY-MM-DD HH:MM:SS"
+// (UTC). A bare date or anything else is not a time (ok false).
+func parseStoredTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
 
 // parseUTCDay reads a stored timestamp's UTC day: RFC 3339 (with or without
 // fractional seconds or an offset), else the leading YYYY-MM-DD of any other
