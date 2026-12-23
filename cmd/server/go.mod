@@ -7,7 +7,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/meshcore-analyzer/geofilter v0.0.0
 	github.com/meshcore-analyzer/sigvalidate v0.0.0
-	modernc.org/sqlite v1.40.1
+	modernc.org/sqlite v1.42.2
 )
 
 replace github.com/meshcore-analyzer/geofilter => ../../internal/geofilter
