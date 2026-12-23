@@ -95,9 +95,11 @@ type requestSnapshot struct {
 // Read the proof before aggregating the ring so a concurrent background
 // load cannot certify a snapshot taken before it.
 func (s *PacketStore) requestCoverageHours(now time.Time, hours int64) int {
+	// A transmission written just before the cursors can carry a stamp up
+	// to requestClockTolerance later (#1481).
 	var from time.Time
 	if c := s.pollStart.Load(); c != nil {
-		from = c.at
+		from = c.at.Add(requestClockTolerance)
 	}
 	s.mu.RLock()
 	verified := s.loaded && s.backgroundLoadDone.Load() && !s.backgroundLoadFailed.Load()
