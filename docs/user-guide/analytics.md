@@ -258,7 +258,7 @@ Long links heard in lifted conditions (temperature inversions, tropospheric duct
 
 This tab covers the whole network: the filters above do not apply. Pick the period with its own buttons: **24 h**, **72 h**, **7 days** (the default), **14 days** or **30 days**. The tab looks back as far as the site keeps packets in its database (`retention.packetDays`), at least 14 and at most 31 days; **30 days** is only offered when the site keeps that many.
 
-**The status line** says how many openings there were and the longest link. After a restart the site reads its history from the database in the background, newest days first, so the recent days are complete early and the older ones fill in behind them; until it is done the status line says **Loading history… (N of 30 days)** and the tab checks every 15 seconds. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
+**The status line** says how many openings there were and the longest link within 700 km, for example **2 openings in the last 7 days · longest link within 700 km: 397 km**, or **no long links within 700 km in this window** when there is none. After a restart the site reads its history from the database in the background, newest days first, so the recent days are complete early and the older ones fill in behind them; until it is done the status line says **Loading history… (N of 30 days)** and the tab checks every 15 seconds. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
 
 **Hours:** one bar per hour.
 - Bar height is the number of distinct long links in that hour, leaving out the 2 busiest nodes.
@@ -279,7 +279,7 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - **Hide suspect links** hides suspect links from the Openings list and the map.
 - Packets and first and last heard are totals since the link was first tracked, not counts inside the window.
 - The distance is measured between the two nodes' positions now, as on the map. If a node has moved since the link was heard, the link keeps its packets, hours and openings but shows the distance from the new position.
-- A link whose nodes are now more than 700 km apart (a position that is most likely wrong) stays in the list and in the counts, but it is never named the longest link, in the status line, an hour or an opening. If every link in the period is that far apart, the status line names no longest link and an opening shows its longest distance as —.
+- A link whose nodes are now more than 700 km apart (a position that is most likely wrong) stays in the list and in the counts, but it is never named the longest link, in the status line, an hour or an opening. So the list can start with a link longer than the one the status line names. If every link in the period is that far apart, the status line says **no long links within 700 km in this window** while the list still shows them, and an opening shows its longest distance as —.
 
 **How we filter** (fold-out) explains the rules. In short:
 - **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.

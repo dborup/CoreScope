@@ -209,10 +209,13 @@ the old path unchanged and starts the same supervisor config files.
    - `client-rx-delete.salt` and `client-rx-delete-audit.jsonl` (the only log
      files the services write; their other logs go to the container output),
    - `account-session.key`, the owner-account session key (#1018),
+   - `gateway-telemetry.key`, the gateway's background-telemetry key (mode
+     `0600`; see the note under *Turning it on*),
    - the queue directories `prune-requests/`, `mbcap-snapshot/`,
      `channel-proposal-requests/`, `region-scope-requests/`,
-     `client-rx-deletes/`, `antenna-claim-requests/` and `account-requests/`
-     (not their contents).
+     `client-rx-deletes/`, `antenna-claim-requests/`, `account-requests/`,
+     `gateway-requests/` and `gateway-telemetry-requests/` (not their
+     contents).
 5. A queued request (`request-*.json`, `cmd-*.json`) in those directories that
    the services did not write — for example from an admin command run as
    root, or left by a root run — is **not** handed to them. It is renamed to
@@ -281,7 +284,10 @@ This is also the migration from the default mode.
 1. Back up both databases with the offline helper (see [Backup](#backup)):
    `sh scripts/backup-sqlite.sh corescope /backups`. Also keep a copy or
    snapshot of the whole data directory (salt, audit log, queues,
-   `config.json`, `.env`).
+   `config.json`, `.env`, and `gateway-telemetry.key` if the gateway's
+   background telemetry ever ran). Never delete `gateway-telemetry.key` to
+   get past an error: the ingestor then makes a new key, and every
+   repeater's guest entry for the old one stops matching.
 2. Record the current owner and mode of every path this mode changes, with
    `nonroot.sh owners`, so you can restore them exactly:
 

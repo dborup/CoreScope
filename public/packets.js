@@ -375,14 +375,7 @@
     // Focus trap: keep Tab cycling inside the panel while open.
     panel.addEventListener('keydown', function (e) {
       if (e.key !== 'Tab' || !isOpen()) return;
-      // What is hidden, or held by a closed <details>, is in the DOM but
-      // cannot take focus.
-      const focusables = [...panel.querySelectorAll(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-      )].filter(el => {
-        const shut = el.closest('details:not([open])');
-        return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
-      });
+      const focusables = focusablesIn(panel);
       if (!focusables.length) return;
       const first = focusables[0], last = focusables[focusables.length - 1];
       const active = document.activeElement;
@@ -427,6 +420,17 @@
       var oldPage = pageOf(e && e.oldURL ? e.oldURL.split('#')[1] || '' : '');
       var newPage = pageOf(e && e.newURL ? e.newURL.split('#')[1] || '' : location.hash);
       if (oldPage !== newPage) close();
+    });
+  }
+
+  // The controls Tab visits inside `root`, in tab order. What is hidden, or
+  // held by a closed <details>, is in the DOM but cannot take focus.
+  function focusablesIn(root) {
+    return [...root.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    )].filter(el => {
+      const shut = el.closest('details:not([open])');
+      return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
     });
   }
 
@@ -644,7 +648,7 @@
     }, 120);
   });
 
-  window.SlideOver = { open: open, close: close, isOpen: isOpen, shouldUse: shouldUse, BP: BP };
+  window.SlideOver = { open: open, close: close, isOpen: isOpen, shouldUse: shouldUse, focusables: focusablesIn, BP: BP };
 })();
 
 
@@ -1766,31 +1770,7 @@
             const h = p.hash;
             const existing = hashIndex.get(h);
             if (existing) {
-              existing.count = (existing.count || 1) + 1;
-              existing.observation_count = (existing.observation_count || 1) + 1;
-              existing.latest = p.timestamp > existing.latest ? p.timestamp : existing.latest;
-              // Track unique observers
-              if (p.observer_id && p.observer_id !== existing.observer_id) {
-                existing.observer_count = (existing.observer_count || 1) + 1;
-              }
-              // Update decoded_json to latest
-              if (p.decoded_json) {
-                existing.decoded_json = p.decoded_json;
-                clearParsedCache(existing);
-              }
-              // Update expanded children if this group is expanded
-              if (expandedHashes.has(h) && existing._children) {
-                existing._children.unshift(clearParsedCache({...p, _isObservation: true}));
-                if (existing._children.length > 200) existing._children.length = 200;
-                sortGroupChildren(existing);
-                // Invalidate row counts — child count changed, so virtual scroll
-                // heights are stale until next renderTableRows() (#410)
-                _invalidateRowCounts();
-              } else if (!existing._children) {
-                // No sorted children decide the header: keep the observation
-                // the server shows after a reload (#1497).
-                adoptBestObservation(existing, p);
-              }
+              mergeLiveObservation(existing, p);
             } else {
               // New group: the fields of a grouped API row (groupedTxsToPage
               // in cmd/server/store.go) that the row and the filter read, so
@@ -1805,6 +1785,7 @@
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
                 observer_iata: p.observer_iata,
+                distinct_iatas: p.observer_iata ? [p.observer_iata] : [],
                 path_json: p.path_json,
                 resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
@@ -2126,10 +2107,8 @@
             // (id, observer_id/name, path_json, snr/rssi, timestamp, raw_hex) override
             // the aggregate. Each child's `id` is the observation id (unique per observer).
             const obs = data.observations || [];
-            group._children = obs.length
-              ? obs.map(o => observationPacket(pkt, o))
-              : [pkt];
-            group._fetchedData = { packet: pkt, observations: obs };
+            if (obs.length) setFetchedChildren(group, pkt, obs);
+            else { group._children = [pkt]; group._fetchedData = { packet: pkt, observations: obs }; }
             sortGroupChildren(group);
           }
         }
@@ -2685,19 +2664,15 @@
               const results = data.results || {};
               for (const p of toFetch) {
                 const obs = results[p.hash];
-                if (obs && obs.length) {
-                  p._children = obs.map(o => observationPacket(p, o));
-                  p._fetchedData = {packet: p, observations: obs};
-                }
+                if (obs && obs.length) setFetchedChildren(p, p, obs);
               }
             }
           } catch {}
         }
       }
-      // Re-sort all groups with children
-      for (const p of packets) {
-        if (p._children) sortGroupChildren(p);
-      }
+      // Re-sort all groups with children, or give a collapsed row under
+      // the Observer sort its best observation again (#1517).
+      for (const p of packets) refreshGroupHeader(p);
       // Resolve any new hops from updated header paths
       await resolveHopsForPackets(packets);
       renderTableRows();
@@ -4954,6 +4929,7 @@
   const SORT_CHRONO_ASC = 'chrono-asc';
   const SORT_CHRONO_DESC = 'chrono-desc';
   let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_OBSERVER;
+  let liveObsSeq = 0; // arrival order of live children, for heardBefore (#1517)
 
   function getPathHopCount(c) {
     try { return getParsedPath(c).length; } catch { return 0; }
@@ -4965,6 +4941,9 @@
   // whose observations arrive live, in the order the server ingests them.
   // The fields of one observation move together, as groupedTxsToPage
   // writes them (#1497).
+  // A live observation never wins a tie here: the header is the server's
+  // pick, a fetched child or an earlier live observation, and each of those
+  // was heard first by heardBefore below, so refreshGroupHeader agrees (#1517).
   function adoptBestObservation(group, obs) {
     if (getPathHopCount(obs) <= getPathHopCount(group)) return;
     group.observer_id = obs.observer_id;
@@ -5013,28 +4992,143 @@
       });
     }
 
-    // Update header row to match first sorted child. Copy every field the
-    // row and the filter read from the shown observation, region and score
-    // included, so `iata == "SJC"` tests the observer the row shows (#1461).
-    const first = group._children[0];
-    if (first) {
-      group.observer_id = first.observer_id;
-      group.observer_name = first.observer_name;
-      group.observer_iata = first.observer_iata;
-      group.score = first.score;
-      group.snr = first.snr;
-      group.rssi = first.rssi;
-      group.path_json = first.path_json;
-      group.resolved_path = first.resolved_path;
-      group.direction = first.direction;
+    // Update header row to match first sorted child.
+    if (group._children[0]) takeHeaderFrom(group, group._children[0]);
+  }
+
+  // Copy every field the row and the filter read from the shown
+  // observation, region and score included, so `iata == "SJC"` tests the
+  // observer the row shows (#1461).
+  function takeHeaderFrom(group, obs) {
+    group.observer_id = obs.observer_id;
+    group.observer_name = obs.observer_name;
+    group.observer_iata = obs.observer_iata;
+    group.score = obs.score;
+    group.snr = obs.snr;
+    group.rssi = obs.rssi;
+    group.path_json = obs.path_json;
+    group.resolved_path = obs.resolved_path;
+    group.direction = obs.direction;
+    clearParsedCache(group);
+  }
+
+  // Which observation heads a row with children (#1517). An expanded row, or
+  // any row under a sort other than Observer, shows its first sorted child.
+  // A collapsed row under the Observer sort (the default) shows what a
+  // reload shows: the best observation, as adoptBestObservation keeps it.
+  function headerFollowsChildren(group) {
+    return !!(group._children && group._children.length) &&
+      (expandedHashes.has(group.hash) || obsSortMode !== SORT_OBSERVER);
+  }
+
+  // Of two children with equally long paths, whether a was heard before b:
+  // the server's rule, the lowest observation id (#1546). A fetched child's
+  // `id` is its observation's id. A live child has none (the `id` of a
+  // WebSocket frame is the transmission's), so it comes after every fetched
+  // child, and live children keep their order of arrival (#1517).
+  function heardBefore(a, b) {
+    const aLive = a._liveSeq != null, bLive = b._liveSeq != null;
+    if (aLive !== bLive) return bLive;
+    if (aLive) return a._liveSeq < b._liveSeq;
+    return Number(a.id) < Number(b.id);
+  }
+
+  // Sets the header of a row with children by the rule above. The best
+  // observation is the longest path, and of equally long ones the first
+  // heard: the children are sorted, so their order no longer tells.
+  function refreshGroupHeader(group) {
+    if (!group || !group._children || !group._children.length) return;
+    if (headerFollowsChildren(group)) { sortGroupChildren(group); return; }
+    let best = null, bestLen = -1;
+    for (const c of group._children) {
+      const l = getPathHopCount(c);
+      if (l > bestLen || (l === bestLen && heardBefore(c, best))) { best = c; bestLen = l; }
+    }
+    takeHeaderFrom(group, best);
+  }
+
+  // Children fetched from the server: every observation of the packet, as
+  // GET /api/packets/{hash} and POST /api/packets/observations return the
+  // whole list (only the score can be withheld). So the row recounts
+  // observer_count and distinct_iatas from them as groupedTxsToPage does,
+  // and a count that went too high before the fetch does not last (#1517).
+  function setFetchedChildren(group, pkt, observations) {
+    group._children = observations.map(o => observationPacket(pkt, o));
+    group._fetchedData = { packet: pkt, observations };
+    if (!group._children.length) return;
+    const ids = new Set(), iatas = new Set();
+    for (const c of group._children) {
+      if (c.observer_id) ids.add(String(c.observer_id));
+      if (c.observer_iata) iatas.add(c.observer_iata);
+    }
+    group._observerIds = ids;
+    group._observerIdsOf = group._children;
+    if (ids.size) group.observer_count = ids.size;
+    group.distinct_iatas = [...iatas].sort();
+  }
+
+  // The observer IDs a row is known to count (#1517): its header's observer
+  // and its children's. Built once per children list. Fetched children set
+  // it themselves (setFetchedChildren). A row loaded without children knows
+  // only its header's observer; one that grew live knows every observer it
+  // counted.
+  function knownObserverIds(group) {
+    if (!group._observerIds || group._observerIdsOf !== group._children) {
+      const ids = new Set();
+      if (group.observer_id) ids.add(String(group.observer_id));
+      for (const c of group._children || []) if (c.observer_id) ids.add(String(c.observer_id));
+      group._observerIds = ids;
+      group._observerIdsOf = group._children;
+    }
+    return group._observerIds;
+  }
+
+  // One live observation of a row already in memory. observer_count and
+  // distinct_iatas follow groupedTxsToPage in cmd/server/store.go: distinct
+  // observer IDs, and the sorted set of the observations' regions (#1517).
+  function mergeLiveObservation(group, obs) {
+    group.count = (group.count || 1) + 1;
+    group.observation_count = (group.observation_count || 1) + 1;
+    group.latest = obs.timestamp > group.latest ? obs.timestamp : group.latest;
+    const ids = knownObserverIds(group);
+    if (obs.observer_id && !ids.has(String(obs.observer_id))) {
+      ids.add(String(obs.observer_id));
+      group.observer_count = (group.observer_count || 1) + 1;
+    }
+    if (obs.observer_iata) {
+      if (!Array.isArray(group.distinct_iatas)) group.distinct_iatas = group.observer_iata ? [group.observer_iata] : [];
+      if (!group.distinct_iatas.includes(obs.observer_iata)) {
+        group.distinct_iatas.push(obs.observer_iata);
+        group.distinct_iatas.sort();
+      }
+    }
+    // Update decoded_json to latest
+    if (obs.decoded_json) {
+      group.decoded_json = obs.decoded_json;
       clearParsedCache(group);
     }
+    // Children, expanded or not, take every observation, so a row keeps
+    // following live packets after it is collapsed again (#1517).
+    if (group._children) {
+      group._children.unshift(clearParsedCache({...obs, _isObservation: true, _liveSeq: ++liveObsSeq}));
+      if (group._children.length > 200) group._children.length = 200;
+    }
+    if (headerFollowsChildren(group)) {
+      sortGroupChildren(group);
+    } else {
+      // The header compared so far is the best observation (#1497).
+      adoptBestObservation(group, obs);
+    }
+    // Invalidate row counts — child count changed, so virtual scroll
+    // heights are stale until next renderTableRows() (#410)
+    if (expandedHashes.has(group.hash) && group._children) _invalidateRowCounts();
   }
 
   // Global handlers
   async function pktToggleGroup(hash) {
     if (expandedHashes.has(hash)) {
       expandedHashes.delete(hash);
+      refreshGroupHeader(hashIndex.get(hash));
       renderTableRows();
       return;
     }
@@ -5045,7 +5139,7 @@
       if (!pkt) return;
       const group = hashIndex.get(hash);
       if (group && data.observations) {
-        group._children = data.observations.map(o => observationPacket(pkt, o));
+        setFetchedChildren(group, pkt, data.observations);
         group._fetchedData = data;
         // Sort children based on current sort mode
         sortGroupChildren(group);
@@ -5115,6 +5209,10 @@
       livePackets,
       getPathHopCount,
       adoptBestObservation,
+      mergeLiveObservation,
+      refreshGroupHeader,
+      setFetchedChildren,
+      _setObsSortMode: function(m) { obsSortMode = m; },
       renderDecodedPacket,
       kv,
       buildFieldTable,
@@ -5174,6 +5272,13 @@
       // assertions read the set itself through this.
       _isExpanded: function(hash) { return expandedHashes.has(hash); },
       _setDisplayGrouped: function(on) { _displayGrouped = !!on; },
+      // #1517: the rows the virtual scroll counts, as renderTableRows sets them.
+      _setDisplayPackets: function(list) {
+        _displayPackets = list;
+        _rowCounts = list.map(p => _getRowCount(p));
+        _rowCountsDirty = false;
+        _cumulativeOffsetsCache = null;
+      },
       // #1232 "My packets"
       applyMineFilter,
       _setMinePicker: function(p) { minePicker = p; },
