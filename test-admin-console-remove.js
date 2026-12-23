@@ -16,6 +16,7 @@
 const assert = require('assert');
 const RM = require('./admin-console/remove.js');
 const SES = require('./admin-console/session.js');
+const MSR = require('./public/mesh-session.js');
 const { fakeWin, fakeFeed, deferred, settle } = require('./tests/admin-console-fakes.js');
 
 let passed = 0, failed = 0;
@@ -24,6 +25,9 @@ function test(name, fn) { tests.push([name, fn]); }
 
 const NODE = 'a1'.repeat(32), OTHER_NODE = 'a2'.repeat(32);
 const BENCH = { id: 'B0'.repeat(32), name: 'Bench', cli: true };
+const HILL = { id: 'C0'.repeat(32), name: 'Hill', cli: true };
+// The confirmation's observer line: MeshSession's own candidateKey, a short label.
+const MS = { candidateKey: MSR.candidateKey, observerLabel: (c) => c.name + ' · SNR 7.5 dB' };
 const HANDLE = { account: 'acc' };
 const SESSION = { tryLock: () => 'tryLock', now: () => 1, sleep: () => 'sleep', setTimer: () => 't', clearTimer: () => 'c', random: () => 'r' };
 const API = () => 'api';
@@ -45,22 +49,28 @@ function mountRemove(o) {
   const win = fakeWin();
   const feed = fakeFeed();
   const t = { win, feed, el: win.el, sessions: [], removes: [], requests: 0, running: [], lists: [], requested: [], signedOut: 0, locked: 0,
-    observer: o.observer === undefined ? BENCH : o.observer, outs: (o.outs || []).slice() };
+    observer: o.observer === undefined ? BENCH : o.observer, outs: (o.outs || []).slice(), pathDues: [], pathFirst: o.pathFirst || false };
   const next = () => { const n = t.outs.shift(); if (n instanceof Error) throw n; return n && n.p ? n.p : n; };
   t.ui = RM.mount(win, {
-    api: API, feed, session: SESSION, removeTarget: SES.removeTarget, waitMs: SES.REMOVE_WAIT_MS,
+    api: API, feed, session: SESSION, removeTarget: SES.removeTarget, waitMs: SES.REMOVE_WAIT_MS, MS,
     observer: () => t.observer,
+    // A session counts (sessions, the feed's log) once it acts; the
+    // confirmation's pathDue only reads.
     createSession(deps) {
-      t.sessions.push(deps);
-      feed.log.push('create');
+      const acts = () => { t.sessions.push(deps); feed.log.push('create'); };
       return {
         async remove(observer, rows, prefixes, spacingMs, progress, pathFirst) {
+          acts();
           t.removes.push({ observer, rows, prefixes, spacingMs, pathFirst });
           progress('Removing ' + prefixes[0] + '…', 'pending');
           t.lastProgress = progress;
           return next();
         },
-        async requestRemoval() { t.requests++; return next(); },
+        async requestRemoval() { acts(); t.requests++; return next(); },
+        async pathDue(observer) {
+          t.pathDues.push({ handle: deps.handle, node: deps.node, observer });
+          return t.pathFirst && t.pathFirst.p ? t.pathFirst.p : t.pathFirst;
+        },
       };
     },
     onRunning(r) { t.running.push(r); },
@@ -72,9 +82,9 @@ function mountRemove(o) {
   return t;
 }
 
-function asked(r, o) {
+async function asked(r, o) {
   const t = mountRemove(o);
-  t.ui.ask(HANDLE, NODE, r, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, r, ROWS, 3000);
   return t;
 }
 
@@ -108,6 +118,11 @@ test('askText: what goes on air and why; the full key when CoreScope knows it, e
   assert.match(o.text, /Nothing is sent from here\.$/);
   assert.deepStrictEqual([o.note, o.warning, o.go], ['', '', 'Request removal']);
   assert.match(RM.askText(STRANGER, SES.removeTarget(ROWS, STRANGER.prefix), 2500).text, / waits 3 s /, 'the wait in whole seconds');
+  assert.strictEqual(RM.askText(STRANGER, SES.removeTarget(ROWS, STRANGER.prefix), SES.REMOVE_WAIT_MS, true).text,
+    'Remove 555555555555 from the node? The console sends "setperm 555555555555 0" through the observer for commands, ' +
+    'waits 6 s for the node to save its list, then reads the list again. A PATH goes first, since this observer\'s way back is not ' +
+    'the one this key last sent the node: three packets on air, five when no list comes the first time.', 'a PATH first counts');
+  assert.strictEqual(RM.askText(OWN, null, SES.REMOVE_WAIT_MS, true).text, o.text, 'nothing is sent for your own key');
 });
 
 test('removalLines and requestedLine: removed, still listed, unknown, not sent; a report that failed', () => {
@@ -173,8 +188,8 @@ test('resultFor: a list request CoreScope refused after a removal keeps the remo
 
 // --- the confirmation ---
 
-test('ask: the confirmation for an entry, the go button named for it; another entry replaces it; cancel closes it', () => {
-  const t = asked(STRANGER);
+test('ask: the confirmation for an entry, the go button named for it; another entry replaces it; cancel closes it', async () => {
+  const t = await asked(STRANGER);
   assert.strictEqual(t.el('console-remove').hidden, false);
   assert.strictEqual(t.el('console-remove').getAttribute('data-state'), 'ask');
   assert.deepStrictEqual(visible(t, ['console-remove-text', 'console-remove-note', 'console-remove-warning', 'console-remove-go',
@@ -182,10 +197,10 @@ test('ask: the confirmation for an entry, the go button named for it; another en
   assert.strictEqual(t.el('console-remove-text').textContent, RM.askText(STRANGER, SES.removeTarget(ROWS, STRANGER.prefix), 6000).text);
   assert.deepStrictEqual([t.el('console-remove-go').textContent, t.el('console-remove-cancel').textContent, t.el('console-remove-go').disabled],
     ['Remove', 'Cancel', false]);
-  t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
   assert.deepStrictEqual(visible(t, ['console-remove-note', 'console-remove-warning']), [false, true]);
   assert.match(t.el('console-remove-warning').textContent, /^This is your companion\./);
-  t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
   assert.deepStrictEqual(visible(t, ['console-remove-note', 'console-remove-warning']), [false, false]);
   assert.strictEqual(t.el('console-remove-go').textContent, 'Request removal');
   t.el('console-remove-cancel').fire('click');
@@ -194,22 +209,65 @@ test('ask: the confirmation for an entry, the go button named for it; another en
 });
 
 test('ask with no observer that passes CLI on: said so, and Remove waits; a removal request needs none', async () => {
-  const t = asked(STRANGER, { observer: null, outs: [{ outcome: 'removal_requested', command: 'x', report: 'queued' }] });
+  const t = await asked(STRANGER, { observer: null, outs: [{ outcome: 'removal_requested', command: 'x', report: 'queued' }] });
   assert.strictEqual(t.el('console-remove-error').textContent,
     'None of the observers that heard this repeater passes CLI on, so the console cannot remove keys from it.');
   assert.deepStrictEqual([t.el('console-remove-error').hidden, t.el('console-remove-go').disabled], [false, true]);
   t.el('console-remove-go').disabled = false; // even so, nothing is sent
   await go(t);
   assert.deepStrictEqual([t.removes.length, t.feed.log], [0, []]);
-  t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
   assert.deepStrictEqual([t.el('console-remove-error').hidden, t.el('console-remove-go').disabled], [true, false]);
   await go(t);
   assert.strictEqual(t.requests, 1);
 });
 
+test('the confirmation names the command box\'s observer and counts a PATH that goes first; your own key names none', async () => {
+  const t = await asked(STRANGER);
+  assert.deepStrictEqual([t.el('console-remove-observer').textContent, t.el('console-remove-observer').hidden], ['Observer: Bench · SNR 7.5 dB', false]);
+  assert.deepStrictEqual(t.pathDues, [{ handle: HANDLE, node: NODE, observer: BENCH }], 'asked of this key and node, for that observer');
+  assert.match(t.el('console-remove-text').textContent, /: two packets on air, four when no list comes the first time\.$/);
+  t.pathFirst = true;
+  await t.ui.ask(HANDLE, NODE, STRANGER, ROWS, 3000);
+  assert.match(t.el('console-remove-text').textContent, /\. A PATH goes first, .*: three packets on air, five when no list comes the first time\.$/);
+  await t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
+  assert.deepStrictEqual([t.el('console-remove-observer').hidden, t.pathDues.length], [true, 2], 'your own key: no observer, nothing asked');
+  assert.deepStrictEqual([t.sessions.length, t.feed.log], [0, []], 'asking sends nothing and holds no feed');
+});
+
+test('another observer chosen after the confirmation: it names that one first and sends nothing; the next press goes through it', async () => {
+  const t = await asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
+  t.observer = HILL;
+  await go(t);
+  assert.deepStrictEqual([t.removes.length, t.feed.log], [0, []], 'nothing sent through an observer the confirmation did not name');
+  assert.strictEqual(t.el('console-remove-observer').textContent, 'Observer: Hill · SNR 7.5 dB');
+  assert.deepStrictEqual([t.el('console-remove-error').textContent, t.el('console-remove-error').hidden],
+    ['The observer for commands changed. Check the one named here, then press Remove again.', false]);
+  assert.deepStrictEqual(t.pathDues.map((d) => d.observer), [BENCH, HILL]);
+  await go(t);
+  assert.deepStrictEqual(t.removes.map((r) => r.observer), [HILL]);
+  // The same observer by another route is another way: named again first.
+  const u = await asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
+  u.observer = Object.assign({}, BENCH, { hop: { prefix: 'ab', name: 'Mid' }, route: ['ab'] });
+  await go(u);
+  assert.strictEqual(u.removes.length, 0, 'a route through a repeater is not the direct one the confirmation named');
+});
+
+test('a confirmation that moved on while its PATH was asked about is not drawn', async () => {
+  const d = deferred();
+  const t = mountRemove({ pathFirst: d });
+  const first = t.ui.ask(HANDLE, NODE, STRANGER, ROWS, 3000);
+  t.pathFirst = false;
+  await t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
+  d.resolve(true);
+  await first;
+  assert.match(t.el('console-remove-text').textContent, new RegExp('"setperm ' + COMPANION + ' 0".*: two packets on air'));
+  assert.match(t.el('console-remove-warning').textContent, /^This is your companion\./);
+});
+
 test('a removal: the feed held while it runs; the engine gets the key, the node, the observer, the list, the entry and the spacing, no PATH', async () => {
   const d = deferred();
-  const t = asked(STRANGER, { outs: [d] });
+  const t = await asked(STRANGER, { outs: [d] });
   t.el('console-remove-go').fire('click');
   await settle();
   assert.deepStrictEqual(t.feed.log, ['acquire', 'create']);
@@ -221,7 +279,7 @@ test('a removal: the feed held while it runs; the engine gets the key, the node,
   assert.strictEqual(t.el('console-remove-progress').textContent, 'Removing 555555555555…');
   assert.strictEqual(t.el('console-remove').getAttribute('data-state'), 'running');
   assert.deepStrictEqual([t.el('console-remove-go').disabled, t.el('console-remove-cancel').disabled, t.running], [true, true, [true]]);
-  t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
   assert.strictEqual(t.el('console-remove-text').textContent.indexOf(STRANGER.prefix) > 0, true, 'no other entry while it runs');
   t.el('console-remove-cancel').fire('click');
   assert.strictEqual(t.el('console-remove').hidden, false, 'no cancel while it runs');
@@ -247,19 +305,19 @@ test('a removal: the feed held while it runs; the engine gets the key, the node,
 
 test('after a removal with no list, the check screen hears none; the lines say what is known', async () => {
   const removal = { results: [{ prefix: STRANGER.prefix, key: '', who: 'unknown', gone: null, report: 'none' }], failed: null };
-  const t = asked(STRANGER, { outs: [{ outcome: 'no_list', text: 'No answer.', status: 'sent', removal }] });
+  const t = await asked(STRANGER, { outs: [{ outcome: 'no_list', text: 'No answer.', status: 'sent', removal }] });
   await go(t);
   assert.deepStrictEqual(t.lists, [null]);
   assert.deepStrictEqual(lines(t).map((l) => l[0]), ['unknown', 'note']);
   // Another entry after it: a fresh confirmation, the last lines gone.
-  t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, COMP, ROWS, 3000);
   assert.deepStrictEqual([lines(t), t.el('console-remove-result').hidden, t.el('console-remove').getAttribute('data-state'),
     t.el('console-remove-go').hidden, t.el('console-remove-go').textContent, t.el('console-remove-cancel').textContent],
   [[], true, 'ask', false, 'Remove', 'Cancel']);
 });
 
 test('nothing sent, busy, refused: the error line, and the confirmation stays to try again', async () => {
-  const t = asked(STRANGER, { outs: [{ outcome: 'error', step: 'remove', text: 'Refused.', status: 'http_403' }, { outcome: 'busy' },
+  const t = await asked(STRANGER, { outs: [{ outcome: 'error', step: 'remove', text: 'Refused.', status: 'http_403' }, { outcome: 'busy' },
     { outcome: 'refused', why: 'not_listed', prefix: STRANGER.prefix }, listOut({ results: [gone(STRANGER)], failed: null })] });
   await go(t);
   assert.deepStrictEqual([t.el('console-remove-error').textContent, t.el('console-remove-error').hidden], ['Not sent: Refused.', false]);
@@ -276,12 +334,12 @@ test('nothing sent, busy, refused: the error line, and the confirmation stays to
 });
 
 test('a lost session or locked keys hand over to the console; no live feed; an engine that throws; a failure past its own catch', async () => {
-  let t = asked(STRANGER, { outs: [{ outcome: 'signed_out' }, { outcome: 'locked' }] });
+  let t = await asked(STRANGER, { outs: [{ outcome: 'signed_out' }, { outcome: 'locked' }] });
   await go(t);
   await go(t);
   assert.deepStrictEqual([t.signedOut, t.locked, t.lists.length], [1, 1, 0]);
 
-  t = asked(STRANGER, { outs: [new Error('boom')] });
+  t = await asked(STRANGER, { outs: [new Error('boom')] });
   t.feed.fail = true;
   await go(t);
   assert.deepStrictEqual(t.feed.log, ['acquire']);
@@ -293,7 +351,7 @@ test('a lost session or locked keys hand over to the console; no live feed; an e
   assert.strictEqual(t.el('console-remove-error').textContent, 'The removal stopped: something went wrong.');
   assert.deepStrictEqual(t.running, [true, false, true, false]);
 
-  t = asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
+  t = await asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
   t.feed.release = () => { throw new Error('release'); };
   await go(t);
   assert.deepStrictEqual([t.el('console-remove-error').textContent, t.el('console-remove-error').hidden], ['The removal stopped: something went wrong.', false]);
@@ -301,7 +359,7 @@ test('a lost session or locked keys hand over to the console; no live feed; an e
 });
 
 test('this browser\'s key: the removal is requested, nothing on air; the key screen hears it; busy, locked and a throw', async () => {
-  const t = asked(OWN, { outs: [{ outcome: 'removal_requested', command: 'setperm x 0', report: 'failed' }, { outcome: 'busy' }, { outcome: 'locked' },
+  const t = await asked(OWN, { outs: [{ outcome: 'removal_requested', command: 'setperm x 0', report: 'failed' }, { outcome: 'busy' }, { outcome: 'locked' },
     new Error('boom')] });
   await go(t);
   assert.deepStrictEqual([t.requests, t.removes.length, t.feed.log], [1, 0, ['create']], 'no feed: nothing to hear');
@@ -311,7 +369,7 @@ test('this browser\'s key: the removal is requested, nothing on air; the key scr
   assert.deepStrictEqual(lines(t), [['requested', RM.requestedLine('failed').text]]);
   assert.strictEqual(t.el('console-remove').getAttribute('data-state'), 'done');
   assert.deepStrictEqual(t.running, [true, false]);
-  t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
+  await t.ui.ask(HANDLE, NODE, OWN, ROWS, 3000);
   await go(t);
   assert.match(t.el('console-remove-error').textContent, /^Another tab of this browser/);
   await go(t);
@@ -322,7 +380,7 @@ test('this browser\'s key: the removal is requested, nothing on air; the key scr
 });
 
 test('hold: no removal while a command runs', async () => {
-  const t = asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
+  const t = await asked(STRANGER, { outs: [listOut({ results: [gone(STRANGER)], failed: null })] });
   t.ui.hold(true);
   assert.strictEqual(t.el('console-remove-go').disabled, true);
   t.el('console-remove-go').disabled = false;
@@ -336,7 +394,7 @@ test('hold: no removal while a command runs', async () => {
 
 test('a removal whose confirmation moved on: its outcome and progress are not shown, and the controls come back', async () => {
   const d = deferred();
-  const t = asked(STRANGER, { outs: [d] });
+  const t = await asked(STRANGER, { outs: [d] });
   t.el('console-remove-go').fire('click');
   await settle();
   t.ui.hide();
@@ -350,17 +408,17 @@ test('a removal whose confirmation moved on: its outcome and progress are not sh
   assert.strictEqual(t.removes.length, 1, 'a hidden confirmation removes nothing');
 
   const e = deferred();
-  const r = asked(OWN, { outs: [e] });
+  const r = await asked(OWN, { outs: [e] });
   r.el('console-remove-go').fire('click');
   await settle();
-  r.ui.ask(HANDLE, OTHER_NODE, OWN, ROWS, 3000); // ignored while it runs
+  await r.ui.ask(HANDLE, OTHER_NODE, OWN, ROWS, 3000); // ignored while it runs
   r.ui.hide();
   e.resolve({ outcome: 'removal_requested', command: 'x', report: 'queued' });
   await settle();
   assert.deepStrictEqual([r.requested, lines(r)], [[], []], 'a request whose confirmation went is not passed on');
 
   const f = deferred();
-  const m = asked(STRANGER, { outs: [f] });
+  const m = await asked(STRANGER, { outs: [f] });
   m.el('console-remove-go').fire('click');
   await settle();
   m.ui.hide();

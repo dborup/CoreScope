@@ -20,6 +20,7 @@ const MV = require('./admin-console/move.js');
 const CLI = require('./admin-console/cli.js');
 const RM = require('./admin-console/remove.js');
 const KS = require('./admin-console/keystore.js');
+const MSR = require('./public/mesh-session.js');
 const { fakeWin, fakeFeed, deferred, settle } = require('./tests/admin-console-fakes.js');
 
 let passed = 0, failed = 0;
@@ -29,6 +30,7 @@ function test(name, fn) { tests.push([name, fn]); }
 const NODE = 'a1'.repeat(32);
 const OLD = 'b1'.repeat(32), NEW = 'c2'.repeat(32);
 const BENCH = { id: 'B0'.repeat(32), name: 'Bench', cli: true };
+const HILL = { id: 'C0'.repeat(32), name: 'Hill', cli: true };
 const SESSION = { tryLock: () => 'tryLock', now: () => 1, sleep: () => 'sleep', setTimer: () => 't', clearTimer: () => 'c', random: () => 'r' };
 const API = () => 'api';
 
@@ -345,7 +347,7 @@ function mountMove(o) {
   const t = { win, el: win.el, feed, calls: e.calls, sessions: [], running: [], signedOut: 0, locked: 0, asked: [], moved: [],
     observer: o.observer === undefined ? BENCH : o.observer, from: fakeHandle(OLD), next: fakeHandle(NEW) };
   t.ui = MV.mount(win, {
-    api: API, feed, session: SESSION, MS: { observerLabel: (c) => c.name + ' · SNR 7.5 dB' }, waitMs: 6000,
+    api: API, feed, session: SESSION, MS: { candidateKey: MSR.candidateKey, observerLabel: (c) => c.name + ' · SNR 7.5 dB' }, waitMs: 6000,
     cliResult: CLI.resultFor, removalLines: RM.removalLines, fingerprint: KS.fingerprint,
     observer: () => t.observer, spacingMs: () => 2500,
     createSession(deps) { t.sessions.push(deps); return e.session(deps.handle); },
@@ -495,6 +497,32 @@ test('move: progress names the step; a stop says where, keeps both keys and offe
   assert.match(r.el('console-move-error').textContent, /^Stopped at step 3: /);
   assert.deepStrictEqual(r.el('console-move-result').children.map((li) => li.getAttribute('data-kind')), ['kept']);
   assert.strictEqual(r.el('console-move-result').hidden, false);
+});
+
+test('move: another observer chosen after the confirmation: it names that one first and sends nothing; the next press goes through it', async () => {
+  const t = mountMove();
+  t.open();
+  await tap(t, 'console-move-use');
+  t.observer = HILL;
+  await tap(t, 'console-move-go');
+  assert.deepStrictEqual([t.calls, t.feed.log], [[], []], 'nothing sent through an observer the panel did not name');
+  assert.strictEqual(t.el('console-move').getAttribute('data-state'), 'ask');
+  assert.strictEqual(t.el('console-move-observer').textContent, 'Observer: Hill · SNR 7.5 dB');
+  assert.deepStrictEqual([t.el('console-move-error').textContent, t.el('console-move-error').hidden],
+    ['The observer changed. Check the one named here, then press Move again.', false]);
+  assert.deepStrictEqual(t.asked, ['use'], 'no second passkey prompt');
+  await tap(t, 'console-move-go');
+  assert.ok(t.calls.length > 0, 'the move ran');
+  const sent = t.calls.filter((c) => c[0] !== 'reportRemoved');
+  assert.deepStrictEqual(sent.map((c) => c[0]), ['command', 'check', 'remove']);
+  assert.ok(sent.every((c) => c[2] === HILL), 'every step through the observer named');
+  // The same observer by a route through a repeater is another way.
+  const r = mountMove();
+  r.open();
+  await tap(r, 'console-move-use');
+  r.observer = Object.assign({}, BENCH, { hop: { prefix: 'ab', name: 'Mid' }, route: ['ab'] });
+  await tap(r, 'console-move-go');
+  assert.deepStrictEqual(r.calls, [], 'a route the panel did not name sends nothing');
 });
 
 test('move: without an observer it cannot start; a check, a command or a removal running holds it', async () => {

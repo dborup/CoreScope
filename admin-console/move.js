@@ -30,6 +30,7 @@
     'device was lost or shared. Choose the admin passkey to move to.';
   var NO_OBSERVER = 'No observer that can send heard this repeater lately, directly or through a repeater in between, so the console cannot move its admin.';
   var SAME_TEXT = 'That is the admin passkey you are moving from. Choose another one.';
+  var OBSERVER_CHANGED = 'The observer changed. Check the one named here, then press Move again.';
   var MADE_TEXT = 'The admin passkey is made. Tap "Use another admin passkey" to choose it.';
   var FAILED = 'Something went wrong. Try again.';
   var BUSY_TEXT = 'another tab of this browser is talking to this node.';
@@ -217,7 +218,7 @@
   // onMoved(to, from, note)}.
   function mount(win, deps) {
     var doc = win.document;
-    var st = { a: null, to: null, chosen: false, keys: null, gen: 0, running: false, waiting: false, held: false };
+    var st = { a: null, to: null, chosen: false, keys: null, observer: '', gen: 0, running: false, waiting: false, held: false };
     function $(id) { return doc.getElementById(id); }
     function show(id, on) { var e = $(id); if (e) e.hidden = !on; }
     function text(id, t) { var e = $(id); if (e) e.textContent = t; }
@@ -264,6 +265,7 @@
       st.to = null;
       st.chosen = false;
       st.keys = null;
+      st.observer = '';
     }
 
     function choose(why) {
@@ -277,8 +279,9 @@
     }
 
     // The confirmation: both keys worked out first, so the same passkey
-    // twice is caught before anything goes on air.
-    async function ask() {
+    // twice is caught before anything goes on air. It names the observer
+    // the move goes through (go). note: a line for the error line.
+    async function ask(note) {
       var gen = st.gen;
       var to, from;
       try {
@@ -294,12 +297,13 @@
       if (to.pubKey === from.pubKey) { choose(SAME_TEXT); return; }
       st.keys = { from: from, to: to };
       var c = deps.observer();
+      st.observer = c ? deps.MS.candidateKey(c) : '';
       var q = askText(deps.fingerprint(from.pubKey), deps.fingerprint(to.pubKey), to.pubKey, deps.waitMs);
       setState('ask');
       text('console-move-text', q.text);
       shown('console-move-observer', c ? 'Observer: ' + deps.MS.observerLabel(c) : '');
       renderSteps(q.steps);
-      shown('console-move-error', c ? '' : NO_OBSERVER);
+      shown('console-move-error', c ? note || '' : NO_OBSERVER);
       renderControls();
     }
 
@@ -358,6 +362,12 @@
       if (st.running || st.held || !st.keys) return;
       var c = deps.observer();
       if (!c) { shown('console-move-error', NO_OBSERVER); return; }
+      // Another observer chosen since the confirmation, or the one it named
+      // gone from the list: the confirmation names the new one first.
+      if (deps.MS.candidateKey(c) !== st.observer) {
+        await ask(OBSERVER_CHANGED);
+        return;
+      }
       var gen = st.gen, a = st.a, to = st.to;
       st.running = true;
       deps.onRunning(true);

@@ -360,6 +360,12 @@
         through: own ? through + ', your own route' : through } };
     }
 
+    // The key's record for the node as earlier pages saved it, its checks
+    // stored again within bounds.
+    function readState() {
+      return handle.updateState(node, function (c) { return encodeChecks(decodeChecks(c)); });
+    }
+
     // What a check and a command share: the key's cipher (each sealed
     // packet collected), the checks earlier pages saved, remember (saves the
     // blocks just sealed, and a request's tag, before the packet goes out)
@@ -379,7 +385,7 @@
       // What earlier pages saved. This page's own blocks are MeshRemote's
       // in-page check (rememberSealed / isOwnEcho), and its tags and clock
       // matter only to later checks and commands.
-      var state = await handle.updateState(node, function (c) { return encodeChecks(decodeChecks(c)); });
+      var state = await readState();
       var checks = decodeChecks(state.checks);
 
       async function remember(tag) {
@@ -751,6 +757,17 @@
       },
       requestRemoval: function () {
         return underLock(runRequestRemoval);
+      },
+      // Whether a removal or command through observer would send a PATH
+      // first with no caller asking (owesPath): its way back is not the one
+      // the key's last PATH set. For a confirmation's words; nothing is sent,
+      // and a refused observer or an unreadable record says no.
+      pathDue: function (observer) {
+        var v = viaFor(observer);
+        if (v.error) return Promise.resolve(false);
+        return readState().then(function (state) {
+          return decodeChecks(state.checks).pathHop !== v.via.hop;
+        }).catch(function () { return false; });
       },
       // Reports another admin key of the account removed, once a list this
       // key just read no longer has it (a move's old key). Nothing on

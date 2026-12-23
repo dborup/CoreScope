@@ -1785,6 +1785,35 @@ test('a chain that ends at the same repeater is another way back: a PATH first',
   assert.strictEqual((await p.checks()).pathHop, '77aa3333');
 });
 
+test('pathDue: whether a removal or command through an observer would send a PATH first, as owesPath decides; nothing sent', async () => {
+  const w = await world();
+  const p = await page(w);
+  await w.fake.setperm(p.key.pubKey, 3);
+  assert.deepStrictEqual([await p.session.pathDue(OBSERVER), await p.session.pathDue(VIA), await p.session.pathDue(OWN)], [false, true, true],
+    'no PATH yet: none due directly, one due along a route');
+  assert.strictEqual((await p.session.check(OWN, 3000, () => {})).outcome, 'list');
+  const other = Object.assign({}, OWN, { route: { hashSize: 2, hops: ['3333', '77aa'] } });
+  const from = w.posts.length;
+  assert.deepStrictEqual([await p.session.pathDue(OWN), await p.session.pathDue(other), await p.session.pathDue(VIA), await p.session.pathDue(OBSERVER)],
+    [false, true, true, true], 'after the PATH along the own route: due on any other way back, direct too');
+  assert.strictEqual(w.posts.length, from, 'nothing sent');
+  // What it said is what the removal does: a PATH first along other.
+  const stranger = toHex((await identity('e1')).pubKey);
+  await w.fake.setperm(stranger, 3);
+  const list = await p.session.check(OWN, 3000, () => {});
+  const at = w.posts.length;
+  assert.strictEqual(await p.session.pathDue(other), true);
+  const rm = await p.session.remove(other, list.rows, [stranger.slice(0, 12)], 3000, () => {}, false);
+  assert.strictEqual(rm.outcome, 'list', JSON.stringify(rm));
+  assert.strictEqual(MR.parsePacket(fromHex(w.posts[at].tx)).payloadType, MR.PAYLOAD.PATH, 'the removal sent the PATH pathDue named');
+  assert.strictEqual(await p.session.pathDue(other), false, 'and then none is due on that way');
+  // A refused route, the node as its own observer, or a locked key: no.
+  assert.strictEqual(await p.session.pathDue({ id: OBSERVER, route: { hashSize: 2, hops: ['5a17', '5a17'] } }), false);
+  assert.strictEqual(await p.session.pathDue(w.node), false);
+  p.handle.lock();
+  assert.strictEqual(await p.session.pathDue(VIA), false);
+});
+
 test('a route that cannot be used, or the node as observer, ends an action before anything is read or sent', async () => {
   for (const bad of [{ id: OBSERVER, route: { hashSize: 2, hops: ['1111', '2222', '3333', '4444', '5555'] } },
     { id: OBSERVER, route: { hashSize: 2, hops: ['5a17', '5a17'] } }, { id: OBSERVER, route: { hashSize: 1, hops: ['5a'] } },

@@ -20,6 +20,7 @@
 
   var BUSY_TEXT = 'Another tab of this browser is talking to this node with this key. Try again when it is done.';
   var NO_OBSERVER = 'None of the observers that heard this repeater passes CLI on, so the console cannot remove keys from it.';
+  var OBSERVER_CHANGED = 'The observer for commands changed. Check the one named here, then press Remove again.';
   // session.js removeTarget's reasons, for a list that changed under the
   // confirmation (the buttons are offered only where it has none).
   var REFUSED_TEXT = {
@@ -41,8 +42,9 @@
 
   // The confirmation for an entry: { text, note, warning, go }. target is
   // removeTarget's for it (not read for your own admin key); waitMs the wait
-  // before the list is read again.
-  function askText(row, target, waitMs) {
+  // before the list is read again; pathFirst whether a PATH goes first
+  // (session.js pathDue), which adds one packet.
+  function askText(row, target, waitMs, pathFirst) {
     if (row.who === 'own') {
       return {
         text: 'Your admin key cannot remove itself: it would lose its admin before it could read the list back. ' +
@@ -55,7 +57,8 @@
     return {
       text: 'Remove ' + row.prefix + ' from the node? The console sends "setperm ' + (key || row.prefix) + ' 0" through the ' +
         'observer for commands, waits ' + Math.round(waitMs / 1000) + ' s for the node to save its list, then reads the list ' +
-        'again: two packets on air, four when no list comes the first time.',
+        'again' + (pathFirst ? '. A PATH goes first, since this observer\'s way back is not the one this key last sent the node: ' +
+        'three packets on air, five when no list comes the first time.' : ': two packets on air, four when no list comes the first time.'),
       note: key ? '' : 'CoreScope does not know this key, so the console sends its first 6 bytes. The node removes the first ' +
         'entry whose key starts with them.',
       warning: row.who === 'companion' ? 'This is your companion. Removing it ends that client\'s admin on this node, and only ' +
@@ -120,13 +123,14 @@
   // listen(fn)}, createSession (MVSession.create), session {tryLock, now,
   // sleep, setTimer, clearTimer, random}, removeTarget
   // (MVSession.removeTarget), waitMs (MVSession.REMOVE_WAIT_MS), observer()
-  // → the command box's observer (a MeshSession candidate) or null,
-  // onRunning(running), onList(out or null), onRequested(node),
-  // onSignedOut(), onLocked()}. Returns {offer(row, rows), ask(handle, node,
-  // row, rows, spacingMs), hold(on), hide()}.
+  // → the command box's observer (a MeshSession candidate) or null, MS
+  // (MeshSession: candidateKey, observerLabel), onRunning(running),
+  // onList(out or null), onRequested(node), onSignedOut(), onLocked()}.
+  // Returns {offer(row, rows), ask(handle, node, row, rows, spacingMs),
+  // hold(on), hide()}.
   function mount(win, deps) {
     var doc = win.document;
-    var st = { handle: null, node: '', row: null, rows: [], spacingMs: 0, gen: 0, running: false, held: false };
+    var st = { handle: null, node: '', row: null, rows: [], spacingMs: 0, observer: '', gen: 0, running: false, held: false };
     function $(id) { return doc.getElementById(id); }
     function show(id, on) { var e = $(id); if (e) e.hidden = !on; }
     function text(id, t) { var e = $(id); if (e) e.textContent = t; }
@@ -155,32 +159,42 @@
       return deps.createSession(Object.assign({}, deps.session, { handle: handle, node: node, api: deps.api, listen: deps.feed.listen }));
     }
 
-    // The confirmation for row of rows, the last list read for node.
-    function ask(handle, node, row, rows, spacingMs) {
-      if (st.running) return;
+    // The confirmation for row of rows, the last list read for node: it
+    // names the command box's observer and counts a PATH that goes first.
+    // A removal goes through the observer named (remove). note: a line for
+    // the error line. Resolves once drawn.
+    function ask(handle, node, row, rows, spacingMs, note) {
+      if (st.running) return Promise.resolve();
+      var gen = ++st.gen;
       st.handle = handle;
       st.node = node;
       st.row = row;
       st.rows = rows;
       st.spacingMs = spacingMs;
-      var a = askText(row, deps.removeTarget(rows, row.prefix), deps.waitMs);
-      shown('console-remove-text', a.text);
-      shown('console-remove-note', a.note);
-      shown('console-remove-warning', a.warning);
-      text('console-remove-go', a.go);
-      show('console-remove-go', true);
-      text('console-remove-cancel', 'Cancel');
-      shown('console-remove-error', row.who !== 'own' && !deps.observer() ? NO_OBSERVER : '');
-      renderLines([]);
-      setState('ask');
-      renderControls();
-      show('console-remove', true);
+      var c = row.who !== 'own' ? deps.observer() : null;
+      st.observer = c ? deps.MS.candidateKey(c) : '';
+      return (c ? session(handle, node).pathDue(c) : Promise.resolve(false)).then(function (pathFirst) {
+        if (gen !== st.gen || st.running) return;
+        var a = askText(row, deps.removeTarget(rows, row.prefix), deps.waitMs, pathFirst);
+        shown('console-remove-text', a.text);
+        shown('console-remove-observer', c ? 'Observer: ' + deps.MS.observerLabel(c) : '');
+        shown('console-remove-note', a.note);
+        shown('console-remove-warning', a.warning);
+        text('console-remove-go', a.go);
+        show('console-remove-go', true);
+        text('console-remove-cancel', 'Cancel');
+        shown('console-remove-error', row.who !== 'own' && !c ? NO_OBSERVER : note || '');
+        renderLines([]);
+        setState('ask');
+        renderControls();
+        show('console-remove', true);
+      });
     }
 
     // After a run: what came of it, and the confirmation gone.
     function done(lines) {
       setState('done');
-      ['console-remove-text', 'console-remove-note', 'console-remove-warning', 'console-remove-go'].forEach(function (id) { show(id, false); });
+      ['console-remove-text', 'console-remove-observer', 'console-remove-note', 'console-remove-warning', 'console-remove-go'].forEach(function (id) { show(id, false); });
       text('console-remove-cancel', 'Close');
       renderLines(lines);
     }
@@ -216,6 +230,12 @@
     async function remove() {
       var c = deps.observer();
       if (!c) { shown('console-remove-error', NO_OBSERVER); return; }
+      // Another observer chosen since the confirmation, or the one it named
+      // gone from the list: the confirmation names the new one first.
+      if (deps.MS.candidateKey(c) !== st.observer) {
+        await ask(st.handle, st.node, st.row, st.rows, st.spacingMs, OBSERVER_CHANGED);
+        return;
+      }
       var gen = st.gen, handle = st.handle, node = st.node, row = st.row, rows = st.rows;
       begin();
       var out;
@@ -266,6 +286,7 @@
       st.node = '';
       st.row = null;
       st.rows = [];
+      st.observer = '';
       text('console-remove-progress', '');
       shown('console-remove-error', '');
       renderLines([]);

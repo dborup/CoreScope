@@ -1747,6 +1747,7 @@ async function main() {
       assert.strictEqual(await T('console-remove-text').textContent(), 'Remove ' + owner.pk.slice(0, 12) + ' from the node? The console ' +
         'sends "setperm ' + owner.pk + ' 0" through the observer for commands, waits 5 s for the node to save its list, then reads ' +
         'the list again: two packets on air, four when no list comes the first time.');
+      assert.match(await T('console-remove-observer').textContent(), /^Observer: E2E Bench \(CPH\) · /, 'the observer it goes through');
       assert.strictEqual(await T('console-remove-note').isVisible(), false, 'the full key: no prefix caveat');
       assert.strictEqual(await T('console-remove-warning').textContent(), 'This is your companion. Removing it ends that client\'s ' +
         'admin on this node, and only another admin client can give it back.');
@@ -1762,6 +1763,7 @@ async function main() {
 
       // The unknown admin: CoreScope does not know its key, so its prefix.
       await removeButton(1).tap();
+      await T('console-remove').waitFor({ state: 'visible' });
       assert.match(await T('console-remove-text').textContent(), new RegExp('^Remove ' + stranger.slice(0, 12) + ' from the node\\? ' +
         'The console sends "setperm ' + stranger.slice(0, 12) + ' 0" through'));
       assert.match(await T('console-remove-note').textContent(), /^CoreScope does not know this key, so the console sends its first 6 bytes\./);
