@@ -22,8 +22,9 @@ import (
 
 // A job owns immutable lookup inputs and a response setter, not a StoreTx or
 // a shared observation slice: observations is its own copy of the tx's
-// slice, whose elements ingest never changes (see
-// fetchResolvedPathForTxBestAt). Setters only mutate this request's response.
+// slice. The job reads only the ID and PathJSON of each observation, which
+// are never written once it is in the store (a hash merge rewrites only its
+// TransmissionID). Setters only mutate this request's response.
 type resolvedPathJob struct {
 	forTx        bool
 	txID         int

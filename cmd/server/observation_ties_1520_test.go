@@ -6,11 +6,12 @@ import (
 	"time"
 )
 
-// #1520: among observations with equally long paths the first heard gives a
-// transmission its header (observer, path, SNR, RSSI): the earliest
-// timestamp, then the lowest observation id. Live ingest appends in arrival
-// order and the loads read newest first, so the header must not depend on
-// the order of tx.Observations.
+// #1520: among observations with equally long paths the first received gives
+// a transmission its header (observer, path, SNR, RSSI): the lowest
+// observation id. The ingestor numbers observations as they arrive, so the
+// id follows arrival; the observer's own timestamp is not used. Live ingest
+// appends in arrival order and the loads read newest first, so the header
+// must not depend on the order of tx.Observations.
 
 type obs1520 struct {
 	observer int // observers.rowid: 1=A, 2=B, 3=C
@@ -29,7 +30,7 @@ type tx1520 struct {
 }
 
 var txs1520 = []tx1520{
-	// Equal paths, the newer one arrives later: the first heard keeps it.
+	// Equal paths, the newer one arrives later: the first received keeps it.
 	{"1520000000000a01", []obs1520{
 		{1, `["AA","BB"]`, 0, 1, false, false},
 		{2, `["CC","DD"]`, 10, 2, true, false},
@@ -40,11 +41,12 @@ var txs1520 = []tx1520{
 		{1, `["AA","BB"]`, 0, 4, false, false},
 		{2, `["CC","DD"]`, 0, 5, true, false},
 	}, 0, 0},
-	// The earlier timestamp arrives later: the earliest heard takes it.
+	// The earlier timestamp arrives later (a slow observer clock, or a
+	// buffered upload): the first received keeps the header.
 	{"1520000000000c01", []obs1520{
 		{2, `["CC","DD"]`, 10, 6, false, false},
 		{1, `["AA","BB"]`, 0, 7, true, false},
-	}, 1, 1},
+	}, 0, 0},
 	// Both arrive in one poll (IngestNewFromDB reads them newest first).
 	{"1520000000000d01", []obs1520{
 		{1, `["AA","BB"]`, 0, 8, false, false},
@@ -55,19 +57,21 @@ var txs1520 = []tx1520{
 		{1, `["AA"]`, 0, 10, false, false},
 		{2, `["CC","DD"]`, 5, 11, true, false},
 	}, 1, 1},
-	// Three tied paths heard out of order, ids 1..3 by arrival.
+	// Three tied paths whose timestamps disagree with their arrival: the
+	// ids follow arrival (listed order), and the lowest wins.
 	{"1520000000000f01", []obs1520{
 		{3, `["EE","FF"]`, 7, 12, false, false},
 		{2, `["CC","DD"]`, 2, 13, true, false},
-		{1, `["AA","BB"]`, 9, 14, true, false},
-	}, 1, 1},
+		{1, `["AA","BB"]`, 0, 14, true, false},
+	}, 0, 0},
 	// The header observation has no stored resolved_path: the best of the
-	// others that have one, by the same rule.
+	// others that have one, by the same rule (the next received, although
+	// the last one carries the earlier timestamp).
 	{"1520000000000g01", []obs1520{
 		{1, `["AA","BB"]`, 0, 15, false, true},
 		{2, `["CC","DD"]`, 5, 16, true, false},
 		{3, `["EE","FF"]`, 2, 17, true, false},
-	}, 0, 2},
+	}, 0, 1},
 }
 
 // rp1520 is the first hop of the resolved_path stored for the observation
@@ -254,36 +258,25 @@ func TestPickBestObservationOrderIndependent1520(t *testing.T) {
 		obs  []*StoreObs
 		want int // ID
 	}{
-		{"earliest timestamp", []*StoreObs{
-			{ID: 30, ObserverID: "a", PathJSON: `["AA","BB"]`, Timestamp: "2026-12-01T10:00:05.000Z", SNR: f(1)},
+		{"lowest id, not the earliest timestamp", []*StoreObs{
+			{ID: 30, ObserverID: "a", PathJSON: `["AA","BB"]`, Timestamp: "2026-12-01T10:00:00.000Z", SNR: f(1)},
 			{ID: 10, ObserverID: "b", PathJSON: `["CC","DD"]`, Timestamp: "2026-12-01T10:00:09.000Z", SNR: f(2)},
-			{ID: 20, ObserverID: "c", PathJSON: `["EE"]`, Timestamp: "2026-12-01T10:00:00.000Z", SNR: f(3)},
-		}, 30},
+			{ID: 20, ObserverID: "c", PathJSON: `["EE","FF"]`, Timestamp: "2026-12-01T10:00:05.000Z", SNR: f(3)},
+		}, 10},
 		{"same timestamp: lowest id", []*StoreObs{
 			{ID: 7, ObserverID: "a", PathJSON: `["AA","BB"]`, Timestamp: "2026-12-01T10:00:00.000Z"},
 			{ID: 3, ObserverID: "b", PathJSON: `["CC","DD"]`, Timestamp: "2026-12-01T10:00:00.000Z"},
 			{ID: 5, ObserverID: "c", PathJSON: `["EE","FF"]`, Timestamp: "2026-12-01T10:00:00.000Z"},
 		}, 3},
-		{"same instant, other layout: lowest id", []*StoreObs{
-			{ID: 9, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:00Z"},
-			{ID: 4, ObserverID: "b", PathJSON: `["CC"]`, Timestamp: "2026-12-01 10:00:00"},
-		}, 4},
-		{"fractions of a second", []*StoreObs{
-			{ID: 1, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:00.2Z"},
-			{ID: 2, ObserverID: "b", PathJSON: `["CC"]`, Timestamp: "2026-12-01T10:00:00.15Z"},
-		}, 2},
-		{"a known time before an unparseable one", []*StoreObs{
+		{"timestamps that do not parse do not matter", []*StoreObs{
 			{ID: 1, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "garbage"},
 			{ID: 2, ObserverID: "b", PathJSON: `["CC"]`, Timestamp: ""},
 			{ID: 3, ObserverID: "c", PathJSON: `["DD"]`, Timestamp: "2026-12-01T10:00:00.000Z"},
-		}, 3},
-		{"no times: lowest id", []*StoreObs{
-			{ID: 6, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "garbage"},
-			{ID: 2, ObserverID: "b", PathJSON: `["CC"]`, Timestamp: ""},
-		}, 2},
+		}, 1},
 		{"longest path first", []*StoreObs{
 			{ID: 1, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:00.000Z"},
 			{ID: 2, ObserverID: "b", PathJSON: `["CC","DD","EE"]`, Timestamp: "2026-12-01T11:00:00.000Z"},
+			{ID: 3, ObserverID: "c", PathJSON: `["FF","GG"]`, Timestamp: "2026-12-01T09:00:00.000Z"},
 		}, 2},
 	}
 	for _, c := range cases {
@@ -321,8 +314,8 @@ func TestLongestStoredResolvedPathOrderIndependent1520(t *testing.T) {
 	stored := map[int][]*string{2: p("two"), 3: p("three"), 4: p("four"), 5: p("five")}
 	forEachPermutation1520(obs, func(order []*StoreObs) {
 		rp, id := longestStoredResolvedPath(order, stored)
-		if id != 3 || len(rp) != 1 || *rp[0] != "three" {
-			t.Errorf("order %v: got obs %d, want 3", ids1520(order), id)
+		if id != 2 || len(rp) != 1 || *rp[0] != "two" {
+			t.Errorf("order %v: got obs %d, want 2", ids1520(order), id)
 		}
 	})
 	if rp, id := longestStoredResolvedPath(obs, nil); rp != nil || id != 0 {
@@ -334,8 +327,8 @@ func TestLongestStoredResolvedPathOrderIndependent1520(t *testing.T) {
 // same path twice still names the observation pickBestObservation chose.
 func TestHeaderObservationIDSameObserverAndPath1520(t *testing.T) {
 	obs := []*StoreObs{
-		{ID: 8, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:04.000Z"},
-		{ID: 5, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:01.000Z"},
+		{ID: 8, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:01.000Z"},
+		{ID: 5, ObserverID: "a", PathJSON: `["AA"]`, Timestamp: "2026-12-01T10:00:04.000Z"},
 	}
 	forEachPermutation1520(obs, func(order []*StoreObs) {
 		tx := &StoreTx{Observations: order}

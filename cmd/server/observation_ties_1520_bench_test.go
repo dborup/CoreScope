@@ -37,58 +37,28 @@ func BenchmarkLoadChunked_1520(b *testing.B) {
 
 // BenchmarkPickBestObservation_1520 runs pickBestObservation alone on
 // transmissions whose observations all tie on path length, the case the
-// tie-break adds work to. "load-layout" timestamps are what the loads
-// produce (strftime '%Y-%m-%dT%H:%M:%fZ', many in one second); "legacy" is
-// the other layout ParsedTime reads ("2006-01-02 15:04:05"). Each is run with
-// the parses cached, as in the store after the first pass, and cold.
+// tie-break adds work to. They are listed newest first, as the loads read
+// them.
 func BenchmarkPickBestObservation_1520(b *testing.B) {
 	const txs, perTx = 10000, 8
-	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	for _, layout := range []struct {
-		name string
-		f    func(time.Time) string
-	}{
-		{"load-layout", func(t time.Time) string { return t.Format("2006-01-02T15:04:05.000Z") }},
-		{"legacy", func(t time.Time) string { return t.Format("2006-01-02 15:04:05") }},
-	} {
-		all := make([]*StoreTx, txs)
-		id := 0
-		for i := range all {
-			tx := &StoreTx{}
-			for j := 0; j < perTx; j++ {
-				id++
-				// Newest first, as the loads read them; two per second.
-				ts := t0.Add(time.Duration(i)*time.Minute + time.Duration(perTx-j)/2*time.Second)
-				tx.Observations = append(tx.Observations, &StoreObs{
-					ID: id, ObserverID: fmt.Sprintf("obs%d", j), Timestamp: layout.f(ts),
-					PathJSON: fmt.Sprintf(`["%02X","BB"]`, j),
-				})
-			}
-			all[i] = tx
+	all := make([]*StoreTx, txs)
+	id := txs * perTx
+	for i := range all {
+		tx := &StoreTx{}
+		for j := 0; j < perTx; j++ {
+			tx.Observations = append(tx.Observations, &StoreObs{
+				ID: id, ObserverID: fmt.Sprintf("obs%d", j),
+				PathJSON: fmt.Sprintf(`["%02X","BB"]`, j),
+			})
+			id--
 		}
-		b.Run(layout.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				for _, tx := range all {
-					pickBestObservation(tx)
-				}
-			}
-		})
-		// cold: no timestamp parsed yet, as on the first pass after a load.
-		b.Run(layout.name+"/cold", func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				b.StopTimer()
-				for _, tx := range all {
-					for _, o := range tx.Observations {
-						o.tsCache.Store(tsCacheNotParsed)
-					}
-				}
-				b.StartTimer()
-				for _, tx := range all {
-					pickBestObservation(tx)
-				}
-			}
-		})
+		all[i] = tx
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, tx := range all {
+			pickBestObservation(tx)
+		}
 	}
 }

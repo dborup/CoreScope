@@ -263,8 +263,8 @@ func TestCanonicalPaths2224MatchesBestAt(t *testing.T) {
 		{"null JSON primary", []string{`["a","b"]`, `["a"]`}, []interface{}{`null`, `["short"]`}, []*string{str2224("short")}},
 		{"empty array primary", []string{`["a","b"]`, `["a"]`}, []interface{}{`[]`, `["short"]`}, []*string{}},
 		{"nil entries", []string{`["a","b"]`}, []interface{}{`[null,"node"]`}, []*string{nil, str2224("node")}},
-		// #1520: a tie goes to the first heard, not the first in the
-		// snapshot; with no timestamps that is the lowest id (9, listed second).
+		// #1520: a tie goes to the first received, the lowest id (listed
+		// second), not the first in the snapshot.
 		{"snapshot tie order", []string{`["b"]`, `["a"]`}, []interface{}{`["second-id-first"]`, `["first-id-second"]`}, []*string{str2224("first-id-second")}},
 		{"fallback tie order", []string{`["a","b"]`, `["b"]`, `["a"]`}, []interface{}{nil, `["second-id-first"]`, `["first-id-second"]`}, []*string{str2224("first-id-second")}},
 		{"nothing stored", []string{`["a","b"]`, `["a"]`}, []interface{}{nil, nil}, nil},

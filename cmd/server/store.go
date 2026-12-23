@@ -2068,7 +2068,7 @@ func (s *PacketStore) loadBackgroundChunks() {
 
 // pickBestObservation selects the observation with the longest path
 // and sets it as the transmission's display observation. Among equally
-// long paths the first heard wins (obsHeardBefore), so the choice does not
+// long paths the first received wins (outranksHeader), so the choice does not
 // depend on the order of tx.Observations: live ingest appends in arrival
 // order and the loads read newest first, and both must give one header
 // (#1520).
@@ -2107,40 +2107,14 @@ func bestObservation(observations []*StoreObs) *StoreObs {
 
 // outranksHeader reports whether observation a, whose path has aLen hops,
 // makes a better header than b with bLen: the longer path, and among equally
-// long paths the first heard (obsHeardBefore).
+// long paths the first received, the lower observation id. Every
+// observation in the store carries its database id, which the ingestor
+// assigns as observations arrive, so live ingest, every load path and the
+// browser's live row (#1516) agree. The observer's own timestamp is not used:
+// a slow observer clock must not take the header. It is a total order, so
+// the result does not depend on the order of the observations (#1520).
 func outranksHeader(a *StoreObs, aLen int, b *StoreObs, bLen int) bool {
-	return aLen > bLen || (aLen == bLen && obsHeardBefore(a, b))
-}
-
-// obsHeardBefore reports whether a was heard before b: the earlier
-// timestamp, then the lower observation id. A time that does not parse
-// comes after every time that does. It is a total order, so the first heard
-// of a transmission's observations is the same whatever their order (#1520).
-func obsHeardBefore(a, b *StoreObs) bool {
-	if c := compareObsTimes(a, b); c != 0 {
-		return c < 0
-	}
-	return a.ID < b.ID
-}
-
-// compareObsTimes orders two observations by when they were heard: -1, 0 or
-// +1. ParsedTime caches the parse on the observation, so each timestamp is
-// parsed once however often it is compared.
-func compareObsTimes(a, b *StoreObs) int {
-	if a.Timestamp == b.Timestamp {
-		return 0
-	}
-	ta, okA := a.ParsedTime()
-	tb, okB := b.ParsedTime()
-	switch {
-	case okA && okB:
-		return ta.Compare(tb)
-	case okA:
-		return -1
-	case okB:
-		return 1
-	}
-	return 0
+	return aLen > bLen || (aLen == bLen && a.ID < b.ID)
 }
 
 // setTxPath sets tx's path and its parsed hops. It runs where tx is written
@@ -2857,13 +2831,13 @@ func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int
 // headerObservationID returns the id of the observation pickBestObservation
 // copied onto tx (same observer and path), or 0 when none matches. When one
 // observer heard the same path more than once, pickBestObservation took the
-// first heard of them, and so does this (#1520).
+// lowest id of them, and so does this (#1520).
 // Caller holds s.mu.
 func headerObservationID(tx *StoreTx) int {
 	var header *StoreObs
 	for _, o := range tx.Observations {
 		if o != nil && o.ObserverID == tx.ObserverID && o.PathJSON == tx.PathJSON &&
-			(header == nil || obsHeardBefore(o, header)) {
+			(header == nil || o.ID < header.ID) {
 			header = o
 		}
 	}
