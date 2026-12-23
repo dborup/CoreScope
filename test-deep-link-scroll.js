@@ -621,6 +621,113 @@ test('#1453 a scroll stopped short at the end of the box is not an arrival', () 
   assert.strictEqual(box.scrollListeners.length, 0, 'a scroll listener left on the box');
 });
 
+// PR#1498 review F1 (Firefox, 1280x800, slow answers, ?section=node-neighbors):
+// the hold's scroll ends clamped at the end of the still short page, then
+// the page's tail shrinks and the browser clamps scrollTop again. The
+// section keeps its place in the page, the same signs as someone else's
+// scroll, but nobody scrolled: the hold must go on and put the section up
+// once the late parts come in.
+test('#1498 F1 a clamp by the page shrinking after the hold\'s scroll ended keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1277, scrollHeight: 2138, clientHeight: 600 });
+  const el = fakeSection(box, 1613, { scrollIntoView(opts) { this.scrolls.push(opts); box.scrollTo(Math.min(this.docTop, box.scrollHeight - box.clientHeight)); box.scrollEnd(); } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // the arrival scroll, clamped at 1538
+  assert.strictEqual(box.scrollTop, 1538);
+  clock.advance(250); // still, at the end of the box: waits
+  box.scrollHeight = 2127; box.scrollTo(1527); // the tail shrinks 11 px; the browser clamps
+  clock.advance(250);
+  assert.ok(clock.pending() > 0, 'the hold ended on the page\'s own clamp');
+  box.scrollHeight = 4000; // the paths came in below
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 2, 'the section was not put up: ' + JSON.stringify(el.scrolls));
+  assert.strictEqual(box.scrollTop, 1613);
+});
+
+// Only a move up onto the end is a clamp: a script that scrolls the box
+// down to its very end is someone else's scroll, and the hold lets go.
+test('#1498 F1 a script scroll down to the end of the box still ends the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0, scrollHeight: 3000, clientHeight: 600 });
+  const el = fakeSection(box, 1012);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(1012); box.scrollEnd(); // arrived
+  box.scrollTo(2400); // a script scrolls to the end; the section keeps its place
+  clock.advance(5000);
+  assert.strictEqual(el.scrolls.length, 1, 'the hold put the section back: ' + JSON.stringify(el.scrolls));
+  assert.strictEqual(box.scrollTop, 2400);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+});
+
+// Firefox, 375x560, ?section=node-clock-skew: the smooth arrival to the end
+// of the short page (2209.7, a fractional end) eases out with a frame 2.9 px
+// short of it, then stops on the device pixel past it (2210), 3.2 px further.
+// Only the target itself (within 1 px) ends the hold's own scroll, so that
+// last step is not someone else's scroll, and the hold puts the section up
+// once the page has grown.
+test('#1498 the easing frames just short of the target do not end the hold\'s own scroll', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0, scrollHeight: 2810, clientHeight: 600.3 });
+  const el = fakeSection(box, 2489, { scrollIntoView(o) { this.scrolls.push(o); if (o.behavior === 'auto') { box.scrollTo(this.docTop); box.scrollEnd(); } } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // target 2209.7, the end of the short page
+  box.scrollTo(1970);
+  box.scrollTo(2206.8); // 2.9 px short, easing out
+  box.scrollTo(2210); // the last frames
+  box.scrollHeight = 3268; // the late parts came in below
+  clock.advance(750);
+  assert.ok(clock.pending() > 0, 'the hold ended on the last frames of its own scroll');
+  assert.strictEqual(box.scrollTop, 2489, 'the section was not put up');
+});
+
+// PR#1498 review F2: a smooth scrollIntoView keeps the target it had at the
+// call. Content above the section that shrinks during the scroll makes it
+// pass the section (one frame within 3 px of the top) and run on to the old
+// target, 40 px past it. That is still the hold's own scroll: the next run
+// puts the section back.
+test('#1498 F2 content above that shrinks during the smooth arrival scroll is corrected', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1904, { scrollIntoView(o) { this.scrolls.push(o); if (o.behavior === 'auto') box.scrollTo(this.docTop); } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box.scrollTo(1700); el.docTop = 1864; // shrinks by 40
+  box.scrollTo(1858); box.scrollTo(1867); box.scrollTo(1899); box.scrollTo(1904); box.scrollEnd();
+  clock.advance(500);
+  assert.ok(clock.pending() > 0, 'the hold ended');
+  assert.strictEqual(box.scrollTop, 1864, 'the section was left 40 px above the top');
+});
+
+// PR#1498 review F3: the box listeners that follow the hold's own scroll go
+// with the hold, also when it ends in the middle of that scroll.
+for (const [label, end] of [
+  ['the page is left (reset)', (h) => h.dls.reset()],
+  ['the reader touches the page', (h) => h.win.fire('touchstart')],
+  ['another deep link is scheduled', (h) => h.dls.schedule('other', () => {})],
+]) {
+  test('#1498 F3 no scroll listener stays on the box when ' + label + ' during the hold\'s smooth scroll', () => {
+    const h = loadHold();
+    const box = fakeBox({ scrollTop: 0 });
+    const el = fakeSection(box, 1012);
+    h.dls.schedule('k', h.api.aligner(() => ({ box, el })));
+    h.clock.advance(300);
+    box.scrollTo(400); // on its way
+    end(h);
+    assert.strictEqual(box.scrollListeners.length, 0, 'listeners left: ' + box.scrollListeners.map((l) => l.type));
+  });
+}
+
+test('#1498 F3 a scroll by the hold\'s last run leaves no scroll listener on the box', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(5000); // the fake never moves: every run waits on its own smooth scroll
+  assert.strictEqual(clock.pending(), 0);
+  assert.strictEqual(box.scrollListeners.length, 0, 'listeners left after the hold');
+});
+
 test('#1106 aligner does nothing for a missing, hidden or not laid out section', () => {
   const { api } = loadHold();
   const box = fakeBox({ scrollTop: 0 });
