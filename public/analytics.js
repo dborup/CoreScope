@@ -2027,6 +2027,8 @@
   }
 
   async function renderCollisionTab(el, data, collisionData) {
+    const keep = collisionListKeep(el);
+    if (keep) pauseScrollAnchoring();
     el.innerHTML = `
       <nav id="hashIssuesToc" style="display:flex;gap:12px;margin-bottom:12px;font-size:13px;flex-wrap:wrap">
         <a data-hash-section="inconsistentHashSection" href="#/analytics?tab=collisions&section=inconsistentHashSection" style="color:var(--link-color)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Inconsistent Sizes</a>
@@ -2114,7 +2116,7 @@
       });
     }
 
-    function refreshHashViews(bytes) {
+    function refreshHashViews(bytes, keepList) {
       hideMatrixTip();
       // Update selector button states
       document.querySelectorAll('.hash-byte-btn').forEach(b => {
@@ -2137,7 +2139,7 @@
       // Show collision risk section for all byte sizes
       const riskCard = document.getElementById('collisionRiskSection');
       if (riskCard) riskCard.style.display = '';
-      renderCollisionsFromServer(cData.by_size[String(bytes)], bytes);
+      renderCollisionsFromServer(cData.by_size[String(bytes)], bytes, keepList);
       syncHashUrl(bytes);
     }
 
@@ -2156,7 +2158,35 @@
 
     // Read on every render so tab, filter and theme refreshes retain the view.
     const urlBytes = new URLSearchParams(location.hash.split('?')[1] || '').get('bytes');
-    refreshHashViews(['1', '2', '3'].includes(urlBytes) ? Number(urlBytes) : 1);
+    refreshHashViews(['1', '2', '3'].includes(urlBytes) ? Number(urlBytes) : 1, keep);
+  }
+
+  // #1587: a redraw leaves the list as tall as it was, but it removes the
+  // node the browser's scroll anchoring holds on to; a layout read while the
+  // tab is rebuilt picks a new one, and the next frame moved the page to
+  // keep that one in place (238 px down at 1280x800, measured). Anchoring is
+  // off on the page for the redraw and back on two frames later. (On a
+  // phone the column resizer's nowrap measure also shortened the page for a
+  // moment; style.css keeps those cells wrapping.)
+  function pauseScrollAnchoring() {
+    const root = document.documentElement;
+    if (root.style.overflowAnchor === 'none') return;
+    root.style.overflowAnchor = 'none';
+    requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
+  }
+
+  // #1587: the tab is drawn again on theme-refresh, which also carries a
+  // distance unit change, so it cannot be skipped. What the Collision Risk
+  // list's "Show all" button had before the redraw: its byte size, whether
+  // the list was open and whether it had the keyboard focus.
+  function collisionListKeep(root) {
+    const btn = root.querySelector('#collisionList .collision-show-all');
+    if (!btn) return null;
+    return {
+      bytes: Number(btn.dataset.bytes),
+      expanded: btn.getAttribute('aria-expanded') === 'true',
+      focused: document.activeElement === btn,
+    };
   }
 
   function renderHashTimeline(hourly) {
@@ -2453,7 +2483,7 @@
             `<div style="margin-top:8px">${matches.map(m => {
               const coords = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0)) ? `<span class="text-muted" style="font-size:0.8em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>` : '<span class="text-muted" style="font-size:0.8em">(no coords)</span>';
               const role = m.role ? `<span class="badge" style="font-size:0.7em;padding:1px 4px;background:var(--border)">${esc(m.role)}</span> ` : '';
-              return `<div style="padding:3px 0">${role}<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a> ${coords}</div>`;
+              return `<div style="padding:3px 0">${role}<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)} ${coords}</div>`;
             }).join('')}</div>`;
         }
       );
@@ -2502,7 +2532,7 @@
             dhtml += `<div class="text-muted" style="margin-top:6px;font-size:0.85em"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No 2-byte collisions in this group</div>`;
             dhtml += `<div style="margin-top:8px">${groupNodes.map(m => {
               const prefix = m.public_key.slice(0,4).toUpperCase();
-              return `<div style="padding:2px 0"><code class="mono" style="font-size:0.85em">${prefix}</code> <a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a></div>`;
+              return `<div style="padding:2px 0"><code class="mono" style="font-size:0.85em">${prefix}</code> <a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}</div>`;
             }).join('')}</div>`;
           } else {
             dhtml += `<div style="margin-top:8px">`;
@@ -2510,7 +2540,7 @@
               const isCollision = nodes.length > 1;
               dhtml += `<div style="margin-bottom:6px;padding:4px 6px;border-radius:4px;background:${isCollision ? 'rgba(220,50,30,0.1)' : 'transparent'};border:1px solid ${isCollision ? 'rgba(220,50,30,0.3)' : 'transparent'}">`;
               dhtml += `<code class="mono" style="font-size:0.9em;font-weight:${isCollision?'700':'400'}">${twoHex}</code>${isCollision ? ' <span style="color:var(--danger);font-size:0.75em;font-weight:700">COLLISION</span>' : ''} `;
-              dhtml += nodes.map(m => `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link" style="font-size:0.85em">${esc(m.name || m.public_key.slice(0,12))}</a>`).join(', ');
+              dhtml += nodes.map(m => `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link" style="font-size:0.85em">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}`).join(', ');
               dhtml += `</div>`;
             }
             dhtml += '</div>';
@@ -2553,15 +2583,15 @@
     // A node set to a larger size answers to these first bytes only when a
     // packet uses this path size (#1218, #1580): say so where it applies.
     const note = nodes.some(m => m.hash_size > bytes)
-      ? `<div class="collision-path-note text-muted" title="A repeater set to a larger size still answers to its first ${bytes} byte${bytes > 1 ? 's' : ''} when a packet uses ${bytes}-byte paths">Holds ${scope}</div>`
+      ? `<div class="collision-path-note text-muted" title="A repeater set to a larger size still answers to its first ${bytes} byte${bytes > 1 ? 's' : ''} when a packet uses ${bytes}-byte paths">Clashes only ${scope}</div>`
       : '';
     const distStr = c.with_coords >= 2 ? formatDistanceRound(c.max_dist_km) : '<span class="text-muted">—</span>';
-    return `<tr>
-          <td class="mono">${c.prefix}</td>
-          ${showAppearances ? `<td>${(c.appearances || 0).toLocaleString()}</td>` : ''}
-          <td>${distStr}</td>
-          <td title="${tooltip}">${badge}${note}</td>
-          <td>${nodes.map(m => {
+    return `<tr role="row">
+          <td role="cell" class="mono">${c.prefix}</td>
+          ${showAppearances ? `<td role="cell" class="collision-appearances">${(c.appearances || 0).toLocaleString()}</td>` : ''}
+          <td role="cell">${distStr}</td>
+          <td role="cell" title="${tooltip}">${badge}${note}</td>
+          <td role="cell" class="collision-nodes">${nodes.map(m => {
             const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
               ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
               : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
@@ -2570,7 +2600,9 @@
         </tr>`;
   }
 
-  function renderCollisionsFromServer(sizeData, bytes) {
+  // keep (collisionListKeep): a redraw of the same byte size reopens the
+  // list and puts the focus back on its button; a byte switch starts folded.
+  function renderCollisionsFromServer(sizeData, bytes, keep) {
     const el = document.getElementById('collisionList');
     if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return; }
     const collisions = sizeData.collisions || [];
@@ -2592,17 +2624,20 @@
     const rowHtml = c => collisionRowHtml(c, bytes, showAppearances, t50, t200);
     const moreBar = rest.length ? `<div class="collision-more-bar">
       <span class="text-muted" id="collisionListCount">${COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}</span>
-      <button type="button" class="btn-secondary collision-show-all" aria-expanded="false" aria-controls="collisionListMore">Show all ${total.toLocaleString()}</button>
+      <button type="button" class="btn-secondary collision-show-all" data-bytes="${bytes}" aria-expanded="false" aria-controls="collisionListMore">Show all ${total.toLocaleString()}</button>
     </div>` : '';
-    el.innerHTML = `<table class="analytics-table collision-risk-table">
-      <thead><tr>
-        <th scope="col">Prefix</th>
-        ${showAppearances ? '<th scope="col">Appearances</th>' : ''}
-        <th scope="col">Max Distance</th>
-        <th scope="col">Assessment</th>
-        <th scope="col">Colliding Nodes</th>
+    // #1587: explicit roles, because on a phone the rows are laid out as a
+    // grid (Colliding Nodes on a line of its own) and a table whose display
+    // changes can lose its table semantics in some browsers.
+    el.innerHTML = `<table class="analytics-table collision-risk-table" role="table">
+      <thead role="rowgroup"><tr role="row">
+        <th scope="col" role="columnheader">Prefix</th>
+        ${showAppearances ? '<th scope="col" role="columnheader" class="collision-appearances">Appearances</th>' : ''}
+        <th scope="col" role="columnheader">Max Distance</th>
+        <th scope="col" role="columnheader">Assessment</th>
+        <th scope="col" role="columnheader" class="collision-nodes">Colliding Nodes</th>
       </tr></thead>
-      <tbody>${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody id="collisionListMore" hidden></tbody>' : ''}
+      <tbody role="rowgroup">${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody role="rowgroup" id="collisionListMore" hidden></tbody>' : ''}
     </table>
     ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
@@ -2610,7 +2645,12 @@
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
     </div>`;
-    if (rest.length) wireCollisionShowAll(el, () => rest.map(rowHtml), total);
+    if (!rest.length) return;
+    const showAll = wireCollisionShowAll(el, () => rest.map(rowHtml), total);
+    if (showAll && keep && keep.bytes === bytes) {
+      if (keep.expanded) showAll.setExpanded(true);
+      if (keep.focused) showAll.btn.focus({ preventScroll: true });
+    }
   }
 
   // The rows past the preview are built on the first "Show all" and then
@@ -2619,17 +2659,21 @@
     const btn = el.querySelector('.collision-show-all');
     const more = el.querySelector('#collisionListMore');
     const count = el.querySelector('#collisionListCount');
-    if (!btn || !more || !count) return;
-    btn.addEventListener('click', () => {
-      const expand = btn.getAttribute('aria-expanded') !== 'true';
+    if (!btn || !more || !count) return null;
+    function setExpanded(expand) {
       if (expand && !more.childElementCount) more.innerHTML = restRowsHtml().join('');
       more.hidden = !expand;
       btn.setAttribute('aria-expanded', String(expand));
       btn.textContent = expand ? 'Show fewer' : `Show all ${total.toLocaleString()}`;
       count.textContent = `${expand ? total.toLocaleString() : COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}`;
+    }
+    btn.addEventListener('click', () => {
+      const expand = btn.getAttribute('aria-expanded') !== 'true';
+      setExpanded(expand);
       // Collapsing pulls the button up past the hidden rows.
       if (!expand) btn.scrollIntoView({ block: 'nearest' });
     });
+    return { btn, setExpanded };
   }
     async function renderSubpaths(el) {
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';
@@ -3864,6 +3908,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderCollisionsFromServer = renderCollisionsFromServer;
     window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
     window._analyticsCollisionScopeText = collisionScopeText;
+    window._analyticsCollisionListKeep = collisionListKeep;
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;

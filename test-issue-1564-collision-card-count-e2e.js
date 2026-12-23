@@ -21,7 +21,8 @@
  *     worst first, "25 of 230" and a "Show all 230" button (aria-expanded,
  *     keeps the focus, real taps); the card still says 230 and lands on the
  *     list. Each node carries its own path size and a row whose repeaters
- *     are set to a larger size says it holds on 1-byte paths (finding 2);
+ *     are set to a larger size says it clashes only on 1-byte paths
+ *     (finding 2, #1587 wording);
  *     a 3-byte repeater in the 2-byte view says 2-byte paths (#1580). On a
  *     375 px phone the Colliding Nodes column is on screen.
  *
@@ -235,7 +236,7 @@ async function longList(browser, vp) {
     const first = page.locator('#collisionList tbody tr').first();
     const tags = await first.locator('.collision-own-size').allTextContents();
     assert(JSON.stringify(tags.map(t => t.trim().toLowerCase())) === '["2-byte","2-byte"]', `own size tags ${JSON.stringify(tags)}`);
-    assert((await first.locator('.collision-path-note').textContent()).trim() === 'Holds on 1-byte paths', 'Local row says 1-byte paths');
+    assert((await first.locator('.collision-path-note').textContent()).trim() === 'Clashes only on 1-byte paths', 'Local row says 1-byte paths');
     const title = await first.locator('td .badge').first().getAttribute('title');
     assert(/true collision on 1-byte paths/.test(title), `Local badge title ${JSON.stringify(title)}`);
     assert(await page.locator('#collisionList tbody tr').nth(1).locator('.collision-path-note').count() === 0, 'no note when every node is set to 1 byte');
@@ -245,7 +246,7 @@ async function longList(browser, vp) {
     // #1580: a 3-byte repeater collides in the 2-byte view.
     await selectBytes(page, vp, 2);
     const row2 = page.locator('#collisionList tbody tr').first();
-    assert((await row2.locator('.collision-path-note').textContent()).trim() === 'Holds on 2-byte paths', '2-byte row with a 3-byte repeater');
+    assert((await row2.locator('.collision-path-note').textContent()).trim() === 'Clashes only on 2-byte paths', '2-byte row with a 3-byte repeater');
     assert(JSON.stringify((await row2.locator('.collision-own-size').allTextContents()).map(t => t.trim().toLowerCase())) === '["2-byte","3-byte"]', '2-byte row own sizes');
     assert(await page.locator('#collisionList .collision-show-all').count() === 0, 'no Show all for one row');
     // After a byte switch the table is rebuilt outside the first render's scroll wrapper.

@@ -160,10 +160,11 @@ At the top:
   - For 1 byte, each cell is one prefix. It counts every repeater's first byte, including repeaters that use 2 or 3 bytes, so it shows real conflicts in the 1-byte space.
   - For 2 bytes, each cell groups the prefixes that share a first byte, and its colour shows the worst collision in the group. It counts the repeaters set to 2 or 3 bytes.
   - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
-  - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
+  - Click a cell to see the nodes, each with a tag for its own path size, as in the Collision Risk list. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**. **Prefix collisions** is the number of rows in the Collision Risk list, and selecting it takes you there.
 - **Collision Risk:** the prefixes that collide, worst first. A line under the title says which repeaters the chosen size counts.
-  - A long list shows the first 25 rows, with "25 of N" and a **Show all N** button; **Show fewer** folds it again. The **Prefix collisions** card always shows the full number.
-  - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**. Each colliding node has a tag with its own path size (**1-byte**, **2-byte** or **3-byte**). When a row holds a repeater set to a larger size than the view, the assessment says **Holds on N-byte paths**: those repeaters collide only when a packet uses that path size.
+  - A long list shows the first 25 rows, with "25 of N" and a **Show all N** button; **Show fewer** folds it again. The list stays open when the theme or the distance unit changes. The **Prefix collisions** card always shows the full number.
+  - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**. Each colliding node has a tag with its own path size (**1-byte**, **2-byte** or **3-byte**). When a row holds a repeater set to a larger size than the view, the assessment says **Clashes only on N-byte paths**: those repeaters collide only when a packet uses that path size.
+  - On a phone, **Appearances** is left out (it equals the number of names in the row) and **Colliding Nodes** gets a line of its own under each row.
   - The assessment uses the distance between the colliding nodes:
     - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision on paths of the chosen size.
     - **Regional**: 50–200 km apart. At the edge of LoRa range.

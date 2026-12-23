@@ -7363,7 +7363,7 @@ console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path
     return { prefix, byte_size: bytes, appearances: 2, classification: 'unknown', with_coords: 0,
       nodes: [node(prefix.toLowerCase() + 'a', bytes), node(prefix.toLowerCase() + 'b', bytes)] };
   });
-  const shownPrefixes = () => [...listEl.innerHTML.matchAll(/<tr>\s*<td class="mono">([0-9A-F]+)<\/td>/g)].map(m => m[1]);
+  const shownPrefixes = () => [...listEl.innerHTML.matchAll(/<tr\b[^>]*>\s*<td\b[^>]*class="mono">([0-9A-F]+)<\/td>/g)].map(m => m[1]);
 
   test('#1564 a long list shows the first 25 rows, worst first, with "25 of N" and a Show all button', () => {
     const list = rows(230, 1);
@@ -7395,7 +7395,7 @@ console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path
     assert.deepStrictEqual(tags, ['1:1', '2:2', '3:3']);
   });
 
-  test('#1564 the assessment says the collision holds on N-byte paths', () => {
+  test('#1564 the assessment says the collision clashes only on N-byte paths (#1587 wording)', () => {
     const near = { lat: 55.6, lon: 12.5 };
     // Two repeaters set to 2 bytes, 1 km apart, in the 1-byte view.
     render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
@@ -7403,7 +7403,7 @@ console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path
     let html = listEl.innerHTML;
     assert.ok(!/likely true collision,/.test(html), 'badge must not call it a true collision without the path size');
     assert.ok(/likely true collision on 1-byte paths/.test(html), 'badge title names 1-byte paths');
-    assert.ok(/<div class="collision-path-note[^"]*"[^>]*>Holds on 1-byte paths<\/div>/.test(html), 'visible note: both are set to 2 bytes');
+    assert.ok(/<div class="collision-path-note[^"]*"[^>]*>Clashes only on 1-byte paths<\/div>/.test(html), 'visible note: both are set to 2 bytes');
     assert.ok(/true prefix collision on 1-byte paths/.test(html), 'legend names 1-byte paths');
     // All set to the view's size: the title still names the size, no extra note.
     render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
@@ -7414,17 +7414,48 @@ console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path
     // #1580: a 3-byte repeater in the 2-byte view.
     render({ collisions: [{ prefix: 'AB12', byte_size: 2, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
       nodes: [node('ab1201', 2, near), node('ab1202', 3, near)] }] }, 2);
-    assert.ok(/Holds on 2-byte paths/.test(listEl.innerHTML));
+    assert.ok(/Clashes only on 2-byte paths/.test(listEl.innerHTML));
   });
 }
 
-// ===== analytics.js: Collision Risk assessment badges (#1587) =====
-console.log('\n=== analytics.js: Collision Risk badge classes (#1587) ===');
+// ===== analytics.js: Collision Risk badges, phone columns, redraw state (#1587) =====
+console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class, Show all kept on redraw (#1587) ===');
 {
   const ctx = makeSandbox();
-  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  // A minimal list container: the Show all button, the hidden rows and the
+  // count line are fakes with just what wireCollisionShowAll touches.
+  function fakeList() {
+    const attrs = {};
+    const btn = {
+      dataset: {}, textContent: '', focused: false,
+      setAttribute(k, v) { attrs[k] = String(v); }, getAttribute: k => (k in attrs ? attrs[k] : null),
+      addEventListener() {}, focus() { btn.focused = true; ctx.document.activeElement = btn; }, scrollIntoView() {},
+    };
+    const more = { hidden: true, innerHTML: '', get childElementCount() { return this.innerHTML ? 1 : 0; } };
+    const count = { textContent: '' };
+    const el = {
+      innerHTML: '',
+      querySelector(sel) {
+        if (sel === '.collision-show-all' || sel === '#collisionList .collision-show-all') {
+          const m = el.innerHTML.match(/<button\b[^>]*collision-show-all[^>]*>/);
+          if (!m) return null;
+          const b = m[0].match(/data-bytes="(\d)"/);
+          btn.dataset.bytes = b ? b[1] : undefined;
+          if (!('aria-expanded' in attrs)) attrs['aria-expanded'] = /aria-expanded="true"/.test(m[0]) ? 'true' : 'false';
+          return btn;
+        }
+        if (sel === '#collisionListMore') return /id="collisionListMore"/.test(el.innerHTML) ? more : null;
+        if (sel === '#collisionListCount') return /id="collisionListCount"/.test(el.innerHTML) ? count : null;
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    const reset = () => { for (const k of Object.keys(attrs)) delete attrs[k]; btn.focused = false; more.hidden = true; more.innerHTML = ''; ctx.document.activeElement = null; };
+    return { el, btn, more, count, reset };
+  }
+  const list = fakeList();
   const origGetById = ctx.document.getElementById;
-  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.document.getElementById = (id) => id === 'collisionList' ? list.el : (origGetById ? origGetById(id) : null);
   ctx.window.document = ctx.document;
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/app.js');
@@ -7432,6 +7463,7 @@ console.log('\n=== analytics.js: Collision Risk badge classes (#1587) ===');
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }
   const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const keepOf = ctx.window._analyticsCollisionListKeep;
   const node = (pk, hs, lat) => ({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk, role: 'repeater', hash_size: hs, lat, lon: lat ? 12.5 : 0 });
   const kinds = ['local', 'regional', 'distant', 'incomplete'];
   const rows = n => Array.from({ length: n }, (_, i) => {
@@ -7441,11 +7473,56 @@ console.log('\n=== analytics.js: Collision Risk badge classes (#1587) ===');
   });
 
   test('#1587 the four assessment badges are classes on palette variables, no inline colour', () => {
+    list.reset();
     render({ collisions: rows(4) }, 1);
-    const badges = [...listEl.innerHTML.matchAll(/<span class="badge collision-class collision-class-(\w+)"([^>]*)>/g)];
+    const badges = [...list.el.innerHTML.matchAll(/<span class="badge collision-class collision-class-(\w+)"([^>]*)>/g)];
     assert.deepStrictEqual(badges.map(m => m[1]), ['local', 'regional', 'distant', 'unknown']);
     for (const m of badges) assert.ok(!/style=/.test(m[2]), 'badge ' + m[1] + ' carries an inline style');
-    assert.ok(!/status-green\);color:#fff|#6b7280/.test(listEl.innerHTML), 'old inline badge colours are gone');
+    assert.ok(!/status-green\);color:#fff|#6b7280/.test(list.el.innerHTML), 'old inline badge colours are gone');
+  });
+
+  test('#1587 Appearances header and cells carry the class a phone hides', () => {
+    list.reset();
+    render({ collisions: rows(2) }, 1);
+    assert.ok(/<th\b[^>]*class="collision-appearances"[^>]*>Appearances<\/th>/.test(list.el.innerHTML), 'header');
+    assert.strictEqual((list.el.innerHTML.match(/<td\b[^>]*class="collision-appearances"/g) || []).length, 2, 'one cell per row');
+    assert.strictEqual((list.el.innerHTML.match(/<td\b[^>]*class="collision-nodes"/g) || []).length, 2, 'Colliding Nodes cells are marked for their own line');
+  });
+
+  test('#1587 a redraw of the same byte size keeps Show all open and the focus on it', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 1, expanded: true, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(list.btn.textContent, 'Show fewer');
+    assert.strictEqual(list.more.hidden, false, 'the rows past 25 are shown');
+    assert.strictEqual((list.more.innerHTML.match(/<tr\b/g) || []).length, 5, 'the 5 rows past 25 are built');
+    assert.strictEqual(list.count.textContent, '30 of 30');
+    assert.strictEqual(list.btn.focused, true, 'focus back on the button');
+  });
+
+  test('#1587 a folded list keeps only the focus; another byte size or no state starts folded', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 1, expanded: false, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(list.more.hidden, true);
+    assert.strictEqual(list.btn.focused, true);
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 2, expanded: true, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'false', 'a byte switch is a new list');
+    assert.strictEqual(list.btn.focused, false);
+    list.reset();
+    render({ collisions: rows(30) }, 1);
+    assert.strictEqual(list.more.hidden, true);
+  });
+
+  test('#1587 collisionListKeep reads the byte size, open state and focus of the button', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 2, { bytes: 2, expanded: true, focused: true });
+    const keep = keepOf(list.el);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keep)), { bytes: 2, expanded: true, focused: true });
+    list.reset();
+    render({ collisions: rows(3) }, 1);
+    assert.strictEqual(keepOf(list.el), null, 'no button, nothing to keep');
   });
 }
 
