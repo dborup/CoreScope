@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,5 +90,24 @@ func TestGatewayHops_ALeavingCallerFailsNeitherTheBuildNorTheOthers(t *testing.T
 	}
 	if n := builds.Load(); n != 1 {
 		t.Fatalf("%d builds, want 1", n)
+	}
+}
+
+// A build that panics runs on singleflight's goroutine, out of net/http's
+// reach: it is recovered into an error for its callers, the process lives
+// on, and the next call builds again.
+func TestGatewayHops_APanickingBuildIsAnError(t *testing.T) {
+	e, _, _, _ := ownEnv(t)
+	e.g.hops.base = nil
+	e.g.hops.buildFn = func(context.Context, time.Time) (*gwHopsBase, error) {
+		panic("a broken build")
+	}
+	if _, err := e.srv.gatewayHops(context.Background(), e.g, e.target, e.clock); err == nil || !strings.Contains(err.Error(), "a broken build") {
+		t.Fatalf("a panicking build: %v", err)
+	}
+	e.g.hops.buildFn = nil
+	resp, err := e.srv.gatewayHops(context.Background(), e.g, e.target, e.clock)
+	if err != nil || len(resp.Repeaters) != 3 {
+		t.Fatalf("the next build: err %v, %d repeaters", err, len(resp.Repeaters))
 	}
 }

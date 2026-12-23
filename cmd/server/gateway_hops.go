@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,7 +276,15 @@ func (s *Server) gatewayHopsBase(ctx context.Context, g *gatewayService, now tim
 		}
 	}
 	shared := context.WithoutCancel(ctx)
-	ch := g.hops.build.DoChan(strconv.Itoa(maxHops), func() (interface{}, error) {
+	ch := g.hops.build.DoChan(strconv.Itoa(maxHops), func() (_ interface{}, err error) {
+		// singleflight re-panics a panicking build on its own goroutine,
+		// out of net/http's reach: recover it into an error (a 500).
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[gateway] the hops build panicked: %v\n%s", r, debug.Stack())
+				err = fmt.Errorf("the hops build panicked: %v", r)
+			}
+		}()
 		if b := g.hops.fresh(maxHops, now); b != nil {
 			return b, nil // a build that ended after the check above kept it
 		}
