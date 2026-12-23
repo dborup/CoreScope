@@ -18,7 +18,12 @@
  *  - after a jump of the scrollbar, a resize keeps the packet at the top, and
  *    leaving the page and coming back opens the list at its top;
  *  - right after the page opens, the undrawn rows are counted at the drawn
- *    height and the rows are drawn once.
+ *    height and the rows are drawn once;
+ *  - with taller rows drawn above the top packet, a resize still keeps it:
+ *    the re-measure's final line-up makes up the difference;
+ *  - (#1581) a row or "+N" pill with the keyboard focus keeps it through the
+ *    redraw a resize causes, without moving the list; focus outside the rows
+ *    stays there, and a focused row the redraw no longer draws takes nobody's.
  *
  * The rows are the fixture's own. On macOS those with an emoji are left out:
  * macOS's emoji font makes such a row 4 px taller (#1567), Linux's (CI) does
@@ -56,8 +61,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const EMOJI = /\p{Extended_Pictographic}/u;
 
-async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true });
+async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   // The list's perf log: the first measure of the row height, each re-measure,
@@ -258,6 +263,59 @@ async function jumpTo(page, scrollTop) {
 function hiddenColumns(page) {
   return page.evaluate(() => Array.from(document.querySelectorAll('#pktTable thead th'))
     .map(th => (th.classList.contains('col-hidden') ? 1 : 0)).join(''));
+}
+
+// #1581: what has the keyboard focus, and the row of the list it is in.
+function focusState(page) {
+  return page.evaluate(() => {
+    const el = document.activeElement;
+    const tr = el && el.closest ? el.closest('#pktBody tr[data-entry-idx]') : null;
+    return { tag: el ? el.tagName : null, id: (el && el.id) || '', hash: tr ? tr.dataset.hash : null,
+      entryIdx: tr ? tr.dataset.entryIdx : null, row: !!tr && el === tr,
+      pill: !!(el && el.classList && el.classList.contains('path-overflow-pill')) };
+  });
+}
+
+// Focus the "+N" pill of a row well inside the list, without scrolling.
+async function focusPillOnScreen(page) {
+  const target = await page.evaluate(() => {
+    const list = document.getElementById('pktLeft').getBoundingClientRect();
+    for (const tr of document.querySelectorAll('#pktBody tr[data-entry-idx]')) {
+      const r = tr.getBoundingClientRect();
+      const pill = tr.querySelector('.path-overflow-pill');
+      if (r.top > list.top + 100 && r.bottom < list.bottom - 100 && pill && pill.getClientRects().length) {
+        pill.focus({ preventScroll: true });
+        return { hash: tr.dataset.hash, entryIdx: tr.dataset.entryIdx };
+      }
+    }
+    return null;
+  });
+  assert(target, 'precondition: a row on screen has a "+N" pill');
+  const f = await focusState(page);
+  assert(f.pill && f.hash === target.hash, 'precondition: the pill took the focus');
+  return target;
+}
+
+// Focus the row at `at` of the list's height (0.5 is the middle) without
+// scrolling, as Tab and the arrow keys leave a row on screen.
+async function focusRowAt(page, at) {
+  const target = await page.evaluate((at) => {
+    const r = document.getElementById('pktLeft').getBoundingClientRect();
+    // Below the list, elementFromPoint() finds nothing: take the row by its
+    // place instead.
+    const y = r.top + r.height * at;
+    const tr = Array.from(document.querySelectorAll('#pktBody tr[data-entry-idx]')).find(t => {
+      const b = t.getBoundingClientRect();
+      return b.top <= y && b.bottom > y;
+    });
+    if (!tr) return null;
+    tr.focus({ preventScroll: true });
+    return { hash: tr.dataset.hash, entryIdx: tr.dataset.entryIdx };
+  }, at);
+  assert(target, 'precondition: a row is drawn there');
+  const f = await focusState(page);
+  assert(f.row && f.hash === target.hash, 'precondition: the row took the focus');
+  return target;
 }
 
 (async () => {
@@ -472,6 +530,203 @@ function hiddenColumns(page) {
           `precondition: hiding Path gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
         assert(after.firstIdx >= 100, `precondition: the wheel scrolled past the rows drawn at the top (first drawn packet ${after.firstIdx + 1})`);
         assertCountedIsDrawn(after, `Path unticked, then scrolled to packet ${after.firstIdx + 1}`, 1);
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // #1511/#1581: after a resize the list puts the top packet back by the
+    // counted height, then lines it up where it is drawn. The drawn rows above
+    // it differ from their mean: the line-up makes up the difference. Here the
+    // rows of packets 100 to 199 (and 10 to 19) are 10 px taller, and the top
+    // packet has 30 of them drawn above it and short rows below.
+    await step('1440x900 -> 768x900 with taller rows drawn above the top packet: the final line-up keeps it', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900);
+      try {
+        await page.addStyleTag({ content: '#pktBody tr[data-entry-idx^="1"]:not([data-entry-idx="1"]) td { padding-bottom: 10px; }' });
+        await settle(page);
+        // Packet 206 at the top: its row is drawn after a jump just short of it.
+        await jumpTo(page, 6000);
+        await page.evaluate(() => {
+          const list = document.getElementById('pktLeft');
+          const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
+          list.scrollTop += document.querySelector('#pktBody tr[data-entry-idx="205"]').getBoundingClientRect().top - line;
+        });
+        await settle(page);
+        const top = await topPacket(page);
+        const r = await rowHeights(page);
+        assert(Number(top.idx) >= 200 && Number(top.idx) <= 230 && r.firstIdx < 200,
+          `precondition: the top packet follows the taller rows, some of them drawn above it (top ${Number(top.idx) + 1}, first drawn ${r.firstIdx + 1})`);
+        await page.setViewportSize({ width: 768, height: 900 });
+        await settle(page);
+        await assertSameTop(page, top, 'taller rows above, 1440 -> 768');
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // #1581: a resize that changes the row height redraws every row. A row (or
+    // the "+N" pill in it) that had the keyboard focus keeps it, without moving
+    // the list; focus elsewhere stays where it is; a row the redraw no longer
+    // draws takes nobody's focus.
+    // A row in the middle of the list, and one drawn just below it (the next
+    // Tab, or the arrow keys, on a list the user has scrolled): that one must
+    // not be scrolled to either.
+    for (const c of [
+      { from: { w: 1440, h: 900 }, to: { w: 768, h: 900 }, at: 0.5 },
+      { from: { w: 1440, h: 900 }, to: { w: 768, h: 900 }, at: 1.15 },
+      { from: { w: 1280, h: 800 }, to: { w: 768, h: 800 }, at: 0.5 },
+      { from: { w: 375, h: 560 }, to: { w: 560, h: 375 }, at: 0.5 },
+    ]) await step(`${c.from.w}x${c.from.h} -> ${c.to.w}x${c.to.h} mid-list: a focused row (at ${c.at} of the list) keeps the focus`, async () => {
+      const { ctx, page } = await openPackets(browser, c.from.w, c.from.h);
+      try {
+        await jumpTo(page, 5000);
+        const target = await focusRowAt(page, c.at);
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.setViewportSize({ width: c.to.w, height: c.to.h });
+        await settle(page);
+        const after = await rowHeights(page);
+        assert(mainHeight(before) !== mainHeight(after), `precondition: the resize gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+        const f = await focusState(page);
+        console.log(`    focused before: packet ${Number(target.entryIdx) + 1}; after: ${f.entryIdx != null ? 'packet ' + (Number(f.entryIdx) + 1) : f.tag}`);
+        assert(f.row && f.hash === target.hash, `the focused row lost the focus to ${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash})`);
+        await assertSameTop(page, top, `focused row, ${c.from.w} -> ${c.to.w}`);
+        // The next Tab goes on from that row, not from the top of the page.
+        await page.keyboard.press('Tab');
+        const next = await focusState(page);
+        assert(next.entryIdx != null && Number(next.entryIdx) >= Number(target.entryIdx),
+          `Tab after the resize went to ${next.tag}${next.id ? '#' + next.id : ''}, not on from packet ${Number(target.entryIdx) + 1}`);
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // The "+N" pill only shows while the Path column does, and the rows are
+    // the same height at every width that shows it. A media rule gives them
+    // another height below 1300 px, as the 640 px breakpoint does at narrower
+    // widths. (A resize that hides the Path column hides the focused pill, and
+    // the browser takes the focus from it before the list redraws.)
+    await step('1440x900 -> 1280x900 mid-list: a focused "+N" pill keeps the focus through a resize that changes the row height', async () => {
+      // A desktop window: on a mobile viewport the open popover of the
+      // focused pill widens the page.
+      const { ctx, page } = await openPackets(browser, 1440, 900, LOADED, { touch: false });
+      try {
+        await page.addStyleTag({ content: '@media (max-width: 1300px) { #pktBody td { padding-top: 6px; padding-bottom: 6px; } }' });
+        await jumpTo(page, 5000);
+        const target = await focusPillOnScreen(page);
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await settle(page);
+        // The pill pass after a redraw replaces the pills up to 1 s later.
+        await page.waitForTimeout(1300);
+        const after = await rowHeights(page);
+        assert(mainHeight(before) !== mainHeight(after), `precondition: the resize gives the rows another height (${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+        const f = await focusState(page);
+        assert(f.pill && f.hash === target.hash, `the focused pill lost the focus to ${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash}, pill ${f.pill})`);
+        await assertSameTop(page, top, 'focused pill, 1440 -> 1280');
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // #1581: the pill pass after each render (a scroll too) replaces every
+    // pill. A focused pill hands the focus to its successor, and the popover
+    // stays as the user left it: closed, open, or pinned.
+    await step('1440x900 mid-list: a scroll keeps a focused "+N" pill focused, its popover as the user left it', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900, LOADED, { touch: false });
+      const state = () => page.evaluate(() => {
+        const el = document.activeElement;
+        const pop = document.getElementById('pathPopover');
+        return { pill: !!(el && el.classList.contains('path-overflow-pill')), connected: !!(el && el.isConnected),
+          hash: el && el.closest('tr') ? el.closest('tr').dataset.hash : null, open: !!pop,
+          described: !!(el && el.getAttribute('aria-describedby') === 'pathPopover') };
+      });
+      // A few rows: the focused row stays drawn, the list draws others, and
+      // the pill pass runs (up to 1 s later).
+      const scrollABit = async () => {
+        await page.evaluate(() => { document.getElementById('pktLeft').scrollTop += 90; });
+        await settle(page);
+        await page.waitForTimeout(1300);
+      };
+      try {
+        await jumpTo(page, 5000);
+        const target = await focusPillOnScreen(page);
+        const pill0 = await page.evaluateHandle(() => document.activeElement);
+        assert((await state()).open, 'precondition: focusing the pill opens its popover');
+        await scrollABit();
+        let s = await state();
+        assert(await page.evaluate((p) => !p.isConnected, pill0), 'precondition: the pill pass replaced the pill');
+        assert(s.pill && s.hash === target.hash && s.open && s.described, `open popover, after a scroll: ${JSON.stringify(s)}`);
+
+        await page.keyboard.press('Escape');
+        s = await state();
+        assert(s.pill && !s.open, `precondition: Escape closes the popover and leaves the pill focused: ${JSON.stringify(s)}`);
+        await scrollABit();
+        s = await state();
+        assert(s.pill && s.hash === target.hash && !s.open, `closed popover, after a scroll: ${JSON.stringify(s)}`);
+
+        await page.keyboard.press('Enter');
+        assert((await state()).open, 'precondition: Enter pins the popover open');
+        await scrollABit();
+        // A pinned popover stays when the pointer leaves the pill; an unpinned
+        // one closes 150 ms later.
+        const box = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+        await page.mouse.move(box.x, box.y);
+        await page.mouse.move(box.x - 300, box.y + 2);
+        await page.waitForTimeout(400);
+        s = await state();
+        assert(s.pill && s.hash === target.hash && s.open && s.described, `pinned popover, after a scroll and the pointer over the pill and away: ${JSON.stringify(s)}`);
+        // The popover belongs to the new pill: Enter on it closes it.
+        await page.keyboard.press('Enter');
+        s = await state();
+        assert(s.pill && !s.open, `Enter on the pill after a scroll left the pinned popover ${s.open ? 'open' : 'closed'}: ${JSON.stringify(s)}`);
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await step('1440x900 mid-list: a resize that changes the row height leaves focus outside the rows where it is', async () => {
+      const { ctx, page } = await openPackets(browser, 1440, 900);
+      try {
+        await jumpTo(page, 5000);
+        await page.evaluate(() => document.getElementById('packetFilterInput').focus({ preventScroll: true }));
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.setViewportSize({ width: 768, height: 900 });
+        await settle(page);
+        assert(mainHeight(before) !== mainHeight(await rowHeights(page)), 'precondition: the resize gives the rows another height');
+        const f = await focusState(page);
+        assert(f.id === 'packetFilterInput', `the resize took the focus from the filter input to ${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash})`);
+        await assertSameTop(page, top, 'focus in the filter, 1440 -> 768');
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    await step('700x900 mid-list: a focused row the redraw no longer draws takes no focus and does not move the list', async () => {
+      const { ctx, page } = await openPackets(browser, 700, 900);
+      try {
+        await jumpTo(page, 5000);
+        // The last row drawn, in the buffer below the screen: taller rows draw
+        // fewer of them.
+        const target = await page.evaluate(() => {
+          const rows = document.querySelectorAll('#pktBody tr[data-entry-idx]');
+          const tr = rows[rows.length - 1];
+          tr.focus({ preventScroll: true });
+          return { hash: tr.dataset.hash, entryIdx: tr.dataset.entryIdx };
+        });
+        const before = await rowHeights(page);
+        const top = await topPacket(page);
+        await page.setViewportSize({ width: 600, height: 900 });
+        await settle(page);
+        const after = await rowHeights(page);
+        assert(mainHeight(before) < mainHeight(after) && after.lastIdx < Number(target.entryIdx),
+          `precondition: the rows get taller and packet ${Number(target.entryIdx) + 1} is no longer drawn (last drawn ${after.lastIdx + 1}, rows ${JSON.stringify(before.drawn)} -> ${JSON.stringify(after.drawn)})`);
+        const f = await focusState(page);
+        assert(f.tag === 'BODY', `focus went to ${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash})`);
+        await assertSameTop(page, top, 'focused row no longer drawn, 700 -> 600');
       } finally {
         await ctx.close();
       }

@@ -3384,6 +3384,37 @@
     renderVisibleRows();
   }
 
+  // #1581: the keyboard focus in the rows, kept through a redraw that
+  // replaces every row: the row by its packet (data-hash, and data-id for an
+  // observation's row), the control in it by its cell and its place among the
+  // cell's controls. Null if the focus is not in the rows.
+  function _rowFocus(tbody) {
+    const el = document.activeElement;
+    const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
+    if (!tr || !tr.dataset.hash) return null;
+    const td = el === tr ? null : el.closest('td');
+    return {
+      hash: tr.dataset.hash,
+      id: tr.dataset.id || '',
+      cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
+      control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
+    };
+  }
+
+  // Focus that row again, or its control while that is still shown, without
+  // scrolling, if the row is still drawn. The redraw replaced every row, so the
+  // focus was in none of them and nobody else has taken it since.
+  function _restoreRowFocus(tbody, f) {
+    if (!f) return;
+    const esc = CSS.escape;
+    const tr = tbody.querySelector('tr[data-hash="' + esc(f.hash) + '"]' +
+      (f.id ? '[data-id="' + esc(f.id) + '"]' : ':not([data-id])'));
+    if (!tr) return;
+    const td = f.cell >= 0 ? tr.cells[f.cell] : null;
+    const control = td && f.control >= 0 ? window.SlideOver.focusables(td)[f.control] : null;
+    (control || tr).focus({ preventScroll: true });
+  }
+
   function _remeasureRowHeight() {
     const tbody = document.getElementById('pktBody');
     const list = document.getElementById('pktLeft');
@@ -3400,9 +3431,15 @@
     // would cost a full draw per resize frame for nothing.
     if (!(h > 0) || Math.abs(h - VSCROLL_ROW_HEIGHT) < ROW_HEIGHT_TOLERANCE) return;
     if (window.__PERF_LOG_RENDER) console.log('[perf] row height changed: %s -> %s px', VSCROLL_ROW_HEIGHT.toFixed(2), h.toFixed(2));
-    // The browser has moved the rows since the list was last drawn (new row
-    // heights, perhaps scroll anchoring): put the row that was at the top then
-    // back there, first by the new height, then by where it is drawn.
+    const focus = _rowFocus(tbody);
+    _redrawKeepingTopRow(list, tbody, topSpacer, bottomSpacer, h);
+    _restoreRowFocus(tbody, focus); // #1581, once the rows are lined up
+  }
+
+  // The browser has moved the rows since the list was last drawn (new row
+  // heights, perhaps scroll anchoring): put the row that was at the top then
+  // back there, first by the new height, then by where it is drawn.
+  function _redrawKeepingTopRow(list, tbody, topSpacer, bottomSpacer, h) {
     const rows = _vscrollTopRow;
     _redrawAtRowHeight(h); // the list's full height at the new row height first
     // Rows drawn before the change can differ from rows drawn after it: a
@@ -3442,6 +3479,8 @@
       var children = Array.prototype.slice.call(host.children);
       // Strip any leftover pill before measuring
       var existingPill = host.querySelector('.path-overflow-pill');
+      // #1581: a pill with the keyboard focus hands it to its successor.
+      var hadFocus = !!existingPill && existingPill === document.activeElement;
       if (existingPill) existingPill.remove();
       var hostRight = host.getBoundingClientRect().right;
       if (!hostRight) continue;
@@ -3464,6 +3503,7 @@
         pill.setAttribute('tabindex', '0');
         pill.setAttribute('aria-label', hidden + ' more hop' + (hidden === 1 ? '' : 's') + ', show the full path');
         host.appendChild(pill);
+        if (hadFocus) _handOffPillFocus(existingPill, pill);
       }
       host.dataset.overflowChecked = '1';
     }
@@ -3550,6 +3590,10 @@
   // while the packets page is up: close(true) closes only a popover whose pill
   // left the DOM (its row scrolled out of the virtual window), close() always.
   function _closeStalePathPopover() { if (_pathPopover) _pathPopover.close(true); }
+  function _handOffPillFocus(from, to) {
+    if (_pathPopover) _pathPopover.handOff(from, to);
+    else to.focus({ preventScroll: true });
+  }
 
   // Delegated handlers for the +N pills, on the table body. Hovering or focusing
   // a pill shows the full path; moving into the popover keeps it open. A click,
@@ -3564,6 +3608,7 @@
     if (_pathPopover) _pathPopover.destroy();
     var HOVER_DELAY_MS = 120, HIDE_GRACE_MS = 150;
     var existing = null, anchor = null, pinned = false, showTimer = null, hideTimer = null;
+    var handingOff = false;
     function pillOf(el) { return el && el.closest ? el.closest('.path-overflow-pill') : null; }
     function inPopover(el) { return !!(existing && el && existing.contains(el)); }
     // pillOf() is how the E2E tells these document listeners from other pages'.
@@ -3625,7 +3670,7 @@
         if (inPopover(to) || (anchor && pillOf(to) === anchor)) return;
         scheduleHide();
       },
-      focusin: function (ev) { var pill = pillOf(ev.target); if (pill) open(pill, false); },
+      focusin: function (ev) { var pill = pillOf(ev.target); if (pill && !handingOff) open(pill, false); },
       focusout: function (ev) { if (pillOf(ev.target) && !inPopover(ev.relatedTarget)) scheduleHide(); },
       // Capture phase: the row's own click/keydown handler on this same
       // element would otherwise select the row first.
@@ -3647,6 +3692,18 @@
     Object.keys(on).forEach(function (t) { tbody.addEventListener(t, on[t], !!capture[t]); });
     _pathPopover = {
       isOpen: function () { return !!existing; },
+      // #1581: the pill pass replaced a focused pill. The new one takes the
+      // focus, and the popover stays as it was: open (on the new pill),
+      // pinned, or closed.
+      handOff: function (from, to) {
+        if (existing && anchor === from) {
+          clearTimeout(hideTimer); // set by the old pill's focusout as it went
+          anchor = to;
+          to.setAttribute('aria-describedby', existing.id);
+        }
+        handingOff = true;
+        try { to.focus({ preventScroll: true }); } finally { handingOff = false; }
+      },
       close: function (onlyIfStale) {
         if (!existing) return;
         if (onlyIfStale && anchor && anchor.isConnected) return;
