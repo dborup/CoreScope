@@ -1246,6 +1246,9 @@ function connectWS() {
     clearTimeout(wsWatchdogTimer);
     wsWatchdogTimer = null;
     Logo.setConnected(false);
+    // What comes before the next open is lost: a page waiting for a result
+    // (mesh-session.js) says it does not know how its command went.
+    window.dispatchEvent(new Event('corescope:ws-close'));
     // WS_RECONNECT_MS comes from roles.js (operator setting `wsReconnectMs`).
     // It used to be honoured only by the live map's private socket; now that
     // every view shares this one, the setting applies here or nowhere.
@@ -1302,6 +1305,10 @@ function setupWSResumeCheck() {
 
 function onWS(fn) { wsListeners.push(fn); }
 function offWS(fn) { wsListeners = wsListeners.filter(f => f !== fn); }
+// isWSOpen: whether the shared socket is open now. A page about to wait for
+// a result (node-remote.js listenFeed) treats a socket that is not as a gap
+// from the start: what comes before the next open is lost.
+function isWSOpen() { return !!ws && ws.readyState === 1; }
 
 // --- Pull-to-reconnect (#1063) ---
 // Touch-device pull-down at scrollTop=0 reconnects the WebSocket
@@ -1686,6 +1693,11 @@ function navigate() {
     basePage = 'node-reach';
   }
 
+  // Special route: nodes/PUBKEY/telemetry → the Telemetry view
+  if (basePage === 'nodes' && routeParam && routeParam.endsWith('/telemetry')) {
+    basePage = 'node-telemetry';
+  }
+
   // Special route: packet/123 → standalone packet detail page
   if (basePage === 'packet' && routeParam) {
     basePage = 'packet-detail';
@@ -1748,6 +1760,15 @@ function navigate() {
     var moreMenu = document.getElementById('navMoreMenu');
     var hasActiveMore = moreMenu && moreMenu.querySelector('.nav-link.active');
     moreBtn.classList.toggle('active', !!hasActiveMore);
+  }
+
+  // A page already shown may follow a change of its own address in place:
+  // its update(routeParam) returns true, and it is neither destroyed nor
+  // mounted again (the Telemetry view's Back after a closer look:
+  // one period request, not a second mount). Pages without
+  // update() are mounted again, as always.
+  if (currentPage === basePage && typeof pages[basePage]?.update === 'function' && pages[basePage].update(routeParam) === true) {
+    return;
   }
 
   if (currentPage && pages[currentPage]?.destroy) {

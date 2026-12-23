@@ -477,12 +477,22 @@ Requests without `mem=1` are never limited.
     "present":        number,       // (observer, hour) presence entries
     "entries":        number,       // the four above together
     "dropped":        number,       // new keys refused at a per-hour cap
-    "outOfWindow":    number,       // feeds older than the window (or in the future), ignored
+    "outOfWindow":    number,       // feeds outside a window (older, or in the future), ignored; see below
     "evaluations":    number,       // snapshot builds (at most one per 60 s)
     "lastEvaluateMs": number
   }
 }
 ```
+
+`exitNodeHint.outOfWindow` is a diagnostic sum, not a count of distinct
+transmissions. It adds one for each observation whose time is outside the
+hint's window, each transmission the hint refuses as outside its window,
+and each REQ, ANON_REQ or RESPONSE whose first observation the request
+stats drop as outside theirs. That last part includes retained history
+older than the request window when the store loads at startup. A
+transmission refused by both at its first observation counts once. An
+ANON_REQ that the request stats drop at its first observation can count
+again when the hint refuses it at a later one.
 
 ---
 
@@ -1042,7 +1052,18 @@ ambiguous. They never add a name or key to the list.
 - The rolling window includes the current UTC hour and the preceding
   `24 × windowDays − 1` hours. Each transmission counts once by first
   observation time. Later observations can refine route evidence only for
-  transmissions already counted. All daily rates divide by the full window, so partial
+  transmissions already counted. The ingestor's clock writes `first_seen`
+  and the server's clock sets the current hour. A transmission stamped in
+  the next hour, and at most one minute ahead of the server's clock,
+  counts in the server's current hour and leaves the window with it. One
+  stamped further ahead is dropped and counted in `outOfWindow` of
+  `/api/perf` (the `exitNodeHint` block, so shown only while the hint is
+  enabled). Its destination is then `incomplete` while the server's next
+  hour is in the window. If the server's clock goes back, stamps from
+  before and after the step can be out of order: a transmission counted
+  while the server's clock is behind the latest time it has seen makes its
+  destination `incomplete` while that transmission's hour is in the
+  window. All daily rates divide by the full window, so partial
   history after startup can give lower rates. Logins count ANON_REQ
   transmissions, including self-uploads. Responses need no matching REQ.
   `coverageHours` counts included UTC hourly buckets whose starts are at
@@ -1054,8 +1075,10 @@ ambiguous. They never add a name or key to the list.
   (an empty database, a load cut by `maxMemoryMB`, a count that does not
   match or a failed background load), coverage grows by one hour each
   hour. It covers the full window once the window's oldest hour is the
-  first whole hour after the startup. The second edge assumes that the
-  ingestor's clock, which writes `first_seen`, is not ahead of the server's.
+  first whole hour after the startup. The second edge starts one minute
+  after the cursors were read: a transmission written just before them
+  can carry a `first_seen` up to that much later. It assumes the
+  ingestor's clock is at most one minute ahead of the server's.
   A partially covered oldest hour is excluded, even if it
   contains traffic; quiet hours with proven coverage are included. Zero means
   no bucket start is proven, not that no traffic was seen. The counters
@@ -1100,10 +1123,11 @@ ambiguous. They never add a name or key to the list.
   exit hint in that order. Both blacklists and hidden names apply on every
   request, including when the aggregate comes from the 30-second cache.
 - Each hour stores at most 256 destination totals, 2,048 requester and
-  destination byte pairs, and 512 login key and destination pairs. At
-  most ten login candidates are retained per listed prefix. If a limit
-  drops evidence, `incomplete` is true for that destination, the ranking
-  can be partial and all requester names are withheld. Totals and distinct
+  destination byte pairs, 256 such pairs stamped in the next hour, and 512
+  login key and destination pairs. At most ten login candidates are
+  retained per listed prefix. If a limit or the clock drops evidence,
+  `incomplete` is true for that destination, the ranking can be partial
+  and all requester names are withheld. Totals and distinct
   sender counts still include every valid REQ.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
@@ -1801,6 +1825,8 @@ Paginated packet (transmission) list with filtering.
 | `order`      | string | `DESC`  | Sort direction: `asc` or `desc`                    |
 | `groupByHash`| string | —       | Set to `"true"` for grouped response               |
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
+| `maxObservations` | integer | — | With `expand=observations`: the most observations in one answer (#1502) |
+| `afterId`    | integer | —       | Keyset cursor: only transmissions with an id above it (#1502) |
 
 `excludeTypes=11` excludes CONTROL transmissions before `limit`, `offset`, and
 `total` are calculated, for both raw and `groupByHash=true` responses. It uses
@@ -1826,6 +1852,29 @@ entries returns an empty page, as before. Results, ordering (`order`) and
 pagination (`limit`, `offset`) are unchanged for lists within the bounds. No
 UI page sends `nodes`; the Packets page uses the single `node` filter.
 
+`maxObservations=N` (#1502) caps an expanded answer by observations as well as
+by `limit`. The page ends before the packet that would take it over `N`, but
+always holds at least one packet, so a client paging through moves on. A cut
+answer adds `"truncated": true` and `"nextOffset"` (the `offset` of the next
+page); an answer under the cap is byte-for-byte the answer without the
+parameter. `N` is clamped to `listLimits.expandedObservationsMax` (default
+20000); a value that is not a positive integer returns HTTP 400, on every
+branch, `nodes` included. Without `expand=observations`, on the `nodes` list
+(which never expands observations) and on the SQLite fallback (a
+`since`/`until` older than the in-memory window, which returns no observation
+arrays), a valid value changes nothing. Live's replay pages with it; no other
+page sends it.
+
+`afterId=N` (#1502) keeps only transmissions with an id above `N`. It is a
+filter applied before `offset`, `limit` and `total`, on the in-memory store
+and on the SQLite fallback alike. A client that pages forward with
+`order=asc&afterId=<last id of the previous page>` cannot skip packets when
+the store evicts its oldest packets between two pages, which moves every
+`offset`. A value that is not a non-negative integer returns 400, and so does
+a value above 0 together with `nodes` or `groupByHash=true` (those lists do not
+apply it; ignoring it would make a paging client loop). Live's replay pages
+with it.
+
 The Packets page refetches when its type selection or Hide CONTROL checkbox
 changes, so excluded traffic cannot fill the fetched page. Live updates are
 still filtered locally. Pinned-hash views omit these exclusions so a direct
@@ -1838,7 +1887,9 @@ packet link remains visible.
   "packets": [Packet],    // see Packet Object below (observations stripped unless expand=observations)
   "total":   number,
   "limit":   number,
-  "offset":  number
+  "offset":  number,
+  "truncated":  true,     // only when maxObservations cut the page (#1502)
+  "nextOffset": number    // only with truncated
 }
 ```
 
@@ -3838,8 +3889,8 @@ Scope-based packet statistics over a time window. Requires ingestor `scope_name_
 ## GET /api/analytics/message-hash-scope
 
 How many channel messages (GRP_TXT) and direct messages (TXT_MSG) were sent
-with a 1-byte path hash and/or without a scope, over 24 h, 7 days and 30 days,
-in one answer (#1045). Read-only. No query parameters; not filtered by region.
+with a 1-, 2- or 3-byte path hash and/or without a scope, over 24 h, 7 days and
+30 days, in one answer (#1045, #1522). Read-only. No query parameters; not filtered by region.
 
 What counts:
 
@@ -3850,12 +3901,20 @@ What counts:
 - `oneByte`: the path hash width in the stored frame's path byte is 1 byte,
   the Channels page's "Sent with: 1-byte" (same helper, same bytes). A flood
   encodes the width even with zero hops, so a zero-hop flood counts.
+- `twoByte`, `threeByte` (#1522): the same for the 2-byte and 3-byte widths.
+  `oneByte + twoByte + threeByte + unknownHashSize = total` in every window
+  and kind.
 - `noScope`: sent as plain FLOOD, the Channels page's "no scope". A
   TRANSPORT_FLOOD is scoped even when its region name was not resolved.
+- `both`: `oneByte` and `noScope`. `twoByteNoScope`, `threeByteNoScope`
+  (#1522): the same for the 2-byte and 3-byte widths. Each is a subset of its
+  width's count; the page shows it as a share of that count, not of `total`.
 - `unknownHashSize`: the width cannot be read (no path byte, the reserved
   4-byte width). `unknownScope`: the route type was not decoded. Neither is
-  ever counted as `oneByte` or `noScope`; both are inside `total`, the share
-  denominator.
+  ever counted as a width or as `noScope`; both are inside `total`, the share
+  denominator of every count except the three "of these, no scope" ones.
+- The fields from #1045 keep their order and meaning; the four #1522 fields
+  follow them. A server older than #1522 answers without them.
 
 ### Response `200`
 
@@ -3882,7 +3941,8 @@ What counts:
     }
   ]
 }
-// Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope" } (numbers)
+// Counts: { "total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope",
+//           "twoByte", "threeByte", "twoByteNoScope", "threeByteNoScope" } (numbers)
 ```
 
 `retention.channelDays` can keep channel messages longer than everything else.

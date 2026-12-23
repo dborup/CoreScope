@@ -306,21 +306,30 @@ func issue1253LastPruneHold() (count int64, hold time.Duration) {
 	return c.count, hold
 }
 
-// TestIssue1253IngestThroughputDuringStartupPass (#1253, #1423) checks the
-// startup pass against ingest on the same writer without comparing two
-// msg/s samples, which disagree when the runner gets busier between them.
-// It queues 2,000 distinct packets at the first commit and requires:
-//   - all of them by the last full batch (about 20 per batch on average).
-//     Without the yield, ingest gets about one writer call per batch, and a
-//     message needs several;
+// TestIssue1253IngestThroughputDuringStartupPass (#1253, #1423, #1510)
+// checks the startup pass against ingest on the same writer without
+// comparing two msg/s samples, which disagree when the runner gets busier
+// between them. It queues 2,000 distinct packets at the first commit and
+// requires:
 //   - that the prune held the writer at most 38 % of the time while ingest
-//     had work (issue1253MaxPruneShare). Both numbers come from the same
-//     intervals: the sum of the
+//     had work (issue1253MaxPruneShare). Without the yield it holds nearly
+//     all of it. Both numbers come from the same intervals: the sum of the
 //     prune's actual writer holds (BEGIN to COMMIT, as the writer stats
 //     record them) and the wall time between the hooks of the batches
 //     committed while messages were queued. The hook's own time, including
 //     its waits for progress, is left out. A slower runner stretches both,
-//     and a stalled consumer only adds time the prune did not hold.
+//     and a stalled consumer only adds time the prune did not hold;
+//   - that every queued job ran exactly once: none twice by the end of the
+//     pass, and each once after the queue is drained. At full speed a lost
+//     job fails as soon as ingest goes idle short of 2,000;
+//   - that ingest really gets the writer while the prune yields: at full
+//     speed at least issue1253MinPerBatch messages per batch. A prune that
+//     waits long enough but keeps the writer through the wait starves
+//     ingest to one message per batch, and its writer share does not show it.
+//
+// It asks for no more messages than that (#1510): how many are stored
+// depends on how slow ingest is next to the prune on the runner, not on the
+// prune. The "slow ingest" run keeps it that way.
 //
 // issue1253MaxPruneShare is the most writer time the startup pass may hold
 // while ingest has work. pruneYieldRatio 5 measures 15-17 %, ratio 2 29-33 %.
@@ -330,16 +339,46 @@ func issue1253LastPruneHold() (count int64, hold time.Duration) {
 // those by chance, so the limit sits between ratio 2 and ratio 1.
 const issue1253MaxPruneShare = 0.38
 
+// issue1253SlowIngestPerBatch is how many messages the "slow ingest" run
+// lets the consumer complete per committed prune batch until the pass ends
+// (#1510). A CI runner stored 18.6 per batch while the prune held the writer
+// 19 % of the time; 10 is a runner twice as slow, independent of how fast
+// this machine is.
+const issue1253SlowIngestPerBatch = 10
+
+// issue1253MinPerBatch is the fewest messages per prune batch the "full
+// speed" run accepts. The hook itself waits for one, so a starved ingest
+// gets exactly one. The slowest runner seen stored 18.6 (#1510).
+const issue1253MinPerBatch = 3
+
 func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	if testing.Short() {
 		t.Skip("throughput measurement")
 	}
+	t.Run("full speed", func(t *testing.T) { issue1253ThroughputPass(t, 0) })
+	t.Run("slow ingest", func(t *testing.T) { issue1253ThroughputPass(t, issue1253SlowIngestPerBatch) })
+}
+
+// issue1253ThroughputBacklog is the backlog of the throughput runs: 20 prune
+// batches, enough intervals to measure the share. Under -race the pure-Go
+// SQLite driver makes one interval take about 15 s (#1510), so a longer pass
+// costs minutes and tests nothing more.
+const issue1253ThroughputBacklog = 20 * pruneBatchTransmissions
+
+// issue1253ThroughputPass runs the startup pass over
+// issue1253ThroughputBacklog aged transmissions against 2,000 queued
+// messages. With perBatch > 0 a message
+// waits for a token, and every committed batch hands out perBatch of them,
+// until the pass ends; the consumer counts as busy while it waits, so the
+// prune still yields.
+func issue1253ThroughputPass(t *testing.T, perBatch int) {
 	store := openPruneStore(t, "issue1253-throughput.db")
-	seedIssue1253Backlog(t, store)
+	seedIssue1253BacklogN(t, store, issue1253ThroughputBacklog)
 	const msgs = 2000
-	const fullBatches = issue1253BacklogTx / pruneBatchTransmissions
-	// stallLimit bounds a wait for one completion. It is far above the 8 s
-	// consumer pause #1423 requires to pass.
+	const fullBatches = issue1253ThroughputBacklog / pruneBatchTransmissions
+	// stallLimit bounds a wait for one completion, during the pass and
+	// during the drain after it, and twice it a wait for one prune batch.
+	// It is far above the 8 s consumer pause #1423 requires to pass.
 	const stallLimit = time.Minute
 	// idleConfirm is how long the queue must stay empty, with no completion,
 	// before a missing message counts as a lost job. It covers the moment
@@ -347,10 +386,15 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	const idleConfirm = 50 * time.Millisecond
 	buf := NewIngestBuffer(msgs)
 	buf.Start()
+	tokens, opened := make(chan struct{}, msgs), make(chan struct{})
+	var openOnce sync.Once
+	open := func() { openOnce.Do(func() { close(opened) }) }
+	t.Cleanup(open)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var stored atomic.Int64
+	var stored, committed atomic.Int64 // committed: prune batches, for the bound on the pass
+	runs := make([]atomic.Int32, msgs) // runs[i]: how often job i ran
 	progress := make(chan struct{}, 1)
 	var batches, busyBatches int
 	var sawBusy bool
@@ -368,6 +412,7 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 		entry := time.Now()
 		defer func() { lastExit = time.Now() }()
 		batches++
+		committed.Add(1)
 		count, hold := issue1253LastPruneHold()
 		if count != lastCount+1 {
 			t.Errorf("batch %d: the writer stats recorded %d prune transactions since the previous batch, want 1", batches, count-lastCount)
@@ -386,7 +431,14 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 			}
 			for i := range msgs {
 				buf.Submit(func() {
+					if perBatch > 0 {
+						select {
+						case <-tokens:
+						case <-opened:
+						}
+					}
 					handleMessage(store, "test", MQTTSource{Name: "test"}, issue1253Packet(i), nil, nil, &Config{})
+					runs[i].Add(1)
 					stored.Add(1)
 					// Only the first completion since the previous hook needs
 					// to wake the prune. Never block the consumer.
@@ -397,13 +449,16 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 				})
 			}
 		}
+		for range perBatch {
+			tokens <- struct{}{} // never blocks: about 20 hooks hand out far fewer than msgs
+		}
 
 		n := stored.Load()
 		if batches == fullBatches {
-			during = n // sample before any further wait or maintenance
+			during = n // the runner decides the number (#1510); only a floor is checked
 		}
 		if batches >= fullBatches || n >= msgs {
-			return // n > msgs (a job ran twice) fails on during below
+			return // a job that ran twice fails on runs below
 		}
 		if batches > 1 {
 			// Messages were queued from the previous hook to this one, so
@@ -414,8 +469,7 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 		}
 		// Start after the first completed job. If the consumer later stalls,
 		// don't spend the remaining batches waiting for it to be scheduled.
-		// One completion releases the hook. The target is still over 20
-		// messages per interval across the whole pass.
+		// One completion releases the hook.
 		deadline := time.NewTimer(stallLimit)
 		defer deadline.Stop()
 		poll := time.NewTicker(idleConfirm)
@@ -447,23 +501,56 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	}
 	t.Cleanup(func() { pruneBatchCommittedHook = nil })
 
-	select {
-	case <-openIngest(ctx, store, issue1253Config(), TableRetention{}, 0, buf, nil):
-	case <-time.After(5 * time.Minute):
-		t.Fatalf("the startup pass did not end within 5 min: stored %d of %d messages", stored.Load(), msgs)
-	}
-	// Even a failed yield must not leave the consumer writing to a closed
-	// DB, and a stuck consumer must fail here rather than at the package
-	// timeout.
-	buf.Stop()
-	select {
-	case <-buf.Done():
-	case <-time.After(30 * time.Second):
-		msg := fmt.Sprintf("the ingest consumer did not stop within 30 s after the pass: stored %d of %d messages", stored.Load(), msgs)
-		if abort != "" {
-			msg += "; " + abort
+	// The bound is on progress, not on the total (#1510): a batch interval
+	// takes ~60 ms here and ~15 s under -race. The hook waits stallLimit at
+	// most for ingest, so a pass that commits no batch for twice that is
+	// stuck.
+	done := openIngest(ctx, store, issue1253Config(), TableRetention{}, 0, buf, nil)
+	for seen, ended := int64(0), false; !ended; {
+		select {
+		case <-done:
+			ended = true
+		case <-time.After(2 * stallLimit):
+			if n := committed.Load(); n != seen {
+				seen = n
+				continue
+			}
+			// Stop the pass first, so it does not run on into the next
+			// subtest's hook. It stops at the next batch boundary.
+			cancel()
+			open()
+			select {
+			case <-done:
+			case <-time.After(2 * stallLimit):
+			}
+			buf.Stop()
+			t.Fatalf("the startup pass committed no batch for %v after batch %d: stored %d of %d messages", 2*stallLimit, seen, stored.Load(), msgs)
 		}
-		t.Fatal(msg)
+	}
+	// The consumer may still be working through the queue, but no job may
+	// have run twice yet.
+	_, twiceAtEnd, firstAtEnd := issue1253JobRuns(runs)
+	open()
+	// Stop drains the queue. Even a failed yield must not leave the
+	// consumer writing to a closed DB, and a stuck consumer must fail here
+	// rather than at the package timeout. The bound is on progress, not on
+	// the total: a slow runner may have most messages left after the pass.
+	buf.Stop()
+	stall := time.NewTimer(stallLimit)
+	defer stall.Stop()
+	for drained := false; !drained; {
+		select {
+		case <-buf.Done():
+			drained = true
+		case <-progress:
+			stall.Reset(stallLimit)
+		case <-stall.C:
+			msg := fmt.Sprintf("the ingest consumer completed no message for %v after the pass: stored %d of %d messages", stallLimit, stored.Load(), msgs)
+			if abort != "" {
+				msg += "; " + abort
+			}
+			t.Fatal(msg)
+		}
 	}
 	if abort != "" {
 		t.Fatal(abort)
@@ -475,8 +562,11 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 	}
 	t.Logf("%d messages by full batch %d; %d batches committed while ingest was busy, the prune held the writer %v of %v (%.0f %%)",
 		during, fullBatches, busyBatches, pruneHold.Round(time.Millisecond), window.Round(time.Millisecond), 100*share)
-	if during != msgs {
-		t.Errorf("stored %d of %d messages by full batch %d; the prune must yield the writer to ingest, and every queued job must run once", during, msgs, fullBatches)
+	if twiceAtEnd > 0 {
+		t.Errorf("%d queued jobs had run more than once by the end of the pass (first: job %d); every job must run once", twiceAtEnd, firstAtEnd)
+	}
+	if lost, twice, first := issue1253JobRuns(runs); lost > 0 || twice > 0 {
+		t.Errorf("after the queue drained, %d queued jobs never ran and %d ran more than once (first: job %d); every job must run once", lost, twice, first)
 	}
 	if !sawBusy {
 		t.Error("the prune never checked for busy ingest between batches")
@@ -487,12 +577,40 @@ func TestIssue1253IngestThroughputDuringStartupPass(t *testing.T) {
 		t.Errorf("the prune held the writer %v of %v (%.0f %%) across %d batches while ingest had work; want <= %.0f %% (pruneYieldRatio %d aims at about 1/6)",
 			pruneHold.Round(time.Millisecond), window.Round(time.Millisecond), 100*share, busyBatches, 100*issue1253MaxPruneShare, pruneYieldRatio)
 	}
+	if perBatch == 0 && during < issue1253MinPerBatch*fullBatches {
+		t.Errorf("ingest stored %d messages by full batch %d, want at least %d: about one per batch means the writer is not free while the prune yields", during, fullBatches, issue1253MinPerBatch*fullBatches)
+	}
 	if left := countAgedTransmissions(t, store); left != 0 {
 		t.Errorf("%d aged transmissions left after the pass, want 0", left)
 	}
 	if n := countRows(t, store, "transmissions"); n != msgs {
 		t.Errorf("transmissions after the pass = %d, want %d (every message stored)", n, msgs)
 	}
+}
+
+// issue1253JobRuns counts the jobs that never ran and those that ran more
+// than once, and returns the first job that ran more than once, or else the
+// first that never ran (-1 if every job ran once).
+func issue1253JobRuns(runs []atomic.Int32) (lost, twice, first int) {
+	first, firstLost := -1, -1
+	for i := range runs {
+		switch n := runs[i].Load(); {
+		case n == 0:
+			lost++
+			if firstLost < 0 {
+				firstLost = i
+			}
+		case n > 1:
+			twice++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if first < 0 {
+		first = firstLost
+	}
+	return lost, twice, first
 }
 
 // TestYieldToIngestReturnsAtOnceWhenIdle (#1253): with ingest idle the prune
