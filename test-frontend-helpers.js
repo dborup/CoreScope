@@ -4890,7 +4890,7 @@ function makeNodesSandbox(opts) {
 }
 
 // ===== NODES.JS: full node page re-render guards (#1017, review of PR #1153) =====
-console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsHeading / loadClockSkewInto) ===');
+console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsHeading / loadClockSkewInto) ===');
 {
   const fakeBody = (node, scrollTop) => ({
     scrollTop,
@@ -4899,25 +4899,31 @@ console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsH
   });
   const byId = (id) => ({ id });
 
-  test('fullNodeKeep: a re-render of the node shown keeps its scrollTop and late parts', () => {
+  test('nodeViewKeep: a re-render of the node shown keeps its scrollTop and late parts', () => {
     const ctx = makeNodesSandbox();
-    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'aa11', byId);
+    const keep = ctx.window._nodesNodeViewKeep(fakeBody('aa11', 1492), 'aa11', byId, ['fullPathsSection', 'node-clock-skew']);
     assert.ok(keep, 'same node must count as a re-render');
     assert.strictEqual(keep.scrollTop, 1492);
     assert.deepStrictEqual(Array.from(keep.parts, p => p.id), ['fullPathsSection', 'node-clock-skew']);
   });
 
-  test('fullNodeKeep: another node keeps neither the parts nor the scroll', () => {
+  test('nodeViewKeep: the side pane keeps the parts it names (#1543)', () => {
+    const ctx = makeNodesSandbox();
+    const keep = ctx.window._nodesNodeViewKeep(fakeBody('aa11', 0), 'aa11', byId, ['pathsSection', 'node-clock-skew']);
+    assert.deepStrictEqual(Array.from(keep.parts, p => p.id), ['pathsSection', 'node-clock-skew']);
+  });
+
+  test('nodeViewKeep: another node keeps neither the parts nor the scroll', () => {
     const ctx = makeNodesSandbox();
     let looked = 0;
-    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'bb22', (id) => { looked++; return { id }; });
+    const keep = ctx.window._nodesNodeViewKeep(fakeBody('aa11', 1492), 'bb22', (id) => { looked++; return { id }; }, ['fullPathsSection']);
     assert.strictEqual(keep, null, 'a body that showed node A must not count as a re-render of node B');
     assert.strictEqual(looked, 0, 'no part of node A may be looked up for node B');
   });
 
-  test('fullNodeKeep: a first render (no data-node) keeps nothing', () => {
+  test('nodeViewKeep: a first render (no data-node) keeps nothing', () => {
     const ctx = makeNodesSandbox();
-    assert.strictEqual(ctx.window._nodesFullNodeKeep(fakeBody(null, 300), 'aa11', byId), null);
+    assert.strictEqual(ctx.window._nodesNodeViewKeep(fakeBody(null, 300), 'aa11', byId, ['fullPathsSection']), null);
   });
 
   test('fullPathsHeading: counts only for an answer with paths', () => {
@@ -4947,6 +4953,133 @@ console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsH
     await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
     assert.strictEqual(container.style.display, '');
     assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
+}
+
+// ===== NODES.JS: holdFocus, the focus hand-off across a redraw (#1541, #1543, #1573) =====
+console.log('\n=== nodes.js: holdFocus (#1543 review F1/F4, #1573) ===');
+{
+  // A view whose focusable controls are `root.list`, in tab order. A
+  // redraw replaces the list; the focus falls to <body>, as in a browser
+  // when the focused control is removed or moved.
+  function focusWorld() {
+    const ctx = makeNodesSandbox();
+    const doc = ctx.document;
+    doc.body = { tagName: 'BODY' };
+    doc.activeElement = doc.body;
+    const el = (tag, text, href) => {
+      const attrs = href ? { href } : {};
+      const listeners = {};
+      const node = {
+        tagName: tag, textContent: text, isConnected: true, attrs, listeners,
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        hasAttribute: (k) => k in attrs,
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+        focus: () => {
+          const prev = doc.activeElement;
+          if (prev && prev !== node && prev.listeners) (prev.listeners.blur || []).splice(0).forEach((f) => f());
+          doc.activeElement = node;
+        },
+      };
+      return node;
+    };
+    const root = { list: [], contains(x) { return this.list.includes(x); } };
+    ctx.window.SlideOver = { focusables: (r) => r.list.slice() };
+    return { ctx, doc, el, root, hold: ctx.window._nodesHoldFocus };
+  }
+  const drop = (w) => { w.doc.activeElement = w.doc.body; };
+
+  test('holdFocus F1: a repeated link that is not the first goes to the same occurrence', () => {
+    const w = focusWorld();
+    const mk = () => [w.el('A', 'Mill Valley', '#/nodes/mv'), w.el('A', 'SURF', '#/nodes/s'),
+      w.el('A', 'Mill Valley', '#/nodes/mv'), w.el('A', 'Mill Valley', '#/nodes/mv')];
+    w.root.list = mk();
+    const third = w.root.list[3];
+    third.focus();
+    const handOff = w.hold(w.root, null);
+    w.root.list = mk();
+    drop(w);
+    handOff();
+    assert.strictEqual(w.doc.activeElement, w.root.list[3],
+      'the 3rd "Mill Valley" link must come back on the 3rd, not on index ' + w.root.list.indexOf(w.doc.activeElement));
+    assert.notStrictEqual(w.doc.activeElement, third, 'the old link is gone');
+  });
+
+  test('holdFocus: a kept control wins over a same-text control drawn before it', () => {
+    // Before: a neighbour link and two path links, all the same node; the
+    // second path link (rank 2) is focused. After: the kept paths section
+    // is back but the neighbour list is not drawn yet, so the rank would
+    // point past the end. The kept control itself must take the focus.
+    const w = focusWorld();
+    const nb = w.el('A', 'Mill Valley', '#/nodes/mv');
+    const p1 = w.el('A', 'Mill Valley', '#/nodes/mv');
+    const p2 = w.el('A', 'Mill Valley', '#/nodes/mv');
+    w.root.list = [nb, p1, p2];
+    p2.focus();
+    const handOff = w.hold(w.root, null);
+    w.root.list = [p1, p2];
+    drop(w);
+    handOff();
+    assert.strictEqual(w.doc.activeElement, p2);
+  });
+
+  test('holdFocus #1573: "Show all N paths" hands the focus to the first newly shown control', () => {
+    const w = focusWorld();
+    const a = w.el('A', 'A', '#/nodes/a'), b = w.el('A', 'B', '#/nodes/b');
+    const btn = w.el('BUTTON', 'Show all 4 paths');
+    w.root.list = [a, b, btn];
+    btn.focus();
+    const handOff = w.hold(w.root, null);
+    const fresh = [w.el('A', 'A', '#/nodes/a'), w.el('A', 'B', '#/nodes/b'), w.el('A', 'C', '#/nodes/c'), w.el('A', 'D', '#/nodes/d')];
+    w.root.list = fresh;
+    drop(w);
+    handOff();
+    assert.strictEqual(w.doc.activeElement, fresh[2]);
+  });
+
+  test('holdFocus F4: a fallback made focusable for the hand-off loses tabindex once the focus leaves', () => {
+    const w = focusWorld();
+    const pane = w.el('DIV', 'pane');
+    const x = w.el('A', 'X', '#/nodes/x');
+    w.root.list = [x];
+    x.focus();
+    const handOff = w.hold(w.root, pane);
+    w.root.list = [];
+    drop(w);
+    handOff();
+    assert.strictEqual(w.doc.activeElement, pane, 'nothing to match: the fallback takes the focus');
+    assert.strictEqual(pane.getAttribute('tabindex'), '-1');
+    w.el('A', 'elsewhere', '#/x').focus();
+    assert.strictEqual(pane.hasAttribute('tabindex'), false, 'the container must not stay focusable for good');
+  });
+
+  test('holdFocus F4: a fallback with its own tabindex keeps it', () => {
+    const w = focusWorld();
+    const dialog = w.el('DIV', 'dialog');
+    dialog.setAttribute('tabindex', '-1');
+    const x = w.el('A', 'X', '#/nodes/x');
+    w.root.list = [x];
+    x.focus();
+    const handOff = w.hold(w.root, dialog);
+    w.root.list = [];
+    drop(w);
+    handOff();
+    w.el('A', 'elsewhere', '#/x').focus();
+    assert.strictEqual(dialog.getAttribute('tabindex'), '-1');
+  });
+
+  test('holdFocus: a focus the redraw did not drop is left alone', () => {
+    const w = focusWorld();
+    const x = w.el('A', 'X', '#/nodes/x'), other = w.el('INPUT', '');
+    w.root.list = [x];
+    x.focus();
+    const handOff = w.hold(w.root, null);
+    w.root.list = [w.el('A', 'X', '#/nodes/x')];
+    other.focus();
+    handOff();
+    assert.strictEqual(w.doc.activeElement, other);
   });
 }
 

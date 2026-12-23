@@ -614,8 +614,12 @@
     }
     return m;
   }
-  const _savedSpeed = parseFloat(localStorage.getItem('live-vcr-speed'));
-  const _initialSpeed = [0.25, 0.5, 1, 2, 4, 8].includes(_savedSpeed) ? _savedSpeed : 1;
+  // The speed last chosen with the Speed button (#771), read when it is
+  // needed: a return visit to Live shows the last choice (#1577).
+  function savedVcrSpeed() {
+    const saved = parseFloat(localStorage.getItem('live-vcr-speed'));
+    return [0.25, 0.5, 1, 2, 4, 8].includes(saved) ? saved : 1;
+  }
   let rainOverlay = null; // LiveCanvasOverlay while Rain is on
   const propagationBuffer = new Map(); // hash -> {timer, packets[]}
   function clearPropagationBuffer() {
@@ -4129,6 +4133,8 @@
       vcrRewind(VCR.timelineScope);
     });
     updateRewindLabel();
+    // #1577 — the markup says 1x; a return visit shows the speed destroy() kept.
+    updateVCRUI();
 
     // Scope buttons (#1234: exclude .vcr-scope-more which is the dropdown trigger)
     document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(btn => {
@@ -5243,6 +5249,8 @@
   window._liveVcrPause = vcrPause;
   window._liveVcrTogglePause = vcrTogglePause;
   window._liveStartReplay = startReplay;
+  window._liveVcrRewind = vcrRewind; // #1577 test seams
+  window._liveVcrReplayFromTs = vcrReplayFromTs;
   window._liveVcrResumeLive = vcrResumeLive;
   window._liveVcrSetMode = vcrSetMode;
   // #1207 test seams: expose production feed mutators so E2E can exercise
@@ -7872,10 +7880,14 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null; VCR.replayClock = null;
-    // #1518 review F1 — leaving Live ends the replay for good: replayGen
-    // starts at 0 again, so the old replay's resume() and its page callback
-    // must not pass their checks when a new visit's generation climbs back.
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
+    // #1577 — move the generation on, never back to 0: a Rewind or scrub
+    // whose first page is still loading must not pass its check when the
+    // next visit's generation climbs back to the same number.
+    VCR.replayGen++;
+    // #1518 review F1 — leaving Live ends the replay for good: the old
+    // replay's resume() and its page callback must not pass their checks
+    // in a new visit either.
     replayCtl = null; replayRun++; replayWaiting = false; replayAddPage = null;
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
   }
