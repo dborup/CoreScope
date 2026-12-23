@@ -187,16 +187,53 @@ func readRegularFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// newConsoleServer builds the console's listener, or nil when no console is
-// configured (gateway on and gateway.adminConsole.listen set).
-func newConsoleServer(srv *Server, consoleDir, publicDir string, sitePort int) (*http.Server, error) {
+// consoleSettings is the configured console with its values checked, or nil
+// when none is configured (gateway on and gateway.adminConsole.listen set).
+func consoleSettings(srv *Server) (*gateway.ConsoleSettings, error) {
 	var gc *gateway.Config
 	var base string
 	if srv != nil && srv.cfg != nil {
 		gc = srv.cfg.Gateway
 		base = configPublicBase(srv.cfg)
 	}
-	s, err := gc.Console(base)
+	return gc.Console(base)
+}
+
+// refuseConsoleHost answers 421 on the site's listener for the console's
+// host name, at any port and in Host or X-Forwarded-Host: nothing else may
+// live under that name (contract §10). A proxy that sent it to the site, by
+// a wildcard, a default server or a fallback, would otherwise run the main
+// app, which renders node-controlled text, on the console's origin, where a
+// script could ask for the admin passkeys. Without a console (or with a
+// broken setting, which keeps the console off) it returns site.
+func refuseConsoleHost(srv *Server, site http.Handler) http.Handler {
+	s, err := consoleSettings(srv)
+	if err != nil || s == nil {
+		return site
+	}
+	name := hostName(s.Origin.Host)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fwd, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Host"), ",")
+		if hostName(r.Host) == name || hostName(strings.TrimSpace(fwd)) == name {
+			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			return
+		}
+		site.ServeHTTP(w, r)
+	})
+}
+
+// hostName is a Host header's name: no port, lower case, no trailing dot.
+func hostName(h string) string {
+	if n, _, err := net.SplitHostPort(h); err == nil {
+		h = n
+	}
+	return strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+// newConsoleServer builds the console's listener, or nil when no console is
+// configured (gateway on and gateway.adminConsole.listen set).
+func newConsoleServer(srv *Server, consoleDir, publicDir string, sitePort int) (*http.Server, error) {
+	s, err := consoleSettings(srv)
 	if err != nil || s == nil {
 		return nil, err
 	}

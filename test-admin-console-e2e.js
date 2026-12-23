@@ -236,7 +236,7 @@ async function main() {
     await waitFor('accounts available (session key)', async () => (await (await fetch(baseIp + '/api/account/config')).json()).available, 30000);
     console.log(`\n=== ${NAME}: main ${base}, console ${origin} ===\n`);
 
-    await step('the console listener sends its strict headers on every answer and refuses another Host', async () => {
+    await step('the console listener sends its strict headers on every answer and refuses another Host; the main listener refuses the console\'s name', async () => {
       for (const p of ['/', '/keystore.js', '/app.js']) {
         const r = await rawGet(cport, p, chost);
         assert.strictEqual(r.status, p === '/app.js' ? 404 : 200, p);
@@ -255,6 +255,13 @@ async function main() {
         const r = await rawGet(cport, '/', host);
         assert.strictEqual(r.status, 421, 'Host ' + host);
         assert.ok(!r.body.includes('keystore.js'), 'Host ' + host + ' got the page');
+      }
+      // The main listener refuses the console's name too: a proxy that
+      // sends it there must not run the main app on the console's origin.
+      for (const host of [chost, 'admin.main.localhost', 'admin.main.localhost:' + port]) {
+        const r = await rawGet(port, '/', host);
+        assert.strictEqual(r.status, 421, 'main listener, Host ' + host);
+        assert.ok(!r.body.includes('app.js'), 'main listener, Host ' + host + ' got the main app');
       }
       const main = await (await fetch(baseIp + '/keystore.js')).text();
       assert.ok(!main.includes('MVKeyStore'), 'the main listener served keystore.js');

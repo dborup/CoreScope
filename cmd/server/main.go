@@ -613,7 +613,8 @@ func main() {
 	if cfg.GZipEnabled() {
 		log.Printf("[server] HTTP gzip compression enabled")
 	}
-	handler := wrapHTTPHandler(cfg, store, router, accessLog)
+	// With an admin console, the site refuses the console's host name.
+	handler := wrapHTTPHandler(cfg, store, refuseConsoleHost(srv, router), accessLog)
 	if cfg.WSCompressionEnabled() {
 		log.Printf("[server] WebSocket permessage-deflate compression enabled")
 	}

@@ -361,3 +361,64 @@ func TestNewConsoleServer(t *testing.T) {
 		t.Errorf("default console directory beside ../../public: %v", err)
 	}
 }
+
+// The site's listener refuses the console's host name (contract §10), so a
+// misrouted proxy cannot run the main app on the console's origin.
+func TestSiteRefusesTheConsolesHostName(t *testing.T) {
+	on := true
+	cfg := &gateway.Config{Enabled: &on, AdminConsole: &gateway.AdminConsoleConfig{
+		Listen: "127.0.0.1:18092", Origin: "http://admin.main.localhost:18092"}}
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("site")) })
+	h := refuseConsoleHost(consoleSrv(cfg), site)
+	get := func(host, fwd string) int {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Host = host
+		if fwd != "" {
+			r.Header.Set("X-Forwarded-Host", fwd)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code == http.StatusOK && w.Body.String() != "site" {
+			t.Errorf("Host %q: 200 without the site", host)
+		}
+		return w.Code
+	}
+	for _, host := range []string{"admin.main.localhost:18092", "admin.main.localhost", "admin.main.localhost:3000",
+		"ADMIN.Main.localhost:18092", "admin.main.localhost.", "admin.main.localhost.:18092"} {
+		if c := get(host, ""); c != http.StatusMisdirectedRequest {
+			t.Errorf("Host %q: %d, want 421", host, c)
+		}
+	}
+	for _, fwd := range []string{"admin.main.localhost:18092", "admin.main.localhost, main.localhost:3000"} {
+		if c := get("main.localhost:3000", fwd); c != http.StatusMisdirectedRequest {
+			t.Errorf("X-Forwarded-Host %q: %d, want 421", fwd, c)
+		}
+	}
+	for _, host := range []string{"main.localhost:3000", "main.localhost", "127.0.0.1:3000", "other.main.localhost", "xadmin.main.localhost", ""} {
+		if c := get(host, ""); c != http.StatusOK {
+			t.Errorf("Host %q: %d, want the site", host, c)
+		}
+	}
+	if c := get("main.localhost:3000", "main.localhost:3000"); c != http.StatusOK {
+		t.Errorf("the site's own X-Forwarded-Host: %d, want the site", c)
+	}
+	// No console, or a broken setting (the console stays off): the site as it is.
+	for name, srv := range map[string]*Server{
+		"no gateway": consoleSrv(nil),
+		"no console": consoleSrv(&gateway.Config{Enabled: &on}),
+		"broken": consoleSrv(&gateway.Config{Enabled: &on, AdminConsole: &gateway.AdminConsoleConfig{
+			Listen: "127.0.0.1:18092", Origin: "http://elsewhere.example:18092"}}),
+	} {
+		if got := refuseConsoleHost(srv, site); got == nil {
+			t.Errorf("%s: nil handler", name)
+		} else {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Host = "admin.main.localhost:18092"
+			w := httptest.NewRecorder()
+			got.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Errorf("%s: %d, want the site", name, w.Code)
+			}
+		}
+	}
+}
