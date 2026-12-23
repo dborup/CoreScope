@@ -302,6 +302,8 @@ type exitHintCounter struct {
 	requests                atomic.Pointer[requestSnapshot]
 	dropped                 int64
 	outOfWindow             int64
+	requestDropped          [256]int64       // per destination, withhold names while this hour is in the window (#1481)
+	latestNow               int64            // the latest server time observe has seen, unix nanos (#1509)
 	now                     func() time.Time // a test seam
 
 	ttl         time.Duration
@@ -500,7 +502,10 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	nowH := exitHintFloorHour(c.now().Unix())
+	now := c.now()
+	nowH := exitHintFloorHour(now.Unix())
+	behind := now.UnixNano() < c.latestNow
+	c.latestNow = max(c.latestNow, now.UnixNano())
 	if obsOK {
 		if obsHour <= nowH-c.hintHours || obsHour > nowH {
 			c.outOfWindow++
@@ -518,29 +523,66 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 		return
 	}
 	hint := c.hintHours > 0 && (pt == PayloadREQ && i == 0 || countAnon)
+	refused := false
 	if hint && (txHour <= nowH-c.hintHours || txHour > nowH) {
 		c.outOfWindow++
-		hint = false
+		hint, refused = false, true
 	}
-	stats := txHour > nowH-c.requestHours && txHour <= nowH && (pt == PayloadREQ || i == 0)
+	// #1481: the hint keeps its rule. Request stats take a transmission
+	// stamped up to requestClockTolerance into the next hour in the
+	// current one; later observations follow the first.
+	var carried bool
+	if c.requestHours != 0 && i == 0 {
+		carried = txHour == nowH+1 && txNanos-now.UnixNano() <= int64(requestClockTolerance)
+	} else if c.requestHours != 0 && pt == PayloadREQ {
+		carried = tx.Observations[i-1].requestPath.carried()
+	}
+	statsHour := txHour
+	if carried {
+		statsHour--
+	}
+	stats := statsHour > nowH-c.requestHours && statsHour <= nowH && (pt == PayloadREQ || i == 0)
+	if c.requestHours != 0 && i == 0 && !stats {
+		if !hint && !refused {
+			c.outOfWindow++
+		}
+		// Withhold dest's names while the hour is in the window. Skew of an
+		// hour or more drops every stamp, so the next hour is enough, and
+		// one bogus stamp far ahead cannot withhold names for longer.
+		if statsHour > nowH {
+			c.requestDropped[dest] = max(c.requestDropped[dest], nowH+1)
+		}
+	}
+	// #1509: the server's clock went back. Stamps from before and after
+	// the step can be out of order, so withhold dest's names while this
+	// transmission's hour is in the window.
+	if behind && stats && i == 0 {
+		c.requestDropped[dest] = max(c.requestDropped[dest], statsHour)
+	}
 	if !hint && !stats {
 		return
 	}
-	b := c.bucketLocked(txHour, nowH)
+	// A stats hour finds its slot taken by a later hour only after the
+	// clock went back, which the marker above already covers.
+	b := c.bucketLocked(statsHour, nowH)
 	if b == nil {
 		return
 	}
 	if pt == PayloadREQ {
 		// If the first observation was outside the stats window, later
 		// evidence must not create a zero-count row or update another REQ.
-		if i > 0 && tx.Observations[i-1].requestPath.route == requestNotCounted {
+		if i > 0 && tx.Observations[i-1].requestPath.kind() == requestNotCounted {
 			return
 		}
 		k := uint16(src)<<8 | uint16(dest)
-		value, seen := b.req[k]
-		full := !seen && len(b.req) >= exitHintMaxReqPairs
+		pairs, limit := b.req, exitHintMaxReqPairs
+		if carried {
+			pairs, limit = b.carriedPairs(), requestMaxCarriedPairs
+		}
+		value, seen := pairs[k]
+		full := !seen && len(pairs) >= limit
 		if stats {
-			b.observeRequest(tx, i, src, dest, &value, full, &c.toa)
+			b.observeRequest(tx, i, src, dest, &value, full, carried, &c.toa)
 			if i == 0 && !full {
 				b.rememberFirstRequest(k, txNanos)
 			}
@@ -548,7 +590,7 @@ func (c *exitHintCounter) observe(tx *StoreTx, i int) {
 			value.requests++
 		}
 		if !full {
-			b.req[k] = value
+			pairs[k] = value
 		} else if hint {
 			c.dropped++
 		}

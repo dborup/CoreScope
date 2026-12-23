@@ -207,6 +207,32 @@ func TestIPRateLimiter_TableIsBounded(t *testing.T) {
 	}
 }
 
+// allowKeyWhy tells a refusal by the key's own window from one by a table
+// full of other keys' windows (the gateway's instance-wide case).
+// allowKey answers the same without saying which.
+func TestIPRateLimiter_AllowKeyWhySaysWhenTheTableIsFull(t *testing.T) {
+	clock := &limiterClock{t: time.Unix(1_800_000_000, 0)}
+	l := newKeyedBurstLimiter(60, time.Hour, 1)
+	l.now = clock.now
+	l.maxClients = 1
+	if ok, _, full := l.allowKeyWhy("a"); !ok || full {
+		t.Fatalf("first: ok %v full %v", ok, full)
+	}
+	if ok, wait, full := l.allowKeyWhy("a"); ok || full || wait != time.Minute {
+		t.Fatalf("own window: ok %v wait %v full %v", ok, wait, full)
+	}
+	if ok, wait, full := l.allowKeyWhy("b"); ok || !full || wait != time.Minute {
+		t.Fatalf("table full: ok %v wait %v full %v", ok, wait, full)
+	}
+	if ok, wait := l.allowKey("b"); ok || wait != time.Minute {
+		t.Fatalf("allowKey, table full: ok %v wait %v", ok, wait)
+	}
+	var none *ipRateLimiter
+	if ok, wait, full := none.allowKeyWhy("a"); !ok || wait != 0 || full {
+		t.Fatalf("nil limiter: ok %v wait %v full %v", ok, wait, full)
+	}
+}
+
 // N1 (#690 review): TestIPRateLimiter_TableIsBounded sets maxClients by
 // hand, pinning the mechanism but not the shipped value — raising
 // ipLimiterMaxClients passed the whole suite. This pins the constant and
