@@ -205,6 +205,7 @@ run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js
+run test-1111-lifted-badge.js
 run test-1295-propagation-range.js
 run test-1038-growth-tab.js
 run test-1038-growth-area.js
@@ -399,6 +400,7 @@ run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
+run test-issue-1491-home-first-screen.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
@@ -406,6 +408,7 @@ run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
+run test-issue-1490-choropleth-perf-ratio.js
 run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-fit-area-links.js
@@ -498,6 +501,7 @@ run test-geofilter-draft.js
 run test-hash-color.js
 run test-issue-1166-first-seen-column.js
 run test-issue-199-missing-node.js
+run test-issue-740-node-place.js
 run test-issue-1189-composed-cell.js
 run test-issue-1189-live-iata-badge.js
 run test-issue-217-full-names.js

@@ -237,6 +237,9 @@ async function main() {
       await shot(page, 'card-on-chooser-375x560');
       // Below the card now: scrolled to the end, both buttons clear the
       // bottom nav.
+      // The long site name comes after the first draw and wraps the title: the
+      // page must have its final height before the scroll to its end.
+      await page.waitForFunction((t) => document.querySelector('.home-chooser h1').textContent === t, 'Welcome to ' + SITE, { timeout: 10000 });
       await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
       await settle(page, 300);
       const end = await coldBoxes(page);

@@ -305,6 +305,21 @@
     return full ? '<tr><td>' + label + '</td><td>' + html + '</td></tr>' : '<dt>' + label + '</dt><dd>' + html + '</dd>';
   }
 
+  // #740 M1: the "Place" value of the side pane and the node page, from
+  // node.place (GET /api/nodes/{pk}): "8600 Silkeborg · Silkeborg Kommune",
+  // the postnummer a link to the existing #/nodes?postnr= DAGI filter. ''
+  // without a place. DAGI lists Christiansø (0411) as a kommune feature,
+  // but it belongs to no kommune, so it has no "Kommune" suffix.
+  var NO_KOMMUNE_SUFFIX = { '0411': true };
+  function renderNodePlace(place) {
+    var k = place && place.kommune;
+    if (!k || !k.name) return '';
+    var kommune = '<span class="node-place-kommune">' + escapeHtml(NO_KOMMUNE_SUFFIX[k.code] ? k.name : k.name + ' Kommune') + '</span>';
+    var pn = place.postnummer;
+    if (!pn || !pn.code) return kommune;
+    return '<a href="#/nodes?postnr=' + encodeURIComponent(pn.code) + '" class="node-place-postnr">' + escapeHtml(pn.code + ' ' + (pn.name || '')) + '</a> · ' + kommune;
+  }
+
   function renderNodeTimestampHtml(isoString) {
     if (typeof formatTimestampWithTooltip !== 'function' || typeof getTimestampMode !== 'function') {
       return escapeHtml(typeof timeAgo === 'function' ? timeAgo(isoString) : '—');
@@ -1329,6 +1344,7 @@
       // real fix either -- otherwise it'd plot a bogus marker off the
       // coast of Africa instead of falling back to the estimate below.
       const hasLoc = n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0);
+      const placeHtml = renderNodePlace(n.place);
       // Neighbor-centroid estimate (same technique Position-Fix Coverage
       // Gaps, View Path's approx markers, and Suspicious GPS Positions
       // use). Shown alongside a real fix too, not just as a fallback when
@@ -1443,6 +1459,7 @@
           <tr><td>Packets Today</td><td>${stats.packetsToday || 0}</td></tr>
           ${stats.avgHops ? `<tr><td>Avg Hops</td><td>${stats.avgHops}</td></tr>` : ''}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
+          ${placeHtml ? `<tr id="row-node-place"><td>Place</td><td>${placeHtml}</td></tr>` : ''}
           ${hasEstLoc ? `<tr><td>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></td><td>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></td></tr>` : ''}
           ${renderEstimatePolicy(hasLoc, true)}
           ${renderHashPrefix(n, true)}
@@ -2613,6 +2630,7 @@
     // Same "real fix" convention and estimate-alongside-real-fix behavior
     // as loadFullNode above -- see its comments.
     const hasLoc = n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0);
+    const placeHtml = renderNodePlace(n.place);
     const estimatesEnabled = window.EstimatedPositions?.enabled() !== false;
     const hasEstLoc = estimatesEnabled && n.estimated_lat != null && n.estimated_lon != null;
 
@@ -2659,6 +2677,7 @@
             <dt>Packets Today</dt><dd>${stats.packetsToday || 0}</dd>
             ${stats.avgHops ? `<dt>Avg Hops</dt><dd>${stats.avgHops}</dd>` : ''}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
+            ${placeHtml ? `<dt>Place</dt><dd id="pane-node-place">${placeHtml}</dd>` : ''}
             ${hasEstLoc ? `<dt>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></dt><dd>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></dd>` : ''}
             ${renderEstimatePolicy(hasLoc, false)}
             ${renderHashPrefix(n, false)}
@@ -2874,6 +2893,7 @@
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
+  window._nodesRenderNodePlace = renderNodePlace;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

@@ -55,6 +55,10 @@
     const out = [];
     const rows = table.querySelectorAll('tbody > tr');
     rows.forEach(r => {
+      // A row that is one cell across the table (the virtual scroll's spacers,
+      // a "no packets" message) belongs to no column: hiding its cell would
+      // take the height of every undrawn row, or the message, with it (#1507).
+      if (r.children.length === 1 && r.children[0].colSpan > 1) return;
       // colSpan-aware mapping: walk cells, accumulate colspans.
       let i = 0;
       for (const cell of r.children) {
@@ -1769,7 +1773,6 @@
               if (p.observer_id && p.observer_id !== existing.observer_id) {
                 existing.observer_count = (existing.observer_count || 1) + 1;
               }
-              // Don't update path — header always shows first observer's path
               // Update decoded_json to latest
               if (p.decoded_json) {
                 existing.decoded_json = p.decoded_json;
@@ -1783,6 +1786,10 @@
                 // Invalidate row counts — child count changed, so virtual scroll
                 // heights are stale until next renderTableRows() (#410)
                 _invalidateRowCounts();
+              } else if (!existing._children) {
+                // No sorted children decide the header: keep the observation
+                // the server shows after a reload (#1497).
+                adoptBestObservation(existing, p);
               }
             } else {
               // New group: the fields of a grouped API row (groupedTxsToPage
@@ -4952,6 +4959,24 @@
     try { return getParsedPath(c).length; } catch { return 0; }
   }
 
+  // The header of a grouped row is the observation with the longest path;
+  // on equal length the one that came first keeps it. That is the rule of
+  // pickBestObservation in cmd/server/store.go, applied to a transmission
+  // whose observations arrive live, in the order the server ingests them.
+  // The fields of one observation move together, as groupedTxsToPage
+  // writes them (#1497).
+  function adoptBestObservation(group, obs) {
+    if (getPathHopCount(obs) <= getPathHopCount(group)) return;
+    group.observer_id = obs.observer_id;
+    group.observer_name = obs.observer_name;
+    group.observer_iata = obs.observer_iata;
+    group.path_json = obs.path_json;
+    group.resolved_path = obs.resolved_path;
+    group.snr = obs.snr;
+    group.rssi = obs.rssi;
+    clearParsedCache(group);
+  }
+
   function sortGroupChildren(group) {
     if (!group || !group._children || !group._children.length) return;
     const mode = obsSortMode;
@@ -5089,6 +5114,7 @@
       sortGroupChildren,
       livePackets,
       getPathHopCount,
+      adoptBestObservation,
       renderDecodedPacket,
       kv,
       buildFieldTable,
@@ -5129,6 +5155,11 @@
       renderTableRows,
       _setPackets: function(p) { packets = p; },
       _packetHashes: function() { return packets.map(p => p.hash); },
+      // A copy of one grouped row's data fields, without the caches (#1497).
+      _packetRow: function(h) {
+        const p = hashIndex.get(h);
+        return p ? JSON.parse(JSON.stringify(p, (k, v) => k.startsWith('_') ? undefined : v)) : null;
+      },
       _areaMembersReady: function() { return !memberScopes || memberScopes.areaReady(); },
       _dagiMembersReady: function() { return !memberScopes || memberScopes.dagiReady(); },
       _passesMemberFilters: passesMemberFilters,

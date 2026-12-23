@@ -65,31 +65,38 @@
     return out;
   }
 
+  // identities: the ids of every companion of the account (#1495), so a
+  // sign-in through another companion is known as the same account.
+  function idList(ids) {
+    if (!Array.isArray(ids)) return [];
+    return ids.filter(function (id) { return typeof id === 'string' && id; });
+  }
   function toAccountState(st) {
     if (!st || typeof st !== 'object' || typeof st.identityPrefix !== 'string') return null;
-    return { identityPrefix: st.identityPrefix, max: Number(st.max) > 0 ? Number(st.max) : 0, nodes: normalize(st.nodes) };
+    return { identityPrefix: st.identityPrefix, identities: idList(st.identities), max: Number(st.max) > 0 ? Number(st.max) : 0, nodes: normalize(st.nodes) };
   }
   function accountState() { return toAccountState(readJSON(ACCOUNT_KEY)); }
 
-  // accountKeys: the signed-in account's node keys, [] signed out (#1480:
+  // accountRecord: who is signed in and the account's node keys, in one
+  // storage read (#1495). id is the companion prefix ('' signed out), ids
+  // the account's companion ids, keys its node keys ([] signed out; #1480:
   // they count as favorites while signed in, and are never written to the
-  // browser's favorites). The same array comes back while the stored
+  // browser's favorites). The same object comes back while the stored
   // account is unchanged, so a caller can cache on it and the nodes table,
   // which asks once per row, parses nothing per row.
-  var acctKeys = { raw: undefined, id: '', keys: [] };
-  function readAccountKeys() {
+  var acctRecord = { raw: undefined, id: '', ids: [], keys: [] };
+  function accountRecord() {
     var s = store();
     var raw = null;
     if (s) { try { raw = s.getItem(ACCOUNT_KEY); } catch (e) { raw = null; } }
-    if (raw === acctKeys.raw) return acctKeys;
+    if (raw === acctRecord.raw) return acctRecord;
     var st = null;
     try { st = toAccountState(JSON.parse(raw)); } catch (e) { st = null; }
-    acctKeys = { raw: raw, id: st ? st.identityPrefix : '', keys: st ? st.nodes.map(function (n) { return n.pubkey; }) : [] };
-    return acctKeys;
+    acctRecord = st
+      ? { raw: raw, id: st.identityPrefix, ids: st.identities, keys: st.nodes.map(function (n) { return n.pubkey; }) }
+      : { raw: raw, id: '', ids: [], keys: [] };
+    return acctRecord;
   }
-  function accountKeys() { return readAccountKeys().keys; }
-  // accountId: which account is signed in, '' signed out.
-  function accountId() { return readAccountKeys().id; }
 
   function emit() {
     var snapshot = list();
@@ -146,8 +153,8 @@
 
   // setAccount adopts the server's list (GET /api/account); clearAccount
   // returns to the browser's list (signed out, or the session ended).
-  function setAccount(identityPrefix, nodes, max) {
-    writeJSON(ACCOUNT_KEY, { identityPrefix: String(identityPrefix || ''), max: Number(max) || 0, nodes: normalize(nodes) });
+  function setAccount(identityPrefix, nodes, max, identityIds) {
+    writeJSON(ACCOUNT_KEY, { identityPrefix: String(identityPrefix || ''), identities: idList(identityIds), max: Number(max) || 0, nodes: normalize(nodes) });
     emit();
   }
   function clearAccount() {
@@ -207,8 +214,7 @@
     ACCOUNT_KEY: ACCOUNT_KEY,
     list: list,
     keys: keys,
-    accountKeys: accountKeys,
-    accountId: accountId,
+    accountRecord: accountRecord,
     has: has,
     add: add,
     remove: remove,

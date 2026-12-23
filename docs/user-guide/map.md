@@ -210,6 +210,10 @@ The address of the Map page can carry the view and the layers, so a link opens t
 
 Without a view in the link, the map opens where you left it last time, or at the site's default view. A link that names a Danish area is the exception: it fits the map to the area, even over the view you left. When the link also carries a view of its own (`lat`, `lon` and `zoom`, a node, a packet's route or a profile), that view wins and the area's outline is drawn without moving the map.
 
+## Lifted conditions
+
+While the last hour looks like a tropospheric opening (many long links at once, see [Propagation](analytics.md#propagation)), a badge **Lifted conditions · N long links** appears at the top of the map (**Lifted · N links** on a phone). Tap it to see the links on the Analytics Propagation tab. It steps aside while a popup or the path profile's hint is open, and is not shown otherwise.
+
 ## Tips
 
 - Zoom in on dense areas, or turn off **Cluster markers**, to see single nodes.
