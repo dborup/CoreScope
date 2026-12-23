@@ -851,17 +851,83 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     assert.strictEqual(group.observation_count, 251);
     assert.strictEqual(group.observer_count, 8);
   });
-  test('refreshGroupHeader on a collapsed row takes the longest path, the earliest on a tie (#1517)', () => {
+  // The server's tie rule (#1546): of equally long paths, the lowest
+  // observation id. A fetched child's `id` is its observation's id.
+  const fetchedObs = (id, observer_id, observer_iata, path_json, timestamp, extra) =>
+    ({ ...liveObs(observer_id, observer_iata, path_json, timestamp), id, ...extra });
+  test('refreshGroupHeader on a collapsed row takes the longest path, the lowest observation id on a tie (#1517)', () => {
     const group = liveGroup({ observer_id: 'a', path_json: '["AA"]', _children: [
-      liveObs('a', 'AAA', '["AA"]', 't0'), liveObs('c', 'CCC', '["AA","BB"]', 't3', { score: 7, direction: 'rx' }),
-      liveObs('b', 'BBB', '["CC","DD"]', 't2')] });
+      fetchedObs(7, 'a', 'AAA', '["AA","BB"]', 't0'), fetchedObs(3, 'c', 'CCC', '["AA","BB"]', 't9', { score: 7, direction: 'rx' }),
+      fetchedObs(5, 'b', 'BBB', '["CC","DD"]', 't1'), fetchedObs(1, 'd', 'DDD', '["EE"]', 't0')] });
+    assert.strictEqual(api.getPathHopCount(group), 1); // a cached parse must not survive the swap
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'c', 'neither the first nor the last of the tie, nor the earliest timestamp');
+    assert.strictEqual(group.observer_iata, 'CCC');
+    assert.strictEqual(group.score, 7);
+    assert.strictEqual(group.direction, 'rx');
+    assert.strictEqual(api.getPathHopCount(group), 2);
+    group._children[3] = fetchedObs(9, 'd', 'DDD', '["AA","BB","CC"]', 't0');
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'd');
+    assert.strictEqual(api.getPathHopCount(group), 3);
+  });
+  test('a live child ties after every fetched child, and live children keep their arrival order (#1517)', () => {
+    const group = liveGroup({ hash: 'ht', observer_count: 2 });
+    api.setFetchedChildren(group, { hash: 'ht', id: 1 }, [fetchedObs(41, 'a', 'AAA', '["AA"]', 't0'),
+      fetchedObs(42, 'b', 'BBB', '["BB","CC"]', 't2')]);
     api.refreshGroupHeader(group);
     assert.strictEqual(group.observer_id, 'b');
-    assert.strictEqual(group.observer_iata, 'BBB');
-    assert.strictEqual(group.score, undefined);
-    group._children[0] = liveObs('a', 'AAA', '["AA","BB","CC"]', 't0');
+    // A WebSocket frame's `id` is the transmission's (1 here, below every
+    // observation id), and its timestamp is the transmission's first_seen.
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '["DD","EE"]', 't0', { id: 1 }));
+    assert.strictEqual(group.observer_id, 'b', 'the live tie must not take the header');
     api.refreshGroupHeader(group);
-    assert.strictEqual(group.observer_id, 'a');
+    assert.strictEqual(group.observer_id, 'b', 'refreshGroupHeader must agree with adoptBestObservation');
+    api.mergeLiveObservation(group, liveObs('d', 'DDD', '["AA","BB","CC"]', 't0', { id: 1 }));
+    api.mergeLiveObservation(group, liveObs('e', 'EEE', '["DD","EE","FF"]', 't0', { id: 1 }));
+    assert.strictEqual(group.observer_id, 'd');
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'd', 'of two live ties, the first to arrive');
+  });
+  test('setFetchedChildren recounts observer_count and distinct_iatas from the whole list (#1517)', () => {
+    const group = liveGroup({ observer_count: 4, distinct_iatas: ['AAA', 'ZZZ'] });
+    const observations = [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'CCC', '[]', 't1'),
+      fetchedObs(3, 'b', 'CCC', '["CC"]', 't2'), fetchedObs(4, 'c', '', '[]', 't3'), fetchedObs(5, 'd', 'BBB', '[]', 't4')];
+    api.setFetchedChildren(group, { hash: 'h', id: 99 }, observations);
+    assert.strictEqual(group._children.length, 5);
+    assert.strictEqual(group._children[2].id, 3, 'a child keeps its observation id');
+    assert.strictEqual(group._fetchedData.observations, observations);
+    assert.strictEqual(group.observer_count, 4);
+    assert.deepStrictEqual([...group.distinct_iatas], ['AAA', 'BBB', 'CCC']);
+    group.observer_count = 6; // too high, as a live count of a row loaded without children can be
+    api.setFetchedChildren(group, { hash: 'h', id: 99 }, observations.slice(0, 3));
+    assert.strictEqual(group.observer_count, 2);
+    assert.deepStrictEqual([...group.distinct_iatas], ['AAA', 'CCC']);
+    api.mergeLiveObservation(group, liveObs('b', 'CCC', '[]', 't5'));
+    assert.strictEqual(group.observer_count, 2, 'the fetched observers are known');
+    api.mergeLiveObservation(group, liveObs('e', 'EEE', '[]', 't6'));
+    assert.strictEqual(group.observer_count, 3);
+    const empty = liveGroup({ observer_count: 3, distinct_iatas: ['AAA', 'BBB'] });
+    api.setFetchedChildren(empty, { hash: 'h' }, []);
+    assert.strictEqual(empty.observer_count, 3, 'an empty list says nothing');
+    assert.deepStrictEqual([...empty.distinct_iatas], ['AAA', 'BBB']);
+  });
+  test('a live child of an expanded row stales the virtual scroll row counts (#410, #1517)', () => {
+    const group = liveGroup({ hash: 'hr' });
+    api.setFetchedChildren(group, { hash: 'hr', id: 1 }, [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'BBB', '[]', 't1')]);
+    api._setDisplayGrouped(true);
+    api._setExpanded('hr', true);
+    try {
+      api._setDisplayPackets([group]);
+      assert.deepStrictEqual([...api._cumulativeRowOffsets()], [0, 3]);
+      api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't2'));
+      api._refreshRowCountsIfDirty();
+      assert.deepStrictEqual([...api._cumulativeRowOffsets()], [0, 4]);
+    } finally {
+      api._setExpanded('hr', false);
+      api._setDisplayPackets([]);
+      api._setDisplayGrouped(false);
+    }
   });
 
   test('sortGroupChildren handles null/empty gracefully', () => {
