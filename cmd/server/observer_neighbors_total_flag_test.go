@@ -84,7 +84,8 @@ func TestHealSchemaFlagsLatchesNeighborsTotal633(t *testing.T) {
 	for _, f := range []*schemaFlag{&db.isV3Flag, &db.hasResolvedPathFlag, &db.hasObsRawHexFlag, &db.hasScopeNameFlag,
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag, &db.hasClientDeclaredRegionsFlag,
-		&db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag, &db.hasObserverRoleFlag} {
+		&db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag, &db.hasObserverRoleFlag,
+		&db.hasGatewayFlag, &db.hasGatewayTelemetryFlag, &db.hasGatewayCliFlag} {
 		f.forceTrue()
 	}
 	done := make(chan struct{})

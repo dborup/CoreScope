@@ -281,6 +281,17 @@ var publicParamRoutes = map[string]string{
 	"POST /api/admin/account-links/{linkId}/remove":                paramAdminKey,
 	"POST /api/admin/link-objections/{id}/decide":                  paramAdminKey,
 	"GET /api/admin/region-scopes/requests/{id}":                   paramAdminKey,
+	// The gateway's routes. The telemetry ones take a repeater's or an
+	// observer's key; ?request={id} on GET /api/gateway/telemetry/{pubkey}
+	// is a query, answered only to the owner's session (401, 403), so it
+	// carries nothing on its own either.
+	"GET /api/account/nodes/{pubkey}/admin-keys":            paramSession,
+	"GET /api/gateway/telemetry/{pubkey}":                   paramMeshID,
+	"GET /api/gateway/routes/{pubkey}":                      paramMeshID,
+	"GET /api/gateway/hops/{pubkey}":                        paramMeshID,
+	"GET /api/gateway/telemetry/{pubkey}/series":            paramMeshID,
+	"GET /api/gateway/telemetry/observer/{key}":             paramMeshID,
+	"POST /api/admin/gateway/telemetry/{pubkey}/visibility": paramMeshID,
 }
 
 // capabilityParamNames only back the lists up: a parameter by one of these
