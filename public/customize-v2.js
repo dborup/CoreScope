@@ -2016,6 +2016,16 @@
       : names.length + ' saved filters are too long to go in the file and stay only in this browser: ' + _endSentence(list);
   }
 
+  // #1499: the Export panel says how many saved filters do not fit in the
+  // file, which holds the first 200.
+  function _overLimitText(n) {
+    if (!n) return '';
+    var head = 'The file holds at most ' + window.FilterUX.SavedFilters.maxFilters + ' saved filters. ';
+    return n === 1
+      ? head + '1 saved filter does not fit and stays only in this browser.'
+      : head + n + ' saved filters do not fit and stay only in this browser.';
+  }
+
   function _savedFilterLosses(data) {
     if (!Array.isArray(data.savedFilters)) return [];
     try { return window.FilterUX.SavedFilters.importLosses(data.savedFilters); } catch (e) { return []; }
@@ -4811,13 +4821,17 @@
     var delta = readOverrides();
     var json = JSON.stringify(delta, null, 2);
     var hasDelta = _hasResettableCustomization();
-    var tooLong = '';
-    try { tooLong = _tooLongText(window.FilterUX.SavedFilters.tooLong()); } catch (e) { /* filter-ux.js not loaded */ }
+    var tooLong = '', overLimit = '';
+    try {
+      tooLong = _tooLongText(window.FilterUX.SavedFilters.tooLong());
+      overLimit = _overLimitText(window.FilterUX.SavedFilters.overLimit());
+    } catch (e) { /* filter-ux.js not loaded */ }
 
     return '<div class="cust-panel' + (_activeTab === 'export' ? ' active' : '') + '" data-panel="export">' +
       '<p class="cust-section-title">Export / Import</p>' +
       '<p style="font-size:12px;color:var(--text-muted);margin-bottom:8px">Your customizations are stored in your browser. Export to share or back up. The file also holds your favorites, the My Mesh nodes kept in this browser and your saved packet filters, written as you typed them, so check what a filter names before you share the file.</p>' +
       (tooLong ? '<p class="cust-export-note" data-cv2-too-long>' + esc(tooLong) + '</p>' : '') +
+      (overLimit ? '<p class="cust-export-note" data-cv2-over-limit>' + esc(overLimit) + '</p>' : '') +
       '<div class="cust-export-btns">' +
         '<button class="cust-dl-btn" id="cv2Download"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-floppy-disk"/></svg> Download JSON</button>' +
         '<button class="cust-dl-btn" id="cv2ImportFile"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-folder-open"/></svg> Import File</button>' +
@@ -6015,6 +6029,7 @@
     importText: _importText,
     importConfirmText: _importConfirmText,
     tooLongText: _tooLongText,
+    overLimitText: _overLimitText,
     computeEffective: computeEffective,
     setOverride: setOverride,
     clearOverride: clearOverride,

@@ -806,6 +806,21 @@ test('importText keeps the error messages and changes nothing on a bad file', ()
   assert.strictEqual(JSON.stringify(c.ls._data), before);
 });
 
+// ── #1499: saved filters past 200 ──
+console.log('\n#1499 saved filters past 200:');
+
+test('overLimitText says how many saved filters do not fit in the file', () => {
+  const { api } = loadCustomizerWithFilters();
+  assert.strictEqual(api.overLimitText(0), '');
+  assert.strictEqual(api.overLimitText(1), 'The file holds at most 200 saved filters. 1 saved filter does not fit and stays only in this browser.');
+  assert.strictEqual(api.overLimitText(12), 'The file holds at most 200 saved filters. 12 saved filters do not fit and stay only in this browser.');
+});
+
+test('the Export panel says how many saved filters do not fit', () => {
+  const src = fs.readFileSync('public/customize-v2.js', 'utf8');
+  assert.ok(/data-cv2-over-limit/.test(src) && /SavedFilters\.overLimit\(\)/.test(src), 'the panel renders the over-limit note');
+});
+
 // ── #968 M2: the Live kiosk section ──
 console.log('\n#968 M2 kiosk section:');
 function loadCustomizerWithKiosk() {

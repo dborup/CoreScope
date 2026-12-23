@@ -14,6 +14,7 @@
  *    once, Cancel leaves storage byte for byte; an import that worked says
  *    so (and how many filters it replaced) in a role=status line in view;
  *    a refused file still says why
+ *  - #1499: the Export panel says how many saved filters do not fit past 200
  *  - #1499: on a cold start at 375x560 (no tip marked seen) no gesture tip
  *    lies over the customizer or its import answer
  *  SHOT_DIR=<dir> also saves screenshots of the notice and the answers, and
@@ -211,6 +212,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const fileReplace = writeFile('replace.json', { theme: { accent: '#2266aa' }, savedFilters: [{ name: 'From laptop', expr: 'hops > 1' }] });
   const fileBad = writeFile('bad.json', { savedFilters: 'nope' });
   const filePlain = writeFile('plain.json', { distanceUnit: 'km' });
+  const manyFilters = (n) => Array.from({ length: n }, (_, i) => ({ name: 'f' + i, expr: 'hops > ' + i, ts: i }));
   const shotDir = process.env.SHOT_DIR || '';
   const configs = [
     { w: 1280, h: 800, touch: false, theme: 'light' }, { w: 1280, h: 800, touch: false, theme: 'dark' },
@@ -266,6 +268,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       return r;
     };
 
+    const openCustomizer = async () => {
+      if (cfg.touch) {
+        await press('[data-bottom-nav-tab="more"]');
+        await press('[data-mpa-mirror="customizeToggle"]');
+      } else await press('#customizeToggle');
+      await rp.waitForSelector('.cust-overlay:not(.hidden)');
+    };
+
     await step(tag + ': the Export panel names a saved filter too long for the file, as text', async () => {
       await rp.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
       await rp.evaluate(([k, list]) => {
@@ -274,11 +284,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       }, [SF_KEY, LOCAL]);
       await rp.reload({ waitUntil: 'load' });
       await rp.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone && window.FilterUX);
-      if (cfg.touch) {
-        await press('[data-bottom-nav-tab="more"]');
-        await press('[data-mpa-mirror="customizeToggle"]');
-      } else await press('#customizeToggle');
-      await rp.waitForSelector('.cust-overlay:not(.hidden)');
+      await openCustomizer();
       await press('.cust-tab[data-tab="export"]');
       await rp.waitForSelector('[data-cv2-too-long]');
       const note = await rp.locator('[data-cv2-too-long]').textContent();
@@ -333,6 +339,18 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(dialogs.length === 2, 'no dialog for a refused file');
       await assertInView('#cv2ImportStatus');
       await shot('refused');
+    });
+
+    await step(tag + ': the Export panel says how many saved filters do not fit past 200', async () => {
+      await rp.evaluate(([k, list]) => localStorage.setItem(k, JSON.stringify(list)), [SF_KEY, manyFilters(203)]);
+      await press('.cust-close');
+      await rp.waitForSelector('.cust-overlay.hidden', { state: 'attached' });
+      await openCustomizer();
+      await rp.waitForSelector('[data-cv2-over-limit]');
+      const note = (await rp.locator('[data-cv2-over-limit]').textContent()).trim();
+      assert(note === 'The file holds at most 200 saved filters. 3 saved filters do not fit and stay only in this browser.', 'note: ' + note);
+      await assertInView('[data-cv2-over-limit]');
+      await shot('over-limit');
     });
 
     await step(tag + ': no page errors', async () => {

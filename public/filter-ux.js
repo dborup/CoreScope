@@ -68,12 +68,14 @@
 
   // Keep only user filters with a string name (1-64 characters) and a string
   // expression (1-500 UTF-8 bytes), never a built-in starter, the first of a
-  // repeated name, and at most 200. Returns fresh { name, expr } objects.
-  function _sanitize(arr) {
+  // repeated name, and at most max (default 200). Returns fresh { name, expr }
+  // objects.
+  function _sanitize(arr, max) {
     if (!Array.isArray(arr)) return [];
+    if (max == null) max = MAX_FILTERS;
     var out = [];
     var seen = Object.create(null); // no prototype, so '__proto__' is a plain key
-    for (var i = 0; i < arr.length && out.length < MAX_FILTERS; i++) {
+    for (var i = 0; i < arr.length && out.length < max; i++) {
       var f = arr[i];
       if (!f || typeof f !== 'object' || Array.isArray(f) || f.builtin === true) continue;
       var name = f.name, expr = f.expr;
@@ -139,12 +141,18 @@
 
   var SavedFilters = {
     defaults: function() { return DEFAULT_FILTERS.slice(); },
-    sanitize: _sanitize,
+    sanitize: function(arr) { return _sanitize(arr); },
+    maxFilters: MAX_FILTERS,
     importLosses: _importLosses,
     nameList: _nameList,
     // Names of the user's filters that are too long to go in an export.
     tooLong: function() {
       return _getStore().filter(_isTooLong).map(function(f) { return f.name; });
+    },
+    // #1499: how many of the user's filters would go in an export but for
+    // the 200 it holds.
+    overLimit: function() {
+      return Math.max(0, _sanitize(_getStore(), Infinity).length - MAX_FILTERS);
     },
     // The user's own filters for an export: name and expr only.
     exportUser: function() { return _sanitize(_getStore()); },

@@ -376,5 +376,23 @@ test('nameList() shortens long names and flattens control characters', () => {
   assert(SF.nameList(['\u{1F600}'.repeat(41)]) === '\u{1F600}'.repeat(40) + '…', 'cuts by characters, not UTF-16 units');
 });
 
+// ── #1499: import follow-ups ────────────────────────────────────────────
+console.log('\n=== #1499 import follow-ups ===');
+
+test('overLimit() counts the valid filters past the 200 the file holds', () => {
+  const { SF, ls } = freshUX();
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ name: 'f' + i, expr: 'hops > ' + i, ts: i }));
+  assert(SF.overLimit() === 0, 'none saved');
+  ls.setItem(SF_KEY, JSON.stringify(many(200)));
+  assert(SF.overLimit() === 0, 'exactly 200 fit');
+  ls.setItem(SF_KEY, JSON.stringify(many(203)));
+  assert(SF.overLimit() === 3, 'got ' + SF.overLimit());
+  assert(SF.exportUser().length === 200, 'the export still holds the first 200');
+  const mixed = many(201).concat([{ name: 'N'.repeat(65), expr: 'snr > 1' }, { name: 's', expr: 'snr > 1', builtin: true }]);
+  ls.setItem(SF_KEY, JSON.stringify(mixed));
+  assert(SF.overLimit() === 1, 'a too-long or built-in entry is not counted, got ' + SF.overLimit());
+  assert(SF.maxFilters === 200, 'the limit is exposed for the notice');
+});
+
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
 process.exit(fail > 0 ? 1 : 0);
