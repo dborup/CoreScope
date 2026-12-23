@@ -859,6 +859,14 @@ type PacketQuery struct {
 	Channel            string // channel_hash filter (#812). Plain names like "#test"/"public" or "enc_<HEX>" for encrypted
 	Order              string // ASC or DESC
 	ExpandObservations bool   // when true, include observation sub-maps in txToMap output
+	// MaxObservations caps the observations in one expanded answer (#1502):
+	// the page ends before the packet that would pass it, but always holds
+	// at least one packet. 0 = no cap. Ignored without ExpandObservations.
+	MaxObservations int
+	// AfterID keeps only transmissions with an id above it (#1502): a
+	// keyset cursor that eviction of the oldest packets cannot move, unlike
+	// Offset. Applied before Offset, Limit and Total. 0 = no cursor.
+	AfterID int
 
 	// AreaNodes is Area resolved to its member pubkeys (resolveAreaNodes /
 	// areaMemberSet) — the DB layer has no config.Areas. nil applies no area
@@ -884,6 +892,11 @@ type PacketResult struct {
 	Offset  int                      `json:"offset"`
 	// Dagi is set when a DAGI filter applied (#740).
 	Dagi *DagiFilterInfo `json:"dagi,omitempty"`
+	// Truncated says MaxObservations ended the page before the packet limit;
+	// NextOffset is where the next page starts (#1502). Both are absent from
+	// an answer that was not cut.
+	Truncated  bool `json:"truncated,omitempty"`
+	NextOffset int  `json:"nextOffset,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
@@ -896,6 +909,10 @@ func (db *DB) QueryPackets(q PacketQuery) (*PacketResult, error) {
 	}
 
 	where, args := db.buildTransmissionWhere(q)
+	if q.AfterID > 0 {
+		where = append(where, "t.id > ?") // #1502 keyset cursor
+		args = append(args, q.AfterID)
+	}
 	w := ""
 	if len(where) > 0 {
 		w = "WHERE " + strings.Join(where, " AND ")

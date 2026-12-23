@@ -100,7 +100,8 @@ func TestMessageHashScopeClassification(t *testing.T) {
 	}
 
 	w24 := mhsWindow(t, resp, "24h")
-	wantCh24 := MessageHashScopeCounts{Total: 7, OneByte: 3, NoScope: 4, Both: 1, UnknownHashSize: 2, UnknownScope: 1}
+	wantCh24 := MessageHashScopeCounts{Total: 7, OneByte: 3, NoScope: 4, Both: 1, UnknownHashSize: 2, UnknownScope: 1,
+		TwoByte: 1, ThreeByte: 1, TwoByteNoScope: 1}
 	if w24.Channel != wantCh24 {
 		t.Errorf("24h channel = %+v, want %+v", w24.Channel, wantCh24)
 	}
@@ -108,7 +109,8 @@ func TestMessageHashScopeClassification(t *testing.T) {
 	if w24.Direct != wantDM24 {
 		t.Errorf("24h direct = %+v, want %+v", w24.Direct, wantDM24)
 	}
-	wantAll24 := MessageHashScopeCounts{Total: 8, OneByte: 4, NoScope: 5, Both: 2, UnknownHashSize: 2, UnknownScope: 1}
+	wantAll24 := MessageHashScopeCounts{Total: 8, OneByte: 4, NoScope: 5, Both: 2, UnknownHashSize: 2, UnknownScope: 1,
+		TwoByte: 1, ThreeByte: 1, TwoByteNoScope: 1}
 	if w24.All != wantAll24 {
 		t.Errorf("24h all = %+v, want %+v", w24.All, wantAll24)
 	}
@@ -117,12 +119,14 @@ func TestMessageHashScopeClassification(t *testing.T) {
 	}
 
 	w7 := mhsWindow(t, resp, "7d")
-	wantAll7 := MessageHashScopeCounts{Total: 10, OneByte: 5, NoScope: 7, Both: 3, UnknownHashSize: 2, UnknownScope: 1}
+	wantAll7 := MessageHashScopeCounts{Total: 10, OneByte: 5, NoScope: 7, Both: 3, UnknownHashSize: 2, UnknownScope: 1,
+		TwoByte: 2, ThreeByte: 1, TwoByteNoScope: 2}
 	if w7.All != wantAll7 {
 		t.Errorf("7d all = %+v, want %+v", w7.All, wantAll7)
 	}
 	w30 := mhsWindow(t, resp, "30d")
-	wantAll30 := MessageHashScopeCounts{Total: 11, OneByte: 6, NoScope: 7, Both: 3, UnknownHashSize: 2, UnknownScope: 1}
+	wantAll30 := MessageHashScopeCounts{Total: 11, OneByte: 6, NoScope: 7, Both: 3, UnknownHashSize: 2, UnknownScope: 1,
+		TwoByte: 2, ThreeByte: 1, TwoByteNoScope: 2}
 	if w30.All != wantAll30 {
 		t.Errorf("30d all = %+v, want %+v", w30.All, wantAll30)
 	}
@@ -332,6 +336,18 @@ func TestMessageHashScopeAgreesWithChannelsPage(t *testing.T) {
 			}
 			if oneByte && noScope {
 				c.Both++
+			}
+			switch m["senderPathHashSize"] {
+			case 2:
+				c.TwoByte++
+				if noScope {
+					c.TwoByteNoScope++
+				}
+			case 3:
+				c.ThreeByte++
+				if noScope {
+					c.ThreeByteNoScope++
+				}
 			}
 		}
 		if c != got {
@@ -568,13 +584,23 @@ func TestMessageHashScopeHeadMatchesSenderHashSize(t *testing.T) {
 		if size == 0 {
 			want.UnknownHashSize++
 		}
-		if size == 1 {
+		switch size {
+		case 1:
 			want.OneByte++
+		case 2:
+			want.TwoByte++
+		case 3:
+			want.ThreeByte++
 		}
 		if rt == 1 {
 			want.NoScope++
-			if size == 1 {
+			switch size {
+			case 1:
 				want.Both++
+			case 2:
+				want.TwoByteNoScope++
+			case 3:
+				want.ThreeByteNoScope++
 			}
 		}
 	}
@@ -623,5 +649,159 @@ func TestMessageHashScopeHandlerStates(t *testing.T) {
 	body = MessageHashScopeResponse{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || !body.Building || body.Windows == nil {
 		t.Fatalf("building: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// #1522: every hash size, on every route kind, in every window, for both
+// message kinds. The expected counts come from the table below, not from
+// classifyMessageHashScope; 1-byte + 2-byte + 3-byte + unknown = total in
+// every window and kind, and each "of these, no scope" count is inside its
+// size's count and inside noScope.
+func TestMessageHashScopeAllHashSizes(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	now := time.Now().UTC()
+	d := 24 * time.Hour
+
+	// pathByte per hash size: hop count 2 so the width is not a zero-hop
+	// special case; 0xC2 is the reserved 4-byte width (unknown).
+	sizes := []struct {
+		size     int // 0 = unknown
+		pathByte string
+	}{{1, "02"}, {2, "42"}, {3, "82"}, {0, "C2"}}
+	routes := []struct {
+		route interface{}
+		hdr   byte // header route bits
+	}{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {nil, 1}}
+	ages := []time.Duration{2 * time.Hour, 3 * d, 20 * d, 40 * d} // 24h, 7d, 30d, outside
+
+	type key struct{ window, kind string }
+	want := map[key]*MessageHashScopeCounts{}
+	wantRouted := map[string]int{}
+	var rows []mhsRow
+	for ai, age := range ages {
+		for _, pt := range []int{PayloadGRP_TXT, PayloadTXT_MSG} {
+			for _, sz := range sizes {
+				for _, r := range routes {
+					// More copies of later combinations, so a count landing in
+					// the wrong field cannot match by chance.
+					copies := 1 + sz.size + ai
+					header := fmt.Sprintf("%02X", byte(pt)<<2|r.hdr)
+					raw := header
+					if r.hdr == 0 || r.hdr == 3 {
+						raw += "11223344"
+					}
+					raw += sz.pathByte + "AABBCCDDEEFF"
+					for c := 0; c < copies; c++ {
+						rows = append(rows, mhsRow{raw, r.route, pt, age})
+					}
+					for wi, wname := range []string{"24h", "7d", "30d"} {
+						if ai > wi {
+							continue
+						}
+						if r.route == 2 || r.route == 3 {
+							wantRouted[wname] += copies
+							continue
+						}
+						kind := "direct"
+						if pt == PayloadGRP_TXT {
+							kind = "channel"
+						}
+						for _, k := range []string{kind, "all"} {
+							c := want[key{wname, k}]
+							if c == nil {
+								c = &MessageHashScopeCounts{}
+								want[key{wname, k}] = c
+							}
+							c.Total += copies
+							noScope := r.route == 1
+							if noScope {
+								c.NoScope += copies
+							}
+							if r.route == nil {
+								c.UnknownScope += copies
+							}
+							switch sz.size {
+							case 0:
+								c.UnknownHashSize += copies
+							case 1:
+								c.OneByte += copies
+								if noScope {
+									c.Both += copies
+								}
+							case 2:
+								c.TwoByte += copies
+								if noScope {
+									c.TwoByteNoScope += copies
+								}
+							case 3:
+								c.ThreeByte += copies
+								if noScope {
+									c.ThreeByteNoScope += copies
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	insertMHSRows(t, db, now, rows)
+	resp, err := db.GetMessageHashScopeStats(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wname := range []string{"24h", "7d", "30d"} {
+		w := mhsWindow(t, resp, wname)
+		if w.DirectRouted != wantRouted[wname] {
+			t.Errorf("%s directRouted = %d, want %d", wname, w.DirectRouted, wantRouted[wname])
+		}
+		for kind, got := range map[string]MessageHashScopeCounts{"channel": w.Channel, "direct": w.Direct, "all": w.All} {
+			if exp := *want[key{wname, kind}]; got != exp {
+				t.Errorf("%s %s = %+v, want %+v", wname, kind, got, exp)
+			}
+			if sum := got.OneByte + got.TwoByte + got.ThreeByte + got.UnknownHashSize; sum != got.Total {
+				t.Errorf("%s %s: 1+2+3-byte+unknown = %d, total %d", wname, kind, sum, got.Total)
+			}
+			if got.Both > got.OneByte || got.TwoByteNoScope > got.TwoByte || got.ThreeByteNoScope > got.ThreeByte ||
+				got.Both+got.TwoByteNoScope+got.ThreeByteNoScope > got.NoScope {
+				t.Errorf("%s %s: an \"of these, no scope\" count is outside its size or noScope: %+v", wname, kind, got)
+			}
+			if got.TwoByte == 0 || got.ThreeByte == 0 || got.TwoByteNoScope == 0 || got.ThreeByteNoScope == 0 {
+				t.Errorf("%s %s: the fixture must exercise every size: %+v", wname, kind, got)
+			}
+		}
+	}
+}
+
+// #1522: the answer keeps every field it had, in the same order and with the
+// same meaning; the new fields come after them. An older client reading the
+// new answer, and the new page reading an older answer, both work.
+func TestMessageHashScopeCountsJSONKeepsOldFields(t *testing.T) {
+	c := MessageHashScopeCounts{Total: 10, OneByte: 4, NoScope: 6, Both: 3, UnknownHashSize: 1, UnknownScope: 2,
+		TwoByte: 3, ThreeByte: 2, TwoByteNoScope: 2, ThreeByteNoScope: 1}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = `{"total":10,"oneByte":4,"noScope":6,"both":3,"unknownHashSize":1,"unknownScope":2,`
+	const added = `"twoByte":3,"threeByte":2,"twoByteNoScope":2,"threeByteNoScope":1}`
+	if string(b) != old+added {
+		t.Fatalf("JSON = %s\nwant %s%s", b, old, added)
+	}
+	var back MessageHashScopeCounts
+	if err := json.Unmarshal([]byte(old[:len(old)-1]+"}"), &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Total != 10 || back.Both != 3 || back.TwoByte != 0 {
+		t.Fatalf("older answer decoded as %+v", back)
+	}
+	// OpenAPI documents every field.
+	props := messageHashScopeSchemas()["MessageHashScopeCounts"].Properties
+	for _, k := range []string{"total", "oneByte", "noScope", "both", "unknownHashSize", "unknownScope",
+		"twoByte", "threeByte", "twoByteNoScope", "threeByteNoScope"} {
+		if props[k] == nil || props[k].Description == "" {
+			t.Errorf("OpenAPI MessageHashScopeCounts lacks %q", k)
+		}
 	}
 }
