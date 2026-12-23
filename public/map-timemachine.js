@@ -87,6 +87,10 @@
   // Space kept between a popup and the map edge or the panel, in px
   // (Leaflet's default autoPanPadding).
   var POPUP_PAD = 5;
+  // #1471: the room the open panel takes from the bottom of its mount, a
+  // CSS variable on the mount: on a phone style.css stops Map Controls
+  // above it, so Map Controls no longer covers the panel's buttons.
+  var ROOM_VAR = '--tm-panel-room';
   var legendSeq = 0;
 
   // ── Dates: UTC day numbers (days since 1970-01-01) ───────────────────
@@ -448,6 +452,7 @@
     // and the timer that ends the hold after play reached the last step.
     var playFrom = 0, endTimer = null;
     var group = null, renderer = null, panel = null, ui = {}, toggle = null, toggleBtn = null, unwatch = null;
+    var roomObs = null;
     var colours = null, zoom = MARKER_ZOOM0;
     var roles = [], legendSig = '', legendOpen = false;
     var narrowMq = root.matchMedia ? root.matchMedia(LEGEND_NARROW) : null;
@@ -589,6 +594,25 @@
       panel.appendChild(el(doc, 'p', 'tm-note', NOTE));
       if (L.DomEvent) { L.DomEvent.disableClickPropagation(panel); L.DomEvent.disableScrollPropagation(panel); }
       opts.mount.appendChild(panel);
+      publishRoom();
+      if (root.ResizeObserver) {
+        roomObs = new root.ResizeObserver(publishRoom);
+        roomObs.observe(panel);
+        roomObs.observe(opts.mount);
+      }
+    }
+    // panelRoom: how far the panel's top is above el's bottom (0 if either
+    // cannot be measured). Read after layout: the panel's height follows
+    // the legend, the hint lines and the window.
+    function panelRoom(el) {
+      if (!panel || !el || !panel.getBoundingClientRect || !el.getBoundingClientRect) return 0;
+      return Math.max(0, Math.ceil(el.getBoundingClientRect().bottom - panel.getBoundingClientRect().top));
+    }
+    // publishRoom (#1471): the panel's room above the mount's bottom as
+    // --tm-panel-room, on every resize of the panel or the mount.
+    function publishRoom() {
+      var s = opts.mount.style;
+      if (panel && s && s.setProperty) s.setProperty(ROOM_VAR, panelRoom(opts.mount) + 'px');
     }
     // ── legend ──
     // syncLegendOpen: a wide screen always shows it; a phone shows it while
@@ -870,10 +894,7 @@
     // phone) is panned up instead. Read when a popup opens: the panel's
     // height changes with the legend and the window.
     function popupPadBottom() {
-      var c = map.getContainer && map.getContainer();
-      if (!panel || !c || !panel.getBoundingClientRect || !c.getBoundingClientRect) return POPUP_PAD;
-      var gap = c.getBoundingClientRect().bottom - panel.getBoundingClientRect().top;
-      return Math.max(POPUP_PAD, Math.ceil(gap) + POPUP_PAD);
+      return panelRoom(map.getContainer && map.getContainer()) + POPUP_PAD;
     }
 
     // ── open / close ──
@@ -956,6 +977,8 @@
       if (states) states.fill(0);
       period = null;
       if (narrowMq && narrowMq.removeEventListener) narrowMq.removeEventListener('change', syncLegendOpen);
+      if (roomObs) { roomObs.disconnect(); roomObs = null; }
+      if (opts.mount.style && opts.mount.style.removeProperty) opts.mount.style.removeProperty(ROOM_VAR);
       if (panel) { panel.remove(); panel = null; ui = {}; }
     }
     function closeMode() {
