@@ -272,7 +272,7 @@ test('#1106 a scroll() that returns false ends the hold (the page was scrolled a
 // scroll(true) runs just before a re-render.
 function fakeBox(o) {
   return Object.assign({
-    scrollTop: 0, scrollHeight: 3000, clientHeight: 600, scrollListeners: [],
+    scrollTop: 0, scrollHeight: 3000, clientHeight: 600, scrollListeners: [], style: {},
     getBoundingClientRect() { return { top: 100 }; },
     addEventListener(type, fn) { this.scrollListeners.push({ type, fn }); },
     removeEventListener(type, fn) { this.scrollListeners = this.scrollListeners.filter((l) => !(l.type === type && l.fn === fn)); },
@@ -726,6 +726,68 @@ test('#1498 F3 a scroll by the hold\'s last run leaves no scroll listener on the
   clock.advance(5000); // the fake never moves: every run waits on its own smooth scroll
   assert.strictEqual(clock.pending(), 0);
   assert.strictEqual(box.scrollListeners.length, 0, 'listeners left after the hold');
+});
+
+// #1512: Chromium's scroll anchoring puts back the px that a clamp took
+// once the page grows again below, a move of the box with the section in
+// place that the hold took for someone else's scroll: it let go with the
+// section 85 to 443 px off the top. So the hold turns scroll anchoring off
+// on the box from its first run, and gives the box its own value back
+// however the hold ends, so a reader who took over keeps their place when
+// late content arrives above.
+test('#1512 the hold turns scroll anchoring off on the box from its first run until it ends', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1012, { scrollIntoView(o) { this.scrolls.push(o); box.scrollTo(this.docTop); box.scrollEnd(); } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(100);
+  dls.rerender(); // a re-render during the delay only looks
+  clock.advance(199);
+  assert.strictEqual(box.style.overflowAnchor, undefined, 'turned off before the first run');
+  clock.advance(1);
+  assert.strictEqual(box.style.overflowAnchor, 'none');
+  clock.advance(500);
+  assert.strictEqual(box.style.overflowAnchor, 'none', 'turned back on during the hold');
+  clock.advance(5000);
+  assert.strictEqual(clock.pending(), 0);
+  assert.strictEqual(box.style.overflowAnchor, undefined, 'still off after the hold');
+});
+
+for (const [label, end] of [
+  ['the reader touches the page', (h) => h.win.fire('touchstart')],
+  ['the reader wheels', (h) => h.win.fire('wheel')],
+  ['the page is left (reset)', (h) => h.dls.reset()],
+  ['another deep link is scheduled', (h) => { h.dls.schedule('other', () => false); h.clock.advance(300); }],
+  ['the box is scrolled by someone else', (h, box) => { box.scrollTo(1500); h.clock.advance(250); }],
+]) {
+  test('#1512 the box gets its own scroll anchoring back when ' + label, () => {
+    const h = loadHold();
+    const box = fakeBox({ scrollTop: 0, style: { overflowAnchor: 'auto' } });
+    const el = fakeSection(box, 1012, { scrollIntoView(o) { this.scrolls.push(o); box.scrollTo(this.docTop); box.scrollEnd(); } });
+    h.dls.schedule('k', h.api.aligner(() => ({ box, el })));
+    h.clock.advance(550);
+    assert.strictEqual(box.style.overflowAnchor, 'none');
+    end(h, box);
+    assert.strictEqual(h.clock.pending(), 0, 'the hold went on');
+    assert.strictEqual(box.style.overflowAnchor, 'auto');
+  });
+}
+
+// The node page keeps #nodeFullBody across its re-renders, but find() looks
+// the box up on every run: a new box gets anchoring off, the old one back.
+test('#1512 a new box from find() gets scroll anchoring off and the old one gets it back', () => {
+  const { clock, dls, api } = loadHold();
+  let box = fakeBox({ scrollTop: 0 });
+  const first = box;
+  const el = fakeSection(box, 1012, { scrollIntoView(o) { this.scrolls.push(o); } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300);
+  box = fakeBox({ scrollTop: 0 });
+  clock.advance(250);
+  assert.strictEqual(first.style.overflowAnchor, undefined);
+  assert.strictEqual(box.style.overflowAnchor, 'none');
+  dls.reset();
+  assert.strictEqual(box.style.overflowAnchor, undefined);
 });
 
 test('#1106 aligner does nothing for a missing, hidden or not laid out section', () => {
