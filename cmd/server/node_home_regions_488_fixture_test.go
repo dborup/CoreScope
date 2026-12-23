@@ -86,7 +86,7 @@ func TestRP488_FixtureHomeRegionAttribution(t *testing.T) {
 	t.Logf("home regions: %v", placed)
 	t.Logf("| region | home nodes | multiByteNodes | attributionMethod |")
 	for _, r := range regions {
-		res := s.computeAnalyticsHashSizes(r, "")
+		res := s.computeAnalyticsHashSizes(r, "", TimeWindow{})
 		mb, _ := res["multiByteNodes"].([]map[string]interface{})
 		method, _ := res["attributionMethod"].(string)
 		t.Logf("| %s | %d | %d | %s |", r, perRegion[r], len(mb), method)
@@ -94,7 +94,7 @@ func TestRP488_FixtureHomeRegionAttribution(t *testing.T) {
 	homeCost := median(51, func() { home() })
 	buildCost := median(15, func() {
 		for _, r := range regions {
-			s.computeAnalyticsHashSizes(r, "")
+			s.computeAnalyticsHashSizes(r, "", TimeWindow{})
 		}
 	})
 	t.Logf("median computeNodeHomeRegions %v; median hash-size analytics build, all %d regions: %v", homeCost, len(regions), buildCost)
