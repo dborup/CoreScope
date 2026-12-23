@@ -1060,6 +1060,11 @@ docker run -d --name corescope \
   ghcr.io/kpa-clawbot/corescope:latest
 ```
 
+The bundled broker takes anonymous clients, and any of them may publish to any topic. Never name it in
+the gateway's `gateway.sources` (gateway downlink, `docs/specs/gateway-downlink.md`): an observer sends
+what arrives on `meshcore/downlink/<KEY>`, so the broker that carries downlink must let no one but
+CoreScope publish there.
+
 ### External broker
 
 To use your own MQTT broker (Mosquitto, EMQX, HiveMQ, etc.):
