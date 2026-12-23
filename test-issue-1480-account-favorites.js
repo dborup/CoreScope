@@ -26,14 +26,19 @@ async function check(label, fn) {
   catch (e) { failed++; console.log('  ❌ ' + label + ': ' + e.message); }
 }
 
-function makeCtx() {
-  const store = {};
+// makeCtx(shared): pass another env's { store, session } to load the page
+// again on the same browser tab (a reload, #1495).
+function makeCtx(shared) {
+  const store = shared ? shared.store : {};
+  const session = shared ? shared.session : {};
   const parses = { n: 0 };
+  const gets = { n: 0 };
   const countingJSON = {
     parse: function () { parses.n++; return JSON.parse.apply(JSON, arguments); },
     stringify: JSON.stringify.bind(JSON),
   };
   const routes = { config: { enabled: true }, account: { status: 200, body: null } };
+  const listeners = []; // window listeners, so a test can fire another tab's storage event
   const ctx = {
     console, Date, Math, Array, Object, String, Number, Boolean, RegExp, Error, TypeError,
     Map, Set, Promise, URLSearchParams, Infinity, NaN, parseInt, parseFloat, isNaN, isFinite,
@@ -42,15 +47,20 @@ function makeCtx() {
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     requestAnimationFrame: () => 0,
     performance: { now: () => Date.now() },
-    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
+    addEventListener: (type, fn) => { listeners.push({ type, fn }); },
+    removeEventListener: () => {}, dispatchEvent: () => {},
     CustomEvent: class CustomEvent {},
     location: { hash: '' },
     localStorage: {
-      getItem: k => (k in store ? store[k] : null),
+      getItem: k => { gets.n++; return k in store ? store[k] : null; },
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: k => { delete store[k]; },
     },
-    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    sessionStorage: {
+      getItem: k => (k in session ? session[k] : null),
+      setItem: (k, v) => { session[k] = String(v); },
+      removeItem: k => { delete session[k]; },
+    },
     document: {
       readyState: 'complete',
       createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, classList: { add() {}, remove() {}, toggle() {} } }),
@@ -91,12 +101,32 @@ function makeCtx() {
   ctx.debounce = fn => fn;
   load('neighbor-list.js');
   load('nodes.js');
-  return { ctx, store, routes, parses, load };
+  return { ctx, store, session, routes, parses, gets, load, listeners };
+}
+// otherTab: another tab of this browser writes (or removes, v === null)
+// localStorage key k; this tab gets the storage event.
+function otherTab(env, k, v) {
+  const oldValue = k in env.store ? env.store[k] : null;
+  if (v === null) delete env.store[k]; else env.store[k] = v;
+  const ev = { key: k, oldValue, newValue: v, storageArea: env.ctx.localStorage };
+  env.listeners.filter(l => l.type === 'storage').forEach(l => l.fn(ev));
 }
 
+// accountBody is GET /api/account's shape: the companion this session signed
+// in with (prefix) and every companion of the account (ids, #1129).
+function accountBody(nodes, prefix, ids) {
+  prefix = prefix || 'a1b2c3d4';
+  ids = ids || ['id-a1'];
+  return {
+    identityPrefix: prefix,
+    identities: ids.map((id, i) => ({ id, prefix: i === 0 ? prefix : 'f0f0f0f' + i, addedAt: 1, current: i === 0 })),
+    myNodes: nodes.map(pk => ({ pubkey: pk, name: 'n' })),
+    limits: { maxMyNodes: 50 },
+  };
+}
 // signIn boots the real account.js with the account holding `nodes`.
-async function signIn(env, nodes) {
-  env.routes.account = { status: 200, body: { identityPrefix: 'a1b2c3d4', myNodes: nodes.map(pk => ({ pubkey: pk, name: 'n' })), limits: { maxMyNodes: 50 } } };
+async function signIn(env, nodes, prefix, ids) {
+  env.routes.account = { status: 200, body: accountBody(nodes, prefix, ids) };
   if (!env.ctx.Account) env.load('account.js');
   await env.ctx.Account.boot();
   if (!env.ctx.Account.signedIn()) await env.ctx.Account.refresh();
@@ -208,9 +238,9 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     await signIn(env, [A]);
     assert.equal(env.ctx.toggleFavorite(A), false);
     await signOut(env); // no favorite is read while signed out
-    env.routes.account = { status: 200, body: { identityPrefix: 'ffffffff', myNodes: [{ pubkey: A, name: 'n' }], limits: { maxMyNodes: 50 } } };
+    env.routes.account = { status: 200, body: accountBody([A], 'ffffffff', ['id-other']) };
     await env.ctx.Account.refresh();
-    assert.equal(env.ctx.MyNodes.accountId(), 'ffffffff');
+    assert.equal(JSON.parse(env.store[env.ctx.MyNodes.ACCOUNT_KEY]).identityPrefix, 'ffffffff');
     assert.equal(env.ctx.isFavorite(A), true);
   });
 
@@ -218,7 +248,7 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     const env = makeCtx();
     await signIn(env, [A]);
     assert.equal(env.ctx.toggleFavorite(A), false);
-    env.routes.account.body = { identityPrefix: 'a1b2c3d4', myNodes: [A, B].map(pk => ({ pubkey: pk, name: 'n' })), limits: { maxMyNodes: 50 } };
+    env.routes.account.body = accountBody([A, B]);
     await env.ctx.Account.refresh();
     assert.equal(env.ctx.isFavorite(B), true);
     assert.equal(env.ctx.isFavorite(A), false);
@@ -282,6 +312,209 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     env.store[FAV] = JSON.stringify([X]);
     assert.equal(env.ctx.isFavorite(X), true);
     assert.equal(env.ctx.isFavorite(favs[0]), false);
+  });
+
+  console.log('\n=== #1495: clicked-off account stars across a reload, a companion change and sign-out ===');
+
+  await check('#1495 1: a hand-set star on an account node survives off, reload, on, sign out', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    assert.deepEqual(stored(env), [H], 'the off click removed the stored copy');
+    const env2 = makeCtx(env); // reload, same tab
+    await signIn(env2, [A, B]);
+    assert.equal(env2.ctx.isFavorite(A), false, 'still off after the reload, as before it');
+    assert.equal(env2.ctx.toggleFavorite(A), true);
+    assert.deepEqual(stored(env2), [H, A], 'the star set by hand is stored again');
+    await signOut(env2);
+    assert.equal(env2.ctx.isFavorite(A), true);
+  });
+
+  await check('#1495 1: the issue\'s order (off, reload, off, on, sign out) keeps the hand-set star', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B]);
+    env.ctx.toggleFavorite(A); // off: removes the stored copy
+    const env2 = makeCtx(env);
+    await signIn(env2, [A, B]);
+    if (env2.ctx.isFavorite(A)) env2.ctx.toggleFavorite(A); // off, if it shows on
+    assert.equal(env2.ctx.toggleFavorite(A), true);
+    await signOut(env2);
+    assert.equal(env2.ctx.isFavorite(A), true);
+    assert.deepEqual(stored(env2), [H, A]);
+  });
+
+  await check('#1495 1: an account node never stored is still not stored across a reload', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    const env2 = makeCtx(env);
+    await signIn(env2, [A, B]);
+    assert.equal(env2.ctx.isFavorite(B), false, 'still off after the reload');
+    assert.equal(env2.ctx.toggleFavorite(B), true);
+    assert.deepEqual(stored(env2), [H]);
+    await signOut(env2);
+    assert.equal(env2.ctx.isFavorite(B), false);
+  });
+
+  await check('#1495 1: after a reload the clicked-off stars of one account do not reach another account', async () => {
+    const env = makeCtx();
+    await signIn(env, [B]);
+    env.ctx.toggleFavorite(B);
+    const env2 = makeCtx(env);
+    env2.store[env2.ctx.MyNodes.ACCOUNT_KEY] = JSON.stringify({ identityPrefix: 'ffffffff', identities: ['id-other'], max: 50, nodes: [{ pubkey: B, name: 'n' }] });
+    assert.equal(env2.ctx.isFavorite(B), true, 'another account (other companion, no shared id) sees its own star');
+  });
+
+  await check('#1495 2: the same account through another companion keeps the clicked-off stars', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B], 'a1b2c3d4', ['id-a1', 'id-a2']);
+    env.ctx.toggleFavorite(A); // off, removes the stored copy
+    env.ctx.toggleFavorite(B); // off, never stored
+    env.routes.account = { status: 200, body: accountBody([A, B], '99999999', ['id-a2', 'id-a1']) };
+    await env.ctx.Account.refresh();
+    assert.equal(JSON.parse(env.store[env.ctx.MyNodes.ACCOUNT_KEY]).identityPrefix, '99999999');
+    assert.equal(env.ctx.isFavorite(A), false, 'A stays off');
+    assert.equal(env.ctx.isFavorite(B), false, 'B stays off');
+    assert.equal(env.ctx.toggleFavorite(A), true);
+    assert.deepEqual(stored(env), [H, A], 'the hand-set star is restored');
+  });
+
+  await check('#1495 2: another account (no shared companion) still starts with its own stars', async () => {
+    const env = makeCtx();
+    await signIn(env, [A], 'a1b2c3d4', ['id-a1']);
+    env.ctx.toggleFavorite(A);
+    env.routes.account = { status: 200, body: accountBody([A], '99999999', ['id-b1']) };
+    await env.ctx.Account.refresh();
+    assert.equal(env.ctx.isFavorite(A), true);
+  });
+
+  await check('#1495 3: signing out forgets the clicked-off stars at once, even with no read in between', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, [A]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    await signOut(env); // no favorite is read while signed out
+    assert.deepEqual(Object.keys(env.session).filter(k => /favorites/.test(k)), [], 'nothing left in sessionStorage');
+    await signIn(env, [A]); // the same account and companion again
+    assert.equal(env.ctx.isFavorite(A), true, 'the star shows again, through the account');
+    const env2 = makeCtx(env); // nor after a reload
+    await signIn(env2, [A]);
+    assert.equal(env2.ctx.isFavorite(A), true);
+  });
+
+  await check('#1495 1: an account node never stored, off, reload, on, reload, stays on (F2)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    const env2 = makeCtx(env);
+    await signIn(env2, [A, B]);
+    assert.equal(env2.ctx.isFavorite(B), false, 'still off after the first reload');
+    assert.equal(env2.ctx.toggleFavorite(B), true);
+    const hidden = env2.session['meshcore-favorites-account-hidden'];
+    assert.ok(!hidden || !JSON.parse(hidden).keys.some(e => e[0] === B), 'the on click is written back: ' + hidden);
+    const env3 = makeCtx(env2);
+    await signIn(env3, [A, B]);
+    assert.equal(env3.ctx.isFavorite(B), true, 'still on after the second reload');
+    assert.deepEqual(stored(env3), [H], 'and never stored');
+  });
+
+  await check('#1495 2: the same prefix with companion ids on both sides and none shared is another account (F3)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env.ctx.toggleFavorite(A), false); // removes A's hand star
+    // The companion is moved to account X (a fresh link id), X signs in.
+    const env2 = makeCtx(env); // reload
+    await signIn(env2, [A], 'a1b2c3d4', ['id-x1']);
+    assert.equal(env2.ctx.isFavorite(A), true, 'X starts with its own star on');
+    assert.equal(env2.ctx.toggleFavorite(A), false);
+    assert.equal(env2.ctx.toggleFavorite(A), true);
+    assert.deepEqual(stored(env2), [H], 'X does not restore the star A clicked off');
+  });
+
+  await check('#1495 2: an older record without companion ids still matches by prefix (F3)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B], 'a1b2c3d4', ['id-a1']);
+    env.ctx.toggleFavorite(B);
+    const v = JSON.parse(env.session['meshcore-favorites-account-hidden']);
+    v.ids = []; // written before the ids were known
+    env.session['meshcore-favorites-account-hidden'] = JSON.stringify(v);
+    const env2 = makeCtx(env);
+    await signIn(env2, [B], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env2.ctx.isFavorite(B), false, 'kept: one side has no ids');
+  });
+
+  await check('#1495 2: a prefix match adopts the companion ids, so a later move is seen (F3)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B], 'a1b2c3d4', ['id-a1']);
+    env.ctx.toggleFavorite(B);
+    const v = JSON.parse(env.session['meshcore-favorites-account-hidden']);
+    v.ids = [];
+    env.session['meshcore-favorites-account-hidden'] = JSON.stringify(v);
+    const env2 = makeCtx(env);
+    await signIn(env2, [B], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env2.ctx.isFavorite(B), false);
+    assert.deepEqual(JSON.parse(env2.session['meshcore-favorites-account-hidden']).ids, ['id-a1'], 'the ids are adopted');
+    const env3 = makeCtx(env2); // the companion now belongs to another account
+    await signIn(env3, [B], 'a1b2c3d4', ['id-x1']);
+    assert.equal(env3.ctx.isFavorite(B), true, 'the other account starts with its own star on');
+  });
+
+  await check('#1495 3: a sign-out in another tab forgets this tab\'s clicked-off stars (F4)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    const KEY = env.ctx.MyNodes.ACCOUNT_KEY;
+    const acct = env.store[KEY];
+    otherTab(env, KEY, null); // the other tab signs out
+    assert.deepEqual(Object.keys(env.session).filter(k => /favorites/.test(k)), [], 'nothing left in sessionStorage');
+    otherTab(env, KEY, acct); // and the same account signs in again there
+    assert.equal(env.ctx.isFavorite(A), true, 'A shows again, through the account');
+    assert.equal(env.ctx.isFavorite(B), true, 'B shows again, through the account');
+    assert.deepEqual(stored(env), [H]);
+    const env2 = makeCtx(env); // nor after a reload
+    assert.equal(env2.ctx.isFavorite(B), true);
+    // Other keys, or the account changing in another tab, are not a sign-out.
+    env2.ctx.toggleFavorite(B);
+    otherTab(env2, 'meshcore-theme', 'dark');
+    otherTab(env2, 'meshcore-theme', null);
+    otherTab(env2, KEY, acct.replace('"max":50', '"max":51'));
+    assert.equal(env2.ctx.isFavorite(B), false, 'still off');
+    // One listener for the page, none added per row or per click.
+    const count = () => env2.listeners.filter(l => l.type === 'storage').length;
+    const before = count();
+    for (let i = 0; i < 100; i++) env2.ctx.favStar(i.toString(16).padStart(64, '0'));
+    env2.ctx.toggleFavorite(B); env2.ctx.toggleFavorite(B);
+    otherTab(env2, KEY, null);
+    assert.equal(count(), before, 'storage listeners: ' + before + ' -> ' + count());
+  });
+
+  await check('#1495 3: localStorage.clear() in another tab forgets them too (F4)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B]);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    Object.keys(env.store).forEach(k => { delete env.store[k]; });
+    env.listeners.filter(l => l.type === 'storage').forEach(l => l.fn({ key: null, newValue: null }));
+    assert.deepEqual(Object.keys(env.session).filter(k => /favorites/.test(k)), [], 'nothing left in sessionStorage');
+  });
+
+  await check('#1495 4: 2,000 favStar calls read localStorage at most twice per row', async () => {
+    for (const signedIn of [false, true]) {
+      const env = makeCtx();
+      env.store[FAV] = JSON.stringify([H]);
+      if (signedIn) await signIn(env, [A, B]);
+      env.ctx.isFavorite(A); // warm
+      env.gets.n = 0;
+      for (let i = 0; i < 2000; i++) env.ctx.favStar(i.toString(16).padStart(64, '0'));
+      assert.ok(env.gets.n <= 4000, (signedIn ? 'signed in' : 'signed out') + ': localStorage.getItem calls: ' + env.gets.n);
+    }
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

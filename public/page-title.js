@@ -24,6 +24,7 @@
     nodes: 'Nodes',
     'node-analytics': 'Node Analytics',
     'node-reach': 'Reach',
+    'node-telemetry': 'Telemetry',
     observers: 'Observers',
     'observer-detail': 'Observer',
     analytics: 'Analytics',

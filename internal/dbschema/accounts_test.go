@@ -61,7 +61,7 @@ func TestEnsureAccountsNodeLinkTables(t *testing.T) {
 			t.Fatalf("run %d: %v", i, err)
 		}
 	}
-	for _, tbl := range []string{"account_node_links", "account_notices", "link_objections"} {
+	for _, tbl := range []string{"account_node_links", "account_notices", "link_objections", "account_admin_keys", "account_access_lists"} {
 		found := false
 		for _, have := range AccountTables {
 			found = found || have == tbl
@@ -181,5 +181,55 @@ func TestLinkConsentColumnDefinedOnce(t *testing.T) {
 	}
 	if n := strings.Count(string(src), "show_public_consent INTEGER"); n != 1 {
 		t.Fatalf("the show_public_consent column definition is written %d times in dbschema.go, want once (LinkConsentColumnDDL)", n)
+	}
+}
+
+// The admin keys and access lists the admin console reports, their
+// constraints, and that they go with the account.
+func TestEnsureAccountsAdminKeyTables(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "k.db")+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := EnsureAccounts(db); err != nil {
+		t.Fatal(err)
+	}
+	mustExec := func(q string, args ...interface{}) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustFail := func(why, q string, args ...interface{}) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err == nil {
+			t.Errorf("%s: accepted", why)
+		}
+	}
+	aid, pk, key := "a0000000000000000000000000000001", strings.Repeat("c1", 32), strings.Repeat("d2", 32)
+	mustExec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, aid)
+	ins := `INSERT INTO account_admin_keys (account_id, pubkey, admin_key, status, first_at, reported_at, request_id) VALUES (?, ?, ?, ?, 1, 1, 'r')`
+	for _, st := range []string{"pending", "enrolled", "removal_requested"} {
+		mustExec(ins, aid, pk, strings.Repeat(st[:1]+"0", 32), st)
+	}
+	mustExec(ins, aid, pk, key, "removed")
+	mustFail("the same key twice", ins, aid, pk, key, "pending")
+	mustFail("an unknown status", ins, aid, pk, strings.Repeat("e3", 32), "locked")
+	mustFail("a short key", ins, aid, pk, key[:62], "pending")
+	mustFail("no account", ins, "a0000000000000000000000000000009", pk, strings.Repeat("e3", 32), "pending")
+	list := `INSERT OR REPLACE INTO account_access_lists (account_id, pubkey, entries, read_at, request_id) VALUES (?, ?, ?, 1, 'r')`
+	mustExec(list, aid, pk, "aabbccddeeff03")
+	mustExec(list, aid, pk, strings.Repeat("aabbccddeeff03", 23))
+	mustFail("24 entries", list, aid, pk, strings.Repeat("aabbccddeeff03", 24))
+	mustFail("half an entry", list, aid, pk, "aabbccddeeff0")
+	mustFail("no entries", list, aid, pk, "")
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM account_access_lists`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("one list per account and node: %d %v", n, err)
+	}
+	mustExec(`DELETE FROM accounts WHERE account_id = ?`, aid)
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM account_admin_keys) + (SELECT COUNT(*) FROM account_access_lists)`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("left after the account: %d %v", n, err)
 	}
 }

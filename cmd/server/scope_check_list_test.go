@@ -493,7 +493,6 @@ func TestScopeCheckMeshguideURLConfigKey(t *testing.T) {
 		{`{"scopeCheck":{"meshguideUrl":"javascript:alert(1)"}}`, meshguideScopesURL},
 		{`{"scopeCheck":{"meshguideUrl":"https://"}}`, meshguideScopesURL},
 		{`{"scopeCheck":{"meshguideUrl":"/relative"}}`, meshguideScopesURL},
-		{`{"scopeCheck":{"meshguideUrl":42}}`, meshguideScopesURL},
 		{`{"scopeCheck":{"MeshguideUrl":"` + mirror + `"}}`, meshguideScopesURL},
 		{`{"ScopeCheck":{"meshguideUrl":"` + mirror + `"}}`, meshguideScopesURL},
 	}
@@ -510,6 +509,8 @@ func TestScopeCheckMeshguideURLConfigKey(t *testing.T) {
 			t.Errorf("%s: ScopeCheckMeshguideURL() = %q, want %q", c.json, got, c.want)
 		}
 	}
+	// #1527: a number used to drop the whole file; now it stops the start.
+	assertConfigStopFor(t, `{"scopeCheck":{"meshguideUrl":42}}`, "scopeCheck.meshguideUrl")
 	var nilCfg *Config
 	if got := nilCfg.ScopeCheckMeshguideURL(); got != meshguideScopesURL {
 		t.Errorf("nil config: %q", got)

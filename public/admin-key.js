@@ -8,7 +8,8 @@
  *
  * request(method, path, opts) calls /api + path and resolves to the parsed
  * JSON body (null when empty); a non-2xx answer rejects with an Error whose
- * message is the server's {error} and whose status is the HTTP status.
+ * message is the server's {error}, whose status is the HTTP status and
+ * whose reason is the server's {reason} ('' when it gave none).
  * opts.admin adds the key as X-API-Key, opts.body is sent as JSON and
  * opts.signal is passed through. #1017 M6: opts.raw is sent as it is (a
  * photo Blob) with opts.contentType, and opts.blob resolves to the body as
@@ -46,6 +47,7 @@
           if (!res.ok) {
             var err = new Error((data && data.error) || ('Request failed (' + res.status + ')'));
             err.status = res.status;
+            err.reason = data && typeof data.reason === 'string' ? data.reason : '';
             throw err;
           }
           return data;

@@ -221,10 +221,28 @@ func newKeyedRateLimiter(perPeriod int, period time.Duration) *ipRateLimiter {
 	}
 }
 
+// newKeyedBurstLimiter is newKeyedRateLimiter with its own burst: perPeriod
+// a period on average, but at most burst at once (gateway: 60 an hour,
+// bursts of 10). burst <= 0 or > perPeriod means perPeriod.
+func newKeyedBurstLimiter(perPeriod int, period time.Duration, burst int) *ipRateLimiter {
+	l := newKeyedRateLimiter(perPeriod, period)
+	if l != nil && burst > 0 && burst < perPeriod {
+		l.burst = l.interval * time.Duration(burst)
+	}
+	return l
+}
+
 // allowKey charges one request to key; see allow.
 func (l *ipRateLimiter) allowKey(key string) (bool, time.Duration) {
+	ok, wait, _ := l.allowKeyWhy(key)
+	return ok, wait
+}
+
+// allowKeyWhy is allowKey that also says when a refusal came from the table
+// being full of other keys' windows (a flat minute), not from key's own.
+func (l *ipRateLimiter) allowKeyWhy(key string) (ok bool, wait time.Duration, full bool) {
 	if l == nil {
-		return true, 0
+		return true, 0, false
 	}
 	now := l.now()
 	l.mu.Lock()
@@ -234,7 +252,7 @@ func (l *ipRateLimiter) allowKey(key string) (bool, time.Duration) {
 		l.collectLocked(now)
 		if len(l.clients) >= l.maxClients {
 			l.rejected.Add(1)
-			return false, time.Minute
+			return false, time.Minute, true
 		}
 	}
 	if tat.Before(now) {
@@ -243,10 +261,10 @@ func (l *ipRateLimiter) allowKey(key string) (bool, time.Duration) {
 	next := tat.Add(l.interval)
 	if wait := next.Sub(now) - l.burst; wait > 0 {
 		l.rejected.Add(1)
-		return false, wait
+		return false, wait, false
 	}
 	l.clients[key] = next
-	return true, 0
+	return true, 0, false
 }
 
 // refund gives back one charge made by allow for r's client, for a request
