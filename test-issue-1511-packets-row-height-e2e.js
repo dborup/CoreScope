@@ -28,9 +28,8 @@
  *    popover of a focused pill stays by it and as the user left it (open,
  *    closed, pinned) through a resize and a scroll.
  *
- * The rows are the fixture's own. On macOS those with an emoji are left out:
- * macOS's emoji font makes such a row 4 px taller (#1567), Linux's (CI) does
- * not, and CI keeps them.
+ * The rows are the fixture's own, those with an emoji included: since #1567
+ * they are as tall as the others with Apple's emoji font too.
  *
  * Chromium's scroll anchoring moves the list back after each jump, which hides
  * most of it. Not every browser does that, so the list is given
@@ -62,8 +61,6 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-const EMOJI = /\p{Extended_Pictographic}/u;
-
 async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true, heardThrice = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
@@ -87,8 +84,8 @@ async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, 
   await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    const real = (body.packets || []).filter(p => process.platform !== 'darwin' || !EMOJI.test(JSON.stringify(p)));
-    assert(real.length > 0, 'precondition: the fixture has recent packets (without an emoji on macOS)');
+    const real = body.packets || [];
+    assert(real.length > 0, 'precondition: the fixture has recent packets');
     body.packets = Array.from({ length: loaded }, (_, i) => ({ ...real[i % real.length],
       hash: hashOf(i), latest: new Date(Date.now() - i * 1000).toISOString(),
       ...(heardThrice ? { count: 3, observation_count: 3 } : {}) }));
@@ -101,8 +98,8 @@ async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, 
   await page.route(/\/api\/packets\?(?!.*groupByHash=true)/, async (route) => {
     const res = await route.fetch();
     const body = await res.json();
-    const real = (body.packets || []).filter(p => process.platform !== 'darwin' || !EMOJI.test(JSON.stringify(p)));
-    assert(real.length > 0, 'precondition: the fixture has observations (without an emoji on macOS)');
+    const real = body.packets || [];
+    assert(real.length > 0, 'precondition: the fixture has observations');
     body.packets = Array.from({ length: loaded }, (_, i) => {
       const at = new Date(Date.now() - i * 1000).toISOString();
       return { ...real[i % real.length], id: 1000000 + i, hash: hashOf(i >> 1), timestamp: at, first_seen: at };
