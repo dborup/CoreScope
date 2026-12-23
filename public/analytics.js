@@ -2409,7 +2409,7 @@
       const threeCollisions = collisionRowCount(sizeData);
       el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, threeCollisions) +
         `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${threeCollisions > 0 ? ' See collision details below.' : ''}</p>` +
-        `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ This tab only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
+        `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ The 3-byte view only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
       return;
     }
 
@@ -4446,7 +4446,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     const totalConfigured = configuredCount[1] + configuredCount[2] + configuredCount[3];
 
     // Operational collisions per tier: only consider repeaters CONFIGURED
-    // for this hash size — same definition the Hash Issues tab uses.
+    // for exactly this hash size. Hash Issues counts more: its 1-byte view
+    // also counts repeaters set to 2 or 3 bytes, its 2-byte view those set
+    // to 3 bytes (#1564, #1580).
     // n.hash_size is enriched on the /nodes payload from GetNodeHashSizeInfo.
     // #1306: keep the per-tier *node lists* per colliding slice so we can
     // surface WHICH prefixes/nodes collide (not just an aggregate count).
@@ -4465,7 +4467,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // #1306: precompute colliding slices per tier (entries with >1 node) for
     // the "Show N colliding slices →" expandable lists. THEORETICAL = across
     // every repeater's pubkey prefix (math fact). OPERATIONAL = only among
-    // repeaters configured for this hash size (matches Hash Issues tab math).
+    // repeaters configured for exactly this hash size (not the Hash Issues
+    // set, which adds repeaters set to a larger size: #1564, #1580).
     const collEntries = { theoretical: { 1: [], 2: [], 3: [] }, operational: { 1: [], 2: [], 3: [] } };
     [1, 2, 3].forEach(b => {
       collEntries.theoretical[b] = [...idx[b].entries()]
@@ -4606,8 +4609,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;font-size:0.85em">
             <strong>ℹ️ About these numbers:</strong> The primary count is how many repeaters are <em>configured</em> for each hash size (their advertised path hash byte length), matching the
-            <a href="#/analytics?tab=hashsizes" style="color:var(--link-color)">Hash Stats</a> tab. Address conflicts (would-collide-if-used) count colliding slices among repeaters configured for the same hash size — same definition the
-            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab uses, except Hash Issues counts collisions <em>actually observed in packet traffic</em> rather than theoretical. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
+            <a href="#/analytics?tab=hashsizes" style="color:var(--link-color)">Hash Stats</a> tab. Address conflicts (would-collide-if-used) count colliding slices among repeaters configured for exactly that hash size. The
+            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab counts collisions <em>actually observed in packet traffic</em>, and counts more repeaters: its 1-byte view also counts repeaters set to 2 or 3 bytes, and its 2-byte view repeaters set to 3 bytes, because a repeater still answers to its first bytes when a packet uses a shorter path size. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
           </div>
         </div>
       </div>

@@ -15,6 +15,8 @@
  *  2. Stubbed: a 2-byte group with two colliding prefixes is 2 on the card
  *     (it was 1: one group), and an older-shaped 1-byte response with a
  *     shared cell but no list rows is a 0 that is not a control.
+ *  3. Prefix Tool: the About text no longer claims the Hash Issues
+ *     definition (review finding 1).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1564-collision-card-count-e2e.js
  */
@@ -159,6 +161,22 @@ async function stubbed(browser, vp) {
   }
 }
 
+async function prefixToolText(browser, vp) {
+  const { ctx, page, errors } = await newPage(browser, vp);
+  try {
+    await page.goto(BASE + '/#/analytics?tab=prefix-tool', { waitUntil: 'domcontentloaded' });
+    const about = page.locator('#analyticsContent div', { hasText: 'About these numbers' }).last();
+    await about.waitFor({ state: 'attached' });
+    const text = (await about.textContent()).replace(/\s+/g, ' ');
+    assert(!/same definition/i.test(text), 'About text still claims the Hash Issues definition');
+    assert(text.includes('configured for exactly that hash size'), 'About text says exactly that size');
+    assert(text.includes('its 2-byte view repeaters set to 3 bytes'), 'About text names the Hash Issues difference');
+    assert(!errors.length, 'page errors: ' + errors.join('; '));
+  } finally {
+    await ctx.close();
+  }
+}
+
 (async () => {
   const requireChromium = process.env.CHROMIUM_REQUIRE === '1';
   let browser;
@@ -181,6 +199,8 @@ async function stubbed(browser, vp) {
     await step(`${vp.label}: card equals the Collision Risk rows for 1-, 2- and 3-byte (CI fixture)`, () => realFixture(browser, vp));
     await step(`${vp.label}: card counts prefixes, never a list it cannot show (stubbed)`, () => stubbed(browser, vp));
   }
+
+  await step('Prefix Tool: About text no longer claims the Hash Issues definition', () => prefixToolText(browser, VIEWPORTS[0]));
 
   await browser.close();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
