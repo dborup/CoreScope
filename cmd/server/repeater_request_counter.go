@@ -90,16 +90,38 @@ type requestLogin struct {
 	sender [32]byte
 }
 
+// #1481: first_seen comes from the ingestor's clock, the hour from the
+// server's. A transmission stamped at most requestClockTolerance into the
+// next hour counts in the server's current hour, and leaves the window
+// with it. One stamped further ahead is dropped, counted in outOfWindow,
+// and withholds the destination's names while its hour is in the window.
+const (
+	requestClockTolerance  = time.Minute
+	requestMaxCarriedPairs = 256
+)
+
 type requestHour struct {
 	totals       map[byte]*destinationTotals // at most 256
 	logins       map[requestLogin]int64      // earliest login (unix nanos), at most exitHintMaxAnonSenders
-	firstRequest map[uint16]int64            // earliest REQ (unix nanos), same cap as req; stats only
+	firstRequest map[uint16]int64            // earliest REQ (unix nanos), keys of req and carried; stats only
+	// REQ pairs stamped in the next hour (#1481), at most
+	// requestMaxCarriedPairs. Kept out of req, which the exit hint reads,
+	// so the hint keeps refusing them. Allocated on first use.
+	carried map[uint16]requestCounts
 }
 
 func (b *requestHour) reset() {
 	clear(b.totals)
 	clear(b.logins)
 	clear(b.firstRequest)
+	clear(b.carried)
+}
+
+func (b *requestHour) carriedPairs() map[uint16]requestCounts {
+	if b.carried == nil {
+		b.carried = make(map[uint16]requestCounts)
+	}
+	return b.carried
 }
 
 func (b *requestHour) destination(dest byte) *destinationTotals {
@@ -156,6 +178,11 @@ const (
 	requestUnknown
 	requestDirect
 	requestFlood
+
+	// Set on a transmission counted in the hour before its stamp's
+	// (#1481), so its later observations find the same bucket. It shares
+	// route's byte, so StoreObs stays 168 bytes.
+	requestCarried requestRoute = 1 << 7
 )
 
 // Firmware appends a hop on flood and removes one on direct. A direct
@@ -165,6 +192,12 @@ const (
 type requestPath struct {
 	flood, short, long uint8 // plus one, leaving zero for no evidence
 	route              requestRoute
+}
+
+func (p requestPath) kind() requestRoute { return p.route &^ requestCarried }
+func (p requestPath) carried() bool      { return p.route&requestCarried != 0 }
+func (p *requestPath) setKind(r requestRoute) {
+	p.route = p.route&requestCarried | r
 }
 
 func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
@@ -179,11 +212,11 @@ func (p *requestPath) observe(tx *StoreTx, o *StoreObs) {
 	}
 	switch rt {
 	case RouteFlood, RouteTransportFlood:
-		p.route = requestFlood
+		p.setKind(requestFlood)
 		p.flood = max(p.flood, length, 1)
 	case RouteDirect, RouteTransportDirect:
-		if p.route != requestFlood {
-			p.route = requestDirect
+		if p.kind() != requestFlood {
+			p.setKind(requestDirect)
 		}
 		if length > 0 {
 			if p.short == 0 || length < p.short {
@@ -198,7 +231,7 @@ func (p requestPath) relays() uint32 {
 	return uint32(max(p.flood, 1) - 1 + (p.long - p.short))
 }
 
-func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, value *requestCounts, full bool, toa *relayToA) {
+func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, value *requestCounts, full, carried bool, toa *relayToA) {
 	var prev requestPath
 	if i > 0 {
 		prev = tx.Observations[i-1].requestPath
@@ -207,6 +240,9 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 	next := prev
 	if i == 0 {
 		next.route = requestUnknown
+		if carried {
+			next.route |= requestCarried
+		}
 	}
 	next.observe(tx, obs)
 	obs.requestPath = next
@@ -224,10 +260,10 @@ func (b *exitHintBucket) observeRequest(tx *StoreTx, i int, src, dest byte, valu
 	// Count a mixed transmission once, under flood. A late flood replaces
 	// a previous direct classification without increasing the count.
 	if prev.route != next.route {
-		switch next.route {
+		switch next.kind() {
 		case requestFlood:
 			delta.flood = 1
-			if prev.route == requestDirect {
+			if prev.kind() == requestDirect {
 				total.direct--
 				if !full {
 					value.direct--
@@ -311,9 +347,11 @@ func (c *exitHintCounter) requestWindow(now time.Time) *[256]requestSummary {
 			for key, at := range b.logins {
 				logins = append(logins, timedLogin{key, at})
 			}
-			for k, v := range b.req {
-				first, known := b.firstRequest[k]
-				buf = append(buf, pair{k, requestPairSummary{v, first, known}})
+			for _, m := range [...]map[uint16]requestCounts{b.req, b.carried} {
+				for k, v := range m {
+					first, known := b.firstRequest[k]
+					buf = append(buf, pair{k, requestPairSummary{v, first, known}})
+				}
 			}
 		}
 		c.mu.Unlock()
@@ -331,6 +369,16 @@ func (c *exitHintCounter) requestWindow(now time.Time) *[256]requestSummary {
 			pairs[p.k] = v
 		}
 		buf = buf[:0]
+	}
+	// Read after the buckets: a drop before any transmission counted there
+	// is then always seen.
+	c.mu.Lock()
+	dropped := c.requestDropped
+	c.mu.Unlock()
+	for dest, hour := range dropped {
+		if hour > h-c.requestHours {
+			result[dest].incomplete = true
+		}
 	}
 	for k, v := range pairs {
 		sum := &result[byte(k)]
