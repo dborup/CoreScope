@@ -371,9 +371,14 @@
     // Focus trap: keep Tab cycling inside the panel while open.
     panel.addEventListener('keydown', function (e) {
       if (e.key !== 'Tab' || !isOpen()) return;
-      const focusables = panel.querySelectorAll(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
+      // What is hidden, or held by a closed <details>, is in the DOM but
+      // cannot take focus.
+      const focusables = [...panel.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+      )].filter(el => {
+        const shut = el.closest('details:not([open])');
+        return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
+      });
       if (!focusables.length) return;
       const first = focusables[0], last = focusables[focusables.length - 1];
       const active = document.activeElement;
@@ -393,6 +398,8 @@
     // Single Escape handler shared across all uses.
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && isOpen()) {
+        // This press is used up: a page under the sheet must not act on it.
+        e.preventDefault();
         e.stopPropagation();
         close();
       }
@@ -1778,11 +1785,15 @@
                 _invalidateRowCounts();
               }
             } else {
-              // New group
+              // New group: the fields of a grouped API row (groupedTxsToPage
+              // in cmd/server/store.go) that the row and the filter read, so
+              // `snr > 5` or the Scope cell is the same before a reload (#1470).
               const newGroup = {
                 hash: h,
                 count: 1,
                 observer_count: 1,
+                observation_count: 1,
+                first_seen: p.first_seen,
                 latest: p.timestamp,
                 observer_id: p.observer_id,
                 observer_name: p.observer_name,
@@ -1790,6 +1801,10 @@
                 path_json: p.path_json,
                 resolved_path: p.resolved_path,
                 payload_type: p.payload_type,
+                route_type: p.route_type,
+                scope_name: p.scope_name,
+                snr: p.snr,
+                rssi: p.rssi,
                 raw_hex: p.raw_hex,
                 decoded_json: p.decoded_json,
               };

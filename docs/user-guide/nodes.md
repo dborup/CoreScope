@@ -98,6 +98,18 @@ For repeaters and rooms, two optional cards can follow:
 - **Owners**: how many verified owners the node has. Only shown when the site has accounts turned on and at least one owner proved control of the node. See the [Owner guide](owner-guide.md).
 - **Antenna**: the node's antenna details. Shown on every repeater and room page whenever the site has antenna height claims turned on, whether or not an owner took part. See [Antenna height claims](antenna-height-claims.md).
 
+### Requests from the mesh
+
+On repeater, room server and sensor pages (and in the narrow-screen slide-over), this public section shows how often the node is asked for something over the mesh, such as its status, telemetry or neighbours. The first line gives the requests per day and the total for the period. Below it are the logins and answers per day, the share of requests sent by flood (across the whole mesh instead of along a known route) and the estimated airtime per day. A node with at least 10 requests a day is also compared with the visible repeaters: the line gives the percentage with fewer requests.
+
+These are counts by the first two characters of a key, the *prefix*, not authenticated counts for individual nodes. If other nodes share the node's prefix, the section says so, and **How is this counted?** lists the visible ones. Airtime covers the observed requests and their relays with the configured LoRa preset, not every transmission on the mesh. Requests that no observer heard are not counted.
+
+If the server has not counted the whole period, a line says how many of its hours are fully counted, or that the server could not confirm it. An hour counts when the server loaded it at startup with a verified start, or starts after the server did (the hour it started in does not count). The daily numbers always divide by the full period, so they are probably too low until it is covered.
+
+**Who asks** lists up to ten sender prefixes, with the number of requests from each. Where a sender asks at least 100 times a day (the site can change this limit with `listRequestersFromPerDay`), the whole period is counted, and the prefix matches a login that came before its requests, the server adds a probable name and daily numbers; a known exit links to its observer page. The name is a best guess, never proof. When several logged-in nodes share a prefix, the visible ones are named and the count belongs to them together. A client that stays logged in can send requests without a login in the period, so many rows show only a prefix and a count. Names are left out while the period is only partly counted or the list may be incomplete.
+
+Use the **Link to section** link (or `#/nodes/<public key>?section=node-requests`) to share this section. The section is absent when the site's request statistics are disabled.
+
 ### Recent Adverts
 
 The adverts this node sent, newest first. The counts show how many were heard in the last 24 hours and 7 days, per kind of route:
