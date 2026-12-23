@@ -1002,7 +1002,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"uniquePackets":   count("Transmissions first seen this hour with at least one long hop."),
 				"edges":           count("Distinct long edges heard this hour, without hidden identities' edges."),
 				"persistentEdges": count("Of edges, those persistent now."),
-				"maxKm":           num("Longest of those edges, 0.1 km; 0 without one."),
+				"maxKm":           num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in edges); 0 without an edge within rules.maxKm."),
 				"hubEdges":        count("Yh: edges of the hour that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes."),
 				"lifted":          {Type: "boolean", Description: "uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges."},
 			},
@@ -1017,7 +1017,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"peakPackets":   count("uniquePackets of the peak hour."),
 				"peakHubEdges":  count("hubEdges of the peak hour."),
 				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
-				"maxKm":         num("Longest of those edges, 0.1 km."),
+				"maxKm":         num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in distinctEdges); 0 without an edge within rules.maxKm."),
 			},
 		},
 		"PropagationEndpoint": {
@@ -1034,11 +1034,11 @@ func propagationSchemas() map[string]*openAPISchema {
 		},
 		"PropagationLongestLink": {
 			Type: "object", Nullable: true,
-			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link; provisional while history.loading is true.",
+			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Leaves out a link whose ends are now more than rules.maxKm apart (#1456); it stays in the lists, so the first row of sort=km can be farther. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link is within rules.maxKm; provisional while history.loading is true.",
 			Properties: map[string]*openAPISchema{
 				"from": openAPIRef("PropagationEndpoint"),
 				"to":   openAPIRef("PropagationEndpoint"),
-				"km":   num("Distance between the advertised positions when first classified, 0.1 km."),
+				"km":   num("Distance between from and to as shown (the advertised positions now), 0.1 km. An end that moved since the link was heard keeps the link's counts, not its old distance (#1456)."),
 			},
 		},
 		"PropagationEdge": {
@@ -1046,7 +1046,7 @@ func propagationSchemas() map[string]*openAPISchema {
 			Properties: map[string]*openAPISchema{
 				"from":          openAPIRef("PropagationEndpoint"),
 				"to":            openAPIRef("PropagationEndpoint"),
-				"km":            num("Great-circle distance between the advertised positions when first classified, 0.1 km."),
+				"km":            num("Great-circle distance between from and to as shown (the advertised positions now), 0.1 km. An end that moved since the link was heard keeps the link's hours, packets and verdicts, not its old distance (#1456)."),
 				"packets":       count("Transmissions over this edge since it entered the edge map (each counted once)."),
 				"firstSeen":     {Type: "string", Description: "RFC3339 first_seen of the first such transmission."},
 				"lastSeen":      {Type: "string", Description: "RFC3339 first_seen of the newest such transmission."},
