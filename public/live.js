@@ -1314,6 +1314,12 @@
     if (prompt) prompt.classList.add('hidden');
   }
 
+  function vcrTogglePause() {
+    if (VCR.mode === 'PAUSED') vcrUnpause();
+    else if (VCR.mode === 'REPLAY') { stopReplay(); vcrSetMode('PAUSED'); }
+    else vcrPause();
+  }
+
   function vcrUnpause() {
     if (VCR.mode !== 'PAUSED') return;
     if (VCR.scrubTs != null) {
@@ -4089,11 +4095,7 @@
     });
 
     // === VCR event listeners ===
-    document.getElementById('vcrPauseBtn').addEventListener('click', () => {
-      if (VCR.mode === 'PAUSED') vcrUnpause();
-      else if (VCR.mode === 'REPLAY') { stopReplay(); vcrSetMode('PAUSED'); }
-      else vcrPause();
-    });
+    document.getElementById('vcrPauseBtn').addEventListener('click', vcrTogglePause);
     document.getElementById('vcrLiveBtn').addEventListener('click', vcrResumeLive);
     document.getElementById('vcrSpeedBtn').addEventListener('click', vcrSpeedCycle);
     document.getElementById('vcrRewindBtn').addEventListener('click', () => {
@@ -5213,6 +5215,8 @@
   window._liveVcrSpeedCycle = vcrSpeedCycle;
   window._liveSpeedLabel = speedLabel;
   window._liveVcrPause = vcrPause;
+  window._liveVcrTogglePause = vcrTogglePause;
+  window._liveStartReplay = startReplay;
   window._liveVcrResumeLive = vcrResumeLive;
   window._liveVcrSetMode = vcrSetMode;
   // #1207 test seams: expose production feed mutators so E2E can exercise
