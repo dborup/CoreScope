@@ -2212,7 +2212,7 @@ func TestStoreGetAnalyticsHashSizes(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 	if result["total"] == nil {
 		t.Error("expected total field")
 	}
@@ -2223,7 +2223,7 @@ func TestStoreGetAnalyticsHashSizes(t *testing.T) {
 	_ = dist
 
 	t.Run("with region", func(t *testing.T) {
-		r := store.GetAnalyticsHashSizes("SJC", "")
+		r := store.GetAnalyticsHashSizes("SJC", "", TimeWindow{})
 		_ = r
 	})
 }
@@ -2234,7 +2234,7 @@ func TestHashSizesDistributionByRepeatersFiltersRole(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 
 	// distributionByRepeaters should only count repeater nodes.
 	// Rich test DB: aabbccdd11223344 = repeater (hash size 2), eeff00112233aabb = companion (hash size 3).
@@ -2948,12 +2948,12 @@ func TestCacheHitHashSizes(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	r1 := store.GetAnalyticsHashSizes("", "")
+	r1 := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 	if r1 == nil {
 		t.Fatal("expected hash sizes result")
 	}
 
-	r2 := store.GetAnalyticsHashSizes("", "")
+	r2 := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 	if r2 == nil {
 		t.Fatal("expected cached hash sizes result")
 	}
@@ -3374,7 +3374,7 @@ func TestAnalyticsHashSizesZeroHopSkip(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 
 	// The node should appear in multiByteNodes (hashSize=2 from the flood advert)
 	// If the zero-hop bug is present, hashSize would be 1 and the node would NOT
@@ -3440,7 +3440,7 @@ func TestAnalyticsHashSizesZeroHopSkipTransportDirect(t *testing.T) {
 	store := NewPacketStore(db, nil)
 	store.Load()
 
-	result := store.GetAnalyticsHashSizes("", "")
+	result := store.GetAnalyticsHashSizes("", "", TimeWindow{})
 
 	multiByteNodes, ok := result["multiByteNodes"].([]map[string]interface{})
 	if !ok {

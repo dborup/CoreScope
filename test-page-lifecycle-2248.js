@@ -76,6 +76,7 @@ function analyticsEnvironment() {
     addEventListener: (type, fn) => windowListeners.set(type, fn), removeEventListener: type => windowListeners.delete(type),
     requestAnimationFrame() {}, cancelAnimationFrame() {}, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
     localStorage: { getItem: () => null, setItem() {} }, CLIENT_TTL: {}, RegionFilter, AreaFilter, initTabBar() {},
+    escapeHtml: value => String(value).replace(/</g, '&lt;'),
     registerPage: (_name, p) => { page = p; },
     api: path => { const request = { path, ...deferred() }; requests.push(request); return request.promise; },
     fetchAllNodes: () => new Promise(() => {}), fetch: () => new Promise(() => {}),
@@ -145,27 +146,64 @@ function analyticsEnvironment() {
     assert.equal(env.requests.length, 18, 'one mount and one filter change, not leaked callbacks');
     env.page.destroy();
   });
-  await test('a self-loading deep-linked tab starts before bulk answers land', async () => {
+  await test('a self-loading deep-linked tab defers the shared batch and is not restarted by its answers', async () => {
     const env = analyticsEnvironment(); env.context.location.hash = '#/analytics?tab=prefix-tool';
     // The tab buttons are actual known buttons, not a selector derived from URL text.
-    env.el('analyticsTabs').querySelectorAll = () => [
-      { dataset: { tab: 'overview' }, classList: { add() {}, remove() {} } },
-      { dataset: { tab: 'prefix-tool' }, classList: { add() {}, remove() {} } },
-    ];
+    const tabs = ['overview', 'rf', 'prefix-tool'].map(tab => ({ dataset: { tab }, classList: { add() {}, remove() {} } }));
+    env.el('analyticsTabs').querySelectorAll = () => tabs;
+    const click = tab => env.el('analyticsTabs').dispatch('click', { target: { closest: () => tabs.find(btn => btn.dataset.tab === tab) } });
+    const paths = () => env.requests.map(request => request.path);
     await env.page.init(env.app);
     assert.match(env.el('analyticsContent').innerHTML, /Loading prefix data/);
-    assert.equal(env.requests.length, 7, 'one prefix request plus six bulk requests');
+    assert.deepEqual(paths(), ['/analytics/hash-sizes'], 'only the independent tab makes a request');
+
+    env.AreaFilter.areaQueryString = () => '&area=A';
+    env.AreaFilter.fire();
+    assert.deepEqual(paths(), ['/analytics/hash-sizes', '/analytics/hash-sizes?area=A'], 'filter change refreshes only the independent tab');
+
+    click('overview');
+    assert.equal(env.requests.length, 8, 'first shared tab starts one six-request batch');
+    const firstBatch = env.requests.slice(2);
+    const sharedEndpoints = ['hash-sizes', 'rf', 'topology', 'channels', 'hash-collisions', 'relay-airtime-share'];
+    const batchPaths = area => sharedEndpoints.map(endpoint => '/analytics/' + endpoint + (endpoint === 'channels' ? '' : '?area=' + area));
+    assert.deepEqual(firstBatch.map(request => request.path), batchPaths('A'), 'the deferred batch uses the current filter');
+    click('rf');
+    assert.equal(env.requests.length, 8, 'another shared tab joins the in-flight batch');
+
+    click('prefix-tool');
+    assert.equal(env.requests.length, 9, 'the independent tab starts its own request again');
+    const content = env.el('analyticsContent');
+    const prefixHtml = content.innerHTML;
     const bulk = JSON.parse(fs.readFileSync('test-fixtures/analytics-tabs-172.json', 'utf8'));
     const key = { 'hash-sizes': 'hashData', rf: 'rfData', topology: 'topoData', channels: 'chanData', 'hash-collisions': 'collisionData' };
-    for (const request of env.requests.slice(-6)) {
-      const name = request.path.split('/').pop().split('?')[0];
-      request.resolve(name === 'relay-airtime-share' ? { rows: [] } : bulk[key[name]]);
-    }
-    await flush();
-    assert.equal(env.requests.length, 7, 'a bulk success must not start the independent tab again');
+    const resolveBatch = async requests => {
+      for (const request of requests) {
+        const name = request.path.split('/').pop().split('?')[0];
+        request.resolve(name === 'relay-airtime-share' ? { rows: [] } : bulk[key[name]]);
+      }
+      await flush();
+    };
+    await resolveBatch(firstBatch);
+    assert.equal(env.requests.length, 9, 'a bulk success must not start the independent tab again');
+    assert.equal(content.innerHTML, prefixHtml, 'a bulk success must not redraw the independent tab');
+    click('overview');
+    assert.equal(env.requests.length, 9, 'the shared tab reuses the loaded batch');
+    assert.match(content.innerHTML, /Total Transmissions/);
+
+    click('prefix-tool');
+    assert.equal(env.requests.length, 10);
+    env.AreaFilter.areaQueryString = () => '&area=B';
     env.AreaFilter.fire();
-    assert.equal(env.requests.length, 14, 'a filter change refreshes bulk and the selected independent tab once');
+    assert.equal(env.requests.length, 11, 'changing the filter discards the old batch but does not eagerly reload it');
+    click('overview');
+    assert.equal(env.requests.length, 17);
+    const secondBatch = env.requests.slice(11);
+    assert.deepEqual(secondBatch.map(request => request.path), batchPaths('B'));
     env.page.destroy();
+    content.innerHTML = 'New page';
+    await resolveBatch(secondBatch);
+    assert.equal(content.innerHTML, 'New page', 'a bulk success after destroy must not render');
+    assert.equal(env.requests.length, 17);
   });
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed) process.exitCode = 1;

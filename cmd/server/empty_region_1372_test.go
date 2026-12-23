@@ -214,12 +214,12 @@ func TestHashSizesAllAndCachedEmptyHome1372(t *testing.T) {
 		}
 	}
 	s.mu.Unlock()
-	global := s.GetAnalyticsHashSizes("", "")
+	global := s.GetAnalyticsHashSizes("", "", TimeWindow{})
 	if len(global["multiByteNodes"].([]map[string]interface{})) == 0 {
 		t.Fatal("fixture did not establish multi-byte home evidence")
 	}
 	for _, all := range []string{"All", " all , , "} {
-		if got := s.GetAnalyticsHashSizes(all, ""); !reflect.DeepEqual(got, global) {
+		if got := s.GetAnalyticsHashSizes(all, "", TimeWindow{}); !reflect.DeepEqual(got, global) {
 			t.Errorf("All changed home attribution or multi-byte nodes")
 		}
 	}
@@ -240,7 +240,7 @@ func TestHashSizesAllAndCachedEmptyHome1372(t *testing.T) {
 	}
 	// The independently loaded home evidence must not override a resolved
 	// empty set, including a cached empty result or failed membership lookup.
-	if got := s.GetAnalyticsHashSizes("NEW", ""); got["total"] != 0 {
+	if got := s.GetAnalyticsHashSizes("NEW", "", TimeWindow{}); got["total"] != 0 {
 		t.Fatalf("home attribution bypassed explicitly empty membership: %v", got["total"])
 	}
 }

@@ -119,8 +119,8 @@
   // page shows a "still loading" state and retries on the server's
   // interval until ANALYTICS_WARMUP_MAX_MS has passed since the load
   // began, and only then shows the error. Like the distance tab (#120),
-  // every load and destroy() bump _loadGen, so a response or retry from an
-  // older load never renders, and at most one retry timer exists.
+  // resetting the load and destroy() bump _loadGen, so a response or retry
+  // from an older load never renders, and at most one retry timer exists.
   var ANALYTICS_WARMUP_MAX_MS = 120000;
   var _loadRetryTimer = null;
   var _loadGen = 0;
@@ -139,6 +139,11 @@
   function _cancelLoadRetry() {
     _loadGen++;
     if (_loadRetryTimer) { clearTimeout(_loadRetryTimer); _loadRetryTimer = null; }
+  }
+  function resetAnalyticsLoad() {
+    _cancelLoadRetry();
+    _analyticsData = { deferred: true };
+    _loadStatusHtml = LOADING_HTML;
   }
   var _wardrivingRefreshTimer = null;
   function _stopWardrivingRefresh() {
@@ -460,17 +465,17 @@
     }
     _updateDagiNotice();
 
-    // Independent tabs fetch their own data; the bulk load must not defer
-    // their first render or start them a second time when its answers land.
-    if (!LOAD_TABS.has(_currentTab)) renderTab(_currentTab);
-    loadAnalytics();
+    resetAnalyticsLoad();
+    renderTab(_currentTab);
   }
 
   function reloadForFilters() {
-    loadAnalytics();
+    // Discard the previous batch even on an independent tab. The first
+    // shared tab to render uses the latest filters.
+    resetAnalyticsLoad();
     // Areas (DAGI) ignores region, area and window (#1002), and so does the
     // network-wide Propagation (#1111 M2b) and Growth (#1038 M2) tabs: no refetch.
-    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
+    if (_currentTab !== 'growth' && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -670,32 +675,27 @@
     return values;
   }
 
-  async function loadAnalytics(startedAt) {
+  async function loadAnalytics(startedAt = Date.now()) {
     if (_dagiPending) return;
-    _cancelLoadRetry();
     const gen = _loadGen;
-    if (startedAt === undefined) { startedAt = Date.now(); _loadStatusHtml = LOADING_HTML; }
+    _analyticsData = {}; // Pending: later tab clicks share this batch.
     try {
-      _analyticsData = {};
       const rqs = RegionFilter.regionQueryString(); // "&region=..." or ""
       const aqs = _nodeScopeQs();                   // "&area=...&kommune=..." or ""
       // Time window picker (#842) — append &window=… when set.
-      // NOTE: only the three window-aware endpoints (rf/topology/channels)
-      // receive ?window=…; hash-sizes and hash-collisions are about node
-      // identity / hash-byte distribution and intentionally span all data.
       const twEl = document.getElementById('analyticsTimeWindow');
       const twVal = twEl ? twEl.value : '';
       const tws = twVal ? '&window=' + encodeURIComponent(twVal) : '';
-      // hash-sizes / hash-collisions: region + area, no window
+      // Hash collisions describe node identities across the retained history.
       const baseQ = rqs + aqs;
-      // rf / topology: region + area + window
+      // RF, topology and hash-size packet counts use the selected window.
       const windowedQ = rqs + aqs + tws;
       // channels: region + window (no area per original PR intent)
       const chanQ = rqs + tws;
       // This load retries 503s itself (retry503:false), see _loadGen.
       const opts = { ttl: CLIENT_TTL.analyticsRF, retry503: false };
       const [hashData, rfData, topoData, chanData, collisionData, airtimeData] = await Promise.all([
-        api(withQuery('/analytics/hash-sizes', baseQ), opts),
+        api(withQuery('/analytics/hash-sizes', windowedQ), opts),
         api(withQuery('/analytics/rf', windowedQ), opts),
         api(withQuery('/analytics/topology', windowedQ), opts),
         api(withQuery('/analytics/channels', chanQ), opts),
@@ -740,7 +740,11 @@
     const el = document.getElementById('analyticsContent');
     const d = _analyticsData;
     if (_dagiPending) { el.innerHTML = LOADING_HTML; return; }
-    if (LOAD_TABS.has(tab) && !d.rfData) { el.innerHTML = _loadStatusHtml; return; }
+    if (LOAD_TABS.has(tab) && !d.rfData) {
+      el.innerHTML = _loadStatusHtml;
+      if (d.deferred) loadAnalytics();
+      return;
+    }
     switch (tab) {
       case 'overview': renderOverview(el, d); break;
       case 'rf': renderRF(el, d.rfData); break;
@@ -1809,7 +1813,7 @@
             const maxRepeaters = Math.max(dr[1] || 0, dr[2] || 0, dr[3] || 0, 1);
             const colors = { 1: '#ef4444', 2: '#22c55e', 3: '#3b82f6' };
             return `<h4 style="margin:16px 0 4px">By Repeaters</h4>
-              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters</p>
+              <p class="text-muted">${totalRepeaters.toLocaleString()} unique repeaters across the retained history</p>
               <div class="hash-bars">
                 ${[1, 2, 3].map(size => {
                   const count = dr[size] || 0;
@@ -1956,7 +1960,7 @@
       '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
         '<div>' +
           '<h3 style="margin:0">Multi-Byte Hash Adopters</h3>' +
-          '<p class="text-muted" style="margin:4px 0 0;font-size:0.8em">Nodes advertising with 2+ byte hash paths. ' +
+          '<p class="text-muted" style="margin:4px 0 0;font-size:0.8em">Nodes advertising with 2+ byte hash paths across the retained history. ' +
           '<strong>Confirmed</strong> = seen advertising with multi-byte hash. ' +
           '<strong>Suspected</strong> = prefix appeared in a multi-byte path. ' +
           '<strong>Unknown</strong> = no multi-byte evidence yet.</p>' +

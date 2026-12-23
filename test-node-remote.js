@@ -678,6 +678,12 @@ async function refusals() {
   res = await r.session.ping(r.say);
   eq(res.error, 'CoreScope\'s answer did not come through (HTTP 504), so this page cannot tell whether it took the command. It may have gone out.',
     'a proxy\'s 504 is not CoreScope refusing it');
+  r = await rig({ http: { status: 503, body: { error: 'Upstream unavailable' } } });
+  res = await r.session.ping(r.say);
+  eq(res.error, ctx.window.MeshSession.lostAnswerText(503), 'a proxy\'s 503 with a JSON error of its own is not CoreScope refusing it');
+  r = await rig({ http: { status: 503, body: { error: 'the gateway is busy, please try again', queued: false } } });
+  res = await r.session.ping(r.say);
+  eq(res.error, 'The gateway queue is full. Try again shortly.', 'CoreScope\'s own 503, marked queued: false, is a refusal');
   r = await rig({ network: true });
   res = await r.session.ping(r.say);
   eq(res.error, 'Could not reach CoreScope.', 'no network');
