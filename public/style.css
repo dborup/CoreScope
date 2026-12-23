@@ -4445,6 +4445,15 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
   .collision-risk-table th { font-size: 9px; letter-spacing: 0; }
   .collision-risk-table td .badge:not(.collision-own-size) { font-size: 10px; padding: 2px 4px; }
 }
+/* #1587: the assessment badges on the palette -700 shades other badges use
+ * (.badge-success, .badge-danger, .badge-hash-*): light text clears WCAG AA
+ * on all four, in both themes (#f9fafb on green-700 4.8:1, amber-700
+ * 4.8:1, red-700 6.2:1, gray-600 7.2:1). */
+.collision-class { color: var(--palette-gray-50); }
+.collision-class-local { background: var(--palette-green-700); }
+.collision-class-regional { background: var(--palette-amber-700); }
+.collision-class-distant { background: var(--palette-red-700); }
+.collision-class-unknown { background: var(--palette-gray-600); }
 .collision-path-note { font-size: 0.75em; margin-top: 2px; }
 .collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
 .collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }

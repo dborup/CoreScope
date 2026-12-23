@@ -7418,6 +7418,37 @@ console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path
   });
 }
 
+// ===== analytics.js: Collision Risk assessment badges (#1587) =====
+console.log('\n=== analytics.js: Collision Risk badge classes (#1587) ===');
+{
+  const ctx = makeSandbox();
+  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const node = (pk, hs, lat) => ({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk, role: 'repeater', hash_size: hs, lat, lon: lat ? 12.5 : 0 });
+  const kinds = ['local', 'regional', 'distant', 'incomplete'];
+  const rows = n => Array.from({ length: n }, (_, i) => {
+    const p = i.toString(16).toUpperCase().padStart(2, '0');
+    return { prefix: p, byte_size: 1, appearances: 2, classification: kinds[i % 4], with_coords: 2, max_dist_km: 10,
+      nodes: [node(p.toLowerCase() + 'a', 1, 55.6), node(p.toLowerCase() + 'b', 1, 55.7)] };
+  });
+
+  test('#1587 the four assessment badges are classes on palette variables, no inline colour', () => {
+    render({ collisions: rows(4) }, 1);
+    const badges = [...listEl.innerHTML.matchAll(/<span class="badge collision-class collision-class-(\w+)"([^>]*)>/g)];
+    assert.deepStrictEqual(badges.map(m => m[1]), ['local', 'regional', 'distant', 'unknown']);
+    for (const m of badges) assert.ok(!/style=/.test(m[2]), 'badge ' + m[1] + ' carries an inline style');
+    assert.ok(!/status-green\);color:#fff|#6b7280/.test(listEl.innerHTML), 'old inline badge colours are gone');
+  });
+}
+
 // ===== analytics.js: renderCollisionsFromServer node links (#757) =====
 console.log('\n=== analytics.js: renderCollisionsFromServer collision table ===');
 {
