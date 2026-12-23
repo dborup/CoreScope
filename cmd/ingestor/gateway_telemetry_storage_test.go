@@ -356,6 +356,40 @@ func TestTelemetryPruneInSlices(t *testing.T) {
 	}
 }
 
+// A series goes only when it has neither readings nor day rows left. The
+// prune keeps the cutoff's own day row, so a series whose readings were
+// all before the cutoff, on the cutoff's day, keeps its day row and stays
+// (a later series could otherwise take its id and the row). A series with
+// neither goes.
+func TestTelemetryPruneKeepsASeriesWithOnlyADayRow(t *testing.T) {
+	r := newGwRig(t)
+	day := dayOf(r.clock.Unix()) * 86400
+	cutoff := day + 12*3600
+	kept, gone := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	r.seedReading(kept, cutoff-60, "voltage", 1, 4)        // the cutoff's day
+	r.seedReading(gone, cutoff-3*86400, "voltage", 1, 3.5) // a day wholly before it
+	res, err := pruneTelemetryReadings(context.Background(), r.store.db, nil, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_telemetry_readings`); n != 0 {
+		t.Fatalf("%d readings before the cutoff left", n)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_telemetry_series WHERE pubkey = ?`, kept); n != 1 {
+		t.Fatal("a series with a day row left was removed")
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_telemetry_daily d JOIN gateway_telemetry_series s ON s.id = d.series
+		WHERE s.pubkey = ? AND d.day = ?`, kept, dayOf(cutoff)); n != 1 {
+		t.Fatalf("the cutoff's day row: %d", n)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_telemetry_series WHERE pubkey = ?`, gone); n != 0 || res.series != 1 {
+		t.Fatalf("the series with neither: %d left, %d removed", n, res.series)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_telemetry_daily WHERE series NOT IN (SELECT id FROM gateway_telemetry_series)`); n != 0 {
+		t.Fatalf("%d day rows without a series", n)
+	}
+}
+
 // The prune reads and deletes by series, through the primary keys: no
 // statement scans a readings or day table.
 func TestTelemetryPruneQueryPlans(t *testing.T) {
