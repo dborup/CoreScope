@@ -38,6 +38,7 @@ function makeCtx(shared) {
     stringify: JSON.stringify.bind(JSON),
   };
   const routes = { config: { enabled: true }, account: { status: 200, body: null } };
+  const listeners = []; // window listeners, so a test can fire another tab's storage event
   const ctx = {
     console, Date, Math, Array, Object, String, Number, Boolean, RegExp, Error, TypeError,
     Map, Set, Promise, URLSearchParams, Infinity, NaN, parseInt, parseFloat, isNaN, isFinite,
@@ -46,7 +47,8 @@ function makeCtx(shared) {
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     requestAnimationFrame: () => 0,
     performance: { now: () => Date.now() },
-    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
+    addEventListener: (type, fn) => { listeners.push({ type, fn }); },
+    removeEventListener: () => {}, dispatchEvent: () => {},
     CustomEvent: class CustomEvent {},
     location: { hash: '' },
     localStorage: {
@@ -99,7 +101,15 @@ function makeCtx(shared) {
   ctx.debounce = fn => fn;
   load('neighbor-list.js');
   load('nodes.js');
-  return { ctx, store, session, routes, parses, gets, load };
+  return { ctx, store, session, routes, parses, gets, load, listeners };
+}
+// otherTab: another tab of this browser writes (or removes, v === null)
+// localStorage key k; this tab gets the storage event.
+function otherTab(env, k, v) {
+  const oldValue = k in env.store ? env.store[k] : null;
+  if (v === null) delete env.store[k]; else env.store[k] = v;
+  const ev = { key: k, oldValue, newValue: v, storageArea: env.ctx.localStorage };
+  env.listeners.filter(l => l.type === 'storage').forEach(l => l.fn(ev));
 }
 
 // accountBody is GET /api/account's shape: the companion this session signed
@@ -394,6 +404,80 @@ const stored = env => JSON.parse(env.store[FAV] || '[]');
     const env2 = makeCtx(env); // nor after a reload
     await signIn(env2, [A]);
     assert.equal(env2.ctx.isFavorite(A), true);
+  });
+
+  await check('#1495 1: an account node never stored, off, reload, on, reload, stays on (F2)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    const env2 = makeCtx(env);
+    await signIn(env2, [A, B]);
+    assert.equal(env2.ctx.isFavorite(B), false, 'still off after the first reload');
+    assert.equal(env2.ctx.toggleFavorite(B), true);
+    const hidden = env2.session['meshcore-favorites-account-hidden'];
+    assert.ok(!hidden || !JSON.parse(hidden).keys.some(e => e[0] === B), 'the on click is written back: ' + hidden);
+    const env3 = makeCtx(env2);
+    await signIn(env3, [A, B]);
+    assert.equal(env3.ctx.isFavorite(B), true, 'still on after the second reload');
+    assert.deepEqual(stored(env3), [H], 'and never stored');
+  });
+
+  await check('#1495 2: the same prefix with companion ids on both sides and none shared is another account (F3)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env.ctx.toggleFavorite(A), false); // removes A's hand star
+    // The companion is moved to account X (a fresh link id), X signs in.
+    const env2 = makeCtx(env); // reload
+    await signIn(env2, [A], 'a1b2c3d4', ['id-x1']);
+    assert.equal(env2.ctx.isFavorite(A), true, 'X starts with its own star on');
+    assert.equal(env2.ctx.toggleFavorite(A), false);
+    assert.equal(env2.ctx.toggleFavorite(A), true);
+    assert.deepEqual(stored(env2), [H], 'X does not restore the star A clicked off');
+  });
+
+  await check('#1495 2: an older record without companion ids still matches by prefix (F3)', async () => {
+    const env = makeCtx();
+    await signIn(env, [B], 'a1b2c3d4', ['id-a1']);
+    env.ctx.toggleFavorite(B);
+    const v = JSON.parse(env.session['meshcore-favorites-account-hidden']);
+    v.ids = []; // written before the ids were known
+    env.session['meshcore-favorites-account-hidden'] = JSON.stringify(v);
+    const env2 = makeCtx(env);
+    await signIn(env2, [B], 'a1b2c3d4', ['id-a1']);
+    assert.equal(env2.ctx.isFavorite(B), false, 'kept: one side has no ids');
+  });
+
+  await check('#1495 3: a sign-out in another tab forgets this tab\'s clicked-off stars (F4)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([A, H]);
+    await signIn(env, [A, B]);
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    assert.equal(env.ctx.toggleFavorite(B), false);
+    const KEY = env.ctx.MyNodes.ACCOUNT_KEY;
+    const acct = env.store[KEY];
+    otherTab(env, KEY, null); // the other tab signs out
+    assert.deepEqual(Object.keys(env.session).filter(k => /favorites/.test(k)), [], 'nothing left in sessionStorage');
+    otherTab(env, KEY, acct); // and the same account signs in again there
+    assert.equal(env.ctx.isFavorite(A), true, 'A shows again, through the account');
+    assert.equal(env.ctx.isFavorite(B), true, 'B shows again, through the account');
+    assert.deepEqual(stored(env), [H]);
+    const env2 = makeCtx(env); // nor after a reload
+    assert.equal(env2.ctx.isFavorite(B), true);
+    // Other keys, or the account changing in another tab, are not a sign-out.
+    env2.ctx.toggleFavorite(B);
+    otherTab(env2, 'meshcore-theme', 'dark');
+    otherTab(env2, 'meshcore-theme', null);
+    otherTab(env2, KEY, acct.replace('"max":50', '"max":51'));
+    assert.equal(env2.ctx.isFavorite(B), false, 'still off');
+    // One listener for the page, none added per row or per click.
+    const count = () => env2.listeners.filter(l => l.type === 'storage').length;
+    const before = count();
+    for (let i = 0; i < 100; i++) env2.ctx.favStar(i.toString(16).padStart(64, '0'));
+    env2.ctx.toggleFavorite(B); env2.ctx.toggleFavorite(B);
+    otherTab(env2, KEY, null);
+    assert.equal(count(), before, 'storage listeners: ' + before + ' -> ' + count());
   });
 
   await check('#1495 4: 2,000 favStar calls read localStorage at most twice per row', async () => {

@@ -65,8 +65,10 @@ const pathOf = (u) => new URL(u).pathname;
     const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.touch, isMobile: vp.touch });
     await ctx.addInitScript(([old, d]) => {
       try {
-        if (!sessionStorage.getItem('e2e-init')) {
+        // Once per context: a second tab (#1495) must not reset the browser.
+        if (!sessionStorage.getItem('e2e-init') && !localStorage.getItem('e2e-init')) {
           sessionStorage.setItem('e2e-init', '1');
+          localStorage.setItem('e2e-init', '1');
           localStorage.setItem('meshcore-user-level', 'experienced');
           for (const h of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) localStorage.setItem('meshcore-gesture-hints-' + h, 'seen');
           localStorage.removeItem('meshcore-account-my-nodes');
@@ -143,6 +145,28 @@ const pathOf = (u) => new URL(u).pathname;
       await waitPressed(B, 'false');
       const kept = await page.evaluate(() => sessionStorage.getItem('meshcore-favorites-account-hidden'));
       assert(kept && kept.includes(B), 'B\'s clicked-off star kept for this tab: ' + kept);
+    });
+
+    await step(`${vp.name}: #1495 a sign-out in another tab forgets this tab's clicked-off stars`, async () => {
+      const tab2 = await ctx.newPage();
+      await tab2.goto(BASE + '/api/healthz');
+      // The other tab signs out (the account cache goes) and the same account
+      // signs in again there before this tab reads its favorites.
+      await tab2.evaluate(() => {
+        const k = 'meshcore-account-my-nodes';
+        const v = localStorage.getItem(k);
+        localStorage.removeItem(k);
+        localStorage.setItem(k, v);
+      });
+      await tab2.close();
+      await page.waitForFunction(() => sessionStorage.getItem('meshcore-favorites-account-hidden') === null, null, { timeout: 5000 });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.MyNodes && MyNodes.signedIn(), null, { timeout: 15000 });
+      for (const k of [A, B, C, D]) await page.waitForSelector(star(k), { state: 'attached', timeout: 20000 });
+      assert(await isOn(B), 'B shows again, through the account');
+      assert(JSON.stringify(await stored()) === JSON.stringify([OLD, C, D]), 'hand stars unchanged: ' + JSON.stringify(await stored()));
+      await press(star(B)); // off again: the sign-out below must forget it
+      await waitPressed(B, 'false');
     });
 
     await step(`${vp.name}: after Sign out only the hand stars remain`, async () => {

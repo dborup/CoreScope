@@ -805,7 +805,7 @@ function favDropdownPosition(toggleRect, navRect, viewportWidth) {
 }
 // #1480: meshcore-favorites holds only this browser's own stars. While
 // signed in, the account's My Mesh nodes count as favorites when favorites
-// are read (MyNodes.accountKeys), and are never written there, so signing
+// are read (MyNodes.accountRecord), and are never written there, so signing
 // out on a shared computer leaves none of them behind. Stored stars are
 // never deleted for the user: older versions copied account nodes in, and
 // those cannot be told from stars set by hand.
@@ -844,11 +844,15 @@ function saveFavHidden() {
     else sessionStorage.setItem(FAV_HIDDEN_KEY, JSON.stringify({ id: favHidden.id, ids: favHidden.ids, keys: [...favHidden.keys] }));
   } catch { /* private mode: kept for this page load only */ }
 }
-// The same account: the same companion, or any companion id in common
-// (#1495: an account signed in through another of its companions).
+// The same account (#1495): when both sides know the account's companion
+// ids, any id in common (an account signed in through another of its
+// companions); a companion moved to another account gets a fresh id, so its
+// prefix alone does not count. The prefix counts only when one side has no
+// ids (a record from before they were kept).
 function sameFavAccount(h, rec) {
   if (!rec.id) return false;
-  return h.id === rec.id || rec.ids.some(id => h.ids.includes(id));
+  if (h.ids.length && rec.ids.length) return rec.ids.some(id => h.ids.includes(id));
+  return h.id === rec.id;
 }
 // forgetAccountFavorites: account.js calls it at sign-out.
 function forgetAccountFavorites() {
@@ -859,6 +863,14 @@ function forgetAccountFavorites() {
   saveFavHidden();
 }
 window.forgetAccountFavorites = forgetAccountFavorites;
+// A sign-out in another tab removes the account cache there: forget this
+// tab's clicked-off stars too, before the same account can sign in again.
+// One listener for the page; nothing runs per row.
+window.addEventListener('storage', function (ev) {
+  const acctKey = typeof MyNodes !== 'undefined' && MyNodes.ACCOUNT_KEY;
+  if (!ev || ev.newValue !== null || (ev.key !== null && ev.key !== acctKey)) return;
+  forgetAccountFavorites();
+});
 const NO_ACCOUNT_KEYS = Object.freeze([]);
 // accountFavoriteKeys: the account's node keys, in one storage read per call
 // (#1495). The clicked-off set is checked against the account only when the
