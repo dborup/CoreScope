@@ -19,7 +19,8 @@
  *   9. PR #1554 review: a phone never sorts by a column it hides (N5), a
  *      shared sender prefix says so (N4), the name's scope counts
  *      receiver prefixes (N2), a clear text for a 404 or 503 (F3), and an
- *      intro that does not claim more than the node page does (F4).
+ *      intro that does not claim more than the node page does (F4);
+ *  10. a node hidden by its name is named, as text without a link.
  *
  * Usage: node test-1548-requests-analytics.js
  */
@@ -158,6 +159,27 @@ test('receiver rows', () => {
   eq([r11.code, r11.perDay, r11.senders, r11.top.code, r11.top.count, r11.top.name.names[0].name], ['11', '220', '2', 'EF', '840', 'One sided']);
   eq([r14.shared, r14.nodes.map(n => n.name), r14.top.name], [true, ['Share a', 'Share b'], null]);
   eq([r13.top, r13.nodes.length, r13.more], [null, 0, 0]);
+});
+
+test('a node hidden by its name is named as plain text (owner decision on #1548)', () => {
+  const d = JSON.parse(JSON.stringify(DATA));
+  d.senders.rows[1].name.nameHidden = true;
+  d.senders.rows[0].topReceivers[0].sender.nameHidden = true;
+  d.senders.rows[0].topReceivers[1].senderCandidates[0].nameHidden = true;
+  d.senders.rows[0].topReceivers[0].nodes[0].nameHidden = true;
+  d.receivers.rows[0].topSender.sender.nameHidden = true;
+  d.receivers.rows[1].nodes[1].nameHidden = true;
+  let m = AR.buildModel(d, AR.parseView({}));
+  const [ab, ef] = m.rows;
+  eq(ef.name.link, { name: 'One sided', href: null, knownExit: false }, 'row name');
+  eq(ab.most[0].name.names[0], { name: 'Client', href: null, knownExit: false }, 'pair name');
+  eq(ab.most[1].name.names.map(n => n.href), [null, '#/nodes/' + K('ab', '03')], 'only the hidden candidate loses its link');
+  eq(ab.most[0].nodes, [{ name: 'Hill', href: null }], 'node behind a receiver');
+  m = AR.buildModel(d, AR.parseView({ rtable: 'receivers' }));
+  eq(m.rows[0].top.name.names[0].href, null, 'top sender');
+  eq(m.rows[1].nodes.map(n => n.href), ['#/nodes/' + K('14', '23') + '?section=node-requests', null]);
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-requests.js'), 'utf8');
+  assert.ok(/hidden elsewhere on this site by its name/i.test(src), 'the intro says why it has no link');
 });
 
 test('partly counted or incomplete: notes and no names', () => {

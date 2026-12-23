@@ -5,7 +5,8 @@
  * the keyboard, a partly counted period and leaving the tab. PR #1554
  * review: a 404 or 503 says so after one request (F3), a shared sender
  * prefix says so (N4), a phone drops a sort it cannot show from the URL
- * (N5) and no header runs into the next one at 375 px (N6).
+ * (N5) and no header runs into the next one at 375 px (N6). A node hidden
+ * by its name is named as text without a link (owner decision on #1548).
  * External requests are blocked in Chromium.
  */
 'use strict';
@@ -240,6 +241,38 @@ const flat = s => s.replace(/\s+/g, ' ');
         assert.equal(calls.length, 1, 'requests: ' + calls.join(', '));
         assert.equal(await page.locator('#cs-warmup-banner-1659:visible').count(), 0, 'warm-up banner shown');
       }, { status });
+    }
+
+    // Owner decision on #1548: a node hidden by its name is named in this
+    // table, as text without a link, since its node page answers 404.
+    const hiddenSample = JSON.parse(JSON.stringify(sample));
+    hiddenSample.senders.rows[1].name.nameHidden = true;
+    hiddenSample.senders.rows[1].topReceivers[0].sender.nameHidden = true;
+    hiddenSample.receivers.rows[0].topSender.sender.nameHidden = true;
+    hiddenSample.receivers.rows[1].nodes[1].nameHidden = true;
+    for (const [width, height] of [[1280, 800], [375, 560]]) {
+      await check(`${width}x${height}: a node hidden by its name is plain text`, async (page) => {
+        await coldOpen(page);
+        const root = page.locator('.req-an');
+        assert(flat(await root.innerText()).includes('A node hidden elsewhere on this site by its name is still named here, as text without a link'));
+        const ef = root.locator('tr[data-prefix="ef"] td[data-col="name"]');
+        assert.equal(await ef.locator('.req-an-plain bdi').innerText(), 'One sided');
+        assert.equal(await root.locator(`a[href="#/nodes/${key('ef', '05')}"]`).count(), 0, 'a link to a hidden node');
+        await noSidewaysScroll(page);
+        const before = await page.evaluate(() => location.hash);
+        await ef.locator('.req-an-plain').tap();
+        await page.waitForTimeout(300);
+        assert.equal(await page.evaluate(() => location.hash), before, 'plain text navigated');
+        await tap(page, '.req-an-switch-btn[data-table="receivers"]');
+        await page.waitForSelector('.req-an-table[data-table="receivers"]');
+        const r14 = root.locator('tr[data-prefix="14"] td[data-col="nodes"]');
+        assert.equal(await r14.locator('.req-an-plain bdi').innerText(), 'Share b');
+        assert.equal(await r14.locator(`a[href="#/nodes/${key('14', '23')}?section=node-requests"]`).count(), 1, 'a visible node keeps its link');
+        assert.equal(await root.locator(`a[href="#/nodes/${key('14', '24')}?section=node-requests"]`).count(), 0);
+        assert.equal(await root.locator('tr[data-prefix="11"] td[data-col="top"] .req-an-plain bdi').innerText(), 'One sided');
+        await noSidewaysScroll(page);
+        if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1548-${width}-name-hidden.png`), fullPage: true });
+      }, { width, height, answer: hiddenSample });
     }
 
     await check('a partly counted period says so and names nobody', async (page) => {

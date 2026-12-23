@@ -152,7 +152,7 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 	if a.WindowDays != 1 || a.CoverageHours != 24 || a.Incomplete || a.RowLimit != 50 {
 		t.Fatalf("header: %+v", a)
 	}
-	if a.Senders.Total != 15 || len(a.Senders.Rows) != 15 || a.Receivers.Total != 3 || len(a.Receivers.Rows) != 3 {
+	if a.Senders.Total != 15 || len(a.Senders.Rows) != 15 || a.Receivers.Total != 4 || len(a.Receivers.Rows) != 4 {
 		t.Fatalf("totals: senders %d/%d receivers %d/%d", a.Senders.Total, len(a.Senders.Rows), a.Receivers.Total, len(a.Receivers.Rows))
 	}
 	var order []string
@@ -196,9 +196,12 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 	})
 	t.Run("totals from all pairs, not the top ten", func(t *testing.T) {
 		s20 := req1548Sender(t, a, "20")
-		// The sender keeps its requests to the hidden-only 13, unnamed and unlisted.
-		if s20.Requests != 51 || s20.Receivers != 2 || len(s20.TopReceivers) != 1 || s20.TopReceivers[0].Prefix != "14" || s20.TopReceivers[0].Requests != 1 {
+		// 13 is held by a blacklisted repeater only: listed, with nobody behind it.
+		if s20.Requests != 51 || s20.Receivers != 2 || len(s20.TopReceivers) != 2 || s20.TopReceivers[0].Prefix != "13" || s20.TopReceivers[1].Prefix != "14" || s20.TopReceivers[1].Requests != 1 {
 			t.Fatalf("20: %+v", s20)
+		}
+		if r13 := s20.TopReceivers[0]; r13.Requests != 50 || r13.NodeCount != 0 || len(r13.Nodes) != 0 || r13.Ambiguous {
+			t.Fatalf("20 > 13: %+v", r13)
 		}
 	})
 	t.Run("receivers", func(t *testing.T) {
@@ -210,24 +213,26 @@ func TestRequestAnalyticsSenders1548(t *testing.T) {
 		if r12.Requests != 280 || r12.Senders != 3 || r12.TopSender.Prefix != "c1" || r12.TopSender.Sender != nil {
 			t.Fatalf("12: %+v", r12)
 		}
-		// 13 is held by a blacklisted repeater only: no row (F1).
-		for _, r := range a.Receivers.Rows {
-			if r.Prefix == "13" {
-				t.Fatalf("hidden-only prefix listed: %+v", r)
-			}
+		// 13 is held by a blacklisted repeater only: its row stays, and
+		// lists nobody.
+		r13 := req1548Receiver(t, a, "13")
+		if r13.Requests != 50 || r13.Senders != 1 || r13.NodeCount != 0 || len(r13.Nodes) != 0 || r13.Ambiguous {
+			t.Fatalf("13: %+v", r13)
 		}
 		r14 := req1548Receiver(t, a, "14")
 		if r14.Senders != 12 || r14.TopSender.Prefix != "2b" || !r14.Ambiguous || strings.Join(req1548Keys(r14.Nodes), ",") != "share a,share b" || r14.NodeCount != 2 {
 			t.Fatalf("14: %+v", r14)
 		}
-		if a.Receivers.Rows[0].Prefix != "12" || a.Receivers.Rows[2].Prefix != "14" {
+		if rows, _ := req1548Rows(a); strings.Join(rows, " ") != "12=280 11=220 14=78 13=50" {
 			t.Fatalf("receiver order: %+v", a.Receivers.Rows)
 		}
 	})
 }
 
-// Hidden, blacklisted and renamed keys take effect on the next request,
-// although the counter snapshot is cached.
+// Blacklists and renames take effect on the next request, although the
+// counter snapshot is cached. A blacklisted key is withheld; a node
+// renamed under hiddenNamePrefixes stays in this table, marked, and only
+// here: its node page and the node pages that list it still hide it.
 func TestRequestAnalyticsLiveVisibility1548(t *testing.T) {
 	s, cfg, _, get := req1548Scenario(t)
 	if a := req1548GET(t, get); req1548Sender(t, a, "ef").Name == nil {
@@ -245,13 +250,27 @@ func TestRequestAnalyticsLiveVisibility1548(t *testing.T) {
 	if ef.Name != nil || ef.TopReceivers[0].Sender != nil || req1548Receiver(t, a, "11").TopSender.Sender != nil {
 		t.Fatalf("blacklisted sender still named: %+v", ef)
 	}
-	if r14 := req1548Receiver(t, a, "14"); strings.Join(req1548Keys(r14.Nodes), ",") != "share a" || !r14.Ambiguous {
-		t.Fatalf("hidden-name receiver still listed: %+v", r14)
+	// The snapshot still holds the old names; the mark follows the rename.
+	if ab := req1548Sender(t, a, "ab"); ab.TopReceivers[0].Sender == nil || ab.TopReceivers[0].Sender.Pubkey != eh1282Exit || !ab.TopReceivers[0].Sender.NameHidden {
+		t.Fatalf("renamed sender not shown as hidden: %+v", ab.TopReceivers[0])
+	}
+	r14 := req1548Receiver(t, a, "14")
+	if strings.Join(req1548Keys(r14.Nodes), ",") != "share a,share b" || r14.NodeCount != 2 || !r14.Ambiguous || r14.Nodes[0].NameHidden || !r14.Nodes[1].NameHidden {
+		t.Fatalf("renamed receiver: %+v", r14)
 	}
 	body := get("/api/analytics/requests").Body.String()
-	for _, leak := range []string{req1548OneSided, req1548Secret, req1548Hidden, "private"} {
+	for _, leak := range []string{req1548OneSided, req1548Secret, req1548Hidden} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("%s leaked: %s", leak, body)
+		}
+	}
+	// The node pages still hide both renamed nodes.
+	if w := get("/api/nodes/" + req1548ShareB + "/requests"); w.Code != 404 {
+		t.Fatalf("node page of a hidden room: %d", w.Code)
+	}
+	for _, pk := range []string{requestTarget, req1548ShareA} {
+		if body := get("/api/nodes/" + pk + "/requests").Body.String(); strings.Contains(body, eh1282Exit) || strings.Contains(body, req1548ShareB) || strings.Contains(body, "nameHidden") {
+			t.Fatalf("node page %s shows a hidden node: %s", pk[:2], body)
 		}
 	}
 }
@@ -359,57 +378,151 @@ func req1548Rows(a RequestAnalytics) (receivers []string, pairs []string) {
 	return receivers, pairs
 }
 
-// F1: a receiver prefix held only by hidden or blacklisted keys is left out
-// of the receiver rows and their total, out of every sender's receivers,
-// and its pairs never name a sender, as the node page answers 404 there.
-// A sender's own totals keep those requests, unnamed.
-func TestRequestAnalyticsHiddenReceiver1548(t *testing.T) {
+// Owner decision on #1548 (replaces F1 of the first review): a receiver
+// row keeps its count and rank whoever holds the prefix. A blacklisted key
+// is never named or listed, but it still makes a prefix shared.
+func TestRequestAnalyticsBlacklistedReceiver1548(t *testing.T) {
 	s, cfg, _, get := req1548Scenario(t)
 	c := s.store.exitHint
 	at := eh1282Now.Add(-10 * time.Minute)
-	// A second visible client on ef logs in at the blacklisted 13: its pair
-	// would otherwise name another key and take ef's row name away.
-	efOther := "ef" + strings.Repeat("07", 31)
-	requestNode(t, s.db, efOther, "ef other", "companion")
-	req1548Login(c, efOther, "13", at.Add(-time.Minute))
 	req1548Send(c, "ef", "13", 120, at)
-	// Five busier receivers push 11 and 13 out of ef's top five: both are
-	// kept only for the name.
-	for i := range requestSenderReceivers {
-		req1548Send(c, "ef", fmt.Sprintf("%02x", 0x70+i), 150, at)
-	}
-	// 15: a blacklisted key without a node row.
-	cfg.SetNodeBlacklist([]string{req1548Hidden, req1548Secret, "15" + strings.Repeat("08", 31)})
+	// 15: a blacklisted key without a node row. 11: a blacklisted key next
+	// to the visible target.
+	shadow := "11" + strings.Repeat("09", 31)
+	cfg.SetNodeBlacklist([]string{req1548Hidden, req1548Secret, "15" + strings.Repeat("08", 31), shadow})
 	req1548Send(c, "ef", "15", 40, at)
 	c.requests.Store(nil)
 	if w := get("/api/nodes/" + req1548Hidden + "/requests"); w.Code != 404 {
-		t.Fatalf("node page for the hidden repeater: %d", w.Code)
+		t.Fatalf("node page for the blacklisted repeater: %d", w.Code)
 	}
 	a := req1548GET(t, get)
 	receivers, pairs := req1548Rows(a)
-	if got := strings.Join(receivers, " "); got != "12=280 11=220 70=150 71=150 72=150 73=150 74=150 14=78" || a.Receivers.Total != 8 {
+	if got := strings.Join(receivers, " "); got != "12=280 11=220 13=170 14=78 15=40" || a.Receivers.Total != 5 {
 		t.Fatalf("receivers: %s (total %d)", got, a.Receivers.Total)
 	}
-	for _, p := range pairs {
-		if strings.HasSuffix(p, ">13") || strings.HasSuffix(p, ">15") {
-			t.Fatalf("hidden-only receiver in a sender's receivers: %v", pairs)
+	if got := strings.Join(pairs, " "); !strings.Contains(got, "ef>13") || !strings.Contains(got, "ef>15") {
+		t.Fatalf("blacklisted receivers left out of a sender's receivers: %s", got)
+	}
+	for _, p := range []string{"13", "15"} {
+		if r := req1548Receiver(t, a, p); r.NodeCount != 0 || len(r.Nodes) != 0 || r.Ambiguous {
+			t.Fatalf("%s: %+v", p, r)
 		}
 	}
-	ef := req1548Sender(t, a, "ef")
-	if ef.Requests != 1060 || ef.Receivers != 9 || len(ef.TopReceivers) != 5 || ef.TopReceivers[0].Prefix != "70" {
-		t.Fatalf("ef: %+v", ef)
+	if r11 := req1548Receiver(t, a, "11"); !r11.Ambiguous || strings.Join(req1548Keys(r11.Nodes), ",") != "target" || r11.NodeCount != 1 {
+		t.Fatalf("11 with a blacklisted second key: %+v", r11)
 	}
-	if ef.Name == nil || ef.Name.Pubkey != req1548OneSided || ef.Name.Receivers != 1 || ef.Name.Requests != 120 {
-		t.Fatalf("ef name: %+v", ef.Name)
+	if body := get("/api/analytics/requests").Body.String(); strings.Contains(body, req1548Hidden) || strings.Contains(body, shadow) || strings.Contains(body, `"hidden"`) {
+		t.Fatalf("blacklisted key or name listed: %s", body)
 	}
-	if body := get("/api/analytics/requests").Body.String(); strings.Contains(body, efOther) || strings.Contains(body, "ef other") {
-		t.Fatalf("pair at a hidden receiver named: %s", body)
+}
+
+// The #1548 exception: a node hidden by hiddenNamePrefixes is named and
+// listed in this table by the same certainty rule as any other node, and
+// marked. A node that is also blacklisted is not. The node page still
+// hides all of them.
+func TestRequestAnalyticsNameHidden1548(t *testing.T) {
+	s, cfg, _, get := req1548Scenario(t)
+	c := s.store.exitHint
+	at := eh1282Now.Add(-10 * time.Minute)
+	key := func(b, fill string) string { return b + strings.Repeat(fill, 31) }
+	var (
+		sender   = key("d1", "31") // hidden by its node name
+		pairA    = key("d2", "32") // two hidden logins on one pair
+		pairB    = key("d2", "33")
+		both     = key("d3", "34") // hidden by name and blacklisted
+		byObs    = key("d4", "35") // hidden by its observer name only
+		receiver = key("17", "36")
+		shareA   = key("18", "37")
+		shareB   = key("18", "38")
+		bothRx   = key("19", "39")
+	)
+	for _, n := range [][3]string{
+		{sender, "private s", "companion"}, {pairA, "private p1", "companion"}, {pairB, "private p2", "companion"},
+		{both, "private z", "companion"}, {byObs, "plain o", "companion"},
+		{receiver, "private r", "repeater"}, {shareA, "private q1", "repeater"}, {shareB, "private q2", "repeater"},
+		{bothRx, "private w", "repeater"},
+	} {
+		requestNode(t, s.db, n[0], n[1], n[2])
 	}
-	// Unblacklisted on the next request: the row is back.
-	cfg.SetNodeBlacklist([]string{req1548Secret})
-	if receivers, _ := req1548Rows(req1548GET(t, get)); !strings.Contains(strings.Join(receivers, " "), "13=170") {
-		t.Fatalf("13 should be back: %v", receivers)
+	mustExec(t, s.db, `INSERT INTO observers (id, name, iata) VALUES (?, 'private obs', 'XXX')`, byObs)
+	cfg.SetNodeBlacklist([]string{req1548Hidden, req1548Secret, both, bothRx})
+	for _, l := range [][2]string{{sender, "11"}, {pairA, "12"}, {pairB, "12"}, {both, "11"}, {byObs, "11"}} {
+		req1548Login(c, l[0], l[1], at.Add(-time.Minute))
 	}
+	req1548Send(c, "d1", "11", 150, at)
+	req1548Send(c, "d2", "12", 120, at)
+	req1548Send(c, "d3", "11", 130, at)
+	req1548Send(c, "d4", "11", 110, at)
+	for _, dest := range []string{"17", "18", "19"} {
+		req1548Send(c, "ef", dest, 10, at)
+	}
+	c.requests.Store(nil)
+	a := req1548GET(t, get)
+
+	t.Run("hidden sender is named", func(t *testing.T) {
+		d1 := req1548Sender(t, a, "d1")
+		if d1.Name == nil || d1.Name.Pubkey != sender || d1.Name.Name != "private s" || !d1.Name.NameHidden || d1.Name.Requests != 150 {
+			t.Fatalf("d1 name: %+v", d1.Name)
+		}
+		if p := d1.TopReceivers[0].Sender; p == nil || p.Pubkey != sender || !p.NameHidden {
+			t.Fatalf("d1 > 11: %+v", d1.TopReceivers[0])
+		}
+		if top := req1548Receiver(t, a, "11").TopSender; top.Prefix != "d1" || top.Sender == nil || top.Sender.Pubkey != sender || !top.Sender.NameHidden {
+			t.Fatalf("11 top sender: %+v", top)
+		}
+		d4 := req1548Sender(t, a, "d4")
+		if d4.Name == nil || d4.Name.Pubkey != byObs || d4.Name.Name != "plain o" || !d4.Name.NameHidden {
+			t.Fatalf("observer-name hidden sender: %+v", d4.Name)
+		}
+	})
+	t.Run("hidden receiver is listed", func(t *testing.T) {
+		r17 := req1548Receiver(t, a, "17")
+		if r17.NodeCount != 1 || len(r17.Nodes) != 1 || r17.Nodes[0].Pubkey != receiver || !r17.Nodes[0].NameHidden || r17.Ambiguous {
+			t.Fatalf("17: %+v", r17)
+		}
+	})
+	t.Run("two hidden on one prefix give no name", func(t *testing.T) {
+		d2 := req1548Sender(t, a, "d2")
+		cands := d2.TopReceivers[0].SenderCandidates
+		if d2.Name != nil || d2.TopReceivers[0].Sender != nil || len(cands) != 2 || !cands[0].NameHidden || !cands[1].NameHidden {
+			t.Fatalf("d2: %+v", d2)
+		}
+		r18 := req1548Receiver(t, a, "18")
+		if !r18.Ambiguous || r18.NodeCount != 2 || !r18.Nodes[0].NameHidden || !r18.Nodes[1].NameHidden {
+			t.Fatalf("18: %+v", r18)
+		}
+	})
+	t.Run("hidden and blacklisted is withheld", func(t *testing.T) {
+		d3 := req1548Sender(t, a, "d3")
+		if d3.Requests != 130 || d3.Name != nil || d3.TopReceivers[0].Sender != nil || d3.TopReceivers[0].SenderCandidates != nil {
+			t.Fatalf("d3: %+v", d3)
+		}
+		if r19 := req1548Receiver(t, a, "19"); r19.Requests != 10 || r19.NodeCount != 0 || len(r19.Nodes) != 0 {
+			t.Fatalf("19: %+v", r19)
+		}
+		body := get("/api/analytics/requests").Body.String()
+		for _, leak := range []string{both, bothRx, "private z", "private w"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("%s leaked: %s", leak, body)
+			}
+		}
+	})
+	t.Run("node page still withholds them", func(t *testing.T) {
+		for _, pk := range []string{receiver, shareA, bothRx} {
+			if w := get("/api/nodes/" + pk + "/requests"); w.Code != 404 {
+				t.Fatalf("node page of hidden %s: %d", pk[:2], w.Code)
+			}
+		}
+		body := get("/api/nodes/" + requestTarget + "/requests").Body.String()
+		for _, leak := range []string{sender, byObs, both, "private", "nameHidden"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("node page names %s: %s", leak, body)
+			}
+		}
+		if body := get("/api/nodes/" + req1548Second + "/requests").Body.String(); strings.Contains(body, pairA) || strings.Contains(body, pairB) {
+			t.Fatalf("node page lists hidden candidates: %s", body)
+		}
+	})
 }
 
 // F1: a prefix known only from inactive or observer rows, and one no known

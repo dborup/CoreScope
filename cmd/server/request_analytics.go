@@ -10,7 +10,8 @@ import (
 // receivers are asked the most, over the whole mesh. A request names
 // sender and receiver by one byte each, so every row is a prefix, never a
 // proven node. Built from the cached #1335 snapshot; the visibility of
-// names and nodes is applied per request, as on the node page.
+// names and nodes is applied per request. Unlike the node page, a node
+// hidden only by its name is shown here (requestVisibility.showNameHidden).
 type RequestAnalytics struct {
 	WindowDays    int `json:"windowDays"`
 	CoverageHours int `json:"coverageHours"`
@@ -81,9 +82,10 @@ type RequestTopSender struct {
 	RequestPairName
 }
 
-// The visible nodes behind a receiver prefix. Ambiguous: more than one
-// key is known there, hidden, inactive and observer-only ones included;
-// a prefix known only from inactive or observer rows is not.
+// The current nodes behind a receiver prefix that are not blacklisted.
+// Ambiguous: more than one key is known there, blacklisted, hidden,
+// inactive and observer-only ones included; a prefix known only from
+// inactive or observer rows is not.
 type RequestPrefixNodes struct {
 	Nodes     []RequestPeer `json:"nodes"`
 	NodeCount int           `json:"nodeCount"`
@@ -101,33 +103,26 @@ func (s *Server) handleRequestAnalytics(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 404, "not found")
 		return
 	}
-	p, hidden, visible, err := s.requestView()
+	// The one view that shows nodes hidden by their name (#1548).
+	p, vis, err := s.requestView(true)
 	if err != nil {
 		writeError(w, 503, "node data unavailable")
 		return
 	}
-	writeJSON(w, p.requestAnalytics(cfg, hidden, visible))
+	writeJSON(w, p.requestAnalytics(cfg, vis))
 }
 
-func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidden map[string]struct{}, visible func(string) bool) RequestAnalytics {
+func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis requestVisibility) RequestAnalytics {
 	days := float64(cfg.WindowDays)
 	out := RequestAnalytics{WindowDays: cfg.WindowDays, CoverageHours: p.coverageHours, RowLimit: requestAnalyticsRows}
 	// Hidden keys that are not in the roster still make a prefix shared.
 	var extra [256]int
-	for pk := range hidden {
+	for pk := range vis.hidden {
 		if _, listed := p.nodes[pk]; !listed && isHexPubkey(pk) {
 			if k, ok := exitHintKey(pk); ok {
 				extra[k[0]]++
 			}
 		}
-	}
-	// F1: a byte whose known keys are all hidden, blacklisted or under a
-	// hidden name is left out as a receiver, as its node page answers 404.
-	// A byte no listed node has (unknown, inactive, observer-only) stays.
-	var hiddenOnly [256]bool
-	for b := range hiddenOnly {
-		shown := slices.ContainsFunc(p.peers[b], visible)
-		hiddenOnly[b] = !shown && (len(p.peers[b]) > 0 || extra[b] > 0)
 	}
 	ambiguous := func(b byte) bool {
 		known := len(p.peers[b]) + extra[b]
@@ -136,9 +131,9 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 	nodes := func(dest byte) RequestPrefixNodes {
 		v := RequestPrefixNodes{Nodes: []RequestPeer{}, Ambiguous: ambiguous(dest)}
 		for _, pk := range p.peers[dest] {
-			if visible(pk) {
+			if vis.visible(pk) {
 				v.NodeCount++
-				v.Nodes = append(v.Nodes, p.nodes[pk])
+				v.Nodes = append(v.Nodes, vis.peer(pk))
 			}
 		}
 		// Receivers of requests first; peers are sorted by key already.
@@ -150,7 +145,7 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 	}
 	pairName := func(rank rankedRequester, dest byte) RequestPairName {
 		var v RequestPairName
-		v.Sender, v.SenderCandidates = p.requesterNames(rank, p.totals[dest].incomplete || len(rank.keys) > requesterLimit, cfg, visible)
+		v.Sender, v.SenderCandidates = p.requesterNames(rank, p.totals[dest].incomplete || len(rank.keys) > requesterLimit, cfg, vis)
 		return v
 	}
 
@@ -158,12 +153,9 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 		out.Incomplete = out.Incomplete || p.totals[dest].incomplete
 	}
 	var top []int
-	top, out.Receivers.Total = requestTopBytes(func(i int) uint32 {
-		if hiddenOnly[i] {
-			return 0
-		}
-		return p.totals[i].requests
-	})
+	// A receiver row stays whoever holds the prefix; only who is listed
+	// for it follows the visibility.
+	top, out.Receivers.Total = requestTopBytes(func(i int) uint32 { return p.totals[i].requests })
 	out.Receivers.Rows = make([]RequestReceiverRow, 0, len(top))
 	for _, dest := range top {
 		v := &p.totals[dest]
@@ -172,7 +164,7 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 			first := v.top[0]
 			row.TopSender = &RequestTopSender{Prefix: hex.EncodeToString([]byte{first.src}), Requests: first.requests}
 			// The node page's own entry, so both pages name it alike.
-			row.TopSender.Sender, row.TopSender.SenderCandidates = p.requesterNames(first, v.incomplete, cfg, visible)
+			row.TopSender.Sender, row.TopSender.SenderCandidates = p.requesterNames(first, v.incomplete, cfg, vis)
 		}
 		out.Receivers.Rows = append(out.Receivers.Rows, row)
 	}
@@ -180,8 +172,6 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 	out.Senders.Rows = make([]RequestSenderRow, 0, len(top))
 	for _, src := range top {
 		v := &p.senders[src]
-		// The sender's totals keep its requests to hidden-only receivers,
-		// unnamed, as a node page keeps a sender prefix's counts.
 		row := RequestSenderRow{Prefix: hex.EncodeToString([]byte{byte(src)}), Requests: v.requests, RequestRates: *v.rates(days), Receivers: v.receivers, Ambiguous: ambiguous(byte(src)), TopReceivers: make([]RequestTopReceiver, 0, len(v.top))}
 		// Pairs past the keyed cap are unknown and could name another key.
 		name, single := RequestSenderName{}, !v.keyedFull
@@ -199,17 +189,12 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, hidde
 			}
 		}
 		for _, rank := range v.top {
-			if hiddenOnly[rank.src] {
-				continue
-			}
 			n := pairName(rank, rank.src)
 			claim(rank, n)
 			row.TopReceivers = append(row.TopReceivers, RequestTopReceiver{Prefix: hex.EncodeToString([]byte{rank.src}), Requests: rank.requests, RequestPrefixNodes: nodes(rank.src), RequestPairName: n})
 		}
 		for _, rank := range v.keyed {
-			if !hiddenOnly[rank.src] {
-				claim(rank, pairName(rank, rank.src))
-			}
+			claim(rank, pairName(rank, rank.src))
 		}
 		if single && name.Pubkey != "" {
 			row.Name = &name

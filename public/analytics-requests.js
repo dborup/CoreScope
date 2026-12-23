@@ -114,20 +114,21 @@
     });
   }
 
-  // A link to a node's request section. A non-key never becomes a link.
+  // A link to a node's request section. A non-key never becomes a link,
+  // nor does a node hidden by its name: this table names it, but its node
+  // page answers 404 (#1548), so it is plain text.
   function nodeLink(n) {
     if (!n || !/^[0-9a-f]{64}$/i.test(n.pubkey || '')) return null;
-    return { name: String(n.name || n.pubkey), href: '#/nodes/' + n.pubkey + '?section=node-requests' };
+    var name = String(n.name || n.pubkey);
+    if (n.nameHidden === true) return { name: name, href: null };
+    return { name: name, href: '#/nodes/' + n.pubkey + '?section=node-requests' };
   }
 
   // A probable sender identity, as the node page links it.
   function identityLink(id) {
     if (!id || !/^[0-9a-f]{64}$/i.test(id.pubkey || '') || id.matchedBy !== 'login-prefix' || !id.name) return null;
-    return {
-      name: String(id.name),
-      href: id.knownExit === true ? '#/observers/' + id.pubkey.toUpperCase() : '#/nodes/' + id.pubkey,
-      knownExit: id.knownExit === true,
-    };
+    var href = id.knownExit === true ? '#/observers/' + id.pubkey.toUpperCase() : '#/nodes/' + id.pubkey;
+    return { name: String(id.name), href: id.nameHidden === true ? null : href, knownExit: id.knownExit === true };
   }
 
   // The sender's name at one receiver: one identity, or a shared prefix.
@@ -247,6 +248,12 @@
   // Names come from the mesh: <bdi> keeps a right-to-left name from
   // turning the words around it.
   function link(item) {
+    if (!item.href) {
+      var t = h('span', 'req-an-plain');
+      t.appendChild(h('bdi', null, item.name));
+      t.title = 'Hidden elsewhere on this site by its name, so it has no node page';
+      return t;
+    }
     var a = h('a');
     a.appendChild(h('bdi', null, item.name));
     a.href = item.href;
@@ -430,6 +437,7 @@
       intro.appendChild(h('p', null, 'Nodes ask each other over the mesh for status, telemetry or neighbours. These tables count those requests in ' + period + ', from what the observers heard.'));
       intro.appendChild(h('p', null, 'A request carries only the first byte of each key, the prefix. A row is a prefix, not a proven node: several nodes can share one, and their requests are counted together. Asking often can be fine, for example for a status display.'));
       intro.appendChild(h('p', null, 'A probable name is a best guess from a login before the requests, never proof. It follows the node page\'s rule: the whole period counted, enough requests a day from that sender to that receiver, and a login before the first of them. A node page lists only its ten busiest senders, so a name can appear here that no node page shows.'));
+      intro.appendChild(h('p', null, 'A node hidden elsewhere on this site by its name is still named here, as text without a link: these tables show who spends airtime asking other people\'s nodes, and a new name does not change that. A node the operator has blocked is never named.'));
       wrap.appendChild(intro);
       wrap.appendChild(h('p', 'req-an-note req-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. It always counts ' + period + '.'));
       var switcher = h('div', 'req-an-switch');

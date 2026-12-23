@@ -3371,8 +3371,10 @@ apply.
         "floodShare": 0.5, "airtimeMsPerDay": 90000, "senders": 2,
         "topSender": { "prefix": "ef", "requests": 840,
                        "sender": { "pubkey": "…", "name": "Example", "knownExit": false, "matchedBy": "login-prefix" } },
-        "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" }],
-        "nodeCount": 1, "ambiguous": false }
+        "nodes": [{ "pubkey": "<full key>", "name": "Hill", "role": "repeater" },
+                  { "pubkey": "<full key>", "name": "🚫 Valley", "role": "repeater",
+                    "nameHidden": true }],
+        "nodeCount": 2, "ambiguous": true }
     ]
   }
 }
@@ -3392,19 +3394,21 @@ apply.
 - **Receivers.** `senders` is the number of distinct sender prefixes.
   `topSender` is the busiest one: the first entry of the node page's
   `requesters`.
-- **Nodes behind a prefix.** `nodes` lists at most five visible current
-  nodes with the receiver's prefix, repeaters, room servers and sensors
-  first; `nodeCount` counts all visible ones. `ambiguous` is true when more
-  than one key is known behind the prefix, counting hidden, blacklisted,
-  inactive and observer-only keys and keys with unreadable metadata, which
-  are never listed. A prefix known only from inactive or observer rows, or
+- **Nodes behind a prefix.** `nodes` lists at most five current nodes
+  with the receiver's prefix that are not blacklisted (see Visibility),
+  repeaters, room servers and sensors first; `nodeCount` counts all of
+  them. `ambiguous` is true when more than one key is known behind the
+  prefix, counting blacklisted, hidden, inactive and observer-only keys and
+  keys with unreadable metadata; blacklisted, inactive and observer-only
+  keys are never listed. A prefix known only from inactive or observer rows, or
   from no row at all, keeps its receiver row with no `nodes` and is not
   `ambiguous`.
 - **Names.** A pair's `sender` (or `senderCandidates`, when several
   logged-in keys share the sender's prefix) follows exactly the rule of the
   node page's `requesters`: the whole window counted, nothing missing at
   the receiver, at least `listRequestersFromPerDay` for that pair, and a
-  login before the pair's first request by a visible, named node. A row's
+  login before the pair's first request by a named node that this answer
+  may show (see Visibility). A row's
   `name` is given only when every pair that the rule names, at all of the
   sender's receivers, names this one key. Beyond its five busiest
   receivers a sender keeps at most 32 pairs that have a login and reach
@@ -3415,15 +3419,25 @@ apply.
   say for how many receivers and how many requests the name holds, never
   the whole row's count. A pair whose names do not agree, or that has
   `senderCandidates`, leaves the row without a `name`.
-- **Visibility.** Blacklisted and hidden nodes (a hidden name prefix or a
-  hidden advert) never appear as a name or in `nodes`. A receiver prefix
-  with no visible node and at least one such key, whose node page answers
-  `404`, is left out of `receivers` (rows and `total`) and of every
-  sender's `topReceivers`, and its pairs never count toward a sender's
-  `name`. The sender's own totals (`requests`, `receivers`, rates) keep
-  those requests, unnamed, as a node page keeps a sender prefix's counts. Visibility is
-  checked on every request, so a change takes effect on the next one; the
-  counters are cached for 30 s with the node page's.
+- **Visibility.** A row stays whoever holds the prefix: a receiver prefix
+  keeps its row, count and rank even when only hidden or blacklisted nodes
+  have it, and every sender keeps all its receivers.
+  - A key on `nodeBlacklist` or `observerBlacklist` is never a name, a
+    candidate or an entry of `nodes`, but it still counts for `ambiguous`.
+  - **Exception, in this endpoint only:** a node hidden by
+    `hiddenNamePrefixes` (its node, inactive or observer name, or its
+    newest advert) is shown here as if it were visible. It can be a
+    `name`, a `sender`, one of `senderCandidates` or an entry of `nodes`,
+    by the same rule as any other node, and its entry carries
+    `"nameHidden": true`. The table shows who spends airtime asking other
+    people's nodes, and renaming a node must not hide that. A node that is
+    also blacklisted stays withheld. Everywhere else, the node page
+    included, the node stays hidden: its node page answers `404`, so the
+    page shows its name as text without a link. `nameHidden` is left out
+    when false, and no other endpoint sends it.
+
+  Visibility is checked on every request, so a change takes effect on the
+  next one; the counters are cached for 30 s with the node page's.
 - **`incomplete`** is true when a counter cap or a dropped transmission
   left a pair or login uncounted somewhere in the window: sender totals may
   then be too low, and names are withheld where it happened.
