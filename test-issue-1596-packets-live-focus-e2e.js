@@ -1,15 +1,11 @@
 /**
  * E2E (#1596): the Packets list keeps the keyboard focus in its rows.
  *
- *  1. A live packet redraws every row. A row, or a "+N" path pill in it, that
+ * A live packet redraws every row. A row, or a "+N" path pill in it, that
  *     had the keyboard focus lost it to <body>. It now keeps it (grouped and
  *     flat rows, at 1280x800 and 375x560), without moving the list, and the
  *     pill's path popover stays as the user left it (open, closed, pinned).
  *     Focus outside the rows stays where it is.
- *  2. Forward Tab to a pill walked through the hop links that `.path-hops`
- *     clips, which scrolled that cell sideways. The next pill pass then saw no
- *     overflow, drew no pill, and the focus was lost on the first scroll.
- *     Clipped hop links are now out of the tab order.
  *
  * Everything is driven by the keyboard. The app's WebSocket is replaced with
  * page.routeWebSocket and fed live packets.
@@ -117,53 +113,14 @@ function focusState(page) {
 }
 function describe(f) { return `${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash}${f.dataId ? '/' + f.dataId : ''}, pill ${f.pill})`; }
 
-// The focused element inside a `.path-hops` cell that clips it: hidden past
-// the cell's edge, or the cell scrolled sideways to show it.
-function clippedFocus(page) {
-  return page.evaluate(() => {
-    const el = document.activeElement;
-    const host = el && el.closest ? el.closest('#pktBody .path-hops') : null;
-    if (!host || el.classList.contains('path-overflow-pill')) return null;
-    const h = host.getBoundingClientRect(), r = el.getBoundingClientRect();
-    if (host.scrollLeft > 0 || r.right > h.right + 0.5) return { text: el.textContent, scrollLeft: host.scrollLeft, over: +(r.right - h.right).toFixed(1) };
-    return null;
-  });
-}
-
-// Every drawn path cell: its links are out of the tab order exactly when the
-// cell clips their hop. Returns the hops that break that, and how many hops
-// were clipped and shown.
-function clipTabMismatch(page) {
-  return page.evaluate(() => {
-    const bad = [];
-    let clipped = 0, shown = 0;
-    for (const host of document.querySelectorAll('#pktBody .path-hops')) {
-      const R = host.getBoundingClientRect().right;
-      if (!R) continue;
-      for (const ch of host.children) {
-        if (ch.matches('.arrow, .hop-path-warn, .path-overflow-pill')) continue;
-        const r = ch.getBoundingClientRect();
-        const isClipped = r.left >= R || r.right > R + 0.5;
-        if (isClipped) clipped++; else shown++;
-        const links = ch.matches('a[href]') ? [ch] : Array.from(ch.querySelectorAll('a[href]'));
-        for (const a of links) {
-          if ((a.tabIndex < 0) !== isClipped) bad.push({ text: a.textContent, clipped: isClipped, tabIndex: a.tabIndex });
-        }
-      }
-    }
-    return { bad, clipped, shown };
-  });
-}
-
 // Press Tab (Shift+Tab with `back`) until `pred` holds for the focused
-// element. Each step is checked for a clipped hop link that took the focus.
-async function tabUntil(page, pred, { max = 400, back = false, clipped } = {}) {
+// element.
+async function tabUntil(page, pred, { max = 400, back = false } = {}) {
   for (let i = 0; i < max; i++) {
     await page.keyboard.press(back ? 'Shift+Tab' : 'Tab');
     // The filter expression's suggestions take Tab while they are open (it
     // accepts one): Escape closes them, as a keyboard user does.
     if (await page.evaluate(() => document.activeElement && document.activeElement.id === 'packetFilterInput')) await page.keyboard.press('Escape');
-    if (clipped) { const c = await clippedFocus(page); if (c) clipped.push(c); }
     if (await page.evaluate(pred)) return i + 1;
   }
   throw new Error('precondition: Tab never reached the target');
@@ -251,8 +208,7 @@ async function assertNextTabFromRow(page, where) {
       const { ctx, page, live } = await openPackets(browser, 1280, 800);
       try {
         // Tab to the pill, on past it and back (Shift+Tab): the pill's own
-        // focusin opens its popover. (Whether Tab passes clipped hop links on
-        // the way is the last case's.)
+        // focusin opens its popover.
         await tabUntil(page, inRow);
         await tabUntil(page, onPill);
         await page.keyboard.press('Tab');
@@ -294,44 +250,6 @@ async function assertNextTabFromRow(page, where) {
       } finally { await ctx.close(); }
     });
 
-    await step('1280x800: forward Tab to a "+N" pill skips the clipped hop links, and the pill keeps the focus through a scroll', async () => {
-      const { ctx, page } = await openPackets(browser, 1280, 800);
-      try {
-        const clipped = [];
-        await tabUntil(page, inRow);
-        await tabUntil(page, onPill, { clipped });
-        assert(!clipped.length, `forward Tab focused ${clipped.length} clipped hop link(s), first ${JSON.stringify(clipped[0])}`);
-        const f0 = await focusState(page);
-        const sl = await page.evaluate(() => document.activeElement.closest('.path-hops').scrollLeft);
-        assert(sl === 0, `the pill's cell scrolled sideways (scrollLeft ${sl})`);
-        // The pill's popover lists every hop, its links in the tab order.
-        const popOut = await page.evaluate(() => {
-          const pop = document.getElementById('pathPopover');
-          return pop ? pop.querySelectorAll('[tabindex="-1"], [data-clipped-tab]').length : -1;
-        });
-        assert(popOut === 0, `the popover's hop links are out of the tab order (${popOut})`);
-        // Scroll the list by keyboard, on the pill, then wait for the pill pass.
-        for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
-        await page.waitForTimeout(1300);
-        const f = await focusState(page);
-        assert(f.scrollTop > f0.scrollTop, 'precondition: ArrowDown scrolled the list');
-        assert(f.pill && f.hash === f0.hash, `after a scroll, the pill lost the focus to ${describe(f)}`);
-        // The next Tab goes on to the next row, not back into the clipped links.
-        await page.keyboard.press('Tab');
-        const c = await clippedFocus(page);
-        assert(!c, 'the next Tab focused a clipped hop link: ' + JSON.stringify(c));
-        let m = await clipTabMismatch(page);
-        assert(m.clipped > 0 && !m.bad.length, `hop links in the tab order do not match the clipping: ${JSON.stringify(m)}`);
-        // Wider: no redraw (the rows keep their height), but the pill pass
-        // after the next scroll gives the hops that now show their links back.
-        await page.setViewportSize({ width: 1600, height: 800 });
-        await page.waitForTimeout(300);
-        for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
-        await page.waitForTimeout(1300);
-        m = await clipTabMismatch(page);
-        assert(!m.bad.length, `after a wider window and a scroll, hop links in the tab order do not match the clipping: ${JSON.stringify(m)}`);
-      } finally { await ctx.close(); }
-    });
   } finally {
     await browser.close();
   }

@@ -117,7 +117,7 @@ console.log('\n=== #217: fullNames in the packets URL ===');
 console.log('\n=== #217: path popover body ===');
 {
   const api = loadApi();
-  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html, hasAttribute: () => false }); // #1596: never clipped here
+  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html });
   const host = { children: [
     kid('hop hop-named', '<a class="hop hop-named">Alpha</a>'), kid('arrow', '<span class="arrow"> → </span>'),
     kid('hop-group', '<span class="hop-group"><a class="hop">Bravo</a><button>!</button></span>'), kid('arrow', '<span class="arrow"> → </span>'),
