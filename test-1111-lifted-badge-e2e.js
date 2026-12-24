@@ -30,6 +30,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const fs = require('fs');
 const path = require('path');
 

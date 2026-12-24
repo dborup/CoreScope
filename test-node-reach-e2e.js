@@ -2,6 +2,7 @@
 // Defaults to localhost:3000 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 
 async function getJson(page, url) {

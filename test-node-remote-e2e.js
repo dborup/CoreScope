@@ -47,6 +47,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const path = require('path');
 const { tapWhenSettled: tapCentred } = require('./tests/e2e-tap');
 const { recordReRenders, settled, readerScrolls } = require('./tests/node-page-settled');

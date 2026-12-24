@@ -7,6 +7,7 @@
  * Usage: BASE_URL=http://localhost:13581 node test-e2e-563-route-titles.js
  */
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 let failed = false;

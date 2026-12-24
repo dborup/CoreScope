@@ -39,6 +39,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';

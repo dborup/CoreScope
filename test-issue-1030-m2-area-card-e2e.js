@@ -41,6 +41,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer, meta, crawl } = require('./tests/e2e-area-share-server');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
@@ -113,7 +114,6 @@ async function main() {
     await step('opened in a browser, /p?kommune=0665 still lands on #/map?kommune=0665', async () => {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
-        await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, route => route.fulfill({ status: 204, body: '' }));
         const page = await ctx.newPage();
         await page.goto(BASE + '/p?kommune=0665');
         await page.waitForFunction(() => location.pathname === '/' && location.hash === '#/map?kommune=0665');

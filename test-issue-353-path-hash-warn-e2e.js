@@ -19,6 +19,7 @@
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { AxeBuilder } = require('@axe-core/playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';

@@ -27,6 +27,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub({ httpCache: true }); // no host but ours, browser cache kept (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const AREA = { key: 'e2e-aarhus-bay', label: 'E2E Aarhus Bay' };

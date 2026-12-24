@@ -23,6 +23,7 @@
 // Usage: BASE_URL=http://localhost:13581 node test-xss-333-pages-e2e.js
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SEED_HASH = 'fae0c9e6d357a814';

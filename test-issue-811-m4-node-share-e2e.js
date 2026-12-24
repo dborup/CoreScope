@@ -55,6 +55,7 @@ const path = require('path');
 const net = require('net');
 const { spawn, execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const ROOT = __dirname;
 const CRAWLER = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';

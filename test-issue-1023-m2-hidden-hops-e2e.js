@@ -41,6 +41,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, freePort, stop, delay } = require('./tests/e2e-1055-live');
 
 const ROOT = __dirname;

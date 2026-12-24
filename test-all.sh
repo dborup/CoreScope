@@ -233,6 +233,7 @@ run test-issue-532-route-hop-count.js
 run test-issue-1420-tile-providers.js
 run test-issue-1614-tile-url-function.js
 run test-issue-332-tile-provider-fallback.js
+run test-issue-1575-offsite-stub.js
 run test-issue-680-dhm-terrain.js
 run test-issue-723-heritage-overlay.js
 run test-issue-724-masts-layer.js

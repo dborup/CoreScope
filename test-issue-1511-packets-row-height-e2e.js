@@ -29,6 +29,10 @@
  *    a focused row the redraw no longer draws takes nobody's. The path
  *    popover of a focused pill stays by it and as the user left it (open,
  *    closed, pinned) through a resize and a scroll.
+ *  - (#1597) on a phone, an open path popover (opened by focus or pinned by
+ *    a tap) never widens the page through a resize or a rotation: each frame
+ *    from the resize on, it is inside the window, by its pill again, or
+ *    closed if the pill is no longer shown.
  *
  * The rows are the fixture's own, those with an emoji included: since #1567
  * they are as tall as the others with Apple's emoji font too.
@@ -356,20 +360,42 @@ async function assertPopoverByPill(page, where) {
   assert(byIt, `${where}: the popover is not by its pill (px from the pill: ${JSON.stringify(g)})`);
 }
 
+// #1597: how wide the page is, and where the path popover and the pill it
+// belongs to (aria-describedby) are.
+function popoverPlace(page) {
+  return page.evaluate(() => {
+    const pop = document.getElementById('pathPopover');
+    const anchor = document.querySelector('[aria-describedby="pathPopover"]');
+    const out = { pageW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth), pop: null, anchor: !!anchor };
+    if (pop) {
+      const b = pop.getBoundingClientRect();
+      out.pop = { left: +b.left.toFixed(1), right: +b.right.toFixed(1) };
+      if (anchor) {
+        const a = anchor.getBoundingClientRect();
+        out.anchorShown = anchor.isConnected && anchor.getClientRects().length > 0;
+        out.anchorLeft = +a.left.toFixed(1);
+        out.below = +(b.top - a.bottom).toFixed(1);
+        out.above = +(a.top - b.bottom).toFixed(1);
+      }
+    }
+    return out;
+  });
+}
+
 // Focus the "+N" pill of a row well inside the list, without scrolling.
-async function focusPillOnScreen(page) {
-  const target = await page.evaluate(() => {
+async function focusPillOnScreen(page, margin = 100) {
+  const target = await page.evaluate((margin) => {
     const list = document.getElementById('pktLeft').getBoundingClientRect();
     for (const tr of document.querySelectorAll('#pktBody tr[data-entry-idx]')) {
       const r = tr.getBoundingClientRect();
       const pill = tr.querySelector('.path-overflow-pill');
-      if (r.top > list.top + 100 && r.bottom < list.bottom - 100 && pill && pill.getClientRects().length) {
+      if (r.top > list.top + margin && r.bottom < list.bottom - margin && pill && pill.getClientRects().length) {
         pill.focus({ preventScroll: true });
         return { hash: tr.dataset.hash, entryIdx: tr.dataset.entryIdx };
       }
     }
     return null;
-  });
+  }, margin);
   assert(target, 'precondition: a row on screen has a "+N" pill');
   const f = await focusState(page);
   assert(f.pill && f.hash === target.hash, 'precondition: the pill took the focus');
@@ -898,6 +924,107 @@ async function focusRowAt(page, at) {
         await ctx.close();
       }
     });
+
+    // #1597: an open path popover lives on <body>, placed by its pill. On a
+    // phone a resize or a rotation left it where it was, so it stood past the
+    // window's right edge and widened the page. Each frame from the resize on,
+    // the page is as wide as the window, and the popover is inside it, by its
+    // pill, or closed if the pill is no longer shown. Opened by focus (as Tab
+    // does) and pinned by a tap.
+    const resizes1597 = [
+      { name: '1440x900 -> 768x900', from: { w: 1440, h: 900 }, to: { w: 768, h: 900 } },
+      { name: '1280x800 -> 375x560', from: { w: 1280, h: 800 }, to: { w: 375, h: 560 } },
+      // Below 768 px the Path column shows with "+N hidden" only.
+      { name: '560x375 -> 375x560 (rotation)', from: { w: 560, h: 375 }, to: { w: 375, h: 560 }, showColumns: true },
+      // The pill stays shown: its popover stays open, placed by it again.
+      { name: '1440x900 -> 1280x900', from: { w: 1440, h: 900 }, to: { w: 1280, h: 900 }, expect: 'open' },
+      // The new width hides the pill by a media rule, as it is resized: the
+      // popover closes. Only the pill, and rows of one fixed height: a new
+      // row height redraws the rows, which closes the popover anyway.
+      { name: '1440x900 -> 1280x900, the pill hidden below 1300 px', from: { w: 1440, h: 900 }, to: { w: 1280, h: 900 }, expect: 'closed',
+        style: FIXED_ROWS + ' @media (max-width: 1300px) { #pktBody .path-overflow-pill { display: none; } }' },
+    ];
+    for (const c of resizes1597) {
+      for (const how of ['focus', 'tap']) {
+        await step(`${c.name} with touch, mid-list: a hop popover opened by ${how} never widens the page`, async () => {
+          const { ctx, page } = await openPackets(browser, c.from.w, c.from.h, LOADED, { style: c.style || '' });
+          try {
+            await jumpTo(page, 3000);
+            if (c.showColumns) {
+              // A phone hides Path in the column menu: tick it, then show the
+              // columns its width hides.
+              await page.evaluate(() => {
+                const cb = document.querySelector('#colToggleMenu input[data-col="path"]');
+                cb.checked = true;
+                cb.dispatchEvent(new Event('change', { bubbles: true }));
+                document.querySelector('#pktTable thead .col-hidden-pill:not(.col-rehide-pill)').click();
+              });
+              await settle(page);
+              // The pill pass runs after a render: scroll on to new rows.
+              await jumpTo(page, 3600);
+              await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+            }
+            // A short landscape phone has little list to keep away from.
+            await focusPillOnScreen(page, c.from.h < 500 ? 0 : 100);
+            if (how === 'tap') {
+              // The same pill, tapped: a tap pins its popover.
+              const box = await page.evaluate(() => {
+                const pill = document.activeElement;
+                pill.blur();
+                const r = pill.getBoundingClientRect();
+                return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+              });
+              await page.waitForTimeout(300); // the blurred pill's popover closes
+              await page.touchscreen.tap(box.x, box.y);
+              await page.waitForTimeout(300); // past the hide grace of an unpinned one
+            }
+            const open = await popoverPlace(page);
+            assert(open.pop && open.anchor, `precondition: the ${how} opened the popover (${JSON.stringify(open)})`);
+            assert(open.pageW <= c.from.w, `precondition: the page is as wide as the window before the resize (${JSON.stringify(open)})`);
+            // Every frame from the resize on: the page's width and where the
+            // popover is.
+            await page.evaluate(() => {
+              window.__1597 = { widest: 0, popRight: 0, popLeft: Infinity, run: true, frames: 0 };
+              const tick = () => {
+                const s = window.__1597;
+                if (!s.run) return;
+                s.widest = Math.max(s.widest, document.documentElement.scrollWidth, document.body.scrollWidth);
+                const pop = document.getElementById('pathPopover');
+                if (pop) {
+                  const r = pop.getBoundingClientRect();
+                  s.popRight = Math.max(s.popRight, r.right);
+                  s.popLeft = Math.min(s.popLeft, r.left);
+                }
+                s.frames++;
+                requestAnimationFrame(tick);
+              };
+              // From the frame of the resize on.
+              window.addEventListener('resize', () => requestAnimationFrame(tick), { once: true });
+            });
+            await page.setViewportSize({ width: c.to.w, height: c.to.h });
+            await settle(page);
+            await page.waitForTimeout(1300); // the pill pass, up to 1 s later
+            const frames = await page.evaluate(() => { window.__1597.run = false; return window.__1597; });
+            assert(frames.frames > 0, 'precondition: the resize fired and frames were sampled');
+            const after = await popoverPlace(page);
+            console.log(`    ${c.name}, ${how}: widest page ${frames.widest} px at ${c.to.w}, popover ${after.pop ? `${after.pop.left}..${after.pop.right} px` : 'closed'}`);
+            assert(frames.widest <= c.to.w, `${c.name} (${how}): the page was ${frames.widest} px wide at ${c.to.w} px (popover's right edge up to ${frames.popRight.toFixed(0)} px)`);
+            assert(frames.popRight <= c.to.w && frames.popLeft >= 0, `${c.name} (${how}): the popover stood outside the window (${frames.popLeft.toFixed(0)}..${frames.popRight.toFixed(0)} px at ${c.to.w} px)`);
+            assert(after.pageW <= c.to.w, `${c.name} (${how}): the page is ${after.pageW} px wide at ${c.to.w} px after the resize`);
+            if (c.expect) assert(!!after.pop === (c.expect === 'open'), `${c.name} (${how}): the popover is ${after.pop ? 'open' : 'closed'}, expected ${c.expect} (${JSON.stringify(after)})`);
+            if (after.pop) {
+              assert(after.anchor && after.anchorShown, `${c.name} (${how}): the popover is open for a pill that is not shown (${JSON.stringify(after)})`);
+              assert(after.pop.left >= 0 && after.pop.right <= c.to.w, `${c.name} (${how}): the popover is outside the window (${JSON.stringify(after)})`);
+              const byIt = (Math.abs(after.below - 4) <= 1.5 || Math.abs(after.above - 4) <= 1.5) &&
+                (Math.abs(after.pop.left - after.anchorLeft) <= 1.5 || after.pop.right >= c.to.w - 9);
+              assert(byIt, `${c.name} (${how}): the popover is not by its pill (${JSON.stringify(after)})`);
+            }
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
+    }
 
     await step('1440x900 mid-list: a resize that changes the row height leaves focus outside the rows where it is', async () => {
       const { ctx, page } = await openPackets(browser, 1440, 900);
