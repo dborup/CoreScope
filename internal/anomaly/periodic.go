@@ -354,6 +354,7 @@ func (p *periodicState) evaluate(now int64, r *PeriodicRule, sc *periodicScratch
 		Chance:       chance,
 		SufficientAt: time.Unix(0, p.sufficientAt).UTC(),
 		Alternatives: append([]PeriodAlternative(nil), p.alts...),
+		ChainStart:   time.Unix(0, p.at(p.n-1-best.gaps)).UTC(),
 	}
 	return periodicSignal{ev: ev, label: label}, true
 }

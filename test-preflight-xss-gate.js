@@ -19,6 +19,7 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const SCRIPT = path.resolve(__dirname, 'scripts/check-xss-sinks.sh');
 const FIXTURE_DIR = path.resolve(__dirname, 'testdata/preflight-xss');
@@ -164,6 +165,71 @@ for (const c of cases.filter(c => c.expect === 1 && !c.tests)) {
     failed++;
   } else {
     console.log(`PASS: hint — ${c.file} omits DOM-grep test route in CI mode`);
+  }
+}
+
+// --diff (the CI step) scans the added lines of public/ and admin-console/
+// (the gateway admin console, served on its own) and of nothing else.
+// Each case is a throwaway git repo: an empty base commit, then one commit
+// adding the bad-1 sink at each given path; the gate runs --diff <base>.
+function diffGate(rels) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xss-diff-'));
+  const env = Object.assign({}, process.env, {
+    XSS_ALLOWLIST: path.resolve(__dirname, 'scripts/check-xss-sinks.allowlist.txt'),
+  });
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'PREFLIGHT_TEST_FILES', 'PREFLIGHT_PR_BODY', 'PREFLIGHT_PR_LABELS']) delete env[k];
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr);
+    return r.stdout.trim();
+  };
+  try {
+    git('init', '-q');
+    fs.writeFileSync(path.join(dir, 'README'), 'base\n');
+    git('add', 'README');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    const sink = fs.readFileSync(path.join(FIXTURE_DIR, 'bad-1-template-literal.js'));
+    for (const rel of rels) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), sink);
+      git('add', rel);
+    }
+    git('commit', '-q', '-m', 'sinks');
+    return spawnSync('bash', [SCRIPT, '--diff', base], { cwd: dir, env, encoding: 'utf8' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const diffCases = [
+  { label: '--diff flags a sink added under admin-console/',
+    rels: ['admin-console/console.js'], expect: 1, flagged: ['admin-console/console.js:6:'] },
+  { label: '--diff flags a sink added in an admin-console/ page',
+    rels: ['admin-console/index.html'], expect: 1, flagged: ['admin-console/index.html:6:'] },
+  { label: '--diff still flags public/, and leaves other paths alone',
+    rels: ['public/nodes.js', 'admin-console/session.js', 'tools/x.js'], expect: 1,
+    flagged: ['public/nodes.js:6:', 'admin-console/session.js:6:'], notFlagged: ['tools/x.js'] },
+  { label: '--diff scans nothing outside public/ and admin-console/',
+    rels: ['tools/x.js', 'cmd/admin-console/x.js'], expect: 0, flagged: [], notFlagged: ['tools/x.js', 'cmd/admin-console/x.js'] },
+];
+
+for (const c of diffCases) {
+  let res;
+  try { res = diffGate(c.rels); } catch (e) { console.error(`FAIL: ${c.label} — ${e.message}`); failed++; continue; }
+  const out = res.stdout || '';
+  const problems = [];
+  if (res.status !== c.expect) problems.push(`expected exit ${c.expect}, got ${res.status}`);
+  for (const f of c.flagged) if (!out.includes('❌ ' + f)) problems.push(`${f} not flagged`);
+  for (const f of c.notFlagged || []) if (out.includes(f)) problems.push(`${f} scanned`);
+  if (problems.length) {
+    console.error(`FAIL: ${c.label}: ${problems.join('; ')}`);
+    console.error('  stdout:', out.trim());
+    if (res.stderr) console.error('  stderr:', res.stderr.trim());
+    failed++;
+  } else {
+    console.log(`PASS: ${c.label} (exit ${res.status})`);
   }
 }
 

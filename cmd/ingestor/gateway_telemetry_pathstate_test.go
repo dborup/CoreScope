@@ -29,7 +29,7 @@ func (r *telRig) pathRefusedThenSilence(hop string) {
 	r.t.Helper()
 	r.runner.limits.MaxHops = 0
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		r.t.Fatal("published along a hop at maxHops 0")
 	}
 	if _, due, _ := r.pathState(); due != 0 {

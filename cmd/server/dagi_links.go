@@ -11,7 +11,7 @@ package main
 // how many packets crossed the link; the page says so ("heard").
 //
 // Rules (every edge lands in exactly one AreaLinkTotals bucket, in this
-// order):
+// order, except a self-loop, which is no link and is in none):
 //   - ambiguous: an end is an unresolved hop prefix (never guessed);
 //   - withheld: an end is a hidden identity (#1023 M3's predicate);
 //   - nonRepeater: an end is not a repeater in the node list. Room servers
@@ -111,7 +111,8 @@ type AreaLinkRules struct {
 	Roles    []string `json:"roles"`
 }
 
-// AreaLinkTotals counts every edge of the graph in exactly one bucket.
+// AreaLinkTotals counts every edge of the graph in exactly one bucket; a
+// self-loop is in none.
 type AreaLinkTotals struct {
 	Links         int `json:"links"`
 	Placed        int `json:"placed"`
@@ -190,13 +191,17 @@ type areaLinksSnapshot struct {
 	// edges is the filtered edge set, sorted by (A, B).
 	edges  []areaLink
 	layers [dagiLayerCount]areaLinksLayer // region, landsdel, kommune
+	// cutGraph is the cut structure over edges (#1036 M2, dagi_cuts.go).
+	cutGraph *areaCutGraph
 }
 
 type areaLinksLayer struct {
 	resp     AreaLinksResponse
 	json     []byte
-	within   map[string]int // placed links inside an area, by code
-	doubtful []AreaLinkEdge // every crossing doubtful link, by heard
+	within   map[string]int   // placed links inside an area, by code
+	doubtful []AreaLinkEdge   // every crossing doubtful link, by heard
+	cuts     AreaCutsResponse // #1036 M2
+	cutsJSON []byte
 }
 
 // filterAreaLinks applies the rules to every edge: the placed links (sorted),
@@ -209,8 +214,11 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful []are
 	names = map[string]string{}
 	ambiguous := func(k string) bool { return k == "" || strings.HasPrefix(k, "prefix:") }
 	for _, e := range in.edges {
-		tot.Links++
 		a, b := strings.ToLower(e.NodeA), strings.ToLower(e.NodeB)
+		if a == b && !ambiguous(a) {
+			continue // ends that differ only in case: one repeater, no link
+		}
+		tot.Links++
 		if e.Ambiguous || ambiguous(a) || ambiguous(b) {
 			tot.Ambiguous++
 			continue
@@ -299,9 +307,15 @@ func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 		Rules:   AreaLinkRules{MinHeard: opt.MinHeard, MaxKm: opt.MaxKm, Roles: []string{areaLinkRole}},
 		Totals:  tot,
 	}
+	cuts, cutGraph := buildAreaCuts(in.dagi.idx, placed, names)
+	snap.cutGraph = cutGraph
 	for _, l := range areaLinkLayers {
 		ll := buildAreaLinksLayer(in.dagi.idx, l, placed, doubtful, names, base, opt)
-		ll.json = encodeAreaLinks(ll.resp)
+		ll.json = encodeJSONBytes(ll.resp)
+		c := cuts[l]
+		c.BuiltAt, c.Hours, c.Totals = base.BuiltAt, base.Hours, base.Totals
+		c.Rules = AreaCutRules{AreaLinkRules: base.Rules, MinCutOff: areaCutMinCutOff}
+		ll.cuts, ll.cutsJSON = c, encodeJSONBytes(c)
 		snap.layers[l] = ll
 	}
 	return snap
@@ -470,9 +484,11 @@ func capEdges(list []AreaLinkEdge, n int) []AreaLinkEdge {
 	return list
 }
 
-func encodeAreaLinks(resp AreaLinksResponse) []byte {
+// encodeJSONBytes is v as writeJSON would write it; v is one of the named
+// response structs of this file and dagi_cuts.go.
+func encodeJSONBytes(v any) []byte {
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(resp); err != nil {
+	if err := json.NewEncoder(&buf).Encode(v); err != nil {
 		return nil // every field is a plain value: cannot fail
 	}
 	return buf.Bytes()
@@ -557,6 +573,21 @@ func (s *Server) areaLinks() *areaLinksSnapshot {
 // handleAnalyticsDagiLinks serves GET /api/analytics/dagi-links?layer=
 // <region|landsdel|kommune> (default landsdel) [&area=<code of the layer>].
 func (s *Server) handleAnalyticsDagiLinks(w http.ResponseWriter, r *http.Request) {
+	l, area, snap, ok := s.areaLinksRequest(w, r)
+	if !ok {
+		return
+	}
+	if area.Code == "" {
+		writeJSONBytes(w, snap.layers[l].json)
+		return
+	}
+	writeJSON(w, snap.forArea(l, area, defaultAreaLinkOpts()))
+}
+
+// areaLinksRequest reads ?layer= (default landsdel) and &area= of the links
+// and cuts endpoints and the current build; ok false when it answered with
+// 404 (DAGI off) or 400 (another layer, an unknown area).
+func (s *Server) areaLinksRequest(w http.ResponseWriter, r *http.Request) (l DagiLayer, area DagiArea, snap *areaLinksSnapshot, ok bool) {
 	idx := s.dagiIndex()
 	if idx == nil || s.store == nil {
 		writeError(w, http.StatusNotFound, "DAGI is off")
@@ -567,28 +598,23 @@ func (s *Server) handleAnalyticsDagiLinks(w http.ResponseWriter, r *http.Request
 	if name == "" {
 		name = DagiLandsdel.String()
 	}
-	l, ok := parseDagiLayerName(name)
-	if !ok || l == DagiPostnummer {
+	l, known := parseDagiLayerName(name)
+	if !known || l == DagiPostnummer {
 		writeError(w, http.StatusBadRequest, areaLinkLayerError)
 		return
 	}
-	var area DagiArea
 	if code := q.Get("area"); code != "" {
-		fi, ok := idx.layers[l].byCode[code]
-		if !ok {
+		fi, found := idx.layers[l].byCode[code]
+		if !found {
 			writeError(w, http.StatusBadRequest, "unknown area")
 			return
 		}
 		area = idx.layers[l].features[fi].area
 	}
-	snap := s.areaLinks()
+	snap = s.areaLinks()
 	if snap == nil || snap.dagi.idx != idx {
 		writeError(w, http.StatusNotFound, "DAGI is off")
 		return
 	}
-	if area.Code == "" {
-		writeJSONBytes(w, snap.layers[l].json)
-		return
-	}
-	writeJSON(w, snap.forArea(l, area, defaultAreaLinkOpts()))
+	return l, area, snap, true
 }

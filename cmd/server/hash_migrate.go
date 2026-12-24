@@ -101,6 +101,7 @@ func migrateContentHashesAsync(store *PacketStore, batchSize int, yieldDuration 
 			log.Printf("[hash-migrate] panic recovered: %v", r)
 		}
 		store.hashMigrationComplete.Store(true)
+		store.signalHashMigrationDone()
 	}()
 
 	// Walk a snapshot, not the live slice: a merge removes elements from

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/meshcore-analyzer/gateway"
+	"github.com/meshcore-analyzer/gateway/gatewaytest"
 )
 
 // The owner's own route. A chain the owner sets, each hop
@@ -98,25 +100,22 @@ func TestGatewayTelemetry_OwnRouteRefusals(t *testing.T) {
 			t.Errorf("%s: %d %s", name, code, body)
 		}
 	}
-	// m1 is an observer too, under a name of its own.
-	e.setObserver(strings.ToUpper(m1), "off", 1, gwTestSource, e.clock)
-	e.exec(`UPDATE observers SET name = 'Lookout' WHERE id = ?`, strings.ToUpper(m1))
-	for name, hide := range map[string]func(on bool){
-		"the node blacklist":     func(on bool) { e.srv.cfg.SetNodeBlacklist(onOff(on, m1)) },
-		"the observer blacklist": func(on bool) { e.srv.cfg.ObserverBlacklist = onOff(on, m1) },
-		"a hidden node name":     func(on bool) { e.srv.cfg.SetHiddenNamePrefixes(onOff(on, "Fir")) },
-		"a hidden observer name": func(on bool) { e.srv.cfg.SetHiddenNamePrefixes(onOff(on, "Look")) },
-	} {
-		hide(true)
-		if !identityHidden(e.srv.cfg, m1, "First", "Lookout") {
-			t.Fatalf("%s does not hide m1: the case tests nothing", name)
+	// The identity rule's matrix, on the second hop of a chain: the check
+	// (gateway.RouteUsable, the ingestor's too) refuses the hidden one, and
+	// the answer reads as for an unknown hop.
+	e.middle(gwIdentityKey, "")
+	e.eachIdentityCase(gwIdentityKey, func(c string, hidden bool) {
+		usable, err := e.srv.ownRouteUsable(t.Context(), e.g, e.target, gwTestObserver, "4444abab")
+		if err != nil || usable == hidden {
+			t.Errorf("%s, hidden %v: usable %v (%v)", c, hidden, usable, err)
 		}
-		code, body := post("44443333")
-		hide(false)
-		if code != http.StatusUnprocessableEntity || body != unknown {
-			t.Errorf("hidden by %s: %d %s", name, code, body)
+		if !hidden {
+			return
 		}
-	}
+		if code, body := post("4444abab"); code != http.StatusUnprocessableEntity || body != unknown {
+			t.Errorf("hidden by %s: %d %s", c, code, body)
+		}
+	})
 	// gateway.maxHops: a chain longer than the instance allows.
 	e.g.limits.MaxHops = 1
 	if code, body := post("33334444"); code != http.StatusUnprocessableEntity || body != unknown {
@@ -154,6 +153,48 @@ func onOff(on bool, v string) []string {
 		return []string{v}
 	}
 	return nil
+}
+
+// gwIdentityKey is the repeater eachIdentityCase hides in the tests of
+// each path: its key has hex letters in both halves, so it spelled in
+// lower, upper and mixed case is three different observer ids.
+var gwIdentityKey = strings.Repeat("ab", 32)
+
+// eachIdentityCase runs check for each case of the identity rule's matrix
+// that the ingestor's tests share (gatewaytest.IdentityCases) on the
+// repeater key: key gets the matrix's node name and the case's observer
+// rows, then check runs with the case's rules on (hidden) and off. The
+// rows go after each case.
+func (e *routesEnv) eachIdentityCase(key string, check func(c string, hidden bool)) {
+	e.t.Helper()
+	if !gatewaytest.SpellingsDiffer(key) {
+		e.t.Fatalf("%.8s: pick a key with hex letters in both halves", key)
+	}
+	e.exec(`UPDATE nodes SET name = ? WHERE public_key = ?`, gatewaytest.IdentityNode, key)
+	for _, c := range gatewaytest.IdentityCases {
+		for _, o := range c.Observers {
+			e.exec(`INSERT INTO observers (id, name) VALUES (?, ?)`, o.ID.Spell(key), o.Name)
+		}
+		nodes, observers := c.Blacklists(key)
+		e.setIdentityRules(nodes, observers, c.HiddenNamePrefixes)
+		check(c.Name, true)
+		e.setIdentityRules(nil, nil, nil)
+		check(c.Name, false)
+		e.exec(`DELETE FROM observers WHERE lower(id) = ?`, key)
+	}
+}
+
+// setIdentityRules sets the identity rule's config as a load does, and
+// refreshes the hidden-identity snapshot the routes call reads, as the
+// poll does after a change (refreshHiddenIdentities; the env has no poll).
+// The observer blacklist's set, which the config builds once, is built
+// again from the new list.
+func (e *routesEnv) setIdentityRules(nodes, observers, prefixes []string) {
+	cfg := e.srv.cfg
+	cfg.SetNodeBlacklist(nodes)
+	cfg.ObserverBlacklist, cfg.obsBlacklistSetCached, cfg.obsBlacklistOnce = observers, nil, sync.Once{}
+	cfg.SetHiddenNamePrefixes(prefixes)
+	e.srv.store.rebuildHiddenIdentities()
 }
 
 // gateway.ownRouteNeedsEvidence: each link of an own route must have

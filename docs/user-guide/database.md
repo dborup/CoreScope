@@ -54,7 +54,7 @@ and holds an exclusive lock.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `db.vacuumOnStartup` | `false` | One-time full VACUUM to enable incremental auto-vacuum |
-| `db.incrementalVacuumPages` | `1024` | Pages returned to OS per reaper cycle |
+| `db.incrementalVacuumPages` | `1024` | Pages returned to OS per reaper cycle, in batches of 256 so ingest keeps running; 0 or less uses the default (1024) |
 
 ## Manual VACUUM
 
