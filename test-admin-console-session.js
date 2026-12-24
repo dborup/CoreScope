@@ -1192,7 +1192,7 @@ test('no reply: the transport\'s words; a refused POST or a refused PATH: their 
   await w.fake.setperm(p.key.pubKey, 3);
   w.refuse = { 1: { status: 403, data: { error: 'refused', reason: 'observer_not_owned' } } };
   out = await p.command('ver');
-  assert.deepStrictEqual(out, { outcome: 'no_reply', text: 'CLI goes only through an observer on a node your account owns. Pick another observer.', status: 'http_403' });
+  assert.deepStrictEqual(out, { outcome: 'no_reply', text: 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.', status: 'http_403' });
   w.refuse = { 2: { status: 409, data: { error: 'refused', reason: 'observer_no_cli' } } };
   out = await p.command('ver', true);
   assert.deepStrictEqual(out, { outcome: 'error', step: 'path', text: 'That observer does not pass CLI replies on. Pick one that can.', status: 'http_409' });
@@ -1277,7 +1277,7 @@ test('a node key in capitals is the same node', async () => {
 const row = (prefix, who, key) => ({ prefix, perms: 3, admin: true, who, key: key || '' });
 const typesOf = (posts) => posts.map((x) => MR.parsePacket(fromHex(x.tx)).payloadType);
 const REFUSED = { status: 403, data: { error: 'refused', reason: 'observer_not_owned' } };
-const REFUSED_TEXT = 'CLI goes only through an observer on a node your account owns. Pick another observer.';
+const REFUSED_TEXT = 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.';
 
 test('the fake repeater\'s setperm is the firmware\'s: by key or prefix, the first entry under it; its reply can go astray', async () => {
   const w = await world();

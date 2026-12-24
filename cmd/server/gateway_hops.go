@@ -197,7 +197,12 @@ func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatew
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the node sees its hops")
 		return
 	}
-	resp, err := s.gatewayHops(ctx, g, target, g.now())
+	owned, err := s.accountsSvc().ownedNodes(ctx, aid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read your links")
+		return
+	}
+	resp, err := s.gatewayHops(ctx, g, target, owned, g.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not work out the hops")
 		return
@@ -208,8 +213,10 @@ func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatew
 // gatewayHops is the hops call's answer for target (64 lowercase hex): the
 // kept base, copied, with the target's part added. Cost on top of the
 // base: the target's evidence (targetEvidence, as the routes call reads
-// it) and its Heard By, one pass over the base's lists.
-func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target string, now time.Time) (GatewayHopsResponse, error) {
+// it) and its Heard By, one pass over the base's lists. The base is shared
+// by every account; the observers are filtered after it, to those of owned
+// (keys in lower case: the account's own Scouts, ownedNodes).
+func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target string, owned map[string]bool, now time.Time) (GatewayHopsResponse, error) {
 	resp := GatewayHopsResponse{Target: target, MaxHops: g.limits.MaxHops, NeedsEvidence: g.cfg.OwnRouteEvidence(),
 		Observers: []GatewayHopObserver{}, Repeaters: []GatewayHopRepeater{}, Links: []GatewayHopLink{}}
 	base, err := s.gatewayHopsBase(ctx, g, now)
@@ -224,6 +231,9 @@ func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target stri
 	}
 	own := target[:gateway.HopHexLen]
 	for _, o := range base.observers {
+		if !owned[strings.ToLower(o.Observer)] {
+			continue
+		}
 		o.Snr, o.HeardTarget = heard[strings.ToUpper(o.Observer)]
 		hears := make([]GatewayHopHeard, 0, len(o.Hears))
 		for _, h := range o.Hears {

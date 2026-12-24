@@ -356,3 +356,34 @@ func TestGatewayTelemetryObserver_LastHour(t *testing.T) {
 		t.Fatalf("the other observer: %d %s", w.Code, w.Body)
 	}
 }
+
+// A repeater the identity rule hides (the node blacklist, a hidden name) is
+// not asked: the runner skips it and keeps its row. So its owner's answer
+// gives no next time either, the follow-ups' included, while the last
+// times stay; shown again, the times are back.
+func TestGatewayTelemetrySchedule_HiddenHasNoNext(t *testing.T) {
+	e := newGwTelEnv(t, nil)
+	now := e.clock.Unix()
+	e.scoutOptIn(e.target, gwTestObserver, now-55)
+	e.setAsked(e.target, now-58, now-4000, now-20000, nil, nil)
+	for name, hide := range map[string]func(){
+		"blacklisted":   func() { e.srv.cfg.SetNodeBlacklist([]string{strings.ToUpper(e.target)}) },
+		"a hidden name": func() { e.srv.cfg.SetHiddenNamePrefixes([]string{"Hill"}) },
+	} {
+		hide()
+		w, got := e.get("/api/gateway/telemetry/" + e.target)
+		if w.Code != http.StatusOK || !got.Enabled || got.Schedule.NextAt != nil || len(got.Schedule.FollowUps) != 4 || got.LastTryAt == nil || got.Paused != nil {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+		for _, f := range got.Schedule.FollowUps {
+			if f.NextAt != nil {
+				t.Fatalf("%s: follow-up %+v", name, f)
+			}
+		}
+		e.srv.cfg.SetNodeBlacklist(nil)
+		e.srv.cfg.SetHiddenNamePrefixes(nil)
+		if _, got := e.get("/api/gateway/telemetry/" + e.target); !reflect.DeepEqual(got.Schedule.NextAt, i64(now-60+3600)) {
+			t.Fatalf("%s, shown again: next %v", name, got.Schedule.NextAt)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -258,6 +259,7 @@ func TestGatewayHops_TheObserversFirstHop(t *testing.T) {
 	e.heard(pk789("4"), 7)
 	other := strings.Repeat("C1", 32)
 	e.setObserver(other, "on", 1, gwTestSource, e.clock)
+	e.linkObserver(other, 20) // the account's own, so named
 	e.heard(m1, 2, strings.ToLower(other))
 	_, got, _ := e.hops(e.target)
 	byID := map[string]GatewayHopObserver{}
@@ -627,10 +629,20 @@ func TestGatewayHops_CostAtSiteSize(t *testing.T) {
 		g.upsertEdge(a, b, b[:4], e.obs, f64(float64(i%20-10)), time.Unix(1_797_000_000, 0))
 	}
 	e.heard(e.target, 4)
-	code, got, body := e.hops(e.target)
-	if code != http.StatusOK || len(got.Repeaters) < 1900 || len(got.Links) < 5000 || len(got.Observers) != 6 || len(got.Observers[1].Hears) == 0 {
-		t.Fatalf("%d: %d repeaters, %d links, %d observers %.300s", code, len(got.Repeaters), len(got.Links), len(got.Observers), body)
+	// The fixture's observers have ids, not keys, so no account can link
+	// them: the answer is read with all six as the account's own. The timed
+	// calls below go through the route, which names the bench observer
+	// only; the base they build, the cost, is the same.
+	owned := map[string]bool{e.obs: true}
+	for i := 0; i < 5; i++ {
+		owned[fmt.Sprintf("obs%02d", i)] = true
 	}
+	e.g.hops.base = nil
+	got, err := e.srv.gatewayHops(context.Background(), e.g, e.target, owned, e.clock)
+	if err != nil || len(got.Repeaters) < 1900 || len(got.Links) < 5000 || len(got.Observers) != 6 || len(got.Observers[1].Hears) == 0 {
+		t.Fatalf("%v: %d repeaters, %d links, %d observers", err, len(got.Repeaters), len(got.Links), len(got.Observers))
+	}
+	body, _ := json.Marshal(got) // its size, for the log
 	path := "/api/gateway/hops/" + e.target
 	cold := testing.Benchmark(func(b *testing.B) {
 		for n := 0; n < b.N; n++ {

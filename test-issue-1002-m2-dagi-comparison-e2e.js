@@ -31,12 +31,11 @@
  *     as the #1002 M3 suite does): the first render of the 605 postnummer
  *     rows <= 250 ms and one re-sort <= 100 ms to the next painted frame
  *     (the tab's `:frame` measures, which include style, layout and paint;
- *     the JS-only part is printed too); best of 3. The budgets are asserted
- *     unscaled; the measured times and the throttle are logged, and so is
- *     each best over the lowest of a reference workload timed after each run
- *     at the same throttle (#1490, tests/dagi-perf-reference.js: the ratio
- *     the M3 choropleth is judged on, logged here until CI readings set a
- *     limit for it).
+ *     the JS-only part is printed too); best of 3. Each best is judged over
+ *     the lowest of a reference workload timed after each run at the same
+ *     throttle (#1490, tests/dagi-perf-reference.js), below
+ *     perf.M2_RATIO_LIMIT, so a page twice as slow fails on a fast runner
+ *     too; the 250 / 100 ms budgets stay, unscaled, as the outer ceiling.
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -54,7 +53,8 @@ const SHOTS = process.env.DAGI_SHOTS_DIR || '';
 // Owner decision 2026-12-02 (PR #1069 fix rounds 3-4, F1): the budgets at a
 // plain 4x CPU throttle are 250 ms (render) and 100 ms (re-sort), raised from
 // 150 / 50 after CI measured render 180 ms and re-sort 86 ms. They are asserted
-// as written: no host calibration, no scaling.
+// as written: no host calibration, no scaling. Since #1490 they are the
+// outer ceiling; the ratio over the reference workload is the verdict.
 const CPU_THROTTLE = 4;
 const RENDER_BUDGET_MS = 250;
 const SORT_BUDGET_MS = 100;
@@ -318,10 +318,10 @@ function populate(resp) {
     await ctx.close();
   });
 
-  await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame at a plain ${CPU_THROTTLE}x CPU throttle`, async () => {
+  await step(`perf: 605 postnummer rows, first render <= ${perf.M2_RATIO_LIMIT.render} and re-sort <= ${perf.M2_RATIO_LIMIT.sort} over the reference, within ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms to the next frame at a plain ${CPU_THROTTLE}x CPU throttle`, async () => {
     let bestRender = Infinity, bestSort = Infinity, bestRenderJs = 0, bestSortJs = 0;
     const runs = [];
-    console.log(`    CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), budgets ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms`);
+    console.log(`    CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), ratio limits ${perf.M2_RATIO_LIMIT.render} / ${perf.M2_RATIO_LIMIT.sort} over the reference, fixed limits ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms`);
     for (let run = 0; run < 3; run++) {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, { populate: true });
       const cdp = await ctx.newCDPSession(page);
@@ -350,9 +350,9 @@ function populate(resp) {
       await ctx.close();
     }
     console.log(`    605 rows at ${CPU_THROTTLE}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
-    const rv = perf.verdict('first render', runs.map((r) => ({ work: r.render, ref: r.ref })), { ratioLimit: null, ceilingMs: RENDER_BUDGET_MS });
-    const sv = perf.verdict('re-sort', runs.map((r) => ({ work: r.sort, ref: r.ref })), { ratioLimit: null, ceilingMs: SORT_BUDGET_MS });
-    console.log(`    over the lowest reference ${rv.ref.toFixed(1)} ms (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle): first render ${rv.ratio.toFixed(3)}, re-sort ${sv.ratio.toFixed(3)} (logged, #1490)`);
+    const rv = perf.verdict('first render', runs.map((r) => ({ work: r.render, ref: r.ref })), { ratioLimit: perf.M2_RATIO_LIMIT.render, ceilingMs: RENDER_BUDGET_MS });
+    const sv = perf.verdict('re-sort', runs.map((r) => ({ work: r.sort, ref: r.ref })), { ratioLimit: perf.M2_RATIO_LIMIT.sort, ceilingMs: SORT_BUDGET_MS });
+    console.log(`    over the lowest reference ${rv.ref.toFixed(1)} ms (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle): first render ${rv.ratio.toFixed(3)} (limit ${perf.M2_RATIO_LIMIT.render}), re-sort ${sv.ratio.toFixed(3)} (limit ${perf.M2_RATIO_LIMIT.sort}) (#1490)`);
     const fails = rv.fails.concat(sv.fails);
     assert(!fails.length, `${fails.join('; ')} (throttle ${CPU_THROTTLE}x)`);
   });

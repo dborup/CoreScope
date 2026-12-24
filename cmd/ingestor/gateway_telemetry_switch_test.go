@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,7 +164,15 @@ func TestTelemetryAutoSwitch_Refused(t *testing.T) {
 	r.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, other)
 	r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
 		VALUES ('link2', ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, other, r.repHex)
+	refused("for a co-owner who does not own the observer", gateway.ReasonObserverNotOwned, switchTo("", gwObserver, m1), func(q *gateway.TelemetryRequest) { q.AccountID = other })
+	r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+		VALUES ('link3', ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, other, strings.ToLower(gwObserver))
 	refused("for a co-owner", reasonRouteChanged, switchTo("", gwObserver, m1), func(q *gateway.TelemetryRequest) { q.AccountID = other })
+	// A switch goes only through an observer whose node the account owns
+	// (§9), its link checked again as the switch is applied.
+	r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2, ended_by = 'owner' WHERE link_id = 'link-obs'`)
+	refused("to an observer no longer owned", gateway.ReasonObserverNotOwned, switchTo("", gwObserver, m1))
+	r.linkObserver(gwObserver)
 	refused("to a hop that does not pass", reasonHopInvalid, switchTo("abcd", gwObserver, m1))
 	// One switch, then none within switchHours (24 by default).
 	if res := r.optIn(true, gwObserver, switchTo(m2, gwObserver, m1)); res.Status != telemetryStatusOK {

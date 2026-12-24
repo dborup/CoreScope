@@ -348,14 +348,12 @@ func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, i
 	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
 		return reasonNotOwner
 	}
-	cli := info.PayloadType == gateway.PayloadTxtMsg
-	// CLI goes only through an observer whose node the account owns, and
-	// that link may have ended too (§9).
-	if cli {
-		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
-			return gateway.ReasonObserverNotOwned
-		}
+	// Every command goes only through an observer whose node the account
+	// owns, telemetry's own too, and that link may have ended as well (§9).
+	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+		return gateway.ReasonObserverNotOwned
 	}
+	cli := info.PayloadType == gateway.PayloadTxtMsg
 	if g.blacklisted != nil && g.blacklisted(req.Observer) {
 		return reasonObserver
 	}

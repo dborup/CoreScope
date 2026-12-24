@@ -148,7 +148,12 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the node sees its routes")
 		return
 	}
-	routes, err := s.gatewayRoutes(ctx, g, target, g.now())
+	owned, err := s.accountsSvc().ownedNodes(ctx, aid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read your links")
+		return
+	}
+	routes, err := s.gatewayRoutes(ctx, g, target, owned, g.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not work out the routes")
 		return
@@ -156,8 +161,11 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 	writeJSON(w, GatewayRoutesResponse{Target: target, Routes: routes})
 }
 
-// gatewayRoutes is the routes to target (64 lowercase hex), never nil.
-func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target string, now time.Time) ([]GatewayRoute, error) {
+// gatewayRoutes is the routes to target (64 lowercase hex), never nil,
+// through the observers of owned only (keys in lower case: the account's
+// own Scouts, ownedNodes), filtered before the cap so that routes through
+// other observers never crowd an own one out.
+func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target string, owned map[string]bool, now time.Time) ([]GatewayRoute, error) {
 	out := []GatewayRoute{}
 	list, err := s.db.GatewayObservers(ctx, now.Add(-g.limits.ObserverFresh).Unix())
 	if err != nil {
@@ -165,7 +173,7 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 	}
 	usable := map[string]GatewayObserver{}
 	for _, o := range list {
-		if g.usable(o, now) {
+		if owned[strings.ToLower(o.ID)] && g.usable(o, now) {
 			usable[strings.ToUpper(o.ID)] = o
 		}
 	}
@@ -398,9 +406,11 @@ func sortRoutes(rs []GatewayRoute) {
 
 // routeOffered reports whether observer through hop (a chain as the queue
 // spells it) is one of the routes with hops that gatewayRoutes offers for
-// target now: the server's check of an opt-in with a hop.
+// target now: the server's check of an opt-in with a hop. Its callers have
+// checked that the account owns observer, so the routes through that one
+// observer are read, and no other route can push it past the cap.
 func (s *Server) routeOffered(ctx context.Context, g *gatewayService, target, observer, hop string, now time.Time) (bool, error) {
-	routes, err := s.gatewayRoutes(ctx, g, target, now)
+	routes, err := s.gatewayRoutes(ctx, g, target, map[string]bool{strings.ToLower(observer): true}, now)
 	if err != nil {
 		return false, err
 	}

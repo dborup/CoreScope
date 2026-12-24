@@ -532,6 +532,7 @@ run test-live-dt-cap-1524.js
 run test-live-legend-helper.js
 run test-node-reach-coverage-debounce.js
 run test-observer-detail-view-path.js
+run test-issue-1634-observer-recent-width.js
 run test-observer-detail-ownership.js
 run test-634-example-packet-link.js
 run test-634-node-preview-metadata.js
