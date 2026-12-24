@@ -461,3 +461,142 @@ func TestAreaLinksBuildBudget(t *testing.T) {
 		t.Errorf("build took %v, budget 150 ms", best)
 	}
 }
+
+// --- review fixes (F3, F7, F8) ----------------------------------------------
+
+// An un-blacklist is served: the build kept under the blacklist is not
+// served once the node is visible again (the visibilityGen guard alone).
+func TestAreaLinksEndpointServesUnblacklist(t *testing.T) {
+	cfg := dagiSeedConfig()
+	_, router := newAreaLinksServer(t, cfg)
+	orig := append([]string(nil), cfg.NodeBlacklist...)
+	cfg.SetNodeBlacklist(append(append([]string(nil), orig...), pkDagi("5")))
+	var hidden AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links", &hidden)
+	if alFind(hidden, dagiLandsdelOestjylland, dagiLandsdelFyn) != nil {
+		t.Fatal("the blacklisted Odense repeater is served")
+	}
+	cfg.SetNodeBlacklist(orig)
+	var back AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links", &back)
+	if alFind(back, dagiLandsdelOestjylland, dagiLandsdelFyn) == nil || back.Totals.Withheld != 0 {
+		t.Errorf("the un-blacklisted Odense repeater is not served: pairs %+v, withheld %d", back.Pairs, back.Totals.Withheld)
+	}
+}
+
+// The hidden-key snapshot moving on its own (an advert under a hidden name,
+// no config change, the node list unchanged) is never served from the
+// older build: the build records the snapshot's keyEpoch.
+func TestAreaLinksEndpointFollowsHiddenKeys(t *testing.T) {
+	srv, router := newAreaLinksServer(t, dagiSeedConfig())
+	var before AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links", &before)
+	if alFind(before, dagiLandsdelOestjylland, dagiLandsdelFyn) == nil {
+		t.Fatal("no Østjylland–Fyn pair to hide")
+	}
+	gen, dagi := currentVisibilityGen(srv.cfg), srv.store.dagiSnapshot()
+	st := srv.store
+	st.hiddenBuildMu.Lock()
+	next := hiddenIdentitySnapshot{vis: gen, pk: map[string]struct{}{pkDagi("5"): {}}, builtAt: time.Now()}
+	if prev := st.hiddenSnap.Load(); prev != nil {
+		next.maxTxID, next.coverGen = prev.maxTxID, prev.coverGen
+	}
+	st.publishHiddenLocked(&next, true)
+	st.hiddenBuildMu.Unlock()
+	if currentVisibilityGen(srv.cfg) != gen || srv.store.dagiSnapshot() != dagi {
+		t.Fatal("the test moved more than the hidden keys")
+	}
+	w := dagiGet(t, router, "/api/analytics/dagi-links")
+	var after AreaLinksResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if alFind(after, dagiLandsdelOestjylland, dagiLandsdelFyn) != nil || strings.Contains(w.Body.String(), pkDagi("5")) {
+		t.Errorf("a key the hidden snapshot added is still served: %s", w.Body.String())
+	}
+	var fyn AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links?layer=landsdel&area="+dagiLandsdelFyn, &fyn)
+	if len(fyn.Pairs) != 0 {
+		t.Errorf("area= still serves the hidden key: %+v", fyn.Pairs)
+	}
+}
+
+// The build hides by name prefix too, not only by key: the real predicate
+// with a hiddenNamePrefixes config withholds the node and names it nowhere.
+func TestAreaLinksHiddenByNamePrefix(t *testing.T) {
+	nodes := []nodeInfo{alNode("nyborg", "repeater"), alNode("slagelse", "repeater"), alNode("odense", "repeater")}
+	nodes[1].Name = "zzHidden Slagelse"
+	in := alInput(t, nodes, []*NeighborEdge{alEdge("nyborg", "slagelse", 30), alEdge("odense", "nyborg", 40)})
+	cfg := &Config{HiddenNamePrefixes: []string{"zzHidden"}}
+	p := &hiddenPredicate{snap: &hiddenIdentitySnapshot{}, cfg: cfg}
+	in.hidden = p.hidesIdentity
+	snap := buildAreaLinks(in, defaultAreaLinkOpts())
+	if tot := snap.layers[DagiLandsdel].resp.Totals; tot.Withheld != 1 || tot.Placed != 1 {
+		t.Errorf("totals = %+v, want the hidden-name link withheld", tot)
+	}
+	for _, l := range areaLinkLayers {
+		raw := snap.layers[l].json
+		if bytes.Contains(raw, []byte(alPK("slagelse"))) || bytes.Contains(raw, []byte("zzHidden")) {
+			t.Errorf("%s names the hidden node: %s", l, raw)
+		}
+	}
+}
+
+// area= keeps only the picked area's island entry.
+func TestAreaLinksForAreaIsland(t *testing.T) {
+	nodes := []nodeInfo{alNode("roenne", "repeater"), alNode("nexoe", "repeater"), alNode("odense", "repeater"), alNode("nyborg", "repeater")}
+	snap := buildAreaLinks(alInput(t, nodes, []*NeighborEdge{alEdge("roenne", "nexoe", 100), alEdge("odense", "nyborg", 30)}), defaultAreaLinkOpts())
+	if n := len(snap.layers[DagiLandsdel].resp.Isolated); n != 2 {
+		t.Fatalf("landsdel islands = %d, want Bornholm and Fyn", n)
+	}
+	idx := snap.dagi.idx
+	fyn := idx.layers[DagiLandsdel].features[idx.layers[DagiLandsdel].byCode[dagiLandsdelFyn]].area
+	r := snap.forArea(DagiLandsdel, fyn, defaultAreaLinkOpts())
+	if len(r.Isolated) != 1 || r.Isolated[0].Area.Code != dagiLandsdelFyn {
+		t.Errorf("Fyn's islands = %+v, want Fyn only", r.Isolated)
+	}
+}
+
+// busiest is the repeater with the largest sum of heard over the pair's
+// links, not an end of the most heard link; the API text says so.
+func TestAreaLinksBusiestIsTheLargestSum(t *testing.T) {
+	// A1–B1 50, A2–B2 30, A2–B3 30: Odense (A2) carries 60 of 110.
+	nodes := []nodeInfo{alNode("nyborg", "repeater"), alNode("odense", "repeater"), alNode("slagelse", "repeater"), alNode("korsoer", "repeater"), alNode("kbh", "repeater")}
+	nodes[4].Lat, nodes[4].Lon = 55.45, 11.45 // a third repeater in Vest- og Sydsjælland
+	edges := []*NeighborEdge{alEdge("nyborg", "slagelse", 50), alEdge("odense", "korsoer", 30), alEdge("odense", "kbh", 30)}
+	snap := buildAreaLinks(alInput(t, nodes, edges), defaultAreaLinkOpts())
+	p := alFind(snap.layers[DagiLandsdel].resp, dagiLandsdelFyn, alPlace(t, "slagelse").Landsdel.Code)
+	if p == nil || p.Links != 3 {
+		t.Fatalf("pair = %+v", p)
+	}
+	if p.Busiest == nil || p.Busiest.Pubkey != alPK("odense") || p.TopShare != 0.545 {
+		t.Errorf("busiest = %+v share %v, want Odense 0.545", p.Busiest, p.TopShare)
+	}
+	desc := routeDescriptions()["GET /api/analytics/dagi-links"].Description
+	if strings.Contains(desc, "the repeater on the most heard of the pair's links") || !strings.Contains(desc, "largest sum of heard") {
+		t.Errorf("the OpenAPI text does not say busiest is the largest sum of heard: %s", desc)
+	}
+}
+
+// The serve-time staleness check is O(1): a cache hit compares pointers,
+// the visibility generation and the hidden key epoch, with hiding
+// configured (the seed has a blacklist and a hidden-name prefix). The
+// timing is logged (go test -v -run TestAreaLinksCacheHitCost).
+func TestAreaLinksCacheHitCost(t *testing.T) {
+	srv, _ := newDagiServer(t, dagiSeedConfig(), "memory")
+	srv.neighborGraph.Store(alSeedGraph(&NeighborEdge{NodeA: pkDagi("1"), NodeB: pkDagi("5"), Count: 40}))
+	first := srv.areaLinks()
+	rebuilt := false
+	res := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if srv.areaLinks() != first {
+				rebuilt = true
+			}
+		}
+	})
+	if rebuilt {
+		t.Fatal("a cache hit rebuilt the area links")
+	}
+	t.Logf("area links cache hit: %d ns/op, %d allocs/op", res.NsPerOp(), res.AllocsPerOp())
+}

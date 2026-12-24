@@ -90,6 +90,9 @@
   var API = '/api/analytics/dagi-area';
   var CMP_API = '/api/analytics/dagi-areas';
   var FILTER_NOTE = 'Region and time-window filters do not apply to this tab: the numbers cover the whole network, last 24 h.';
+  // #1036 M1: the links view covers the server's packet window, not 24 h.
+  var LINKS_FILTER_NOTE = 'Region and time-window filters do not apply to this tab: everything covers the whole network. ' +
+    'An area\'s overview covers the last 24 h; the links cover the window they name.';
   var PROMPT = 'Pick a kommune, landsdel, region or postnummer with the Danish area filter above to see its numbers.';
   // #740 M3d (#1236 F2): the viewer turned the control off, so nothing is
   // above the tab to pick with and a row tap picks nothing.
@@ -1495,10 +1498,12 @@
       container.textContent = '';
       v = _view = { container: container, root: make(doc, 'div', 'analytics-dagi-areas'), cmp: null };
       v.root.setAttribute('data-testid', 'dagi-areas-tab');
-      v.root.appendChild(make(doc, 'p', 'analytics-dagi-note', FILTER_NOTE));
+      v.note = make(doc, 'p', 'analytics-dagi-note', FILTER_NOTE);
+      v.root.appendChild(v.note);
       v.body = make(doc, 'div', 'analytics-dagi-body', 'Loading…');
       v.root.appendChild(v.body);
       v.viewBar = makeViewBar(doc);
+      v.viewBar.el.hidden = true; // until DAGI is known to be on (below())
       v.root.appendChild(v.viewBar.el);
       v.slot = make(doc, 'div', 'analytics-dagi-compare-slot');
       v.root.appendChild(v.slot);
@@ -1591,7 +1596,9 @@
     function below(entry) {
       var getHash = deps.getHash || locationHash;
       var which = parseView(getHash(), entry).view;
+      view.viewBar.el.hidden = false;
       view.viewBar.mark(which);
+      view.note.textContent = which === 'links' ? LINKS_FILTER_NOTE : FILTER_NOTE;
       view.slot.hidden = which === 'links';
       view.linksSlot.hidden = which !== 'links';
       return which === 'links' ? linksPanel() : comparison(entry);
@@ -1603,14 +1610,22 @@
       var hash = getHash();
       var next = urlState.updateHashParams(viewSwitchParams(which), hash);
       if (next !== hash) setHash(next);
-      var e = dagi.queryString && dagi.queryString() ? dagi.selectedEntry() : null;
+      var e = dagi && dagi.queryString && dagi.queryString() ? dagi.selectedEntry() : null;
       below(e);
     };
-    if (!dagi) { show(make(doc, 'p', 'text-muted', OFF)); return Promise.resolve(); }
+    /** DAGI off: no view switch (the links endpoint answers 404). */
+    function off() {
+      view.viewBar.el.hidden = true;
+      view.slot.hidden = false;
+      view.linksSlot.hidden = true;
+      view.note.textContent = FILTER_NOTE;
+      show(make(doc, 'p', 'text-muted', OFF));
+    }
+    if (!dagi) { off(); return Promise.resolve(); }
     show(make(doc, 'span', '', 'Loading…'));
     return dagi.enabled().then(function (on) {
       if (!current()) return null;
-      if (!on) { show(make(doc, 'p', 'text-muted', OFF)); return null; }
+      if (!on) { off(); return null; }
       return dagi.ready().then(function () {
         if (!current()) return null;
         var entry = dagi.selectedEntry();

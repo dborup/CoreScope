@@ -25,8 +25,13 @@
  *
  * Wording (#1036 plan §6): "heard" is how often two repeaters were heard
  * hearing each other, never traffic carried, and the page says so; "busiest"
- * never "only"; an area with no link out may still reach the site through
- * internet-connected observers; the links not placed are counted on the page.
+ * never "only"; an area with no link out has "no counted link" (never "no
+ * radio link": the rules leave links out, and few observers see few) and
+ * may still reach the site through internet-connected observers; the links
+ * not placed are counted on the page.
+ *
+ * Only a short status line ("Loading…", the error) is a live region, so a
+ * screen reader does not read the whole list out on every draw.
  *
  * Customizer (AGENTS.md rule 8): the rules (5 heard, 120 km, top 5) are
  * server constants for now (dagi.links config later); the list length is a
@@ -73,16 +78,22 @@
     var pos = Number(t.unpositioned) || 0, amb = Number(t.ambiguous) || 0, abroad = Number(t.abroad) || 0;
     var n = pos + amb + abroad;
     if (!n) return '';
+    // A shared hop prefix is counted before the role test (the end is not
+    // known), so such a link may not be a repeater link.
     var parts = [];
-    if (pos) parts.push(fmtInt(pos) + (pos === 1 ? ' has' : ' have') + ' a repeater without a position');
-    if (amb) parts.push(fmtInt(amb) + ' a shared hop prefix');
-    if (abroad) parts.push(fmtInt(abroad) + ' an end outside Denmark or at sea');
+    if (pos) parts.push(fmtInt(pos) + ' with a repeater that has no position');
+    if (amb) parts.push(fmtInt(amb) + ' with an end known only by a hop prefix that several nodes share (it may not be a repeater)');
+    if (abroad) parts.push(fmtInt(abroad) + ' with an end outside Denmark or at sea');
     return plural(n, 'link', 'links') + ' could not be placed: ' + parts.join(', ') + '.';
   }
 
+  /** An area with counted links, none of them out of it. Only "no counted
+   *  link": a link out may be over the distance cap, heard too rarely, to a
+   *  hidden or unplaced node, or not seen at all (few observers). */
   function isolatedText(item, win) {
-    return name(item.area) + ': no radio link to other areas seen in ' + win + ' (' + plural(item.repeaters, 'repeater', 'repeaters') +
-      '). Packets from here can still reach this site through internet-connected observers.';
+    return name(item.area) + ': no counted radio link to other areas in ' + win + ' (' + plural(item.repeaters, 'repeater', 'repeaters') +
+      ' with counted links). A link may exist that we did not see or that the rules below leave out. ' +
+      'Packets from here can still reach this site through internet-connected observers.';
   }
 
   function regionLine(r) {
@@ -153,6 +164,14 @@
     return det;
   }
 
+  /** The live status line of a panel or card, starting at "Loading…". */
+  function statusLine(doc, sec) {
+    var st = make(doc, 'p', 'analytics-dagi-links-status', 'Loading…');
+    st.setAttribute('role', 'status');
+    sec.appendChild(st);
+    return st;
+  }
+
   function getJSON(fetchFn, url, ctrl) {
     return fetchFn(url, ctrl ? { signal: ctrl.signal } : undefined)
       .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
@@ -169,12 +188,13 @@
     sec.setAttribute('aria-label', 'Links between areas');
     sec.setAttribute('data-testid', 'dagi-links');
     sec.appendChild(make(doc, 'h3', 'analytics-dagi-links-title', 'Links between areas'));
-    var body = make(doc, 'div', 'analytics-dagi-links-body', 'Loading…');
-    body.setAttribute('aria-live', 'polite');
+    var status = statusLine(doc, sec);
+    var body = make(doc, 'div', 'analytics-dagi-links-body');
     sec.appendChild(body);
     p.el = sec;
 
     function draw(land, region) {
+      status.textContent = '';
       body.textContent = '';
       var win = windowText(land.hours);
       body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between repeaters in different landsdele, seen in ' + win + '. ' +
@@ -197,7 +217,8 @@
       var my = ++p.token;
       var ctrl = abortable();
       p.ctrl = ctrl;
-      body.textContent = 'Loading…';
+      body.textContent = '';
+      status.textContent = 'Loading…';
       p.loaded = Promise.all([getJSON(o.fetch, API + '?layer=landsdel', ctrl), getJSON(o.fetch, API + '?layer=region', ctrl)])
         .then(function (rs) {
           if (my !== p.token) return;
@@ -207,7 +228,7 @@
           if (my !== p.token) return;
           p.ctrl = null;
           p.loaded = null; // the next show tries again
-          body.textContent = FAILED;
+          status.textContent = FAILED;
         });
       return p.loaded;
     };
@@ -230,12 +251,13 @@
     sec.setAttribute('aria-label', 'Links to neighbouring areas');
     sec.setAttribute('data-testid', 'dagi-links-card');
     sec.appendChild(make(doc, 'h4', 'analytics-dagi-links-title', 'Links to neighbouring ' + LAYER_MANY[o.layer]));
-    var body = make(doc, 'div', 'analytics-dagi-links-body', 'Loading…');
-    body.setAttribute('aria-live', 'polite');
+    var status = statusLine(doc, sec);
+    var body = make(doc, 'div', 'analytics-dagi-links-body');
     sec.appendChild(body);
     c.el = sec;
 
     function draw(r) {
+      status.textContent = '';
       body.textContent = '';
       var win = windowText(r.hours);
       var pairs = Array.isArray(r.pairs) ? r.pairs : [];
@@ -265,7 +287,7 @@
         }, function () {
           if (my !== c.token) return;
           c.ctrl = null;
-          body.textContent = FAILED;
+          status.textContent = FAILED;
         });
     };
     c.stop = function () {

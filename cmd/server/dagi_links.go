@@ -39,8 +39,9 @@ package main
 // then per layer one pass over the placed links. Built once per graph
 // rebuild (recomputeNeighborGraphCacheTick), pre-encoded per layer; a
 // request writes the bytes, or with area= filters O(pairs). A request
-// rebuilds only when the graph, the DAGI snapshot or the hidden-identity
-// config moved since the build (about 1 ms on the live graph). Memory is
+// rebuilds only when the graph, the DAGI snapshot, the hidden-identity
+// config or the hidden key set moved since the build (about 1 ms on the
+// live graph); the check itself is O(1). Memory is
 // bounded by the graph's edges.
 //
 // Config for later (AGENTS.md rule 8): MinHeard, MaxKm and TopN as server
@@ -130,8 +131,9 @@ type AreaLinkPair struct {
 	Links     int      `json:"links"`
 	Heard     int      `json:"heard"`
 	Repeaters int      `json:"repeaters"` // distinct repeaters on the pair's links
-	// Busiest is the repeater on the most heard of the pair's links, and
-	// TopShare that share of Heard (0..1, 3 decimals).
+	// Busiest is the repeater with the largest sum of heard over the pair's
+	// links (ties: the lower key), and TopShare that sum's share of Heard
+	// (0..1, 3 decimals).
 	Busiest  *AreaLinkNode  `json:"busiest"`
 	TopShare float64        `json:"topShare"`
 	Top      []AreaLinkEdge `json:"top"` // at most TopN, by heard; From in A
@@ -182,10 +184,11 @@ type areaLinksSnapshot struct {
 	graph *NeighborGraph
 	dagi  *dagiMembershipSnapshot
 	gen   visibilityGen
+	// keyEpoch is the hidden-identity snapshot's key epoch the build hid
+	// by (0: nothing hidden). It moves only when the hidden key set does.
+	keyEpoch uint64
 	// edges is the filtered edge set, sorted by (A, B).
-	edges []areaLink
-	// names is every node an answer names, for the serve-time hidden check.
-	names  map[string]string
+	edges  []areaLink
 	layers [dagiLayerCount]areaLinksLayer // region, landsdel, kommune
 }
 
@@ -285,7 +288,7 @@ func placedEverywhere(at [dagiLayerCount]int32) bool {
 // buildAreaLinks is one build: the filter, then every layer's answer.
 func buildAreaLinks(in areaLinkInput, opt areaLinkOpts) *areaLinksSnapshot {
 	placed, doubtful, tot, names := filterAreaLinks(in, opt)
-	snap := &areaLinksSnapshot{dagi: in.dagi, edges: placed, names: names}
+	snap := &areaLinksSnapshot{dagi: in.dagi, edges: placed}
 	builtAt := in.builtAt
 	if builtAt.IsZero() {
 		builtAt = time.Now()
@@ -506,21 +509,22 @@ func (s *areaLinksSnapshot) forArea(l DagiLayer, area DagiArea, opt areaLinkOpts
 	return resp
 }
 
-// namesHidden reports whether a node the build names is hidden now.
-func (s *areaLinksSnapshot) namesHidden(p *hiddenPredicate) bool {
-	if p == nil {
-		return false
+// hiddenKeyEpochOf is the key epoch of the snapshot p hides by; 0 when
+// nothing is hidden.
+func hiddenKeyEpochOf(p *hiddenPredicate) uint64 {
+	if p == nil || p.snap == nil {
+		return 0
 	}
-	for pk, name := range s.names {
-		if p.hidesIdentity(pk, name) {
-			return true
-		}
-	}
-	return false
+	return p.snap.keyEpoch
 }
 
 // areaLinks is the current build, rebuilt first when the graph, the DAGI
-// snapshot or the hidden-identity config moved since; nil with DAGI off.
+// snapshot, the hidden-identity config or the hidden key set moved since;
+// nil with DAGI off. A node renamed to a hidden prefix moves the DAGI
+// snapshot (its fingerprint holds the names), so the check is O(1). A
+// request can build (about 1 ms on the live graph) when the node snapshot
+// moved after the graph tick; two such requests at once may both build,
+// and the last one stored wins (no single flight: the result is the same).
 func (s *Server) areaLinks() *areaLinksSnapshot {
 	if s.store == nil {
 		return nil
@@ -532,7 +536,8 @@ func (s *Server) areaLinks() *areaLinksSnapshot {
 	g := s.getNeighborGraph()
 	gen := currentVisibilityGen(s.cfg) // before the rule is read: a racing change forces one more build
 	hidden := s.hiddenIdentities()
-	if snap := s.areaLinksSnap.Load(); snap != nil && snap.graph == g && snap.dagi == dagi && snap.gen == gen && !snap.namesHidden(hidden) {
+	epoch := hiddenKeyEpochOf(hidden)
+	if snap := s.areaLinksSnap.Load(); snap != nil && snap.graph == g && snap.dagi == dagi && snap.gen == gen && snap.keyEpoch == epoch {
 		return snap
 	}
 	nodes, _ := s.store.getCachedNodesAndPM()
@@ -544,7 +549,7 @@ func (s *Server) areaLinks() *areaLinksSnapshot {
 	in.builtAt = g.builtAt
 	g.mu.RUnlock()
 	snap := buildAreaLinks(in, defaultAreaLinkOpts())
-	snap.graph, snap.gen = g, gen
+	snap.graph, snap.gen, snap.keyEpoch = g, gen, epoch
 	s.areaLinksSnap.Store(snap)
 	return snap
 }

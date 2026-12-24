@@ -9,7 +9,7 @@
  * observers, and zero-hop adverts that give the server's neighbour graph a
  * Nyborg ↔ Korsør link (Fyn ↔ Vest- og Sydsjælland), an Odense ↔ Nyborg link
  * inside Fyn, a Nexø ↔ Rønne link inside Bornholm and a Skagen ↔ Korsør link
- * of about 250 km. Every seeded time is relative to now.
+ * of about 268 km. Every seeded time is relative to now.
  *
  * Asserts, at 375x560 (touch, real taps) and 1280x800, light and dark:
  *   1. The cold deep link #/analytics?tab=dagi-areas&view=links shows the
@@ -17,17 +17,20 @@
  *      exactly two /api/analytics/dagi-links requests (landsdel and region)
  *      and no /api/analytics/dagi-areas request; the Vest- og Sydsjælland ↔
  *      Fyn row says "1 link · heard 6 times"; the regioner line names
- *      Region Syddanmark ↔ Region Sjælland; Bornholm has the island wording;
- *      the heard help says it is not traffic; the 250 km link is folded
+ *      Region Syddanmark ↔ Region Sjælland; Bornholm has the island wording
+ *      (only "no counted radio link", never "no radio link");
+ *      the heard help says it is not traffic; the 268 km link is folded
  *      under "Unlikely links (over 120 km), not counted (1)"; no sideways
  *      scroll.
  *   2. A tap on the row opens its top link, which links both repeaters'
- *      node pages and gives the distance.
+ *      node pages and gives the distance (22.3 km); each repeater link is
+ *      itself at least 44 px tall on the phone; the row's accessible name
+ *      does not start with the "▸" marker.
  *   3. "Compare areas" removes view= and shows the comparison; "Links
  *      between areas" puts it back with no new request.
  *   4. A picked kommune (kommune=0450, Nyborg) gets "Links to neighbouring
  *      kommuner" with Slagelse and Odense, from one area= request.
- *   5. A picked Bornholm (landsdel=218534) says it has no radio link out.
+ *   5. A picked Bornholm (landsdel=218534) says it has no counted link out.
  *   6. No console errors.
  *
  * Usage:
@@ -115,7 +118,8 @@ async function run(browser, base, phone, theme) {
     assert.equal((await rows.locator('summary .analytics-dagi-links-meta').textContent()).trim(), '1 link · heard 6 times');
     const text = await page.locator('[data-testid="dagi-links"]').textContent();
     assert.match(text, /Between regioner: Region Syddanmark ↔ Region Sjælland \(1 link\)\./);
-    assert.match(text, /Bornholm: no radio link to other areas seen in .* \(2 repeaters\)\. Packets from here can still reach this site through internet-connected observers\./);
+    assert.match(text, /Bornholm: no counted radio link to other areas in .* \(2 repeaters with counted links\)\. A link may exist that we did not see or that the rules below leave out\. Packets from here can still reach this site through internet-connected observers\./);
+    assert.doesNotMatch(text, /no radio link/);
     assert.match(text, /Not the amount of traffic carried\./);
     const doubt = page.locator('.analytics-dagi-links-doubtful');
     assert.equal(await doubt.evaluate((e) => e.open), false, 'unlikely links are folded');
@@ -131,7 +135,12 @@ async function run(browser, base, phone, theme) {
     await link.waitFor({ state: 'visible' });
     const hrefs = await link.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
     assert.deepEqual(hrefs.sort(), ['#/nodes/' + KORSOER, '#/nodes/' + NYBORG].sort());
-    assert.match(await link.textContent(), /\d+\.\d km · heard 6 times/);
+    assert.match(await link.textContent(), /22\.3 km · heard 6 times/);
+    for (const box of await link.locator('a').evaluateAll((as) => as.map((a) => { const r = a.getBoundingClientRect(); return [r.width, r.height]; }))) {
+      assert.ok(box[1] >= 44 && box[0] >= 44, `a repeater link is ${box[0]}x${box[1]} px, not a 44 px tap target`);
+    }
+    const aria = await page.locator('[data-testid="dagi-links"] .analytics-dagi-links-pair summary').first().ariaSnapshot();
+    assert.ok(!aria.includes('▸'), 'the marker is read out: ' + aria);
     await noSideways(page);
     await shot(page, `${tag}-open`);
   });
@@ -163,12 +172,12 @@ async function run(browser, base, phone, theme) {
     await shot(page, `${tag}-kommune`);
   });
 
-  await step(`${label}: Bornholm says it has no radio link out`, async () => {
+  await step(`${label}: Bornholm says it has no counted link out`, async () => {
     await page.goto('/#/analytics?tab=dagi-areas&landsdel=218534');
     await page.reload();
     const island = page.locator('[data-testid="dagi-links-card"] .analytics-dagi-links-island');
     await island.waitFor({ timeout: 20000 });
-    assert.match(await island.textContent(), /^Bornholm: no radio link to other areas/);
+    assert.match(await island.textContent(), /^Bornholm: no counted radio link to other areas/);
     await noSideways(page);
   });
 

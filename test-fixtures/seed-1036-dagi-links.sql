@@ -13,10 +13,10 @@
 --   e1036b02…  "DK1036 Nexoe"    repeater, Bornholm
 --   e1036c01…  "DK1036 Skagen"   repeater, Frederikshavn (Nordjylland)
 -- Links (each heard 6 times):
---   Nyborg  → heard by Korsør   Fyn ↔ Vest- og Sydsjælland, ~38 km: counted
+--   Nyborg  → heard by Korsør   Fyn ↔ Vest- og Sydsjælland, ~22 km: counted
 --   Odense  → heard by Nyborg   inside Fyn (Odense ↔ Nyborg kommune)
 --   Nexø    → heard by Rønne    inside Bornholm: Bornholm has no link out
---   Skagen  → heard by Korsør   ~250 km: unlikely, never counted
+--   Skagen  → heard by Korsør   ~268 km: unlikely, never counted
 INSERT OR REPLACE INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES
   ('e1036a0100000000000000000000000000000000000000000000000000000001', 'DK1036 Nyborg', 'repeater', 55.3127, 10.7896,
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-400 days'), 6),
