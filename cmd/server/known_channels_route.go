@@ -26,9 +26,17 @@ func (s *Server) handleKnownChannels(w http.ResponseWriter, r *http.Request) {
 		snap = s.knownChannels.load()
 	}
 	if s.meshguide != nil {
+		var keep func(MeshguideAreas) bool
+		if r.URL.Query().Has("area") {
+			var err error
+			if keep, err = meshguideAreaFilter(s.dagiIndex(), r.URL.Query().Get("area")); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		// Built per request: O(rows + catalogue), a few hundred entries.
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		writeJSON(w, filterSnapshotByRegion(s.withMeshguide(r.Context(), snap), region))
+		writeJSON(w, filterSnapshotByRegion(s.withMeshguide(r.Context(), snap, keep), region))
 		return
 	}
 	if snap == nil {
@@ -53,9 +61,10 @@ func (s *Server) handleKnownChannels(w http.ResponseWriter, r *http.Request) {
 // withMeshguide is a new snapshot: the meshguide rows that are not hidden,
 // then the catalogue's entries (snap may be nil). A catalogue entry of
 // region dk with the name of a meshguide row (any case) is left out and
-// gives the row its description; an entry of another region is kept.
-// Neither input is modified.
-func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot) *KnownChannelsSnapshot {
+// gives the row its description; an entry of another region is kept. With
+// keep set (?area=), only the meshguide rows it keeps are listed and no
+// catalogue entry, as those have no area. Neither input is modified.
+func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot, keep func(MeshguideAreas) bool) *KnownChannelsSnapshot {
 	out := &KnownChannelsSnapshot{Entries: []KnownChannelEntry{}}
 	var cat []KnownChannelEntry
 	if snap != nil {
@@ -65,6 +74,9 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot)
 	st := s.meshguide.status()
 	out.Meshguide = &st
 	l := s.meshguide.load()
+	if keep != nil {
+		cat = nil
+	}
 	if l == nil {
 		out.Entries = append(out.Entries, cat...)
 		return out
@@ -77,6 +89,13 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot)
 		if hidden[folded] {
 			continue
 		}
+		var a MeshguideAreas
+		if l.Areas != nil {
+			a = l.Areas[i]
+		}
+		if keep != nil && (l.Areas == nil || !keep(a)) {
+			continue
+		}
 		listed[folded] = len(out.Entries)
 		out.Entries = append(out.Entries, KnownChannelEntry{
 			Channel:    c.Channel,
@@ -85,6 +104,10 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot)
 			Source:     meshguideSourceName,
 			Place:      c.Place,
 			Scope:      c.Scope,
+			National:   a.National,
+			Kommuner:   a.Kommuner,
+			Landsdele:  a.Landsdele,
+			Regions:    a.Regions,
 		})
 	}
 	for _, e := range cat {

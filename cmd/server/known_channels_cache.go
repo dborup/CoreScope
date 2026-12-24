@@ -48,6 +48,12 @@ type KnownChannelEntry struct {
 	Source string `json:"source,omitempty"`
 	Place  string `json:"place,omitempty"`
 	Scope  string `json:"scope,omitempty"`
+	// Where a meshguide row belongs (M3b): national, or DAGI kommune,
+	// landsdel and region codes.
+	National  bool     `json:"national,omitempty"`
+	Kommuner  []string `json:"kommuner,omitempty"`
+	Landsdele []string `json:"landsdele,omitempty"`
+	Regions   []string `json:"regions,omitempty"`
 }
 
 // KnownChannelsSnapshot is the immutable parsed catalogue surfaced over /api.

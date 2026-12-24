@@ -131,6 +131,9 @@ type meshguideList struct {
 	Rejected       int // rows dropped by a check
 	FileModifiedAt time.Time
 	LoadedAt       time.Time
+	// Areas is where each channel belongs, by index (M3b); nil when DAGI
+	// is off.
+	Areas []MeshguideAreas
 }
 
 // meshguideFile is the top level; Chats is nil when the key is missing or null.
@@ -274,6 +277,9 @@ type meshguideSource struct {
 	refused     int64
 	lastRefusal string
 
+	// annotate adds to a new list before it is stored (the areas, M3b); an
+	// error is logged and the list is stored without.
+	annotate func(*meshguideList) error
 	// onLoad runs after a new list is stored, on the checking goroutine.
 	onLoad func(*meshguideList)
 }
@@ -347,6 +353,11 @@ func (m *meshguideSource) check() meshguideCheck {
 		return m.refuse(fmt.Sprintf("%d rows kept, under half of the last good list's %d", len(l.Channels), len(prev.Channels)), mod, size)
 	}
 	l.FileModifiedAt, l.LoadedAt = mod.UTC(), m.now().UTC()
+	if m.annotate != nil {
+		if err := m.annotate(l); err != nil {
+			log.Printf("[meshguide] %s: no areas for the channels: %v", m.path, err)
+		}
+	}
 	m.mu.Lock()
 	m.lastMod, m.lastSize = mod, size
 	m.mu.Unlock()
@@ -412,6 +423,9 @@ func startMeshguideChats(ctx context.Context, cfg *Config, store *PacketStore) *
 		return nil
 	}
 	src := newMeshguideSource(path)
+	if cfg.DagiEnabled() {
+		src.annotate = func(l *meshguideList) error { return annotateMeshguideAreas(l, dagiIndexOrNil()) }
+	}
 	src.run(ctx)
 	return src
 }
