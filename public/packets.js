@@ -2872,7 +2872,7 @@
             selectPacket(child.id, parentHash, {packet: obsPacket, observations: parentData?.observations}, child.id);
           }
         }
-        else if (action === 'select-hash') pktSelectHash(value);
+        else if (action === 'select-hash') pktSelectHash(value, _displayPackets[Number(row.dataset.entryIdx)]);
         else if (action === 'toggle-select') {
           // #1486: pktToggleGroup() already opens the detail panel on EXPAND
           // (via selectPacket()), and must NOT open it on COLLAPSE. The
@@ -5481,6 +5481,23 @@
     return Number(a.id) < Number(b.id);
   }
 
+  // The id of the observation a list row shows, in a packet's observations
+  // (GET /api/packets/{hash}), so a detail opened from the row shows it too
+  // (#1547): a flat row is one observation; a grouped row shows its header,
+  // which it knows by id once a client sort or a live frame set it, and
+  // otherwise by its observer and path. The server lists the observations
+  // first heard first, so of several with that observer and path this finds
+  // the first heard, the one headerObservationID in cmd/server/store.go
+  // names. undefined when nothing matches: the detail then shows the first
+  // heard observation.
+  function rowObservationId(row, observations) {
+    if (!row || !observations || !observations.length) return undefined;
+    const known = row._isObservation ? observationIdOf(row) : row._headerObsId;
+    let o = known != null ? observations.find(x => Number(x.id) === known) : null;
+    if (!o) o = observations.find(x => x.observer_id === row.observer_id && x.path_json === row.path_json);
+    return o ? o.id : undefined;
+  }
+
   // Sets the header of a row with children by the rule above. The best
   // observation is the longest path, and of equally long ones the first
   // heard: the children are sorted, so their order no longer tells.
@@ -5599,15 +5616,17 @@
       await resolveHopsForPackets(group?._children || []);
       expandedHashes.add(hash);
       renderTableRows();
-      // Also open detail panel — no extra fetch needed
-      selectPacket(pkt.id, hash, data);
+      // Also open detail panel — no extra fetch needed. It shows the
+      // observation the row now heads (#1547).
+      selectPacket(pkt.id, hash, data, rowObservationId(group, data.observations));
     } catch {}
   }
-  async function pktSelectHash(hash) {
+  // row: the list entry clicked, so the detail shows its observation (#1547).
+  async function pktSelectHash(hash, row) {
     // When grouped, select packet — reuse cached detail endpoint
     try {
       const data = await api(`/packets/${hash}`);
-      if (data?.packet) selectPacket(data.packet.id, hash, data);
+      if (data?.packet) selectPacket(data.packet.id, hash, data, rowObservationId(row, data.observations));
     } catch {}
   }
 
@@ -5669,6 +5688,7 @@
       newLiveGroup,
       refreshGroupHeader,
       setFetchedChildren,
+      rowObservationId,
       _setObsSortMode: function(m) { obsSortMode = m; },
       renderDecodedPacket,
       kv,
@@ -5713,6 +5733,7 @@
       resortGroupedPackets,
       _setSortState: function(column, direction) { _packetSortColumn = column; _packetSortDirection = direction; },
       _packetHashes: function() { return packets.map(p => p.hash); },
+      _displayedIds: function() { return _displayPackets.map(p => p.id); },
       // A copy of one grouped row's data fields, without the caches (#1497).
       _packetRow: function(h) {
         const p = hashIndex.get(h);
