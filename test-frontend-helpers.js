@@ -4936,11 +4936,15 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
     assert.strictEqual(h(null), 'Paths Through This Node');
   });
 
+  // A clock-skew section inside a view (side pane or full page) that shows
+  // node `node`.
+  const skewSection = (node, style) => ({ style, innerHTML: '<div>old skew</div>', closest: () => fakeBody(node, 0) });
+
   for (const [label, answer] of [['{}', {}], ['null', null], ['no severity', { driftPerDaySec: 2 }]]) {
     test('loadClockSkewInto: an answer without severity (' + label + ') hides a section a re-render kept shown', async () => {
       const ctx = makeNodesSandbox();
       ctx.api = () => Promise.resolve(answer);
-      const container = { style: { display: '' }, innerHTML: '<div>old skew</div>' };
+      const container = skewSection('aa11', { display: '' });
       await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
       assert.strictEqual(container.style.display, 'none');
     });
@@ -4949,10 +4953,34 @@ console.log('\n=== nodes.js: full node page re-render (nodeViewKeep / fullPathsH
   test('loadClockSkewInto: an answer with severity shows the section', async () => {
     const ctx = makeNodesSandbox();
     ctx.api = () => Promise.resolve({ severity: 'warning', recentMedianSkewSec: 120, samples: [] });
-    const container = { style: { display: 'none' }, innerHTML: '' };
+    const container = skewSection('aa11', { display: 'none' });
+    container.innerHTML = '';
     await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
     assert.strictEqual(container.style.display, '');
     assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
+
+  // #1589: the answer comes after the reader moved on to another node.
+  for (const [label, answer] of [['with severity', { severity: 'warning', recentMedianSkewSec: 120, samples: [] }], ['without severity', {}]]) {
+    test('loadClockSkewInto #1589: a late answer ' + label + ' leaves a view of another node alone', async () => {
+      const ctx = makeNodesSandbox();
+      ctx.api = () => Promise.resolve(answer);
+      const container = skewSection('bb22', { display: '' });
+      await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+      assert.strictEqual(container.style.display, '');
+      assert.strictEqual(container.innerHTML, '<div>old skew</div>');
+    });
+  }
+
+  test('viewShowsNode #1589: only a section in a view that shows that node', () => {
+    const ctx = makeNodesSandbox();
+    const shows = ctx.window._nodesViewShowsNode;
+    const inView = (node) => ({ closest: (sel) => (assert.strictEqual(sel, '#nodeFullBody, #nodesRight'), fakeBody(node, 0)) });
+    assert.strictEqual(shows(inView('aa11'), 'aa11'), true);
+    assert.strictEqual(shows(inView('bb22'), 'aa11'), false, 'the view moved on to another node');
+    assert.strictEqual(shows(inView(null), 'aa11'), false, 'a view not drawn for any node yet');
+    assert.strictEqual(shows({ closest: () => null }, 'aa11'), false, 'a section no longer in a view');
+    assert.strictEqual(shows(null, 'aa11'), false, 'no section');
   });
 }
 
@@ -5005,6 +5033,33 @@ console.log('\n=== nodes.js: holdFocus (#1543 review F1/F4, #1573) ===');
     assert.strictEqual(w.doc.activeElement, w.root.list[3],
       'the 3rd "Mill Valley" link must come back on the 3rd, not on index ' + w.root.list.indexOf(w.doc.activeElement));
     assert.notStrictEqual(w.doc.activeElement, third, 'the old link is gone');
+  });
+
+  test('holdFocus F1 (#1589 N1): the middle of 3 repeated links goes to the middle, not the first or last', () => {
+    const w = focusWorld();
+    const mk = () => [w.el('A', 'Mill Valley', '#/nodes/mv'), w.el('A', 'SURF', '#/nodes/s'),
+      w.el('A', 'Mill Valley', '#/nodes/mv'), w.el('A', 'Mill Valley', '#/nodes/mv')];
+    w.root.list = mk();
+    w.root.list[2].focus();
+    const handOff = w.hold(w.root, null);
+    w.root.list = mk();
+    drop(w);
+    handOff();
+    assert.strictEqual(w.doc.activeElement, w.root.list[2],
+      'the 2nd of 3 "Mill Valley" links must come back on the 2nd, not on index ' + w.root.list.indexOf(w.doc.activeElement));
+  });
+
+  test('holdFocus #1589 N4b: a control the refill hid, still focused, hands the focus on', () => {
+    // A kept clock-skew section is hidden: its summary keeps the focus
+    // until the browser's focus fixup, but it is no longer focusable.
+    const w = focusWorld();
+    const x = w.el('A', 'X', '#/nodes/x'), summary = w.el('SUMMARY', 'Evidence'), z = w.el('A', 'Z', '#/nodes/z');
+    w.root.list = [x, summary, z];
+    summary.focus();
+    const handOff = w.hold(w.root, null);
+    w.root.list = [x, z];
+    handOff();
+    assert.strictEqual(w.doc.activeElement, z, 'the control that took its place in tab order');
   });
 
   test('holdFocus: a kept control wins over a same-text control drawn before it', () => {
