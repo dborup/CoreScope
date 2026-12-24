@@ -39,6 +39,13 @@ type nodeAnalyticsHistory struct {
 	// (#1365): the newest-first window holds every eligible row after it.
 	// Zero when unknown, which keeps a capped history starting at now.
 	capEdge time.Time
+
+	// evictedQueryFrom is evictedFrom as packet queries need it (#1533):
+	// the same, except that a transmission whose FirstSeen does not parse
+	// counts by its newest observation (+1 ns), the time SQLite's
+	// since/until select it by, and one without any leaves it alone,
+	// rather than moving it to the moment of eviction (#1653).
+	evictedQueryFrom time.Time
 }
 
 // lateEvictedObservationThreshold is how long after an evicted transmission's
@@ -196,20 +203,31 @@ func (s *PacketStore) nodeAnalyticsCoverageLocked(days int, now time.Time) NodeA
 // bounded gap that is only counted, never allowed to move the edge: routine
 // minute-by-minute eviction would otherwise make coverage jump forward.
 // An unparseable FirstSeen cannot bound anything and stays conservative.
+// It also sets the packet queries' edge (evictedQueryFrom, #1653).
 func (s *PacketStore) invalidateNodeAnalyticsEvictionLocked(removed []*StoreTx) {
 	h := &s.analyticsHistory
 	for _, tx := range removed {
 		edge, ok := parseNodeAnalyticsTime(tx.FirstSeen)
+		var queryEdge time.Time
 		if !ok {
 			edge = time.Now().UTC()
+			for _, obs := range tx.Observations {
+				if at, ok := parseNodeAnalyticsTime(obs.Timestamp); ok && at.Add(time.Nanosecond).After(queryEdge) {
+					queryEdge = at.Add(time.Nanosecond)
+				}
+			}
 		} else {
 			lateAfter := edge.Add(lateEvictedObservationThreshold)
 			edge = edge.Add(time.Nanosecond)
+			queryEdge = edge
 			for _, obs := range tx.Observations {
 				if at, ok := parseNodeAnalyticsTime(obs.Timestamp); ok && at.After(lateAfter) {
 					h.lateEvicted++
 				}
 			}
+		}
+		if queryEdge.After(h.evictedQueryFrom) {
+			h.evictedQueryFrom = queryEdge
 		}
 		if edge.After(h.from) {
 			h.from = edge
