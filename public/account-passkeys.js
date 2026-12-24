@@ -269,16 +269,19 @@
     var max = (acc.limits && acc.limits.maxPasskeys) || 0;
     var title = deps.title || function (id) { return (id && (id.label || id.name)) || 'Companion'; };
 
-    var sec = el('section', 'acct-methods', null, { 'data-testid': 'account-login-methods', 'aria-labelledby': 'acctMethodsTitle' });
-    sec.appendChild(el('h2', 'acct-h2', 'Login methods', { id: 'acctMethodsTitle' }));
+    // #1617: the account page's shared section heading, rows and spacing.
+    var sec = el('section', 'acct-methods acct-section', null, { 'data-testid': 'account-login-methods', 'aria-labelledby': 'acctMethodsTitle' });
+    var head = el('div', 'acct-section-head');
+    head.appendChild(el('h2', 'acct-h2', 'Login methods', { id: 'acctMethodsTitle' }));
+    sec.appendChild(head);
     sec.appendChild(el('p', 'acct-note', 'Ways to sign in to this account. None of them needs an e-mail address, a phone number or other personal data.'));
 
     // The code in the name: one line per companion.
     var air = el('div', 'acct-method', null, { 'data-testid': 'account-method-code' });
     air.appendChild(el('h3', 'acct-h3', 'Code in the name (on air)'));
-    var airList = el('ul', 'acct-method-list');
+    var airList = el('ul', 'acct-method-list acct-rows');
     ids.forEach(function (id) {
-      var li = el('li', 'acct-method-item');
+      var li = el('li', 'acct-method-item acct-row-item');
       li.appendChild(el('strong', null, title(id)));
       li.appendChild(el('span', 'acct-muted mono', ' ' + String(id.prefix || '') + '…'));
       airList.appendChild(li);
@@ -298,7 +301,7 @@
     pk.appendChild(h);
     pk.appendChild(el('p', 'acct-note', 'Sign in with Face ID, a fingerprint or your device PIN.'));
     if (keys.length) {
-      var list = el('ul', 'acct-pk-list', null, { 'data-testid': 'account-passkey-list' });
+      var list = el('ul', 'acct-pk-list acct-rows', null, { 'data-testid': 'account-passkey-list' });
       keys.forEach(function (k) { list.appendChild(item(k, deps)); });
       pk.appendChild(list);
       pk.appendChild(el('p', 'acct-muted acct-pk-small', '“Last used” is updated at most once a day.'));
@@ -328,7 +331,7 @@
 
   function item(k, deps) {
     var name = String(k.name || 'Passkey');
-    var li = el('li', 'acct-pk', null, { 'data-testid': 'account-passkey', 'data-id': String(k.id || '') });
+    var li = el('li', 'acct-pk acct-row-item', null, { 'data-testid': 'account-passkey', 'data-id': String(k.id || '') });
     li.appendChild(el('strong', 'acct-pk-name', name));
     var meta = [addedText(k.createdAt), lastUsedText(k.lastUsedAt)].filter(Boolean).join(' · ');
     li.appendChild(el('p', 'acct-muted acct-pk-meta', meta, { title: 'Last used is updated at most once a day.' }));

@@ -718,6 +718,30 @@ func (a *accountService) ownsNode(ctx context.Context, aid, pk string, verified 
 	return n > 0, err
 }
 
+// ownedNodes is the keys (lower-case hex) of the nodes account aid has an
+// active verified link to: the observers it may send through (§9). One
+// range read by idx_links_one_active (account_id, pubkey); an account has
+// a handful of links.
+func (a *accountService) ownedNodes(ctx context.Context, aid string) (map[string]bool, error) {
+	out := map[string]bool{}
+	rows, err := a.db.QueryContext(ctx, `SELECT pubkey FROM account_node_links WHERE account_id = ? AND status = 'active' AND tier = 'verified'`, aid)
+	if isMissingAccountTable(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(pk)] = true
+	}
+	return out, rows.Err()
+}
+
 // linkPubKey reads {pubkey} of a link route, lower-cased.
 func linkPubKey(w http.ResponseWriter, r *http.Request) (string, bool) {
 	pk := strings.ToLower(mux.Vars(r)["pubkey"])

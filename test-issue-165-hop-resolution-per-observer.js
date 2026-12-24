@@ -304,7 +304,8 @@ test('the summary indicator comes before the hops, so overflow cannot clip it', 
 test('the overflow pill counts hops only, not the summary indicator', async () => {
   const T = loadPackets([FAR], []);
   // Fake .path-hops host 100px wide: [warn past the edge] [hop inside] [arrow] [hop past the edge].
-  const el = (cls, left, right) => ({ classList: { contains: c => cls.split(' ').includes(c) }, getBoundingClientRect: () => ({ left, right }) });
+  const el = (cls, left, right) => ({ classList: { contains: c => cls.split(' ').includes(c) }, getBoundingClientRect: () => ({ left, right }),
+    hasAttribute: () => false, setAttribute() {}, matches: () => false, querySelectorAll: () => [] }); // #1608: no links to untab
   const appended = [];
   const host = {
     dataset: {}, children: [el('hop-path-warn status-warn', 120, 140), el('hop', 0, 50), el('arrow', 50, 60), el('hop', 60, 160)],
@@ -318,7 +319,7 @@ test('the overflow pill counts hops only, not the summary indicator', async () =
 test('the +N popover lists the hops, not the summary indicator (upstream 2557894d)', async () => {
   const T = loadPackets([FAR], []);
   assert(typeof T._pathPopoverHtml === 'function', '_pathPopoverHtml is exposed');
-  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html });
+  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html, hasAttribute: () => false });
   const host = { children: [
     kid('hop-path-warn status-warn', '<span class="hop-path-warn status-warn">!2</span>'),
     kid('hop hop-named', '<a class="hop hop-named">A</a>'), kid('arrow', '<span class="arrow">→</span>'),
@@ -488,7 +489,7 @@ section('PR #185 review F5: the +N popover title counts hops');
 
 test('the title counts the hops it lists, not the pill, summary or arrows', async () => {
   const T = loadPackets([FAR], []);
-  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html });
+  const kid = (cls, html) => ({ classList: { contains: c => cls.split(' ').includes(c) }, outerHTML: html, hasAttribute: () => false });
   const host = { children: [
     kid('hop-path-warn status-warn', '<span class="hop-path-warn status-warn">!1</span>'),
     kid('hop hop-named', '<a class="hop hop-named">A</a>'), kid('arrow', '<span class="arrow">→</span>'),
@@ -637,6 +638,7 @@ test('sorting group children keeps the header canonical path and parsed cache al
     const second = {...group, id: 721, observer_name: 'station', timestamp: '2026-01-01T00:01:00Z'};
     group._children = [second, first];
     await T.resolveHopsForPackets(group._children);
+    T._setObsSortMode('observer'); // a sort whose header follows the first child
     T.sortGroupChildren(group);
     const html = T.buildGroupRowHtml(group);
     if (answer) assert(/>NEAR-ONE</.test(html), 'sorted canonical header must follow first child: ' + html);

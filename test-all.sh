@@ -101,6 +101,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
 run test-issue-405-observers-listener-leak.js
@@ -200,6 +201,7 @@ run test-1018-account.js
 run test-1018-companion-link.js
 run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
+run test-1617-account-rows.js
 run test-1129-companions.js
 run test-1170-passkeys.js
 run test-1170-account-a11y.js
@@ -405,11 +407,13 @@ run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
+run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-analytics-dagi-links.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
@@ -519,6 +523,7 @@ run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
 run test-issue-1644-redesign.js
+run test-table-focus.js
 run test-issue-1594-sprite-symbols.js
 run test-issue-1648-followup-phosphor-leaks.js
 run test-issue-1648-m5-emoji-scan.js
@@ -530,6 +535,7 @@ run test-live-dt-cap-1524.js
 run test-live-legend-helper.js
 run test-node-reach-coverage-debounce.js
 run test-observer-detail-view-path.js
+run test-issue-1634-observer-recent-width.js
 run test-observer-detail-ownership.js
 run test-634-example-packet-link.js
 run test-634-node-preview-metadata.js
@@ -628,6 +634,8 @@ run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
+# E2E fixture age: the shift, the audit's suite finder, CI's prep script (#1614)
+run test-fixture-age-audit.js
 
 echo ""
 echo "═══════════════════════════════════════"
