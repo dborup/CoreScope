@@ -424,10 +424,12 @@
     try { return root.sessionStorage || null; } catch (e) { return null; }
   }
 
-  // pick: { route, onRoute(key), details }: route the
+  // pick: { route, onRoute(key), details, noOwn }: route the
   // candidate key a link names (picked when it is offered), onRoute called
   // with the key the reader picks, details who hears whom per route key
-  // (routeDetails).
+  // (routeDetails), noOwn the gateway's list empty (MS.noOwnScout: 'none'
+  // or 'quiet'): the account has no Scout of its own that offers remote
+  // access now (the list has only those).
   function render(view, cands, spacingMs, pick) {
     pick = pick || {};
     var s = view.section;
@@ -437,6 +439,21 @@
     s.appendChild(el('p', 'nr-hint',
       'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
       'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    // No Scout of its own: one line, and no picker, since an own route
+    // goes through an own observer too.
+    if (pick.noOwn) {
+      var noOwn = el('p', 'nr-hint text-muted', pick.noOwn === 'quiet' ? MS.OWN_SCOUT_QUIET : MS.NO_OWN_SCOUT + ' To use one, ');
+      if (pick.noOwn !== 'quiet') {
+        var link = el('a', null, 'link its node to your account');
+        link.setAttribute('href', '#/account?tab=links');
+        noOwn.appendChild(link);
+        noOwn.appendChild(document.createTextNode('.'));
+      }
+      noOwn.setAttribute('data-testid', 'node-remote-no-own');
+      noOwn.setAttribute('data-why', pick.noOwn);
+      s.appendChild(noOwn);
+      return;
+    }
     var ownOk = ownOffered();
     if (!cands.length) {
       var none = el('p', 'nr-hint text-muted', ownOk
@@ -744,7 +761,7 @@
   // runs once it shows.
   // routesAsked: the routes call's answer the section asked (a Promise of
   // {status, body}), handed on so the block asks it no second time.
-  function mountTelemetry(view, cands, closed, onShown, routesAsked) {
+  function mountTelemetry(view, cands, closed, onShown, routesAsked, noOwn) {
     var NT = root.NodeTelemetry;
     if (!NT || typeof NT.mount !== 'function') return;
     var host = el('div', 'nt-block');
@@ -775,6 +792,7 @@
       },
       onState: view.onTelemetry,
       closed: closed === true,
+      noOwn: noOwn === true,
       onShown: onShown,
       routes: routesAsked ? function () { return routesAsked; } : undefined,
     });
@@ -937,6 +955,7 @@
       });
       function drawn(res, cryptoOk, routes, routesAsked) {
         var cands = MS.candidates(res.body.observers, opts.directObservers, routes);
+        var noOwn = MS.noOwnScout(res.body);
         if (!cryptoOk) {
           view.section.textContent = '';
           view.section.appendChild(el('h4', null, 'Remote access'));
@@ -945,10 +964,10 @@
             : 'This browser cannot do the encryption remote access needs (Ed25519 and X25519 in WebCrypto). A current Chrome, Edge, Firefox or Safari can.'));
         } else {
           render(view, cands, Math.max(0, num(res.body.spacing_ms) || 0),
-            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes) });
+            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn });
         }
         mountConsole(view, true);
-        mountTelemetry(view, cands, false, undefined, routesAsked);
+        mountTelemetry(view, cands, false, undefined, routesAsked, noOwn !== '');
         show();
       }
     }).catch(function () { /* no section */ });

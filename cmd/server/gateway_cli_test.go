@@ -49,9 +49,7 @@ func newCliEnv(t *testing.T, mod func(*gateway.Config)) *cliEnv {
 	}
 	c.api = e.srv.consoleAPI()
 	ce := &cliEnv{gwEnv: e, con: &consoleEnv{acc1018Env: e.acc1018Env, tok: e.tok, console: c}}
-	obs := strings.ToLower(gwTestObserver)
-	e.addNode(obs, "Bench observer", "repeater", true)
-	e.linkFixture(lnkID(9), accAID, obs, account.TierVerified, e.now)
+	e.addNode(strings.ToLower(gwTestObserver), "Bench observer", "repeater", true) // linked by newGwEnv
 	e.srv.db.hasGatewayCliFlag.forceTrue()
 	ce.setCli(gwTestObserver, 1)
 	ce.ctok = ce.con.signedInConsole()
@@ -223,10 +221,6 @@ func TestGatewayCli_ObserverMustBeOwned(t *testing.T) {
 	e.srv.db.conn.Exec(`DELETE FROM account_node_links WHERE link_id = ?`, lnkID(10))
 	e.linkFixture(lnkID(11), other, strings.ToLower(gwTestObserver), account.TierVerified, e.now)
 	refused(e, "another account's")
-	// A REQ through the same observer needs no link to it.
-	if code, ref, _ := e.cSend(e.req1()); code != http.StatusAccepted {
-		t.Fatalf("REQ through an observer the account does not own: %d %+v", code, ref)
-	}
 
 	// The target's link comes first: a non-owner learns nothing about the
 	// observer.
@@ -327,6 +321,7 @@ func TestGatewayCli_QueueFullRefundsTheCliWindow(t *testing.T) {
 func TestGatewayCli_ObserversListSaysCli(t *testing.T) {
 	e := newCliEnv(t, nil)
 	e.setObserver(strings.Repeat("C1", 32), gateway.StateOn, 1, gwTestSource, e.clock)
+	e.linkObserver(strings.Repeat("C1", 32), 20) // the account's own, so listed
 	list := func(w int, body []byte) map[string]bool {
 		t.Helper()
 		if w != http.StatusOK {

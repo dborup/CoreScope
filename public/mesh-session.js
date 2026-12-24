@@ -76,7 +76,7 @@
     bad_request: 'CoreScope could not read the command.',
     // CLI: only the admin console sends it.
     cli_console_only: 'CLI commands go only through the admin console.',
-    observer_not_owned: 'CLI goes only through an observer on a node your account owns. Pick another observer.',
+    observer_not_owned: 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.',
     observer_no_cli: 'That observer does not pass CLI replies on. Pick one that can.',
     cli_limit: 'Your account has sent as many CLI commands as it may this hour. Try again later.',
     // gateway.allowCompanions: the ingestor checks it again before it sends.
@@ -261,6 +261,22 @@
       return 'Sent on air, but no answer was heard' + within + '. The repeater may not hear this observer, or no observer heard its answer.';
     }
     return 'No answer' + within + '.';
+  }
+
+  // The node page and the console when the observer list is empty: the
+  // gateway lists only the account's own Scouts (contract §9, Q10).
+  // NO_OWN_SCOUT when the account owns none (own_scouts 0): each page adds
+  // how to link one. OWN_SCOUT_QUIET when it owns one that has not reported
+  // within the gateway's freshness window.
+  var NO_OWN_SCOUT = 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access.';
+  var OWN_SCOUT_QUIET = 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.';
+
+  // noOwnScout reads a gateway observers answer (its data): '' when it
+  // lists an observer, else 'quiet' when the account owns a Scout that is
+  // quiet now (own_scouts), else 'none'.
+  function noOwnScout(gw) {
+    if (gw && Array.isArray(gw.observers) && gw.observers.length) return '';
+    return gw && Number(gw.own_scouts) > 0 ? 'quiet' : 'none';
   }
 
   var FEED_GAP = 'feed_gap';
@@ -756,7 +772,7 @@
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
     refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
     lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
-    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE,
+    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,
     phase2LoginMatch: phase2LoginMatch, accessListMatch: accessListMatch, cliMatch: cliMatch,

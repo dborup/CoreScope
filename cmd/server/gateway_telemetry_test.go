@@ -431,6 +431,7 @@ func TestGatewayTelemetry_ObserverMustOfferDownlink(t *testing.T) {
 		})
 	}
 	e := newGwTelEnv(t, nil)
+	e.linkObserver(strings.Repeat("C1", 32), 20) // owned, so its state decides
 	if code, ref, _ := e.set(gwTelBody(e.target, strings.Repeat("C1", 32), true)); code != http.StatusConflict || ref.Reason != gwReasonObserver {
 		t.Fatalf("unknown observer: %d %+v", code, ref)
 	}
@@ -510,8 +511,11 @@ func TestGatewayTelemetry_StateForTheOwner(t *testing.T) {
 	week := int64(gwTelemetryWindow / time.Second)
 	// The ingestor stores the key in lowercase; any case reads the same.
 	e.seedKey(strings.ToUpper(gwTelKey))
-	// Opted in by a co-owner: the repeater's opt-in is one, whoever made it.
+	// Opted in by a co-owner, who owns the observer's node too: the
+	// repeater's opt-in is one, whoever made it.
 	other := strings.Repeat("7b", 16)
+	seedAccount1129(t, e.srv.db.conn, other, pk789("b"), nil, e.now.UnixMilli())
+	e.linkFixture(lnkID(30), other, strings.ToLower(gwTestObserver), account.TierVerified, e.now)
 	e.seedNode(e.target, other, gwTestObserver, now-3600, now-60, now-55, nil, nil, "observer_busy")
 	e.seedReading(e.target, now-1000, "voltage", 1, 3.70)
 	e.seedReading(e.target, now-1000, "temperature", 1, 21.0)
