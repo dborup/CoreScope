@@ -308,6 +308,12 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 	atomic.StoreInt64(&s.DisconnectedSinceUnix, 0)
 }
 
+// livenessBetweenClockLoadsHook, when set, runs in checkSourceLiveness
+// between its loads of LastMessageBeforeReconnectUnix and StartedAt. Tests
+// only (#1571): it lets a test run a reconnect in exactly that window and
+// pin the load order. Nil in production.
+var livenessBetweenClockLoadsHook atomic.Pointer[func(*SourceLivenessState)]
+
 // checkSourceLiveness returns (message, kind) describing the source's
 // liveness state. kind==LivenessOK means quiet/healthy; kind==
 // LivenessDisconnected means paho is not connected (silent state — no
@@ -330,12 +336,6 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 // last message (StartedAt), until the next message arrives. The text
 // states the real silence since that message and the time since the
 // reconnect.
-// livenessBetweenClockLoadsHook, when set, runs in checkSourceLiveness
-// between its loads of LastMessageBeforeReconnectUnix and StartedAt. Tests
-// only (#1571): it lets a test run a reconnect in exactly that window and
-// pin the load order. Nil in production.
-var livenessBetweenClockLoadsHook atomic.Pointer[func(*SourceLivenessState)]
-
 func checkSourceLiveness(s *SourceLivenessState, threshold time.Duration, now time.Time) (string, LivenessKind) {
 	if s == nil || s.IsConnectedFn == nil {
 		return "", LivenessOK
