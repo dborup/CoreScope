@@ -157,7 +157,7 @@ func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row 
 	if err != nil {
 		return none, false, err
 	}
-	routes, err := s.gatewayRoutes(ctx, g, row.target, owned, now)
+	routes, err := s.gatewayRoutes(ctx, g, row.target, gatewayScouts{own: owned}, now)
 	if err != nil {
 		return none, false, err
 	}

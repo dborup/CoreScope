@@ -220,6 +220,7 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 		ID: req.RequestID, CreatedAt: now.Unix(), AccountID: req.AccountID, Observer: req.Observer,
 		Target: req.Target, Source: req.Source, Route: info.Route, PayloadType: info.PayloadType,
 		Len: len(tx), PacketHash: ComputeContentHash(req.TX), SenderKey: info.SenderKey, Kind: kind, Via: req.Via,
+		SiteAdmin: req.SiteAdmin,
 	}
 	refuse := func(reason string) (gatewaySend, gateway.QueueResult, bool) {
 		entry.Status, entry.Reason = gateway.StatusRefused, reason
@@ -344,16 +345,25 @@ func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, i
 	if g.accountClosed(ctx, req.AccountID) {
 		return reasonGatewayClosed
 	}
-	// The link may have ended between the server's check and this one.
-	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
-		return reasonNotOwner
-	}
-	// Every command goes only through an observer whose node the account
-	// owns, telemetry's own too, and that link may have ended as well (§9).
-	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
-		return gateway.ReasonObserverNotOwned
-	}
 	cli := info.PayloadType == gateway.PayloadTxtMsg
+	// A site admin's Ping and Guest status, marked so by the server, may go
+	// to a repeater and through an observer the account has no link to:
+	// only when this instance's own gateway.siteAdminAccounts names the
+	// account, never CLI and never telemetry. The console's listener never
+	// marks one (Validate). The same limits follow (§9, Q10).
+	admin := req.SiteAdmin && !cli && kind != logKindTelemetry && g.cfg.SiteAdmin(req.AccountID)
+	if !admin {
+		// The link may have ended between the server's check and this one.
+		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
+			return reasonNotOwner
+		}
+		// Every command goes only through an observer whose node the
+		// account owns, telemetry's own too, and that link may have ended
+		// as well (§9).
+		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+			return gateway.ReasonObserverNotOwned
+		}
+	}
 	if g.blacklisted != nil && g.blacklisted(req.Observer) {
 		return reasonObserver
 	}
@@ -591,12 +601,21 @@ type gatewayLogEntry struct {
 	PublishedAt int64
 	Kind        string // "" for a browser's command, logKindTelemetry
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
+	SiteAdmin   bool   // the server's mark (site_admin 1, else NULL); a refused row keeps it
 }
 
 // nextSeq is the statement fragment that gives a row the next seq. The
 // ingestor is the only writer and SQLite runs one statement at a time, so
 // MAX+1 inside the statement cannot repeat (the unique index would refuse).
 const nextSeq = `(SELECT COALESCE(MAX(seq), 0) + 1 FROM gateway_log)`
+
+// nullTrue is 1 for true and NULL for false: a mark column.
+func nullTrue(v bool) interface{} {
+	if v {
+		return 1
+	}
+	return nil
+}
 
 func nullInt64(v int64) interface{} {
 	if v == 0 {
@@ -607,11 +626,11 @@ func nullInt64(v int64) interface{} {
 
 func (s *Store) InsertGatewayLog(ctx context.Context, e gatewayLogEntry) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO gateway_log (id, seq, created_at, account_id, observer, target,
-		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via)
-		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		source, route, payload_type, len, packet_hash, sender_key, status, reason, exp, published_at, kind, via, site_admin)
+		VALUES (?, `+nextSeq+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.CreatedAt, e.AccountID, e.Observer, e.Target, e.Source, e.Route, e.PayloadType, e.Len,
 		e.PacketHash, nullString(e.SenderKey), e.Status, nullString(e.Reason), nullInt64(e.Exp), nullInt64(e.PublishedAt),
-		nullString(e.Kind), nullString(e.Via))
+		nullString(e.Kind), nullString(e.Via), nullTrue(e.SiteAdmin))
 	return err
 }
 
