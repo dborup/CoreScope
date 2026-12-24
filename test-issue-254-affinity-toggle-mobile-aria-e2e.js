@@ -10,7 +10,7 @@
  *    server and no API key is sent.
  *
  * 2. Packets group rows against the fixture's seeded 3-observation group (see
- *    the "Seed grouped-packet row for #1486" step in deploy.yml):
+ *    test-fixtures/seed-1486-1791-packets.sql):
  *    - 1400 px: the #189 toggle, data-action="toggle-select" with aria-expanded;
  *    - 390 px (touch): mobile-page-actions.js (#1461 #7) makes activation
  *      select, so the row is select-hash without aria-expanded, and a tap,
