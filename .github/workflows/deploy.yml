@@ -432,7 +432,8 @@ jobs:
         # The fixture self-test above (test-preflight-xss-gate.js) only
         # asserts the script's behavior against fixtures. It does NOT scan
         # the PR's own changes. This step closes that gap by running the
-        # gate against added lines in public/**/*.{js,html} on the PR.
+        # gate against added lines in public/ and admin-console/
+        # (*.js, *.html) on the PR.
         # Gate is PR-scoped only (per djb finding: merge commits would
         # slip an opt-out otherwise). Master pushes skip this step.
         if: github.event_name == 'pull_request'
