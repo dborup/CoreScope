@@ -88,7 +88,7 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 Signed in, you can prove that you control a repeater or room server and link it to your account (**Nodes you own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
 
 1. Add the node to **My nodes** first (search on Home → My Mesh). Only repeaters and room servers can be linked; a companion is an identity, not a node to own.
-2. **Link a node.** Tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
+2. **Link a node.** Tap **Link a node** next to the heading, tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
 3. **For each node**, run the two commands the page shows on the node itself, over USB or with remote admin in the MeshCore app:
    - `set name <the suggested name>`: your node's name with the code appended. The page counts the bytes: a node that shares its position has 23 bytes for its name on air, one that does not has 31. The node refuses names with `[ ] \ : , ? *`.
    - `advert`: a flood advert.
@@ -103,7 +103,7 @@ In Chrome, Edge or Brave you can link a node with its admin password instead (**
 
 A link made this way is an **owner by admin login (self-reported)**, not a verified owner. MeshView cannot check the login itself (it only hears what your browser tells it), so:
 
-- your node card says **Admin login (self-reported)**, and the public "N verified owners" count leaves it out;
+- your node's row has the badge **Admin login** (other owners see **Admin login (self-reported)**), and the public "N verified owners" count leaves it out;
 - a verified owner who was there before you may object to it, like to any new co-owner;
 - when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
 - to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
@@ -126,7 +126,7 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
 
 - A new owner never removes one. When someone links a node you own, you get a **notice** on the account page (and a "new" mark on Home's account line). Other owners are shown only as *Co-owner A*, *Co-owner B*, in the order they joined: never their name, key or account.
-- **No owner can remove another.** You can **Leave** a node yourself at any time; only the site's administrator can remove someone else.
+- **No owner can remove another.** You can leave a node yourself at any time (open its row, tap **Leave this node** and tap again to confirm); only the site's administrator can remove someone else.
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
 
@@ -134,7 +134,7 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 
 Once a node is linked to your account, you fill in its station data on the node page, with no code and no advert:
 
-1. On the account page, tap **Edit station data** on the node's card (or open the node page while signed in).
+1. On the account page, open the node's row and tap **Edit station data** (or open the node page while signed in).
 2. The owner section says **You own this node** and its button is **Save**. Choose **Set the height** and **Set the details**, fill in what you know: the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
 3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** block straight away.
 
@@ -147,11 +147,11 @@ This works the same whether you linked the node with a code in its name (verifie
 
 ### What is public
 
-Nothing about you, unless you choose it: tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card. Both verified and self-reported owners can tick it, per node.
+Nothing about you, unless you choose it: open the node's row on the account page and tick **Show me publicly as owner**: it puts you on the public owner list and in the owner count on the node page. Both verified and self-reported owners can tick it, per node.
 
 - **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is your **display name** if you ticked **Show my name on the public owner list** under it on the account page (off by default; it needs a display name). Otherwise it is the newest public contact you saved through your account on one of those nodes (a save without a contact does not remove it); without one you are listed as "Anonymous owner". Untick the box and the list shows the contact again within a few seconds. Your companion key is never shown.
 - **The node page** shows how many verified owners the node has, never who they are. Self-reported owners are not counted there.
-- An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node card says so, and **Stop showing the count** withdraws it.
+- An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node's row says so, and **Stop showing the count** in the open row withdraws it.
 
 The totals on the Owners tab (how many owners and owned nodes, coverage, station data) count every owner, ticked or not, without naming anyone.
 

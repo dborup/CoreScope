@@ -155,7 +155,7 @@ test('who sees what: owner totals count every link, the owner list needs consent
   const row = s.split('\n').find((l) => l.startsWith('| Who the owners are'));
   assert.ok(row, 'no "Who the owners are" row');
   assert.ok(/Anonymous totals/.test(row) && /only if a verified owner opted in/.test(row), 'F6 row wording missing: ' + row);
-  assert.ok(/public owner list/i.test(guide) && guide.includes('Show me as an owner of this node publicly'), 'the owner-list opt-in is not explained');
+  assert.ok(/public owner list/i.test(guide) && guide.includes('Show me publicly as owner'), 'the owner-list opt-in is not explained');
   assert.ok(/your newest public contact saved through a link becomes your name/.test(guide), 'the owner-list name rule is missing');
   assert.ok(guide.includes('`#/analytics?tab=owners`') && /Three Analytics tabs/.test(guide) && !/Two Analytics tabs/.test(guide), 'the Owners tab is not covered');
   assert.ok(read('public/analytics.js').includes('data-tab="owners"'), 'public/analytics.js has no Owners tab');
@@ -205,7 +205,7 @@ test('quoted UI labels of merged features exist in public/', () => {
     ' shown on this node’s page',
     // the form labels the guide's field table uses
     'TX power at the antenna port', 'Cable and connector loss', 'Direction the antenna points', 'Battery capacity',
-    'Show me as an owner of this node publicly']
+    'Show me publicly as owner', 'Leave this node', 'Link a node']
     .forEach((label) => assert.ok(src.includes(label), 'not in public/: ' + label));
   const tabs = read('public/analytics.js');
   assert.ok(tabs.includes('data-tab="hardware">Hardware<') && tabs.includes('data-tab="power">Power cut<'), 'the Analytics tab buttons are not Hardware and Power cut');

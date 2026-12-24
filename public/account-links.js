@@ -3,8 +3,8 @@
 
 // Node links on the account page: link repeaters and room servers you
 // control with one code (the manual proof: the code in each node's name and
-// an advert from each), the owner card per node with its anonymous
-// co-owners, leaving, the public opt-in (owner list and node page count,
+// an advert from each), one compact row per owned node with its anonymous
+// co-owners (#1617: a disclosure; "Link a node" sits in the heading), leaving, the public opt-in (owner list and node page count,
 // #1114 M2), objections to
 // the administrator, and the notices. Also the node page's public owner
 // count.
@@ -53,7 +53,10 @@
   // public owner list; one given under the old "Show 'N verified owners'"
   // label (consent 0) does not (owner decision on the #1115 review), so the
   // box is ticked only for consent 1 and an old opt-in is told apart.
-  var VISIBILITY_LABEL = 'Show me as an owner of this node publicly (owner list and the node page count)';
+  // #1617: the label is short; its help text keeps what it means (the
+  // public owner list and the count on the node page).
+  var VISIBILITY_LABEL = 'Show me publicly as owner';
+  var VISIBILITY_HELP = 'Puts you on the public owner list and in the owner count on the node page.';
   var CONSENT_OWNER_LIST = 1;
 
   function visibilityState(l) {
@@ -149,6 +152,45 @@
   // The account pages' one date format (account.js, #1170 I2).
   function fmtDate(ms) { return root.Account.dateText(ms); }
 
+  // ── #1617: one compact row per owned node ─────────────────────────────
+
+  // badgeLabel is the closed row's short badge; tierLabel keeps the long
+  // words for the co-owner rows and the notices.
+  function badgeLabel(tier) { return tier === 'self_reported' ? 'Admin login' : 'Verified owner'; }
+
+  // ownerCount: this account and its co-owners.
+  function ownerCount(l) { return 1 + ((l && Array.isArray(l.coOwners)) ? l.coOwners.length : 0); }
+
+  // rowSummary is the closed row's second line: "Only owner, shown
+  // publicly", "3 owners, not shown publicly". owners is the first part on
+  // its own, so more than one owner can be marked.
+  function rowSummary(l) {
+    var n = ownerCount(l);
+    var st = visibilityState(l);
+    return {
+      owners: n === 1 ? 'Only owner' : n + ' owners',
+      shown: st.checked ? 'shown publicly' : st.legacy ? 'only the count shown' : 'not shown publicly'
+    };
+  }
+
+  // rowAttention: what the closed row must show (#1617): an objection
+  // against this account, more than one owner, an opt-in given under the
+  // old visibility label.
+  function rowAttention(l) {
+    return { objection: !!(l && l.objectionOpen), coOwners: ownerCount(l) > 1, legacy: visibilityState(l).legacy };
+  }
+
+  // linkedHow is the open row's line on when and how the node was linked.
+  // An admin login is reported by the companion itself: MeshView cannot
+  // check it (account-oneclick.js).
+  function linkedHow(l) {
+    var when = 'Linked ' + fmtDate(l && l.linkedAt);
+    if ((l && l.method) === 'admin_login' || (l && l.tier) === 'self_reported') {
+      return when + ' by an admin login. Your companion reported the login itself, so MeshView could not check it (self-reported). Link it with a code to become a verified owner.';
+    }
+    return when + ' with a code in its name and an advert (verified owner).';
+  }
+
   // noticeText is a notice in the owner's words. Other owners are never
   // named.
   function noticeText(n) {
@@ -233,35 +275,145 @@
   // myNodeKeys is MyNodes' keys now (see linkable), myNodesSyncing says a
   // My nodes change is still queued; flash ({text, kind}) is the outcome
   // of the write that led to this render, shown in the status line.
+  // rows is what the page keeps across its redraws (#1617): every write
+  // re-reads the account and draws the page again (deps.refresh), so the
+  // rows that are open, whether "Link a node" is open and the control to
+  // give focus back to are kept here, for one visit of the page
+  // (deps.view; a new visit starts closed). open holds only keys of the
+  // account's links: it is pruned on every draw.
+  var rows = { view: null, open: {}, linkOpen: null, focus: null };
+
+  function icon(id, cls) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ph-icon' + (cls ? ' ' + cls : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', '/icons/phosphor-sprite.svg#' + id);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  // keepFocus says which control of a row gets focus back once the write
+  // it started is applied and the page is drawn again. linkId: that
+  // co-owner's Object or Withdraw, whichever the row shows then.
+  function keepFocus(pubkey, testid, linkId) { rows.focus = { pubkey: pubkey, testid: testid, linkId: linkId }; }
+  // refocus puts focus back on a control that lost it to <body> (it was
+  // disabled while its write was queued); focus the owner moved elsewhere
+  // stays where it is.
+  function refocus(c) {
+    var a = document.activeElement;
+    if (c.isConnected && (!a || a === document.body)) c.focus({ preventScroll: true });
+  }
+
+  // openOnArrival: "Link a node" is open when there is nothing else to see
+  // (no owned node), a link code is pending, a one-click run is going, or
+  // the link (#/account?tab=links&node=…) names a node to link.
+  function openOnArrival(acc, deps, pending) {
+    if (pending || !(acc.links || []).length) return true;
+    if (root.AccountOneClick && typeof root.AccountOneClick.busy === 'function' && root.AccountOneClick.busy()) return true;
+    var want = hashParam('node').toLowerCase();
+    return !!want && linkable(acc.myNodes, acc.links, deps.myNodeKeys).some(function (n) { return n.pubkey.toLowerCase() === want; });
+  }
+
   function render(host, deps) {
     host.textContent = '';
     var acc = deps.account;
-    var links = el('section', 'acct-section');
-    links.id = 'acct-links';
-    links.setAttribute('data-testid', 'account-links');
-    links.appendChild(el('h2', 'acct-h2', 'Nodes you own'));
-    links.appendChild(el('p', 'acct-note', 'Prove that you control a repeater or room server: put a code in its name and send an advert. Nobody else can see that you own it unless you choose to show it below.'));
+    var links = acc.links || [];
+    var p = readPending();
+    var pending = pendingUsable(p, Date.now());
+    if (rows.view !== (deps.view || null)) {
+      rows.view = deps.view || null;
+      rows.open = {};
+      rows.linkOpen = null;
+      rows.focus = null;
+      // #/account?tab=links&node=<key> of an owned node (the notice's "See
+      // the owners") opens its row.
+      var want = hashParam('node').toLowerCase();
+      if (want) links.forEach(function (l) { if (String(l.pubkey).toLowerCase() === want) rows.open[l.pubkey] = true; });
+    }
+    var keep = {};
+    links.forEach(function (l) { if (rows.open[l.pubkey]) keep[l.pubkey] = true; });
+    rows.open = keep;
+    if (rows.linkOpen === null) rows.linkOpen = openOnArrival(acc, deps, pending);
+
+    var sec = el('section', 'acct-section');
+    sec.id = 'acct-links';
+    sec.setAttribute('data-testid', 'account-links');
+    var head = el('div', 'acct-section-head');
+    head.appendChild(el('h2', 'acct-h2', 'Nodes you own'));
+    var linkBtn = button('', 'btn btn-secondary acct-head-btn acct-link-toggle', 'account-link-toggle');
+    linkBtn.appendChild(icon('ph-link'));
+    linkBtn.appendChild(document.createTextNode(' Link a node'));
+    linkBtn.setAttribute('aria-controls', 'acct-link-panel');
+    head.appendChild(linkBtn);
+    sec.appendChild(head);
     var line = el('p', 'acct-status');
     line.setAttribute('aria-live', 'polite');
     line.setAttribute('data-testid', 'account-links-status');
     if (deps.flash && deps.flash.text) status(line, deps.flash.text, deps.flash.kind);
-    var list = el('ul', 'acct-links-list');
-    (acc.links || []).forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
-    if (list.children.length) links.appendChild(list);
+
+    // "Link a node": the explanation, one-click linking and the code flow.
+    var panel = el('div', 'acct-link-panel');
+    panel.id = 'acct-link-panel';
+    panel.setAttribute('data-testid', 'account-link-panel');
+    panel.appendChild(el('p', 'acct-note', 'Prove that you control a repeater or room server: put a code in its name and send an advert. Nobody else can see that you own it unless you choose to show it.'));
     // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
     // manual flow; it shows nothing without the companion transport.
     if (root.AccountOneClick) {
-      root.AccountOneClick.render(links, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh, waitApplied: deps.waitApplied });
+      root.AccountOneClick.render(panel, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh, waitApplied: deps.waitApplied });
     }
     var flow = el('div', 'acct-link-flow');
     flow.setAttribute('data-testid', 'account-link-flow');
-    links.appendChild(flow);
-    links.appendChild(line);
-    host.appendChild(links);
-    var p = readPending();
-    if (pendingUsable(p, Date.now())) renderCode(flow, p, deps);
+    panel.appendChild(flow);
+    function showLink(on) {
+      rows.linkOpen = on;
+      linkBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+      panel.hidden = !on;
+    }
+    showLink(rows.linkOpen);
+    linkBtn.addEventListener('click', function () { showLink(!rows.linkOpen); });
+    sec.appendChild(panel);
+
+    if (links.length) {
+      var list = el('ul', 'acct-links-list acct-rows');
+      links.forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
+      sec.appendChild(list);
+    } else {
+      sec.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
+    }
+    sec.appendChild(line);
+    host.appendChild(sec);
+    if (pending) renderCode(flow, p, deps);
     else { writePending(null); renderPicker(flow, deps, line); }
     host.appendChild(noticesSection(acc, deps, line));
+    restoreFocus(sec);
+  }
+
+  // restoreFocus gives focus back to the row control that started the
+  // write this draw follows (keepFocus): the control itself, else its
+  // row's toggle. A row that is gone (Leave) leaves it to the page, which
+  // puts it on the outcome line (Account.landFocus).
+  function restoreFocus(sec) {
+    var f = rows.focus;
+    rows.focus = null;
+    if (!f) return;
+    var cards = sec.querySelectorAll('[data-testid="account-owner-card"]');
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute('data-pubkey') !== f.pubkey) continue;
+      var t = f.linkId ? coOwnerControl(cards[i], f.linkId) : cards[i].querySelector('[data-testid="' + f.testid + '"]');
+      if (!t || t.disabled) t = cards[i].querySelector('[data-testid="account-owner-toggle"]');
+      if (t) t.focus({ preventScroll: true });
+      return;
+    }
+  }
+
+  function coOwnerControl(card, linkId) {
+    var li = Array.prototype.filter.call(card.querySelectorAll('[data-testid="account-coowner"]'), function (c) {
+      return c.getAttribute('data-link-id') === String(linkId);
+    })[0];
+    return li ? li.querySelector('[data-testid="account-withdraw"], [data-testid="account-object"]') : null;
   }
 
   // afterWrite waits until the ingestor has applied a queued write (res is
@@ -299,48 +451,103 @@
     return '#/nodes/' + encodeURIComponent(String(pubkey)) + '?section=node-antenna&edit=1';
   }
 
+  // ownerCard is one row per owned node (#1617): closed, a button with the
+  // name, the summary line, the short badge and a chevron; what needs
+  // attention sits under it, outside the button. Open, one line per action
+  // (node page, Edit station data, the opt-in, Leave), then when and how
+  // the node was linked, the co-owners and the admin console's reports.
+  // The links are never inside the button.
   function ownerCard(l, deps, line) {
-    var li = el('li', 'acct-owner-card');
+    var li = el('li', 'acct-owner-card acct-row-item');
     li.setAttribute('data-testid', 'account-owner-card');
     li.setAttribute('data-pubkey', l.pubkey);
-    var head = el('div', 'acct-owner-head');
-    var a = el('a', 'acct-owner-name', l.name || String(l.pubkey).slice(0, 12));
-    a.setAttribute('href', '#/nodes/' + encodeURIComponent(l.pubkey));
-    head.appendChild(a);
-    var badge = el('span', 'acct-tier', tierLabel(l.tier));
+    var name = l.name || String(l.pubkey).slice(0, 12);
+    var panelId = 'acct-owner-' + String(l.pubkey).replace(/[^0-9a-fA-F]/g, '').slice(0, 64);
+    var att = rowAttention(l);
+    var sum = rowSummary(l);
+
+    var toggle = button('', 'acct-owner-toggle', 'account-owner-toggle');
+    toggle.setAttribute('aria-controls', panelId);
+    var text = el('span', 'acct-owner-text');
+    text.appendChild(el('span', 'acct-owner-name', name));
+    var sumLine = el('span', 'acct-owner-sum');
+    var owners = el('span', att.coOwners ? 'acct-owner-attn' : null, sum.owners);
+    owners.setAttribute('data-testid', 'account-owner-count');
+    sumLine.appendChild(owners);
+    sumLine.appendChild(document.createTextNode(', ' + sum.shown));
+    text.appendChild(sumLine);
+    toggle.appendChild(text);
+    var badge = el('span', 'acct-tier', badgeLabel(l.tier));
     badge.setAttribute('data-tier', l.tier);
-    head.appendChild(badge);
-    li.appendChild(head);
-    li.appendChild(el('p', 'acct-muted acct-owner-meta', 'Linked ' + fmtDate(l.linkedAt) + '. ' + rosterSummary(l.coOwners)));
-    if (l.objectionOpen) {
+    toggle.appendChild(badge);
+    toggle.appendChild(icon('ph-caret-down', 'acct-chevron'));
+    li.appendChild(toggle);
+
+    if (att.objection) {
       var warn = el('p', 'acct-owner-warn', 'Another owner objected to you as an owner. The administrator will decide.');
       warn.setAttribute('data-testid', 'account-objection-against');
       li.appendChild(warn);
     }
-    if ((l.coOwners || []).length) {
-      var ul = el('ul', 'acct-coowners');
-      l.coOwners.forEach(function (c) { ul.appendChild(coOwnerRow(l, c, deps, line)); });
-      li.appendChild(ul);
+    if (att.legacy) {
+      var flag = el('p', 'acct-owner-warn', 'Shown under the old label: only the owner count. Open the row to change it.');
+      flag.setAttribute('data-testid', 'account-owner-legacy-flag');
+      li.appendChild(flag);
     }
-    var actions = el('div', 'acct-actions');
+
+    var panel = el('div', 'acct-owner-panel');
+    panel.id = panelId;
+    panel.setAttribute('data-testid', 'account-owner-panel');
+    var actions = el('ul', 'acct-owner-actions');
+    function action(node) { var it = el('li', 'acct-owner-action-item'); it.appendChild(node); actions.appendChild(it); return it; }
+
+    var open = el('a', 'acct-owner-action', null);
+    open.setAttribute('href', '#/nodes/' + encodeURIComponent(l.pubkey));
+    open.setAttribute('data-testid', 'account-open-node');
+    open.appendChild(el('span', 'acct-owner-action-label', 'Open node page'));
+    open.appendChild(icon('ph-caret-right', 'acct-owner-action-end'));
+    action(open);
     // #1018 M2d: the owner edits the station data on the node page, with
     // no code and no advert; Edit opens there at once (#1306 M2).
     // editStationHref encodes the key: the link is always #/nodes/….
     var href = editStationHref(l.pubkey);
-    var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
+    var edit = el('a', 'acct-owner-action acct-edit-station', null);
     edit.setAttribute('href', href);
     edit.setAttribute('data-testid', 'account-edit-station');
-    actions.appendChild(edit);
-    if (visibilityOffered(l)) actions.appendChild(visibilityControl(l, deps, line));
-    var leave = button('Leave', 'btn btn-secondary acct-btn-danger', 'account-leave');
-    leave.setAttribute('aria-label', 'Stop being an owner of ' + (l.name || 'this node'));
+    edit.appendChild(el('span', 'acct-owner-action-label', 'Edit station data'));
+    edit.appendChild(icon('ph-pencil-simple', 'acct-owner-action-end'));
+    action(edit);
+    if (visibilityOffered(l)) action(visibilityControl(l, deps, line));
+    var leave = button('Leave this node', 'acct-owner-action acct-leave', 'account-leave');
+    leave.setAttribute('aria-label', 'Leave ' + name + ': stop being an owner of it');
+    // Moving on cancels the question: a tap elsewhere on the page, focus
+    // elsewhere, Escape, closing the row. Safari on iPhone gives a tapped
+    // button no focus, so neither blur nor a key reaches it there: while the
+    // question shows, the document listens. The listeners go with the
+    // question; after a redraw, the replaced row's go at the next press.
+    function onAway(e) { if (!leave.contains(e.target)) cancelLeave(); }
+    function onKey(e) { if (e.key === 'Escape') cancelLeave(); }
+    function listenAway(on) {
+      var f = on ? 'addEventListener' : 'removeEventListener';
+      document[f]('pointerdown', onAway, true);
+      document[f]('keydown', onKey, true);
+    }
+    function cancelLeave() {
+      if (leave.getAttribute('data-confirm') !== 'yes' || (leave.disabled && leave.isConnected)) return;
+      listenAway(false);
+      leave.removeAttribute('data-confirm');
+      leave.textContent = 'Leave this node';
+      leave.setAttribute('aria-label', 'Leave ' + name + ': stop being an owner of it');
+    }
     leave.addEventListener('click', function () {
       if (leave.getAttribute('data-confirm') !== 'yes') {
         leave.setAttribute('data-confirm', 'yes');
+        listenAway(true);
         leave.textContent = 'Confirm leave';
+        leave.setAttribute('aria-label', 'Confirm: leave ' + name + '. The other owners are told.');
         return;
       }
       leave.disabled = true;
+      keepFocus(l.pubkey, 'account-leave');
       queueWrite(deps, line, {
         waiting: 'Leaving…',
         done: 'You left ' + (l.name || 'the node') + '. The other owners are told.',
@@ -351,27 +558,53 @@
         status(line, 'Leaving did not work. Try again.', 'error');
       });
     });
-    actions.appendChild(leave);
-    li.appendChild(actions);
+    leave.addEventListener('blur', cancelLeave);
+    action(leave).className = 'acct-owner-action-item acct-owner-leave-item';
+    panel.appendChild(actions);
+
+    panel.appendChild(el('p', 'acct-muted acct-owner-meta', linkedHow(l)));
+    panel.appendChild(el('p', 'acct-muted acct-owner-meta', rosterSummary(l.coOwners)));
+    if ((l.coOwners || []).length) {
+      var ul = el('ul', 'acct-coowners');
+      l.coOwners.forEach(function (c) { ul.appendChild(coOwnerRow(l, c, deps, line)); });
+      panel.appendChild(ul);
+    }
     // The admin console's reports for this node, closed until opened
     // (account-adminkeys.js).
-    if (root.AccountAdminKeys) root.AccountAdminKeys.mount(li, l, deps);
+    if (root.AccountAdminKeys) root.AccountAdminKeys.mount(panel, l, deps);
+    li.appendChild(panel);
+
+    function show(on) {
+      if (on) rows.open[l.pubkey] = true; else delete rows.open[l.pubkey];
+      toggle.setAttribute('aria-expanded', on ? 'true' : 'false');
+      li.setAttribute('data-open', on ? 'yes' : 'no');
+      panel.hidden = !on;
+      if (!on) cancelLeave();
+    }
+    show(!!rows.open[l.pubkey]);
+    toggle.addEventListener('click', function () { show(!rows.open[l.pubkey]); });
     return li;
   }
 
-  // visibilityControl is the opt-in checkbox, plus, for an opt-in given
-  // under the old label, a line that says so and a way to withdraw it.
+  // visibilityControl is the opt-in checkbox with its help text, plus, for
+  // an opt-in given under the old label, a line that says so and a way to
+  // withdraw it.
   function visibilityControl(l, deps, line) {
     var st = visibilityState(l);
     var wrap = el('div', 'acct-visibility');
-    var lab = el('label', 'acct-check');
+    var lab = el('label', 'acct-check acct-owner-action');
     var box = el('input');
     box.type = 'checkbox';
     box.checked = st.checked;
     box.setAttribute('data-testid', 'account-show-public');
+    var helpId = 'acct-vis-help-' + String(l.pubkey).replace(/[^0-9a-fA-F]/g, '').slice(0, 64);
+    box.setAttribute('aria-describedby', helpId);
     lab.appendChild(box);
     lab.appendChild(document.createTextNode(' ' + VISIBILITY_LABEL));
     wrap.appendChild(lab);
+    var help = el('p', 'acct-muted acct-hint acct-visibility-help', VISIBILITY_HELP);
+    help.id = helpId;
+    wrap.appendChild(help);
     function send(checked, restore, onFail) {
       queueWrite(deps, line, {
         waiting: 'Saving…',
@@ -383,9 +616,13 @@
     }
     box.addEventListener('change', function () {
       box.disabled = true;
-      send(box.checked, function () { box.disabled = false; }, function () {
+      keepFocus(l.pubkey, 'account-show-public');
+      // Disabled, the box lost focus: give it back at once, so it is not on
+      // <body> while the page reads the account again.
+      send(box.checked, function () { box.disabled = false; refocus(box); }, function () {
         box.checked = !box.checked;
         status(line, 'That did not save. Try again.', 'error');
+        box.focus();
       });
     });
     if (st.legacy) {
@@ -394,7 +631,8 @@
       var stop = button('Stop showing the count', 'btn btn-secondary', 'account-show-public-stop');
       stop.addEventListener('click', function () {
         stop.disabled = true;
-        send(false, function () { stop.disabled = false; }, function () { status(line, 'That did not save. Try again.', 'error'); });
+        keepFocus(l.pubkey, 'account-show-public');
+        send(false, function () { stop.disabled = false; }, function () { status(line, 'That did not save. Try again.', 'error'); stop.focus(); });
       });
       note.appendChild(stop);
       wrap.appendChild(note);
@@ -405,12 +643,14 @@
   function coOwnerRow(l, c, deps, line) {
     var li = el('li', 'acct-coowner');
     li.setAttribute('data-testid', 'account-coowner');
+    li.setAttribute('data-link-id', String(c.linkId));
     li.appendChild(el('span', 'acct-coowner-label', c.label));
     li.appendChild(el('span', 'acct-muted', ' · ' + tierLabel(c.tier) + ' · since ' + fmtDate(c.linkedAt)));
     if (c.myObjection) {
       var w = button('Withdraw objection', 'btn btn-secondary', 'account-withdraw');
       w.addEventListener('click', function () {
         w.disabled = true;
+        keepFocus(l.pubkey, 'account-withdraw', c.linkId);
         queueWrite(deps, line, { waiting: 'Withdrawing…', done: 'Objection withdrawn.', failed: 'The objection was not withdrawn' }, function () {
           return deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw');
         }, function () { w.disabled = false; }, function () { status(line, 'That did not work. Try again.', 'error'); });
@@ -420,13 +660,13 @@
     } else if (c.canObject) {
       var o = button('Object', 'btn btn-secondary', 'account-object');
       o.setAttribute('aria-label', 'Object to ' + c.label + ' of ' + (l.name || 'this node'));
-      o.addEventListener('click', function () { objectForm(li, c, deps, line, o); });
+      o.addEventListener('click', function () { objectForm(li, l, c, deps, line, o); });
       li.appendChild(o);
     }
     return li;
   }
 
-  function objectForm(li, c, deps, line, opener) {
+  function objectForm(li, l, c, deps, line, opener) {
     opener.hidden = true;
     var form = el('form', 'acct-object-form');
     form.setAttribute('data-testid', 'account-object-form');
@@ -466,6 +706,7 @@
       var reason = (form.querySelector('input[type=radio]:checked') || {}).value;
       if (!objectionValid(reason, note.value)) { status(line, 'Choose a reason; the note is at most 200 characters.', 'error'); return; }
       send.disabled = true;
+      keepFocus(l.pubkey, 'account-withdraw', c.linkId);
       queueWrite(deps, line, { waiting: 'Sending the objection…', done: 'Objection sent to the administrator.', failed: 'The objection was not sent' }, function () {
         return deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() });
       }, function () { send.disabled = false; }, function (err) {
@@ -483,7 +724,7 @@
     var acc = deps.account;
     var max = (acc.limits && acc.limits.maxNodesPerCode) || 20;
     var cands = linkable(acc.myNodes, acc.links, deps.myNodeKeys);
-    flow.appendChild(el('h3', 'acct-h3', 'Link a node'));
+    flow.appendChild(el('h3', 'acct-h3', 'Link with a code'));
     if (!cands.length) {
       // A My nodes change the server has not applied yet: the list follows
       // once it has (account.js re-reads the account then).
@@ -619,22 +860,24 @@
     var sec = el('section', 'acct-section');
     sec.id = 'acct-notices';
     sec.setAttribute('data-testid', 'account-notices');
+    var head = el('div', 'acct-section-head');
     var h = el('h2', 'acct-h2', 'Notices');
+    head.appendChild(h);
     if (acc.unreadNotices) {
       var dot = el('span', 'acct-unread', String(acc.unreadNotices) + ' new');
       dot.setAttribute('data-testid', 'account-unread');
       h.appendChild(document.createTextNode(' '));
       h.appendChild(dot);
     }
-    sec.appendChild(h);
+    sec.appendChild(head);
     var notes = acc.notices || [];
     if (!notes.length) {
       sec.appendChild(el('p', 'acct-muted', 'No notices. You are told here when an owner joins or leaves one of your nodes.'));
       return sec;
     }
-    var ul = el('ul', 'acct-notices');
+    var ul = el('ul', 'acct-notices acct-rows');
     notes.forEach(function (n) {
-      var li = el('li', 'acct-notice' + (n.read ? '' : ' acct-notice-unread'));
+      var li = el('li', 'acct-notice acct-row-item' + (n.read ? '' : ' acct-notice-unread'));
       li.setAttribute('data-testid', 'account-notice');
       li.setAttribute('data-kind', n.kind);
       li.appendChild(el('span', null, noticeText(n)));
@@ -673,6 +916,8 @@
     var node = hashParam('node');
     if (tab === 'links' && node) {
       var card = container.querySelector('.acct-owner-card[data-pubkey="' + node.toLowerCase().replace(/[^0-9a-f]/g, '') + '"]');
+      // A node still to link: the open "Link a node" part (#1617).
+      if (!card) card = container.querySelector('#acct-link-panel:not([hidden])');
       if (card) target = card;
     }
     if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' });
@@ -708,7 +953,12 @@
     scrollToTab: scrollToTab,
     mountNodeOwners: mountNodeOwners,
     tierLabel: tierLabel,
+    badgeLabel: badgeLabel,
+    rowSummary: rowSummary,
+    rowAttention: rowAttention,
+    linkedHow: linkedHow,
     VISIBILITY_LABEL: VISIBILITY_LABEL,
+    VISIBILITY_HELP: VISIBILITY_HELP,
     visibilityState: visibilityState,
     visibilityBody: visibilityBody,
     visibilityOffered: visibilityOffered,

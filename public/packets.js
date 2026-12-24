@@ -20,12 +20,18 @@
  * #1511: when the set of hidden columns changes (a resize, the pill switched on
  * or off), the table gets a `table-columns-changed` event. A re-run that hides
  * the same columns sends none, so a render that re-applies costs nothing more.
+ *
+ * #1618: the pill works by keyboard. A re-run keeps the pill that is there
+ * (one runs after every render of the rows: a new pill each time took the
+ * focus off it), and Enter or Space on the pill or on "hide" puts the focus on
+ * the button that takes its place. A mouse click or a tap moves no focus.
  */
 (function () {
   if (window.TableResponsive) return;
 
   const REVEAL_FLAG = '__tr_reveal';
   const PILL_CLASS = 'col-hidden-pill';
+  const REHIDE_CLASS = 'col-rehide-pill';
   const HIDDEN_CLASS = 'col-hidden';
 
   function thsOf(table) { return Array.from(table.querySelectorAll('thead > tr > th')); }
@@ -38,10 +44,70 @@
     table.dispatchEvent(new CustomEvent('table-columns-changed'));
   }
 
-  function clearHidden(table) {
+  // Show every column and remove the pills, all but `keep`.
+  function clearHidden(table, keep) {
     table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
-    const pill = table.querySelector('.' + PILL_CLASS);
-    if (pill) pill.remove();
+    table.querySelectorAll('.' + PILL_CLASS).forEach(p => { if (p !== keep) p.remove(); });
+  }
+
+  // The "+N hidden" pill, not the "hide" button (both carry PILL_CLASS).
+  function revealPillOf(table) {
+    return Array.from(table.querySelectorAll('.' + PILL_CLASS)).find(p => !p.classList.contains(REHIDE_CLASS)) || null;
+  }
+
+  // #1618: Enter or Space on a focused button is a click with detail 0 on the
+  // element that has the focus. A mouse click or a tap has detail >= 1, and a
+  // click from script is not on the focused element: neither moves the focus.
+  function byKeyboard(ev, button) {
+    return ev.detail === 0 && document.activeElement === button;
+  }
+
+  // Enter/Space keydown on a pill must not bubble up to the <th>'s TableSort
+  // keydown handler, which would also sort (MAJOR-3).
+  function stopSortKeys(ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
+  }
+
+  function makeRevealPill(table) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = PILL_CLASS;
+    pill.title = 'Click to reveal hidden columns';
+    pill.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, pill);
+      const host = pill.parentNode;
+      table[REVEAL_FLAG] = true;
+      clearHidden(table);
+      notifyIfChanged(table);
+      // Add a small "hide again" affordance after reveal so the user isn't stuck.
+      const rehide = makeRehidePill(table);
+      if (host) host.appendChild(rehide);
+      if (keyboard) rehide.focus();
+    });
+    pill.addEventListener('keydown', stopSortKeys);
+    return pill;
+  }
+
+  function makeRehidePill(table) {
+    const rehide = document.createElement('button');
+    rehide.type = 'button';
+    rehide.className = PILL_CLASS + ' ' + REHIDE_CLASS;
+    rehide.textContent = 'hide';
+    rehide.title = 'Re-hide collapsed columns';
+    rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
+    rehide.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, rehide);
+      table[REVEAL_FLAG] = false;
+      apply(table);
+      const pill = keyboard && revealPillOf(table);
+      if (pill) pill.focus();
+    });
+    rehide.addEventListener('keydown', stopSortKeys);
+    return rehide;
   }
 
   // #258: run fn with this module's column hiding lifted -- no col-hidden on
@@ -91,7 +157,9 @@
       table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
       return;
     }
-    clearHidden(table);
+    // #1618: keep the pill that is there, and with it the keyboard focus.
+    const kept = revealPillOf(table);
+    clearHidden(table, kept);
 
     const ths = thsOf(table);
     if (ths.length === 0) return;
@@ -124,43 +192,20 @@
     if (hidden > 0) {
       const visible = ths.filter(th => !th.classList.contains(HIDDEN_CLASS));
       const host = visible[visible.length - 1] || ths[0];
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = PILL_CLASS;
-      pill.textContent = '+' + hidden + ' hidden';
-      pill.title = 'Click to reveal hidden columns';
-      pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
-      pill.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        ev.preventDefault();
-        table[REVEAL_FLAG] = true;
-        clearHidden(table);
-        notifyIfChanged(table);
-        // Add a small "hide again" affordance after reveal so the user isn't stuck.
-        const rehide = document.createElement('button');
-        rehide.type = 'button';
-        rehide.className = PILL_CLASS + ' col-rehide-pill';
-        rehide.textContent = 'hide';
-        rehide.title = 'Re-hide collapsed columns';
-        rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
-        rehide.addEventListener('click', function (ev2) {
-          ev2.stopPropagation();
-          ev2.preventDefault();
-          table[REVEAL_FLAG] = false;
-          apply(table);
-        });
-        rehide.addEventListener('keydown', function (ev2) {
-          // Prevent Enter/Space from bubbling up to TableSort handler on the <th>.
-          if (ev2.key === 'Enter' || ev2.key === ' ') ev2.stopPropagation();
-        });
-        host.appendChild(rehide);
-      });
-      // MAJOR-3: prevent Enter/Space keydown on the pill from bubbling to the
-      // <th>'s TableSort keydown handler (which would also trigger a sort).
-      pill.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
-      });
-      host.appendChild(pill);
+      const pill = kept || makeRevealPill(table);
+      const text = '+' + hidden + ' hidden';
+      if (pill.textContent !== text) {
+        pill.textContent = text;
+        pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
+      }
+      if (pill.parentNode !== host) {
+        // Moving the focused pill drops its focus: give it back.
+        const focused = document.activeElement === pill;
+        host.appendChild(pill);
+        if (focused) pill.focus();
+      }
+    } else if (kept) {
+      kept.remove();
     }
     notifyIfChanged(table);
   }
@@ -1915,6 +1960,7 @@
     _lastVisibleStart = -1;
     _lastVisibleEnd = -1;
     _vscrollTopRow = 0;              // #1511: the next visit opens at the top
+    _unwatchPathColumnWidth();       // #1608
     _liveTopRows = null;             // #1609
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
@@ -2364,6 +2410,7 @@
     // #1124 (MAJOR-1): wire the path overflow popover on the table body
     // (#217: per visit, torn down by destroy()).
     _wirePathOverflowPopover();
+    _watchPathColumnWidth(); // #1608
 
     // --- Observer multi-select ---
     const obsMenu = document.getElementById('observerMenu');
@@ -3398,16 +3445,21 @@
   // cell's controls, and for a "+N" pill its popover's state. Null if the
   // focus is not in the rows.
   function _rowFocus(tbody) {
-    const el = document.activeElement;
+    // #1608: a focus in a pill's popover is kept as that pill's, with the
+    // hop and control it is on.
+    const inPop = _pathPopover ? _pathPopover.focusedHop() : null;
+    const el = inPop ? inPop.pill : document.activeElement;
     const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
     if (!tr || !tr.dataset.hash) return null;
     const td = el === tr ? null : el.closest('td');
+    const popover = _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null;
+    if (popover && inPop) { popover.hop = inPop.hop; popover.ctl = inPop.ctl; }
     return {
       hash: tr.dataset.hash,
       id: tr.dataset.id || '',
       cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
       control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
-      popover: _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null,
+      popover: popover,
     };
   }
 
@@ -3581,6 +3633,8 @@
   function _finalizePathOverflow(tbody) {
     if (!tbody) return;
     var hosts = tbody.querySelectorAll('.path-hops');
+    var tabWrites = []; // #1608: chip, clipped; written once every host is measured
+    var refocus = null; // #1608: what takes a focus whose pill went, after the writes
     for (var i = 0; i < hosts.length; i++) {
       var host = hosts[i];
       // Skip if already finalized for this content
@@ -3589,11 +3643,18 @@
       // Strip any leftover pill before measuring
       var existingPill = host.querySelector('.path-overflow-pill');
       // #1581: a pill with the keyboard focus hands it to its successor.
+      // #1608: so does its popover with the focus in it.
       var hadFocus = !!existingPill && existingPill === document.activeElement;
+      var popFocus = existingPill && _pathPopover ? _pathPopover.focusedHop(existingPill) : null;
       if (existingPill) existingPill.remove();
       var hostRight = host.getBoundingClientRect().right;
-      if (!hostRight) continue;
+      if (!hostRight) {
+        // The column is hidden: nothing of the path shows, the row keeps the focus.
+        if (hadFocus || popFocus) refocus = { el: host.closest('tr') };
+        continue;
+      }
       var hidden = 0;
+      var marked = !!host.dataset.clippedTab; // #1608: an earlier pass took controls out
       // Walk pairs of chip + arrow; count chips (not arrows) whose right edge
       // is past the host's right edge.
       for (var j = 0; j < children.length; j++) {
@@ -3601,8 +3662,12 @@
         // #165 — the path's ambiguity summary is not a hop.
         if (ch.classList.contains('arrow') || ch.classList.contains('hop-path-warn')) continue;
         var r = ch.getBoundingClientRect();
-        if (r.left >= hostRight || r.right > hostRight + 0.5) hidden++;
+        var clipped = r.left >= hostRight || r.right > hostRight + 0.5;
+        if (clipped) hidden++;
+        if (clipped || marked) tabWrites.push(ch, clipped);
       }
+      if (hidden > 0) host.dataset.clippedTab = '1';
+      else if (marked) delete host.dataset.clippedTab;
       if (hidden > 0) {
         var pill = document.createElement('span');
         pill.className = 'path-overflow-pill';
@@ -3612,10 +3677,102 @@
         pill.setAttribute('tabindex', '0');
         pill.setAttribute('aria-label', hidden + ' more hop' + (hidden === 1 ? '' : 's') + ', show the full path');
         host.appendChild(pill);
-        if (hadFocus) _handOffPillFocus(existingPill, pill);
+        if (hadFocus || popFocus) _handOffPillFocus(existingPill, pill);
+      } else if (popFocus) {
+        // #1608: every hop shows now: the same hop's control in the row.
+        refocus = { host: host, hop: popFocus.hop, ctl: popFocus.ctl };
+      } else if (hadFocus) {
+        refocus = { el: host.closest('tr') };
       }
       host.dataset.overflowChecked = '1';
     }
+    for (var w = 0; w < tabWrites.length; w += 2) _setClippedTab(tabWrites[w], tabWrites[w + 1]);
+    if (refocus) _refocusAfterPill(refocus);
+  }
+
+  // #1608: a hop link the cell clips stays out of the tab order: Tab to it
+  // would scroll the cell sideways, past the pill that stands in for it, and
+  // the next pill pass would see no overflow. The pill's popover lists it and
+  // is a keyboard stop. Only links and buttons with no tabindex of their own
+  // are taken out, and marked, so that a later pass that finds the hop shown
+  // puts back just those. Writes only what changes (the chip carries its
+  // state): the pass after each render re-checks every row.
+  var CLIPPED_TAB_SEL = 'a[href]:not([tabindex]), button:not([tabindex])';
+  function _setClippedTab(chip, clipped) {
+    if (chip.hasAttribute('data-clipped-chip') === clipped) return;
+    if (clipped) chip.setAttribute('data-clipped-chip', '');
+    else chip.removeAttribute('data-clipped-chip');
+    var sel = clipped ? CLIPPED_TAB_SEL : '[data-clipped-tab]';
+    var els = chip.matches(sel) ? [chip] : chip.querySelectorAll(sel);
+    for (var k = 0; k < els.length; k++) {
+      if (clipped) {
+        els[k].setAttribute('tabindex', '-1');
+        els[k].setAttribute('data-clipped-tab', '');
+      } else {
+        els[k].removeAttribute('tabindex');
+        els[k].removeAttribute('data-clipped-tab');
+      }
+    }
+  }
+
+  // The links and buttons of one hop of a path (a chip, or a hop-group of a
+  // chip and its buttons), in order.
+  function _hopControls(chip) {
+    var sel = 'a[href], button';
+    var els = Array.prototype.slice.call(chip.querySelectorAll(sel));
+    return chip.matches(sel) ? [chip].concat(els) : els;
+  }
+
+  // #1608: the pill pass took away the pill (or its column) whose popover or
+  // self had the focus. The same hop's control in the row takes it, else the row.
+  function _refocusAfterPill(r) {
+    var el = r.el || null;
+    if (r.host) {
+      var hops = Array.prototype.filter.call(r.host.children, function (c) {
+        return !c.classList.contains('arrow') && !c.classList.contains('hop-path-warn') && !c.classList.contains('path-overflow-pill');
+      });
+      var ctl = hops[r.hop] ? _hopControls(hops[r.hop]) : [];
+      el = ctl[r.ctl] || ctl[0] || r.host.closest('tr');
+    }
+    if (_pathPopover) _pathPopover.close(true); // the popover of the pill that went
+    if (el && el.isConnected) el.focus({ preventScroll: true });
+  }
+
+  // #1608: a hop shows again, or is cut off, when the Path column changes
+  // width without a redraw: a wider or narrower window, another column hidden
+  // or shown, the Path column itself shown again, a column dragged. Re-run the
+  // pill pass then, so that its pills and the hops' tab order match the cell
+  // without waiting for a scroll. Debounced: a window dragged wider sends a
+  // resize per frame, and the pass measures every drawn path.
+  var PATH_WIDTH_SETTLE_MS = 150;
+  var _pathColObserver = null;
+  function _watchPathColumnWidth() {
+    _unwatchPathColumnWidth();
+    var th = document.querySelector('#pktTable thead th.col-path');
+    if (!th || typeof ResizeObserver !== 'function') return;
+    var lastW = -1, timer = null;
+    var obs = new ResizeObserver(function (entries) {
+      var w = entries[entries.length - 1].contentRect.width;
+      if (Math.abs(w - lastW) < 0.5) return;
+      var first = lastW < 0;
+      lastW = w;
+      if (first) return; // observe() reports the width it starts from
+      clearTimeout(timer);
+      timer = setTimeout(_recheckPathOverflow, PATH_WIDTH_SETTLE_MS);
+    });
+    obs.observe(th);
+    _pathColObserver = { disconnect: function () { clearTimeout(timer); obs.disconnect(); } };
+  }
+  function _unwatchPathColumnWidth() {
+    if (_pathColObserver) { _pathColObserver.disconnect(); _pathColObserver = null; }
+  }
+  function _recheckPathOverflow() {
+    var tbody = document.getElementById('pktBody');
+    if (!tbody) return;
+    var hosts = tbody.querySelectorAll('.path-hops');
+    for (var i = 0; i < hosts.length; i++) hosts[i].dataset.overflowChecked = '';
+    _finalizePathOverflow(tbody);
+    _placePathPopover();
   }
 
   // #1128 (Bug 1): re-run overflow finalize after hop-resolver async pass has
@@ -3672,7 +3829,13 @@
       var cl = kids[i].classList;
       if (cl.contains('path-overflow-pill') || cl.contains('hop-path-warn') || cl.contains('arrow')) continue;
       hops++;
-      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + kids[i].outerHTML + '</span></li>';
+      // #1608: the popover's copy keeps the hop in the tab order.
+      var hop = kids[i];
+      if (hop.hasAttribute('data-clipped-chip')) {
+        hop = hop.cloneNode(true);
+        _setClippedTab(hop, false);
+      }
+      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + hop.outerHTML + '</span></li>';
     }
     return '<div class="path-popover-title">Full path (' + hops + (hops === 1 ? ' hop' : ' hops') + ')</div><ol class="path-popover-list">' + items + '</ol>';
   }
@@ -3733,6 +3896,39 @@
       try { pill.focus({ preventScroll: true }); } finally { handingOff = false; }
     }
     function inPopover(el) { return !!(existing && el && existing.contains(el)); }
+    function focusInPopover() { return inPopover(document.activeElement); }
+    function controls() { return existing ? window.SlideOver.focusables(existing) : []; }
+    // #1608: the popover is a keyboard stop between its pill and what follows
+    // the pill. Tab past its last control focuses the pill quietly and lets
+    // the browser's own Tab go on from there; Shift+Tab from its first goes
+    // back to the pill. Escape (_pktEsc) closes it and returns to the pill.
+    function onPopoverKeydown(ev) {
+      if (ev.key !== 'Tab' || !anchor || !anchor.isConnected) return;
+      var ctl = controls();
+      if (!ctl.length) return;
+      if (ev.shiftKey && document.activeElement === ctl[0]) {
+        ev.preventDefault();
+        focusQuietly(anchor);
+      } else if (!ev.shiftKey && document.activeElement === ctl[ctl.length - 1]) {
+        focusQuietly(anchor);
+      }
+    }
+    // The hop (its place in the list) and control a focus in the popover is
+    // on, with the pill; or null. With `pill`, only for that pill's popover.
+    function focusedHop(pill) {
+      if (!existing || !anchor || !focusInPopover() || (pill && pill !== anchor)) return null;
+      var li = document.activeElement.closest('li');
+      var lis = existing.querySelectorAll('.path-popover-list > li');
+      var hop = Array.prototype.indexOf.call(lis, li);
+      if (hop < 0) return null;
+      return { pill: anchor, hop: hop, ctl: _hopControls(li.querySelector('.path-hops')).indexOf(document.activeElement) };
+    }
+    function focusHop(hop, ctl) {
+      var li = existing ? existing.querySelectorAll('.path-popover-list > li')[hop] : null;
+      var els = li ? _hopControls(li.querySelector('.path-hops')) : [];
+      var el = els[ctl] || els[0];
+      if (el) el.focus();
+    }
     // pillOf() is how the E2E tells these document listeners from other pages'.
     function onOutsidePress(ev) { if (existing && !inPopover(ev.target) && !pillOf(ev.target)) dismiss(); }
     function dismiss() {
@@ -3753,8 +3949,16 @@
       var pop = document.createElement('div');
       pop.className = 'path-popover';
       pop.id = 'pathPopover';
-      pop.setAttribute('role', 'tooltip');
+      // #1608: it holds links, and Tab goes into it: a dialog (not modal),
+      // named by its title.
+      pop.setAttribute('role', 'dialog');
       pop.innerHTML = _pathPopoverHtml(host);
+      var title = pop.querySelector('.path-popover-title');
+      if (title) { title.id = 'pathPopoverTitle'; pop.setAttribute('aria-labelledby', title.id); }
+      pop.addEventListener('keydown', onPopoverKeydown);
+      pop.addEventListener('focusout', function (ev) {
+        if (!inPopover(ev.relatedTarget) && ev.relatedTarget !== anchor) scheduleHide();
+      });
       // Moving into the popover keeps it open; leaving it closes it.
       pop.addEventListener('mouseover', function () { clearTimeout(hideTimer); });
       pop.addEventListener('mouseout', function (ev) {
@@ -3772,7 +3976,8 @@
       clearTimeout(showTimer);
       if (pinned || !existing) return;
       clearTimeout(hideTimer);
-      hideTimer = setTimeout(dismiss, HIDE_GRACE_MS);
+      // #1608: not while the keyboard focus is in it (the mouse left it).
+      hideTimer = setTimeout(function () { if (!focusInPopover()) dismiss(); }, HIDE_GRACE_MS);
     }
     function toggle(pill) {
       if (existing && anchor === pill && pinned) dismiss(); else open(pill, true);
@@ -3804,7 +4009,14 @@
       },
       keydown: function (ev) {
         var pill = pillOf(ev.target);
-        if (!pill || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+        if (!pill) return;
+        // #1608: Tab from the pill whose popover is open goes into it.
+        if (ev.key === 'Tab' && !ev.shiftKey && existing && anchor === pill) {
+          var ctl = controls();
+          if (ctl.length) { ev.preventDefault(); ctl[0].focus(); }
+          return;
+        }
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
         toggle(pill);
@@ -3824,8 +4036,9 @@
           to.setAttribute('aria-describedby', existing.id);
           _positionPathPopover(existing, to);
         }
-        focusQuietly(to);
+        if (!focusInPopover()) focusQuietly(to); // #1608: a focus in it stays
       },
+      focusedHop: focusedHop,
       // #1581: a pill's popover state, for a redraw that replaces the pill
       // and closes its popover; refocus() gives it to the new pill.
       stateOf: function (pill) {
@@ -3835,16 +4048,25 @@
       refocus: function (pill, state) {
         focusQuietly(pill);
         if (state.open) open(pill, state.pinned);
+        if (state.open && state.hop >= 0) focusHop(state.hop, state.ctl); // #1608
       },
       place: function () {
         if (!existing) return;
-        if (!anchor || !anchor.isConnected || !anchor.getClientRects().length) dismiss();
-        else _positionPathPopover(existing, anchor);
+        if (!anchor || !anchor.isConnected || !anchor.getClientRects().length) {
+          // #1608: the pill's column went (a rotation, say): its row keeps a
+          // focus that was in the popover.
+          var tr = focusInPopover() && anchor && anchor.isConnected ? anchor.closest('tr') : null;
+          dismiss();
+          if (tr) tr.focus({ preventScroll: true });
+        } else _positionPathPopover(existing, anchor);
       },
       close: function (onlyIfStale) {
         if (!existing) return;
         if (onlyIfStale && anchor && anchor.isConnected) return;
+        // #1608: Escape in the popover returns to its pill.
+        var back = !onlyIfStale && focusInPopover() && anchor && anchor.isConnected ? anchor : null;
         dismiss();
+        if (back) focusQuietly(back);
       },
       destroy: function () {
         dismiss();
