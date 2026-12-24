@@ -873,3 +873,33 @@ func TestAutomaticSendersClockJumpFeedsInTimeOrder1645(t *testing.T) {
 		}
 	}
 }
+
+// limits.maxObsPerTx: a replay of 8 days of real data cut 5,579 of 15,443
+// messages at 64 observations per message and none at 256, so the
+// default is 512. A message heard 200 times keeps every observation and
+// does not set coverageReduced.
+func TestAutomaticSendersHeardTwoHundredTimesNotReduced1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	start := asAt(time.Hour)
+	for i := 0; i < 10; i++ {
+		at := start.Add(time.Duration(i) * 10 * time.Minute)
+		tx := asTx(fmt.Sprintf("w%04d", i), 0x7f, 99, "")
+		var recs []asRecord
+		for k := 0; k < 200; k++ {
+			recs = append(recs, h.hear(tx, at.Add(time.Duration(k%20)*time.Second), `["68CE","0102"]`))
+		}
+		h.w.feedAll(recs)
+		h.advance(at.Add(time.Minute))
+	}
+	h.advance(start.Add(100 * time.Minute))
+	if st := h.w.norm.Stats(); st.DroppedFanout != 0 || st.Accepted != 2000 {
+		t.Fatalf("normalizer %+v: observations of a message heard 200 times were cut", st)
+	}
+	s := h.snap()
+	if s.coverageReduced {
+		t.Fatal("a message heard 200 times set coverageReduced")
+	}
+	if e := asOnly(t, s); e.Messages != 10 {
+		t.Fatalf("entry %+v", e)
+	}
+}

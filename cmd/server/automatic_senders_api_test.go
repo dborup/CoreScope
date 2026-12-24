@@ -444,7 +444,7 @@ func TestAutomaticSendersConfigDefaults1645(t *testing.T) {
 	}
 	if l.MaxKeys != 20000 || l.StateTTL != 48*time.Hour || l.DedupHorizon != 6*time.Hour || l.MaxDedupIDs != 200000 ||
 		l.ReorderDelay != time.Minute || l.MaxReorderBuffer != 4096 || l.Settle != 30*time.Second || l.MaxPendingTx != 10000 ||
-		l.MaxObsPerTx != 64 || l.FinalizedHorizon != 6*time.Hour || l.MaxFinalizedIDs != 200000 || l.Queue != 65536 {
+		l.MaxObsPerTx != 512 || l.FinalizedHorizon != 6*time.Hour || l.MaxFinalizedIDs != 200000 || l.Queue != 65536 {
 		t.Fatalf("limits %+v", l)
 	}
 	if c.WindowDays != 7 || c.MaxEntries != 500 || c.MergeGapHours != 6 || c.EventTime != anomaly.EventTimeMedian ||

@@ -9,6 +9,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
+
+	"github.com/meshcore-analyzer/anomaly"
 )
 
 // #1645 M1 performance: the ingest hook and the 7-day rebuild.
@@ -243,4 +246,57 @@ func BenchmarkAutomaticSendersIngest1645(b *testing.B) {
 			b.ReportMetric(float64(txs), "obs/op")
 		})
 	}
+}
+
+// TestAutomaticSendersMemoryTwoHundredObservations1645 measures the
+// worker's memory with limits.maxObsPerTx 512 and every message heard 200
+// times: one message every 2 s for 6 hours (10,800 messages, 2.16 M
+// observations), so about 15 messages wait in the settle window at once.
+// It logs the live heap while messages are pending and the worst case the
+// limits allow (maxPendingTx messages of maxObsPerTx observations).
+func TestAutomaticSendersMemoryTwoHundredObservations1645(t *testing.T) {
+	if testing.Short() {
+		t.Skip("memory measurement")
+	}
+	cfg := defaultAutomaticSendersConfig()
+	cfg.Enabled = true
+	now := asT0.Add(30 * 24 * time.Hour)
+	w, err := newASWorker(cfg, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const msgs, heard = 10_800, 200
+	runtime.GC()
+	var before, peak runtime.MemStats
+	runtime.ReadMemStats(&before)
+	obsID := 0
+	var recs []asRecord
+	for i := 0; i < msgs; i++ {
+		at := asT0.Add(time.Duration(i) * 2 * time.Second)
+		tx := asTx(fmt.Sprintf("m%06d", i), byte(i%40), 60+i%100, "")
+		fx, _ := asFactsOf(tx)
+		recs = recs[:0]
+		for k := 0; k < heard; k++ {
+			obsID++
+			r := asRecord{fx: fx, obsID: obsID, ts: at.Add(time.Duration(k%25) * time.Second).UnixNano(), firstTs: at.UnixNano(), route: anomaly.RouteClassFlood}
+			r.hopW, r.hop, _ = firstHopFromPathJSON(fmt.Sprintf(`["%04X"]`, i%800))
+			recs = append(recs, r)
+		}
+		w.feedAll(recs)
+		if i == msgs/2 {
+			runtime.GC()
+			runtime.ReadMemStats(&peak)
+		}
+	}
+	st := w.norm.Stats()
+	if st.DroppedFanout != 0 {
+		t.Fatalf("observations cut at maxObsPerTx %d: %+v", cfg.Limits.MaxObsPerTx, st)
+	}
+	live := int64(peak.HeapAlloc) - int64(before.HeapAlloc)
+	obsSize := int64(unsafe.Sizeof(anomaly.Observation{}) + unsafe.Sizeof((*anomaly.Observation)(nil)))
+	worst := int64(cfg.Limits.MaxPendingTx) * int64(cfg.Limits.MaxObsPerTx) * obsSize
+	t.Logf("maxObsPerTx %d, %d observations per message: %d messages pending mid-run, worker live heap %+d KiB after GC; "+
+		"%d B per held observation, worst case the limits allow (%d pending x %d) ≈ %d MiB",
+		cfg.Limits.MaxObsPerTx, heard, st.Pending, live/1024, obsSize, cfg.Limits.MaxPendingTx, cfg.Limits.MaxObsPerTx, worst>>20)
+	runtime.KeepAlive(w)
 }
