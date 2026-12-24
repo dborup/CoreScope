@@ -284,6 +284,20 @@ const diffCases = [
       fs.writeFileSync(path.join(dir, 'public/link.js'), sink);
       git('add', 'public/link.js');
     } },
+  // #1702: the static server also serves .mjs, .htm and .svg (an SVG can
+  // hold a <script>), and an upper-case extension; each one is scanned.
+  { label: '--diff flags a sink added in a .mjs module',
+    rels: ['public/mod.mjs'], expect: 1, flagged: ['public/mod.mjs:6:'] },
+  { label: '--diff flags a sink added in a .htm page',
+    rels: ['admin-console/page.htm'], expect: 1, flagged: ['admin-console/page.htm:6:'] },
+  { label: '--diff flags a sink added in an .svg image',
+    rels: ['public/img/x.svg'], expect: 1, flagged: ['public/img/x.svg:6:'] },
+  { label: '--diff flags sinks in files with upper- or mixed-case extensions',
+    rels: ['public/A.JS', 'public/B.MJS', 'public/C.HTML', 'public/D.HTM', 'public/E.SVG', 'admin-console/f.Js'], expect: 1,
+    flagged: ['public/A.JS:6:', 'public/B.MJS:6:', 'public/C.HTML:6:', 'public/D.HTM:6:', 'public/E.SVG:6:', 'admin-console/f.Js:6:'] },
+  { label: '--diff still leaves other extensions under public/ alone',
+    rels: ['public/x.json', 'public/x.css', 'public/x.jsx', 'public/x.svgz', 'public/x.js.map', 'public/x.htmlx'], expect: 0, flagged: [],
+    notFlagged: ['public/x.json', 'public/x.css', 'public/x.jsx', 'public/x.svgz', 'public/x.js.map', 'public/x.htmlx'] },
   { label: '--diff fails when it cannot compare with the base',
     rels: ['public/x.js'], against: 'no-such-base', expect: 2, flagged: [] },
 ];
@@ -304,6 +318,29 @@ for (const c of diffCases) {
     failed++;
   } else {
     console.log(`PASS: ${c.label} (exit ${res.status})`);
+  }
+}
+
+// #1702: --diff now scans .svg, so every SVG already shipped under public/
+// and admin-console/ must pass the gate as a whole file (a later edit puts
+// its lines in the diff). None of them holds a script, an on* handler or a
+// link today.
+const svgs = spawnSync('git', ['ls-files', '-z', '--', 'public', 'admin-console'], { cwd: __dirname, encoding: 'utf8' })
+  .stdout.split('\0').filter(f => /\.svg$/i.test(f));
+if (svgs.length === 0) {
+  console.error('FAIL: no SVG found under public/ (git ls-files)');
+  failed++;
+}
+for (const rel of svgs) {
+  const env = Object.assign({}, process.env, { XSS_ALLOWLIST: path.resolve(__dirname, 'scripts/check-xss-sinks.allowlist.txt') });
+  for (const k of ['PREFLIGHT_TEST_FILES', 'PREFLIGHT_PR_BODY', 'PREFLIGHT_PR_LABELS']) delete env[k];
+  const res = spawnSync('bash', [SCRIPT, '--file', path.join(__dirname, rel)], { env, encoding: 'utf8' });
+  if (res.status !== 0) {
+    console.error(`FAIL: ${rel} — expected the gate to pass it, got exit ${res.status}`);
+    console.error('  stdout:', (res.stdout || '').trim());
+    failed++;
+  } else {
+    console.log(`PASS: ${rel} passes the gate`);
   }
 }
 
