@@ -247,6 +247,8 @@ func meshguideAreaFilter(idx *dagiIndex, area string) (func(MeshguideAreas) bool
 		if !ok || len(m) == 0 {
 			return nil, fmt.Errorf("unknown postnummer %q", code)
 		}
+		// Built at the first file load. Before any file loaded, the first
+		// postnr: request builds it here (~30 ms) under the cache's mutex.
 		cov, err := meshguideCoverageFor(idx)
 		if err != nil {
 			return nil, err

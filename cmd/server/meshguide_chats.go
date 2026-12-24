@@ -375,6 +375,8 @@ func (m *meshguideSource) check() meshguideCheck {
 	}
 	mod, size := fi.ModTime(), fi.Size()
 	m.mu.Lock()
+	// Keyed on the (symlink target's) mtime and size: a symlink retargeted to
+	// a file of the same mtime and size is not re-read (rename rule above).
 	same := mod.Equal(m.lastMod) && size == m.lastSize
 	m.mu.Unlock()
 	if same {
