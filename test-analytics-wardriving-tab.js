@@ -517,6 +517,8 @@ function makeApiStub(wardrivingResp, resolveHopsResp) {
     const fixed = s.slice(i);
     assert.ok(fixed.includes('RoofObs') && fixed.includes('5 min') && fixed.includes('0x04') && fixed.includes('288'), 'row: observer, interval, filter, requests');
     assert.ok(/same observer/.test(s) && /at least 3 hours/.test(s) && /not counted/.test(s), 'the rule is written on the page');
+    assert.ok(/within 3% of a whole number of intervals/.test(s) && /off the beat is skipped/.test(s) && /more than 12 intervals ends the run/.test(s) && /at least 10 requests/.test(s), 'the rule the server applies is the one on the page');
+    assert.ok(/asks it for its neighbours, so not every request is a wardriver/.test(s), 'a repeater can send the same request itself');
   });
 
   await testAsync('#1643: a window too short for the rule says so instead of guessing', async () => {

@@ -7609,8 +7609,10 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         '<div id="wardrivingDiscoveryRepeaters">' + discoveryRepeatersHtml(disc, false) + '</div>' +
         '<h5 style="margin:16px 0 4px">Probable fixed stations</h5>' +
         '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Requests that the same observer heard with the same type filter at a steady interval for at least ' + hours + ' hours ' +
-          '(each gap within 10% of the interval, or a whole number of intervals when the observer missed some). ' +
-          'They most likely come from a fixed station, not a wardriver, and are not counted above, nor are the answers to them.</p>' +
+          '(the interval is the gap most other gaps agree with; a request counts when it lies within 3% of a whole number of intervals after the last one, ' +
+          'a request off the beat is skipped, and a silence of more than 12 intervals ends the run; at least 10 requests and half of the expected ones). ' +
+          'They most likely come from a fixed station, not a wardriver, and are not counted above, nor are the answers to them. ' +
+          'A repeater can also send the same request itself when its owner asks it for its neighbours, so not every request is a wardriver.</p>' +
         discoveryFixedHtml(disc) +
         '</div>';
     }

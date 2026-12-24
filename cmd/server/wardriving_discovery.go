@@ -38,14 +38,30 @@ const (
 	// fixedStationMinSpan is how long a steady run must last before its
 	// requests count as a probable fixed station.
 	fixedStationMinSpan = 3 * time.Hour
-	// fixedStationMinRequests is the fewest requests such a run must hold.
-	fixedStationMinRequests = 6
-	// fixedStationMaxMissed: a gap of up to this many intervals (requests
-	// the observer missed) still continues a steady run.
-	fixedStationMaxMissed = 3
-	// fixedStationMinTolerance is the smallest allowed deviation of a gap
-	// from the run's interval; otherwise 10 % of the interval.
-	fixedStationMinTolerance = 10 * time.Second
+	// fixedStationMinRequests is the fewest on-beat requests such a run must
+	// hold. With 6, a few percent of purely random series of 50-100
+	// requests a day passed; 10 keeps that near zero.
+	fixedStationMinRequests = 10
+	// fixedStationMinHeard is the share of the expected requests (span /
+	// interval + 1) that a run must hold.
+	fixedStationMinHeard = 0.5
+	// fixedStationMaxSilence: a silence of more than this many intervals
+	// ends a run. Shorter silences are requests the observer missed.
+	fixedStationMaxSilence = 12
+	// fixedStationTolerancePct is how far, in percent of the interval, a
+	// request may lie from the beat; at least fixedStationMinTolerance.
+	fixedStationTolerancePct = 3
+	fixedStationMinTolerance = 3 * time.Second
+	// fixedStationMinGap: shorter gaps are left out when the interval is
+	// chosen (bursts, the same request heard twice).
+	fixedStationMinGap = 20 * time.Second
+	// fixedStationCandidates is how many intervals are tried per observer
+	// and filter, most agreed-on first, so a car heard by the same
+	// observer cannot hide a station.
+	fixedStationCandidates = 3
+	// fixedStationOpenRuns bounds the runs followed at the same time for
+	// one interval: off-beat requests start runs of their own.
+	fixedStationOpenRuns = 64
 	// wardrivingDiscoveryListCap bounds each list in the response.
 	wardrivingDiscoveryListCap = 100
 )
@@ -459,70 +475,186 @@ func findFixedStations(requests map[uint32]*discoveryRequest) (map[uint32]bool, 
 }
 
 // steadyRunMembers marks the times (sorted ascending) that lie in a steady
-// run: consecutive gaps each within tolerance of the run's interval or a
-// small multiple of it (missed requests), lasting at least
-// fixedStationMinSpan with at least fixedStationMinRequests requests. It
-// also returns the interval of the longest such run.
+// run and returns the interval of the longest run. Up to
+// fixedStationCandidates intervals are tried (intervalCandidates); for each,
+// markSteadyRuns follows the runs among the requests not yet marked.
+// Work is O(n log n + n * fixedStationOpenRuns * fixedStationCandidates).
 func steadyRunMembers(times []time.Time) ([]bool, time.Duration) {
 	in := make([]bool, len(times))
-	var best time.Duration
-	var bestSpan time.Duration
-	closeRun := func(start, end int, interval time.Duration) {
-		if end-start+1 < fixedStationMinRequests {
-			return
-		}
-		span := times[end].Sub(times[start])
-		if span < fixedStationMinSpan {
-			return
-		}
-		for i := start; i <= end; i++ {
-			in[i] = true
-		}
-		if span > bestSpan {
-			bestSpan, best = span, interval
-		}
+	if len(times) < fixedStationMinRequests {
+		return in, 0
 	}
-	start := 0
-	var interval time.Duration
-	for i := 1; i < len(times); i++ {
-		gap := times[i].Sub(times[i-1])
-		if interval == 0 {
-			if gap > 0 {
-				interval = gap
-			} else {
-				start = i
-			}
-			continue
+	var best, bestSpan time.Duration
+	for _, interval := range intervalCandidates(times) {
+		if span := markSteadyRuns(times, in, interval); span > bestSpan {
+			best, bestSpan = interval, span
 		}
-		if steadyGap(gap, interval) {
-			continue
-		}
-		closeRun(start, i-1, interval)
-		start = i - 1
-		interval = 0
-		if gap > 0 {
-			interval = gap
-		} else {
-			start = i
-		}
-	}
-	if interval > 0 {
-		closeRun(start, len(times)-1, interval)
 	}
 	return in, best
 }
 
-func steadyGap(gap, interval time.Duration) bool {
-	k := math.Round(float64(gap) / float64(interval))
-	if k < 1 || k > fixedStationMaxMissed {
-		return false
-	}
-	tol := interval / 10
+func fixedStationTolerance(interval time.Duration) time.Duration {
+	tol := interval * fixedStationTolerancePct / 100
 	if tol < fixedStationMinTolerance {
 		tol = fixedStationMinTolerance
 	}
-	diff := gap - time.Duration(k)*interval
-	return diff <= tol && diff >= -tol
+	return tol
+}
+
+// intervalCandidates returns the gaps that most other gaps agree with
+// (within fixedStationTolerance), most agreed-on first. Each is the mean of
+// the gaps within twice the tolerance, so jitter on both sides of the true
+// interval does not pull it to one side. Gaps under fixedStationMinGap are
+// left out. The gaps are sorted and two windows slide over them: their ends
+// only move forward, because the tolerance grows with the gap.
+func intervalCandidates(times []time.Time) []time.Duration {
+	gaps := make([]time.Duration, 0, len(times)-1)
+	for i := 1; i < len(times); i++ {
+		if g := times[i].Sub(times[i-1]); g >= fixedStationMinGap {
+			gaps = append(gaps, g)
+		}
+	}
+	sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+	type cand struct {
+		count    int
+		interval time.Duration
+	}
+	cands := make([]cand, len(gaps))
+	lo, hi := 0, 0   // gaps[lo:hi] agree with g: the count
+	wlo, whi := 0, 0 // gaps[wlo:whi] within twice the tolerance: the mean
+	var sum time.Duration
+	for i, g := range gaps {
+		tol := fixedStationTolerance(g)
+		for hi < len(gaps) && gaps[hi] <= g+tol {
+			hi++
+		}
+		for gaps[lo] < g-tol {
+			lo++
+		}
+		for whi < len(gaps) && gaps[whi] <= g+2*tol {
+			sum += gaps[whi]
+			whi++
+		}
+		for gaps[wlo] < g-2*tol {
+			sum -= gaps[wlo]
+			wlo++
+		}
+		cands[i] = cand{hi - lo, sum / time.Duration(whi-wlo)}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].count > cands[j].count })
+	var out []time.Duration
+	for _, c := range cands {
+		if len(out) == fixedStationCandidates || c.count < 2 {
+			break
+		}
+		near := false
+		for _, o := range out {
+			d := c.interval - o
+			if d < 0 {
+				d = -d
+			}
+			if d <= fixedStationTolerance(o) {
+				near = true
+				break
+			}
+		}
+		if !near {
+			out = append(out, c.interval)
+		}
+	}
+	return out
+}
+
+// markSteadyRuns follows runs at one interval through the times not yet
+// marked in in. A request joins the longest open run whose beat it fits (a
+// whole number of intervals after the run's last request, within the
+// tolerance), so a short run started by a stray request cannot take
+// requests away from an established one; closeness to the beat breaks
+// ties. A request that fits no run starts one of its own, so a request
+// off the beat is skipped and does not end a run; a silence of more than
+// fixedStationMaxSilence intervals does. A run counts when it lasts
+// fixedStationMinSpan, holds fixedStationMinRequests requests and at least
+// fixedStationMinHeard of the requests expected over its span; its members
+// are then marked. It returns the longest counted span.
+func markSteadyRuns(times []time.Time, in []bool, interval time.Duration) time.Duration {
+	type run struct{ members []int }
+	tol := fixedStationTolerance(interval)
+	// onBeat reports how far d lies from a whole number (>= 1) of intervals.
+	onBeat := func(d time.Duration) (time.Duration, bool) {
+		k := time.Duration(math.Round(float64(d) / float64(interval)))
+		if k < 1 {
+			return 0, false
+		}
+		dev := d - k*interval
+		if dev < 0 {
+			dev = -dev
+		}
+		return dev, dev <= tol
+	}
+	maxSilence := interval * fixedStationMaxSilence
+	var open []*run
+	var bestSpan time.Duration
+	closeRun := func(r *run) {
+		m := r.members
+		if len(m) < fixedStationMinRequests {
+			return
+		}
+		span := times[m[len(m)-1]].Sub(times[m[0]])
+		if span < fixedStationMinSpan {
+			return
+		}
+		expected := float64(span)/float64(interval) + 1
+		if float64(len(m)) < fixedStationMinHeard*expected {
+			return
+		}
+		for _, i := range m {
+			in[i] = true
+		}
+		if span > bestSpan {
+			bestSpan = span
+		}
+	}
+	for i, t := range times {
+		if in[i] {
+			continue
+		}
+		var fit *run
+		var fitDev time.Duration
+		kept := open[:0]
+		for _, r := range open {
+			n := len(r.members)
+			d := t.Sub(times[r.members[n-1]])
+			if d > maxSilence {
+				closeRun(r)
+				continue
+			}
+			kept = append(kept, r)
+			if dev, ok := onBeat(d); ok && (fit == nil || n > len(fit.members) || (n == len(fit.members) && dev < fitDev)) {
+				fit, fitDev = r, dev
+			}
+		}
+		open = kept
+		if fit != nil {
+			fit.members = append(fit.members, i)
+			continue
+		}
+		if len(open) == fixedStationOpenRuns {
+			// Drop the run with the fewest requests: a stray one.
+			drop := 0
+			for j, r := range open {
+				if len(r.members) < len(open[drop].members) {
+					drop = j
+				}
+			}
+			closeRun(open[drop])
+			open = append(open[:drop], open[drop+1:]...)
+		}
+		open = append(open, &run{members: []int{i}})
+	}
+	for _, r := range open {
+		closeRun(r)
+	}
+	return bestSpan
 }
 
 // visibleDiscovery is the served copy of a cached discovery section: an
