@@ -23,6 +23,7 @@ func TestTelemetryAFloodAnswerCountsForTheObserverThatAsked(t *testing.T) {
 	if err := r.store.UpdateObserverDownlink(other, gwSource, d, r.clock); err != nil {
 		t.Fatal(err)
 	}
+	r.linkObserver(other)
 	r.mustOptIn()
 	r.tick(0)
 	tag := r.sentTag()

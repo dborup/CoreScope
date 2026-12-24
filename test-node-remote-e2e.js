@@ -211,6 +211,10 @@ const kinds = (posts) => posts.map((p) => {
       if (p === '/api/gateway/observers') {
         rec.gwReads++;
         if (o.observersDelay) await new Promise((res) => setTimeout(res, o.observersDelay));
+        // The gateway lists only the account's own Scouts: none of its own
+        // is an empty list.
+        // noOwnScout 'quiet': one of its own, not reported lately.
+        if (o.noOwnScout) return json(r, 200, { observers: [], spacing_ms: 3000, own_scouts: o.noOwnScout === 'quiet' ? 1 : 0 });
         return o.gatewayOff ? json(r, 404, { error: 'not found' }) : json(r, 200, gwObservers(o.nearLeftMs));
       }
       if (p.startsWith('/api/gateway/routes/')) {
@@ -574,6 +578,46 @@ const kinds = (posts) => posts.map((p) => {
       const off = await page.$$eval('[data-testid="node-remote-ping"], [data-testid="node-remote-guest"]', (bs) => bs.map((b) => b.disabled));
       assert(JSON.stringify(off) === '[true,true]', 'Ping and Guest status ' + JSON.stringify(off));
       assert(!(await page.$('[data-testid="own-route"]')) && rec.hopsGets === 0 && rec.posts.length === 0, rec.hopsGets + ' hops reads, ' + rec.posts.length + ' posts');
+    });
+    await ctx.close();
+  }
+
+  // The gateway lists only the account's own Scouts (contract §9, Q10).
+  for (const vp of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
+    const { ctx, page, rec } = await newCtx({ viewport: vp, noOwnScout: true, routes: [] });
+    await step('no Scout of its own (' + vp.width + 'px): one line, a link to Link a node, and nothing to pick or press', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-no-own"]', { timeout: 20000 });
+      const line = await page.textContent('[data-testid="node-remote-no-own"]');
+      assert(line === 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access. To use one, link its node to your account.', line);
+      const href = await page.$eval('[data-testid="node-remote-no-own"] a', (a) => a.getAttribute('href'));
+      assert(href === '#/account?tab=links', 'link ' + href);
+      for (const id of ['node-remote-observer', 'node-remote-ping', 'node-remote-guest', 'node-remote-none', 'own-route']) {
+        assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
+      }
+      // Telemetry that is off has nothing to turn on: its block stays hidden.
+      assert(!(await page.$('[data-testid="node-telemetry-toggle"]')), 'Turn on offered');
+      assert(rec.hopsGets === 0 && rec.posts.length === 0, rec.hopsGets + ' hops reads, ' + rec.posts.length + ' posts');
+      await page.$eval('#node-remote', (e) => e.scrollIntoView({ block: 'center' }));
+      await shot(page, 'node-remote-no-own-' + vp.width);
+    });
+    await ctx.close();
+  }
+  {
+    // Its own Scout is linked but has not reported lately: check it, not link it.
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, noOwnScout: 'quiet', routes: [] });
+    await step('its own Scout quiet (375px): the line says to check that it is on and online, with no link and nothing to press', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-no-own"][data-why="quiet"]', { timeout: 20000 });
+      const line = await page.textContent('[data-testid="node-remote-no-own"]');
+      assert(line === 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.', line);
+      assert(!(await page.$('[data-testid="node-remote-no-own"] a')), 'a link to link it');
+      for (const id of ['node-remote-observer', 'node-remote-ping', 'node-remote-guest', 'node-remote-none', 'own-route', 'node-telemetry-toggle']) {
+        assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
+      }
+      assert(rec.hopsGets === 0 && rec.posts.length === 0, rec.hopsGets + ' hops reads, ' + rec.posts.length + ' posts');
+      await page.$eval('#node-remote', (e) => e.scrollIntoView({ block: 'center' }));
+      await shot(page, 'node-remote-own-quiet-375');
     });
     await ctx.close();
   }
