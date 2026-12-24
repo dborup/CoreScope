@@ -214,6 +214,9 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
+	// Cache of /api/observers/{id}/relays (#951, relay_graph_route.go).
+	relays relayState
+
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
@@ -727,6 +730,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// #1397 M5: the daily per-observer summary.
 	r.HandleFunc("/api/observers/{id}/daily", s.handleObserverDaily).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
+	r.HandleFunc("/api/observers/{id}/relays", s.handleObserverRelays).Methods("GET")
 	// #633 M3: every visible neighbour's SNR history in one request. A
 	// static path, registered before {pubkey} so it can never be read as
 	// a neighbour key.

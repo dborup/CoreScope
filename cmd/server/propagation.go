@@ -442,6 +442,17 @@ func newPropResolver(nodes []nodeInfo, observerIDs []string, extraKeys map[strin
 // resolve returns the node index of hop, or -1: shorter than 2 bytes, not
 // hex, unknown, ambiguous, not a node, not a repeater/room or no position.
 func (r *propResolver) resolve(hop string) int32 {
+	idx := r.resolveRelay(hop)
+	if idx < 0 || !r.nodes[idx].HasGPS {
+		return -1
+	}
+	return idx
+}
+
+// resolveRelay is resolve without the position requirement: the node index
+// of the only repeater or room hop names, or -1 (#951 names relays that
+// have no position).
+func (r *propResolver) resolveRelay(hop string) int32 {
 	if len(hop) < 4 {
 		return -1
 	}
@@ -456,8 +467,7 @@ func (r *propResolver) resolve(hop string) int32 {
 	if !ok || idx < 0 {
 		return -1
 	}
-	n := &r.nodes[idx]
-	if !n.HasGPS || !canAppearInPath(n.Role) || !r.rawOK[idx] {
+	if !canAppearInPath(r.nodes[idx].Role) || !r.rawOK[idx] {
 		return -1
 	}
 	return idx
