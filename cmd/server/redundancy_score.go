@@ -35,6 +35,7 @@ package main
 
 import (
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -75,120 +76,41 @@ const redundancyMinWeight = (1.0 / float64(affinitySaturationCount)) / affinityO
 // Self-loops, edges with a non-finite weight (NaN/±Inf — `w < x` is false for
 // NaN, so it must be rejected explicitly), and edges below redundancyMinWeight
 // are skipped. Pure (no global state, no locks); safe to call concurrently.
+// The articulation structure is computeCutPieces, which #1036 M2 reads too.
 func ComputeRedundancyScores(edges []BridgeEdge) map[string]float64 {
-	// Unweighted connectivity adjacency; a set dedups parallel edges.
-	adj := make(map[string]map[string]struct{})
-	addNode := func(a string) {
-		if adj[a] == nil {
-			adj[a] = make(map[string]struct{})
-		}
-	}
+	pairs := make([][2]string, 0, len(edges))
 	for _, e := range edges {
-		a := strings.ToLower(strings.TrimSpace(e.A))
-		b := strings.ToLower(strings.TrimSpace(e.B))
-		if a == "" || b == "" || a == b {
-			continue
-		}
 		w := e.Weight
 		if math.IsNaN(w) || math.IsInf(w, 0) || w < redundancyMinWeight {
 			continue
 		}
-		addNode(a)
-		addNode(b)
-		adj[a][b] = struct{}{}
-		adj[b][a] = struct{}{}
+		pairs = append(pairs, [2]string{strings.ToLower(strings.TrimSpace(e.A)), strings.ToLower(strings.TrimSpace(e.B))})
 	}
-	if len(adj) == 0 {
+	keys, adj := newCutGraph(pairs)
+	if len(keys) == 0 {
 		return map[string]float64{}
 	}
+	cp := computeCutPieces(keys, adj)
 
-	nodes := make([]string, 0, len(adj))
-	for n := range adj {
-		nodes = append(nodes, n)
-	}
-
-	disc := make(map[string]int, len(adj))  // DFS discovery time (0 = unvisited)
-	low := make(map[string]int, len(adj))   // lowest disc reachable via subtree + one back-edge
-	size := make(map[string]int, len(adj))  // subtree size
-	sep := make(map[string][]int, len(adj)) // per node: sizes of subtrees it cuts off
-	timer := 0
-
-	// Recursive Tarjan. NOTE the depth is the longest DFS-tree path, which a
-	// pathological linear chain of N nodes makes N deep — i.e. unbounded in
-	// principle. This is acceptable here because (a) Go grows the goroutine
-	// stack on demand (default cap ~1GB ≫ a few thousand shallow frames) and
-	// (b) real mesh components are low-diameter, not chains. If a degenerate
-	// graph ever threatens the stack, convert this to an explicit-stack
-	// iterative DFS — the piece-size accounting below is unaffected.
-	// The visit appends every node it reaches to `component`, owned by the
-	// caller (one fresh slice per connected component) and threaded through as
-	// a pointer — so the accumulator's lifecycle is explicit at the call site
-	// rather than reset via a shared closure variable (#1762 review).
-	var dfs func(u, parent string, acc *[]string)
-	dfs = func(u, parent string, acc *[]string) {
-		timer++
-		disc[u] = timer
-		low[u] = timer
-		size[u] = 1
-		*acc = append(*acc, u)
-		skippedParent := false
-		for v := range adj[u] {
-			if v == parent && !skippedParent {
-				skippedParent = true // skip exactly one tree edge back to parent
-				continue
-			}
-			if disc[v] == 0 {
-				dfs(v, u, acc)
-				size[u] += size[v]
-				if low[v] < low[u] {
-					low[u] = low[v]
-				}
-				if low[v] >= disc[u] {
-					sep[u] = append(sep[u], size[v])
-				}
-			} else if disc[v] < low[u] {
-				low[u] = disc[v]
-			}
-		}
-	}
-
-	type component struct {
-		nodes []string
-		total int
-	}
-	var comps []component
-	for _, r := range nodes {
-		if disc[r] != 0 {
-			continue
-		}
-		var nodesInComp []string // fresh accumulator owned by this component
-		dfs(r, "", &nodesInComp)
-		comps = append(comps, component{nodes: nodesInComp, total: size[r]})
-	}
-
-	disconnected := make(map[string]float64, len(adj))
+	disconnected := make(map[string]float64, len(keys))
 	maxDP := 0.0
-	for _, c := range comps {
-		s := float64(c.total - 1) // nodes in the component other than the removed one
-		for _, u := range c.nodes {
-			sepSum := 0
-			var sumSq float64
-			for _, ps := range sep[u] {
-				sepSum += ps
-				sumSq += float64(ps) * float64(ps)
-			}
-			rest := c.total - 1 - sepSum
-			if rest > 0 {
-				sumSq += float64(rest) * float64(rest)
-			}
-			dp := (s*s - sumSq) / 2.0
-			if dp < 0 {
-				dp = 0 // floating-point guard; algebraically dp ≥ 0
-			}
-			disconnected[u] = dp
-			if dp > maxDP {
-				maxDP = dp
-			}
+	for u := range keys {
+		s := float64(cp.compSize(cp.comp[u]) - 1) // nodes in the component other than the removed one
+		rest := s
+		var sumSq float64
+		for _, c := range cp.sep[u] { // the pieces, as pieceSizes gives them, without the slice
+			ps := float64(cp.size[c])
+			sumSq += ps * ps
+			rest -= ps
+		}
+		sumSq += rest * rest
+		dp := (s*s - sumSq) / 2.0
+		if dp < 0 {
+			dp = 0 // floating-point guard; algebraically dp ≥ 0
+		}
+		disconnected[keys[u]] = dp
+		if dp > maxDP {
+			maxDP = dp
 		}
 	}
 
@@ -198,4 +120,251 @@ func ComputeRedundancyScores(edges []BridgeEdge) map[string]float64 {
 		}
 	}
 	return disconnected
+}
+
+// newCutGraph is the undirected graph of string pairs as node ids: keys
+// sorted, adj[id] the sorted neighbour ids. Empty keys and self-loops are
+// skipped and parallel edges are one edge. O(E log E).
+func newCutGraph(pairs [][2]string) (keys []string, adj [][]int32) {
+	ids := make(map[string]int32, len(pairs))
+	for _, p := range pairs {
+		if p[0] == "" || p[1] == "" || p[0] == p[1] {
+			continue
+		}
+		for _, k := range p {
+			if _, ok := ids[k]; !ok {
+				ids[k] = 0
+				keys = append(keys, k)
+			}
+		}
+	}
+	sort.Strings(keys)
+	for i, k := range keys {
+		ids[k] = int32(i)
+	}
+	adj = make([][]int32, len(keys))
+	for _, p := range pairs {
+		if p[0] == "" || p[1] == "" || p[0] == p[1] {
+			continue
+		}
+		a, b := ids[p[0]], ids[p[1]]
+		adj[a] = append(adj[a], b)
+		adj[b] = append(adj[b], a)
+	}
+	for i, l := range adj {
+		sort.Slice(l, func(x, y int) bool { return l[x] < l[y] })
+		out := l[:0]
+		for j, v := range l {
+			if j == 0 || v != l[j-1] {
+				out = append(out, v)
+			}
+		}
+		adj[i] = out
+	}
+	return keys, adj
+}
+
+// cutPieces is the articulation structure of an undirected graph: its
+// connected components and, for every cut vertex, the pieces its removal
+// leaves. One Tarjan DFS, O(V + E); the DFS visits ids and neighbours in
+// order, so the same graph always gives the same structure.
+//
+// Every DFS subtree is a contiguous run of `order` (a subtree is discovered
+// before the DFS returns from its root), so a piece is kept as a range, not
+// a copied node list: for a tree child c of v with low[c] ≥ disc[v], the
+// subtree of c (order[pos[c] : pos[c]+size[c]]) is cut off by v; the rest of
+// v's component (outside v's own subtree, and v's other child subtrees) is
+// one more piece. For a DFS root every child is such a piece.
+type cutPieces struct {
+	keys  []string  // node id → key
+	order []int32   // node ids in DFS discovery order, one component after another
+	pos   []int32   // node id → index in order
+	size  []int32   // node id → DFS subtree size
+	comp  []int32   // node id → component
+	comps []cutRun  // component → its run of order
+	sep   [][]int32 // node id → the DFS children whose subtree its removal cuts off
+}
+
+// cutRun is a half-open range [start, end) of cutPieces.order.
+type cutRun struct{ start, end int32 }
+
+func (r cutRun) len() int32 { return r.end - r.start }
+
+// computeCutPieces is the articulation structure of the graph newCutGraph
+// made (adj sorted, no self-loops, no parallel edges).
+func computeCutPieces(keys []string, adj [][]int32) *cutPieces {
+	n := len(keys)
+	cp := &cutPieces{keys: keys, order: make([]int32, 0, n), pos: make([]int32, n), size: make([]int32, n), comp: make([]int32, n), sep: make([][]int32, n)}
+	disc := make([]int32, n) // DFS discovery time, 1-based (0 = unvisited)
+	low := make([]int32, n)  // lowest disc reachable via subtree + one back-edge
+	var timer int32
+
+	// Recursive Tarjan. The depth is the longest DFS-tree path, which a
+	// linear chain of N nodes makes N deep. Go grows the goroutine stack on
+	// demand (TestCutPiecesLongChain runs 20,000 deep), and real mesh
+	// components are low-diameter, not chains.
+	var dfs func(u, parent int32)
+	dfs = func(u, parent int32) {
+		timer++
+		disc[u], low[u] = timer, timer
+		cp.pos[u] = int32(len(cp.order))
+		cp.order = append(cp.order, u)
+		cp.size[u] = 1
+		for _, v := range adj[u] {
+			if v == parent {
+				continue // no parallel edges: the one tree edge back
+			}
+			if disc[v] == 0 {
+				dfs(v, u)
+				cp.size[u] += cp.size[v]
+				if low[v] < low[u] {
+					low[u] = low[v]
+				}
+				if low[v] >= disc[u] {
+					cp.sep[u] = append(cp.sep[u], v)
+				}
+			} else if disc[v] < low[u] {
+				low[u] = disc[v]
+			}
+		}
+	}
+	for r := 0; r < n; r++ {
+		if disc[r] != 0 {
+			continue
+		}
+		start := int32(len(cp.order))
+		dfs(int32(r), -1)
+		c := int32(len(cp.comps))
+		cp.comps = append(cp.comps, cutRun{start, int32(len(cp.order))})
+		for _, u := range cp.order[start:] {
+			cp.comp[u] = c
+		}
+	}
+	return cp
+}
+
+func (cp *cutPieces) compSize(c int32) int32 { return cp.comps[c].len() }
+
+// largestComp is the component with the most nodes; ties: the one holding
+// the lowest id (components start at their lowest id, in id order).
+func (cp *cutPieces) largestComp() int32 {
+	best := int32(-1)
+	for c := range cp.comps {
+		if best < 0 || cp.compSize(int32(c)) > cp.compSize(best) {
+			best = int32(c)
+		}
+	}
+	return best
+}
+
+// isCut reports whether removing v splits its component.
+func (cp *cutPieces) isCut(v int32) bool {
+	pieces, rest := cp.pieceSizes(v)
+	return len(pieces)+btoi(rest > 0) > 1
+}
+
+func minInt32(a, b int32) int32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// pieceSizes is the sizes of the subtrees v's removal cuts off, and of the
+// rest of its component (0 when nothing is left: v is a DFS root, alone).
+func (cp *cutPieces) pieceSizes(v int32) (pieces []int32, rest int32) {
+	pieces = make([]int32, len(cp.sep[v]))
+	rest = cp.compSize(cp.comp[v]) - 1
+	for i, c := range cp.sep[v] {
+		pieces[i] = cp.size[c]
+		rest -= cp.size[c]
+	}
+	return pieces, rest
+}
+
+// keep is the piece that stays when v is removed: the largest (ties: the
+// one holding the lowest id). It is -1 for the rest of the component, or
+// the index into sep[v] of a cut-off subtree.
+func (cp *cutPieces) keep(v int32) int {
+	pieces, rest := cp.pieceSizes(v)
+	best, bestSize := -1, rest
+	for i, s := range pieces {
+		if s > bestSize || (s == bestSize && cp.minID(v, i) < cp.minID(v, best)) {
+			best, bestSize = i, s
+		}
+	}
+	return best
+}
+
+// minID is the lowest id in piece i of v (-1: the rest). Only for ties.
+func (cp *cutPieces) minID(v int32, i int) int32 {
+	lowest := int32(len(cp.keys))
+	if i >= 0 {
+		c := cp.sep[v][i]
+		for _, u := range cp.order[cp.pos[c] : cp.pos[c]+cp.size[c]] {
+			lowest = minInt32(lowest, u)
+		}
+		return lowest
+	}
+	cp.eachRest(v, func(u int32) { lowest = minInt32(lowest, u) })
+	return lowest
+}
+
+// eachRest visits the rest piece of v: its component outside v's subtree,
+// and v's child subtrees that its removal does not cut off.
+func (cp *cutPieces) eachRest(v int32, visit func(int32)) {
+	run := cp.comps[cp.comp[v]]
+	from, to := cp.pos[v], cp.pos[v]+cp.size[v]
+	for _, u := range cp.order[run.start:from] {
+		visit(u)
+	}
+	for _, u := range cp.order[to:run.end] {
+		visit(u)
+	}
+	// Inside v's subtree: everything but v and its cut-off subtrees.
+	i := from + 1
+	for _, c := range cp.sep[v] { // in discovery order, so in order of pos
+		for _, u := range cp.order[i:cp.pos[c]] {
+			visit(u)
+		}
+		i = cp.pos[c] + cp.size[c]
+	}
+	for _, u := range cp.order[i:to] {
+		visit(u)
+	}
+}
+
+// cutOffCount is how many nodes v's removal cuts off from the piece that
+// stays (0 when v is no cut vertex).
+func (cp *cutPieces) cutOffCount(v int32) int {
+	k := cp.keep(v)
+	pieces, rest := cp.pieceSizes(v)
+	if k < 0 {
+		return int(cp.compSize(cp.comp[v]) - 1 - rest)
+	}
+	return int(cp.compSize(cp.comp[v]) - 1 - pieces[k])
+}
+
+// cutOff visits every node v's removal cuts off from the piece that stays.
+// O(the nodes visited, or the component for the rare tie).
+func (cp *cutPieces) cutOff(v int32, visit func(int32)) {
+	k := cp.keep(v)
+	for i, c := range cp.sep[v] {
+		if i == k {
+			continue
+		}
+		for _, u := range cp.order[cp.pos[c] : cp.pos[c]+cp.size[c]] {
+			visit(u)
+		}
+	}
+	if k >= 0 {
+		cp.eachRest(v, visit)
+	}
 }
