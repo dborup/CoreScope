@@ -583,24 +583,39 @@
   }
   // setFavoritesSync turns "Keep my favorites on my account" on or off.
   // Off (review F1): this browser keeps the account's favorites as its own
-  // stars from the moment it is sent, so a tab closed meanwhile, a lost
-  // reply or an unconfirmed outcome loses none; once applied it adds what
-  // the server says it deleted (a star another device added after this
-  // page read the account). Only an explicit refusal takes back what it
+  // stars from the moment it is confirmed, reads the account again and
+  // keeps what is new there, and only then sends it, so a tab closed
+  // meanwhile, a lost reply or an unconfirmed outcome loses none; once
+  // applied it adds what the server says it deleted (a star another device
+  // added in between). Only an explicit refusal takes back what it
   // added. Either way the account is read again. Resolves {ok, error,
   // unknown, kept}: kept counts the favorites this browser keeps.
   function setFavoritesSync(on) {
     var F = root.Favorites;
-    var keep = (!on && F && F.syncOn()) ? F.stored() : [];
-    var added = keep.length ? F.addToBrowser(keep) : [];
-    return queuedOutcome('/account/sync', { favorites: !!on }).then(function (out) {
+    var keep = [], added = [];
+    function keepStored() {
+      if (on || !F || !F.syncOn()) return;
+      var now = F.stored();
+      keep = keep.concat(now.filter(function (k) { return keep.indexOf(k) < 0; }));
+      added = added.concat(F.addToBrowser(now));
+    }
+    keepStored();
+    // Read the account once more right before it is turned off, so a star
+    // another device added is kept also when the outcome stays unknown. A
+    // read that fails changes nothing.
+    var fresh = !on && F ? refreshAccount().then(keepStored) : Promise.resolve();
+    return fresh.then(function () {
+      return queuedOutcome('/account/sync', { favorites: !!on });
+    }).then(function (out) {
       if (!on && F) {
         if (out.ok || out.unknown) {
           var more = out.deleted.concat(F.syncOn() ? F.stored() : []);
           F.addToBrowser(more);
           out.kept = keep.concat(more.filter(function (k) { return keep.indexOf(k) < 0; }))
             .filter(function (k, i, a) { return a.indexOf(k) === i; }).length;
-        } else {
+        } else if (!state.account || F.syncOn()) {
+          // Refused, and the account still has them. With the switch
+          // already off (another tab or device) this browser keeps them.
           F.removeFromBrowser(added);
         }
       }
@@ -1283,7 +1298,7 @@
         (left ? ' ' + left + ' did not fit and stay in this browser only, hidden while this is on.' : '');
     },
     failed: function (out) {
-      if (out.unknown) return 'Not confirmed yet: the server has not applied it. Reload the page to check.';
+      if (out.unknown) return 'Not confirmed yet: the server may not have applied it. Reload the page to check.';
       return 'That did not work' + (out.error ? ': ' + out.error : '') + '. Try again.';
     }
   };

@@ -99,7 +99,7 @@ What happens to the two lists:
 | | This browser's own stars | The account's favorites on the server |
 |---|---|---|
 | Turning the switch on | Kept in this browser; sent only with **Add all** | Start empty |
-| Turning the switch off | Kept, and the account's favorites are added to them, also those another device added meanwhile. They are kept from the moment you confirm, unless the server refuses the change | Deleted. Your other devices show their own stars again |
+| Turning the switch off | Kept, and the account's favorites are added to them, also those another device added meanwhile (one added in the same second can be missed if the connection drops before the server confirms). They are kept from the moment you confirm, unless the server refuses the change | Deleted. Your other devices show their own stars again |
 | Signing out, or the session ends | Kept, and shown again | Kept. The copy in this browser is removed |
 | Another account signs in on this browser | Kept | The first account's copy is replaced by the second account's |
 | Deleting the account | Kept | Deleted with the account |

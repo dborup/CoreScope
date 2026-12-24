@@ -513,6 +513,41 @@ async function coldStart(o) {
     assert.deepEqual(favs(env), [A, B, H].sort());
   });
 
+  await check('F1 (R4): a page that read the account earlier, a star from another device, and a lost reply: it is kept', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A] });
+    // Another device stars X after this page read the account.
+    env.routes.account = { status: 200, body: accountBody({ sync: true, favorites: [A, X] }) };
+    env.routes.write = { status: 'lost' };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.unknown, true);
+    assert.deepEqual(browserList(env).sort(), [A, H, X].sort());
+  });
+
+  await check('F1: a refusal of Turn off after another tab turned it off takes nothing back', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.routes.account = { status: 200, body: accountBody({ sync: false }) };
+    env.routes.write = { status: 429 };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.ok, false);
+    assert.deepEqual(browserList(env).sort(), [A, B, H].sort());
+  });
+
+  await check('a star refused with a 401 never changes this browser\'s own list', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H, X]);
+    await signIn(env, { sync: true, favorites: [] });
+    env.routes.write = { status: 401 };
+    env.routes.account = { status: 401, body: {} };
+    await settle(env, () => env.ctx.toggleFavorite(X));
+    assert.deepEqual(browserList(env).sort(), [H, X].sort());
+    assert.equal(env.store[ACCT_FAV], undefined, 'no copy of the account is left behind');
+    assert.deepEqual(favs(env), [H, X].sort());
+  });
+
   await check('F1: this browser keeps them from the moment Turn off is confirmed (a tab closed while it saves)', async () => {
     const env = makeCtx();
     env.store[FAV] = JSON.stringify([H]);
