@@ -20,6 +20,9 @@
  *    render did. Those must have their columns hidden before they are
  *    measured (at 768 px a row is 30 px tall before that, 23.5 px after),
  *    or the packet at the top moves up 13 px or more;
+ *  - #1627: a packet above the top that is heard again goes to the first row.
+ *    The packet at the top keeps its row number and its place, whether new
+ *    packets come in between or not;
  *  - a sort after live packets does not follow the packet at the top.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1609-packets-live-scroll-e2e.js
@@ -106,6 +109,20 @@ async function sendLive(s) {
   const before = await count(s.page);
   s.live.socket.send(JSON.stringify({ type: 'packet', data: { packet: p, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: {} } } }));
   await s.page.waitForFunction((c) => document.querySelector('#pktLeft .count').textContent === '(' + c + ')', before + 1);
+  await settle(s.page);
+  return p.hash;
+}
+// #1627: a packet that is in the list already, `i` packets from its first
+// start, heard again: its group goes to the first row and the count stays.
+// Waits for the render, which replaces every row.
+async function sendAgain(s, i) {
+  const n = s.sent++;
+  const now = new Date().toISOString();
+  const p = { ...s.live.real[0], hash: hashOf(i + 16), id: 1609000 + n, timestamp: now, first_seen: now, latest: now,
+    observation_id: 1609000 + n, observation_timestamp: now };
+  await s.page.evaluate(() => { window.__drawn = document.querySelector('#pktBody tr[data-hash]'); });
+  s.live.socket.send(JSON.stringify({ type: 'packet', data: { packet: p, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: {} } } }));
+  await s.page.waitForFunction(() => !window.__drawn.isConnected);
   await settle(s.page);
   return p.hash;
 }
@@ -245,6 +262,34 @@ async function main() {
         assert(st2 - st >= 30, `the list stopped following the finger after the live packets (${st} -> ${st2})`);
       } finally { await s.ctx.close(); }
     });
+
+    for (const [w, h] of [[375, 560], [360, 640], [768, 1024], [1280, 800]]) {
+      for (const anchoring of [true, false]) {
+        await step(`${w}x${h}, scroll anchoring ${anchoring ? 'on' : 'off'}: packets above the top heard again leave the top packet in place (#1627)`, async () => {
+          const s = await openPackets(browser, w, h, { anchoring });
+          try {
+            await scrollDown(s, w < 1000);
+            const start = await topPacket(s.page);
+            assert(start.scrollTop > 100, `precondition, the list is scrolled (${start.scrollTop})`);
+            const offs = [];
+            let first, i = 3;
+            for (const what of ['again', 'again', 'new', 'again', 'new', 'again']) {
+              first = what === 'new' ? await sendLive(s) : await sendAgain(s, i++);
+              const off = await packetOff(s.page, start.key);
+              assert(off !== null, `the packet at the top is no longer drawn after a packet (${what})`);
+              offs.push(off - start.off);
+            }
+            const moves = offs.map(o => o.toFixed(1)).join(', ');
+            console.log(`    the top packet moved ${moves} px`);
+            assert(offs.every(o => Math.abs(o) <= MAX_MOVE), `the packet at the top moved: ${moves} px`);
+            await s.page.evaluate(() => { document.getElementById('pktLeft').scrollTop = 0; });
+            await settle(s.page);
+            assert((await topPacket(s.page)).key === first + '/', 'precondition: the packet heard again went to the first row');
+            assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+          } finally { await s.ctx.close(); }
+        });
+      }
+    }
 
     await step('375x560, Group by Hash off: the flat list keeps its top packet', async () => {
       const s = await openPackets(browser, 375, 560, { flat: true });
