@@ -46,8 +46,8 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r := newTelRig(t)
 	r.mustOptIn()
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published while owned, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published while owned, want 1", len(r.pub.calls()))
 	}
 	lastTry, _, _, _, _ := r.node()
 	loaded := func(label string, want int) {
@@ -65,8 +65,8 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2, ended_by = 'owner' WHERE link_id = 'link-obs'`)
 	loaded("the observer's link removed", 0)
 	r.tick(2 * time.Hour)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published, want 1: asked while paused", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published, want 1: asked while paused", len(r.pub.calls()))
 	}
 	nowTry, _, _, _, lastErr := r.node()
 	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
@@ -84,8 +84,8 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r.linkObserver(gwObserver)
 	loaded("linked again", 1)
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls()))
 	}
 }
 
@@ -99,7 +99,7 @@ func TestTelemetryCommandRefusedOnceTheObserverIsNotOwned(t *testing.T) {
 	if res := r.runner.handleAs(context.Background(), data, logKindTelemetry); res.Status != gateway.StatusRefused || res.Reason != gateway.ReasonObserverNotOwned {
 		t.Fatalf("result %+v", res)
 	}
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published")
 	}
 }

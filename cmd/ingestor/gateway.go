@@ -645,7 +645,8 @@ func observerIDs(key string) (string, string) { return strings.ToUpper(key), str
 
 // ApplyGatewayResult records the first result for a command published to
 // this observer through this source; later ones are ignored. It also
-// refreshes the observer's reported budget.
+// refreshes the observer's reported budget when the result is newer than
+// the stored status (below).
 func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, airtime_ms = ?, left_ms = ?,
 		observer_at = ?, result_at = ?, seq = `+nextSeq+`
@@ -669,9 +670,20 @@ func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string,
 			return true, err
 		}
 	}
+	// left_ms is the budget when the observer decided the command, but a
+	// Scout keeps a result while its slot is offline and stamps "at" only
+	// when it sends it, so neither the arrival nor "at" dates left_ms.
+	// published_at is stamped before the publish, so the decision came
+	// later; a status's left_ms was measured before its downlink_at. Both
+	// are this process's clock: a result whose command was published no
+	// earlier than the stored status is newer than it. The row holds what
+	// came through downlink_source, so a result through another source
+	// leaves it alone, as a status through another source does.
 	up, low := observerIDs(observer)
-	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ? WHERE id IN (?, ?) AND downlink_state IS NOT NULL`,
-		r.LeftMs, up, low)
+	_, err = s.db.ExecContext(ctx, `UPDATE observers SET downlink_left_ms = ?
+		WHERE id IN (?, ?) AND downlink_state IS NOT NULL AND downlink_source = ?
+		AND downlink_at <= (SELECT published_at FROM gateway_log WHERE id = ?)`,
+		r.LeftMs, up, low, source, r.ID)
 	return true, err
 }
 
