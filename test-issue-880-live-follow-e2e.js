@@ -416,21 +416,43 @@ const feedCount = (page) => page.evaluate(() => document.querySelectorAll('#live
     // A follow during the replay: the replay clock runs, nothing animates.
     await page.evaluate((h) => window._liveStartFollow(h, { settleMs: 0 }), HASH);
     await page.waitForSelector('.live-follow-card', { timeout: 5000 });
+    // The clicks above left the mouse on the feed header, and a mouse over
+    // the feed holds new rows back ("N new", #1033 C): move it off the feed
+    // so a replayed packet would be listed at once.
+    await page.mouse.move(700, 450);
+    assert(await page.evaluate(() => !document.elementFromPoint(700, 450).closest('#liveFeed')), 'mouse off the feed');
+    // #1612: what the feed lists, not the top row's markup. Live rewrites
+    // the row's age text every 10 s ("47m ago" → "48m ago") and the entry
+    // animation toggles a class, so the markup can change with no packet
+    // listed. The packet a row shows is its data-hash and data-ts; a
+    // replayed observation of the same packet changes its count.
+    const feed = () => page.evaluate(() => {
+      const row = document.querySelector('#liveFeed .live-feed-item');
+      const time = row && row.querySelector('.feed-time');
+      const obs = row && row.querySelector('.badge-obs');
+      return {
+        rows: document.querySelectorAll('#liveFeed .live-feed-item').length,
+        hash: row && row.getAttribute('data-hash'),
+        ts: time && time.getAttribute('data-ts'),
+        obs: obs ? obs.textContent.trim() : '',
+        held: (document.getElementById('liveFeedHeld') || {}).textContent || '',
+      };
+    });
     const before = await page.evaluate(() => ({
       playhead: window._liveVCR().playhead,
       pkts: document.getElementById('livePktCount').textContent,
-      feedTop: (document.querySelector('#liveFeed .live-feed-item') || {}).outerHTML,
     }));
+    before.feed = await feed();
     await page.waitForTimeout(4500); // >= 2 replay ticks (each <= 2 s at 1x)
     const after = await page.evaluate(() => ({
       mode: window._liveVCR().mode,
       playhead: window._liveVCR().playhead,
       pkts: document.getElementById('livePktCount').textContent,
-      feedTop: (document.querySelector('#liveFeed .live-feed-item') || {}).outerHTML,
     }));
+    after.feed = await feed();
     assert(after.mode === 'REPLAY' && after.playhead > before.playhead, 'the replay kept going ' + JSON.stringify([before.playhead, after.playhead]));
     assert(after.pkts === before.pkts, 'no replayed packet counted ' + before.pkts + ' → ' + after.pkts);
-    assert(after.feedTop === before.feedTop, 'no replayed packet listed in the feed');
+    assert(JSON.stringify(after.feed) === JSON.stringify(before.feed), 'no replayed packet listed in the feed ' + JSON.stringify([before.feed, after.feed]));
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
