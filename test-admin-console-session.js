@@ -83,11 +83,13 @@ function explain(w, hex) {
   return out;
 }
 
+// opts.clock: a fakeClock() for the session's timers and the repeater's
+// copies (page() gives it to the session); real time without it.
 async function world(opts) {
   opts = opts || {};
   const B = await mc.identityFromSeed(fromHex(SEED_B));
   const w = {
-    B, node: toHex(B.pubKey), store: memStore(), listeners: [], posts: [], calls: [], reports: [], heard: [],
+    B, node: toHex(B.pubKey), clock: opts.clock || null, store: memStore(), listeners: [], posts: [], calls: [], reports: [], heard: [],
     held: new Set(), telemetry: '', companions: [], reported: [], prevList: null, coOwners: false,
     storeLists: false, status: {}, onPost: null, ids: 0, lose: null, losing: false, drop: null, unsure: null, unaired: null,
     handling: Promise.resolve(),
@@ -101,7 +103,8 @@ async function world(opts) {
   // w.lose: the numbers of the posts whose answers are lost on air.
   // The repeater still handles each such packet, as when no observer hears
   // its answer on a busy channel.
-  w.fake = createFakeRepeater({ mc, MC, MR, identity: B, emit: (raw, hash) => { if (!w.losing) w.packet(raw, hash); }, opts: opts.fake || {} });
+  w.fake = createFakeRepeater({ mc, MC, MR, identity: B, emit: (raw, hash) => { if (!w.losing) w.packet(raw, hash); },
+    setTimer: w.clock ? w.clock.setTimer : undefined, opts: opts.fake || {} });
   w.listen = (fn) => {
     w.listeners.push(fn);
     return () => { w.listeners = w.listeners.filter((f) => f !== fn); };
@@ -198,9 +201,10 @@ async function page(w, over, account) {
   const handle = await ks.unlock(account || ACCOUNT, new Uint8Array(32).fill(0x5a));
   const key = await handle.ensureKey(w.node);
   const p = { ks, handle, key, said: [] };
+  const clock = w.clock || { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout };
   p.session = SES.create(Object.assign({
     handle, node: w.node, api: w.api, tryLock: w.tryLock, listen: w.listen,
-    now: Date.now, sleep: () => Promise.resolve(), setTimer: setTimeout, clearTimer: clearTimeout,
+    now: clock.now, sleep: () => Promise.resolve(), setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     random: async (n) => webcrypto.getRandomValues(new Uint8Array(n)), answerMs: ANSWER, // a Promise, as the page's may be
   }, over));
   // full: log in also with a key enrolled here.
@@ -1811,67 +1815,104 @@ test('a check along a route through a repeater in between: PATH, login and list 
   assert.ok(p.said.some(([, t]) => t === 'Sending a PATH, so the repeater answers this key through Middle (5a17)…'), JSON.stringify(p.said));
 });
 
+// A fake clock for the session and the fake repeater both. now() moves
+// only when a timer fires, to that timer's time, and the timers fire in
+// the order of their times (equal times in the order set). Each still
+// waits its time in real ms, so the crypto and the fake gateway's 5 ms
+// timer, which run on real time, get at least as long as with setTimeout.
+// With real timers a stall in one timer callback (a loaded machine) let
+// the quiet window's check, re-armed from Date.now, run before a copy due
+// earlier, and the list request went with the copy (0 ms). Here a copy due
+// before the window ends is heard before it ends, and the gaps are exact.
+function fakeClock() {
+  let now = Date.now(), real = null;
+  const due = []; // { at, fn }, by at, then the order set
+  function arm() {
+    clearTimeout(real);
+    real = due.length ? setTimeout(fire, due[0].at - now) : null;
+  }
+  function fire() {
+    const t = due.shift();
+    now = t.at;
+    arm();
+    t.fn();
+  }
+  return {
+    now: () => now,
+    setTimer(fn, ms) {
+      const t = { at: now + Math.max(0, Number(ms) || 0), fn };
+      let i = due.length;
+      while (i > 0 && due[i - 1].at > t.at) i--;
+      due.splice(i, 0, t);
+      if (i === 0) arm();
+      return t;
+    },
+    clearTimer(t) {
+      const i = due.indexOf(t);
+      if (i < 0) return;
+      due.splice(i, 1);
+      if (i === 0) arm();
+    },
+  };
+}
+
 // With quietMs (console.js gives it), the console waits for an
-// answer's copies on air too. w.postAt: when each send was posted; w.heardAt:
-// when each packet (a copy too) was heard, by emit order. Before page().
+// answer's copies on air too. On a world with a fakeClock(): w.postAt, when
+// each send was posted; w.heardAt, when each packet (a copy too) was
+// heard, by emit order, both on that clock. Before page().
 function timed(w) {
   w.postAt = []; w.heardAt = [];
   const api = w.api;
   w.api = async (method, path, body) => {
-    if (method === 'POST' && path === '/api/gateway/tx') w.postAt.push(Date.now());
+    if (method === 'POST' && path === '/api/gateway/tx') w.postAt.push(w.clock.now());
     return api(method, path, body);
   };
   const packet = w.packet;
-  w.packet = (raw, hash) => { w.heardAt.push(Date.now()); packet(raw, hash); };
+  w.packet = (raw, hash) => { w.heardAt.push(w.clock.now()); packet(raw, hash); };
   return w;
 }
 const kindsOf = (w) => w.posts.map((b) => MR.parsePacket(fromHex(b.tx)).payloadName).join(' ');
 
-// The copies 100 ms apart, well inside quietMs: at 100 and 250 the last
-// copy and the end of the wait fell on the same millisecond, and either
-// could come first.
+// The copies 100 ms apart, well inside quietMs: the wait ends 150 ms
+// after the second, on the clock.
 test('with quietMs, a login answer that came by flood holds the list request until its copies stop, and the page says so', async () => {
-  const w = timed(await world({ fake: { losePaths: 1, floodCopies: [100, 200] } }));
+  const w = timed(await world({ clock: fakeClock(), fake: { losePaths: 1, floodCopies: [100, 200] } }));
   const p = await page(w, { quietMs: 150, settleMaxMs: 2000 });
   await w.fake.setperm(p.key.pubKey, 3);
   const out = await p.check();
   assert.strictEqual(out.outcome, 'list', JSON.stringify(out));
   assert.strictEqual(kindsOf(w), 'PATH ANON_REQ REQ');
   assert.deepStrictEqual(w.heard.slice(0, 3).map((raw) => MR.parsePacket(raw).routeName), ['FLOOD', 'FLOOD', 'FLOOD'], 'the PATH was lost: the login answer floods, with two copies');
-  const gap = w.postAt[2] - w.heardAt[2];
-  assert.ok(gap >= 150 - 15 && gap < 150 + 150, 'the list request goes 150 ms after the last copy (' + gap + ' ms)');
+  assert.strictEqual(w.postAt[2] - w.heardAt[2], 150, 'the list request goes 150 ms after the last copy');
   assert.ok(p.said.some(([, t]) => t === MS.FLOOD_WAIT_TEXT), JSON.stringify(p.said));
 });
 
 test('with quietMs, a check through a repeater in between holds the next packet until it has passed the answer on', async () => {
-  const w = timed(await world({ fake: { hopCopies: [400] } }));
+  const w = timed(await world({ clock: fakeClock(), fake: { hopCopies: [400] } }));
   const p = await page(w, { quietMs: 150, settleMaxMs: 2000 });
   await w.fake.setperm(p.key.pubKey, 3);
   const out = await p.session.check(VIA, 3000, (text, kind) => p.said.push([kind, text]));
   assert.strictEqual(out.outcome, 'list', JSON.stringify(out));
   assert.deepStrictEqual(w.heard.slice(0, 2).map((raw) => { const k = MR.parsePacket(raw); return k.routeName + ' [' + k.path.join(' ') + ']'; }),
     ['DIRECT [5a17]', 'DIRECT []'], 'the login answer, heard from the repeater with 5a17 to go, then from 5a17');
-  const gap = w.postAt[2] - w.heardAt[0];
-  assert.ok(gap >= 400 - 15 && gap < 400 + 150, 'the list request waits for 5a17\'s copy (' + gap + ' ms after the answer)');
-  assert.ok(w.postAt[2] >= w.heardAt[1], 'and goes after it');
+  assert.strictEqual(w.postAt[2] - w.heardAt[0], 400, 'the list request waits for 5a17\'s copy, 400 ms after the answer');
+  assert.strictEqual(w.postAt[2], w.heardAt[1], 'and goes when it is heard');
   assert.ok(p.said.some(([, t]) => t === MS.HOP_WAIT_TEXT), JSON.stringify(p.said));
 });
 
 test('with quietMs, a hop\'s copy never heard holds the next packet at most settleMaxMs; without quietMs nothing waits', async () => {
-  let w = timed(await world({ fake: { hopCopies: [] } }));
+  let w = timed(await world({ clock: fakeClock(), fake: { hopCopies: [] } }));
   let p = await page(w, { quietMs: 150, settleMaxMs: 600 });
   await w.fake.setperm(p.key.pubKey, 3);
   let out = await p.session.check(VIA, 3000, (text, kind) => p.said.push([kind, text]));
   assert.strictEqual(out.outcome, 'list', JSON.stringify(out));
-  let gap = w.postAt[2] - w.heardAt[0];
-  assert.ok(gap >= 600 - 15 && gap < 600 + 150, 'settleMaxMs (' + gap + ' ms)');
-  w = timed(await world({ fake: { hopCopies: [400] } }));
+  assert.strictEqual(w.postAt[2] - w.heardAt[0], 600, 'settleMaxMs after the answer');
+  w = timed(await world({ clock: fakeClock(), fake: { hopCopies: [400] } }));
   p = await page(w);
   await w.fake.setperm(p.key.pubKey, 3);
   out = await p.session.check(VIA, 3000, (text, kind) => p.said.push([kind, text]));
   assert.strictEqual(out.outcome, 'list', JSON.stringify(out));
-  gap = w.postAt[2] - w.heardAt[0];
-  assert.ok(gap < 300, 'without quietMs the list request does not wait for the copy (' + gap + ' ms)');
+  assert.strictEqual(w.postAt[2] - w.heardAt[0], 0, 'without quietMs the list request goes on the answer, not after the copy');
   assert.ok(!p.said.some(([, t]) => t === MS.HOP_WAIT_TEXT || t === MS.FLOOD_WAIT_TEXT), 'and says nothing of a wait');
 });
 
