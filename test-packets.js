@@ -739,6 +739,9 @@ console.log('\n=== packets.js: sortGroupChildren ===');
 {
   const ctx = loadPacketsSandbox();
   const api = ctx._packetsTestAPI;
+  // These tests are about the Observer sort, which was the default before
+  // First heard (#1547).
+  api._setObsSortMode('observer');
 
   // #1497: the live header follows pickBestObservation in cmd/server/store.go.
   const adoptGroup = () => ({ hash: 'h', count: 1, observer_id: 'a', observer_name: 'A', observer_iata: 'AAA',
@@ -1016,7 +1019,7 @@ console.log('\n=== packets.js: sortGroupChildren ===');
   });
 
   test('sortGroupChildren default sort groups by observer earliest-first', () => {
-    // Need to set obsSortMode — it reads from closure. Default is 'observer'.
+    // obsSortMode is 'observer', set at the top of this block.
     const group = {
       _children: [
         { observer_name: 'B', timestamp: '2024-01-01T02:00:00Z' },
@@ -1081,12 +1084,13 @@ console.log('\n=== packets.js: expanded group and the region filter (#1461) ==='
   const ctx = loadPacketsSandbox();
   loadInCtx(ctx, 'public/packet-filter.js');
   const api = ctx._packetsTestAPI;
+  api._setObsSortMode('observer'); // the sort these tests describe
   const PF = ctx.window.PacketFilter;
 
   // A grouped row as /api/packets?groupByHash=true sends it: the header names
   // the SFO observer and has no score. Expanding fetches /api/packets/{hash};
   // its observations become the children (as pktToggleGroup builds them) and
-  // the default sort puts the earliest observer, the SJC one, first.
+  // the Observer sort puts the earliest observer, the SJC one, first.
   function expandedGroup() {
     const header = {
       hash: 'h1461', count: 2, observation_count: 2, payload_type: 4,

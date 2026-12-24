@@ -197,6 +197,18 @@ func (s *Server) handleGatewayTelemetrySet(w http.ResponseWriter, r *http.Reques
 			writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonNotRepeater, "background telemetry reaches repeaters only")
 			return
 		}
+		// Telemetry goes only through an observer whose node the account
+		// owns, as every command does (§9). Turning off needs no such link:
+		// a paused owner can always stop it.
+		ownsObs, err := a.ownsNode(ctx, aid, strings.ToLower(observer), true)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check the observer's link")
+			return
+		}
+		if !ownsObs {
+			writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonObserverNotOwned, "background telemetry goes only through an observer whose node you own")
+			return
+		}
 		obs, found, err := s.db.GatewayObserver(ctx, observer)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not read the observer")
@@ -412,6 +424,12 @@ type GatewayTelemetryResponse struct {
 	// interval while BackedOff (its last requests got no answer).
 	IntervalMinutes int  `json:"intervalMinutes"`
 	BackedOff       bool `json:"backedOff"`
+	// Paused is why the runner does not ask the opted-in repeater now:
+	// "observer_not_owned" while the account does not own the node of the
+	// observer it is asked through (a Scout is closed to everyone else:
+	// the row waits, and is asked again once linked); else null. The
+	// account's gatewayClosed tells the other pause.
+	Paused *string `json:"paused"`
 	// Schedule is the settings and when the next turn and each follow-up
 	// are due.
 	Schedule   GatewayTelemetryOwnerSchedule `json:"schedule"`
@@ -502,8 +520,10 @@ type GatewayTelemetrySchedule struct {
 // GatewayTelemetryPublicSchedule is the schedule as everyone sees it: the
 // settings, and for a collected repeater when its next turn is due (NextAt,
 // Unix seconds, an estimate: the last turn plus the interval in force; null
-// before the first turn, while it is not collected and while its readings
-// are not public).
+// before the first turn, while it is not collected, while its readings are
+// not public and while the runner does not ask it: telemetryPaused). The
+// owner's (ownerSchedule) is null as well while the identity rule hides the
+// repeater, which the runner skips.
 type GatewayTelemetryPublicSchedule struct {
 	GatewayTelemetrySchedule
 	NextAt *int64 `json:"nextAt"`
@@ -627,8 +647,22 @@ func (t *gatewayTelemetryService) state(ctx context.Context, s *Server, pk strin
 	asked := false
 	if resp.Enabled {
 		resp.IntervalMinutes, resp.BackedOff = t.every(resp.GatewayTelemetryNodeState)
-		if asked, err = s.telemetryAsked(ctx, resp.Account); err != nil {
+		paused, err := s.telemetryPaused(ctx, resp.Account, derefString(resp.Observer))
+		if err != nil {
 			return resp, err
+		}
+		asked = paused == ""
+		if paused == gateway.ReasonObserverNotOwned {
+			resp.Paused = &paused
+		}
+		// Nor does the runner ask a repeater the identity rule hides: it
+		// skips it and keeps its row (one names lookup, owner only).
+		if asked {
+			hidden, err := s.isIdentityHidden(ctx, pk)
+			if err != nil {
+				return resp, err
+			}
+			asked = !hidden
 		}
 	}
 	resp.Schedule = t.ownerSchedule(resp.GatewayTelemetryNodeState, resp.Enabled, asked)
@@ -666,11 +700,11 @@ func (t *gatewayTelemetryService) public(ctx context.Context, s *Server, pk stri
 	out.Enabled, out.LastOkAt = enabled, st.LastOkAt
 	if enabled {
 		out.IntervalMinutes, out.BackedOff = t.every(st)
-		asked, err := s.telemetryAsked(ctx, st.Account)
+		paused, err := s.telemetryPaused(ctx, st.Account, derefString(st.Observer))
 		if err != nil {
 			return out, err
 		}
-		if asked {
+		if paused == "" {
 			next, _ := t.nextTurn(st)
 			out.Schedule.NextAt = positiveInt64Ptr(next)
 		}
@@ -720,7 +754,7 @@ func (t *gatewayTelemetryService) schedule() GatewayTelemetrySchedule {
 // (gateway.TelemetryNextTurnAt, gateway.TelemetryFollowUpNext). The turn
 // counts as answered by a status answer with the status on, by any answer
 // with it off, as the runner's followUpDue has it. A repeater the runner
-// does not ask (asked false, telemetryAsked) has no next times: null, not
+// does not ask (asked false, telemetryPaused) has no next times: null, not
 // a time long past.
 func (t *gatewayTelemetryService) ownerSchedule(st GatewayTelemetryNodeState, enabled, asked bool) GatewayTelemetryOwnerSchedule {
 	out := GatewayTelemetryOwnerSchedule{GatewayTelemetrySchedule: t.schedule(), FollowUps: []GatewayTelemetryFollowUp{}}
@@ -756,14 +790,27 @@ func (t *gatewayTelemetryService) ownerSchedule(st GatewayTelemetryNodeState, en
 	return out
 }
 
-// telemetryAsked reports whether the runner asks the repeaters account aid
-// opted in: always, unless gateway.allowCompanions closes the gateway to
-// that account (the runner's loadNodes leaves its rows out, and they stay).
-// While the list is set it is one read by account_identities' unique key;
-// otherwise no read.
-func (s *Server) telemetryAsked(ctx context.Context, aid string) (bool, error) {
-	closed, err := s.gatewayClosedTo(ctx, s.gatewayTelemetrySvc().gw, aid)
-	return !closed, err
+// telemetryPausedClosed is telemetryPaused's reason while
+// gateway.allowCompanions closes the gateway to the account.
+const telemetryPausedClosed = "gateway_closed"
+
+// telemetryPaused reports why the runner leaves out the row account aid
+// opted in through observer, by the rules of its loadNodes: "" while it
+// asks it; telemetryPausedClosed while gateway.allowCompanions closes the
+// gateway to the account; gateway.ReasonObserverNotOwned while the account
+// has no active verified link to the observer's node (a Scout is closed to
+// everyone else, §9). Such a row stays, and is asked again once allowed.
+// One read by account_node_links' unique key, and one by
+// account_identities' while the list is set.
+func (s *Server) telemetryPaused(ctx context.Context, aid, observer string) (string, error) {
+	if closed, err := s.gatewayClosedTo(ctx, s.gatewayTelemetrySvc().gw, aid); err != nil || closed {
+		return telemetryPausedClosed, err
+	}
+	owns, err := s.accountsSvc().ownsNode(ctx, aid, strings.ToLower(observer), true)
+	if err != nil || !owns {
+		return gateway.ReasonObserverNotOwned, err
+	}
+	return "", nil
 }
 
 // nextTurn is when an opted-in repeater's next turn is due, by the
