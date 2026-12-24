@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -225,7 +226,7 @@ func TestNodeFilterSQLCandidates1672(t *testing.T) {
 			for _, c := range cands {
 				// ?1 = pk, ?2 = since; the leading window placeholder is ?2 too.
 				sqlText := "SELECT COUNT(*) FROM transmissions t WHERE " + c.where
-				sqlText = replaceFirst(sqlText, "timestamp >= ?)", "timestamp >= ?2)")
+				sqlText = strings.Replace(sqlText, "timestamp >= ?)", "timestamp >= ?2)", 1)
 				best := time.Duration(1 << 62)
 				var n int
 				for r := 0; r < 3; r++ {
@@ -241,15 +242,6 @@ func TestNodeFilterSQLCandidates1672(t *testing.T) {
 			}
 		}
 	}
-}
-
-func replaceFirst(s, old, repl string) string {
-	for i := 0; i+len(old) <= len(s); i++ {
-		if s[i:i+len(old)] == old {
-			return s[:i] + repl + s[i+len(old):]
-		}
-	}
-	return s
 }
 
 // TestNodeFilterSQLCost1672 times the SQLite answer the store falls back to

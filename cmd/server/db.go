@@ -1272,7 +1272,9 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 //   - relayed: a hop of any observation's resolved_path. The ingestor writes
 //     null for a hop it could not resolve (#1560), so an ambiguous prefix
 //     lists no node here either. The exact quoted key is matched, never a
-//     prefix of it.
+//     prefix of it. pk may be the raw query value: only hex goes into the
+//     needle, because a value with a quote in it could match a hop of a
+//     hidden node that the caller's check of the value did not see.
 //
 // json_valid guards json_extract against a malformed row, as hiddenSQLClause
 // does. An observation written before the ingestor persisted resolved_path
@@ -1284,7 +1286,7 @@ func (db *DB) nodePacketClause(pk string) (string, []interface{}) {
 		"(t.payload_type = 7 AND CASE WHEN json_valid(t.decoded_json) THEN json_extract(t.decoded_json, '$.srcPubKey') END = ?)",
 	}
 	args := []interface{}{pk, pk}
-	if db.hasResolvedPath() {
+	if db.hasResolvedPath() && isHexLower(pk) {
 		parts = append(parts, `EXISTS (SELECT 1 FROM observations o WHERE o.transmission_id = t.id AND instr(o.resolved_path, ?) > 0)`)
 		args = append(args, `"`+pk+`"`)
 	}
