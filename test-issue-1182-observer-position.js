@@ -394,18 +394,106 @@ t('detail page: one Position card from the shared helper, for every state', () =
   assert.ok(!/isApprox\(obs\)/.test(src), 'no longer only for an estimate');
 });
 
-t('perf: the page pass (positionPass, as render() runs it) + rank sort over 5 000 observers takes < 20 ms', () => {
+// ── Performance (#1646) ──
+// The verdict is relative, so the runner is not part of it: one pass over
+// 5 000 observers against five passes over 1 000. A linear pass does the
+// same work in both (the rank sort's log factor adds a little), a
+// quadratic one five times as much. Both samples are the same length and
+// run interleaved, so a runner k times slower scales both; the clock is
+// this process's CPU time, so a preemption by another process (a loaded CI
+// runner) is not counted; and a stall only adds time, so the best of
+// GROWTH_ROUNDS is kept on each side. Where the CPU clock is coarse
+// (Windows moves it in ~16 ms steps) the wall clock is used instead.
+// Readings on a dev machine: about 1.0, 1.14 at most in 120 runs with the
+// test's cores overloaded 3x; a quadratic pass (counts recomputed per row)
+// 4.5. A fixed limit in ms (20 before #1646) failed on a slow runner while
+// the pass was linear.
+const GROWTH_LIMIT = 2;
+const GROWTH_ROUNDS = 9;
+const GROWTH_SMALL = 1000, GROWTH_FACTOR = 5;
+
+function cpuMs() { const u = process.cpuUsage(); return (u.user + u.system) / 1000; }
+function wallMs() { return Number(process.hrtime.bigint()) / 1e6; }
+// The CPU clock's step: spin until it moves (at most 50 ms of wall time).
+function cpuStepMs() {
+  const a = cpuMs(), end = wallMs() + 50;
+  let b = a;
+  while (b === a && wallMs() < end) b = cpuMs();
+  return b - a;
+}
+const GROWTH_CLOCK = (() => { const step = cpuStepMs(); return step > 0 && step < 0.5 ? { name: 'CPU', now: cpuMs } : { name: 'wall', now: wallMs }; })();
+
+// growthVerdict(smallMs, bigMs, limit): pure. smallMs / bigMs are the
+// samples of each side (ms); the best of each is kept.
+function growthVerdict(smallMs, bigMs, limit) {
+  if (!smallMs.length || !bigMs.length) throw new Error('no samples');
+  const small = Math.min.apply(null, smallMs), big = Math.min.apply(null, bigMs);
+  return { small, big, ratio: big / small, ok: big / small < limit };
+}
+
+// growthSamples(work, makeList, rounds): ms of work() on GROWTH_CLOCK over
+// GROWTH_FACTOR lists of GROWTH_SMALL items, and over one list of
+// GROWTH_FACTOR times as many, after one warm-up of each, interleaved.
+function growthSamples(work, makeList, rounds) {
+  const smalls = [];
+  for (let k = 0; k < GROWTH_FACTOR; k++) smalls.push(makeList(GROWTH_SMALL));
+  const big = makeList(GROWTH_SMALL * GROWTH_FACTOR);
+  const now = GROWTH_CLOCK.now;
+  const timeSmall = () => { const t0 = now(); for (const l of smalls) work(l); return now() - t0; };
+  const timeBig = () => { const t0 = now(); work(big); return now() - t0; };
+  timeSmall(); timeBig();
+  const smallMs = [], bigMs = [];
+  for (let k = 0; k < rounds; k++) { smallMs.push(timeSmall()); bigMs.push(timeBig()); }
+  return { smallMs, bigMs };
+}
+
+// One object per observer, as the page has: a pass that looks rows up in
+// the list cannot hit the first entry every time.
+function observerList(n) {
   const list = [];
-  for (let i = 0; i < 5000; i++) list.push(i % 3 === 0 ? gps : (i % 3 === 1 ? approx : none));
-  // Warm the JIT once, then time.
-  P.positionPass(list, 'none');
-  const t0 = process.hrtime.bigint();
+  for (let i = 0; i < n; i++) list.push(Object.assign({}, i % 3 === 0 ? gps : (i % 3 === 1 ? approx : none), { id: 'o' + i }));
+  return list;
+}
+
+// The page pass as render() runs it, and the Position column's rank sort.
+function pagePass(list) {
   const r = P.positionPass(list, 'none');
   list.slice().sort((a, b) => P.positionRank(a) - P.positionRank(b));
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  console.log('    (5 000 observers: positionPass + sort in ' + ms.toFixed(2) + ' ms)');
   assert.strictEqual(r.counts.none, r.rows.length);
-  assert.ok(ms < 20, ms + ' ms');
+  return r;
+}
+
+t('perf verdict: a runner 0.25x to 8x as fast gives the same verdict; quadratic growth fails; a stall does not count', () => {
+  // Readings of a linear pass (ratio about 1.0) and of a quadratic one (5).
+  const lin = { s: [7.6, 7.7, 8.1], b: [7.7, 7.8, 7.9] };
+  for (const k of [0.25, 0.5, 2, 3, 4, 8]) {
+    const scale = a => a.map(x => x * k);
+    const v = growthVerdict(scale(lin.s), scale(lin.b), GROWTH_LIMIT);
+    assert.ok(v.ok && Math.abs(v.ratio - 7.7 / 7.6) < 1e-9, 'linear on a runner x' + k + ': ' + v.ratio);
+    assert.ok(!growthVerdict(scale(lin.s), scale(lin.b).map(x => x * GROWTH_FACTOR), GROWTH_LIMIT).ok, 'quadratic on a runner x' + k);
+  }
+  // A stall in some samples of either side leaves the best of each.
+  // Stalls on the big side only: a mean reads 3.1 and a maximum 5.1.
+  assert.ok(growthVerdict([7.6, 7.7, 7.9], [40, 7.7, 25], GROWTH_LIMIT).ok);
+  assert.throws(() => growthVerdict([], [1], GROWTH_LIMIT), /no samples/);
+});
+
+t('perf meter: O(n^2) work reads about ' + GROWTH_FACTOR + 'x as long on the big list, past the limit', () => {
+  // A plain nested loop, not app code: if the meter stopped comparing one
+  // list of 5 000 with five of 1 000 (say both sides got the same list),
+  // this fails.
+  const quad = list => { let s = 0; for (let i = 0; i < list.length; i++) for (let j = 0; j < list.length; j++) s += (list[i].id < list[j].id) ? 1 : 0; return s; };
+  const s = growthSamples(quad, observerList, 3);
+  const v = growthVerdict(s.smallMs, s.bigMs, GROWTH_LIMIT);
+  console.log('    (O(n^2) control: ' + GROWTH_FACTOR + ' x ' + GROWTH_SMALL + ' in ' + v.small.toFixed(2) + ' ms, 1 x ' + GROWTH_FACTOR * GROWTH_SMALL + ' in ' + v.big.toFixed(2) + ' ms, ratio ' + v.ratio.toFixed(2) + ')');
+  assert.ok(!v.ok, 'ratio ' + v.ratio.toFixed(2) + ' < ' + GROWTH_LIMIT);
+});
+
+t('perf: the page pass (positionPass, as render() runs it) + rank sort grows linearly: 5 000 observers in < ' + GROWTH_LIMIT + 'x the time of 5 x 1 000 (best of ' + GROWTH_ROUNDS + ')', () => {
+  const s = growthSamples(pagePass, observerList, GROWTH_ROUNDS);
+  const v = growthVerdict(s.smallMs, s.bigMs, GROWTH_LIMIT);
+  console.log('    (5 x 1 000 observers in ' + v.small.toFixed(2) + ' ms, 1 x 5 000 in ' + v.big.toFixed(2) + ' ms ' + GROWTH_CLOCK.name + ', ratio ' + v.ratio.toFixed(3) + ')');
+  assert.ok(v.ok, 'ratio ' + v.ratio.toFixed(3) + ' >= ' + GROWTH_LIMIT + ' (best ' + v.big.toFixed(2) + ' ms / best ' + v.small.toFixed(2) + ' ms)');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

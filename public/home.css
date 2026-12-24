@@ -862,7 +862,7 @@
   color: var(--text);
   margin: 0 0 10px;
 }
-.home-area-form { margin: 0; }
+.home-area-form { margin: 0; scroll-margin-top: 72px; }
 .home-area-label {
   display: block;
   font-size: .85rem;
@@ -884,10 +884,9 @@
   background: var(--input-bg);
   color: var(--text);
   font: 1rem var(--font);
-  letter-spacing: .08em;
   box-sizing: border-box;
 }
-.home-area-input::placeholder { color: var(--text-muted); letter-spacing: normal; }
+.home-area-input::placeholder { color: var(--text-muted); }
 .home-area-input[aria-invalid="true"] { border-color: var(--status-red); }
 .home-area-find {
   flex: 0 0 auto;
@@ -906,8 +905,42 @@
   margin: 6px 0 0;
   font-size: .85rem;
   color: var(--text-muted);
+  overflow-wrap: anywhere; /* a typed word of 40 letters, shown back */
 }
 .home-area-hint.home-area-error { color: var(--status-red); }
+/* #1326 M2: the pick list for a name with several matches, under the
+   field; one 44 px row per area, the layer named on the right. */
+.home-area-choices {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-width: 360px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+.home-hero .home-area-choices { max-width: none; }
+.home-area-choices li + li { border-top: 1px solid var(--border); }
+.home-area-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--tap-target-min, 44px);
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 1rem var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.home-area-choice:hover { background: var(--row-hover); }
+.home-area-choice-name { min-width: 0; overflow-wrap: anywhere; }
+.home-area-choice-kind { flex: 0 0 auto; font-size: .8rem; color: var(--text-muted); }
+.home-area-choices-more { padding: 10px 14px; font-size: .85rem; color: var(--text-muted); }
 .home-area-card {
   margin-top: 12px;
   padding: 16px;
@@ -923,6 +956,8 @@
   overflow-wrap: anywhere;
 }
 .home-area-meta { margin: 4px 0 0; font-size: .85rem; color: var(--text-muted); }
+.home-area-related { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0; }
+.home-area-related-title { flex: 1 0 100%; font-size: .85rem; color: var(--text-muted); }
 .home-area-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

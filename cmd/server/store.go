@@ -604,7 +604,12 @@ type PacketStore struct {
 
 	// Bounded cold load: oldest packet timestamp loaded into memory.
 	// Empty string means all data is in memory (no limit applied).
+	// Eviction does not move it: it is also the background loader's cursor.
 	oldestLoaded string
+	// evictedMaxID is the highest transmission id evicted from memory; with
+	// analyticsHistory.evictedFrom it bounds what eviction removed, so a
+	// query that may select an evicted packet is read from SQLite (#1533).
+	evictedMaxID int
 
 	// Hot startup atomic gates — see contract below.
 	//
@@ -2111,7 +2116,42 @@ func bestObservation(observations []*StoreObs) *StoreObs {
 // a slow observer clock must not take the header. It is a total order, so
 // the result does not depend on the order of the observations (#1520).
 func outranksHeader(a *StoreObs, aLen int, b *StoreObs, bLen int) bool {
-	return aLen > bLen || (aLen == bLen && a.ID < b.ID)
+	return aLen > bLen || (aLen == bLen && heardFirst(a.ID, b.ID))
+}
+
+// heardFirst reports whether the observation with id a heard its packet
+// before the one with id b: the lower observation id, which the ingestor
+// assigns as observations arrive (#1520). It breaks a header tie
+// (outranksHeader) and orders a packet's observations in an answer
+// (heardOrder), so both follow one rule.
+func heardFirst(aID, bID int) bool {
+	return aID < bID
+}
+
+// heardOrder returns one packet's observations first heard first
+// (heardFirst), whatever order the store holds them in: live ingest appends
+// them as they arrive, a load reads them newest first (#1547). It never
+// changes its argument, which the store shares between readers: a list
+// already in order is returned as it is, any other is sorted in a copy of
+// the pointers. The store holds one of the two runs pdqsort detects
+// (ascending or descending), so it costs O(n) comparisons in practice and
+// O(n log n) at worst.
+func heardOrder(observations []*StoreObs) []*StoreObs {
+	byHeard := func(a, b *StoreObs) int {
+		switch {
+		case heardFirst(a.ID, b.ID):
+			return -1
+		case heardFirst(b.ID, a.ID):
+			return 1
+		}
+		return 0
+	}
+	if slices.IsSortedFunc(observations, byHeard) {
+		return observations
+	}
+	sorted := slices.Clone(observations)
+	slices.SortFunc(sorted, byHeard)
+	return sorted
 }
 
 // setTxPath sets tx's path and its parsed hops. It runs where tx is written
@@ -2605,36 +2645,72 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 
 const defaultPacketQueryLimit = 50
 
-// QueryPackets returns filtered, paginated packets from memory.
+// evictedMayMatchLocked says whether q may select a packet that eviction
+// removed from memory (#1533). Every evicted packet has an id at most
+// evictedMaxID and a FirstSeen before analyticsHistory.evictedFrom, so a
+// query whose cursor is past that id, or whose since/until is at or after
+// that instant (rounded up to the second, the form FirstSeen is compared
+// in), misses none. A replay page cursor ahead of the playhead is the case
+// this catches: its since stays at the replay's start. Caller holds s.mu.
+func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
+	edge := s.analyticsHistory.evictedFrom
+	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
+		return false
+	}
+	if whole := edge.Truncate(time.Second); whole.Before(edge) {
+		edge = whole.Add(time.Second)
+	}
+	bound := edge.UTC().Format(time.RFC3339)
+	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
+}
+
+// QueryPackets returns filtered, paginated packets from memory, or from
+// SQLite when the window reaches packets that are not in memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full SQLite retention period.
 	s.mu.RLock()
 	oldest := s.oldestLoaded
+	needsSQL := s.evictedMayMatchLocked(q) // #1533
 	s.mu.RUnlock()
 	if oldest != "" {
-		needsSQL := (q.Since != "" && q.Since < oldest) ||
+		needsSQL = needsSQL || (q.Since != "" && q.Since < oldest) ||
 			(q.Until != "" && q.Until < oldest)
-		if needsSQL {
-			// #569: carry the same cached area membership the in-memory
-			// filter uses, so SQL history applies it before COUNT/LIMIT.
-			if q.Area != "" {
-				q.AreaNodes = s.packetAreaNodes(q)
-			}
-			q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
-			if result, err := s.db.QueryPackets(q); err == nil {
-				return result
-			} else {
-				log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
-			}
-		}
 	}
+	if !needsSQL {
+		if result := s.queryPacketsInMemory(q, false); result != nil {
+			return result
+		}
+		// Evicted between the check above and the read: SQLite has them.
+	}
+	// #569: carry the same cached area membership the in-memory
+	// filter uses, so SQL history applies it before COUNT/LIMIT.
+	if q.Area != "" {
+		q.AreaNodes = s.packetAreaNodes(q)
+	}
+	q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
+	result, err := s.db.QueryPackets(q)
+	if err == nil {
+		return result
+	}
+	log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
+	return s.queryPacketsInMemory(q, true)
+}
+
+// queryPacketsInMemory answers q from the packets in memory. partial says
+// the window is known not to be all in memory and SQLite failed, so the
+// answer may leave packets out, and is marked so (#1533). Without it, nil
+// says an eviction has just removed packets q may select: read SQLite.
+func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
+	if !partial && s.evictedMayMatchLocked(q) {
+		return nil
+	}
 
 	if q.Limit <= 0 {
 		q.Limit = defaultPacketQueryLimit
@@ -2669,7 +2745,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	// for ASC read forwards. Both are O(page_size) — no sort copy needed.
 	start := q.Offset
 	if start >= total {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
+		return &PacketResult{Packets: []map[string]interface{}{}, Total: total, Partial: partial}
 	}
 	pageSize := q.Limit
 	if pageSize > total-start {
@@ -2690,7 +2766,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 			page = append(page, results[i])
 		}
 	}
-	result := &PacketResult{Total: total}
+	result := &PacketResult{Total: total, Partial: partial}
 	if q.ExpandObservations && q.MaxObservations > 0 {
 		if n := observationCapLen(page, q.MaxObservations); n < len(page) {
 			page = page[:n]
@@ -3487,7 +3563,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface
 	}
 
 	result := make([]map[string]interface{}, 0, len(tx.Observations))
-	for _, obs := range tx.Observations {
+	for _, obs := range heardOrder(tx.Observations) {
 		m := enrichObsFields(obs, snapObsTx(s.byTxID[obs.TransmissionID]))
 		jobs = append(jobs, resolvedPathJob{obsID: obs.ID, set: func(rp []*string) { m["resolved_path"] = rp }})
 		result = append(result, m)
@@ -5179,7 +5255,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 	// Only build observation sub-maps when caller requests them (avoids allocations that get stripped)
 	if len(includeObservations) > 0 && includeObservations[0] {
 		obs := make([]map[string]interface{}, 0, len(tx.Observations))
-		for _, o := range tx.Observations {
+		for _, o := range heardOrder(tx.Observations) {
 			om := map[string]interface{}{
 				"id":            o.ID,
 				"observer_id":   strOrNil(o.ObserverID),
@@ -5206,11 +5282,9 @@ func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, in
 	// Also add resolved_path to observation sub-maps if present
 	if len(includeObservations) > 0 && includeObservations[0] {
 		if obsList, ok := m["observations"].([]map[string]interface{}); ok {
-			for i, o := range tx.Observations {
-				if i < len(obsList) {
-					om := obsList[i]
-					*jobs = append(*jobs, resolvedPathJob{obsID: o.ID, set: func(rp []*string) { om["resolved_path"] = rp }})
-				}
+			for _, om := range obsList { // in heardOrder, not tx.Observations' order
+				id, _ := om["id"].(int)
+				*jobs = append(*jobs, resolvedPathJob{obsID: id, set: func(rp []*string) { om["resolved_path"] = rp }})
 			}
 		}
 	}
@@ -6278,6 +6352,7 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		delete(s.byHash, tx.Hash)
 		delete(s.byTxID, tx.ID)
 		evictedTxIDs[tx.ID] = struct{}{}
+		s.evictedMaxID = max(s.evictedMaxID, tx.ID)
 		evictedBytes += s.txChargedBytes(tx)
 
 		for _, obs := range tx.Observations {

@@ -44,6 +44,13 @@ async function main() {
     // 1024 selects the real mobile cap of 1000 packets, without modifying JS.
     const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
     page.setDefaultTimeout(10000);
+    // The checks below are about the Observer sort (#1517), a saved choice;
+    // First heard, the default since #1547, has its own suites.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('e2e406-sort')) return;
+      sessionStorage.setItem('e2e406-sort', '1');
+      localStorage.setItem('meshcore-obs-sort', 'observer');
+    });
     const errors = [], requests = [];
     page.on('pageerror', error => errors.push(error.message));
     let socket, releaseNodes, nodesHeld;
@@ -99,6 +106,7 @@ async function main() {
       window.fixturePages = {};
       registerPage = (name, mod) => { window.fixturePages[name] = mod; };
     });
+    await page.addScriptTag({ path: path.join(PUB, 'table-focus.js') }); // packets.js needs it (#1632)
     await page.addScriptTag({ path: path.join(PUB, 'packets.js') });
     await page.evaluate(async () => {
       await window.fixturePages.packets.init(document.getElementById('fixture'));

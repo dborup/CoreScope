@@ -25,7 +25,7 @@
  *      (#1326 M1), "I'm new"; Home has made
  *      no DAGI request; a tap on the field loads the config; typing 8000
  *      and tapping Find makes exactly one dagi-area request (postnr=8000),
- *      shows the card and writes #/home?postnr=8000; 80a is refused inline
+ *      shows the card and writes #/home?postnr=8000; 80000 is refused inline
  *      and 9999 says "There is no postnummer 9999", neither sends anything,
  *      and the hash loses postnr; 1200 is the København K group (the
  *      request asks for 1050, the hash keeps 1200); the Share chip copies
@@ -285,8 +285,9 @@ async function main() {
       await settle(page, 300);
       await underMyMesh(page, 'phone after the chooser');
       assert.deepEqual([t.area.length, t.config], [0, 0], 'Home made a DAGI request before the field was touched');
-      assert.equal(await page.getAttribute('#homeAreaInput', 'inputmode'), 'numeric');
-      assert.equal(await page.getAttribute('#homeAreaInput', 'autocomplete'), 'postal-code');
+      // #1326 M2: the field takes a kommune name too, so a text keyboard.
+      assert.equal(await page.getAttribute('#homeAreaInput', 'inputmode'), 'text');
+      assert.equal(await page.getAttribute('#homeAreaInput', 'autocomplete'), 'off');
 
       await typeCode(page, '8000', true);
       await page.waitForFunction(() => document.getElementById('homeAreaHint').textContent === '8000 Aarhus C');
@@ -301,7 +302,7 @@ async function main() {
       await noOverflow(page, PHONE.width);
       await bigEnough(page);
 
-      await typeCode(page, '80a', true);
+      await typeCode(page, '80000', true);
       assert.equal(await hintText(page), 'A postnummer is 4 digits, like 8000');
       assert.equal(await page.getAttribute('#homeAreaInput', 'aria-invalid'), 'true');
       await find(page, true);
@@ -313,7 +314,7 @@ async function main() {
       await page.waitForFunction(() => document.getElementById('homeAreaHint').textContent === 'There is no postnummer 9999');
       assert(!(await cardShown(page)));
       assert.equal((await hashParams(page)).postnr, undefined, 'an unknown code leaves the hash');
-      assert.deepEqual(t.area, ['?postnr=8000'], 'no request for 80a or 9999');
+      assert.deepEqual(t.area, ['?postnr=8000'], 'no request for 80000 or 9999');
 
       await typeCode(page, '1200', true);
       await page.waitForFunction(() => document.getElementById('homeAreaHint').textContent.indexOf('(includes 1200)') > 0);

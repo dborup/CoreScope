@@ -102,6 +102,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
 run test-issue-405-observers-listener-leak.js
@@ -407,6 +408,7 @@ run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
+run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
@@ -521,6 +523,7 @@ run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
 run test-issue-1644-redesign.js
+run test-table-focus.js
 run test-issue-1594-sprite-symbols.js
 run test-issue-1648-followup-phosphor-leaks.js
 run test-issue-1648-m5-emoji-scan.js
