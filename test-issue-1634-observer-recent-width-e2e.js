@@ -19,6 +19,9 @@
  *     scrolling sideways; the last column (View path) is reachable inside
  *     the wrapper;
  *   - 1280 px: all seven columns, no pill.
+ * At 320, 375 and 768 px also with a 76-character observer name in the title
+ * and the "Compare with" picker: the page fits and the Compare button is
+ * inside its group, not cut off by it.
  *
  * The fixture observer is the one #1634 was measured on.
  * SCREENSHOT_DIR=<dir> also writes a screenshot per size and theme.
@@ -213,6 +216,36 @@ const SIZES = [
         }
       });
     }
+  }
+
+  for (const s of SIZES.filter((x) => [320, 375, 768].includes(x.w))) {
+    await test(s.w + 'x' + s.h + ', a 76-character observer name: the page fits and Compare is on screen', async () => {
+      const ctx = await browser.newContext({ viewport: { width: s.w, height: s.h }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      const LONG = 'X'.repeat(76);
+      await page.route(/\/api\/observers(\/[0-9A-F]+)?(\?.*)?$/i, async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        for (const o of body.observers || [body]) if (o && o.id) o.name = LONG;
+        await route.fulfill({ response: res, json: body });
+      });
+      try {
+        await page.goto(BASE + '/#/observers/' + OBS, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction((n) => {
+          const sel = document.querySelector('.compare-with-group select');
+          return sel && Array.from(sel.options).some((o) => o.textContent.includes(n));
+        }, LONG, { timeout: 20000 });
+        await page.waitForTimeout(300);
+        const m = await page.evaluate(() => {
+          const g = document.querySelector('.compare-with-group').getBoundingClientRect();
+          const b = document.querySelector('[data-action="compare-with-go"]').getBoundingClientRect();
+          return { vw: window.innerWidth, pageW: document.scrollingElement.scrollWidth, group: [g.left, g.right], btn: [b.left, b.right] };
+        });
+        const j = JSON.stringify(m);
+        assert(m.vw === s.w && m.pageW <= s.w, 'the page is wider than the screen: ' + j);
+        assert(m.btn[0] >= m.group[0] && m.btn[1] <= m.group[1] + 0.5 && m.btn[1] <= s.w, 'the Compare button is cut off: ' + j);
+      } finally { await ctx.close(); }
+    });
   }
 
   await browser.close();
