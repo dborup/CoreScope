@@ -8690,9 +8690,25 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .analytics-dagi-compare-label { font-weight: var(--fw-medium); color: var(--text); }
 .analytics-dagi-layers { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-.analytics-dagi-layer { min-height: 36px; padding: 4px 12px; border: 0; border-right: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
-.analytics-dagi-layer:last-child { border-right: 0; }
-.analytics-dagi-layer[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+.analytics-dagi-layer, .analytics-dagi-view { min-height: 36px; padding: 4px 12px; border: 0; border-right: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-layer:last-child, .analytics-dagi-view:last-child { border-right: 0; }
+.analytics-dagi-layer[aria-pressed="true"], .analytics-dagi-view[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+/* #1036 M1: Links between areas (analytics-dagi-links.js) */
+.analytics-dagi-viewbar { margin: 12px 0 8px; }
+.analytics-dagi-links { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.analytics-dagi-links-title { margin: 0 0 8px; color: var(--text); }
+.analytics-dagi-links-body p { margin: 6px 0; overflow-wrap: anywhere; }
+.analytics-dagi-links-pairs, .analytics-dagi-links-top { margin: 8px 0; padding: 0; list-style: none; }
+.analytics-dagi-links-pair { border-bottom: 1px solid var(--border); }
+.analytics-dagi-links-pair summary, .analytics-dagi-links-doubtful > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 44px; padding: 4px 0; cursor: pointer; color: var(--text); }
+.analytics-dagi-links-pair summary::before, .analytics-dagi-links-doubtful > summary::before { content: "▸"; content: "▸" / ""; display: inline-block; width: 1em; color: var(--text-muted); transition: transform 0.15s; }
+.analytics-dagi-links-pair > details[open] > summary::before, .analytics-dagi-links-doubtful[open] > summary::before { transform: rotate(90deg); }
+.analytics-dagi-links-name { font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.analytics-dagi-links-meta { color: var(--text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.analytics-dagi-links-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding-left: 16px; overflow-wrap: anywhere; }
+.analytics-dagi-links-node { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--link-color); }
+.analytics-dagi-links-status:empty { display: none; }
+.analytics-dagi-links-island { color: var(--text); }
 .analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
@@ -8767,7 +8783,7 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-dagi-card { padding: 10px; }
   .analytics-dagi-sort-select { display: inline-flex; }
-  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-gap-select select, .analytics-dagi-map-toggle { min-height: 44px; }
+  .analytics-dagi-layer, .analytics-dagi-view, .analytics-dagi-sort-select select, .analytics-dagi-gap-select select, .analytics-dagi-map-toggle { min-height: 44px; }
   .analytics-dagi-map-canvas { height: 300px; }
   .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
   .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }

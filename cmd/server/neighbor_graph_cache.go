@@ -116,6 +116,8 @@ func (s *Server) recomputeNeighborGraphCacheTick(rebuildGraph bool) {
 		// #1122: the observer placements rest on the same neighbour data;
 		// refreshed here, never on a request.
 		s.recomputeObserverPostnummer()
+		// #1036 M1: the links between DAGI areas rest on the same graph.
+		s.areaLinks()
 	}
 	resp := s.buildDefaultNeighborGraphResponse()
 	var buf bytes.Buffer
