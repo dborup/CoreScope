@@ -36,9 +36,8 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 	// Pre-allocate the liveness pointer so OnConnect can reset its
 	// stale-message clock on reconnect (PR #1216 r1 item 2).
 	liveness := &SourceLivenessState{
-		Tag:            tag,
-		Broker:         logBroker, // the watchdog logs it
-		StallThreshold: livenessStallThreshold,
+		Tag:    tag,
+		Broker: logBroker, // the watchdog logs it
 	}
 
 	// #1043: per-source status registry. Idempotent — repeated
@@ -135,10 +134,14 @@ func (s *mqttSourceSetup) stopSubscriptions() {
 }
 
 // attachClient wires the source's liveness state to its client once that
-// exists: the watchdog's connected check and its forced reconnect, which
-// logs Connect()'s error with the source's secrets masked.
+// exists: the watchdog's connected and connection-open checks and its
+// forced reconnect, which logs Connect()'s error with the source's secrets
+// masked.
 func (s *mqttSourceSetup) attachClient(client mqtt.Client) {
 	s.liveness.IsConnectedFn = client.IsConnected
+	// paho keeps IsConnected() true while it retries; the watchdog must
+	// not time that outage as a stall (#1571).
+	s.liveness.IsConnectionOpenFn = client.IsConnectionOpen
 	reconnect := buildForceReconnectFn(client, s.liveness.Tag, s.secrets...)
 	// A deliberate Disconnect does not produce ConnectionLost, so the
 	// forced reconnect stamps the outage itself (#1571).

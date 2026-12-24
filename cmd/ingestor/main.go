@@ -603,7 +603,7 @@ func main() {
 	// where the client reports connected but no messages have flowed. Logs
 	// a WARN line every minute for any source silent for >5m. Scan every
 	// 60s so detection latency is bounded.
-	stopWatchdog := runLivenessWatchdog(60*time.Second, livenessStallThreshold)
+	stopWatchdog := runLivenessWatchdog(60*time.Second, 5*time.Minute)
 
 	// Wait for shutdown signal
 	sig := make(chan os.Signal, 1)
