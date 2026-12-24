@@ -1093,7 +1093,12 @@
       _wsRafId = null;
       if (_wsRenderDirty) {
         _wsRenderDirty = false;
+        // #1596: the redraw replaces every row; a focused row or pill keeps
+        // the focus. renderTableRows() runs to its end synchronously (no await).
+        const tbody = document.getElementById('pktBody');
+        const focus = tbody ? _rowFocus(tbody) : null;
         renderTableRows();
+        if (focus) _restoreRowFocus(tbody, focus);
       }
     });
   }
