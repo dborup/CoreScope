@@ -2118,41 +2118,35 @@ func outranksHeader(a *StoreObs, aLen int, b *StoreObs, bLen int) bool {
 // before the one with id b: the lower observation id, which the ingestor
 // assigns as observations arrive (#1520). It breaks a header tie
 // (outranksHeader) and orders a packet's observations in an answer
-// (sortObservationsHeard), so both follow one rule.
+// (heardOrder), so both follow one rule.
 func heardFirst(aID, bID int) bool {
 	return aID < bID
 }
 
-// sortObservationsHeard puts one packet's observations first heard first
-// (heardFirst), whatever order they were read in: live ingest appends them
-// as they arrive, a load reads them newest first, and the database reads
-// them by timestamp (#1547). It sorts answer maps, built from the store's
-// observations or the database's rows, after the store lock is released.
-// The store already holds them in one of the two runs pdqsort detects
+// heardOrder returns one packet's observations first heard first
+// (heardFirst), whatever order the store holds them in: live ingest appends
+// them as they arrive, a load reads them newest first (#1547). It never
+// changes its argument, which the store shares between readers: a list
+// already in order is returned as it is, any other is sorted in a copy of
+// the pointers. The store holds one of the two runs pdqsort detects
 // (ascending or descending), so it costs O(n) comparisons in practice and
 // O(n log n) at worst.
-func sortObservationsHeard(observations []map[string]interface{}) {
-	slices.SortFunc(observations, func(a, b map[string]interface{}) int {
-		aID, _ := a["id"].(int)
-		bID, _ := b["id"].(int)
+func heardOrder(observations []*StoreObs) []*StoreObs {
+	byHeard := func(a, b *StoreObs) int {
 		switch {
-		case heardFirst(aID, bID):
+		case heardFirst(a.ID, b.ID):
 			return -1
-		case heardFirst(bID, aID):
+		case heardFirst(b.ID, a.ID):
 			return 1
 		}
 		return 0
-	})
-}
-
-// sortPacketObservationsHeard sorts the observations of each packet in a
-// list answer that carries them (expand=observations).
-func sortPacketObservationsHeard(packets []map[string]interface{}) {
-	for _, p := range packets {
-		if obs, ok := p["observations"].([]map[string]interface{}); ok {
-			sortObservationsHeard(obs)
-		}
 	}
+	if slices.IsSortedFunc(observations, byHeard) {
+		return observations
+	}
+	sorted := slices.Clone(observations)
+	slices.SortFunc(sorted, byHeard)
+	return sorted
 }
 
 // setTxPath sets tx's path and its parsed hops. It runs where tx is written
@@ -3528,7 +3522,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface
 	}
 
 	result := make([]map[string]interface{}, 0, len(tx.Observations))
-	for _, obs := range tx.Observations {
+	for _, obs := range heardOrder(tx.Observations) {
 		m := enrichObsFields(obs, snapObsTx(s.byTxID[obs.TransmissionID]))
 		jobs = append(jobs, resolvedPathJob{obsID: obs.ID, set: func(rp []*string) { m["resolved_path"] = rp }})
 		result = append(result, m)
@@ -5220,7 +5214,7 @@ func txToMap(tx *StoreTx, includeObservations ...bool) map[string]interface{} {
 	// Only build observation sub-maps when caller requests them (avoids allocations that get stripped)
 	if len(includeObservations) > 0 && includeObservations[0] {
 		obs := make([]map[string]interface{}, 0, len(tx.Observations))
-		for _, o := range tx.Observations {
+		for _, o := range heardOrder(tx.Observations) {
 			om := map[string]interface{}{
 				"id":            o.ID,
 				"observer_id":   strOrNil(o.ObserverID),
@@ -5247,11 +5241,9 @@ func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, in
 	// Also add resolved_path to observation sub-maps if present
 	if len(includeObservations) > 0 && includeObservations[0] {
 		if obsList, ok := m["observations"].([]map[string]interface{}); ok {
-			for i, o := range tx.Observations {
-				if i < len(obsList) {
-					om := obsList[i]
-					*jobs = append(*jobs, resolvedPathJob{obsID: o.ID, set: func(rp []*string) { om["resolved_path"] = rp }})
-				}
+			for _, om := range obsList { // in heardOrder, not tx.Observations' order
+				id, _ := om["id"].(int)
+				*jobs = append(*jobs, resolvedPathJob{obsID: id, set: func(rp []*string) { om["resolved_path"] = rp }})
 			}
 		}
 	}

@@ -351,6 +351,17 @@ test('a live observation of an expanded group goes last under First heard, and t
   assert.strictEqual(g.observer_id, 'obsB');
 });
 
+test('a live observation without an id (an older server) goes after the fetched ones, in order of arrival', async () => {
+  const s = await start({ width: 1200 });
+  await expandToggle(s);
+  const g = s.testApi._getPackets()[0];
+  const frame = { hash: HASH, snr: 9, rssi: -60, timestamp: T + '9.000Z' };
+  s.testApi.mergeLiveObservation(g, { ...frame, observer_id: 'obsD', observer_name: 'D', path_json: '["DD"]' });
+  s.testApi.mergeLiveObservation(g, { ...frame, observer_id: 'obsE', observer_name: 'E', path_json: '["EE"]', observation_id: 50 });
+  assert.deepStrictEqual(g._children.map(c => c.observer_id), ['obsA', 'obsB', 'obsC', 'obsD', 'obsE']);
+  assert.strictEqual(g.observer_id, 'obsB', 'the header stays the longest path');
+});
+
 (async () => {
   await runQueue();
   console.log(`\n${passed} passed, ${failed} failed`);

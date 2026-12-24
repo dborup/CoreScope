@@ -1909,9 +1909,6 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	if q.ExpandObservations {
-		sortPacketObservationsHeard(result.Packets) // #1547, outside the store lock
-	}
 
 	result.Limit = q.Limit
 	result.Offset = q.Offset
@@ -2023,7 +2020,6 @@ func (s *Server) handleBatchObservations(w http.ResponseWriter, r *http.Request)
 		scoresRead := false
 		for _, hash := range body.Hashes {
 			obs := s.store.GetObservationsForHash(hash)
-			sortObservationsHeard(obs) // #1547
 			if len(obs) > 0 && !scoresRead {
 				scores, scoresRead = s.observationScoreFilter(), true
 			}
@@ -2100,12 +2096,6 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(observations) == 0 && fromDB && s.db != nil && hash != "" {
 		observations = s.db.GetObservationsForHash(hash)
-	}
-	// #1547: first heard first, both lists, whatever order the store or the
-	// database read them in. The store lock is released by now.
-	sortObservationsHeard(observations)
-	if obs, ok := packet["observations"].([]map[string]interface{}); ok {
-		sortObservationsHeard(obs)
 	}
 	// Upstream #1999: give each observation its OWN wire bytes. Neither the
 	// store nor the DB observation query carries them — both deliberately drop
