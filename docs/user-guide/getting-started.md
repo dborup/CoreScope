@@ -52,7 +52,12 @@ Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Ob
 
 ## Find your area
 
-On a site that has the Danish areas turned on, Home has a **Find your area** box. It is on the first screen too, above the question about how familiar you are with MeshCore, so you can look up your area before you answer. Type a four-digit **Postnummer** (for example 8000) and click **Find**.
+On a site that has the Danish areas turned on, Home has a **Find your area** box. It is on the first screen too, above the question about how familiar you are with MeshCore, so you can look up your area before you answer. Type a four-digit postnummer (for example 8000) or the name of a kommune or a town (for example Roskilde) in **Postnummer or kommune**, and click **Find**.
+
+- A name is matched in your browser; nothing is sent until one area is found. Case does not matter, æ, ø and å can be typed as ae, oe and aa, and when that finds nothing, as o and a ("Kobenhavn", "Arhus"). A trailing "kommune" is ignored, and "kbh" and "copenhagen" mean København.
+- A kommune whose whole name you typed is shown at once, titled for example "Roskilde (kommune)". Under the title, **Postnumre named Roskilde:** links to the postnumre with that name.
+- One match is shown at once. With several, you get a list to pick from ("4 matches for “Ry”: pick one"): whole names first, then kommuner, at most 8 rows; type more letters for the rest.
+- No match says "No kommune or postnummer named …".
 
 The answer shows the area's name and population, then:
 
@@ -63,7 +68,7 @@ The answer shows the area's name and population, then:
 
 The answer also lists the busiest repeaters and notes what the area is missing, such as "No observer here yet".
 
-The page address changes to `#/home?postnr=8000`, so you can bookmark the answer. Links under it open the **Map**, **Live**, **Nodes** and **Area analytics** pages filtered to that area. **Share** copies a link to the area; on a phone or tablet it opens the share sheet instead.
+The page address changes to `#/home?postnr=8000`, or `#/home?findKommune=0265` for a kommune, so you can bookmark the answer. `findKommune` belongs to this box only: it does not filter other pages. Links under it open the **Map**, **Live**, **Nodes** and **Area analytics** pages filtered to that area. **Share** copies a link to the area; on a phone or tablet it opens the share sheet instead.
 
 To filter other pages by area, see [Area Filter](area-filter.md).
 
