@@ -118,8 +118,10 @@ test('parse: empty, short, invalid, ok, and trimming', () => {
   same(s.HA.parse('8000'), { state: 'ok', code: '8000' });
   same(s.HA.parse(' 8000 '), { state: 'ok', code: '8000' });
   same(s.HA.parse('80000'), { state: 'invalid', code: '80000' });
-  same(s.HA.parse('abcd'), { state: 'invalid', code: 'abcd' });
-  same(s.HA.parse('80a0'), { state: 'invalid', code: '80a0' });
+  // #1326 M2: text with a letter is a kommune or town name.
+  same(s.HA.parse('abcd'), { state: 'name', code: 'abcd' });
+  same(s.HA.parse('80a0'), { state: 'name', code: '80a0' });
+  same(s.HA.parse('--'), { state: 'invalid', code: '--' });
   same(s.HA.parse('٨٠٠٠'), { state: 'invalid', code: '٨٠٠٠' }, 'non-ASCII digits are not a postnummer');
   same(s.HA.parse(null), { state: 'empty', code: '' });
 });
@@ -127,20 +129,22 @@ test('parse: empty, short, invalid, ok, and trimming', () => {
 test('messages: what each state says', () => {
   const s = load();
   assert.strictEqual(s.HA.message({ state: 'short', code: '80' }), 'Enter a postnummer (4 digits)');
-  assert.strictEqual(s.HA.message({ state: 'invalid', code: 'abcd' }), 'A postnummer is 4 digits, like 8000');
+  assert.strictEqual(s.HA.message({ state: 'invalid', code: '80000' }), 'A postnummer is 4 digits, like 8000');
   assert.strictEqual(s.HA.message({ state: 'unknown', code: '9999' }), 'There is no postnummer 9999');
-  assert.strictEqual(s.HA.message({ state: 'empty', code: '' }), 'Enter a postnummer (4 digits)');
+  assert.strictEqual(s.HA.message({ state: 'empty', code: '' }), 'Enter a postnummer (4 digits) or a kommune name');
   assert.strictEqual(s.HA.message({ state: 'error', code: '8000' }), 'Could not load this area. Try again.');
 });
 
 test('resolve: a known code, a street-postcode member (its group, labelled with the member), an unknown code', async () => {
   const s = load();
   await s.DF.enabled();
-  same(s.HA.resolve('8000', s.DF.entryFor), { ok: true, state: 'ok', typed: '8000', code: '8000', name: 'Aarhus C', label: '8000 Aarhus C' });
-  same(s.HA.resolve('1200', s.DF.entryFor), { ok: true, state: 'ok', typed: '1200', code: '1050', name: 'København K', label: '1050–1473 København K (includes 1200)' });
-  same(s.HA.resolve('1050', s.DF.entryFor), { ok: true, state: 'ok', typed: '1050', code: '1050', name: 'København K', label: '1050–1473 København K' });
+  same(s.HA.resolve('8000', s.DF.entryFor), { ok: true, state: 'ok', param: 'postnr', typed: '8000', code: '8000', name: 'Aarhus C', label: '8000 Aarhus C', related: [] });
+  same(s.HA.resolve('1200', s.DF.entryFor), { ok: true, state: 'ok', param: 'postnr', typed: '1200', code: '1050', name: 'København K', label: '1050–1473 København K (includes 1200)', related: [] });
+  same(s.HA.resolve('1050', s.DF.entryFor), { ok: true, state: 'ok', param: 'postnr', typed: '1050', code: '1050', name: 'København K', label: '1050–1473 København K', related: [] });
   same(s.HA.resolve('9999', s.DF.entryFor), { ok: false, state: 'unknown', code: '9999', message: 'There is no postnummer 9999' });
   same(s.HA.resolve('80', s.DF.entryFor), { ok: false, state: 'short', code: '80', message: 'Enter a postnummer (4 digits)' });
+  same(s.HA.resolve('80000', s.DF.entryFor), { ok: false, state: 'invalid', code: '80000', message: 'A postnummer is 4 digits, like 8000' });
+  // #1326 M2: resolve() checks a postnummer code; a name is not one.
   same(s.HA.resolve('abcd', s.DF.entryFor), { ok: false, state: 'invalid', code: 'abcd', message: 'A postnummer is 4 digits, like 8000' });
   same(s.HA.resolve('8000', () => null), { ok: false, state: 'unknown', code: '8000', message: 'There is no postnummer 8000' }, 'no config: unknown, never sent');
 });

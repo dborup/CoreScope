@@ -1,10 +1,19 @@
 /* === CoreScope — home-area.js (Home "Find your area", #1039 M1) ===
  *
- * The pure half of Home's postnummer lookup: input validation, the one
+ * The pure half of Home's area lookup: input validation, the one
  * lookup, the card's view-model built from one GET
  * /api/analytics/dagi-area answer, the onward links and the
- * #/home?postnr= hash. No DOM: home.js renders the view-model with
- * createElement and textContent, so names and codes reach no HTML sink.
+ * #/home?postnr= / #/home?findKommune= hash. No DOM: home.js renders the
+ * view-model with createElement and textContent, so names and codes reach
+ * no HTML sink.
+ *
+ * #1326 M2: the field also takes a kommune or town name. A name is matched
+ * on the client (DagiFilter.findByName: the kommune and postnummer layers
+ * of /api/config/dagi, the DAGI filter's own spelling rules), so nothing
+ * is requested until one area is resolved: a kommune whose whole name is
+ * the query, or a single hit. Two or more hits are a pick list (choices),
+ * none is a message; neither sends anything. Home's kommune lookup has
+ * its own hash param, findKommune: ?kommune= is the site-wide DAGI filter.
  *
  * A code is sent only after it has been checked against /api/config/dagi
  * (DagiFilter.entryFor): short, non-digit and unknown codes never reach the
@@ -18,23 +27,35 @@
 
 (function (root) {
   var PARAM = 'postnr';
+  // #1326 M2: Home's own param for a kommune lookup (not a DAGI param, so
+  // DagiFilter neither reads nor strips it); the API, the onward links and
+  // the share link use the DAGI param kommune=.
+  var KOMMUNE_PARAM = 'findKommune';
+  var KOMMUNE = 'kommune';
   var CODE = /^[0-9]{4}$/;
   var DIGITS = /^[0-9]{1,3}$/;
+  var ALL_DIGITS = /^[0-9]+$/;
+  // A name has a letter (Latin, with accents and æ/ø/å).
+  var LETTER = /[A-Za-z\u00C0-\u024F]/;
+  var NAME_LAYERS = ['kommune', 'postnummer'];
+  var MAX_LENGTH = 40;   // the field's maxLength: the longest name is 22
+  var CHOICES_CAP = 8;   // rows in the pick list; the rest is "N more"
 
-  // #1326 M1 (owner decision 2): English sentences, with the Danish term
-  // "postnummer" used as a name (lower case inside a sentence), as the DAGI
-  // filter control does with its layer names. The field takes 4 digits
-  // only, so no text promises a kommune. Every text the block shows is here;
-  // home.js has none of its own.
+  // #1326 owner decision 2: English sentences, with the Danish terms
+  // "postnummer" (plural "postnumre") and "kommune" used as names (lower
+  // case inside a sentence), as the DAGI filter control does with its layer
+  // names. Every text the block shows is here; home.js has none of its own.
   var TEXT = {
     heading: 'Find your area',
-    label: 'Postnummer',
-    placeholder: 'e.g. 8000',
+    label: 'Postnummer or kommune',
+    placeholder: 'e.g. 8000 or Roskilde',
     find: 'Find',
+    kommune: 'kommune',
+    postnummer: 'postnummer',
   };
 
   var MESSAGES = {
-    empty: 'Enter a postnummer (4 digits)',
+    empty: 'Enter a postnummer (4 digits) or a kommune name',
     short: 'Enter a postnummer (4 digits)',
     invalid: 'A postnummer is 4 digits, like 8000',
     error: 'Could not load this area. Try again.',
@@ -59,31 +80,104 @@
   ];
 
   /** The input as {state, code}: 'empty', 'short' (1-3 digits), 'ok'
-   *  (exactly 4 ASCII digits) or 'invalid' (anything else). Trimmed. */
+   *  (exactly 4 ASCII digits), 'name' (#1326 M2: anything with a letter,
+   *  at most MAX_LENGTH characters; code is the text as typed, trimmed) or
+   *  'invalid' (anything else). Trimmed. */
   function parse(raw) {
     var code = String(raw == null ? '' : raw).trim();
     if (!code) return { state: 'empty', code: '' };
     if (CODE.test(code)) return { state: 'ok', code: code };
     if (DIGITS.test(code)) return { state: 'short', code: code };
+    if (!ALL_DIGITS.test(code) && LETTER.test(code)) return { state: 'name', code: code.slice(0, MAX_LENGTH) };
     return { state: 'invalid', code: code };
   }
 
   /** What a state says to the user. */
   function message(p) {
-    if (p && p.state === 'unknown') return 'There is no postnummer ' + p.code;
+    if (p && p.state === 'unknown') return 'There is no ' + (p.param === KOMMUNE ? 'kommune ' : 'postnummer ') + p.code;
+    if (p && p.state === 'none') return 'No kommune or postnummer named \u201c' + p.code + '\u201d';
+    if (p && p.state === 'choices') return p.total + ' matches for \u201c' + p.code + '\u201d: pick one';
     return MESSAGES[p && p.state] || MESSAGES.empty;
   }
 
-  /** The hint while a checked code is being looked up. */
-  function lookingUp(code) { return 'Looking up postnummer ' + code + '\u2026'; }
+  /** The pick list's last row when it is cut at CHOICES_CAP. */
+  function moreText(n) { return n + ' more: type more letters'; }
+
+  /** The heading of a kommune card's same-named postnumre. */
+  function relatedText(name) { return 'Postnumre named ' + name + ':'; }
+
+  /** The hint while a checked area is being looked up: a code (postnummer)
+   *  or a resolved area {param, label}. */
+  function lookingUp(a) {
+    if (a && typeof a === 'object') {
+      return 'Looking up ' + (a.param === KOMMUNE ? (a.label || 'kommune ' + a.code) : 'postnummer ' + a.code) + '\u2026';
+    }
+    return 'Looking up postnummer ' + a + '\u2026';
+  }
 
   /** The hint (a polite live region) once the card shows. */
   function showing(title) { return 'Showing ' + title; }
 
-  function fail(state, code) {
+  function fail(state, code, param) {
     var p = { ok: false, state: state, code: code };
+    if (param) p.param = param;
     p.message = message(p);
     return p;
+  }
+
+  /** The resolved area of a config entry (DagiFilter's entryFor shape).
+   *  typed is the code the user gave (a street-postcode member), else the
+   *  entry's code. A kommune's title says it is one: "Roskilde (kommune)". */
+  function fromEntry(e, typed) {
+    if (e.param === KOMMUNE) {
+      var label = e.label !== e.name ? e.label : e.name + ' (' + TEXT.kommune + ')';
+      return { ok: true, state: 'ok', param: KOMMUNE, typed: e.code, code: e.code, name: e.name, label: label, related: [] };
+    }
+    var t = typed || e.code;
+    return { ok: true, state: 'ok', param: PARAM, typed: t, code: e.code, name: e.name,
+      label: e.label + (e.code !== t ? ' (includes ' + t + ')' : ''), related: [] };
+  }
+
+  /** One pick-list row (or related link) for a hit. */
+  function choice(h) {
+    return { param: h.param === KOMMUNE ? KOMMUNE : PARAM, code: h.code, label: h.label,
+      kind: h.param === KOMMUNE ? TEXT.kommune : TEXT.postnummer };
+  }
+
+  /** #1326 M2: a name checked against the config (findByName is
+   *  DagiFilter.findByName). ok: a kommune whose whole name is the query
+   *  (owner decision 3; its same-named postnumre in related), else the one
+   *  hit. Two or more hits: {state: 'choices', choices (kommuner first, at
+   *  most CHOICES_CAP), more, total}; none: {state: 'none'}. Nothing is
+   *  requested here. */
+  function resolveName(raw, findByName) {
+    var q = String(raw == null ? '' : raw).trim().slice(0, MAX_LENGTH);
+    var hits = typeof findByName === 'function' ? (findByName(q, NAME_LAYERS) || []) : [];
+    if (!hits.length) return fail('none', q);
+    var whole = hits.filter(function (h) { return h.param === KOMMUNE && h.whole; });
+    if (whole.length === 1) {
+      var k = whole[0];
+      var r = fromEntry(k);
+      r.related = hits.filter(function (h) {
+        return h.param !== KOMMUNE && (h.whole || h.name.indexOf(k.name + ' ') === 0);
+      }).map(choice);
+      return r;
+    }
+    if (hits.length === 1) return fromEntry(hits[0]);
+    var p = { ok: false, state: 'choices', code: q, total: hits.length,
+      choices: hits.slice(0, CHOICES_CAP).map(choice), more: Math.max(0, hits.length - CHOICES_CAP) };
+    p.message = message(p);
+    return p;
+  }
+
+  /** A {param: 'postnr' | 'kommune', code} (a pick, a related link or a
+   *  hash) checked against the config. */
+  function resolveSel(sel, entryFor) {
+    var param = sel && sel.param === KOMMUNE ? KOMMUNE : PARAM;
+    var code = String((sel && sel.code) || '').trim();
+    if (param === PARAM) return resolve(code, entryFor);
+    var e = /^[0-9]{3,4}$/.test(code) && typeof entryFor === 'function' ? entryFor({ param: KOMMUNE, code: code }) : null;
+    return e ? fromEntry(e) : fail('unknown', code, KOMMUNE);
   }
 
   /** The input checked against the config (entryFor is
@@ -91,23 +185,33 @@
    *  postcode), name, label}; else {state, code, message}. */
   function resolve(raw, entryFor) {
     var p = parse(raw);
-    if (p.state !== 'ok') return fail(p.state, p.code);
+    // A postnummer has digits only: here a name is just not a code.
+    if (p.state !== 'ok') return fail(p.state === 'name' ? 'invalid' : p.state, p.code);
     var e = typeof entryFor === 'function' ? entryFor({ param: PARAM, code: p.code }) : null;
     if (!e) return fail('unknown', p.code);
-    var label = e.label + (e.code !== p.code ? ' (includes ' + p.code + ')' : '');
-    return { ok: true, state: 'ok', typed: p.code, code: e.code, name: e.name, label: label };
+    return fromEntry(e, p.code);
   }
 
-  /** The name shown while typing: the label of a checked 4-digit code, ''
-   *  otherwise (and before the config has loaded). */
-  function preview(raw, entryFor) {
+  /** The line shown while typing: the label of a checked 4-digit code, or
+   *  for a name (#1326 M2, findByName given) the one area it opens or the
+   *  number of matches; '' otherwise (and before the config has loaded).
+   *  One findByName pass per keystroke, no request. */
+  function preview(raw, entryFor, findByName) {
+    var p = parse(raw);
+    if (p.state === 'name') {
+      if (typeof findByName !== 'function') return '';
+      var n = resolveName(p.code, findByName);
+      if (n.ok) return n.label;
+      return n.state === 'choices' ? n.total + ' matches' : '';
+    }
     var r = resolve(raw, entryFor);
     return r.ok ? r.label : '';
   }
 
-  /** The area request's path for api() (a checked code only). */
-  function requestPath(code) {
-    return '/analytics/dagi-area?' + PARAM + '=' + encodeURIComponent(code);
+  /** The area request's path for api() (a checked code only; param is
+   *  'kommune' for a kommune, else postnr). */
+  function requestPath(code, param) {
+    return '/analytics/dagi-area?' + (param === KOMMUNE ? KOMMUNE : PARAM) + '=' + encodeURIComponent(code);
   }
 
   /** One lookup. deps: ready() resolves once the config has loaded (false
@@ -121,17 +225,31 @@
    *  does not know. */
   function lookup(raw, deps) {
     var p = parse(raw);
-    if (p.state !== 'ok') return Promise.resolve(fail(p.state, p.code));
+    if (p.state !== 'ok' && p.state !== 'name') return Promise.resolve(fail(p.state, p.code));
+    return run(p.code, deps, function () {
+      return p.state === 'name' ? resolveName(p.code, deps.findByName) : resolve(p.code, deps.entryFor);
+    });
+  }
+
+  /** #1326 M2: lookup() for a {param, code} (a pick from the list, a
+   *  related postnummer link, a #/home?findKommune= link): the same checks
+   *  and the same one request. */
+  function lookupSel(sel, deps) {
+    var code = String((sel && sel.code) || '');
+    return run(code, deps, function () { return resolveSel(sel, deps.entryFor); });
+  }
+
+  function run(code, deps, check) {
     return Promise.resolve(deps.ready()).then(function (loaded) {
-      if (loaded === false) return fail('error', p.code);
-      var r = resolve(p.code, deps.entryFor);
+      if (loaded === false) return fail('error', code);
+      var r = check();
       if (!r.ok) return r;
-      return Promise.resolve(deps.fetchArea(r.code)).then(function (resp) {
-        if (!resp || !resp.row || String(resp.row.code) !== r.code) return fail('error', p.code);
+      return Promise.resolve(deps.fetchArea(r.code, r.param)).then(function (resp) {
+        if (!resp || !resp.row || String(resp.row.code) !== r.code) return fail('error', code);
         var links = typeof deps.links === 'function' ? deps.links() : deps.links;
         return { ok: true, resolved: r, view: view(resp, r, links, deps.safeLink) };
       });
-    }).then(null, function () { return fail('error', p.code); });
+    }).then(null, function () { return fail('error', code); });
   }
 
   function fmtInt(n) {
@@ -159,7 +277,13 @@
     var near = row.nearestRepeaterKm;
     return {
       code: resolved.code,
+      param: resolved.param === KOMMUNE ? KOMMUNE : PARAM,
       title: resolved.label,
+      // #1326 M2: a kommune card's same-named postnumre, as Home links.
+      related: (resolved.related || []).map(function (c) {
+        return { code: c.code, label: c.label, href: '#/home?' + PARAM + '=' + encodeURIComponent(c.code) };
+      }),
+      relatedTitle: resolved.related && resolved.related.length ? relatedText(resolved.name) : '',
       population: pop != null && isFinite(Number(pop)) ? 'Population ' + fmtInt(pop) : '',
       window: 'Last 24 h' + (resp && resp.partialWindow ? ' (partial: ' + fmtDec(resp.coveredHours || 0) + ' h of data)' : ''),
       stats: [
@@ -184,44 +308,69 @@
     };
   }
 
-  /** The onward links for a checked code (a group key). */
-  function links(code) {
+  /** The onward links for a checked code (a group key); param 'kommune'
+   *  for a kommune (the DAGI param every area link uses), else postnr. */
+  function links(code, param) {
     var c = encodeURIComponent(code);
-    return LINKS.map(function (k) { return { key: k.key, label: k.label, href: k.route + PARAM + '=' + c }; });
+    var k = param === KOMMUNE ? KOMMUNE : PARAM;
+    return LINKS.map(function (l) { return { key: l.key, label: l.label, href: l.route + k + '=' + c }; });
   }
 
   /** The DAGI selection AreaShare.copyURL takes. */
-  function shareSel(code) { return { param: PARAM, code: String(code) }; }
+  function shareSel(code, param) { return { param: param === KOMMUNE ? KOMMUNE : PARAM, code: String(code) }; }
 
   function urlState() { return root.URLState || (root.window && root.window.URLState); }
 
+  function trimmed(v) { return v == null ? '' : String(v).trim(); }
+
   /** The raw, trimmed postnr of a #/home hash ('' for none). */
   function hashCode(hash) {
-    var v = urlState().parseHash(hash).params[PARAM];
-    return v == null ? '' : String(v).trim();
+    return trimmed(urlState().parseHash(hash).params[PARAM]);
   }
 
-  /** hash with postnr set to code ('' or null removes it). */
-  function hashWith(hash, code) {
+  /** #1326 M2: the lookup a #/home hash names, {param: 'postnr' |
+   *  'kommune', code}, or null. postnr wins over findKommune. */
+  function hashSel(hash) {
+    var params = urlState().parseHash(hash).params;
+    var pc = trimmed(params[PARAM]);
+    if (pc) return { param: PARAM, code: pc };
+    var kc = trimmed(params[KOMMUNE_PARAM]);
+    return kc ? { param: KOMMUNE, code: kc } : null;
+  }
+
+  /** hash with the lookup set: sel is a postnummer code, a {param, code}
+   *  (kommune is written as findKommune) or ''/null to remove it. One of
+   *  the two params at a time: the other is removed. */
+  function hashWith(hash, sel) {
     var u = {};
-    u[PARAM] = code == null ? '' : String(code);
+    u[PARAM] = '';
+    u[KOMMUNE_PARAM] = '';
+    if (sel && typeof sel === 'object') u[sel.param === KOMMUNE ? KOMMUNE_PARAM : PARAM] = String(sel.code || '');
+    else if (sel != null) u[PARAM] = String(sel);
     return urlState().updateHashParams(u, hash);
   }
 
   root.HomeArea = {
     TEXT: TEXT,
+    MAX_LENGTH: MAX_LENGTH,
+    CHOICES_CAP: CHOICES_CAP,
     parse: parse,
     message: message,
+    moreText: moreText,
     lookingUp: lookingUp,
     showing: showing,
     resolve: resolve,
+    resolveName: resolveName,
+    resolveSel: resolveSel,
     preview: preview,
     requestPath: requestPath,
     lookup: lookup,
+    lookupSel: lookupSel,
     view: view,
     links: links,
     shareSel: shareSel,
     hashCode: hashCode,
+    hashSel: hashSel,
     hashWith: hashWith,
   };
 })(typeof window !== 'undefined' ? window : this);
