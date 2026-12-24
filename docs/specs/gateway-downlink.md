@@ -768,9 +768,12 @@ A membership lookup that fails denies access, though not in the same words as a 
 **The site admin** (`gateway.siteAdminAccounts`, Q10). An account the list names may send Ping and
 Guest status, `REQ`, `ANON_REQ` and `PATH`, to any repeater, its own or not, through any observer
 that offers downlink, its own, another account's or one nobody owns. Only on the main listener: on
-the console's it is an account like any other. Never CLI, so nothing it sends can change a
-repeater's settings. The node page sends no password; the server cannot see whether an encrypted
+the console's it is an account like any other. Never CLI, so it cannot send a command that changes
+a repeater's settings. The node page sends no password; the server cannot see whether an encrypted
 login carries one, so a login with a password is the one thing the page, not the server, keeps out.
+Such a login matters: one with a repeater's admin password, the firmware's default included, gets
+admin reads such as the repeater's access list, and the repeater keeps that key as an admin until
+its owner removes it. The server cannot stop that; only the page does.
 Every other rule holds as for anyone: the target must be a repeater the site does not hide, the
 observer must offer downlink now, a route with hops must pass its checks, and the same limits
 charge it. While the gateway is on and open to it, `GET /api/account` carries
