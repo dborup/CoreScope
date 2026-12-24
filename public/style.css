@@ -1405,11 +1405,6 @@ img.brand-logo {
 .panel-left {
   flex: 1; min-width: 0; overflow: auto; padding: 8px 12px;
 }
-/* #1609: the Packets list places its rows itself (each live packet redraws
-   them all). Scroll anchoring re-anchored on the new rows and moved a
-   scrolled list 14 to 39 px per live packet. Content above the table is
-   still anchored. */
-#pktBody { overflow-anchor: none; }
 .panel-right {
   width: 420px; min-width: 280px; max-width: 70vw; border-left: 1px solid var(--border);
   background: var(--detail-bg); overflow-y: auto; padding: 16px;

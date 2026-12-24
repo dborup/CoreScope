@@ -1088,7 +1088,6 @@
   // renderTableRows() call on the next rAF, preventing rapid full rebuilds.
   function scheduleWSRender() {
     _wsRenderDirty = true;
-    _wsKeepTop = true; // #1609: the next render keeps a scrolled list's top packet
     if (_wsRafId) return;  // already scheduled
     _wsRafId = requestAnimationFrame(function () {
       _wsRafId = null;
@@ -1098,7 +1097,11 @@
         // the focus. renderTableRows() runs to its end synchronously (no await).
         const tbody = document.getElementById('pktBody');
         const focus = tbody ? _rowFocus(tbody) : null;
+        // #1609: this render keeps a scrolled list's top packet; a filter or
+        // sort render that comes before it does not.
+        _wsKeepTop = true;
         renderTableRows();
+        _wsKeepTop = false;
         if (focus) _restoreRowFocus(tbody, focus);
       }
     });
@@ -1130,7 +1133,7 @@
   let _wsRenderTimer = null;      // debounce timer for WS-triggered renders
   let _wsRafId = null;            // rAF id for coalescing WS-triggered renders (#396)
   let _wsRenderDirty = false;     // dirty flag for rAF render coalescing (#396)
-  let _wsKeepTop = false;         // the next renderTableRows() brings live packets in (#1609)
+  let _wsKeepTop = false;         // the running renderTableRows() brings live packets in (#1609)
   let _liveTopRows = null;        // the row the last live packet put at the top (#1609)
   let _observerFilterSet = null;  // cached Set from filters.observer, hoisted above loops (#427)
 
@@ -4041,7 +4044,6 @@
     const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
     // #1609: live packets keep the packet at the top of a scrolled list.
     const liveTop = _wsKeepTop ? _liveTopBefore(scrollContainer, tbody) : null;
-    _wsKeepTop = false;
 
     // Update dynamic parts of the header
     const countEl = document.querySelector('#pktLeft .count');

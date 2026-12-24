@@ -108,6 +108,7 @@ function focusState(page) {
     return { tag: el ? el.tagName : null, id: (el && el.id) || '', hash: tr ? tr.dataset.hash : null,
       dataId: tr ? tr.dataset.id || '' : null, row: !!tr && el === tr,
       pill: !!(el && el.classList && el.classList.contains('path-overflow-pill')),
+      rowTop: tr ? tr.getBoundingClientRect().top : null,
       scrollTop: document.getElementById('pktLeft').scrollTop };
   });
 }
@@ -152,7 +153,10 @@ async function assertKept(page, f0, where) {
   const f = await focusState(page);
   const same = f.hash === f0.hash && f.dataId === f0.dataId && f.row === f0.row && f.pill === f0.pill;
   assert(same, `${where}: the focus went from ${describe(f0)} to ${describe(f)}`);
-  assert(Math.abs(f.scrollTop - f0.scrollTop) <= 1, `${where}: the list moved (scrollTop ${f0.scrollTop} -> ${f.scrollTop})`);
+  // #1609: a scrolled list scrolls past the new rows, so the row stays where
+  // it was on screen; at the very top they push in and nothing scrolls.
+  if (f0.scrollTop > 0) assert(Math.abs(f.rowTop - f0.rowTop) <= 1, `${where}: the focused row moved (top ${f0.rowTop} -> ${f.rowTop})`);
+  else assert(f.scrollTop === 0, `${where}: the list moved (scrollTop 0 -> ${f.scrollTop})`);
 }
 
 // The next Tab goes on from the focused row: into it or to the next row.
