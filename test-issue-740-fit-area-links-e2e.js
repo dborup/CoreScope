@@ -133,7 +133,8 @@ async function view(page) {
     const map = (0, eval)('(' + getter + ')')();
     if (!map) return null;
     const b = map.getBounds(), c = map.getCenter();
-    return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast(), lat: c.lat, lng: c.lng, zoom: map.getZoom() };
+    const px = map.project(c, map.getZoom()); // the centre in world pixels at this zoom
+    return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast(), lat: c.lat, lng: c.lng, zoom: map.getZoom(), x: px.x, y: px.y };
   }, MAP_JS);
 }
 
@@ -182,6 +183,18 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, 'fit-' + name + '.png') });
 }
 
+/** Runs release() (the end of a drag) and waits for the map's next
+ *  moveend: at once without inertia, else when the drag's inertia
+ *  animation has ended, which may be well after 700 ms (#1651). */
+async function settledAfter(page, release) {
+  await page.evaluate((getter) => {
+    const map = (0, eval)('(' + getter + ')')();
+    window.__panSettled = new Promise((r) => map.once('moveend', r));
+  }, MAP_JS);
+  await release();
+  await page.evaluate(() => Promise.race([window.__panSettled, new Promise((_, no) => setTimeout(() => no(new Error('no moveend after the pan')), 10000))]));
+}
+
 /** A manual pan: a mouse drag, or a finger through CDP on a phone. */
 async function pan(page, phone) {
   const sel = (await page.evaluate(() => location.hash.indexOf('#/live') === 0)) ? '#liveMap' : '#leaflet-map';
@@ -191,14 +204,14 @@ async function pan(page, phone) {
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x - 160, y - 120, { steps: 10 });
-    await page.mouse.up();
+    await settledAfter(page, () => page.mouse.up());
   } else {
     const cdp = await page.context().newCDPSession(page);
     const touch = (type, px, py) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: px, y: py }] });
     await touch('touchStart', x, y);
     for (let k = 1; k <= 10; k++) { await touch('touchMove', x - 12 * k, y - 9 * k); await delay(16); }
     await delay(200); // held still: no fling
-    await touch('touchEnd');
+    await settledAfter(page, () => touch('touchEnd'));
     await cdp.detach();
   }
   await delay(700);
@@ -231,7 +244,9 @@ async function hold(page, re) {
 
 const near = (v, want) => !!v && Math.abs(v.lat - want.lat) < 0.01 && Math.abs(v.lng - want.lng) < 0.01 && v.zoom === want.zoom;
 
-const moved = (a, b) => Math.abs(a.lat - b.lat) > 1e-6 || Math.abs(a.lng - b.lng) > 1e-6 || a.zoom !== b.zoom;
+// Moved: another zoom, or the centre half a pixel or more away at that zoom (a refit moves it hundreds).
+// The sub-pixel drift (#1651) was Leaflet's drag inertia still easing out when the view was read, not URL rounding.
+const moved = (a, b) => a.zoom !== b.zoom || Math.hypot(a.x - b.x, a.y - b.y) >= 0.5;
 
 /** A node reload and the outline checkbox off and on, through their own
  *  change handlers (the controls may be folded away on a phone). */
