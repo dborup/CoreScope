@@ -20,7 +20,8 @@
 //     not hit-testable at their centres: the topmost element is in
 //     #liveHeader
 //   - a panel control inside the overlap is hit-testable, and a tap on it
-//     works (a region quick-pick turns pressed, an input takes focus)
+//     works (a region quick-pick turns pressed, an input takes focus, the
+//     region dropdown opens)
 //   - a tap on the gear closes the panel; the three feed targets are
 //     hit-testable again and a tap on #feedHideBtn hides the feed
 // Guard: a panel that fits (1024×500, 16 groups) is not capped, and the feed
@@ -64,19 +65,22 @@ function state(page) {
     const fr = feed.getBoundingClientRect();
     // A visible panel control whose centre is inside the feed card and the
     // panel's scroll box: a region quick-pick where there is one, else an
-    // input (at 653×320 the node filter sits there).
+    // input (at 653×320 the node filter sits there), else the region
+    // dropdown trigger (#1623: at 820×400 with the Mac system font the
+    // toggles wrap to a third line, the quick-picks move below the feed and
+    // "All Regions" is the control in the overlap).
     const box = document.getElementById('liveControlsBody').getBoundingClientRect();
     const inside = (el) => {
       const [x, y] = centre(el);
       return el.getClientRects().length > 0 && x > fr.left && x < fr.right && y > fr.top && y < fr.bottom &&
         y > box.top && y < box.bottom;
     };
-    const cands = [...document.querySelectorAll('#liveControlsBody .region-quick-pick, #liveControlsBody input[id]')].filter(inside);
-    const pick = cands.find((el) => el.matches('.region-quick-pick')) || cands[0];
+    const cands = [...document.querySelectorAll('#liveControlsBody .region-quick-pick, #liveControlsBody input[id], #liveControlsBody .region-dropdown-trigger')].filter(inside);
+    const pick = cands.find((el) => el.matches('.region-quick-pick')) || cands.find((el) => el.matches('input')) || cands[0];
     const under = pick ? {
       sel: pick.matches('.region-quick-pick')
         ? `#liveControlsBody .region-quick-pick[data-region-group="${pick.getAttribute('data-region-group')}"]`
-        : '#' + pick.id,
+        : pick.matches('input') ? '#' + pick.id : '#liveControlsBody .region-dropdown-trigger',
       centre: centre(pick),
       hit: (() => { const [x, y] = centre(pick); const t = document.elementFromPoint(x, y); return !!t && pick.contains(t); })(),
     } : null;
@@ -166,10 +170,12 @@ async function runCapped(browser, w, h, touch, nGroups) {
     assert(s.under, `no panel control centre inside the feed ${s.feed}`);
     assert(s.under.hit, `${s.under.sel} at ${s.under.centre.map(Math.round)} is covered (feed z-index ${s.feedZ})`);
     await tap(page, touch, s.under.centre);
-    // A quick-pick turns pressed; an input takes focus.
+    // A quick-pick turns pressed; an input takes focus; the dropdown opens.
     const r = await page.evaluate((sel) => {
       const el = document.querySelector(sel);
-      return el.matches('.region-quick-pick') ? el.getAttribute('aria-pressed') === 'true' : document.activeElement === el;
+      if (el.matches('.region-quick-pick')) return el.getAttribute('aria-pressed') === 'true';
+      if (el.matches('.region-dropdown-trigger')) return el.getAttribute('aria-expanded') === 'true';
+      return document.activeElement === el;
     }, s.under.sel);
     assert(r, `the tap on ${s.under.sel} did not reach it`);
   });
