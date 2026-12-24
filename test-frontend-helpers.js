@@ -4651,6 +4651,10 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     const ws = src.slice(src.indexOf('wsHandler = debouncedOnWS'), src.indexOf('function destroy()'));
     assert.ok(!/_liveMoved\.add/.test(ws), 'the live handler adds through noteLiveMoved only');
     assert.strictEqual((ws.match(/noteLiveMoved\(/g) || []).length, 3);
+    // Each render takes the set and starts afresh; without that it fills up
+    // after PACKET_LIMIT live packets and no redraw keeps the top any more.
+    const render = src.slice(src.indexOf('async function renderTableRows('), src.indexOf('async function renderTableRows(') + 12000);
+    assert.ok(/const liveMoved = _liveMoved;\s*_liveMoved = new Set\(\);/.test(render), 'renderTableRows takes the set and replaces it');
   });
 
   test('_liveTopRow (#1641): a redraw of the same packets (no live packet) finds the top packet at its own row', () => {
