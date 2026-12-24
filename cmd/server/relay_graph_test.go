@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +73,9 @@ func TestRelayGraph_FloodOnly_951(t *testing.T) {
 		{txID: 2, ts: 102, path: `["E5F6"]`, flood: false},
 	}
 	g := buildRelayGraph(in, relayTestResolver(), relayOpts())
-	if g.Totals.Observations != 3 || g.Totals.FloodObservations != 1 || g.Totals.DirectObservations != 2 || g.Totals.DirectPackets != 2 {
+	if g.Totals.Observations != 3 || g.Totals.FloodObservations != 1 || g.Totals.DirectObservations != 2 || g.Totals.DirectPackets != 1 {
+		// #951 review 11: tx1's flood copy is counted, so only tx2 is a
+		// direct packet that is left out.
 		t.Fatalf("totals: %+v", g.Totals)
 	}
 	if g.Totals.Packets != 1 {
@@ -696,5 +700,149 @@ func TestRelayGraph_ResponseSizeAtCaps_951(t *testing.T) {
 	}
 	if len(raw) > 200_000 {
 		t.Fatalf("response %d bytes", len(raw))
+	}
+}
+
+// #951 review 2: the handler filters every serve, also a cached answer, by
+// the current hidden keys: a named hidden repeater (with its edges) and an
+// unnamed token that is a prefix of a key on the config blacklist only.
+func TestHandleObserverRelays_HiddenRelayServeTime_951(t *testing.T) {
+	srv, router := setupTestServer(t)
+	get := func() RelayGraphResponse {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/observers/obs1/relays", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		var resp RelayGraphResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	// The first serve builds from the store and primes the hidden snapshot.
+	if resp := get(); !relayRespHas(resp, "?AA") || !relayRespHas(resp, "?BB") {
+		t.Fatalf("setup: obs1's 1-byte hops aa, bb expected: %+v", resp.Nodes)
+	}
+	hiddenKey := "aa11" + strings.Repeat("0", 60)
+	visibleKey := "cc22" + strings.Repeat("0", 60)
+	// seed caches a synthetic answer under the current generation: a named
+	// hidden dependency, a named visible repeater, the store's unnamed rows.
+	seed := func() string {
+		key := "obs1|" + strconv.Itoa(relayDefaultHours) + "|g" + strconv.FormatUint(srv.cfg.BlacklistGeneration(), 10)
+		e, ok := srv.relays.get(key)
+		if !ok {
+			get() // build it under this generation
+			if e, ok = srv.relays.get(key); !ok {
+				t.Fatalf("no cache entry %q", key)
+			}
+		}
+		var nodes []RelayGraphNode
+		for _, n := range e.resp.Nodes {
+			if n.Resolved {
+				continue
+			}
+			nodes = append(nodes, n)
+		}
+		nodes = append(nodes,
+			RelayGraphNode{Key: hiddenKey, Prefix: "AA11", Name: "Hidden One", Resolved: true, Packets: 80, SolePackets: 80, SoleShare: 0.8, Share: 0.8, SenderAreas: 3, Dependency: true},
+			RelayGraphNode{Key: visibleKey, Prefix: "CC22", Name: "Visible One", Resolved: true, Packets: 40, Share: 0.4})
+		e.resp.Nodes = nodes
+		e.resp.Edges = []RelayGraphEdge{{From: hiddenKey, To: visibleKey, Count: 9}, {From: visibleKey, To: "obs1", Count: 9}}
+		srv.relays.put(key, e)
+		return key
+	}
+	seed()
+	if resp := get(); !relayRespHas(resp, hiddenKey) || resp.Totals.WithheldHops != 0 {
+		t.Fatalf("nothing hidden yet, the cached answer is served as is: %+v", resp.Totals)
+	}
+	srv.cfg.SetNodeBlacklist([]string{hiddenKey})
+	key := seed()
+	for serve := 0; serve < 2; serve++ { // the cached answer, served twice
+		resp := get()
+		raw, _ := json.Marshal(resp)
+		for _, leak := range []string{hiddenKey, "Hidden One", `"?AA"`} {
+			if strings.Contains(string(raw), leak) {
+				t.Fatalf("serve %d: hidden %s served: %s", serve, leak, raw)
+			}
+		}
+		if !relayRespHas(resp, visibleKey) || !relayRespHas(resp, "?BB") {
+			t.Fatalf("serve %d: visible rows dropped: %s", serve, raw)
+		}
+		if resp.Totals.WithheldHops != 2 || !resp.Totals.WithheldDependency {
+			t.Fatalf("serve %d: withheld %+v", serve, resp.Totals)
+		}
+		if len(resp.Edges) != 1 || resp.Edges[0].From != visibleKey {
+			t.Fatalf("serve %d: edges %+v", serve, resp.Edges)
+		}
+	}
+	if e, _ := srv.relays.get(key); !relayRespHas(e.resp, hiddenKey) || e.resp.Totals.WithheldHops != 0 {
+		t.Fatal("the cache must keep the unfiltered answer")
+	}
+}
+
+// #951 review 7: a singleflight leader whose request went away while it
+// queued for a cold slot answers 503 with Retry-After, and caches nothing.
+func TestHandleObserverRelays_CancelledLeader503_951(t *testing.T) {
+	srv, router := setupTestServer(t)
+	srv.reach.cold.configure(1, 5*time.Second, nil)
+	if err := srv.reach.cold.acquire(context.Background()); err != nil { // the only slot is busy
+		t.Fatal(err)
+	}
+	defer srv.reach.cold.release()
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest("GET", "/api/observers/obs1/relays", nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { router.ServeHTTP(w, req); close(done) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for len(srv.reach.cold.queued) == 0 { // the leader is queued
+		if time.Now().After(deadline) {
+			t.Fatal("the request never queued for a slot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("cancelled leader: %d Retry-After %q: %s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+	if len(srv.relays.cache) != 0 {
+		t.Fatal("a cancelled build was cached")
+	}
+}
+
+// #951 review 7 and 10: the window is clamped to the store's retention,
+// and max_hours says how far back the store reaches.
+func TestHandleObserverRelays_RetentionClamp_951(t *testing.T) {
+	srv, router := setupTestServer(t)
+	get := func(q string) RelayGraphResponse {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/observers/obs1/relays"+q, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("%s: status %d: %s", q, w.Code, w.Body.String())
+		}
+		var resp RelayGraphResponse
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp
+	}
+	srv.store.retentionHours = 30
+	if r := get("?hours=168"); r.Window.Hours != 30 || r.Window.MaxHours != 30 {
+		t.Fatalf("168 h at 30 h retention: %+v", r.Window)
+	}
+	if r := get("?hours=24"); r.Window.Hours != 24 || r.Window.MaxHours != 30 {
+		t.Fatalf("24 h at 30 h retention: %+v", r.Window)
+	}
+	srv.store.retentionHours = 0.5
+	if r := get("?hours=24"); r.Window.Hours != 1 || r.Window.MaxHours != 1 {
+		t.Fatalf("24 h at 0.5 h retention: %+v", r.Window)
+	}
+	srv.store.retentionHours = 0 // no retention limit
+	if r := get("?hours=168"); r.Window.Hours != 168 || r.Window.MaxHours != relayMaxHours {
+		t.Fatalf("168 h without retention: %+v", r.Window)
 	}
 }

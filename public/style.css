@@ -1841,7 +1841,9 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-more { margin-top: 8px; min-height: 44px; }
 .obs-relays-window { display: flex; gap: 8px; margin-top: 10px; }
 .obs-relays-win { min-height: 44px; min-width: 64px; }
-.obs-relays-win[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* #951 review 14: the accessible accent surface (#1668 M2), not --accent text. */
+.obs-relays-win[aria-pressed="true"] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
+.obs-relays-retry { margin-top: 8px; min-height: 44px; }
 .obs-dn-asof { font-size: 11px; margin-top: 6px; }
 .obs-dn-spark { font-size: 10px; }
 /* A 24 px tap target for the neighbor link, still ellipsized in its cell. */

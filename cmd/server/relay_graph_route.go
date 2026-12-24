@@ -3,9 +3,11 @@ package main
 // #951 M1: GET /api/observers/{id}/relays?hours=24, the store copy and the
 // response cache. The aggregation is relay_graph.go.
 //
-// Cost per cache miss: one pass over the observer's byObserver slice under
-// the store's read lock (pointers and a cached timestamp only), then
-// buildRelayGraph outside every lock. No ingest work, no SQL besides the
+// Cost per cache miss: one pass over the observer's whole byObserver slice
+// under the store's read lock (pointers and a cached timestamp only; the
+// window and relayMaxObs are applied while copying and in buildRelayGraph,
+// so the pass is O(the observer's observations in the store), not bounded
+// by the cap), then buildRelayGraph outside every lock. No ingest work, no SQL besides the
 // observer row and no inactive-roster read. Results are cached per observer, window and blacklist
 // generation for relayCacheTTL; hidden repeaters are removed on every
 // serve, so a visibility change never waits for the TTL.
@@ -80,7 +82,8 @@ func (st *relayState) put(key string, e relayCacheEntry) {
 
 // copyObserverRelayObs copies observer id's observations at or after since
 // under the read lock: flood judged per observation, bridge TX copies
-// skipped. known is false when the store holds no observation of id.
+// skipped. It walks the observer's whole slice; relayMaxObs is applied
+// later, outside the lock, by buildRelayGraph. known is false when the store holds no observation of id.
 func (s *PacketStore) copyObserverRelayObs(id string, since time.Time) (out []relayObs, known bool) {
 	s.mu.RLock()
 	n := len(s.byObserver[id])
@@ -151,8 +154,21 @@ func (s *Server) observerRelayAnchor(id string) (name string, known bool) {
 	return name, known
 }
 
+// relayMaxHoursFor is the longest window the store can answer:
+// relayMaxHours, clamped to its retention (at least 1 h).
+func relayMaxHoursFor(retentionHours float64) int {
+	m := relayMaxHours
+	if retentionHours > 0 && float64(m) > retentionHours {
+		m = int(retentionHours)
+		if m < 1 {
+			m = 1
+		}
+	}
+	return m
+}
+
 // relayHours parses ?hours=: default relayDefaultHours, clamped to
-// 1..relayMaxHours and to the store's retention.
+// 1..relayMaxHoursFor(retention).
 func relayHours(r *http.Request, retentionHours float64) int {
 	h := relayDefaultHours
 	if v := r.URL.Query().Get("hours"); v != "" {
@@ -163,14 +179,8 @@ func relayHours(r *http.Request, retentionHours float64) int {
 	if h < 1 {
 		h = 1
 	}
-	if h > relayMaxHours {
-		h = relayMaxHours
-	}
-	if retentionHours > 0 && float64(h) > retentionHours {
-		h = int(retentionHours)
-		if h < 1 {
-			h = 1
-		}
+	if m := relayMaxHoursFor(retentionHours); h > m {
+		h = m
 	}
 	return h
 }
@@ -269,7 +279,7 @@ func (s *Server) computeObserverRelays(id, name string, hours int) (relayCacheEn
 	g := buildRelayGraph(in, res, opt)
 	return relayCacheEntry{at: now, resp: RelayGraphResponse{
 		Anchor: RelayAnchor{Kind: "observer", ID: id, Name: name},
-		Window: RelayWindow{Hours: hours, Since: since.Format(time.RFC3339), MaxHours: relayMaxHours},
+		Window: RelayWindow{Hours: hours, Since: since.Format(time.RFC3339), MaxHours: relayMaxHoursFor(s.store.retentionHours)},
 		Totals: g.Totals,
 		Rules:  relayRules(),
 		Nodes:  g.Nodes,

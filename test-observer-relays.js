@@ -23,18 +23,19 @@ function t(name, fn) {
 function makeEl(tag) {
   const el = {
     tagName: tag.toUpperCase(), className: '', textContent: '', title: '', href: '', type: '',
-    hidden: false, style: {}, attrs: {}, children: [], listeners: {}, parent: null,
+    hidden: false, disabled: false, tabIndex: 0, style: {}, attrs: {}, children: [], listeners: {}, parent: null,
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     appendChild(c) { c.parent = this; this.children.push(c); return c; },
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     click() { (this.listeners.click || []).forEach(fn => fn()); },
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); },
+    focus() { doc.activeElement = this; },
   };
   Object.defineProperty(el, 'innerHTML', { set() { throw new Error('innerHTML used'); }, get() { return ''; } });
   return el;
 }
-const doc = { createElement: makeEl };
+const doc = { createElement: makeEl, activeElement: null };
 function all(root, pred, out = []) {
   if (pred(root)) out.push(root);
   root.children.forEach(c => all(c, pred, out));
@@ -88,8 +89,13 @@ t('window in the URL: default 24 h, ?relays=7d is 168 h', () => {
 
 t('windowHash writes the window and section=relays, keeps other params', () => {
   assert.strictEqual(R.windowHash('#/observers/ABC?x=1', 168), '#/observers/ABC?x=1&relays=7d&section=relays');
-  assert.strictEqual(R.windowHash('#/observers/ABC?relays=7d&section=score', 24), '#/observers/ABC?section=relays');
+  assert.strictEqual(R.windowHash('#/observers/ABC?relays=7d&section=relays', 24), '#/observers/ABC?section=relays');
   assert.strictEqual(R.windowFromHash(R.windowHash('#/observers/ABC', 168)), 168);
+});
+
+t('windowHash keeps another open section (review 9)', () => {
+  assert.strictEqual(R.windowHash('#/observers/ABC?section=score-data', 168), '#/observers/ABC?section=score-data&relays=7d');
+  assert.strictEqual(R.windowHash('#/observers/ABC?relays=7d&section=obs-placement', 24), '#/observers/ABC?section=obs-placement');
 });
 
 t('pct rounds and shows <1% for a small non-zero share', () => {
@@ -102,7 +108,8 @@ t('pct rounds and shows <1% for a small non-zero share', () => {
 t('groups: the server verdict decides; a high share alone is not a dependency', () => {
   const g = plain(R.groups(resp()));
   assert.deepStrictEqual(g.dependencies.map(n => n.name), ['TwinOak Ebeltoft']);
-  assert.deepStrictEqual(g.carried.map(n => n.key.slice(0, 4)), ['bb22', '?EF']);
+  assert.deepStrictEqual(g.carried.map(n => n.key.slice(0, 4)), ['bb22']);
+  assert.deepStrictEqual(g.unnamed.map(n => n.key), ['?EF']);
   // 83 % share, not flagged by the server -> carried
   assert.ok(g.carried.some(n => n.share === 0.83));
 });
@@ -134,17 +141,36 @@ t('groups: a high sole share that misses the rule is not "carried" and says why'
     node('bb22' + '0'.repeat(60), { share: 0.83, sole_share: 0.12 }),
   ] }, { packets: 1000 });
   const g = plain(R.groups(r));
-  assert.deepStrictEqual(g.belowRule.map(n => n.key.slice(0, 4)), ['?AB1', 'cc33', 'dd44']);
+  assert.deepStrictEqual(g.belowRule.map(n => n.key.slice(0, 4)), ['cc33', 'dd44']);
   assert.deepStrictEqual(g.carried.map(n => n.key.slice(0, 4)), ['bb22']);
-  assert.strictEqual(R.belowRuleReason(g.belowRule[0], r), 'not named');
-  assert.strictEqual(R.belowRuleReason(g.belowRule[1], r), '1 sender area');
-  assert.strictEqual(R.belowRuleReason(g.belowRule[2], r), 'only 12 packets');
+  assert.strictEqual(R.belowRuleReason(g.belowRule[0], r), '1 sender area');
+  assert.strictEqual(R.belowRuleReason(g.belowRule[1], r), 'only 12 packets');
   const root = R.section(r, {}, doc);
   const rows = byTestId(root, 'obs-relays-below-row');
-  assert.strictEqual(rows.length, 3);
+  assert.strictEqual(rows.length, 2);
   assert.ok(/Only way in, below the rule/.test(text(root)));
-  assert.ok(/90%/.test(text(rows[1])) && /not a dependency: 1 sender area/.test(text(rows[1])), text(rows[1]));
-  assert.ok(!/alone/.test(text(rows[1])));
+  assert.ok(/90%/.test(text(rows[0])) && /not a dependency: 1 sender area/.test(text(rows[0])), text(rows[0]));
+  assert.ok(!/alone/.test(text(rows[0])));
+});
+
+t('unnamed tokens never stand under "Only way in" (review 4)', () => {
+  const r = resp({ nodes: [
+    node('?33', { key: '?33', prefix: '33', resolved: false, name: undefined, share: 0.9, sole_share: 0.84, sole_packets: 800, sender_areas: 9 }),
+    node('?8A', { key: '?8A', prefix: '8A', resolved: false, name: undefined, share: 0.7, sole_share: 0.65, sole_packets: 600, sender_areas: 4 }),
+    node('bb22' + '0'.repeat(60), { share: 0.5, sole_share: 0.1 }),
+  ] }, { packets: 1000 });
+  const g = plain(R.groups(r));
+  assert.deepStrictEqual(g.belowRule, []);
+  assert.deepStrictEqual(g.dependencies, []);
+  assert.deepStrictEqual(g.unnamed.map(n => n.key), ['?33', '?8A']);
+  const root = R.section(r, {}, doc);
+  assert.strictEqual(byTestId(root, 'obs-relays-below-row').length, 0);
+  assert.ok(!/Only way in, below the rule/.test(text(root)));
+  const rows = byTestId(byTestId(root, 'obs-relays-unnamed')[0], 'obs-relays-row');
+  assert.strictEqual(rows.length, 2);
+  assert.ok(/Unnamed hops \(one hash can be several repeaters\)/.test(text(root)), text(root));
+  assert.ok(/90% · on every copy 84%/.test(text(rows[0])), text(rows[0]));
+  assert.ok(!/alone|only way in/i.test(text(rows[0])), text(rows[0]));
 });
 
 t('a window clamped to a shorter retention still presses 7 d', () => {
@@ -158,9 +184,51 @@ t('describe: hidden repeaters only as a count, and a possible dependency among t
   let d = plain(R.describe(resp(null, { withheld_hops: 3 })));
   assert.ok(d.notes.includes('3 hops withheld.'), JSON.stringify(d.notes));
   d = plain(R.describe(resp(null, { withheld_hops: 1, withheld_dependency: true })));
-  assert.ok(d.notes.includes('1 hop withheld. A repeater this traffic depends on may be among them.'), JSON.stringify(d.notes));
+  assert.ok(d.notes.includes('1 hop withheld. It met the dependency rule.'), JSON.stringify(d.notes));
+  d = plain(R.describe(resp(null, { withheld_hops: 3, withheld_dependency: true })));
+  assert.ok(d.notes.includes('3 hops withheld. One of them met the dependency rule.'), JSON.stringify(d.notes));
   d = plain(R.describe(resp()));
   assert.ok(!d.notes.some(n => /withheld/.test(n)));
+});
+
+t('describe: a withheld dependency and no visible one do not contradict (review 3)', () => {
+  const r = resp({ nodes: [node('bb22' + '0'.repeat(60))] }, { withheld_hops: 1, withheld_dependency: true });
+  const d = plain(R.describe(r));
+  assert.strictEqual(d.noDependency, 'No visible repeater met the dependency rule; a withheld one did.');
+  assert.ok(!/^No repeater met/.test(JSON.stringify(d)), JSON.stringify(d));
+});
+
+t('describe: no "Try 7 d." when the store holds no more than the window (review 10)', () => {
+  let d = plain(R.describe(resp({ window: { hours: 24, max_hours: 24 } }, { packets: 12 })));
+  assert.strictEqual(d.empty, 'Not enough flood traffic in 24 h (12 packets).');
+  d = plain(R.describe(resp({ window: { hours: 12, max_hours: 12 } }, { packets: 12 })));
+  assert.strictEqual(d.empty, 'Not enough flood traffic in 12 h (12 packets).');
+  d = plain(R.describe(resp({ window: { hours: 24, max_hours: 30 } }, { packets: 12 })));
+  assert.strictEqual(d.empty, 'Not enough flood traffic in 24 h (12 packets). Try 7 d.');
+});
+
+t('section: the asked window stays pressed; 7 d is off when it adds nothing (review 10)', () => {
+  const root = R.section(resp({ window: { hours: 12, max_hours: 12 } }), { hours: 168 }, doc);
+  const btns = all(root, e => /\bobs-relays-win\b/.test(e.className));
+  assert.deepStrictEqual(btns.map(b => b.attrs['aria-pressed']), ['false', 'true']);
+  assert.deepStrictEqual(btns.map(b => b.disabled), [false, true]);
+  const open = R.section(resp({ window: { hours: 24, max_hours: 30 } }), { hours: 24 }, doc);
+  assert.deepStrictEqual(all(open, e => /\bobs-relays-win\b/.test(e.className)).map(b => b.disabled), [false, false]);
+});
+
+t('errorSection keeps the window buttons and offers a retry (review 1)', () => {
+  assert.strictEqual(typeof R.errorSection, 'function');
+  const calls = [];
+  const root = R.errorSection('API 429: busy', { hours: 168, onWindow: h => calls.push('w' + h), onRetry: () => calls.push('retry') }, doc);
+  assert.strictEqual(root.attrs['data-testid'], 'obs-relays-error');
+  assert.ok(/Relays unavailable: API 429: busy/.test(text(root)), text(root));
+  const btns = all(root, e => /\bobs-relays-win\b/.test(e.className));
+  assert.deepStrictEqual(btns.map(b => [b.textContent, b.attrs['aria-pressed']]), [['24 h', 'false'], ['7 d', 'true']]);
+  const retry = byTestId(root, 'obs-relays-retry')[0];
+  assert.ok(retry && retry.tagName === 'BUTTON' && retry.textContent === 'Retry');
+  retry.click();
+  btns[0].click();
+  assert.deepStrictEqual(calls, ['retry', 'w24']);
 });
 
 t('describe: empty and thin states', () => {
@@ -187,8 +255,9 @@ t('section: dependency row, carried rows, unknown prefix, links, no innerHTML', 
   assert.ok(/83% · alone 12%/.test(text(rows[0])), text(rows[0]));
   assert.ok(/\?EF/.test(text(rows[1])) && /unknown \(shared prefix\)/.test(text(rows[1])));
   assert.strictEqual(all(rows[1], e => e.tagName === 'A').length, 0, 'an unknown prefix is not a link');
+  assert.ok(/14% · on every copy 1%/.test(text(rows[1])), text(rows[1]));
   const s = text(root);
-  assert.ok(s.includes('Only way in (all copies came through it)') && s.includes('Carried (had alternatives)'));
+  assert.ok(s.includes('Only way in (all copies came through it)') && s.includes('Carried (had alternatives)') && s.includes('Unnamed hops'));
 });
 
 t('section: a hostile name stays text', () => {
@@ -206,9 +275,13 @@ t('section: more than VISIBLE_ROWS carried rows hide behind "Show all"', () => {
   assert.strictEqual(rows.filter(r => !r.hidden).length, R.VISIBLE_ROWS);
   const more = byTestId(root, 'obs-relays-more')[0];
   assert.strictEqual(more.textContent, 'Show all 14');
+  more.focus();
   more.click();
   assert.strictEqual(rows.filter(r => !r.hidden).length, 14);
   assert.strictEqual(byTestId(root, 'obs-relays-more').length, 0);
+  // review 8: focus moves to the first revealed row, not to <body>.
+  assert.strictEqual(doc.activeElement, rows[R.VISIBLE_ROWS]);
+  assert.strictEqual(rows[R.VISIBLE_ROWS].tabIndex, -1);
 });
 
 t('section: window buttons show the pressed one and call onWindow for the other', () => {

@@ -43,7 +43,7 @@ const (
 	relayMinEdgeCount      = 3       // edges seen fewer times are dropped
 	relayMaxEdges          = 300     // edges kept, by count
 	relayMaxNodes          = 200     // repeaters kept, by sole share then share
-	relayMaxObs            = 250_000 // observations read, newest first
+	relayMaxObs            = 250_000 // observations aggregated, newest first (the copy reads all)
 )
 
 // relayLayerBuckets bounds the hop-distance histogram per node.
@@ -70,7 +70,7 @@ type RelayAnchor struct {
 type RelayWindow struct {
 	Hours    int    `json:"hours"`
 	Since    string `json:"since"`
-	MaxHours int    `json:"max_hours"`
+	MaxHours int    `json:"max_hours"` // the longest window the store holds (<= 168)
 }
 
 // RelayTotals counts what the window held. Packets are unique flood
@@ -80,7 +80,7 @@ type RelayTotals struct {
 	Observations       int `json:"observations"`
 	FloodObservations  int `json:"flood_observations"`
 	DirectObservations int `json:"direct_observations"` // not drawn
-	DirectPackets      int `json:"direct_packets"`      // unique packets with a direct copy
+	DirectPackets      int `json:"direct_packets"`      // unique packets heard only direct (left out)
 	ZeroHopPackets     int `json:"zero_hop_packets"`
 	Hops               int `json:"hops"`            // hop tokens on flood paths
 	UnresolvedHops     int `json:"unresolved_hops"` // of them, not named
@@ -338,8 +338,8 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 			}
 		}
 		i = j
-		if direct {
-			g.Totals.DirectPackets++
+		if direct && valid == 0 {
+			g.Totals.DirectPackets++ // only direct copies: left out entirely
 		}
 		if valid == 0 {
 			continue

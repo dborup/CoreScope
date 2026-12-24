@@ -1830,14 +1830,14 @@ func componentSchemas() map[string]interface{} {
 			"window": {Type: "object", Properties: map[string]*openAPISchema{
 				"hours":     {Type: "integer"},
 				"since":     {Type: "string", Format: "date-time"},
-				"max_hours": {Type: "integer"},
+				"max_hours": {Type: "integer", Description: "The longest window this server can answer: 168, or less when the store keeps fewer hours."},
 			}},
 			"totals": {Type: "object", Description: "Packets are unique flood packets: one heard several times counts once.", Properties: map[string]*openAPISchema{
 				"packets":             {Type: "integer"},
 				"observations":        {Type: "integer"},
 				"flood_observations":  {Type: "integer"},
 				"direct_observations": {Type: "integer", Description: "Counted, not drawn: a direct path says nothing about where a packet came from."},
-				"direct_packets":      {Type: "integer", Description: "Unique packets with at least one direct copy."},
+				"direct_packets":      {Type: "integer", Description: "Unique packets heard only as direct copies, so left out; a packet with a counted flood copy is not one."},
 				"zero_hop_packets":    {Type: "integer"},
 				"hops":                {Type: "integer", Description: "Hop tokens on flood paths."},
 				"unresolved_hops":     {Type: "integer", Description: "Of them, not named."},

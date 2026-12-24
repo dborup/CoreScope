@@ -12,8 +12,8 @@
  * repeaters only as a count.
  *
  * Pure helpers (windowFromHash, windowHash, groups, describe, pct) need no
- * DOM; section(resp, opts, doc) builds the body with createElement and
- * textContent only. window.ObserverRelays in the browser, module.exports in
+ * DOM; section(resp, opts, doc) and errorSection(message, opts, doc) build
+ * the body with createElement and textContent only. window.ObserverRelays in the browser, module.exports in
  * Node.
  *
  * VISIBLE_ROWS could go into the customizer later (AGENTS.md rule 8).
@@ -37,11 +37,13 @@
   }
 
   // windowHash: hash with the window written (?relays=7d, or dropped for
-  // 24 h) and ?section=relays, so the link opens on this section.
+  // 24 h) and ?section=relays, so the link opens on this section. Another
+  // open section (?section=score-data, obs-placement, ...) is kept, so the
+  // panel it opens stays open on the next reload.
   function windowHash(hash, hours) {
     var h = hashParams(hash);
     if (hours === 168) h.params.set('relays', '7d'); else h.params.delete('relays');
-    h.params.set('section', 'relays');
+    if (!h.params.get('section')) h.params.set('section', 'relays');
     var qs = h.params.toString();
     return h.base + (qs ? '?' + qs : '');
   }
@@ -73,29 +75,32 @@
 
   // groups, each in the server's order (sole share, then share):
   //   dependencies  the server's verdict;
-  //   belowRule     the only way in for at least the rule's share of the
-  //                 packets, but not a dependency (too few packets, one
-  //                 sender area, or not named): they had no alternative
-  //                 either, so they are not "carried";
-  //   carried       the rest.
+  //   belowRule     a named repeater that was the only way in for at least
+  //                 the rule's share of the packets, but not a dependency
+  //                 (too few packets or one sender area): it had no
+  //                 alternative either, so it is not "carried";
+  //   carried       the other named repeaters;
+  //   unnamed       unnamed hop tokens. A 1-byte token can be several
+  //                 repeaters, even across the copies of one packet, so it
+  //                 never stands under "Only way in" (review 4).
   function groups(resp) {
-    var deps = [], below = [], carried = [];
+    var deps = [], below = [], carried = [], unnamed = [];
     var minShare = rulesOf(resp).share;
     var nodes = (resp && Array.isArray(resp.nodes)) ? resp.nodes : [];
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
-      if (n.dependency === true) deps.push(n);
+      if (!n.resolved) unnamed.push(n);
+      else if (n.dependency === true) deps.push(n);
       else if ((Number(n.sole_share) || 0) >= minShare) below.push(n);
       else carried.push(n);
     }
-    return { dependencies: deps, belowRule: below, carried: carried };
+    return { dependencies: deps, belowRule: below, carried: carried, unnamed: unnamed };
   }
 
   // belowRuleReason: why a row in belowRule is not a dependency.
   function belowRuleReason(n, resp) {
     var r = rulesOf(resp);
     var why = [];
-    if (!n.resolved) why.push('not named');
     if ((n.sole_packets || 0) < r.packets) why.push('only ' + count(n.sole_packets) + ' packet' + (n.sole_packets === 1 ? '' : 's'));
     if ((n.sender_areas || 0) < r.areas) why.push(count(n.sender_areas) + ' sender area' + (n.sender_areas === 1 ? '' : 's'));
     return why.join(', ');
@@ -112,6 +117,7 @@
     var t = (resp && resp.totals) || {};
     var rules = (resp && resp.rules) || {};
     var hours = (resp && resp.window && resp.window.hours) || 24;
+    var maxHours = (resp && resp.window && resp.window.max_hours) || 168;
     var win = windowLabel(hours);
     var minPackets = rules.dependency_min_packets || 50;
     var packets = t.packets || 0;
@@ -128,7 +134,7 @@
       out.empty = "This observer reported only direct packets; they don't show where traffic came from.";
     } else if (packets < minPackets) {
       out.empty = 'Not enough flood traffic in ' + win + ' (' + count(packets) + ' packet' + (packets === 1 ? '' : 's') + ').'
-        + (hours < 168 ? ' Try 7 d.' : '');
+        + (hours < 168 && maxHours > hours ? ' Try 7 d.' : '');
     }
     if (t.hops > 0) {
       out.coverage = 'We could name ' + pct((t.hops - (t.unresolved_hops || 0)) / t.hops) + ' of hops.';
@@ -140,14 +146,17 @@
       var d = g.dependencies[0];
       out.dependencyNote = 'In the last ' + win + ', ' + pct(d.sole_share) + ' of packets came in only through ' + label(d)
         + '. If it goes down, other routes may or may not take over.';
+    } else if (t.withheld_dependency) {
+      out.noDependency = 'No visible repeater met the dependency rule; a withheld one did.';
     } else {
       var r = rulesOf(resp);
       out.noDependency = 'No repeater met the dependency rule: the only way in for ' + pct(r.share) + ' or more of the packets, at least '
         + count(r.packets) + ' of them, from ' + count(r.areas) + ' or more sender areas.';
     }
     if ((t.withheld_hops || 0) > 0) {
-      out.notes.push(count(t.withheld_hops) + ' hop' + (t.withheld_hops === 1 ? '' : 's') + ' withheld.'
-        + (t.withheld_dependency ? ' A repeater this traffic depends on may be among them.' : ''));
+      var one = t.withheld_hops === 1;
+      out.notes.push(count(t.withheld_hops) + ' hop' + (one ? '' : 's') + ' withheld.'
+        + (t.withheld_dependency ? (one ? ' It met the dependency rule.' : ' One of them met the dependency rule.') : ''));
     }
     if ((t.direct_packets || 0) > 0 && packets > 0) {
       out.notes.push(count(t.direct_packets) + ' direct packet' + (t.direct_packets === 1 ? '' : 's')
@@ -192,8 +201,10 @@
     li.setAttribute('data-key', n.key);
     var top = el(doc, 'div', 'obs-relays-top');
     top.appendChild(nameCell(doc, n));
+    // An unnamed token may be several repeaters: its sole share only says a
+    // hop with that hash was on every copy.
     var val = el(doc, 'span', 'obs-relays-value',
-      dep || reason ? pct(n.sole_share) : pct(n.share) + ' · alone ' + pct(n.sole_share));
+      dep || reason ? pct(n.sole_share) : pct(n.share) + (n.resolved ? ' · alone ' : ' · on every copy ') + pct(n.sole_share));
     top.appendChild(val);
     li.appendChild(top);
     li.appendChild(bar(doc, dep || reason ? n.sole_share : n.share));
@@ -206,8 +217,92 @@
     return li;
   }
 
-  // section: the body under the heading. opts.onWindow(hours) is called by
-  // the window buttons.
+  // rowList: a heading and the rows, the first VISIBLE_ROWS shown and the
+  // rest behind "Show all", which hands focus to the first revealed row as
+  // it removes itself.
+  function rowList(doc, root, nodes, heading, testid) {
+    if (!nodes.length) return;
+    root.appendChild(el(doc, 'h5', 'obs-relays-group', heading));
+    var list = el(doc, 'ul', 'obs-relays-list');
+    list.setAttribute('data-testid', testid);
+    nodes.forEach(function (n, i) {
+      var li = row(doc, n, false);
+      if (i >= VISIBLE_ROWS) li.hidden = true;
+      list.appendChild(li);
+    });
+    root.appendChild(list);
+    if (nodes.length <= VISIBLE_ROWS) return;
+    var more = el(doc, 'button', 'btn obs-relays-more', 'Show all ' + count(nodes.length));
+    more.type = 'button';
+    more.setAttribute('data-testid', 'obs-relays-more');
+    more.addEventListener('click', function () {
+      var items = list.children;
+      for (var i = 0; i < items.length; i++) items[i].hidden = false;
+      var first = items[VISIBLE_ROWS];
+      first.tabIndex = -1;
+      first.focus();
+      more.remove();
+    });
+    root.appendChild(more);
+  }
+
+  // windowGroup: the 24 h / 7 d buttons. chosen is the window the reader
+  // asked for (pressed even when the server clamped it); a window that
+  // reaches no further back than the shorter one is disabled.
+  // onWindow(hours) is called for a new choice.
+  function windowGroup(doc, chosen, maxHours, onWindow) {
+    var win = el(doc, 'div', 'obs-relays-window');
+    win.setAttribute('role', 'group');
+    win.setAttribute('aria-label', 'Time window');
+    var buttons = [];
+    WINDOWS.forEach(function (w, i) {
+      var b = el(doc, 'button', 'btn obs-relays-win', w.label);
+      b.type = 'button';
+      b.setAttribute('data-hours', String(w.hours));
+      b.setAttribute('aria-pressed', w.hours === chosen ? 'true' : 'false');
+      if (i > 0 && maxHours <= WINDOWS[i - 1].hours) {
+        b.disabled = true;
+        b.title = 'This server keeps no more than ' + windowLabel(maxHours) + '.';
+      }
+      // The latest choice counts, also while an earlier one is loading.
+      b.addEventListener('click', function () {
+        if (w.hours === chosen) return;
+        chosen = w.hours;
+        buttons.forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+        if (typeof onWindow === 'function') onWindow(w.hours);
+      });
+      buttons.push(b);
+      win.appendChild(b);
+    });
+    return win;
+  }
+
+  // chosenWindow: the asked window (opts.hours), else the one the answer
+  // covers (a clamped 7 d still counts as 7 d).
+  function chosenWindow(opts, hours) {
+    if (opts.hours === 24 || opts.hours === 168) return opts.hours;
+    return hours > 24 ? 168 : 24;
+  }
+
+  // errorSection: a failed request. The note, a Retry button
+  // (opts.onRetry) and the window buttons, so the reader is never stranded.
+  function errorSection(message, opts, doc) {
+    doc = doc || document;
+    opts = opts || {};
+    var root = el(doc, 'div', 'obs-relays');
+    root.setAttribute('data-testid', 'obs-relays-error');
+    root.appendChild(el(doc, 'div', 'text-muted obs-dn-note', 'Relays unavailable: ' + message));
+    var retry = el(doc, 'button', 'btn obs-relays-retry', 'Retry');
+    retry.type = 'button';
+    retry.setAttribute('data-testid', 'obs-relays-retry');
+    retry.addEventListener('click', function () { if (typeof opts.onRetry === 'function') opts.onRetry(); });
+    root.appendChild(retry);
+    root.appendChild(windowGroup(doc, chosenWindow(opts, 24), opts.maxHours || 168, opts.onWindow));
+    return root;
+  }
+
+  // section: the body under the heading. opts.hours is the asked window;
+  // opts.onWindow(hours) is called by the window buttons.
   function section(resp, opts, doc) {
     doc = doc || document;
     opts = opts || {};
@@ -246,56 +341,16 @@
         });
         root.appendChild(bl);
       }
-      if (g.carried.length) {
-        root.appendChild(el(doc, 'h5', 'obs-relays-group', 'Carried (had alternatives)'));
-        var cl = el(doc, 'ul', 'obs-relays-list');
-        cl.setAttribute('data-testid', 'obs-relays-carried');
-        g.carried.forEach(function (n, i) {
-          var li = row(doc, n, false);
-          if (i >= VISIBLE_ROWS) li.hidden = true;
-          cl.appendChild(li);
-        });
-        root.appendChild(cl);
-        if (g.carried.length > VISIBLE_ROWS) {
-          var more = el(doc, 'button', 'btn obs-relays-more', 'Show all ' + count(g.carried.length));
-          more.type = 'button';
-          more.setAttribute('data-testid', 'obs-relays-more');
-          more.addEventListener('click', function () {
-            var items = cl.children;
-            for (var i = 0; i < items.length; i++) items[i].hidden = false;
-            more.remove();
-          });
-          root.appendChild(more);
-        }
-      }
+      rowList(doc, root, g.carried, 'Carried (had alternatives)', 'obs-relays-carried');
+      rowList(doc, root, g.unnamed, 'Unnamed hops (one hash can be several repeaters)', 'obs-relays-unnamed');
     }
 
     var notes = el(doc, 'ul', 'obs-relays-notes text-muted');
     text.notes.forEach(function (line) { notes.appendChild(el(doc, 'li', null, line)); });
     root.appendChild(notes);
 
-    var win = el(doc, 'div', 'obs-relays-window');
-    win.setAttribute('role', 'group');
-    win.setAttribute('aria-label', 'Time window');
-    // A window clamped to a shorter retention still shows its button.
-    var chosen = hours > 24 ? 168 : 24;
-    var buttons = [];
-    WINDOWS.forEach(function (w) {
-      var b = el(doc, 'button', 'btn obs-relays-win', w.label);
-      b.type = 'button';
-      b.setAttribute('data-hours', String(w.hours));
-      b.setAttribute('aria-pressed', w.hours === chosen ? 'true' : 'false');
-      // The latest choice counts, also while an earlier one is loading.
-      b.addEventListener('click', function () {
-        if (w.hours === chosen) return;
-        chosen = w.hours;
-        buttons.forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
-        if (typeof opts.onWindow === 'function') opts.onWindow(w.hours);
-      });
-      buttons.push(b);
-      win.appendChild(b);
-    });
-    root.appendChild(win);
+    var maxHours = (resp && resp.window && resp.window.max_hours) || 168;
+    root.appendChild(windowGroup(doc, chosenWindow(opts, hours), maxHours, opts.onWindow));
     return root;
   }
 
@@ -310,6 +365,7 @@
     belowRuleReason: belowRuleReason,
     describe: describe,
     section: section,
+    errorSection: errorSection,
   };
   if (typeof window !== 'undefined') window.ObserverRelays = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

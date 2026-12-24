@@ -237,8 +237,11 @@ window.ObserverDetailNaiveBanner = {
         loadNeighborSnrSparklines(loadId, neighborsData);
       });
       // #633 M2: ?section=neighbors, once the regions above it have their
-      // final height (the clock region fills in asynchronously too).
-      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP, relaysDoneP]).then(function() {
+      // final height (the clock region fills in asynchronously too). The
+      // relays answer can be slow (a cold build, a 429/503 retry), so only
+      // ?section=relays waits for it (#951 review 5).
+      const relaysWaitP = observerDetailSectionId(location.hash) === SECTION_IDS.relays ? relaysDoneP : null;
+      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP, relaysWaitP]).then(function() {
         if (generation !== detailGeneration) return;
         scheduleSectionScroll(loadId);
       });
@@ -918,36 +921,43 @@ window.ObserverDetailNaiveBanner = {
     var R = window.ObserverRelays;
     if (!R) return Promise.resolve();
     var hours = R.windowFromHash(location.hash);
+    // A later window choice owns the section (7 d then 24 h, quickly).
+    function stale() { return generation !== detailGeneration || R.windowFromHash(location.hash) !== hours; }
     return loadRelays(id, hours).then(function (resp) {
-      // A later window choice owns the section (7 d then 24 h, quickly).
-      if (generation !== detailGeneration || R.windowFromHash(location.hash) !== hours) return;
-      placeRelaysSection(id, resp, generation);
+      if (stale()) return;
+      placeRelaysSection(id, generation, function (opts) { return R.section(resp, opts, document); });
     }, function (e) {
-      if (generation !== detailGeneration || R.windowFromHash(location.hash) !== hours) return;
-      var region = document.getElementById('obsRelaysRegion');
-      if (!region) return;
-      region.textContent = '';
-      var note = document.createElement('div');
-      note.className = 'text-muted obs-dn-note';
-      note.textContent = 'Relays unavailable: ' + (e && e.message ? e.message : String(e));
-      region.appendChild(note);
+      if (stale()) return;
+      // #951 review 1: the window buttons and a Retry stay, so a 429 or a
+      // network error never strands the section.
+      var msg = e && e.message ? e.message : String(e);
+      placeRelaysSection(id, generation, function (opts) { return R.errorSection(msg, opts, document); });
     });
   }
 
-  function placeRelaysSection(id, resp, generation) {
+  // placeRelaysSection draws build(opts) into the region. Focus inside the
+  // region (a window button, Retry) moves to the pressed window button, so
+  // a redraw never drops it to <body>.
+  function placeRelaysSection(id, generation, build) {
     var region = document.getElementById('obsRelaysRegion');
     if (!region) return;
+    var R = window.ObserverRelays;
     var hadFocus = region.contains(document.activeElement);
+    function refill(hours) {
+      fillRelaysSection(id, generation).then(function () {
+        var btn = region.querySelector('.obs-relays-win[data-hours="' + hours + '"]');
+        if (btn) btn.focus();
+      });
+    }
     region.textContent = '';
-    region.appendChild(window.ObserverRelays.section(resp, {
+    region.appendChild(build({
+      hours: R.windowFromHash(location.hash),
       onWindow: function (hours) {
-        writeSectionHash(window.ObserverRelays.windowHash(location.hash, hours));
-        fillRelaysSection(id, generation).then(function () {
-          var btn = region.querySelector('.obs-relays-win[data-hours="' + hours + '"]');
-          if (btn) btn.focus();
-        });
+        writeSectionHash(R.windowHash(location.hash, hours));
+        refill(hours);
       },
-    }, document));
+      onRetry: function () { refill(R.windowFromHash(location.hash)); },
+    }));
     if (hadFocus) {
       var pressed = region.querySelector('.obs-relays-win[aria-pressed="true"]');
       if (pressed) pressed.focus();
