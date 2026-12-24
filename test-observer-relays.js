@@ -96,6 +96,8 @@ t('windowHash writes the window and section=relays, keeps other params', () => {
 t('windowHash keeps another open section (review 9)', () => {
   assert.strictEqual(R.windowHash('#/observers/ABC?section=score-data', 168), '#/observers/ABC?section=score-data&relays=7d');
   assert.strictEqual(R.windowHash('#/observers/ABC?relays=7d&section=obs-placement', 24), '#/observers/ABC?section=obs-placement');
+  // A section that is only a place to scroll to gives way: the link opens here.
+  for (const s of ['neighbors', 'score', 'exit-hint']) assert.strictEqual(R.windowHash('#/observers/ABC?section=' + s, 168), '#/observers/ABC?section=relays&relays=7d');
 });
 
 t('pct rounds and shows <1% for a small non-zero share', () => {
@@ -186,7 +188,7 @@ t('describe: hidden repeaters only as a count, and a possible dependency among t
   d = plain(R.describe(resp(null, { withheld_hops: 1, withheld_dependency: true })));
   assert.ok(d.notes.includes('1 hop withheld. It met the dependency rule.'), JSON.stringify(d.notes));
   d = plain(R.describe(resp(null, { withheld_hops: 3, withheld_dependency: true })));
-  assert.ok(d.notes.includes('3 hops withheld. One of them met the dependency rule.'), JSON.stringify(d.notes));
+  assert.ok(d.notes.includes('3 hops withheld. At least one of them met the dependency rule.'), JSON.stringify(d.notes));
   d = plain(R.describe(resp()));
   assert.ok(!d.notes.some(n => /withheld/.test(n)));
 });
@@ -194,7 +196,7 @@ t('describe: hidden repeaters only as a count, and a possible dependency among t
 t('describe: a withheld dependency and no visible one do not contradict (review 3)', () => {
   const r = resp({ nodes: [node('bb22' + '0'.repeat(60))] }, { withheld_hops: 1, withheld_dependency: true });
   const d = plain(R.describe(r));
-  assert.strictEqual(d.noDependency, 'No visible repeater met the dependency rule; a withheld one did.');
+  assert.strictEqual(d.noDependency, 'No visible repeater met the dependency rule; at least one withheld repeater did.');
   assert.ok(!/^No repeater met/.test(JSON.stringify(d)), JSON.stringify(d));
 });
 
@@ -219,16 +221,35 @@ t('section: the asked window stays pressed; 7 d is off when it adds nothing (rev
 t('errorSection keeps the window buttons and offers a retry (review 1)', () => {
   assert.strictEqual(typeof R.errorSection, 'function');
   const calls = [];
-  const root = R.errorSection('API 429: busy', { hours: 168, onWindow: h => calls.push('w' + h), onRetry: () => calls.push('retry') }, doc);
+  const root = R.errorSection('the server is busy (429).', { hours: 168, onWindow: h => calls.push('w' + h), onRetry: () => calls.push('retry') }, doc);
   assert.strictEqual(root.attrs['data-testid'], 'obs-relays-error');
-  assert.ok(/Relays unavailable: API 429: busy/.test(text(root)), text(root));
+  assert.ok(/Relays unavailable: the server is busy \(429\)\./.test(text(root)), text(root));
   const btns = all(root, e => /\bobs-relays-win\b/.test(e.className));
   assert.deepStrictEqual(btns.map(b => [b.textContent, b.attrs['aria-pressed']]), [['24 h', 'false'], ['7 d', 'true']]);
   const retry = byTestId(root, 'obs-relays-retry')[0];
   assert.ok(retry && retry.tagName === 'BUTTON' && retry.textContent === 'Retry');
   retry.click();
+  // A press shows that it is working, and a second one does not ask again.
+  assert.strictEqual(retry.textContent, 'Retrying…');
+  assert.strictEqual(retry.attrs['aria-disabled'], 'true');
+  assert.ok(!retry.disabled, 'stays focusable');
+  retry.click();
   btns[0].click();
   assert.deepStrictEqual(calls, ['retry', 'w24']);
+});
+
+t('errorSection disables 7 d on a server known to keep a day', () => {
+  const btns = all(R.errorSection('x', { hours: 168, maxHours: 20 }, doc), e => /\bobs-relays-win\b/.test(e.className));
+  assert.deepStrictEqual(btns.map(b => !!b.disabled), [false, true]);
+});
+
+t('errorText is for the reader: the status, never the API path', () => {
+  const api = (status) => Object.assign(new Error('API ' + status + ': /observers/' + 'a'.repeat(64) + '/relays?hours=168'), { status });
+  assert.strictEqual(R.errorText(api(429)), 'the server is busy (429). Try again in a moment.');
+  assert.strictEqual(R.errorText(api(503)), 'the server is busy (503). Try again in a moment.');
+  assert.strictEqual(R.errorText(api(500)), 'the server answered with an error (500).');
+  assert.strictEqual(R.errorText(new TypeError('Failed to fetch')), 'no answer from the server. Check the connection.');
+  assert.strictEqual(R.errorText(undefined), 'no answer from the server. Check the connection.');
 });
 
 t('describe: empty and thin states', () => {

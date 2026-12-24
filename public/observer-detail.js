@@ -60,6 +60,7 @@ window.ObserverDetailNaiveBanner = {
   // #951 M1: the relays answer of the visit, per window, kept across the
   // days selector's reloads (the section has its own window).
   let relaysCache = {};
+  let relaysMaxHours = 168; // the longest window the server answers; from its last answer
 
   function destroyCharts() {
     charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -924,44 +925,49 @@ window.ObserverDetailNaiveBanner = {
     // A later window choice owns the section (7 d then 24 h, quickly).
     function stale() { return generation !== detailGeneration || R.windowFromHash(location.hash) !== hours; }
     return loadRelays(id, hours).then(function (resp) {
+      relaysMaxHours = (resp && resp.window && resp.window.max_hours) || relaysMaxHours;
       if (stale()) return;
       placeRelaysSection(id, generation, function (opts) { return R.section(resp, opts, document); });
     }, function (e) {
       if (stale()) return;
       // #951 review 1: the window buttons and a Retry stay, so a 429 or a
       // network error never strands the section.
-      var msg = e && e.message ? e.message : String(e);
-      placeRelaysSection(id, generation, function (opts) { return R.errorSection(msg, opts, document); });
+      console.warn('[observer-detail] Relays request failed:', e);
+      placeRelaysSection(id, generation, function (opts) {
+        opts.maxHours = relaysMaxHours;
+        return R.errorSection(R.errorText(e), opts, document);
+      });
     });
   }
 
   // placeRelaysSection draws build(opts) into the region. Focus inside the
   // region (a window button, Retry) moves to the pressed window button, so
   // a redraw never drops it to <body>.
+  function focusRelaysWindow(region) {
+    // 7 d is pressed but disabled on a server that keeps a day or less.
+    var btn = region.querySelector('.obs-relays-win[aria-pressed="true"]:not(:disabled)')
+      || region.querySelector('.obs-relays-win:not(:disabled)');
+    if (btn) btn.focus();
+  }
+
   function placeRelaysSection(id, generation, build) {
     var region = document.getElementById('obsRelaysRegion');
     if (!region) return;
     var R = window.ObserverRelays;
     var hadFocus = region.contains(document.activeElement);
-    function refill(hours) {
-      fillRelaysSection(id, generation).then(function () {
-        var btn = region.querySelector('.obs-relays-win[data-hours="' + hours + '"]');
-        if (btn) btn.focus();
-      });
+    function refill() {
+      fillRelaysSection(id, generation).then(function () { focusRelaysWindow(region); });
     }
     region.textContent = '';
     region.appendChild(build({
       hours: R.windowFromHash(location.hash),
       onWindow: function (hours) {
         writeSectionHash(R.windowHash(location.hash, hours));
-        refill(hours);
+        refill();
       },
-      onRetry: function () { refill(R.windowFromHash(location.hash)); },
+      onRetry: refill,
     }));
-    if (hadFocus) {
-      var pressed = region.querySelector('.obs-relays-win[aria-pressed="true"]');
-      if (pressed) pressed.focus();
-    }
+    if (hadFocus) focusRelaysWindow(region);
   }
 
   function refreshExitHint() {

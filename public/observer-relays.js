@@ -11,10 +11,11 @@
  * survivor bias, unnamed prefixes, direct packets left out, hidden
  * repeaters only as a count.
  *
- * Pure helpers (windowFromHash, windowHash, groups, describe, pct) need no
- * DOM; section(resp, opts, doc) and errorSection(message, opts, doc) build
- * the body with createElement and textContent only. window.ObserverRelays in the browser, module.exports in
- * Node.
+ * Pure helpers (windowFromHash, windowHash, groups, describe, pct,
+ * errorText) need no DOM; section(resp, opts, doc) and
+ * errorSection(message, opts, doc) build the body with createElement and
+ * textContent only. window.ObserverRelays in the browser, module.exports
+ * in Node.
  *
  * VISIBLE_ROWS could go into the customizer later (AGENTS.md rule 8).
  */
@@ -24,6 +25,7 @@
   var TITLE = 'Repeaters your traffic depends on';
   var WINDOWS = [{ hours: 24, label: '24 h', param: null }, { hours: 168, label: '7 d', param: '7d' }];
   var VISIBLE_ROWS = 10; // "Carried" rows before "Show all"
+  var PANEL_SECTIONS = ['score-data', 'obs-placement']; // ?section= values that open a panel
 
   function hashParams(hash) {
     var s = String(hash || '');
@@ -37,13 +39,13 @@
   }
 
   // windowHash: hash with the window written (?relays=7d, or dropped for
-  // 24 h) and ?section=relays, so the link opens on this section. Another
-  // open section (?section=score-data, obs-placement, ...) is kept, so the
-  // panel it opens stays open on the next reload.
+  // 24 h) and ?section=relays, so the link opens on this section. A section
+  // that opens a panel (PANEL_SECTIONS) is kept, so the panel stays open on
+  // the next reload; one that is only scrolled to gives way.
   function windowHash(hash, hours) {
     var h = hashParams(hash);
     if (hours === 168) h.params.set('relays', '7d'); else h.params.delete('relays');
-    if (!h.params.get('section')) h.params.set('section', 'relays');
+    if (PANEL_SECTIONS.indexOf(h.params.get('section')) < 0) h.params.set('section', 'relays');
     var qs = h.params.toString();
     return h.base + (qs ? '?' + qs : '');
   }
@@ -147,7 +149,7 @@
       out.dependencyNote = 'In the last ' + win + ', ' + pct(d.sole_share) + ' of packets came in only through ' + label(d)
         + '. If it goes down, other routes may or may not take over.';
     } else if (t.withheld_dependency) {
-      out.noDependency = 'No visible repeater met the dependency rule; a withheld one did.';
+      out.noDependency = 'No visible repeater met the dependency rule; at least one withheld repeater did.';
     } else {
       var r = rulesOf(resp);
       out.noDependency = 'No repeater met the dependency rule: the only way in for ' + pct(r.share) + ' or more of the packets, at least '
@@ -156,7 +158,7 @@
     if ((t.withheld_hops || 0) > 0) {
       var one = t.withheld_hops === 1;
       out.notes.push(count(t.withheld_hops) + ' hop' + (one ? '' : 's') + ' withheld.'
-        + (t.withheld_dependency ? (one ? ' It met the dependency rule.' : ' One of them met the dependency rule.') : ''));
+        + (t.withheld_dependency ? (one ? ' It met the dependency rule.' : ' At least one of them met the dependency rule.') : ''));
     }
     if ((t.direct_packets || 0) > 0 && packets > 0) {
       out.notes.push(count(t.direct_packets) + ' direct packet' + (t.direct_packets === 1 ? '' : 's')
@@ -284,8 +286,19 @@
     return hours > 24 ? 168 : 24;
   }
 
+  // errorText: a failed request in words. The API's own message holds the
+  // whole path, which helps no reader and widens a phone page.
+  function errorText(e) {
+    var status = e && e.status;
+    if (status === 429 || status === 503) return 'the server is busy (' + status + '). Try again in a moment.';
+    if (status) return 'the server answered with an error (' + status + ').';
+    return 'no answer from the server. Check the connection.';
+  }
+
   // errorSection: a failed request. The note, a Retry button
   // (opts.onRetry) and the window buttons, so the reader is never stranded.
+  // Retry says so while it waits (a 503 is retried for several seconds) and
+  // stays focusable; the redraw after the answer replaces it.
   function errorSection(message, opts, doc) {
     doc = doc || document;
     opts = opts || {};
@@ -295,7 +308,12 @@
     var retry = el(doc, 'button', 'btn obs-relays-retry', 'Retry');
     retry.type = 'button';
     retry.setAttribute('data-testid', 'obs-relays-retry');
-    retry.addEventListener('click', function () { if (typeof opts.onRetry === 'function') opts.onRetry(); });
+    retry.addEventListener('click', function () {
+      if (retry.getAttribute('aria-disabled') === 'true') return;
+      retry.setAttribute('aria-disabled', 'true');
+      retry.textContent = 'Retrying…';
+      if (typeof opts.onRetry === 'function') opts.onRetry();
+    });
     root.appendChild(retry);
     root.appendChild(windowGroup(doc, chosenWindow(opts, 24), opts.maxHours || 168, opts.onWindow));
     return root;
@@ -365,6 +383,7 @@
     belowRuleReason: belowRuleReason,
     describe: describe,
     section: section,
+    errorText: errorText,
     errorSection: errorSection,
   };
   if (typeof window !== 'undefined') window.ObserverRelays = api;

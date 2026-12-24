@@ -133,7 +133,7 @@ async function section(page) {
     assert.deepEqual(s.deps, ['TwinOak Ebeltoft', HOSTILE]);
     assert.ok(s.text.includes('In the last 24 h, 24% of packets came in only through TwinOak Ebeltoft. If it goes down, other routes may or may not take over.'), s.text);
     assert.ok(s.text.includes('Syddjurs · 22 sender areas behind it'));
-    assert.ok(s.text.includes('3 hops withheld. One of them met the dependency rule.'), s.text);
+    assert.ok(s.text.includes('3 hops withheld. At least one of them met the dependency rule.'), s.text);
     assert.ok(s.text.includes("150 direct packets don't show where they came from and are left out."));
     assert.ok(s.text.includes('We could name 96% of hops. 13% of packets used 1-byte hashes and are shown as unknown.'));
     assert.equal(await page.evaluate(() => window.__pwn951), undefined, 'hostile name ran');
@@ -219,13 +219,14 @@ async function section(page) {
       return { text: root.textContent, pressed: b.map(x => x.textContent + ':' + x.getAttribute('aria-pressed')),
         focus: document.activeElement && document.activeElement.getAttribute('data-hours'),
         retry: !!retry && retry.getClientRects().length > 0, retryH: retry ? retry.getBoundingClientRect().height : 0,
-        right: root.getBoundingClientRect().right };
+        right: root.getBoundingClientRect().right, pageWidth: document.documentElement.scrollWidth };
     });
     assert.ok(/Relays unavailable/.test(e.text), e.text);
     assert.deepEqual(e.pressed, ['24 h:false', '7 d:true']);
     assert.equal(e.focus, '168', 'focus stays on the pressed window button');
     assert.ok(e.retry && e.retryH >= 44, 'a 44 px Retry button: ' + JSON.stringify(e));
-    assert.ok(e.right <= 375.5, 'the error state fits the screen');
+    assert.ok(e.right <= 375.5 && e.pageWidth <= 375, 'the error state fits the screen: ' + e.pageWidth);
+    assert.ok(/busy \(429\)/.test(e.text) && !/API|\/observers\//.test(e.text), 'a message for the reader: ' + e.text);
     fail = false;
     await page.locator('[data-testid="obs-relays-retry"]').tap();
     await page.waitForSelector('[data-testid="obs-relays"][data-hours="168"]');
@@ -235,6 +236,38 @@ async function section(page) {
     fail = true;
     await page.locator('.obs-relays-win[data-hours="24"]').tap();
     await page.waitForSelector('[data-testid="obs-relays"][data-hours="24"]');
+    await ctx.close();
+  });
+
+  await step('375x560 a server that keeps under a day: 7 d is off, also after an error, and the focus stays in the section', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+    const page = await ctx.newPage();
+    let fail = false;
+    await page.route('**/api/observers/*/relays*', (route) => {
+      const h = Number(new URL(route.request().url()).searchParams.get('hours'));
+      if (fail) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' });
+      const r = routed(h);
+      r.window.max_hours = 20;
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(r) });
+    });
+    const state = () => page.evaluate(() => ({
+      buttons: [...document.querySelectorAll('.obs-relays-win')].map(b => b.textContent + ':' + b.getAttribute('aria-pressed') + ':' + b.disabled),
+      focus: document.activeElement && document.activeElement.getAttribute('data-hours'), text: document.getElementById('obsRelaysRegion').textContent }));
+    await page.goto(BASE + '/?r=' + Date.now() + '#/observers/' + A, { waitUntil: 'domcontentloaded' });
+    await section(page);
+    fail = true;
+    // The link asks for 7 d, which is not in the page's cache.
+    await page.evaluate(() => { location.hash = location.hash + '?relays=7d'; });
+    await page.waitForSelector('[data-testid="obs-relays-error"]', { timeout: 20000 });
+    let s = await state();
+    assert.deepEqual(s.buttons, ['24 h:false:false', '7 d:true:true']);
+    assert.ok(/answered with an error \(500\)/.test(s.text), s.text);
+    fail = false;
+    await page.locator('[data-testid="obs-relays-retry"]').tap();
+    await page.waitForSelector('[data-testid="obs-relays"]');
+    s = await state();
+    assert.deepEqual(s.buttons, ['24 h:false:false', '7 d:true:true']);
+    assert.equal(s.focus, '24', 'focus on the window button that can take it');
     await ctx.close();
   });
 
@@ -250,7 +283,7 @@ async function section(page) {
     });
     await page.goto(BASE + '/?r=' + Date.now() + '#/observers/' + A, { waitUntil: 'domcontentloaded' });
     const s = await section(page);
-    assert.ok(s.text.includes('No visible repeater met the dependency rule; a withheld one did.'), s.text);
+    assert.ok(s.text.includes('No visible repeater met the dependency rule; at least one withheld repeater did.'), s.text);
     assert.ok(s.text.includes('1 hop withheld. It met the dependency rule.'), s.text);
     assert.ok(!s.text.includes('No repeater met the dependency rule'), s.text);
     await ctx.close();
@@ -326,7 +359,8 @@ async function section(page) {
         const c = card.getBoundingClientRect();
         return {
           // #1634 made the page fit a phone; review 15 asserts it here too.
-          pageWidth: document.documentElement.scrollWidth, innerWidth: innerWidth,
+          // innerWidth grows with the content here, so compare with the 375.
+          pageWidth: document.documentElement.scrollWidth,
           cardRight: c.right, cardLeft: c.left, cardOverflow: card.scrollWidth - card.clientWidth,
           outside: rows.filter(q => q.left < 0 || q.right > 375 + 0.5).length,
           rows: rows.length,
@@ -338,7 +372,7 @@ async function section(page) {
       assert.equal(r.outside, 0, 'rows outside the screen');
       assert(r.cardLeft >= 0 && r.cardRight <= 375 + 0.5 && r.cardOverflow <= 0, 'section card wider than the screen: ' + JSON.stringify(r));
       assert.equal(r.bar, r.warning, 'dependency bar uses --warning');
-      assert.ok(r.pageWidth <= r.innerWidth, 'the page scrolls sideways: ' + r.pageWidth + ' > ' + r.innerWidth);
+      assert.ok(r.pageWidth <= 375, 'the page scrolls sideways: ' + r.pageWidth + ' > 375');
       const pressed = await page.evaluate(() => {
         const b = document.querySelector('.obs-relays-win[aria-pressed="true"]');
         const probe = (v) => { const p = document.createElement('span'); p.style.color = 'var(' + v + ')'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; };
