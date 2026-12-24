@@ -1653,7 +1653,8 @@ func (db *DB) queryNodeAdvertRows(observations, routeClass bool, whereTail strin
 }
 
 // getObservationsForTransmissions fetches all observations for a set of transmission IDs,
-// returning a map of txID → []observation maps (matching Node.js recentAdverts shape).
+// returning a map of txID → []observation maps (matching Node.js recentAdverts shape),
+// each first heard first: the lowest id (heardFirst), not the observer's clock (#1547).
 func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]interface{} {
 	result := make(map[int][]map[string]interface{})
 	if len(txIDs) == 0 {
@@ -1675,14 +1676,14 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			FROM observations o
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, '') AS observer_iata,
 			o.direction, o.snr, o.rssi, o.score, o.path_json, o.timestamp AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	}
 
 	rows, err := db.conn.Query(querySQL, args...)
@@ -2485,7 +2486,8 @@ func (db *DB) GetNetworkStatus(healthThresholds HealthThresholds, blacklisted fu
 	}, nil
 }
 
-// GetTraces returns observations for a hash using direct table queries.
+// GetTraces returns observations for a hash using direct table queries, first
+// heard first (heardFirst): an observer's clock can be wrong (#1547).
 func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	var querySQL string
 	if db.isV3() {
@@ -2496,7 +2498,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.id`
 	} else {
 		querySQL = `SELECT o.observer_id, o.observer_name,
 			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
@@ -2504,7 +2506,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.id`
 	}
 	rows, err := db.conn.Query(querySQL, strings.ToLower(hash))
 	if err != nil {
@@ -7042,14 +7044,19 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
 			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	}
+	// #1547: each message's observations first heard first, the lowest id
+	// (heardFirst), not by the observer's clock. The order is the
+	// transmission_id index's own, so SQLite needs no sort for it.
 	obsRows, err := db.conn.Query(obsQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("wardriving sender messages observations query: %w", err)
