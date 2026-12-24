@@ -7714,6 +7714,94 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
   });
 }
 
+// ===== analytics.js: matrix tooltip size tags, list focus fallback (#1598) =====
+console.log('\n=== analytics.js: matrix tooltip names carry the path size, focus kept when Show all goes (#1598) ===');
+{
+  const ctx = makeSandbox();
+  const matrixEl = { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] };
+  const listEl = {
+    innerHTML: '', attrs: {}, focused: false, focusOpts: null,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    focus(o) { this.focused = true; this.focusOpts = o; ctx.document.activeElement = listEl; },
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'hashMatrix' ? matrixEl : id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const renderMatrix = ctx.window._analyticsRenderHashMatrixFromServer;
+  const renderList = ctx.window._analyticsRenderCollisionsFromServer;
+  const node = (pk, name, hs) => ({ public_key: pk.padEnd(64, '0'), name, role: 'repeater', hash_size: hs });
+  // The tooltip lines of one cell, as buildMatrixTipChildren splits them.
+  function tipLines(hex) {
+    const m = matrixEl.innerHTML.match(new RegExp('data-hex="' + hex + '"[^>]*data-tip-lines="([^"]*)"'));
+    assert.ok(m, 'cell ' + hex + ' has no tooltip lines');
+    return m[1].split('\u001f');
+  }
+
+  test('#1598 1-byte matrix: each name in a cell tooltip carries its own path size', () => {
+    renderMatrix({ stats: { total_nodes: 3, using_this_size: 1, collision_count: 1 },
+      one_byte_cells: { '1F': [node('1f01', 'Alpha', 1), node('1f02', 'Bravo', 2), node('1f03', 'Charlie', 3)], '2A': [node('2a01', 'Solo', 2)] },
+      collisions: [] }, 1);
+    assert.deepStrictEqual(tipLines('1F'), ['Alpha (1-byte)', 'Bravo (2-byte)', 'Charlie (3-byte)']);
+    assert.deepStrictEqual(tipLines('2A'), ['Solo (2-byte)'], 'a cell with one node too');
+  });
+
+  test('#1598 1-byte matrix: no size known, no tag', () => {
+    const n = node('3b01', 'NoSize'); delete n.hash_size;
+    renderMatrix({ stats: { total_nodes: 1 }, one_byte_cells: { '3B': [n] }, collisions: [] }, 1);
+    assert.deepStrictEqual(tipLines('3B'), ['NoSize']);
+  });
+
+  test('#1598 2-byte matrix: each name in a colliding prefix carries its own path size', () => {
+    const ns = [node('ab12a', 'Alpha', 2), node('ab12b', 'Bravo', 3)];
+    renderMatrix({ stats: { total_nodes: 2, using_this_size: 2, unique_prefixes: 1, collision_count: 1 },
+      two_byte_cells: { AB: { group_nodes: ns, max_collision: 2, collision_count: 1, two_byte_map: { AB12: ns } } },
+      collisions: [] }, 2);
+    assert.deepStrictEqual(tipLines('AB'), ['AB12 — Alpha (2-byte), Bravo (3-byte)']);
+  });
+
+  test('#1598 tooltip size text is entity-escaped plain text, not markup', () => {
+    renderMatrix({ stats: { total_nodes: 1 }, one_byte_cells: { '4C': [node('4c01', '<b>x</b>', 2)] }, collisions: [] }, 1);
+    const m = matrixEl.innerHTML.match(/data-hex="4C"[^>]*data-tip-lines="([^"]*)"/);
+    assert.ok(m && !/<b>/.test(m[1]) && /&lt;b&gt;x&lt;\/b&gt; \(2-byte\)/.test(m[1]), m && m[1]);
+  });
+
+  const row = (p, km) => ({ prefix: p, byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: km,
+    nodes: [node(p.toLowerCase() + 'a', 'A ' + p, 1), node(p.toLowerCase() + 'b', 'B ' + p, 1)] });
+  const reset = () => { listEl.attrs = {}; listEl.focused = false; listEl.focusOpts = null; ctx.document.activeElement = null; };
+
+  test('#1598 a redraw that leaves no Show all button puts the focus on the list', () => {
+    for (const data of [{ collisions: [row('1F', 10), row('2A', 20)] }, { collisions: [] }, undefined]) {
+      reset();
+      renderList(data, 1, { bytes: 1, expanded: true, focused: true });
+      assert.strictEqual(listEl.focused, true, 'focus fell to body for ' + JSON.stringify(data));
+      assert.strictEqual(listEl.attrs.tabindex, '-1', 'the list takes focus from script only, not a tab stop');
+      assert.ok(!(listEl.focusOpts && listEl.focusOpts.preventScroll), 'the shorter list may be off-screen: focus() brings it into view');
+    }
+  });
+
+  test('#1598 no focus move when the button had no focus, or on a byte switch', () => {
+    reset();
+    renderList({ collisions: [row('1F', 10)] }, 1, { bytes: 1, expanded: true, focused: false });
+    assert.strictEqual(listEl.focused, false);
+    renderList({ collisions: [row('1F', 10)] }, 1, { bytes: 2, expanded: false, focused: true });
+    assert.strictEqual(listEl.focused, false, 'a byte switch is a new list');
+    renderList({ collisions: [row('1F', 10)] }, 1);
+    assert.strictEqual(listEl.focused, false);
+  });
+
+  test('#1598 the distance cell does not wrap (a 5-digit km distance on a phone)', () => {
+    reset();
+    renderList({ collisions: [row('1F', 13333)] }, 1);
+    assert.ok(/<td role="cell" class="collision-dist">[^<]*13[\s\S]*?km<\/td>/.test(listEl.innerHTML), listEl.innerHTML.slice(0, 600));
+  });
+}
+
 // ===== analytics.js: renderCollisionsFromServer node links (#757) =====
 console.log('\n=== analytics.js: renderCollisionsFromServer collision table ===');
 {
