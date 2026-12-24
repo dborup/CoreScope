@@ -54,6 +54,9 @@ type KnownChannelEntry struct {
 	Kommuner  []string `json:"kommuner,omitempty"`
 	Landsdele []string `json:"landsdele,omitempty"`
 	Regions   []string `json:"regions,omitempty"`
+	// Usage is how much a meshguide row's channel is used (M3c), omitted
+	// before the first count.
+	Usage *MeshguideUsage `json:"usage,omitempty"`
 }
 
 // KnownChannelsSnapshot is the immutable parsed catalogue surfaced over /api.

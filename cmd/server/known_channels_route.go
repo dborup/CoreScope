@@ -82,6 +82,7 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot,
 		return out
 	}
 	hidden := s.proposals.hiddenFolded(ctx)
+	usage := s.meshguide.usage.Load()
 	listed := make(map[string]int, len(l.Channels)) // folded name → index in out.Entries
 	for i := range l.Channels {
 		c := &l.Channels[i]
@@ -96,6 +97,12 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot,
 		if keep != nil && (l.Areas == nil || !keep(a)) {
 			continue
 		}
+		var u *MeshguideUsage
+		if usage != nil {
+			if v, ok := usage.byName[c.Channel]; ok {
+				u = &v
+			}
+		}
 		listed[folded] = len(out.Entries)
 		out.Entries = append(out.Entries, KnownChannelEntry{
 			Channel:    c.Channel,
@@ -108,6 +115,7 @@ func (s *Server) withMeshguide(ctx context.Context, snap *KnownChannelsSnapshot,
 			Kommuner:   a.Kommuner,
 			Landsdele:  a.Landsdele,
 			Regions:    a.Regions,
+			Usage:      u,
 		})
 	}
 	for _, e := range cat {

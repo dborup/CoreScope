@@ -261,6 +261,8 @@ type MeshguideStatus struct {
 	// LastRefusal says why the last one was.
 	Refused     int64  `json:"refused,omitempty"`
 	LastRefusal string `json:"lastRefusal,omitempty"`
+	// Usage describes the last usage pass (M3c); omitted before the first.
+	Usage *MeshguideUsageStatus `json:"usage,omitempty"`
 }
 
 // meshguideSource reads the file and holds the last good list. check runs
@@ -282,15 +284,19 @@ type meshguideSource struct {
 	annotate func(*meshguideList) error
 	// onLoad runs after a new list is stored, on the checking goroutine.
 	onLoad func(*meshguideList)
+
+	// usage is the last usage pass (M3c); usageKick asks for a new one.
+	usage     atomic.Pointer[meshguideUsageSnapshot]
+	usageKick chan struct{}
 }
 
 func newMeshguideSource(path string) *meshguideSource {
-	return &meshguideSource{path: path, now: time.Now}
+	return &meshguideSource{path: path, now: time.Now, usageKick: make(chan struct{}, 1)}
 }
 
 // newMeshguideServed is a source that serves l without a file (tests).
 func newMeshguideServed(l *meshguideList) *meshguideSource {
-	s := &meshguideSource{now: time.Now}
+	s := &meshguideSource{now: time.Now, usageKick: make(chan struct{}, 1)}
 	s.cur.Store(l)
 	return s
 }
@@ -379,6 +385,9 @@ func (m *meshguideSource) status() MeshguideStatus {
 	m.mu.Lock()
 	st.Refused, st.LastRefusal = m.refused, m.lastRefusal
 	m.mu.Unlock()
+	if u := m.usage.Load(); u != nil {
+		st.Usage = u.status()
+	}
 	return st
 }
 
@@ -414,9 +423,9 @@ func (c *Config) MeshguideChatsFile() string {
 	return strings.TrimSpace(c.MeshguideChatsPath)
 }
 
-// startMeshguideChats starts the file check when meshguideChatsPath is set;
-// with it unset it touches nothing and returns nil. store may be nil (no
-// usage counts).
+// startMeshguideChats starts the file check, and with a store the usage
+// counts, when meshguideChatsPath is set; with it unset it touches nothing
+// and returns nil. store may be nil (no usage counts).
 func startMeshguideChats(ctx context.Context, cfg *Config, store *PacketStore) *meshguideSource {
 	path := cfg.MeshguideChatsFile()
 	if path == "" {
@@ -425,6 +434,15 @@ func startMeshguideChats(ctx context.Context, cfg *Config, store *PacketStore) *
 	src := newMeshguideSource(path)
 	if cfg.DagiEnabled() {
 		src.annotate = func(l *meshguideList) error { return annotateMeshguideAreas(l, dagiIndexOrNil()) }
+	}
+	if store != nil {
+		src.onLoad = func(*meshguideList) {
+			select {
+			case src.usageKick <- struct{}{}:
+			default:
+			}
+		}
+		src.runUsage(ctx, store)
 	}
 	src.run(ctx)
 	return src
