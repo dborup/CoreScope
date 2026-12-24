@@ -7509,7 +7509,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       var fixedValue = disc.fixedStationsChecked ? disc.fixedStationRequests.toLocaleString() : '—';
       var fixedNote = disc.fixedStationsChecked ? 'requests, not counted' : 'window too short to tell';
       return [
-        { label: 'Discovery requests', value: disc.requests.toLocaleString(), note: 'each tag once' },
+        { label: 'Discovery requests', value: disc.requests.toLocaleString(), note: 'each request once' },
         { label: 'Answers', value: disc.answers.toLocaleString(), note: 'each repeater once per request' },
         { label: 'Observers', value: disc.observerCount.toLocaleString(), note: 'heard a request' },
         { label: 'Repeaters', value: disc.repeaterCount.toLocaleString(), note: 'named, answered' },
@@ -7543,7 +7543,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       var rows = shown.map(function(o) {
         return '<tr><td>' + esc(o.observerName) + '</td><td>' + esc(o.iata || '—') + '</td><td>' + o.requests.toLocaleString() + '</td></tr>';
       }).join('');
-      return '<div class="table-fluid-wrap"><table class="data-table analytics-table">' +
+      return '<div class="table-fluid-wrap"><table class="data-table analytics-table discovery-table">' +
         '<thead><tr><th>Observer</th><th>Region</th><th>Requests</th></tr></thead>' +
         '<tbody>' + rows + '</tbody></table></div>' + topNToggleHtml(list.length, expanded, 'observers');
     }
@@ -7559,7 +7559,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       }).join('') + (disc.unnamedAnswers > 0
         ? '<tr><td class="text-muted">Not named (key matches no node, several nodes, or a hidden node)</td><td>' + disc.unnamedAnswers.toLocaleString() + '</td></tr>'
         : '');
-      return '<div class="table-fluid-wrap"><table class="data-table analytics-table">' +
+      return '<div class="table-fluid-wrap"><table class="data-table analytics-table discovery-table">' +
         '<thead><tr><th>Repeater</th><th>Answers</th></tr></thead>' +
         '<tbody>' + rows + '</tbody></table></div>' + topNToggleHtml(list.length, expanded, 'repeaters');
     }
@@ -7599,7 +7599,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">In passive mode the app sends a discovery request, and repeaters nearby answer it directly. ' +
           'Nobody forwards these packets, so only observers close to the wardriver hear them: a low number does not prove there was little passive wardriving. ' +
           'A request carries a random tag but no name, so this section cannot show who is wardriving. ' +
-          'Each request counts once, and each answer counts once per repeater, however many observers heard it.</p>' +
+          'Each request counts once, and each answer counts once per repeater, however many observers heard it. ' +
+          'A tag heard more than 10 minutes after its request counts again, as a new request.</p>' +
         '<div class="stats-grid" style="margin-bottom:16px">' + discoveryCardsHtml(disc) + '</div>' +
         '<div style="margin-bottom:16px">' + discoveryChartHtml(disc.timeSeries) + '</div>' +
         '<h5 style="margin:16px 0 4px">Observers that heard requests</h5>' +
@@ -7610,6 +7611,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         '<h5 style="margin:16px 0 4px">Probable fixed stations</h5>' +
         '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">Requests that the same observer heard with the same type filter at a steady interval for at least ' + hours + ' hours ' +
           '(the interval is the gap most other gaps agree with; a request counts when it lies within 3% of a whole number of intervals after the last one, ' +
+          'but always within at least 3 seconds, so for intervals under 100 seconds the allowed spread is wider than 3%; ' +
           'a request off the beat is skipped, and a silence of more than 12 intervals ends the run; at least 10 requests and half of the expected ones). ' +
           'They most likely come from a fixed station, not a wardriver, and are not counted above, nor are the answers to them. ' +
           'A repeater can also send the same request itself when its owner asks it for its neighbours, so not every request is a wardriver.</p>' +
@@ -7902,7 +7904,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         var entryData = await resolveEntryPoints(d.entryPoints || []);
         body =
           '<p id="wardrivingActiveOnly" class="text-muted" style="margin:0 0 12px;font-size:0.85em">' +
-            'The cards, Top Senders, Sessions and GPS Sharing show active wardriving only: messages on the #wardriving channel. ' +
+            'Every list on this tab other than Passive wardriving (discovery) shows active wardriving only, messages on the #wardriving channel: the cards, the chart, Signal Quality Trends, Top Senders, Sessions, Entry Points, Coverage by Observer and GPS Sharing. ' +
             'Passive wardriving sends a request with no name, so it cannot be listed by person. It is counted in Passive wardriving (discovery) further down. ' +
             'Someone who switches between both modes shows up here with their channel messages only.</p>' +
           '<div id="wardrivingCards" class="stats-grid" style="margin-bottom:16px">' + cardsHtml(d) + '</div>' +

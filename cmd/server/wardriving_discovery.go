@@ -15,6 +15,9 @@ package main
 // Counting rules:
 //   - a request counts once per tag and an answer once per tag + repeater
 //     (the key's first 8 bytes), however many observers or rows carried it;
+//   - a tag seen more than discoveryTagReuse after its request is a new use
+//     of the tag: a new request, or a new answer when no request was heard
+//     near it;
 //   - requests at a steady interval heard by the same observer with the same
 //     filter for at least fixedStationMinSpan are a probable fixed station:
 //     listed apart and left out of the counts, together with the answers to
@@ -56,12 +59,21 @@ const (
 	// chosen (bursts, the same request heard twice).
 	fixedStationMinGap = 20 * time.Second
 	// fixedStationCandidates is how many intervals are tried per observer
-	// and filter, most agreed-on first, so a car heard by the same
-	// observer cannot hide a station.
+	// and filter, most agreed-on first, so the many gaps of a car that the
+	// same observer heard with the same filter cannot take the only try
+	// (TestFixedStationCarOutnumbersStation). A car heard all through the
+	// station's run, at that observer and filter, can still break the run:
+	// a car request on the station's beat cannot be told apart by timing.
 	fixedStationCandidates = 3
 	// fixedStationOpenRuns bounds the runs followed at the same time for
 	// one interval: off-beat requests start runs of their own.
 	fixedStationOpenRuns = 64
+	// discoveryTagReuse: a row of a tag more than this after the tag's
+	// request (or, with no request heard, its first answer) is a new use of
+	// the tag. The firmware waits 60 s for answers
+	// (simple_repeater MyMesh.cpp pending_discover_until), and an app
+	// draws a new random tag per request, so this only splits real reuse.
+	discoveryTagReuse = 10 * time.Minute
 	// wardrivingDiscoveryListCap bounds each list in the response.
 	wardrivingDiscoveryListCap = 100
 )
@@ -137,11 +149,14 @@ type discoveryObserverRef struct {
 	id, pubkey, name, iata string
 }
 
+// discoveryRequest is one use of a tag: its first row's time, bucket and
+// filter, and every observer that heard it.
 type discoveryRequest struct {
 	at     time.Time
 	bucket string
 	filter int
 	heard  []discoveryObserverRef
+	fixed  bool // in a probable fixed station's steady run
 }
 
 // getWardrivingDiscovery reads the window's discovery packets. bucketExpr
@@ -159,10 +174,8 @@ func (db *DB) getWardrivingDiscovery(since, bucketExpr string, window time.Durat
 		FixedStationsChecked: window >= fixedStationMinSpan,
 		FixedStationMinHours: int(fixedStationMinSpan / time.Hour),
 	}
-	fixedTags := map[uint32]bool{}
 	if d.FixedStationsChecked {
-		fixedTags, d.allFixed = findFixedStations(requests)
-		d.FixedStationRequests = len(fixedTags)
+		d.FixedStationRequests, d.allFixed = findFixedStations(requests)
 	}
 
 	buckets := map[string]*WardrivingDiscoveryPoint{}
@@ -175,27 +188,29 @@ func (db *DB) getWardrivingDiscovery(since, bucketExpr string, window time.Durat
 		return p
 	}
 	observers := map[string]*WardrivingDiscoveryObserver{}
-	for tag, r := range requests {
-		if fixedTags[tag] {
-			continue
-		}
-		d.Requests++
-		point(r.bucket).Requests++
-		for _, o := range r.heard {
-			oc := observers[o.id]
-			if oc == nil {
-				name := o.name
-				if name == "" {
-					name = o.id
-				}
-				oc = &WardrivingDiscoveryObserver{ObserverID: o.id, ObserverName: name, IATA: o.iata, pubkey: o.pubkey}
-				observers[o.id] = oc
+	for _, uses := range requests {
+		for _, r := range uses {
+			if r.fixed {
+				continue
 			}
-			oc.Requests++
+			d.Requests++
+			point(r.bucket).Requests++
+			for _, o := range r.heard {
+				oc := observers[o.id]
+				if oc == nil {
+					name := o.name
+					if name == "" {
+						name = o.id
+					}
+					oc = &WardrivingDiscoveryObserver{ObserverID: o.id, ObserverName: name, IATA: o.iata, pubkey: o.pubkey}
+					observers[o.id] = oc
+				}
+				oc.Requests++
+			}
 		}
 	}
 
-	answers, err := db.discoveryAnswers(since, bucketExpr, fixedTags)
+	answers, err := db.discoveryAnswers(since, bucketExpr, requests)
 	if err != nil {
 		return nil, err
 	}
@@ -227,17 +242,16 @@ func (db *DB) getWardrivingDiscovery(since, bucketExpr string, window time.Durat
 	return d, nil
 }
 
-// discoveryRequests returns the window's requests by tag, each with the
-// observers that heard it. A tag seen in several rows keeps its first row's
-// time and filter and the union of observers.
-func (db *DB) discoveryRequests(since, bucketExpr string) (map[uint32]*discoveryRequest, error) {
+// discoveryRequestsSQL is the requests query. bucketExpr is over an
+// unqualified first_seen.
+func discoveryRequestsSQL(bucketExpr string, v3 bool) string {
 	obsJoin := `LEFT JOIN observers obs ON obs.id = o.observer_id`
 	obsKey := `obs.id`
-	if db.isV3() {
+	if v3 {
 		obsJoin = `LEFT JOIN observers obs ON obs.rowid = o.observer_idx`
 		obsKey = `obs.rowid`
 	}
-	q := fmt.Sprintf(`
+	return fmt.Sprintf(`
 		SELECT t.first_seen, %s,
 			CAST(json_extract(t.decoded_json, '$.ctrlTag') AS INTEGER),
 			COALESCE(json_extract(t.decoded_json, '$.ctrlFilter'), -1),
@@ -245,17 +259,38 @@ func (db *DB) discoveryRequests(since, bucketExpr string) (map[uint32]*discovery
 		FROM transmissions t
 		LEFT JOIN observations o ON o.transmission_id = t.id
 		%s
-		WHERE t.payload_type = 11 AND t.first_seen >= ?
+		WHERE t.payload_type = 11 AND +t.first_seen >= ?
 			AND json_extract(t.decoded_json, '$.ctrlSubtype') = 'DISCOVER_REQ'
 			AND json_extract(t.decoded_json, '$.ctrlTag') IS NOT NULL
-		ORDER BY t.first_seen`,
+		ORDER BY +t.first_seen`,
 		strings.ReplaceAll(bucketExpr, "first_seen", "t.first_seen"), obsKey, obsJoin)
-	rows, err := db.conn.Query(q, since)
+}
+
+// discoveryAnswersSQL is the answers query. bucketExpr is over an
+// unqualified first_seen.
+func discoveryAnswersSQL(bucketExpr string) string {
+	return fmt.Sprintf(`
+		SELECT id, first_seen, %s,
+			CAST(json_extract(decoded_json, '$.ctrlTag') AS INTEGER),
+			COALESCE(json_extract(decoded_json, '$.ctrlPubKey'), '')
+		FROM transmissions
+		WHERE payload_type = 11 AND +first_seen >= ?
+			AND json_extract(decoded_json, '$.ctrlSubtype') = 'DISCOVER_RESP'
+			AND json_extract(decoded_json, '$.ctrlTag') IS NOT NULL
+		ORDER BY +first_seen`, bucketExpr)
+}
+
+// discoveryRequests returns the window's requests by tag, one entry per use
+// of the tag in time order, each with the observers that heard it. Rows of
+// a tag within discoveryTagReuse of its use's first row join that use,
+// which keeps the first row's time and filter and the union of observers.
+func (db *DB) discoveryRequests(since, bucketExpr string) (map[uint32][]*discoveryRequest, error) {
+	rows, err := db.conn.Query(discoveryRequestsSQL(bucketExpr, db.isV3()), since)
 	if err != nil {
 		return nil, fmt.Errorf("wardriving discovery requests query: %w", err)
 	}
 	defer rows.Close()
-	out := map[uint32]*discoveryRequest{}
+	out := map[uint32][]*discoveryRequest{}
 	for rows.Next() {
 		var firstSeen, bucket string
 		var tag int64
@@ -268,10 +303,13 @@ func (db *DB) discoveryRequests(since, bucketExpr string) (map[uint32]*discovery
 		if err != nil {
 			continue
 		}
-		r := out[uint32(tag)]
-		if r == nil {
+		uses := out[uint32(tag)]
+		var r *discoveryRequest
+		if n := len(uses); n > 0 && at.Sub(uses[n-1].at) <= discoveryTagReuse {
+			r = uses[n-1] // rows come in time order
+		} else {
 			r = &discoveryRequest{at: at, bucket: bucket, filter: filter}
-			out[uint32(tag)] = r
+			out[uint32(tag)] = append(uses, r)
 		}
 		if obsID.Valid && obsID.String != "" {
 			ref := discoveryObserverRef{id: obsID.String, pubkey: strings.ToLower(strings.TrimSpace(obsPK.String)), name: obsName.String, iata: obsIATA.String}
@@ -298,48 +336,67 @@ type discoveryAnswer struct {
 	key    string // the answering key's first 8 bytes, lower-case hex; "" when absent
 }
 
-// discoveryAnswers returns the window's answers, one per tag + repeater,
-// leaving out answers to fixedTags.
-func (db *DB) discoveryAnswers(since, bucketExpr string, fixedTags map[uint32]bool) ([]discoveryAnswer, error) {
-	q := fmt.Sprintf(`
-		SELECT id, %s,
-			CAST(json_extract(decoded_json, '$.ctrlTag') AS INTEGER),
-			COALESCE(json_extract(decoded_json, '$.ctrlPubKey'), '')
-		FROM transmissions
-		WHERE payload_type = 11 AND first_seen >= ?
-			AND json_extract(decoded_json, '$.ctrlSubtype') = 'DISCOVER_RESP'
-			AND json_extract(decoded_json, '$.ctrlTag') IS NOT NULL
-		ORDER BY first_seen`, bucketExpr)
-	rows, err := db.conn.Query(q, since)
+// nearestUse is the use of a tag whose request lies closest to at, within
+// discoveryTagReuse; nil when none does.
+func nearestUse(uses []*discoveryRequest, at time.Time) *discoveryRequest {
+	var best *discoveryRequest
+	var bestD time.Duration
+	for _, r := range uses {
+		d := at.Sub(r.at)
+		if d < 0 {
+			d = -d
+		}
+		if d <= discoveryTagReuse && (best == nil || d < bestD) {
+			best, bestD = r, d
+		}
+	}
+	return best
+}
+
+// discoveryAnswers returns the window's answers, one per use of a tag +
+// repeater, leaving out answers to requests in a fixed station's run. An
+// answer belongs to the use of its tag whose request is nearest within
+// discoveryTagReuse; with none, answers of the same tag + repeater within
+// discoveryTagReuse of the first are one answer.
+func (db *DB) discoveryAnswers(since, bucketExpr string, requests map[uint32][]*discoveryRequest) ([]discoveryAnswer, error) {
+	rows, err := db.conn.Query(discoveryAnswersSQL(bucketExpr), since)
 	if err != nil {
 		return nil, fmt.Errorf("wardriving discovery answers query: %w", err)
 	}
 	defer rows.Close()
-	seen := map[string]bool{}
+	type answerKey struct {
+		use *discoveryRequest // nil: no request heard near the answer
+		tag uint32
+		key string
+	}
+	seen := map[answerKey]time.Time{} // first answer of each; for use == nil the time matters
 	var out []discoveryAnswer
 	for rows.Next() {
 		var id, tag int64
-		var bucket, pubkey string
-		if err := rows.Scan(&id, &bucket, &tag, &pubkey); err != nil {
+		var firstSeen, bucket, pubkey string
+		if err := rows.Scan(&id, &firstSeen, &bucket, &tag, &pubkey); err != nil {
 			continue
 		}
-		if fixedTags[uint32(tag)] {
+		at, err := time.Parse(time.RFC3339Nano, firstSeen)
+		if err != nil {
+			continue
+		}
+		use := nearestUse(requests[uint32(tag)], at)
+		if use != nil && use.fixed {
 			continue
 		}
 		key := strings.ToLower(pubkey)
-		if len(key) >= 16 {
-			key = key[:16]
-		} else {
-			key = ""
-		}
-		dedupe := fmt.Sprintf("%d:%s", uint32(tag), key)
-		if key == "" {
-			dedupe = fmt.Sprintf("tx:%d", id) // no key: each row is its own answer
-		}
-		if seen[dedupe] {
+		if len(key) < 16 {
+			// No key: each row is its own answer.
+			out = append(out, discoveryAnswer{bucket: bucket})
 			continue
 		}
-		seen[dedupe] = true
+		key = key[:16]
+		k := answerKey{use: use, tag: uint32(tag), key: key}
+		if first, dup := seen[k]; dup && (use != nil || at.Sub(first) <= discoveryTagReuse) {
+			continue
+		}
+		seen[k] = at
 		out = append(out, discoveryAnswer{bucket: bucket, key: key})
 	}
 	if err := rows.Err(); err != nil {
@@ -414,27 +471,26 @@ func (db *DB) resolveDiscoveryKeys(perKey map[string]int) ([]discoveryRepeaterTa
 	return out, nil
 }
 
-// findFixedStations groups requests by observer + filter and returns the
-// tags in steady runs (steadyRunMembers) and one row per group that has any.
-func findFixedStations(requests map[uint32]*discoveryRequest) (map[uint32]bool, []WardrivingFixedStation) {
+// findFixedStations groups requests by observer + filter, marks the ones in
+// steady runs (steadyRunMembers) as fixed, and returns how many it marked
+// and one row per group that has any.
+func findFixedStations(requests map[uint32][]*discoveryRequest) (int, []WardrivingFixedStation) {
 	type groupKey struct {
 		obs    string
 		filter int
 	}
-	type heardReq struct {
-		at  time.Time
-		tag uint32
-	}
-	groups := map[groupKey][]heardReq{}
+	groups := map[groupKey][]*discoveryRequest{}
 	refs := map[string]discoveryObserverRef{}
-	for tag, r := range requests {
-		for _, o := range r.heard {
-			k := groupKey{o.id, r.filter}
-			groups[k] = append(groups[k], heardReq{r.at, tag})
-			refs[o.id] = o
+	for _, uses := range requests {
+		for _, r := range uses {
+			for _, o := range r.heard {
+				k := groupKey{o.id, r.filter}
+				groups[k] = append(groups[k], r)
+				refs[o.id] = o
+			}
 		}
 	}
-	fixed := map[uint32]bool{}
+	fixed := 0
 	var stations []WardrivingFixedStation
 	for k, list := range groups {
 		sort.Slice(list, func(i, j int) bool { return list[i].at.Before(list[j].at) })
@@ -448,7 +504,10 @@ func findFixedStations(requests map[uint32]*discoveryRequest) (map[uint32]bool, 
 			if !ok {
 				continue
 			}
-			fixed[list[i].tag] = true
+			if !list[i].fixed {
+				list[i].fixed = true
+				fixed++
+			}
 			if fs == nil {
 				o := refs[k.obs]
 				name := o.name

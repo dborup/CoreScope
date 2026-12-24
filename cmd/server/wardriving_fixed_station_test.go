@@ -233,3 +233,47 @@ func BenchmarkSteadyRunMembers5000(b *testing.B) {
 		steadyRunMembers(times)
 	}
 }
+
+// A car heard by the station's observer with the same filter, asking every
+// 30 s for 2 hours after the station's 4 hours, gives far more gaps that
+// agree with each other (30 s) than the station does (300 s), so 30 s is
+// the first interval tried. The station must still be found, so more than
+// one interval has to be tried (fixedStationCandidates), and the car, too
+// short to be steady, stays unmarked (#1643 review N4).
+func TestFixedStationCarOutnumbersStation(t *testing.T) {
+	var station []time.Time
+	for i := 0; i < 49; i++ { // every 300 s (±4 s) for 4 h
+		jitter := time.Duration(i%3-1) * 4 * time.Second
+		station = append(station, fixedTestBase.Add(time.Duration(i)*300*time.Second+jitter))
+	}
+	rng := rand.New(rand.NewSource(7))
+	car := carTimes(rng, fixedTestBase.Add(6*time.Hour), 30*time.Second, 2*time.Second, 2*time.Hour, 0.9)
+	all := append(append([]time.Time{}, station...), car...)
+	sort.Slice(all, func(i, j int) bool { return all[i].Before(all[j]) })
+
+	if c := intervalCandidates(all); len(c) == 0 || c[0] > 40*time.Second {
+		t.Fatalf("intervalCandidates = %v, want the car's 30 s first (the case this test is for)", c)
+	}
+	in, interval := steadyRunMembers(all)
+	carSet := map[time.Time]bool{}
+	for _, c := range car {
+		carSet[c] = true
+	}
+	st, cr := 0, 0
+	for i, ok := range in {
+		if ok && carSet[all[i]] {
+			cr++
+		} else if ok {
+			st++
+		}
+	}
+	if st != len(station) {
+		t.Errorf("station %d of %d marked, want all", st, len(station))
+	}
+	if cr != 0 {
+		t.Errorf("car %d of %d marked, want none", cr, len(car))
+	}
+	if interval < 295*time.Second || interval > 305*time.Second {
+		t.Errorf("interval = %v, want about 300 s", interval)
+	}
+}

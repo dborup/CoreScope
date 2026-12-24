@@ -521,6 +521,40 @@ function makeApiStub(wardrivingResp, resolveHopsResp) {
     assert.ok(/asks it for its neighbours, so not every request is a wardriver/.test(s), 'a repeater can send the same request itself');
   });
 
+  await testAsync('#1643 N6: the text names the 3 s floor and every active-only list', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const s = sectionOf(el.innerHTML);
+    assert.ok(/at least 3 seconds/.test(s) && /under 100 seconds/.test(s), 'the 3 s floor is said in plain words');
+    const i = el.innerHTML.indexOf('id="wardrivingActiveOnly"');
+    const note = el.innerHTML.slice(i, el.innerHTML.indexOf('</p>', i));
+    assert.ok(/Every list on this tab other than Passive wardriving \(discovery\) shows active wardriving only/.test(note), 'the note says every other list is active only');
+    for (const name of ['cards', 'chart', 'Signal Quality Trends', 'Top Senders', 'Sessions', 'Entry Points', 'Coverage by Observer', 'GPS Sharing']) {
+      assert.ok(note.includes(name), 'the note names ' + name);
+    }
+  });
+
+  await testAsync('#1643 N5: the text says a tag heard again after 10 minutes is a new request', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    assert.ok(/more than 10 minutes after its request counts again/.test(sectionOf(el.innerHTML)), 'tag reuse rule on the page');
+  });
+
+  await testAsync('#1643 N3: the two discovery tables carry the phone-width class, the fixed table does not', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const s = sectionOf(el.innerHTML);
+    const tableOf = (id) => { const i = s.indexOf('id="' + id + '"'); return s.slice(i, s.indexOf('</table>', i)); };
+    assert.ok(/<table class="[^"]*\bdiscovery-table\b/.test(tableOf('wardrivingDiscoveryObservers')), 'observers table');
+    assert.ok(/<table class="[^"]*\bdiscovery-table\b/.test(tableOf('wardrivingDiscoveryRepeaters')), 'repeaters table');
+    assert.ok(!/discovery-table/.test(tableOf('wardrivingFixedStations')), 'the fixed-station table is left alone');
+    const css = fs.readFileSync('public/style.css', 'utf8');
+    assert.ok(/\.analytics-table-scroll \.discovery-table\s*\{[^}]*min-width:\s*0/.test(css), 'style.css drops the 480px min-width for them');
+  });
+
   await testAsync('#1643: a window too short for the rule says so instead of guessing', async () => {
     const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ window: '1h', discovery: makeDiscovery({ fixedStationsChecked: false, fixedStations: [], fixedStationRequests: 0 }) })));
     const el = fakeEl();

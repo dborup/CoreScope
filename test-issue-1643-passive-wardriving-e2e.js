@@ -6,7 +6,8 @@
  * "Passive wardriving (discovery)" section. A second pass adds long lists
  * and a fixed station to the real answer (page.route) to check "Show all",
  * the fixed-station table and that nothing overflows the page at 1280x800,
- * 768x1024 and 375x560, light and dark, with axe color-contrast on the
+ * 768x1024, 375x560 and 360x640, light and dark, that the two discovery
+ * tables fit a phone without a sideways swipe, with axe color-contrast on the
  * section. The 1h window says it is too short to tell fixed stations apart.
  * Only the local test server is contacted.
  *
@@ -75,6 +76,7 @@ function richDiscovery(real) {
     { name: 'light 768x1024', theme: 'light', viewport: { width: 768, height: 1024 } },
     { name: 'light 375x560', theme: 'light', viewport: { width: 375, height: 560 } },
     { name: 'dark 375x560', theme: 'dark', viewport: { width: 375, height: 560 } },
+    { name: 'light 360x640', theme: 'light', viewport: { width: 360, height: 640 } },
   ];
   for (const v of variants) {
     const context = await browser.newContext({ viewport: v.viewport, colorScheme: v.theme });
@@ -114,6 +116,19 @@ function richDiscovery(real) {
       }
       assert(open, 'show all: 12 + not-named row, got ' + await reps.count());
       assert(/E2E-1643 roof/.test(await page.locator('#wardrivingFixedStations').textContent()), 'fixed station row');
+      // N3: every column of the two discovery tables is on screen without a
+      // sideways swipe, and no count is cut off.
+      for (const id of ['wardrivingDiscoveryObservers', 'wardrivingDiscoveryRepeaters']) {
+        const fit = await page.evaluate((id) => {
+          const tbl = document.querySelector('#' + id + ' table');
+          const wrap = tbl.parentElement;
+          const right = Math.min(wrap.getBoundingClientRect().right, window.innerWidth);
+          const bad = Array.from(tbl.querySelectorAll('th, td')).filter((c) =>
+            c.getBoundingClientRect().right > right + 0.5 || (c.tagName === 'TD' && c.scrollWidth > c.clientWidth + 1));
+          return { overflow: wrap.scrollWidth - wrap.clientWidth, bad: bad.map((c) => c.textContent.trim().slice(0, 24)) };
+        }, id);
+        assert(fit.overflow <= 0 && fit.bad.length === 0, id + ': needs a sideways swipe (' + fit.overflow + ' px; cut or off screen: ' + fit.bad.join(' | ') + ')');
+      }
       const overflow = await page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
       assert(overflow <= 0, 'page overflows by ' + overflow + 'px');
       await section.scrollIntoViewIfNeeded();

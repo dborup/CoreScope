@@ -255,6 +255,9 @@ func TestWardrivingDiscoveryFixedStation(t *testing.T) {
 		tag++
 	}
 	f.resp(start.Add(10*time.Second), 1000, key32(0x11), a) // answer to a fixed request
+	// The same tag answered 30 min later, with no request near it: another
+	// use of the tag, so it counts (N5).
+	f.resp(start.Add(30*time.Minute), 1000, key32(0x11), a)
 	// Car: every 30 s for one hour on Bravo.
 	carStart := time.Now().Add(-2 * time.Hour)
 	for i := 0; i < 120; i++ {
@@ -283,8 +286,8 @@ func TestWardrivingDiscoveryFixedStation(t *testing.T) {
 	if d.Requests != 120 {
 		t.Errorf("requests = %d, want 120 (the car only)", d.Requests)
 	}
-	if d.Answers != 1 {
-		t.Errorf("answers = %d, want 1 (answers to fixed requests left out)", d.Answers)
+	if d.Answers != 2 {
+		t.Errorf("answers = %d, want 2 (answers to fixed requests left out, a later use of the tag kept)", d.Answers)
 	}
 	if len(d.Observers) != 1 || d.Observers[0].ObserverName != "Bravo" {
 		t.Errorf("observers = %+v, want Bravo only", d.Observers)
@@ -398,7 +401,7 @@ func BenchmarkWardrivingDiscovery7d(b *testing.B) {
 	}
 }
 
-func benchDiscoveryDB(b *testing.B) *DB {
+func benchDiscoveryDB(b testing.TB) *DB {
 	b.Helper()
 	db := setupTestDB(b)
 	// The ingestor's transmissions indexes (cmd/ingestor/db.go).
@@ -465,4 +468,146 @@ func benchDiscoveryDB(b *testing.B) *DB {
 		b.Fatal(err)
 	}
 	return db
+}
+
+// A tag seen again more than discoveryTagReuse after its request is a new
+// use of the tag: a new request, and answers to it count again. An answer
+// more than that after the request, with no new request heard, is a new
+// answer too. Within that time, more rows of the same tag are the same
+// request or answer (#1643 review N5).
+func TestWardrivingDiscoveryTagReuse(t *testing.T) {
+	f := newDiscoveryFixture(t)
+	a := f.observer("obs-a", "Alpha")
+	b := f.observer("obs-b", "Bravo")
+	f.node(key32(0x11), "Rep One")
+	now := time.Now()
+
+	// Tag 42: heard by Alpha 5 days ago and by Bravo 1 h ago, each answered.
+	f.req(now.Add(-5*24*time.Hour), 42, 255, a)
+	f.resp(now.Add(-5*24*time.Hour+3*time.Second), 42, key32(0x11), a)
+	f.req(now.Add(-time.Hour), 42, 255, b)
+	f.resp(now.Add(-time.Hour+3*time.Second), 42, key32(0x11), b)
+	// Tag 43: Alpha, Bravo 5 min later (the same request), Bravo again
+	// 15 min after the first (a new use).
+	f.req(now.Add(-2*time.Hour), 43, 255, a)
+	f.req(now.Add(-2*time.Hour+5*time.Minute), 43, 255, b)
+	f.req(now.Add(-2*time.Hour+15*time.Minute), 43, 255, b)
+	// Tag 44: one request; Rep One answers after 20 s and again after 15 min.
+	f.req(now.Add(-3*time.Hour), 44, 255, a)
+	f.resp(now.Add(-3*time.Hour+20*time.Second), 44, key32(0x11), a)
+	f.resp(now.Add(-3*time.Hour+15*time.Minute), 44, key32(0x11), a)
+	// Tag 45: an answer whose request nobody heard, heard again 2 min later.
+	f.resp(now.Add(-4*time.Hour), 45, key32(0x11), a)
+	f.resp(now.Add(-4*time.Hour+2*time.Minute), 45, key32(0x11), b)
+
+	d := f.get("24h")
+	if d.Requests != 4 || d.Answers != 4 {
+		t.Errorf("24h: %d requests, %d answers; want 4, 4", d.Requests, d.Answers)
+	}
+	got := map[string]int{}
+	for _, o := range d.Observers {
+		got[o.ObserverName] = o.Requests
+	}
+	if got["Alpha"] != 2 || got["Bravo"] != 3 {
+		t.Errorf("24h observers = %v, want Alpha 2, Bravo 3", got)
+	}
+
+	d7 := f.get("7d")
+	if d7.Requests != 5 || d7.Answers != 5 {
+		t.Errorf("7d: %d requests, %d answers; want 5, 5 (tag 42 counts twice)", d7.Requests, d7.Answers)
+	}
+	if len(d7.Repeaters) != 1 || d7.Repeaters[0].Answers != 5 {
+		t.Errorf("7d repeaters = %+v, want Rep One with 5 answers", d7.Repeaters)
+	}
+	var tsReq int
+	for _, p := range d7.TimeSeries {
+		tsReq += p.Requests
+	}
+	if tsReq != 5 {
+		t.Errorf("7d time series holds %d requests, want 5", tsReq)
+	}
+}
+
+// discoveryPlan is the EXPLAIN QUERY PLAN detail of q, one line per step.
+func discoveryPlan(t *testing.T, db *DB, q, since string) string {
+	t.Helper()
+	rows, err := db.conn.Query(`EXPLAIN QUERY PLAN `+q, since)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// The requests and answers queries must read the few CONTROL rows through
+// idx_transmissions_payload_type, also when ANALYZE has run: with
+// sqlite_stat1 the planner otherwise picks idx_transmissions_first_seen and
+// reads every transmission in the window (#1643 review N2).
+func TestWardrivingDiscoveryQueryPlan(t *testing.T) {
+	db := benchDiscoveryDB(t) // ends with ANALYZE
+	since := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	bucket := `strftime('%Y-%m-%dT%H:00:00Z', first_seen)`
+	check := func(stats string) {
+		for name, q := range map[string]string{
+			"requests": discoveryRequestsSQL(bucket, true),
+			"answers":  discoveryAnswersSQL(bucket),
+		} {
+			plan := discoveryPlan(t, db, q, since)
+			if !strings.Contains(plan, "idx_transmissions_payload_type") || strings.Contains(plan, "idx_transmissions_first_seen") {
+				t.Errorf("%s, %s: plan does not read through idx_transmissions_payload_type alone:\n%s", stats, name, plan)
+			}
+		}
+	}
+	check("sqlite_stat1 + sqlite_stat4")
+	// sqlite_stat1 alone (a build without STAT4, or stats written by one).
+	if _, err := db.conn.Exec(`DELETE FROM sqlite_stat4`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.Exec(`ANALYZE sqlite_schema`); err != nil {
+		t.Fatal(err)
+	}
+	check("sqlite_stat1 only")
+}
+
+// Without idx_transmissions_payload_type the queries still run (INDEXED BY
+// would fail there).
+func TestWardrivingDiscoveryQueryWithoutIndex(t *testing.T) {
+	db := setupTestDB(t)
+	if _, err := db.conn.Exec(`DROP INDEX IF EXISTS idx_transmissions_payload_type`); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	if _, err := db.getWardrivingDiscovery(since, `strftime('%Y-%m-%dT%H:00:00Z', first_seen)`, 24*time.Hour); err != nil {
+		t.Fatalf("discovery without the payload_type index: %v", err)
+	}
+}
+
+// The OpenAPI text gives the fixed-station rule and the tag-reuse rule the
+// code uses (#1643 review N1).
+func TestWardrivingDiscoveryOpenAPIText(t *testing.T) {
+	desc := routeDescriptions()["GET /api/analytics/wardriving"].Description
+	for _, want := range []string{
+		fmt.Sprintf("within %d%% of a whole number of intervals", fixedStationTolerancePct),
+		fmt.Sprintf("at least %d s", int(fixedStationMinTolerance/time.Second)),
+		fmt.Sprintf("more than %d intervals ends the run", fixedStationMaxSilence),
+		fmt.Sprintf("at least %d requests", fixedStationMinRequests),
+		fmt.Sprintf("Up to %d intervals are tried", fixedStationCandidates),
+		fmt.Sprintf("more than %d minutes after its request", int(discoveryTagReuse/time.Minute)),
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("OpenAPI description lacks %q", want)
+		}
+	}
+	if strings.Contains(desc, "within 10% of it") {
+		t.Errorf("OpenAPI description still gives the old rule (10%%)")
+	}
 }
