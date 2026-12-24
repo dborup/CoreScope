@@ -841,22 +841,24 @@
     var sec = el('section', 'acct-section');
     sec.id = 'acct-notices';
     sec.setAttribute('data-testid', 'account-notices');
+    var head = el('div', 'acct-section-head');
     var h = el('h2', 'acct-h2', 'Notices');
+    head.appendChild(h);
     if (acc.unreadNotices) {
       var dot = el('span', 'acct-unread', String(acc.unreadNotices) + ' new');
       dot.setAttribute('data-testid', 'account-unread');
       h.appendChild(document.createTextNode(' '));
       h.appendChild(dot);
     }
-    sec.appendChild(h);
+    sec.appendChild(head);
     var notes = acc.notices || [];
     if (!notes.length) {
       sec.appendChild(el('p', 'acct-muted', 'No notices. You are told here when an owner joins or leaves one of your nodes.'));
       return sec;
     }
-    var ul = el('ul', 'acct-notices');
+    var ul = el('ul', 'acct-notices acct-rows');
     notes.forEach(function (n) {
-      var li = el('li', 'acct-notice' + (n.read ? '' : ' acct-notice-unread'));
+      var li = el('li', 'acct-notice acct-row-item' + (n.read ? '' : ' acct-notice-unread'));
       li.setAttribute('data-testid', 'account-notice');
       li.setAttribute('data-kind', n.kind);
       li.appendChild(el('span', null, noticeText(n)));

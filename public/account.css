@@ -300,3 +300,16 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-pk-add { margin-top: 8px; }
 .acct-pk-row { flex-wrap: wrap; }
 .acct-pk-row .acct-input { flex: 1 1 160px; }
+
+/* #1617 — one page: every section of the signed-in account page (My nodes,
+ * Nodes you own, Notices, Your companions, Login methods, Display name) has
+ * the same heading row, the same rows and the same distances. */
+.acct-section { margin-top: 20px; padding-top: 4px; border-top: 1px solid var(--border); }
+.acct-head-link { display: inline-flex; align-items: center; flex: none; min-height: 44px; font-size: 14px; }
+.acct-rows { list-style: none; margin: 8px 0; padding: 0; border-top: 1px solid var(--border); }
+.acct-row-item { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.acct-owner-card.acct-row-item { padding: 0; }
+.acct-row-item .acct-actions { margin-top: 4px; }
+.acct-section > .acct-note, .acct-section > .acct-muted { margin: 4px 0 8px; }
+/* The notice's link gets its own 44 px line instead of stretching a line of text. */
+.acct-notice .acct-notice-link { display: flex; width: max-content; max-width: 100%; }

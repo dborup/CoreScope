@@ -27,7 +27,10 @@
  *   6. the text of the rows has a contrast of at least 4.5:1 in both
  *      themes;
  *   7. the keyboard: Enter opens a row, Tab reaches the node page link and
- *      the checkbox, Space saves with focus kept, Escape cancels Leave.
+ *      the checkbox, Space saves with focus kept, Escape cancels Leave;
+ *   8. one page: My nodes, Nodes you own, Notices, Your companions, Login
+ *      methods and Display name share the heading row (size, distances,
+ *      rule) and the rows (padding, rule), at 375x560 and 360x640.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-1617-account-rows-e2e.js
@@ -102,13 +105,15 @@ function makeLinks(n) {
       const p = pathOf(req.url());
       const m = req.method();
       if (/\/owners$/.test(p)) return json(r, 200, { verifiedOwners: 0 });
-      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, passkeys: !!o.full });
       if (p === '/api/account' && m === 'GET') {
         return json(r, 200, {
           identityPrefix: 'a1b2c3d4', identityName: 'Anna T-Echo', displayName: '', signedInAt: DAY,
           myNodes: [{ pubkey: K(200), name: 'Valley', role: 'repeater' }],
           limits: { maxMyNodes: 200, maxOwnersPerNode: 5, maxNodesPerCode: 20, maxLinkedNodes: 200, objectionDays: 30 },
-          links: st.links, notices: [], unreadNotices: 0, identities: [],
+          links: st.links, notices: o.full ? [{ id: L(80), kind: 'co_owner_left', nodeName: 'Ridge', createdAt: DAY, read: true }] : [], unreadNotices: 0,
+          identities: o.full ? [{ id: 'i1', prefix: 'a1b2c3d4', name: 'Anna T-Echo', label: 'Pocket', current: true, lastSignInAt: DAY }, { id: 'i2', prefix: 'b0b0b0b0', name: 'Home base', lastSignInAt: DAY }] : [],
+          passkeys: o.full ? [{ id: 'p1', name: 'Laptop', createdAt: DAY, lastUsedAt: DAY }] : [],
         });
       }
       if (p === '/api/account/links/requests/q1') return json(r, 200, { status: 'pending', nodes: [{ pubkey: K(200), status: 'pending' }] });
@@ -180,7 +185,7 @@ function makeLinks(n) {
     const rgb = (c) => { const m = String(c).match(/[\d.]+/g); if (!/^rgba?\(/.test(c) || !m) throw new Error('colour ' + c); return m.map(Number); };
     const lum = (c) => { const v = rgb(c).slice(0, 3).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
     const bg = (e) => { for (let n = e; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; const v = rgb(c); if (v.length < 4 || v[3] > 0.5) return c; } return 'rgb(255, 255, 255)'; };
-    const sel = ['.acct-owner-name', '.acct-owner-sum', '.acct-owner-attn', '.acct-owner-toggle .acct-tier', '.acct-owner-card > .acct-owner-warn',
+    const sel = ['.acct-section-head h2', '.acct-head-link', '.acct-row-item', '.acct-owner-name', '.acct-owner-sum', '.acct-owner-attn', '.acct-owner-toggle .acct-tier', '.acct-owner-card > .acct-owner-warn',
       '.acct-owner-action-label', 'label.acct-owner-action', '.acct-leave', '.acct-visibility-help', '.acct-owner-meta', '[data-testid="account-link-toggle"]'];
     const out = [];
     sel.forEach((s) => document.querySelectorAll(s).forEach((e) => {
@@ -317,6 +322,33 @@ function makeLinks(n) {
       await page.waitForSelector('[data-testid="account-link-code-value"]', { state: 'visible', timeout: 10000 });
       assert.strictEqual(await page.textContent('[data-testid="account-link-code-value"]'), '7KX9QM');
       await noSideScroll(page);
+      assert(!errors.length, errors.join(' | '));
+    });
+    await ctx.close();
+  }
+
+  // ── One page: every section shares the heading row and the rows ──────
+  for (const vp of [{ width: 375, height: 560, theme: 'light' }, { width: 360, height: 640, theme: 'dark' }]) {
+    const { ctx, page, errors } = await newCtx({ viewport: { width: vp.width, height: vp.height }, touch: true, theme: vp.theme, nodes: 3, full: true });
+    await step(`${vp.width}x${vp.height} ${vp.theme}: My nodes, Nodes you own, Notices, Your companions, Login methods and Display name look like one page`, async () => {
+      await open(page);
+      await page.waitForSelector('[data-testid="account-login-methods"]', { timeout: 10000 });
+      const look = await page.evaluate(() => {
+        const px = (e, p) => getComputedStyle(e)[p];
+        const secs = [...document.querySelectorAll('.acct-card > .acct-section, .acct-card .acct-links-host > .acct-section, .acct-card .acct-ids-host > .acct-section, .acct-card .acct-methods-host > .acct-section')];
+        return {
+          heads: secs.map((s) => { const h = s.querySelector(':scope > .acct-section-head'); const h2 = h && h.querySelector('h2');
+            return h2 ? [h2.textContent.trim().split(/\s/)[0], px(h2, 'fontSize'), px(h, 'marginTop'), px(s, 'marginTop'), px(s, 'borderTopWidth')] : [s.className]; }),
+          rows: [...document.querySelectorAll('.acct-row-item:not(.acct-owner-card)')].filter((e) => e.offsetParent).map((e) => [px(e, 'paddingTop'), px(e, 'borderBottomWidth')]),
+        };
+      });
+      assert.deepStrictEqual(look.heads.map((h) => h[0]), ['My', 'Nodes', 'Notices', 'Your', 'Login', 'Display'], JSON.stringify(look.heads));
+      const same = (i) => new Set(look.heads.map((h) => h[i])).size === 1;
+      assert(same(1) && same(2) && same(3) && same(4), 'headings differ: ' + JSON.stringify(look.heads));
+      assert(look.rows.length >= 6 && new Set(look.rows.map((r) => r.join())).size === 1, 'rows differ: ' + JSON.stringify(look.rows));
+      await noSideScroll(page);
+      const bad = await contrastFails(page);
+      assert(!bad.length, 'contrast under 4.5:1: ' + bad.join('; '));
       assert(!errors.length, errors.join(' | '));
     });
     await ctx.close();

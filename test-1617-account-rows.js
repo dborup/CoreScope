@@ -26,7 +26,9 @@
  *      one-click run, and for
  *      #/account?tab=links&node=<a node to link>; the picker and its code
  *      still work from inside it;
- *   7. the CSS uses theme variables only, and every icon is in the sprite.
+ *   7. the CSS uses theme variables only, and every icon is in the sprite;
+ *   8. the rest of the page (My nodes, Notices, Your companions, Login
+ *      methods, Display name) uses the same section heading row and rows.
  *
  * Usage: node test-1617-account-rows.js
  */
@@ -406,12 +408,58 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
     });
   }
 
+  // ── 8. One page: the same heading row and rows in every section ─────
+  {
+    const env = load();
+    for (const f of ['account-identities.js', 'account-passkeys.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), env.ctx, { filename: f });
+    }
+    const acc = account({
+      identities: [{ id: 'i1', prefix: 'a1b2c3d4', name: 'Pocket', current: true }, { id: 'i2', prefix: 'b0b0b0b0', name: 'Home' }],
+      passkeys: [{ id: 'p1', name: 'Laptop', createdAt: DAY, lastUsedAt: DAY }],
+      notices: [{ id: 'n1', kind: 'co_owner_left', nodeName: 'Ridge', createdAt: DAY, read: true }],
+      limits: { maxNodesPerCode: 20, maxIdentities: 5, maxPasskeys: 10 },
+    });
+    const hosts = {};
+    const mk = () => { const h = env.document.createElement('div'); env.document.body.appendChild(h); return h; };
+    hosts.links = mk();
+    env.L.render(hosts.links, { view: {}, account: acc, myNodeKeys: [], call: () => Promise.resolve({}), waitApplied: () => {}, refresh: () => {}, poll: () => {} });
+    hosts.ids = mk();
+    env.ctx.AccountIdentities.render(hosts.ids, { account: acc, call: () => Promise.resolve({}), refresh: () => {}, poll: () => {}, waitApplied: () => {}, confirmRemove: () => {} });
+    hosts.pk = mk();
+    env.ctx.AccountPasskeys.render(hosts.pk, { account: acc, supported: true, defaultName: 'Laptop', call: () => Promise.resolve({}), refresh: () => {}, waitApplied: () => {}, confirmRemove: () => {} });
+    const sections = [hosts.links, hosts.ids, hosts.pk].flatMap((h) => h.querySelectorAll('section'));
+    test('Nodes you own, Notices, Your companions and Login methods: a section with the shared heading row', () => {
+      assert.deepStrictEqual(sections.map((s) => s.querySelector('.acct-section-head h2').textContent.replace(/\s.*$/, '')),
+        ['Nodes', 'Notices', 'Your', 'Login']);
+      sections.forEach((s) => assert.ok(s.className.split(' ').includes('acct-section'), s.className));
+    });
+    test('their lists are the shared rows', () => {
+      const lists = ['[data-testid="account-notice"]', '[data-testid="account-companion"]', '[data-testid="account-passkey"]', '.acct-method-item', '[data-testid="account-owner-card"]'];
+      lists.forEach((sel) => {
+        const items = [hosts.links, hosts.ids, hosts.pk].flatMap((h) => h.querySelectorAll(sel));
+        assert.ok(items.length, 'none: ' + sel);
+        items.forEach((li) => {
+          assert.ok(li.className.includes('acct-row-item'), sel + ': ' + li.className);
+          assert.ok(li.parentNode.className.includes('acct-rows'), sel + ' list: ' + li.parentNode.className);
+        });
+      });
+    });
+    test('My nodes and Display name (account.js) use the same section, heading row and rows', () => {
+      const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
+      assert.match(src, /<section class="acct-section acct-section-mynodes">'[\s\S]{0,40}'<div class="acct-section-head"><h2 class="acct-h2">My nodes /);
+      assert.match(src, /<ul class="acct-nodes acct-rows" data-testid="account-nodes">/);
+      assert.match(src, /<li class="acct-node acct-row-item">/);
+      assert.match(src, /<section class="acct-section acct-section-profile">'[\s\S]{0,40}'<div class="acct-section-head"><h2 class="acct-h2">Display name<\/h2><\/div>/);
+    });
+  }
+
   // ── 7. CSS and icons ─────────────────────────────────────────────────
   test('the #1617 CSS uses theme variables only', () => {
     const css = fs.readFileSync(path.join(__dirname, 'public', 'account.css'), 'utf8');
     const at = css.lastIndexOf('/*', css.indexOf('#1617'));
     assert.ok(at > 0, 'no #1617 block');
-    const block = css.slice(at, css.indexOf('.acct-tier, .acct-chip', at));
+    const block = css.slice(at, css.indexOf('.acct-tier, .acct-chip', at)) + css.slice(css.lastIndexOf('/*', css.indexOf('#1617 — one page')));
     assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.test(block.replace(/\/\*[\s\S]*?\*\//g, '')), 'a hardcoded colour in the #1617 block');
   });
   test('every icon the rows use is in the sprite', () => {
