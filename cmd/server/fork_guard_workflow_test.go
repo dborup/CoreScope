@@ -389,20 +389,38 @@ func TestE2EShardsShareFixtureSteps(t *testing.T) {
 			t.Errorf("%s must use the identical shared steps, without overrides", c.job)
 		}
 	}
-	previous := -1
-	for _, marker := range []string{
-		"bash tools/freshen-fixture.sh test-fixtures/e2e-fixture.db",
-		"sqlite3 test-fixtures/e2e-fixture.db <<'SQL'",
-		"./corescope-migrate -db test-fixtures/e2e-fixture.db",
-		"sqlite3 test-fixtures/e2e-fixture.db < test-fixtures/seed-2073-route-adverts.sql",
-		"sqlite3 test-fixtures/e2e-fixture.db < test-fixtures/seed-199-inactive-observer.sql",
-		"sqlite3 test-fixtures/e2e-fixture.db < test-fixtures/seed-245-advert-intervals.sql",
+	assertInOrder(t, "e2e-test-1", first, []string{
+		"bash scripts/prepare-e2e-fixture.sh test-fixtures/e2e-fixture.db\n",
 		"./corescope-server -port \"$E2E_PORT\" -db test-fixtures/e2e-fixture.db -public public-instrumented &",
 		"node scripts/run-e2e-shard.js\n",
-	} {
-		index := strings.Index(first, marker)
+	})
+	// The fixture's own steps (#1614), without the script's comments.
+	var steps strings.Builder
+	for _, line := range strings.SplitAfter(readWorkflow(t, "../../scripts/prepare-e2e-fixture.sh"), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			steps.WriteString(line)
+		}
+	}
+	assertInOrder(t, "prepare-e2e-fixture.sh", steps.String(), []string{
+		"tools/freshen-fixture.sh\" \"$DB\"\n",
+		"test-fixtures/seed-1486-1791-packets.sql\"\n",
+		"\"$MIGRATE\" -db \"$DB\"\n",
+		"seed-2073-route-adverts",
+		"seed-199-inactive-observer",
+		"seed-245-advert-intervals",
+		"seed-122-observer-comparison",
+		"test-fixtures/$seed.sql\"\n",
+	})
+}
+
+// assertInOrder fails unless every marker is in src, each after the one before.
+func assertInOrder(t *testing.T, name, src string, markers []string) {
+	t.Helper()
+	previous := -1
+	for _, marker := range markers {
+		index := strings.Index(src, marker)
 		if index <= previous {
-			t.Fatalf("fixture step %q is missing or out of order", marker)
+			t.Fatalf("%s: fixture step %q is missing or out of order", name, marker)
 		}
 		previous = index
 	}
