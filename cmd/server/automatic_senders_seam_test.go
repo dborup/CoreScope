@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// #1645 M1, PR#1667 review F3 and F4: the rebuild/live seam, the two
+// #1645 M1, PR#1667 review F3, F4 and F8: the rebuild/live seam, the two
 // ingest hook sites, the windowDays expiry and the worker's tick. All
 // bytes, names and times are made up.
 
@@ -90,6 +90,19 @@ func TestAutomaticSendersTickStopsAQuietBot1645(t *testing.T) {
 		s := a.snap.Load()
 		return len(s.entries) == 1 && !s.entries[0].Running
 	})
+}
+
+// F8: a queue drop reaches coverageReduced at the next publish even when
+// nothing else changed (every record after the drop excluded or none).
+func TestAutomaticSendersQueueDropAlonePublishes1645(t *testing.T) {
+	h := asBotRecords(t, 10)
+	st := newFakeASStore(h.all, asBotAt(9).Add(10*time.Second))
+	a := asRunning(t, st, nil)
+	if a.snap.Load().coverageReduced {
+		t.Fatal("coverageReduced before any drop")
+	}
+	a.dropped.Add(1) // the hook found the queue full
+	asWaitFor(t, "coverageReduced after a queue drop", func() bool { return a.snap.Load().coverageReduced })
 }
 
 // F4 (mutant M14): a stopped entry leaves windowDays after its last pulse,

@@ -370,7 +370,8 @@ func (a *automaticSenders) run(st asStore, ready <-chan struct{}) {
 		w.feedAll(buf)
 		clear(buf)
 		buf = buf[:0]
-		if w.dirty && time.Since(lastPub) >= asPublishMinPeriod {
+		// a queue drop alone (every record after it excluded) publishes too
+		if (w.dirty || a.dropped.Load() != w.lastQueueDrops) && time.Since(lastPub) >= asPublishMinPeriod {
 			a.publish(w)
 			lastPub = time.Now()
 		}
