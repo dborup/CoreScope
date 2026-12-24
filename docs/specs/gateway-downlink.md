@@ -2298,7 +2298,8 @@ prefixes, or none.
   the target's or the observer's prefix, and none comes twice, since a repeater drops a packet it
   has already sent on; none is hidden by the identity rule (the node and observer blacklists, a
   hidden node or observer name), read for the one repeater under the prefix by its key, its node
-  name, its observer name and, while its node name is empty, the name it had in `inactive_nodes` (as
+  name, the name of every observer whose id is its key in any case (an observer's id is stored as
+  its topic spells it) and, while its node name is empty, the name it had in `inactive_nodes` (as
   the rule reads a node that came back without a name). A prefix MeshView knows no repeater under is
   refused (decided on 2026-12-17): it may be two repeaters. Every refusal is
   `hop_invalid` with one message, so a hidden repeater reads as an unknown one.

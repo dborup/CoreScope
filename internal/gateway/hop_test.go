@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -103,6 +104,28 @@ func TestReverseHops(t *testing.T) {
 	} {
 		if got := ReverseHops(route); got != want {
 			t.Errorf("ReverseHops(%q) = %q, want %q", route, got, want)
+		}
+	}
+}
+
+// IdentityNames is the node name and the inactive name, then every
+// observer name of SQLObserverNames' array, in its order; an array it
+// cannot read is an error, so the rule fails closed.
+func TestIdentityNames(t *testing.T) {
+	for observers, want := range map[string][]string{
+		`[]`:                   {"Quarry", ""},
+		`["Lookout"]`:          {"Quarry", "", "Lookout"},
+		`["Open","Lookout"]`:   {"Quarry", "", "Open", "Lookout"},
+		`["","say \"hi\", x"]`: {"Quarry", "", "", `say "hi", x`},
+	} {
+		got, err := IdentityNames("Quarry", "", observers)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("IdentityNames(%s) = %q, %v; want %q", observers, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "Lookout", `["Lookout"`, `[1]`} {
+		if got, err := IdentityNames("Quarry", "", bad); err == nil {
+			t.Errorf("IdentityNames(%q) = %q, want an error", bad, got)
 		}
 	}
 }
