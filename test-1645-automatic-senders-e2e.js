@@ -87,6 +87,23 @@ const flat = s => s.replace(/\s+/g, ' ');
   const tap = (page, selector) => page.locator(selector).first().tap();
   const hashParams = page => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
 
+  // The desktop nav (Priority+) moves links between its strip and More as
+  // it fills in, shortly after MeshConfigReady, so a branch picked from one
+  // instant isVisible() could tap a link that was just moved (review of PR
+  // 1698, F3). Wait until the link has stayed where it is for a second.
+  async function navSettled(page) {
+    await page.waitForFunction(() => {
+      const a = document.querySelector('.nav-links a[data-route="analytics"]');
+      const where = a && a.getClientRects().length && getComputedStyle(a).visibility !== 'hidden' ? 'strip' : 'more';
+      const s = window.__asNavSettle || (window.__asNavSettle = { where: '', since: 0 });
+      const t = performance.now();
+      if (s.where !== where) { s.where = where; s.since = t; return false; }
+      return t - s.since >= 1000;
+    }, null, { polling: 50, timeout: 15000 });
+  }
+  // One locator for both places: the strip link, or its copy in More.
+  const ANALYTICS_LINK = '.nav-links a[data-route="analytics"]:visible, #navMoreMenu a[href="#/analytics"]:visible';
+
   async function openAnalytics(page) {
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.MeshConfigReady !== undefined);
@@ -94,11 +111,11 @@ const flat = s => s.replace(/\s+/g, ' ');
     if (await page.locator('[data-bottom-nav-tab="more"]').isVisible()) {
       await tap(page, '[data-bottom-nav-tab="more"]');
       await tap(page, '[data-bottom-nav-more-route="analytics"]');
-    } else if (await page.locator('.nav-links a[data-route="analytics"]').first().isVisible()) {
-      await tap(page, '.nav-links a[data-route="analytics"]');
     } else {
-      await tap(page, '#navMoreBtn');
-      await tap(page, '#navMoreMenu a[href="#/analytics"]');
+      await navSettled(page);
+      const link = page.locator(ANALYTICS_LINK).first();
+      if (!(await link.count())) await tap(page, '#navMoreBtn');
+      await link.tap();
     }
     await page.waitForSelector('#analyticsTabs');
   }
