@@ -568,3 +568,17 @@ func visiblePingScores(p *hiddenPredicate, snap *PingScoresSnapshot) *PingScores
 	}
 	return &cp
 }
+
+// --- Wardriving (Analytics → Wardriving, #1648) ---
+
+// hidesWardrivingObserver: "Coverage by Observer" lists stations in their
+// observer role.
+func hidesWardrivingObserver(p *hiddenPredicate, o *WardrivingObserverCoverage) bool {
+	return p.hidesObserverRole(o.observerPubkey)
+}
+
+// hidesWardrivingObservation: one observer's reception of a sender's
+// message names that observer.
+func hidesWardrivingObservation(p *hiddenPredicate, o *WardrivingMessageObservation) bool {
+	return p.hidesObserverRole(o.observerPubkey)
+}
