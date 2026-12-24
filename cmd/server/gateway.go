@@ -572,6 +572,11 @@ type GatewayObserversResponse struct {
 	// SpacingMs is the least time between two commands to one observer;
 	// the ingestor refuses a closer one as observer_busy.
 	SpacingMs int64 `json:"spacing_ms"`
+	// OwnScouts is how many observers on nodes the account owns have ever
+	// reported a downlink state, fresh or not (blacklisted ones left out):
+	// with Observers empty, a Scout that is linked but quiet tells apart
+	// from none at all.
+	OwnScouts int `json:"own_scouts"`
 }
 
 // handleGatewayObservers serves GET /api/gateway/observers to a signed-in
@@ -609,6 +614,12 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 	if s.gatewayClosed(w, r, g, sess.claims.AccountID) {
 		return
 	}
+	// Only the account's own Scouts: only they send for it (§9).
+	owned, err := s.accountsSvc().ownedNodes(r.Context(), sess.claims.AccountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read your links")
+		return
+	}
 	now := g.now()
 	list, err := s.db.GatewayObservers(r.Context(), now.Add(-g.limits.ObserverFresh).Unix())
 	if err != nil {
@@ -618,13 +629,25 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 	// A blacklisted observer is hidden here as everywhere else.
 	shown := list[:0]
 	for _, o := range list {
-		if g.isBlacklisted(o.ID) {
+		if g.isBlacklisted(o.ID) || !owned[strings.ToLower(o.ID)] {
 			continue
 		}
 		o.Usable = g.usable(o, now)
 		shown = append(shown, o)
 	}
-	writeJSON(w, GatewayObserversResponse{Observers: shown, SpacingMs: g.limits.ObserverSpacing.Milliseconds()})
+	// Its own Scouts, quiet ones too, for a page that lists none.
+	scouts, err := s.db.GatewayScoutsAmong(r.Context(), owned)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the observers")
+		return
+	}
+	own := 0
+	for _, id := range scouts {
+		if !g.isBlacklisted(id) {
+			own++
+		}
+	}
+	writeJSON(w, GatewayObserversResponse{Observers: shown, SpacingMs: g.limits.ObserverSpacing.Milliseconds(), OwnScouts: own})
 }
 
 // --- database reads ---------------------------------------------------------
@@ -689,6 +712,35 @@ func (db *DB) GatewayObservers(ctx context.Context, since int64) ([]GatewayObser
 			return nil, err
 		}
 		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// GatewayScoutsAmong is the ids of the observers among keys (lower-case
+// hex: an account's owned nodes, a handful) that have ever reported a
+// downlink state, fresh or not. One read of the observers table, a few
+// hundred rows at a site's size.
+func (db *DB) GatewayScoutsAmong(ctx context.Context, keys map[string]bool) ([]string, error) {
+	out := []string{}
+	if len(keys) == 0 || !db.hasGateway() {
+		return out, nil
+	}
+	args := make([]interface{}, 0, len(keys))
+	for k := range keys {
+		args = append(args, k)
+	}
+	in := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
+	rows, err := db.conn.QueryContext(ctx, `SELECT id FROM observers WHERE downlink_state IS NOT NULL AND lower(id) IN (`+in+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }

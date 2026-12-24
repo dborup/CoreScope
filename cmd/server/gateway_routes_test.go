@@ -616,6 +616,7 @@ func TestGatewayRoutes_Capped(t *testing.T) {
 	key := func(i int) string { return fmt.Sprintf("%02X", 0x10+i) + strings.Repeat("C", 62) }
 	for i := 0; i < gwRouteMax+5; i++ {
 		e.setObserver(key(i), "on", 1, gwTestSource, e.clock)
+		e.linkObserver(key(i), 100+i) // the account's own, so offered
 		e.heard(e.target, float64(i), strings.ToLower(key(i)))
 	}
 	_, got, body := e.routes(e.target)

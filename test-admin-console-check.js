@@ -573,8 +573,11 @@ test('after a check, a command, a removal or a move, the gateway\'s observers ar
   t.cliHooks.onRunning(false);
   await settle();
   assert.deepStrictEqual([t.el('console-access-none').hidden, t.el('console-access-pick').hidden, t.el('console-access-go').disabled], [false, true, true]);
+  // An empty list: the account has no Scout of its own that offers
+  // remote access now.
   assert.strictEqual(t.el('console-access-none').textContent,
-    'No observer that can send heard this repeater lately, directly or through a repeater in between, so the console cannot reach it.');
+    'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access. ' +
+    'To use one, link its node to your account on MeshView\u2019s Account page.');
   assert.deepStrictEqual(refreshes().slice(-1)[0].slice(0, 2), [[], 3000], 'the box hears there are none');
 });
 
@@ -1873,3 +1876,30 @@ process.on('beforeExit', () => { console.error('\nThe tests did not finish: a pr
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })();
+
+// The gateway lists only the account's own Scouts (contract §9, Q10): with
+// none, the console says so and how to get one, instead of "no observer
+// heard this repeater", and offers no observer.
+test('no Scout of its own: one line says MeshView sends only through the account\u2019s own observers', async () => {
+  const t = mountCheck({ routes: { 'GET /api/gateway/observers': { status: 200, data: { observers: [], spacing_ms: 3000 } } } });
+  t.screen.show(HANDLE, NODE);
+  await settle();
+  assert.strictEqual(t.el('console-access-none').hidden, false);
+  assert.strictEqual(t.el('console-access-none').textContent,
+    'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access. ' +
+    'To use one, link its node to your account on MeshView\u2019s Account page.');
+  assert.strictEqual(t.el('console-access-observer').children.length, 0);
+  assert.strictEqual(t.el('console-access-go').disabled, true);
+});
+
+// Its own Scout is linked but quiet now (own_scouts): the line says to
+// check it, not to link it.
+test('its own Scout quiet: the line says to check that it is on and online', async () => {
+  const t = mountCheck({ routes: { 'GET /api/gateway/observers': { status: 200, data: { observers: [], spacing_ms: 3000, own_scouts: 1 } } } });
+  t.screen.show(HANDLE, NODE);
+  await settle();
+  assert.strictEqual(t.el('console-access-none').hidden, false);
+  assert.strictEqual(t.el('console-access-none').textContent,
+    'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.');
+  assert.strictEqual(t.el('console-access-observer').children.length, 0);
+});

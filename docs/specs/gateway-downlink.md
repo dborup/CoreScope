@@ -95,7 +95,7 @@ sections named carry the detail.
 | Q7 | **2-byte path hashes on every packet with no hops.** Repeaters before firmware 1.14.0 cannot answer (§14, §15). |
 | Q8 | **More from the repeaters.** The status every hour, the sensors every 3 hours, and the firmware version, the neighbours and the clock once a day. The background round never logs in (§1, §7, §16). |
 | Q9 | **The telemetry view.** Readings are kept for years, in a series table, a readings table and a daily summary. A period API serves them, a Telemetry view and five tiles on the node page show them, the node page names the Scout, and the Scout's own page lists its repeaters (§16). |
-| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too. Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns (§9, §16). |
+| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too. Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns (§9, §16). The pages offer only those observers: the observer list, the routes and the hops call carry only the account's own (§9, §16). |
 
 **Changes from v4: Scout** (2026-12-15). Scout is MeshView's own build of the observer firmware.
 These rows are not built, tested and running as the rows above are. The status column says how far
@@ -838,13 +838,17 @@ checks' 500 and 503 (accounts being upgraded) do not carry the marker and read t
   back. `window` is `account`, `cli` or `flood` (the account's own sending), or `instance`
   (everyone's together, also when a limiter's table is full of other accounts).
 
-**`GET /api/gateway/observers`** answers `{observers, spacing_ms}`: the observers that reported
-downlink in the last `observerFreshMinutes`, newest first, each with `id`, `name`, `iata`, `v`,
-`state`, `budget_ms`, `left_ms`, `at`, `cli` and `usable`, and `spacing_ms`
+**`GET /api/gateway/observers`** answers `{observers, spacing_ms, own_scouts}`: the observers on
+nodes the account owns (Q10) that reported downlink in the last `observerFreshMinutes`, newest
+first, each with `id`, `name`, `iata`, `v`, `state`, `budget_ms`, `left_ms`, `at`, `cli` and `usable`, and `spacing_ms`
 (`observerSpacingSeconds`) once for the list. The source is not shown. At most 500 are read, and
 blacklisted observers are dropped after that, so fewer may come back. `cli` comes from `observers.downlink_cli`, read
 behind a self-healing flag of its own, since a database migrated before that column existed got it
-after the log table. Without the column, every observer reads as `cli: false`.
+after the log table. Without the column, every observer reads as `cli: false`. `own_scouts` is how
+many observers on nodes the account owns have ever reported downlink, fresh or not, blacklisted
+ones left out. With an empty list, the node page and the console say that MeshView sends only
+through the account's own observers, and then, by `own_scouts`, how to link one (0) or to check
+that its own is on and online (more than 0).
 
 **The ingestor checks again** what must not depend on the server, because the server's limits live
 in memory and restart with it, and a link or a status can change between the two checks. It
@@ -1552,8 +1556,8 @@ out and enrolled.**
      `{observers: [...]}`: the node's Heard By (direct) list after the hidden filter, most
      receptions first (400 for a bad key, 404 without an active verified link or for a hidden or
      blacklisted node). The console offers `MeshSession.candidates` of that and
-     `GET /api/gateway/observers`: observers that hear the node directly and offer downlink, best
-     first, never the node itself (a radio does not hear its own transmissions). Each reads its
+     `GET /api/gateway/observers`: the account's own observers (Q10) that hear the node directly
+     and offer downlink, best first, never the node itself (a radio does not hear its own transmissions). Each reads its
      name, mean SNR and airtime left in tenths of a second, cut down, so under 1.0 s is spent. After
      each check, command, removal or move the gateway list is read again, since each result brings
      the observer's `left_ms`; the observer chosen stays while it is offered. The console
@@ -2215,8 +2219,9 @@ repeater at most. The owner may also set a route of their own through a chain of
 own route, below).
 - **The routes.** `GET /api/gateway/routes/{pubkey}` (§9) answers a verified owner of the node
   `{target, routes: [{observer, observerName, iata, leftMs, cli, snr, hops}]}`, at most 40, never
-  null. A route is an observer that offers downlink now (the rules of `POST /api/gateway/tx`) and
-  either heard the node's own transmissions (`hops` empty: direct) or heard M's. `hops` is the
+  null. A route is an observer on a node the account owns (Q10) that offers downlink now (the rules
+  of `POST /api/gateway/tx`) and either heard the node's own transmissions (`hops` empty: direct)
+  or heard M's. Routes through other observers are left out before the 40 are counted. `hops` is the
   repeaters in between in order from the observer, a list for any number of them and never null;
   the routes call puts one in it at most, and none at `gateway.maxHops` 0. Each is
   `{prefix, pubkey, name, evidence, snr, evidenceAt}`: `prefix` the first 2 bytes of M's key as the
@@ -2315,7 +2320,7 @@ prefixes, or none.
 - **The hops call.** `GET /api/gateway/hops/{pubkey}` answers a verified owner of the node, on the
   main listener and the console's, with what a picker needs in one call, not one per step:
   `{target, maxHops, needsEvidence, observers, repeaters, links}`, each list never null.
-  - `observers`: each that offers downlink now, as the routes call has them
+  - `observers`: each on a node the account owns (Q10) that offers downlink now, as the routes call has them
     (`observer, observerName, iata, leftMs, cli`), with `heardTarget` and `snr` (it heard the node
     directly, Heard By) and `hears`, the repeaters it heard directly itself, `{prefix, snr}`,
     strongest first: the first link.
@@ -2326,7 +2331,8 @@ prefixes, or none.
   - `links`: `{a, b, evidence, snr, evidenceAt}`, the strongest evidence that two of them hear
     each other, an edge of the neighbour graph that is not ambiguous or a neighbour list.
   - It answers 404 to an account `allowCompanions` leaves out and `not_verified_owner` to anyone
-    but a verified owner. The part that is the same for every node is kept 10 seconds. At a site's
+    but a verified owner. The part that is the same for every node and every account is kept 10
+    seconds; the account's observers are picked from it on each call. At a site's
     size (2000 repeaters, 6000 graph edges, 150K observations) it was measured at 13 to 19 ms
     built and under 2 ms from what is kept; its test fails over 1 s or 200 ms.
 - **The pages.** The node page's Background telemetry block, its Remote access and the admin

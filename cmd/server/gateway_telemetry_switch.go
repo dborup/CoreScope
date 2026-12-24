@@ -151,27 +151,20 @@ func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row 
 	if repeater, err := a.isRepeater(ctx, row.target); err != nil || !repeater {
 		return none, false, err
 	}
-	routes, err := s.gatewayRoutes(ctx, g, row.target, now)
+	// Only to an observer whose node the account owns: a Scout is closed
+	// to other accounts (§9).
+	owned, err := a.ownedNodes(ctx, row.account)
 	if err != nil {
 		return none, false, err
 	}
-	owned := map[string]bool{} // by observer: a few at most
+	routes, err := s.gatewayRoutes(ctx, g, row.target, owned, now)
+	if err != nil {
+		return none, false, err
+	}
 	for _, r := range routes {
 		hop := r.chain()
 		observer := gateway.NormalizeKey(r.Observer)
 		if observer == "" || (strings.EqualFold(observer, row.observer) && hop == row.hop) {
-			continue
-		}
-		// Only to an observer whose node the account owns: a Scout is
-		// closed to everyone else (§9).
-		o, ok := owned[observer]
-		if !ok {
-			if o, err = a.ownsNode(ctx, row.account, strings.ToLower(observer), true); err != nil {
-				return none, false, err
-			}
-			owned[observer] = o
-		}
-		if !o {
 			continue
 		}
 		id, err := gateway.NewCommandID()

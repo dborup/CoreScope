@@ -521,9 +521,13 @@
       st.gw = Array.isArray(gw.observers) ? gw.observers : [];
       st.cands = observersFor(deps.MS, gw.observers, st.direct, st.routes, st.node);
       st.spacingMs = Math.max(0, Number(gw.spacing_ms) || 0);
-      text('console-access-none', st.cands.length ? '' : ownOffered()
-        ? 'No observer that can send heard this repeater lately, directly or through a repeater in between. You can still pick your own route.'
-        : 'No observer that can send heard this repeater lately, directly or through a repeater in between, so the console cannot reach it.');
+      var noOwn = deps.MS.noOwnScout(gw);
+      text('console-access-none', st.cands.length ? '' : noOwn
+        ? (noOwn === 'quiet' ? deps.MS.OWN_SCOUT_QUIET
+          : deps.MS.NO_OWN_SCOUT + ' To use one, link its node to your account on MeshView\u2019s Account page.')
+        : ownOffered()
+          ? 'No observer that can send heard this repeater lately, directly or through a repeater in between. You can still pick your own route.'
+          : 'No observer that can send heard this repeater lately, directly or through a repeater in between, so the console cannot reach it.');
       show('console-access-none', st.cands.length === 0);
       renderObservers();
     }

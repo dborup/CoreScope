@@ -650,6 +650,11 @@ func TestGatewayObservers(t *testing.T) {
 	// Blacklisted observers are hidden, as on every other list.
 	e.setObserver(strings.Repeat("C5", 32), gateway.StateOn, 1, gwTestSource, e.clock.Add(-3*time.Minute))
 	e.g.blacklisted = func(id string) bool { return strings.EqualFold(id, strings.Repeat("C5", 32)) }
+	// All the account's own, so their state decides (gateway_own_scouts_test.go
+	// has the others).
+	for i, c := range []string{"C1", "C2", "C3", "C5"} {
+		e.linkObserver(strings.Repeat(c, 32), 20+i)
+	}
 	if w := e.req("GET", "/api/gateway/observers", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("signed out: %d", w.Code)
 	}

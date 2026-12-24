@@ -321,6 +321,7 @@ func TestGatewayCli_QueueFullRefundsTheCliWindow(t *testing.T) {
 func TestGatewayCli_ObserversListSaysCli(t *testing.T) {
 	e := newCliEnv(t, nil)
 	e.setObserver(strings.Repeat("C1", 32), gateway.StateOn, 1, gwTestSource, e.clock)
+	e.linkObserver(strings.Repeat("C1", 32), 20) // the account's own, so listed
 	list := func(w int, body []byte) map[string]bool {
 		t.Helper()
 		if w != http.StatusOK {

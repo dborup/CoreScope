@@ -35,7 +35,7 @@ func TestGatewayHops_ALeavingCallerFailsNeitherTheBuildNorTheOthers(t *testing.T
 	call := func(ctx context.Context) <-chan answer {
 		out := make(chan answer, 1)
 		go func() {
-			resp, err := e.srv.gatewayHops(ctx, e.g, e.target, e.clock)
+			resp, err := e.srv.gatewayHops(ctx, e.g, e.target, nil, e.clock)
 			out <- answer{resp, err}
 		}()
 		return out
@@ -85,7 +85,7 @@ func TestGatewayHops_ALeavingCallerFailsNeitherTheBuildNorTheOthers(t *testing.T
 		t.Fatal("the caller that stayed got no answer")
 	}
 	// Kept: a third caller reads it without a build.
-	if _, err := e.srv.gatewayHops(context.Background(), e.g, e.target, e.clock); err != nil {
+	if _, err := e.srv.gatewayHops(context.Background(), e.g, e.target, nil, e.clock); err != nil {
 		t.Fatal(err)
 	}
 	if n := builds.Load(); n != 1 {
@@ -102,11 +102,11 @@ func TestGatewayHops_APanickingBuildIsAnError(t *testing.T) {
 	e.g.hops.buildFn = func(context.Context, time.Time) (*gwHopsBase, error) {
 		panic("a broken build")
 	}
-	if _, err := e.srv.gatewayHops(context.Background(), e.g, e.target, e.clock); err == nil || !strings.Contains(err.Error(), "a broken build") {
+	if _, err := e.srv.gatewayHops(context.Background(), e.g, e.target, nil, e.clock); err == nil || !strings.Contains(err.Error(), "a broken build") {
 		t.Fatalf("a panicking build: %v", err)
 	}
 	e.g.hops.buildFn = nil
-	resp, err := e.srv.gatewayHops(context.Background(), e.g, e.target, e.clock)
+	resp, err := e.srv.gatewayHops(context.Background(), e.g, e.target, nil, e.clock)
 	if err != nil || len(resp.Repeaters) != 3 {
 		t.Fatalf("the next build: err %v, %d repeaters", err, len(resp.Repeaters))
 	}
