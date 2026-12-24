@@ -1249,6 +1249,7 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"channelHash":   str("Channel hash byte, upper-case hex."),
 				"channelName":   str("Only when a message of this entry counted since the detection was decrypted with this site's key."),
 				"heardDirectly": boolean("No path: no first repeater."),
+				"routeClass":    {Type: "string", Enum: []string{"flood", "tflood", "direct", "tdirect", "mixed", "unknown"}, Description: "Route class of the entry's stream key, part of what keeps two senders apart. tflood and tdirect carry transport codes: the message is scoped to a region. mixed: its observations disagreed on the route type."},
 				"firstHop":      str("First repeater prefix as heard, upper-case hex (1-3 bytes); omitted when heard directly."),
 				"firstHopNode":  openAPIRef("AutomaticSenderNode"),
 				"periodSec":     integer("Period, seconds."),
