@@ -1,0 +1,963 @@
+package main
+
+import (
+	"container/heap"
+	"log"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/meshcore-analyzer/anomaly"
+)
+
+// Automatic senders (#1645 M1): the #474 periodic rule on live data, in
+// server memory, served read-only by GET /api/analytics/automatic-senders.
+//
+// Data flow. The store's live ingest calls observe for every new
+// observation under s.mu. For a GRP_TXT it copies a small record into a
+// bounded queue (O(1), never blocks: a full queue drops the record and the
+// answer says coverageReduced). One worker goroutine feeds the records, in
+// the order they were stored, to an anomaly.Normalizer (settle window,
+// median time) and an anomaly.Detector (periodic rule) and keeps the
+// entries. It publishes an immutable snapshot behind an atomic pointer,
+// which the endpoint reads without a lock.
+//
+// Startup. The startup load is skipped: observe does nothing until the
+// worker arms it once StartupLoadDone fires. Arming comes first, then the
+// worker copies the GRP_TXT observations the store already holds (in
+// chunks under s.mu.RLock) and replays them in row-ID order, which is the
+// order they were stored. An observation both copied and queued is
+// rejected by the Normalizer as a duplicate or as late, so nothing is
+// counted twice. Until the replay is done the answer says warmingUp.
+//
+// Time. The rule never reads the wall clock. An observation's arrival is
+// the newest observation time fed so far (a monotone clock over the stored
+// order), and Advance uses the newest observation time in the store. The
+// wall clock is read for one guard only: an observation stamped more than
+// asFutureTolerance ahead of it is dropped and counted, because it would
+// pull the arrival clock ahead and make every later observation late.
+//
+// Off (automaticSenders.enabled false, the default): the store holds a nil
+// *automaticSenders, so there is no goroutine, no queue, no memory and the
+// hook is one nil test.
+
+// asFutureTolerance: the ingestor already replaces naive receive times
+// more than 15 min off with its own clock (resolveRxTime, #1463); a stored
+// time further ahead than that is not a usable arrival time.
+const asFutureTolerance = 15 * time.Minute
+
+const (
+	asMaxSamples       = 20 // sample packet hashes per entry
+	asMaxSenderNames   = 16 // distinct sender names counted per entry
+	asSnapshotSenders  = 8  // names kept in the snapshot, filtered per request to 3
+	asRebuildChunk     = 2000
+	asTickInterval     = 5 * time.Second
+	asPublishMinPeriod = time.Second
+)
+
+// asTxFacts is what one transmission contributes to an entry. It is built
+// at the hook from the store's own fields: the frame (channel byte,
+// payload size) and the decoded message (only when it was decrypted here).
+type asTxFacts struct {
+	hash         string
+	channel      byte
+	payload      uint8
+	payloadKnown bool
+	decrypted    bool   // decoded type CHAN: a message decrypted with this site's key
+	chanName     string // set only when decrypted
+	sender       string // set only when decrypted
+}
+
+// asRecord is one queued observation (40 bytes plus the shared facts).
+type asRecord struct {
+	fx    *asTxFacts
+	obsID int
+	ts    int64 // observation data time, unix nanos
+	// firstTs is the time of the transmission's first stored observation:
+	// a copy heard more than the finalized horizon after it is a re-hearing
+	// the Normalizer would no longer recognise.
+	firstTs int64
+	route   anomaly.RouteClass
+	hopW    uint8
+	hop     [anomaly.MaxHopWidth]byte
+}
+
+type automaticSenders struct {
+	cfg AutomaticSendersConfig
+	// now is read only by the future-time guard. Tests replace it.
+	now func() time.Time
+
+	armed atomic.Bool
+	qmu   sync.Mutex
+	queue []asRecord
+	// dropped counts records refused by a full queue (coverageReduced).
+	dropped atomic.Uint64
+	wake    chan struct{}
+	snap    atomic.Pointer[asSnapshot]
+	// enqueued counts records accepted into the queue (stats only).
+	enqueued atomic.Uint64
+
+	stopOnce sync.Once
+	stop     chan struct{}
+	done     chan struct{}
+
+	// the endpoint's 30 s base cache (automatic_senders_api.go)
+	cache asCache
+}
+
+// newAutomaticSenders returns nil when the feature is off.
+func newAutomaticSenders(cfg *Config) *automaticSenders {
+	c := cfg.automaticSendersConfig()
+	if !c.Enabled {
+		return nil
+	}
+	a := &automaticSenders{cfg: c, now: time.Now, wake: make(chan struct{}, 1),
+		stop: make(chan struct{}), done: make(chan struct{})}
+	a.snap.Store(&asSnapshot{warmingUp: true, rule: c.ruleView()})
+	return a
+}
+
+// observe is the ingest hook: the caller holds s.mu and has just appended
+// obs to tx. O(1): a payload-type test, a few field reads and one append
+// under a short mutex.
+func (a *automaticSenders) observe(tx *StoreTx, obs *StoreObs) {
+	if a == nil || !a.armed.Load() {
+		return
+	}
+	r, ok := asRecordOf(tx, obs, nil)
+	if !ok {
+		return
+	}
+	a.qmu.Lock()
+	if len(a.queue) >= a.cfg.Limits.Queue {
+		a.qmu.Unlock()
+		a.dropped.Add(1)
+		return
+	}
+	a.queue = append(a.queue, r)
+	a.qmu.Unlock()
+	a.enqueued.Add(1)
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+// asRecordOf builds the record of one GRP_TXT observation. fx, when
+// non-nil, is the transmission's facts already built (the rebuild shares
+// one per transmission). The caller holds s.mu (read or write).
+func asRecordOf(tx *StoreTx, obs *StoreObs, fx *asTxFacts) (asRecord, bool) {
+	if tx == nil || obs == nil || tx.PayloadType == nil || *tx.PayloadType != PayloadGRP_TXT {
+		return asRecord{}, false
+	}
+	t, ok := obs.ParsedTime()
+	if !ok {
+		return asRecord{}, false
+	}
+	if fx == nil {
+		if fx, ok = asFactsOf(tx); !ok {
+			return asRecord{}, false
+		}
+	}
+	r := asRecord{fx: fx, obsID: obs.ID, ts: t.UnixNano(), firstTs: t.UnixNano(), route: anomaly.RouteClassUnknown}
+	if first := tx.Observations[0]; first != obs {
+		if ft, ok := first.ParsedTime(); ok {
+			r.firstTs = ft.UnixNano()
+		}
+	}
+	if rt, ok := observationRouteType(obs, tx); ok {
+		r.route = asRouteClass(rt)
+	}
+	if w, hop, ok := firstHopFromPathJSON(obs.PathJSON); ok {
+		r.hopW, r.hop = w, hop
+	}
+	return r, true
+}
+
+// asRouteClass maps a firmware route type (Packet.h ROUTE_TYPE_*).
+func asRouteClass(rt int) anomaly.RouteClass {
+	switch rt {
+	case 0:
+		return anomaly.RouteClassTransportFlood
+	case 1:
+		return anomaly.RouteClassFlood
+	case 2:
+		return anomaly.RouteClassDirect
+	case 3:
+		return anomaly.RouteClassTransportDirect
+	}
+	return anomaly.RouteClassUnknown
+}
+
+// asFactsOf reads a GRP_TXT transmission's channel byte and payload size
+// from its frame (firmware Mesh.cpp: payload[0] is the channel hash), and
+// the channel name and sender from its decoded message when it was
+// decrypted here (decoded type CHAN).
+func asFactsOf(tx *StoreTx) (*asTxFacts, bool) {
+	ch, payload, ok := grpTxtChannelByte(tx.RawHex)
+	if !ok {
+		return nil, false
+	}
+	fx := &asTxFacts{hash: tx.Hash, channel: ch}
+	if payload >= 0 && payload <= anomaly.MaxPayloadBytes {
+		fx.payload, fx.payloadKnown = uint8(payload), true
+	}
+	if d := tx.ParsedDecoded(); d != nil {
+		if typ, _ := d["type"].(string); typ == "CHAN" {
+			fx.decrypted = true
+			fx.chanName, _ = d["channel"].(string)
+			fx.sender, _ = d["sender"].(string)
+		}
+	}
+	return fx, true
+}
+
+// grpTxtChannelByte returns the first payload byte of a frame and the
+// payload length: header, transport codes for route types 0 and 3, the
+// path length byte (bits 6-7 hash size - 1, bits 0-5 hop count; firmware
+// Packet.h), the path, then the payload.
+func grpTxtChannelByte(rawHex string) (byte, int, bool) {
+	n := len(rawHex) / 2
+	if n < 2 {
+		return 0, 0, false
+	}
+	hb, ok := hexByte(rawHex, 0)
+	if !ok {
+		return 0, 0, false
+	}
+	off := 1
+	if rt := int(hb & 3); rt == 0 || rt == 3 {
+		off += 4
+	}
+	pl, ok := hexByte(rawHex, off)
+	if !ok {
+		return 0, 0, false
+	}
+	off += 1 + int(pl&63)*(int(pl>>6)+1)
+	if off >= n {
+		return 0, 0, false
+	}
+	ch, ok := hexByte(rawHex, off)
+	return ch, n - off, ok
+}
+
+func hexByte(s string, i int) (byte, bool) {
+	if 2*i+2 > len(s) {
+		return 0, false
+	}
+	hi, ok1 := hexNib(s[2*i])
+	lo, ok2 := hexNib(s[2*i+1])
+	return hi<<4 | lo, ok1 && ok2
+}
+
+func hexNib(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// firstHopFromPathJSON reads only the first hop of a stored path_json
+// (["AB12","CD34",...]) without parsing the rest: its width in bytes
+// (1..3) and its bytes. ok is false for an empty or malformed path.
+func firstHopFromPathJSON(p string) (uint8, [anomaly.MaxHopWidth]byte, bool) {
+	var hop [anomaly.MaxHopWidth]byte
+	i := 0
+	for i < len(p) && p[i] != '"' {
+		i++
+	}
+	i++
+	j := i
+	for j < len(p) && p[j] != '"' {
+		j++
+	}
+	if j >= len(p) {
+		return 0, hop, false
+	}
+	h := p[i:j]
+	if len(h) < 2 || len(h)%2 != 0 || len(h) > 2*anomaly.MaxHopWidth {
+		return 0, hop, false
+	}
+	for k := 0; k < len(h)/2; k++ {
+		b, ok := hexByte(h, k)
+		if !ok {
+			return 0, hop, false
+		}
+		hop[k] = b
+	}
+	return uint8(len(h) / 2), hop, true
+}
+
+// ---- the worker ----
+
+// asStore is what the worker reads from the packet store.
+type asStore interface {
+	// asRebuildRecords copies the GRP_TXT observations held now.
+	asRebuildRecords() []asRecord
+	// asNewestObsTime is the newest stored observation time (unix nanos), 0 if none.
+	asNewestObsTime() int64
+}
+
+// start runs the worker. ready is closed when the startup load is done.
+func (a *automaticSenders) start(st asStore, ready <-chan struct{}) {
+	if a == nil {
+		return
+	}
+	go a.run(st, ready)
+}
+
+// close stops the worker and waits for it.
+func (a *automaticSenders) close() {
+	if a == nil {
+		return
+	}
+	a.stopOnce.Do(func() { close(a.stop) })
+	<-a.done
+}
+
+func (a *automaticSenders) run(st asStore, ready <-chan struct{}) {
+	defer close(a.done)
+	select {
+	case <-ready:
+	case <-a.stop:
+		return
+	}
+	w, err := newASWorker(a.cfg, a.now)
+	if err != nil {
+		log.Printf("[automatic-senders] disabled: %v", err)
+		return
+	}
+	a.armed.Store(true)
+	started := time.Now()
+	recs := st.asRebuildRecords()
+	w.feedAll(recs)
+	n := len(recs)
+	recs = nil
+	w.advance(st.asNewestObsTime())
+	w.warm = false
+	a.publish(w)
+	log.Printf("[automatic-senders] rebuilt from %d stored observations in %s", n, time.Since(started).Round(time.Millisecond))
+
+	tick := time.NewTicker(asTickInterval)
+	defer tick.Stop()
+	var buf []asRecord
+	lastPub := time.Now()
+	for {
+		select {
+		case <-a.stop:
+			return
+		case <-a.wake:
+		case <-tick.C:
+			w.advance(st.asNewestObsTime())
+		}
+		buf = a.swap(buf)
+		w.feedAll(buf)
+		clear(buf)
+		buf = buf[:0]
+		if w.dirty && time.Since(lastPub) >= asPublishMinPeriod {
+			a.publish(w)
+			lastPub = time.Now()
+		}
+	}
+}
+
+// swap hands the queued records to the worker and gives the queue the
+// worker's emptied buffer, so the hook never allocates in steady state.
+func (a *automaticSenders) swap(buf []asRecord) []asRecord {
+	a.qmu.Lock()
+	q := a.queue
+	a.queue = buf
+	a.qmu.Unlock()
+	return q
+}
+
+func (a *automaticSenders) publish(w *asWorker) {
+	a.snap.Store(w.snapshot(a.dropped.Load()))
+	w.dirty = false
+}
+
+type asEntry struct {
+	id         string
+	key        string
+	episode    string // EventID of the open (or last) episode
+	channel    byte
+	hopW       uint8
+	hop        [anomaly.MaxHopWidth]byte
+	direct     bool // no path: heard directly
+	period     time.Duration
+	jitter     time.Duration
+	messages   int
+	since      int64
+	lastSeen   int64
+	stoppedAt  int64
+	running    bool
+	breaks     int
+	chanName   string
+	senders    map[string]int
+	sizes      map[uint8]int
+	samples    [asMaxSamples]string // ring, newest at samplesN-1
+	samplesN   int
+	samplesHd  int
+	sendersCut bool
+	// messages on the key since it stopped, within mergeGapHours: added
+	// when a restart joins the entry
+	afterStop int
+}
+
+func (e *asEntry) addSample(h string) {
+	if e.samplesN < asMaxSamples {
+		e.samples[(e.samplesHd+e.samplesN)%asMaxSamples] = h
+		e.samplesN++
+		return
+	}
+	e.samples[e.samplesHd] = h
+	e.samplesHd = (e.samplesHd + 1) % asMaxSamples
+}
+
+// pending event: accepted by the detector, applied to entries once the
+// detector's frontier has passed it, in data-time order with candidates.
+type asPending struct {
+	t   int64
+	id  anomaly.TxID
+	key string
+	fx  *asTxFacts
+}
+
+type asPendingHeap []asPending
+
+func (h asPendingHeap) Len() int { return len(h) }
+func (h asPendingHeap) Less(i, j int) bool {
+	if h[i].t != h[j].t {
+		return h[i].t < h[j].t
+	}
+	return h[i].id < h[j].id
+}
+func (h asPendingHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
+func (h *asPendingHeap) Push(x interface{}) { *h = append(*h, x.(asPending)) }
+func (h *asPendingHeap) Pop() interface{} {
+	old := *h
+	p := old[len(old)-1]
+	old[len(old)-1] = asPending{}
+	*h = old[:len(old)-1]
+	return p
+}
+
+type asWorker struct {
+	cfg   AutomaticSendersConfig
+	now   func() time.Time
+	norm  *anomaly.Normalizer
+	det   *anomaly.Detector
+	clock int64 // arrival clock: newest observation time fed (unix nanos)
+	// facts of transmissions pending in the Normalizer, by ID; bounded by
+	// the Normalizer's pending cap (an entry leaves when its event does)
+	facts   map[anomaly.TxID]*asTxFacts
+	pend    asPendingHeap
+	cands   []anomaly.Candidate
+	entries map[string]*asEntry // by entry ID
+	byKey   map[string]*asEntry // newest entry per stream key
+	warm    bool
+	dirty   bool
+
+	firstData int64 // oldest observation time fed
+	// data time of the last refused entry / last cut evidence; the flags
+	// say whether it happened at all (a cut before any data has time 0)
+	truncatedAt, reducedAt    int64
+	truncatedSet, reducedSet  bool
+	futureDropped, oldDropped uint64
+	clamped                   uint64 // observation times ahead of the wall clock, set to it
+	lastNormCut, lastDetCut   uint64
+	lastQueueDrops            uint64
+}
+
+func newASWorker(cfg AutomaticSendersConfig, now func() time.Time) (*asWorker, error) {
+	n, err := anomaly.NewNormalizer(cfg.normalizerConfig())
+	if err != nil {
+		return nil, err
+	}
+	d, err := anomaly.New(cfg.detectorConfig())
+	if err != nil {
+		return nil, err
+	}
+	return &asWorker{cfg: cfg, now: now, norm: n, det: d, facts: make(map[anomaly.TxID]*asTxFacts),
+		entries: make(map[string]*asEntry), byKey: make(map[string]*asEntry), warm: true}, nil
+}
+
+// feedAll feeds records in row-ID order, then applies what the detector
+// decided.
+func (w *asWorker) feedAll(recs []asRecord) {
+	if len(recs) == 0 {
+		return
+	}
+	if !slices.IsSortedFunc(recs, func(a, b asRecord) int { return a.obsID - b.obsID }) {
+		slices.SortStableFunc(recs, func(a, b asRecord) int { return a.obsID - b.obsID })
+	}
+	now := w.now().UnixNano()
+	future := now + int64(asFutureTolerance)
+	horizon := int64(w.cfg.Limits.FinalizedHorizon)
+	for i := range recs {
+		r := &recs[i]
+		if r.ts > future {
+			w.futureDropped++
+			w.dirty = true
+			continue
+		}
+		// An observer whose clock runs fast (by less than the guard) would
+		// pull the arrival clock, and with it the detector's frontier, ahead
+		// of every other observer's messages, which would then all be late.
+		// Nothing is received in the future: such a time counts as now.
+		if r.ts > now {
+			r.ts = now
+			w.clamped++
+		}
+		if w.cfg.isExcluded(r.fx.channel) {
+			continue
+		}
+		// A re-hearing after the Normalizer forgot the transmission would
+		// start it again and count it twice. Within the finalized horizon
+		// the Normalizer rejects it as late; past it (heard that long after
+		// the transmission's first stored observation, or stamped that long
+		// behind the arrival clock) it is dropped here.
+		if r.ts-r.firstTs > horizon || w.clock-r.ts > horizon {
+			w.oldDropped++
+			continue
+		}
+		w.feed(r)
+	}
+	w.settle()
+}
+
+func (w *asWorker) feed(r *asRecord) {
+	if r.ts > w.clock {
+		w.clock = r.ts
+	}
+	if w.firstData == 0 || r.ts < w.firstData {
+		w.firstData = r.ts
+	}
+	ch, _ := anomaly.NewChannelHash([]byte{r.fx.channel})
+	o := anomaly.Observation{TxID: anomaly.TxID(r.fx.hash), ObsID: strconv.Itoa(r.obsID),
+		Time: time.Unix(0, r.ts).UTC(), ArrivedAt: time.Unix(0, w.clock).UTC(), PayloadType: PayloadGRP_TXT,
+		Channel: ch, RouteClass: r.route, PayloadKnown: r.fx.payloadKnown}
+	if r.fx.payloadKnown {
+		o.PayloadBytes = int(r.fx.payload)
+	}
+	if r.fx.decrypted {
+		o.Decryption = anomaly.DecryptDecrypted
+	}
+	if r.hopW > 0 && (r.route == anomaly.RouteClassFlood || r.route == anomaly.RouteClassTransportFlood) {
+		// The first hop is all the stream key reads; the route is kept to it.
+		if rt, err := anomaly.NewRoute(int(r.hopW), r.hop[:r.hopW]); err == nil {
+			o.Path = rt
+		}
+	}
+	res := w.norm.Add(o)
+	if res.Status == anomaly.ObsAccepted {
+		if _, ok := w.facts[o.TxID]; !ok {
+			w.facts[o.TxID] = r.fx
+		}
+	}
+	w.observe(res.Events)
+}
+
+func (w *asWorker) observe(evs []anomaly.Event) {
+	for i := range evs {
+		e := evs[i]
+		fx := w.facts[e.ID]
+		delete(w.facts, e.ID)
+		res := w.det.Observe(e)
+		if res.Status == anomaly.StatusAccepted && fx != nil {
+			heap.Push(&w.pend, asPending{t: e.Time.UnixNano(), id: e.ID, key: anomaly.StreamKeyOf(e).String(), fx: fx})
+		}
+		w.collect(res)
+	}
+}
+
+func (w *asWorker) collect(res anomaly.Result) {
+	w.cands = append(w.cands, res.Candidates...)
+	for res.More {
+		res = w.det.Drain()
+		w.cands = append(w.cands, res.Candidates...)
+	}
+}
+
+// advance moves both clocks to the store's newest observation time (never
+// back, never past the future guard), so pending transmissions finalize
+// and quiet episodes end without new traffic.
+func (w *asWorker) advance(newest int64) {
+	now := w.now().UnixNano()
+	switch {
+	case newest > now+int64(asFutureTolerance):
+		newest = 0
+	case newest > now:
+		newest = now // as feedAll: a fast observer's time counts as now
+	}
+	if newest > w.clock {
+		w.clock = newest
+	}
+	if w.clock == 0 {
+		return
+	}
+	t := time.Unix(0, w.clock).UTC()
+	w.observe(w.norm.Advance(t).Events)
+	w.collect(w.det.Advance(t))
+	w.settle()
+}
+
+// settle applies candidates and the events the detector has processed, in
+// data-time order. A candidate goes before an event at the same time: an
+// activation counts the chain's events (the trigger among them), and the
+// trigger then adds itself again, so the activation counts one less.
+func (w *asWorker) settle() {
+	frontier := w.det.Snapshot().Frontier.UnixNano()
+	ci := 0
+	for {
+		var next *anomaly.Candidate
+		if ci < len(w.cands) {
+			next = &w.cands[ci]
+		}
+		evOK := w.pend.Len() > 0 && w.pend[0].t <= frontier
+		switch {
+		case next != nil && (!evOK || next.At.UnixNano() <= w.pend[0].t):
+			w.apply(next)
+			ci++
+		case evOK:
+			w.applyEvent(heap.Pop(&w.pend).(asPending))
+		default:
+			clear(w.cands)
+			w.cands = w.cands[:0]
+			w.noteCuts()
+			w.expire()
+			return
+		}
+	}
+}
+
+func (w *asWorker) apply(c *anomaly.Candidate) {
+	if c.Kind != anomaly.KindPeriodic || c.Key.Scope != anomaly.ScopeStream {
+		return
+	}
+	key := c.Key.String()
+	switch c.To {
+	case anomaly.StateActive:
+		w.activate(c, key)
+	case anomaly.StateEnded:
+		if e := w.byKey[key]; e != nil && e.running && e.episode == c.EventID {
+			e.running, e.afterStop = false, 0
+			e.stoppedAt = c.At.UnixNano()
+			w.dirty = true
+		}
+	}
+}
+
+func (w *asWorker) activate(c *anomaly.Candidate, key string) {
+	at := c.At.UnixNano()
+	n, since := 0, at
+	var period, jitter time.Duration
+	if ev := c.Periodic; ev != nil {
+		n, period, jitter = ev.Events, ev.Period, ev.JitterMedian
+		if !ev.ChainStart.IsZero() {
+			since = ev.ChainStart.UnixNano()
+		}
+	}
+	if c.TriggerID != "" && n > 0 {
+		n-- // the trigger event is applied right after and counts itself
+	}
+	w.dirty = true
+	gap := int64(w.cfg.MergeGapHours) * int64(time.Hour)
+	if e := w.byKey[key]; e != nil && e.running && e.episode != c.EventID {
+		// The end of its last episode never arrived (the detector dropped
+		// the candidate for capacity): a new episode means the old one is
+		// over, at its last message at the latest. Otherwise it would stay
+		// running for ever and hold a slot.
+		e.running, e.stoppedAt, e.afterStop = false, e.lastSeen, 0
+	}
+	if e := w.byKey[key]; e != nil && !e.running && at-e.stoppedAt <= gap {
+		// The new chain may reach back across the break into messages the
+		// entry already counted (MaxMissing lets one gap bridge missed
+		// pulses), so its event count is not used: the messages since the
+		// stop were counted aside (applyEvent), and the trigger counts itself.
+		n = e.afterStop
+		e.afterStop = 0
+		e.running, e.episode = true, c.EventID
+		e.breaks++
+		e.messages += n
+		e.period, e.jitter = period, jitter
+		e.lastSeen = max(e.lastSeen, at)
+		return
+	}
+	if len(w.entries) >= w.cfg.MaxEntries {
+		var victim *asEntry
+		for _, e := range w.entries {
+			if !e.running && (victim == nil || e.lastSeen < victim.lastSeen || e.lastSeen == victim.lastSeen && e.id < victim.id) {
+				victim = e
+			}
+		}
+		if victim == nil {
+			// every entry is running: refuse, never drop a running one
+			w.truncatedAt, w.truncatedSet = max(w.truncatedAt, at), true
+			return
+		}
+		w.remove(victim)
+	}
+	e := &asEntry{id: c.EventID, key: key, episode: c.EventID, period: period, jitter: jitter, messages: n,
+		since: since, lastSeen: at, running: true}
+	if ch := c.Key.Channel.Bytes(); len(ch) == 1 {
+		e.channel = ch[0]
+	}
+	if c.Key.FirstHop.IsZero() {
+		e.direct = true
+	} else {
+		e.hopW = uint8(c.Key.FirstHop.Width())
+		copy(e.hop[:], c.Key.FirstHop.Bytes())
+	}
+	w.entries[e.id] = e
+	w.byKey[key] = e
+}
+
+func (w *asWorker) remove(e *asEntry) {
+	delete(w.entries, e.id)
+	if w.byKey[e.key] == e {
+		delete(w.byKey, e.key)
+	}
+}
+
+func (w *asWorker) applyEvent(p asPending) {
+	e := w.byKey[p.key]
+	if e == nil {
+		return
+	}
+	if !e.running {
+		if p.t-e.stoppedAt <= int64(w.cfg.MergeGapHours)*int64(time.Hour) {
+			e.afterStop++
+		}
+		return
+	}
+	e.messages++
+	e.lastSeen = max(e.lastSeen, p.t)
+	e.addSample(p.fx.hash)
+	if p.fx.payloadKnown {
+		if e.sizes == nil {
+			e.sizes = make(map[uint8]int)
+		}
+		e.sizes[p.fx.payload]++
+	}
+	if p.fx.decrypted {
+		if p.fx.chanName != "" {
+			e.chanName = p.fx.chanName
+		}
+		if p.fx.sender != "" {
+			if e.senders == nil {
+				e.senders = make(map[string]int)
+			}
+			if _, ok := e.senders[p.fx.sender]; ok || len(e.senders) < asMaxSenderNames {
+				e.senders[p.fx.sender]++
+			} else {
+				e.sendersCut = true
+			}
+		}
+	}
+	w.dirty = true
+}
+
+// noteCuts records the data time at which a limit last cut evidence.
+func (w *asWorker) noteCuts() {
+	ns := w.norm.Stats()
+	nc := ns.DroppedFanout + ns.ForcedFinalizations + ns.FinalizedIDsEvictedEarly
+	ds := w.det.Snapshot()
+	dc := ds.DedupEvictedEarly + ds.EpisodesEvicted + ds.ReorderForced + ds.CandidatesDropped + ds.TruncatedInputs
+	for _, n := range ds.CapacityEvictions {
+		dc += n
+	}
+	if nc != w.lastNormCut || dc != w.lastDetCut {
+		w.lastNormCut, w.lastDetCut = nc, dc
+		w.reducedAt, w.reducedSet = w.clock, true
+		w.dirty = true
+	}
+}
+
+// expire drops entries windowDays after their last pulse.
+func (w *asWorker) expire() {
+	lim := w.clock - int64(w.cfg.WindowDays)*24*int64(time.Hour)
+	for _, e := range w.entries {
+		if !e.running && e.lastSeen < lim {
+			w.remove(e)
+			w.dirty = true
+		}
+	}
+}
+
+// ---- snapshot ----
+
+// asSnapshot is immutable once published.
+type asSnapshot struct {
+	warmingUp       bool
+	coverageFrom    int64
+	clock           int64
+	truncated       bool
+	coverageReduced bool
+	rule            AutomaticSenderRule
+	entries         []asEntryView // running first, then lastSeen desc, then ID
+}
+
+type asEntryView struct {
+	ID, Key    string
+	Channel    byte
+	ChanName   string
+	Direct     bool
+	HopW       uint8
+	Hop        [anomaly.MaxHopWidth]byte
+	Period     time.Duration
+	Jitter     time.Duration
+	Messages   int
+	Typical    int
+	Since      int64
+	LastSeen   int64
+	Running    bool
+	StoppedAt  int64
+	Breaks     int
+	Senders    []AutomaticSenderName // most messages first, at most asSnapshotSenders
+	Samples    []string              // newest first
+	SendersCut bool
+}
+
+func (v asEntryView) hopHex() string {
+	if v.HopW == 0 {
+		return ""
+	}
+	return asUpperHex(v.Hop[:v.HopW])
+}
+
+func asUpperHex(b []byte) string {
+	const digits = "0123456789ABCDEF"
+	out := make([]byte, 2*len(b))
+	for i, c := range b {
+		out[2*i], out[2*i+1] = digits[c>>4], digits[c&15]
+	}
+	return string(out)
+}
+
+func (w *asWorker) snapshot(queueDrops uint64) *asSnapshot {
+	window := int64(w.cfg.WindowDays) * 24 * int64(time.Hour)
+	if queueDrops != w.lastQueueDrops {
+		w.lastQueueDrops = queueDrops
+		w.reducedAt, w.reducedSet = w.clock, true
+	}
+	s := &asSnapshot{warmingUp: w.warm, coverageFrom: w.firstData, clock: w.clock, rule: w.cfg.ruleView(),
+		truncated:       w.truncatedSet && w.truncatedAt >= w.clock-window,
+		coverageReduced: w.reducedSet && w.reducedAt >= w.clock-window}
+	if s.coverageFrom != 0 && s.coverageFrom < w.clock-window {
+		s.coverageFrom = w.clock - window
+	}
+	s.entries = make([]asEntryView, 0, len(w.entries))
+	for _, e := range w.entries {
+		v := asEntryView{ID: e.id, Key: e.key, Channel: e.channel, ChanName: e.chanName, Direct: e.direct,
+			HopW: e.hopW, Hop: e.hop, Period: e.period, Jitter: e.jitter, Messages: e.messages, Since: e.since,
+			LastSeen: e.lastSeen, Running: e.running, StoppedAt: e.stoppedAt, Breaks: e.breaks, SendersCut: e.sendersCut}
+		best := -1
+		for size, n := range e.sizes {
+			if n > best || n == best && int(size) < v.Typical {
+				best, v.Typical = n, int(size)
+			}
+		}
+		for name, n := range e.senders {
+			v.Senders = append(v.Senders, AutomaticSenderName{Name: name, Messages: n})
+		}
+		slices.SortFunc(v.Senders, func(a, b AutomaticSenderName) int {
+			if a.Messages != b.Messages {
+				return b.Messages - a.Messages
+			}
+			if a.Name < b.Name {
+				return -1
+			}
+			if a.Name > b.Name {
+				return 1
+			}
+			return 0
+		})
+		if len(v.Senders) > asSnapshotSenders {
+			v.Senders = v.Senders[:asSnapshotSenders]
+		}
+		v.Samples = make([]string, 0, e.samplesN)
+		for i := e.samplesN - 1; i >= 0; i-- {
+			v.Samples = append(v.Samples, e.samples[(e.samplesHd+i)%asMaxSamples])
+		}
+		s.entries = append(s.entries, v)
+	}
+	slices.SortFunc(s.entries, func(a, b asEntryView) int {
+		if a.Running != b.Running {
+			if a.Running {
+				return -1
+			}
+			return 1
+		}
+		if a.LastSeen != b.LastSeen {
+			if a.LastSeen > b.LastSeen {
+				return -1
+			}
+			return 1
+		}
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	return s
+}
+
+func (c AutomaticSendersConfig) ruleView() AutomaticSenderRule {
+	return AutomaticSenderRule{MinPeriodSec: int(c.Rule.MinPeriod / time.Second), MaxPeriodSec: int(c.Rule.MaxPeriod / time.Second),
+		MinPulses: c.Rule.MinPulses, MaxChance: c.Rule.MaxChance, ExcludedHashes: c.excludedHex()}
+}
+
+// ---- the store side ----
+
+// asRebuildRecords copies the stored GRP_TXT observations in chunks under
+// s.mu.RLock: the transmission list is copied once, then each chunk reads
+// its transmissions' fields under its own short read lock.
+func (s *PacketStore) asRebuildRecords() []asRecord {
+	s.mu.RLock()
+	txs := slices.Clone(s.byPayloadType[PayloadGRP_TXT])
+	s.mu.RUnlock()
+	var out []asRecord
+	for lo := 0; lo < len(txs); lo += asRebuildChunk {
+		hi := min(lo+asRebuildChunk, len(txs))
+		s.mu.RLock()
+		for _, tx := range txs[lo:hi] {
+			fx, ok := asFactsOf(tx)
+			if !ok {
+				continue
+			}
+			for _, o := range tx.Observations {
+				if r, ok := asRecordOf(tx, o, fx); ok {
+					out = append(out, r)
+				}
+			}
+		}
+		s.mu.RUnlock()
+	}
+	return out
+}
+
+// asNewestObsTime is the time of the newest stored observation.
+func (s *PacketStore) asNewestObsTime() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if o := s.byObsID[s.maxObsID]; o != nil {
+		if t, ok := o.ParsedTime(); ok {
+			return t.UnixNano()
+		}
+	}
+	return 0
+}
+
+// asHashHex is a channel byte as the API writes it.
+func asHashHex(b byte) string { return asUpperHex([]byte{b}) }
