@@ -5573,6 +5573,12 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// #1648: "Coverage by Observer" lists no observer on the observer
+	// blacklist; the totals keep counting its traffic. That blacklist is
+	// fixed for the process lifetime (obsBlacklistSet), so the cached
+	// response is filtered once, before any placement work.
+	resp.Observers = visibleOf(s.hiddenIdentities(), resp.Observers, hidesWardrivingObserver)
+
 	// #1122 M3: an observer with no real position is shown at its
 	// postnummer before its IATA centroid.
 	s.applyWardrivingPostnummer(r.Context(), resp.Observers)
@@ -5661,6 +5667,14 @@ func (s *Server) handleWardrivingSenderMessages(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
+	}
+	// #1648: a reception by an observer on the observer blacklist is not
+	// listed; the message and its path stay.
+	if s.cfg != nil && len(s.cfg.ObserverBlacklist) > 0 {
+		hidden := s.hiddenIdentities()
+		for i := range resp.Messages {
+			resp.Messages[i].Observations = visibleOf(hidden, resp.Messages[i].Observations, hidesWardrivingObservation)
+		}
 	}
 	writeJSON(w, resp)
 }
