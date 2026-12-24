@@ -39,7 +39,12 @@
  *      accounts off or the gateway off; a plain note when no usable observer
  *      heard the repeater directly, or when the browser's crypto fails;
  *  10. moving to another node in the middle of a command ends it (the
- *      WebSocket listener goes).
+ *      WebSocket listener goes);
+ *  11. a site admin (the account answer's gatewaySiteAdmin) on a repeater
+ *      it does not own: the section with a line that says so, Ping by a
+ *      real tap with no password, and no telemetry read or console button
+ *      (375 light and dark, 1280); signed in with no link and no site
+ *      admin: no section and no gateway read (375, 1280).
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-node-remote-e2e.js
@@ -173,7 +178,12 @@ const kinds = (posts) => posts.map((p) => {
     }, o.theme || 'light');
     // The page's own re-render after it loads: a tap waits for it (settled).
     await recordReRenders(ctx);
-    const rec = { posts: [], postAt: [], emits: [], sockets: [], gwReads: 0, ids: 0, routeGets: 0, hopsGets: 0 };
+    const rec = { posts: [], postAt: [], emits: [], sockets: [], gwReads: 0, ids: 0, routeGets: 0, hopsGets: 0, telReads: 0 };
+    if (o.theme) {
+      await ctx.addInitScript((t) => {
+        try { if (!sessionStorage.getItem('e2e-theme')) { sessionStorage.setItem('e2e-theme', '1'); localStorage.setItem('meshcore-theme', t); } } catch (_) {}
+      }, o.theme);
+    }
     await ctx.routeWebSocket(/.*/, (ws) => { rec.sockets.push(ws); });
     const wsSend = (msg) => { const ws = rec.sockets[rec.sockets.length - 1]; if (ws) ws.send(JSON.stringify(msg)); };
     let observer = OBS_NEAR;
@@ -206,8 +216,15 @@ const kinds = (posts) => posts.map((p) => {
     await ctx.route((u) => u.pathname.startsWith('/api/account') || u.pathname.startsWith('/api/gateway/'), async (r) => {
       const req = r.request();
       const p = new URL(req.url()).pathname;
-      if (p === '/api/account/config') return json(r, 200, { enabled: !o.accountsOff, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
-      if (p === '/api/account' && req.method() === 'GET') return json(r, 200, accountBody(o.linkUpper ? B_HEX.toUpperCase() : B_HEX, NAME, o.tier || 'verified'));
+      if (p === '/api/account/config') return json(r, 200, { enabled: !o.accountsOff, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, adminConsole: !!o.console });
+      if (p === '/api/account' && req.method() === 'GET') {
+        const body = accountBody(o.linkUpper ? B_HEX.toUpperCase() : B_HEX, NAME, o.tier || 'verified');
+        // Signed in, no link to this repeater; a site admin
+        // (gateway.siteAdminAccounts) or not.
+        if (o.noLink || o.siteAdmin) body.links = [];
+        if (o.siteAdmin) body.gatewaySiteAdmin = true;
+        return json(r, 200, body);
+      }
       if (p === '/api/gateway/observers') {
         rec.gwReads++;
         if (o.observersDelay) await new Promise((res) => setTimeout(res, o.observersDelay));
@@ -221,6 +238,7 @@ const kinds = (posts) => posts.map((p) => {
         rec.routeGets++;
         return o.routes && p === '/api/gateway/routes/' + B_HEX ? json(r, 200, { target: B_HEX, routes: o.routes }) : json(r, 404, { error: 'not mocked' });
       }
+      if (p.startsWith('/api/gateway/telemetry')) rec.telReads++;
       if (p.startsWith('/api/gateway/hops/')) {
         // The own-route picker's one call.
         rec.hopsGets++;
@@ -618,6 +636,62 @@ const kinds = (posts) => posts.map((p) => {
       assert(rec.hopsGets === 0 && rec.posts.length === 0, rec.hopsGets + ' hops reads, ' + rec.posts.length + ' posts');
       await page.$eval('#node-remote', (e) => e.scrollIntoView({ block: 'center' }));
       await shot(page, 'node-remote-own-quiet-375');
+    });
+    await ctx.close();
+  }
+
+  // ── the site admin (gateway.siteAdminAccounts, contract §9, Q10) ──
+  // The gateway lists every Scout to a site admin, and the node page offers
+  // Ping and Guest status on a repeater it does not own, with a line that
+  // says so; no telemetry and no admin console for that repeater.
+  const SITE_ADMIN_LINE = 'You do not own this repeater. As a site admin you may still ping it and read its guest status through any observer that offers remote access; MeshView logs each send as a site admin\u2019s.';
+  for (const v of [
+    { vp: { width: 375, height: 560 }, theme: 'light' },
+    { vp: { width: 375, height: 560 }, theme: 'dark' },
+    { vp: { width: 1280, height: 800 }, theme: 'light' },
+  ]) {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: v.vp, theme: v.theme, siteAdmin: true, console: true });
+    const tag = v.vp.width + 'px, ' + v.theme;
+    await step('a site admin on a repeater it does not own (' + tag + '): the line, Ping and Guest status; no telemetry, no admin console', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-site-admin"]', { timeout: 20000 });
+      const line = await page.textContent('[data-testid="node-remote-site-admin"]');
+      assert(line === SITE_ADMIN_LINE, line);
+      for (const id of ['node-remote-observer', 'node-remote-ping', 'node-remote-guest']) {
+        assert(await page.$('[data-testid="' + id + '"]'), id + ' missing');
+      }
+      // Not even the telemetry block's host: it stays the owners'.
+      for (const id of ['node-telemetry', 'node-telemetry-toggle', 'node-console', 'node-remote-no-own']) {
+        assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
+      }
+      assert(rec.telReads === 0, rec.telReads + ' telemetry reads');
+      const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert(w <= 0, 'scrolls sideways by ' + w + ' px');
+      await page.$eval('#node-remote', (e) => e.scrollIntoView({ block: 'center' }));
+      await shot(page, 'node-remote-site-admin-' + v.vp.width + '-' + v.theme);
+    });
+    if (v.vp.width === 375 && v.theme === 'light') {
+      await step('a site admin\u2019s Ping (a real tap): one direct ANON_REQ through the observer picked, and the clock', async () => {
+        await page.tap('[data-testid="node-remote-ping"]');
+        await page.waitForSelector('[data-testid="node-remote-clock"]', { timeout: 15000 });
+        assert(rec.posts.length === 1 && rec.posts[0].observer === OBS_NEAR && rec.posts[0].target.toLowerCase() === B_HEX, JSON.stringify(rec.posts.map((x) => x.observer)));
+        assert(JSON.stringify(kinds(rec.posts)) === '["ANON_REQ/DIRECT"]', kinds(rec.posts).join());
+        assert(rec.posts.every((x) => !('password' in x)), 'a password field');
+      });
+    }
+    await step('a site admin (' + tag + '): no page errors', async () => { assert(errors.length === 0, errors.join(' | ')); });
+    await ctx.close();
+  }
+  for (const vp of [{ width: 375, height: 560 }, { width: 1280, height: 800 }]) {
+    const { ctx, page, rec } = await newCtx({ viewport: vp, noLink: true, console: true });
+    await step('signed in, no link to it and no site admin (' + vp.width + 'px): no section, and the gateway is asked nothing', async () => {
+      await openNode(page);
+      await page.waitForSelector('#node-remote', { state: 'attached', timeout: 20000 });
+      await page.waitForFunction(() => window.Account && window.Account.enabled && window.Account.enabled(), null, { timeout: 10000 });
+      await page.waitForTimeout(1500);
+      const hidden = await page.$eval('#node-remote', (e) => e.hidden && e.childElementCount === 0);
+      assert(hidden, 'the section is hidden and empty');
+      assert(rec.gwReads === 0 && rec.telReads === 0, rec.gwReads + ' gateway reads, ' + rec.telReads + ' telemetry reads');
     });
     await ctx.close();
   }

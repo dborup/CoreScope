@@ -90,6 +90,12 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	if err := addColumnIfMissing(rw, "gateway_log", "via", "TEXT", logf); err != nil {
 		return err
 	}
+	// site_admin is 1 for a command the server marked as a site admin's
+	// (gateway.siteAdminAccounts, §9): to a repeater, or through an
+	// observer, the account has no link to. NULL otherwise.
+	if err := addColumnIfMissing(rw, "gateway_log", "site_admin", "INTEGER", logf); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_log_seq ON gateway_log(seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_created ON gateway_log(created_at)`,

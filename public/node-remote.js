@@ -5,7 +5,10 @@
  * clock) and guest status and telemetry, sent through an observer that heard
  * the repeater directly (docs/specs/gateway-downlink.md §10). No password is
  * ever sent: the login is blank, so a repeater with a guest password set
- * simply does not answer it.
+ * simply does not answer it. A site admin (the account answer's
+ * gatewaySiteAdmin) gets Ping and Guest status on every repeater, with a
+ * line that says so, and no telemetry or console for one it does not own
+ * (§9, Q10).
  *
  * Server contract (cmd/server/gateway.go):
  *   GET  /api/gateway/observers → {observers: [{id, name, iata, v, state, budget_ms, left_ms, at, usable}], spacing_ms}
@@ -50,6 +53,8 @@
   // The picker's last option, the owner's own route.
   var OWN = 'own';
   var OWN_DETAIL = 'Pick the observer and the repeaters in between below, in order from the observer. Ping and Guest status go along that route.';
+  // A site admin on a repeater it does not own (gateway.siteAdminAccounts).
+  var SITE_ADMIN_TEXT = 'You do not own this repeater. As a site admin you may still ping it and read its guest status through any observer that offers remote access; MeshView logs each send as a site admin\u2019s.';
   // Whether this page can offer an own route: both modules loaded.
   function ownOffered() { return !!(root.OwnRoute && root.OwnRoutePicker && typeof root.OwnRoutePicker.create === 'function'); }
 
@@ -429,7 +434,8 @@
   // with the key the reader picks, details who hears whom per route key
   // (routeDetails), noOwn the gateway's list empty (MS.noOwnScout: 'none'
   // or 'quiet'): the account has no Scout of its own that offers remote
-  // access now (the list has only those).
+  // access now (the list has only those), siteAdmin a site admin on a
+  // repeater it does not own.
   function render(view, cands, spacingMs, pick) {
     pick = pick || {};
     var s = view.section;
@@ -439,6 +445,11 @@
     s.appendChild(el('p', 'nr-hint',
       'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
       'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    if (pick.siteAdmin) {
+      var admin = el('p', 'nr-hint', SITE_ADMIN_TEXT);
+      admin.setAttribute('data-testid', 'node-remote-site-admin');
+      s.appendChild(admin);
+    }
     // No Scout of its own: one line, and no picker, since an own route
     // goes through an own observer too.
     if (pick.noOwn) {
@@ -921,11 +932,15 @@
       mountConsole(view, false);
       show();
     }
+    var siteAdmin = false;
     // boot() gives null while accounts are off or the reader is signed out.
     root.Account.boot().then(function (acc) {
       if (!alive()) return null;
       var verified = !!acc && (acc.links || []).some(function (l) { return l && upper(l.pubkey) === upper(pubkey) && l.tier === 'verified'; });
-      if (!verified) {
+      // A site admin may ping any repeater and read its guest status; its
+      // telemetry and the console stay its owners'.
+      siteAdmin = !verified && !!acc && acc.gatewaySiteAdmin === true;
+      if (!verified && !siteAdmin) {
         whyOnly();
         return null;
       }
@@ -964,10 +979,10 @@
             : 'This browser cannot do the encryption remote access needs (Ed25519 and X25519 in WebCrypto). A current Chrome, Edge, Firefox or Safari can.'));
         } else {
           render(view, cands, Math.max(0, num(res.body.spacing_ms) || 0),
-            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn });
+            { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn, siteAdmin: siteAdmin });
         }
-        mountConsole(view, true);
-        mountTelemetry(view, cands, false, undefined, routesAsked, noOwn !== '');
+        mountConsole(view, !siteAdmin);
+        if (!siteAdmin) mountTelemetry(view, cands, false, undefined, routesAsked, noOwn !== '');
         show();
       }
     }).catch(function () { /* no section */ });
