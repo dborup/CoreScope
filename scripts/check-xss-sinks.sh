@@ -486,7 +486,10 @@ scan_file() {
 scan_diff() {
   local base="$1"
   local files
-  files=$(git diff "$base"...HEAD --name-only --diff-filter=AM \
+  # --no-renames: a renamed or moved file is listed as added (A), not as R,
+  # so a sink added with a rename is scanned. core.quotePath=false: a
+  # non-ASCII path is printed as is, not quoted, so it matches SCAN_PATHS (#1683).
+  files=$(git -c core.quotePath=false diff --no-renames "$base"...HEAD --name-only --diff-filter=AM \
             | grep -E "$SCAN_PATHS" || true)
   [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,html} changes to scan"; return 0; }
   local rc=0
@@ -494,7 +497,7 @@ scan_diff() {
   while IFS= read -r file; do
     [ -z "$file" ] && continue
     local diff_lines
-    diff_lines=$(git diff --unified=0 "$base"...HEAD -- "$file" | awk '
+    diff_lines=$(git diff --no-renames --unified=0 "$base"...HEAD -- "$file" | awk '
       /^@@/ {
         match($0, /\+[0-9]+/)
         if (RSTART) { cur = substr($0, RSTART+1, RLENGTH-1) + 0 } else { cur = 0 }
