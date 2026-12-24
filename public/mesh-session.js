@@ -528,6 +528,9 @@
   //   answerMs      how long one step waits (default ANSWER_MS)
   //   maxSeen       bound of the remembered packet hashes (tests)
   //   onDrop(reason)  optional: the observer dropped a command (§5 reason)
+  //   onRefused(reason)  optional: CoreScope refused a command, the POST or
+  //                   its result, and said why (observer_not_owned: the
+  //                   caller's list of observers is out of date)
   //   onSent()        optional: the observer reported a command sent
   //   quietMs       optional: after an answer that came by flood, the next
   //                 send waits until no copy of it was heard for this long
@@ -627,6 +630,7 @@
           last = unconfirmed(d.status, d.reason) ? 'unconfirmed' : d.status;
           if (d.status === 'refused' && d.reason === 'observer_busy') return finish({ busy: true });
           if (d.status === 'dropped' && typeof deps.onDrop === 'function') deps.onDrop(d.reason);
+          if (d.status === 'refused' && d.reason && typeof deps.onRefused === 'function') deps.onRefused(d.reason);
           if (d.status === 'sent' && typeof deps.onSent === 'function') deps.onSent();
           var t = resultText(d.status, d.reason);
           if (t.final) return finish({ error: t.text, status: d.status });
@@ -685,6 +689,7 @@
             // The send limit a 429 names (account, cli, flood or instance),
             // when it names one: everyone's limit is worded apart.
             if (r.body && typeof r.body.window === 'string' && r.body.window) refused.window = r.body.window;
+            if (r.body && typeof r.body.reason === 'string' && r.body.reason && typeof deps.onRefused === 'function') deps.onRefused(r.body.reason);
             return finish(refused);
           }
           id = r.body.id;

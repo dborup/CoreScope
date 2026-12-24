@@ -455,6 +455,22 @@ test('a refused POST and a final status end the step with their text', async () 
   assert.deepStrictEqual(drops, ['budget']);
 });
 
+test('a refusal tells the caller its reason (onRefused), the POST\u2019s or the gateway\u2019s result; one with none does not', async () => {
+  const seen = [];
+  let r = rig({ http: { status: 403, body: { error: 'no', reason: 'observer_not_owned' } } });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  assert.strictEqual((await r.tr.send(new Uint8Array([1]), anyAnswer, () => {})).status, 'http_403');
+  r = rig({ http: { status: 503, body: { error: 'full' } } });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  r = rig({ onPost: (rr, id) => setImmediate(() => rr.result(id, 'refused', 'observer_not_owned')) });
+  r.deps.onRefused = (reason) => seen.push(reason);
+  await r.tr.send(new Uint8Array([1]), anyAnswer, () => {});
+  assert.deepStrictEqual(seen, ['observer_not_owned', 'observer_not_owned'], 'the POST\u2019s, none, the result\u2019s');
+  r = rig({ http: { status: 403, body: { reason: 'observer_not_owned' } } });
+  assert.strictEqual((await r.tr.send(new Uint8Array([1]), anyAnswer, () => {})).status, 'http_403', 'without onRefused');
+});
+
 test('a command the observer reports sent tells the caller (onSent), once; no other status does', async () => {
   let sent = 0;
   let r = rig({ onPost: (rr, id) => setImmediate(() => { rr.result(id, 'published'); rr.result(id, 'sent'); }) });

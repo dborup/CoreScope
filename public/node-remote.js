@@ -442,9 +442,12 @@
     s.textContent = '';
     s.classList.add('nr-section');
     s.appendChild(el('h4', null, 'Remote access'));
-    s.appendChild(el('p', 'nr-hint',
-      'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
-      'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    // With no Scout of its own there is nothing to press, so no intro.
+    if (!pick.noOwn) {
+      s.appendChild(el('p', 'nr-hint',
+        'Ping this repeater, or log in as a guest to read its status and sensors, through an observer that hears it, directly or through a repeater in between. ' +
+        'No password is sent, and a guest login writes nothing to the repeater\u2019s flash, unless its admin password is blank: then this page warns you and stops.'));
+    }
     if (pick.siteAdmin) {
       var admin = el('p', 'nr-hint', SITE_ADMIN_TEXT);
       admin.setAttribute('data-testid', 'node-remote-site-admin');
@@ -455,7 +458,7 @@
     if (pick.noOwn) {
       var noOwn = el('p', 'nr-hint text-muted', pick.noOwn === 'quiet' ? MS.OWN_SCOUT_QUIET : MS.NO_OWN_SCOUT + ' To use one, ');
       if (pick.noOwn !== 'quiet') {
-        var link = el('a', null, 'link its node to your account');
+        var link = el('a', 'nr-link', 'link its node to your account');
         link.setAttribute('href', '#/account?tab=links');
         noOwn.appendChild(link);
         noOwn.appendChild(document.createTextNode('.'));
@@ -632,6 +635,7 @@
       status.textContent = text;
       status.setAttribute('data-kind', kind || '');
     }
+    view.say = say;
     function setBusy(busy) {
       select.disabled = busy;
       pingBtn.disabled = busy || !hasRoute();
@@ -700,6 +704,9 @@
           // option the dropped command went through.
           onDrop: function (reason) { onDrop(reason, select.value); },
           onSent: function () { onSent(select.value); },
+          // The account no longer owns the observer picked: the list is
+          // read again once the command has ended (run).
+          onRefused: function (reason) { if (reason === 'observer_not_owned') view.stale = true; },
         });
       }
       return view.session;
@@ -714,6 +721,10 @@
       }).then(function () {
         view.busy = false;
         setBusy(false);
+        if (view.stale && view.alive && typeof view.reload === 'function') {
+          view.stale = false;
+          view.reload({ text: status.textContent, kind: status.getAttribute('data-kind') || '' });
+        }
       });
     }
     var known = blankAdminKeys(store, view.pubkey);
@@ -772,7 +783,9 @@
   // runs once it shows.
   // routesAsked: the routes call's answer the section asked (a Promise of
   // {status, body}), handed on so the block asks it no second time.
-  function mountTelemetry(view, cands, closed, onShown, routesAsked, noOwn) {
+  // note: {text, kind} the block says at once (its refusal, kept over a
+  // redraw).
+  function mountTelemetry(view, cands, closed, onShown, routesAsked, noOwn, note) {
     var NT = root.NodeTelemetry;
     if (!NT || typeof NT.mount !== 'function') return;
     var host = el('div', 'nt-block');
@@ -804,6 +817,10 @@
       onState: view.onTelemetry,
       closed: closed === true,
       noOwn: noOwn === true,
+      note: note,
+      // Refused because the account no longer owns that observer: the
+      // section is drawn again from a fresh list, the refusal kept.
+      onObserverNotOwned: function (n) { if (typeof view.reload === 'function') view.reload(null, n); },
       onShown: onShown,
       routes: routesAsked ? function () { return routesAsked; } : undefined,
     });
@@ -945,6 +962,8 @@
         return null;
       }
       var secure = root.isSecureContext !== false;
+      var cryptoOk = false;
+      view.reload = reload;
       return Promise.all([getJSON('/api/gateway/observers'), secure ? MC.selfTest(root.crypto) : false]).then(function (got) {
         var res = got[0];
         if (!alive()) return;
@@ -958,17 +977,47 @@
           return;
         }
         if (res.status !== 200 || !res.body) return;
-        // The routes through a repeater in between, asked once
-        // the gateway answered: a failed or refused read leaves the direct
-        // ones. The telemetry block gets the same answer.
+        cryptoOk = got[1];
+        return routed(res);
+      });
+      // The routes through a repeater in between, asked once the gateway
+      // answered: a failed or refused read leaves the direct ones. The
+      // telemetry block gets the same answer. Then the section is drawn.
+      function routed(res, note, telNote) {
         var routesAsked = getJSON('/api/gateway/routes/' + encodeURIComponent(pubkey.toLowerCase())).catch(function () { return { status: 0, body: null }; });
         return routesAsked.then(function (rr) {
           if (!alive()) return;
           var routes = rr && rr.status === 200 && rr.body && Array.isArray(rr.body.routes) ? rr.body.routes : [];
-          drawn(res, got[1], routes, routesAsked);
+          if (note || telNote) unmount();
+          drawn(res, cryptoOk, routes, routesAsked, telNote);
+          if (note && note.text && typeof view.say === 'function') view.say(note.text, note.kind);
         });
-      });
-      function drawn(res, cryptoOk, routes, routesAsked) {
+      }
+      // What a redraw replaces: the session (its key with it), the
+      // telemetry block and the own-route picker.
+      function unmount() {
+        if (view.session) view.session.destroy();
+        view.session = null;
+        if (view.telemetry) view.telemetry.destroy();
+        view.telemetry = null;
+        if (view.own && typeof view.own.destroy === 'function') view.own.destroy();
+        view.own = null;
+        view.say = null;
+      }
+      // Drawn again from a fresh read of the observers, after CoreScope
+      // said the account no longer owns the observer a command or the
+      // telemetry block went through (observer_not_owned): the pickers
+      // then offer only what it may use now. note is said again in the
+      // section, telNote in the telemetry block. One at a time.
+      function reload(note, telNote) {
+        if (view.reloading || !alive()) return;
+        view.reloading = true;
+        getJSON('/api/gateway/observers').then(function (res) {
+          if (!alive() || res.status !== 200 || !res.body) return null;
+          return routed(res, note || { text: '' }, telNote);
+        }).catch(function () { /* the section stays as it was */ }).then(function () { view.reloading = false; });
+      }
+      function drawn(res, cryptoOk, routes, routesAsked, telNote) {
         var cands = MS.candidates(res.body.observers, opts.directObservers, routes);
         var noOwn = MS.noOwnScout(res.body);
         if (!cryptoOk) {
@@ -987,7 +1036,7 @@
         // node-telemetry.js leaves them out of its routes and hops too.
         var ownObs = MS.ownOnly(res.body.observers);
         if (!siteAdmin) mountTelemetry(view, MS.candidates(ownObs, opts.directObservers, routes), false, undefined, routesAsked,
-          MS.noOwnScout({ observers: ownObs, own_scouts: res.body.own_scouts }) !== '');
+          MS.noOwnScout({ observers: ownObs, own_scouts: res.body.own_scouts }) !== '', telNote);
         show();
       }
     }).catch(function () { /* no section */ });

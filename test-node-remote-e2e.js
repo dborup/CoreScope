@@ -30,7 +30,10 @@
  *   5. controls are at least 44 px and nothing scrolls sideways;
  *   6. ?section=node-remote scrolls the section into view, even when it
  *      shows after the page's own deep-link scroll;
- *   7. a refusal (429 with Retry-After) says when to try again;
+ *   7. a refusal (429 with Retry-After) says when to try again; one
+ *      that says the account no longer owns the observer
+ *      (observer_not_owned) reads the observers again, drops it from the
+ *      picker and still says why;
  *   8. a repeater that gives a blank login admin access: the page stops after
  *      the login, warns with the setperm command for its key, keeps the
  *      warning (a ping, a reload in the tab) and offers no more guest logins
@@ -232,7 +235,12 @@ const kinds = (posts) => posts.map((p) => {
         // is an empty list.
         // noOwnScout 'quiet': one of its own, not reported lately.
         if (o.noOwnScout) return json(r, 200, { observers: [], spacing_ms: 3000, own_scouts: o.noOwnScout === 'quiet' ? 1 : 0 });
-        return o.gatewayOff ? json(r, 404, { error: 'not found' }) : json(r, 200, gwObservers(o.nearLeftMs));
+        if (o.gatewayOff) return json(r, 404, { error: 'not found' });
+        // lostScout: the link to the observer a command went through ended
+        // meanwhile, so the list no longer has it.
+        const list = gwObservers(o.nearLeftMs);
+        if (rec.lost) list.observers = list.observers.filter((x) => x.id !== rec.lost);
+        return json(r, 200, list);
       }
       if (p.startsWith('/api/gateway/routes/')) {
         rec.routeGets++;
@@ -249,6 +257,10 @@ const kinds = (posts) => posts.map((p) => {
         rec.posts.push(body);
         rec.postAt.push(Date.now());
         if (o.refusal) return json(r, o.refusal.status, o.refusal.body, o.refusal.headers);
+        if (o.lostScout && !rec.lost) {
+          rec.lost = body.observer;
+          return json(r, 403, { error: 'the gateway sends only through an observer whose node you own', reason: 'observer_not_owned' });
+        }
         const id = (++rec.ids).toString(16).padStart(32, '0');
         await json(r, 202, { id: id });
         observer = body.observer;
@@ -447,6 +459,32 @@ const kinds = (posts) => posts.map((p) => {
     await ctx.close();
   }
 
+  // ── 7a: the link to the observer ended while the page was open ──────────
+  {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, lostScout: true });
+    await step('refused observer_not_owned: the page reads the observers again, drops that one and keeps saying why', async () => {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 20000 });
+      const before = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value));
+      await tapWhenSettled(page, '[data-testid="node-remote-ping"]');
+      await page.waitForFunction(() => {
+        const s = document.querySelector('[data-testid="node-remote-status"]');
+        return s && /Pick one of your own/.test(s.textContent);
+      }, null, { timeout: 10000 });
+      await page.waitForFunction((lost) => ![...document.querySelectorAll('[data-testid="node-remote-observer"] option')].some((x) => x.value.toUpperCase().indexOf(lost) === 0),
+        rec.lost, { timeout: 10000 });
+      const after = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value));
+      const [text, kind] = await statusText(page);
+      assert(text === 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.' && kind === 'error', text + ' / ' + kind);
+      assert(before.some((v) => v.toUpperCase().indexOf(rec.lost) === 0) && after.length === before.length - 1, JSON.stringify([before, after, rec.lost]));
+      assert(rec.gwReads === 2 && rec.posts.length === 1, rec.gwReads + ' observers reads, ' + rec.posts.length + ' posts');
+      const enabled = await page.$eval('[data-testid="node-remote-ping"]', (b) => !b.disabled);
+      assert(enabled, 'Ping can be tapped again');
+      await shot(page, 'node-remote-observer-lost-375');
+    });
+    await ctx.close();
+  }
+
   // ── 7b: no airtime left ──────────────────────────────────────────────────
   const airtime = (page) => page.$eval('[data-testid="node-remote-airtime"]', (e) => [e.hidden, e.textContent]);
   const SPENT_HINT = 'Hill observer (CPH) had less than a second of airtime left at its last report, so it will probably drop a command sent now. Its airtime comes back as the hour goes on.';
@@ -610,6 +648,24 @@ const kinds = (posts) => posts.map((p) => {
       assert(line === 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access. To use one, link its node to your account.', line);
       const href = await page.$eval('[data-testid="node-remote-no-own"] a', (a) => a.getAttribute('href'));
       assert(href === '#/account?tab=links', 'link ' + href);
+      // Nothing to press, so no intro about pinging; the link wears the
+      // theme's link colour, is one piece at least 44 px tall, and a tap
+      // at its centre lands on it.
+      const intro = await page.$eval('#node-remote', (e) => e.textContent.indexOf('Ping this repeater') >= 0);
+      assert(!intro, 'the intro is shown');
+      const link = await page.$eval('[data-testid="node-remote-no-own"] a', (a) => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--link-color)';
+        document.body.appendChild(probe);
+        const want = getComputedStyle(probe).color;
+        probe.remove();
+        const r = a.getBoundingClientRect();
+        a.scrollIntoView({ block: 'center' });
+        const c = a.getBoundingClientRect();
+        const hit = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+        return { color: getComputedStyle(a).color, want: want, h: r.height, pieces: a.getClientRects().length, hit: hit === a || a.contains(hit) };
+      });
+      assert(link.color === link.want && link.h >= 44 && link.pieces === 1 && link.hit, 'link ' + JSON.stringify(link));
       for (const id of ['node-remote-observer', 'node-remote-ping', 'node-remote-guest', 'node-remote-none', 'own-route']) {
         assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
       }
