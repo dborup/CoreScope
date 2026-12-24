@@ -110,7 +110,10 @@ function loadPage(opts) {
     onChange: (fn) => fn,
     unhidden: (_t, fn) => { if (typeof fn === 'function') fn(); },
   };
-  const storage = { 'meshcore-time-window': '0' };
+  // A test passes opts.storage to share one localStorage across two page
+  // loads, as a browser keeps it across a restart.
+  const storage = opts.storage || {};
+  if (!('meshcore-time-window' in storage)) storage['meshcore-time-window'] = '0';
   const ctx = {
     window: {
       addEventListener: noop, removeEventListener: noop, dispatchEvent: noop,
@@ -237,9 +240,17 @@ test('a grouped row (desktop, expands) opens the detail on its header observatio
   const s = await start({ width: 1200 });
   await clickRow(s, { action: 'toggle-select', value: HASH, hash: HASH, entryIdx: '0' });
   const { url, obs } = lastObs(s);
-  // Expanding sorts the children (Observer: the earliest clock first, C)
-  // and the row then heads with its first child; the detail follows it.
+  // First heard (the default) keeps the folded row's header, B, the
+  // longest path; the detail follows it.
   assert.ok(url.startsWith('#/packets/' + HASH), 'detail URL: ' + url);
+  assert.strictEqual(obs, '42', 'the expanded row still heads with B (42): ' + url);
+});
+
+test('a grouped row expanded under a saved Observer sort opens the detail on its first child', async () => {
+  const s = await start({ width: 1200, storage: { 'meshcore-obs-sort': 'observer' } });
+  await clickRow(s, { action: 'toggle-select', value: HASH, hash: HASH, entryIdx: '0' });
+  const { url, obs } = lastObs(s);
+  // Observer: the earliest clock first, C; the row heads with it.
   assert.strictEqual(obs, '43', 'the expanded row heads with C (43): ' + url);
 });
 
@@ -262,6 +273,82 @@ test('a flat row opens the detail on its own observation', async () => {
   await clickRow(s, { action: 'select-hash', value: HASH, hash: HASH, entryIdx: String(idx), id: '43' });
   const { url, obs } = lastObs(s);
   assert.strictEqual(obs, '43', 'the flat row of observation 43: ' + url);
+});
+
+// ── Part 3: the First heard order (the default) ─────────────────────────
+// What the row shows and lists: its header id, and the children's ids.
+function shown(s) {
+  const g = s.testApi._getPackets()[0];
+  return { header: g._headerObsId != null ? g._headerObsId : s.testApi.rowObservationId(g, OBS),
+    observer: g.observer_id, children: (g._children || []).map(c => c.id) };
+}
+async function expandToggle(s) {
+  await s.testApi.pktToggleGroup(HASH);
+  await settle();
+}
+
+test('with nothing saved the order is First heard, before and after a restart, and nothing is written', async () => {
+  const storage = {};
+  for (const run of ['before', 'after']) {
+    const s = await start({ width: 1200, storage });
+    assert.strictEqual(s.el('fObsSort').value, 'first-heard', run + ' restart: dropdown');
+    await expandToggle(s);
+    const r = shown(s);
+    assert.deepStrictEqual(r.children, [41, 42, 43], run + ' restart: children first heard first');
+    assert.strictEqual(r.header, 42, run + ' restart: header is the folded row\'s (B, longest path)');
+    assert.strictEqual('meshcore-obs-sort' in storage, false, run + ' restart: the default is not stored as a choice');
+  }
+});
+
+test('a saved choice is kept, also the old default Observer when the user chose it', async () => {
+  for (const [saved, want] of [['observer', [43, 41, 42]], ['path-desc', [42, 41, 43]], ['chrono-desc', [42, 41, 43]]]) {
+    const storage = { 'meshcore-obs-sort': saved };
+    const s = await start({ width: 1200, storage });
+    assert.strictEqual(s.el('fObsSort').value, saved, saved + ': dropdown');
+    await expandToggle(s);
+    assert.deepStrictEqual(shown(s).children, want, saved + ': children');
+    assert.strictEqual(storage['meshcore-obs-sort'], saved, saved + ': stored value unchanged');
+  }
+});
+
+test('choosing First heard is saved and lists a group first heard first', async () => {
+  const storage = { 'meshcore-obs-sort': 'observer' };
+  const s = await start({ width: 1200, storage });
+  await expandToggle(s);
+  const sel = s.el('fObsSort');
+  sel.value = 'first-heard';
+  for (const fn of sel.listeners.change || []) await fn.call(sel);
+  await settle();
+  assert.strictEqual(storage['meshcore-obs-sort'], 'first-heard');
+  assert.deepStrictEqual(shown(s).children, [41, 42, 43]);
+  assert.strictEqual(shown(s).header, 42);
+});
+
+for (const width of [768, 1280]) {
+  test('expand and fold at ' + width + ' px do not change the observation the row shows (First heard)', async () => {
+    const s = await start({ width });
+    const before = shown(s);
+    assert.strictEqual(before.observer, 'obsB');
+    await expandToggle(s);
+    const open = shown(s);
+    await expandToggle(s);
+    const folded = shown(s);
+    assert.strictEqual(open.observer, 'obsB', 'expanded');
+    assert.strictEqual(open.header, 42, 'expanded header id');
+    assert.strictEqual(folded.observer, 'obsB', 'folded again');
+    assert.strictEqual(folded.header, 42, 'folded header id');
+  });
+}
+
+test('a live observation of an expanded group goes last under First heard, and the header stays the longest path', async () => {
+  const s = await start({ width: 1200 });
+  await expandToggle(s);
+  const g = s.testApi._getPackets()[0];
+  // A newer reception (id 50) with an equally long path as B: B was heard first.
+  s.testApi.mergeLiveObservation(g, { hash: HASH, observation_id: 50, observer_id: 'obsD', observer_name: 'D',
+    path_json: '["DD","D2"]', snr: 9, rssi: -60, timestamp: T + '9.000Z' });
+  assert.deepStrictEqual(g._children.map(s.testApi.observationIdOf), [41, 42, 43, 50]);
+  assert.strictEqual(g.observer_id, 'obsB');
 });
 
 (async () => {

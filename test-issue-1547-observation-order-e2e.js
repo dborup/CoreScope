@@ -17,6 +17,11 @@
  *   3. 1280x800: a click on the grouped row expands it; the detail shows the
  *      observation the row then heads with. With Group by Hash off, a click
  *      on C's flat row shows C.
+ *   5. 768x1024 and 1280x800 with nothing saved: the observation sort is
+ *      First heard, before and after a reload, and is not stored; expanding
+ *      lists A, B, C and the row keeps showing B; folding it again too.
+ *   6. A saved Observer sort is kept: expanding lists C first and heads with
+ *      it, as before #1547.
  *   4. 375x560 touch: a tap on the grouped row shows B, the header the row
  *      shows, in the bottom sheet; the sheet does not scroll sideways.
  *
@@ -41,6 +46,7 @@ const SEED = 'test-fixtures/seed-1547-observation-order.sql';
 const TX_ID = 1547000;
 const DESK = { width: 1280, height: 800 };
 const PHONE = { width: 375, height: 560 };
+const TABLET = { width: 768, height: 1024 };
 // observers.rowid → observer id in the fixture.
 const OBSERVER = {
   A: 'D5EF2ED77CEABCB22082F8794D5F9D89F2257E70533863E924DEBE6EBDDA312A',
@@ -110,16 +116,17 @@ async function answers(base) {
   };
 }
 
-async function newPage(browser, viewport, touch) {
+async function newPage(browser, viewport, touch, obsSort) {
   const context = await browser.newContext({ viewport, hasTouch: !!touch, isMobile: !!touch, serviceWorkers: 'block' });
-  await context.addInitScript(() => {
+  await context.addInitScript((sort) => {
     if (sessionStorage.getItem('e2e1547')) return;
     sessionStorage.setItem('e2e1547', '1');
+    if (sort) localStorage.setItem('meshcore-obs-sort', sort);
     localStorage.setItem('meshcore-theme', 'light');
     localStorage.setItem('meshcore-user-level', 'experienced');
     ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
       .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
-  });
+  }, obsSort || '');
   await pinPacketsTimeWindow(context);
   const page = await context.newPage();
   page._errors = [];
@@ -145,6 +152,35 @@ async function detailObs(page, scope) {
 
 async function waitRows(page) {
   await page.waitForSelector('#pktLeft[data-loaded="true"]', { timeout: 15000 });
+}
+
+// What the grouped row shows (its observer and path cells) and its children.
+async function groupRow(page, hash) {
+  return page.evaluate(h => {
+    const tr = document.querySelector('#pktBody tr[data-hash="' + h + '"]');
+    return {
+      observer: tr.querySelector('.col-observer').dataset.filterValue,
+      path: tr.querySelector('.col-path').textContent.trim(),
+      expanded: tr.classList.contains('expanded'),
+      children: [...document.querySelectorAll('#pktBody tr.group-child')].map(c => Number(c.dataset.id)),
+    };
+  }, hash);
+}
+
+// Clicks the row's caret and waits until its expanded state is `open`.
+// Expanding opens the detail; where it is a slide-over (768 px), Escape
+// closes it first, as a user closes it to reach the list.
+async function toggleRow(page, hash, open) {
+  if (await page.$('.slide-over-backdrop[data-state="open"]')) {
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.slide-over-backdrop[data-state="open"]'), null, POLL);
+  }
+  await page.click('#pktBody tr[data-hash="' + hash + '"] td.col-expand');
+  await page.waitForFunction(([h, o]) => {
+    const tr = document.querySelector('#pktBody tr[data-hash="' + h + '"]');
+    return tr && tr.classList.contains('expanded') === o &&
+      (!o || document.querySelectorAll('#pktBody tr.group-child').length > 0);
+  }, [hash, open], POLL);
 }
 
 async function main() {
@@ -203,12 +239,11 @@ async function main() {
         const row = page.locator('#pktBody tr[data-hash="' + hash + '"]').first();
         await row.click();
         const got = await detailObs(page, '#pktRight');
-        // Expanding sorts the children (the Observer sort by default) and
-        // the row heads with the first one; the detail follows the row.
-        const childFirst = await page.$eval('#pktBody tr.group-child', tr => Number(tr.dataset.id));
-        assert.equal(got.current, childFirst, 'the detail shows the observation the expanded row heads with');
+        // First heard (the default) keeps the row on B, the longest path;
+        // the detail follows the row.
+        assert.equal(got.current, ids[1], 'the detail shows B, the observation the expanded row heads with');
         assert.deepEqual(got.ids, ids, 'the detail lists A, B, C');
-        assert.match(page.url(), new RegExp('obs=' + childFirst));
+        assert.match(page.url(), new RegExp('obs=' + ids[1]));
         await shot(page, 'desk-row');
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
@@ -224,6 +259,47 @@ async function main() {
         await page.click('#pktBody tr[data-id="' + ids[2] + '"]');
         const got = await detailObs(page, '#pktRight');
         assert.equal(got.current, ids[2]);
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
+    });
+
+    for (const vp of [TABLET, DESK]) {
+      const label = vp.width + 'x' + vp.height;
+      await step(label + ': with nothing saved the sort is First heard, also after a reload; expand and fold keep the row on B', async () => {
+        const page = await newPage(browser, vp, false);
+        try {
+          await page.goto(srv.base + '/#/packets');
+          for (const run of ['first load', 'after a reload']) {
+            await waitRows(page);
+            assert.equal(await page.$eval('#fObsSort', e => e.value), 'first-heard', run + ': dropdown');
+            assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-obs-sort')), null, run + ': nothing stored');
+            const folded = await groupRow(page, hash);
+            await toggleRow(page, hash, true);
+            const open = await groupRow(page, hash);
+            assert.deepEqual(open.children, ids, run + ': the children are listed A, B, C');
+            assert.deepEqual([open.observer, open.path], [folded.observer, folded.path], run + ': expanding keeps the observation the row shows');
+            if (run === 'first load') await shot(page, label + '-first-heard-open');
+            await toggleRow(page, hash, false);
+            const again = await groupRow(page, hash);
+            assert.deepEqual([again.observer, again.path], [folded.observer, folded.path], run + ': folding keeps it too');
+            // A fresh load of the list, as after a restart of the browser.
+            if (run === 'first load') { await page.goto(srv.base + '/#/packets'); await page.reload(); }
+          }
+          assert.deepEqual(page._errors, []);
+        } finally { await page.context().close(); }
+      });
+    }
+
+    await step('1280x800: a saved Observer sort is kept and heads the expanded row with C', async () => {
+      const page = await newPage(browser, DESK, false, 'observer');
+      try {
+        await page.goto(srv.base + '/#/packets');
+        await waitRows(page);
+        assert.equal(await page.$eval('#fObsSort', e => e.value), 'observer');
+        await toggleRow(page, hash, true);
+        const open = await groupRow(page, hash);
+        assert.equal(open.children[0], ids[2], 'C, the earliest clock, first: ' + open.children);
+        assert.equal(await page.evaluate(() => localStorage.getItem('meshcore-obs-sort')), 'observer');
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });

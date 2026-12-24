@@ -2309,7 +2309,8 @@
         </div>
         <!-- Group 5: Sort + Columns -->
         <div class="filter-group filter-group-sort">
-          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. First heard: in the order the observers heard the packet (default). Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+            <option value="first-heard">Sort: First heard</option>
             <option value="observer">Sort: Observer</option>
             <option value="path-asc">Sort: Path ↑ (shortest)</option>
             <option value="path-desc">Sort: Path ↓ (longest)</option>
@@ -2693,14 +2694,14 @@
     if (sortHelpEl) {
       const tip = document.createElement('span');
       tip.className = 'sort-help-tip';
-      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
+      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nFirst heard (default) — In the order the observers heard the packet. The header row keeps the observation with the longest path.\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
       sortHelpEl.appendChild(tip);
     }
     obsSortSel.addEventListener('change', async function () {
       obsSortMode = this.value;
       localStorage.setItem('meshcore-obs-sort', obsSortMode);
-      // For non-observer sorts, batch-fetch children for visible groups that don't have them yet
-      if (obsSortMode !== SORT_OBSERVER && groupByHash) {
+      // For Path and Time, batch-fetch children for visible groups that don't have them yet
+      if (!sortKeepsBestHeader(obsSortMode) && groupByHash) {
         const toFetch = packets.filter(p => p.hash && !p._children && (p.observation_count || 0) > 1);
         if (toFetch.length > 0) {
           const hashes = toFetch.map(p => p.hash);
@@ -5355,7 +5356,11 @@
   const SORT_PATH_DESC = 'path-desc';
   const SORT_CHRONO_ASC = 'chrono-asc';
   const SORT_CHRONO_DESC = 'chrono-desc';
-  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_OBSERVER;
+  // The order a packet's observations were heard in, by observation id
+  // (#1547). The default: only a choice made in the dropdown is stored, so
+  // a user who never chose one gets it.
+  const SORT_FIRST_HEARD = 'first-heard';
+  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_FIRST_HEARD;
   let liveObsSeq = 0; // arrival order of live children, for heardBefore (#1517)
 
   function getPathHopCount(c) {
@@ -5448,6 +5453,17 @@
     if (!group || !group._children || !group._children.length) return;
     const mode = obsSortMode;
 
+    if (mode === SORT_FIRST_HEARD) {
+      // Each child's id is read once and kept on it, not per comparison:
+      // this runs per live frame on a row with children (up to 200). The
+      // row keeps the observation it shows folded (#1547).
+      group._children.sort((a, b) => {
+        const ia = heardIdOf(a), ib = heardIdOf(b);
+        return heardBefore(a, b, ia, ib) ? -1 : heardBefore(b, a, ib, ia) ? 1 : 0;
+      });
+      takeHeaderFrom(group, bestChild(group));
+      return;
+    }
     if (mode === SORT_CHRONO_ASC || mode === SORT_CHRONO_DESC) {
       const dir = mode === SORT_CHRONO_ASC ? 1 : -1;
       group._children.sort((a, b) => {
@@ -5501,10 +5517,19 @@
     clearParsedCache(group);
   }
 
-  // Which observation heads a row with children (#1517). An expanded row, or
-  // any row under a sort other than Observer, shows its first sorted child.
-  // A collapsed row under the Observer sort (the default) shows what a
-  // reload shows: the best observation, as adoptBestObservation keeps it.
+  // Whether the order keeps a collapsed row on the best observation, as a
+  // reload shows it, so its children need not be fetched to head it.
+  function sortKeepsBestHeader(mode) {
+    return mode === SORT_OBSERVER || mode === SORT_FIRST_HEARD;
+  }
+
+  // Whether sortGroupChildren sets the header of a row with children
+  // (#1517). An expanded row, or any row under Path or Time, shows its first
+  // sorted child. Under First heard every row with children is sorted, and
+  // sortGroupChildren keeps the best observation, so the row shows the same
+  // one folded and expanded (#1547). A collapsed row under Observer shows
+  // what a reload shows: the best observation, as adoptBestObservation
+  // keeps it.
   function headerFollowsChildren(group) {
     return !!(group._children && group._children.length) &&
       (expandedHashes.has(group.hash) || obsSortMode !== SORT_OBSERVER);
@@ -5517,8 +5542,14 @@
   // `id` of a WebSocket frame is the transmission's), so it comes after
   // every fetched child, and such live children keep their order of
   // arrival (#1517).
-  function heardBefore(a, b) {
-    const ia = observationIdOf(a), ib = observationIdOf(b);
+  // observationIdOf(c), kept on the child: a child's id does not change.
+  function heardIdOf(c) {
+    if (c._heardId === undefined) c._heardId = observationIdOf(c);
+    return c._heardId;
+  }
+
+  // ia and ib, when given, are observationIdOf(a) and observationIdOf(b).
+  function heardBefore(a, b, ia = observationIdOf(a), ib = observationIdOf(b)) {
     if (ia != null && ib != null) return ia < ib;
     const aLive = a._liveSeq != null, bLive = b._liveSeq != null;
     if (aLive !== bLive) return bLive;
@@ -5549,12 +5580,16 @@
   function refreshGroupHeader(group) {
     if (!group || !group._children || !group._children.length) return;
     if (headerFollowsChildren(group)) { sortGroupChildren(group); return; }
+    takeHeaderFrom(group, bestChild(group));
+  }
+
+  function bestChild(group) {
     let best = null, bestLen = -1;
     for (const c of group._children) {
       const l = getPathHopCount(c);
       if (l > bestLen || (l === bestLen && heardBefore(c, best))) { best = c; bestLen = l; }
     }
-    takeHeaderFrom(group, best);
+    return best;
   }
 
   // Children fetched from the server: every observation of the packet, as
@@ -5734,6 +5769,9 @@
       refreshGroupHeader,
       setFetchedChildren,
       rowObservationId,
+      observationIdOf,
+      pktToggleGroup,
+      _getPackets: function() { return packets; },
       _setObsSortMode: function(m) { obsSortMode = m; },
       renderDecodedPacket,
       kv,
