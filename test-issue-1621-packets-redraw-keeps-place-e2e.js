@@ -30,6 +30,8 @@
  *    up, not from the rows the first drew (whose columns are not hidden
  *    yet), so the packet at the top stays;
  *  - the same for a theme refresh in the same task as a Hex Paths redraw;
+ *  - a redraw, a swipe and a second redraw: the second starts from where the
+ *    reader is now, not from the row the first one lined up;
  *  - a sort in the same task as a Hex Paths redraw: the line-up the first
  *    redraw queued does not run on the rows the sort drew;
  *  - at 1280x800 (a mouse; the list did not move there before either) the
@@ -333,6 +335,23 @@ async function main() {
             window.dispatchEvent(new Event('theme-refresh'));
           });
           await assertStays(s, start, `${w}x${h} Hex Paths + theme refresh`);
+          assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+        } finally { await s.ctx.close(); }
+      });
+    }
+
+    for (const [w, h] of [[375, 560], [768, 1024]]) {
+      await step(`${w}x${h}: Hex Paths, one more swipe down, then Full Names; the packet at the top after the swipe stays`, async () => {
+        const s = await openPackets(browser, w, h);
+        try {
+          const before = await scrollDown(s);
+          await s.page.evaluate(() => document.getElementById('hexHashToggle').click());
+          await settle(s.page);
+          await swipe(s, 260);
+          const start = await topPacket(s.page);
+          assert(start && start.scrollTop > before.scrollTop + 100, `precondition: the swipe scrolled on (${before.scrollTop} to ${start && start.scrollTop})`);
+          await s.page.evaluate(() => document.getElementById('fullNamesToggle').click());
+          await assertStays(s, start, `${w}x${h} redraw, swipe, redraw`);
           assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
         } finally { await s.ctx.close(); }
       });
