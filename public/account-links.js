@@ -523,7 +523,7 @@
     // elsewhere, Escape, closing the row. Safari on iPhone gives a tapped
     // button no focus, so neither blur nor a key reaches it there: while the
     // question shows, the document listens. The listeners go with the
-    // question, and with a row that a redraw replaced.
+    // question; after a redraw, the replaced row's go at the next press.
     function onAway(e) { if (!leave.contains(e.target)) cancelLeave(); }
     function onKey(e) { if (e.key === 'Escape') cancelLeave(); }
     function listenAway(on) {

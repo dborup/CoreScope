@@ -27,7 +27,7 @@
  *   6. the text of the rows has a contrast of at least 4.5:1 in both
  *      themes;
  *   7. the keyboard: Enter opens a row, Tab reaches the node page link and
- *      the checkbox, Space saves with focus kept, Escape cancels Leave;
+ *      the checkbox, Space saves with focus kept, Escape cancels Leave, Enter twice leaves;
  *   8. one page: My nodes, Nodes you own, Notices, Your companions, Login
  *      methods and Display name share the heading row (size, distances,
  *      rule) and the rows (padding, rule), at 375x560 and 360x640.
@@ -372,7 +372,7 @@ function makeLinks(n) {
   // ── The keyboard at 1280x800 ─────────────────────────────────────────
   {
     const { ctx, page, st, errors } = await newCtx({ viewport: { width: 1280, height: 800 }, touch: false, theme: 'light', nodes: 3 });
-    await step('1280x800 keyboard: Enter opens, Tab reaches the link and the checkbox, Space saves with focus kept, Escape cancels Leave', async () => {
+    await step('1280x800 keyboard: Enter opens, Tab reaches the link and the checkbox, Space saves with focus kept, Escape cancels Leave, Enter twice leaves', async () => {
       await open(page);
       await page.focus('[data-testid="account-link-toggle"]');
       await page.keyboard.press('Tab');
@@ -404,6 +404,13 @@ function makeLinks(n) {
       assert(visible, 'no visible focus');
       await noSideScroll(page);
       await shot(page, '1617-rows-keyboard-1280');
+      // Enter asks, Enter again leaves: once.
+      await page.focus(card(K(1)) + ' [data-testid="account-leave"]');
+      await page.keyboard.press('Enter');
+      assert.strictEqual(await page.textContent(card(K(1)) + ' [data-testid="account-leave"]'), 'Confirm leave');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((s) => !document.querySelector(s), card(K(1)), { timeout: 20000 });
+      assert.deepStrictEqual(st.posts.filter((x) => x.m === 'DELETE').map((x) => x.p), ['/api/account/links/' + K(1)]);
       assert(!errors.length, errors.join(' | '));
     });
     await ctx.close();
