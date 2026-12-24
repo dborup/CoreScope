@@ -169,9 +169,11 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 		r.LastTryAt = r.lastTry
 		a, ok := asked[r.account]
 		if !ok {
-			if a, err = s.telemetryAsked(ctx, r.account); err != nil {
+			paused, err := s.telemetryPaused(ctx, r.account, key)
+			if err != nil {
 				return out, err
 			}
+			a = paused == ""
 			asked[r.account] = a
 		}
 		if a { // the runner asks it: else no next turn

@@ -4386,9 +4386,12 @@
 
     // Restore scroll position after re-render (#431)
     if (scrollContainer) scrollContainer.scrollTop = scrollTo;
+    // #1627: also when its row number stayed. A packet above it that is heard
+    // again goes to the top of the list; the rows are all new then too, and
+    // the browser's scroll anchoring follows them as their columns are hidden.
     // Unless another render has drawn other rows by then.
     const drawn = _displayPackets;
-    if (moved) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, liveRows); });
+    if (liveRows !== null) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, liveRows); });
   }
 
   // #1868 — CONTROL DISCOVER_REQ/RESP node-type + SNR display helpers.
