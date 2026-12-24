@@ -97,8 +97,13 @@
   function methodText(u) {
     return (u && Object.prototype.hasOwnProperty.call(METHOD_TEXT, u.method)) ? METHOD_TEXT[u.method] : '';
   }
-  var METHOD_TITLE = 'Decoded: this server decoded the message under this channel name. ' +
-    'Check value: the message\'s 2-byte check value matches the key of this public name; nothing is decrypted.';
+  var CHECK_NOTE = 'Check value: the message\'s 2-byte check value matches the key of this public name; nothing is decrypted.';
+  var METHOD_TITLE = 'Decoded: this server decoded the message under this channel name. ' + CHECK_NOTE;
+  // countedByCheck(e) → whether the row's method line says "check value".
+  function countedByCheck(e) {
+    var u = e && e.usage;
+    return !!u && Number(u.messages) > 0 && (u.method === 'mac' || u.method === 'decoded+mac');
+  }
 
   function placeText(e) {
     if (e && e.national) return 'Whole country';
@@ -175,14 +180,23 @@
     block.appendChild(toggle);
     block.appendChild(body);
 
+    // The check value is explained in one visible line under the rows, so
+    // touch and keyboard users can read it too (review N3); rows and
+    // "Show all" go above it.
+    var note = null;
+    for (var n = 0; n < rows.length && !note; n++) {
+      if (countedByCheck(rows[n])) note = el(doc, 'p', 'ch-suggest-note', CHECK_NOTE);
+    }
+    function put(node) { if (note) body.insertBefore(node, note); else body.appendChild(node); }
     function addRows(from, to) {
       for (var i = from; i < to; i++) {
-        body.appendChild(buildRow(doc, rows[i], { added: added.has(rows[i].channel), formatAgo: opts.formatAgo }));
+        put(buildRow(doc, rows[i], { added: added.has(rows[i].channel), formatAgo: opts.formatAgo }));
       }
     }
     function build() {
       if (built) return;
       built = true;
+      if (note) body.appendChild(note);
       var first = limit && rows.length > limit ? limit : rows.length;
       addRows(0, first);
       if (first < rows.length) {
@@ -193,7 +207,7 @@
           addRows(first, rows.length);
           if (typeof opts.onShowAll === 'function') opts.onShowAll();
         });
-        body.appendChild(more);
+        put(more);
       }
     }
     function setOpen(v) {

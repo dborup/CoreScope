@@ -183,6 +183,28 @@ test('buildBlock: title, open state, row cap and Show all', () => {
   assert.strictEqual(b.find('ch-suggest-body')[0].hidden, true);
 });
 
+test('buildBlock: a check-value count gets a visible explanation under the rows (review N3)', () => {
+  const mac = { channel: '#dk-sjaelland', source: 'meshguide', place: 'Sjælland', scope: 'dk-sjaelland',
+    usage: { messages: 1, decoded: 0, macVerified: 1, days: 7, method: 'mac' } };
+  const rows = [dk, { channel: '#c1', source: 'meshguide' }, { channel: '#c2', source: 'meshguide' }, mac];
+  const b = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows, added: new Set(), open: true, limit: 3, formatAgo: ago });
+  const body = b.find('ch-suggest-body')[0];
+  const note = b.find('ch-suggest-note');
+  assert.strictEqual(note.length, 1, 'one note');
+  assert(/check value/i.test(note[0].textContent) && /nothing is decrypted/.test(note[0].textContent), note[0].textContent);
+  assert.strictEqual(note[0].tagName, 'P');
+  assert.strictEqual(body.children[body.children.length - 1], note[0], 'the note is the last line of the block');
+  b.find('ch-suggest-more')[0].click();
+  assert.strictEqual(body.children[body.children.length - 1], note[0], 'still last after Show all');
+  assert.strictEqual(b.find('ch-suggest-row').length, 4);
+  // No row counted by check value: no note.
+  const plain = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [fyn, dk].map((e) => Object.assign({}, e, { usage: { messages: 3, days: 7, method: 'decoded' } })), added: new Set(), open: true, limit: 0, formatAgo: ago });
+  assert.strictEqual(plain.find('ch-suggest-note').length, 0);
+  // A check value that counted nothing (messages 0) shows no method line, so no note.
+  const zero = CS.buildBlock(makeDoc(), { title: 'Suggested channels', rows: [Object.assign({}, mac, { usage: { messages: 0, days: 7, method: 'mac' } })], added: new Set(), open: true, limit: 0, formatAgo: ago });
+  assert.strictEqual(zero.find('ch-suggest-note').length, 0);
+});
+
 test('isOpen: a visitor with no own channels gets it open; a stored choice wins', () => {
   assert.strictEqual(CS.isOpen(null, 0), true);
   assert.strictEqual(CS.isOpen(null, 2), false);

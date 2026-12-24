@@ -22,6 +22,8 @@
  *      Channels, the block above the list with 3 rows and "Show all 26",
  *      Show all, + Add on #dk-fyn opens it; Back shows "Added"; 44 px
  *      targets; no sideways scroll; one /api/known-channels request.
+ *   3a. The check value is explained in a visible line under the block,
+ *      desktop and phone (review N3).
  *   4. ?add=%23dk-fyn adds and opens it once and leaves the hash; ?add= of
  *      an unlisted name adds nothing and leaves the hash too.
  *   5. ?suggest=kommune:0265 titles the block "Suggested for Roskilde" and
@@ -304,6 +306,30 @@ async function main() {
       assert.deepEqual(known, ['/api/known-channels']);
       assert.deepEqual(errors, []);
       await ctx.close();
+    });
+
+    // Review N3: the check value is explained in visible text, not only in
+    // a tooltip, so touch and keyboard users can read it.
+    await step('the check-value note is visible under the block (desktop and phone)', async () => {
+      for (const [c, width] of [[DESKTOP, 1280], [PHONE, 375]]) {
+        const { ctx, page, errors } = await open(browser, srv.base, c, '#/channels');
+        await page.waitForSelector(rowSel('#horsens'), { state: 'visible', timeout: 15000 });
+        await dismissHints(page);
+        const n = await page.evaluate(() => {
+          const body = document.querySelector('#chList .ch-section-suggested .ch-suggest-body');
+          const el = body && body.querySelector('.ch-suggest-note');
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          return { text: el.textContent, last: body.lastElementChild === el, h: r.height, left: r.left, right: r.right };
+        });
+        assert(n, 'no check-value note in the block');
+        assert(/check value/i.test(n.text) && /nothing is decrypted/.test(n.text), n.text);
+        assert(n.last, 'the note is the last line of the block');
+        assert(n.h > 0 && n.left >= 0 && n.right <= width, JSON.stringify(n));
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      }
     });
 
     await step('?add= adds a listed name once and leaves the hash; an unlisted name adds nothing', async () => {
