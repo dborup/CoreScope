@@ -15,6 +15,9 @@ const RANGES = { '24h': [DAY, 0], '7d': [7 * DAY, 0], '30d': [30 * DAY, 6 * HOUR
 const RANGE_IDS = ['24h', '7d', '30d', '90d', '180d', '365d', 'all'];
 const NAME = 'E2E <b>repeater</b>';
 const SCOUT_NAME = 'Hill observer';
+// The site's settings as the server sends them with the Scout's list
+// (GatewayTelemetrySchedule), at their defaults.
+const SCHEDULE = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30 };
 
 // The 17 readings and how they wander; the order is the table's (each
 // reading at its first place in the grid).
@@ -205,7 +208,7 @@ function contextMaker(browser, FIX, OBS) {
         const key = decodeURIComponent(scoutKey[1]);
         if (!/^[0-9a-fA-F]{64}$/.test(key)) return json(r, 400, { error: 'invalid observer key' });
         if (o.scoutStatus) return json(r, o.scoutStatus, { error: 'mocked failure' });
-        return json(r, 200, { repeaters: (o.scout || {})[key.toUpperCase()] || [] });
+        return json(r, 200, { repeaters: (o.scout || {})[key.toUpperCase()] || [], schedule: SCHEDULE, lastHour: 7 });
       }
       if (p === '/api/gateway/telemetry/' + FIX) {
         if (o.todayEmpty) return json(r, 200, { enabled: false, intervalMinutes: 60, backedOff: false, lastOkAt: null, series: [], firmware: null, neighbours: null, clock: null, via: null });

@@ -13,7 +13,9 @@
  *     ?section=node-telemetry), for everyone: an "All graphs →" link to the
  *     Telemetry view, when the last reading came, how often it is asked and
  *     the observer it is asked through, its Scout, by name with a link to
- *     its page, the five tiles,
+ *     its page, the five tiles, what it is asked how often (the
+ *     instance's settings, from the answer's schedule) and about when it
+ *     is asked next,
  *     the firmware version (a warning when it is before 1.14, which
  *     cannot answer) and its clock (a warning when it is more than
  *     10 min off, or its forwarding is off), and the repeaters it hears
@@ -23,7 +25,8 @@
  *     readings there, with a note that the public does not.
  *   mount: "Background telemetry" at the end of the Remote access section
  *     (node-remote.js mounts it), for the verified owner: turning it on and
- *     off, the grant, how it stands, and whether the readings are public.
+ *     off, the grant, how it stands, when each request goes next, and
+ *     whether the readings are public.
  *     To turn it on the owner picks a route: an observer that
  *     hears the repeater directly, or one that hears a repeater in between
  *     (M), from GET /api/gateway/routes/{pubkey}. Without that answer (a
@@ -31,8 +34,10 @@
  *   scoutList, scoutSection: the observer page's Telemetry section
  *     (observer-detail.js): the repeaters the
  *     observer is asked through now whose readings are public, each linked
- *     to its Telemetry view with when its last reading came; nothing about
- *     the others. No section when there is none to show.
+ *     to its Telemetry view with how often it is asked, when last and
+ *     next, and when its last reading came, and the observer's load in
+ *     the last hour against its limits; nothing about the others. No
+ *     section when there is none to show.
  *
  * Server contract (cmd/server/gateway_telemetry.go):
  *   GET  /api/gateway/telemetry/{pubkey}[?request=<id>]
@@ -40,7 +45,8 @@
  *        404 while telemetry is off; ?request= is the owner's only (401
  *        signed out, 403 not the verified owner)
  *   GET  /api/gateway/telemetry/observer/{key} → {repeaters: [{pubkey, name,
- *        lastOkAt, hop}]} (the Scout's list), 404 while off
+ *        lastOkAt, hops, intervalMinutes, backedOff, lastTryAt, nextAt}],
+ *        schedule, lastHour} (the Scout's list), 404 while off
  *   GET  /api/gateway/routes/{pubkey} → {target, routes: [{observer,
  *        observerName, iata, leftMs, cli, snr, hop: null | {prefix, pubkey,
  *        name, evidence, snr, evidenceAt}}]}, direct routes first (the
@@ -52,7 +58,8 @@
  *   adds request: {id, status: pending | applied | refused | unknown, reason}.
  * TelemetryState: {key, grant, enabled, public, observer, enabledAt,
  *   lastTryAt, lastOkAt, lastFloodAt, pathAt, lastError, intervalMinutes,
- *   backedOff, series: [{name, channel, points: [[unixSeconds, value], …]}],
+ *   backedOff, schedule, series: [{name, channel, points: [[unixSeconds,
+ *   value], …]}],
  *   firmware: {version, at} | null, neighbours: {at, total, list: [{prefix,
  *   pubkey, name, heardAt, snr}]} | null, clock: {offsetSeconds,
  *   forwardingOff, at} | null, via: {id, key, name, hop} | null}
@@ -70,8 +77,16 @@
  *   public is false when the public does not see the readings.
  *   intervalMinutes is how often it is asked now: longer while backedOff
  *   (its last requests got no answer, so MeshView asks less often).
- * PublicTelemetry: {enabled, intervalMinutes, backedOff, lastOkAt, series,
- *   firmware, neighbours, clock, via};
+ *   schedule is the instance's settings, the same for every repeater:
+ *   {turnMinutes, sensorsHours (0 with the status off), dailyHours,
+ *   backoffAfter, backoffHours, observerPerHour, spacingSeconds,
+ *   tickSeconds} and nextAt (the next turn, an estimate; null before the
+ *   first); the owner's adds unanswered and followUps: [{kind: sensors |
+ *   firmware | neighbours | clock, everyHours, lastAt, nextAt}], estimates
+ *   by the runner's rules. A server from before it sends none.
+ * PublicTelemetry: {enabled, intervalMinutes, backedOff, schedule, lastOkAt,
+ *   series, firmware, neighbours, clock, via} (schedule the settings and
+ *   nextAt);
  *   a repeater whose readings are not public reads as never collected, with
  *   via null.
  *
@@ -713,6 +728,97 @@
     return minutes === 60 ? 'hour' : minutes / 60 + ' hours';
   }
 
+  // A whole number of at least min, as the schedule's fields are.
+  function wholeNum(v, min) {
+    return typeof v === 'number' && isFinite(v) && v % 1 === 0 && v >= min;
+  }
+
+  // A time the server sent (Unix seconds), not null or 0.
+  function isTime(v) {
+    return typeof v === 'number' && isFinite(v) && v > 0;
+  }
+
+  // The answer's schedule (the instance's settings), or null when it has
+  // none to read: a server from before it.
+  function scheduleOf(s) {
+    if (!s || typeof s !== 'object' || !wholeNum(s.turnMinutes, 1) || !wholeNum(s.sensorsHours, 0) ||
+      !wholeNum(s.dailyHours, 1) || !wholeNum(s.backoffAfter, 1) || !wholeNum(s.backoffHours, 1)) return null;
+    return s;
+  }
+
+  // What a repeater is asked how often, from the schedule: the same for
+  // every repeater of the site, so it says nothing of an owner's set-up.
+  // With the status off each turn asks the sensors (sensorsHours 0). The
+  // follow-ups go one at a time after an answered turn. '' without a
+  // schedule.
+  function scheduleText(s) {
+    if (!scheduleOf(s)) return '';
+    var turn = s.sensorsHours > 0
+      ? 'MeshView asks it for its status every ' + every(s.turnMinutes) + ', its sensors every ' + every(s.sensorsHours * 60) + ','
+      : 'MeshView asks it for its sensors every ' + every(s.turnMinutes) + ',';
+    return turn + ' and its firmware version, the repeaters it hears directly and its clock every ' + every(s.dailyHours * 60) +
+      ', each in the minutes after an answer. After ' + s.backoffAfter + ' requests in a row without an answer it asks only every ' +
+      every(s.backoffHours * 60) + ' until it answers again.';
+  }
+
+  // The observer's load against its limits, for its page: the requests
+  // sent through it in the last hour (lastHour: all of them, a Scout's
+  // airtime is public) of the site's most an hour, and the spacing. Without
+  // a count (a server from before it) the limits alone; '' without them.
+  function limitsText(s, lastHour) {
+    if (!s || typeof s !== 'object' || !wholeNum(s.observerPerHour, 1) || !wholeNum(s.spacingSeconds, 1) || !wholeNum(s.tickSeconds, 1)) return '';
+    if (!wholeNum(lastHour, 0)) {
+      return 'MeshView sends at most ' + s.observerPerHour + ' requests an hour through one observer, ' + s.spacingSeconds +
+        ' s apart or more, and looks for the ones due every ' + s.tickSeconds + ' s.';
+    }
+    return 'In the last hour MeshView sent ' + lastHour + (lastHour === 1 ? ' request' : ' requests') + ' through this observer, of at most ' +
+      s.observerPerHour + ' an hour. They go ' + s.spacingSeconds + ' s apart or more, and MeshView looks for the ones due every ' +
+      s.tickSeconds + ' s.';
+  }
+
+  // A time ahead as a clock reads it: "22:13" within a day, else the date
+  // too (when).
+  function clockAt(secs, nowSecs) {
+    if (secs - nowSecs >= 86400) return when(secs);
+    var d = new Date(secs * 1000);
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    return p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
+
+  // About when the next request goes, for everyone, from the schedule's
+  // nextAt (the server's estimate); '' without one (before the first turn,
+  // not collected, or a server from before it). nowSecs: Unix seconds.
+  function nextTurnText(s, nowSecs) {
+    if (!scheduleOf(s) || !isTime(s.nextAt)) return '';
+    return s.nextAt <= nowSecs ? 'The next request is due now.' : 'The next request goes out about ' + clockAt(s.nextAt, nowSecs) + '.';
+  }
+
+  // The follow-ups by the kind the server names them.
+  var FOLLOW_UPS = { sensors: 'Sensors', firmware: 'Firmware version', neighbours: 'Repeaters it hears directly', clock: 'Clock' };
+
+  // When each request goes next, to the owner of an opted-in repeater: a
+  // line a request, the turn first (its status, or its sensors with the
+  // status off), then the follow-ups in the order they are asked, each
+  // how often, when last asked and when next. The times are the server's
+  // estimates: a due request goes on the first tick the budget allows.
+  // [] without a next turn (before the first, or a server from before it).
+  // nowSecs: Unix seconds; ago(secs) → "5m ago", or "in 5m" ahead.
+  function nextLines(state, nowSecs, ago) {
+    var s = state && scheduleOf(state.schedule);
+    if (!s || !isTime(s.nextAt)) return [];
+    function line(label, often, last, at) {
+      return label + ' every ' + often + ': ' + (isTime(last) ? 'last asked ' + ago(last) : 'not asked yet') +
+        (isTime(at) ? ', next ' + (at <= nowSecs ? 'due now' : ago(at)) : '') + '.';
+    }
+    var minutes = wholeNum(state.intervalMinutes, 1) ? state.intervalMinutes : s.turnMinutes;
+    var out = [line(s.sensorsHours > 0 ? 'Status' : 'Sensors', every(minutes), state.lastTryAt, s.nextAt)];
+    (Array.isArray(s.followUps) ? s.followUps : []).forEach(function (f) {
+      if (!f || !Object.prototype.hasOwnProperty.call(FOLLOW_UPS, f.kind) || !wholeNum(f.everyHours, 1)) return;
+      out.push(line(FOLLOW_UPS[f.kind], every(f.everyHours * 60), f.lastAt, f.nextAt));
+    });
+    return out;
+  }
+
   // The firmware line, '' until the repeater reported its version.
   function firmwareText(fw, ago) {
     if (!fw || typeof fw.version !== 'string' || !fw.version) return '';
@@ -1262,6 +1368,13 @@
       var p = el('p', 'nr-hint', lines.join(' '));
       p.setAttribute('data-testid', 'node-telemetry-state');
       host.appendChild(p);
+      var next = nextLines(state, Math.floor(Date.now() / 1000), ago);
+      if (next.length) {
+        var nl = el('ul', 'nt-next');
+        nl.setAttribute('data-testid', 'node-telemetry-next');
+        next.forEach(function (t) { nl.appendChild(el('li', '', t)); });
+        host.appendChild(nl);
+      }
       switchedNote(state);
       host.appendChild(autoSwitchBox(state.autoSwitch === true, function (v) {
         send({ target: String(ctx.pubkey).toLowerCase(), autoSwitch: v }, 'Saving…',
@@ -1601,6 +1714,13 @@
       }
       if (view.drew) h.appendChild(tiles(model, function (topic) { return viewHref(pubkey, topic); }));
       else h.appendChild(el('p', 'nr-hint text-muted', 'No readings yet.'));
+      var often = state.enabled === true
+        ? [scheduleText(state.schedule), nextTurnText(state.schedule, Math.floor(now() / 1000))].filter(Boolean).join(' ') : '';
+      if (often) {
+        var hp = el('p', 'nr-hint', often);
+        hp.setAttribute('data-testid', 'node-telemetry-how-often');
+        h.appendChild(hp);
+      }
       // Firmware and clock stay here.
       var fw = firmwareText(state.firmware, ago);
       if (fw) {
@@ -1647,18 +1767,32 @@
   // to its Telemetry view and when its last reading through this observer
   // came. One request when the page opens, only while the gate is on:
   //   GET /api/gateway/telemetry/observer/{key} → {repeaters: [{pubkey,
-  //   name, lastOkAt}]}, by name, at most 200; lastOkAt null before the
-  //   first reading through this observer, also after the owner moved the
-  //   repeater here (cmd/server/gateway_telemetry_observer.go)
+  //   name, lastOkAt, hops, intervalMinutes, backedOff}], schedule}, by
+  //   name, at most 200; lastOkAt null before the first reading through
+  //   this observer, also after the owner moved the repeater here;
+  //   intervalMinutes, backedOff and nextAt as its node page has them,
+  //   lastTryAt its last turn; schedule the site's settings; lastHour the
+  //   requests sent through the observer in the last hour
+  //   (cmd/server/gateway_telemetry_observer.go)
   // The server leaves out the repeaters the public does not see, and the
-  // section says nothing about them, not even how many.
+  // section names none of them and gives no number of them; only the
+  // observer's load in the last hour counts their requests too.
+
+  // How often a row's repeater is asked, as its node page says it, with
+  // when it was last asked and when next; '' from a server from before it.
+  function oftenText(r, ago, nowSecs) {
+    if (!wholeNum(r.intervalMinutes, 1)) return '';
+    return 'Asked every ' + every(r.intervalMinutes) + (r.backedOff === true ? ': no answer lately' : '') +
+      (isTime(r.lastTryAt) ? ', last ' + ago(r.lastTryAt) : '') +
+      (isTime(r.nextAt) ? ', next ' + (r.nextAt <= nowSecs ? 'due now' : ago(r.nextAt)) : '');
+  }
 
   // One row: the repeater's name (the first 8 characters of its key when it
   // has none, as viaOf labels the Scout), the address of its Telemetry view,
-  // and when its last reading through this observer came. null for a row
-  // without a 64-hex key.
-  // ago(secs) → "5m ago".
-  function scoutRow(r, ago) {
+  // how often it is asked (oftenText) and when its last reading through
+  // this observer came. null for a row without a 64-hex key.
+  // ago(secs) → "5m ago", "in 5m"; nowSecs: Unix seconds, now by default.
+  function scoutRow(r, ago, nowSecs) {
     if (!r || typeof r !== 'object' || typeof r.pubkey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(r.pubkey)) return null;
     var name = typeof r.name === 'string' ? r.name : '';
     var at = typeof r.lastOkAt === 'number' && isFinite(r.lastOkAt) && r.lastOkAt > 0 ? r.lastOkAt : 0;
@@ -1668,14 +1802,20 @@
       href: viewHref(r.pubkey),
       when: at ? 'Last reading ' + ago(at) : 'No reading through this observer yet',
       hops: hopsOf(r.hops) || [], // the repeaters in between
+      often: oftenText(r, ago, isTime(nowSecs) ? nowSecs : Math.floor(Date.now() / 1000)),
     };
   }
 
   // The section for the answer's repeaters, or null when there is no row to
-  // show (the page then shows no section). Built with createElement; the
-  // names and times through textContent, each link by the href property.
-  function scoutSection(list, ago) {
-    var rows = (Array.isArray(list) ? list : []).map(function (r) { return scoutRow(r, ago); }).filter(Boolean);
+  // show (the page then shows no section), with the observer's load
+  // against its limits from info ({schedule, lastHour}, the answer; none
+  // without it; info.now Unix seconds, now by default). Built with
+  // createElement; the names and times through textContent, each link by
+  // the href property.
+  function scoutSection(list, ago, info) {
+    info = info && typeof info === 'object' ? info : {};
+    var nowSecs = isTime(info.now) ? info.now : Math.floor(Date.now() / 1000);
+    var rows = (Array.isArray(list) ? list : []).map(function (r) { return scoutRow(r, ago, nowSecs); }).filter(Boolean);
     if (!rows.length) return null;
     var box = el('div', 'node-full-card nt-scout');
     box.setAttribute('data-testid', 'observer-telemetry');
@@ -1684,6 +1824,12 @@
     h.appendChild(document.createTextNode(' Telemetry'));
     box.appendChild(h);
     box.appendChild(el('p', 'nr-hint text-muted', 'MeshView asks these repeaters for their readings through this observer, at their owners’ request.'));
+    var limits = limitsText(info.schedule, info.lastHour);
+    if (limits) {
+      var lp = el('p', 'nr-hint text-muted', limits);
+      lp.setAttribute('data-testid', 'observer-telemetry-limits');
+      box.appendChild(lp);
+    }
     var ul = el('ul', 'nt-scout-list');
     rows.forEach(function (r) {
       var li = el('li', 'nt-scout-row');
@@ -1697,6 +1843,7 @@
         appendHops(via, r.hops, 'nt-scout-hop-name', 'observer-telemetry-hop');
         li.appendChild(via);
       }
+      if (r.often) li.appendChild(el('span', 'nt-scout-often', r.often));
       li.appendChild(el('span', 'nt-scout-when', r.when));
       ul.appendChild(li);
     });
@@ -1707,15 +1854,19 @@
   // Asks the Scout's list of an observer id (its page's id, in any case;
   // the server takes the key in any case) once, only while the gate is on
   // (opts.enabled() → Promise<bool>, the shared gate by default) and only
-  // for a 64-hex id. Resolves to its repeaters ([] for none), or null when
-  // it was not asked or did not answer 200.
+  // for a 64-hex id. Resolves to {repeaters ([] for none), schedule and
+  // lastHour (null from a server from before them)}, or null when it was
+  // not asked or did not answer 200.
   function scoutList(id, opts) {
     var on = opts && typeof opts.enabled === 'function' ? opts.enabled : enabled;
     if (typeof id !== 'string' || !/^[0-9a-fA-F]{64}$/.test(id)) return Promise.resolve(null);
     return Promise.resolve(on()).then(function (yes) {
       return yes === true ? api('GET', '/api/gateway/telemetry/observer/' + encodeURIComponent(id)) : null;
     }).then(function (r) {
-      return r && r.status === 200 && r.body && Array.isArray(r.body.repeaters) ? r.body.repeaters : null;
+      if (!r || r.status !== 200 || !r.body || !Array.isArray(r.body.repeaters)) return null;
+      var s = r.body.schedule;
+      return { repeaters: r.body.repeaters, schedule: s && typeof s === 'object' ? s : null,
+        lastHour: wholeNum(r.body.lastHour, 0) ? r.body.lastHour : null };
     }).catch(function () { return null; });
   }
 
@@ -1725,6 +1876,10 @@
     publicLine: publicLine,
     publicIntro: publicIntro,
     introLine: introLine,
+    scheduleText: scheduleText,
+    limitsText: limitsText,
+    nextTurnText: nextTurnText,
+    nextLines: nextLines,
     firmwareText: firmwareText,
     firmwareWarning: firmwareWarning,
     noAnswerText: noAnswerText,

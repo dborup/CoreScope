@@ -362,6 +362,63 @@ eq(NT.neighboursIntro({ at: 9, total: 3 }, [], ago), 'It hears 3 repeaters direc
 eq(NT.neighboursIntro({ at: 9, total: 1 }, [], ago), 'It hears one repeater directly, as it reported AGO(9), but this site shows none of them.', 'the one hidden');
 eq(NT.neighboursIntro({ at: 9, total: 'x' }, [], ago), 'It had not heard any other repeater directly since it last started, as it reported AGO(9).', 'a total it cannot read is none');
 
+console.log('-- how often --');
+// The site's settings as the server sends them (GatewayTelemetrySchedule).
+const SCHED = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30 };
+eq(NT.scheduleText(SCHED), 'MeshView asks it for its status every hour, its sensors every 3 hours, and its firmware version, the repeaters it hears directly and its clock every 24 hours, each in the minutes after an answer. After 3 requests in a row without an answer it asks only every 6 hours until it answers again.', 'the settings in words: the turn, the sensors, the daily ones, the back-off');
+eq(NT.scheduleText(Object.assign({}, SCHED, { turnMinutes: 15, sensorsHours: 0, dailyHours: 12, backoffAfter: 2, backoffHours: 1 })),
+  'MeshView asks it for its sensors every 15 minutes, and its firmware version, the repeaters it hears directly and its clock every 12 hours, ' +
+  'each in the minutes after an answer. After 2 requests in a row without an answer it asks only every hour until it answers again.',
+  'the status off: each turn asks the sensors; other settings, other words');
+eq([undefined, null, {}, 'x', Object.assign({}, SCHED, { turnMinutes: '60' }), Object.assign({}, SCHED, { sensorsHours: -1 }),
+  Object.assign({}, SCHED, { dailyHours: 1.5 }), Object.assign({}, SCHED, { backoffHours: 0 })].map((s) => NT.scheduleText(s)),
+['', '', '', '', '', '', '', ''], 'no schedule (a server from before it), or one it cannot read: no line');
+eq(NT.limitsText(SCHED), 'MeshView sends at most 20 requests an hour through one observer, 3 s apart or more, and looks for the ones due every 30 s.', 'the limits on one observer');
+eq([NT.limitsText(null), NT.limitsText({ observerPerHour: 20, spacingSeconds: 3 }), NT.limitsText(Object.assign({}, SCHED, { observerPerHour: 0 }))],
+  ['', '', ''], 'without them, or one it cannot read: no line');
+eq(NT.limitsText(SCHED, 7), 'In the last hour MeshView sent 7 requests through this observer, of at most 20 an hour. They go 3 s apart or more, and MeshView looks for the ones due every 30 s.', 'with the last hour: the load against the limit');
+eq([NT.limitsText(SCHED, 1), NT.limitsText(SCHED, 0), NT.limitsText(SCHED, '7'), NT.limitsText(SCHED, -1), NT.limitsText(null, 7)], [
+  'In the last hour MeshView sent 1 request through this observer, of at most 20 an hour. They go 3 s apart or more, and MeshView looks for the ones due every 30 s.',
+  'In the last hour MeshView sent 0 requests through this observer, of at most 20 an hour. They go 3 s apart or more, and MeshView looks for the ones due every 30 s.',
+  NT.limitsText(SCHED), NT.limitsText(SCHED), ''], 'one request; none; a count it cannot read: the limits alone; no limits: no line');
+// About when the next request goes, for everyone: a clock time within a day.
+const NOW_C = 1796400000;
+const hhmm = (s) => { const d = new Date(s * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+eq(NT.nextTurnText(Object.assign({}, SCHED, { nextAt: NOW_C + 3000 }), NOW_C), 'The next request goes out about ' + hhmm(NOW_C + 3000) + '.', 'the next turn as a clock reads it');
+eq(NT.nextTurnText(Object.assign({}, SCHED, { nextAt: NOW_C + 86400 }), NOW_C), 'The next request goes out about ' + NT.when(NOW_C + 86400) + '.', 'a day or more ahead: with the date');
+eq([NT.nextTurnText(Object.assign({}, SCHED, { nextAt: NOW_C }), NOW_C), NT.nextTurnText(Object.assign({}, SCHED, { nextAt: NOW_C - 60 }), NOW_C)],
+  ['The next request is due now.', 'The next request is due now.'], 'at or before now: due now');
+eq([NT.nextTurnText(SCHED, NOW_C), NT.nextTurnText(Object.assign({}, SCHED, { nextAt: null }), NOW_C), NT.nextTurnText({ nextAt: NOW_C + 60 }, NOW_C), NT.nextTurnText(null, NOW_C)],
+  ['', '', '', ''], 'no next turn, or no schedule it can read: nothing');
+// When each request goes next, to the owner.
+const NOW = 1796400000;
+const ownerSched = Object.assign({}, SCHED, {
+  nextAt: NOW + 3000, unanswered: 0, followUps: [
+    { kind: 'sensors', everyHours: 3, lastAt: NOW - 600, nextAt: NOW + 10200 },
+    { kind: 'firmware', everyHours: 24, lastAt: null, nextAt: NOW - 30 },
+    { kind: 'neighbours', everyHours: 24, lastAt: NOW - 3600, nextAt: null },
+    { kind: 'clock', everyHours: 24, lastAt: NOW - 3600, nextAt: NOW },
+    { kind: 'other', everyHours: 1, lastAt: 1, nextAt: 2 },
+    { kind: 'clock', everyHours: 0, lastAt: 1, nextAt: 2 },
+    null,
+  ],
+});
+eq(NT.nextLines({ intervalMinutes: 60, lastTryAt: NOW - 600, schedule: ownerSched }, NOW, ago), [
+  'Status every hour: last asked AGO(' + (NOW - 600) + '), next AGO(' + (NOW + 3000) + ').',
+  'Sensors every 3 hours: last asked AGO(' + (NOW - 600) + '), next AGO(' + (NOW + 10200) + ').',
+  'Firmware version every 24 hours: not asked yet, next due now.',
+  'Repeaters it hears directly every 24 hours: last asked AGO(' + (NOW - 3600) + ').',
+  'Clock every 24 hours: last asked AGO(' + (NOW - 3600) + '), next due now.',
+], 'the turn, then the follow-ups in order: how often, when last asked, when next (due now at or before now); no kind it knows or no interval: no line');
+eq(NT.nextLines({ intervalMinutes: 360, lastTryAt: NOW - 600, schedule: Object.assign({}, ownerSched, { followUps: [] }) }, NOW, ago),
+  ['Status every 6 hours: last asked AGO(' + (NOW - 600) + '), next AGO(' + (NOW + 3000) + ').'], 'backed off: the turn at the interval in force');
+eq(NT.nextLines({ lastTryAt: NOW - 600, schedule: Object.assign({}, ownerSched, { sensorsHours: 0, followUps: 'x' }) }, NOW, ago),
+  ['Sensors every hour: last asked AGO(' + (NOW - 600) + '), next AGO(' + (NOW + 3000) + ').'],
+  'the status off: the turn asks the sensors; no interval of its own: the setting; follow-ups not a list: none');
+eq([NT.nextLines({ lastTryAt: null, schedule: Object.assign({}, ownerSched, { nextAt: null }) }, NOW, ago), NT.nextLines({ lastTryAt: NOW, schedule: SCHED }, NOW, ago),
+  NT.nextLines({ lastTryAt: NOW }, NOW, ago), NT.nextLines(null, NOW, ago)], [[], [], [], []],
+'no next turn (before the first, the public schedule) or no schedule (a server from before it): no lines');
+
 console.log('-- the public section is for repeaters only --');
 // nodes.js gives only a repeater the card; mountPublic checks again.
 function publicMount(role) {
@@ -598,15 +655,27 @@ function scoutDoc() {
 }
 const REP = 'cd'.repeat(32);
 eq(plain(NT.scoutRow({ pubkey: REP, name: 'Hilltop', lastOkAt: 1796385000 }, ago)),
-  { pubkey: REP, label: 'Hilltop', href: '#/nodes/' + REP + '/telemetry', when: 'Last reading AGO(1796385000)', hops: [] },
+  { pubkey: REP, label: 'Hilltop', href: '#/nodes/' + REP + '/telemetry', when: 'Last reading AGO(1796385000)', hops: [], often: '' },
   'a row: its name, its Telemetry view, when its last reading came');
 eq(plain(NT.scoutRow({ pubkey: REP, name: 'Hilltop', lastOkAt: null }, ago)).when, 'No reading through this observer yet',
   'before the first reading through this observer (also after a move here): none through it yet');
 eq(NT.scoutRow({ pubkey: REP, name: '', lastOkAt: 1 }, ago).label, 'cdcdcdcd', 'no name: the first 8 characters of its key');
 eq([NT.scoutRow(null, ago), NT.scoutRow({ pubkey: 'cd'.repeat(31) }, ago), NT.scoutRow({ pubkey: REP + '" onclick="x' }, ago), NT.scoutRow({ name: 'x' }, ago)],
   [null, null, null, null], 'no 64-hex key: no row');
-eq(NT.scoutRow({ pubkey: REP, name: 7, lastOkAt: '5' }, ago), { pubkey: REP, label: 'cdcdcdcd', href: '#/nodes/' + REP + '/telemetry', when: 'No reading through this observer yet', hops: [] },
+eq(NT.scoutRow({ pubkey: REP, name: 7, lastOkAt: '5' }, ago), { pubkey: REP, label: 'cdcdcdcd', href: '#/nodes/' + REP + '/telemetry', when: 'No reading through this observer yet', hops: [], often: '' },
   'a name or a time that is not of its type is not used');
+eq([{ intervalMinutes: 60, backedOff: false }, { intervalMinutes: 360, backedOff: true }, { intervalMinutes: 15 }, { intervalMinutes: '60' }, { intervalMinutes: 0 }]
+  .map((o) => NT.scoutRow(Object.assign({ pubkey: REP }, o), ago).often),
+['Asked every hour', 'Asked every 6 hours: no answer lately', 'Asked every 15 minutes', '', ''],
+'how often it is asked, as its node page says it; nothing from a server from before it');
+eq([{ intervalMinutes: 60, lastTryAt: 1796399940, nextAt: 1796403540 }, { intervalMinutes: 360, backedOff: true, lastTryAt: 1796392800, nextAt: 1796399000 },
+  { intervalMinutes: 60, lastTryAt: null, nextAt: null }, { intervalMinutes: 60, lastTryAt: '5', nextAt: 1796400000 }]
+  .map((o) => NT.scoutRow(Object.assign({ pubkey: REP }, o), ago, 1796400000).often), [
+  'Asked every hour, last AGO(1796399940), next AGO(1796403540)',
+  'Asked every 6 hours: no answer lately, last AGO(1796392800), next due now',
+  'Asked every hour',
+  'Asked every hour, next due now',
+], 'with when it was last asked and when next (due now at or before now); none before the first turn');
 ctx.document = scoutDoc();
 const LIST = [
   { pubkey: REP, name: 'Hilltop', lastOkAt: 1796385000 },
@@ -648,6 +717,17 @@ eq(hrows.slice(0, 3).map((li) => [li.children[1].textContent, li.children[1].chi
   [['via Kunsthall', 'A', '#/nodes/' + '49'.repeat(32), 'observer-telemetry-hop'], ['via e547', 'SPAN', '', 'observer-telemetry-hop'],
     ['via Kunsthall → e547', 'A', '#/nodes/' + '49'.repeat(32), 'observer-telemetry-hop']],
   'via M, a link to its node page, or its prefix as text');
+const withSched = NT.scoutSection([{ pubkey: REP, name: 'Hilltop', lastOkAt: 1796385000, intervalMinutes: 360, backedOff: true, lastTryAt: 1796392800, nextAt: 1796414400 }], ago,
+  { schedule: SCHED, lastHour: 7, now: 1796400000 });
+const [, wfirst, wlimits, wul] = withSched.children;
+eq([withSched.children.length, wfirst.textContent, wlimits.tagName, wlimits.className, wlimits.getAttribute('data-testid'), wlimits.textContent],
+  [4, shint.textContent, 'P', 'nr-hint text-muted', 'observer-telemetry-limits', 'In the last hour MeshView sent 7 requests through this observer, of at most 20 an hour. They go 3 s apart or more, and MeshView looks for the ones due every 30 s.'],
+  'with the schedule and the last hour: the observer’s load against its limits under the first line');
+eq(wul.children[0].children.map((c) => c.tagName + '.' + c.className + ' ' + c.textContent),
+  ['A.nt-scout-name Hilltop', 'SPAN.nt-scout-often Asked every 6 hours: no answer lately, last AGO(1796392800), next AGO(1796414400)', 'SPAN.nt-scout-when Last reading AGO(1796385000)'],
+  'a row with how often: the name, how often, then the time');
+eq([NT.scoutSection(LIST, ago, { schedule: { observerPerHour: 20 }, lastHour: 3 }).children.length, NT.scoutSection(LIST, ago, null).children.length], [3, 3],
+  'limits it cannot read, or none: no line');
 eq([NT.scoutSection([], ago), NT.scoutSection(null, ago), NT.scoutSection({ repeaters: LIST }, ago), NT.scoutSection([{ pubkey: 'x' }], ago)],
   [null, null, null, null], 'an empty list, or none with a row to show: no section at all');
 delete ctx.document;
@@ -663,7 +743,8 @@ delete ctx.document;
     return Promise.resolve({ status: answer.status, headers: { get: () => null }, json: () => Promise.resolve(answer.body) });
   };
   const OBS_LOW = 'b0'.repeat(32);
-  eq(plain(await NT.scoutList(OBS_LOW, { enabled: () => Promise.resolve(true) })), LIST, 'gate on: the answer’s repeaters');
+  eq(plain(await NT.scoutList(OBS_LOW, { enabled: () => Promise.resolve(true) })), { repeaters: LIST, schedule: null, lastHour: null },
+    'gate on: the answer’s repeaters, and no schedule or load from a server from before them');
   eq(asked, [['/api/gateway/telemetry/observer/' + OBS_LOW, 'GET', 'same-origin']], 'one GET, the id as the page has it (lower case kept)');
   asked.length = 0;
   eq(await NT.scoutList(OBS_LOW, { enabled: () => Promise.resolve(false) }), null, 'gate off: nothing');
@@ -674,7 +755,7 @@ delete ctx.document;
   W.MC_GATEWAY_TELEMETRY = false;
   eq([await NT.enabled(), await NT.scoutList(OBS_LOW), asked.length], [false, null, 0], 'the client config says off: no request');
   W.MC_GATEWAY_TELEMETRY = true;
-  eq([await NT.enabled(), (await NT.scoutList(OBS_LOW.toUpperCase())).length, asked.length], [true, 2, 1], 'the client config says on: one request');
+  eq([await NT.enabled(), (await NT.scoutList(OBS_LOW.toUpperCase())).repeaters.length, asked.length], [true, 2, 1], 'the client config says on: one request');
   W.MeshConfigReady = Promise.reject(new Error('no config'));
   W.MeshConfigReady.catch(() => {});
   eq([await NT.enabled(), await NT.scoutList(OBS_LOW), asked.length], [false, null, 1], 'no client config: off, no request');
@@ -684,7 +765,11 @@ delete ctx.document;
     eq(await NT.scoutList(OBS_LOW), null, 'an answer ' + status + ' ' + JSON.stringify(body) + ': null, no section');
   }
   answer = { status: 200, body: { repeaters: [] } };
-  eq(plain(await NT.scoutList(OBS_LOW)), [], 'an empty list: [] (and no section)');
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: [], schedule: null, lastHour: null }, 'an empty list: [] (and no section)');
+  answer = { status: 200, body: { repeaters: LIST, schedule: SCHED, lastHour: 7 } };
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: SCHED, lastHour: 7 }, 'with the schedule and the load: both');
+  answer = { status: 200, body: { repeaters: LIST, schedule: 'x', lastHour: '7' } };
+  eq(plain(await NT.scoutList(OBS_LOW)), { repeaters: LIST, schedule: null, lastHour: null }, 'a schedule not an object, a count not a number: none');
   W.fetch = () => Promise.reject(new Error('offline'));
   eq(await NT.scoutList(OBS_LOW), null, 'a failed request: null, never a rejection');
 
