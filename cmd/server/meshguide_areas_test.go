@@ -359,7 +359,7 @@ func TestMeshguideAreasExactlyHalfCounts(t *testing.T) {
 
 // Review N2: a kommune is one of a postnummer's kommuner when it holds at
 // least 5 % of the postnummer's grid points. A 4 % sliver, which a
-// simplified border can make, adds no neighbour. 10 % does.
+// simplified border can make, adds no neighbour; exactly 5 % does.
 func TestMeshguidePostnummerMinShare(t *testing.T) {
 	idx := testDagiIndex(t)
 	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
@@ -379,7 +379,8 @@ func TestMeshguidePostnummerMinShare(t *testing.T) {
 	cov := syntheticCoverage(idx)
 	cov.pnTotal[m[0]] = 100
 	cov.pnKommune[int64(m[0])<<16|int64(sliver)] = 4
-	cov.pnKommune[int64(m[0])<<16|int64(share)] = 10
+	// Exactly 5 % counts (review of M3: the border is pinned); 4 % does not.
+	cov.pnKommune[int64(m[0])<<16|int64(share)] = 5
 	want = append(want, kl.features[share].area.Code)
 	slices.Sort(want)
 	if got := meshguidePostnummerKommuner(idx, cov, m); !slices.Equal(got, want) {
