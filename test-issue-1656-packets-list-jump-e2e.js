@@ -16,8 +16,9 @@
  * Over 900 packets (the fixture's own, repeated), at 375x560 and 360x640
  * with a touch screen and at 1280x800 with a mouse:
  *  - the list does not use the browser's scroll anchoring;
- *  - a jump to 900, 1500, 1800, 2200, 3000 and 5000 px, from the top, stays
- *    within a px of where it was put, and a drawn row is at the top;
+ *  - a jump to 900, 1500, 1800, 2200, 3000 and 5000 px, from the top, lands
+ *    on the px it was set to (at a device pixel ratio of 1), and a drawn row
+ *    is at the top;
  *  - the same down from far below and back up (jumps in both directions);
  *  - at 1280x800 with a group of five observations expanded above the place
  *    jumped to, the jump stays too;
@@ -44,7 +45,8 @@
  *    then at its top, the first packet shown);
  *  - the header above the table grown in the same task as a live packet's
  *    render: the packet at the top stays (the line-up places it by
- *    where it is drawn, and the table's move is not made up for again).
+ *    where it is drawn, and the table's move is not made up for again);
+ *  - leaving Packets disconnects the watch on what is above the table.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1656-packets-list-jump-e2e.js
  */
@@ -53,8 +55,11 @@ const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const LOADED = 900;
-// The browser rounds scrollTop to a whole px.
+// A packet's place on screen, read with getBoundingClientRect, to a px.
 const MAX_MOVE = 1;
+// Where a jump ends: at a device pixel ratio of 1 the list lands on the px
+// it was set to (master landed 1 px off at 375 and 360 px wide).
+const JUMP_MAX_MOVE = 0;
 const JUMPS = [900, 1500, 1800, 2200, 3000, 5000];
 
 let passed = 0, failed = 0;
@@ -70,11 +75,13 @@ const hashOf = (i) => i.toString(16).padStart(16, '0');
 
 // `groups`: every packet heard by five observers, so that a group row
 // expands to five child rows at desktop width. `count`: the packets the
-// list gets (live.count, read at each fetch).
-async function openPackets(browser, w, h, { touch = w < 1000, groups = false, count = LOADED } = {}) {
+// list gets (live.count, read at each fetch). `init`: a script run in the
+// page before its own.
+async function openPackets(browser, w, h, { touch = w < 1000, groups = false, count = LOADED, init = null } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
+  if (init) await page.addInitScript(init);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const live = { socket: null, real: [], count };
@@ -270,7 +277,7 @@ async function assertJumps(page, targets, what) {
   const ends = [];
   for (const to of targets) ends.push([to, await jump(page, to)]);
   console.log(`    ${what}: ${ends.map(([to, at]) => to + ' -> ' + at).join(', ')}`);
-  const bad = ends.filter(([to, at]) => Math.abs(at - to) > MAX_MOVE);
+  const bad = ends.filter(([to, at]) => Math.abs(at - to) > JUMP_MAX_MOVE);
   assert(!bad.length, `${what}: ${bad.map(([to, at]) => 'set to ' + to + ', ended at ' + at).join('; ')}`);
 }
 
@@ -510,6 +517,31 @@ async function main() {
       } finally { await s.ctx.close(); }
     });
 
+    // #1656 review F3.
+    await step('375x560: leaving Packets disconnects the watch on what is above the table', async () => {
+      const s = await openPackets(browser, 375, 560, { init: () => {
+        // Count the ResizeObservers that watch the filter expression's row
+        // (above the table) and have not been disconnected.
+        const RO = window.ResizeObserver;
+        const watching = window.__aboveTableWatch = new Set();
+        window.ResizeObserver = class extends RO {
+          observe(el, o) { if (el.classList && el.classList.contains('pkt-filter-expr')) watching.add(this); return super.observe(el, o); }
+          disconnect() { watching.delete(this); return super.disconnect(); }
+        };
+      } });
+      try {
+        const onPackets = await s.page.evaluate(() => window.__aboveTableWatch.size);
+        assert(onPackets === 1, `precondition: one watch on what is above the table on Packets (${onPackets})`);
+        await s.page.evaluate(() => { location.hash = '#/nodes'; });
+        await s.page.waitForFunction(() => !document.getElementById('pktLeft'));
+        const left = await s.page.evaluate(() => window.__aboveTableWatch.size);
+        assert(left === 0, `${left} watch(es) still connected after leaving Packets`);
+        await s.page.evaluate(() => { location.hash = '#/packets'; });
+        await s.page.waitForSelector('#pktBody tr[data-entry-idx]');
+        const back = await s.page.evaluate(() => window.__aboveTableWatch.size);
+        assert(back === 1, `one watch again on coming back (${back})`);
+      } finally { await s.ctx.close(); }
+    });
 
     await step('1280x800: with a group of five expanded above, jumps stay there', async () => {
       const s = await openPackets(browser, 1280, 800, { groups: true });
