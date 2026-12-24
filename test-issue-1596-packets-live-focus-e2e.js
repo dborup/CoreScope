@@ -233,8 +233,9 @@ async function assertNextTabFromRow(page, where) {
         await assertKept(page, f0, 'pill, pinned popover, after a live packet');
         s = await popState(page);
         assert(s.open && s.byPill, 'pinned popover, after a live packet: ' + JSON.stringify(s));
-        // Still pinned: Tab away and it stays open (unpinned, it would close).
-        await page.keyboard.press('Tab');
+        // Still pinned: Shift+Tab away and it stays open (unpinned, it would
+        // close). Tab would go into the popover (#1608).
+        await page.keyboard.press('Shift+Tab');
         await page.waitForTimeout(400);
         assert((await popState(page)).open, 'pinned popover, after a live packet: it was no longer pinned');
       } finally { await ctx.close(); }
