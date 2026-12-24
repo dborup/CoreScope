@@ -6,6 +6,8 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const SHARDS = [1, 2, 3];
+// #1694: every shard runs as two CI jobs ("parts"), 1a, 1b, 2a … 3b.
+const PARTS = SHARDS.flatMap(shard => [`${shard}a`, `${shard}b`]);
 const CORE_SUITE = 'test-e2e-playwright.js';
 const REPEAT_SUITE = 'test-slideover-1056-e2e.js';
 const NODE_LIVENESS = 'test-node-liveness-e2e.js';
@@ -71,6 +73,20 @@ function validateManifest(manifest, root) {
   for (const shard of SHARDS) {
     assert.ok(manifest.suites.some(suite => suite.shard === shard), `empty shard ${shard}`);
   }
+  for (const suite of manifest.suites) {
+    assert.ok(suite.meanSeconds === undefined || (Number.isFinite(suite.meanSeconds) && suite.meanSeconds >= 0), `invalid meanSeconds: ${suite.file}`);
+    assert.ok(suite.repeatSeconds === undefined || (Number.isFinite(suite.repeatSeconds) && suite.repeatSeconds >= 0), `invalid repeatSeconds: ${suite.file}`);
+  }
+  const seen = new Set();
+  for (const part of PARTS) {
+    const files = partSuites(manifest, part).map(suite => suite.file);
+    assert.ok(files.length > 0, `empty part ${part}`);
+    for (const file of files) {
+      assert.ok(!seen.has(file), `suite in two parts: ${file}`);
+      seen.add(file);
+    }
+  }
+  assert.equal(seen.size, manifest.suites.length, 'every suite must be in exactly one part');
   assert.ok(assigned.has(CORE_SUITE), 'missing core Playwright suite');
   assert.ok(assigned.has(NODE_LIVENESS), 'missing node-liveness suite');
   assert.equal(assigned.get(REPEAT_SUITE)?.repeatGate, 3, 'missing permanent slide-over repeat gate');
@@ -97,8 +113,42 @@ function readManifest(file, root) {
   };
 }
 
-function expectedRuns(manifest, shard) {
-  const suites = manifest.suites.filter(suite => suite.shard === shard);
+// Splits each shard in two parts from the listed times: longest first onto
+// the lighter part (on a tie the part with fewer suites, then a), file name
+// as the tie-break, so every job computes the same split.
+function partAssignment(manifest) {
+  const weight = suite => (suite.meanSeconds || 0) + (suite.repeatSeconds || 0);
+  const partOf = new Map();
+  for (const shard of SHARDS) {
+    const bins = [{ part: `${shard}a`, seconds: 0, count: 0 }, { part: `${shard}b`, seconds: 0, count: 0 }];
+    const sorted = manifest.suites.filter(suite => suite.shard === shard)
+      .sort((a, b) => weight(b) - weight(a) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    for (const suite of sorted) {
+      const [first, second] = bins;
+      const bin = second.seconds < first.seconds || (second.seconds === first.seconds && second.count < first.count) ? second : first;
+      bin.seconds += weight(suite);
+      bin.count += 1;
+      partOf.set(suite.file, bin.part);
+    }
+  }
+  return partOf;
+}
+
+// The suites of one part, in manifest order.
+function partSuites(manifest, part) {
+  assert.ok(PARTS.includes(part), `invalid part: ${part}`);
+  const partOf = partAssignment(manifest);
+  return manifest.suites.filter(suite => partOf.get(suite.file) === part);
+}
+
+// Each part's server port is pinned and distinct: 1a 13581 … 3b 13586.
+function partPort(part) {
+  assert.ok(PARTS.includes(part), `invalid part: ${part}`);
+  return 13581 + PARTS.indexOf(part);
+}
+
+function expectedRuns(manifest, part) {
+  const suites = partSuites(manifest, part);
   const ordinary = suites.map(suite => ({ file: suite.file, kind: 'suite', iteration: 1 }));
   const repeated = suites.flatMap(suite => Array.from({ length: suite.repeatGate || 0 }, (_, index) => ({
     file: suite.file, kind: 'repeat-gate', iteration: index + 1,
@@ -110,4 +160,4 @@ function runContext(env) {
   return { runId: env.GITHUB_RUN_ID || null, attempt: env.GITHUB_RUN_ATTEMPT || null, headSha: env.GITHUB_SHA || null };
 }
 
-module.exports = { SHARDS, CORE_SUITE, REPEAT_SUITE, NODE_LIVENESS, discoverSuites, validateManifest, readManifest, expectedRuns, runContext };
+module.exports = { SHARDS, PARTS, CORE_SUITE, REPEAT_SUITE, NODE_LIVENESS, discoverSuites, validateManifest, readManifest, partAssignment, partSuites, partPort, expectedRuns, runContext };
