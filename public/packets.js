@@ -3442,14 +3442,12 @@
   // move of the table it has not seen yet is made up for first, from the
   // place before), and before each read of the row at the top: a redraw or a
   // re-measure in the same task reads the rows where the reader left them.
-  // `recordOnly`: a line-up has just put a row back by where it is drawn,
-  // wherever the table is now; only hold that place.
-  function _holdTableTop(recordOnly) {
+  function _holdTableTop() {
     const list = document.getElementById('pktLeft');
     const table = document.getElementById('pktTable');
     if (!list || !table) { _tableTop = null; _tableTopScroll = null; return; }
     const now = table.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
-    const shift = recordOnly ? 0 : _tableTopShift(_tableTop, now, list.scrollTop, _tableTopScroll, list.scrollHeight - list.clientHeight);
+    const shift = _tableTopShift(_tableTop, now, list.scrollTop, _tableTopScroll, list.scrollHeight - list.clientHeight);
     if (shift) {
       list.scrollTop += shift;
       if (window.__PERF_LOG_RENDER) console.log('[perf] table moved %s px: list scrolled with it', shift.toFixed(2));
@@ -3652,10 +3650,12 @@
   // as soon as TableResponsive gets to those rows.
   function _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows, columnsHidden) {
     if (!(rows > 0)) return;
+    // #1656: the line-up below places the row by where it is drawn, a move of
+    // the table since the row was read (the header grown in the same render)
+    // included. Hold the table's place first, so that no later hold makes up
+    // for that move again.
+    _holdTableTop();
     list.scrollTop += rows * VSCROLL_ROW_HEIGHT - (_listTopLine(list) - topSpacer.getBoundingClientRect().top);
-    // #1656: placed by the rows, so a move of the table (the detail pane
-    // opened since the row was read) is in it already.
-    _holdTableTop(true);
     // `|| !columnsHidden` (#1621): from _redrawKeepingTopRow() the rows may be
     // fresh from its second draw at the re-measured height (h2), which no
     // apply() followed; when this scroll draws no other rows, they still

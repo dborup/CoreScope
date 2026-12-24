@@ -41,7 +41,10 @@
  *  - the same on a list only a little longer than its box with the filters
  *    shown (the browser's clamp keeps the rows in place by itself), and on
  *    one that gets shorter than its box when they are hidden (the list is
- *    then at its top, the first packet shown).
+ *    then at its top, the first packet shown);
+ *  - the header above the table grown in the same task as a live packet's
+ *    render: the packet at the top stays (the line-up places it by
+ *    where it is drawn, and the table's move is not made up for again).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1656-packets-list-jump-e2e.js
  */
@@ -476,6 +479,33 @@ async function main() {
         console.log(`    the list's end ${at.max} -> ${st.max} px; scrollTop ${st.scrollTop}; the packet at the top: ${top && top.key} at ${top && top.off.toFixed(1)} px`);
         assert(st.max === 0 && st.scrollTop === 0, `the list is shorter than its box, at its top (end ${st.max}, scrollTop ${st.scrollTop})`);
         assert(top && top.key.startsWith(hashOf(16)) && Math.abs(top.off) <= MAX_MOVE, `the first packet is not at the top (${top && top.key} at ${top && top.off})`);
+        assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
+    // #1656 review F2: a live packet's line-up places the top packet by
+    // where it is drawn, with any move of the table in it; the move must not
+    // be made up for once more (_holdTableTop(true) in _scrollRowToTop).
+    // At 1280x800: on a phone the page header is not shown.
+    await step('1280x800: the header above the table grown by a live packet\'s render leaves the top packet in place', async () => {
+      const s = await openPackets(browser, 1280, 800);
+      try {
+        await jump(s.page, 2000);
+        // The header above the table grows in the same task as the render
+        // (as a longer count that wraps it would): when the render sets the
+        // count, before the line-up (both run as microtasks, this one first).
+        await s.page.evaluate(() => {
+          const header = document.querySelector('#pktLeft .page-header');
+          const mo = new MutationObserver(() => {
+            mo.disconnect();
+            header.style.paddingBottom = '60px';
+          });
+          mo.observe(document.querySelector('#pktLeft .count'), { childList: true, characterData: true, subtree: true });
+        });
+        const r = await topPacketAcross(s.page, () => sendLive(s));
+        console.log(`    the table moved ${r.tableMoved.toFixed(1)} px; the top packet moved ${r.moved.toFixed(1)} px`);
+        assert(r.tableMoved > 30, `precondition: the header grew above the table (${r.tableMoved.toFixed(1)} px)`);
+        assert(Math.abs(r.moved) <= MAX_MOVE, `the packet at the top moved ${r.moved.toFixed(1)} px`);
         assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
       } finally { await s.ctx.close(); }
     });
