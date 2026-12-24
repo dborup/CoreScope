@@ -99,7 +99,7 @@ type DB struct {
 	hasGatewayFlag                 schemaFlag    // gateway_log table + observers.downlink_* -- read via hasGateway()
 	hasGatewayTelemetryFlag        schemaFlag    // the gateway_telemetry_* tables and columns (gateway) -- read via hasGatewayTelemetry()
 	hasGatewayCliFlag              schemaFlag    // observers.downlink_cli -- read via hasGatewayCli()
-	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at -- read via hasGatewayUpdate()
+	hasGatewayUpdateFlag           schemaFlag    // observers.downlink_update + gateway_log.started_at, outcome + idx_gateway_log_update -- read via hasGatewayUpdate()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -265,12 +265,14 @@ func (db *DB) hasGatewayTelemetry() bool { return db.hasGatewayTelemetryFlag.get
 func (db *DB) hasGatewayCli() bool { return db.hasGatewayCliFlag.get() }
 
 // hasGatewayUpdate reports whether the update migration is in:
-// observers.downlink_update, a Scout's update (§6), and
-// gateway_log.started_at, the update rows' start. A database migrated
-// before them gets them after the log table, so hasGateway does not imply
-// them. started_at comes after the log's kind, so with this flag set a
-// query may read kind; without it there are no update rows. Same contract
-// as the other flags.
+// observers.downlink_update, a Scout's update (§6), gateway_log.started_at,
+// the update rows' start, gateway_log.outcome, the last of what became of
+// one, and idx_gateway_log_update, their partial index, made after them. A
+// database migrated before them gets them after the log table, so
+// hasGateway does not imply them. started_at comes after the log's kind,
+// so with this flag set a query may read kind and every outcome column,
+// and pin the index; without it there are no update rows, and the
+// operator's door answers not ready. Same contract as the other flags.
 func (db *DB) hasGatewayUpdate() bool { return db.hasGatewayUpdateFlag.get() }
 
 // ingestCols is one reading of the optional-column flags an ingest query
@@ -424,7 +426,9 @@ func (db *DB) detectSchema() {
 			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_telemetry_nodes') WHERE name = 'own_hops')) * 64
 		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_cli') * 128
 		+ (EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'downlink_update')
-			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')) * 256`).Scan(&found) == nil {
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'started_at')
+			AND EXISTS(SELECT 1 FROM pragma_table_info('gateway_log') WHERE name = 'outcome')
+			AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_gateway_log_update')) * 256`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -460,8 +464,8 @@ func (db *DB) detectSchema() {
 		if found&probeGatewayCli != 0 {
 			db.hasGatewayCliFlag.forceTrue()
 		}
-		// Updates through MeshView: a Scout's update (§6) and the update
-		// rows' start time.
+		// Updates through MeshView: a Scout's update (§6), the update
+		// rows' start time and outcome, and their partial index.
 		if found&probeGatewayUpdate != 0 {
 			db.hasGatewayUpdateFlag.forceTrue()
 		}

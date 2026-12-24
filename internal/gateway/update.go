@@ -147,10 +147,25 @@ const UpdateAnswerWindow = 2 * time.Minute
 // is free again exactly then. kind is a literal so the partial index
 // idx_gateway_log_update serves it.
 const SQLUpdateInProgress = `SELECT COUNT(*) FROM gateway_log
-	WHERE kind = '` + LogKindUpdate + `' AND observer = ? AND (
+	WHERE kind = '` + LogKindUpdate + `' AND observer = ? AND ` + sqlUpdateHolds
+
+// sqlUpdateHolds is the condition of an update row that holds its Scout
+// now (above), with SQLUpdateInProgress's three times as its arguments.
+const sqlUpdateHolds = `(
 		(published_at IS NOT NULL AND result_at IS NULL AND published_at > ?)
 		OR (status = '` + StatusStarted + `' AND outcome IS NULL AND started_at > ?)
 		OR (status = '` + StatusStarted + `' AND outcome = '` + OutcomeUnconfirmed + `' AND outcome_at > ?))`
+
+// SQLUpdateHolds reads both of the runner's checks for every Scout with an
+// update row at once, for the operator's list and door: whether an update
+// holds it now (SQLUpdateInProgress, 1 or 0) and its newest started_at (0
+// for none; the limit holds while that is after now less perScoutHours,
+// as SQLUpdatesStarted counts). Its arguments: SQLUpdateInProgress's
+// three times. It names no Scout, so the partial index over the update
+// rows is pinned, as for the runner's settling reads.
+const SQLUpdateHolds = `SELECT observer, MAX(CASE WHEN ` + sqlUpdateHolds + ` THEN 1 ELSE 0 END), COALESCE(MAX(started_at), 0)
+	FROM gateway_log INDEXED BY idx_gateway_log_update
+	WHERE kind = '` + LogKindUpdate + `' GROUP BY observer`
 
 // SQLUpdatesStarted counts the update messages the Scout answered started
 // after a time: the per-Scout limit counts only those. Its arguments: the

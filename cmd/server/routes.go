@@ -95,6 +95,9 @@ type Server struct {
 	// Gateway background telemetry; built lazily (tests may preset).
 	gatewayTelemetry     *gatewayTelemetryService
 	gatewayTelemetryOnce sync.Once
+	// Gateway updates through MeshView; built lazily (tests may preset).
+	gatewayUpdate     *gatewayUpdateService
+	gatewayUpdateOnce sync.Once
 
 	// Guards s.cfg.GeoFilter — read by ingest/handler goroutines, written by PUT handler
 	cfgMu        sync.RWMutex
@@ -715,6 +718,10 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/gateway/telemetry/{pubkey}/series", s.handleGatewayTelemetryHistory).Methods("GET")
 	r.Handle("/api/admin/gateway/telemetry", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetry))).Methods("GET")
 	r.Handle("/api/admin/gateway/telemetry/{pubkey}/visibility", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayTelemetryVisibility))).Methods("POST")
+	// Updates through MeshView (Scout): the operator's list and door. Each
+	// answers with a reason while the gateway or updates are off.
+	r.Handle("/api/admin/gateway/update", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdates))).Methods("GET")
+	r.Handle("/api/admin/gateway/update/{observer}", s.requireAPIKey(http.HandlerFunc(s.handleAdminGatewayUpdate))).Methods("POST")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")

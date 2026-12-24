@@ -609,7 +609,8 @@ func variantHashes(tx []byte) []string {
 }
 
 // GatewayObserversResponse lists the observers that reported downlink
-// recently, usable or not, so the page can say why one is not offered.
+// recently, usable or not, so the page can say why one is not offered; a
+// state "off" is left out (gatewayObservers).
 type GatewayObserversResponse struct {
 	Observers []GatewayObserver `json:"observers"`
 	// SpacingMs is the least time between two commands to one observer;
@@ -671,10 +672,14 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 		writeError(w, http.StatusInternalServerError, "could not read the observers")
 		return
 	}
-	// A blacklisted observer is hidden here as everywhere else.
+	// A blacklisted observer is hidden here as everywhere else. So is a
+	// state "off": a Scout sends it only while updates through MeshView are
+	// on, so it gives update away, which only the operator and the Scout's
+	// owner may see (§9), and it takes no packets. The operator sees it on
+	// the admin page (gateway_update.go).
 	shown := list[:0]
 	for _, o := range list {
-		if g.isBlacklisted(o.ID) || !scouts.has(o.ID) {
+		if g.isBlacklisted(o.ID) || !scouts.has(o.ID) || o.State == gateway.StateOff {
 			continue
 		}
 		o.Usable = g.usable(o, now)
@@ -725,7 +730,9 @@ func gatewayObserverSelect(c gwObserverCols) string {
 	return q
 }
 
-func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, c gwObserverCols) (GatewayObserver, error) {
+// scanGatewayObserver scans gatewayObserverSelect(c), then extra, the
+// destinations of any columns a caller selected after it.
+func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, c gwObserverCols, extra ...interface{}) (GatewayObserver, error) {
 	var o GatewayObserver
 	dest := []interface{}{&o.ID, &o.Name, &o.IATA, &o.V, &o.State, &o.BudgetMs, &o.LeftMs, &o.At, &o.Source}
 	if c.cli {
@@ -734,7 +741,7 @@ func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, c gwObserve
 	if c.update {
 		dest = append(dest, &o.Update)
 	}
-	err := sc.Scan(dest...)
+	err := sc.Scan(append(dest, extra...)...)
 	return o, err
 }
 

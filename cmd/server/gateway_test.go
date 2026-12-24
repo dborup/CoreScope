@@ -673,7 +673,8 @@ func TestGatewayObservers(t *testing.T) {
 	for _, o := range got.Observers {
 		usable[o.ID] = o.Usable
 	}
-	want := map[string]bool{gwTestObserver: true, strings.Repeat("C1", 32): false, strings.Repeat("C2", 32): false}
+	// C1's state "off" is left out (§9, TestGatewayObservers_LeaveAStateOffRowOut).
+	want := map[string]bool{gwTestObserver: true, strings.Repeat("C2", 32): false}
 	if len(usable) != len(want) {
 		t.Fatalf("observers %+v", got.Observers)
 	}

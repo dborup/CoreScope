@@ -93,20 +93,28 @@ func TestGatewayUpdateSchemaDetection(t *testing.T) {
 	}
 }
 
-// The flag means the whole update migration is in: the observer column
-// and the log's started_at, added after the log's kind. A database with
-// the column and not started_at reads as without.
+// The flag means the whole update migration is in: the observer column,
+// the log's started_at (added after the log's kind), its outcome (the
+// last outcome column) and the partial index over the update rows, which
+// the operator's reads pin. A database without any of them reads as
+// without, so the operator's door answers not ready.
 func TestGatewayUpdateSchemaNeedsTheUpdateLog(t *testing.T) {
-	noLog := gwSchemaTestDB(t, func(rw *sql.DB) {
-		if err := dbschema.EnsureGateway(rw); err != nil {
-			t.Fatal(err)
+	for _, drop := range []string{
+		`ALTER TABLE gateway_log DROP COLUMN started_at`,
+		`ALTER TABLE gateway_log DROP COLUMN outcome`,
+		`DROP INDEX idx_gateway_log_update`,
+	} {
+		db := gwSchemaTestDB(t, func(rw *sql.DB) {
+			if err := dbschema.EnsureGateway(rw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rw.Exec(drop); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !db.hasGateway() || db.hasGatewayUpdate() {
+			t.Fatalf("after %s: gateway %v, update %v", drop, db.hasGateway(), db.hasGatewayUpdate())
 		}
-		if _, err := rw.Exec(`ALTER TABLE gateway_log DROP COLUMN started_at`); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if !noLog.hasGateway() || noLog.hasGatewayUpdate() {
-		t.Fatalf("without started_at: gateway %v, update %v", noLog.hasGateway(), noLog.hasGatewayUpdate())
 	}
 }
 
