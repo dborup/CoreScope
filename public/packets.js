@@ -1172,6 +1172,7 @@
   let _wsRenderDirty = false;     // dirty flag for rAF render coalescing (#396)
   let _wsKeepTop = false;         // the running renderTableRows() brings live packets in (#1609)
   let _liveTopRows = null;        // the row the last live packet put at the top (#1609)
+  let _queuedTop = null;          // a line-up queued and not run yet: { entries, offsets, top } (#1621)
   let _observerFilterSet = null;  // cached Set from filters.observer, hoisted above loops (#427)
 
   // Pure function: calculate visible entry range from scroll state.
@@ -1954,6 +1955,7 @@
     _vscrollTopRow = 0;              // #1511: the next visit opens at the top
     _unwatchPathColumnWidth();       // #1608
     _liveTopRows = null;             // #1609
+    _queuedTop = null;               // #1621
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
     if (_docColMenuCloseHandler) { document.removeEventListener('click', _docColMenuCloseHandler); _docColMenuCloseHandler = null; }
@@ -4278,8 +4280,12 @@
     const scrollContainer = document.getElementById('pktLeft');
     const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
     // #1609: live packets keep the packet at the top of a scrolled list.
-    // #1621: so does a redraw of the same packets in the same order.
-    const keepTop = _liveTopBefore(scrollContainer, tbody);
+    // #1621: so does a redraw of the same packets in the same order. A
+    // second render in the same task (a group expanded, then its detail
+    // opened; a theme refresh) starts from the row the first one queued for
+    // its line-up: the rows the first drew still show the columns this width
+    // hides, and read from them the top was 22 to 84 px off.
+    const keepTop = _queuedTop && _queuedTop.entries === _displayPackets ? _queuedTop : _liveTopBefore(scrollContainer, tbody);
     const liveTop = _wsKeepTop ? keepTop : null;
 
     // Update dynamic parts of the header
@@ -4405,7 +4411,15 @@
     // the browser's scroll anchoring follows them as their columns are hidden.
     // Unless another render has drawn other rows by then.
     const drawn = _displayPackets;
-    if (keepRows !== null) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, keepRows); });
+    if (keepRows !== null) {
+      const queued = _queuedTop = { entries: drawn, offsets: _cumulativeRowOffsets(), top: keepRows };
+      queueMicrotask(() => {
+        if (_queuedTop === queued) _queuedTop = null;
+        if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, keepRows);
+      });
+    } else {
+      _queuedTop = null;
+    }
   }
 
   // #1868 — CONTROL DISCOVER_REQ/RESP node-type + SNR display helpers.

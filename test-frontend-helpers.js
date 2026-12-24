@@ -4608,6 +4608,10 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     const old = pk(40);
     assert.strictEqual(_sameEntries(old, pk(40)), false);
   });
+  test('_sameEntries (#1621): packets appended at the end are not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, old.concat(pk(3))), false);
+  });
   test('_sameEntries (#1621): a live packet first is not the same list', () => {
     const old = pk(40);
     assert.strictEqual(_sameEntries(old, [{ hash: 'new' }].concat(old.slice(0, 39))), false);

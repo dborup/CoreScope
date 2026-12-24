@@ -21,7 +21,17 @@
  *    (a scripted click, as the #1611 review measured: on a phone a finger
  *    cannot reach the buttons from there);
  *  - a sort and a filter keep the scroll position, as before (within a
- *    row), and do not follow the packet;
+ *    row), and do not follow the packet. For the filter that last part is
+ *    measured with scroll anchoring off: with it on, whether Chromium's
+ *    anchoring carries the top packet back up depends on where in its row
+ *    the fling stopped, so it held 1 run in 2;
+ *  - a group row tapped at 768x1024 expands it and opens its detail, two
+ *    redraws in one task: the second starts from the row the first lined
+ *    up, not from the rows the first drew (whose columns are not hidden
+ *    yet), so the packet at the top stays;
+ *  - the same for a theme refresh in the same task as a Hex Paths redraw;
+ *  - a sort in the same task as a Hex Paths redraw: the line-up the first
+ *    redraw queued does not run on the rows the sort drew;
  *  - at 1280x800 (a mouse; the list did not move there before either) the
  *    detail pane opened and closed and Hex Paths keep the top packet.
  *
@@ -51,7 +61,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 const hashOf = (i) => i.toString(16).padStart(16, '0');
 
-async function openPackets(browser, w, h, { touch = true } = {}) {
+// `groups`: every third packet heard 3 times, so that a group row expands at
+// tablet width (its detail then has three observations).
+async function openPackets(browser, w, h, { touch = true, groups = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -66,6 +78,11 @@ async function openPackets(browser, w, h, { touch = true } = {}) {
     const res = await route.fetch({ url: BASE + '/api/packets/' + real[0].hash });
     const body = await res.json();
     if (body.packet) body.packet = { ...body.packet, hash };
+    if (groups && Array.isArray(body.observations) && body.observations.length) {
+      const o = body.observations[0];
+      body.observations = [0, 1, 2].map(k => ({ ...o, id: o.id * 10 + k, observer_id: (o.observer_id || 'obs') + k, observer_name: (o.observer_name || 'Observer') + ' ' + k, hash }));
+      body.observation_count = 3;
+    }
     await route.fulfill({ response: res, json: body });
   });
   await page.route(/\/api\/packets\?/, async (route) => {
@@ -76,7 +93,8 @@ async function openPackets(browser, w, h, { touch = true } = {}) {
     const grouped = /groupByHash=true/.test(route.request().url());
     body.packets = Array.from({ length: LOADED }, (_, i) => {
       const at = new Date(Date.now() - (i + 5) * 1000).toISOString();
-      return grouped ? { ...real[i % real.length], hash: hashOf(i + 16), latest: at }
+      const heard = groups && i % 3 === 0 ? { count: 3, observation_count: 3 } : {};
+      return grouped ? { ...real[i % real.length], ...heard, hash: hashOf(i + 16), latest: at }
         : { ...real[i % real.length], id: 1000000 + i, hash: hashOf(i + 16), timestamp: at, first_seen: at };
     });
     body.total = LOADED;
@@ -283,6 +301,72 @@ async function main() {
       });
     }
 
+    await step('768x1024: a tap on a group row expands it and opens its detail (two redraws in one task); the packet at the top stays', async () => {
+      const s = await openPackets(browser, 768, 1024, { groups: true });
+      try {
+        const start = await scrollDown(s);
+        // The Time cell of the first group row below the middle that expands.
+        const pt = await s.page.evaluate(() => {
+          const r = document.getElementById('pktLeft').getBoundingClientRect();
+          const mid = r.top + r.height / 2;
+          for (const tr of document.querySelectorAll('#pktBody tr.group-header[data-action="toggle-select"]')) {
+            const c = tr.querySelector('td.col-time').getBoundingClientRect();
+            if (c.top >= mid && c.bottom <= r.bottom) return { hash: tr.dataset.hash, x: Math.round(c.x + c.width / 2), y: Math.round(c.y + c.height / 2) };
+          }
+          return null;
+        });
+        assert(pt, 'precondition: a group row that expands is on screen below the middle');
+        await s.page.touchscreen.tap(pt.x, pt.y);
+        await s.page.waitForFunction((hash) => document.querySelector('#pktBody tr.group-child[data-parent-hash="' + hash + '"]'), pt.hash);
+        await assertStays(s, start, '768x1024 group expanded');
+        assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
+    for (const [w, h] of [[375, 560], [768, 1024]]) {
+      await step(`${w}x${h}: a theme refresh in the same task as a Hex Paths redraw; the packet at the top stays`, async () => {
+        const s = await openPackets(browser, w, h);
+        try {
+          const start = await scrollDown(s);
+          await s.page.evaluate(() => {
+            document.getElementById('hexHashToggle').click();
+            window.dispatchEvent(new Event('theme-refresh'));
+          });
+          await assertStays(s, start, `${w}x${h} Hex Paths + theme refresh`);
+          assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+        } finally { await s.ctx.close(); }
+      });
+    }
+
+    await step('768x1024: a sort in the same task as a Hex Paths redraw; the line-up queued for the rows before the sort does not run', async () => {
+      const s = await openPackets(browser, 768, 1024);
+      try {
+        await s.page.addStyleTag({ content: '#pktLeft, #pktLeft * { overflow-anchor: none !important; }' });
+        await scrollDown(s);
+        // Every write to the list's scrollTop from the end of the two
+        // redraws until their microtasks have run: the sort keeps the scroll
+        // position, so only a line-up for the Hex Paths rows would write.
+        const r = await s.page.evaluate(async () => {
+          const list = document.getElementById('pktLeft');
+          const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+          const before = list.scrollTop;
+          const first = document.querySelector('#pktBody tr[data-hash]').dataset.hash;
+          document.getElementById('hexHashToggle').click();
+          document.querySelector('#pktTable th.col-time').click();
+          let writes = 0;
+          Object.defineProperty(list, 'scrollTop', { configurable: true, get() { return desc.get.call(this); }, set(v) { writes++; desc.set.call(this, v); } });
+          for (let i = 0; i < 10; i++) await Promise.resolve();
+          delete list.scrollTop;
+          return { writes, before, after: list.scrollTop, sorted: document.querySelector('#pktBody tr[data-hash]').dataset.hash !== first };
+        });
+        assert(r.sorted, 'precondition: the click on Time sorted the list the other way');
+        console.log(`    scrollTop writes after the two redraws: ${r.writes}; scrollTop ${r.before} -> ${r.after}`);
+        assert(r.writes === 0, `a line-up ran on the sorted rows (${r.writes} scrollTop writes)`);
+        assert(Math.abs(r.after - r.before) <= 1, `the sort scrolled the list (${r.before} -> ${r.after})`);
+        assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
     await step('1280x800: a click on a row opens its detail pane, its close button closes it, Hex Paths switched while scrolled; the packet at the top stays', async () => {
       const s = await openPackets(browser, 1280, 800, { touch: false });
       try {
@@ -329,26 +413,48 @@ async function main() {
       } finally { await s.ctx.close(); }
     });
 
-    await step('375x560: a filter that drops packets keeps the scroll position and does not follow the packet at the top', async () => {
+    await step('375x560: a filter that drops packets keeps the scroll position, and (scroll anchoring off) does not follow the packet at the top', async () => {
       const s = await openPackets(browser, 375, 560);
       try {
-        const start = await scrollDown(s);
-        // Group by Hash off then on would refetch; a client-side filter (the
-        // packet filter expression) leaves the fetch alone.
-        const kept = await s.page.evaluate((key) => {
-          const rows = Array.from(document.querySelectorAll('#pktBody tr[data-hash]')).map(tr => tr.dataset.hash);
-          return rows.indexOf(key);
-        }, start.key);
-        assert(kept >= 0, 'precondition: the top packet is drawn');
-        await s.page.evaluate(() => {
+        // A client-side filter (the packet filter expression) that drops the
+        // first `n` rows drawn, all above the top, on top of what it dropped already;
+        // it leaves the fetch alone.
+        const dropFirst = (n) => s.page.evaluate((n) => {
+          const drop = Array.from(document.querySelectorAll('#pktBody tr[data-hash]')).slice(0, n).map(tr => 'hash != "' + tr.dataset.hash + '"');
           const input = document.getElementById('packetFilterInput');
-          input.value = 'hash != "' + document.querySelector('#pktBody tr[data-hash]').dataset.hash + '"';
+          const prev = document.getElementById('packetFilterCount').textContent;
+          input.value = (input.value ? [input.value] : []).concat(drop).join(' && ');
           input.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-        await s.page.waitForFunction(() => getComputedStyle(document.getElementById('packetFilterCount')).display !== 'none');
+          return prev;
+        }, n);
+        const waitCount = (prev) => s.page.waitForFunction((prev) => {
+          const c = document.getElementById('packetFilterCount');
+          return getComputedStyle(c).display !== 'none' && c.textContent !== prev;
+        }, prev);
+        // With Chromium's scroll anchoring (as on master): within a row.
+        let start = await scrollDown(s);
+        await waitCount(await dropFirst(1));
         await settle(s.page);
-        const after = await topPacket(s.page);
+        let after = await topPacket(s.page);
         assert(Math.abs(after.scrollTop - start.scrollTop) < ROW, `the filter scrolled the list (${start.scrollTop} -> ${after.scrollTop})`);
+        // Scroll anchoring off, the top row half out of view: three rows
+        // above the top dropped move the packets up three rows, and another
+        // packet is at the top. A line-up of the packet would keep it there.
+        await s.page.addStyleTag({ content: '#pktLeft, #pktLeft * { overflow-anchor: none !important; }' });
+        await s.page.evaluate(() => {
+          const list = document.getElementById('pktLeft');
+          const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
+          for (const tr of document.querySelectorAll('#pktBody tr[data-hash]')) {
+            const r = tr.getBoundingClientRect();
+            if (r.bottom > line + 1) { list.scrollTop += Math.round(r.top + r.height / 2 - line); return; }
+          }
+        });
+        await settle(s.page);
+        start = await topPacket(s.page);
+        await waitCount(await dropFirst(3));
+        await settle(s.page);
+        after = await topPacket(s.page);
+        assert(Math.abs(after.scrollTop - start.scrollTop) <= 1, `the filter scrolled the list (${start.scrollTop} -> ${after.scrollTop})`);
         assert(after.key !== start.key, `the filter kept ${start.key} at the top: it followed the packet`);
       } finally { await s.ctx.close(); }
     });
