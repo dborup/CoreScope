@@ -12,6 +12,8 @@
  * The Nodes table has the same fault with its favourite star: Enter or Space
  * on the star selected the node and left the star as it was. The star now
  * takes the key, and Enter and Space on the row still select the node.
+ * After a toggle the focus stays on the star (#1658), so Space twice turns it
+ * on and off.
  *
  * The keys are real keys (page.keyboard), and the focus is moved by Tab.
  *
@@ -132,8 +134,13 @@ async function nodeSteps(browser, w, h, touch) {
       let s = await nodeState(page, key);
       assert(!nodeOpened(s, key), 'Space on the star selected the node: ' + JSON.stringify(s));
       assert(s.pressed !== before, 'the star did not toggle (aria-pressed ' + s.pressed + ')');
-      // The redraw after a toggle puts the focus on the row: Tab to the star again.
-      await tabToStar(page, key);
+      // #1658: the redraw after the toggle keeps the focus on the same star
+      // (the row may have moved), so the second Space goes to it, no Tab.
+      const onStar = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el && el.matches('.fav-star') ? el.dataset.fav : (el && el.tagName);
+      });
+      assert(onStar === key, 'after the toggle the focus is not on the star: ' + onStar);
       await page.keyboard.press('Space');
       await page.waitForTimeout(300);
       s = await nodeState(page, key);

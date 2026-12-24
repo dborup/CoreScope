@@ -287,7 +287,7 @@
     // holdWindow: the limit that refused, as the server named it.
     var st = { node: '', handle: null, status: '', gen: 0, cands: [], spacingMs: 0, running: false, cliRunning: false,
       removeRunning: false, moveRunning: false, holdUntil: 0, holdWindow: null, fullNext: false, offers: 0, direct: null, routes: null, reads: 0,
-      gw: [], own: null };
+      gw: [], own: null, noOwn: null };
     function $(id) { return doc.getElementById(id); }
     function show(id, on) { var e = $(id); if (e) e.hidden = !on; }
     function text(id, t) { var e = $(id); if (e) e.textContent = t; }
@@ -457,8 +457,9 @@
       var keep = sel.value;
       var opts = st.cands.map(function (c) { return option(deps.MS.candidateKey(c), deps.MS.observerLabel(c)); });
       // An own route starts at one of the account's own observers: with
-      // none listed (st.noOwn), none is offered.
-      var own = ownOffered() && !st.noOwn;
+      // none listed (st.noOwn), none is offered, nor before the list has
+      // come (null).
+      var own = ownOffered() && st.noOwn === '';
       if (own) {
         if (!st.cands.length) opts.push(option('', 'No route offered', true));
         opts.push(option(deps.MS.OWN_KEY, 'Own route…'));
@@ -767,6 +768,7 @@
       st.direct = null;
       st.routes = null;
       st.gw = [];
+      st.noOwn = null;
       // The own route is the old node's: a new node starts without it
       // picked, so nothing is read for it unasked.
       st.own = null;

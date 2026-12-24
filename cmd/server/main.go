@@ -249,6 +249,11 @@ func main() {
 	store := NewPacketStore(database, cfg.PacketStore, cfg.CacheTTL)
 	store.config = cfg
 	store.exitHint = newTrafficCounter(cfg) // #1282 and #1335 share one ring
+	// #1645: nil (no goroutine, no queue) unless automaticSenders.enabled.
+	// The worker waits for the whole startup load and the in-memory hash
+	// migration that follows it (below), then rebuilds from the store.
+	store.autoSenders = newAutomaticSenders(cfg)
+	store.startAutomaticSenders()
 	// #740 M2: build the DAGI membership once at startup; node snapshot
 	// rebuilds keep it current. In the background: it reads the nodes
 	// table, not the packets the startup load below is reading.

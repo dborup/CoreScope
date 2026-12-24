@@ -57,10 +57,13 @@
  *     sendDirect copies that length byte. The answers carry no hops here:
  *     the observer hears the repeater directly.
  *
- * createFakeRepeater({ mc, MC, MR, identity, clock, emit, opts }):
+ * createFakeRepeater({ mc, MC, MR, identity, clock, emit, setTimer, opts }):
  *   identity  the repeater's key (a test key; mc.identityFromSeed)
  *   clock     its clock in seconds (tests may move it; logins see it rise)
  *   emit(raw, hash)  called with each packet it sends
+ *   setTimer(fn, ms)  optional, schedules the copies of floodCopies and
+ *                     hopCopies (setTimeout without it): a test that gives
+ *                     the session a fake clock gives the same one here
  *   opts.admin      its admin password is blank: a blank login is admin
  *   opts.guestPassword  a guest password; 'login' in opts.silent sets one
  *   opts.silent     'login' | 'clock' | 'status' | 'cli': answer nothing to that
@@ -98,6 +101,7 @@ const MAX_LISTED = 23; // 24 entries no longer fit one reply (createDatagram ref
 function createFakeRepeater(deps) {
   const { mc, MC, MR, identity } = deps;
   const opts = deps.opts || {};
+  const later = deps.setTimer || setTimeout;
   const { fromHex, toHex, concat, u32le } = MC;
   const adminPassword = opts.admin ? '' : 'password';
   const guestPassword = opts.guestPassword != null ? opts.guestPassword : opts.silent === 'login' ? 'secret' : '';
@@ -114,7 +118,7 @@ function createFakeRepeater(deps) {
     const h = hash || ('fake-' + (++hashSeq));
     deps.emit(raw, h);
     if (Array.isArray(opts.floodCopies) && MR.parsePacket(raw).routeType === MR.ROUTE.FLOOD) {
-      opts.floodCopies.forEach(function (ms) { setTimeout(function () { deps.emit(raw, h); }, ms); });
+      opts.floodCopies.forEach(function (ms) { later(function () { deps.emit(raw, h); }, ms); });
     }
   }
   fake.send = send;
@@ -129,7 +133,7 @@ function createFakeRepeater(deps) {
     const h = 'fake-' + (++hashSeq);
     deps.emit(along(hops), h);
     opts.hopCopies.forEach(function (ms, i) {
-      if (i < hops.length) setTimeout(function () { deps.emit(along(hops.slice(i + 1)), h); }, ms);
+      if (i < hops.length) later(function () { deps.emit(along(hops.slice(i + 1)), h); }, ms);
     });
   }
   async function seal(to, type, route, body, hashSize) {

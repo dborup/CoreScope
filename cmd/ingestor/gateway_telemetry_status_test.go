@@ -180,8 +180,8 @@ func TestTelemetryStatusIsTheTurn(t *testing.T) {
 	r := newStatusRig(t)
 	start := r.clock.Unix()
 	r.tick(0)
-	if len(r.pub.calls) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
-		t.Fatalf("published %d, the first is not GET_STATUS", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
+		t.Fatalf("published %d, the first is not GET_STATUS", len(r.pub.calls()))
 	}
 	_, _, _, plain := r.lastTX()
 	if binary.LittleEndian.Uint32(plain) != uint32(start) || !bytesZero(plain[5:9]) {
@@ -196,7 +196,7 @@ func TestTelemetryStatusIsTheTurn(t *testing.T) {
 	// No answer yet: the sensors wait for one.
 	r.tick(3 * time.Second)
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 || r.sensorsAt() != nil {
+	if len(r.pub.calls()) != 1 || r.sensorsAt() != nil {
 		t.Fatal("the sensors went before the status was answered")
 	}
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
@@ -204,8 +204,8 @@ func TestTelemetryStatusIsTheTurn(t *testing.T) {
 		t.Fatalf("back-off %d %d after the answer", awaiting, misses)
 	}
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d, the second is not GET_TELEMETRY_DATA", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d, the second is not GET_TELEMETRY_DATA", len(r.pub.calls()))
 	}
 	if at := r.sensorsAt(); at == nil || *at != r.clock.Unix() {
 		t.Fatalf("sensors_at %v", at)
@@ -214,7 +214,7 @@ func TestTelemetryStatusIsTheTurn(t *testing.T) {
 		t.Fatalf("the sensors moved the turn: last try %v", *lastTry)
 	}
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 2 {
+	if len(r.pub.calls()) != 2 {
 		t.Fatal("asked again in the same turn")
 	}
 	// Both are telemetry in the owner's log, and both count in its budget.
@@ -224,16 +224,16 @@ func TestTelemetryStatusIsTheTurn(t *testing.T) {
 	// The next turn is an interval after the status; its sensors are not
 	// due for hours.
 	r.tick(time.Duration(start+3599-r.clock.Unix()) * time.Second)
-	if len(r.pub.calls) != 2 {
+	if len(r.pub.calls()) != 2 {
 		t.Fatal("the next turn came early")
 	}
 	r.tick(time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the next turn is not the status")
 	}
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(13_600, 136, 1360, 5120, 830, -110)))
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 3 {
+	if len(r.pub.calls()) != 3 {
 		t.Fatal("the sensors went an hour after the last")
 	}
 }
@@ -263,9 +263,9 @@ func TestTelemetrySensorsEveryFewHours(t *testing.T) {
 					t.Fatalf("turn %d is not the status", turn)
 				}
 				r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000+uint32(turn)*3600, 100, 1000, 5000, 800, -112)))
-				before := len(r.pub.calls)
+				before := len(r.pub.calls())
 				r.tick(30 * time.Second)
-				if len(r.pub.calls) > before {
+				if len(r.pub.calls()) > before {
 					if r.sentType() != gateway.ReqTypeGetTelemetry {
 						t.Fatalf("turn %d sent type %d after the status", turn, r.sentType())
 					}
@@ -286,8 +286,8 @@ func TestTelemetryUnansweredStatusesBackOff(t *testing.T) {
 	start := r.clock.Unix()
 	for turn := 0; turn < 3; turn++ {
 		r.tick(time.Duration(start+int64(turn)*3600-r.clock.Unix()) * time.Second)
-		if len(r.pub.calls) != turn+1 || r.sentType() != gateway.ReqTypeGetStatus {
-			t.Fatalf("turn %d: published %d", turn, len(r.pub.calls))
+		if len(r.pub.calls()) != turn+1 || r.sentType() != gateway.ReqTypeGetStatus {
+			t.Fatalf("turn %d: published %d", turn, len(r.pub.calls()))
 		}
 		r.tick(30 * time.Second)
 	}
@@ -296,18 +296,18 @@ func TestTelemetryUnansweredStatusesBackOff(t *testing.T) {
 	}
 	// Three unanswered: the next turn is the back-off's 6 h after the last.
 	r.tick(time.Duration(start+2*3600+6*3600-1-r.clock.Unix()) * time.Second)
-	if len(r.pub.calls) != 3 {
+	if len(r.pub.calls()) != 3 {
 		t.Fatal("asked inside the back-off")
 	}
 	r.tick(time.Second)
-	if len(r.pub.calls) != 4 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 4 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the turn after the back-off is not the status")
 	}
 	// It answers: the sensors, never asked yet, follow.
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 5 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d after the answer", len(r.pub.calls))
+	if len(r.pub.calls()) != 5 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d after the answer", len(r.pub.calls()))
 	}
 }
 
@@ -460,15 +460,15 @@ func TestTelemetryStatusCountsInTheBudget(t *testing.T) {
 	r.tick(0)
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	if n := r.count(`SELECT COUNT(*) FROM gateway_log WHERE status != ?`, gateway.StatusPublished); n != 0 {
 		t.Fatalf("%d refused rows while waiting for the budget", n)
 	}
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d once the budget allowed", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d once the budget allowed", len(r.pub.calls()))
 	}
 }
 
@@ -486,11 +486,11 @@ func TestTelemetryARefusedStatusEndsTheTurn(t *testing.T) {
 	}
 	r.pub.err = nil
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 || r.sensorsAt() != nil {
+	if len(r.pub.calls()) != 1 || r.sensorsAt() != nil {
 		t.Fatal("the sensors followed a refused status")
 	}
 	r.tick(time.Hour - 30*time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the next turn is not the status")
 	}
 }
@@ -515,8 +515,8 @@ func TestTelemetryRefusedSensorsWaitTheirTime(t *testing.T) {
 	if n := r.count(`SELECT COUNT(*) FROM gateway_log WHERE status != ?`, gateway.StatusPublished); n != 1 {
 		t.Fatalf("%d refused rows", n)
 	}
-	if len(r.pub.calls) != 2 { // the status, and the sensors' one try
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 { // the status, and the sensors' one try
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 }
 
@@ -526,21 +526,21 @@ func TestTelemetryStatusWaitsForABusyObserver(t *testing.T) {
 	r := newStatusRig(t)
 	seedSent(t, r.store, 1, "someone-else", gwObserver, r.clock.Unix())
 	r.tick(0)
-	if lastTry, _, _, _, _ := r.node(); len(r.pub.calls) != 0 || lastTry != nil {
+	if lastTry, _, _, _, _ := r.node(); len(r.pub.calls()) != 0 || lastTry != nil {
 		t.Fatal("sent or skipped inside the observer spacing")
 	}
 	r.tick(3 * time.Second)
-	if len(r.pub.calls) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the status did not go once the observer was free")
 	}
 	// Answered at once: the status just sent keeps the observer busy.
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.tick(time.Second)
-	if len(r.pub.calls) != 1 || r.sensorsAt() != nil {
+	if len(r.pub.calls()) != 1 || r.sensorsAt() != nil {
 		t.Fatal("the sensors went or were skipped inside the observer spacing")
 	}
 	r.tick(3 * time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
 		t.Fatal("the sensors did not go once the observer was free")
 	}
 }
@@ -563,38 +563,38 @@ func TestTelemetryWaitsForItsPublisherToConnect(t *testing.T) {
 	}
 	r.pub.down = true
 	r.tick(0)
-	if lastTry, _, _, _, lastErr := r.node(); len(r.pub.calls) != 0 || lastTry != nil || lastErr != nil {
-		t.Fatalf("the status: published %d, try %v, error %v", len(r.pub.calls), lastTry, lastErr)
+	if lastTry, _, _, _, lastErr := r.node(); len(r.pub.calls()) != 0 || lastTry != nil || lastErr != nil {
+		t.Fatalf("the status: published %d, try %v, error %v", len(r.pub.calls()), lastTry, lastErr)
 	}
 	notLogged("the status")
 	r.pub.down = false
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 1 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the status did not go once connected")
 	}
 
 	r.tr.Observe(r.answer(true, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.pub.down = true
 	r.tick(30 * time.Second)
-	if _, _, _, pathAt, lastErr := r.node(); len(r.pub.calls) != 1 || pathAt != nil || lastErr != nil {
-		t.Fatalf("the PATH: published %d, path_at %v, error %v", len(r.pub.calls), pathAt, lastErr)
+	if _, _, _, pathAt, lastErr := r.node(); len(r.pub.calls()) != 1 || pathAt != nil || lastErr != nil {
+		t.Fatalf("the PATH: published %d, path_at %v, error %v", len(r.pub.calls()), pathAt, lastErr)
 	}
 	notLogged("the PATH")
 	r.pub.down = false
 	r.tick(30 * time.Second)
-	if _, ptype, _, _ := r.lastTX(); len(r.pub.calls) != 2 || ptype != gateway.PayloadPath {
+	if _, ptype, _, _ := r.lastTX(); len(r.pub.calls()) != 2 || ptype != gateway.PayloadPath {
 		t.Fatal("the PATH did not go once connected")
 	}
 
 	r.pub.down = true
 	r.tick(30 * time.Second)
-	if _, _, _, _, lastErr := r.node(); len(r.pub.calls) != 2 || r.sensorsAt() != nil || lastErr != nil {
-		t.Fatalf("the sensors: published %d, sensors_at %v, error %v", len(r.pub.calls), r.sensorsAt(), lastErr)
+	if _, _, _, _, lastErr := r.node(); len(r.pub.calls()) != 2 || r.sensorsAt() != nil || lastErr != nil {
+		t.Fatalf("the sensors: published %d, sensors_at %v, error %v", len(r.pub.calls()), r.sensorsAt(), lastErr)
 	}
 	notLogged("the sensors")
 	r.pub.down = false
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
 		t.Fatal("the sensors did not go once connected")
 	}
 }
@@ -633,8 +633,8 @@ func TestTelemetryStatusByFloodSendsThePathFirst(t *testing.T) {
 		t.Fatalf("type %d after a status by flood, want the PATH", ptype)
 	}
 	r.tick(3 * time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d, the sensors did not follow the PATH", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d, the sensors did not follow the PATH", len(r.pub.calls()))
 	}
 }
 
@@ -698,18 +698,18 @@ func TestTelemetrySensorsFollowOnlyAnAnsweredStatus(t *testing.T) {
 	r.tr.Observe(r.answer(false, r.sentTag(), lpp))
 	r.tr.status = true
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d: sensors again after a turn of sensors", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d: sensors again after a turn of sensors", len(r.pub.calls()))
 	}
 	// The next turn is the status; once it is answered the sensors follow.
 	r.tick(time.Hour - 30*time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetStatus {
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetStatus {
 		t.Fatal("the next turn is not the status")
 	}
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d after the status was answered", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d after the status was answered", len(r.pub.calls()))
 	}
 }
 
@@ -721,11 +721,11 @@ func TestTelemetryNoSensorsLegWithTheStatusOff(t *testing.T) {
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.tr.status = false
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d: a sensors leg with the status off", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d: a sensors leg with the status off", len(r.pub.calls()))
 	}
 	r.tick(time.Hour - 30*time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
 		t.Fatal("the next turn did not ask the sensors")
 	}
 	if lastTry, _, _, _, _ := r.node(); *lastTry != r.clock.Unix() {

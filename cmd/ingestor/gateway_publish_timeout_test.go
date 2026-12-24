@@ -64,8 +64,8 @@ func TestTelemetryAFollowUpAfterAMissingPubackIsTaken(t *testing.T) {
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.pub.err = errPublishTimeout
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
-		t.Fatalf("published %d, the second is not GET_TELEMETRY_DATA", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetTelemetry {
+		t.Fatalf("published %d, the second is not GET_TELEMETRY_DATA", len(r.pub.calls()))
 	}
 	if at := r.sensorsAt(); at == nil || *at != r.clock.Unix() {
 		t.Fatalf("sensors_at %v", at)
@@ -108,8 +108,8 @@ func TestTelemetryADailyAskAfterAMissingPubackMayBeAskedAgain(t *testing.T) {
 	r.tr.Observe(r.answer(false, r.sentTag(), lpp))
 	r.pub.err = errPublishTimeout
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
-		t.Fatalf("published %d, the third is not GET_OWNER_INFO", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
+		t.Fatalf("published %d, the third is not GET_OWNER_INFO", len(r.pub.calls()))
 	}
 	var retry int
 	if err := r.store.db.QueryRow(`SELECT owner_retry FROM gateway_telemetry_nodes WHERE pubkey = ?`, r.repHex).Scan(&retry); err != nil {
