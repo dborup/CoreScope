@@ -194,8 +194,9 @@ window.ObserverDetailNaiveBanner = {
       // repeater draws no section. It never rejects.
       if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
       const scoutP = scoutListP;
-      // #951 M1: asked now, drawn once the detail has its region.
-      if (window.ObserverRelays) loadRelays(loadId, window.ObserverRelays.windowFromHash(location.hash)).catch(function() {});
+      // #951 M1: asked now, drawn once the detail has its region; a new
+      // load asks again after a failed answer (#1686).
+      if (window.ObserverRelays) loadRelays(loadId, window.ObserverRelays.windowFromHash(location.hash), true).catch(function() {});
       const obs = await obsP;
       // Only the latest load of the current visit owns the detail view.
       if (generation !== detailGeneration) return;
@@ -910,21 +911,29 @@ window.ObserverDetailNaiveBanner = {
   // DOM-built). One GET /api/observers/{id}/relays per window and visit; the
   // window is ?relays=7d in the hash (24 h without it). Resolves when the
   // section (or its error note) is on the page, for ?section=relays.
-  function loadRelays(id, hours) {
-    if (!relaysCache[hours]) {
-      relaysCache[hours] = api('/observers/' + encodeURIComponent(id) + '/relays?hours=' + hours)
-        .catch(function (e) { delete relaysCache[hours]; throw e; });
-    }
-    return relaysCache[hours];
+  // A failed answer stays in the cache until a new load, Retry or a window
+  // choice asks again (retry), so the section shows the failure the
+  // prefetch already got instead of asking twice (#1686). Each entry owns
+  // its flag: a late failure never touches the next visit's cache.
+  function loadRelays(id, hours, retry) {
+    var hit = relaysCache[hours];
+    if (hit && !(retry && hit.failed)) return hit.p;
+    var entry = { p: null, failed: false };
+    entry.p = api('/observers/' + encodeURIComponent(id) + '/relays?hours=' + hours)
+      .catch(function (e) { entry.failed = true; throw e; });
+    relaysCache[hours] = entry;
+    return entry.p;
   }
 
-  function fillRelaysSection(id, generation) {
+  // retry: ask again when this window's last answer was an error (Retry,
+  // a window button); the load's own call reuses the prefetch.
+  function fillRelaysSection(id, generation, retry) {
     var R = window.ObserverRelays;
     if (!R) return Promise.resolve();
     var hours = R.windowFromHash(location.hash);
     // A later window choice owns the section (7 d then 24 h, quickly).
     function stale() { return generation !== detailGeneration || R.windowFromHash(location.hash) !== hours; }
-    return loadRelays(id, hours).then(function (resp) {
+    return loadRelays(id, hours, retry).then(function (resp) {
       relaysMaxHours = (resp && resp.window && resp.window.max_hours) || relaysMaxHours;
       if (stale()) return;
       placeRelaysSection(id, generation, function (opts) { return R.section(resp, opts, document); });
@@ -958,7 +967,7 @@ window.ObserverDetailNaiveBanner = {
     if (!region) return;
     var R = window.ObserverRelays;
     var hadFocus = region.contains(document.activeElement);
-    function refill() { fillRelaysSection(id, generation); }
+    function refill() { fillRelaysSection(id, generation, true); }
     region.textContent = '';
     region.appendChild(build({
       hours: R.windowFromHash(location.hash),
