@@ -4473,7 +4473,9 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
   .collision-risk-table { display: block; width: 100% !important; table-layout: auto !important; }
   .collision-risk-table thead, .collision-risk-table tbody { display: block; }
   .collision-risk-table tbody[hidden] { display: none; }
-  .collision-risk-table tr { display: grid; grid-template-columns: 4.2em 5em minmax(0, 1fr); align-items: start; }
+  /* #1598: Max Distance 5.6em: "13333 km" measured 60 px against a 59 px
+   * box at 5em and wrapped; 5.6em leaves room for wider platform fonts. */
+  .collision-risk-table tr { display: grid; grid-template-columns: 4.2em 5.6em minmax(0, 1fr); align-items: start; }
   /* Column widths mean nothing in the grid: no resize handles. */
   .collision-risk-table .col-resize-handle { display: none; }
   /* white-space too: the resizer measures with nowrap, which shortened the
@@ -4481,6 +4483,7 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
    * on a redraw (theme-refresh, measured). */
   .collision-risk-table th, .collision-risk-table td { padding: 6px 3px; width: auto !important; white-space: normal !important; }
   .collision-risk-table td { border-bottom: 0; }
+  .collision-risk-table td.collision-dist { white-space: nowrap !important; }
   .collision-risk-table tr > .collision-nodes { grid-column: 1 / -1; padding-top: 0; border-bottom: 1px solid var(--border); }
   .collision-risk-table th { font-size: 11px; letter-spacing: 0; }
   .collision-risk-table th.collision-nodes { padding-top: 0; }

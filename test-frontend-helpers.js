@@ -4516,6 +4516,76 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
 
   // --- Behavioral tests for observer filter logic (#537) ---
 
+  // --- #1609: the packet at the top of a scrolled list keeps its place
+  // when live packets come in (_liveTopRow, the real packets.js) ---
+  const _liveTopRow = pktCtx.window._packetsTestAPI._liveTopRow;
+  const pk = n => Array.from({ length: n }, (_, i) => ({ hash: 'h' + i }));
+
+  test('_liveTopRow (#1609): a new packet first moves the top row one down', () => {
+    const old = pk(50);
+    const fresh = [{ hash: 'new' }].concat(old);
+    // Row 12 at the top with a quarter of it scrolled past.
+    assert.strictEqual(_liveTopRow(old, cumulativeRowOffsets(old.map(() => 1)), 12.25,
+      fresh, cumulativeRowOffsets(fresh.map(() => 1))), 13.25);
+  });
+
+  test('_liveTopRow (#1609): three live packets, and an expanded group above the top', () => {
+    const old = pk(50);
+    const fresh = [{ hash: 'a' }, { hash: 'b' }, { hash: 'c' }].concat(old);
+    // h2 is expanded with 3 observations: 4 rows.
+    const oldOff = cumulativeRowOffsets(old.map((p, i) => i === 2 ? 4 : 1));
+    const newOff = cumulativeRowOffsets(fresh.map((p, i) => i === 5 ? 4 : 1));
+    assert.strictEqual(_liveTopRow(old, oldOff, 20.5, fresh, newOff), 23.5);
+  });
+
+  test('_liveTopRow (#1609): a child row of an expanded group stays the same child', () => {
+    const old = pk(10);
+    const fresh = [{ hash: 'new' }].concat(old);
+    // h3 is expanded (4 rows, rows 3..6); row 5 is its second child.
+    const oldOff = cumulativeRowOffsets(old.map((p, i) => i === 3 ? 4 : 1));
+    const newOff = cumulativeRowOffsets(fresh.map((p, i) => i === 4 ? 4 : 1));
+    assert.strictEqual(_liveTopRow(old, oldOff, 5, fresh, newOff), 6);
+  });
+
+  test('_liveTopRow (#1609): a group heard again above the top moves nothing', () => {
+    const old = pk(30);
+    // h4 gets a new reception and goes first; the rows above h10 are the same count.
+    const fresh = [old[4]].concat(old.slice(0, 4), old.slice(5));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 10, fresh, off), 10);
+  });
+
+  test('_liveTopRow (#1609): the top packet itself heard again goes first; the packet after it keeps its place', () => {
+    const old = pk(30);
+    const fresh = [old[10]].concat(old.slice(0, 10), old.slice(11));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    // h11 was row 11 and is row 11 still; the list stays where it was.
+    assert.strictEqual(_liveTopRow(old, off, 10.5, fresh, off), 10.5);
+  });
+
+  test('_liveTopRow (#1609): with another sort the top packet may move down; it is followed', () => {
+    const old = pk(30);
+    const fresh = old.slice(0, 10).concat(old.slice(11, 15), [old[10]], old.slice(15));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 10, fresh, off), 14);
+  });
+
+  test('_liveTopRow (#1609): nothing to keep when the packets around the top are gone', () => {
+    const old = pk(5);
+    const fresh = [{ hash: 'x' }];
+    assert.strictEqual(_liveTopRow(old, cumulativeRowOffsets([1, 1, 1, 1, 1]), 3, fresh, [0, 1]), null);
+  });
+
+  test('_liveTopRow (#1609): 30,000 packets, one live packet, under 5 ms', () => {
+    const old = pk(30000);
+    const fresh = [{ hash: 'new' }].concat(old);
+    const oldOff = cumulativeRowOffsets(old.map(() => 1));
+    const newOff = cumulativeRowOffsets(fresh.map(() => 1));
+    const t0 = Date.now();
+    for (let i = 0; i < 100; i++) assert.strictEqual(_liveTopRow(old, oldOff, 15000, fresh, newOff), 15001);
+    assert.ok((Date.now() - t0) / 100 < 5, 'per call ' + (Date.now() - t0) / 100 + ' ms');
+  });
+
   test('observer filter in grouped mode includes packet when child matches (#537)', () => {
     const obsIds = new Set(['OBS_B']);
     const packets = [
@@ -7711,6 +7781,94 @@ console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class
     list.reset();
     render({ collisions: rows(3) }, 1);
     assert.strictEqual(keepOf(list.el), null, 'no button, nothing to keep');
+  });
+}
+
+// ===== analytics.js: matrix tooltip size tags, list focus fallback (#1598) =====
+console.log('\n=== analytics.js: matrix tooltip names carry the path size, focus kept when Show all goes (#1598) ===');
+{
+  const ctx = makeSandbox();
+  const matrixEl = { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] };
+  const listEl = {
+    innerHTML: '', attrs: {}, focused: false, focusOpts: null,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    focus(o) { this.focused = true; this.focusOpts = o; ctx.document.activeElement = listEl; },
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'hashMatrix' ? matrixEl : id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const renderMatrix = ctx.window._analyticsRenderHashMatrixFromServer;
+  const renderList = ctx.window._analyticsRenderCollisionsFromServer;
+  const node = (pk, name, hs) => ({ public_key: pk.padEnd(64, '0'), name, role: 'repeater', hash_size: hs });
+  // The tooltip lines of one cell, as buildMatrixTipChildren splits them.
+  function tipLines(hex) {
+    const m = matrixEl.innerHTML.match(new RegExp('data-hex="' + hex + '"[^>]*data-tip-lines="([^"]*)"'));
+    assert.ok(m, 'cell ' + hex + ' has no tooltip lines');
+    return m[1].split('\u001f');
+  }
+
+  test('#1598 1-byte matrix: each name in a cell tooltip carries its own path size', () => {
+    renderMatrix({ stats: { total_nodes: 3, using_this_size: 1, collision_count: 1 },
+      one_byte_cells: { '1F': [node('1f01', 'Alpha', 1), node('1f02', 'Bravo', 2), node('1f03', 'Charlie', 3)], '2A': [node('2a01', 'Solo', 2)] },
+      collisions: [] }, 1);
+    assert.deepStrictEqual(tipLines('1F'), ['Alpha (1-byte)', 'Bravo (2-byte)', 'Charlie (3-byte)']);
+    assert.deepStrictEqual(tipLines('2A'), ['Solo (2-byte)'], 'a cell with one node too');
+  });
+
+  test('#1598 1-byte matrix: no size known, no tag', () => {
+    const n = node('3b01', 'NoSize'); delete n.hash_size;
+    renderMatrix({ stats: { total_nodes: 1 }, one_byte_cells: { '3B': [n] }, collisions: [] }, 1);
+    assert.deepStrictEqual(tipLines('3B'), ['NoSize']);
+  });
+
+  test('#1598 2-byte matrix: each name in a colliding prefix carries its own path size', () => {
+    const ns = [node('ab12a', 'Alpha', 2), node('ab12b', 'Bravo', 3)];
+    renderMatrix({ stats: { total_nodes: 2, using_this_size: 2, unique_prefixes: 1, collision_count: 1 },
+      two_byte_cells: { AB: { group_nodes: ns, max_collision: 2, collision_count: 1, two_byte_map: { AB12: ns } } },
+      collisions: [] }, 2);
+    assert.deepStrictEqual(tipLines('AB'), ['AB12 — Alpha (2-byte), Bravo (3-byte)']);
+  });
+
+  test('#1598 tooltip size text is entity-escaped plain text, not markup', () => {
+    renderMatrix({ stats: { total_nodes: 1 }, one_byte_cells: { '4C': [node('4c01', '<b>x</b>', 2)] }, collisions: [] }, 1);
+    const m = matrixEl.innerHTML.match(/data-hex="4C"[^>]*data-tip-lines="([^"]*)"/);
+    assert.ok(m && !/<b>/.test(m[1]) && /&lt;b&gt;x&lt;\/b&gt; \(2-byte\)/.test(m[1]), m && m[1]);
+  });
+
+  const row = (p, km) => ({ prefix: p, byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: km,
+    nodes: [node(p.toLowerCase() + 'a', 'A ' + p, 1), node(p.toLowerCase() + 'b', 'B ' + p, 1)] });
+  const reset = () => { listEl.attrs = {}; listEl.focused = false; listEl.focusOpts = null; ctx.document.activeElement = null; };
+
+  test('#1598 a redraw that leaves no Show all button puts the focus on the list', () => {
+    for (const data of [{ collisions: [row('1F', 10), row('2A', 20)] }, { collisions: [] }, undefined]) {
+      reset();
+      renderList(data, 1, { bytes: 1, expanded: true, focused: true });
+      assert.strictEqual(listEl.focused, true, 'focus fell to body for ' + JSON.stringify(data));
+      assert.strictEqual(listEl.attrs.tabindex, '-1', 'the list takes focus from script only, not a tab stop');
+      assert.ok(!(listEl.focusOpts && listEl.focusOpts.preventScroll), 'the shorter list may be off-screen: focus() brings it into view');
+    }
+  });
+
+  test('#1598 no focus move when the button had no focus, or on a byte switch', () => {
+    reset();
+    renderList({ collisions: [row('1F', 10)] }, 1, { bytes: 1, expanded: true, focused: false });
+    assert.strictEqual(listEl.focused, false);
+    renderList({ collisions: [row('1F', 10)] }, 1, { bytes: 2, expanded: false, focused: true });
+    assert.strictEqual(listEl.focused, false, 'a byte switch is a new list');
+    renderList({ collisions: [row('1F', 10)] }, 1);
+    assert.strictEqual(listEl.focused, false);
+  });
+
+  test('#1598 the distance cell does not wrap (a 5-digit km distance on a phone)', () => {
+    reset();
+    renderList({ collisions: [row('1F', 13333)] }, 1);
+    assert.ok(/<td role="cell" class="collision-dist">[^<]*13[\s\S]*?km<\/td>/.test(listEl.innerHTML), listEl.innerHTML.slice(0, 600));
   });
 }
 

@@ -426,7 +426,8 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
 
   // ── 6. The account page's opt-in ──────────────────────────────────────
   const HILL = '11'.repeat(32), RIDGE = '33'.repeat(32);
-  const LABEL = 'Show me as an owner of this node publicly (owner list and the node page count)';
+  // #1617: the short label; its help text keeps the owner list and the count.
+  const LABEL = 'Show me publicly as owner';
   for (const theme of ['light', 'dark']) {
     await step('account 375x560 ' + theme + ': both tiers get the new label; consent 1 round trip; old opt-in told apart and withdrawn', async () => {
       const { ctx } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme, account: true });
@@ -474,9 +475,13 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
       const box = (pk) => card(pk) + ' [data-testid="account-show-public"]';
       await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(card(RIDGE), { timeout: 15000 });
+      // #1617: each node is a closed row; open both to reach the opt-in.
+      for (const pk of [HILL, RIDGE]) await tapWhenSettled(page, card(pk) + ' [data-testid="account-owner-toggle"]');
       for (const pk of [HILL, RIDGE]) {
         const t = await page.$eval(card(pk) + ' label.acct-check', (l) => l.textContent.trim());
         assert(t === LABEL, 'label on ' + pk.slice(0, 4) + ': ' + t);
+        const help = await page.$eval(box(pk), (b) => (document.getElementById(b.getAttribute('aria-describedby')) || {}).textContent || '');
+        assert(/public owner list/.test(help) && /owner count on the node page/.test(help), 'help text on ' + pk.slice(0, 4) + ': ' + help);
       }
       assert(!(await page.isChecked(box(HILL))), 'an old-label opt-in is ticked under the new label');
       assert(/only the “N verified owners” count/.test(await page.$eval(card(HILL) + ' [data-testid="account-show-public-legacy"]', (e) => e.textContent)), 'no legacy note');
