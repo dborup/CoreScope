@@ -112,11 +112,12 @@ func (r *telRig) tick(d time.Duration) {
 // ANON_REQ (the clock) carries our whole key where the others carry its hash.
 func (r *telRig) lastTX() (raw []byte, ptype, route int, plain []byte) {
 	r.t.Helper()
-	if len(r.pub.calls) == 0 {
+	calls := r.pub.calls()
+	if len(calls) == 0 {
 		r.t.Fatal("nothing published")
 	}
 	var cmd gateway.Command
-	if err := json.Unmarshal(r.pub.calls[len(r.pub.calls)-1].payload, &cmd); err != nil {
+	if err := json.Unmarshal(calls[len(calls)-1].payload, &cmd); err != nil {
 		r.t.Fatal(err)
 	}
 	raw, err := hex.DecodeString(cmd.TX)
@@ -395,8 +396,8 @@ func TestTelemetryAsksWhenDue(t *testing.T) {
 	r := newTelRig(t)
 	r.mustOptIn()
 	r.tick(0)
-	if len(r.pub.calls) != 1 || r.pub.calls[0].topic != gateway.CommandTopic(gwObserver) {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if calls := r.pub.calls(); len(calls) != 1 || calls[0].topic != gateway.CommandTopic(gwObserver) {
+		t.Fatalf("published %d", len(calls))
 	}
 	_, ptype, route, plain := r.lastTX()
 	if ptype != gateway.PayloadReq || route != gateway.RouteDirect || plain == nil {
@@ -416,15 +417,15 @@ func TestTelemetryAsksWhenDue(t *testing.T) {
 		t.Fatal("not in the owner's log as telemetry")
 	}
 	r.tick(10 * time.Second)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("asked again before the interval")
 	}
 	r.tick(time.Hour - 10*time.Second - time.Second)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("asked again a second early")
 	}
 	r.tick(time.Second)
-	if len(r.pub.calls) != 2 {
+	if len(r.pub.calls()) != 2 {
 		t.Fatal("not asked again after the interval")
 	}
 	_, _, _, plain2 := r.lastTX()
@@ -451,7 +452,7 @@ func TestTelemetryBusyObserverTriesNextTick(t *testing.T) {
 	r.mustOptIn()
 	seedSent(t, r.store, 1, "someone-else", gwObserver, r.clock.Unix())
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("sent inside the observer spacing")
 	}
 	if lastTry, _, _, _, lastErr := r.node(); lastTry != nil || lastErr != nil {
@@ -466,7 +467,7 @@ func TestTelemetryBusyObserverTriesNextTick(t *testing.T) {
 		t.Fatalf("%d tags waited for after nothing went out", len(r.tr.pending))
 	}
 	r.tick(3 * time.Second)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("not sent once the observer was free")
 	}
 }
@@ -503,8 +504,8 @@ func TestTelemetryManyDueOnOneObserver(t *testing.T) {
 		}
 	}
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d in one tick, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d in one tick, want 1", len(r.pub.calls()))
 	}
 	if n := r.count(`SELECT COUNT(*) FROM gateway_log WHERE status != ?`, gateway.StatusPublished); n != 0 {
 		t.Fatalf("%d refused rows for waiting repeaters", n)
@@ -595,8 +596,8 @@ func TestTelemetryARefusalWaitsForTheInterval(t *testing.T) {
 	r.runner.blacklisted = func(string) bool { return true }
 	r.tick(0)
 	lastTry, _, _, _, lastErr := r.node()
-	if len(r.pub.calls) != 0 || lastTry == nil || lastErr == nil || *lastErr != reasonObserver {
-		t.Fatalf("published %d, try %v, error %v", len(r.pub.calls), lastTry, lastErr)
+	if len(r.pub.calls()) != 0 || lastTry == nil || lastErr == nil || *lastErr != reasonObserver {
+		t.Fatalf("published %d, try %v, error %v", len(r.pub.calls()), lastTry, lastErr)
 	}
 	r.tick(30 * time.Second)
 	if r.count(`SELECT COUNT(*) FROM gateway_log WHERE target = ?`, r.repHex) != 1 {
@@ -610,8 +611,8 @@ func TestTelemetryObserverWithoutASource(t *testing.T) {
 	r.exec(`UPDATE observers SET downlink_source = NULL`)
 	r.tr.RunOnce(context.Background())
 	lastTry, _, _, _, lastErr := r.node()
-	if len(r.pub.calls) != 0 || lastTry == nil || lastErr == nil || *lastErr != reasonObserver {
-		t.Fatalf("published %d, try %v, error %v", len(r.pub.calls), lastTry, lastErr)
+	if len(r.pub.calls()) != 0 || lastTry == nil || lastErr == nil || *lastErr != reasonObserver {
+		t.Fatalf("published %d, try %v, error %v", len(r.pub.calls()), lastTry, lastErr)
 	}
 }
 
@@ -620,8 +621,8 @@ func TestTelemetryStopsWhenTheLinkEnds(t *testing.T) {
 	r.mustOptIn()
 	r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2 WHERE link_id = 'link-rep'`)
 	r.tick(0)
-	if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_telemetry_nodes`) != 0 {
-		t.Fatalf("published %d after the link ended", len(r.pub.calls))
+	if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_telemetry_nodes`) != 0 {
+		t.Fatalf("published %d after the link ended", len(r.pub.calls()))
 	}
 }
 
@@ -685,8 +686,8 @@ func TestTelemetryRecordsAnAnswerAndSendsAPath(t *testing.T) {
 	}
 	// It came by flood: the next tick tells the repeater the way back.
 	r.tick(0)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	_, ptype, route, plain := r.lastTX()
 	if ptype != gateway.PayloadPath || route != gateway.RouteDirect || plain == nil || !bytes.Equal(plain[:2], []byte{0x40, 0xFF}) {
@@ -696,18 +697,18 @@ func TestTelemetryRecordsAnAnswerAndSendsAPath(t *testing.T) {
 		t.Fatalf("path at %v", pathAt)
 	}
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 2 {
+	if len(r.pub.calls()) != 2 {
 		t.Fatal("sent again with nothing due")
 	}
 	// The next answer comes direct: no more PATH.
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 3 {
+	if len(r.pub.calls()) != 3 {
 		t.Fatal("not asked after the interval")
 	}
 	r.tr.Observe(r.answer(false, uint32(r.clock.Unix()), lpp))
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 3 || r.count(`SELECT COUNT(*) FROM gateway_telemetry_readings`) != 4 {
-		t.Fatalf("published %d, readings %d", len(r.pub.calls), r.count(`SELECT COUNT(*) FROM gateway_telemetry_readings`))
+	if len(r.pub.calls()) != 3 || r.count(`SELECT COUNT(*) FROM gateway_telemetry_readings`) != 4 {
+		t.Fatalf("published %d, readings %d", len(r.pub.calls()), r.count(`SELECT COUNT(*) FROM gateway_telemetry_readings`))
 	}
 }
 
@@ -719,12 +720,12 @@ func TestTelemetryPathWaitsForAFreeObserver(t *testing.T) {
 	// Same second as the request: the observer spacing refuses the PATH and
 	// it comes again on the next tick.
 	r.tr.RunOnce(context.Background())
-	if _, _, _, pathAt, _ := r.node(); len(r.pub.calls) != 1 || pathAt != nil {
-		t.Fatalf("published %d, path at %v", len(r.pub.calls), pathAt)
+	if _, _, _, pathAt, _ := r.node(); len(r.pub.calls()) != 1 || pathAt != nil {
+		t.Fatalf("published %d, path at %v", len(r.pub.calls()), pathAt)
 	}
 	r.tick(3 * time.Second)
-	if _, ptype, _, _ := r.lastTX(); len(r.pub.calls) != 2 || ptype != gateway.PayloadPath {
-		t.Fatalf("published %d, type %d", len(r.pub.calls), ptype)
+	if _, ptype, _, _ := r.lastTX(); len(r.pub.calls()) != 2 || ptype != gateway.PayloadPath {
+		t.Fatalf("published %d, type %d", len(r.pub.calls()), ptype)
 	}
 }
 
@@ -1064,7 +1065,7 @@ func TestTelemetryStartAndStop(t *testing.T) {
 		}
 	}
 	// It runs at once, then reads the queue between runs.
-	wait("the first request", func() bool { return len(r.pubCalls()) == 1 })
+	wait("the first request", func() bool { return len(r.pub.calls()) == 1 })
 	id, _ := gateway.NewCommandID()
 	off := gateway.TelemetryRequest{RequestID: id, CreatedAt: r.clock.UnixMilli(), AccountID: gwAccount, Target: r.repHex}
 	if err := r.tr.queue.EnqueueValue(id, off, gateway.MaxQueued); err != nil {
@@ -1077,15 +1078,9 @@ func TestTelemetryStartAndStop(t *testing.T) {
 	})
 	stop()
 	stop = func() {}
-	if len(r.pubCalls()) != 1 {
-		t.Fatalf("published %d", len(r.pubCalls()))
+	if n := len(r.pub.calls()); n != 1 {
+		t.Fatalf("published %d", n)
 	}
-}
-
-func (r *telRig) pubCalls() []published {
-	r.runner.handleMu.Lock()
-	defer r.runner.handleMu.Unlock()
-	return append([]published(nil), r.pub.calls...)
 }
 
 func TestStartTelemetry(t *testing.T) {
@@ -1229,7 +1224,7 @@ func TestTelemetryHasItsOwnBudget(t *testing.T) {
 	seedSent(t, r.store, 60, gwAccount, other, r.clock.Add(-time.Minute).Unix())
 	seedSent(t, r.store, 600, "someone-else", other, r.clock.Add(-time.Minute).Unix())
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("telemetry used up the owner's or the instance's commands")
 	}
 	// The other way: a full telemetry hour does not stop the owner's command.
@@ -1276,18 +1271,18 @@ func TestTelemetryBudgetWaits(t *testing.T) {
 			c.seed(r)
 			rows := r.count(`SELECT COUNT(*) FROM gateway_log`)
 			r.tick(0)
-			if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != rows {
-				t.Fatalf("published %d, rows %d → %d", len(r.pub.calls), rows, r.count(`SELECT COUNT(*) FROM gateway_log`))
+			if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != rows {
+				t.Fatalf("published %d, rows %d → %d", len(r.pub.calls()), rows, r.count(`SELECT COUNT(*) FROM gateway_log`))
 			}
 			if lastTry, _, _, _, lastErr := r.node(); lastTry != nil || lastErr != nil {
 				t.Fatalf("waiting counted as a try: %v %v", lastTry, lastErr)
 			}
 			r.tick(9*time.Minute + 59*time.Second)
-			if len(r.pub.calls) != 0 {
+			if len(r.pub.calls()) != 0 {
 				t.Fatal("sent while the hour was still full")
 			}
 			r.tick(2 * time.Second)
-			if len(r.pub.calls) != 1 {
+			if len(r.pub.calls()) != 1 {
 				t.Fatal("not sent once the hour had room")
 			}
 		})
@@ -1316,7 +1311,7 @@ func TestTelemetryBudgetIsPerObserver(t *testing.T) {
 			r.mustOptIn()
 			c.seed(r, strings.Repeat("E", 64))
 			r.tick(0)
-			if len(r.pub.calls) != 1 {
+			if len(r.pub.calls()) != 1 {
 				t.Fatalf("another observer's %s held this one back", c.name)
 			}
 		})
@@ -1385,8 +1380,8 @@ func TestTelemetryBudgetPath(t *testing.T) {
 		seedTelemetrySent(t, r.store, 2, gwObserver, r.clock.Add(-50*time.Minute).Unix())
 		r.exec(`UPDATE gateway_telemetry_nodes SET last_flood_at = ? WHERE pubkey = ?`, r.clock.Add(-time.Minute).Unix(), r.repHex)
 		r.tick(0)
-		if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != 2 {
-			t.Fatalf("published %d, %d rows", len(r.pub.calls), r.count(`SELECT COUNT(*) FROM gateway_log`))
+		if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != 2 {
+			t.Fatalf("published %d, %d rows", len(r.pub.calls()), r.count(`SELECT COUNT(*) FROM gateway_log`))
 		}
 		if _, _, _, pathAt, lastErr := r.node(); pathAt != nil || lastErr != nil {
 			t.Fatalf("a waiting PATH was tried: %v %v", pathAt, lastErr)
@@ -1486,8 +1481,8 @@ func TestTelemetryBudgetRaceWaits(t *testing.T) {
 		n := r.tr.nodes[r.repHex]
 		r.tr.mu.Unlock()
 		r.tr.runNode(ctx, n, r.clock, budget)
-		if got := r.count(`SELECT COUNT(*) FROM gateway_log WHERE reason = ?`, reasonTelemetryLimit); got != 1 || len(r.pub.calls) != 0 {
-			t.Fatalf("path %v: %d refused rows, %d published", path, got, len(r.pub.calls))
+		if got := r.count(`SELECT COUNT(*) FROM gateway_log WHERE reason = ?`, reasonTelemetryLimit); got != 1 || len(r.pub.calls()) != 0 {
+			t.Fatalf("path %v: %d refused rows, %d published", path, got, len(r.pub.calls()))
 		}
 		if lastTry, _, _, pathAt, lastErr := r.node(); lastTry != nil || pathAt != nil || lastErr != nil {
 			t.Fatalf("path %v: counted as a try: %v %v %v", path, lastTry, pathAt, lastErr)
@@ -1506,22 +1501,22 @@ func TestTelemetryBacksOff(t *testing.T) {
 	r.tick(0)
 	r.tick(time.Hour)
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 3 {
-		t.Fatalf("published %d of the first three", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 {
+		t.Fatalf("published %d of the first three", len(r.pub.calls()))
 	}
 	if aw, m := r.backoff(); aw != 1 || m != 2 {
 		t.Fatalf("awaiting %d misses %d after three unanswered", aw, m)
 	}
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 3 {
+	if len(r.pub.calls()) != 3 {
 		t.Fatal("asked hourly after three unanswered")
 	}
 	r.tick(5*time.Hour - time.Second)
-	if len(r.pub.calls) != 3 {
+	if len(r.pub.calls()) != 3 {
 		t.Fatal("asked before the back-off interval")
 	}
 	r.tick(time.Second)
-	if len(r.pub.calls) != 4 {
+	if len(r.pub.calls()) != 4 {
 		t.Fatal("not asked after the back-off interval")
 	}
 	r.clock = r.clock.Add(3 * time.Second)
@@ -1530,7 +1525,7 @@ func TestTelemetryBacksOff(t *testing.T) {
 		t.Fatalf("awaiting %d misses %d after an answer", aw, m)
 	}
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 5 {
+	if len(r.pub.calls()) != 5 {
 		t.Fatal("not hourly again after an answer")
 	}
 	// Opting in again starts over too.
@@ -1576,7 +1571,7 @@ func TestTelemetryUnsentIsNoMiss(t *testing.T) {
 		} else {
 			r.tick(time.Hour)
 		}
-		if len(r.pub.calls) != i+1 {
+		if len(r.pub.calls()) != i+1 {
 			t.Fatalf("request %d not sent", i+1)
 		}
 		result(c.status)
@@ -1625,7 +1620,7 @@ func TestTelemetryQuickResultIsBoundToItsRequest(t *testing.T) {
 					newMockMsg("meshcore/AAR/"+gwObserver+"/txresult", resultJSON(gwObserver, cmd.ID, c.status)), nil, nil, cfg)
 			}
 			r.tick(0)
-			if len(r.pub.calls) != 1 {
+			if len(r.pub.calls()) != 1 {
 				t.Fatal("not sent")
 			}
 			if aw, m := r.backoff(); aw != c.awaiting || m != 0 {
@@ -1634,7 +1629,7 @@ func TestTelemetryQuickResultIsBoundToItsRequest(t *testing.T) {
 			// The next request: only a sent one before it is a miss.
 			r.pub.onPublish = nil
 			r.tick(time.Hour)
-			if len(r.pub.calls) != 2 {
+			if len(r.pub.calls()) != 2 {
 				t.Fatal("the next request not sent")
 			}
 			if aw, m := r.backoff(); aw != 1 || m != c.awaiting {
@@ -1653,7 +1648,7 @@ func TestTelemetryAnswerBeforeSendReturns(t *testing.T) {
 		r.tr.Observe(r.answer(false, uint32(r.clock.Unix()), lpp))
 	}
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("not sent")
 	}
 	if got := r.readings(); len(got) != 2 {
@@ -1697,7 +1692,7 @@ func TestTelemetryOptInAgainIsNoShortcut(t *testing.T) {
 	r := newTelRig(t)
 	r.mustOptIn()
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("the first opt-in was not due at once")
 	}
 	sentAt := r.clock.Unix()
@@ -1706,7 +1701,7 @@ func TestTelemetryOptInAgainIsNoShortcut(t *testing.T) {
 	r.tick(time.Minute)
 	r.mustOptIn()
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("opting in again sent a request at once")
 	}
 	if lastTry, _, _, _, _ := r.node(); lastTry == nil || *lastTry != sentAt {
@@ -1720,15 +1715,15 @@ func TestTelemetryOptInAgainIsNoShortcut(t *testing.T) {
 		t.Fatalf("off and on again: last try %v, last answer %v", lastTry, lastOK)
 	}
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("off and on again sent a request at once")
 	}
 	r.tick(time.Hour - 3*time.Minute - time.Second)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("asked before the interval")
 	}
 	r.tick(time.Second)
-	if len(r.pub.calls) != 2 {
+	if len(r.pub.calls()) != 2 {
 		t.Fatal("not asked an interval after the last request")
 	}
 }
@@ -1775,8 +1770,8 @@ func TestTelemetryLastAnswerKeepsItsObserver(t *testing.T) {
 	// The next request goes out through this observer; the owner moves the
 	// repeater before its answer comes.
 	r.tick(time.Hour)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	tag := uint32(r.clock.Unix())
 	r.clock = r.clock.Add(time.Minute)
@@ -1791,8 +1786,8 @@ func TestTelemetryLastAnswerKeepsItsObserver(t *testing.T) {
 	otherOn()
 	r.observerOn(r.clock)
 	r.tr.RunOnce(context.Background())
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("moving asked at once: published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("moving asked at once: published %d", len(r.pub.calls()))
 	}
 	r.tr.Observe(r.answer(false, tag, lpp))
 	late := r.clock.Unix()
@@ -1802,8 +1797,8 @@ func TestTelemetryLastAnswerKeepsItsObserver(t *testing.T) {
 	otherOn()
 	r.observerOn(r.clock)
 	r.tr.RunOnce(context.Background())
-	if len(r.pub.calls) != 3 {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 {
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	r.tr.Observe(r.answer(false, uint32(r.clock.Unix()), lpp))
 	want("an answer through the new observer", r.clock.Unix(), other)

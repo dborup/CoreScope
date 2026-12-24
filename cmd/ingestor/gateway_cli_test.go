@@ -63,8 +63,8 @@ func TestGatewayCliGoesOutFromTheConsole(t *testing.T) {
 	if res := r.send(req); res.Status != gateway.StatusPublished {
 		t.Fatalf("result %+v", res)
 	}
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	if via := r.logVia(req.RequestID); via != gateway.ViaConsole {
 		t.Fatalf("log via %q", via)
@@ -145,7 +145,7 @@ func TestGatewayCliRefusals(t *testing.T) {
 			if res.Status != gateway.StatusRefused || res.Reason != c.reason {
 				t.Fatalf("result %+v, want refused %q", res, c.reason)
 			}
-			if len(r.pub.calls) != 0 {
+			if len(r.pub.calls()) != 0 {
 				t.Fatal("a refused request was published")
 			}
 			if status, reason, _ := r.logRow(req.RequestID); status != gateway.StatusRefused || reason != c.reason {
