@@ -126,6 +126,10 @@ type AccountLink struct {
 	// administrator has not decided yet.
 	ObjectionOpen bool             `json:"objectionOpen,omitempty"`
 	CoOwners      []AccountCoOwner `json:"coOwners"`
+	// PowerHint (#1037 M3): this repeater was the only counted link for
+	// others and its power source is not known. Only on the owner's own
+	// answer; absent otherwise.
+	PowerHint *AccountPowerHint `json:"powerHint,omitempty"`
 }
 
 // AccountNotice is one notice to the account.
@@ -631,6 +635,16 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 	if err != nil {
 		return err
 	}
+	// #1037 M3: the cut structure and the station classes, both cached.
+	// Only once the graph tick has published the cuts: the account page
+	// never waits for a cold neighbour-graph build.
+	var cutLinks *areaLinksSnapshot
+	var power *dagiPowerSnapshot
+	if len(keys) > 0 && s.areaLinksSnap.Load() != nil {
+		if power = s.dagiPower(ctx, nil); power != nil {
+			cutLinks = s.areaLinks()
+		}
+	}
 	// Rows come grouped by node, oldest first: one pass builds each link.
 	for i := 0; i < len(all); {
 		j := i
@@ -649,7 +663,8 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 			continue
 		}
 		l := AccountLink{PubKey: me.pk, Name: me.name, Role: me.role, LinkID: me.link, Tier: me.tier, Method: me.method,
-			LinkedAt: me.created, ShowPublic: me.public, ShowPublicConsent: me.consent, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{}}
+			LinkedAt: me.created, ShowPublic: me.public, ShowPublicConsent: me.consent, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{},
+			PowerHint: powerHint(cutLinks, power, strings.ToLower(me.pk))}
 		for _, x := range group {
 			if x.mine {
 				continue
