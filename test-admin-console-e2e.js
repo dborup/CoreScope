@@ -1864,6 +1864,9 @@ async function main() {
       const block = (pk) => card(pk).locator('[data-testid="account-admin-keys"]');
       const settled = (pk, state) => card(pk).locator('.acct-adminkeys-body[data-state="' + state + '"]').waitFor();
       const openBlock = async (pk, state) => {
+        // #1617: the block sits in the node's row, which opens with a tap.
+        const toggle = card(pk).locator('[data-testid="account-owner-toggle"]');
+        if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.tap();
         await block(pk).locator('summary').tap();
         await settled(pk, state || 'ready');
       };
@@ -2188,6 +2191,52 @@ async function main() {
       if (SHOTS_DIR) await con.screenshot({ path: path.join(SHOTS_DIR, 'console-375x560-via-hop.png'), fullPage: true });
       await ctx.close();
     });
+
+    // The gateway lists only the account's own Scouts (contract §9, Q10):
+    // with none, or with its own quiet now (own_scouts), the Access tab says
+    // which, and offers no observer and no own route.
+    for (const [why, ownScouts, line] of [
+      ['none', 0, 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access. ' +
+        'To use one, link its node to your account on MeshView\u2019s Account page.'],
+      ['quiet', 1, 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. ' +
+        'Check that it is on and online.'],
+    ]) {
+      await step('no Scout of its own (' + why + '): the Access tab says so, with no observer and no own route to pick', async () => {
+        const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+        await playGateway(ctx);
+        // Registered after playGateway's, so this answers.
+        await ctx.route(origin + '/api/gateway/observers', (r) => r.fulfill({ status: 200, contentType: 'application/json',
+          body: JSON.stringify({ observers: [], spacing_ms: 0, own_scouts: ownScouts }) }));
+        let hopsReads = 0;
+        await ctx.route(origin + '/api/gateway/hops/' + hill, (r) => { hopsReads++; return r.fulfill({ status: 404, contentType: 'application/json', body: '{}' }); });
+        const main = await ctx.newPage();
+        watch(main);
+        await main.goto(base + '/api/account/config');
+        await signInSigned(pageApi(main), owner);
+        const con = await ctx.newPage();
+        watch(con);
+        await addAuthenticator(con);
+        await submitHandover(con, hill);
+        assert.strictEqual(await ready(con), 'ready');
+        const T = (id) => con.locator('[data-testid="' + id + '"]');
+        await T('console-setup-more').waitFor({ state: 'visible' });
+        if (!(await con.evaluate(() => document.getElementById('console-setup-more').open))) await T('console-setup-more').locator('summary').tap();
+        await T('console-setup-go').tap();
+        await T('console-create').waitFor({ state: 'visible', timeout: 30000 });
+        await T('console-create').tap();
+        await T('console-enrol').waitFor({ state: 'visible' });
+        await T('console-tab-access').tap();
+        await con.waitForFunction((want) => {
+          const n = document.querySelector('[data-testid="console-access-none"]');
+          return n && n.textContent === want;
+        }, line, { timeout: 15000 });
+        assert.strictEqual(await T('console-access-none').isVisible(), true, 'the line hidden');
+        assert.deepStrictEqual([await con.$$eval('#console-access-observer option', (os) => os.length), await T('console-access-pick').isHidden(),
+          await T('console-access-go').isDisabled(), hopsReads], [0, true, true, 0], 'an observer or an own route offered');
+        if (SHOTS_DIR) await T('console-access-none').screenshot({ path: path.join(SHOTS_DIR, 'console-no-own-' + why + '-375.png') });
+        await ctx.close();
+      });
+    }
 
     await step('no route offered, the owner picks their own route through two repeaters; a check and a command go along it, marked own', async () => {
       const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });

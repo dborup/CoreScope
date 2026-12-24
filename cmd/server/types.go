@@ -550,6 +550,9 @@ type WardrivingStatsResponse struct {
 	AvgRSSI          *float64                     `json:"avgRssi,omitempty"`
 	Sessions         []WardrivingSession          `json:"sessions"`
 	GPSShares        []WardrivingGPSShare         `json:"gpsShares"`
+	// Discovery is the passive wardriving section (#1643). The cached copy
+	// is unfiltered; handleWardrivingStats serves visibleDiscovery of it.
+	Discovery *WardrivingDiscovery `json:"discovery"`
 }
 
 // WardrivingMessageObservation is one observer's reception of a single

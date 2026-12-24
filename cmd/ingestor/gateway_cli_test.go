@@ -17,14 +17,12 @@ import (
 // link, whose status says cli: true, and within gateway.cliPerHour counted
 // from the log. The log records the listener.
 
-// newCliRig is newGwRig with allowCli on, the observer's node linked
-// (verified) to the account and its status saying cli: true.
+// newCliRig is newGwRig (the observer's node linked, verified, to the
+// account) with allowCli on and the observer's status saying cli: true.
 func newCliRig(t *testing.T) *gwRig {
 	t.Helper()
 	r := newGwRig(t)
 	r.runner.cfg.AllowCli = true
-	r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
-		VALUES ('link-obs', ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, gwAccount, strings.ToLower(gwObserver))
 	r.observerCli(true)
 	return r
 }
@@ -160,7 +158,7 @@ func TestGatewayCliChecksApplyToCliOnly(t *testing.T) {
 	r := newGwRig(t)
 	r.observerCli(false)
 	if res := r.send(r.request(packet(t, gateway.PayloadReq, gateway.RouteDirect, 0x4f))); res.Status != gateway.StatusPublished {
-		t.Fatalf("REQ through an observer the account does not own, without cli: %+v", res)
+		t.Fatalf("REQ through an observer without cli: %+v", res)
 	}
 }
 

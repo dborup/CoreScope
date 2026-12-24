@@ -330,7 +330,9 @@ func TestTelemetryOptInRefusals(t *testing.T) {
 			r.runner.blacklisted = func(id string) bool { return id == gwObserver }
 		}, reason: reasonObserver},
 		"an observer gone quiet": {setup: func(r *telRig) { r.observerOn(r.clock.Add(-16 * time.Minute)) }, reason: reasonObserver},
-		"an unknown observer":    {mod: func(q *gateway.TelemetryRequest) { q.Observer = strings.Repeat("C", 64) }, reason: reasonObserver},
+		// Linked, so its observers row decides.
+		"an unknown observer": {setup: func(r *telRig) { r.linkObserver(strings.Repeat("C", 64)) },
+			mod: func(q *gateway.TelemetryRequest) { q.Observer = strings.Repeat("C", 64) }, reason: reasonObserver},
 		"an observer whose downlink is off": {setup: func(r *telRig) {
 			d := &gateway.DownlinkStatus{V: 1, State: "off"}
 			if err := r.store.UpdateObserverDownlink(gwObserver, gwSource, d, r.clock); err != nil {
@@ -1739,6 +1741,7 @@ func TestTelemetryLastAnswerKeepsItsObserver(t *testing.T) {
 	other := strings.Repeat("E", 64)
 	otherOn := func() {
 		t.Helper()
+		r.linkObserver(other)
 		if err := r.store.UpsertObserverAt(other, "bench2", "XXX", nil, ""); err != nil {
 			t.Fatal(err)
 		}

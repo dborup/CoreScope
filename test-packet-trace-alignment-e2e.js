@@ -37,6 +37,7 @@ const { chromium } = require('playwright');
         decoded_json: JSON.stringify({ type: 'GRP_TXT', sender: 'Example', channel: 'test' })
       }, observations: [] });
     });
+    await page.addScriptTag({ path: path.join(__dirname, 'public/table-focus.js') }); // packets.js needs it (#1632)
     await page.addScriptTag({ path: path.join(__dirname, 'public/packets.js') });
     for (const [name, width, panelWidth] of [['desktop', 1280, 800], ['narrow-panel', 1280, 350], ['mobile', 375, 343]]) {
       await page.setViewportSize({ width, height: 800 });

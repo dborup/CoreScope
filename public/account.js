@@ -1011,7 +1011,7 @@
         '</div>'
       : '';
     var rows = nodes.map(function (n) {
-      return '<li class="acct-node"><a href="#/nodes/' + esc(encodeURIComponent(n.pubkey)) + '">' + esc(n.name || String(n.pubkey).slice(0, 12)) + '</a>' +
+      return '<li class="acct-node acct-row-item"><a href="#/nodes/' + esc(encodeURIComponent(n.pubkey)) + '">' + esc(n.name || String(n.pubkey).slice(0, 12)) + '</a>' +
         '<button type="button" class="btn btn-secondary acct-remove" data-key="' + esc(n.pubkey) + '" aria-label="Remove ' + esc(n.name || 'node') + ' from My nodes">Remove</button></li>';
     }).join('');
     el.innerHTML =
@@ -1020,13 +1020,17 @@
         '<p>Signed in as <strong>' + esc(acc.displayName || who) + '</strong> <span class="acct-muted">(' + esc(acc.identityPrefix) + '…)</span>' +
           (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(dateText(acc.signedInAt)) + '</span>' : '') + '</p>' +
         banner +
-        '<h2 class="acct-h2">My nodes <span class="acct-muted" data-testid="account-node-count">' + nodes.length + (max ? ' / ' + max : '') + '</span></h2>' +
-        (rows ? '<ul class="acct-nodes" data-testid="account-nodes">' + rows + '</ul>'
-              : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
-        '<p><a href="#/home">Open My Mesh →</a></p>' +
+        // #1617: every section has the same heading row, rows and spacing.
+        '<section class="acct-section acct-section-mynodes">' +
+          '<div class="acct-section-head"><h2 class="acct-h2">My nodes <span class="acct-muted" data-testid="account-node-count">' + nodes.length + (max ? ' / ' + max : '') + '</span></h2>' +
+            '<a class="acct-head-link" href="#/home">Open My Mesh →</a></div>' +
+          (rows ? '<ul class="acct-nodes acct-rows" data-testid="account-nodes">' + rows + '</ul>'
+                : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
+        '</section>' +
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
         '<div class="acct-ids-host" id="acctIdsHost"></div>' +
-        '<h2 class="acct-h2">Display name</h2>' +
+        '<section class="acct-section acct-section-profile">' +
+        '<div class="acct-section-head"><h2 class="acct-h2">Display name</h2></div>' +
         '<form class="acct-profile" data-testid="account-profile">' +
           '<div class="acct-row"><label class="acct-sr" for="acctName">Display name</label>' +
             '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional">' +
@@ -1036,6 +1040,7 @@
           '<p class="acct-hint acct-muted" id="acctNamePublicHint">Off by default. When on, Analytics → Owners shows this name for you instead of a node contact. Set a name first.</p>' +
         '</form>' +
         '<p class="acct-status" id="acctStatus" aria-live="polite"></p>' +
+        '</section>' +
         '<div class="acct-actions acct-danger-zone">' +
           '<button type="button" class="btn btn-secondary acct-signout" data-testid="account-sign-out">Sign out</button>' +
           '<button type="button" class="btn btn-secondary acct-signout-all" data-testid="account-sign-out-all">Sign out everywhere</button>' +
@@ -1140,6 +1145,9 @@
     v.linkFlash = null;
     v.linksSyncing = openWrites > 0;
     root.AccountLinks.render(host, {
+      // view: one visit of the page; its open rows are kept across redraws
+      // (#1617).
+      view: v,
       call: call,
       account: state.account,
       adminConsole: adminConsole(),
@@ -1166,7 +1174,9 @@
       stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); }
     });
-    root.AccountLinks.scrollToTab(el);
+    // Once per visit: a redraw after a write keeps the place and the focus
+    // (#1617).
+    if (!v.scrolledToTab) { v.scrolledToTab = true; root.AccountLinks.scrollToTab(el); }
   }
 
   function wireAccount(el, max) {

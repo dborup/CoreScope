@@ -91,7 +91,20 @@ func newGwRig(t *testing.T) *gwRig {
 	r.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, gwAccount)
 	r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
 		VALUES ('link1', ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, gwAccount, gwTarget)
+	// The account owns the observer's node too: the gateway sends only
+	// through an observer whose node the account owns (§9).
+	r.exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+		VALUES ('link-obs', ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, gwAccount, strings.ToLower(gwObserver))
 	return r
+}
+
+// linkObserver links observer id's node to the account (verified), as
+// newGwRig does for gwObserver, so a test of another check gets past the
+// ownership one. Linking one twice changes nothing.
+func (r *gwRig) linkObserver(id string) {
+	r.t.Helper()
+	r.exec(`INSERT OR IGNORE INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+		VALUES (?, ?, ?, 'verified', 'browser', 'active', 'proof', 1)`, "link-"+strings.ToLower(id[:8]), gwAccount, strings.ToLower(id))
 }
 
 func (r *gwRig) exec(q string, args ...interface{}) {
@@ -279,7 +292,24 @@ func TestGatewayRefusals(t *testing.T) {
 		}, reasonObserver},
 		{"unknown observer", func(r *gwRig, req *gateway.Request) {
 			req.Observer = strings.Repeat("A", 64)
+			r.linkObserver(req.Observer) // owned, so its state decides
 		}, reasonObserver},
+		// Every command goes only through an observer whose node the
+		// account owns, and that link may have ended since the server's
+		// check (§9).
+		{"observer not linked", func(r *gwRig, req *gateway.Request) {
+			r.exec(`DELETE FROM account_node_links WHERE link_id = 'link-obs'`)
+		}, gateway.ReasonObserverNotOwned},
+		{"observer link ended since the server's check", func(r *gwRig, req *gateway.Request) {
+			r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2, ended_by = 'admin' WHERE link_id = 'link-obs'`)
+		}, gateway.ReasonObserverNotOwned},
+		{"observer link only self-reported", func(r *gwRig, req *gateway.Request) {
+			r.exec(`UPDATE account_node_links SET tier = 'self_reported', proof_hash = NULL WHERE link_id = 'link-obs'`)
+		}, gateway.ReasonObserverNotOwned},
+		{"observer owned by another account", func(r *gwRig, req *gateway.Request) {
+			r.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, strings.Repeat("e", 32))
+			r.exec(`UPDATE account_node_links SET account_id = ? WHERE link_id = 'link-obs'`, strings.Repeat("e", 32))
+		}, gateway.ReasonObserverNotOwned},
 		{"packet heard on air before", func(r *gwRig, req *gateway.Request) {
 			r.exec(`INSERT INTO transmissions (raw_hex, hash, first_seen) VALUES (?, ?, '2026-01-01')`,
 				req.TX, ComputeContentHash(req.TX))
@@ -325,6 +355,7 @@ func TestGatewayRefusals(t *testing.T) {
 func TestGatewayObserverStoredInLowercase(t *testing.T) {
 	r := newGwRig(t)
 	low := strings.ToLower(strings.Repeat("E1", 32))
+	r.linkObserver(low)
 	if err := r.store.UpsertObserverAt(low, "low", "XXX", nil, ""); err != nil {
 		t.Fatal(err)
 	}

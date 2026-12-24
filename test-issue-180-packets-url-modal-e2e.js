@@ -150,11 +150,17 @@ function detailPaneOpen(page) {
       // any time: `total` is the full filtered count, `hashes` is what is
       // rendered. The two #vscroll-* spacer rows carry no data-hash and are
       // dropped, so an empty table cannot pass as "a set of hashes".
+      // #1614: the rows are kept in display order and only the rows both
+      // renders show are compared. How many rows past the viewport the
+      // table renders is not the list: with the fixture older than about
+      // 15 minutes the render before the reload held one row more at the
+      // bottom (60 against 59, same order, same total), so a set compare
+      // failed on the fixture's age alone.
       const listState = async () => {
         await page.waitForSelector('#pktLeft .count', { timeout: 15000 });
         return page.evaluate(() => ({
           total: Number((document.querySelector('#pktLeft .count').textContent.match(/\d+/) || [])[0]),
-          hashes: Array.from(document.querySelectorAll('#pktBody > tr:not(.group-child)')).map((tr) => tr.dataset.hash).filter(Boolean).sort(),
+          hashes: Array.from(document.querySelectorAll('#pktBody > tr:not(.group-child)')).map((tr) => tr.dataset.hash).filter(Boolean),
         }));
       };
       const shown = await listState();
@@ -167,7 +173,9 @@ function detailPaneOpen(page) {
       assert(h === '#/packets?timeWindow=1440', 'URL after reloading the pinned window: ' + h);
       const reloaded = await listState();
       assert(reloaded.total === shown.total, 'reload shows ' + reloaded.total + ' packets at the pinned window, before the reload it showed ' + shown.total);
-      assert(JSON.stringify(reloaded.hashes) === JSON.stringify(shown.hashes), 'reload renders ' + JSON.stringify(reloaded.hashes) + ' at the pinned window, before the reload it rendered ' + JSON.stringify(shown.hashes));
+      const both = Math.min(reloaded.hashes.length, shown.hashes.length);
+      assert(both >= Math.min(10, shown.total), 'too few rendered rows to compare: ' + reloaded.hashes.length + ' after the reload, ' + shown.hashes.length + ' before');
+      assert(JSON.stringify(reloaded.hashes.slice(0, both)) === JSON.stringify(shown.hashes.slice(0, both)), 'reload renders ' + JSON.stringify(reloaded.hashes.slice(0, both)) + ' at the pinned window, before the reload it rendered ' + JSON.stringify(shown.hashes.slice(0, both)));
       assert(!(await detailPaneOpen(page)), 'detail pane open after reloading the pinned window');
     });
     await context.close();
