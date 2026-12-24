@@ -615,7 +615,8 @@
     return m;
   }
   // The speed last chosen with the Speed button (#771), read when it is
-  // needed: a return visit to Live shows the last choice (#1577).
+  // needed: the first load (#1590) and a return visit (#1577) show the last
+  // choice.
   function savedVcrSpeed() {
     const saved = parseFloat(localStorage.getItem('live-vcr-speed'));
     return [0.25, 0.5, 1, 2, 4, 8].includes(saved) ? saved : 1;
@@ -669,7 +670,7 @@
     buffer: [],          // { ts: Date.now(), pkt } — all packets seen
     playhead: -1,        // index in buffer (-1 = live tail)
     missedCount: 0,      // packets arrived while paused
-    speed: 1,            // replay speed: 1, 2, 4, 8
+    speed: savedVcrSpeed(), // replay speed (0.25–8x): the last choice, from the first load on (#1590)
     replayTimer: null,
     timelineScope: 3600000, // 1h default ms
     timelineTimestamps: [], // historical timestamps from DB for sparkline
@@ -5198,6 +5199,7 @@
   window._vcrFormatTime = vcrFormatTime;
   window._liveDbPacketToLive = dbPacketToLive;
   window._liveStepPulse = stepPulse;
+  window._liveStepGhost = stepGhost;
   window._liveExpandToBufferEntries = expandToBufferEntries;
   window._liveExpandToBufferEntriesAsync = expandToBufferEntriesAsync;
   window._liveSEG_MAP = SEG_MAP;
@@ -5498,7 +5500,7 @@
       // The operator's long-hop threshold and gap (live.seasonal.santa).
       cfg: cfg.santa,
       // In step with the packet's dot (renderAnimations, tickDt).
-      speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
+      speed: animSpeed,
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
       // Path k is animated after paths 0..k-1, each of which takes a slot
       // while one is free (#1305 N5).
@@ -6589,13 +6591,18 @@
     requestAnimationFrame(tick);
   }
 
+  // The speed the map's animations run at: the replay speed during a
+  // replay, real time otherwise (the saved speed is for replays, #1590).
+  function animSpeed() {
+    return VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1;
+  }
+
   function tickDt(obj, fieldName, now) {
     if (obj[fieldName] === null) obj[fieldName] = now;
     const rawDt = now - obj[fieldName];
     const dt = Math.min(rawDt, 32);
     obj[fieldName] = now;
-    const speed = VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1;
-    return dt * speed;
+    return dt * animSpeed();
   }
 
   function stepPulse(pulse, now, isPaused) {
@@ -6611,6 +6618,14 @@
       pulse.hl_op -= 1.35 * dtSec;
       pulse.hl_weight = pulse.hl_op > 0.4 ? 3 : 2;
     }
+  }
+
+  // A ghost marker's time left, in the same time as the packet's dot.
+  function stepGhost(g, now, isPaused) {
+    if (g.lastTick === null) g.lastTick = now;
+    const dt = now - g.lastTick;
+    g.lastTick = now;
+    if (!isPaused) g.timeLeft -= dt * animSpeed();
   }
 
   function renderAnimations(now) {
@@ -6641,13 +6656,7 @@
     // Render Ghosts (VCR-aware timeout)
     for (let i = activeGhosts.length - 1; i >= 0; i--) {
       const g = activeGhosts[i];
-      if (g.lastTick === null) g.lastTick = now;
-      const dt = now - g.lastTick;
-      g.lastTick = now;
-
-      if (!isPaused) {
-        g.timeLeft -= dt * (VCR.speed || 1);
-      }
+      stepGhost(g, now, isPaused);
 
       if (g.timeLeft <= 0) {
         if (animLayer && animLayer.hasLayer(g.marker)) {
@@ -7880,11 +7889,12 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
     // #1577 — move the generation on, never back to 0: a Rewind or scrub
     // whose first page is still loading must not pass its check when the
-    // next visit's generation climbs back to the same number.
+    // next visit's generation climbs back to the same number. First, so that
+    // nothing below can skip it (#1590).
     VCR.replayGen++;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
     // #1518 review F1 — leaving Live ends the replay for good: the old
     // replay's resume() and its page callback must not pass their checks
     // in a new visit either.
