@@ -78,7 +78,7 @@ const (
 // Only this process sets it, in-process (handleAs): a queue file
 // has no field for it, so a browser command is never counted as telemetry.
 // Browser commands are kind NULL.
-const logKindTelemetry = "telemetry"
+const logKindTelemetry = gateway.LogKindTelemetry
 
 // gatewayPublisher sends one command. Publish returns once the broker
 // acknowledged it (QoS 1) or failed. Connected reports an open connection:
@@ -793,9 +793,8 @@ func (s *Store) CountTelemetrySpend(ctx context.Context, observer string, since 
 			(SELECT COUNT(*) FROM gateway_log WHERE created_at >= ? AND published_at IS NOT NULL AND kind = ?) +
 			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE at >= ?)`, since, logKindTelemetry, since).Scan(&n)
 	} else {
-		err = s.db.QueryRowContext(ctx, `SELECT
-			(SELECT COUNT(*) FROM gateway_log WHERE observer = ? AND published_at >= ? AND kind = ?) +
-			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE observer = ? AND at >= ?)`,
+		// The same count the server shows on the observer page.
+		err = s.db.QueryRowContext(ctx, gateway.SQLTelemetrySpendByObserver,
 			observer, since, logKindTelemetry, observer, since).Scan(&n)
 	}
 	return n, err

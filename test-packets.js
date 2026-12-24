@@ -1678,13 +1678,23 @@ console.log('\n=== packets.js: TableResponsive change event and reveal (#1511) =
       getAttribute: (k) => (k in e.attrs ? e.attrs[k] : null),
       setAttribute: (k, v) => { e.attrs[k] = String(v); },
       addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
-      appendChild: (c) => { c.parent = e; e.children.push(c); return c; },
-      remove: () => { if (e.parent) { e.parent.children.splice(e.parent.children.indexOf(e), 1); e.parent = null; } },
-      click: () => (listeners.click || []).forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} })),
+      // As in the browser, moving or removing the focused element drops the
+      // focus to <body> (#1618).
+      appendChild: (c) => { if (c.parent) c.remove(); c.parent = e; e.children.push(c); return c; },
+      remove: () => {
+        if (ctx.document.activeElement === e) ctx.document.activeElement = ctx.document.body;
+        if (e.parent) { e.parent.children.splice(e.parent.children.indexOf(e), 1); e.parent = null; }
+      },
+      get parentNode() { return e.parent; },
+      focus: () => { ctx.document.activeElement = e; },
+      // detail: 1 for a mouse click or a tap; 0 for Enter or Space on the
+      // focused button (#1618).
+      click: (detail = 1) => (listeners.click || []).forEach((fn) => fn({ detail, stopPropagation() {}, preventDefault() {} })),
     };
     return e;
   };
   ctx.document.createElement = fakeEl;
+  ctx.document.activeElement = ctx.document.body;
   // Priority 3 hides at <= 1024 px, 4 at <= 900, 5 at <= 768; a spacer row is
   // one cell across, as the list's are.
   const makeTable = () => {
@@ -1766,6 +1776,112 @@ console.log('\n=== packets.js: TableResponsive change event and reveal (#1511) =
     assert(t.querySelector('.col-rehide-pill'), 'the "hide" button is still there');
     assert.strictEqual(t.querySelectorAll('.col-hidden').length, 0, 'every column and cell still shown');
     assert.strictEqual(changes(t), 2, 'no event for a re-apply that changes nothing');
+  });
+
+  // #1618: by keyboard, "+N hidden" did nothing. A re-apply runs after every
+  // render of the rows (the tbody MutationObserver) and drew a new button
+  // each time, so the focus fell off the old one to <body> before Enter.
+  const revealPill = (t) => t.querySelectorAll('.col-hidden-pill').find((p) => !p.classList.contains('col-rehide-pill')) || null;
+  const focused = () => ctx.document.activeElement;
+
+  test('#1618: a re-apply after a render keeps the "+N hidden" button and its focus', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    const pill = revealPill(t);
+    pill.focus();
+    TR.apply(t);
+    TR.apply(t);
+    assert.strictEqual(revealPill(t), pill, 'the same button, not a new one');
+    assert.strictEqual(t.querySelectorAll('.col-hidden-pill').length, 1, 'one button');
+    assert.strictEqual(focused(), pill, 'the focus stays on it');
+    assert.strictEqual(pill.textContent, '+3 hidden');
+  });
+
+  test('#1618: a re-apply that hides fewer columns updates the kept button and keeps its focus', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    const pill = revealPill(t);
+    pill.focus();
+    ctx.window.innerWidth = 1000;
+    TR.apply(t);
+    assert.strictEqual(revealPill(t), pill, 'the same button');
+    assert.strictEqual(pill.textContent, '+1 hidden');
+    assert(/^1 columns hidden/.test(pill.getAttribute('aria-label')), 'aria-label follows: ' + pill.getAttribute('aria-label'));
+    // The last shown header moved from the second to the fifth: the button with it.
+    const ths = t.querySelectorAll('thead > tr > th');
+    assert.strictEqual(pill.parentNode, ths[4], 'the button is in the last shown header');
+    assert.strictEqual(focused(), pill, 'the focus moved with it');
+  });
+
+  test('#1618: a re-apply that hides no column removes the kept button', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    revealPill(t).focus();
+    ctx.window.innerWidth = 1400;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 0, 'precondition: every column fits');
+    assert(!revealPill(t), 'no "+N hidden" button when nothing is hidden');
+  });
+
+  test('#1618: Enter or Space on "+N hidden" shows the columns and puts the focus on "hide"', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    const pill = revealPill(t);
+    const host = pill.parentNode;
+    pill.focus();
+    pill.click(0);
+    assert.strictEqual(hiddenThs(t), 0, 'every column shown');
+    const rehide = t.querySelector('.col-rehide-pill');
+    assert(rehide, 'a "hide" button');
+    assert.strictEqual(rehide.parentNode, host, 'where "+N hidden" was');
+    assert.strictEqual(focused(), rehide, 'the focus is on "hide", not on <body>');
+  });
+
+  test('#1618: Enter or Space on "hide" hides the columns and puts the focus on "+N hidden"', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    revealPill(t).focus();
+    revealPill(t).click(0);
+    const rehide = t.querySelector('.col-rehide-pill');
+    TR.apply(t); // a render while shown
+    assert.strictEqual(focused(), rehide, 'a render keeps the focus on "hide"');
+    rehide.click(0);
+    assert.strictEqual(hiddenThs(t), 3, 'hidden again');
+    assert.strictEqual(t.querySelector('.col-rehide-pill'), null, '"hide" gone');
+    assert(revealPill(t), 'a "+N hidden" button');
+    assert.strictEqual(focused(), revealPill(t), 'the focus is on "+N hidden"');
+  });
+
+  test('#1618: a mouse click or a tap moves no focus, as before', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    // The browser focuses a button on mousedown; the click (detail 1) then
+    // removes it, and the focus falls to <body> as on master.
+    revealPill(t).focus();
+    revealPill(t).click(1);
+    assert.strictEqual(hiddenThs(t), 0);
+    assert.strictEqual(focused(), ctx.document.body, 'no focus moved to "hide"');
+    const rehide = t.querySelector('.col-rehide-pill');
+    rehide.focus();
+    rehide.click(1);
+    assert.strictEqual(hiddenThs(t), 3);
+    assert.strictEqual(focused(), ctx.document.body, 'no focus moved to "+N hidden"');
+  });
+
+  test('#1618: a click from script (not on the focused button) moves no focus', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    ctx.document.activeElement = ctx.document.body;
+    revealPill(t).click(0);
+    assert.strictEqual(hiddenThs(t), 0);
+    assert.strictEqual(focused(), ctx.document.body);
   });
 }
 

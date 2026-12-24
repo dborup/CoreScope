@@ -28,8 +28,8 @@
  *      order; only frames 5, 6, 26, 29 are written (no CLI line, no message
  *      sync); the link request is POST /api/account/admin-login-links
  *      {pubkey, perms: 3, fwLevel: 2} and nothing else; the page waits for
- *      GET /api/account/requests/{id} to say done; Done shows the owner card
- *      "Admin login (self-reported)";
+ *      GET /api/account/requests/{id} to say done; Done shows the owner row
+ *      with the badge "Admin login" and, open, "(self-reported)" (#1617);
  *   4. the password never appears in a request (URL, body, headers), in
  *      localStorage or sessionStorage, or in the URL;
  *   5. the owner's second attempt: MeshView refuses the first run (409),
@@ -209,8 +209,20 @@ function accountBody(rec) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(SHOT_DIR, name + '.png') });
   }
+  // #1617: one-click linking sits in "Link a node", which is closed while
+  // the account owns a node: open it with a real tap (a click on desktop).
+  async function openLinkPanel(page) {
+    const toggle = '[data-testid="account-link-toggle"]';
+    await page.waitForSelector(toggle, { timeout: 15000 });
+    if (await page.getAttribute(toggle, 'aria-expanded') !== 'true') {
+      const touch = await page.evaluate(() => navigator.maxTouchPoints > 0);
+      if (touch) await tapWhenSettled(page, toggle); else await page.click(toggle);
+    }
+    assert(await page.getAttribute(toggle, 'aria-expanded') === 'true', '"Link a node" did not open');
+  }
   async function openLinks(page) {
     await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+    await openLinkPanel(page);
     await page.waitForSelector('[data-testid="account-oneclick"]', { timeout: 15000 });
   }
   function statusText(page) { return page.locator('[data-testid="account-oneclick-status"]').textContent(); }
@@ -328,7 +340,10 @@ function accountBody(rec) {
       await u.tap('[data-testid="account-oneclick-done"]');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="account-owner-card"]')].some((c) => /Hilltop/.test(c.textContent)), null, { timeout: 10000 });
       const card = page.locator('[data-testid="account-owner-card"]', { hasText: 'Hilltop' });
-      assert(/Admin login \(self-reported\)/.test(await card.textContent()), 'card: ' + await card.textContent());
+      // #1617: the closed row's badge is the short "Admin login"; the open
+      // row says the companion reported the login itself (self-reported).
+      assert((await card.locator('.acct-tier').textContent()) === 'Admin login', 'badge: ' + await card.locator('.acct-tier').textContent());
+      assert(/companion reported the login itself.*\(self-reported\)/.test(await card.textContent()) && !/Verified owner/.test(await card.textContent()), 'card: ' + await card.textContent());
       const opts = await page.locator('[data-testid="account-oneclick-node"] option').allTextContents();
       assert(opts.join(' | ') === 'Club room (room)', 'Hilltop is no longer offered: ' + opts.join(' | '));
       const leak = rec.requests.filter((r) => (r.url + r.body + r.headers).includes(PW));
@@ -462,6 +477,7 @@ function accountBody(rec) {
     const page = await ctx.newPage();
     await step('375x560: without the transport module there is no one-click section', async () => {
       await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+      await openLinkPanel(page);
       await page.waitForSelector('[data-testid="account-link-get-code"]', { timeout: 15000 });
       assert(await page.locator('[data-testid="account-oneclick"]').count() === 0, 'section shown');
     });

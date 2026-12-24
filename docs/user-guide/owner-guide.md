@@ -61,13 +61,13 @@ Nothing on the node changes. Your browser logs in through your companion, and lo
 
 A link made in one click is an owner by **admin login (self-reported)**. The site cannot check the login itself, so:
 
-- the node's card on your account page says **Admin login (self-reported)**;
+- the node's row on your account page has the badge **Admin login**, and other owners see you as **Admin login (self-reported)**;
 - the public "N verified owners" count leaves you out;
 - a verified owner who was there before you can object to you.
 
-![The node's card: Admin login (self-reported), Edit station data and Leave](img/owner-guide/owner-card-desktop.png)
+![The node's open row: the Admin login badge, Open node page, Edit station data, Show me publicly as owner and Leave this node](img/owner-guide/owner-card-desktop.png)
 
-You become a **verified owner** with the code in the node's name. On the account page, tick the node and tap **Get one code**. Then run two commands on the node, over USB or with remote admin in the MeshCore app:
+You become a **verified owner** with the code in the node's name. On the account page, tap **Link a node**, tick the node and tap **Get one code**. Then run two commands on the node, over USB or with remote admin in the MeshCore app:
 
 - `set name` with the suggested name: your node's name with the code at the end;
 - `advert`: a flood advert.
@@ -80,7 +80,7 @@ Both kinds of owner can enter station data in the same way. More about links, co
 
 Once the node is linked, you fill in its station data on the node page. No code and no advert are needed.
 
-1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in and tap **Edit** in the **Station** card's header.
+1. On the account page, open the node's row and tap **Edit station data**. Or open the node page while signed in and tap **Edit** in the **Station** card's header.
 2. The fields open in place of the card (on a phone, in a sheet from the bottom of the screen). They say **You own this node**, and start from the values in use.
 3. Fill in or change what you know. Every field is optional.
 4. Tap **Save**. After a moment the page says **Saved.** and the **Station** card shows the new values. **Cancel** throws away what you typed.
@@ -229,7 +229,7 @@ There is no runtime in hours: the site does not measure consumption. The station
 ![The Power cut tab on a desktop: the classes, by role, and the station list with battery and solar](img/owner-guide/analytics-power-desktop.png)
 
 - **Owners** (`#/analytics?tab=owners`): how many nodes have an owner, how much of the network is covered and how complete the station data is. The totals count every link, whether the owner opted in or not, and name no one.
-- **The public owner list** on the Owners tab names only owners who opt in. To opt in, tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card on your account page. If you opt in, your newest public contact saved through a link becomes your name there. Without a public contact you are listed as "Anonymous owner".
+- **The public owner list** on the Owners tab names only owners who opt in. To opt in, open the node's row on your account page and tick **Show me publicly as owner** (it puts you on the public owner list and in the owner count on the node page). If you opt in, your newest public contact saved through a link becomes your name there. Without a public contact you are listed as "Anonymous owner".
 
 ## Set your observer's position
 

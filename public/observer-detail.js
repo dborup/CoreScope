@@ -185,8 +185,8 @@ window.ObserverDetailNaiveBanner = {
       analyticsP.catch(function() {});
       // The repeaters this observer is asked
       // through for their readings, one request a visit and only while the
-      // server collects telemetry (NodeTelemetry.scoutList); null or an
-      // empty list draws no section. It never rejects.
+      // server collects telemetry (NodeTelemetry.scoutList); null or no
+      // repeater draws no section. It never rejects.
       if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
       const scoutP = scoutListP;
       const obs = await obsP;
@@ -205,9 +205,9 @@ window.ObserverDetailNaiveBanner = {
       }
       const scoreDataDoneP = fillScoreDataSection(obs, generation, scoreDataP);
       loadAirtimeCards(loadId);
-      scoutP.then(function(list) {
+      scoutP.then(function(answer) {
         if (generation !== detailGeneration) return;
-        fillScoutRegion(list);
+        fillScoutRegion(answer);
       });
       skewP.then(function(arr) {
         if (generation !== detailGeneration) return;
@@ -264,14 +264,14 @@ window.ObserverDetailNaiveBanner = {
     }
   }
 
-  // The Telemetry section, the Scout's list
-  // (NodeTelemetry.scoutSection, built with createElement), or nothing when
-  // there is no repeater to show or the list was not asked.
-  function fillScoutRegion(list) {
+  // The Telemetry section, the Scout's list with the limits on one
+  // observer (NodeTelemetry.scoutSection, built with createElement), or
+  // nothing when there is no repeater to show or the list was not asked.
+  function fillScoutRegion(answer) {
     const region = document.getElementById('obsTelemetryRegion');
     const NT = window.NodeTelemetry;
     if (!region || !NT) return;
-    const box = list ? NT.scoutSection(list, NT.agoText) : null;
+    const box = answer ? NT.scoutSection(answer.repeaters, NT.agoText, answer) : null;
     region.textContent = '';
     if (box) region.appendChild(box);
   }
@@ -1149,8 +1149,11 @@ window.ObserverDetailNaiveBanner = {
   function renderRecentPackets(packets) {
     const el = document.getElementById('obsRecentPackets');
     if (!el || !packets.length) { if (el) el.innerHTML = '<div class="text-muted">No recent packets.</div>'; return; }
-    el.innerHTML = `<table class="data-table" style="font-size:0.85em">
-      <thead><tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Hash</th><th scope="col">SNR</th><th scope="col">RSSI</th><th scope="col">Hops</th><th scope="col"></th></tr></thead>
+    // #1634: the wrapper and data-priority, as Direct Neighbors does, so the
+    // table fits its card on a phone: RSSI and Hops (5) go behind "+N hidden"
+    // at <= 768 px, and a revealed table scrolls inside the wrapper, not the page.
+    el.innerHTML = `<div class="table-fluid-wrap"><table class="data-table" id="obsRecentTable" style="font-size:0.85em">
+      <thead><tr><th scope="col" data-priority="1">Time</th><th scope="col" data-priority="1">Type</th><th scope="col" data-priority="1">Hash</th><th scope="col" data-priority="1">SNR</th><th scope="col" data-priority="5">RSSI</th><th scope="col" data-priority="5">Hops</th><th scope="col" data-priority="1"></th></tr></thead>
       <tbody>${packets.map(p => {
         const decoded = typeof p.decoded_json === 'string' ? JSON.parse(p.decoded_json) : (p.decoded_json || {});
         const rawHops = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : (p.path_json || []);
@@ -1173,7 +1176,9 @@ window.ObserverDetailNaiveBanner = {
           <td>${viewPathBtn}</td>
         </tr>`;
       }).join('')}</tbody>
-    </table>`;
+    </table></div>`;
+    var recentTable = document.getElementById('obsRecentTable');
+    if (recentTable && window.TableResponsive) window.TableResponsive.register(recentTable);
 
     // SECURITY (PR #1539, djb finding): inline onclick= is a CSP blocker and
     // an XSS-amplification path if data ever sneaks in. Replaced with a
@@ -1208,6 +1213,7 @@ window.ObserverDetailNaiveBanner = {
       location.hash = row.dataset.value;
     });
   }
+  window.renderRecentPackets = renderRecentPackets;
 
   // #1640 — populate the "Compare with…" dropdown with all other observers.
   // Uses the same /observers list endpoint the observers page already caches,
