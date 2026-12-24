@@ -74,7 +74,8 @@ The control sits under the region filter and reads **Denmark: All** until you pi
 - **Search** matches the start of any word in a name, and the start of a code, in every layer at once:
   - "aar" finds Aarhus, Aars and Årslev;
   - "800" finds 8000 Aarhus C;
-  - æ, ø and å match ae, oe and aa, and case does not matter.
+  - æ, ø and å match ae, oe and aa, and case does not matter. When that finds nothing, o and a are tried for ø and å ("Kobenhavn", "Arhus").
+  - A trailing "kommune" is ignored, and so is a trailing "s" ("Københavns") when the name with it finds nothing. "kbh" and "copenhagen" mean København.
   - Each layer shows up to 30 hits; type more to narrow the list.
 - **The tabs** (Region, Landsdel, Kommune, Postnr) browse a whole layer while the search box is empty.
   - Kommuner are sorted the Danish way, so Aabenraa, Aalborg and Aarhus come last, as if they started with Å.
@@ -165,7 +166,7 @@ The customizer's **Display** tab has a **Danish Areas** section (only where the 
 
 | Setting | Key (export) | Default | Off |
 |--|--|--|--|
-| Show the Danish area filter | `showControl` | on | The control is hidden on every page. A link's DAGI parameter (`kommune=`, `landsdel=`, `dkregion=`, `postnr=`) is stripped from the URL and ignored, so nothing is filtered. Your saved choice is kept and applies again when you turn the control back on. Home's own `?postnr=` (Find your area) is not a filter and stays, also when you turn the control off while Home is open. Analytics › Areas (DAGI) still lists the areas, but says the filter is turned off in Customize › Display, and its area names are plain text: a row or map tap picks none. |
+| Show the Danish area filter | `showControl` | on | The control is hidden on every page. A link's DAGI parameter (`kommune=`, `landsdel=`, `dkregion=`, `postnr=`) is stripped from the URL and ignored, so nothing is filtered. Your saved choice is kept and applies again when you turn the control back on. Home's own `?postnr=` and `?findKommune=` (Find your area) are not filters and stay, also when you turn the control off while Home is open. Analytics › Areas (DAGI) still lists the areas, but says the filter is turned off in Customize › Display, and its area names are plain text: a row or map tap picks none. |
 | Show the note about nodes with no position | `showHiddenNotice` | on | The "N nodes have no position" line is left out on every page, and its count is not fetched. |
 
 In an export they are the `dagi` section, for example `"dagi": { "showControl": false }`. An import with any other value than `true` or `false` is refused, and an unknown key is ignored.

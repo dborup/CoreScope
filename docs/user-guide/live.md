@@ -38,10 +38,16 @@ The Live page has a built-in VCR (video cassette recorder) for packet replay.
 
 | Button | Action |
 |--------|--------|
-| ⏸ Pause | Freeze the feed. New packets are buffered but not displayed. |
-| ▶ Play | Resume live feed or start replay. |
-| ⏪ Rewind | Step backward through packet history. |
-| ⏩ Fast-forward | Replay at 2×, 4×, or 8× speed. |
+| ⏪ Rewind | Replay the whole timeline scope from its start at 1×. Its tooltip names the span, for example "Replay the last 1 h from its start". |
+| ⏸ Pause / ▶ Play | Pause freezes the feed: new packets are buffered but not shown. Play goes on with a paused replay from where it stopped; with no replay to go on with, it returns to the live feed. |
+| LIVE | Leave the replay and jump back to the live feed. |
+| Speed (1x) | Each tap steps through ¼x, ½x, 1x, 2x, 4x and 8x. A running replay goes on from where it is at the new speed. The site remembers your choice in this browser. |
+
+A replay loads its packets from the server in pages as it plays. A line in the VCR bar says what is happening:
+
+- **Loading packets…** when the first page takes longer than a moment, and **Loading more packets…** when the replay has played everything it has and waits for the next page.
+- "Some packets of this replay are gone from server memory and were skipped." when the server no longer holds part of the time you replay. It is said once per replay.
+- "Could not load packets (…). Trying again in N s (1 of 4)…" when a page fails. It tries 4 times, after 1, 2, 4 and 8 seconds. If it still fails and the replay has packets left, it plays them ("Could not load more packets (…). Playing what is loaded."). Otherwise the replay stops ("Replay stopped: packets could not be loaded (…).") and that line stays for 15 seconds.
 
 While paused, a badge shows how many packets arrived that you haven't seen yet.
 

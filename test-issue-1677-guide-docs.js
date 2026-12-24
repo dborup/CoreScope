@@ -232,9 +232,89 @@ test('every bold label of the section is a string in observer-relays.js or obser
   assert.ok(!missing.length, 'not in the code: ' + missing.join(', '));
 });
 
+// ── The other gaps since v0.2.13 ─────────────────────────────────────────
+test('Find your area: kommune names, the pick list cap and findKommune= (#1326 M2)', () => {
+  const md = read('docs/user-guide/getting-started.md');
+  const js = read('public/home-area.js');
+  has(js, "label: 'Postnummer or kommune'");
+  has(md, '**Postnummer or kommune**');
+  assert.ok(/CHOICES_CAP = 8;/.test(js), 'the pick list cap moved');
+  has(md, 'at most 8 rows');
+  has(js, "KOMMUNE_PARAM = 'findKommune'");
+  has(md, '`#/home?findKommune=0265`');
+  has(js, "'Postnumre named ' + name + ':'");
+  has(md, '**Postnumre named Roskilde:**');
+  has(read('public/dagi-filter.js'), "NAME_ALIASES = { copenhagen: 'koebenhavn', kbh: 'koebenhavn' }");
+  has(md, '"kbh" and "copenhagen" mean København');
+});
+
+test('Probably replaced hardware: the rule\'s numbers and labels (#1340 M3)', () => {
+  const md = read('docs/user-guide/nodes.md');
+  const go = read('cmd/server/node_replacement.go');
+  assert.ok(/replacementWindow = 24 \* time\.Hour/.test(go) && /replacementMaxDistM = 100\.0/.test(go) && /replacementOldQuietMin = 72 \* time\.Hour/.test(go), 'the rule moved');
+  has(md, 'within 100 m');
+  has(md, 'at least 3 days');
+  has(md, 'within 24 hours');
+  const js = read('public/node-replacement.js');
+  has(js, "'Probably replaced by'");
+  has(js, "'Probably replaced'");
+  has(md, '**Probably replaced by**');
+});
+
+test('Reach: the scan limit and the Partial results note (#1411)', () => {
+  assert.strictEqual(goConst('cmd/server/node_reach.go', 'reachScanRowLimit'), 200000);
+  has(read('docs/user-guide/nodes.md'), 'at most 200,000 observations');
+  has(read('public/node-reach.js'), '<strong>Partial results.</strong>');
+  has(read('docs/user-guide/nodes.md'), '**Partial results.**');
+});
+
+test('Propagation: sort, picked nodes, the 20-node and 50-row limits (#1412)', () => {
+  const s = section(ANALYTICS, 'Propagation', 2);
+  const js = read('public/analytics-propagation.js');
+  assert.ok(/MAX_NODES = 20;/.test(js), 'the node cap moved');
+  assert.strictEqual(goConst('cmd/server/propagation.go', 'propListLimit'), 50);
+  has(s, 'Up to 20 nodes');
+  has(s, 'not just the 50 rows');
+  ['Sort links', 'Most packets', 'Longest first', 'My nodes', 'Find a repeater or room server'].forEach((l) => { has(js, "'" + l); has(s, '**' + l + '**'); });
+  has(js, "' for selected nodes'");
+  has(s, '"for selected nodes"');
+});
+
+test('Live VCR: the buttons, the speeds and the replay status lines (#1502, #1518, #1533)', () => {
+  const md = read('docs/user-guide/live.md');
+  const live = read('public/live.js');
+  assert.ok(!/Fast-forward/.test(md), 'the guide still names a fast-forward button');
+  assert.ok(!/id="vcrF/.test(live), 'live.js has a fast-forward button again');
+  has(live, 'const speeds = [0.25, 0.5, 1, 2, 4, 8];');
+  has(md, '¼x, ½x, 1x, 2x, 4x and 8x');
+  has(read('public/live-replay-pages.js'), 'RETRY_DELAYS = [1000, 2000, 4000, 8000]');
+  has(md, 'after 1, 2, 4 and 8 seconds');
+  assert.ok(/REPLAY_FAILED_SHOW_MS = 15000/.test(live));
+  has(md, 'stays for 15 seconds');
+  ["'Loading packets…'", "'Loading more packets…'", "'Some packets of this replay are gone from server memory and were skipped.'",
+    "'Replay stopped: packets could not be loaded ('", "'). Playing what is loaded.'"].forEach((t) => has(live, t, 'live.js'));
+  ['**Loading packets…**', '**Loading more packets…**', 'Some packets of this replay are gone from server memory and were skipped.',
+    'Replay stopped: packets could not be loaded', 'Playing what is loaded.'].forEach((t) => has(md, t));
+  has(read('public/live-replay-pages.js'), "'Replay the last ' + span + ' from its start'");
+  has(md, '"Replay the last 1 h from its start"');
+});
+
+test('Wardriving leaves blacklisted observers out of its observer lists (#1648)', () => {
+  assert.ok(/resp\.Observers = visibleOf\(s\.hiddenIdentities\(\), resp\.Observers, hidesWardrivingObserver\)/.test(read('cmd/server/routes.go')));
+  has(section(ANALYTICS, 'Wardriving', 2), '`observerBlacklist` is not listed');
+  has(read('docs/user-guide/configuration.md'), 'Analytics → Wardriving (**Coverage by Observer**');
+});
+
+test('Incremental vacuum batches (#1337)', () => {
+  assert.strictEqual(goConst('cmd/ingestor/incremental_vacuum.go', 'incrementalVacuumBatchPages'), 256);
+  has(read('docs/user-guide/configuration.md'), 'in batches of 256 pages');
+  has(read('docs/user-guide/database.md'), 'in batches of 256');
+});
+
 // ── Links between the files ──────────────────────────────────────────────
 test('the links in the touched guides resolve', () => {
-  const bad = [].concat(...[AREA, ANALYTICS, OWNER].map((f) => brokenLinks(f, read(f))));
+  const bad = [].concat(...[AREA, ANALYTICS, OWNER, 'docs/user-guide/getting-started.md', 'docs/user-guide/nodes.md',
+    'docs/user-guide/live.md', 'docs/user-guide/packets.md', 'docs/user-guide/configuration.md', 'docs/user-guide/database.md'].map((f) => brokenLinks(f, read(f))));
   assert.ok(!bad.length, bad.join('; '));
 });
 
