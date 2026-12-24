@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/gateway"
+	"github.com/meshcore-analyzer/gateway/gatewaytest"
 )
 
 // GET /api/gateway/hops/{pubkey}, what the picker of the
@@ -180,26 +182,24 @@ func TestGatewayHops_TheChecksOfM(t *testing.T) {
 		}
 	}
 	_ = m3
-	// m1 is an observer too, under a name of its own.
-	e.setObserver(strings.ToUpper(m1), "off", 1, gwTestSource, e.clock)
-	e.exec(`UPDATE observers SET name = 'Lookout' WHERE id = ?`, strings.ToUpper(m1))
-	for name, hide := range map[string]func(on bool){
-		"the node blacklist":     func(on bool) { e.srv.cfg.SetNodeBlacklist(onOff(on, m1)) },
-		"the observer blacklist": func(on bool) { e.srv.cfg.ObserverBlacklist = onOff(on, m1) },
-		"a hidden node name":     func(on bool) { e.srv.cfg.SetHiddenNamePrefixes(onOff(on, "Fir")) },
-		"a hidden observer name": func(on bool) { e.srv.cfg.SetHiddenNamePrefixes(onOff(on, "Look")) },
-	} {
-		hide(true)
-		_, got, body := e.hops(e.target)
-		hide(false)
-		if p := prefixesOf(got.Repeaters); !reflect.DeepEqual(p, []string{"4444", "eeee"}) || len(got.Links) != 0 ||
-			strings.Contains(body, "3333") || strings.Contains(body, "First") {
-			t.Errorf("hidden by %s: %v %s", name, p, body)
+	// The identity rule's matrix, on a repeater the graph links to m2: a
+	// hidden one is in no list and no link, and its name is nowhere.
+	e.middle(gwIdentityKey, "")
+	e.srv.getNeighborGraph().upsertEdge(gwIdentityKey, m2, m2[:4], e.obs, f64(6), e.clock)
+	e.eachIdentityCase(gwIdentityKey, func(c string, hidden bool) {
+		code, got, body := e.hops(e.target)
+		listed, linked := false, false
+		for _, r := range got.Repeaters {
+			listed = listed || r.Pubkey == gwIdentityKey
 		}
-	}
-	if _, got, _ := e.hops(e.target); !reflect.DeepEqual(prefixesOf(got.Repeaters), []string{"3333", "4444", "eeee"}) {
-		t.Fatalf("shown again: %v", prefixesOf(got.Repeaters))
-	}
+		for _, l := range got.Links {
+			linked = linked || l.A == "abab" || l.B == "abab"
+		}
+		named := strings.Contains(body, "abab") || strings.Contains(body, gatewaytest.IdentityNode)
+		if code != http.StatusOK || listed == hidden || linked == hidden || named == hidden {
+			t.Errorf("%s, hidden %v: %d, listed %v, linked %v, named %v: %s", c, hidden, code, listed, linked, named, body)
+		}
+	})
 }
 
 // A repeater that came back without a name is hidden by the name it had
@@ -565,7 +565,10 @@ func TestOpenAPI_GatewayHopsNamesTheShape(t *testing.T) {
 }
 
 // The repeaters' read uses the nodes' primary key for each prefix count,
-// and inactive_nodes' for the inactive name.
+// inactive_nodes' for the inactive name, and for the observer names the
+// ingestor's index on observers' ids in any case, which the gateway
+// migration the env runs makes: one search per repeater, never a scan of
+// observers.
 func TestGatewayHops_QueryPlan(t *testing.T) {
 	e := newRoutesEnv(t)
 	planOf := func(query string) string {
@@ -594,6 +597,9 @@ func TestGatewayHops_QueryPlan(t *testing.T) {
 		}
 		if strings.Contains(p, "SCAN i") {
 			t.Errorf("%s, the inactive name: %s", name, p)
+		}
+		if !strings.Contains(p, "SEARCH o USING INDEX "+dbschema.ObserverIDNocaseIndex) || strings.Contains(p, "SCAN o") {
+			t.Errorf("%s, the observer names: %s", name, p)
 		}
 	}
 	if p := planOf(sqlHopRepeaters); !strings.Contains(p, "SEARCH i USING INDEX sqlite_autoindex_inactive_nodes_1") {
