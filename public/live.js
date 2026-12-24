@@ -1402,6 +1402,8 @@
   // unless a new replay starts.
   const REPLAY_FAILED_SHOW_MS = 15000;
   const REPLAY_WAITING_TEXT = 'Loading more packets…';
+  // #1533 — a page the server marked partial says packets were skipped, once.
+  const REPLAY_PARTIAL_TEXT = 'Some packets of this replay are gone from server memory and were skipped.';
   let replayStatusTimer = null;
   let replayWaiting = false; // the replay has played all it has and waits for a page
   function setReplayPageStatus(kind, text) {
@@ -1463,6 +1465,10 @@
     function attempt() {
       return pager.next().then(function(pkts) {
         if (tries && current()) setReplayPageStatus(null);
+        if (pager.partial && !pager.partialShown && current()) {
+          pager.partialShown = true;
+          setReplayPageStatus('partial', REPLAY_PARTIAL_TEXT);
+        }
         return pkts;
       }, function(err) {
         if (!current()) throw err;

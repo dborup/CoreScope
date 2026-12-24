@@ -862,6 +862,67 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     r.advance(60000);
     assert.strictEqual(r.VCR.replayClock, null, 'the replay clock stays cleared (nothing played after LIVE)');
   });
+
+  // #1533 — the replay's status line (#vcrPageStatus) as a plain object,
+  // with every text it was given, and pages answered when the test says.
+  function withPageStatus(r) {
+    const el = { hidden: true, dataset: {}, shown: [], getBoundingClientRect: () => ({ height: 20 }) };
+    let text = '';
+    Object.defineProperty(el, 'textContent', { get: () => text, set: (v) => { text = v; if (v) el.shown.push(v); } });
+    const byId = r.ctx.document.getElementById;
+    r.ctx.document.getElementById = (id) => (id === 'vcrPageStatus' ? el : byId(id));
+    const held = [];
+    // Only the replay's pages; loadNodes()' other requests never answer.
+    r.ctx.fetch = (url) => new Promise((res) => { if (url.startsWith('/api/packets?')) held.push({ url, res }); });
+    const T = Date.UTC(2026, 0, 2);
+    const answer = (i, ids, extra) => held[i].res({
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: () => Promise.resolve(Object.assign({ packets: ids.map((id) => ({ id, hash: 'p' + id, timestamp: new Date(T + id * 1000).toISOString(), raw_hex: '00', path_json: '[]' })) }, extra)),
+    });
+    return { el, held, answer };
+  }
+  const ids = (from, n) => Array.from({ length: n }, (_, k) => from + k);
+
+  test('#1533: a page the server marks partial says once that packets were skipped; it stays up while the replay plays', async () => {
+    const r = makeReplay();
+    const s = withPageStatus(r);
+    r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000);
+    s.answer(0, ids(1, 50)); // a full first page: more to come
+    await settle();
+    assert.strictEqual(s.held.length, 2, 'precondition: the next page was asked for');
+    assert.strictEqual(s.el.hidden, true, 'a complete page says nothing');
+    // limit 3 as the server applied it: a full page, so a third follows.
+    s.answer(1, ids(60, 3), { partial: true, limit: 3 });
+    await settle();
+    assert.strictEqual(s.el.hidden, false);
+    assert.strictEqual(s.el.dataset.kind, 'partial');
+    assert.ok(/skipped/.test(s.el.textContent), 'the line says packets were skipped: ' + s.el.textContent);
+    r.advance(1000); // the next group's tick asks for the next page
+    await settle();
+    assert.strictEqual(s.held.length, 3, 'precondition: a third page was asked for');
+    s.answer(2, ids(70, 2));
+    await settle();
+    r.advance(5000);
+    assert.strictEqual(s.el.dataset.kind, 'partial', 'still up while the replay plays');
+    assert.strictEqual(s.el.shown.filter((t) => /skipped/.test(t)).length, 1, 'said once');
+  });
+
+  test('#1533: a first page marked partial says so too; a replay without one never does', async () => {
+    const r = makeReplay();
+    const s = withPageStatus(r);
+    r.ctx.window._liveVcrRewind(3600000);
+    s.answer(0, [1, 2, 3], { partial: true });
+    await settle();
+    assert.strictEqual(s.el.dataset.kind, 'partial');
+    const r2 = makeReplay();
+    const s2 = withPageStatus(r2);
+    r2.ctx.window._liveVcrRewind(3600000);
+    s2.answer(0, [1, 2, 3]);
+    await settle();
+    r2.advance(60000);
+    assert.ok(!s2.el.shown.some((t) => /skipped/.test(t)), 'no skipped line: ' + s2.el.shown);
+  });
 }
 
 // ===== getFavoritePubkeys =====
