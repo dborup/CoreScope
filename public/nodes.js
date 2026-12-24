@@ -2505,8 +2505,13 @@
     const tbody = document.getElementById('nodesBody');
     if (!tbody) return;
 
+    // #1616, #1658: the redraw replaces every row, and whatever had the
+    // keyboard focus in one with it (a theme refresh, a WS update, the
+    // favourite star's own toggle).
+    const kept = window.TableFocus ? rowFocus(tbody) : null;
     if (!nodes.length) {
       tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
+      if (kept) restoreRowFocus(tbody, kept);
       return;
     }
 
@@ -2516,16 +2521,6 @@
     const myKeys = new Set(MyNodes.keys());
 
     const dupMap = buildDupNameMap(_allNodes);
-    // #1616 followup: capture the focused row's data-key BEFORE we replace
-    // the tbody — async events (`theme-refresh`, ws node updates, etc.)
-    // can fire renderRows() while the user is keyboard-navigating. Without
-    // restoration, focus drops to <body> on every re-render and the
-    // slide-over close-path focus-restore loses the race.
-    const tbodyHadFocus = tbody.contains(document.activeElement);
-    const focusedKey = tbodyHadFocus
-      ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
-        document.activeElement.closest('tr[data-key]').getAttribute('data-key')
-      : null;
     tbody.innerHTML = sorted.map(n => {
       const roleColor = ROLE_COLORS[n.role] || '#6b7280';
       const isClaimed = myKeys.has(n.public_key);
@@ -2562,17 +2557,30 @@
       var _ndTbl = document.getElementById('nodesTable');
       if (_ndTbl) window.TableResponsive.register(_ndTbl);
     }
-    // #1616 followup: re-land focus on the replacement <tr> with the
-    // same data-key, if the prior tbody had focus. Without this, an
-    // async re-render (theme-refresh, ws node update) blurs the row
-    // the user just keyboard-navigated to.
-    if (focusedKey) {
-      try {
-        const sel = (window.CSS && CSS.escape) ? CSS.escape(focusedKey) : focusedKey;
-        const fresh = tbody.querySelector('tr[data-key="' + sel + '"]');
-        if (fresh) fresh.focus({ preventScroll: true });
-      } catch (_) {}
+    if (kept) restoreRowFocus(tbody, kept);
+  }
+
+  // #1658: the focus in the rows (TableFocus, table-focus.js, as on
+  // Observers #1632): the row by its node, the control by its cell and its
+  // place among the cell's controls. Null when the focus is not in a row.
+  function rowFocus(tbody) {
+    return window.TableFocus.capture(tbody, tr => tr.getAttribute('data-key'), 'tr[data-key]');
+  }
+
+  // The same control (the star) in the same node's row wherever the order
+  // put it, found with one lookup, without scrolling. A node that is gone
+  // gives the row now in its place, or the last row; no row left gives the
+  // table's first control (a sortable header).
+  function restoreRowFocus(tbody, f) {
+    const T = window.TableFocus;
+    const tr = tbody.querySelector('tr[data-key="' + CSS.escape(f.key) + '"]');
+    let el = T.target(tr, f);
+    if (!tr) {
+      const rows = tbody.querySelectorAll('tr[data-key]');
+      if (rows.length) el = T.target(rows[Math.min(f.row, rows.length - 1)], f);
     }
+    const table = tbody.closest('table');
+    T.focus(el || (table && T.focusables(table)[0]));
   }
 
   /**
