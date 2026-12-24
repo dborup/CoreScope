@@ -1115,10 +1115,15 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			log.Printf("MQTT [%s] observer status error: %v", tag, err)
 		} else if cfg.GatewayEnabled() {
 			// Only a live status refreshes the downlink state: its time
-			// decides whether the observer is offered (§9).
+			// decides whether the observer is offered (§9). It also
+			// shows what became of a Scout's update (§6).
 			originID, _ := msg["origin_id"].(string)
-			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), time.Now().UTC()); err != nil {
+			now := time.Now().UTC()
+			if err := storeDownlinkStatus(store, cfg.Gateway, source.Name, observerID, originID, m.Payload(), now); err != nil {
 				log.Printf("MQTT [%s] observer downlink state error: %v", tag, err)
+			}
+			if err := storeUpdateOutcome(store, cfg.Gateway, source.Name, observerID, originID, meta, now); err != nil {
+				log.Printf("MQTT [%s] update outcome error: %v", tag, err)
 			}
 		}
 		// Insert metrics sample from status message
@@ -1146,7 +1151,7 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 	// stored while the gateway is on (§9).
 	if len(parts) >= 4 && parts[3] == gateway.ResultSuffix {
 		if cfg.GatewayEnabled() {
-			handleTxResult(store, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
+			handleTxResult(store, cfg.Gateway, tag, source.Name, parts[2], m.Payload(), time.Now().UTC())
 		}
 		return
 	}

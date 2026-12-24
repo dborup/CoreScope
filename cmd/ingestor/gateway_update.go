@@ -9,7 +9,8 @@ package main
 // asked, and publishes the update message on the Scout's command topic,
 // through the source its status came through, over the gateway's own
 // publisher. The Scout answers started or dropped on .../txresult
-// (handleTxResult); a started one counts against the per-Scout limit.
+// (handleTxResult); a started one counts against the per-Scout limit, and
+// its outcome is read afterwards (gateway_update_outcome.go).
 
 import (
 	"context"
@@ -31,15 +32,20 @@ type updateRunner struct {
 	// (reserve), so two requests for one Scout never both pass the check
 	// for an update in progress. The publish runs outside it.
 	mu sync.Mutex
+	// settledAt is when the round last settled outcomes (settleDue).
+	settledAt time.Time
 }
 
 func newUpdateRunner(gw *gatewayRunner) *updateRunner {
 	return &updateRunner{gw: gw, queue: channelregistry.NewQueue(gateway.UpdateQueueDir(gw.store.path))}
 }
 
-// RunOnce handles every waiting request, one after the other: updates are
-// rare, so one publish waiting for its broker may hold up the next.
+// RunOnce settles the outcomes whose window or deadline passed, at most
+// every updateSettleEvery, then handles every waiting request, one after
+// the other: updates are rare, so one publish waiting for its broker may
+// hold up the next.
 func (u *updateRunner) RunOnce(ctx context.Context) {
+	u.settleDue(ctx)
 	pending, err := u.queue.PendingValues()
 	if err != nil {
 		log.Printf("[gateway] reading the update queue failed: %v", err)
@@ -141,7 +147,8 @@ func (u *updateRunner) reserve(ctx context.Context, data []byte) (s updateSend, 
 	if pub == nil || !g.cfg.HasSource(req.Source) {
 		return refuse(reasonNoSource)
 	}
-	if reason := u.checkScout(ctx, req, now); reason != "" {
+	st, reason := u.checkScout(ctx, req, now)
+	if reason != "" {
 		return refuse(reason)
 	}
 	exp := now.Add(gateway.CommandTTL).Unix()
@@ -151,8 +158,10 @@ func (u *updateRunner) reserve(ctx context.Context, data []byte) (s updateSend, 
 	}
 	// The row goes in before the publish: from here it holds the Scout,
 	// and a crash in between leaves a trace of a message that may have
-	// gone out.
+	// gone out. It records the build the Scout reported last, for the
+	// outcome.
 	entry.Status, entry.Exp, entry.PublishedAt = gateway.StatusPublished, exp, now.Unix()
+	entry.FirmwareBefore = st.Firmware
 	if err := g.store.InsertGatewayLog(ctx, entry); err != nil {
 		log.Printf("[gateway] logging update %s failed, not publishing: %v", req.RequestID, err)
 		return s, gateway.QueueResult{Status: gateway.StatusRefused, Reason: "log_failed"}, false
@@ -164,30 +173,32 @@ func (u *updateRunner) reserve(ctx context.Context, data []byte) (s updateSend, 
 // as recent as a packet command needs, through the request's source, says
 // update: true (its state need not be "on", §9); no other update holds it;
 // and it answered no update started within the per-Scout limit. A read that
-// fails refuses.
-func (u *updateRunner) checkScout(ctx context.Context, req gateway.UpdateRequest, now time.Time) string {
+// fails refuses. It returns the Scout's stored state and the refusal's
+// reason, "" when it passes.
+func (u *updateRunner) checkScout(ctx context.Context, req gateway.UpdateRequest, now time.Time) (observerDownlink, string) {
 	g := u.gw
 	if g.blacklisted != nil && g.blacklisted(req.Observer) {
-		return reasonObserver
+		return observerDownlink{}, reasonObserver
 	}
 	st, err := g.store.ObserverDownlink(ctx, req.Observer)
 	if err != nil || st.State == "" || st.V != gateway.ContractVersion || st.Source != req.Source ||
 		now.Sub(time.Unix(st.At, 0)) > g.limits.ObserverFresh {
-		return reasonObserver
+		return st, reasonObserver
 	}
 	if !st.Update {
-		return gateway.ReasonObserverNoUpdate
+		return st, gateway.ReasonObserverNoUpdate
 	}
 	var n int
 	if err := g.store.db.QueryRowContext(ctx, gateway.SQLUpdateInProgress, req.Observer,
-		now.Add(-gateway.UpdateAnswerWindow).Unix(), now.Add(-gateway.UpdateRunWindow).Unix()).Scan(&n); err != nil || n > 0 {
-		return gateway.ReasonUpdateInProgress
+		now.Add(-gateway.UpdateAnswerWindow).Unix(), now.Add(-g.cfg.UpdateNoNewVersion()).Unix(),
+		now.Add(-g.cfg.UpdateConfirm()).Unix()).Scan(&n); err != nil || n > 0 {
+		return st, gateway.ReasonUpdateInProgress
 	}
 	if err := g.store.db.QueryRowContext(ctx, gateway.SQLUpdatesStarted, req.Observer,
 		now.Add(-g.cfg.UpdatePerScout()).Unix()).Scan(&n); err != nil || n > 0 {
-		return gateway.ReasonUpdateLimit
+		return st, gateway.ReasonUpdateLimit
 	}
-	return ""
+	return st, ""
 }
 
 // Prune drops the queue's old result files, as the gateway's own Prune

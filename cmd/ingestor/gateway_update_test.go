@@ -111,7 +111,7 @@ func (u *updateRig) answer(id, status, reason string) {
 	}
 	payload := fmt.Sprintf(`{"v":1,"origin_id":"%s","id":"%s","status":"%s"%s,"airtime_ms":0,"left_ms":36000,"at":%d}`,
 		gwObserver, id, status, r, u.clock.Unix())
-	handleTxResult(u.store, "test", gwSource, gwObserver, []byte(payload), u.clock)
+	handleTxResult(u.store, u.runner.cfg, "test", gwSource, gwObserver, []byte(payload), u.clock)
 }
 
 // updateRow is one update's log row, NULLs as -1 or "".
@@ -452,8 +452,10 @@ func TestUpdateInProgressEndsWithTheAnswer(t *testing.T) {
 }
 
 // The per-Scout limit (gateway.updates.perScoutHours, default 6) counts
-// only updates the Scout answered started. A started update also holds its
-// Scout for UpdateRunWindow, and the limit after that.
+// only updates the Scout answered started. A started update with no
+// outcome also holds its Scout up to the "no new version seen" deadline
+// (gateway.updates.noNewVersionMinutes, default 30), and the limit after
+// that.
 func TestUpdateLimitCountsOnlyStarted(t *testing.T) {
 	u := newUpdateRig(t)
 	first := u.operatorRequest()
@@ -474,7 +476,7 @@ func TestUpdateLimitCountsOnlyStarted(t *testing.T) {
 		}
 	}
 	start := u.clock
-	step(gateway.UpdateRunWindow-time.Second, gateway.StatusRefused, gateway.ReasonUpdateInProgress)
+	step(30*time.Minute-time.Second, gateway.StatusRefused, gateway.ReasonUpdateInProgress)
 	step(time.Second, gateway.StatusRefused, gateway.ReasonUpdateLimit)
 	step(start.Add(6*time.Hour-time.Second).Sub(u.clock), gateway.StatusRefused, gateway.ReasonUpdateLimit)
 	step(time.Second, gateway.StatusPublished, "")
@@ -621,7 +623,7 @@ func TestUpdateQueriesUseTheUpdateIndex(t *testing.T) {
 		q    string
 		args []interface{}
 	}{
-		"in progress": {gateway.SQLUpdateInProgress, []interface{}{gwObserver, 1, 1}},
+		"in progress": {gateway.SQLUpdateInProgress, []interface{}{gwObserver, 1, 1, 1}},
 		"started":     {gateway.SQLUpdatesStarted, []interface{}{gwObserver, 1}},
 	} {
 		rows, err := u.store.db.Query(`EXPLAIN QUERY PLAN `+c.q, c.args...)

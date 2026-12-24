@@ -130,27 +130,27 @@ const (
 //     found no connection holds nothing (its published_at is cleared); one
 //     the broker may have taken (publish_timeout, or another publish
 //     error) holds the Scout as a published one does;
-//   - once answered started, while nothing has replaced that status, for
-//     UpdateRunWindow at most: the download and the flash, and the 12
-//     minutes in which a new build is kept or given up.
+//   - once answered started, until it has an outcome: while it has none,
+//     up to the "no new version seen" deadline
+//     (gateway.updates.noNewVersionMinutes), and while a new build counts
+//     as updated, not confirmed, up to the end of that window
+//     (gateway.updates.confirmMinutes).
 //
-// A dropped answer holds nothing. A started one also counts against the
-// per-Scout limit, which is longer than UpdateRunWindow.
-const (
-	UpdateAnswerWindow = 2 * time.Minute
-	UpdateRunWindow    = 15 * time.Minute
-)
+// A dropped answer holds nothing, nor does any other outcome. A started
+// one also counts against the per-Scout limit, whatever follows.
+const UpdateAnswerWindow = 2 * time.Minute
 
 // SQLUpdateInProgress counts the update messages that hold the Scout now
 // (above). Its arguments: the Scout (64 uppercase hex, as the log stores
-// it), now less UpdateAnswerWindow and now less UpdateRunWindow (Unix
-// seconds); a window ends at its length, so a Scout is free again exactly
-// then. kind is a literal so the partial index
+// it), now less UpdateAnswerWindow, now less the deadline and now less the
+// confirm window (Unix seconds); a window ends at its length, so a Scout
+// is free again exactly then. kind is a literal so the partial index
 // idx_gateway_log_update serves it.
 const SQLUpdateInProgress = `SELECT COUNT(*) FROM gateway_log
 	WHERE kind = '` + LogKindUpdate + `' AND observer = ? AND (
 		(published_at IS NOT NULL AND result_at IS NULL AND published_at > ?)
-		OR (status = '` + StatusStarted + `' AND started_at > ?))`
+		OR (status = '` + StatusStarted + `' AND outcome IS NULL AND started_at > ?)
+		OR (status = '` + StatusStarted + `' AND outcome = '` + OutcomeUnconfirmed + `' AND outcome_at > ?))`
 
 // SQLUpdatesStarted counts the update messages the Scout answered started
 // after a time: the per-Scout limit counts only those. Its arguments: the
@@ -158,3 +158,62 @@ const SQLUpdateInProgress = `SELECT COUNT(*) FROM gateway_log
 // update may go exactly perScoutHours after a start.
 const SQLUpdatesStarted = `SELECT COUNT(*) FROM gateway_log
 	WHERE kind = '` + LogKindUpdate + `' AND observer = ? AND started_at > ?`
+
+// What became of an update the Scout answered started (§6, §9). It is
+// stored in the update row's outcome column, with outcome_at, our clock,
+// in Unix seconds; NULL while there is none. The ingestor reads it from the
+// Scout's statuses after started, through the source the update went out
+// through: from firmware_version, against the build the Scout reported
+// when the update was published (firmware_before), and from uptime_secs.
+//
+//   - OutcomeUnconfirmed: a status with another build. outcome_at is that
+//     first status; for gateway.updates.confirmMinutes from it the Scout
+//     can still go back, and it stays held. firmware_after is that build,
+//     kept whatever follows.
+//   - OutcomeUpdated: that window ended with no status of the old build
+//     after a restart. outcome_at is the window's end.
+//   - OutcomeNotUpdated: a status of the old build with no restart since
+//     started, UpdateStatusGrace or more after it. The download or the
+//     flash failed and the Scout kept running. It is not "back on the old
+//     build".
+//   - OutcomeRolledBack: a status of the old build after a restart, after
+//     started or after OutcomeUnconfirmed: back on the old build.
+//   - OutcomeNoNewVersion: none of these by the deadline
+//     (gateway.updates.noNewVersionMinutes after started). outcome_at is
+//     the deadline.
+//   - OutcomeFailed, OutcomeDropped: the one more result the Scout may send
+//     for the id (failed, update_failed; dropped, disabled; or a reason of
+//     a newer build). It wins over what a status suggested, before or
+//     after it: the row's status and reason become that result's, and its
+//     started_at stays, so the per-Scout limit still counts the update.
+//
+// Restart: the status's uptime_secs is less than the time since started.
+// A Scout that did not restart has been up since before it answered.
+//
+// A status after an outcome, or after the deadline, changes nothing; so
+// does a status with no firmware_version, or one whose uptime_secs is
+// missing while it shows the old build. A row without firmware_before
+// gets its outcome from a result or the deadline only.
+//
+// A started for an id that has no row is nobody's request. It gets a row
+// of its own (kind update, account_id empty, site_admin NULL, status
+// started), told apart from the operator's request by its NULL exp: every
+// request that can be answered was published with one, and a refused one
+// is never started. It has no started_at: it holds no Scout, counts
+// against no limit and gets no outcome.
+const (
+	OutcomeUnconfirmed  = "unconfirmed"
+	OutcomeUpdated      = "updated"
+	OutcomeNotUpdated   = "not_updated"
+	OutcomeRolledBack   = "rolled_back"
+	OutcomeNoNewVersion = "no_new_version"
+	OutcomeFailed       = StatusFailed
+	OutcomeDropped      = StatusDropped
+)
+
+// UpdateStatusGrace is how long after started a status of the old build
+// without a restart is not read as "not updated": the Scout publishes
+// started, waits up to 10 s for the broker to take it and only then takes
+// its connections down (§5), so a status in between still shows the old
+// build. A failed result in that time still wins.
+const UpdateStatusGrace = time.Minute

@@ -214,16 +214,3 @@ func TestStartedIsAnObserverStatus(t *testing.T) {
 		}
 	}
 }
-
-// One request per Scout at a time: an update holds its Scout while it waits
-// for its first answer, and longer once the Scout started it. Both windows
-// are shorter than the shortest per-Scout limit, so a started update is
-// held by the limit after its window ends.
-func TestUpdateWindows(t *testing.T) {
-	if UpdateAnswerWindow <= CommandTTL || UpdateAnswerWindow >= UpdateRunWindow {
-		t.Fatalf("answer window %v, command ttl %v, run window %v", UpdateAnswerWindow, CommandTTL, UpdateRunWindow)
-	}
-	if UpdateRunWindow >= time.Hour {
-		t.Fatalf("run window %v is not below the shortest limit", UpdateRunWindow)
-	}
-}

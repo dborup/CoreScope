@@ -104,6 +104,23 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	if err := addColumnIfMissing(rw, "gateway_log", "started_at", "INTEGER", logf); err != nil {
 		return err
 	}
+	// What became of an update the Scout answered started (gateway's
+	// Outcome* names), all NULL on other rows: firmware_before is the build
+	// the Scout reported when the update was published, firmware_after the
+	// other build a status showed after started (set with the outcome
+	// "unconfirmed" and kept after it), outcome_at when the outcome was
+	// decided (Unix s, our clock). outcome comes last, so a server that
+	// reads these probes it.
+	for _, c := range []struct{ col, decl string }{
+		{"firmware_before", "TEXT"},
+		{"firmware_after", "TEXT"},
+		{"outcome_at", "INTEGER"},
+		{"outcome", "TEXT"},
+	} {
+		if err := addColumnIfMissing(rw, "gateway_log", c.col, c.decl, logf); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_log_seq ON gateway_log(seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_created ON gateway_log(created_at)`,

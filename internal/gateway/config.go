@@ -77,6 +77,15 @@ type UpdatesConfig struct {
 	// many hours, 1 to MaxUpdatePerScoutHours, default 6. An answer that
 	// started nothing does not count.
 	PerScoutHours int `json:"perScoutHours,omitempty"`
+	// ConfirmMinutes: a new build counts as updated, not confirmed, for
+	// this many minutes from the first status with it, then as updated.
+	// 1 to MaxUpdateConfirmMinutes, default 12 (UpdateConfirm).
+	ConfirmMinutes int `json:"confirmMinutes,omitempty"`
+	// NoNewVersionMinutes: an update with no outcome this many minutes
+	// after the Scout answered started is "no new version seen".
+	// MinUpdateNoNewVersionMinutes to MaxUpdateNoNewVersionMinutes,
+	// default 30 (UpdateNoNewVersion).
+	NoNewVersionMinutes int `json:"noNewVersionMinutes,omitempty"`
 }
 
 // gateway.updates.perScoutHours's default and largest value. The log's
@@ -84,6 +93,29 @@ type UpdatesConfig struct {
 const (
 	DefaultUpdatePerScoutHours = 6
 	MaxUpdatePerScoutHours     = 7 * 24
+)
+
+// gateway.updates.confirmMinutes and noNewVersionMinutes: defaults and
+// ranges.
+//   - The confirm window is 12 minutes by default because a Scout gives a
+//     new build up 10 minutes after it starts, and its own timer restarts
+//     a build that never reaches its loop at 12: no Scout sits on a new
+//     build longer without keeping it. A status with the new build came
+//     over a live connection, so the window ends with nothing more from
+//     the Scout. Below 12 an update can count as updated while the Scout
+//     may still go back.
+//   - The deadline is 30 minutes by default: the download and the flash
+//     take a few minutes on a slow link, a build that never reaches its
+//     loop shows the old one again 12 minutes later, and the Scout needs
+//     its first status after that. 15 at least, for the same reason; 60
+//     at most, the shortest per-Scout limit, so the limit takes over from
+//     every time that holds a Scout.
+const (
+	DefaultUpdateConfirmMinutes      = 12
+	MaxUpdateConfirmMinutes          = 60
+	DefaultUpdateNoNewVersionMinutes = 30
+	MinUpdateNoNewVersionMinutes     = 15
+	MaxUpdateNoNewVersionMinutes     = 60
 )
 
 // UpdatesRequested reports whether the operator switched updates through
@@ -101,6 +133,28 @@ func (c *Config) UpdatePerScout() time.Duration {
 		h = c.Updates.PerScoutHours
 	}
 	return time.Duration(bounded(h, MaxUpdatePerScoutHours, DefaultUpdatePerScoutHours)) * time.Hour
+}
+
+// UpdateConfirm is the window in which a new build counts as updated, not
+// confirmed (gateway.updates.confirmMinutes). Safe on nil.
+func (c *Config) UpdateConfirm() time.Duration {
+	m := 0
+	if c != nil && c.Updates != nil {
+		m = c.Updates.ConfirmMinutes
+	}
+	return time.Duration(bounded(m, MaxUpdateConfirmMinutes, DefaultUpdateConfirmMinutes)) * time.Minute
+}
+
+// UpdateNoNewVersion is how long after started an update may go without
+// an outcome before it is "no new version seen"
+// (gateway.updates.noNewVersionMinutes). Safe on nil.
+func (c *Config) UpdateNoNewVersion() time.Duration {
+	m := 0
+	if c != nil && c.Updates != nil {
+		m = c.Updates.NoNewVersionMinutes
+	}
+	return time.Duration(within(m, MinUpdateNoNewVersionMinutes, MaxUpdateNoNewVersionMinutes,
+		DefaultUpdateNoNewVersionMinutes)) * time.Minute
 }
 
 // OwnRouteEvidence reports gateway.ownRouteNeedsEvidence.
