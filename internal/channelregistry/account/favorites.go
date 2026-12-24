@@ -17,6 +17,17 @@ const (
 	OpSyncSet        = "sync-set"        // the switch (SyncFavorites); off deletes the account's favorites
 )
 
+// FavoritesOff is what turning favorites off deleted (#342 M2 review F1):
+// the account's keys, oldest first, at most maxFavorites of them (the list
+// GET /api/account serves). The browser that turned the switch off keeps
+// them as its own stars, including any another device added after this
+// browser last read the account. The server hands Deleted only to a
+// session of AccountID.
+type FavoritesOff struct {
+	AccountID string   `json:"accountId"`
+	Deleted   []string `json:"deleted"`
+}
+
 // Favorites bounds: accounts.maxFavorites, each entry a 64-hex key.
 const (
 	DefaultMaxFavorites = 200

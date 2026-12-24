@@ -326,28 +326,30 @@ func checkPendingCaps(ctx context.Context, q queryer, pubkey string, l account.L
 
 // applyAccountWrite runs one account write in a transaction, after checking
 // that the account exists and that the command's generation is current.
-func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) error {
+// favOff is what turning favorites off deleted (#342 M2), else nil.
+func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (*account.FavoritesOff, error) {
 	var dropped []string // photos a station edit deleted (#1017 M5)
+	var favOff *account.FavoritesOff
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if err := checkGen(ctx, tx, cmd); err != nil {
-		return err
+		return nil, err
 	}
 	aid := cmd.AccountID
 	switch cmd.Op {
 	case account.OpMyNodesSet:
 		if len(cmd.Nodes) > l.MaxMyNodes {
-			return errTooManyMyNodes
+			return nil, errTooManyMyNodes
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM account_my_nodes WHERE account_id = ?`, aid); err != nil {
-			return err
+			return nil, err
 		}
 		for _, n := range cmd.Nodes {
 			if err := insertMyNode(ctx, tx, aid, n, nowMs); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	case account.OpMyNodeAdd:
@@ -355,20 +357,20 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		var have, count int
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(pubkey = ?), 0), COUNT(*) FROM account_my_nodes WHERE account_id = ?`,
 			n.PubKey, aid).Scan(&have, &count); err != nil {
-			return err
+			return nil, err
 		}
 		if have > 0 {
 			break
 		}
 		if count >= l.MaxMyNodes {
-			return errTooManyMyNodes
+			return nil, errTooManyMyNodes
 		}
 		if err := insertMyNode(ctx, tx, aid, n, nowMs); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpMyNodeRemove:
 		if _, err := tx.ExecContext(ctx, `DELETE FROM account_my_nodes WHERE account_id = ? AND pubkey = ?`, aid, cmd.PubKey); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpProfileSet:
 		// #1186: show_name_public is the opt-in to show the name on the
@@ -379,7 +381,7 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET display_name = ?1,
 			show_name_public = CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(?2, show_name_public) END WHERE account_id = ?3`,
 			nullString(*cmd.DisplayName), cmd.ShowNamePublic, aid); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpRedeem:
 		// Records the one redeem a proof allows; the server already refused
@@ -387,48 +389,48 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET redeemed_at = ?
 			WHERE request_id = ? AND account_id = ? AND kind = 'login' AND status = 'proven' AND redeemed_at IS NULL`,
 			nowMs, cmd.ProofID, aid); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpSignOutAll:
 		if err := endSessions(ctx, tx, aid); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpIdentityRemove, account.OpIdentityLabel:
 		if err := applyIdentityWrite(ctx, tx, cmd); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpPasskeyAdd, account.OpPasskeyRemove, account.OpPasskeyUsed:
 		if err := applyPasskeyWrite(ctx, tx, cmd, nowMs); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpDelete:
 		if err := deleteAccounts(ctx, tx, nowMs, `account_id = ?`, aid); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpLinkAdminLogin, account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
 		if err := applyLinkWrite(ctx, tx, cmd, l, nowMs); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpStationSet:
 		if dropped, err = applyStationEdit(ctx, tx, cmd, l, nowMs); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpAdminKeyReport, account.OpAccessListReport:
 		if err := applyAdminReport(ctx, tx, cmd, l.AdminKeysMax, nowMs); err != nil {
-			return err
+			return nil, err
 		}
 	case account.OpSyncSet, account.OpFavoriteAdd, account.OpFavoriteRemove, account.OpFavoritesAdd:
-		if err := applyFavoriteWrite(ctx, tx, cmd, l, nowMs); err != nil {
-			return err
+		if favOff, err = applyFavoriteWrite(ctx, tx, cmd, l, nowMs); err != nil {
+			return nil, err
 		}
 	default:
-		return account.ErrInvalidCommand
+		return nil, account.ErrInvalidCommand
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	s.unlinkPhotos(dropped)
-	return nil
+	return favOff, nil
 }
 
 func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode, nowMs int64) error {
@@ -635,9 +637,11 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 			return fail(err)
 		}
 	default:
-		if err := r.store.applyAccountWrite(ctx, cmd, r.limits, nowMs); err != nil {
+		favOff, err := r.store.applyAccountWrite(ctx, cmd, r.limits, nowMs)
+		if err != nil {
 			return fail(err)
 		}
+		res.FavoritesOff = favOff
 	}
 	res.Status = account.RequestDone
 	return res

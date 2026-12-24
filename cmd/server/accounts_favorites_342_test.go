@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -183,6 +184,22 @@ func TestFavorites342_ServedToTheAccountOnly(t *testing.T) {
 	}
 
 	// Another account signed in on the same server sees none of them.
+	otherTok := otherAccount342(t, e)
+	w = e.req("GET", "/api/account", "", withCookie(otherTok))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), shown) || strings.Contains(w.Body.String(), unknown) {
+		t.Fatalf("another account's answer: %d %s", w.Code, w.Body)
+	}
+	// Signed out: nothing.
+	if w := e.req("GET", "/api/account", ""); w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), shown) {
+		t.Fatalf("signed out: %d %s", w.Code, w.Body)
+	}
+}
+
+// otherAccount342 signs in a second account, with favorites on, on e's
+// server and returns its session token.
+func otherAccount342(t *testing.T, e *acc1018Env) string {
+	t.Helper()
+	c := e.srv.db.conn
 	other := strings.Repeat("7b", 16)
 	otherPK := pk789("e")
 	seedAccount1129(t, c, other, otherPK, nil, e.now.UnixMilli())
@@ -191,18 +208,103 @@ func TestFavorites342_ServedToTheAccountOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherTok, err := account.SignSession(accKey, claims)
+	tok, err := account.SignSession(accKey, claims)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.addNode(otherPK, "Bo", "companion", false)
-	w = e.req("GET", "/api/account", "", withCookie(otherTok))
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), shown) || strings.Contains(w.Body.String(), unknown) {
-		t.Fatalf("another account's answer: %d %s", w.Code, w.Body)
+	return tok
+}
+
+// Review F1: the status of a done "turn off" carries the favorites it
+// deleted, so the browser that turned it off keeps them all, but only to a
+// session of that account and without the nodes the operator hides. Any
+// other request status carries none.
+func TestFavorites342_StatusCarriesTheDeletedKeysToTheAccountOnly(t *testing.T) {
+	pk := pk789("a")
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	tok := e.signedIn(pk)
+	shown, hidden, unknown := pk789("b"), pk789("c"), pk789("d")
+	e.addNode(shown, "Roof", "repeater", true)
+	e.addNode(hidden, "Secret", "repeater", true)
+	e.srv.cfg.SetNodeBlacklist([]string{hidden})
+	otherTok := otherAccount342(t, e)
+
+	const offID, doneID = "fd00000000000001", "fd00000000000002"
+	complete := func(id string, res account.Result) {
+		res.RequestID = id
+		if err := e.svc.queue.CompleteValue(id, res); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Signed out: nothing.
-	if w := e.req("GET", "/api/account", ""); w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), shown) {
-		t.Fatalf("signed out: %d %s", w.Code, w.Body)
+	complete(offID, account.Result{Status: account.RequestDone, CompletedAt: 1,
+		FavoritesOff: &account.FavoritesOff{AccountID: accAID, Deleted: []string{unknown, hidden, shown}}})
+	complete(doneID, account.Result{Status: account.RequestDone, CompletedAt: 1})
+	status := func(id string, opts ...func(*http.Request)) (AccountRequestStatusResponse, string) {
+		t.Helper()
+		w := e.req("GET", "/api/account/requests/"+id, "", opts...)
+		var st AccountRequestStatusResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &st) != nil {
+			t.Fatalf("status %s: %d %s", id, w.Code, w.Body)
+		}
+		return st, w.Body.String()
+	}
+
+	st, _ := status(offID, withCookie(tok))
+	if st.Status != account.RequestDone || len(st.FavoritesDeleted) != 2 || st.FavoritesDeleted[0] != unknown || st.FavoritesDeleted[1] != shown {
+		t.Fatalf("the account's own status: %+v", st)
+	}
+	for name, opts := range map[string][]func(*http.Request){
+		"signed out":      nil,
+		"another account": {withCookie(otherTok)},
+	} {
+		st, body := status(offID, opts...)
+		if st.Status != account.RequestDone || strings.Contains(body, "favoritesDeleted") || strings.Contains(body, shown) || strings.Contains(body, unknown) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+	if _, body := status(doneID, withCookie(tok)); strings.Contains(body, "favoritesDeleted") {
+		t.Errorf("another write's status: %s", body)
+	}
+}
+
+// Review F4 (GM8): an "Add all" of a full list fits the favorites body cap,
+// not the 1 KiB cap of the other account writes; a body past the cap is
+// refused and nothing is queued.
+func TestFavorites342_AddAllBodyCap(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(func(c *account.Config) {
+		c.MaxFavorites = account.HardMaxFavorites
+		c.WritesPerHourPerAcct = 1000
+	}))
+	tok := e.signedIn(pk789("a"))
+	addAll := func(n int, pad string) string {
+		keys := make([]string, n)
+		for i := range keys {
+			keys[i] = `"` + fmt.Sprintf("%064x", i+1) + `"`
+		}
+		return `{"op":"add-all","pubkeys":[` + strings.Join(keys, ",") + `]` + pad + `}`
+	}
+	for _, n := range []int{account.DefaultMaxFavorites, account.HardMaxFavorites} {
+		body := addAll(n, "")
+		w := e.req("POST", "/api/account/favorites", body, withCookie(tok))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("add-all of %d keys (%d bytes): %d %s", n, len(body), w.Code, w.Body)
+		}
+	}
+	q := e.queued()
+	sizes := map[int]bool{}
+	for _, c := range q {
+		sizes[len(c.PubKeys)] = true
+	}
+	if len(q) != 2 || !sizes[account.DefaultMaxFavorites] || !sizes[account.HardMaxFavorites] {
+		t.Fatalf("queued: %d %v", len(q), sizes)
+	}
+	big := addAll(1, strings.Repeat(" ", maxFavoritesBodyBytes))
+	if w := e.req("POST", "/api/account/favorites", big, withCookie(tok)); w.Code != http.StatusBadRequest {
+		t.Fatalf("a body past the cap: %d", w.Code)
+	}
+	if q := e.queued(); len(q) != 2 {
+		t.Fatalf("a body past the cap was queued: %d", len(q))
 	}
 }
 

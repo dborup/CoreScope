@@ -33,39 +33,65 @@ func isFavoritesOutcome(err error) bool {
 }
 
 // applyFavoriteWrite runs one favorites op inside tx, after checkGen. At
-// most one read of the switch, one count and maxFavorites inserts.
-func applyFavoriteWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
+// most one read of the switch, one count and maxFavorites inserts. Turning
+// the switch off returns what it deleted (review F1), else off is nil.
+func applyFavoriteWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) (off *account.FavoritesOff, err error) {
 	aid := cmd.AccountID
 	if cmd.Op == account.OpSyncSet {
-		on := 0
 		if *cmd.SyncFavorites {
-			on = 1
+			_, err := tx.ExecContext(ctx, `UPDATE accounts SET sync_favorites = 1 WHERE account_id = ?`, aid)
+			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET sync_favorites = ? WHERE account_id = ?`, on, aid); err != nil {
-			return err
-		}
-		if on == 0 {
-			_, err := tx.ExecContext(ctx, `DELETE FROM account_favorites WHERE account_id = ?`, aid)
-			return err
-		}
-		return nil
+		return turnFavoritesOff(ctx, tx, aid, l.MaxFavorites)
 	}
 	var on bool
 	if err := tx.QueryRowContext(ctx, `SELECT sync_favorites = 1 FROM accounts WHERE account_id = ?`, aid).Scan(&on); err != nil {
-		return err
+		return nil, err
 	}
 	if !on {
-		return errFavoritesOff
+		return nil, errFavoritesOff
 	}
 	switch cmd.Op {
 	case account.OpFavoriteRemove:
 		_, err := tx.ExecContext(ctx, `DELETE FROM account_favorites WHERE account_id = ? AND pubkey = ?`, aid, cmd.PubKey)
-		return err
+		return nil, err
 	case account.OpFavoriteAdd:
-		return addFavorites(ctx, tx, aid, []string{cmd.PubKey}, l.MaxFavorites, nowMs)
+		return nil, addFavorites(ctx, tx, aid, []string{cmd.PubKey}, l.MaxFavorites, nowMs)
 	default: // account.OpFavoritesAdd
-		return addFavorites(ctx, tx, aid, cmd.PubKeys, l.MaxFavorites, nowMs)
+		return nil, addFavorites(ctx, tx, aid, cmd.PubKeys, l.MaxFavorites, nowMs)
 	}
+}
+
+// turnFavoritesOff turns the switch off and deletes every favorite of the
+// account, returning the ones it deleted in the order and at the cap of
+// GET /api/account (oldest first, at most max): one indexed read of the
+// account's primary-key range, then one delete.
+func turnFavoritesOff(ctx context.Context, tx *sql.Tx, aid string, max int) (*account.FavoritesOff, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET sync_favorites = 0 WHERE account_id = ?`, aid); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pubkey FROM account_favorites WHERE account_id = ?
+		ORDER BY added_at, pubkey LIMIT ?`, aid, max)
+	if err != nil {
+		return nil, err
+	}
+	off := &account.FavoritesOff{AccountID: aid, Deleted: []string{}}
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		off.Deleted = append(off.Deleted, pk)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_favorites WHERE account_id = ?`, aid); err != nil {
+		return nil, err
+	}
+	return off, nil
 }
 
 // addFavorites adds the keys the account does not have yet, refusing all of

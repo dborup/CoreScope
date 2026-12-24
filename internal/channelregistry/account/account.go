@@ -455,6 +455,9 @@ type Result struct {
 	Status      string `json:"status"`
 	Error       string `json:"error,omitempty"`
 	CompletedAt int64  `json:"completedAt"`
+	// FavoritesOff is set on a done OpSyncSet that turned favorites off
+	// (#342 M2): what it deleted, for the browser that turned it off.
+	FavoritesOff *FavoritesOff `json:"favoritesOff,omitempty"`
 }
 
 // Defaults. Every limit is bounded.

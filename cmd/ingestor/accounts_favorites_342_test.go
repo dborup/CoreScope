@@ -297,3 +297,66 @@ func TestFavorites342_DeleteIsExplicit(t *testing.T) {
 		t.Fatalf("%d favorites left without the cascade", n)
 	}
 }
+
+// Review F1: turning the switch off answers with what it deleted, so the
+// browser that turned it off keeps every favorite, including one another
+// device added after that browser last read the account. Oldest first, at
+// most maxFavorites (the list GET /api/account serves); every row goes.
+func TestFavorites342_TurningOffReturnsTheDeletedKeys(t *testing.T) {
+	r := newFavRig(t, &account.Config{MaxFavorites: 3})
+	on := r.sync(true)
+	wantDone(t, "sync on", on)
+	if on.FavoritesOff != nil {
+		t.Fatalf("turning on carries a deleted list: %+v", on.FavoritesOff)
+	}
+	wantDone(t, "device A adds all", r.addAll(fav342B, fav342A))
+	// Device B stars C after device A last read the account.
+	added := r.add(fav342C)
+	wantDone(t, "device B adds C", added)
+	if added.FavoritesOff != nil {
+		t.Fatalf("an add carries a deleted list: %+v", added.FavoritesOff)
+	}
+	off := r.sync(false)
+	wantDone(t, "device A turns it off", off)
+	if off.FavoritesOff == nil || off.FavoritesOff.AccountID != r.aid ||
+		!eqKeys(off.FavoritesOff.Deleted, fav342A, fav342B, fav342C) {
+		t.Fatalf("deleted: %+v", off.FavoritesOff)
+	}
+	if got := r.favorites(r.aid); len(got) != 0 {
+		t.Fatalf("rows left: %v", got)
+	}
+
+	// Already off: an empty list, still there (the browser knows nothing
+	// was deleted).
+	again := r.sync(false)
+	wantDone(t, "off again", again)
+	if again.FavoritesOff == nil || again.FavoritesOff.Deleted == nil || len(again.FavoritesOff.Deleted) != 0 {
+		t.Fatalf("off again: %+v", again.FavoritesOff)
+	}
+
+	// maxFavorites lowered since: at most the new cap, the oldest, and
+	// every row still deleted.
+	wantDone(t, "sync on", r.sync(true))
+	wantDone(t, "add all", r.addAll(fav342A, fav342B, fav342C))
+	r.acc.limits.MaxFavorites = 2
+	capped := r.sync(false)
+	wantDone(t, "off with a lower cap", capped)
+	if capped.FavoritesOff == nil || len(capped.FavoritesOff.Deleted) != 2 {
+		t.Fatalf("capped: %+v", capped.FavoritesOff)
+	}
+	if got := r.favorites(r.aid); len(got) != 0 {
+		t.Fatalf("rows left after the capped off: %v", got)
+	}
+
+	// A refused off (signed out everywhere since) deletes nothing and
+	// carries nothing.
+	wantDone(t, "sync on", r.sync(true))
+	wantDone(t, "add D", r.add(fav342D))
+	stale := r.cmd(account.Command{Op: account.OpSyncSet, SyncFavorites: new(bool), Gen: 7})
+	if stale.Status != account.RequestError || stale.FavoritesOff != nil {
+		t.Fatalf("stale generation: %+v", stale)
+	}
+	if got := r.favorites(r.aid); !eqKeys(got, fav342D) {
+		t.Fatalf("a refused off deleted: %v", got)
+	}
+}

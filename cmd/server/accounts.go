@@ -127,6 +127,10 @@ type AccountRequestStatusResponse struct {
 	Status    string `json:"status"`
 	ExpiresAt int64  `json:"expiresAt,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// FavoritesDeleted (#342 M2 review F1): the favorites a done "turn off"
+	// deleted, to a session of that account only and without hidden nodes,
+	// so the browser that turned it off keeps every one of them.
+	FavoritesDeleted []string `json:"favoritesDeleted,omitempty"`
 }
 
 // AccountSessionRequest is the body of POST /api/account/session.
@@ -781,12 +785,12 @@ func (s *Server) handleAccountLoginStatus(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	s.writeQueuedAccountStatus(w, id)
+	s.writeQueuedAccountStatus(w, r, id)
 }
 
 // writeQueuedAccountStatus answers from the queue alone: queued, refused, or
 // unknown (404).
-func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
+func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, r *http.Request, id string) {
 	a := s.accountsSvc()
 	if a.queue == nil {
 		writeError(w, http.StatusNotFound, "Not found")
@@ -810,7 +814,8 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 			a.publicOwners.invalidate()
 			a.ownerBadges.invalidate()
 		}
-		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error})
+		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error,
+			FavoritesDeleted: s.deletedFavoritesFor(w, r, res.FavoritesOff)})
 	}
 }
 
@@ -822,7 +827,7 @@ func (s *Server) handleAccountRequestStatus(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid request id")
 		return
 	}
-	s.writeQueuedAccountStatus(w, id)
+	s.writeQueuedAccountStatus(w, r, id)
 }
 
 // POST /api/account/session: redeem a proven sign-in. Read-only: the

@@ -7,11 +7,14 @@ package main
 // (CSRF, session, the write windows, the queue); the ingestor applies them.
 // GET /api/account serves the switch and, while it is on, the favorites:
 // to that account only (readAccountFavorites is called from readAccount
-// alone, and no other code reads the table).
+// alone, and no other code reads the table). The status of a done "turn
+// off" carries the keys it deleted, from the ingestor's result, to a
+// session of that account only (deletedFavoritesFor).
 
 import (
 	"context"
 	"database/sql"
+	"log"
 	"net/http"
 	"strings"
 
@@ -118,31 +121,68 @@ func (s *Server) readAccountFavorites(ctx context.Context, aid string, resp *Acc
 		return err
 	}
 	defer rows.Close()
-	type fav struct{ key, name string }
-	var list []fav
+	nodeNames := make(map[string]string)
 	keys := []string{}
 	for rows.Next() {
-		var f fav
-		if err := rows.Scan(&f.key, &f.name); err != nil {
+		var key, name string
+		if err := rows.Scan(&key, &name); err != nil {
 			return err
 		}
-		list = append(list, f)
-		keys = append(keys, f.key)
+		nodeNames[key] = name
+		keys = append(keys, key)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	names, err := s.hiddenIdentityNames(ctx, keys)
+	visible, err := s.visibleFavorites(ctx, keys, nodeNames)
 	if err != nil {
 		return err
 	}
 	resp.Sync.Favorites = true
-	for _, f := range list {
-		if !identityHidden(s.cfg, f.key, append(names[f.key], f.name)...) {
-			resp.Favorites = append(resp.Favorites, f.key)
+	resp.Favorites = visible
+	return nil
+}
+
+// visibleFavorites leaves out of keys the nodes the operator hides (#743):
+// a blacklisted key, or a node whose name (nodeNames, when the caller read
+// them, and the batched hidden-name lookup) starts with a hidden prefix.
+func (s *Server) visibleFavorites(ctx context.Context, keys []string, nodeNames map[string]string) ([]string, error) {
+	names, err := s.hiddenIdentityNames(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		n := names[k]
+		if nodeNames != nil {
+			n = append(n, nodeNames[k])
+		}
+		if !identityHidden(s.cfg, k, n...) {
+			out = append(out, k)
 		}
 	}
-	return nil
+	return out, nil
+}
+
+// deletedFavoritesFor is what a done "turn off" deleted (review F1), for
+// its request status: only to a session of that account, and without the
+// nodes the operator hides, as GET /api/account serves them. nil otherwise;
+// the session is read only for such a result, so no other status costs a
+// read.
+func (s *Server) deletedFavoritesFor(w http.ResponseWriter, r *http.Request, off *account.FavoritesOff) []string {
+	if off == nil || len(off.Deleted) == 0 {
+		return nil
+	}
+	sess, err := s.session(w, r)
+	if err != nil || sess.claims.AccountID != off.AccountID {
+		return nil
+	}
+	keys, err := s.visibleFavorites(r.Context(), off.Deleted, nil)
+	if err != nil {
+		log.Printf("[accounts] deleted favorites: %v", err)
+		return nil
+	}
+	return keys
 }
 
 // isMissingSyncFavoritesColumn reports an accounts table from an ingestor

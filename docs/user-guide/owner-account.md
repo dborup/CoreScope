@@ -180,7 +180,7 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 
 - Nobody else can see that your companion has an account, which companions belong to the same account, which nodes are on your list, or which nodes are your favorites (they are only in your own account's answer). A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
 - The optional **display name** on the account page is not shown publicly unless you tick **Show my name on the public owner list**. Clearing the name also unticks it.
-- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. With **Keep my favorites on my account** on, it also stores the public key of each node you starred and when; turning the switch off deletes them. It stores no IP address and no browser details.
+- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. With **Keep my favorites on my account** on, it also stores the public key of each node you starred and when the server received it; turning the switch off deletes them. The server's answer to that request lists the deleted keys, so the browser that turned it off keeps them as its own stars; only a session of your account can read it, and it is removed with the server's other request answers within 24 hours. It stores no IP address and no browser details.
 
 ## Signing out and deleting
 
