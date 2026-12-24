@@ -517,6 +517,7 @@ run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
 run test-issue-1644-redesign.js
+run test-issue-1594-sprite-symbols.js
 run test-issue-1648-followup-phosphor-leaks.js
 run test-issue-1648-m5-emoji-scan.js
 run test-issue-1668-m2-contrast.js
