@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -496,5 +498,96 @@ func TestMeshguideReadCapped(t *testing.T) {
 	}
 	if _, err := parseMeshguideChats(raw); err == nil {
 		t.Fatal("an oversized read was accepted")
+	}
+}
+
+// #1326 review F1: meshguide.lastRefusal is served to anyone, so every
+// reason is a fixed text. No path, no operating-system error text and no
+// file content reaches the answer. The details go to the log. Each case
+// drives one reason. The final check makes sure a new reason gets a case
+// here.
+func TestMeshguideRefusalReasonsFixed(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	big := strings.Repeat(" ", meshguideMaxFileBytes+1)
+	cases := []struct {
+		what, want string
+		raw        string
+		setup      func(t *testing.T, path string) // writes the version to refuse
+		prior      bool                            // load the fixture first
+		logHas     string                          // a detail the log must hold
+	}{
+		{what: "missing", want: meshguideRefusedUnreadable, setup: func(*testing.T, string) {}, logHas: "no such file"},
+		{what: "a directory", want: meshguideRefusedUnreadable, setup: func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mt := time.Now().Add(-time.Hour)
+			os.Chtimes(path, mt, mt)
+		}, logHas: "is a directory"},
+		{what: "over 1 MB", want: meshguideRefusedTooBig, raw: big},
+		{what: "empty", want: meshguideRefusedNotObject, raw: ""},
+		{what: "HTML", want: meshguideRefusedNotObject, raw: "<html>502 SECRETMARK</html>"},
+		{what: "truncated", want: meshguideRefusedBadJSON, raw: `{"chats":[{"name":"SECRETMARK`},
+		{what: "wrong type", want: meshguideRefusedBadJSON, raw: `{"chats":{"SECRETMARK":1}}`},
+		{what: "no chats", want: meshguideRefusedNoChats, raw: `{"SECRETMARK":[]}`},
+		{what: "null chats", want: meshguideRefusedNoChats, raw: `{"chats":null}`},
+		{what: "empty list", want: meshguideRefusedEmpty, raw: `{"chats":[]}`},
+		{what: "too many rows", want: meshguideRefusedTooMany, raw: meshguideFileJSON(meshguideMaxRows + 1)},
+		{what: "mostly bad", want: meshguideRefusedMostlyBad, raw: meshguideFileJSON(2, `"SECRETMARK"`, `2`, `3`)},
+		{what: "only generated", want: meshguideRefusedNoRow, raw: `{"chats":[` + meshguideRowJSON("#dk5000", "SECRETMARK", "dk5000", 10.4, 55.4) + `]}`},
+		{what: "shrunk", want: meshguideRefusedShrunk, raw: meshguideFileJSON(12), prior: true, logHas: "12 rows kept"},
+	}
+	hit := map[string]bool{}
+	for _, c := range cases {
+		t.Run(c.what, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "secret-dir")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "chats.json")
+			src := newMeshguideSource(path)
+			if c.prior {
+				writeMeshguideFile(t, path, string(readMeshguideFixture(t)), 2*time.Hour)
+				if got := src.check(); got != meshguideLoaded {
+					t.Fatalf("prior load: %v", got)
+				}
+			}
+			if c.setup != nil {
+				c.setup(t, path)
+			} else {
+				writeMeshguideFile(t, path, c.raw, time.Hour)
+			}
+			logs.Reset()
+			if got := src.check(); got != meshguideRefused {
+				t.Fatalf("check = %v", got)
+			}
+			st := src.status()
+			if st.LastRefusal != c.want {
+				t.Fatalf("lastRefusal %q, want %q", st.LastRefusal, c.want)
+			}
+			hit[st.LastRefusal] = true
+			body := getKnownChannels(t, &Server{meshguide: src}, "/api/known-channels")
+			for _, leak := range []string{dir, "secret-dir", "chats.json", "SECRETMARK", "no such file", "is a directory", "stat ", "open ", "read "} {
+				if strings.Contains(body, leak) {
+					t.Fatalf("the answer holds %q: %s", leak, body)
+				}
+			}
+			if !strings.Contains(body, strconv.Quote(c.want)) {
+				t.Fatalf("the answer lacks the reason: %s", body)
+			}
+			// The details stay in the operator's log.
+			if !strings.Contains(logs.String(), path) || !strings.Contains(logs.String(), c.want) || !strings.Contains(logs.String(), c.logHas) {
+				t.Fatalf("log lacks the path, the reason or %q: %s", c.logHas, logs.String())
+			}
+		})
+	}
+	for _, r := range meshguideRefusalReasons {
+		if !hit[r] {
+			t.Errorf("reason %q has no case here", r)
+		}
 	}
 }

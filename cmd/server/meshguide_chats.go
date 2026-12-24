@@ -43,7 +43,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -152,29 +151,42 @@ type meshguideRow struct {
 	} `json:"geometry"`
 }
 
+// meshguideRefusal is why a version of the file was refused: reason, one of
+// meshguideRefusalReasons, is served; detail is only logged.
+type meshguideRefusal struct {
+	reason, detail string
+}
+
+func (r *meshguideRefusal) Error() string {
+	if r.detail == "" {
+		return r.reason
+	}
+	return r.reason + " (" + r.detail + ")"
+}
+
 // parseMeshguideChats validates one version of the file (see the file
 // comment). The list it returns has no timestamps yet.
-func parseMeshguideChats(raw []byte) (*meshguideList, error) {
+func parseMeshguideChats(raw []byte) (*meshguideList, *meshguideRefusal) {
 	if len(raw) > meshguideMaxFileBytes {
-		return nil, fmt.Errorf("file is %d bytes, over the %d-byte cap", len(raw), meshguideMaxFileBytes)
+		return nil, &meshguideRefusal{meshguideRefusedTooBig, fmt.Sprintf("read %d bytes", len(raw))}
 	}
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
-		return nil, errors.New("not a JSON object")
+		return nil, &meshguideRefusal{reason: meshguideRefusedNotObject}
 	}
 	var f meshguideFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("not valid JSON of the expected shape: %v", err)
+		return nil, &meshguideRefusal{meshguideRefusedBadJSON, err.Error()}
 	}
 	if f.Chats == nil {
-		return nil, errors.New(`no "chats" array`)
+		return nil, &meshguideRefusal{reason: meshguideRefusedNoChats}
 	}
 	rows := *f.Chats
 	switch {
 	case len(rows) == 0:
-		return nil, errors.New("empty chat list")
+		return nil, &meshguideRefusal{reason: meshguideRefusedEmpty}
 	case len(rows) > meshguideMaxRows:
-		return nil, fmt.Errorf("%d rows, over the %d-row cap", len(rows), meshguideMaxRows)
+		return nil, &meshguideRefusal{meshguideRefusedTooMany, fmt.Sprintf("%d rows", len(rows))}
 	}
 	l := &meshguideList{Rows: len(rows), Channels: make([]MeshguideChannel, 0, 32)}
 	seen := make(map[string]bool, 32)
@@ -195,10 +207,10 @@ func parseMeshguideChats(raw []byte) (*meshguideList, error) {
 		}
 	}
 	if bad*2 > len(rows) {
-		return nil, fmt.Errorf("%d of %d rows fail the checks: unknown format", bad, len(rows))
+		return nil, &meshguideRefusal{meshguideRefusedMostlyBad, fmt.Sprintf("%d of %d rows", bad, len(rows))}
 	}
 	if len(l.Channels) == 0 {
-		return nil, errors.New("no usable hand-made row")
+		return nil, &meshguideRefusal{reason: meshguideRefusedNoRow}
 	}
 	return l, nil
 }
@@ -235,6 +247,32 @@ func meshguidePlaceOK(s string) bool {
 	return true
 }
 
+// Why a version of the file was refused, as served in meshguide.lastRefusal
+// to anyone who asks. Each is a fixed text: no path, no operating-system
+// error text and nothing read from the file reaches the answer. refuse logs
+// the details for the operator.
+const (
+	meshguideRefusedUnreadable = "the file is missing or unreadable"
+	meshguideRefusedTooBig     = "the file is over the 1 MB cap"
+	meshguideRefusedNotObject  = "the file is not a JSON object"
+	meshguideRefusedBadJSON    = "the file is not valid JSON of the expected shape"
+	meshguideRefusedNoChats    = `the file has no "chats" array`
+	meshguideRefusedEmpty      = "the chat list is empty"
+	meshguideRefusedTooMany    = "the chat list is over the 1,000-row cap"
+	meshguideRefusedMostlyBad  = "most rows fail the checks: unknown format"
+	meshguideRefusedNoRow      = "no usable hand-made row"
+	meshguideRefusedShrunk     = "under half the rows of the last good list"
+)
+
+// meshguideRefusalReasons is every reason above.
+// TestMeshguideRefusalReasonsFixed drives each one.
+var meshguideRefusalReasons = []string{
+	meshguideRefusedUnreadable, meshguideRefusedTooBig, meshguideRefusedNotObject,
+	meshguideRefusedBadJSON, meshguideRefusedNoChats, meshguideRefusedEmpty,
+	meshguideRefusedTooMany, meshguideRefusedMostlyBad, meshguideRefusedNoRow,
+	meshguideRefusedShrunk,
+}
+
 // meshguideCheck is what one check of the file did.
 type meshguideCheck int
 
@@ -258,7 +296,8 @@ type MeshguideStatus struct {
 	Generated      int       `json:"generated"`
 	Rejected       int       `json:"rejected"`
 	// Refused counts versions of the file refused since the start;
-	// LastRefusal says why the last one was.
+	// LastRefusal says why the last one was, as one of the fixed
+	// meshguideRefusalReasons (never a path or an error text).
 	Refused     int64  `json:"refused,omitempty"`
 	LastRefusal string `json:"lastRefusal,omitempty"`
 	// Usage describes the last usage pass (M3c); omitted before the first.
@@ -309,13 +348,15 @@ func (m *meshguideSource) load() *meshguideList {
 	return m.cur.Load()
 }
 
-func (m *meshguideSource) refuse(why string, mod time.Time, size int64) meshguideCheck {
+// refuse records r: its fixed reason is served, the path and the details
+// are only logged.
+func (m *meshguideSource) refuse(r *meshguideRefusal, mod time.Time, size int64) meshguideCheck {
 	m.mu.Lock()
 	m.refused++
-	m.lastRefusal = why
+	m.lastRefusal = r.reason
 	m.lastMod, m.lastSize = mod, size
 	m.mu.Unlock()
-	log.Printf("[meshguide] %s refused, keeping the last good list: %s", m.path, why)
+	log.Printf("[meshguide] %s refused, keeping the last good list: %v", m.path, r)
 	return meshguideRefused
 }
 
@@ -330,7 +371,7 @@ func (m *meshguideSource) check() meshguideCheck {
 		if again {
 			return meshguideUnchanged
 		}
-		return m.refuse("cannot stat the file: "+err.Error(), time.Time{}, -1)
+		return m.refuse(&meshguideRefusal{meshguideRefusedUnreadable, err.Error()}, time.Time{}, -1)
 	}
 	mod, size := fi.ModTime(), fi.Size()
 	m.mu.Lock()
@@ -345,18 +386,18 @@ func (m *meshguideSource) check() meshguideCheck {
 		return meshguideTooFresh
 	}
 	if size > meshguideMaxFileBytes {
-		return m.refuse(fmt.Sprintf("file is %d bytes, over the %d-byte cap", size, meshguideMaxFileBytes), mod, size)
+		return m.refuse(&meshguideRefusal{meshguideRefusedTooBig, fmt.Sprintf("%d bytes", size)}, mod, size)
 	}
 	raw, err := meshguideReadFile(m.path)
 	if err != nil {
-		return m.refuse("cannot read the file", mod, size)
+		return m.refuse(&meshguideRefusal{meshguideRefusedUnreadable, err.Error()}, mod, size)
 	}
-	l, err := parseMeshguideChats(raw)
-	if err != nil {
-		return m.refuse(err.Error(), mod, size)
+	l, r := parseMeshguideChats(raw)
+	if r != nil {
+		return m.refuse(r, mod, size)
 	}
 	if prev := m.cur.Load(); prev != nil && len(l.Channels)*2 < len(prev.Channels) {
-		return m.refuse(fmt.Sprintf("%d rows kept, under half of the last good list's %d", len(l.Channels), len(prev.Channels)), mod, size)
+		return m.refuse(&meshguideRefusal{meshguideRefusedShrunk, fmt.Sprintf("%d rows kept, the last good list had %d", len(l.Channels), len(prev.Channels))}, mod, size)
 	}
 	l.FileModifiedAt, l.LoadedAt = mod.UTC(), m.now().UTC()
 	if m.annotate != nil {
