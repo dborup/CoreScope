@@ -297,7 +297,7 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   assert(!/Left out/.test(clean), clean);
   // Repeaters in a separate network: a link left out may be what connects them.
   assert(/Any of them may connect this network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), false, { repeaters: 3, separate: 3 })));
-  assert(/Any of them may be a second path, or connect the separate network\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 2 })));
+  assert(/Any of them may be a second path, or connect the separate network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 2 })));
   assert(/Any of them may be a second path\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 0 })));
 });
 
@@ -324,6 +324,9 @@ test('a separate network says separate radio network, whole or in part', () => {
     'Packets from there can still reach this site through internet-connected observers.');
   assert(/^2 of the 7 repeaters with counted links in Fyn are in a separate radio network/.test(T.separateText({ repeaters: 7, separate: 2 }, 'Fyn', win)));
   assert.strictEqual(T.separateText({ repeaters: 7, separate: 0 }, 'Fyn', win), '');
+  // One repeater of a network that reaches outside the area.
+  assert(/^1 of the 3 repeaters with counted links in Fyn is in a separate radio network with/.test(T.separateText({ repeaters: 3, separate: 1 }, 'Fyn', win, 1)));
+  assert(/^The only repeater with counted links in Ærø is in a separate radio network with/.test(T.separateText({ repeaters: 1, separate: 1 }, 'Ærø', win, 1)));
   // Two networks (Rønne-Aakirkeby and Nexø-Svaneke, no link between them).
   assert(/^The 4 repeaters with counted links in Bornholm are in 2 separate radio networks with no counted link to the main network/.test(T.separateText({ repeaters: 4, separate: 4 }, 'Bornholm', win, 2)));
   assert(/^4 of the 10 repeaters with counted links in Region Sjælland are in 2 separate radio networks with/.test(T.separateText({ repeaters: 10, separate: 4 }, 'Region Sjælland', win, 2)));
@@ -389,7 +392,7 @@ test('Bornholm\'s card says separate radio network; a failed cuts request says s
   await c2.load();
   const txt2 = textOf(byClass(c2.el, 'analytics-dagi-cuts')[0]);
   assert(/are in 2 separate radio networks/.test(txt2) && /connect these networks to the main one\./.test(txt2), txt2);
-  assert(/or connect the separate networks\.$/.test(T.cutsCaveat(two, true, { repeaters: 10, separate: 4 })));
+  assert(/or connect the separate networks to the main one\.$/.test(T.cutsCaveat(two, true, { repeaters: 10, separate: 4 })));
   const bad = L.areaCard({ doc: doc, fetch: (u) => /\/cuts\?/.test(u) ? Promise.resolve({ ok: false, status: 500 }) : ok(links), layer: 'landsdel', code: '218534', name: 'Bornholm' });
   await bad.load();
   assert(textOf(byClass(bad.el, 'analytics-dagi-cuts')[0]).indexOf(T.CUTS_FAILED) >= 0);

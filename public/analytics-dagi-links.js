@@ -150,8 +150,8 @@
     var sep = Number(e && e.separate) || 0, all = Number(e && e.repeaters) || 0;
     if (!sep) return '';
     var tail = ' with no counted link to the main network in ' + win + '. Packets from there can still reach this site through internet-connected observers.';
-    if (sep === all) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + (nets > 1 ? ' are in ' + fmtInt(nets) + ' separate radio networks' : ' are a separate radio network') + tail;
-    return fmtInt(sep) + ' of the ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + ' are in ' + (nets > 1 ? fmtInt(nets) + ' separate radio networks' : 'a separate radio network') + tail;
+    if (sep === all && all > 1) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + (nets > 1 ? ' are in ' + fmtInt(nets) + ' separate radio networks' : ' are a separate radio network') + tail;
+    return (all === 1 ? 'The only repeater' : fmtInt(sep) + ' of the ' + plural(all, 'repeater', 'repeaters')) + ' with counted links in ' + nm + (sep === 1 ? ' is' : ' are') + ' in ' + (nets > 1 ? fmtInt(nets) + ' separate radio networks' : 'a separate radio network') + tail;
   }
 
   /** How many separate networks have a repeater in the area: the area=
@@ -181,7 +181,7 @@
     if (parts.length) {
       var sep = Number(e && e.separate) || 0, many = separateNetworks(r) > 1;
       s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
-        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks.' : 'network.') : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
+        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
     }
     return s;
   }

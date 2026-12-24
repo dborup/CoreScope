@@ -243,6 +243,18 @@ func TestAreaCutsSeparateNetwork(t *testing.T) {
 	}
 }
 
+// The area= answer keeps a separate network that has only one of its
+// repeaters in the area: the page counts the networks from this list.
+func TestAreaCutsNetworkAcrossAreas(t *testing.T) {
+	nodes, edges := lollandFalster()
+	nodes = append(nodes, acNodes("holbaek", "kalundborg", "soroe", "assens")...)
+	edges = append(edges, alEdge("holbaek", "kalundborg", 40), alEdge("kalundborg", "soroe", 40), alEdge("kalundborg", "assens", 40))
+	fyn := acBuild(t, nodes, edges).forAreaCuts(DagiLandsdel, DagiArea{Code: dagiLandsdelFyn, Name: "Fyn"})
+	if len(fyn.Areas) != 1 || fyn.Areas[0].Repeaters != 3 || fyn.Areas[0].Separate != 1 || len(fyn.Networks) != 1 || fyn.Networks[0].Repeaters != 4 {
+		t.Fatalf("Fyn with area= = %+v", fyn)
+	}
+}
+
 // A second path heard exactly MinHeard times counts and removes the cut;
 // heard once fewer, it does not.
 func TestAreaCutsThresholdEdge(t *testing.T) {
