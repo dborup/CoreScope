@@ -172,3 +172,40 @@ func TestMQTTStallWatchdog_ReconnectStoresStartBeforeHistory_1571(t *testing.T) 
 		t.Fatalf("%d of %d reads saw a kept message time with an older StartedAt", n, reads.Load())
 	}
 }
+
+// #1571 N1: the reader side of the store order. checkSourceLiveness must load
+// LastMessageBeforeReconnectUnix before StartedAt; MarkReconnected stores them
+// in the opposite order. The hook runs a whole message and reconnect between
+// the two loads, the window a concurrent reconnect can hit. With the loads in
+// the right order the tick pairs the old kept message with the new reconnect
+// and stays quiet. With the loads swapped it pairs the old reconnect with the
+// new message and reports a stall for a source that sent a message a minute
+// before its latest reconnect.
+func TestMQTTStallWatchdog_LivenessLoadsHistoryBeforeStart_1571(t *testing.T) {
+	t0 := time.Unix(time.Now().Unix(), 0) // whole seconds, like the stored clocks
+	s := newSource1571(t, "load-order", t0)
+	s.MarkMessage(t0)
+	s.MarkReconnected(t0.Add(10 * time.Minute)) // StartedAt: t0+10m
+	message, reconnect := t0.Add(16*time.Minute), t0.Add(17*time.Minute)
+	tick := t0.Add(18 * time.Minute) // 8m after the old reconnect, 1m after the new one
+
+	ran := false
+	hook := func(hooked *SourceLivenessState) {
+		if hooked != s || ran {
+			return
+		}
+		ran = true
+		s.MarkMessage(message)
+		s.MarkReconnected(reconnect)
+	}
+	livenessBetweenClockLoadsHook.Store(&hook)
+	t.Cleanup(func() { livenessBetweenClockLoadsHook.Store(nil) })
+
+	msg, kind := checkSourceLiveness(s, quietSourceThreshold, tick)
+	if !ran {
+		t.Fatal("the hook did not run between the clock loads; the test proves nothing")
+	}
+	if kind != LivenessOK {
+		t.Fatalf("a tick that overlaps a message and a reconnect must time the stall rule from the new reconnect (1m ago), not the old one; got kind=%v msg=%q", kind, msg)
+	}
+}

@@ -105,16 +105,19 @@ function check(r, label) {
   }
 }
 
-// Mark the last occurrence of a link that repeats (same text and href) in
-// `content`, so a step can focus a repeated link that is not the first.
+// Mark the 2nd occurrence of a link that repeats (same text and href) at
+// least 3 times in `content`, so a step focuses a repeated link that is
+// neither the first nor the last: a hand-off to the first or to the last
+// same link fails it (#1589, review N1 of PR #1572).
 async function markRepeatedLink(page, content) {
   return page.evaluate((content) => {
     const links = [...document.querySelectorAll(content + ' a[href]')];
     const key = (a) => a.textContent + '|' + a.getAttribute('href');
     const count = {};
     links.forEach((a) => { count[key(a)] = (count[key(a)] || 0) + 1; });
-    const target = links.filter((a) => count[key(a)] >= 2).pop();
-    if (!target) return null;
+    const first = links.find((a) => count[key(a)] >= 3);
+    if (!first) return null;
+    const target = links.filter((a) => key(a) === key(first))[1];
     document.querySelectorAll('[data-e2e-pick-1543]').forEach((x) => x.removeAttribute('data-e2e-pick-1543'));
     target.setAttribute('data-e2e-pick-1543', '1');
     return { occurrences: count[key(target)], text: target.textContent };
@@ -188,7 +191,7 @@ async function waitColdLoad(page) {
   } catch (e) { console.error('  (could not look up a node with paths: ' + e.message + ')'); }
 
   // A node with more than 10 paths (a "Show all" button), a hop link that
-  // repeats among the first 10, and a clock-skew evidence list, for the
+  // repeats 3+ times among the first 10, and a clock-skew evidence list, for the
   // review's F1/F2 and #1573 steps.
   let rich = null;
   try {
@@ -198,13 +201,13 @@ async function waitColdLoad(page) {
       const p = await (await fetch(`${BASE}/api/nodes/${k}/paths`)).json();
       if (!p || !p.paths || p.paths.length <= 10) continue;
       const seen = {};
-      const repeats = p.paths.slice(0, 10).some((x) => x.hops.some((h) => h.pubkey && (seen[h.pubkey] = (seen[h.pubkey] || 0) + 1) >= 2));
+      const repeats = p.paths.slice(0, 10).some((x) => x.hops.some((h) => h.pubkey && (seen[h.pubkey] = (seen[h.pubkey] || 0) + 1) >= 3));
       if (!repeats) continue;
       const cs = await (await fetch(`${BASE}/api/nodes/${k}/clock-skew`)).json();
       if (cs && cs.severity && cs.recentHashEvidence && cs.recentHashEvidence.length) { rich = n.public_key; break; }
     }
   } catch (e) { console.error('  (could not look up a node with repeated path links and skew evidence: ' + e.message + ')'); }
-  if (!rich) console.log('  - no node with >10 paths, a repeated path link and skew evidence; F1/F2/#1573 steps not run');
+  if (!rich) console.log('  - no node with >10 paths, a path link repeated 3+ times and skew evidence; F1/F2/#1573 steps not run');
 
   try {
     // ── Side pane @1280x800 ────────────────────────────────────────────
@@ -257,6 +260,8 @@ async function waitColdLoad(page) {
           const real = window.api;
           window.api = (path, opts) => (/\/paths$/.test(path) ? Promise.reject(new Error('paths down')) : real(path, opts));
           const box = document.querySelector('#nodesRight');
+          const head = () => box.querySelector('#pathsSection h4').textContent;
+          const headBefore = head();
           box.querySelector('#pathsContent a[href^="#/nodes/"]').focus();
           window.dispatchEvent(new CustomEvent('theme-refresh'));
           const t0 = performance.now();
@@ -267,11 +272,39 @@ async function waitColdLoad(page) {
           const onPane = document.activeElement === box;
           const during = box.getAttribute('tabindex');
           box.querySelector('#panelCopyUrlBtn').focus();
-          return { onPane, during, after: box.getAttribute('tabindex'), focused: window.__describe1543(document.activeElement) };
+          return { onPane, during, after: box.getAttribute('tabindex'), focused: window.__describe1543(document.activeElement), headBefore, headAfter: head() };
         });
         const info = JSON.stringify(r);
+        // #1589, review N4a: the kept section must not go on showing the
+        // counts of the answer it had before.
+        assert(/\(\d+ unique paths?,/.test(r.headBefore), 'the heading should have shown counts before the refill: ' + info);
+        assert(r.headAfter === 'Paths Through This Node', 'a failed refill should reset the heading\'s counts: ' + info);
         assert(r.onPane && r.during === '-1', 'the focus should fall back to the pane, not to body: ' + info);
         assert(r.after === null, 'the pane must lose tabindex once the focus moves on: ' + info);
+      });
+      await step('side pane@1280x800: a kept clock-skew section that a refill hides hands the focus on, not to body (N4b)', async () => {
+        await page.waitForSelector('#nodesRight #node-clock-skew summary');
+        const r = await page.evaluate(async () => {
+          const real = window.api;
+          window.api = (path, opts) => (/\/clock-skew$/.test(path) ? Promise.resolve({}) : real(path, opts));
+          const box = document.querySelector('#nodesRight');
+          const skew = () => box.querySelector('#node-clock-skew');
+          const summary = skew().querySelector('summary');
+          summary.focus();
+          const before = window.__describe1543(document.activeElement);
+          window.dispatchEvent(new CustomEvent('theme-refresh'));
+          const t0 = performance.now();
+          while (skew().style.display !== 'none' && performance.now() - t0 < 5000) {
+            await new Promise((res) => setTimeout(res, 25));
+          }
+          await new Promise((res) => requestAnimationFrame(() => setTimeout(res, 50)));
+          window.api = real;
+          const a = document.activeElement;
+          return { before, hidden: skew().style.display === 'none', focused: window.__describe1543(a), inPane: a === box || box.contains(a) };
+        });
+        const info = JSON.stringify(r);
+        assert(r.hidden, 'the answer without severity should hide the section: ' + info);
+        assert(r.focused !== 'body' && r.inPane, 'the focus should stay in the pane, not fall to body: ' + info);
       });
       await step('side pane@1280x800: the error line shows e.message as text (#1573)', async () => {
         const other = await page.evaluate(() => {

@@ -794,9 +794,11 @@
 
     api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
+      // #1589: the view may show another node by now.
+      if (!lateSlot(containerId, pubkey)) return;
       renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
     }).catch(function() {
-      var el = document.getElementById(containerId);
+      var el = lateSlot(containerId, pubkey);
       if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
     });
   }
@@ -1348,6 +1350,24 @@
     return { scrollTop: view.scrollTop, parts: ids.map(byId) };
   }
 
+  // #1589: true when `el` is inside the side pane or the full node page and
+  // that view shows node `pubkey` (its data-node). A section that fills in
+  // after its own request checks this when the answer comes: by then the
+  // reader may have moved on to another node, whose view has a section with
+  // the same id.
+  function viewShowsNode(el, pubkey) {
+    const view = el && el.closest ? el.closest('#nodeFullBody, #nodesRight') : null;
+    return !!view && view.getAttribute('data-node') === pubkey;
+  }
+
+  // The element `id` for a late answer about node `pubkey`: null when the
+  // view that holds it now shows another node (or none), so the answer is
+  // dropped.
+  function lateSlot(id, pubkey) {
+    const el = document.getElementById(id);
+    return viewShowsNode(el, pubkey) ? el : null;
+  }
+
   // Put the kept parts back in place of their fresh, empty copies.
   function restoreKeptParts(keep) {
     if (keep) keep.parts.forEach(old => {
@@ -1420,7 +1440,9 @@
       // back once the page is in, and the parts that fill in after a request
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
-      const keep = nodeViewKeep(body, pubkey, id => document.getElementById(id), FULL_NODE_LATE_PARTS);
+      // data-node holds the node's full key, also on a #/nodes/<prefix>
+      // route: the late sections check it against the key they asked for.
+      const keep = nodeViewKeep(body, n.public_key, id => document.getElementById(id), FULL_NODE_LATE_PARTS);
       // #1543: the redraw below replaces the page; the focus goes back to
       // the same control or its replacement once the page is in.
       const handOff = holdFocus(body, body);
@@ -1429,7 +1451,7 @@
       // since the re-render moves the box too (#1184 review F1, F3).
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
-      body.setAttribute('data-node', pubkey);
+      body.setAttribute('data-node', n.public_key);
       // The owner's open edit sheet must remember its actual scroll before
       // the old section is detached, even if its scroll event is pending.
       if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
@@ -1712,7 +1734,7 @@
         fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(function (data) {
-            var el = document.getElementById('affinityDebugContent');
+            var el = lateSlot('affinityDebugContent', n.public_key);
             if (!el) return;
             var html = '';
 
@@ -1789,7 +1811,7 @@
             el.innerHTML = html;
           })
           .catch(function (err) {
-            var el = document.getElementById('affinityDebugContent');
+            var el = lateSlot('affinityDebugContent', n.public_key);
             if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
           });
       })();
@@ -1800,7 +1822,7 @@
         if (head) head.textContent = fullPathsHeading(pathData);
       };
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-        const el = document.getElementById('fullPathsContent');
+        const el = lateSlot('fullPathsContent', n.public_key);
         if (!el) return;
         setPathsHeading(pathData);
         // #1543: a redraw keeps this section and the answer refills it; a
@@ -1845,7 +1867,7 @@
         }
         handOff();
       }).catch(() => {
-        const el = document.getElementById('fullPathsContent');
+        const el = lateSlot('fullPathsContent', n.public_key);
         if (!el) return;
         setPathsHeading(null);
         const handOff = holdFocus(el, body);
@@ -2007,10 +2029,13 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
+      // #1589: dropped once the view shows another node, or this section
+      // is no longer in it.
+      if (!viewShowsNode(container, pubkey)) return;
       // #1543: a redraw keeps this section and the answer refills it; a
       // focus in it goes to its replacement.
-      var view = container.closest ? container.closest('#nodeFullBody, #nodesRight') : null;
-      var handOff = view ? holdFocus(view, view) : function () {};
+      var view = container.closest('#nodeFullBody, #nodesRight');
+      var handOff = holdFocus(view, view);
       // Hidden again: a re-render may have kept the section shown before.
       if (!cs || !cs.severity) { container.style.display = 'none'; handOff(); return; }
       container.style.display = '';
@@ -2588,9 +2613,13 @@
     const index = before.indexOf(active);
     const rank = before.filter(same).indexOf(active);
     return function handOff() {
-      // Only a focus the redraw dropped is moved.
-      if (document.activeElement && document.activeElement !== document.body) return;
+      // Only a focus the redraw dropped is moved. A control the redraw hid
+      // (a kept clock-skew section with nothing to show) still has the
+      // focus here; the browser moves it to <body> only later (#1589).
       const now = window.SlideOver.focusables(root);
+      const focused = document.activeElement;
+      const hidden = focused === active && index >= 0 && !now.includes(active);
+      if (focused && focused !== document.body && !hidden) return;
       const next = (now.includes(active) && active) || now.filter(same)[Math.max(rank, 0)]
         || (index >= 0 && now[index]);
       // The view stays where the reader scrolled it: a focus() of its own
@@ -2917,7 +2946,7 @@
 
     // Fetch paths through this node
     api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-      const el = document.getElementById('pathsContent');
+      const el = lateSlot('pathsContent', n.public_key);
       if (!el) return;
       // #1543: a redraw keeps this section and the answer refills it; a
       // focused path link goes to its replacement.
@@ -2960,7 +2989,7 @@
       }
       handOff();
     }).catch(() => {
-      const el = document.getElementById('pathsContent');
+      const el = lateSlot('pathsContent', n.public_key);
       if (!el) return;
       // A kept section must not go on showing the old counts.
       const head = document.querySelector('#pathsSection h4');
@@ -3078,6 +3107,7 @@
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
   window._nodesNodeViewKeep = nodeViewKeep;
+  window._nodesViewShowsNode = viewShowsNode;
   window._nodesFullPathsHeading = fullPathsHeading;
   window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
