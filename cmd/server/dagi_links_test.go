@@ -445,7 +445,9 @@ func BenchmarkAreaLinksBuild10x(b *testing.B) {
 }
 
 // The build at 10× the live graph (16,840 nodes, 48,750 edges) stays far
-// under the 5-minute tick: the bound is 150 ms (best of 5) for slow runners.
+// under the 5-minute tick: the bound is 150 ms (best of 5). With -race, as in
+// CI, the same build takes several times longer (311 ms on a CI runner), so the
+// bound is 1.5 s there: it still catches a build that grows with n².
 func TestAreaLinksBuildBudget(t *testing.T) {
 	in := alSynthetic(t, 16840, 48750)
 	best := time.Hour
@@ -457,8 +459,12 @@ func TestAreaLinksBuildBudget(t *testing.T) {
 		}
 	}
 	t.Logf("area links build at 10x: %v", best)
-	if best > 150*time.Millisecond {
-		t.Errorf("build took %v, budget 150 ms", best)
+	budget := 150 * time.Millisecond
+	if raceBuild {
+		budget = 1500 * time.Millisecond
+	}
+	if best > budget {
+		t.Errorf("build took %v, budget %v", best, budget)
 	}
 }
 
