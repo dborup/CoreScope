@@ -127,6 +127,15 @@
   // with the admin console's overview (mesh-session.js, loaded before this
   // file.
   var MS = root.MeshSession || {};
+  // Telemetry goes only through the account's own Scouts: a site admin is
+  // offered others' for Ping and Guest status only, marked siteAdmin
+  // (MeshSession.ownOnly). Without MeshSession nothing is offered.
+  function ownOnly(list) { return typeof MS.ownOnly === 'function' ? MS.ownOnly(list) : []; }
+  // The hops call's answer with only the account's own observers.
+  function ownHops(r) {
+    if (r && r.status === 200 && r.body && Array.isArray(r.body.observers)) r.body.observers = ownOnly(r.body.observers);
+    return r;
+  }
 
   // ── Pure helpers ──────────────────────────────────────────────────────
 
@@ -1303,7 +1312,7 @@
       if (!view.own) {
         view.own = root.OwnRoutePicker.create({
           doc: root.document,
-          load: function () { return api('GET', '/api/gateway/hops/' + encodeURIComponent(String(ctx.pubkey).toLowerCase())); },
+          load: function () { return api('GET', '/api/gateway/hops/' + encodeURIComponent(String(ctx.pubkey).toLowerCase())).then(ownHops); },
           observer: ctx.observer(),
           map: typeof ctx.map === 'function' ? ctx.map : null,
           onChange: function () { if (alive()) toggleState(); },
@@ -1617,7 +1626,7 @@
       var asked = closed ? null : typeof ctx.routes === 'function' ? Promise.resolve(ctx.routes())
         : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()));
       var routes = closed ? Promise.resolve(null) : asked.then(function (r) {
-        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(r.body.routes, ago) : null;
+        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(ownOnly(r.body.routes), ago) : null;
       }, function () { return null; });
       return Promise.all([api('GET', url), routes]).then(function (got) {
         var r = got[0];

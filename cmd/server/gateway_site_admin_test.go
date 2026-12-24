@@ -151,6 +151,11 @@ func TestGatewayObservers_SiteAdminSeesEveryScout(t *testing.T) {
 	if n, own := ownScouts(t, w.Body.Bytes()); n != 5 || own != 1 {
 		t.Fatalf("main: %d listed, own_scouts %d", n, own)
 	}
+	// Each one not its own is marked siteAdmin, so the page keeps it to
+	// Ping and Guest status; its own carries no mark.
+	if got := siteAdminMarks(t, w.Body.Bytes()); len(got) != 4 || got[gwTestObserver] {
+		t.Fatalf("main: marked %v", got)
+	}
 	// A blacklisted one stays hidden from the admin too.
 	e.g.blacklisted = func(id string) bool { return strings.EqualFold(id, strings.Repeat("C1", 32)) }
 	if got := observerIDs(e.req("GET", "/api/gateway/observers", "", withCookie(e.tok)).Body.Bytes()); len(got) != 4 {
@@ -163,6 +168,33 @@ func TestGatewayObservers_SiteAdminSeesEveryScout(t *testing.T) {
 	if got := observerIDs(w.Body.Bytes()); w.Code != http.StatusOK || len(got) != 1 || got[0] != gwTestObserver {
 		t.Fatalf("console: %d %v", w.Code, got)
 	}
+	if got := siteAdminMarks(t, w.Body.Bytes()); len(got) != 0 {
+		t.Fatalf("console: marked %v", got)
+	}
+}
+
+// siteAdminMarks is the ids of an observers answer marked siteAdmin.
+func siteAdminMarks(t *testing.T, body []byte) map[string]bool {
+	t.Helper()
+	var got struct {
+		Observers []struct {
+			ID        string `json:"id"`
+			SiteAdmin *bool  `json:"siteAdmin"`
+		} `json:"observers"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, o := range got.Observers {
+		if o.SiteAdmin != nil {
+			if !*o.SiteAdmin {
+				t.Fatalf("%s: siteAdmin false is sent, not left out", o.ID)
+			}
+			out[o.ID] = true
+		}
+	}
+	return out
 }
 
 // The routes and hops calls answer the site admin for any repeater,
@@ -176,6 +208,7 @@ func TestGatewayRoutesAndHops_SiteAdmin(t *testing.T) {
 	e.setObserver(scout, gateway.StateOn, 1, gwTestSource, e.clock)
 	e.heard(other, 6, strings.ToLower(scout))
 	e.heard(e.target, 4, strings.ToLower(scout))
+	e.heard(other, 3) // its own observer too, weaker
 
 	if code, _, body := e.routes(other); code != http.StatusForbidden {
 		t.Fatalf("not an admin, routes: %d %s", code, body)
@@ -183,12 +216,14 @@ func TestGatewayRoutesAndHops_SiteAdmin(t *testing.T) {
 	if code, _, body := e.hops(other); code != http.StatusForbidden {
 		t.Fatalf("not an admin, hops: %d %s", code, body)
 	}
-	if _, got, body := e.routes(e.target); len(got.Routes) != 0 {
+	if _, got, body := e.routes(e.target); len(got.Routes) != 0 || strings.Contains(body, "siteAdmin") {
 		t.Fatalf("not an admin, its own repeater through nobody's Scout: %s", body)
 	}
 
 	e.g.cfg.SiteAdminAccounts = []string{accAID}
-	if code, got, body := e.routes(other); code != http.StatusOK || len(got.Routes) != 1 || got.Routes[0].Observer != scout {
+	// Every route, the one through a Scout not its own marked siteAdmin.
+	if code, got, body := e.routes(other); code != http.StatusOK || len(got.Routes) != 2 || got.Routes[0].Observer != scout ||
+		!got.Routes[0].SiteAdmin || got.Routes[1].Observer != gwTestObserver || got.Routes[1].SiteAdmin {
 		t.Fatalf("admin, routes: %d %s", code, body)
 	}
 	if _, got, body := e.routes(e.target); len(got.Routes) != 1 || got.Routes[0].Observer != scout {
@@ -198,6 +233,11 @@ func TestGatewayRoutesAndHops_SiteAdmin(t *testing.T) {
 	code, hops, body := e.hops(other)
 	if code != http.StatusOK || len(hops.Observers) != 2 {
 		t.Fatalf("admin, hops: %d %s", code, body)
+	}
+	for _, o := range hops.Observers {
+		if o.SiteAdmin != (o.Observer == scout) {
+			t.Fatalf("admin, hops: %s marked %v", o.Observer, o.SiteAdmin)
+		}
 	}
 
 	c := newCliEnv(t, func(g *gateway.Config) { g.SiteAdminAccounts = []string{accAID} })

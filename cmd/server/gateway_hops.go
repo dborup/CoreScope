@@ -56,6 +56,9 @@ type GatewayHopObserver struct {
 	IATA         string `json:"iata,omitempty"`
 	LeftMs       int64  `json:"leftMs"`
 	CLI          bool   `json:"cli"`
+	// SiteAdmin: offered only as a site admin (as GatewayObserver's); left
+	// out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 	// HeardTarget: it heard the target directly (Heard By), Snr the mean
 	// SNR of those receptions (nil when none was measured).
 	HeardTarget bool     `json:"heardTarget"`
@@ -235,6 +238,7 @@ func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target stri
 			continue
 		}
 		o.Snr, o.HeardTarget = heard[strings.ToUpper(o.Observer)]
+		o.SiteAdmin = scouts.onlyAsAdmin(o.Observer)
 		hears := make([]GatewayHopHeard, 0, len(o.Hears))
 		for _, h := range o.Hears {
 			if h.Prefix != own {

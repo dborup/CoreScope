@@ -271,6 +271,14 @@
   var NO_OWN_SCOUT = 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access.';
   var OWN_SCOUT_QUIET = 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.';
 
+  // ownOnly is a gateway list (the observers, the routes or the hops call's
+  // observers) without the entries the server offers this account only as
+  // a site admin (siteAdmin true): those carry Ping and Guest status, never
+  // telemetry (§9, Q10). A new list; holes are dropped.
+  function ownOnly(list) {
+    return (Array.isArray(list) ? list : []).filter(function (x) { return !!x && x.siteAdmin !== true; });
+  }
+
   // noOwnScout reads a gateway observers answer (its data): '' when it
   // lists an observer, else 'quiet' when the account owns a Scout that is
   // quiet now (own_scouts), else 'none'.
@@ -772,7 +780,7 @@
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
     refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
     lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
-    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout,
+    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout, ownOnly: ownOnly,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,
     phase2LoginMatch: phase2LoginMatch, accessListMatch: accessListMatch, cliMatch: cliMatch,

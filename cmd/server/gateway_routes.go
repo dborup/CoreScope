@@ -60,6 +60,9 @@ type GatewayRoute struct {
 	IATA         string `json:"iata,omitempty"`
 	LeftMs       int64  `json:"leftMs"`
 	CLI          bool   `json:"cli"`
+	// SiteAdmin: through an observer offered only as a site admin (as
+	// GatewayObserver's); left out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 	// Snr is the observer's mean SNR of the target's own transmissions on a
 	// direct route, of M's on a route through M; nil when none was measured.
 	Snr  *float64          `json:"snr"`
@@ -185,7 +188,8 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 		if hop != nil {
 			hops = append(hops, *hop)
 		}
-		return GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI, Snr: snr, Hops: hops}
+		return GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI,
+			SiteAdmin: scouts.onlyAsAdmin(o.ID), Snr: snr, Hops: hops}
 	}
 	for _, d := range s.store.DirectObservers(target) {
 		if o, ok := usable[strings.ToUpper(d.ObserverID)]; ok {

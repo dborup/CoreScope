@@ -489,6 +489,10 @@ type gatewayScouts struct {
 
 func (s gatewayScouts) has(id string) bool { return s.all || s.own[strings.ToLower(id)] }
 
+// onlyAsAdmin reports whether id is offered only as a site admin: not on a
+// node the account owns. The pages mark it so (siteAdmin).
+func (s gatewayScouts) onlyAsAdmin(id string) bool { return s.all && !s.own[strings.ToLower(id)] }
+
 // gatewayScoutsFor is account aid's gatewayScouts on the listener via: one
 // indexed read of its links.
 func (s *Server) gatewayScoutsFor(ctx context.Context, g *gatewayService, aid, via string) (gatewayScouts, error) {
@@ -572,6 +576,10 @@ type GatewayObserver struct {
 	// back (status cli: true, phase 2). False on a database without it.
 	CLI    bool `json:"cli"`
 	Usable bool `json:"usable"` // on, fresh, a known version and a configured source
+	// SiteAdmin: offered to this account only as a site admin, on a node it
+	// does not own: Ping and Guest status may go through it, telemetry
+	// may not (§9, Q10). Left out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 }
 
 // usable reports whether commands may go to the observer: on, fresh, a
@@ -666,6 +674,7 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 			continue
 		}
 		o.Usable = g.usable(o, now)
+		o.SiteAdmin = scouts.onlyAsAdmin(o.ID)
 		shown = append(shown, o)
 	}
 	// Its own Scouts, quiet ones too, for a page that lists none.

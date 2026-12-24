@@ -982,7 +982,12 @@
             { route: opts.route, onRoute: opts.onRoute, details: routeDetails(routes), noOwn: noOwn, siteAdmin: siteAdmin });
         }
         mountConsole(view, !siteAdmin);
-        if (!siteAdmin) mountTelemetry(view, cands, false, undefined, routesAsked, noOwn !== '');
+        // Telemetry goes only through the account's own Scouts: those a
+        // site admin is offered as such carry Ping and Guest status only.
+        // node-telemetry.js leaves them out of its routes and hops too.
+        var ownObs = MS.ownOnly(res.body.observers);
+        if (!siteAdmin) mountTelemetry(view, MS.candidates(ownObs, opts.directObservers, routes), false, undefined, routesAsked,
+          MS.noOwnScout({ observers: ownObs, own_scouts: res.body.own_scouts }) !== '');
         show();
       }
     }).catch(function () { /* no section */ });

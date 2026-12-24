@@ -936,6 +936,20 @@ test('noOwnScout: a listed observer, a quiet own Scout, or none; and the two tex
   assert.strictEqual(MS.OWN_SCOUT_QUIET, 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.');
 });
 
+test('ownOnly: a gateway list without the entries offered only as a site admin', () => {
+  const own = { id: 'B0' }, other = { id: 'C1', siteAdmin: true }, odd = { id: 'D2', siteAdmin: 'yes' };
+  assert.deepStrictEqual(MS.ownOnly([own, other, odd]), [own, odd], 'only siteAdmin true leaves');
+  assert.deepStrictEqual(MS.ownOnly([other]), []);
+  assert.deepStrictEqual(MS.ownOnly([null, own]), [own], 'a hole is dropped');
+  assert.deepStrictEqual(MS.ownOnly(undefined), []);
+  assert.deepStrictEqual(MS.ownOnly('B0'), [], 'not a list');
+  const list = [own, other];
+  MS.ownOnly(list);
+  assert.strictEqual(list.length, 2, 'the list itself is left as it was');
+  // With only others' Scouts, noOwnScout of what is left says none.
+  assert.strictEqual(MS.noOwnScout({ observers: MS.ownOnly([other]), own_scouts: 0 }), 'none');
+});
+
 // A test whose promise never settles would let Node exit 0 without a summary.
 process.on('beforeExit', () => { console.error('\nThe tests did not finish: a promise never settled.'); process.exit(1); });
 
