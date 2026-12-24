@@ -41,7 +41,9 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/silencetrial"
 )
 
-const silenceTrialComponent = "silence-trial"
+// silenceTrialComponent names the trial's writes and log lines. Its
+// writer-lock timings are never published (unlistedWriterComponents).
+const silenceTrialComponent = silencetrial.WriterComponent
 
 const (
 	// silenceTickInterval is the runner's cadence. last_seen moves in

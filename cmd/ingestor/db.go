@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/silencetrial"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
@@ -3228,7 +3229,9 @@ func (s *Store) WriterStatsSnapshot() map[string]WriterStatsSnapshot {
 func recordWriterTiming(component string, wait, hold time.Duration, queryForLog string) {
 	waitMs := float64(wait.Nanoseconds()) / 1e6
 	holdMs := float64(hold.Nanoseconds()) / 1e6
-	writerStatsAgg.get(component).record(waitMs, holdMs)
+	if !unlistedWriterComponents[component] {
+		writerStatsAgg.get(component).record(waitMs, holdMs)
+	}
 	if holdMs > getSlowWriterThresholdMs() {
 		q := queryForLog
 		if len(q) > 200 {
@@ -3237,6 +3240,13 @@ func recordWriterTiming(component string, wait, hold time.Duration, queryForLog 
 		log.Printf("[db-slow-writer] component=%s duration=%.1fms query=%s", component, holdMs, q)
 	}
 }
+
+// unlistedWriterComponents still take writerMu, so the wait the others see
+// stays true, but their timings are never published: the hidden trial log
+// of likely power cuts (#1389) must not show on the public
+// /api/perf/write-sources. Its slow writes are still logged. Read-only
+// after init.
+var unlistedWriterComponents = map[string]bool{silencetrial.WriterComponent: true}
 
 // writerMu serialises every wrapped writer call so the wait the next
 // caller sees is the wait the perf snapshot can attribute. The

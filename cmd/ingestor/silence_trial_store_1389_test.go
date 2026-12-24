@@ -431,3 +431,35 @@ func TestSilenceTrialRetriesAFailedWrite1389(t *testing.T) {
 		t.Fatalf("after the retry: %s %s %v", state, reason, err)
 	}
 }
+
+// Fix round F1: the trial's writes never reach the writer-lock timings the
+// ingestor publishes (the stats file's writer_perf, served by the server's
+// public /api/perf/write-sources): not while it runs, not for a verdict,
+// and not for the prune of an earlier trial's log with the trial off. The
+// other components keep being recorded.
+func TestSilenceTrialWritesAreNotInWriterPerf1389(t *testing.T) {
+	ResetWriterStatsForTest()
+	t.Cleanup(ResetWriterStatsForTest)
+	f := newSTRunFix(t, nil)
+	f.scene(0, 170, map[string]int{"aaaa": 100, "bbbb": 100, "cccc": 100})
+	if f.count(`SELECT COUNT(*) FROM silence_groups`) == 0 {
+		t.Fatal("the scene must write an entry, or this test proves nothing")
+	}
+	if _, err := f.r.applyVerdict(context.Background(), silencetrial.VerdictCommand{GroupID: 1, Verdict: silencetrial.VerdictRealCut}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneSilenceTrialAtStart(context.Background(), f.s, silencetrial.Defaults(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.WriterExec("mqtt_handler", `UPDATE nodes SET name = name WHERE 0`); err != nil {
+		t.Fatal(err)
+	}
+	snap := f.s.WriterStatsSnapshot()
+	b, _ := json.Marshal(IngestorStatsSnapshot{WriterPerf: snap})
+	if strings.Contains(strings.ToLower(string(b)), "silence") {
+		t.Fatalf("the published writer stats name the trial: %s", b)
+	}
+	if _, ok := snap["mqtt_handler"]; !ok {
+		t.Fatalf("the other components must still be recorded: %s", b)
+	}
+}

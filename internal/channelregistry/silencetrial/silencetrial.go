@@ -158,6 +158,13 @@ func ValidVerdict(v string) bool {
 	return v == VerdictNone || v == VerdictRealCut || v == VerdictFalseAlarm
 }
 
+// WriterComponent is the ingestor's name for the trial's database writes,
+// in its log lines and its writer-lock timings. Those timings never reach
+// the published writer_perf (the ingestor leaves them out), and the server
+// drops the name from /api/perf/write-sources too, for a stats file an
+// earlier build wrote: no public answer may name the trial (#1389).
+const WriterComponent = "silence-trial"
+
 // QueueDirName is the directory next to the database that carries verdict
 // commands from the server to the ingestor (channelregistry.Queue layout).
 const QueueDirName = "silence-trial-requests"

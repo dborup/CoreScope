@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -364,4 +365,89 @@ func TestSilenceGroupsAdminTrafficIsNotInPerf1389(t *testing.T) {
 	if after != before {
 		t.Fatalf("admin trial requests were counted in the public perf stats: %d -> %d", before, after)
 	}
+}
+
+// Fix round F1: no public endpoint that lists components, tables, files or
+// timings names the trial, whether it is on or off, and also when an
+// earlier trial left its tables, its verdict queue and a stats file whose
+// writer_perf holds the trial's component (an older ingestor build wrote
+// it). The test walks the router: every GET route without path variables
+// under a diagnostic prefix is asked, so a diagnostic endpoint added later
+// is covered without editing the list.
+func TestSilenceTrialLeavesNoTraceOnPublicDiagnostics1389(t *testing.T) {
+	prefixes := []string{"/api/perf", "/api/health", "/api/stats", "/api/config", "/api/mqtt", "/api/spec", "/api/docs"}
+	mustWalk := []string{"/api/perf", "/api/perf/io", "/api/perf/sqlite", "/api/perf/write-sources", "/api/perf/ws-clients",
+		"/api/healthz", "/api/health", "/api/stats", "/api/mqtt/status", "/api/config/client", "/api/config/cache", "/api/spec"}
+	for _, enabled := range []bool{true, false} {
+		f := newSTServerFix(t, enabled, true)
+		f.seed()
+		stats := filepath.Join(t.TempDir(), "ingestor-stats.json")
+		t.Setenv("CORESCOPE_INGESTOR_STATS", stats)
+		resetSourceLivenessCache()
+		snap := `{"count":3,"contention_total":0,"wait_ms_p50":0.1,"wait_ms_p95":0.1,"wait_ms_p99":0.1,"wait_ms_max":0.1,` +
+			`"hold_ms_p50":0.2,"hold_ms_p95":0.2,"hold_ms_p99":0.2,"hold_ms_max":0.2}`
+		body := `{"sampledAt":"` + time.Now().UTC().Format(time.RFC3339) + `","tx_inserted":5,` +
+			`"writer_perf":{"mqtt_handler":` + snap + `,"` + silencetrial.WriterComponent + `":` + snap + `}}`
+		if err := os.WriteFile(stats, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		q := channelregistry.NewQueue(silencetrial.QueueDir(f.db.path))
+		if err := q.EnqueueValue("0123456789abcdef1389", silencetrial.VerdictCommand{RequestID: "0123456789abcdef1389", GroupID: 2,
+			Verdict: silencetrial.VerdictRealCut, CreatedAt: 1}, silencetrial.MaxQueued); err != nil {
+			t.Fatal(err)
+		}
+		// Traffic on the trial route first, admin and not, so the perf
+		// stats have had their chance to record it.
+		f.do("GET", "/api/admin/silence-groups", strongTestKey, "")
+		f.do("GET", "/api/admin/silence-groups", "", "")
+		f.do("POST", "/api/admin/silence-groups/2/verdict", strongTestKey, `{"verdict":"false-alarm"}`)
+
+		var walked []string
+		err := f.router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+			tmpl, err := route.GetPathTemplate()
+			if err != nil || strings.Contains(tmpl, "{") {
+				return nil
+			}
+			if ms, err := route.GetMethods(); err != nil || !stHas(ms, "GET") {
+				return nil
+			}
+			for _, p := range prefixes {
+				if strings.HasPrefix(tmpl, p) {
+					walked = append(walked, tmpl)
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range mustWalk {
+			if !stHas(walked, p) {
+				t.Fatalf("the walk missed %s (walked %v)", p, walked)
+			}
+		}
+		for _, p := range walked {
+			w := f.do("GET", p, "", "")
+			if w.Code == http.StatusInternalServerError { // 503 is healthz without a loaded store
+				t.Errorf("enabled=%v %s = %d", enabled, p, w.Code)
+			}
+			if low := strings.ToLower(w.Body.String() + fmt.Sprint(w.Header())); stMentionsTrial(low) {
+				t.Errorf("enabled=%v %s names the trial: %.400s", enabled, p, low)
+			}
+		}
+		// The filter is surgical: the other components stay.
+		if w := f.do("GET", "/api/perf/write-sources", "", ""); !strings.Contains(w.Body.String(), `"mqtt_handler"`) {
+			t.Errorf("write-sources lost the other writer components: %s", w.Body)
+		}
+	}
+}
+
+func stHas(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
