@@ -140,7 +140,8 @@ function makeLeafletMock() {
 
 function addLiveGlobals(ctx) {
   ctx.L = makeLeafletMock();
-  ctx.registerPage = () => {};
+  ctx.__pages = {};
+  ctx.registerPage = (name, mod) => { ctx.__pages[name] = mod; };
   ctx.onWS = () => {};
   ctx.offWS = () => {};
   ctx.connectWS = () => {};
@@ -483,6 +484,333 @@ console.log('\n=== live.js: VCR state machine ===');
     assert.strictEqual(VCR().playhead, -1, 'playhead should reset to -1');
     assert.strictEqual(VCR().speed, 1, 'speed should reset to 1');
     assert.strictEqual(VCR().missedCount, 0, 'missedCount should be 0');
+  });
+}
+
+// ===== #1518: speed and Pause/Play during a replay =====
+console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
+{
+  // A replay of 10 groups 1 s apart (one page, no pager) on a fake clock.
+  function makeReplay() {
+    const ctx = makeLiveSandbox();
+    loadInCtx(ctx, 'public/live-replay-pages.js');
+    ctx.fetchAllNodes = () => Promise.resolve({ nodes: [] }); // loadNodes() on the way to LIVE
+    ctx.console = Object.assign({}, console, { log: () => {} });
+    let now = 0, nextId = 1;
+    const timers = new Map();
+    ctx.setTimeout = (fn, ms) => { const id = nextId++; timers.set(id, { fn, at: now + ms }); return id; };
+    ctx.clearTimeout = (id) => { timers.delete(id); };
+    ctx.performance = { now: () => now };
+    const advance = (ms) => {
+      const end = now + ms;
+      for (;;) {
+        let id = null, due = null;
+        for (const [k, t] of timers) if (t.at <= end && (!due || t.at < due.at)) { id = k; due = t; }
+        if (!due) break;
+        now = due.at; timers.delete(id); due.fn();
+      }
+      now = end;
+    };
+    const VCR = ctx.window._liveVCR();
+    const T0 = Date.UTC(2026, 0, 1);
+    VCR.buffer = [];
+    for (let i = 0; i < 10; i++) VCR.buffer.push({ ts: T0 + i * 1000, pkt: { id: i + 1, hash: 'h' + i, _ts: T0 + i * 1000 } });
+    VCR.pager = null;
+    VCR.playhead = 0;
+    VCR.speed = 1;
+    ctx.window._liveVcrSetMode('REPLAY');
+    ctx.window._liveStartReplay();
+    // The group played last, by its index.
+    const played = () => (VCR.replayClock - T0) / 1000;
+    return { ctx, VCR, advance, played, toggle: ctx.window._liveVcrTogglePause, speed: ctx.window._liveVcrSpeedCycle };
+  }
+
+  test('a speed change goes on from the next group, the wait scaled to the new speed (no restart)', () => {
+    const r = makeReplay();
+    assert.strictEqual(r.played(), 0, 'the first group plays at once');
+    r.advance(400);
+    r.speed(); // 1x → 2x with 600 ms of the 1 s wait left
+    assert.strictEqual(r.VCR.speed, 2);
+    assert.strictEqual(r.played(), 0, 'no group again from the start');
+    r.advance(299);
+    assert.strictEqual(r.played(), 0, 'the 600 ms left take 300 ms at 2x');
+    r.advance(1);
+    assert.strictEqual(r.played(), 1, 'then the next group plays');
+    r.advance(500);
+    assert.strictEqual(r.played(), 2, 'and the next one 1 s / 2x later');
+    assert.strictEqual(r.VCR.playhead, 3, 'three groups of one entry played');
+  });
+
+  test('a speed change to slower stretches the wait; repeated changes play no group twice', () => {
+    const r = makeReplay();
+    r.advance(1000);
+    assert.strictEqual(r.played(), 1);
+    r.VCR.speed = 4; r.speed(); // 4x → 8x
+    r.speed(); // 8x → 0.25x: the 1 s wait (at 1x) left becomes 4 s
+    r.advance(3999);
+    assert.strictEqual(r.played(), 1, 'nothing before the stretched wait ends');
+    r.advance(1);
+    assert.strictEqual(r.played(), 2);
+    assert.strictEqual(r.VCR.playhead, 3);
+  });
+
+  test('Pause keeps the place; Play goes on from the next group in REPLAY, not LIVE', () => {
+    const r = makeReplay();
+    r.advance(2000);
+    assert.strictEqual(r.played(), 2);
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'PAUSED');
+    r.advance(60000);
+    assert.strictEqual(r.played(), 2, 'nothing plays while paused');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'REPLAY', 'Play goes on with the replay');
+    assert.strictEqual(r.played(), 3, 'from the group after the one played last');
+    r.advance(1000);
+    assert.strictEqual(r.played(), 4);
+    r.advance(60000);
+    assert.strictEqual(r.VCR.mode, 'LIVE', 'the replay ends in LIVE after its last group');
+    assert.strictEqual(r.VCR.playhead, -1);
+  });
+
+  test('a speed change while paused takes effect on Play', () => {
+    const r = makeReplay();
+    r.advance(1000);
+    r.toggle();
+    r.speed(); // 1x → 2x while paused
+    r.toggle();
+    assert.strictEqual(r.played(), 2);
+    r.advance(499);
+    assert.strictEqual(r.played(), 2);
+    r.advance(1);
+    assert.strictEqual(r.played(), 3, 'the next wait is at 2x');
+  });
+
+  test('Pause from LIVE, then Play, goes LIVE; Play after a finished replay goes LIVE too', () => {
+    const r = makeReplay();
+    r.advance(60000);
+    assert.strictEqual(r.VCR.mode, 'LIVE');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'PAUSED');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'LIVE', 'no finished replay is taken up again');
+  });
+
+  // A replay of 3 groups whose next page (3 more) is answered when the test says.
+  function makePagedReplay() {
+    const r = makeReplay();
+    const T0 = r.VCR.replayClock;
+    r.VCR.buffer = r.VCR.buffer.slice(0, 3);
+    let answer = null;
+    const pager = { done: false, load: null, next: () => new Promise((res) => { answer = res; }) };
+    r.VCR.pager = pager;
+    r.VCR.playhead = 0;
+    r.ctx.window._liveStartReplay();
+    r.answerPage = () => {
+      pager.done = true;
+      const pkts = [3, 4, 5].map((i) => ({ id: i + 1, hash: 'h' + i, timestamp: new Date(T0 + i * 1000).toISOString(), raw_hex: '00', path_json: '[]' }));
+      answer(pkts);
+    };
+    return r;
+  }
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((res) => setImmediate(res)); };
+
+  test('Pause while the replay waits for a page that arrives during the pause: Play plays the page once', async () => {
+    const r = makePagedReplay();
+    r.advance(2300); // groups 0–2 played; the replay waits for the page
+    assert.strictEqual(r.played(), 2);
+    r.toggle();
+    r.answerPage();
+    await settle();
+    r.advance(5000);
+    assert.strictEqual(r.played(), 2, 'nothing plays while paused');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'REPLAY');
+    assert.strictEqual(r.played(), 3, 'Play goes on with the new page');
+    r.advance(1000);
+    assert.strictEqual(r.played(), 4);
+    assert.strictEqual(r.VCR.playhead, 5, 'every group once (one tick at a time)');
+    r.advance(1000);
+    assert.strictEqual(r.VCR.playhead, 6);
+  });
+
+  test('Pause and Play while the replay waits for a page: the page, when it comes, plays once', async () => {
+    const r = makePagedReplay();
+    r.advance(2300);
+    r.toggle();
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'REPLAY');
+    assert.strictEqual(r.played(), 2, 'still waiting for the page');
+    r.answerPage();
+    await settle();
+    assert.strictEqual(r.played(), 3);
+    assert.strictEqual(r.VCR.playhead, 4, 'one tick for the page, not two');
+    r.advance(1000);
+    assert.strictEqual(r.played(), 4);
+    assert.strictEqual(r.VCR.playhead, 5);
+  });
+
+  // #1518 review F2 (M5) — tick() forgets its pending tick when it fires,
+  // so a Speed tap while the replay waits for a page reschedules nothing:
+  // the page callback stays the only tick chain.
+  test('a speed change while the replay waits for a page starts no second tick chain', async () => {
+    const r = makePagedReplay();
+    r.advance(2300); // groups 0–2 played; the replay waits for the page
+    assert.strictEqual(r.played(), 2);
+    r.speed(); // 1x → 2x during the wait
+    r.advance(5000);
+    assert.strictEqual(r.played(), 2, 'nothing plays before the page');
+    r.answerPage();
+    await settle();
+    assert.strictEqual(r.played(), 3, 'the page plays from its first group');
+    assert.strictEqual(r.VCR.playhead, 4, 'one tick for the page, not two');
+    r.advance(499);
+    assert.strictEqual(r.VCR.playhead, 4, 'the next group waits 1 s / 2x');
+    r.advance(1);
+    assert.strictEqual(r.played(), 4);
+    assert.strictEqual(r.VCR.playhead, 5, 'one group per wait (one chain)');
+  });
+
+  // #1518 review F2 (M6) — a new replay does not inherit the old one's
+  // page wait. The scrub and Rewind paths also clear it in newReplayPager();
+  // startReplay() is called without that by the missed-packets replay, so
+  // the test calls it directly during a wait.
+  test('a new replay started during a page wait is not stuck waiting: Pause/Play goes on with it', () => {
+    const r = makePagedReplay();
+    r.advance(2300); // the old replay waits for its page
+    const T0 = r.VCR.replayClock - 2000;
+    r.VCR.pager = null;
+    r.VCR.buffer = [0, 1, 2].map((i) => ({ ts: T0 + 100000 + i * 1000, pkt: { id: 100 + i, hash: 'n' + i, _ts: T0 + 100000 + i * 1000 } }));
+    r.VCR.playhead = 0;
+    r.ctx.window._liveStartReplay();
+    assert.strictEqual(r.VCR.replayClock, T0 + 100000, 'the new replay plays its first group');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'PAUSED');
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'REPLAY');
+    assert.strictEqual(r.VCR.replayClock, T0 + 101000, 'Play plays the next group at once');
+    r.advance(1000);
+    assert.strictEqual(r.VCR.replayClock, T0 + 102000);
+  });
+
+  // #1518 review F1 — leaving Live ends the replay for good. destroy()
+  // resets replayGen to 0, so a kept replayCtl came back once Play had
+  // raised replayGen to the old replay's generation again.
+  test('after leaving Live and coming back, Pause/Play never takes up the old replay', () => {
+    const r = makeReplay();
+    // A scrub replay, generation 1 (as vcrReplayFromTs gives it).
+    r.ctx.window._liveVcrResumeLive();
+    r.VCR.buffer = [0, 1, 2, 3, 4].map((i) => ({ ts: 1000 + i * 1000, pkt: { id: i + 1, hash: 'h' + i, _ts: 1000 + i * 1000 } }));
+    r.VCR.playhead = 0;
+    r.VCR.replayGen = 1;
+    r.ctx.window._liveVcrSetMode('REPLAY');
+    r.ctx.window._liveStartReplay();
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'PAUSED');
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy(); // to Nodes
+    r.VCR.replayGen = 0; // the worst case: a new visit's generation climbs back to the old one
+    const modes = [];
+    for (let i = 0; i < 4; i++) { r.toggle(); modes.push(r.VCR.mode); }
+    assert.deepStrictEqual(modes, ['PAUSED', 'LIVE', 'PAUSED', 'LIVE'], 'every Play goes LIVE');
+    r.advance(60000);
+    assert.strictEqual(r.VCR.replayClock, null, 'no packet of the old replay plays');
+  });
+
+  // #1518 review F1 — an old replay's page that lands after leaving Live
+  // and coming back must not tick the old replay, even when the new visit's
+  // replayGen has climbed back to the old value (here: a scrub whose first
+  // page is still in flight).
+  test('after leaving Live, the old replay\'s page wait does not tick into a new visit\'s replay', async () => {
+    const r = makePagedReplay();
+    r.VCR.replayGen = 1;
+    r.ctx.window._liveStartReplay(); // the old replay, generation 1
+    r.advance(2300); // it waits for its page
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy();
+    // Back on Live: a scrub sets generation 1 and REPLAY while it fetches.
+    r.VCR.replayGen = 1;
+    r.ctx.window._liveVcrSetMode('REPLAY');
+    r.answerPage(); // the old replay's page lands now
+    await settle();
+    assert.strictEqual(r.VCR.mode, 'REPLAY', 'the new replay is not sent LIVE by the old one');
+    assert.strictEqual(r.VCR.replayClock, null, 'and nothing of the old replay plays');
+  });
+
+  // #1577 — a Rewind or scrub whose first page is still loading when the
+  // user leaves Live must not play in the next visit. destroy() used to set
+  // replayGen to 0, so the next visit's Rewind/scrub counted up to the same
+  // generation and the old first page passed its check.
+  function leaveAndReturnWithHeldFirstPage(start) {
+    const r = makeReplay();
+    const held = [];
+    r.ctx.fetch = (url) => new Promise((res) => { held.push({ url, res }); });
+    const answer = (i, ids) => held[i].res({
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: () => Promise.resolve({ packets: ids.map((id, k) => ({ id, hash: 'p' + id, timestamp: new Date(Date.UTC(2026, 0, 2) + k * 1000).toISOString(), raw_hex: '00', path_json: '[]' })) }),
+    });
+    const leave = () => {
+      r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+      r.ctx.__pages.live.destroy();
+    };
+    leave(); // a fresh visit, as after the first navigation to Live
+    start(r); // visit 1: its first page is held
+    assert.strictEqual(held.length, 1, 'precondition: visit 1 asked for its first page');
+    leave(); // to Nodes while the first page is held
+    start(r); // visit 2: the same press
+    assert.strictEqual(held.length, 2, 'precondition: visit 2 asked for its own first page');
+    return { r, answer };
+  }
+  const bufferIds = (VCR) => Array.from(VCR.buffer, (e) => e.pkt.id);
+
+  for (const [name, start] of [
+    ['Rewind', (r) => r.ctx.window._liveVcrRewind(3600000)],
+    ['a scrub', (r) => r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000)],
+  ]) {
+    test(`#1577: ${name} whose first page is held when leaving Live does not play in the next visit`, async () => {
+      const { r, answer } = leaveAndReturnWithHeldFirstPage(start);
+      answer(0, [901, 902, 903]); // the old visit's first page lands now
+      await settle();
+      assert.ok(!bufferIds(r.VCR).some((id) => id >= 900), 'no packet of the old visit lands in the buffer: ' + bufferIds(r.VCR));
+      assert.strictEqual(r.VCR.replayClock, null, 'nothing of the old visit plays');
+      answer(1, [11, 12, 13]); // then the new visit's page
+      await settle();
+      assert.deepStrictEqual(bufferIds(r.VCR), [11, 12, 13], 'the new replay plays only its own page');
+      assert.strictEqual(r.VCR.mode, 'REPLAY');
+    });
+  }
+
+  test('#1577: destroy() moves the replay generation on, never back', () => {
+    const r = makeReplay();
+    r.VCR.replayGen = 5;
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy();
+    assert.ok(r.VCR.replayGen > 5, 'replayGen after destroy: ' + r.VCR.replayGen);
+  });
+
+  test('#1577: after coming back to Live the speed is the last one chosen, not the one from the first load', () => {
+    const r = makeReplay(); // loaded with no saved speed (1x)
+    r.speed(); // 1x → 2x, saved
+    r.speed(); // 2x → 4x, saved
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    r.ctx.__pages.live.destroy();
+    assert.strictEqual(r.VCR.speed, 4);
+    r.ctx.localStorage.setItem('live-vcr-speed', 'junk');
+    r.ctx.__pages.live.destroy();
+    assert.strictEqual(r.VCR.speed, 1, 'an unknown saved value falls back to 1x');
+  });
+
+  test('Pause, then LIVE ends the replay; a later Pause/Play does not take it up', () => {
+    const r = makeReplay();
+    r.advance(2000);
+    r.toggle();
+    r.ctx.window._liveVcrResumeLive();
+    assert.strictEqual(r.VCR.mode, 'LIVE');
+    r.toggle();
+    r.toggle();
+    assert.strictEqual(r.VCR.mode, 'LIVE');
+    r.advance(60000);
+    assert.strictEqual(r.VCR.replayClock, null, 'the replay clock stays cleared (nothing played after LIVE)');
   });
 }
 

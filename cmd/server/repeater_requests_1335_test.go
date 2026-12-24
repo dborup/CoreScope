@@ -393,7 +393,7 @@ func TestRepeaterRequestsCaps1335(t *testing.T) {
 	if len(b.req) != exitHintMaxReqPairs || len(b.logins) != exitHintMaxAnonSenders {
 		t.Fatalf("pairs=%d logins=%d", len(b.req), len(b.logins))
 	}
-	totals := c.requestWindow(eh1282Now)
+	totals, _ := c.requestWindow(eh1282Now, 0)
 	if totals[7].requests != 256 || !totals[7].incomplete || len(totals[7].top) != 0 {
 		t.Fatalf("pair overflow: %+v", totals[7])
 	}
@@ -426,7 +426,8 @@ func TestRepeaterRequestsStoreHooks1335(t *testing.T) {
 		}
 		check := func(want uint32, hops uint32) {
 			t.Helper()
-			got := store.exitHint.requestWindow(time.Now())[0x11]
+			totals, _ := store.exitHint.requestWindow(time.Now(), 0)
+			got := totals[0x11]
 			if got.requests != want || got.relays != hops {
 				t.Fatalf("chunked=%v requests=%d, relays=%d: %+v", chunked, want, hops, got)
 			}

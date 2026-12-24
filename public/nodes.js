@@ -794,9 +794,11 @@
 
     api('/nodes/' + encodeURIComponent(pubkey) + '/neighbors', { ttl: CLIENT_TTL.nodeDetail }).then(function(data) {
       _neighborCache[pubkey] = { data: data, ts: Date.now() };
+      // #1589: the view may show another node by now.
+      if (!lateSlot(containerId, pubkey)) return;
       renderNeighborData(data, containerId, limit, headerSelector, viewAllPubkey);
     }).catch(function() {
-      var el = document.getElementById(containerId);
+      var el = lateSlot(containerId, pubkey);
       if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Could not load neighbor data</div>';
     });
   }
@@ -1332,18 +1334,46 @@
     };
   }
 
-  // The full node page's parts that fill in after a request and that a
-  // re-render of the same node keeps until their answer comes (paths, clock
-  // skew). Neighbors render again from their cache in the same task.
+  // The parts of the full node page and of the side pane that fill in after
+  // a request and that a re-render of the same node keeps until their answer
+  // comes (paths, clock skew). Neighbors render again from their cache in
+  // the same task.
   const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+  const PANE_LATE_PARTS = ['pathsSection', 'node-clock-skew'];
 
-  // What a render of the full node page keeps from the page it replaces:
-  // the reader's scrollTop and the parts above (byId looks them up). Only a
-  // re-render of the node already shown keeps anything; a first render and
-  // another node start fresh (null).
-  function fullNodeKeep(body, pubkey, byId) {
-    if (body.getAttribute('data-node') !== pubkey) return null;
-    return { scrollTop: body.scrollTop, parts: FULL_NODE_LATE_PARTS.map(byId) };
+  // What a render of the full node page or the side pane (`view`) keeps
+  // from the view it replaces: the reader's scrollTop and the parts named by
+  // `ids` (byId looks them up). Only a re-render of the node already shown
+  // keeps anything; a first render and another node start fresh (null).
+  function nodeViewKeep(view, pubkey, byId, ids) {
+    if (view.getAttribute('data-node') !== pubkey) return null;
+    return { scrollTop: view.scrollTop, parts: ids.map(byId) };
+  }
+
+  // #1589: true when `el` is inside the side pane or the full node page and
+  // that view shows node `pubkey` (its data-node). A section that fills in
+  // after its own request checks this when the answer comes: by then the
+  // reader may have moved on to another node, whose view has a section with
+  // the same id.
+  function viewShowsNode(el, pubkey) {
+    const view = el && el.closest ? el.closest('#nodeFullBody, #nodesRight') : null;
+    return !!view && view.getAttribute('data-node') === pubkey;
+  }
+
+  // The element `id` for a late answer about node `pubkey`: null when the
+  // view that holds it now shows another node (or none), so the answer is
+  // dropped.
+  function lateSlot(id, pubkey) {
+    const el = document.getElementById(id);
+    return viewShowsNode(el, pubkey) ? el : null;
+  }
+
+  // Put the kept parts back in place of their fresh, empty copies.
+  function restoreKeptParts(keep) {
+    if (keep) keep.parts.forEach(old => {
+      const fresh = old && document.getElementById(old.id);
+      if (fresh && fresh !== old) fresh.replaceWith(old);
+    });
   }
 
   // The heading of #fullPathsSection for an answer of /nodes/<pk>/paths (null
@@ -1410,13 +1440,18 @@
       // back once the page is in, and the parts that fill in after a request
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
-      const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      // data-node holds the node's full key, also on a #/nodes/<prefix>
+      // route: the late sections check it against the key they asked for.
+      const keep = nodeViewKeep(body, n.public_key, id => document.getElementById(id), FULL_NODE_LATE_PARTS);
+      // #1543: the redraw below replaces the page; the focus goes back to
+      // the same control or its replacement once the page is in.
+      const handOff = holdFocus(body, body);
       const previousRequests = keep && body.querySelector('#node-requests');
       // The ?section= hold (#1106) checks the page before it is replaced,
       // since the re-render moves the box too (#1184 review F1, F3).
       if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
-      body.setAttribute('data-node', pubkey);
+      body.setAttribute('data-node', n.public_key);
       // The owner's open edit sheet must remember its actual scroll before
       // the old section is detached, even if its scroll event is pending.
       if (keep && antennaClaimView && antennaClaimView.pubkey === n.public_key) antennaClaimView.captureEditScroll();
@@ -1526,10 +1561,7 @@
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
       fillReplacementSlot(body, nodeData);
-      if (keep) keep.parts.forEach(old => {
-        const fresh = old && document.getElementById(old.id);
-        if (fresh) fresh.replaceWith(old);
-      });
+      restoreKeptParts(keep);
       // Keep the one requests snapshot (including a pending fetch) across a
       // same-node redraw. Insert it before layout/scroll restoration.
       if (window.NodeRequests && window.NodeRequests.applies(n)) {
@@ -1702,7 +1734,7 @@
         fetch('/api/debug/affinity?node=' + encodeURIComponent(n.public_key), { headers: { 'X-API-Key': apiKey } })
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
           .then(function (data) {
-            var el = document.getElementById('affinityDebugContent');
+            var el = lateSlot('affinityDebugContent', n.public_key);
             if (!el) return;
             var html = '';
 
@@ -1779,7 +1811,7 @@
             el.innerHTML = html;
           })
           .catch(function (err) {
-            var el = document.getElementById('affinityDebugContent');
+            var el = lateSlot('affinityDebugContent', n.public_key);
             if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load debug data: ' + escapeHtml(err.message) + '</div>';
           });
       })();
@@ -1790,11 +1822,15 @@
         if (head) head.textContent = fullPathsHeading(pathData);
       };
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-        const el = document.getElementById('fullPathsContent');
+        const el = lateSlot('fullPathsContent', n.public_key);
         if (!el) return;
         setPathsHeading(pathData);
+        // #1543: a redraw keeps this section and the answer refills it; a
+        // focused path link goes to its replacement.
+        const handOff = holdFocus(el, body);
         if (!pathData || !pathData.paths || !pathData.paths.length) {
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
+          handOff();
           return;
         }
         const COLLAPSE_LIMIT = 10;
@@ -1823,17 +1859,24 @@
           el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
             `<button id="showAllFullPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
           document.getElementById('showAllFullPaths').addEventListener('click', function() {
+            // #1573: the button goes; the focus goes to the first path it showed.
+            const shown = holdFocus(el, body);
             el.innerHTML = renderPaths(pathData.paths);
+            shown();
           });
         }
+        handOff();
       }).catch(() => {
-        const el = document.getElementById('fullPathsContent');
+        const el = lateSlot('fullPathsContent', n.public_key);
         if (!el) return;
         setPathsHeading(null);
+        const handOff = holdFocus(el, body);
         el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+        handOff();
       });
 
       if (keep) body.scrollTop = keep.scrollTop;
+      handOff();
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -1986,8 +2029,15 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
+      // #1589: dropped once the view shows another node, or this section
+      // is no longer in it.
+      if (!viewShowsNode(container, pubkey)) return;
+      // #1543: a redraw keeps this section and the answer refills it; a
+      // focus in it goes to its replacement.
+      var view = container.closest('#nodeFullBody, #nodesRight');
+      var handOff = holdFocus(view, view);
       // Hidden again: a re-render may have kept the section shown before.
-      if (!cs || !cs.severity) { container.style.display = 'none'; return; }
+      if (!cs || !cs.severity) { container.style.display = 'none'; handOff(); return; }
       container.style.display = '';
       var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
       var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);
@@ -2025,6 +2075,7 @@
         (sparkHtml ? '<div class="skew-sparkline-wrap" style="margin-top:8px">' + sparkHtml + '<div style="font-size:10px;color:var(--text-muted)">Skew over time (' + (cs.samples || []).length + ' samples)</div></div>' : '') +
         bimodalWarning +
         buildEvidencePanel(cs);
+      handOff();
     } catch (e) {
       // Non-fatal — section stays hidden
     }
@@ -2542,35 +2593,62 @@
     return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
-  // #1541: draw `html` into the slide-over body without dropping the
-  // keyboard focus. A theme or admin redraw used to replace the whole body:
-  // the focused control left the document, the focus fell to <body> and the
-  // next Tab escaped the sheet's trap. `kept` (the live requests section) is
-  // left in place, so a focus inside it is untouched. A focused control that
-  // is redrawn hands the focus to its replacement: the control with the same
-  // tag, href and text, else the one at the same place in tab order, else
-  // the sheet itself. `decorate(fragment)` adds controls to the new body
-  // before the hand-off, so they can take the focus too.
-  function redrawSlideOverBody(so, html, kept, decorate) {
-    const outside = (el) => !kept || !kept.contains(el);
+  // #1541, #1543: keep the keyboard focus across a redraw of `root` (the
+  // slide-over body, the side pane, the full node page). A theme or admin
+  // redraw replaces the markup: the focused control left the document, the
+  // focus fell to <body> and the next Tab started from the top of the page
+  // (or escaped the sheet's trap). Called before the redraw, it returns the
+  // hand-off to call after it. When the focus was lost, it goes back to the
+  // same control if the redraw put it back (a kept section), else to the
+  // control with the same tag, href and text and the same rank among those
+  // (a hop link repeats in many paths), else to the one at the same place in
+  // tab order (after "Show all N paths": the first newly shown control),
+  // else to `fallback`.
+  function holdFocus(root, fallback) {
     const active = document.activeElement;
-    const lost = active && active !== so && so.contains(active) && outside(active);
-    const index = lost ? window.SlideOver.focusables(so).filter(outside).indexOf(active) : -1;
+    if (!active || active === root || !root.contains(active)) return () => {};
+    const tag = active.tagName, text = active.textContent, href = active.getAttribute('href');
+    const same = (el) => el.tagName === tag && el.textContent === text && el.getAttribute('href') === href;
+    const before = window.SlideOver.focusables(root);
+    const index = before.indexOf(active);
+    const rank = before.filter(same).indexOf(active);
+    return function handOff() {
+      // Only a focus the redraw dropped is moved. A control the redraw hid
+      // (a kept clock-skew section with nothing to show) still has the
+      // focus here; the browser moves it to <body> only later (#1589).
+      const now = window.SlideOver.focusables(root);
+      const focused = document.activeElement;
+      const hidden = focused === active && index >= 0 && !now.includes(active);
+      if (focused && focused !== document.body && !hidden) return;
+      const next = (now.includes(active) && active) || now.filter(same)[Math.max(rank, 0)]
+        || (index >= 0 && now[index]);
+      // The view stays where the reader scrolled it: a focus() of its own
+      // would scroll a control that is out of view back into it.
+      if (next) next.focus({ preventScroll: true });
+      else if (fallback && fallback.isConnected) {
+        // Focusable only for this hand-off: once the focus moves on, a click
+        // on the container must not focus it.
+        if (!fallback.hasAttribute('tabindex')) {
+          fallback.setAttribute('tabindex', '-1');
+          fallback.addEventListener('blur', () => fallback.removeAttribute('tabindex'), { once: true });
+        }
+        fallback.focus({ preventScroll: true });
+      }
+    };
+  }
+
+  // #1541: draw `html` into the slide-over body without dropping the
+  // keyboard focus. `kept` (the live requests section) is left in place, so
+  // a focus inside it is untouched. `decorate(fragment)` adds controls to
+  // the new body before the hand-off, so they can take the focus too.
+  function redrawSlideOverBody(so, html, kept, decorate) {
+    const handOff = holdFocus(so, so.closest('[role="dialog"]'));
     const fresh = document.createElement('template');
     fresh.innerHTML = html;
     if (decorate) decorate(fresh.content);
     for (const child of [...so.childNodes]) if (child !== kept) child.remove();
     so.insertBefore(fresh.content, so.firstChild);
-    if (!lost) return;
-    const now = window.SlideOver.focusables(so).filter(outside);
-    const same = (el) => el.tagName === active.tagName && el.textContent === active.textContent
-      && el.getAttribute('href') === active.getAttribute('href');
-    const next = now.find(same) || (index >= 0 && now[index]);
-    const sheet = so.closest('[role="dialog"]');
-    // The sheet stays where the reader scrolled it: a focus() of its own
-    // would scroll a control that is out of view back into it.
-    if (next) next.focus({ preventScroll: true });
-    else if (sheet) sheet.focus({ preventScroll: true });
+    handOff();
   }
 
   async function selectNode(pubkey, previousRequests) {
@@ -2622,11 +2700,14 @@
           ? previousRequests : null;
         redrawSlideOverBody(so, renderSlideOverBody(n), kept, (body) => {
           closeSheetOnLink(fillReplacementSlot(body, data));
+          // #1549: "Open full detail →" stays on the nodes page as SlideOver
+          // sees it, so the sheet does not close on the route change and
+          // would cover the full page. A plain click closes it first.
+          const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
+          closeSheetOnLink(full);
           if (!(data && data.telemetry === true)) return;
           // Next to "Open full detail →" and styled like it (a button, not
-          // a chip). The link stays on the nodes page as SlideOver sees it,
-          // so it closes the panel itself.
-          const full = body.querySelector('a.btn-primary[href^="#/nodes/"]');
+          // a chip). It closes the panel itself, like the link.
           const tb = full && showTelemetryButton(full.parentNode, n.public_key);
           if (tb) {
             tb.classList.remove('node-action-chip');
@@ -2648,22 +2729,30 @@
       return;
     }
     const viewSeq = ++detailViewSeq;
+    const panel = document.getElementById('nodesRight');
+    // #1543: a redraw of the node already shown (theme-refresh, an admin
+    // change) keeps the pane until the new one is drawn, so the focus has a
+    // control to come back to and is not dropped while the answer loads.
+    const redraw = selectedKey === pubkey && !!panel.querySelector('.node-detail');
     selectedKey = pubkey;
     if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
-    const panel = document.getElementById('nodesRight');
     panel.classList.remove('empty');
-    removeDetailMap();
-    panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+    if (!redraw) {
+      removeDetailMap();
+      panel.innerHTML = '<div class="text-center text-muted" style="padding:40px">Loading…</div>';
+    }
 
     try {
       const data = await fetchNodeDetail(pubkey);
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
+      const handOff = holdFocus(panel, panel);
       renderDetail(panel, data);
+      handOff();
     } catch (e) {
       if (viewSeq !== detailViewSeq || !panel.isConnected) return;
       removeDetailMap();
-      panel.innerHTML = `<div class="text-muted">Error: ${e.message}</div>`;
+      panel.innerHTML = '<div class="text-muted">Error: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</div>';
     }
   }
 
@@ -2698,7 +2787,12 @@
     const dupMap = buildDupNameMap(_allNodes);
     const dupBadge = dupNameBadge(n.name, n.public_key, dupMap);
 
+    // #1543: as on the full page, a redraw of the node shown keeps the
+    // paths and clock-skew sections until their answers refill them, so a
+    // focus in them has its control to come back to.
+    const keep = nodeViewKeep(panel, n.public_key, id => document.getElementById(id), PANE_LATE_PARTS);
     removeDetailMap();
+    panel.setAttribute('data-node', n.public_key);
     panel.innerHTML = `
       <button class="panel-close-btn" title="Close detail pane (Esc)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
       <div class="node-detail">
@@ -2762,6 +2856,7 @@
         <div class="node-detail-section skew-detail-section" id="node-clock-skew" style="display:none"></div>
       </div>`;
     fillReplacementSlot(panel, data);
+    restoreKeptParts(keep);
     bindNodeAdverts(document.getElementById('node-pane-adverts'));
 
     // Init map -- same real+estimate side-by-side treatment as loadFullNode.
@@ -2851,11 +2946,15 @@
 
     // Fetch paths through this node
     api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
-      const el = document.getElementById('pathsContent');
+      const el = lateSlot('pathsContent', n.public_key);
       if (!el) return;
+      // #1543: a redraw keeps this section and the answer refills it; a
+      // focused path link goes to its replacement.
+      const handOff = holdFocus(el, panel);
       if (!pathData || !pathData.paths || !pathData.paths.length) {
         el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
         document.querySelector('#pathsSection h4').textContent = 'Paths Through This Node';
+        handOff();
         return;
       }
       document.querySelector('#pathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique path${pathData.totalPaths !== 1 ? 's' : ''}, ${pathData.totalTransmissions} transmissions)`;
@@ -2882,12 +2981,22 @@
         el.innerHTML = renderPaths(pathData.paths.slice(0, COLLAPSE_LIMIT)) +
           `<button id="showAllPaths" class="btn-primary" style="margin-top:8px;font-size:11px;padding:4px 12px">Show all ${pathData.paths.length} paths</button>`;
         document.getElementById('showAllPaths').addEventListener('click', function() {
+          // #1573: the button goes; the focus goes to the first path it showed.
+          const shown = holdFocus(el, panel);
           el.innerHTML = renderPaths(pathData.paths);
+          shown();
         });
       }
+      handOff();
     }).catch(() => {
-      const el = document.getElementById('pathsContent');
-      if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      const el = lateSlot('pathsContent', n.public_key);
+      if (!el) return;
+      // A kept section must not go on showing the old counts.
+      const head = document.querySelector('#pathsSection h4');
+      if (head) head.textContent = 'Paths Through This Node';
+      const handOff = holdFocus(el, panel);
+      el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+      handOff();
     });
   }
 
@@ -2950,6 +3059,7 @@
   window._nodesHashNamesNode = hashNamesNode;
   window._nodesPaneHash = paneHash;
   window._nodesRedrawSlideOverBody = redrawSlideOverBody;
+  window._nodesHoldFocus = holdFocus;
   window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesRenderNodePlace = renderNodePlace;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
@@ -2996,7 +3106,8 @@
   window._nodesRenderRelayActivity = renderRelayActivity;
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
-  window._nodesFullNodeKeep = fullNodeKeep;
+  window._nodesNodeViewKeep = nodeViewKeep;
+  window._nodesViewShowsNode = viewShowsNode;
   window._nodesFullPathsHeading = fullPathsHeading;
   window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;

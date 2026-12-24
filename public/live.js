@@ -614,8 +614,12 @@
     }
     return m;
   }
-  const _savedSpeed = parseFloat(localStorage.getItem('live-vcr-speed'));
-  const _initialSpeed = [0.25, 0.5, 1, 2, 4, 8].includes(_savedSpeed) ? _savedSpeed : 1;
+  // The speed last chosen with the Speed button (#771), read when it is
+  // needed: a return visit to Live shows the last choice (#1577).
+  function savedVcrSpeed() {
+    const saved = parseFloat(localStorage.getItem('live-vcr-speed'));
+    return [0.25, 0.5, 1, 2, 4, 8].includes(saved) ? saved : 1;
+  }
   let rainOverlay = null; // LiveCanvasOverlay while Rain is on
   const propagationBuffer = new Map(); // hash -> {timer, packets[]}
   function clearPropagationBuffer() {
@@ -1314,11 +1318,17 @@
     if (prompt) prompt.classList.add('hidden');
   }
 
+  function vcrTogglePause() {
+    if (VCR.mode === 'PAUSED') vcrUnpause();
+    else vcrPause();
+  }
+
+  // #1518 — Play goes on with a paused replay; LIVE is its own button.
   function vcrUnpause() {
     if (VCR.mode !== 'PAUSED') return;
     if (VCR.scrubTs != null) {
       vcrReplayFromTs(VCR.scrubTs);
-    } else {
+    } else if (!(replayCtl && replayCtl.resume())) {
       vcrResumeLive();
     }
   }
@@ -1567,11 +1577,13 @@
   }
 
   let replayRun = 0;
+  let replayCtl = null; // the last replay's resume() and respeed() (#1518)
   function startReplay() {
     stopReplay();
     const run = ++replayRun;
     const gen = VCR.replayGen;
     const LRP = window.LiveReplayPages;
+    replayWaiting = false;
 
     // Pre-aggregate VCR buffer by hash so each tick renders a full tree
     let replayGroups = LRP.groupEntries(VCR.buffer);
@@ -1593,7 +1605,34 @@
       }
     };
 
+    // #1518 — the pending tick: when it fires, and the speed its wait is for.
+    let due = null;
+    function schedule(delay) {
+      due = { at: performance.now() + delay, speed: VCR.speed };
+      VCR.replayTimer = setTimeout(tick, delay);
+    }
+    const current = function() { return run === replayRun && gen === VCR.replayGen; };
+    // #1518 — Play after a Pause goes on with the next group (or with the
+    // page it waits for); a speed change scales the wait for the next
+    // group. Neither starts the replay over. resume() is false once this
+    // replay is over (LIVE, or another replay).
+    replayCtl = {
+      resume: function() {
+        if (!current()) return false;
+        vcrSetMode('REPLAY');
+        if (!replayWaiting) tick();
+        return true;
+      },
+      respeed: function() {
+        if (!current() || !due || !VCR.replayTimer) return;
+        const left = Math.max(0, due.at - performance.now()) * due.speed / VCR.speed;
+        stopReplay();
+        schedule(left);
+      },
+    };
+
     function tick() {
+      due = null;
       if (VCR.mode !== 'REPLAY') return;
       if (replayGroups.length - groupIdx <= LRP.PREFETCH_GROUPS) loadReplayPage();
       if (groupIdx >= replayGroups.length) {
@@ -1603,13 +1642,13 @@
           const st = document.getElementById('vcrPageStatus');
           if (st && (st.hidden || st.dataset.kind === 'waiting')) setReplayPageStatus('waiting', REPLAY_WAITING_TEXT);
           loadReplayPage().then(function() {
-            if (run === replayRun && gen === VCR.replayGen) {
+            if (current()) {
               replayWaiting = false;
               const el = document.getElementById('vcrPageStatus');
               if (el && el.dataset.kind === 'waiting') setReplayPageStatus(null);
             }
             // Not if another replay (a scrub, a rewind) started meanwhile.
-            if (run === replayRun && gen === VCR.replayGen && VCR.mode === 'REPLAY') tick();
+            if (current() && VCR.mode === 'REPLAY') tick();
           });
           return;
         }
@@ -1641,7 +1680,7 @@
         const realGap = nextGroup.ts - group.ts;
         delay = Math.min(2000, Math.max(100, realGap)) / VCR.speed;
       }
-      VCR.replayTimer = setTimeout(tick, delay);
+      schedule(delay);
     }
     tick();
   }
@@ -1731,11 +1770,8 @@
     VCR.speed = speeds[(idx + 1) % speeds.length];
     localStorage.setItem('live-vcr-speed', VCR.speed);
     updateVCRUI();
-    // If replaying, restart with new speed
-    if (VCR.mode === 'REPLAY' && VCR.replayTimer) {
-      stopReplay();
-      startReplay();
-    }
+    // #1518 — a replay goes on from where it is, at the new speed.
+    if (VCR.mode === 'REPLAY' && replayCtl) replayCtl.respeed();
   }
 
   // 7-segment LCD renderer
@@ -2034,7 +2070,7 @@
       updateVCRUI();
       updateTimeline();
     }
-    // In REPLAY mode, new packets just go to buffer, will be reached when playhead catches up
+    // In REPLAY mode, new packets only go to the buffer: the running replay does not play them
   }
 
   // === Timeline ===
@@ -4089,11 +4125,7 @@
     });
 
     // === VCR event listeners ===
-    document.getElementById('vcrPauseBtn').addEventListener('click', () => {
-      if (VCR.mode === 'PAUSED') vcrUnpause();
-      else if (VCR.mode === 'REPLAY') { stopReplay(); vcrSetMode('PAUSED'); }
-      else vcrPause();
-    });
+    document.getElementById('vcrPauseBtn').addEventListener('click', vcrTogglePause);
     document.getElementById('vcrLiveBtn').addEventListener('click', vcrResumeLive);
     document.getElementById('vcrSpeedBtn').addEventListener('click', vcrSpeedCycle);
     document.getElementById('vcrRewindBtn').addEventListener('click', () => {
@@ -4101,6 +4133,8 @@
       vcrRewind(VCR.timelineScope);
     });
     updateRewindLabel();
+    // #1577 — the markup says 1x; a return visit shows the speed destroy() kept.
+    updateVCRUI();
 
     // Scope buttons (#1234: exclude .vcr-scope-more which is the dropdown trigger)
     document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(btn => {
@@ -5213,6 +5247,10 @@
   window._liveVcrSpeedCycle = vcrSpeedCycle;
   window._liveSpeedLabel = speedLabel;
   window._liveVcrPause = vcrPause;
+  window._liveVcrTogglePause = vcrTogglePause;
+  window._liveStartReplay = startReplay;
+  window._liveVcrRewind = vcrRewind; // #1577 test seams
+  window._liveVcrReplayFromTs = vcrReplayFromTs;
   window._liveVcrResumeLive = vcrResumeLive;
   window._liveVcrSetMode = vcrSetMode;
   // #1207 test seams: expose production feed mutators so E2E can exercise
@@ -7842,7 +7880,15 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0; VCR.pager = null; VCR.replayClock = null;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
+    // #1577 — move the generation on, never back to 0: a Rewind or scrub
+    // whose first page is still loading must not pass its check when the
+    // next visit's generation climbs back to the same number.
+    VCR.replayGen++;
+    // #1518 review F1 — leaving Live ends the replay for good: the old
+    // replay's resume() and its page callback must not pass their checks
+    // in a new visit either.
+    replayCtl = null; replayRun++; replayWaiting = false; replayAddPage = null;
     if (replayStatusTimer) { clearTimeout(replayStatusTimer); replayStatusTimer = null; }
   }
 

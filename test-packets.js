@@ -889,6 +889,70 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     api.refreshGroupHeader(group);
     assert.strictEqual(group.observer_id, 'd', 'of two live ties, the first to arrive');
   });
+  // #1552: a frame carries the reception's own time and observation id in
+  // data.packet (observation_timestamp, observation_id); its `timestamp` is
+  // the transmission's first reception. A frame of an older server has
+  // neither and works as before.
+  const frame1552 = (observation_id, observer_id, path_json, rx, extra) =>
+    liveObs(observer_id, 'AAA', path_json, 't0', { id: 1, first_seen: 't0', observation_id, observation_timestamp: rx, ...extra });
+  test('a live reception moves the row time to its own time (#1552)', () => {
+    const group = liveGroup({ latest: 't0' });
+    api.mergeLiveObservation(group, frame1552(11, 'b', '[]', 't5'));
+    assert.strictEqual(group.latest, 't5', 'the row shows the newest reception, as a reload does');
+    api.mergeLiveObservation(group, frame1552(12, 'c', '[]', 't3'));
+    assert.strictEqual(group.latest, 't5', 'an older reception does not move it back');
+  });
+  test('a frame without the new fields keeps the row time as before (#1552)', () => {
+    const group = liveGroup({ latest: 't0' });
+    api.mergeLiveObservation(group, liveObs('b', 'BBB', '[]', 't0', { id: 1 }));
+    assert.strictEqual(group.latest, 't0');
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't4', { id: 1 }));
+    assert.strictEqual(group.latest, 't4');
+  });
+  test('a live child shows its reception time; an old frame its timestamp (#1552)', () => {
+    const group = liveGroup({ _children: [] });
+    api.mergeLiveObservation(group, frame1552(11, 'b', '[]', 't5'));
+    api.mergeLiveObservation(group, liveObs('c', 'CCC', '[]', 't0', { id: 1 }));
+    assert.deepStrictEqual(group._children.map(c => c.timestamp), ['t0', 't5']);
+    assert.strictEqual(group._children[1].first_seen, 't0', 'first_seen stays the first reception');
+  });
+  test('newLiveGroup takes the reception time as the row time (#1552)', () => {
+    const g = api.newLiveGroup(frame1552(11, 'b', '["AA"]', 't5', { observer_iata: 'BBB', payload_type: 4 }));
+    assert.strictEqual(g.latest, 't5');
+    assert.strictEqual(g.first_seen, 't0');
+    assert.strictEqual(g.observer_id, 'b');
+    assert.deepStrictEqual([...g.distinct_iatas], ['BBB']);
+    const old = api.newLiveGroup(liveObs('b', 'BBB', '[]', 't2', { id: 1, first_seen: 't2' }));
+    assert.strictEqual(old.latest, 't2', 'an old frame: the time as today');
+  });
+  // IngestNewFromDB sends a new transmission's receptions newest first, so
+  // the order of arrival is not the order heard: the id decides a tie.
+  test('of equally long live paths, the lowest observation id heads the row (#1552)', () => {
+    const group = api.newLiveGroup(frame1552(12, 'b', '["AA"]', 't9'));
+    api.mergeLiveObservation(group, frame1552(10, 'c', '["BB"]', 't1'));
+    assert.strictEqual(group.observer_id, 'c', 'the server picks id 10');
+    api.mergeLiveObservation(group, frame1552(11, 'd', '["CC"]', 't2'));
+    assert.strictEqual(group.observer_id, 'c');
+    group._children = [];
+    api.mergeLiveObservation(group, frame1552(13, 'e', '["DD"]', 't3'));
+    api.mergeLiveObservation(group, frame1552(9, 'f', '["EE"]', 't0'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'f', 'refreshGroupHeader by id, not by arrival');
+    const legacy = api.newLiveGroup(liveObs('b', 'BBB', '["AA"]', 't0', { id: 1 }));
+    api.mergeLiveObservation(legacy, liveObs('c', 'CCC', '["BB"]', 't0', { id: 1 }));
+    assert.strictEqual(legacy.observer_id, 'b', 'without ids the first to arrive keeps it, as today');
+  });
+  test('a live child with an id ties with fetched children by id (#1552)', () => {
+    const group = liveGroup({ hash: 'hi', observer_count: 2 });
+    api.setFetchedChildren(group, { hash: 'hi', id: 1 }, [fetchedObs(41, 'a', 'AAA', '["AA"]', 't0'),
+      fetchedObs(44, 'b', 'BBB', '["BB","CC"]', 't2')]);
+    api.mergeLiveObservation(group, frame1552(45, 'c', '["DD","EE"]', 't3'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'b', 'id 44 before 45');
+    api.mergeLiveObservation(group, frame1552(43, 'd', '["FF","GG"]', 't1'));
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'd', 'id 43 before 44');
+  });
   test('setFetchedChildren recounts observer_count and distinct_iatas from the whole list (#1517)', () => {
     const group = liveGroup({ observer_count: 4, distinct_iatas: ['AAA', 'ZZZ'] });
     const observations = [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'CCC', '[]', 't1'),
@@ -1577,6 +1641,117 @@ console.log('\n=== packets.js: TableResponsive.unhidden (#258) ===');
     const before = state(t);
     assert.throws(() => TR.unhidden(t, () => { throw new Error('boom'); }), /boom/);
     assert.deepStrictEqual(state(t), before);
+  });
+}
+
+// #1511: the Packets list re-measures its row height when the hidden columns
+// change. TableResponsive.apply() re-runs after every render of the rows, so it
+// must say so only on a real change -- and a re-run while the user has revealed
+// the columns must not take the "hide" button away.
+console.log('\n=== packets.js: TableResponsive change event and reveal (#1511) ===');
+{
+  const ctx = loadPacketsSandbox();
+  const TR = ctx.window.TableResponsive;
+  ctx.CustomEvent = class CustomEvent { constructor(type) { this.type = type; } };
+  const fakeEl = (tag) => {
+    const classes = new Set();
+    const listeners = {};
+    const e = {
+      tagName: tag.toUpperCase(), children: [], parent: null, attrs: {}, style: {}, colSpan: 1, textContent: '',
+      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      getAttribute: (k) => (k in e.attrs ? e.attrs[k] : null),
+      setAttribute: (k, v) => { e.attrs[k] = String(v); },
+      addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+      appendChild: (c) => { c.parent = e; e.children.push(c); return c; },
+      remove: () => { if (e.parent) { e.parent.children.splice(e.parent.children.indexOf(e), 1); e.parent = null; } },
+      click: () => (listeners.click || []).forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} })),
+    };
+    return e;
+  };
+  ctx.document.createElement = fakeEl;
+  // Priority 3 hides at <= 1024 px, 4 at <= 900, 5 at <= 768; a spacer row is
+  // one cell across, as the list's are.
+  const makeTable = () => {
+    const ths = ['1', '1', '3', '4', '5'].map((p) => { const th = fakeEl('th'); th.setAttribute('data-priority', p); return th; });
+    const rows = [0, 1, 2].map(() => { const tr = fakeEl('tr'); ths.forEach(() => tr.appendChild(fakeEl('td'))); return tr; });
+    const spacer = fakeEl('tr');
+    const wide = spacer.appendChild(fakeEl('td'));
+    wide.colSpan = ths.length;
+    rows.unshift(spacer);
+    const all = () => {
+      const out = [];
+      const walk = (n) => { out.push(n); n.children.forEach(walk); };
+      ths.forEach(walk);
+      rows.forEach(walk);
+      return out;
+    };
+    const events = [];
+    const table = {
+      isConnected: true,
+      events,
+      querySelectorAll: (sel) => {
+        if (sel === 'thead > tr > th') return ths;
+        if (sel === 'tbody > tr') return rows;
+        return all().filter((n) => n.classList.contains(sel.replace(/^\./, '')));
+      },
+      querySelector: (sel) => table.querySelectorAll(sel)[0] || null,
+      dispatchEvent: (ev) => { events.push(ev.type); return true; },
+    };
+    return table;
+  };
+  const hiddenThs = (t) => t.querySelectorAll('thead > tr > th').filter((th) => th.classList.contains('col-hidden')).length;
+  const changes = (t) => t.events.filter((x) => x === 'table-columns-changed').length;
+
+  test('#1511: apply() sends table-columns-changed when the hidden columns change, and only then', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 3, 'precondition: three columns hidden at 768 px');
+    assert.strictEqual(changes(t), 1, 'the first apply hides columns');
+    TR.apply(t);
+    TR.apply(t);
+    assert.strictEqual(changes(t), 1, 'a re-apply after a render hides the same columns: no event');
+    ctx.window.innerWidth = 1000;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 1);
+    assert.strictEqual(changes(t), 2, 'a narrower set of hidden columns');
+    TR.apply(t);
+    assert.strictEqual(changes(t), 2);
+    ctx.window.innerWidth = 1440;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 0);
+    assert.strictEqual(changes(t), 3, 'every column shown');
+  });
+
+  test('#1511: "+N hidden" switched on and off sends table-columns-changed', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    const pill = t.querySelector('.col-hidden-pill');
+    assert(pill && /\+3 hidden/.test(pill.textContent), 'precondition: the pill says +3 hidden');
+    pill.click();
+    assert.strictEqual(hiddenThs(t), 0, 'the pill shows every column');
+    assert.strictEqual(changes(t), 2, 'columns shown');
+    const rehide = t.querySelector('.col-rehide-pill');
+    assert(rehide, 'precondition: a "hide" button');
+    rehide.click();
+    assert.strictEqual(hiddenThs(t), 3, '"hide" hides them again');
+    assert.strictEqual(changes(t), 3, 'columns hidden again');
+  });
+
+  test('#1511: a re-apply while the columns are revealed keeps the "hide" button', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    t.querySelector('.col-hidden-pill').click();
+    // What the MutationObserver does after each render of the rows.
+    TR.apply(t);
+    TR.apply(t);
+    assert(t.querySelector('.col-rehide-pill'), 'the "hide" button is still there');
+    assert.strictEqual(t.querySelectorAll('.col-hidden').length, 0, 'every column and cell still shown');
+    assert.strictEqual(changes(t), 2, 'no event for a re-apply that changes nothing');
   });
 }
 

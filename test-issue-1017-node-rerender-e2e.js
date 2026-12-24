@@ -15,7 +15,7 @@
  *      skew nor A's scroll position: B starts at the top with its own
  *      sections loading.
  *
- * The pubkey guard of the re-render itself (fullNodeKeep) is pinned by the
+ * The pubkey guard of the re-render itself (nodeViewKeep) is pinned by the
  * unit tests in test-frontend-helpers.js: navigate() always builds a new
  * #nodeFullBody, so step 3 checks the behaviour, not that guard.
  *

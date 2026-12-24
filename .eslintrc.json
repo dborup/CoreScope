@@ -11,6 +11,7 @@
     "AnalyticsDagiAreas": "readonly",
     "AnalyticsStations": "readonly",
     "AnalyticsOwners": "readonly",
+    "AnalyticsRequests": "readonly",
     "AnalyticsPropagation": "readonly",
     "AnalyticsGrowth": "readonly",
     "AreaFilter": "readonly",

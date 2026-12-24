@@ -79,6 +79,7 @@ run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
+run test-1548-requests-analytics.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
@@ -517,6 +518,7 @@ run test-issue-1563-aggregate-and-inflight.js
 run test-issue-1574-live-map-max-nodes.js
 run test-issue-1606-pagination.js
 run test-issue-1644-redesign.js
+run test-issue-1594-sprite-symbols.js
 run test-issue-1648-followup-phosphor-leaks.js
 run test-issue-1648-m5-emoji-scan.js
 run test-issue-1668-m2-contrast.js

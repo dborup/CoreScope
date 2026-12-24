@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -306,9 +305,8 @@ func TestRunLivenessWatchdog_ForceReconnectInFlightAtShutdown_103(t *testing.T) 
 	}
 }
 
-// goroutineRunning reports whether any goroutine's stack mentions fn.
+// goroutineRunning reports whether any goroutine's stack mentions fn. It
+// reads the whole dump (#1558): a cut-off dump can miss the goroutine.
 func goroutineRunning(fn string) bool {
-	buf := make([]byte, 1<<20)
-	n := runtime.Stack(buf, true)
-	return strings.Contains(string(buf[:n]), fmt.Sprintf(".%s.", fn))
+	return strings.Contains(fullStackDump(), fmt.Sprintf(".%s.", fn))
 }

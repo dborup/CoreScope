@@ -1560,6 +1560,23 @@ img.brand-logo {
 @media (min-width: 769px) {
   .data-table td.col-details > .col-details-clip { line-height: 18px; }
 }
+/* #1567: at 768px and below the clip kept `line-height: normal`, and with
+ * `normal` Chromium grows the line box to the metrics of every font on the
+ * line, so a taller fallback font (Apple's emoji font) made those rows 4px
+ * taller and the virtual list (one row height) moved. A fixed line-height
+ * takes the line box from the text font only. 17px is the line box rows
+ * without an emoji already had (24/28/30px rows), so they keep their height;
+ * 1.3em lets it grow with a larger table font, or the clip would cut glyphs.
+ * Under a fixed line-height the children would set it instead: the 16px icon
+ * (vertical-align -0.125em) and the pills/<code> (their own font centred in
+ * 17px) each pushed it to 18px. Hang the icon from the line's top and give
+ * the inline children no line height of their own; neither changes how they
+ * are painted, and the pill's 2px padding now fits inside the clip. */
+@media (max-width: 768px) {
+  .data-table td.col-details > .col-details-clip { line-height: max(17px, 1.3em); }
+  .data-table td.col-details > .col-details-clip .ph-icon { vertical-align: top; }
+  .data-table td.col-details > .col-details-clip :is(.chan-tag, code) { line-height: 0; }
+}
 /* Direct Neighbors' Configured Scope cell (observer-detail.js) can hold a
  * long comma-joined scope list (e.g. a #eu/#dk/#dk-sjl/... catch-all
  * observer) -- the generic max-width:0 ellipsis rule above truncated it
@@ -9561,3 +9578,40 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .mhs-table th, .mhs-table td { padding-left: 6px; padding-right: 6px; }
 }
 .mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }
+
+/* #1548: Analytics › Requests. A fixed layout that wraps instead of
+   scrolling sideways; on a phone the side columns go (data-col wide). */
+.req-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.req-an-title { margin: 0; font-size: 18px; }
+.req-an-intro p, .req-an-note, .req-an-count { color: var(--text-muted); font-size: 13px; margin: 0 0 6px; max-width: 72ch; }
+.req-an-note { color: var(--text); }
+.req-an-switch { display: flex; flex-wrap: wrap; gap: 8px; }
+.req-an-switch-btn { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.req-an-switch-btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); font-weight: 600; }
+.req-an-switch-btn:focus-visible, .req-an-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.req-an-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.req-an-table th, .req-an-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.req-an-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: normal; }
+.req-an-table .req-an-num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Wide enough for "Receiver" and its sort arrow (PR #1554 N6). */
+.req-an-table th[data-col="prefix"] { width: 88px; }
+.req-an-table th.req-an-num { width: 96px; }
+.req-an-sort { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
+.req-an-num .req-an-sort { justify-content: flex-end; }
+.req-an-table th[aria-sort] .req-an-sort { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.req-an-table th[aria-sort="ascending"] .req-an-sort::after { content: " \2191"; }
+.req-an-table th[aria-sort="descending"] .req-an-sort::after { content: " \2193"; }
+.req-an-table a { color: var(--link-color); }
+.req-an-code { font-family: var(--mono, monospace); }
+.req-an-sub { display: block; color: var(--text-muted); font-size: 12px; }
+.req-an-muted { color: var(--text-muted); }
+.req-an-list { list-style: none; margin: 0; padding: 0; }
+.req-an-list li + li { margin-top: 4px; }
+.req-an-pair { display: block; color: var(--text-muted); font-size: 12px; }
+@media (max-width: 640px) {
+  .req-an-table .req-an-wide { display: none; }
+  .req-an-table th, .req-an-table td { padding: 6px 4px; }
+  .req-an-table th[data-col="prefix"] { width: 76px; }
+  .req-an-table th.req-an-num { width: 80px; }
+  .req-an-sort, .req-an-switch-btn { min-height: 44px; }
+}
