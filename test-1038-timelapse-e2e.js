@@ -51,6 +51,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer } = require('./tests/e2e-area-share-server');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { openFromNav } = require('./tests/e2e-nav');
@@ -115,7 +116,6 @@ async function main() {
 
     async function cold(viewport, touch, theme, base) {
       const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: theme, acceptDownloads: true, deviceScaleFactor: 1 });
-      await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, (route) => route.fulfill({ status: 204, body: '' }));
       await ctx.addInitScript(() => {
         try {
           ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']

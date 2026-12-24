@@ -28,6 +28,7 @@
 // Usage: BASE_URL=http://localhost:13581 node test-issue-672-live-landscape-scroll-box-e2e.js
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const MIN_BOX = 150;

@@ -29,6 +29,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { freePort, createProcessGroup, waitFor } = require('./scripts/e2e-real-stack');
 
 const SELF = 'test-issue-848-node-last-advert-e2e';

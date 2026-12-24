@@ -2,6 +2,7 @@
 // Intercepts the real /api/nodes/<pk>/reach response in the browser.
 // Defaults to localhost:3000 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const REACH = '**/api/nodes/*/reach*';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
