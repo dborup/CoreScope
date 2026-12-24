@@ -212,8 +212,9 @@ const relaysAsked = (page, list) => page.on('request', r => {
         }
         assert(r.left >= 0 && r.right <= 376 && r.top >= 0 && r.bottom <= 561, sel + ' off screen ' + JSON.stringify(r));
         assert(!r.hit, sel + ' covered by ' + r.hit);
-        // Playwright's own touch tap: a raw touchscreen.tap at the probed
-        // point was lost on the nodes list after the centring scroll.
+        // Playwright's touch tap goes to the element. A raw touchscreen.tap at
+        // the probed point is moved to the favourite star beside it in a node
+        // row (touch adjustment), which stars the node instead of opening it.
         await el.tap();
         return r;
       };
