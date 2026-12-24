@@ -905,6 +905,7 @@
   margin: 6px 0 0;
   font-size: .85rem;
   color: var(--text-muted);
+  overflow-wrap: anywhere; /* a typed word of 40 letters, shown back */
 }
 .home-area-hint.home-area-error { color: var(--status-red); }
 /* #1326 M2: the pick list for a name with several matches, under the

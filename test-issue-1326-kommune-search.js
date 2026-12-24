@@ -175,6 +175,9 @@ const KOMMUNE_CASES = [
   ['KBH', 'København'], ['Helsingor', 'Helsingør'], ['Helsingør', 'Helsingør'], ['Sonderborg', 'Sønderborg'],
   ['Hoje Taastrup', 'Høje-Taastrup'], ['Høje-Taastrup', 'Høje-Taastrup'], ['Alborg', 'Aalborg'], ['Aalborg', 'Aalborg'],
   ['  roskilde  ', 'Roskilde'], ['Nordfyn', 'Nordfyns'], ['Ærø', 'Ærø'], ['aeroe', 'Ærø'],
+  // An "o" for the last ø is a word start of the exact key, and still whole.
+  ['Aero', 'Ærø'], ['Fano', 'Fanø'], ['Soro', 'Sorø'], ['Samso', 'Samsø'], ['Laeso', 'Læsø'],
+  ['Roskilde Kommunes', 'Roskilde'],
 ];
 
 test('findByName: each spelling resolves to its kommune as the one whole kommune match', async () => {
@@ -271,6 +274,21 @@ test('parse: a name is anything with a letter; digits keep their states', async 
   same(HA.parse('--'), { state: 'invalid', code: '--' });
   assert.strictEqual(HA.parse('x'.repeat(60)).code.length, HA.MAX_LENGTH, 'cut at the field length');
   assert.strictEqual(HA.MAX_LENGTH, 40);
+});
+
+test('resolveName: a pick list has the whole name first ("Ry" before Rynkeby), then kommuner', async () => {
+  const s = await loaded();
+  const list = (q) => { const r = s.HA.resolveName(q, s.DF.findByName); assert.strictEqual(r.state, 'choices', q); return r.choices.map((c) => c.label); };
+  assert.strictEqual(list('Ry')[0], '8680 Ry');
+  for (const q of ['Rønne', 'Ronne']) assert.strictEqual(list(q)[0], '3700 Rønne', q);
+  same(list('Lyngby'), ['Lyngby-Taarbæk', '2800 Kongens Lyngby'], 'no whole name: kommuner first');
+});
+
+test('resolveSel: an unknown code from the address is shown no longer than the field', async () => {
+  const s = await loaded();
+  const r = s.HA.resolveSel({ param: 'kommune', code: '9'.repeat(3000) }, s.DF.entryFor);
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.message.length < 80, r.message.length + ' characters');
 });
 
 test('lookup "Roskilde": the kommune card with one kommune=0265 request and 4000 as a related link', async () => {

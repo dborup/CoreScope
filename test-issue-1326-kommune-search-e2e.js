@@ -348,6 +348,19 @@ async function main() {
       await ctx.close();
     });
 
+    await step('375x560: a long unknown code in the address wraps in the message, the page does not scroll sideways', async () => {
+      const browser = await launch('chromium');
+      const ctx = await context(browser, BASE, PHONE, { level: 'experienced' });
+      const page = await ctx.newPage();
+      track(page, 'chromium');
+      await page.goto('/#/home?findKommune=' + 'W'.repeat(200));
+      await page.waitForFunction(() => /^There is no kommune W{40}$/.test((document.getElementById('homeAreaHint') || {}).textContent || ''));
+      // Against the device width: on an emulated phone innerWidth grows with the content.
+      const w = await page.evaluate(() => document.documentElement.scrollWidth);
+      assert.ok(w <= PHONE.width, 'scrollWidth ' + w + ' at ' + PHONE.width);
+      await ctx.close();
+    });
+
     await step('Share on a kommune card copies /p?kommune=0265; "Xyz" says so and sends nothing', async () => {
       const browser = await launch('chromium');
       const ctx = await context(browser, BASE, PHONE, { level: 'new' });

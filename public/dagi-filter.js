@@ -242,7 +242,9 @@
    *  without a trailing genitive "s" ("Københavns"). The first try with a
    *  hit in any of the layers wins. null for an empty query, else {q,
    *  loose, test(e) → note or null, whole(e)}: whole is true when the
-   *  entry's whole name is the query. */
+   *  entry's whole name is the query in either spelling: "Fano" is a word
+   *  start of the key "fanoe", so the exact key wins, and it is still all
+   *  of Fanø. */
   function matcherFor(query, layers) {
     var base = nameQuery(query);
     if (!base) return null;
@@ -254,10 +256,11 @@
       if (anyMatch(layers, tries[i], false)) { q = tries[i]; loose = false; break; }
       if (!digits && anyMatch(layers, looseKey(tries[i]), true)) { q = looseKey(tries[i]); loose = true; break; }
     }
+    var lq = looseKey(q);
     return {
       q: q, loose: loose,
       test: function (e) { return matchEntry(e, q, loose); },
-      whole: function (e) { return (loose ? e.loose : e.norm) === q; },
+      whole: function (e) { return e.loose === lq || (!loose && e.norm === q); },
     };
   }
 

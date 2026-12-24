@@ -147,9 +147,9 @@
   /** #1326 M2: a name checked against the config (findByName is
    *  DagiFilter.findByName). ok: a kommune whose whole name is the query
    *  (owner decision 3; its same-named postnumre in related), else the one
-   *  hit. Two or more hits: {state: 'choices', choices (kommuner first, at
-   *  most CHOICES_CAP), more, total}; none: {state: 'none'}. Nothing is
-   *  requested here. */
+   *  hit. Two or more hits: {state: 'choices', choices (whole names first,
+   *  "Ry" before Rynkeby, then kommuner first, at most CHOICES_CAP), more,
+   *  total}; none: {state: 'none'}. Nothing is requested here. */
   function resolveName(raw, findByName) {
     var q = String(raw == null ? '' : raw).trim().slice(0, MAX_LENGTH);
     var hits = typeof findByName === 'function' ? (findByName(q, NAME_LAYERS) || []) : [];
@@ -164,6 +164,7 @@
       return r;
     }
     if (hits.length === 1) return fromEntry(hits[0]);
+    hits = hits.filter(function (h) { return h.whole; }).concat(hits.filter(function (h) { return !h.whole; }));
     var p = { ok: false, state: 'choices', code: q, total: hits.length,
       choices: hits.slice(0, CHOICES_CAP).map(choice), more: Math.max(0, hits.length - CHOICES_CAP) };
     p.message = message(p);
@@ -177,7 +178,8 @@
     var code = String((sel && sel.code) || '').trim();
     if (param === PARAM) return resolve(code, entryFor);
     var e = /^[0-9]{3,4}$/.test(code) && typeof entryFor === 'function' ? entryFor({ param: KOMMUNE, code: code }) : null;
-    return e ? fromEntry(e) : fail('unknown', code, KOMMUNE);
+    // The message shows the code from the address: no longer than the field.
+    return e ? fromEntry(e) : fail('unknown', code.slice(0, MAX_LENGTH), KOMMUNE);
   }
 
   /** The input checked against the config (entryFor is
