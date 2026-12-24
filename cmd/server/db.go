@@ -7042,14 +7042,19 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
 			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	}
+	// #1547: each message's observations first heard first, the lowest id
+	// (heardFirst), not by the observer's clock. The order is the
+	// transmission_id index's own, so SQLite needs no sort for it.
 	obsRows, err := db.conn.Query(obsQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("wardriving sender messages observations query: %w", err)

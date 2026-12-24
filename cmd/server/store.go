@@ -2111,7 +2111,48 @@ func bestObservation(observations []*StoreObs) *StoreObs {
 // a slow observer clock must not take the header. It is a total order, so
 // the result does not depend on the order of the observations (#1520).
 func outranksHeader(a *StoreObs, aLen int, b *StoreObs, bLen int) bool {
-	return aLen > bLen || (aLen == bLen && a.ID < b.ID)
+	return aLen > bLen || (aLen == bLen && heardFirst(a.ID, b.ID))
+}
+
+// heardFirst reports whether the observation with id a heard its packet
+// before the one with id b: the lower observation id, which the ingestor
+// assigns as observations arrive (#1520). It breaks a header tie
+// (outranksHeader) and orders a packet's observations in an answer
+// (sortObservationsHeard), so both follow one rule.
+func heardFirst(aID, bID int) bool {
+	return aID < bID
+}
+
+// sortObservationsHeard puts one packet's observations first heard first
+// (heardFirst), whatever order they were read in: live ingest appends them
+// as they arrive, a load reads them newest first, and the database reads
+// them by timestamp (#1547). It sorts answer maps, built from the store's
+// observations or the database's rows, after the store lock is released.
+// The store already holds them in one of the two runs pdqsort detects
+// (ascending or descending), so it costs O(n) comparisons in practice and
+// O(n log n) at worst.
+func sortObservationsHeard(observations []map[string]interface{}) {
+	slices.SortFunc(observations, func(a, b map[string]interface{}) int {
+		aID, _ := a["id"].(int)
+		bID, _ := b["id"].(int)
+		switch {
+		case heardFirst(aID, bID):
+			return -1
+		case heardFirst(bID, aID):
+			return 1
+		}
+		return 0
+	})
+}
+
+// sortPacketObservationsHeard sorts the observations of each packet in a
+// list answer that carries them (expand=observations).
+func sortPacketObservationsHeard(packets []map[string]interface{}) {
+	for _, p := range packets {
+		if obs, ok := p["observations"].([]map[string]interface{}); ok {
+			sortObservationsHeard(obs)
+		}
+	}
 }
 
 // setTxPath sets tx's path and its parsed hops. It runs where tx is written
