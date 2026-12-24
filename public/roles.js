@@ -1099,6 +1099,9 @@
     // Gateway telemetry — a repeater's public Telemetry section (node-telemetry.js)
     // asks for readings only while the server collects them.
     window.MC_GATEWAY_TELEMETRY = cfg.gatewayTelemetry === true;
+    // #1645 M2 — Analytics › Automatic senders shows, and asks its
+    // endpoint, only while the server has automaticSenders.enabled on.
+    window.MC_AUTOMATIC_SENDERS = cfg.automaticSenders === true;
     if (typeof window.MC_initTileRegistry === 'function') window.MC_initTileRegistry(true);
     if (cfg.snrThresholds) Object.assign(SNR_THRESHOLDS, cfg.snrThresholds);
     // #1397: the SF and SNR threshold the packet view's link margin uses.

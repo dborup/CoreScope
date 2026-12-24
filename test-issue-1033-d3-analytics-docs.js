@@ -6,7 +6,7 @@
  * - every tab button has a "## <label>" section and a row in the tab table,
  *   with its `tab=` name, in the order of the tab bar;
  * - "A visitor sees **N tabs**" counts every tab but Owners (shown only with
- *   owner accounts);
+ *   owner accounts) and Automatic senders (off by default, #1645);
  * - every relative link and #anchor in docs/user-guide/*.md resolves.
  *
  * #1277 adds test-docs-links.js, which checks the links of every doc. Once
@@ -113,10 +113,11 @@ test('the tab table lists every tab, its tab= name and its section, in tab-bar o
   assert.ok(!bad.length, 'row links to no section: ' + bad.map((r) => '#' + r.anchor).join(', '));
 });
 
-test('"A visitor sees N tabs" counts every tab but Owners', () => {
+// #1645 M2: Automatic senders is off by default, so it is not counted either.
+test('"A visitor sees N tabs" counts every tab but Owners and Automatic senders', () => {
   const m = md.match(/A visitor sees \*\*(\d+) tabs\*\*\. One more, \*\*Owners\*\*/);
   assert.ok(m, 'no "A visitor sees **N tabs**. One more, **Owners**" sentence');
-  assert.strictEqual(Number(m[1]), tabs.length - 1);
+  assert.strictEqual(Number(m[1]), tabs.filter((t) => t.tab !== 'owners' && t.tab !== 'automatic-senders').length);
 });
 
 test('every relative link and anchor in docs/user-guide/*.md resolves', () => {
