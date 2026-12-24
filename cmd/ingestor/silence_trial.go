@@ -42,6 +42,14 @@ package main
 //     last heard lies within windowMinutes after its own join it (a grid of
 //     radiusKm cells, never a pairwise scan). Members closer than siteMeters
 //     are one site. A group needs minRepeaters members from minSites sites;
+//   - a group that meets the rule is held back for windowMinutes before it
+//     is logged (review F2, F3). Repeaters are heard on their own phases, so
+//     the members of one event go overdue over several minutes, and so do
+//     all repeaters when a broker or the ingestor stops. While it is
+//     pending, the overdue sensors that would have joined its seed join it;
+//     a member heard again leaves it; and when the national guard trips, it
+//     is dropped unlogged. When the window is over it is logged with all its
+//     members if it still meets the rule, and otherwise dropped;
 //   - the sensors within radiusKm of a member that are not overdue are the
 //     ones still heard, the control;
 //   - an entry ends when one member is heard again, when the guard clears
@@ -117,7 +125,8 @@ type silenceSensor struct {
 	// consumed is the last-heard time whose silence an entry already
 	// logged; the sensor joins no new group until it is heard again.
 	consumed int64
-	group    *silenceEntry // the open group it is in, nil for none
+	group    *silenceEntry   // the open group it is in, nil for none
+	pending  *silencePending // the pending group it is in, nil for none
 	// scratch of one evaluation
 	overdue bool
 	cx, cy  int32
@@ -167,6 +176,14 @@ type silenceEntry struct {
 	members    []*silenceSensor
 }
 
+// silencePending is a group that meets the rule but is not logged yet: it
+// is held back until due (unix ms), windowMinutes after it first met it.
+type silencePending struct {
+	seed    *silenceSensor
+	members []*silenceSensor
+	due     int64
+}
+
 // silenceEnd is an entry that ended in a tick.
 type silenceEnd struct {
 	Entry  *silenceEntry
@@ -197,8 +214,9 @@ type silenceDetector struct {
 	started    time.Time
 	maxSensors int
 	sensors    map[string]*silenceSensor
-	open       []*silenceEntry // open groups
-	wide       *silenceEntry   // the open network-wide entry, nil for none
+	open       []*silenceEntry   // open groups
+	pending    []*silencePending // groups held back before they are logged
+	wide       *silenceEntry     // the open network-wide entry, nil for none
 
 	// reused buffers
 	watched []*silenceSensor
@@ -252,7 +270,7 @@ func (d *silenceDetector) apply(rows []silenceNodeRow, now time.Time, res *silen
 		r := &rows[i]
 		if ownertrend.NormalizeRole(r.Role) != "repeater" || !r.HasPos || !silenceValidPosition(r.Lat, r.Lon) ||
 			d.vis.Hidden(r.PubKey, r.Name) {
-			if s, ok := d.sensors[r.PubKey]; ok && s.group == nil {
+			if s, ok := d.sensors[r.PubKey]; ok && s.group == nil && s.pending == nil {
 				delete(d.sensors, r.PubKey) // hidden, moved off the map or no longer a repeater
 			}
 			continue
@@ -280,6 +298,9 @@ func (d *silenceDetector) apply(rows []silenceNodeRow, now time.Time, res *silen
 		if g := s.group; g != nil {
 			d.endGroup(g, time.UnixMilli(ms).UTC(), silencetrial.EndHeardAgain, res)
 		}
+		if p := s.pending; p != nil {
+			p.leave(s)
+		}
 	}
 }
 
@@ -299,8 +320,29 @@ func (d *silenceDetector) endGroup(g *silenceEntry, at time.Time, reason string,
 	res.Ended = append(res.Ended, silenceEnd{Entry: g, At: at, Reason: reason})
 }
 
+// leave takes a member heard again out of a pending group.
+func (p *silencePending) leave(s *silenceSensor) {
+	for i, m := range p.members {
+		if m == s {
+			p.members = append(p.members[:i], p.members[i+1:]...)
+			break
+		}
+	}
+	s.pending = nil
+}
+
+// dropPending drops every pending group unlogged and frees its members.
+func (d *silenceDetector) dropPending() {
+	for _, p := range d.pending {
+		for _, m := range p.members {
+			m.pending = nil
+		}
+	}
+	d.pending = d.pending[:0]
+}
+
 // evict keeps the map at maxSensors, dropping the least recently heard.
-// Members of open groups are kept.
+// Members of open and pending groups are kept.
 func (d *silenceDetector) evict() {
 	if len(d.sensors) <= d.maxSensors {
 		return
@@ -311,7 +353,7 @@ func (d *silenceDetector) evict() {
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].last > all[j].last })
 	for _, s := range all[d.maxSensors:] {
-		if s.group == nil {
+		if s.group == nil && s.pending == nil {
 			delete(d.sensors, s.pubkey)
 		}
 	}
@@ -378,6 +420,9 @@ func (d *silenceDetector) evaluate(now time.Time, res *silenceTick) {
 		d.wide = nil
 	}
 	if wide || d.wide != nil {
+		// A pending group in a network-wide stop is the start of its
+		// ramp, not an area (review F2).
+		d.dropPending()
 		// The guard logged these silences: when it clears, the sensors
 		// not heard back yet must not open groups of the same outage.
 		for _, s := range d.overdue {
@@ -396,9 +441,10 @@ func silenceKm(lat1, lon1, lat2, lon2 float64) float64 {
 	return math.Sqrt(x*x+y*y) * kmPerDeg
 }
 
-// group opens the groups of this tick's overdue sensors.
+// group grows the pending groups, logs those that are due, and holds back
+// the new groups of this tick's overdue sensors.
 func (d *silenceDetector) group(now time.Time, res *silenceTick) {
-	if len(d.overdue) < d.set.MinRepeaters {
+	if len(d.pending) == 0 && len(d.overdue) < d.set.MinRepeaters {
 		return
 	}
 	// Grid cells of radiusKm, sized at the highest latitude watched so a
@@ -440,26 +486,63 @@ func (d *silenceDetector) group(now time.Time, res *silenceTick) {
 		return a.pubkey < b.pubkey
 	})
 	window := int64(d.set.WindowMinutes) * int64(time.Minute/time.Millisecond)
-	free := func(s *silenceSensor) bool { return s.overdue && s.group == nil && s.consumed != s.last }
+	free := func(s *silenceSensor) bool {
+		return s.overdue && s.group == nil && s.pending == nil && s.consumed != s.last
+	}
+	joins := func(seed, c *silenceSensor) bool {
+		return c != seed && free(c) && c.last >= seed.last && c.last-seed.last <= window &&
+			silenceKm(seed.lat, seed.lon, c.lat, c.lon) <= r
+	}
+	// The pending groups first take the sensors that went overdue since:
+	// the members of one event join the group it already has.
+	for _, p := range d.pending {
+		seed := p.seed
+		d.near(seed, func(c *silenceSensor) {
+			if joins(seed, c) {
+				c.pending = p
+				p.members = append(p.members, c)
+			}
+		})
+	}
+	// Then the due ones are logged, if they still meet the rule.
+	nowMs := now.UnixMilli()
+	siteKm := float64(d.set.SiteMeters) / 1000
+	kept := d.pending[:0]
+	for _, p := range d.pending {
+		if nowMs < p.due {
+			kept = append(kept, p)
+			continue
+		}
+		for _, m := range p.members {
+			m.pending = nil
+		}
+		if len(p.members) < d.set.MinRepeaters {
+			continue
+		}
+		if sites := silenceSites(p.members, siteKm); sites >= d.set.MinSites {
+			res.Opened = append(res.Opened, d.openGroup(p.members, sites, now))
+		}
+	}
+	d.pending = kept
+	// Then the free sensors seed new groups, held back for the window.
 	for _, seed := range d.overdue {
 		if !free(seed) {
 			continue
 		}
 		d.cand = append(d.cand[:0], seed)
 		d.near(seed, func(c *silenceSensor) {
-			if c != seed && free(c) && c.last >= seed.last && c.last-seed.last <= window &&
-				silenceKm(seed.lat, seed.lon, c.lat, c.lon) <= r {
+			if joins(seed, c) {
 				d.cand = append(d.cand, c)
 			}
 		})
-		if len(d.cand) < d.set.MinRepeaters {
+		if len(d.cand) < d.set.MinRepeaters || silenceSites(d.cand, siteKm) < d.set.MinSites {
 			continue
 		}
-		sites := silenceSites(d.cand, float64(d.set.SiteMeters)/1000)
-		if sites < d.set.MinSites {
-			continue
+		p := &silencePending{seed: seed, members: append([]*silenceSensor(nil), d.cand...), due: nowMs + window}
+		for _, m := range p.members {
+			m.pending = p
 		}
-		res.Opened = append(res.Opened, d.openGroup(d.cand, sites, now))
+		d.pending = append(d.pending, p)
 	}
 }
 

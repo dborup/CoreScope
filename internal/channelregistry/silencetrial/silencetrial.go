@@ -35,7 +35,10 @@ type Settings struct {
 	// RadiusKm: the members of a group lie within this of its first member,
 	// and the sensors still heard within this of a member are its control.
 	RadiusKm float64 `json:"radiusKm"`
-	// WindowMinutes: the members' last-heard times lie within this.
+	// WindowMinutes: the members' last-heard times lie within this, and a
+	// group that meets the rule is held back this long before it is
+	// logged: members of the same event that go overdue meanwhile join it,
+	// and it is dropped if the national guard trips meanwhile.
 	WindowMinutes int `json:"windowMinutes"`
 	MinRepeaters  int `json:"minRepeaters"`
 	// MinSites, SiteMeters: members closer than SiteMeters are one site, and

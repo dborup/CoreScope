@@ -92,7 +92,13 @@ func (f *stRunFix) count(q string, args ...any) int {
 
 func TestSilenceTrialWritesAnEntryWithItsNodes1389(t *testing.T) {
 	f := newSTRunFix(t, nil)
-	f.scene(0, 150, stStop)
+	// The group meets the rule at 146 and is logged when the window is
+	// over, at 166.
+	f.scene(0, 165, stStop)
+	if n := f.count(`SELECT COUNT(*) FROM silence_groups`); n != 0 {
+		t.Fatalf("a pending group was written: %d rows", n)
+	}
+	f.scene(166, 170, stStop)
 	var id, opened, since, repeaters, sites, still int64
 	var kind, state, verdict string
 	err := f.s.db.QueryRow(`SELECT id, kind, state, opened_at, since, repeaters, sites, still_heard, verdict FROM silence_groups`).
@@ -126,21 +132,21 @@ func TestSilenceTrialWritesAnEntryWithItsNodes1389(t *testing.T) {
 		t.Fatalf("status settings = %s (%v)", settings, err)
 	}
 
-	// aaaa is heard again at minute 155 (its next 5-min beat): the entry ends.
-	f.scene(151, 170, map[string]int{"bbbb": 100, "cccc": 100})
+	// aaaa is heard again at minute 175 (its next 5-min beat): the entry ends.
+	f.scene(171, 190, map[string]int{"bbbb": 100, "cccc": 100})
 	var ended sql.NullInt64
 	var reason sql.NullString
 	if err := f.s.db.QueryRow(`SELECT state, ended_at, end_reason FROM silence_groups WHERE id = ?`, id).Scan(&state, &ended, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if state != silencetrial.StateEnded || reason.String != silencetrial.EndHeardAgain || ended.Int64 != stBase.Add(155*time.Minute).UnixMilli() {
+	if state != silencetrial.StateEnded || reason.String != silencetrial.EndHeardAgain || ended.Int64 != stBase.Add(175*time.Minute).UnixMilli() {
 		t.Fatalf("after aaaa was heard: %s %v %v", state, ended, reason)
 	}
 }
 
 func TestSilenceTrialSurvivesARestart1389(t *testing.T) {
 	f := newSTRunFix(t, nil)
-	f.scene(0, 150, stStop)
+	f.scene(0, 170, stStop)
 	if f.count(`SELECT COUNT(*) FROM silence_groups WHERE state = 'open'`) != 1 {
 		t.Fatal("want one open entry before the restart")
 	}
@@ -163,7 +169,7 @@ func TestSilenceTrialSurvivesARestart1389(t *testing.T) {
 	}
 	// The new detector warms up: the standing silence opens nothing yet.
 	f.r = r2
-	f.scene(152, 170, stStop)
+	f.scene(172, 190, stStop)
 	if n := f.count(`SELECT COUNT(*) FROM silence_groups`); n != 1 {
 		t.Fatalf("entries after the restart = %d, want the one from before", n)
 	}
@@ -407,14 +413,14 @@ func TestSilenceTrialRunnerStartsAndStops1389(t *testing.T) {
 // and ends alike.
 func TestSilenceTrialRetriesAFailedWrite1389(t *testing.T) {
 	f := newSTRunFix(t, nil)
-	f.scene(0, 145, stStop)
+	f.scene(0, 165, stStop)
 	f.exec(`ALTER TABLE silence_groups RENAME TO silence_groups_away`)
-	f.scene(146, 150, stStop) // the group opens while the table is away
+	f.scene(166, 170, stStop) // the group is logged while the table is away
 	f.exec(`ALTER TABLE silence_groups_away RENAME TO silence_groups`)
 	if n := f.count(`SELECT COUNT(*) FROM silence_groups`); n != 0 {
 		t.Fatalf("rows = %d before the retry", n)
 	}
-	f.scene(151, 151, stStop)
+	f.scene(171, 171, stStop)
 	if n := f.count(`SELECT COUNT(*) FROM silence_groups WHERE state = 'open' AND repeaters = 3`); n != 1 {
 		t.Fatalf("the failed open was not retried: %d rows", n)
 	}
@@ -423,9 +429,9 @@ func TestSilenceTrialRetriesAFailedWrite1389(t *testing.T) {
 	}
 	// An end that fails is retried too, together with an open in the same tick.
 	f.exec(`ALTER TABLE silence_groups RENAME TO silence_groups_away`)
-	f.scene(152, 155, map[string]int{"bbbb": 100, "cccc": 100}) // aaaa heard at 155
+	f.scene(172, 175, map[string]int{"bbbb": 100, "cccc": 100}) // aaaa heard at 175
 	f.exec(`ALTER TABLE silence_groups_away RENAME TO silence_groups`)
-	f.scene(156, 156, map[string]int{"bbbb": 100, "cccc": 100})
+	f.scene(176, 176, map[string]int{"bbbb": 100, "cccc": 100})
 	var state, reason string
 	if err := f.s.db.QueryRow(`SELECT state, end_reason FROM silence_groups`).Scan(&state, &reason); err != nil || state != "ended" || reason != "heard-again" {
 		t.Fatalf("after the retry: %s %s %v", state, reason, err)

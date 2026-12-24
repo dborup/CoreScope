@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ type stNode struct {
 	every          int // minutes between two last-heard updates
 	stopAt         int // minute after which it is not heard (0: never stops)
 	resumeAt       int // minute it is heard again after stopping (0: never)
+	startAt        int // first minute it is heard (0: from the start)
 	last           time.Time
 }
 
@@ -72,6 +74,9 @@ func (f *stFix) controls(n int) {
 }
 
 func (f *stFix) heard(n *stNode, m int) bool {
+	if m < n.startAt {
+		return false
+	}
 	if n.stopAt > 0 && m > n.stopAt && (n.resumeAt == 0 || m < n.resumeAt) {
 		return false
 	}
@@ -153,7 +158,12 @@ func TestSilenceGroupOpensForThreeRepeatersFromTwoSites1389(t *testing.T) {
 	if len(f.groups()) != 0 {
 		t.Fatalf("a group opened before the members were overdue (45 min): %+v", f.groups()[0])
 	}
-	f.run(150)
+	// Overdue at 146, the group is held back for the 20-min window.
+	f.run(165)
+	if len(f.groups()) != 0 {
+		t.Fatalf("a group was logged before its window was over: %+v", f.groups()[0])
+	}
+	f.run(170)
 	g := f.groups()
 	if len(g) != 1 {
 		t.Fatalf("want one group, got %d", len(g))
@@ -302,9 +312,9 @@ func TestSilenceWarmupOpensNothing1389(t *testing.T) {
 	if !f.status.WarmingUp {
 		t.Fatal("status must say warming up")
 	}
-	f.run(245)
+	f.run(265)
 	if len(f.groups()) != 1 {
-		t.Fatalf("after the warm-up the standing silence must open its group, got %d", len(f.groups()))
+		t.Fatalf("after the warm-up and the window the standing silence must open its group, got %d", len(f.groups()))
 	}
 }
 
@@ -360,7 +370,7 @@ func TestSilenceHiddenIdentitiesAreLeftOut1389(t *testing.T) {
 	for _, n := range []*stNode{a, b, c, h, x} {
 		n.stopAt = 100
 	}
-	f.run(160)
+	f.run(180)
 	g := f.groups()
 	if len(g) != 1 || memberKeys(g[0]) != "bbbb,cccc,xxxx" {
 		t.Fatalf("want a group of the visible members only, got %+v", g)
@@ -473,7 +483,7 @@ func TestSilenceStillHeardListIsDeterministic1389(t *testing.T) {
 			f.node(fmt.Sprintf("n%03d", i), -1-float64(i%6)*0.2, float64(i/6)*0.2, 5)
 		}
 		f.controls(60) // keep the guard quiet
-		f.run(150)
+		f.run(170)
 		g := f.groups()
 		if len(g) != 1 || g[0].StillHeard <= silenceMaxHeard || len(g[0].Heard) != silenceMaxHeard {
 			t.Fatalf("run %d: %+v", run, g)
@@ -488,5 +498,185 @@ func TestSilenceStillHeardListIsDeterministic1389(t *testing.T) {
 		} else if got != first {
 			t.Fatalf("run %d listed other nodes:\n%s\n%s", run, got, first)
 		}
+	}
+}
+
+// Fix round F5 (review mutant R13): two overdue repeaters are no group,
+// even from two sites; the bar is minRepeaters, and it is configurable.
+func TestSilenceTwoRepeatersAtTwoSitesOpenNothing1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	ns[1].stopAt = 0 // only aaaa and cccc (two sites) go quiet
+	f.run(260)
+	if len(f.opened) != 0 {
+		t.Fatalf("two silent repeaters opened %s", memberKeys(f.opened[0]))
+	}
+	g, _ := stScene(t, func(s *silencetrial.Settings) { s.MinRepeaters = 4 })
+	g.run(260)
+	if len(g.opened) != 0 {
+		t.Fatalf("three silent repeaters opened a group with minRepeaters 4: %s", memberKeys(g.opened[0]))
+	}
+}
+
+// stCellLat is a latitude cell boundary of the detector's grid near Herning:
+// cells are radiusKm high.
+func stCellLat(radiusKm float64) float64 {
+	dy := radiusKm / 111.195
+	return math.Floor(stLat/dy) * dy
+}
+
+// Fix round F5 (review mutant R9): the grid only narrows the search; a
+// sensor in a neighbouring cell but further than radiusKm from the seed
+// never joins, neither when the group qualifies nor while it is pending.
+func TestSilenceNeighbouringCellBeyondTheRadiusDoesNotJoin1389(t *testing.T) {
+	base := stCellLat(3)
+	dy := 3 / 111.195
+	at := func(n *stNode, cells float64) { n.lat = base + cells*dy }
+	// When the group would qualify: aaaa near the bottom of its cell,
+	// cccc 1.5 km away (a second site), ffff near the top of the next
+	// cell, about 5.9 km from aaaa.
+	f := newSTFix(t, nil, ownertrend.Visibility{})
+	a, c, x := f.node("aaaa", 0, 0, 5), f.node("cccc", 0, 0, 5), f.node("ffff", 0, 0, 5)
+	at(a, 0.02)
+	at(c, 0.02+1.5/3)
+	at(x, 1.98)
+	f.controls(15)
+	for _, n := range []*stNode{a, c, x} {
+		n.stopAt = 100
+	}
+	f.run(260)
+	if len(f.opened) != 0 {
+		t.Fatalf("a sensor %0.1f km away joined: %s", silenceKm(a.lat, a.lon, x.lat, x.lon), memberKeys(f.opened[0]))
+	}
+	// While pending: aaaa, bbbb (same site) and cccc qualify at 146;
+	// ffff is last heard five minutes later and goes overdue at 151,
+	// beyond the radius, and gggg, within it, too. Only gggg joins.
+	g := newSTFix(t, nil, ownertrend.Visibility{})
+	a, b, c := g.node("aaaa", 0, 0, 5), g.node("bbbb", 0, 0, 5), g.node("cccc", 0, 0, 5)
+	x, y := g.node("ffff", 0, 0, 5), g.node("gggg", 0, 0, 5)
+	at(a, 0.02)
+	at(b, 0.02+0.1/3)
+	at(c, 0.02+1.5/3)
+	at(x, 1.98)
+	at(y, 0.02+2/3)
+	g.controls(20)
+	for _, n := range []*stNode{a, b, c} {
+		n.stopAt = 100
+	}
+	x.stopAt, y.stopAt = 105, 105
+	g.run(260)
+	if len(g.opened) != 1 || memberKeys(g.opened[0]) != "aaaa,bbbb,cccc,gggg" {
+		t.Fatalf("want one group of aaaa, bbbb, cccc and gggg, got %+v", g.opened)
+	}
+}
+
+// Fix round F5 (review mutant R12): a repeater is a sensor only once its
+// ring holds 8 gaps; one heard for the first time a little while ago has no
+// normal gap yet and its silence means nothing.
+func TestSilenceNewRepeaterIsNoSensorBeforeEightGaps1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	for _, n := range ns {
+		n.startAt = 70 // 6 gaps by minute 100
+	}
+	f.run(260)
+	if len(f.opened) != 0 {
+		t.Fatalf("repeaters with 6 gaps made a group: %s", memberKeys(f.opened[0]))
+	}
+	g, ms := stScene(t, nil)
+	for _, n := range ms {
+		n.startAt, n.stopAt = 95, 95 // heard once: no gap at all
+	}
+	g.run(260)
+	if len(g.opened) != 0 {
+		t.Fatalf("repeaters heard once made a group: %s", memberKeys(g.opened[0]))
+	}
+}
+
+// Fix round F5 (review mutant R3): the guard trips at more than
+// nationalGuardPct, not at it: 3 of 15 sensors overdue is exactly 20 % and
+// is a group.
+func TestSilenceGuardTripsOnlyAboveItsShare1389(t *testing.T) {
+	f := newSTFix(t, nil, ownertrend.Visibility{})
+	for _, n := range []*stNode{f.node("aaaa", 0, 0, 5), f.node("bbbb", 0.1, 0, 5), f.node("cccc", 1.5, 0, 5)} {
+		n.stopAt = 100
+	}
+	f.node("dddd", -2, 0, 5)
+	f.node("eeee", 0, 2, 5)
+	f.controls(10)
+	f.run(200)
+	if f.status.Sensors != 15 || f.status.Overdue != 3 {
+		t.Fatalf("status = %+v, want 3 of 15 overdue", f.status)
+	}
+	if len(f.opened) != 1 || f.opened[0].Kind != silencetrial.KindGroup {
+		t.Fatalf("exactly 20 %% must give the group, not a network-wide entry: %+v", f.opened)
+	}
+}
+
+// Fix round F2: a group is held back windowMinutes before it is logged, and
+// dropped if the national guard trips in the meantime, so the first
+// minutes of a network-wide ramp log no group.
+func TestSilencePendingGroupIsDroppedWhenTheGuardTrips1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	// The group's three stop at 100 and qualify at 146; at 105 the
+	// controls stop too, overdue from 151: the guard trips inside the
+	// window.
+	for _, n := range f.nodes {
+		if n.pk >= "ctrl" {
+			n.stopAt, n.resumeAt = 105, 240
+		}
+	}
+	_ = ns
+	f.run(300)
+	if g := f.groups(); len(g) != 0 {
+		t.Fatalf("a pending group was logged although the guard tripped: %s", memberKeys(g[0]))
+	}
+	if len(f.opened) != 1 || f.opened[0].Kind != silencetrial.KindNetworkWide {
+		t.Fatalf("want only the network-wide entry, got %+v", f.opened)
+	}
+}
+
+// Fix round F3: a member heard again while its group is pending leaves it;
+// the rest is logged only if it still meets the rule.
+func TestSilencePendingGroupLosesAMemberHeardAgain1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	ns[2].resumeAt = 150 // cccc, the only one at the second site, is back
+	f.run(300)
+	if len(f.opened) != 0 {
+		t.Fatalf("one site left, yet a group was logged: %s", memberKeys(f.opened[0]))
+	}
+	h, hs := stScene(t, nil)
+	hs[1].resumeAt = 150 // bbbb is back: aaaa and cccc are two sites, but only two repeaters
+	h.run(300)
+	if len(h.opened) != 0 {
+		t.Fatalf("two repeaters left, yet a group was logged: %s", memberKeys(h.opened[0]))
+	}
+	g, ms := stScene(t, nil)
+	x := g.node("xxxx", 1.6, 0, 5) // a fourth member at the second site
+	x.stopAt = 100
+	ms[0].resumeAt = 150 // aaaa is back; bbbb, cccc and xxxx still make the rule
+	g.run(300)
+	if len(g.opened) != 1 || memberKeys(g.opened[0]) != "bbbb,cccc,xxxx" {
+		t.Fatalf("want one group of bbbb, cccc and xxxx, got %+v", g.opened)
+	}
+}
+
+// Fix round F5 (review mutant R13, with the pending stage): two overdue
+// repeaters are no group yet, so the window starts only when a third one
+// makes it meet the rule.
+func TestSilenceWindowStartsWhenTheRuleIsMet1389(t *testing.T) {
+	f, ns := stScene(t, nil)
+	ns[1].stopAt = 110 // bbbb is last heard at 110, overdue at 156
+	for _, n := range f.nodes {
+		if n.pk == "ctrl00" { // one far repeater quiet too, so three are overdue at 146
+			n.stopAt = 100
+		}
+	}
+	f.run(175)
+	if len(f.opened) != 0 {
+		t.Fatalf("logged %s at minute %d: aaaa and cccc alone (from 146) must not start the window",
+			memberKeys(f.opened[0]), f.opened[0].OpenedAt.Sub(stBase)/time.Minute)
+	}
+	f.run(180)
+	if len(f.opened) != 1 || memberKeys(f.opened[0]) != "aaaa,cccc,bbbb" {
+		t.Fatalf("want aaaa, cccc and bbbb logged at 176, got %+v", f.opened)
 	}
 }
