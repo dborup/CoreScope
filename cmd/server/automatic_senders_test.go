@@ -903,3 +903,24 @@ func TestAutomaticSendersHeardTwoHundredTimesNotReduced1645(t *testing.T) {
 		t.Fatalf("entry %+v", e)
 	}
 }
+
+// PR#1667 review F5, documented choice: messages counts the chain that got
+// the entry listed; senders, samples, typical size and channel name start
+// at the detection (the trigger included). The OpenAPI text says so.
+func TestAutomaticSendersAttributionStartsAtDetection1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	h.bot("w", 0x7f, asBotAt(0), 12, 10*time.Minute, "68CE", asChanDecoded("#weather", "WX-Bot"))
+	h.advance(asBotAt(11).Add(2 * time.Minute))
+	e := asOnly(t, h.snap())
+	if e.Messages != 12 || len(e.Senders) != 1 || e.ChanName != "#weather" {
+		t.Fatalf("entry %+v", e)
+	}
+	attributed := e.Senders[0].Messages
+	if attributed <= 0 || attributed >= e.Messages || len(e.Samples) != attributed {
+		t.Fatalf("%d messages, %d attributed to the sender, %d samples: want the attribution to start at the detection",
+			e.Messages, attributed, len(e.Samples))
+	}
+	if d := routeDescriptions()["GET /api/analytics/automatic-senders"].Description; !strings.Contains(d, "start at the detection") {
+		t.Fatal("the OpenAPI description must say where the attributed counts start")
+	}
+}

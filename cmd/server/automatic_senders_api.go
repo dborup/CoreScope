@@ -18,6 +18,12 @@ import (
 // is applied to a copy on every request, outside the cache: hidden nodes,
 // nodeBlacklist, observerBlacklist and hiddenNamePrefixes decide which
 // first-hop node and which sender names are shown.
+//
+// Messages counts the chain that got an entry listed and every message
+// after it. Senders, TypicalBytes, SamplePackets and ChannelName start at
+// the detection: the worker keeps a transmission's facts only while it is
+// pending, and attributing the chain would need a per-key history of facts
+// for every key not yet listed (up to limits.maxKeys x rule.historyLen).
 
 type AutomaticSendersResponse struct {
 	WarmingUp       bool                   `json:"warmingUp"`       // startup load not finished
@@ -40,21 +46,21 @@ type AutomaticSenderRule struct {
 type AutomaticSenderEntry struct {
 	ID            string                `json:"id"`                     // EventID of its first episode
 	ChannelHash   string                `json:"channelHash"`            // hex, e.g. "7F"
-	ChannelName   string                `json:"channelName,omitempty"`  // only if a message decrypted here
+	ChannelName   string                `json:"channelName,omitempty"`  // only if a message since the detection decrypted here
 	HeardDirectly bool                  `json:"heardDirectly"`          // no path: no first repeater
 	FirstHop      string                `json:"firstHop,omitempty"`     // prefix as heard, e.g. "68CE"
 	FirstHopNode  *AutomaticSenderNode  `json:"firstHopNode,omitempty"` // unique and visible only
 	PeriodSec     int                   `json:"periodSec"`
 	JitterSec     float64               `json:"jitterSec"`
-	Messages      int                   `json:"messages"`
-	TypicalBytes  int                   `json:"typicalBytes"`
+	Messages      int                   `json:"messages"`     // the chain included
+	TypicalBytes  int                   `json:"typicalBytes"` // since the detection
 	Since         string                `json:"since"`
 	LastSeen      string                `json:"lastSeen"`
 	Running       bool                  `json:"running"`
 	StoppedAt     string                `json:"stoppedAt,omitempty"`
 	Breaks        int                   `json:"breaks"`
-	Senders       []AutomaticSenderName `json:"senders,omitempty"` // decrypted, visible, max 3
-	SamplePackets []string              `json:"samplePackets"`     // newest hashes still stored, max 20
+	Senders       []AutomaticSenderName `json:"senders,omitempty"` // decrypted since the detection, visible, max 3
+	SamplePackets []string              `json:"samplePackets"`     // newest hashes since the detection still stored, max 20
 }
 
 type AutomaticSenderNode struct {
