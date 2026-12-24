@@ -693,6 +693,9 @@ type PacketStore struct {
 
 	// Async hash migration state: set after migrateContentHashesAsync completes.
 	hashMigrationComplete atomic.Bool
+	// hashMigrationDone is closed with it, once (HashMigrationDone, #1645).
+	hashMigrationDone     chan struct{}
+	hashMigrationSignaled atomic.Bool
 
 	// Chunked startup load state (#1009). LoadChunked closes
 	// firstChunkReady after the first chunk is merged so the HTTP

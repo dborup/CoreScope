@@ -97,7 +97,25 @@ func (s *PacketStore) chunkedLoadInit() {
 	s.chunkInitOnce.Do(func() {
 		s.firstChunkReady = make(chan struct{})
 		s.startupLoadDone = make(chan struct{})
+		s.hashMigrationDone = make(chan struct{})
 	})
+}
+
+// HashMigrationDone returns a channel closed once migrateContentHashesAsync
+// has finished (or recovered a panic), when hashMigrationComplete is set.
+// main.go starts the migration after StartupLoadDone, so it is closed after
+// the whole startup load and its in-memory rehash (#1645: the
+// automatic-senders rebuild waits for it).
+func (s *PacketStore) HashMigrationDone() <-chan struct{} {
+	s.chunkedLoadInit()
+	return s.hashMigrationDone
+}
+
+func (s *PacketStore) signalHashMigrationDone() {
+	s.chunkedLoadInit()
+	if s.hashMigrationSignaled.CompareAndSwap(false, true) {
+		close(s.hashMigrationDone)
+	}
 }
 
 // StartupLoadDone returns a channel closed once RunStartupLoad has

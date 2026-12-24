@@ -25,7 +25,8 @@ import (
 // which the endpoint reads without a lock.
 //
 // Startup. The startup load is skipped: observe does nothing until the
-// worker arms it once StartupLoadDone fires. Arming comes first, then the
+// worker arms it once the startup load and the startup hash migration are
+// done (startAutomaticSenders). Arming comes first, then the
 // worker copies the GRP_TXT observations the store already holds (in
 // chunks under s.mu.RLock) and replays them in row-ID order, which is the
 // order they were stored. An observation both copied and queued is
@@ -314,7 +315,17 @@ type asStore interface {
 	asNewestObsTime() int64
 }
 
-// start runs the worker. ready is closed when the startup load is done.
+// startAutomaticSenders starts the worker (nothing when the feature is
+// off). It waits for the startup hash migration, which main.go starts
+// after the whole startup load: a rebuild before it would copy
+// pre-migration hashes (its samples then no longer found in the store) and
+// a legacy/current pair as two transmissions that the migration merges.
+func (s *PacketStore) startAutomaticSenders() {
+	s.autoSenders.start(s, s.HashMigrationDone())
+}
+
+// start runs the worker. ready is closed when the store holds what the
+// rebuild should copy (see startAutomaticSenders).
 func (a *automaticSenders) start(st asStore, ready <-chan struct{}) {
 	if a == nil {
 		return

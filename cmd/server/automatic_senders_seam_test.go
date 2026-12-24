@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// #1645 M1, PR#1667 review F3, F4 and F8: the rebuild/live seam, the two
+// #1645 M1, PR#1667 review F3, F4, F6 and F8: the rebuild/live seam, the two
 // ingest hook sites, the windowDays expiry and the worker's tick. All
 // bytes, names and times are made up.
 
@@ -181,5 +183,60 @@ func TestAutomaticSendersHookSitesInIngest1645(t *testing.T) {
 		if q[i].ts != want.UnixNano() || q[i].fx.channel != 0x7f {
 			t.Fatalf("record %d: time %v channel %02X, want %v 7F", i, time.Unix(0, q[i].ts).UTC(), q[i].fx.channel, want)
 		}
+	}
+}
+
+// F6: the rebuild waits for the startup hash migration, which itself
+// starts after the whole startup load, so the copied hashes and
+// transmissions are the migrated ones.
+func TestAutomaticSendersRebuildWaitsForHashMigration1645(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.conn.Close()
+	exec158(t, db, `INSERT INTO observers (rowid, id, name, iata) VALUES (1, 'obs-01', 'Observer 1', 'TST')`)
+	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	grp := asTx("", 0x7f, 80, "").RawHex
+	for i := 0; i < 10; i++ {
+		at := base.Add(time.Duration(i) * 10 * time.Minute)
+		exec158(t, db, `INSERT INTO transmissions (id, raw_hex, hash, first_seen, route_type, payload_type, decoded_json)
+			VALUES (?, ?, ?, ?, 1, 5, '{"type":"GRP_TXT"}')`, i+1, grp, fmt.Sprintf("as-mig-%04d", i), at.Format(time.RFC3339))
+		exec158(t, db, `INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp) VALUES (?, 1, 5, -90, '["68CE"]', ?)`, i+1, at.Unix())
+	}
+	store := loadedStore158(t, db)
+	cfg := &Config{AutomaticSenders: &AutomaticSendersConfig{}}
+	*cfg.AutomaticSenders = defaultAutomaticSendersConfig()
+	cfg.AutomaticSenders.Enabled = true
+	store.autoSenders = newAutomaticSenders(cfg)
+	t.Cleanup(store.autoSenders.close)
+	store.startAutomaticSenders()
+
+	store.signalStartupLoadDone()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-store.HashMigrationDone():
+		t.Fatal("the hash migration is not done yet")
+	default:
+	}
+	if store.autoSenders.armed.Load() || !store.autoSenders.snap.Load().warmingUp {
+		t.Fatal("the worker started before the startup hash migration")
+	}
+	migrateContentHashesAsync(store, 5000, 0)
+	<-store.HashMigrationDone()
+	asWaitFor(t, "the rebuild after the migration", func() bool { return !store.autoSenders.snap.Load().warmingUp })
+	migrateContentHashesAsync(store, 5000, 0) // a second run must not close the channel twice
+}
+
+// F6: main.go starts the worker through startAutomaticSenders (it waits
+// for HashMigrationDone), not on StartupLoadDone directly.
+func TestMain_StartsAutomaticSendersAfterHashMigration1645(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := string(src)
+	if !strings.Contains(m, "store.startAutomaticSenders()") {
+		t.Error("main.go must start the automatic-senders worker with store.startAutomaticSenders()")
+	}
+	if strings.Contains(m, "autoSenders.start(") {
+		t.Error("main.go starts the worker directly, without waiting for the hash migration")
 	}
 }
