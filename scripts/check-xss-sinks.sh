@@ -486,20 +486,28 @@ scan_file() {
 scan_diff() {
   local base="$1"
   local files
+  # No common commit (a bad base, a shallow clone, no git): fail, never "clean".
+  if ! git merge-base "$base" HEAD >/dev/null; then
+    echo "check-xss-sinks: cannot compare HEAD with '$base'" >&2
+    return 2
+  fi
   # --no-renames: a renamed or moved file is listed as added (A), not as R,
   # so a sink added with a rename is scanned. -z: a path is printed as is,
   # never quoted (non-ASCII letters, a quote, a backslash), so it matches
   # SCAN_PATHS (#1683). A line break in a name becomes "?", which the
-  # per-file diff below reads as a wildcard for it.
-  files=$(git diff --no-renames "$base"...HEAD --name-only -z --diff-filter=AM \
-            | tr '\n\0' '?\n' | grep -E "$SCAN_PATHS" || true)
+  # per-file diff below reads as a wildcard for it. LC_ALL=C: in a UTF-8
+  # locale "." does not match a byte that is not valid UTF-8. T: a symlink
+  # that becomes a file.
+  files=$(git diff --no-renames "$base"...HEAD --name-only -z --diff-filter=AMT \
+            | LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C grep -E "$SCAN_PATHS" || true)
   [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,html} changes to scan"; return 0; }
   local rc=0
   local file
   while IFS= read -r file; do
     [ -z "$file" ] && continue
     local diff_lines
-    diff_lines=$(git diff --no-renames --unified=0 "$base"...HEAD -- "$file" | awk '
+    # --text: a NUL byte or a .gitattributes line must not hide the lines.
+    diff_lines=$(set -o pipefail; git diff --no-renames --text --unified=0 "$base"...HEAD -- "$file" | LC_ALL=C awk '
       /^@@/ {
         match($0, /\+[0-9]+/)
         if (RSTART) { cur = substr($0, RSTART+1, RLENGTH-1) + 0 } else { cur = 0 }
@@ -509,7 +517,7 @@ scan_diff() {
       /^\+/ { print cur "\t" substr($0, 2); cur++; next }
       /^-/  { next }
       /^ /  { cur++ }
-    ')
+    ') || { echo "check-xss-sinks: cannot read the diff of $file" >&2; return 2; }
     [ -z "$diff_lines" ] && continue
     local sub_rc=0
     printf '%s\n' "$diff_lines" | \
@@ -519,6 +527,7 @@ scan_diff() {
       XSS_TEST_FILES="${PREFLIGHT_TEST_FILES:-}" \
       XSS_PR_BODY="${PREFLIGHT_PR_BODY:-}" \
       XSS_PR_LABELS="${PREFLIGHT_PR_LABELS:-}" \
+      PYTHONIOENCODING=utf-8:surrogateescape \
       XSS_INPUT_LINES=1 \
       python3 -c "$PY_CORE" || sub_rc=$?
     [ "$sub_rc" -ne 0 ] && rc=1

@@ -172,8 +172,8 @@ for (const c of cases.filter(c => c.expect === 1 && !c.tests)) {
 // (the gateway admin console, served on its own) and of nothing else.
 // Each case is a throwaway git repo: a base commit (README plus the clean
 // files in opts.base), then one commit that git-mv's each [from, to] in
-// opts.moves and appends the bad-1 sink to each path in rels; the gate runs
-// --diff <base>. Rename detection and path quoting are forced on (as env
+// opts.moves, appends the bad-1 sink to each path in rels and calls
+// opts.change; the gate runs --diff <base> (or opts.against). Rename detection and path quoting are forced on (as env
 // config, which the gate's own git -c / flags override), so the rename and
 // non-ASCII cases do not depend on the caller's git config (#1683).
 const CLEAN_LINES = Array.from({ length: 30 }, (_, i) => `var keep${i} = ${i}; // clean line`);
@@ -202,6 +202,10 @@ function diffGate(rels, opts = {}) {
       fs.writeFileSync(path.join(dir, rel), CLEAN);
       git('add', rel);
     }
+    for (const [rel, target] of opts.links || []) {
+      fs.symlinkSync(target, path.join(dir, rel));
+      git('add', rel);
+    }
     git('commit', '-q', '-m', 'base');
     const base = git('rev-parse', 'HEAD');
     for (const [from, to] of opts.moves || []) {
@@ -214,8 +218,9 @@ function diffGate(rels, opts = {}) {
       fs.appendFileSync(path.join(dir, rel), sink);
       git('add', rel);
     }
+    if (opts.change) opts.change({ dir, git, sink, env });
     git('commit', '-q', '-m', 'sinks');
-    return spawnSync('bash', [SCRIPT, '--diff', base], { cwd: dir, env, encoding: 'utf8' });
+    return spawnSync('bash', [SCRIPT, '--diff', opts.against || base], { cwd: dir, env, encoding: 'utf8' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -248,6 +253,39 @@ const diffCases = [
   { label: '--diff flags a sink in files with a quote, a backslash and a line break in the name',
     rels: ['public/a"b.js', 'public/a\\b.js', 'public/a\nb.js'], expect: 1,
     flagged: ['public/a"b.js:6:', 'public/a\\b.js:6:', 'public/a?b.js:6:'] },
+  // Written to the index, since macOS refuses such a file name on disk.
+  { label: '--diff flags a sink in a file whose name is not valid UTF-8',
+    rels: [], expect: 1, flagged: [], says: /public\/.{1,4}\.js:6:/,
+    change: ({ dir, git, sink, env }) => {
+      fs.writeFileSync(path.join(dir, 'blob'), sink);
+      const id = git('hash-object', '-w', 'blob');
+      const r = spawnSync('git', ['update-index', '-z', '--index-info'], { cwd: dir, env,
+        input: Buffer.concat([Buffer.from(`100644 ${id}\tpublic/`), Buffer.from([0xff]), Buffer.from('.js\0')]) });
+      if (r.status !== 0) throw new Error('update-index: ' + r.stderr);
+    } },
+  { label: '--diff flags a sink in a file with a NUL byte, which git calls binary',
+    rels: [], expect: 1, flagged: ['public/nul.js:7:'],
+    change: ({ dir, git, sink }) => {
+      fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'public/nul.js'), Buffer.concat([Buffer.from('// \0\n'), sink]));
+      git('add', 'public/nul.js');
+    } },
+  { label: '--diff flags a sink that .gitattributes marks as binary',
+    rels: ['public/x.js'], expect: 1, flagged: ['public/x.js:6:'],
+    change: ({ dir, git }) => {
+      fs.writeFileSync(path.join(dir, '.gitattributes'), 'public/*.js -diff\n');
+      git('add', '.gitattributes');
+    } },
+  { label: '--diff flags a sink in a file that replaces a symlink',
+    base: ['public/real.js'], links: [['public/link.js', 'real.js']],
+    rels: [], expect: 1, flagged: ['public/link.js:6:'],
+    change: ({ dir, git, sink }) => {
+      fs.rmSync(path.join(dir, 'public/link.js'));
+      fs.writeFileSync(path.join(dir, 'public/link.js'), sink);
+      git('add', 'public/link.js');
+    } },
+  { label: '--diff fails when it cannot compare with the base',
+    rels: ['public/x.js'], against: 'no-such-base', expect: 2, flagged: [] },
 ];
 
 for (const c of diffCases) {
@@ -257,6 +295,7 @@ for (const c of diffCases) {
   const problems = [];
   if (res.status !== c.expect) problems.push(`expected exit ${c.expect}, got ${res.status}`);
   for (const f of c.flagged) if (!out.includes('❌ ' + f)) problems.push(`${f} not flagged`);
+  if (c.says && !c.says.test(out)) problems.push(`${c.says} not in the output`);
   for (const f of c.notFlagged || []) if (out.includes(f)) problems.push(`${f} scanned`);
   if (problems.length) {
     console.error(`FAIL: ${c.label}: ${problems.join('; ')}`);
