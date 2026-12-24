@@ -2629,7 +2629,8 @@ func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
 }
 
-// QueryPackets returns filtered, paginated packets from memory.
+// QueryPackets returns filtered, paginated packets from memory, or from
+// SQLite when the window reaches packets that are not in memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
 	// SQL fallback: if the query window predates the in-memory window, delegate
@@ -2642,28 +2643,39 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 		needsSQL = needsSQL || (q.Since != "" && q.Since < oldest) ||
 			(q.Until != "" && q.Until < oldest)
 	}
-	// partial: the window is not all in memory and SQLite failed, so the
-	// in-memory answer below may leave packets out (#1533).
-	partial := false
-	if needsSQL {
-		// #569: carry the same cached area membership the in-memory
-		// filter uses, so SQL history applies it before COUNT/LIMIT.
-		if q.Area != "" {
-			q.AreaNodes = s.packetAreaNodes(q)
-		}
-		q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
-		if result, err := s.db.QueryPackets(q); err == nil {
+	if !needsSQL {
+		if result := s.queryPacketsInMemory(q, false); result != nil {
 			return result
-		} else {
-			log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
-			partial = true
 		}
+		// Evicted between the check above and the read: SQLite has them.
 	}
+	// #569: carry the same cached area membership the in-memory
+	// filter uses, so SQL history applies it before COUNT/LIMIT.
+	if q.Area != "" {
+		q.AreaNodes = s.packetAreaNodes(q)
+	}
+	q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
+	result, err := s.db.QueryPackets(q)
+	if err == nil {
+		return result
+	}
+	log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
+	return s.queryPacketsInMemory(q, true)
+}
+
+// queryPacketsInMemory answers q from the packets in memory. partial says
+// the window is known not to be all in memory and SQLite failed, so the
+// answer may leave packets out, and is marked so (#1533). Without it, nil
+// says an eviction has just removed packets q may select: read SQLite.
+func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
+	if !partial && s.evictedMayMatchLocked(q) {
+		return nil
+	}
 
 	if q.Limit <= 0 {
 		q.Limit = defaultPacketQueryLimit

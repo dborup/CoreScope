@@ -169,3 +169,34 @@ func TestReplaySinceAtNewestEvictedSecondUsesSQL1533(t *testing.T) {
 		t.Fatalf("page = %v, want [6 7 8 9] (evicted 6 and 7 included)", got)
 	}
 }
+
+// An until= alone (no since=) before the edge selects evicted packets too.
+func TestPacketsUntilBeforeEvictionEdgeUsesSQL1533(t *testing.T) {
+	router, base, store := setupObsCap1502ServerStore(t, 0)
+	evict1533(t, store, 7)
+	until := base.Add(4 * time.Minute).Format(time.RFC3339)
+	code, body := obsCap1502Get(t, router, "/api/packets?limit=50&order=asc&until="+until)
+	if code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if a := obsCap1502Decode(t, body); len(a.Packets) == 0 || a.Packets[0].ID != 1 {
+		t.Fatalf("packets %v, want the evicted ones from id 1", afterID1502IDs(a))
+	}
+}
+
+// An eviction between QueryPackets' check and its read of memory: the read
+// refuses, so the caller asks SQLite, and only a known gap is answered.
+func TestPacketsEvictedBetweenCheckAndReadRefused1533(t *testing.T) {
+	_, base, store := setupObsCap1502ServerStore(t, 0)
+	q := PacketQuery{Since: base.Add(-10 * time.Minute).Format(time.RFC3339), AfterID: 5, Limit: 4, Order: "ASC"}
+	if r := store.queryPacketsInMemory(q, false); r == nil || r.Partial {
+		t.Fatalf("before eviction: %+v, want a complete answer", r)
+	}
+	evict1533(t, store, 7)
+	if r := store.queryPacketsInMemory(q, false); r != nil {
+		t.Fatalf("after eviction: %+v, want nil (ids 6 and 7 are gone from memory)", r)
+	}
+	if r := store.queryPacketsInMemory(q, true); r == nil || !r.Partial {
+		t.Fatalf("known gap: %+v, want a partial answer", r)
+	}
+}
