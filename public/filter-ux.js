@@ -424,8 +424,10 @@
     // Only the person's own input counts as typing: a value set by code
     // (an accepted suggestion, a saved filter, right-click) is not trusted.
     input.addEventListener('input', function(ev) { if (ev.isTrusted) typed = true; refresh(); });
-    input.addEventListener('focus', function() { typed = false; refresh(); });
-    input.addEventListener('blur', function() { setTimeout(close, 150); });
+    // Back in the box within the 150 ms: the list just opened again stays.
+    var closing = 0;
+    input.addEventListener('focus', function() { clearTimeout(closing); typed = false; refresh(); });
+    input.addEventListener('blur', function() { closing = setTimeout(close, 150); });
     input.addEventListener('keydown', function(ev) {
       if (dd.style.display === 'none') return;
       if (ev.key === 'ArrowDown') { sel = (sel + 1) % items.length; navigated = true; render(); ev.preventDefault(); }

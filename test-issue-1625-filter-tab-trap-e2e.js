@@ -47,31 +47,39 @@ function focusInfo(page) {
 }
 
 // Cold start: Tab from the top of the page until the filter box has focus.
-// On a narrow screen the filters sit behind a "Filters" button: open it with
-// Enter, as a keyboard user would. Returns the number of Tab presses, or
-// null when the box never got focus. `trail` gets, after each press, how
-// many distinct elements have had the focus, so a caller can check that
-// focus kept moving.
+// On a narrow screen the filters sit behind a "Filters" button in the
+// navigation, before the packet rows where a cold start puts the focus: with
+// many rows Tab does not come round to it, so focus it and press Enter first.
+// Returns the number of Tab presses, or null when the box never got focus.
+// `trail` gets, after each press, how many distinct elements have had the
+// focus, so a caller can check that focus kept moving.
 async function tabIntoBox(page, trail) {
-  let opened = false;
+  const boxShown = await page.evaluate(() => document.getElementById('packetFilterInput').offsetParent !== null);
+  if (!boxShown) {
+    await page.locator('#filterToggleBtn, .filter-toggle-btn-mirror').filter({ visible: true }).first().focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.filter-bar.filters-expanded');
+  }
   for (let i = 0; i < 80; i++) {
     await page.keyboard.press('Tab');
     const s = await page.evaluate(() => {
       const a = document.activeElement;
-      const input = document.getElementById('packetFilterInput');
       return {
-        inBox: a === input,
-        toggle: !!a && (a.id === 'filterToggleBtn' || a.classList.contains('filter-toggle-btn-mirror')),
-        boxShown: !!input && input.offsetParent !== null,
+        inBox: a === document.getElementById('packetFilterInput'),
         // Distinct elements focused so far, counted in the page itself.
         seen: (window.__fux1625Seen = window.__fux1625Seen || new Set()).add(a).size,
       };
     });
     if (trail) trail.push(s.seen);
     if (s.inBox) return i + 1;
-    if (s.toggle && !s.boxShown && !opened) { opened = true; await page.keyboard.press('Enter'); }
   }
   return null;
+}
+
+// The box with the focus and nothing in it, wherever the step before left off.
+async function emptyBox(page) {
+  await page.focus('#packetFilterInput');
+  await clearBox(page);
 }
 
 async function clearBox(page) {
@@ -148,6 +156,11 @@ async function suggestionValues(page) {
       await page.keyboard.press('Tab');
       s = await focusInfo(page);
       assert(s.where === 'box', 'Tab from the previous control returns to the box, got ' + JSON.stringify(s));
+      // Leaving the box closes the list 150 ms later. Back within that time,
+      // the list must stay open.
+      await page.waitForTimeout(250);
+      s = await focusInfo(page);
+      assert(s.where === 'box' && s.listOpen, 'the list should stay open after a quick return to the box, got ' + JSON.stringify(s));
     });
 
     await step(`${view}: a partly typed word is completed by Tab, and the next Tab moves on`, async () => {
@@ -161,6 +174,33 @@ async function suggestionValues(page) {
       s = await focusInfo(page);
       assert(s.where === 'after', 'the next Tab should move on, got ' + JSON.stringify(s));
       assert(s.value === 'type ', 'the next Tab must not add an operator, got ' + JSON.stringify(s.value));
+    });
+
+    // A completed value offers itself again, unlike a completed field name:
+    // only the rule that the next Tab moves on ends that.
+    await step(`${view}: a partly typed value is completed by Tab, and the next Tab moves on`, async () => {
+      await emptyBox(page);
+      await page.keyboard.type('type == RE');
+      await page.waitForSelector('#filterAcDropdown .fux-ac-item.active', { timeout: 3000 });
+      await page.keyboard.press('Tab');
+      let s = await focusInfo(page);
+      assert(s.where === 'box', 'Tab should complete and keep focus in the box, got ' + JSON.stringify(s));
+      assert(/^type == RE[A-Z_]+/.test(s.value), 'expected a completed type, got ' + JSON.stringify(s.value));
+      assert(s.listOpen, 'precondition: the completed value is offered again');
+      const done = s.value;
+      await page.keyboard.press('Tab');
+      s = await focusInfo(page);
+      assert(s.where === 'after' && s.value === done, 'the next Tab should move on unchanged, got ' + JSON.stringify(s));
+    });
+
+    await step(`${view}: a whole expression put in at once, as a paste does, lets go of Tab after one completion`, async () => {
+      await emptyBox(page);
+      await page.keyboard.insertText('type == REQ');
+      await page.waitForSelector('#filterAcDropdown .fux-ac-item.active', { timeout: 3000 });
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      const s = await focusInfo(page);
+      assert(s.where === 'after' && s.value.trim() === 'type == REQ', 'two Tabs should leave the box, got ' + JSON.stringify(s));
     });
 
     await step(`${view}: a suggestion chosen with the arrow keys is taken by Tab, and the next Tab moves on`, async () => {
