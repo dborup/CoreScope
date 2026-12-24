@@ -61,6 +61,12 @@ func TestCutPiecesChain(t *testing.T) {
 	if got := cutOffKeys(cp2, id2["c"]); !cpSameKeys(got, []string{"d", "e"}) {
 		t.Errorf("tie: c cuts off %v, want [d e]", got)
 	}
+	// The same rule when the cut is where the search starts (the lowest
+	// key of all): {b,d} holds the lowest key left, so {c,e} is cut off.
+	cp3, id3 := cpGraph([2]string{"a", "c"}, [2]string{"c", "e"}, [2]string{"a", "d"}, [2]string{"d", "b"})
+	if got := cutOffKeys(cp3, id3["a"]); !cpSameKeys(got, []string{"c", "e"}) {
+		t.Errorf("tie at the start: a cuts off %v, want [c e]", got)
+	}
 }
 
 func TestCutPiecesRingHasNoCut(t *testing.T) {

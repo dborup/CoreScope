@@ -291,10 +291,30 @@ test('the caveat names few observers, the thresholds and the links left out (hid
   const none = T.cutsCaveat(cutsAnswer(), false);
   assert(none.indexOf(T.FEW_OBSERVERS_NONE) >= 0 && !/look critical/.test(none), none);
   assert(/fewer than 5 times or longer than 120 km/.test(s), s);
-  assert(/Left out: 6 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
+  assert(/Left out on the whole site: 6 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
   assert(!/will|fail/i.test(s), s);
   const clean = T.cutsCaveat(cutsAnswer({ totals: { withheld: 0 } }), true);
   assert(!/Left out/.test(clean), clean);
+  // Repeaters in a separate network: a link left out may be what connects them.
+  assert(/Any of them may connect this network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), false, { repeaters: 3, separate: 3 })));
+  assert(/Any of them may be a second path, or connect the separate network\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 2 })));
+  assert(/Any of them may be a second path\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 0 })));
+});
+
+test('more than four areas, and more cuts than listed, are counted in words', async () => {
+  const areas = ['A', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({ area: { code: n, name: n }, count: 9 - i }));
+  const cut = { repeater: node(PKS, 'X', GULD), cutOff: 39, cutOffHere: 9, areas: areas };
+  assert(/in all: A 9, B 8, C 7, D 6 and 2 more areas\.$/.test(T.dependsText(cut, { repeaters: 12 }, GULD.code, 'Guldborgsund', 'the last 7 days')));
+  const txt = async (total) => {
+    const r = cutsAnswer({ areas: [{ area: GULD, repeaters: 12, separate: 0, cuts: [cut], cutsTotal: total }] });
+    const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
+    const c = L.areaCard({ doc: makeDoc(), fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+    await c.load();
+    return textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
+  };
+  assert(/3 more repeaters like these are not listed\./.test(await txt(4)));
+  assert(/1 more repeater like these is not listed\./.test(await txt(2)));
+  assert(!/not listed/.test(await txt(1)));
 });
 
 test('a separate network says separate radio network, whole or in part', () => {

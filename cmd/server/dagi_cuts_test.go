@@ -504,3 +504,49 @@ func TestAreaCutsSelfLoop(t *testing.T) {
 		t.Errorf("Guldborgsund = %+v", a)
 	}
 }
+
+// M1 counts no self-loop either: not a link, not placed, not in the edge
+// set and not within an area (review F1).
+func TestAreaLinksSelfLoopIsNoLink(t *testing.T) {
+	nodes, edges := lollandFalster()
+	want := acBuild(t, nodes, edges)
+	edges = append(edges, &NeighborEdge{NodeA: strings.ToUpper(alPK("gedser")), NodeB: alPK("gedser"), Count: 40})
+	got := acBuild(t, nodes, edges)
+	w, g := want.layers[DagiKommune], got.layers[DagiKommune]
+	if g.resp.Totals != w.resp.Totals || len(got.edges) != len(want.edges) {
+		t.Errorf("totals %+v edges %d, want %+v and %d", g.resp.Totals, len(got.edges), w.resp.Totals, len(want.edges))
+	}
+	guld := acPlace(t, "gedser").Kommune.Code
+	if g.within[guld] != w.within[guld] {
+		t.Errorf("within Guldborgsund = %d, want %d", g.within[guld], w.within[guld])
+	}
+}
+
+// A chain lists at most areaCutMaxPerArea cuts per area, the largest first,
+// and says how many there are; area= keeps both.
+func TestAreaCutsListIsCapped(t *testing.T) {
+	snap := buildAreaLinks(acChain(t, 400), defaultAreaLinkOpts())
+	capped := 0
+	for _, l := range areaLinkLayers {
+		for _, a := range snap.layers[l].cuts.Areas {
+			if len(a.Cuts) > areaCutMaxPerArea || a.CutsTotal < len(a.Cuts) || (a.CutsTotal > areaCutMaxPerArea) != (len(a.Cuts) < a.CutsTotal) {
+				t.Fatalf("%s %s: %d listed of %d", l, a.Area.Code, len(a.Cuts), a.CutsTotal)
+			}
+			if a.CutsTotal > areaCutMaxPerArea {
+				capped++
+			}
+			for i := 1; i < len(a.Cuts); i++ {
+				if a.Cuts[i].CutOffHere > a.Cuts[i-1].CutOffHere {
+					t.Fatalf("%s %s: not the largest first", l, a.Area.Code)
+				}
+			}
+			one := snap.forAreaCuts(l, a.Area).Areas[0]
+			if len(one.Cuts) != len(a.Cuts) || one.CutsTotal != a.CutsTotal {
+				t.Fatalf("%s %s with area=: %d of %d, want %d of %d", l, a.Area.Code, len(one.Cuts), one.CutsTotal, len(a.Cuts), a.CutsTotal)
+			}
+		}
+	}
+	if capped == 0 {
+		t.Fatal("the chain has no area over the cap")
+	}
+}

@@ -37,7 +37,7 @@ package main
 // depth): small on a mesh, quadratic only on a chain (measured in the
 // PR). A request writes the bytes, or with area= filters O(areas + networks).
 //
-// Config for later (AGENTS.md rule 8): MinCutOff with the M1 rules as
+// Config for later (AGENTS.md rule 8): MinCutOff and the list cap with the M1 rules as
 // server config dagi.links.
 
 import (
@@ -48,6 +48,11 @@ import (
 // areaCutMinCutOff is how many of an area's repeaters a cut must cut off
 // to be listed under it (plan #1036 M2: "≥ 3 of this area's repeaters").
 const areaCutMinCutOff = 3
+
+// areaCutMaxPerArea is the most cuts listed under one area, the ones that
+// cut off most of it first; cutsTotal counts them all. It bounds the answer
+// on a chain-like network, where nearly every repeater is a cut.
+const areaCutMaxPerArea = 20
 
 // AreaCutsResponse is GET /api/analytics/dagi-links/cuts.
 type AreaCutsResponse struct {
@@ -83,7 +88,8 @@ type AreaCuts struct {
 	Area      DagiArea  `json:"area"`
 	Repeaters int       `json:"repeaters"` // the area's repeaters with a placed link
 	Separate  int       `json:"separate"`  // of them, in a network other than the largest
-	Cuts      []AreaCut `json:"cuts"`      // by cutOffHere, cutOff, pubkey
+	Cuts      []AreaCut `json:"cuts"`      // by cutOffHere, cutOff, pubkey; at most areaCutMaxPerArea
+	CutsTotal int       `json:"cutsTotal"` // all of them, listed or not
 }
 
 // AreaCut is a repeater whose removal cuts repeaters off the largest network.
@@ -128,8 +134,8 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 	cp := computeCutPieces(keys, adj)
 	at := make([][dagiLayerCount]int32, len(keys))
 	for _, e := range placed {
-		// A self-loop (ends that differ only in case) is no link, so
-		// newCutGraph left its repeater out unless another link has it.
+		// M1 leaves out a self-loop (ends that differ only in case). Were
+		// one here, newCutGraph would have left its repeater out.
 		for end, k := range [2]string{e.A, e.B} {
 			if i := sort.SearchStrings(keys, k); i < len(keys) && keys[i] == k {
 				at[i] = e.At[end]
@@ -248,7 +254,11 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 				}
 				return x.Repeater.Pubkey < y.Repeater.Pubkey
 			})
-			resp.Areas = append(resp.Areas, AreaCuts{Area: a.feats[f].area, Repeaters: a.repeater[f], Separate: a.separate[f], Cuts: cuts})
+			total := len(cuts)
+			if total > areaCutMaxPerArea {
+				cuts = cuts[:areaCutMaxPerArea:areaCutMaxPerArea]
+			}
+			resp.Areas = append(resp.Areas, AreaCuts{Area: a.feats[f].area, Repeaters: a.repeater[f], Separate: a.separate[f], Cuts: cuts, CutsTotal: total})
 		}
 		sort.Slice(resp.Areas, func(i, j int) bool {
 			x, y := resp.Areas[i], resp.Areas[j]
@@ -307,7 +317,7 @@ func (s *areaLinksSnapshot) forAreaCuts(l DagiLayer, area DagiArea) AreaCutsResp
 	}
 	for _, a := range ll.cuts.Areas {
 		if a.Area.Code == area.Code {
-			entry.Cuts = a.Cuts
+			entry.Cuts, entry.CutsTotal = a.Cuts, a.CutsTotal
 		}
 	}
 	resp.Areas = []AreaCuts{entry}

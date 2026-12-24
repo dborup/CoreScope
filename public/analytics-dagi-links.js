@@ -131,7 +131,7 @@
    *  area's entry (repeaters), code and nm the picked area. */
   function dependsText(c, e, code, nm, win) {
     var here = Number(c.cutOffHere) || 0, all = Number(e && e.repeaters) || 0;
-    var from = here === all ? (here === 1 ? 'the only repeater' : 'all ' + fmtInt(here) + ' repeaters') : fmtInt(here) + ' of the ' + plural(all, 'repeater', 'repeaters');
+    var from = here === all ? 'all ' + fmtInt(here) + ' repeaters' : fmtInt(here) + ' of the ' + plural(all, 'repeater', 'repeaters');
     var s = 'Every counted link from ' + from + ' in ' + nm + ' to the rest of the network went through it in ' + win + '.';
     var ra = c.repeater && c.repeater.area;
     if (ra && ra.code && ra.code !== code) s += ' It is in ' + name(ra) + '.';
@@ -139,7 +139,7 @@
     if ((Number(c.cutOff) || 0) > here && areas.length) {
       var shown = areas.slice(0, 4).map(function (a) { return name(a.area) + ' ' + fmtInt(a.count); });
       // How the counted links run, never an outcome (review).
-      s += ' The same holds for ' + plural(c.cutOff, 'repeater', 'repeaters') + ' in all: ' + shown.join(', ') + (areas.length > 4 ? ', …' : '') + '.';
+      s += ' The same holds for ' + plural(c.cutOff, 'repeater', 'repeaters') + ' in all: ' + shown.join(', ') + (areas.length > 4 ? ' and ' + plural(areas.length - 4, 'more area', 'more areas') : '') + '.';
     }
     return s;
   }
@@ -164,15 +164,21 @@
 
   /** The caveat under the list: the thresholds, few observers (a listed
    *  repeater can look critical only because of them), and the links left
-   *  out (not placed, hidden) that may be a second path. */
-  function cutsCaveat(r, listed) {
+   *  out (not placed, hidden) that may be a second path, or for repeaters
+   *  in a separate network (e, the area's entry) the one that connects
+   *  them. Those are counted for the whole site, not for the area. */
+  function cutsCaveat(r, listed, e) {
     var rules = (r && r.rules) || {}, t = (r && r.totals) || {};
     var s = 'Links heard fewer than ' + fmtInt(rules.minHeard) + ' times or longer than ' + fmtInt(rules.maxKm) + ' km are not counted. ' + (listed ? FEW_OBSERVERS : FEW_OBSERVERS_NONE);
     var unplaced = (Number(t.unpositioned) || 0) + (Number(t.abroad) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
     var parts = [];
     if (unplaced) parts.push(plural(unplaced, 'link', 'links') + ' that could not be placed');
     if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden repeater');
-    if (parts.length) s += ' Left out: ' + parts.join(' and ') + '. Any of them may be a second path.';
+    if (parts.length) {
+      var sep = Number(e && e.separate) || 0;
+      s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
+        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate network.' : 'connect this network to the main one.');
+    }
     return s;
   }
 
@@ -206,6 +212,8 @@
           ul.appendChild(li);
         });
         body.appendChild(ul);
+        var more = (Number(e.cutsTotal) || 0) - cuts.length;
+        if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more repeater', 'more repeaters') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
       }
       var sep = separateText(e, nm, win);
       if (sep) body.appendChild(make(doc, 'p', 'analytics-dagi-cuts-separate', sep));
@@ -213,7 +221,7 @@
         var none = noCutText(e, nm, win, (r.rules && r.rules.minCutOff) || 3);
         if (none) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-none', none));
       }
-      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-caveat', cutsCaveat(r, cuts.length > 0)));
+      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-caveat', cutsCaveat(r, cuts.length > 0, e)));
     };
     return d;
   }

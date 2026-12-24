@@ -213,8 +213,11 @@ func filterAreaLinks(in areaLinkInput, opt areaLinkOpts) (placed, doubtful []are
 	names = map[string]string{}
 	ambiguous := func(k string) bool { return k == "" || strings.HasPrefix(k, "prefix:") }
 	for _, e := range in.edges {
-		tot.Links++
 		a, b := strings.ToLower(e.NodeA), strings.ToLower(e.NodeB)
+		if a == b && !ambiguous(a) {
+			continue // ends that differ only in case: one repeater, no link
+		}
+		tot.Links++
 		if e.Ambiguous || ambiguous(a) || ambiguous(b) {
 			tot.Ambiguous++
 			continue
