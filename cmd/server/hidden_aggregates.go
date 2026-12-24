@@ -266,9 +266,10 @@ func visibleHashCollisions(p *hiddenPredicate, data jsonObject) jsonObject {
 	return out
 }
 
-// visibleCollisionSize filters one hash size's collisions and cells.
+// visibleCollisionSize filters one hash size's collisions and cells, and
+// recounts the prefixes in use over the visible repeaters (#1587).
 func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) {
-	out, changed := sd, false
+	out, changed, cellsChanged := sd, false, false
 	set := func(key string, v interface{}) { // copy-on-write: sd is shared
 		if !changed {
 			out, changed = withField(sd, key, v), true
@@ -314,6 +315,7 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 		}
 		if cp != nil {
 			set("one_byte_cells", cp)
+			cellsChanged = true
 		}
 	}
 	if cells, ok := sd["two_byte_cells"].(map[string]*twoByteCellInfo); ok {
@@ -331,9 +333,82 @@ func visibleCollisionSize(p *hiddenPredicate, sd jsonObject) (jsonObject, bool) 
 		}
 		if cp != nil {
 			set("two_byte_cells", cp)
+			cellsChanged = true
+		}
+	}
+	if st, ok := sd["stats"].(collisionSizeStats); ok {
+		if n, recount := visibleUniquePrefixes(p, st, out, cellsChanged); recount {
+			st.setUniquePrefixes(n)
+			set("stats", st)
 		}
 	}
 	return out, changed
+}
+
+// visibleUniquePrefixes counts the prefixes the visible repeaters of one
+// size use, as the matrix shows them: "Prefix space used" leaves hidden
+// repeaters out like the cells, the list and the Prefix collisions card do
+// (#1587). The other stats keep counting every node (decision 3 above).
+// The 1- and 2-byte cells hold every repeater of their size, so their
+// filtered cells give the count; the 3-byte size has no cells and keeps its
+// repeaters in uncelled. recount is false when nothing of this size is
+// hidden.
+func visibleUniquePrefixes(p *hiddenPredicate, st collisionSizeStats, sd jsonObject, cellsChanged bool) (n int, recount bool) {
+	if cells, ok := sd["one_byte_cells"].(map[string][]collisionNode); ok {
+		if !cellsChanged {
+			return 0, false
+		}
+		for _, ns := range cells {
+			if len(ns) > 0 {
+				n++
+			}
+		}
+		return n, true
+	}
+	if cells, ok := sd["two_byte_cells"].(map[string]*twoByteCellInfo); ok {
+		if !cellsChanged {
+			return 0, false
+		}
+		for _, cell := range cells {
+			if cell != nil {
+				n += len(cell.TwoByteMap)
+			}
+		}
+		return n, true
+	}
+	hidden := false
+	for i := range st.uncelled {
+		if hidesCollisionNode(p, &st.uncelled[i]) {
+			hidden = true
+			break
+		}
+	}
+	if !hidden {
+		return 0, false
+	}
+	// The prefix upper-cased into a fixed key, as computeHashCollisions
+	// keys it (strings.ToUpper), without a string per repeater.
+	seen := make(map[[6]byte]struct{}, len(st.uncelled))
+	w := st.bytes * 2
+	if w > 6 {
+		w = 6
+	}
+	for i := range st.uncelled {
+		cn := &st.uncelled[i]
+		if len(cn.PublicKey) < st.bytes*2 || hidesCollisionNode(p, cn) {
+			continue
+		}
+		var k [6]byte
+		for j := 0; j < w; j++ {
+			c := cn.PublicKey[j]
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			k[j] = c
+		}
+		seen[k] = struct{}{}
+	}
+	return len(seen), true
 }
 
 // visibleTwoByteCell filters a 2-byte matrix cell and recounts its
