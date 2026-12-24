@@ -8736,6 +8736,14 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-links-node { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--link-color); }
 .analytics-dagi-links-status:empty { display: none; }
 .analytics-dagi-links-island { color: var(--text); }
+/* #1036 M2: what a picked area depends on (the area card) */
+.analytics-dagi-cuts { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.analytics-dagi-cuts p { margin: 6px 0; overflow-wrap: anywhere; }
+.analytics-dagi-cuts-list { margin: 8px 0; padding: 0; list-style: none; }
+.analytics-dagi-cuts-item { padding: 2px 0 6px; color: var(--text); overflow-wrap: anywhere; }
+.analytics-dagi-cuts-item .analytics-dagi-links-node { display: flex; width: fit-content; }
+.analytics-dagi-cuts-item .analytics-dagi-cuts-text { margin: 0; }
+.analytics-dagi-cuts-separate { color: var(--text); }
 .analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
