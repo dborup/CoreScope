@@ -24,6 +24,10 @@
  *      targets; no sideways scroll; one /api/known-channels request.
  *   3a. The check value is explained in a visible line under the block,
  *      desktop and phone (review N3).
+ *   3b. Keyboard (review N1): on desktop, Enter on "+ Add" leaves the focus
+ *      on the opened channel's selected row; on the phone, Enter on
+ *      "Show all" moves it to the 4th row's "+ Add", and Enter on "+ Add"
+ *      to the opened channel's header.
  *   4. ?add=%23dk-fyn adds and opens it once and leaves the hash; ?add= of
  *      an unlisted name adds nothing and leaves the hash too.
  *   5. ?suggest=kommune:0265 titles the block "Suggested for Roskilde" and
@@ -330,6 +334,59 @@ async function main() {
         assert.deepEqual(errors, []);
         await ctx.close();
       }
+    });
+
+    // Review N1: the focus never falls to <body> after "+ Add" or "Show all".
+    await step('keyboard: focus after + Add and Show all (desktop and phone)', async () => {
+      const activeInfo = (page) => page.evaluate(() => {
+        const a = document.activeElement;
+        const row = a && a.closest && a.closest('.ch-suggest-row');
+        return { tag: a ? a.tagName : null, cls: a ? String(a.className) : '', dataHash: a && a.getAttribute ? a.getAttribute('data-hash') : null,
+          row: row ? row.getAttribute('data-suggest-channel') : null, header: !!(a && a.closest && a.closest('#chHeader')),
+          text: a ? a.textContent.trim().slice(0, 60) : '' };
+      });
+      // Desktop: Enter on "+ Add" of #aarhus → the opened channel's selected row has the focus.
+      let o = await open(browser, srv.base, DESKTOP, '#/channels');
+      await o.page.waitForSelector(rowSel('#aarhus'), { state: 'visible', timeout: 15000 });
+      await o.page.focus(rowSel('#aarhus') + ' .ch-suggest-add');
+      await o.page.keyboard.press('Enter');
+      await o.page.waitForFunction(() => /#aarhus/.test(document.querySelector('#chHeader .ch-header-text').textContent), null, { timeout: 15000 });
+      await o.page.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 5000 }).catch(() => {});
+      let a = await activeInfo(o.page);
+      const selHash = await o.page.evaluate(() => decodeURIComponent(location.hash.replace(/^#\/channels\//, '').split('?')[0]));
+      assert.equal(a.dataHash, selHash, 'desktop focus after + Add: ' + JSON.stringify(a));
+      assert(/#aarhus/.test(a.text), JSON.stringify(a));
+      assert.deepEqual(o.errors, []);
+      await o.ctx.close();
+
+      // Phone: Enter on "Show all" → the 4th row's "+ Add"; Enter on it → the opened channel's header.
+      o = await open(browser, srv.base, PHONE, '#/channels');
+      await o.page.waitForSelector(BLOCK + ' .ch-suggest-more', { state: 'visible', timeout: 15000 });
+      await dismissHints(o.page);
+      const fourth = await o.page.evaluate(() => {
+        const b = document.querySelector('#chList .ch-section-suggested');
+        return b.querySelectorAll('.ch-suggest-row').length;
+      });
+      assert.equal(fourth, 3);
+      await o.page.focus(BLOCK + ' .ch-suggest-more');
+      await o.page.keyboard.press('Enter');
+      await o.page.waitForFunction(() => document.querySelectorAll('#chList .ch-suggest-row').length === 26, null, { timeout: 5000 });
+      const fourthName = await o.page.evaluate(() => document.querySelectorAll('#chList .ch-suggest-row')[3].getAttribute('data-suggest-channel'));
+      a = await activeInfo(o.page);
+      assert(a.tag === 'BUTTON' && /ch-suggest-add/.test(a.cls) && a.row === fourthName, 'phone focus after Show all: ' + JSON.stringify(a) + ' want ' + fourthName);
+      // #aarhus, which the server has no channel of: its new row sits in the
+      // list under the detail view, so focusing it would hide the focus.
+      await o.page.focus(rowSel('#aarhus') + ' .ch-suggest-add');
+      await o.page.keyboard.press('Enter');
+      await o.page.waitForFunction(() => document.querySelector('.ch-layout').classList.contains('ch-detail-open') &&
+        /#aarhus/.test(document.querySelector('#chHeader .ch-header-text').textContent), null, { timeout: 15000 });
+      await o.page.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 5000 }).catch(() => {});
+      assert(await o.page.$('#chList [data-hash="user:#aarhus"]'), 'the opened channel has a row under the detail view');
+      a = await activeInfo(o.page);
+      assert(a.header && /#aarhus/.test(a.text), 'phone focus after + Add: ' + JSON.stringify(a));
+      await shot(o.page, 'phone-focus-header');
+      assert.deepEqual(o.errors, []);
+      await o.ctx.close();
     });
 
     await step('?add= adds a listed name once and leaves the hash; an unlisted name adds nothing', async () => {

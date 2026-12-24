@@ -42,6 +42,7 @@ class El extends Target {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
   set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = String(v); }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   appendChild(c) {
     if (c.tagName === '#FRAGMENT') { c.children.slice().forEach((k) => this.appendChild(k)); return c; } // moves its children, as the DOM does
     if (c.parentNode) c.parentNode.removeChild(c);

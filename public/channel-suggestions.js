@@ -188,10 +188,16 @@
       if (countedByCheck(rows[n])) note = el(doc, 'p', 'ch-suggest-note', CHECK_NOTE);
     }
     function put(node) { if (note) body.insertBefore(node, note); else body.appendChild(node); }
+    // addRows(from, to) → the first new "+ Add" button, or null.
     function addRows(from, to) {
+      var firstBtn = null;
       for (var i = from; i < to; i++) {
-        put(buildRow(doc, rows[i], { added: added.has(rows[i].channel), formatAgo: opts.formatAgo }));
+        var isAdded = added.has(rows[i].channel);
+        var row = buildRow(doc, rows[i], { added: isAdded, formatAgo: opts.formatAgo });
+        put(row);
+        if (!firstBtn && !isAdded) firstBtn = row.lastChild;
       }
+      return firstBtn;
     }
     function build() {
       if (built) return;
@@ -204,7 +210,10 @@
         more.type = 'button';
         more.addEventListener('click', function () {
           body.removeChild(more);
-          addRows(first, rows.length);
+          var btn = addRows(first, rows.length);
+          // The button is gone: focus the first new row's "+ Add", or the
+          // header when every new row is already added (review N1).
+          (btn || toggle).focus();
           if (typeof opts.onShowAll === 'function') opts.onShowAll();
         });
         put(more);

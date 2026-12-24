@@ -183,6 +183,36 @@ test('buildBlock: title, open state, row cap and Show all', () => {
   assert.strictEqual(b.find('ch-suggest-body')[0].hidden, true);
 });
 
+// A fake document whose elements record focus() in doc.activeElement.
+function focusDoc() {
+  const doc = makeDoc();
+  doc.activeElement = doc.body;
+  const orig = doc.createElement;
+  doc.createElement = (t) => { const e = orig(t); e.focus = () => { doc.activeElement = e; }; return e; };
+  return doc;
+}
+
+test('buildBlock: Show all moves focus to the first newly shown row\'s button (review N1)', () => {
+  const rows = [];
+  for (let i = 0; i < 6; i++) rows.push({ channel: '#c' + i, source: 'meshguide', place: 'P' + i, scope: '' });
+  let doc = focusDoc();
+  let b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(), open: true, limit: 3, formatAgo: ago });
+  b.find('ch-suggest-more')[0].click();
+  let f = doc.activeElement;
+  assert.strictEqual(f.tagName, 'BUTTON', 'focus left on ' + f.tagName);
+  assert.strictEqual(f.getAttribute('data-channel'), '#c3');
+  // The first new row is already saved ("Added", no button): the next one.
+  doc = focusDoc();
+  b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(['#c3']), open: true, limit: 3, formatAgo: ago });
+  b.find('ch-suggest-more')[0].click();
+  assert.strictEqual(doc.activeElement.getAttribute('data-channel'), '#c4');
+  // Every new row saved: the block's header keeps the focus.
+  doc = focusDoc();
+  b = CS.buildBlock(doc, { title: 'Suggested channels', rows, added: new Set(['#c3', '#c4', '#c5']), open: true, limit: 3, formatAgo: ago });
+  b.find('ch-suggest-more')[0].click();
+  assert.strictEqual(doc.activeElement, b.find('ch-suggest-toggle')[0]);
+});
+
 test('buildBlock: a check-value count gets a visible explanation under the rows (review N3)', () => {
   const mac = { channel: '#dk-sjaelland', source: 'meshguide', place: 'Sjælland', scope: 'dk-sjaelland',
     usage: { messages: 1, decoded: 0, macVerified: 1, days: 7, method: 'mac' } };

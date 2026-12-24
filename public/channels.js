@@ -2682,6 +2682,26 @@
     });
   }
 
+  // After a suggestion's "+ Add", the focus goes to the opened channel: its
+  // selected row on desktop, the header on a phone, where the detail view
+  // covers the list. Left alone when nothing opened or the visitor has
+  // already moved the focus on (#1326 review N1).
+  function focusOpenedChannel() {
+    var active = document.activeElement;
+    if (!selectedHash || (active && active !== document.body && active.isConnected)) return;
+    var target = null;
+    if (!isMobileChannels()) {
+      document.querySelectorAll('#chList [data-hash]').forEach(function (r) {
+        if (!target && r.getAttribute('data-hash') === selectedHash) target = r;
+      });
+    }
+    if (!target) {
+      target = document.querySelector('#chHeader .ch-header-text');
+      if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    }
+    if (target) try { target.focus(); } catch (e) { /* noop */ }
+  }
+
   // The catalogue section lists the catalogue alone while suggestions are
   // on (the meshguide rows are in their own block); else every entry.
   function knownCatalogueEntries() {
@@ -2788,7 +2808,9 @@
         e.preventDefault();
         var name = addBtn.getAttribute('data-channel');
         if (name && typeof addUserChannel === 'function') {
-          addUserChannel(name, '');
+          var adding = addUserChannel(name, '');
+          // #1326 review N1: the list is rebuilt, so the button is gone.
+          if (addBtn.classList.contains('ch-suggest-add')) Promise.resolve(adding).then(focusOpenedChannel);
         }
       }
     });
