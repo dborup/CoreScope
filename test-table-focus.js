@@ -203,6 +203,8 @@ test('rowKey: a link or button in the row, and a target outside the row', () => 
   eq(T.rowKey({ target: link }, row), false, 'a link');
   eq(T.rowKey({ target: span }, row), false, 'inside a button');
   eq(T.rowKey({ target: rows2()[1] }, row), false, 'another row');
+  const cell = h('td', { tabindex: -1 });
+  eq(T.rowKey({ target: cell }, h('tr', { tabindex: 0 }, cell)), false, 'focused by script (tabindex -1)');
   eq(T.rowKey({ target: row }, null), false, 'no row');
   eq(T.rowKey(null, row), false, 'no event');
   function rows2() { return table().rows; }
