@@ -68,8 +68,13 @@ func power1037Claim(id, name string, mask int) claimRow898 {
 
 func newPower1037Env(t *testing.T, cc *antennaclaim.Config) *power1037Env {
 	t.Helper()
+	return newPower1037EnvSeeded(t, cc, seedPower1037)
+}
+
+func newPower1037EnvSeeded(t *testing.T, cc *antennaclaim.Config, seed func(*testing.T, *DB)) *power1037Env {
+	t.Helper()
 	cfg := &Config{HiddenNamePrefixes: []string{"zzHidden"}, AntennaClaims: cc, APIKey: claimAdminKey}
-	srv, router := newDagiServerSeeded(t, cfg, "memory", seedPower1037)
+	srv, router := newDagiServerSeeded(t, cfg, "memory", seed)
 	// Test fixture only: the ingestor creates and writes these tables.
 	if err := dbschema.EnsureNodeAntennaClaims(srv.db.conn); err != nil {
 		t.Fatal(err)
@@ -166,6 +171,43 @@ func TestDagiPower1037_StaleNotCounted(t *testing.T) {
 	}
 	if !strings.Contains(body, `"stations":[]`) {
 		t.Errorf("stations must be an empty list: %s", body)
+	}
+}
+
+// #1705: a companion and a room server with approved stations that give
+// power sources, in Guldborgsund, are no repeaters: neither the count nor
+// the classes nor the list take them.
+func TestDagiPower1705_OnlyRepeatersCount(t *testing.T) {
+	n := areaCutPlaces["nykoebing"]
+	e := newPower1037EnvSeeded(t, detailsOn(nil), func(t *testing.T, db *DB) {
+		seedPower1037(t, db)
+		for _, r := range [][2]string{{"companion-nykoebing", "companion"}, {"room-nykoebing", "room"}} {
+			if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, ?, ?, ?, ?, datetime('now'), '2026-01-01T00:00:00Z')`,
+				alPK(r[0]), "X "+r[0], r[1], n[0], n[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	for i, name := range []string{"companion-nykoebing", "room-nykoebing"} {
+		e.insert(t, claimRow898{id: "c00000000000000" + string(rune('1'+i)), pk: alPK(name), status: antennaclaim.StatusApproved,
+			detailsOp: "set", dIn: true, powerMask: 6, lat: n[0], lon: n[1]})
+	}
+	resp, body := e.overview(t, "kommune="+power1037Kommune(t, "stubbekoebing"))
+	p := resp.Power
+	if p == nil {
+		t.Fatalf("no power block: %s", body)
+	}
+	if resp.Row.Companions+resp.Row.Rooms < 2 {
+		t.Fatalf("the companion and the room server are not in the kommune: %+v", resp.Row)
+	}
+	want := PowerClassCounts{Independent: 1, RidesThrough: 1, GoesDown: 1, Unknown: 1}
+	if p.Repeaters != 4 || p.WithPower != 3 || p.Classes != want || len(p.Stations) != 3 {
+		t.Errorf("power %+v, want the four repeaters' stations only", p)
+	}
+	for _, leak := range []string{"companion-nykoebing", "room-nykoebing"} {
+		if strings.Contains(body, "X "+leak) {
+			t.Errorf("%s is listed as a repeater's station", leak)
+		}
 	}
 }
 
@@ -383,15 +425,13 @@ func power1037Link(links []AccountLink, pk string) *AccountLink {
 
 func TestDagiPower1037_OwnerHint(t *testing.T) {
 	e := newPower1037Env(t, detailsOn(nil))
-	// stubbekoebing's station is withheld (stale): its power is not known.
-	stale := power1037Claim("b000000000000009", "stubbekoebing", 6)
-	stale.lat += 0.45
-	e.insert(t, stale)
+	// stubbekoebing's newer station gives no power source and is withheld
+	// (stale): its power is not known.
+	power1037Withhold(t, e, "b000000000000009", "stubbekoebing", 0)
 	a, tok := power1037Account(t, e)
 	t0 := a.now.Add(-time.Hour)
 	a.linkFixture(lnkID(1), accAID, alPK("stubbekoebing"), account.TierVerified, t0)
 	a.linkFixture(lnkID(2), accAID, alPK("nykoebing"), account.TierVerified, t0) // no cut
-	a.linkFixture(lnkID(3), accAID, alPK("vordingborg"), account.TierVerified, t0)
 	links, body := power1037Links(t, a, tok)
 	stub := power1037Link(links, alPK("stubbekoebing"))
 	if stub == nil || stub.PowerHint == nil || stub.PowerHint.CutOff != 3 || stub.PowerHint.Hours != 168 {
@@ -400,10 +440,66 @@ func TestDagiPower1037_OwnerHint(t *testing.T) {
 	if l := power1037Link(links, alPK("nykoebing")); l == nil || l.PowerHint != nil {
 		t.Errorf("a repeater that is no cut gets a hint: %+v", l)
 	}
-	// vordingborg keeps the largest piece when removed (Guldborgsund is the
-	// smaller side), so it cuts off only 3 on Fyn and Sjælland: still a cut.
-	if l := power1037Link(links, alPK("vordingborg")); l == nil || l.PowerHint == nil {
-		t.Errorf("vordingborg (stale station, a cut) gets no hint: %+v", l)
+}
+
+// power1037Withhold adds a newer approved station for name with power
+// sources mask, proven 50 km from the node: the station card withholds it.
+func power1037Withhold(t *testing.T, e *power1037Env, id, name string, mask int) {
+	t.Helper()
+	stale := power1037Claim(id, name, mask)
+	stale.lat += 0.45
+	e.insert(t, stale)
+}
+
+// #1705: the owner already gave the power source of a withheld station, so
+// the hint does not ask again; without a power source it does.
+func TestDagiPower1705_WithheldStation(t *testing.T) {
+	for _, c := range []struct {
+		mask int
+		hint bool
+	}{{6, false}, {1, false}, {0, true}} {
+		e := newPower1037Env(t, detailsOn(nil))
+		power1037Withhold(t, e, "b000000000000009", "stubbekoebing", c.mask)
+		a, tok := power1037Account(t, e)
+		t0 := a.now.Add(-time.Hour)
+		a.linkFixture(lnkID(1), accAID, alPK("stubbekoebing"), account.TierVerified, t0)
+		// vordingborg's only station (solar + battery) is withheld too.
+		a.linkFixture(lnkID(2), accAID, alPK("vordingborg"), account.TierVerified, t0)
+		links, body := power1037Links(t, a, tok)
+		if l := power1037Link(links, alPK("stubbekoebing")); l == nil || (l.PowerHint != nil) != c.hint {
+			t.Errorf("mask %d: stubbekoebing %+v, want hint %v (%s)", c.mask, l, c.hint, body)
+		}
+		if l := power1037Link(links, alPK("vordingborg")); l == nil || l.PowerHint != nil {
+			t.Errorf("mask %d: vordingborg (withheld, with power) gets a hint: %+v", c.mask, l)
+		}
+		// Nothing of the withheld station is served: the cut stays unknown.
+		if resp, _ := e.cuts(t, power1037Kommune(t, "stubbekoebing")); resp.Areas[0].Cuts[0].Power != PowerUnknown {
+			t.Errorf("mask %d: cut power %q, want unknown", c.mask, resp.Areas[0].Cuts[0].Power)
+		}
+	}
+}
+
+// #1705: only a repeater in the main network that cuts off at least 3 gets
+// the hint. korsoer cuts off 2 (Odense and Nyborg); Bornholm's star is a
+// separate network whose centre cuts off 3 there.
+func TestDagiPower1705_HintOnlyForMainNetworkCuts(t *testing.T) {
+	nodes, edges := lollandFalster()
+	nodes = append(nodes, acNodes("aakirkeby", "roenne", "nexoe", "svaneke", "gudhjem")...)
+	for _, leaf := range []string{"roenne", "nexoe", "svaneke", "gudhjem"} {
+		edges = append(edges, alEdge("aakirkeby", leaf, 40))
+	}
+	snap := acBuild(t, nodes, edges)
+	p := buildDagiPower(nil, nil) // no station shown: every power unknown
+	if h := powerHint(snap, p, alPK("stubbekoebing")); h == nil || h.CutOff != 3 {
+		t.Fatalf("stubbekoebing hint %+v, want cutOff 3", h)
+	}
+	if n := snap.cutOffCount(alPK("korsoer")); n != 2 {
+		t.Fatalf("korsoer cuts off %d, want 2", n)
+	}
+	for _, name := range []string{"korsoer", "aakirkeby", "roenne", "nyborg"} {
+		if h := powerHint(snap, p, alPK(name)); h != nil {
+			t.Errorf("%s gets a hint: %+v", name, h)
+		}
 	}
 }
 
@@ -422,9 +518,7 @@ func TestDagiPower1037_OwnerHintNotWhenPowerKnown(t *testing.T) {
 // answer, and not for another account's node.
 func TestDagiPower1037_OwnerHintOnlyForTheOwner(t *testing.T) {
 	e := newPower1037Env(t, detailsOn(nil))
-	stale := power1037Claim("b000000000000009", "stubbekoebing", 6)
-	stale.lat += 0.45
-	e.insert(t, stale)
+	power1037Withhold(t, e, "b000000000000009", "stubbekoebing", 0)
 	a, tok := power1037Account(t, e)
 	other := strings.Repeat("7c", 16)
 	seedAccount1129(t, e.srv.db.conn, other, pk789("9"), nil, 1)
@@ -457,9 +551,7 @@ func TestDagiPower1037_OwnerHintOffWithDetailsOff(t *testing.T) {
 // hint and never builds the neighbour graph itself.
 func TestDagiPower1037_OwnerHintNotOnColdGraph(t *testing.T) {
 	e := newPower1037Env(t, detailsOn(nil))
-	stale := power1037Claim("b000000000000009", "stubbekoebing", 6)
-	stale.lat += 0.45
-	e.insert(t, stale)
+	power1037Withhold(t, e, "b000000000000009", "stubbekoebing", 0)
 	a, tok := power1037Account(t, e)
 	e.srv.areaLinksSnap.Store(nil)
 	e.srv.neighborGraph.Store(nil)

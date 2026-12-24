@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
 // powerBenchInput is members visible nodes in areas (every 2nd a repeater)
@@ -43,6 +45,23 @@ func benchDagiPower(b *testing.B, members, stations int) {
 // Live: about 2,000 visible nodes in an area and 81 approved stations (plan §5).
 func BenchmarkDagiPower1x(b *testing.B)  { benchDagiPower(b, 2000, 81) }
 func BenchmarkDagiPower10x(b *testing.B) { benchDagiPower(b, 20000, 810) }
+
+// #1705: the set of stations with power, withheld ones included, is built
+// next to the join on the same cache miss; one pass over the stations.
+func benchPoweredStations(b *testing.B, stations int) {
+	masks := [][]string{{"solar", "battery"}, {"mains", "battery"}, {"mains"}, nil, {"battery"}}
+	in := make(map[string]ownerStation, stations)
+	for i := 0; i < stations; i++ {
+		in[fmt.Sprintf("%064x", 2*i)] = ownerStation{details: antennaclaim.StationDetails{Power: masks[i%len(masks)]}}
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		poweredStations(in)
+	}
+}
+
+func BenchmarkDagiPowerPowered1x(b *testing.B)  { benchPoweredStations(b, 81) }
+func BenchmarkDagiPowerPowered10x(b *testing.B) { benchPoweredStations(b, 810) }
 
 // The join runs at most once per 30 s, on a request; 10× live stays far
 // under a request's budget (measured in the PR; the margin is for CI).
