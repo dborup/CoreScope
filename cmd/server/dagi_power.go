@@ -12,7 +12,10 @@ package main
 //   - M3: GET /api/analytics/dagi-links/cuts?area= carries each listed
 //     cut's power class (unknown when its station is not shown), and the
 //     owner of a cut whose power is unknown sees a hint on their account
-//     page (GET /api/account: links[].powerHint), never anyone else.
+//     page (GET /api/account: links[].powerHint), never anyone else. The
+//     hint asks only when the node's own approved station gives no power
+//     source, also when that station is withheld (#1705): the owner is not
+//     asked for what they already gave.
 //
 // Which stations count is the station card's rule (visibleStations): a
 // hidden, blacklisted, moved or unpositioned station is neither counted
@@ -76,6 +79,9 @@ type dagiPowerSnapshot struct {
 	at    time.Time
 	class map[string]string        // every visible station's class, by lower-case key
 	slots map[int32]*DagiAreaPower // areas with at least one station of a repeater
+	// powered: every station in force that gives power sources, withheld
+	// ones included (#1705). For the owner hint only; never served.
+	powered map[string]bool
 }
 
 // buildDagiPower joins the stations with the pass. Only repeaters count
@@ -165,11 +171,24 @@ func (s *Server) dagiPower(ctx context.Context, st *dagiAreaStats) *dagiPowerSna
 		st = p.stats // keep the pass the cache was joined with
 	}
 	p = buildDagiPower(stations, st)
+	p.powered = poweredStations(c.ownerStations(ctx))
 	p.gen, p.epoch, p.at = gen, epoch, time.Now()
 	s.dagiPowerMu.Lock()
 	s.dagiPowerCache = p
 	s.dagiPowerMu.Unlock()
 	return p
+}
+
+// poweredStations is the keys of the stations whose power sources give a
+// class: shown or withheld, so for the owner's own hint only.
+func poweredStations(stations map[string]ownerStation) map[string]bool {
+	out := make(map[string]bool)
+	for pk, st := range stations {
+		if powerCutClass(st.details.Power) != PowerUnknown {
+			out[pk] = true
+		}
+	}
+	return out
 }
 
 // withCutPower is an area= cuts answer with each listed cut's class. The
@@ -193,13 +212,14 @@ func withCutPower(resp AreaCutsResponse, p *dagiPowerSnapshot) AreaCutsResponse 
 }
 
 // powerHint is the owner hint for node pk, or nil: a cut of at least
-// areaCutMinCutOff repeaters whose power source is not known.
+// areaCutMinCutOff repeaters in the largest network whose power source is
+// not known, neither from a shown station nor from the owner's withheld one.
 func powerHint(links *areaLinksSnapshot, p *dagiPowerSnapshot, pk string) *AccountPowerHint {
 	if links == nil || p == nil {
 		return nil
 	}
 	n := links.cutOffCount(pk)
-	if n < areaCutMinCutOff || p.classOf(pk) != PowerUnknown {
+	if n < areaCutMinCutOff || p.classOf(pk) != PowerUnknown || p.powered[pk] {
 		return nil
 	}
 	return &AccountPowerHint{CutOff: n, Hours: links.layers[DagiKommune].cuts.Hours}
