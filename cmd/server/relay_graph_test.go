@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,6 +314,34 @@ func TestRelayGraph_AnchorHopDropped_951(t *testing.T) {
 	}
 	if relayEdgeOf(g, propKey("a1b2"), opt.anchorID) == nil {
 		t.Fatalf("edge to the observer: %+v", g.Edges)
+	}
+}
+
+// The observer's own key is dropped every time it is seen, not only the
+// first: in a second copy, and twice in one copy. The lookup of the second
+// one read a node that does not exist (#1689).
+func TestRelayGraph_AnchorHopSeenAgain_1689(t *testing.T) {
+	opt := relayOpts()
+	opt.anchorKey = propKey("d0d0")
+	opt.anchorID = "D0D0" + strings.Repeat("0", 60)
+	with := buildRelayGraph([]relayObs{
+		relayFlood(1, 1, `["A1B2","D0D0"]`),
+		relayFlood(2, 2, `["C3D4","D0D0","A1B2","D0D0"]`),
+		relayFlood(3, 3, `["d0d0","A1B2"]`),
+	}, relayTestResolver(), opt)
+	without := buildRelayGraph([]relayObs{
+		relayFlood(1, 1, `["A1B2"]`),
+		relayFlood(2, 2, `["C3D4","A1B2"]`),
+		relayFlood(3, 3, `["A1B2"]`),
+	}, relayTestResolver(), opt)
+	if len(with.Nodes) != 2 || relayNodeOf(with, "d0d0") != nil {
+		t.Fatalf("nodes = %+v", with.Nodes)
+	}
+	if with.Totals.UnresolvedHops != 0 || with.Totals.Packets != 3 {
+		t.Errorf("totals = %+v", with.Totals)
+	}
+	if !reflect.DeepEqual(with.Nodes, without.Nodes) || !reflect.DeepEqual(with.Edges, without.Edges) {
+		t.Errorf("with the own hops:\n%+v %+v\nwithout:\n%+v %+v", with.Nodes, with.Edges, without.Nodes, without.Edges)
 	}
 }
 
