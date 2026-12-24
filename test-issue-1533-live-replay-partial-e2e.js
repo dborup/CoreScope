@@ -1,16 +1,19 @@
 #!/usr/bin/env node
-/* #1533 — Live replay: a page the server marks partial (packets gone from
- * its memory that it could not read from its database) says packets were
- * skipped, in the replay's role=status line, instead of jumping on without
- * a word.
+/* #1533 — Live replay: a slow first page says it loads, and a page the
+ * server marks partial (packets gone from its memory that it could not read
+ * from its database) says packets were skipped, in the replay's role=status
+ * line, instead of jumping on without a word.
  *
  * /api/packets?since= is stubbed (ascending id order, afterId, limit, a
  * Date header) so the timing and the partial flag are deterministic; the
  * server side is covered by cmd/server/replay_evicted_1533_test.go.
  *
  * At 1280x800 (click) and 375x560 (touch, tap), Rewind pressed for real:
- *   1. pages at once, none partial: the line never shows;
- *   2. the second page partial: the "skipped" line shows once and stays up
+ *   1. first page held 1.5 s: "Loading packets…" (role=status) on screen,
+ *      covering no bar control and not the map credit; gone once the page
+ *      has come, and every packet plays;
+ *   2. pages at once, none partial: the line never shows;
+ *   3. the second page partial: the "skipped" line shows once and stays up
  *      while the rest plays, on screen and covering nothing; every packet
  *      the server answered plays once.
  */
@@ -143,6 +146,22 @@ async function fedAndStatus(page) {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   for (const vp of [{ width: 1280, height: 800 }, { width: 375, height: 560 }]) {
     const size = vp.width + 'x' + vp.height;
+
+    await test(`${size}: a slow first page says it loads; the line goes when the page comes`, async () => {
+      const L = await openLive(vp, (k) => (k === 1 ? { delayMs: 1500 } : null));
+      await L.press('#vcrRewindBtn');
+      await L.page.waitForFunction(() => { const st = document.getElementById('vcrPageStatus'); return !st.hidden && st.dataset.kind === 'waiting'; }, null, { timeout: 1400 });
+      const during = await L.page.evaluate(lineNow);
+      await L.page.waitForFunction(() => window._liveVCR().mode === 'LIVE' && window.__fed.length > 0, null, { timeout: 30000 });
+      const after = await L.page.evaluate(lineNow);
+      const r = await fedAndStatus(L.page);
+      await L.ctx.close();
+      assert(L.errors.length === 0, 'page errors: ' + L.errors.join('\n'));
+      assert(during.text === 'Loading packets…', 'it says the first page loads: ' + JSON.stringify(during));
+      assertOnScreen(during, 'waiting line');
+      assert(after.hidden, 'the line is gone once the replay has its page');
+      assert(r.fed.length === N && new Set(r.fed).size === N, `every packet once: ${r.fed.length}/${N}`);
+    });
 
     await test(`${size}: pages that come at once show no line`, async () => {
       const L = await openLive(vp, () => null);

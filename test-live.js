@@ -884,6 +884,38 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
   }
   const ids = (from, n) => Array.from({ length: n }, (_, k) => from + k);
 
+  for (const [name, start] of [
+    ['Rewind', (r) => r.ctx.window._liveVcrRewind(3600000)],
+    ['a scrub', (r) => r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000)],
+  ]) {
+    test(`#1533: ${name} whose first page is slow says it is loading; the line goes when the page comes`, async () => {
+      const r = makeReplay();
+      const s = withPageStatus(r);
+      start(r);
+      assert.strictEqual(s.held.length, 1, 'precondition: the first page was asked for');
+      r.advance(399);
+      assert.strictEqual(s.el.hidden, true, 'a quick page shows no line (no flash)');
+      r.advance(1);
+      assert.strictEqual(s.el.hidden, false, 'a slow first page shows the waiting line');
+      assert.strictEqual(s.el.dataset.kind, 'waiting');
+      assert.strictEqual(s.el.textContent, 'Loading packets…');
+      s.answer(0, [1, 2, 3]);
+      await settle();
+      assert.strictEqual(s.el.hidden, true, 'the line goes when the first page has come');
+      assert.strictEqual(r.VCR.mode, 'REPLAY');
+    });
+
+    test(`#1533: ${name} whose first page comes at once shows no line`, async () => {
+      const r = makeReplay();
+      const s = withPageStatus(r);
+      start(r);
+      s.answer(0, [1, 2, 3]);
+      await settle();
+      r.advance(400);
+      assert.deepStrictEqual(s.el.shown, [], 'no status text at all');
+    });
+  }
+
   test('#1533: a page the server marks partial says once that packets were skipped; it stays up while the replay plays', async () => {
     const r = makeReplay();
     const s = withPageStatus(r);
@@ -1479,8 +1511,9 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('VCR rewind and scrub fetch pages, never one 10,000-packet answer (#1502)', () => {
-    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(from))'), 'vcrRewind pages from the window start');
-    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(fetchFrom))'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(src.includes('fetchFirstReplayPage(from)'), 'vcrRewind pages from the window start');
+    assert.ok(src.includes('fetchFirstReplayPage(fetchFrom)'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(src.includes('return fetchReplayPageRetrying(pager).then('), 'the first page goes through the pager');
     assert.ok(!/limit=10000|LIVE_MAP_MAX_NODES\}&grouped/.test(src), 'no single big replay fetch is left');
     assert.ok(!src.includes('const existingIds = new Set(VCR.buffer.map'),
       'the rewind replaces the buffer (its pages run on to now), so no id dedup against it');

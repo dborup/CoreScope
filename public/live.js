@@ -1352,7 +1352,7 @@
 
     // #1502 — packets from the scrub point forward, in pages that follow
     // the replay: a small first page, the rest while it plays.
-    fetchReplayPageRetrying(newReplayPager(fetchFrom))
+    fetchFirstReplayPage(fetchFrom)
       .then(expandToBufferEntriesAsync)
       .then(function(replayEntries) {
         if (gen !== VCR.replayGen) return; // stale async result — user changed mode
@@ -1402,7 +1402,11 @@
   // unless a new replay starts.
   const REPLAY_FAILED_SHOW_MS = 15000;
   const REPLAY_WAITING_TEXT = 'Loading more packets…';
-  // #1533 — a page the server marked partial says packets were skipped, once.
+  // #1533 — a first page slower than REPLAY_FIRST_WAIT_MS says it loads
+  // (a quicker one shows nothing, so the bar does not jump on every scrub);
+  // a page the server marked partial says packets were skipped, once.
+  const REPLAY_FIRST_WAIT_MS = 400;
+  const REPLAY_FIRST_WAITING_TEXT = 'Loading packets…';
   const REPLAY_PARTIAL_TEXT = 'Some packets of this replay are gone from server memory and were skipped.';
   let replayStatusTimer = null;
   let replayWaiting = false; // the replay has played all it has and waits for a page
@@ -1491,6 +1495,23 @@
     return attempt();
   }
 
+  // #1502 — the first page of a new replay from `since` (ISO); #1533 —
+  // with the waiting line while a slow one loads.
+  function fetchFirstReplayPage(since) {
+    const pager = newReplayPager(since);
+    const status = function() { return pager === VCR.pager ? document.getElementById('vcrPageStatus') : null; };
+    const timer = setTimeout(function() {
+      const st = status();
+      if (st && st.hidden) setReplayPageStatus('waiting', REPLAY_FIRST_WAITING_TEXT);
+    }, REPLAY_FIRST_WAIT_MS);
+    const done = function() {
+      clearTimeout(timer);
+      const st = status();
+      if (st && st.dataset.kind === 'waiting') setReplayPageStatus(null);
+    };
+    return fetchReplayPageRetrying(pager).then(function(pkts) { done(); return pkts; }, function(err) { done(); throw err; });
+  }
+
   // #1502 — fetch the current replay's next page and hand its entries to
   // the running replay (replayAddPage), or to the buffer if none runs. One
   // load per pager at a time. A page that fails every try ends the paging
@@ -1568,7 +1589,7 @@
     // the replay up to now (so they carry the packets the live buffer
     // held). Nothing in the window: replay the live buffer, as before.
     const from = new Date(Date.now() - ms).toISOString();
-    fetchReplayPageRetrying(newReplayPager(from))
+    fetchFirstReplayPage(from)
       .then(expandToBufferEntriesAsync)
       .then(function(newEntries) {
         if (gen !== VCR.replayGen) return; // stale async result
