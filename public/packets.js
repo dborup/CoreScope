@@ -1115,6 +1115,14 @@
   let minePicker = null;
   let _mineFiltered = false;
   let _renderTimer = null;
+  // #1641: an entry a live packet added or moved, for the next render's
+  // line-up (_liveTopRow). Bounded: a hidden tab runs no animation frame and
+  // so no render; past PACKET_LIMIT the set is dropped (null) and that render
+  // lines nothing up, as the packet at the top is likely gone by then.
+  function noteLiveMoved(entry) {
+    if (_liveMoved && _liveMoved.size < PACKET_LIMIT) _liveMoved.add(entry);
+    else _liveMoved = null;
+  }
   function scheduleRender() {
     clearTimeout(_renderTimer);
     _renderTimer = setTimeout(() => renderTableRows(), 200);
@@ -1172,6 +1180,7 @@
   let _wsRenderDirty = false;     // dirty flag for rAF render coalescing (#396)
   let _wsKeepTop = false;         // the running renderTableRows() brings live packets in (#1609)
   let _liveTopRows = null;        // the row the last live packet put at the top (#1609)
+  let _liveMoved = new Set();     // entries a live packet added or moved since the last render, or null: too many (#1641)
   let _queuedTop = null;          // a line-up queued and not run yet: { entries, offsets, top } (#1621)
   let _tableTop = null;           // where the table starts in the list, as last held (#1656)
   let _tableTopObserver = null;   // ResizeObserver on what is above the table (#1656)
@@ -1842,9 +1851,11 @@
             const existing = hashIndex.get(h);
             if (existing) {
               mergeLiveObservation(existing, p);
+              noteLiveMoved(existing); // #1641: heard again, it moves to its new time
             } else {
               const newGroup = newLiveGroup(p);
               packets.unshift(newGroup);
+              noteLiveMoved(newGroup);
               if (h) hashIndex.set(h, newGroup);
             }
           }
@@ -1858,6 +1869,7 @@
           // Flat mode: prepend, then evict oldest beyond the limit
           packets = accepted.concat(packets);
           if (packets.length > PACKET_LIMIT) packets.length = PACKET_LIMIT;
+          for (const p of accepted) noteLiveMoved(p); // #1641
         }
         totalCount += accepted.length;
         // Coalesce WS-triggered renders via rAF (#396)
@@ -1958,6 +1970,7 @@
     _unwatchPathColumnWidth();       // #1608
     _liveTopRows = null;             // #1609
     _queuedTop = null;               // #1621
+    _liveMoved = new Set();          // #1641
     _unwatchTableTop();              // #1656
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
@@ -3499,8 +3512,7 @@
     // hop and control it is on.
     const inPop = _pathPopover ? _pathPopover.focusedHop() : null;
     const el = inPop ? inPop.pill : document.activeElement;
-    const f = window.TableFocus.capture(tbody,
-      tr => (tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null), 'tr[data-hash]', el);
+    const f = window.TableFocus.capture(tbody, _rowKey, 'tr[data-hash]', el);
     if (f && _pathPopover && el.classList.contains('path-overflow-pill')) {
       f.popover = _pathPopover.stateOf(el);
       if (f.popover && inPop) { f.popover.hop = inPop.hop; f.popover.ctl = inPop.ctl; }
@@ -3513,10 +3525,7 @@
   // focus was in none of them and nobody else has taken it since.
   function _restoreRowFocus(tbody, f) {
     if (!f) return;
-    const esc = CSS.escape;
-    const tr = tbody.querySelector('tr[data-hash="' + esc(f.key.hash) + '"]' +
-      (f.key.id ? '[data-id="' + esc(f.key.id) + '"]' : ':not([data-id])'));
-    const el = window.TableFocus.target(tr, f);
+    const el = window.TableFocus.target(_rowOf(tbody, f.key), f);
     // A pill gets its popover back as the user left it (open, closed or
     // pinned), not the one its focusin would open.
     if (el && f.popover && _pathPopover && el.classList.contains('path-overflow-pill')) {
@@ -3524,6 +3533,44 @@
     } else {
       window.TableFocus.focus(el);
     }
+  }
+
+  // A row's key in a snapshot: its packet, and its observation for a
+  // group's child row or a flat row.
+  function _rowKey(tr) {
+    return tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null;
+  }
+
+  // The row now drawn for a snapshot's key, or null.
+  function _rowOf(tbody, key) {
+    const esc = CSS.escape;
+    return tbody.querySelector('tr[data-hash="' + esc(key.hash) + '"]' +
+      (key.id ? '[data-id="' + esc(key.id) + '"]' : ':not([data-id])'));
+  }
+
+  // #1662: the row the slide-over opens from, as a _rowFocus snapshot taken
+  // before anything redraws the rows or takes the focus: the focused row
+  // when it shows this packet (a group's child row, one of a packet's flat
+  // rows), else the packet's first row. Null when no row of it is drawn (a
+  // link opened the packet).
+  function _openerFocus(tbody, id, hash) {
+    if (!tbody) return null;
+    const el = document.activeElement;
+    const want = String(hash || id);
+    let tr = el && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
+    if (tr && tr.dataset.hash !== want && tr.dataset.id !== want) tr = null;
+    tr = tr || tbody.querySelector('tr[data-hash="' + CSS.escape(want) + '"]') ||
+      tbody.querySelector('tr[data-id="' + CSS.escape(want) + '"]');
+    if (!tr || !tr.dataset.hash) return null;
+    return window.TableFocus.capture(tbody, _rowKey, 'tr[data-hash]', tr.contains(el) ? el : tr);
+  }
+
+  // What closing the slide-over focuses for snapshot f: the same row,
+  // wherever a redraw has put it; a row no longer drawn gives the row now in
+  // its place, or the last.
+  function _openerTarget(f) {
+    const tbody = document.getElementById('pktBody');
+    return tbody ? window.TableFocus.target(_rowOf(tbody, f.key), f, tbody.rows) : null;
   }
 
   function _remeasureRowHeight() {
@@ -3650,11 +3697,16 @@
   // #1609 (pure): the row that keeps the packet at the top where it was, now
   // that live packets came in, or null. `top` is the row at the top before
   // (12.25: row 12, a quarter of it scrolled past), counted in oldOffsets over
-  // oldEntries. A live packet comes first and a group heard again moves to its
-  // new time, so the packet is at its old index or after it (by Time: later
-  // only by the packets that came in, found in a few steps). If it moved up
-  // itself, the packet after it keeps its place instead.
-  function _liveTopRow(oldEntries, oldOffsets, top, newEntries, newOffsets) {
+  // oldEntries. `moved`: the entries live packets added or moved (a group heard
+  // again goes to its new time: first by Time descending, last by Time
+  // ascending, #1641). Each moves every other entry by one place at most, so
+  // an entry that was at index j is within moved.size of j now: searched out
+  // from j, a few steps, never the list. An entry that moved itself is not
+  // followed, also when it is the packet at the top: the next one that did
+  // not move keeps its place on screen instead. `moved` null: too many to
+  // tell (noteLiveMoved), nothing is kept.
+  function _liveTopRow(oldEntries, oldOffsets, top, newEntries, newOffsets, moved) {
+    if (!moved) return null;
     const row = Math.floor(top);
     let lo = 0, hi = oldEntries.length - 1;
     while (lo < hi) {
@@ -3664,9 +3716,14 @@
     }
     // Rows below the top that are drawn: bounded, never a scan per packet.
     const last = Math.min(oldEntries.length, lo + VSCROLL_BUFFER);
+    const reach = moved.size;
     for (let j = lo; j < last; j++) {
-      const k = newEntries.indexOf(oldEntries[j], j);
-      if (k >= 0) return top + newOffsets[k] - oldOffsets[j];
+      const entry = oldEntries[j];
+      if (moved.has(entry)) continue;
+      for (let d = 0; d <= reach; d++) {
+        if (newEntries[j + d] === entry) return top + newOffsets[j + d] - oldOffsets[j];
+        if (d && newEntries[j - d] === entry) return top + newOffsets[j - d] - oldOffsets[j];
+      }
     }
     return null;
   }
@@ -4353,6 +4410,10 @@
     // hides, and read from them the top was 22 to 84 px off.
     const keepTop = _queuedTop && _queuedTop.entries === _displayPackets ? _queuedTop : _liveTopBefore(scrollContainer, tbody);
     const liveTop = _wsKeepTop ? keepTop : null;
+    // #1641: what live packets moved since the rows on screen were drawn.
+    // Any render draws them where they are now, so the next starts afresh.
+    const liveMoved = _liveMoved;
+    _liveMoved = new Set();
 
     // Update dynamic parts of the header
     const countEl = document.querySelector('#pktLeft .count');
@@ -4453,7 +4514,7 @@
 
     // #1609: where the packet at the top is now. The rows that came in above
     // it are scrolled past before the draw, so it draws the rows around it.
-    const liveRows = liveTop ? _liveTopRow(liveTop.entries, liveTop.offsets, liveTop.top, _displayPackets, _cumulativeRowOffsets()) : null;
+    const liveRows = liveTop ? _liveTopRow(liveTop.entries, liveTop.offsets, liveTop.top, _displayPackets, _cumulativeRowOffsets(), liveMoved) : null;
     if (liveTop) _liveTopRows = liveRows;
     const moved = liveRows !== null && liveRows !== liveTop.top;
     const scrollTo = moved ? savedScrollTop + (liveRows - liveTop.top) * VSCROLL_ROW_HEIGHT : savedScrollTop;
@@ -4463,7 +4524,7 @@
     // scroll anchoring moved the list 13 to 20 px. A sort, a filter or a fetch
     // keeps the scroll position, as before.
     const sameRows = !liveTop && keepTop && _sameEntries(keepTop.entries, _displayPackets)
-      ? _liveTopRow(keepTop.entries, keepTop.offsets, keepTop.top, _displayPackets, _cumulativeRowOffsets()) : null;
+      ? _liveTopRow(keepTop.entries, keepTop.offsets, keepTop.top, _displayPackets, _cumulativeRowOffsets(), new Set()) : null;
     if (sameRows !== null) _liveTopRows = sameRows;
     const keepRows = liveRows !== null ? liveRows : sameRows;
 
@@ -4656,7 +4717,6 @@
     selectedObservationId = obsRowId || null;
     observationPicked = !!obsRowId && !fromRow;
     updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
-    renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
     // observers.js. On packets, ≤640 falls through to the legacy mobile bottom
@@ -4669,6 +4729,9 @@
     // side-anchored slide-over. Do NOT "fix" the inconsistency without
     // discussing with the issue author.
     const useSlideOver = !isMobileNow && window.SlideOver && window.SlideOver.shouldUse();
+    // #1662: before the redraw below, which replaces the focused row.
+    const opener = useSlideOver ? _openerFocus(document.getElementById('pktBody'), id, hash) : null;
+    renderTableRows();
     let panel;
     if (useSlideOver) {
       // #1056 AC#4: narrow viewports (641–1023) — open detail in slide-over
@@ -4679,6 +4742,7 @@
         // to look up the originating row in the post-render DOM by data-hash
         // / data-id, so keyboard focus restores to the actual table row.
         restoreFocus: function () {
+          if (opener) return _openerTarget(opener);
           const lookup = hash || id;
           if (!lookup) return null;
           const esc = (window.CSS && CSS.escape) ? CSS.escape(String(lookup)) : String(lookup);

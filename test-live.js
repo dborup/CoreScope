@@ -167,6 +167,7 @@ function makeLiveSandbox({ withAppJs = false, withHopFilter = false, storage = {
   loadInCtx(ctx, 'public/payload-labels.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/live-heard-filter.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   if (withAppJs) loadInCtx(ctx, 'public/app.js');
@@ -313,6 +314,7 @@ console.log('\n=== live.js: expandToBufferEntriesAsync ===');
   loadInCtx(ctx, 'public/payload-labels.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/live-heard-filter.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   try { loadInCtx(ctx, 'public/live.js'); } catch (e) {
@@ -960,7 +962,7 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
 // ===== getFavoritePubkeys =====
 console.log('\n=== live.js: getFavoritePubkeys ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   const getFavPubkeys = ctx.window._liveGetFavoritePubkeys;
   assert.ok(getFavPubkeys, '_liveGetFavoritePubkeys must be exposed');
 
@@ -1018,7 +1020,7 @@ console.log('\n=== live.js: getFavoritePubkeys ===');
 // ===== packetInvolvesFavorite =====
 console.log('\n=== live.js: packetInvolvesFavorite ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   // Clean localStorage to avoid leakage from prior test sections
   ctx.localStorage.removeItem('meshcore-favorites');
   ctx.localStorage.removeItem('meshcore-my-nodes');
@@ -1060,7 +1062,7 @@ console.log('\n=== live.js: packetInvolvesFavorite ===');
 // ===== isNodeFavorited =====
 console.log('\n=== live.js: isNodeFavorited ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   // Clean localStorage to avoid leakage from prior test sections
   ctx.localStorage.removeItem('meshcore-favorites');
   ctx.localStorage.removeItem('meshcore-my-nodes');

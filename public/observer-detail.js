@@ -57,6 +57,10 @@ window.ObserverDetailNaiveBanner = {
   // The Scout's list, asked once a visit (a new time
   // range draws it again from the same answer); null until the first load.
   let scoutListP = null;
+  // #951 M1: the relays answer of the visit, per window, kept across the
+  // days selector's reloads (the section has its own window).
+  let relaysCache = {};
+  let relaysMaxHours = 168; // the longest window the server answers; from its last answer
 
   function destroyCharts() {
     charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -159,6 +163,7 @@ window.ObserverDetailNaiveBanner = {
     destroyCharts();
     currentId = null;
     scoutListP = null;
+    relaysCache = {};
     airtimeSeq++;
   }
 
@@ -189,6 +194,8 @@ window.ObserverDetailNaiveBanner = {
       // repeater draws no section. It never rejects.
       if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
       const scoutP = scoutListP;
+      // #951 M1: asked now, drawn once the detail has its region.
+      if (window.ObserverRelays) loadRelays(loadId, window.ObserverRelays.windowFromHash(location.hash)).catch(function() {});
       const obs = await obsP;
       // Only the latest load of the current visit owns the detail view.
       if (generation !== detailGeneration) return;
@@ -196,6 +203,7 @@ window.ObserverDetailNaiveBanner = {
       // cards start as dashes and are filled in below.
       hintObserver = null;
       renderDetail(obs, window.ObserverAirtime.lookup());
+      const relaysDoneP = fillRelaysSection(loadId, generation);
       // #1329 F2: the hint section evaluates against the operator's
       // thresholds, so it waits for /api/config/client.
       const hintP = fillExitHintSection(obs, generation);
@@ -230,8 +238,11 @@ window.ObserverDetailNaiveBanner = {
         loadNeighborSnrSparklines(loadId, neighborsData);
       });
       // #633 M2: ?section=neighbors, once the regions above it have their
-      // final height (the clock region fills in asynchronously too).
-      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP]).then(function() {
+      // final height (the clock region fills in asynchronously too). The
+      // relays answer can be slow (a cold build, a 429/503 retry), so only
+      // ?section=relays waits for it (#951 review 5).
+      const relaysWaitP = observerDetailSectionId(location.hash) === SECTION_IDS.relays ? relaysDoneP : null;
+      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP, relaysWaitP]).then(function() {
         if (generation !== detailGeneration) return;
         scheduleSectionScroll(loadId);
       });
@@ -413,6 +424,8 @@ window.ObserverDetailNaiveBanner = {
   SECTION_IDS['exit-hint'] = 'obsExitHintHeading';
   // #1397 M2: ?section=score-data opens the "Score data" section.
   SECTION_IDS['score-data'] = 'obs-score-data';
+  // #951 M1: ?section=relays scrolls to "Repeaters your traffic depends on".
+  SECTION_IDS.relays = 'obsRelaysHeading';
   function scoreDataOpenFromHash(hash) { return observerDetailSectionId(hash) === SECTION_IDS['score-data']; }
   window.observerScoreDataOpen = scoreDataOpenFromHash;
   function scoreDataSectionHash(hash, open) { return sectionToggleHash(hash, 'score-data', open); }
@@ -743,6 +756,10 @@ window.ObserverDetailNaiveBanner = {
         <h4 class="obs-dn-heading" id="obsNeighborsHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors <span class="text-muted obs-dn-summary" id="obsNeighborsSummary" data-testid="obs-neighbors-summary"></span></h4>
         <div id="obsNeighborsRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
       </div>
+      <div class="node-full-card obs-relays-card" style="margin-bottom:20px;padding:12px">
+        <h4 class="obs-dn-heading" id="obsRelaysHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Repeaters your traffic depends on</h4>
+        <div id="obsRelaysRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
+      </div>
       <div id="obsTelemetryRegion"></div>
       <div id="obsChartsRegion" class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
@@ -887,6 +904,71 @@ window.ObserverDetailNaiveBanner = {
       region.appendChild(det);
       if (hadFocus) summary.focus();
     } catch (e) { console.warn('[observer-detail] Score data section skipped:', e); }
+  }
+
+  // #951 M1: "Repeaters your traffic depends on" (ObserverRelays.section,
+  // DOM-built). One GET /api/observers/{id}/relays per window and visit; the
+  // window is ?relays=7d in the hash (24 h without it). Resolves when the
+  // section (or its error note) is on the page, for ?section=relays.
+  function loadRelays(id, hours) {
+    if (!relaysCache[hours]) {
+      relaysCache[hours] = api('/observers/' + encodeURIComponent(id) + '/relays?hours=' + hours)
+        .catch(function (e) { delete relaysCache[hours]; throw e; });
+    }
+    return relaysCache[hours];
+  }
+
+  function fillRelaysSection(id, generation) {
+    var R = window.ObserverRelays;
+    if (!R) return Promise.resolve();
+    var hours = R.windowFromHash(location.hash);
+    // A later window choice owns the section (7 d then 24 h, quickly).
+    function stale() { return generation !== detailGeneration || R.windowFromHash(location.hash) !== hours; }
+    return loadRelays(id, hours).then(function (resp) {
+      relaysMaxHours = (resp && resp.window && resp.window.max_hours) || relaysMaxHours;
+      if (stale()) return;
+      placeRelaysSection(id, generation, function (opts) { return R.section(resp, opts, document); });
+    }, function (e) {
+      if (stale()) return;
+      // #951 review 1: the window buttons and a Retry stay, so a 429 or a
+      // network error never strands the section.
+      console.warn('[observer-detail] Relays request failed:', e);
+      placeRelaysSection(id, generation, function (opts) {
+        opts.maxHours = relaysMaxHours;
+        return R.errorSection(R.errorText(e), opts, document);
+      });
+    });
+  }
+
+  // focusRelaysWindow: the pressed window button, or the first one that can
+  // take focus (7 d is pressed but disabled on a server that keeps a day or
+  // less).
+  function focusRelaysWindow(region) {
+    var btn = region.querySelector('.obs-relays-win[aria-pressed="true"]:not(:disabled)')
+      || region.querySelector('.obs-relays-win:not(:disabled)');
+    if (btn) btn.focus();
+  }
+
+  // placeRelaysSection draws build(opts) into the region. Focus inside the
+  // region (a window button, Retry) goes to the window buttons, so a redraw
+  // never drops it to <body>. A reader who has moved on meanwhile keeps the
+  // focus and the place on the page.
+  function placeRelaysSection(id, generation, build) {
+    var region = document.getElementById('obsRelaysRegion');
+    if (!region) return;
+    var R = window.ObserverRelays;
+    var hadFocus = region.contains(document.activeElement);
+    function refill() { fillRelaysSection(id, generation); }
+    region.textContent = '';
+    region.appendChild(build({
+      hours: R.windowFromHash(location.hash),
+      onWindow: function (hours) {
+        writeSectionHash(R.windowHash(location.hash, hours));
+        refill();
+      },
+      onRetry: refill,
+    }));
+    if (hadFocus) focusRelaysWindow(region);
   }
 
   function refreshExitHint() {
