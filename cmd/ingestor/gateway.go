@@ -281,29 +281,41 @@ func (g *gatewayRunner) reserve(ctx context.Context, data []byte, kind string) (
 // when that fails. It runs outside handleMu, and RunOnce runs each queued
 // command's publish on its own goroutine, so a broker that is slow to
 // acknowledge holds up neither background telemetry nor another browser's
-// command. The mark is one statement that changes the row's status only:
-// a check that reads the row before it still counts the slot.
+// command.
 func (g *gatewayRunner) publish(ctx context.Context, c gatewaySend) gateway.QueueResult {
 	req := c.req
-	if err := c.pub.Publish(gateway.CommandTopic(req.Observer), c.payload); err != nil {
-		log.Printf("[gateway] publishing %s through %s failed: %s", req.RequestID, req.Source, errForLog(err, g.secrets[req.Source]...))
-		reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
-		switch {
-		case errors.Is(err, errPublishTimeout):
-			// No PUBACK in time: the broker may have it, so it may still go out.
-			reason = reasonPublishTimeout
-		case errors.Is(err, errNotConnected):
-			// No broker got it: the slot goes back.
-			reason, mark = reasonSourceDown, g.store.MarkGatewayNotSent
-		}
-		if err := mark(ctx, req.RequestID, reason); err != nil {
-			log.Printf("[gateway] marking %s failed: %v", req.RequestID, err)
-		}
-		return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
+	res := g.sendCommand(ctx, c.pub, req.RequestID, req.Observer, req.Source, c.payload)
+	if res.Status == gateway.StatusPublished {
+		log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
+			req.RequestID, req.Observer, req.Source, c.info.PayloadType, c.info.Route, c.size)
 	}
-	log.Printf("[gateway] published %s through observer %.8s via %s (type %d, route %d, %d bytes)",
-		req.RequestID, req.Observer, req.Source, c.info.PayloadType, c.info.Route, c.size)
-	return gateway.QueueResult{Status: gateway.StatusPublished}
+	return res
+}
+
+// sendCommand hands payload, whose log row id is in as published, to pub
+// on observer's command topic, and marks the row when that fails. The mark
+// is one statement that changes the row's status only: a check that reads
+// the row before it still counts the slot. A packet command and an update
+// message (updateRunner) go out by it alike.
+func (g *gatewayRunner) sendCommand(ctx context.Context, pub gatewayPublisher, id, observer, source string, payload []byte) gateway.QueueResult {
+	err := pub.Publish(gateway.CommandTopic(observer), payload)
+	if err == nil {
+		return gateway.QueueResult{Status: gateway.StatusPublished}
+	}
+	log.Printf("[gateway] publishing %s through %s failed: %s", id, source, errForLog(err, g.secrets[source]...))
+	reason, mark := reasonPublish, g.store.MarkGatewayPublishFailed
+	switch {
+	case errors.Is(err, errPublishTimeout):
+		// No PUBACK in time: the broker may have it, so it may still go out.
+		reason = reasonPublishTimeout
+	case errors.Is(err, errNotConnected):
+		// No broker got it: the slot goes back.
+		reason, mark = reasonSourceDown, g.store.MarkGatewayNotSent
+	}
+	if err := mark(ctx, id, reason); err != nil {
+		log.Printf("[gateway] marking %s failed: %v", id, err)
+	}
+	return gateway.QueueResult{Status: gateway.StatusPublishFailed, Reason: reason}
 }
 
 // companionsIn is gateway.allowCompanions as a condition on
@@ -448,9 +460,12 @@ func (g *gatewayRunner) Prune(ctx context.Context) {
 	}
 }
 
-// pruneGatewayLog drops audit log rows older than the retention.
+// pruneGatewayLog drops audit log rows older than the retention. An
+// update the Scout answered started stays for the longest per-Scout limit,
+// which counts it, also when the retention is shorter.
 func pruneGatewayLog(ctx context.Context, store *Store, now time.Time, retention time.Duration) {
-	if n, err := store.PruneGatewayLog(ctx, now.Add(-retention).Unix()); err != nil {
+	keepStarted := now.Add(-gateway.MaxUpdatePerScoutHours * time.Hour).Unix()
+	if n, err := store.PruneGatewayLog(ctx, now.Add(-retention).Unix(), keepStarted); err != nil {
 		log.Printf("[gateway] pruning the log failed: %v", err)
 	} else if n > 0 {
 		log.Printf("[gateway] pruned %d log rows older than %s", n, retention)
@@ -489,6 +504,12 @@ func runEvery(every time.Duration, fn func(context.Context)) (stop func()) {
 
 // Start runs RunOnce every tick and Prune every pruneEvery until stopped.
 func (g *gatewayRunner) Start(tick, pruneEvery time.Duration) (stop func()) {
+	return startLoop(tick, pruneEvery, g.RunOnce, g.Prune)
+}
+
+// startLoop calls run every tick, and prune after the first run and then
+// every pruneEvery, until stopped; stop waits for a call in progress.
+func startLoop(tick, pruneEvery time.Duration, run, prune func(context.Context)) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -497,9 +518,9 @@ func (g *gatewayRunner) Start(tick, pruneEvery time.Duration) (stop func()) {
 		defer t.Stop()
 		lastPrune := time.Time{}
 		for {
-			g.RunOnce(ctx)
+			run(ctx)
 			if time.Since(lastPrune) >= pruneEvery {
-				g.Prune(ctx)
+				prune(ctx)
 				lastPrune = time.Now()
 			}
 			select {
@@ -599,7 +620,7 @@ type gatewayLogEntry struct {
 	Reason      string
 	Exp         int64
 	PublishedAt int64
-	Kind        string // "" for a browser's command, logKindTelemetry
+	Kind        string // "" for a browser's command, logKindTelemetry, gateway.LogKindUpdate
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
 	SiteAdmin   bool   // marked as a site admin's (site_admin 1, else NULL)
 }
@@ -664,12 +685,18 @@ func observerIDs(key string) (string, string) { return strings.ToUpper(key), str
 
 // ApplyGatewayResult records the first result for a command published to
 // this observer through this source; later ones are ignored. It also
-// refreshes the observer's reported budget.
+// refreshes the observer's reported budget. started is an update
+// message's answer (§6): only such a row takes it, and it sets the row's
+// started_at, our clock, which the per-Scout limit counts.
 func (s *Store) ApplyGatewayResult(ctx context.Context, observer, source string, r gateway.Result, now time.Time) (bool, error) {
+	onlyUpdate, startedAt := ``, interface{}(nil)
+	if r.Status == gateway.StatusStarted {
+		onlyUpdate, startedAt = ` AND kind = '`+gateway.LogKindUpdate+`'`, now.Unix()
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE gateway_log SET status = ?, reason = ?, airtime_ms = ?, left_ms = ?,
-		observer_at = ?, result_at = ?, seq = `+nextSeq+`
-		WHERE id = ? AND observer = ? AND source = ? AND result_at IS NULL AND status IN (?, ?)`,
-		r.Status, nullString(r.Reason), r.AirtimeMs, r.LeftMs, r.At, now.Unix(), r.ID, observer, source,
+		observer_at = ?, result_at = ?, started_at = COALESCE(?, started_at), seq = `+nextSeq+`
+		WHERE id = ? AND observer = ? AND source = ? AND result_at IS NULL AND status IN (?, ?)`+onlyUpdate,
+		r.Status, nullString(r.Reason), r.AirtimeMs, r.LeftMs, r.At, now.Unix(), startedAt, r.ID, observer, source,
 		gateway.StatusPublished, gateway.StatusPublishFailed)
 	if err != nil {
 		return false, err
@@ -835,10 +862,12 @@ func (s *Store) LastGatewayPublish(ctx context.Context, observer string) (int64,
 // PruneGatewayLog drops rows created before the time, except the row with
 // the highest seq: seq is MAX+1 (nextSeq), and the server sends the browser
 // every row above the last seq it sent, so with that row gone the next row
-// could take a seq already sent and never reach the browser.
-func (s *Store) PruneGatewayLog(ctx context.Context, before int64) (int64, error) {
+// could take a seq already sent and never reach the browser. An update row
+// started at or after keepStarted stays too: the per-Scout limit counts it.
+func (s *Store) PruneGatewayLog(ctx context.Context, before, keepStarted int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM gateway_log WHERE created_at < ?
-		AND seq < (SELECT MAX(seq) FROM gateway_log)`, before)
+		AND seq < (SELECT MAX(seq) FROM gateway_log)
+		AND NOT (kind = '`+gateway.LogKindUpdate+`' AND started_at IS NOT NULL AND started_at >= ?)`, before, keepStarted)
 	if err != nil {
 		return 0, err
 	}

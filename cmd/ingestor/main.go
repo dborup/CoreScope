@@ -661,6 +661,13 @@ func startGatewayOrRetention(cfg *Config, store *Store, sources []MQTTSource) (s
 	gw.hidden = ownertrend.NewVisibility(cfg.NodeBlacklist, cfg.ObserverBlacklist, cfg.HiddenNamePrefixes).Hidden
 	stops = append(stops, gw.Start(250*time.Millisecond, time.Hour))
 	log.Printf("[gateway] downlink on, sources %v, CLI allowed: %v", cfg.Gateway.Sources, cfg.Gateway.AllowCli)
+	// Updates through MeshView: the runner answers its queue whenever the
+	// gateway is on, and refuses everything while gateway.updates.enabled
+	// is off.
+	stops = append(stops, newUpdateRunner(gw).Start(time.Second, time.Hour))
+	if cfg.Gateway.UpdatesRequested() {
+		log.Printf("[gateway] updates through MeshView on, at most one started update per Scout every %s", cfg.Gateway.UpdatePerScout())
+	}
 	if cfg.Gateway.TelemetryRequested() {
 		if stopTelemetry := startTelemetry(gw); stopTelemetry != nil {
 			stops = append(stops, stopTelemetry)

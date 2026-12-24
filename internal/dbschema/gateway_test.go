@@ -53,14 +53,14 @@ func TestGatewaySchemaApplied(t *testing.T) {
 	}
 	for _, col := range []string{"id", "seq", "created_at", "account_id", "observer", "target", "source",
 		"route", "payload_type", "len", "packet_hash", "sender_key", "status", "reason", "exp",
-		"published_at", "airtime_ms", "left_ms", "result_at", "observer_at", "kind", "via"} {
+		"published_at", "airtime_ms", "left_ms", "result_at", "observer_at", "kind", "via", "site_admin", "started_at"} {
 		has, err := TableHasColumn(db, "gateway_log", col)
 		if err != nil || !has {
 			t.Errorf("gateway_log.%s missing (%v)", col, err)
 		}
 	}
 	for _, idx := range []string{"idx_gateway_log_seq", "idx_gateway_log_created", "idx_gateway_log_hash",
-		"idx_gateway_log_observer", "idx_gateway_log_account"} {
+		"idx_gateway_log_observer", "idx_gateway_log_account", "idx_gateway_log_update"} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&n); err != nil || n != 1 {
 			t.Errorf("index %s missing", idx)

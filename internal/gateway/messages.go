@@ -44,10 +44,12 @@ const (
 	StatusUnknown       = "unknown"
 )
 
-// IsObserverStatus reports whether s is a status an observer may report.
+// IsObserverStatus reports whether s is a status an observer may report:
+// a packet command's, or StatusStarted, a Scout's answer to an update
+// message.
 func IsObserverStatus(s string) bool {
 	switch s {
-	case StatusSent, StatusDropped, StatusFailed, StatusUnknown:
+	case StatusSent, StatusDropped, StatusFailed, StatusUnknown, StatusStarted:
 		return true
 	}
 	return false

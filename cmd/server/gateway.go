@@ -848,13 +848,20 @@ type gatewayResultRow struct {
 	DownlinkResult
 }
 
-// GatewayResultsSince returns status changes after seq, oldest first.
+// GatewayResultsSince returns status changes after seq, oldest first. An
+// update message's rows are left out: every browser gets what this
+// returns, and the update log is the operator's alone (§9). Without the
+// update migration there are none, and kind may be missing.
 func (db *DB) GatewayResultsSince(ctx context.Context, seq int64, limit int) ([]gatewayResultRow, error) {
 	if !db.hasGateway() {
 		return nil, nil
 	}
+	notUpdates := ``
+	if db.hasGatewayUpdate() {
+		notUpdates = ` AND kind IS NOT '` + gateway.LogKindUpdate + `'`
+	}
 	rows, err := db.conn.QueryContext(ctx, `SELECT seq, id, status, COALESCE(reason, '') FROM gateway_log
-		WHERE seq > ? ORDER BY seq LIMIT ?`, seq, limit)
+		WHERE seq > ?`+notUpdates+` ORDER BY seq LIMIT ?`, seq, limit)
 	if err != nil {
 		return nil, err
 	}

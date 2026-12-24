@@ -97,12 +97,24 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	if err := addColumnIfMissing(rw, "gateway_log", "site_admin", "INTEGER", logf); err != nil {
 		return err
 	}
+	// started_at is when a Scout answered an update message (kind
+	// 'update') started, our clock, set once: the per-Scout limit counts
+	// it whatever result follows. NULL otherwise. It comes after kind, so
+	// a server that probes it may read kind.
+	if err := addColumnIfMissing(rw, "gateway_log", "started_at", "INTEGER", logf); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_gateway_log_seq ON gateway_log(seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_created ON gateway_log(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_hash ON gateway_log(packet_hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_observer ON gateway_log(observer, published_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_log_account ON gateway_log(account_id, created_at)`,
+		// The update rows of one Scout, for the update runner's two reads
+		// (gateway.SQLUpdateInProgress and SQLUpdatesStarted), which name
+		// the kind as this literal.
+		// PREFLIGHT: async=true reason="partial index over the update rows only (a handful per Scout); building it reads gateway_log once, which logDays bounds (30 days by default)"
+		`CREATE INDEX IF NOT EXISTS idx_gateway_log_update ON gateway_log(observer) WHERE kind = 'update'`,
 	} {
 		if _, err := rw.Exec(stmt); err != nil {
 			return fmt.Errorf("gateway_log index: %w", err)

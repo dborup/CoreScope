@@ -63,6 +63,44 @@ type Config struct {
 	// Telemetry is background telemetry, off unless the gateway is
 	// on and gateway.telemetry.enabled is true as well.
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
+
+	// Updates is updates through MeshView (Scout), off unless the gateway
+	// is on and gateway.updates.enabled is true as well.
+	Updates *UpdatesConfig `json:"updates,omitempty"`
+}
+
+// UpdatesConfig is gateway.updates: asking a Scout to update itself (§9).
+type UpdatesConfig struct {
+	// Enabled is read from the exact key gateway.updates.enabled only.
+	Enabled *bool `json:"enabled,omitempty"`
+	// PerScoutHours: at most one update a Scout answered started in this
+	// many hours, 1 to MaxUpdatePerScoutHours, default 6. An answer that
+	// started nothing does not count.
+	PerScoutHours int `json:"perScoutHours,omitempty"`
+}
+
+// gateway.updates.perScoutHours's default and largest value. The log's
+// prune keeps a started update row for the largest, whatever logDays.
+const (
+	DefaultUpdatePerScoutHours = 6
+	MaxUpdatePerScoutHours     = 7 * 24
+)
+
+// UpdatesRequested reports whether the operator switched updates through
+// MeshView on as well as the gateway. Callers must additionally require
+// accounts to be on.
+func (c *Config) UpdatesRequested() bool {
+	return c.Requested() && c.Updates != nil && c.Updates.Enabled != nil && *c.Updates.Enabled
+}
+
+// UpdatePerScout is the per-Scout limit's window: one started update in
+// it. Safe on nil.
+func (c *Config) UpdatePerScout() time.Duration {
+	h := 0
+	if c != nil && c.Updates != nil {
+		h = c.Updates.PerScoutHours
+	}
+	return time.Duration(bounded(h, MaxUpdatePerScoutHours, DefaultUpdatePerScoutHours)) * time.Hour
 }
 
 // OwnRouteEvidence reports gateway.ownRouteNeedsEvidence.
@@ -217,6 +255,10 @@ func (c *Config) ApplyGates(on func(path ...string) bool) {
 	if c.Telemetry != nil {
 		t := on("gateway", "telemetry", "enabled")
 		c.Telemetry.Enabled = &t
+	}
+	if c.Updates != nil {
+		u := on("gateway", "updates", "enabled")
+		c.Updates.Enabled = &u
 	}
 }
 
