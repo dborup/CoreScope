@@ -20,6 +20,12 @@
  *    render did. Those must have their columns hidden before they are
  *    measured (at 768 px a row is 30 px tall before that, 23.5 px after),
  *    or the packet at the top moves up 13 px or more;
+ *  - #1627: a packet above the top that is heard again goes to the first row.
+ *    The packet at the top keeps its row number and its place, whether new
+ *    packets come in between or not. The same when several are drawn together,
+ *    and while a finger holds the list; when the packet at the top is the one
+ *    heard again, the next one keeps its place. Each of those ends with the
+ *    list scrolled back to the top and the packet heard last in its first row;
  *  - a sort after live packets does not follow the packet at the top.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1609-packets-live-scroll-e2e.js
@@ -109,6 +115,29 @@ async function sendLive(s) {
   await settle(s.page);
   return p.hash;
 }
+// #1627: a packet that is in the list already, `i` packets from its first
+// start, heard again: its group goes to the first row and the count stays.
+// Waits for the render, which replaces every row. Several numbers are sent at
+// once and are drawn together.
+async function sendAgain(s, ...is) {
+  let hash;
+  await s.page.evaluate(() => { window.__drawn = document.querySelector('#pktBody tr[data-hash]'); });
+  for (const i of is) {
+    const n = s.sent++;
+    const now = new Date().toISOString();
+    hash = hashOf(i + 16);
+    const p = { ...s.live.real[0], hash, id: 1609000 + n, timestamp: now, first_seen: now, latest: now,
+      observation_id: 1609000 + n, observation_timestamp: now };
+    s.live.socket.send(JSON.stringify({ type: 'packet', data: { packet: p, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: {} } } }));
+  }
+  await s.page.waitForFunction(() => !window.__drawn.isConnected);
+  await settle(s.page);
+  return hash;
+}
+// The number, from the first start, of the packet at the top of the list.
+function numberOf(top) {
+  return Array.from({ length: 900 }, (_, i) => hashOf(i + 16)).indexOf(top.key.split('/')[0]);
+}
 function count(page) {
   return page.evaluate(() => Number(document.querySelector('#pktLeft .count').textContent.replace(/\D/g, '')));
 }
@@ -165,6 +194,26 @@ async function scrollDown(s, touch) {
     await s.page.mouse.wheel(0, 640);
     await settle(s.page);
   }
+}
+
+// Scrolls until at least DEEP packets are above the top one, so that the
+// packets heard again (numbers 3 to 6) are above it however far a fling runs.
+const DEEP = 12;
+async function scrollDeep(s, touch) {
+  for (let i = 0; i < 12; i++) {
+    await scrollDown(s, touch);
+    const top = await topPacket(s.page);
+    if (numberOf(top) >= DEEP) return top;
+  }
+  throw new Error('precondition: the list could not be scrolled ' + DEEP + ' packets down');
+}
+
+// #1627 (N1): the packet heard last went to the first row.
+async function assertFirstRow(s, hash) {
+  await s.page.evaluate(() => { document.getElementById('pktLeft').scrollTop = 0; });
+  await settle(s.page);
+  const top = await topPacket(s.page);
+  assert(top && top.key === hash + '/', `the packet heard again (${hash}) is not in the first row (${top && top.key})`);
 }
 
 async function assertKeepsTop(s, where) {
@@ -243,6 +292,114 @@ async function main() {
         await settle(s.page);
         const st2 = await s.page.evaluate(() => document.getElementById('pktLeft').scrollTop);
         assert(st2 - st >= 30, `the list stopped following the finger after the live packets (${st} -> ${st2})`);
+      } finally { await s.ctx.close(); }
+    });
+
+    for (const [w, h] of [[375, 560], [360, 640], [768, 1024], [1280, 800]]) {
+      for (const anchoring of [true, false]) {
+        await step(`${w}x${h}, scroll anchoring ${anchoring ? 'on' : 'off'}: packets above the top heard again leave the top packet in place (#1627)`, async () => {
+          const s = await openPackets(browser, w, h, { anchoring });
+          try {
+            const start = await scrollDeep(s, w < 1000);
+            const offs = [];
+            let first, i = 3;
+            for (const what of ['again', 'again', 'new', 'again', 'new', 'again']) {
+              first = what === 'new' ? await sendLive(s) : await sendAgain(s, i++);
+              const off = await packetOff(s.page, start.key);
+              assert(off !== null, `the packet at the top is no longer drawn after a packet (${what})`);
+              offs.push(off - start.off);
+            }
+            const moves = offs.map(o => o.toFixed(1)).join(', ');
+            console.log(`    the top packet moved ${moves} px`);
+            assert(offs.every(o => Math.abs(o) <= MAX_MOVE), `the packet at the top moved: ${moves} px`);
+            await s.page.evaluate(() => { document.getElementById('pktLeft').scrollTop = 0; });
+            await settle(s.page);
+            assert((await topPacket(s.page)).key === first + '/', 'precondition: the packet heard again went to the first row');
+            assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+          } finally { await s.ctx.close(); }
+        });
+      }
+    }
+
+    for (const [w, h] of [[375, 560], [360, 640], [768, 1024]]) {
+      await step(`${w}x${h}: the top packet itself heard again leaves the next one in place (#1627)`, async () => {
+        const s = await openPackets(browser, w, h);
+        try {
+          const moves = [];
+          let last = null;
+          for (let k = 0; k < 3; k++) {
+            if (!k) await scrollDeep(s, true);
+            // Half of the top row out of view, so that no sliver of a pixel
+            // decides which packet the list counts as its top.
+            await s.page.evaluate((hash) => {
+              const list = document.getElementById('pktLeft');
+              const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
+              const r = document.querySelector('#pktBody tr[data-hash="' + hash + '"]').getBoundingClientRect();
+              list.scrollTop += Math.round(r.top + r.height / 2 - line);
+            }, (await topPacket(s.page)).key.split('/')[0]);
+            await settle(s.page);
+            const top = await topPacket(s.page);
+            // The row below it as drawn: one packet has left its place already.
+            const next = await s.page.evaluate((hash) => {
+              const rows = [...document.querySelectorAll('#pktBody tr[data-hash]')];
+              return rows[rows.findIndex(r => r.dataset.hash === hash) + 1].dataset.hash + '/';
+            }, top.key.split('/')[0]);
+            const before = await packetOff(s.page, next);
+            assert(before !== null, 'precondition: the next packet is drawn');
+            const first = await sendAgain(s, numberOf(top));
+            last = first;
+            assert(first === top.key.split('/')[0], 'precondition: the top packet was the one heard again');
+            const after = await packetOff(s.page, next);
+            assert(after !== null, 'the next packet is no longer drawn');
+            moves.push(after - before);
+          }
+          console.log(`    the next packet moved ${moves.map(m => m.toFixed(1)).join(', ')} px`);
+          assert(moves.every(m => Math.abs(m) <= MAX_MOVE), `the next packet moved: ${moves.map(m => m.toFixed(1)).join(', ')} px`);
+          await assertFirstRow(s, last);
+          assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+        } finally { await s.ctx.close(); }
+      });
+
+      await step(`${w}x${h}: several packets heard again in one render leave the top packet in place (#1627)`, async () => {
+        const s = await openPackets(browser, w, h);
+        try {
+          const start = await scrollDeep(s, true);
+          const offs = [];
+          let last = null;
+          for (const is of [[3, 4, 5], [6, 7, 8, 9]]) {
+            last = await sendAgain(s, ...is);
+            const off = await packetOff(s.page, start.key);
+            assert(off !== null, 'the packet at the top is no longer drawn');
+            offs.push(off - start.off);
+          }
+          console.log(`    the top packet moved ${offs.map(o => o.toFixed(1)).join(', ')} px`);
+          assert(offs.every(o => Math.abs(o) <= MAX_MOVE), `the packet at the top moved: ${offs.map(o => o.toFixed(1)).join(', ')} px`);
+          await assertFirstRow(s, last);
+          assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+        } finally { await s.ctx.close(); }
+      });
+    }
+
+    await step('375x560: a packet heard again while a finger holds the list leaves the packet under the finger (#1627)', async () => {
+      const s = await openPackets(browser, 375, 560);
+      try {
+        await scrollDeep(s, true);
+        const finger = await swipe(s, 200, { lift: false });
+        await s.page.waitForTimeout(150);
+        const under = () => s.page.evaluate(({ x, y }) => {
+          const tr = document.elementFromPoint(x, y).closest('tr[data-hash]');
+          return tr ? { key: tr.dataset.hash, top: tr.getBoundingClientRect().top } : null;
+        }, finger);
+        const before = await under();
+        assert(before, 'precondition: a packet is under the finger');
+        await sendAgain(s, 3);
+        const last = await sendAgain(s, 4);
+        const after = await under();
+        console.log(`    under the finger: ${before.key} at ${before.top.toFixed(1)}, after 2 packets heard again ${after && after.key} at ${after && after.top.toFixed(1)}`);
+        await s.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        assert(after && after.key === before.key, `another packet is under the finger (${after && after.key}, was ${before.key})`);
+        assert(Math.abs(after.top - before.top) <= MAX_MOVE, `the packet under the finger moved ${(after.top - before.top).toFixed(1)} px`);
+        await assertFirstRow(s, last);
       } finally { await s.ctx.close(); }
     });
 

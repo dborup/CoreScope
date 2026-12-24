@@ -130,6 +130,7 @@ async function main() {
         window.fixturePages = {};
         registerPage = (name, mod) => { window.fixturePages[name] = mod; };
       });
+      await page.addScriptTag({ path: path.join(PUB, 'table-focus.js') }); // packets.js needs it (#1632)
       await page.addScriptTag({ path: path.join(PUB, 'packets.js') });
       await page.evaluate(() => {
         DagiFilter.syncFromUrl(location.hash); // the router does this before init()

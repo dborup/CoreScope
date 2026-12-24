@@ -456,15 +456,18 @@
       var sel = $('console-access-observer');
       var keep = sel.value;
       var opts = st.cands.map(function (c) { return option(deps.MS.candidateKey(c), deps.MS.observerLabel(c)); });
-      if (ownOffered()) {
+      // An own route starts at one of the account's own observers: with
+      // none listed (st.noOwn), none is offered.
+      var own = ownOffered() && !st.noOwn;
+      if (own) {
         if (!st.cands.length) opts.push(option('', 'No route offered', true));
         opts.push(option(deps.MS.OWN_KEY, 'Own route…'));
       }
       sel.replaceChildren.apply(sel, opts);
       var keys = st.cands.map(deps.MS.candidateKey);
-      if (ownOffered()) keys.push(deps.MS.OWN_KEY);
+      if (own) keys.push(deps.MS.OWN_KEY);
       sel.value = keys.indexOf(keep) >= 0 ? keep : st.cands.length ? keys[0] : '';
-      show('console-access-pick', st.cands.length > 0 || ownOffered());
+      show('console-access-pick', st.cands.length > 0 || own);
       observerPicked();
     }
 
@@ -499,6 +502,7 @@
           ? 'Sending to repeaters is not turned on in this CoreScope.'
           : 'Could not read the observers. Reload the page to try again.');
         st.cands = [];
+        st.noOwn = '';
         renderObservers();
         return;
       }
@@ -521,7 +525,7 @@
       st.gw = Array.isArray(gw.observers) ? gw.observers : [];
       st.cands = observersFor(deps.MS, gw.observers, st.direct, st.routes, st.node);
       st.spacingMs = Math.max(0, Number(gw.spacing_ms) || 0);
-      var noOwn = deps.MS.noOwnScout(gw);
+      var noOwn = st.noOwn = deps.MS.noOwnScout(gw);
       text('console-access-none', st.cands.length ? '' : noOwn
         ? (noOwn === 'quiet' ? deps.MS.OWN_SCOUT_QUIET
           : deps.MS.NO_OWN_SCOUT + ' To use one, link its node to your account on MeshView\u2019s Account page.')
