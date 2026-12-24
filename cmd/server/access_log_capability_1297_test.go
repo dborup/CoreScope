@@ -266,6 +266,7 @@ var publicParamRoutes = map[string]string{
 	"GET /api/observers/{id}/neighbors":                            paramMeshID,
 	"GET /api/observers/{id}/neighbors/metrics":                    paramMeshID,
 	"GET /api/observers/{id}/neighbors/{pubkey}/metrics":           paramMeshID,
+	"GET /api/observers/{id}/relays":                               paramMeshID,
 	"DELETE /api/account/identities/{identityId}":                  paramSession,
 	"POST /api/account/identities/{identityId}/label":              paramSession,
 	"DELETE /api/account/passkeys/credentials/{credentialId}":      paramSession,

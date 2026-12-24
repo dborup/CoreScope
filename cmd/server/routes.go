@@ -214,6 +214,9 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
+	// Cache of /api/observers/{id}/relays (#951, relay_graph_route.go).
+	relays relayState
+
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
@@ -729,6 +732,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// #1397 M5: the daily per-observer summary.
 	r.HandleFunc("/api/observers/{id}/daily", s.handleObserverDaily).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
+	r.HandleFunc("/api/observers/{id}/relays", s.handleObserverRelays).Methods("GET")
 	// #633 M3: every visible neighbour's SNR history in one request. A
 	// static path, registered before {pubkey} so it can never be read as
 	// a neighbour key.
@@ -5580,6 +5584,12 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// #1648: "Coverage by Observer" lists no observer on the observer
+	// blacklist; the totals keep counting its traffic. That blacklist is
+	// fixed for the process lifetime (obsBlacklistSet), so the cached
+	// response is filtered once, before any placement work.
+	resp.Observers = visibleOf(s.hiddenIdentities(), resp.Observers, hidesWardrivingObserver)
+
 	// #1122 M3: an observer with no real position is shown at its
 	// postnummer before its IATA centroid.
 	s.applyWardrivingPostnummer(r.Context(), resp.Observers)
@@ -5668,6 +5678,14 @@ func (s *Server) handleWardrivingSenderMessages(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
+	}
+	// #1648: a reception by an observer on the observer blacklist is not
+	// listed; the message and its path stay.
+	if s.cfg != nil && len(s.cfg.ObserverBlacklist) > 0 {
+		hidden := s.hiddenIdentities()
+		for i := range resp.Messages {
+			resp.Messages[i].Observations = visibleOf(hidden, resp.Messages[i].Observations, hidesWardrivingObservation)
+		}
 	}
 	writeJSON(w, resp)
 }

@@ -7056,14 +7056,14 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 	var obsQuery string
 	if db.isV3() {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
 			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
@@ -7088,10 +7088,10 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 
 	for obsRows.Next() {
 		var txID int64
-		var observerName sql.NullString
+		var observerPubkey, observerName sql.NullString
 		var snr, rssi sql.NullFloat64
 		var direction, pathJSON sql.NullString
-		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
+		if err := obsRows.Scan(&txID, &observerPubkey, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
 			continue
 		}
 		idx, ok := txIndex[txID]
@@ -7103,8 +7103,9 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			ObserverName: observerName.String,
 			// #1371: as measured; the response has no null, so no reading
 			// stays 0 as a NULL column always did.
-			SNR:  measuredSNR(snr, rssi, direction.String).Float64,
-			RSSI: measuredRSSI(rssi, direction.String).Float64,
+			SNR:            measuredSNR(snr, rssi, direction.String).Float64,
+			RSSI:           measuredRSSI(rssi, direction.String).Float64,
+			observerPubkey: observerPubkey.String,
 		})
 		if pathJSON.Valid && pathJSON.String != "" {
 			var path []string

@@ -156,7 +156,11 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     }
     const sec = await page.$eval(SECTION, (s) => ({
       heading: s.querySelector('h4').textContent.trim(), imgs: s.querySelectorAll('img').length, xss: window.__xss,
-      after: s.parentNode.id === 'obsTelemetryRegion' && !!s.parentNode.previousElementSibling.querySelector('#obsNeighborsHeading'),
+      // In document order: Direct Neighbors, this section, the charts. Other
+      // sections may stand between them (#951's relays).
+      after: s.parentNode.id === 'obsTelemetryRegion' &&
+        !!(document.getElementById('obsNeighborsHeading').compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        !!(s.compareDocumentPosition(document.getElementById('obsChartsRegion')) & Node.DOCUMENT_POSITION_FOLLOWING),
       text: s.textContent,
     }));
     assert(sec.heading === 'Telemetry' && sec.after, 'the section: ' + JSON.stringify(sec));

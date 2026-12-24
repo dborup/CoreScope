@@ -168,6 +168,30 @@ test('target falls back: a gone control gives the row; a header row with nothing
   eq(T.target(null, { cell: -1, control: -1 }), null);
 });
 
+// #1662: closing the slide-over after a redraw that dropped its row.
+test('target with rows: a gone row gives the row now in its place, else the last', () => {
+  const { rows } = table();
+  const third = h('tr', { tabindex: 0, 'data-id': 'c' }, h('td', {}));
+  rows[1].parentNode.append(third);
+  const all = rows[0].parentNode.children;
+  eq(T.target(null, { row: 1, cell: -1, control: -1 }, all) === rows[1], true, 'the row in its place');
+  eq(T.target(null, { row: 7, cell: -1, control: -1 }, all) === third, true, 'the last row');
+  // The same control in the stand-in row, as for the row itself.
+  eq(T.target(null, { row: 0, cell: 2, control: 0 }, all) === rows[0].cells[2].children[1], true, 'its compare box');
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }, []), null, 'no rows');
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }), null, 'no rows given');
+  eq(T.target(rows[1], { row: 0, cell: -1, control: -1 }, all) === rows[1], true, 'a found row wins over its place');
+});
+
+test('target with rows: a row that takes no focus (a spacer) gives the nearest before it', () => {
+  const { rows } = table();
+  const body = rows[0].parentNode;
+  body.append(h('tr', { id: 'vscroll-bottom' }, h('td', { colspan: 9 })));
+  eq(T.target(null, { row: 2, cell: -1, control: -1 }, body.children) === rows[1], true, 'the row before the spacer');
+  const empty = h('tbody', {}, h('tr', {}, h('td', {})));
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }, empty.children), null, '"No nodes found" takes no focus');
+});
+
 test('focus does not scroll', () => {
   const { rows } = table();
   T.focus(rows[0]);
