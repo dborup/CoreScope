@@ -12,14 +12,14 @@ const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 const { findSuspects, parseArgs, buildTree } = require('./scripts/e2e-fixture-age-audit');
 
-const hasSqlite = spawnSync('sqlite3', ['-version']).status === 0;
+const hasSqlite = spawnSync('sqlite3', ['-cmd', '.timeout 5000', '-version']).status === 0;
 function tmp(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 function sql(db, q) {
-  const r = spawnSync('sqlite3', [db, q], { encoding: 'utf8' });
+  const r = spawnSync('sqlite3', ['-cmd', '.timeout 5000', db, q], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim();
 }
