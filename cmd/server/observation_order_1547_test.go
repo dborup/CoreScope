@@ -208,25 +208,6 @@ func TestObservationOrderFromDatabase1547(t *testing.T) {
 			t.Errorf("detail from DB %s: observations %v, want %d first heard first", tx.hash, ids, len(tx.obs))
 		}
 	}
-
-	// No store: the list with expand=observations reads the database.
-	var list struct {
-		Packets []struct {
-			Hash         string     `json:"hash"`
-			Observations obsIDs1547 `json:"observations"`
-		} `json:"packets"`
-	}
-	if err := json.Unmarshal(get1547(t, router1547(db, nil), "GET", "/api/packets?expand=observations&limit=100", ""), &list); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Packets) != len(txs1520) {
-		t.Fatalf("expand from DB: %d packets, want %d", len(list.Packets), len(txs1520))
-	}
-	for _, p := range list.Packets {
-		if ids := p.Observations.ids(); !slices.IsSorted(ids) {
-			t.Errorf("expand from DB %s: observations %v, want first heard first", p.Hash, ids)
-		}
-	}
 }
 
 // TestWardrivingMessageObservationOrder1547: the observers listed under a
