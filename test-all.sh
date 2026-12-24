@@ -32,6 +32,7 @@ run test-packet-filter.js
 run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
+run test-observer-relays.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -43,6 +44,7 @@ run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-issue-1480-account-favorites.js
+run test-342-favorites-sync.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
@@ -407,11 +409,13 @@ run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
+run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-analytics-dagi-links.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js

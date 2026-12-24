@@ -85,6 +85,7 @@ function makeCtx(shared) {
   load('payload-labels.js');
   load('roles.js');
   load('my-nodes.js');
+  load('favorites.js'); // #342 M2: index.html loads it before app.js
   load('app.js');
   // nodes.js needs these page globals at load; none touch favorites.
   ctx.registerPage = () => {};

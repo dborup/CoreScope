@@ -170,6 +170,8 @@ function load() {
   };
   ctx.window.document = ctx.document;
   vm.createContext(ctx);
+  // The row keydown asks the real TableFocus whose key it is (#1644).
+  vm.runInContext(fs.readFileSync('public/table-focus.js', 'utf8'), ctx, { filename: 'public/table-focus.js' });
   vm.runInContext(fs.readFileSync('public/observers.js', 'utf8'), ctx, { filename: 'public/observers.js' });
 
   return {
@@ -183,11 +185,12 @@ function load() {
       target: { closest: (sel) => (sel === 'tr[data-action="navigate"]' ? { dataset: { value: href } } : null) },
       preventDefault: noop,
     }),
-    rowKeyEvent: (href, key) => ({
-      key: key || 'Enter',
-      target: { closest: (sel) => (sel === 'tr[data-action="navigate"]' ? { dataset: { value: href } } : null) },
-      preventDefault: noop,
-    }),
+    // The row itself has the focus, so it is the key's target.
+    rowKeyEvent: (href, key) => {
+      const row = { dataset: { value: href }, contains: (el) => el === row };
+      row.closest = (sel) => (sel === 'tr[data-action="navigate"]' ? row : null);
+      return { key: key || 'Enter', target: row, preventDefault: noop };
+    },
     // An event that matches nothing (as if it hit #app chrome outside the page).
     inertEvent: () => ({ key: 'Enter', target: { closest: () => null }, preventDefault: noop }),
   };

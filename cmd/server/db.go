@@ -897,6 +897,10 @@ type PacketResult struct {
 	// an answer that was not cut.
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
+	// Partial says packets in the query's window are no longer in memory
+	// and SQLite could not be read, so the answer may leave some out
+	// (#1533). Absent from a complete answer.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
@@ -6516,11 +6520,14 @@ func (db *DB) getChannelScopeRegions(since string) (map[string][]string, error) 
 func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsResponse, error) {
 	var since string
 	var bucketExpr string
+	windowDur := 24 * time.Hour
 	switch window {
 	case "1h":
+		windowDur = time.Hour
 		since = time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT%H:', first_seen) || printf('%02d', (CAST(strftime('%M', first_seen) AS INTEGER) / 5) * 5) || ':00Z'`
 	case "7d":
+		windowDur = 7 * 24 * time.Hour
 		since = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`
 	default:
@@ -6749,6 +6756,14 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 		return nil, err
 	}
 	resp.GPSShares = gpsShares
+
+	// Passive wardriving (#1643): discovery requests and answers. Not
+	// tied to the channel; the handler names it per request.
+	discovery, err := db.getWardrivingDiscovery(since, bucketExpr, windowDur)
+	if err != nil {
+		return nil, err
+	}
+	resp.Discovery = discovery
 
 	return resp, nil
 }
@@ -7041,14 +7056,14 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 	var obsQuery string
 	if db.isV3() {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
 			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
@@ -7073,10 +7088,10 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 
 	for obsRows.Next() {
 		var txID int64
-		var observerName sql.NullString
+		var observerPubkey, observerName sql.NullString
 		var snr, rssi sql.NullFloat64
 		var direction, pathJSON sql.NullString
-		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
+		if err := obsRows.Scan(&txID, &observerPubkey, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
 			continue
 		}
 		idx, ok := txIndex[txID]
@@ -7088,8 +7103,9 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			ObserverName: observerName.String,
 			// #1371: as measured; the response has no null, so no reading
 			// stays 0 as a NULL column always did.
-			SNR:  measuredSNR(snr, rssi, direction.String).Float64,
-			RSSI: measuredRSSI(rssi, direction.String).Float64,
+			SNR:            measuredSNR(snr, rssi, direction.String).Float64,
+			RSSI:           measuredRSSI(rssi, direction.String).Float64,
+			observerPubkey: observerPubkey.String,
 		})
 		if pathJSON.Valid && pathJSON.String != "" {
 			var path []string

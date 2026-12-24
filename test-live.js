@@ -167,6 +167,7 @@ function makeLiveSandbox({ withAppJs = false, withHopFilter = false, storage = {
   loadInCtx(ctx, 'public/payload-labels.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/live-heard-filter.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   if (withAppJs) loadInCtx(ctx, 'public/app.js');
@@ -313,6 +314,7 @@ console.log('\n=== live.js: expandToBufferEntriesAsync ===');
   loadInCtx(ctx, 'public/payload-labels.js');
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/live-heard-filter.js');
   loadInCtx(ctx, 'public/packet-helpers.js');
   try { loadInCtx(ctx, 'public/live.js'); } catch (e) {
@@ -862,12 +864,105 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     r.advance(60000);
     assert.strictEqual(r.VCR.replayClock, null, 'the replay clock stays cleared (nothing played after LIVE)');
   });
+
+  // #1533 — the replay's status line (#vcrPageStatus) as a plain object,
+  // with every text it was given, and pages answered when the test says.
+  function withPageStatus(r) {
+    const el = { hidden: true, dataset: {}, shown: [], getBoundingClientRect: () => ({ height: 20 }) };
+    let text = '';
+    Object.defineProperty(el, 'textContent', { get: () => text, set: (v) => { text = v; if (v) el.shown.push(v); } });
+    const byId = r.ctx.document.getElementById;
+    r.ctx.document.getElementById = (id) => (id === 'vcrPageStatus' ? el : byId(id));
+    const held = [];
+    // Only the replay's pages; loadNodes()' other requests never answer.
+    r.ctx.fetch = (url) => new Promise((res) => { if (url.startsWith('/api/packets?')) held.push({ url, res }); });
+    const T = Date.UTC(2026, 0, 2);
+    const answer = (i, ids, extra) => held[i].res({
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: () => Promise.resolve(Object.assign({ packets: ids.map((id) => ({ id, hash: 'p' + id, timestamp: new Date(T + id * 1000).toISOString(), raw_hex: '00', path_json: '[]' })) }, extra)),
+    });
+    return { el, held, answer };
+  }
+  const ids = (from, n) => Array.from({ length: n }, (_, k) => from + k);
+
+  for (const [name, start] of [
+    ['Rewind', (r) => r.ctx.window._liveVcrRewind(3600000)],
+    ['a scrub', (r) => r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000)],
+  ]) {
+    test(`#1533: ${name} whose first page is slow says it is loading; the line goes when the page comes`, async () => {
+      const r = makeReplay();
+      const s = withPageStatus(r);
+      start(r);
+      assert.strictEqual(s.held.length, 1, 'precondition: the first page was asked for');
+      r.advance(399);
+      assert.strictEqual(s.el.hidden, true, 'a quick page shows no line (no flash)');
+      r.advance(1);
+      assert.strictEqual(s.el.hidden, false, 'a slow first page shows the waiting line');
+      assert.strictEqual(s.el.dataset.kind, 'waiting');
+      assert.strictEqual(s.el.textContent, 'Loading packets…');
+      s.answer(0, [1, 2, 3]);
+      await settle();
+      assert.strictEqual(s.el.hidden, true, 'the line goes when the first page has come');
+      assert.strictEqual(r.VCR.mode, 'REPLAY');
+    });
+
+    test(`#1533: ${name} whose first page comes at once shows no line`, async () => {
+      const r = makeReplay();
+      const s = withPageStatus(r);
+      start(r);
+      s.answer(0, [1, 2, 3]);
+      await settle();
+      r.advance(400);
+      assert.deepStrictEqual(s.el.shown, [], 'no status text at all');
+    });
+  }
+
+  test('#1533: a page the server marks partial says once that packets were skipped; it stays up while the replay plays', async () => {
+    const r = makeReplay();
+    const s = withPageStatus(r);
+    r.ctx.window._liveVcrReplayFromTs(Date.now() - 600000);
+    s.answer(0, ids(1, 50)); // a full first page: more to come
+    await settle();
+    assert.strictEqual(s.held.length, 2, 'precondition: the next page was asked for');
+    assert.strictEqual(s.el.hidden, true, 'a complete page says nothing');
+    // limit 3 as the server applied it: a full page, so a third follows.
+    s.answer(1, ids(60, 3), { partial: true, limit: 3 });
+    await settle();
+    assert.strictEqual(s.el.hidden, false);
+    assert.strictEqual(s.el.dataset.kind, 'partial');
+    assert.ok(/skipped/.test(s.el.textContent), 'the line says packets were skipped: ' + s.el.textContent);
+    r.advance(1000); // the next group's tick asks for the next page
+    await settle();
+    assert.strictEqual(s.held.length, 3, 'precondition: a third page was asked for');
+    s.answer(2, ids(70, 2));
+    await settle();
+    r.advance(5000);
+    assert.strictEqual(s.el.dataset.kind, 'partial', 'still up while the replay plays');
+    assert.strictEqual(s.el.shown.filter((t) => /skipped/.test(t)).length, 1, 'said once');
+  });
+
+  test('#1533: a first page marked partial says so too; a replay without one never does', async () => {
+    const r = makeReplay();
+    const s = withPageStatus(r);
+    r.ctx.window._liveVcrRewind(3600000);
+    s.answer(0, [1, 2, 3], { partial: true });
+    await settle();
+    assert.strictEqual(s.el.dataset.kind, 'partial');
+    const r2 = makeReplay();
+    const s2 = withPageStatus(r2);
+    r2.ctx.window._liveVcrRewind(3600000);
+    s2.answer(0, [1, 2, 3]);
+    await settle();
+    r2.advance(60000);
+    assert.ok(!s2.el.shown.some((t) => /skipped/.test(t)), 'no skipped line: ' + s2.el.shown);
+  });
 }
 
 // ===== getFavoritePubkeys =====
 console.log('\n=== live.js: getFavoritePubkeys ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   const getFavPubkeys = ctx.window._liveGetFavoritePubkeys;
   assert.ok(getFavPubkeys, '_liveGetFavoritePubkeys must be exposed');
 
@@ -925,7 +1020,7 @@ console.log('\n=== live.js: getFavoritePubkeys ===');
 // ===== packetInvolvesFavorite =====
 console.log('\n=== live.js: packetInvolvesFavorite ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   // Clean localStorage to avoid leakage from prior test sections
   ctx.localStorage.removeItem('meshcore-favorites');
   ctx.localStorage.removeItem('meshcore-my-nodes');
@@ -967,7 +1062,7 @@ console.log('\n=== live.js: packetInvolvesFavorite ===');
 // ===== isNodeFavorited =====
 console.log('\n=== live.js: isNodeFavorited ===');
 {
-  const ctx = makeLiveSandbox();
+  const ctx = makeLiveSandbox({ withAppJs: true }); // #342 M2: the real getFavorites
   // Clean localStorage to avoid leakage from prior test sections
   ctx.localStorage.removeItem('meshcore-favorites');
   ctx.localStorage.removeItem('meshcore-my-nodes');
@@ -1418,8 +1513,9 @@ console.log('\n=== live.js: source-level safety checks ===');
   });
 
   test('VCR rewind and scrub fetch pages, never one 10,000-packet answer (#1502)', () => {
-    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(from))'), 'vcrRewind pages from the window start');
-    assert.ok(src.includes('fetchReplayPageRetrying(newReplayPager(fetchFrom))'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(src.includes('fetchFirstReplayPage(from)'), 'vcrRewind pages from the window start');
+    assert.ok(src.includes('fetchFirstReplayPage(fetchFrom)'), 'vcrReplayFromTs pages from the scrub point');
+    assert.ok(src.includes('return fetchReplayPageRetrying(pager).then('), 'the first page goes through the pager');
     assert.ok(!/limit=10000|LIVE_MAP_MAX_NODES\}&grouped/.test(src), 'no single big replay fetch is left');
     assert.ok(!src.includes('const existingIds = new Set(VCR.buffer.map'),
       'the rewind replaces the buffer (its pages run on to now), so no id dedup against it');
