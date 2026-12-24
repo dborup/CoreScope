@@ -185,11 +185,13 @@ test('a repeater link is a 44 px tap target itself, not only its row (F5)', () =
   assert(rule && /min-height:\s*44px/.test(rule) && /display:\s*inline-flex/.test(rule), 'rule: ' + rule);
 });
 
-test('the seed\'s comment distances match its coordinates (F11)', () => {
-  const sql = require('fs').readFileSync(require('path').join(__dirname, 'test-fixtures/seed-1036-dagi-links.sql'), 'utf8');
+test('the seeds\' comment distances match their coordinates (F11; #1036 M2 seed too)', () => {
+  // The M2 seed is applied after the M1 seed and links to its repeaters.
+  const sql = ['test-fixtures/seed-1036-dagi-links.sql', 'test-fixtures/seed-1036-dagi-cuts.sql']
+    .map((f) => require('fs').readFileSync(require('path').join(__dirname, f), 'utf8')).join('\n');
   const pos = {};
   sql.replace(/'(e1036[0-9a-f]+)', 'DK1036 (\w+)', 'repeater', ([\d.]+), ([\d.]+)/g, (m, pk, nm, lat, lon) => { pos[nm] = [Number(lat), Number(lon)]; });
-  const alias = { 'Korsør': 'Korsoer', 'Nexø': 'Nexoe', 'Rønne': 'Roenne' };
+  const alias = { 'Korsør': 'Korsoer', 'Nexø': 'Nexoe', 'Rønne': 'Roenne', 'Stubbekøbing': 'Stubbekoebing', 'Nykøbing': 'Nykoebing', 'Sakskøbing': 'Sakskoebing' };
   const hav = (a, b) => {
     const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) ** 2;
@@ -205,7 +207,7 @@ test('the seed\'s comment distances match its coordinates (F11)', () => {
     assert(Math.abs(km - Number(m[3])) <= Math.max(2, km * 0.05), line.trim() + ': the coordinates give ' + km.toFixed(1) + ' km');
     checked++;
   });
-  assert(checked >= 2, 'distances checked: ' + checked);
+  assert(checked >= 8, 'distances checked: ' + checked);
 });
 
 test('the area card lists the neighbours of the picked area from area=', async () => {
@@ -214,7 +216,8 @@ test('the area card lists the neighbours of the picked area from area=', async (
   const fyn = answer({ area: FYN, isolated: [], within: 4, crossing: 2 });
   const c = L.areaCard({ doc: doc, fetch: fakeFetch({ 'landsdel:218540': fyn }, log), layer: 'landsdel', code: '218540', name: 'Fyn' });
   await c.load();
-  assert.deepStrictEqual(log, ['/api/analytics/dagi-links?layer=landsdel&area=218540']);
+  // #1036 M2: the cuts are fetched next to the links, one request each.
+  assert.deepStrictEqual(log, ['/api/analytics/dagi-links?layer=landsdel&area=218540', '/api/analytics/dagi-links/cuts?layer=landsdel&area=218540']);
   assert.strictEqual(c.el.getAttribute('aria-label'), 'Links to neighbouring areas');
   const rows = byClass(c.el, 'analytics-dagi-links-pair');
   assert.strictEqual(rows.length, 1);
@@ -237,14 +240,163 @@ test('the area card of an island says it, and a postnummer gets no card', async 
 
 test('a stopped card draws nothing', async () => {
   const doc = makeDoc();
-  let release;
-  const slow = () => new Promise((r) => { release = () => r({ ok: true, json: () => Promise.resolve(answer({ area: FYN })) }); });
+  const pending = []; // #1036 M2: the links and the cuts, both held
+  const slow = (url) => new Promise((r) => { pending.push(() => r({ ok: true, json: () => Promise.resolve(/\/cuts\?/.test(url) ? cutsAnswer({ area: FYN }) : answer({ area: FYN })) })); });
   const c = L.areaCard({ doc: doc, fetch: slow, layer: 'landsdel', code: '218540', name: 'Fyn' });
   const done = c.load();
   c.stop();
-  release();
+  pending.forEach((release) => release());
   await done;
+  assert.strictEqual(pending.length, 2);
   assert.strictEqual(byClass(c.el, 'analytics-dagi-links-pair').length, 0);
+  assert.strictEqual(byClass(c.el, 'analytics-dagi-cuts-item').length + byClass(c.el, 'analytics-dagi-cuts-caveat').length, 0);
+});
+
+// --- #1036 M2: what a picked area depends on ------------------------------
+const GULD = { code: '0376', name: 'Guldborgsund' };
+const LOLLAND = { code: '0360', name: 'Lolland' };
+const VORD = { code: '0390', name: 'Vordingborg' };
+const PKS = 'ee'.repeat(32);
+
+function cutsAnswer(over) {
+  return Object.assign({
+    layer: 'kommune', area: GULD, builtAt: '2026-12-24T12:00:00Z', hours: 168,
+    rules: { minHeard: 5, maxKm: 120, roles: ['repeater'], minCutOff: 3 },
+    totals: { links: 40, placed: 20, ambiguous: 3, withheld: 2, nonRepeater: 8, belowMinHeard: 4, unpositioned: 2, abroad: 1, doubtful: 0 },
+    repeaters: 30, mainRepeaters: 27,
+    areas: [{ area: GULD, repeaters: 5, separate: 0, cuts: [{ repeater: node(PKS, 'Stubbekøbing S', GULD), cutOff: 11, cutOffHere: 4,
+      areas: [{ area: LOLLAND, count: 6 }, { area: GULD, count: 4 }, { area: VORD, count: 1 }] }] }],
+    networks: [],
+  }, over || {});
+}
+
+test('a cut says every counted link went through it, never that it will fail', () => {
+  const r = cutsAnswer();
+  const e = r.areas[0];
+  const s = T.dependsText(e.cuts[0], e, GULD.code, 'Guldborgsund', 'the last 7 days');
+  assert.strictEqual(s, 'Every counted link from 4 of the 5 repeaters in Guldborgsund to the rest of the network went through it in the last 7 days.' +
+    ' The same holds for 11 repeaters in all: Lolland 6, Guldborgsund 4, Vordingborg 1.');
+  assert(!/will|fail/i.test(s), s);
+  // The cut repeater in another area, cutting off all of this one.
+  const c = { repeater: node(PKS, 'X', VORD), cutOff: 5, cutOffHere: 5, areas: [{ area: GULD, count: 5 }] };
+  assert.strictEqual(T.dependsText(c, e, GULD.code, 'Guldborgsund', 'the last 7 days'),
+    'Every counted link from all 5 repeaters in Guldborgsund to the rest of the network went through it in the last 7 days. It is in Vordingborg.');
+});
+
+test('the caveat names few observers, the thresholds and the links left out (hidden too)', () => {
+  const s = T.cutsCaveat(cutsAnswer(), true);
+  assert(/can look critical only because we have few observers there/.test(s), s);
+  assert.strictEqual(s.indexOf(T.FEW_OBSERVERS_NONE), -1);
+  // Nothing listed: no "look critical", but still the few observers.
+  const none = T.cutsCaveat(cutsAnswer(), false);
+  assert(none.indexOf(T.FEW_OBSERVERS_NONE) >= 0 && !/look critical/.test(none), none);
+  assert(/fewer than 5 times or longer than 120 km/.test(s), s);
+  assert(/Left out on the whole site: 6 links that could not be placed and 2 links with a hidden repeater\. Any of them may be a second path\./.test(s), s);
+  assert(!/will|fail/i.test(s), s);
+  const clean = T.cutsCaveat(cutsAnswer({ totals: { withheld: 0 } }), true);
+  assert(!/Left out/.test(clean), clean);
+  // Repeaters in a separate network: a link left out may be what connects them.
+  assert(/Any of them may connect this network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), false, { repeaters: 3, separate: 3 })));
+  assert(/Any of them may be a second path, or connect the separate network to the main one\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 2 })));
+  assert(/Any of them may be a second path\.$/.test(T.cutsCaveat(cutsAnswer(), true, { repeaters: 7, separate: 0 })));
+});
+
+test('more than four areas, and more cuts than listed, are counted in words', async () => {
+  const areas = ['A', 'B', 'C', 'D', 'E', 'F'].map((n, i) => ({ area: { code: n, name: n }, count: 9 - i }));
+  const cut = { repeater: node(PKS, 'X', GULD), cutOff: 39, cutOffHere: 9, areas: areas };
+  assert(/in all: A 9, B 8, C 7, D 6 and 2 more areas\.$/.test(T.dependsText(cut, { repeaters: 12 }, GULD.code, 'Guldborgsund', 'the last 7 days')));
+  const txt = async (total) => {
+    const r = cutsAnswer({ areas: [{ area: GULD, repeaters: 12, separate: 0, cuts: [cut], cutsTotal: total }] });
+    const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
+    const c = L.areaCard({ doc: makeDoc(), fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+    await c.load();
+    return textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
+  };
+  assert(/3 more repeaters like these are not listed\./.test(await txt(4)));
+  assert(/1 more repeater like these is not listed\./.test(await txt(2)));
+  assert(!/not listed/.test(await txt(1)));
+});
+
+test('a separate network says separate radio network, whole or in part', () => {
+  const win = 'the last 7 days';
+  assert.strictEqual(T.separateText({ repeaters: 29, separate: 29 }, 'Bornholm', win),
+    'The 29 repeaters with counted links in Bornholm are a separate radio network with no counted link to the main network in the last 7 days. ' +
+    'Packets from there can still reach this site through internet-connected observers.');
+  assert(/^2 of the 7 repeaters with counted links in Fyn are in a separate radio network/.test(T.separateText({ repeaters: 7, separate: 2 }, 'Fyn', win)));
+  assert.strictEqual(T.separateText({ repeaters: 7, separate: 0 }, 'Fyn', win), '');
+  // One repeater of a network that reaches outside the area.
+  assert(/^1 of the 3 repeaters with counted links in Fyn is in a separate radio network with/.test(T.separateText({ repeaters: 3, separate: 1 }, 'Fyn', win, 1)));
+  assert(/^The only repeater with counted links in Ærø is in a separate radio network with/.test(T.separateText({ repeaters: 1, separate: 1 }, 'Ærø', win, 1)));
+  // Two networks (Rønne-Aakirkeby and Nexø-Svaneke, no link between them).
+  assert(/^The 4 repeaters with counted links in Bornholm are in 2 separate radio networks with no counted link to the main network/.test(T.separateText({ repeaters: 4, separate: 4 }, 'Bornholm', win, 2)));
+  assert(/^4 of the 10 repeaters with counted links in Region Sjælland are in 2 separate radio networks with/.test(T.separateText({ repeaters: 10, separate: 4 }, 'Region Sjælland', win, 2)));
+  // No cut: said plainly, and nothing for an area that is all separate.
+  assert.strictEqual(T.noCutText({ repeaters: 7, separate: 0 }, 'Fyn', win, 3),
+    'In the last 7 days, no single repeater carried every counted link from 3 or more of the repeaters in Fyn to the rest of the network.');
+  assert.strictEqual(T.noCutText({ repeaters: 29, separate: 29 }, 'Bornholm', win, 3), '');
+  assert(/No repeater in Fyn has a counted link/.test(T.noCutText({ repeaters: 0, separate: 0 }, 'Fyn', win, 3)));
+});
+
+test('the area card lists what the area depends on, linked to the repeater', async () => {
+  const doc = makeDoc();
+  const log = [];
+  const links = answer({ layer: 'kommune', area: GULD, pairs: [], isolated: [], doubtful: [], doubtfulCrossing: 0 });
+  // The links and the cuts share layer and area, so answer by path.
+  const fetch = (url) => {
+    log.push(url);
+    const body = /\/cuts\?/.test(url) ? cutsAnswer() : links;
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+  };
+  const c2 = L.areaCard({ doc: doc, fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+  await c2.load();
+  const dep = byClass(c2.el, 'analytics-dagi-cuts')[0];
+  assert(dep, 'no Depends on section');
+  assert(/^Depends on/.test(textOf(dep)));
+  const items = byClass(dep, 'analytics-dagi-cuts-item');
+  assert.strictEqual(items.length, 1);
+  const a = byClass(items[0], 'analytics-dagi-links-node')[0];
+  assert.strictEqual(a.href, '#/nodes/' + PKS);
+  assert.strictEqual(textOf(a), 'Stubbekøbing S');
+  assert(/few observers there/.test(textOf(dep)));
+  assert(!/will fail/i.test(textOf(c2.el)));
+  assert.strictEqual(log.filter((u) => /\/cuts\?layer=kommune&area=0376$/.test(u)).length, 1);
+});
+
+test('a hidden repeater is never named: the card draws only what the answer has', async () => {
+  const doc = makeDoc();
+  const r = cutsAnswer({ areas: [{ area: GULD, repeaters: 4, separate: 0, cuts: [] }], totals: { withheld: 4 } });
+  const fetch = (url) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(/\/cuts\?/.test(url) ? r : answer({ area: GULD, pairs: [] })) });
+  const c = L.areaCard({ doc: doc, fetch: fetch, layer: 'kommune', code: '0376', name: 'Guldborgsund' });
+  await c.load();
+  const txt = textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
+  assert(/no single repeater carried every counted link/.test(txt), txt);
+  assert(/4 links with a hidden repeater/.test(txt), txt);
+});
+
+test('Bornholm\'s card says separate radio network; a failed cuts request says so and keeps the links', async () => {
+  const doc = makeDoc();
+  const bh = cutsAnswer({ layer: 'landsdel', area: BORNHOLM, areas: [{ area: BORNHOLM, repeaters: 29, separate: 29, cuts: [] }],
+    networks: [{ repeaters: 29, areas: [{ area: BORNHOLM, count: 29 }] }] });
+  const ok = (body) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+  const links = answer({ area: BORNHOLM, pairs: [], isolated: [{ area: BORNHOLM, repeaters: 29 }] });
+  const c = L.areaCard({ doc: doc, fetch: (u) => ok(/\/cuts\?/.test(u) ? bh : links), layer: 'landsdel', code: '218534', name: 'Bornholm' });
+  await c.load();
+  const txt = textOf(byClass(c.el, 'analytics-dagi-cuts')[0]);
+  assert(/are a separate radio network/.test(txt), txt);
+  assert(!/no single repeater/.test(txt), txt);
+  assert(/connect this network to the main one\./.test(txt), txt);
+  // Two separate networks: the card counts them from the answer.
+  const two = Object.assign({}, bh, { areas: [{ area: BORNHOLM, repeaters: 4, separate: 4, cuts: [] }],
+    networks: [{ repeaters: 2, areas: [{ area: BORNHOLM, count: 2 }] }, { repeaters: 2, areas: [{ area: BORNHOLM, count: 2 }] }] });
+  const c2 = L.areaCard({ doc: makeDoc(), fetch: (u) => ok(/\/cuts\?/.test(u) ? two : links), layer: 'landsdel', code: '218534', name: 'Bornholm' });
+  await c2.load();
+  const txt2 = textOf(byClass(c2.el, 'analytics-dagi-cuts')[0]);
+  assert(/are in 2 separate radio networks/.test(txt2) && /connect these networks to the main one\./.test(txt2), txt2);
+  assert(/or connect the separate networks to the main one\.$/.test(T.cutsCaveat(two, true, { repeaters: 10, separate: 4 })));
+  const bad = L.areaCard({ doc: doc, fetch: (u) => /\/cuts\?/.test(u) ? Promise.resolve({ ok: false, status: 500 }) : ok(links), layer: 'landsdel', code: '218534', name: 'Bornholm' });
+  await bad.load();
+  assert(textOf(byClass(bad.el, 'analytics-dagi-cuts')[0]).indexOf(T.CUTS_FAILED) >= 0);
+  assert(/no counted radio link to other areas/.test(textOf(bad.el)), 'the links are gone with the cuts');
 });
 
 // --- the view switch in analytics-dagi-areas.js -------------------------

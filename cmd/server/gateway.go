@@ -332,12 +332,16 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	}
 	ctx := r.Context()
 	aid := sess.claims.AccountID
+	// A site admin's Ping and Guest status (gateway.siteAdminAccounts) may
+	// go to any repeater and through any Scout: on the main site only, never
+	// CLI, within the same windows (§9, Q10).
+	admin := !cli && g.siteAdmin(aid, via)
 	owns, err := a.ownsNode(ctx, aid, target, true)
 	if err != nil {
 		gatewayFail(w, "could not check the node link", err)
 		return
 	}
-	if !owns {
+	if !owns && !admin {
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the target may send to it")
 		return
 	}
@@ -370,10 +374,13 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		gatewayFail(w, "could not check the observer's link", err)
 		return
 	}
-	if !ownsObs {
+	if !ownsObs && !admin {
 		writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonObserverNotOwned, "the gateway sends only through an observer whose node you own")
 		return
 	}
+	// Past here without a link to either, only as a site admin: the queue
+	// and the audit log mark it.
+	siteAdmin := !owns || !ownsObs
 	now := g.now()
 	obs, found, err := s.db.GatewayObserver(ctx, observer)
 	if err != nil {
@@ -444,7 +451,7 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		return
 	}
 	req := gateway.Request{RequestID: id, CreatedAt: now.UnixMilli(), AccountID: aid, Observer: observer,
-		Target: target, Source: obs.Source, TX: txHex, Via: via}
+		Target: target, Source: obs.Source, TX: txHex, Via: via, SiteAdmin: siteAdmin}
 	if err := req.Validate(); err != nil {
 		g.refund(aid, target, info.Flood, cli)
 		gatewayFail(w, "could not build the request", err)
@@ -463,6 +470,34 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(GatewayTxResponse{ID: id})
+}
+
+// siteAdmin reports whether account aid is a site admin on this listener:
+// gateway.siteAdminAccounts names it and the request came through the main
+// site. The admin console's listener knows no exception (§9, Q10).
+func (g *gatewayService) siteAdmin(aid, via string) bool {
+	return via != gateway.ViaConsole && g.cfg.SiteAdmin(aid)
+}
+
+// gatewayScouts is the observers an account may send through: those on
+// nodes it owns (own, keys in lower case, ownedNodes), or, for a site
+// admin, every one (all). own is read either way, for own_scouts.
+type gatewayScouts struct {
+	all bool
+	own map[string]bool
+}
+
+func (s gatewayScouts) has(id string) bool { return s.all || s.own[strings.ToLower(id)] }
+
+// onlyAsAdmin reports whether id is offered only as a site admin: not on a
+// node the account owns. The pages mark it so (siteAdmin).
+func (s gatewayScouts) onlyAsAdmin(id string) bool { return s.all && !s.own[strings.ToLower(id)] }
+
+// gatewayScoutsFor is account aid's gatewayScouts on the listener via: one
+// indexed read of its links.
+func (s *Server) gatewayScoutsFor(ctx context.Context, g *gatewayService, aid, via string) (gatewayScouts, error) {
+	own, err := s.accountsSvc().ownedNodes(ctx, aid)
+	return gatewayScouts{all: g.siteAdmin(aid, via), own: own}, err
 }
 
 // charge takes the request from the account's window, the CLI window for
@@ -541,6 +576,10 @@ type GatewayObserver struct {
 	// back (status cli: true, phase 2). False on a database without it.
 	CLI    bool `json:"cli"`
 	Usable bool `json:"usable"` // on, fresh, a known version and a configured source
+	// SiteAdmin: offered to this account only as a site admin, on a node it
+	// does not own: Ping and Guest status may go through it, telemetry
+	// may not (§9, Q10). Left out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 }
 
 // usable reports whether commands may go to the observer: on, fresh, a
@@ -592,7 +631,7 @@ func (s *Server) handleGatewayObservers(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	s.gatewayObservers(w, r, g, sess)
+	s.gatewayObservers(w, r, g, sess, "")
 }
 
 // handleConsoleGatewayObservers serves the same list on the admin console's
@@ -607,15 +646,17 @@ func (s *Server) handleConsoleGatewayObservers(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.gatewayObservers(w, r, g, sess)
+	s.gatewayObservers(w, r, g, sess, gateway.ViaConsole)
 }
 
-func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession) {
-	if s.gatewayClosed(w, r, g, sess.claims.AccountID) {
+func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, via string) {
+	aid := sess.claims.AccountID
+	if s.gatewayClosed(w, r, g, aid) {
 		return
 	}
-	// Only the account's own Scouts: only they send for it (§9).
-	owned, err := s.accountsSvc().ownedNodes(r.Context(), sess.claims.AccountID)
+	// Only the account's own Scouts: only they send for it (§9). A site
+	// admin on the main site: every one.
+	scouts, err := s.gatewayScoutsFor(r.Context(), g, aid, via)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read your links")
 		return
@@ -629,20 +670,21 @@ func (s *Server) gatewayObservers(w http.ResponseWriter, r *http.Request, g *gat
 	// A blacklisted observer is hidden here as everywhere else.
 	shown := list[:0]
 	for _, o := range list {
-		if g.isBlacklisted(o.ID) || !owned[strings.ToLower(o.ID)] {
+		if g.isBlacklisted(o.ID) || !scouts.has(o.ID) {
 			continue
 		}
 		o.Usable = g.usable(o, now)
+		o.SiteAdmin = scouts.onlyAsAdmin(o.ID)
 		shown = append(shown, o)
 	}
 	// Its own Scouts, quiet ones too, for a page that lists none.
-	scouts, err := s.db.GatewayScoutsAmong(r.Context(), owned)
+	ids, err := s.db.GatewayScoutsAmong(r.Context(), scouts.own)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read the observers")
 		return
 	}
 	own := 0
-	for _, id := range scouts {
+	for _, id := range ids {
 		if !g.isBlacklisted(id) {
 			own++
 		}

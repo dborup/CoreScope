@@ -60,6 +60,9 @@ type GatewayRoute struct {
 	IATA         string `json:"iata,omitempty"`
 	LeftMs       int64  `json:"leftMs"`
 	CLI          bool   `json:"cli"`
+	// SiteAdmin: through an observer offered only as a site admin (as
+	// GatewayObserver's); left out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 	// Snr is the observer's mean SNR of the target's own transmissions on a
 	// direct route, of M's on a route through M; nil when none was measured.
 	Snr  *float64          `json:"snr"`
@@ -103,7 +106,7 @@ func (s *Server) handleGatewayRoutes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.gatewayRoutesFor(w, r, g, sess, mux.Vars(r)["pubkey"])
+	s.gatewayRoutesFor(w, r, g, sess, mux.Vars(r)["pubkey"], "")
 }
 
 // consoleRoutesPrefix is the routes call's path on the console listener,
@@ -124,11 +127,11 @@ func (s *Server) handleConsoleGatewayRoutes(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	s.gatewayRoutesFor(w, r, g, sess, strings.TrimPrefix(r.URL.Path, consoleRoutesPrefix))
+	s.gatewayRoutesFor(w, r, g, sess, strings.TrimPrefix(r.URL.Path, consoleRoutesPrefix), gateway.ViaConsole)
 }
 
 // gatewayRoutesFor answers the routes call for key on either listener.
-func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, key string) {
+func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, key, via string) {
 	aid := sess.claims.AccountID
 	if s.gatewayClosed(w, r, g, aid) {
 		return
@@ -144,16 +147,16 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 		writeError(w, http.StatusInternalServerError, "could not check the node link")
 		return
 	}
-	if !owns {
+	if !owns && !g.siteAdmin(aid, via) {
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the node sees its routes")
 		return
 	}
-	owned, err := s.accountsSvc().ownedNodes(ctx, aid)
+	scouts, err := s.gatewayScoutsFor(ctx, g, aid, via)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read your links")
 		return
 	}
-	routes, err := s.gatewayRoutes(ctx, g, target, owned, g.now())
+	routes, err := s.gatewayRoutes(ctx, g, target, scouts, g.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not work out the routes")
 		return
@@ -165,7 +168,7 @@ func (s *Server) gatewayRoutesFor(w http.ResponseWriter, r *http.Request, g *gat
 // through the observers of owned only (keys in lower case: the account's
 // own Scouts, ownedNodes), filtered before the cap so that routes through
 // other observers never crowd an own one out.
-func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target string, owned map[string]bool, now time.Time) ([]GatewayRoute, error) {
+func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target string, scouts gatewayScouts, now time.Time) ([]GatewayRoute, error) {
 	out := []GatewayRoute{}
 	list, err := s.db.GatewayObservers(ctx, now.Add(-g.limits.ObserverFresh).Unix())
 	if err != nil {
@@ -173,7 +176,7 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 	}
 	usable := map[string]GatewayObserver{}
 	for _, o := range list {
-		if owned[strings.ToLower(o.ID)] && g.usable(o, now) {
+		if scouts.has(o.ID) && g.usable(o, now) {
 			usable[strings.ToUpper(o.ID)] = o
 		}
 	}
@@ -185,7 +188,8 @@ func (s *Server) gatewayRoutes(ctx context.Context, g *gatewayService, target st
 		if hop != nil {
 			hops = append(hops, *hop)
 		}
-		return GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI, Snr: snr, Hops: hops}
+		return GatewayRoute{Observer: o.ID, ObserverName: o.Name, IATA: o.IATA, LeftMs: o.LeftMs, CLI: o.CLI,
+			SiteAdmin: scouts.onlyAsAdmin(o.ID), Snr: snr, Hops: hops}
 	}
 	for _, d := range s.store.DirectObservers(target) {
 		if o, ok := usable[strings.ToUpper(d.ObserverID)]; ok {
@@ -410,7 +414,7 @@ func sortRoutes(rs []GatewayRoute) {
 // checked that the account owns observer, so the routes through that one
 // observer are read, and no other route can push it past the cap.
 func (s *Server) routeOffered(ctx context.Context, g *gatewayService, target, observer, hop string, now time.Time) (bool, error) {
-	routes, err := s.gatewayRoutes(ctx, g, target, map[string]bool{strings.ToLower(observer): true}, now)
+	routes, err := s.gatewayRoutes(ctx, g, target, gatewayScouts{own: map[string]bool{strings.ToLower(observer): true}}, now)
 	if err != nil {
 		return false, err
 	}

@@ -43,11 +43,12 @@ func withHop(hop string) func(*gateway.TelemetryRequest) {
 // lastRaw is the packet of the last published command.
 func (r *telRig) lastRaw() []byte {
 	r.t.Helper()
-	if len(r.pub.calls) == 0 {
+	calls := r.pub.calls()
+	if len(calls) == 0 {
 		r.t.Fatal("nothing published")
 	}
 	var cmd gateway.Command
-	if err := json.Unmarshal(r.pub.calls[len(r.pub.calls)-1].payload, &cmd); err != nil {
+	if err := json.Unmarshal(calls[len(calls)-1].payload, &cmd); err != nil {
 		r.t.Fatal(err)
 	}
 	raw, err := hex.DecodeString(cmd.TX)
@@ -154,9 +155,9 @@ func TestTelemetryAlongAHopSendsThePathFirst(t *testing.T) {
 		t.Fatalf("after the answer: due %d ok %d, want 0 1", due, ok)
 	}
 	// Nothing more is due within the interval.
-	n := len(r.pub.calls)
+	n := len(r.pub.calls())
 	r.tick(time.Minute)
-	if len(r.pub.calls) != n {
+	if len(r.pub.calls()) != n {
 		t.Fatal("sent again with nothing due")
 	}
 }
@@ -245,17 +246,17 @@ func TestTelemetryAlongAHopNoAnswerSendsThePathAgain(t *testing.T) {
 	r.optIn(true, gwObserver, withHop(m))
 	r.tick(0)               // PATH
 	r.tick(5 * time.Second) // the turn, never answered
-	n := len(r.pub.calls)
+	n := len(r.pub.calls())
 	r.tick(time.Minute)
-	if len(r.pub.calls) != n {
+	if len(r.pub.calls()) != n {
 		t.Fatal("the PATH went again inside the answer window")
 	}
 	r.tick(gateway.TelemetryAnswerWindow)
-	if ptype, _ := r.hopTX(m); len(r.pub.calls) != n+1 || ptype != gateway.PayloadPath {
-		t.Fatalf("published %d, type %d; want the PATH again", len(r.pub.calls)-n, ptype)
+	if ptype, _ := r.hopTX(m); len(r.pub.calls()) != n+1 || ptype != gateway.PayloadPath {
+		t.Fatalf("published %d, type %d; want the PATH again", len(r.pub.calls())-n, ptype)
 	}
 	r.tick(time.Minute)
-	if len(r.pub.calls) != n+1 {
+	if len(r.pub.calls()) != n+1 {
 		t.Fatal("more than one PATH for one unanswered turn")
 	}
 	// An answer after a later turn, heard as the hop's copy, does not show
@@ -387,8 +388,8 @@ func TestTelemetryHopCheckedBeforeEachSend(t *testing.T) {
 	// or logged.
 	for i, d := range []time.Duration{0, 30 * time.Second} {
 		r.tick(d)
-		if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
-			t.Fatalf("tick %d: published %d with an ambiguous hop", i, len(r.pub.calls))
+		if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
+			t.Fatalf("tick %d: published %d with an ambiguous hop", i, len(r.pub.calls()))
 		}
 		if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {
 			t.Fatalf("tick %d: error %v", i, lastErr)
@@ -426,10 +427,10 @@ func TestTelemetryAChangedHopUnansweredSendsThePathAgain(t *testing.T) {
 		t.Fatalf("ok %d right after a new PATH", ok)
 	}
 	r.tick(time.Hour) // lost PATH; this turn goes unanswered
-	n := len(r.pub.calls)
+	n := len(r.pub.calls())
 	r.tick(gateway.TelemetryAnswerWindow)
-	if ptype, _ := r.hopTX(m2); len(r.pub.calls) != n+1 || ptype != gateway.PayloadPath {
-		t.Fatalf("published %d, type %d; want the PATH again", len(r.pub.calls)-n, ptype)
+	if ptype, _ := r.hopTX(m2); len(r.pub.calls()) != n+1 || ptype != gateway.PayloadPath {
+		t.Fatalf("published %d, type %d; want the PATH again", len(r.pub.calls())-n, ptype)
 	}
 }
 
@@ -470,10 +471,10 @@ func TestTelemetryAnAnswerFromBeforeThePathCountsForNothing(t *testing.T) {
 func (r *telRig) silenceSendsThePath(hop string) {
 	r.t.Helper()
 	r.tick(time.Hour) // a turn, never answered
-	n := len(r.pub.calls)
+	n := len(r.pub.calls())
 	r.tick(gateway.TelemetryAnswerWindow)
-	if ptype, plain := r.hopTX(hop); len(r.pub.calls) != n+1 || ptype != gateway.PayloadPath || !bytes.HasPrefix(plain, pathTo(unhexT(r.t, hop))) {
-		r.t.Fatalf("published %d, type %d; want the PATH along [%s] again", len(r.pub.calls)-n, ptype, hop)
+	if ptype, plain := r.hopTX(hop); len(r.pub.calls()) != n+1 || ptype != gateway.PayloadPath || !bytes.HasPrefix(plain, pathTo(unhexT(r.t, hop))) {
+		r.t.Fatalf("published %d, type %d; want the PATH along [%s] again", len(r.pub.calls())-n, ptype, hop)
 	}
 }
 
@@ -515,10 +516,10 @@ func TestTelemetryAHopRowAnsweredWithNoHopsLeft(t *testing.T) {
 		t.Fatalf("ok %d after the hop's copy", ok)
 	}
 	r.tick(time.Hour)
-	n := len(r.pub.calls)
+	n := len(r.pub.calls())
 	r.tick(gateway.TelemetryAnswerWindow)
-	if ptype, _ := r.hopTX(m); len(r.pub.calls) != n || ptype == gateway.PayloadPath {
-		t.Fatalf("published %d, type %d; want nothing once the way was shown", len(r.pub.calls)-n, ptype)
+	if ptype, _ := r.hopTX(m); len(r.pub.calls()) != n || ptype == gateway.PayloadPath {
+		t.Fatalf("published %d, type %d; want nothing once the way was shown", len(r.pub.calls())-n, ptype)
 	}
 }
 

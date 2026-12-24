@@ -180,8 +180,12 @@ type relayAcc struct {
 	cpStamp  int32 // last copy that counted it
 }
 
-// relayEdgeAnchor is the node id of the anchor in an edge key.
-const relayEdgeAnchor = int32(-1)
+// relayEdgeAnchor is the node id of the anchor in an edge key; intern
+// answers relayAnchorTok for a hop that names the anchor.
+const (
+	relayEdgeAnchor = int32(-1)
+	relayAnchorTok  = int32(-2)
+)
 
 // buildRelayGraph aggregates in (it is reordered) for one anchor. O(n log n)
 // for the sort plus O(observations x hops).
@@ -226,15 +230,15 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 	)
 	intern := func(tok string) (int32, bool) {
 		if id, ok := byToken[tok]; ok {
-			return id, accs[id].idx >= 0
+			return id, id == relayAnchorTok || accs[id].idx >= 0
 		}
 		idx := int32(-1)
 		if r != nil {
 			idx = r.resolveRelay(tok)
 		}
 		if idx >= 0 && opt.anchorKey != "" && r.pks[idx] == opt.anchorKey {
-			byToken[tok] = -2
-			return -2, true
+			byToken[tok] = relayAnchorTok
+			return relayAnchorTok, true
 		}
 		var id int32
 		var ok bool

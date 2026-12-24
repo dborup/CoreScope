@@ -644,7 +644,7 @@ func TestGatewayHops_CostAtSiteSize(t *testing.T) {
 		owned[fmt.Sprintf("obs%02d", i)] = true
 	}
 	e.g.hops.base = nil
-	got, err := e.srv.gatewayHops(context.Background(), e.g, e.target, owned, e.clock)
+	got, err := e.srv.gatewayHops(context.Background(), e.g, e.target, gatewayScouts{own: owned}, e.clock)
 	if err != nil || len(got.Repeaters) < 1900 || len(got.Links) < 5000 || len(got.Observers) != 6 || len(got.Observers[1].Hears) == 0 {
 		t.Fatalf("%v: %d repeaters, %d links, %d observers", err, len(got.Repeaters), len(got.Links), len(got.Observers))
 	}
