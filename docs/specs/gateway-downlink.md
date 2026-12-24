@@ -894,7 +894,10 @@ results, never as packets.
 
 **Observer state** is the last live status message that carried a valid `downlink` object, came
 through a source in `sources`, and whose `origin_id` is the observer of its topic. It is stored on
-the observer row (`downlink_*` columns) with the time and the source it came through. A live status
+the observer row (`downlink_*` columns) with the time and the source it came through. A result's
+`left_ms` replaces the stored `left_ms` only when the result came through that source and its
+command was published no earlier than that status arrived. A Scout keeps results while its slot is
+offline and stamps `at` when it sends them, so `at` does not date `left_ms`. A live status
 from the same observer, through the same source, without a valid `downlink` object clears the state
 at once (§6: no object means no support). That is what an observer sends when its owner turns
 downlink off, so commands stop at the next status instead of after `observerFreshMinutes`. A Scout
