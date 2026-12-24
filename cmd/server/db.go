@@ -897,6 +897,10 @@ type PacketResult struct {
 	// an answer that was not cut.
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
+	// Partial says packets in the query's window are no longer in memory
+	// and SQLite could not be read, so the answer may leave some out
+	// (#1533). Absent from a complete answer.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
@@ -6516,11 +6520,14 @@ func (db *DB) getChannelScopeRegions(since string) (map[string][]string, error) 
 func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsResponse, error) {
 	var since string
 	var bucketExpr string
+	windowDur := 24 * time.Hour
 	switch window {
 	case "1h":
+		windowDur = time.Hour
 		since = time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT%H:', first_seen) || printf('%02d', (CAST(strftime('%M', first_seen) AS INTEGER) / 5) * 5) || ':00Z'`
 	case "7d":
+		windowDur = 7 * 24 * time.Hour
 		since = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`
 	default:
@@ -6749,6 +6756,14 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 		return nil, err
 	}
 	resp.GPSShares = gpsShares
+
+	// Passive wardriving (#1643): discovery requests and answers. Not
+	// tied to the channel; the handler names it per request.
+	discovery, err := db.getWardrivingDiscovery(since, bucketExpr, windowDur)
+	if err != nil {
+		return nil, err
+	}
+	resp.Discovery = discovery
 
 	return resp, nil
 }
