@@ -2038,6 +2038,8 @@
   }
 
   async function renderCollisionTab(el, data, collisionData) {
+    const keep = collisionListKeep(el);
+    if (keep) pauseScrollAnchoring();
     el.innerHTML = `
       <nav id="hashIssuesToc" style="display:flex;gap:12px;margin-bottom:12px;font-size:13px;flex-wrap:wrap">
         <a data-hash-section="inconsistentHashSection" href="#/analytics?tab=collisions&section=inconsistentHashSection" style="color:var(--link-color)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Inconsistent Sizes</a>
@@ -2048,7 +2050,7 @@
         <span style="color:var(--border)">|</span>
         <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-magnifying-glass"/></svg> Check a prefix →</a>
       </nav>
-      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions <strong>actually observed in packet traffic</strong> — among <strong>repeaters</strong> grouped by their configured hash size. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
+      <p class="text-muted" style="margin:0 0 12px;font-size:0.78em">Collisions <strong>actually observed in packet traffic</strong> — among <strong>repeaters</strong>; the Collision Risk section says which repeaters each byte size counts. For <em>theoretical</em> address conflicts that <em>would</em> occur if all repeaters used a given hash size, see the <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> tab.</p>
 
       <div class="analytics-card" id="inconsistentHashSection">
         <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> Inconsistent Hash Sizes</h3><a data-hash-section="" href="#/analytics?tab=collisions" style="font-size:11px;color:var(--text-muted)">↑ top</a></div>
@@ -2074,6 +2076,7 @@
 
       <div class="analytics-card" id="collisionRiskSection">
         <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0" id="collisionRiskTitle"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-bomb"/></svg> Collision Risk</h3><a data-hash-section="" href="#/analytics?tab=collisions" style="font-size:11px;color:var(--text-muted)">↑ top</a></div>
+        <p class="text-muted" id="collisionRiskDesc" style="margin:4px 0 8px;font-size:0.8em"></p>
         <div id="collisionList"><div class="text-muted" style="padding:8px">Loading…</div></div>
       </div>
     `;
@@ -2124,7 +2127,7 @@
       });
     }
 
-    function refreshHashViews(bytes) {
+    function refreshHashViews(bytes, keepList) {
       hideMatrixTip();
       // Update selector button states
       document.querySelectorAll('.hash-byte-btn').forEach(b => {
@@ -2136,16 +2139,18 @@
       const riskTitle = document.getElementById('collisionRiskTitle');
       if (matrixTitle) matrixTitle.innerHTML = bytes === 3 ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-list-numbers"/></svg> Hash Usage Matrix' : `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-list-numbers"/></svg> ${bytes}-Byte Hash Usage Matrix`;
       if (riskTitle) riskTitle.innerHTML = `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-bomb"/></svg> ${bytes}-Byte Collision Risk`;
+      const riskDesc = document.getElementById('collisionRiskDesc');
+      if (riskDesc) riskDesc.textContent = collisionScopeText(bytes);
       if (matrixDesc) {
         if (bytes === 1) matrixDesc.textContent = 'Cells include the first byte of all repeaters — including those using 2- or 3-byte prefixes — so this reflects real conflicts in the 1-byte hash space. Click a cell to see the nodes.';
-        else if (bytes === 2) matrixDesc.textContent = 'Each cell = first-byte group. Color shows worst 2-byte collision within. Click a cell to see the breakdown.';
+        else if (bytes === 2) matrixDesc.textContent = 'Each cell = first-byte group of the repeaters set to 2- or 3-byte paths. Color shows worst 2-byte collision within. Click a cell to see the breakdown.';
         else matrixDesc.textContent = '3-byte prefix space is too large to visualize as a matrix — collision table is shown below.';
       }
       renderHashMatrixFromServer(cData.by_size[String(bytes)], bytes);
       // Show collision risk section for all byte sizes
       const riskCard = document.getElementById('collisionRiskSection');
       if (riskCard) riskCard.style.display = '';
-      renderCollisionsFromServer(cData.by_size[String(bytes)], bytes);
+      renderCollisionsFromServer(cData.by_size[String(bytes)], bytes, keepList);
       syncHashUrl(bytes);
     }
 
@@ -2164,7 +2169,35 @@
 
     // Read on every render so tab, filter and theme refreshes retain the view.
     const urlBytes = new URLSearchParams(location.hash.split('?')[1] || '').get('bytes');
-    refreshHashViews(['1', '2', '3'].includes(urlBytes) ? Number(urlBytes) : 1);
+    refreshHashViews(['1', '2', '3'].includes(urlBytes) ? Number(urlBytes) : 1, keep);
+  }
+
+  // #1587: a redraw leaves the list as tall as it was, but it removes the
+  // node the browser's scroll anchoring holds on to; a layout read while the
+  // tab is rebuilt picks a new one, and the next frame moved the page to
+  // keep that one in place (238 px down at 1280x800, measured). Anchoring is
+  // off on the page for the redraw and back on two frames later. (On a
+  // phone the column resizer's nowrap measure also shortened the page for a
+  // moment; style.css keeps those cells wrapping.)
+  function pauseScrollAnchoring() {
+    const root = document.documentElement;
+    if (root.style.overflowAnchor === 'none') return;
+    root.style.overflowAnchor = 'none';
+    requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
+  }
+
+  // #1587: the tab is drawn again on theme-refresh, which also carries a
+  // distance unit change, so it cannot be skipped. What the Collision Risk
+  // list's "Show all" button had before the redraw: its byte size, whether
+  // the list was open and whether it had the keyboard focus.
+  function collisionListKeep(root) {
+    const btn = root.querySelector('#collisionList .collision-show-all');
+    if (!btn) return null;
+    return {
+      bytes: Number(btn.dataset.bytes),
+      expanded: btn.getAttribute('aria-expanded') === 'true',
+      focused: document.activeElement === btn,
+    };
   }
 
   function renderHashTimeline(hourly) {
@@ -2268,6 +2301,22 @@
   }
 
   // --- Shared helpers for hash matrix rendering ---
+
+  // #1564, #1580: which repeaters the Prefix collisions card and the
+  // Collision Risk list count. Firmware matches a hop with the packet's path
+  // hash size (Mesh.cpp: isHashMatch(pkt->path, pkt->getPathHashSize())), so
+  // a repeater set to a larger size still answers to its first bytes.
+  function collisionScopeText(bytes) {
+    if (bytes === 1) return 'Counts every repeater by its first byte, including repeaters set to 2- or 3-byte paths: they still answer to their first byte when a packet uses 1-byte paths.';
+    if (bytes === 2) return 'Counts repeaters set to 2- or 3-byte paths, by their first 2 bytes: a repeater set to 3 bytes still answers to its first 2 bytes when a packet uses 2-byte paths.';
+    return 'Counts repeaters set to 3-byte paths, by their first 3 bytes.';
+  }
+
+  // #1564: the card's number is the number of rows in the Collision Risk
+  // list it links to, for every byte size.
+  function collisionRowCount(sizeData) {
+    return (sizeData.collisions || []).length;
+  }
 
   function hashStatCardsHtml(totalNodes, usingCount, sizeLabel, spaceSize, usedCount, collisionCount) {
     const pct = spaceSize > 0 && usedCount > 0 ? ((usedCount / spaceSize) * 100) : 0;
@@ -2398,9 +2447,10 @@
 
     // 3-byte: show a summary panel instead of a matrix
     if (bytes === 3) {
-      el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, stats.collision_count || 0) +
-        `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${(stats.collision_count || 0) > 0 ? ' See collision details below.' : ''}</p>` +
-        `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ This tab only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
+      const threeCollisions = collisionRowCount(sizeData);
+      el.innerHTML = hashStatCardsHtml(totalNodes, stats.using_this_size || 0, '3-byte', 16777216, stats.unique_prefixes || 0, threeCollisions) +
+        `<p class="text-muted" style="margin:0;font-size:0.8em">The 3-byte prefix space (16.7M values) is too large to visualize as a grid.${threeCollisions > 0 ? ' See collision details below.' : ''}</p>` +
+        `<p class="text-muted" style="margin:8px 0 0;font-size:0.8em">ℹ️ The 3-byte view only counts collisions among repeaters configured for this hash size. The <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Prefix Tool</a> checks all repeaters regardless of configured hash size.</p>`;
       return;
     }
 
@@ -2408,7 +2458,7 @@
       const oneByteCells = sizeData.one_byte_cells || {};
       const oneByteCount = stats.using_this_size || 0;
       const oneUsed = Object.values(oneByteCells).filter(v => v.length > 0).length;
-      const oneCollisions = Object.values(oneByteCells).filter(v => v.length > 1).length;
+      const oneCollisions = collisionRowCount(sizeData);
 
       renderHashMatrixPanel(el,
         hashStatCardsHtml(totalNodes, oneByteCount, '1-byte', 256, oneUsed, oneCollisions),
@@ -2419,7 +2469,7 @@
           const isCollision = count >= 2 && repeaterCount >= 2;
           const isPossible = count >= 2 && !isCollision;
           const { cls, bg } = classifyHashCell(count, isCollision, isPossible);
-          const nodeLabel = m => (m.name || m.public_key.slice(0,12)) + (!m.role ? ' (unknown role)' : '');
+          const nodeLabel = m => (m.name || m.public_key.slice(0,12)) + collisionOwnSizeText(m.hash_size) + (!m.role ? ' (unknown role)' : '');
           const previewLines = nodes.slice(0,5).map(nodeLabel);
           if (nodes.length > 5) previewLines.push(`+${nodes.length-5} more`);
           const tip = count === 0 ? hashTooltipSpec(`0x${hex}`, 'Available')
@@ -2444,7 +2494,7 @@
             `<div style="margin-top:8px">${matches.map(m => {
               const coords = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0)) ? `<span class="text-muted" style="font-size:0.8em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>` : '<span class="text-muted" style="font-size:0.8em">(no coords)</span>';
               const role = m.role ? `<span class="badge" style="font-size:0.7em;padding:1px 4px;background:var(--border)">${esc(m.role)}</span> ` : '';
-              return `<div style="padding:3px 0">${role}<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a> ${coords}</div>`;
+              return `<div style="padding:3px 0">${role}<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)} ${coords}</div>`;
             }).join('')}</div>`;
         }
       );
@@ -2453,7 +2503,7 @@
       const twoByteCells = sizeData.two_byte_cells || {};
       const twoByteCount = stats.using_this_size || 0;
       const uniqueTwoBytePrefixes = stats.unique_prefixes || 0;
-      const twoCollisions = Object.values(twoByteCells).filter(v => v.collision_count > 0).length;
+      const twoCollisions = collisionRowCount(sizeData);
 
       renderHashMatrixPanel(el,
         hashStatCardsHtml(totalNodes, twoByteCount, '2-byte', 65536, uniqueTwoBytePrefixes, twoCollisions),
@@ -2465,7 +2515,7 @@
           const hasConfirmed = overlapping.some(ns => ns.filter(n => n.role === 'repeater').length >= 2);
           const hasPossible = !hasConfirmed && overlapping.some(ns => ns.length >= 2);
           const { cls, bg } = classifyHashCell(maxCol > 0 ? maxCol : nodeCount === 0 ? 0 : 1, hasConfirmed, hasPossible);
-          const nodeLabel2 = m => (m.name || m.public_key.slice(0,8)) + (!m.role ? ' (?)' : '');
+          const nodeLabel2 = m => (m.name || m.public_key.slice(0,8)) + collisionOwnSizeText(m.hash_size) + (!m.role ? ' (?)' : '');
           const tip = nodeCount === 0
             ? hashTooltipSpec(`0x${hex}__`, 'No nodes in this group')
             : (info.collision_count || 0) === 0
@@ -2493,7 +2543,7 @@
             dhtml += `<div class="text-muted" style="margin-top:6px;font-size:0.85em"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No 2-byte collisions in this group</div>`;
             dhtml += `<div style="margin-top:8px">${groupNodes.map(m => {
               const prefix = m.public_key.slice(0,4).toUpperCase();
-              return `<div style="padding:2px 0"><code class="mono" style="font-size:0.85em">${prefix}</code> <a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a></div>`;
+              return `<div style="padding:2px 0"><code class="mono" style="font-size:0.85em">${prefix}</code> <a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}</div>`;
             }).join('')}</div>`;
           } else {
             dhtml += `<div style="margin-top:8px">`;
@@ -2501,7 +2551,7 @@
               const isCollision = nodes.length > 1;
               dhtml += `<div style="margin-bottom:6px;padding:4px 6px;border-radius:4px;background:${isCollision ? 'rgba(220,50,30,0.1)' : 'transparent'};border:1px solid ${isCollision ? 'rgba(220,50,30,0.3)' : 'transparent'}">`;
               dhtml += `<code class="mono" style="font-size:0.9em;font-weight:${isCollision?'700':'400'}">${twoHex}</code>${isCollision ? ' <span style="color:var(--danger);font-size:0.75em;font-weight:700">COLLISION</span>' : ''} `;
-              dhtml += nodes.map(m => `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link" style="font-size:0.85em">${esc(m.name || m.public_key.slice(0,12))}</a>`).join(', ');
+              dhtml += nodes.map(m => `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link" style="font-size:0.85em">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}`).join(', ');
               dhtml += `</div>`;
             }
             dhtml += '</div>';
@@ -2512,9 +2562,83 @@
     }
   }
 
-  function renderCollisionsFromServer(sizeData, bytes) {
+  // #1564 review: on a large mesh the 1-byte list runs to hundreds of rows.
+  // Show the first rows, worst first in the server's order, and the rest on
+  // request. Hardcoded for now; a customizer setting later (AGENTS rule 8).
+  const COLLISION_LIST_PREVIEW = 25;
+
+  // #1564 review: a node's own path hash size, so a row in the 1-byte view
+  // shows which colliding repeaters are set to 2 or 3 bytes.
+  function collisionOwnSizeTag(size) {
+    if (!(size >= 1 && size <= 3)) return '';
+    return ` <span class="badge badge-hash-${size} collision-own-size" title="Set to ${size}-byte paths">${size}-byte</span>`;
+  }
+
+  // #1598: the same size as plain text for a matrix cell's tooltip, which a
+  // phone user sees after a tap while #hashDetail sits off-screen below.
+  function collisionOwnSizeText(size) {
+    return size >= 1 && size <= 3 ? ` (${size}-byte)` : '';
+  }
+
+  function collisionRowHtml(c, bytes, showAppearances, t50, t200) {
+    const scope = `on ${bytes}-byte paths`;
+    let badge, tooltip;
+    if (c.classification === 'local') {
+      badge = `<span class="badge collision-class collision-class-local" title="All nodes within ${t50} — likely true collision ${scope}, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
+      tooltip = `Nodes close enough for direct RF — probably genuine prefix collision ${scope}`;
+    } else if (c.classification === 'regional') {
+      badge = `<span class="badge collision-class collision-class-regional" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
+      tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
+    } else if (c.classification === 'distant') {
+      badge = `<span class="badge collision-class collision-class-distant" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
+      tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
+    } else {
+      badge = '<span class="badge collision-class collision-class-unknown"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
+      tooltip = 'Not enough coordinate data to classify';
+    }
+    const nodes = c.nodes || [];
+    // A node set to a larger size answers to these first bytes only when a
+    // packet uses this path size (#1218, #1580): say so where it applies.
+    const note = nodes.some(m => m.hash_size > bytes)
+      ? `<div class="collision-path-note text-muted" title="A repeater set to a larger size still answers to its first ${bytes} byte${bytes > 1 ? 's' : ''} when a packet uses ${bytes}-byte paths">Clashes only ${scope}</div>`
+      : '';
+    const distStr = c.with_coords >= 2 ? formatDistanceRound(c.max_dist_km) : '<span class="text-muted">—</span>';
+    return `<tr role="row">
+          <td role="cell" class="mono">${c.prefix}</td>
+          ${showAppearances ? `<td role="cell" class="collision-appearances">${(c.appearances || 0).toLocaleString()}</td>` : ''}
+          <td role="cell" class="collision-dist">${distStr}</td>
+          <td role="cell" title="${tooltip}">${badge}${note}</td>
+          <td role="cell" class="collision-nodes">${nodes.map(m => {
+            const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
+              ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
+              : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
+            return `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${collisionOwnSizeTag(m.hash_size)}${loc}`;
+          }).join('<br>')}</td>
+        </tr>`;
+  }
+
+  // keep (collisionListKeep): a redraw of the same byte size reopens the
+  // list and puts the focus back on its button; a byte switch starts folded.
+  function renderCollisionsFromServer(sizeData, bytes, keep) {
     const el = document.getElementById('collisionList');
-    if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return; }
+    const showAll = drawCollisionList(el, sizeData, bytes);
+    if (!keep || keep.bytes !== bytes) return;
+    if (showAll) {
+      if (keep.expanded) showAll.setExpanded(true);
+      if (keep.focused) showAll.btn.focus({ preventScroll: true });
+    } else if (keep.focused) {
+      // #1598: the new data has no "Show all" button (25 rows or fewer, no
+      // collisions, no data). Keep the focus in the list, not on <body>;
+      // the shorter list can pull the page up, so let focus() bring it
+      // into view if needed.
+      el.setAttribute('tabindex', '-1');
+      el.focus();
+    }
+  }
+
+  // Draws the list; returns the wired "Show all" control, or null.
+  function drawCollisionList(el, sizeData, bytes) {
+    if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return null; }
     const collisions = sizeData.collisions || [];
 
     if (!collisions.length) {
@@ -2522,56 +2646,64 @@
         ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No 3-byte prefix collisions detected — all repeaters have unique 3-byte prefixes.'
         : `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No ${bytes}-byte collisions detected`;
       el.innerHTML = `<div class="text-muted" style="padding:8px">${cleanMsg}</div>`;
-      return;
+      return null;
     }
 
     const showAppearances = bytes < 3;
     const t50 = formatDistanceRound(50);
     const t200 = formatDistanceRound(200);
-    el.innerHTML = `<table class="analytics-table">
-      <thead><tr>
-        <th scope="col">Prefix</th>
-        ${showAppearances ? '<th scope="col">Appearances</th>' : ''}
-        <th scope="col">Max Distance</th>
-        <th scope="col">Assessment</th>
-        <th scope="col">Colliding Nodes</th>
+    const total = collisions.length;
+    const preview = collisions.slice(0, COLLISION_LIST_PREVIEW);
+    const rest = collisions.slice(COLLISION_LIST_PREVIEW);
+    const rowHtml = c => collisionRowHtml(c, bytes, showAppearances, t50, t200);
+    const moreBar = rest.length ? `<div class="collision-more-bar">
+      <span class="text-muted" id="collisionListCount">${COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}</span>
+      <button type="button" class="btn-secondary collision-show-all" data-bytes="${bytes}" aria-expanded="false" aria-controls="collisionListMore">Show all ${total.toLocaleString()}</button>
+    </div>` : '';
+    // #1587: explicit roles, because on a phone the rows are laid out as a
+    // grid (Colliding Nodes on a line of its own) and a table whose display
+    // changes can lose its table semantics in some browsers.
+    el.innerHTML = `<table class="analytics-table collision-risk-table" role="table">
+      <thead role="rowgroup"><tr role="row">
+        <th scope="col" role="columnheader">Prefix</th>
+        ${showAppearances ? '<th scope="col" role="columnheader" class="collision-appearances">Appearances</th>' : ''}
+        <th scope="col" role="columnheader">Max Distance</th>
+        <th scope="col" role="columnheader">Assessment</th>
+        <th scope="col" role="columnheader" class="collision-nodes">Colliding Nodes</th>
       </tr></thead>
-      <tbody>${collisions.map(c => {
-        let badge, tooltip;
-        if (c.classification === 'local') {
-          badge = `<span class="badge" style="background:var(--status-green);color:#fff" title="All nodes within ${t50} — likely true collision, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
-          tooltip = 'Nodes close enough for direct RF — probably genuine prefix collision';
-        } else if (c.classification === 'regional') {
-          badge = `<span class="badge" style="background:var(--status-yellow);color:#fff" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
-          tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
-        } else if (c.classification === 'distant') {
-          badge = `<span class="badge" style="background:var(--status-red);color:#fff" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
-          tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
-        } else {
-          badge = '<span class="badge" style="background:#6b7280;color:#fff"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
-          tooltip = 'Not enough coordinate data to classify';
-        }
-        const nodes = c.nodes || [];
-        const distStr = c.with_coords >= 2 ? formatDistanceRound(c.max_dist_km) : '<span class="text-muted">—</span>';
-        return `<tr>
-          <td class="mono">${c.prefix}</td>
-          ${showAppearances ? `<td>${(c.appearances || 0).toLocaleString()}</td>` : ''}
-          <td>${distStr}</td>
-          <td title="${tooltip}">${badge}</td>
-          <td>${nodes.map(m => {
-            const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
-              ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
-              : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
-            return `<a href="#/nodes/${encodeURIComponent(m.public_key)}" class="analytics-link">${esc(m.name || m.public_key.slice(0,12))}</a>${loc}`;
-          }).join('<br>')}</td>
-        </tr>`;
-      }).join('')}</tbody>
+      <tbody role="rowgroup">${preview.map(rowHtml).join('')}</tbody>${rest.length ? '<tbody role="rowgroup" id="collisionListMore" hidden></tbody>' : ''}
     </table>
+    ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
-      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision, same mesh area &nbsp;
+      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision on ${bytes}-byte paths, same mesh area &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
     </div>`;
+    if (!rest.length) return null;
+    return wireCollisionShowAll(el, () => rest.map(rowHtml), total);
+  }
+
+  // The rows past the preview are built on the first "Show all" and then
+  // only shown or hidden: the button is never rebuilt, so it keeps focus.
+  function wireCollisionShowAll(el, restRowsHtml, total) {
+    const btn = el.querySelector('.collision-show-all');
+    const more = el.querySelector('#collisionListMore');
+    const count = el.querySelector('#collisionListCount');
+    if (!btn || !more || !count) return null;
+    function setExpanded(expand) {
+      if (expand && !more.childElementCount) more.innerHTML = restRowsHtml().join('');
+      more.hidden = !expand;
+      btn.setAttribute('aria-expanded', String(expand));
+      btn.textContent = expand ? 'Show fewer' : `Show all ${total.toLocaleString()}`;
+      count.textContent = `${expand ? total.toLocaleString() : COLLISION_LIST_PREVIEW} of ${total.toLocaleString()}`;
+    }
+    btn.addEventListener('click', () => {
+      const expand = btn.getAttribute('aria-expanded') !== 'true';
+      setExpanded(expand);
+      // Collapsing pulls the button up past the hidden rows.
+      if (!expand) btn.scrollIntoView({ block: 'nearest' });
+    });
+    return { btn, setExpanded };
   }
     async function renderSubpaths(el) {
     el.innerHTML = '<div class="text-center text-muted" style="padding:40px">Analyzing route patterns…</div>';
@@ -3804,6 +3936,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     window._analyticsRenderMultiByteAdopters = renderMultiByteAdopters;
     window._analyticsHashStatCardsHtml = hashStatCardsHtml;
     window._analyticsRenderCollisionsFromServer = renderCollisionsFromServer;
+    window._analyticsRenderHashMatrixFromServer = renderHashMatrixFromServer;
+    window._analyticsCollisionScopeText = collisionScopeText;
+    window._analyticsCollisionListKeep = collisionListKeep;
     window._analyticsRenderForeignTrafficTab = renderForeignTrafficTab;
     window._analyticsStopForeignTrafficRefresh = _stopForeignTrafficRefresh;
     window._analyticsRenderWardrivingTab = renderWardrivingTab;
@@ -4435,7 +4570,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     const totalConfigured = configuredCount[1] + configuredCount[2] + configuredCount[3];
 
     // Operational collisions per tier: only consider repeaters CONFIGURED
-    // for this hash size — same definition the Hash Issues tab uses.
+    // for exactly this hash size. Hash Issues counts more: its 1-byte view
+    // also counts repeaters set to 2 or 3 bytes, its 2-byte view those set
+    // to 3 bytes (#1564, #1580).
     // n.hash_size is enriched on the /nodes payload from GetNodeHashSizeInfo.
     // #1306: keep the per-tier *node lists* per colliding slice so we can
     // surface WHICH prefixes/nodes collide (not just an aggregate count).
@@ -4454,7 +4591,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // #1306: precompute colliding slices per tier (entries with >1 node) for
     // the "Show N colliding slices →" expandable lists. THEORETICAL = across
     // every repeater's pubkey prefix (math fact). OPERATIONAL = only among
-    // repeaters configured for this hash size (matches Hash Issues tab math).
+    // repeaters configured for exactly this hash size (not the Hash Issues
+    // set, which adds repeaters set to a larger size: #1564, #1580).
     const collEntries = { theoretical: { 1: [], 2: [], 3: [] }, operational: { 1: [], 2: [], 3: [] } };
     [1, 2, 3].forEach(b => {
       collEntries.theoretical[b] = [...idx[b].entries()]
@@ -4595,8 +4733,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           </div>
           <div style="background:var(--bg-secondary,var(--bg));border:1px solid var(--border);border-radius:6px;padding:10px 14px;font-size:0.85em">
             <strong>ℹ️ About these numbers:</strong> The primary count is how many repeaters are <em>configured</em> for each hash size (their advertised path hash byte length), matching the
-            <a href="#/analytics?tab=hashsizes" style="color:var(--link-color)">Hash Stats</a> tab. Address conflicts (would-collide-if-used) count colliding slices among repeaters configured for the same hash size — same definition the
-            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab uses, except Hash Issues counts collisions <em>actually observed in packet traffic</em> rather than theoretical. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
+            <a href="#/analytics?tab=hashsizes" style="color:var(--link-color)">Hash Stats</a> tab. Address conflicts (would-collide-if-used) count colliding slices among repeaters configured for exactly that hash size. The
+            <a href="#/analytics?tab=collisions" style="color:var(--link-color)">Hash Issues</a> tab counts collisions <em>actually observed in packet traffic</em>, and counts more repeaters: its 1-byte view also counts repeaters set to 2 or 3 bytes, and its 2-byte view repeaters set to 3 bytes, because a repeater still answers to its first bytes when a packet uses a shorter path size. The <em>theoretical</em> line shows the math fact: how many distinct slices appear when every repeater pubkey is truncated to N bytes, regardless of configured hash size.
           </div>
         </div>
       </div>

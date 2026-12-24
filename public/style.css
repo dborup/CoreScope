@@ -4458,6 +4458,53 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .analytics-table-scroll .compare-table { min-width: 480px; }
 /* Busiest Repeaters: six columns that fit a phone, names wrap anywhere. */
 .analytics-table-scroll .busiest-repeaters-table { min-width: 0; }
+/* #1564: Hash Issues › Collision Risk fits a phone, so Colliding Nodes is
+ * on screen without a sideways scroll; names wrap anywhere. */
+.analytics-table-scroll .collision-risk-table { min-width: 0; }
+.collision-risk-table td:last-child { overflow-wrap: anywhere; }
+/* #1587: on a phone Appearances is left out (it equals the number of names
+ * in the row) and Colliding Nodes takes a line of its own under Prefix, Max
+ * Distance and Assessment, so a long name keeps the full width. Each row is
+ * a grid; the table carries explicit ARIA roles (analytics.js), so it stays
+ * a table to assistive technology. The header widths the column resizer
+ * measures (inline) do not apply to the grid. Headers stay readable. */
+@media (max-width: 640px) {
+  .analytics-table-scroll .collision-risk-table,
+  .collision-risk-table { display: block; width: 100% !important; table-layout: auto !important; }
+  .collision-risk-table thead, .collision-risk-table tbody { display: block; }
+  .collision-risk-table tbody[hidden] { display: none; }
+  /* #1598: Max Distance 5.6em: "13333 km" measured 60 px against a 59 px
+   * box at 5em and wrapped; 5.6em leaves room for wider platform fonts. */
+  .collision-risk-table tr { display: grid; grid-template-columns: 4.2em 5.6em minmax(0, 1fr); align-items: start; }
+  /* Column widths mean nothing in the grid: no resize handles. */
+  .collision-risk-table .col-resize-handle { display: none; }
+  /* white-space too: the resizer measures with nowrap, which shortened the
+   * page for a moment and pulled a reader scrolled down the list 488 px up
+   * on a redraw (theme-refresh, measured). */
+  .collision-risk-table th, .collision-risk-table td { padding: 6px 3px; width: auto !important; white-space: normal !important; }
+  .collision-risk-table td { border-bottom: 0; }
+  .collision-risk-table td.collision-dist { white-space: nowrap !important; }
+  .collision-risk-table tr > .collision-nodes { grid-column: 1 / -1; padding-top: 0; border-bottom: 1px solid var(--border); }
+  .collision-risk-table th { font-size: 11px; letter-spacing: 0; }
+  .collision-risk-table th.collision-nodes { padding-top: 0; }
+  .collision-risk-table .collision-appearances { display: none; }
+  .collision-risk-table td .badge:not(.collision-own-size) { font-size: 10px; padding: 2px 4px; }
+}
+/* #1587: the assessment badges on the palette -700 shades other badges use
+ * (.badge-success, .badge-danger, .badge-hash-*): light text clears WCAG AA
+ * on all four, in both themes (#f9fafb on green-700 4.8:1, amber-700
+ * 4.8:1, red-700 6.2:1, gray-600 7.2:1). */
+.collision-class { color: var(--palette-gray-50); }
+.collision-class-local { background: var(--palette-green-700); }
+.collision-class-regional { background: var(--palette-amber-700); }
+.collision-class-distant { background: var(--palette-red-700); }
+.collision-class-unknown { background: var(--palette-gray-600); }
+.collision-path-note { font-size: 0.75em; margin-top: 2px; }
+.collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
+.collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }
+@media (pointer: coarse) {
+  .collision-show-all { min-height: 48px; }
+}
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter
  * horizontal padding on a phone keeps the six columns fitting as before. */

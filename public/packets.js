@@ -1097,7 +1097,11 @@
         // the focus. renderTableRows() runs to its end synchronously (no await).
         const tbody = document.getElementById('pktBody');
         const focus = tbody ? _rowFocus(tbody) : null;
+        // #1609: this render keeps a scrolled list's top packet; a filter or
+        // sort render that comes before it does not.
+        _wsKeepTop = true;
         renderTableRows();
+        _wsKeepTop = false;
         if (focus) _restoreRowFocus(tbody, focus);
       }
     });
@@ -1129,6 +1133,8 @@
   let _wsRenderTimer = null;      // debounce timer for WS-triggered renders
   let _wsRafId = null;            // rAF id for coalescing WS-triggered renders (#396)
   let _wsRenderDirty = false;     // dirty flag for rAF render coalescing (#396)
+  let _wsKeepTop = false;         // the running renderTableRows() brings live packets in (#1609)
+  let _liveTopRows = null;        // the row the last live packet put at the top (#1609)
   let _observerFilterSet = null;  // cached Set from filters.observer, hoisted above loops (#427)
 
   // Pure function: calculate visible entry range from scroll state.
@@ -1910,6 +1916,7 @@
     _lastVisibleEnd = -1;
     _vscrollTopRow = 0;              // #1511: the next visit opens at the top
     _unwatchPathColumnWidth();       // #1608
+    _liveTopRows = null;             // #1609
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
     if (_docColMenuCloseHandler) { document.removeEventListener('click', _docColMenuCloseHandler); _docColMenuCloseHandler = null; }
@@ -3467,21 +3474,38 @@
       if (window.__PERF_LOG_RENDER) console.log('[perf] row height changed: %s -> %s px', h.toFixed(2), h2.toFixed(2));
       _redrawAtRowHeight(h2);
     }
+    _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows);
+  }
+
+  // Scroll the list so that row `rows` (12.25: row 12, a quarter of it above
+  // the top) is at the top of the list, first by the counted row height, then
+  // by where the row is drawn (#1511, #1609). `columnsHidden`: TableResponsive
+  // has hidden the columns of the rows drawn already. A row drawn here is
+  // taller until its columns are hidden (30 px, then 23.5 px at 768 px), so
+  // that comes before each place is read: else the packet at the top moves up
+  // as soon as TableResponsive gets to those rows.
+  function _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows, columnsHidden) {
     if (!(rows > 0)) return;
     list.scrollTop += rows * VSCROLL_ROW_HEIGHT - (_listTopLine(list) - topSpacer.getBoundingClientRect().top);
-    renderVisibleRows();
+    if (_drawRowsInView() || !columnsHidden) _applyColumns(tbody);
     // Drawn rows differ by a px here and there, which adds up over the rows
     // above. Line the row up where it is drawn.
     const k = Math.floor(rows);
     const i = 1 + k - _cumulativeRowOffsets()[_lastVisibleStart];
     const tr = i >= 1 ? tbody.children[i] : null;
     if (!tr || tr === bottomSpacer) return;
-    _applyColumns(tbody);
     const r = tr.getBoundingClientRect();
     list.scrollTop += r.top + (rows - k) * r.height - _listTopLine(list);
     const at = tr.getBoundingClientRect().top;
-    renderVisibleRows();
+    if (_drawRowsInView()) _applyColumns(tbody);
     _keepRowAt(tr, at, topSpacer, bottomSpacer);
+  }
+
+  // renderVisibleRows(), and whether it drew other rows than before.
+  function _drawRowsInView() {
+    const start = _lastVisibleStart, end = _lastVisibleEnd;
+    renderVisibleRows();
+    return _lastVisibleStart !== start || _lastVisibleEnd !== end;
   }
 
   // #1581: a render picks the rows it draws from the scroll position alone,
@@ -3502,6 +3526,60 @@
     const newTop = Math.max(0, topPad - moved);
     topTd.style.height = newTop + 'px';
     bottomTd.style.height = Math.max(0, (parseFloat(bottomTd.style.height) || 0) + topPad - newTop) + 'px';
+  }
+
+  // #1609: the row at the top of a scrolled list before live packets came in,
+  // or null at the very top (less than half the first row scrolled past),
+  // where new packets push in and show. Read before the redraw.
+  function _liveTopBefore(list, tbody) {
+    const topSpacer = document.getElementById('vscroll-top');
+    if (!list || !topSpacer || topSpacer.parentNode !== tbody || _lastVisibleStart < 0) return null;
+    const offsets = _cumulativeRowOffsets();
+    let top = _topRow(list, tbody, offsets);
+    if (top === null) return null;
+    // The browser rounds scrollTop to a whole px, so the row the last live
+    // packet lined up sits up to half a px off. Reading that back as the top
+    // added it up, packet after packet: within a px, the place it was given
+    // is the top.
+    if (_liveTopRows !== null && Math.abs(top - _liveTopRows) * VSCROLL_ROW_HEIGHT < 1) top = _liveTopRows;
+    return top >= 0.5 ? { entries: _displayPackets, offsets, top } : null;
+  }
+
+  // #1609 (pure): the row that keeps the packet at the top where it was, now
+  // that live packets came in, or null. `top` is the row at the top before
+  // (12.25: row 12, a quarter of it scrolled past), counted in oldOffsets over
+  // oldEntries. A live packet comes first and a group heard again moves to its
+  // new time, so the packet is at its old index or after it (by Time: later
+  // only by the packets that came in, found in a few steps). If it moved up
+  // itself, the packet after it keeps its place instead.
+  function _liveTopRow(oldEntries, oldOffsets, top, newEntries, newOffsets) {
+    const row = Math.floor(top);
+    let lo = 0, hi = oldEntries.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (oldOffsets[mid] <= row) lo = mid;
+      else hi = mid - 1;
+    }
+    // Rows below the top that are drawn: bounded, never a scan per packet.
+    const last = Math.min(oldEntries.length, lo + VSCROLL_BUFFER);
+    for (let j = lo; j < last; j++) {
+      const k = newEntries.indexOf(oldEntries[j], j);
+      if (k >= 0) return top + newOffsets[k] - oldOffsets[j];
+    }
+    return null;
+  }
+
+  // #1609: line the packet that was at the top up there again after the
+  // redraw (row `rows` now), where the drawn rows put it. Runs in a microtask
+  // after renderTableRows(): TableResponsive's MutationObserver, queued by the
+  // redraw before it, has hidden the columns of the new rows by then (at
+  // 768 px they are 30 px tall before, 23.5 px after), and a second apply()
+  // here cost the phone a third of the render.
+  function _keepLiveTop(list, tbody, rows) {
+    const topSpacer = document.getElementById('vscroll-top');
+    const bottomSpacer = document.getElementById('vscroll-bottom');
+    if (!topSpacer || !bottomSpacer || topSpacer.parentNode !== tbody) return;
+    _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows, true);
   }
 
   // #1124 (MAJOR-1): when path chips overflow `.path-hops` (capped at 22px /
@@ -4150,6 +4228,8 @@
     // Preserve scroll position across re-render (#431)
     const scrollContainer = document.getElementById('pktLeft');
     const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+    // #1609: live packets keep the packet at the top of a scrolled list.
+    const liveTop = _wsKeepTop ? _liveTopBefore(scrollContainer, tbody) : null;
 
     // Update dynamic parts of the header
     const countEl = document.querySelector('#pktLeft .count');
@@ -4237,18 +4317,33 @@
     // for only the visible slice + buffer (#422).
     _lastVisibleStart = -1;
     _lastVisibleEnd = -1;
-    _displayPackets = displayPackets;
+    // A copy when no filter made one: a live update changes `packets` in place
+    // (a new group first, then a sort), and the rows drawn, their counts and
+    // the top packet's place (#1609) must stay those of this render until
+    // the next one.
+    _displayPackets = displayPackets === packets ? packets.slice() : displayPackets;
     _displayGrouped = groupByHash;
     _observerFilterSet = filters.observer ? new Set(filters.observer.split(',')) : null;
     _rowCounts = displayPackets.map(p => _getRowCount(p));
     _rowCountsDirty = false;
     _cumulativeOffsetsCache = null;
 
+    // #1609: where the packet at the top is now. The rows that came in above
+    // it are scrolled past before the draw, so it draws the rows around it.
+    const liveRows = liveTop ? _liveTopRow(liveTop.entries, liveTop.offsets, liveTop.top, _displayPackets, _cumulativeRowOffsets()) : null;
+    if (liveTop) _liveTopRows = liveRows;
+    const moved = liveRows !== null && liveRows !== liveTop.top;
+    const scrollTo = moved ? savedScrollTop + (liveRows - liveTop.top) * VSCROLL_ROW_HEIGHT : savedScrollTop;
+    if (moved) scrollContainer.scrollTop = scrollTo;
+
     attachVScrollListener();
     renderVisibleRows();
 
     // Restore scroll position after re-render (#431)
-    if (scrollContainer) scrollContainer.scrollTop = savedScrollTop;
+    if (scrollContainer) scrollContainer.scrollTop = scrollTo;
+    // Unless another render has drawn other rows by then.
+    const drawn = _displayPackets;
+    if (moved) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, liveRows); });
   }
 
   // #1868 — CONTROL DISCOVER_REQ/RESP node-type + SNR display helpers.
@@ -5780,6 +5875,7 @@
       buildGroupRowHtml,
       buildFlatRowHtml,
       _calcVisibleRange,
+      _liveTopRow,
       buildPacketsParams,
       buildPacketsQuery,
       normalizeTimeWindow,
