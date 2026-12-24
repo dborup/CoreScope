@@ -897,6 +897,10 @@ type PacketResult struct {
 	// an answer that was not cut.
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
+	// Partial says packets in the query's window are no longer in memory
+	// and SQLite could not be read, so the answer may leave some out
+	// (#1533). Absent from a complete answer.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
