@@ -1,6 +1,7 @@
 package main
 
-// #951 M1: which repeaters an observer's traffic depends on.
+// #951 M1: which repeaters an observer's traffic depends on; M2: where a
+// node's traffic goes.
 //
 // GET /api/observers/{id}/relays?hours=24 (relay_graph_route.go) reads the
 // observer's flood observations in the window and answers, per repeater on
@@ -24,6 +25,14 @@ package main
 // named. A 1-byte hash is never named. Unnamed hops are kept as their own
 // rows ("?AB12") and never flagged.
 //
+// Node mode (M2, GET /api/nodes/{pubkey}/relays, opt.fromAnchor): the copies
+// are those of packets the node sent (its adverts) or relayed. Only the hops
+// after the node's own hash count, so the rows say which way its traffic
+// went on to the observers; a copy on which the node cannot be named (it
+// took another route, or a 1-byte hash) is not the node's traffic and is
+// skipped. Share and sole share are then over the node's packets: "only way
+// out" in place of "only way in".
+//
 // buildRelayGraph is pure and runs outside every lock on a copy made under
 // the store's read lock. Nothing here runs at ingest.
 
@@ -44,6 +53,7 @@ const (
 	relayMaxEdges          = 300     // edges kept, by count
 	relayMaxNodes          = 200     // repeaters kept, by sole share then share
 	relayMaxObs            = 250_000 // observations aggregated, newest first (the copy reads all)
+	relayNodeMaxPackets    = 2_000   // node mode: newest transmissions read
 )
 
 // relayLayerBuckets bounds the hop-distance histogram per node.
@@ -59,7 +69,7 @@ type RelayGraphResponse struct {
 	Edges  []RelayGraphEdge `json:"edges"`
 }
 
-// RelayAnchor is whose traffic it is: kind "observer" in M1.
+// RelayAnchor is whose traffic it is: kind "observer" (M1) or "node" (M2).
 type RelayAnchor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -71,6 +81,8 @@ type RelayWindow struct {
 	Hours    int    `json:"hours"`
 	Since    string `json:"since"`
 	MaxHours int    `json:"max_hours"` // the longest window the store holds (<= 168)
+	// MaxPackets is node mode's cap on transmissions read (newest first).
+	MaxPackets int `json:"max_packets,omitempty"`
 }
 
 // RelayTotals counts what the window held. Packets are unique flood
@@ -121,7 +133,7 @@ type RelayGraphNode struct {
 	Lat         *float64  `json:"lat"`
 	Lon         *float64  `json:"lon"`
 	Resolved    bool      `json:"resolved"`
-	Layer       int       `json:"layer"` // median hop distance from the observer, 1 = its neighbour
+	Layer       int       `json:"layer"` // median hop distance from the anchor, 1 = its neighbour (node mode: the first hop after it)
 	Packets     int       `json:"packets"`
 	Share       float64   `json:"share"`
 	SolePackets int       `json:"sole_packets"`
@@ -131,8 +143,9 @@ type RelayGraphNode struct {
 	Kommune     *DagiArea `json:"kommune,omitempty"`
 }
 
-// RelayGraphEdge is hop -> next hop, or last hop -> observer, with the
-// number of observations that used it.
+// RelayGraphEdge is hop -> next hop, or last hop -> observer (observer
+// mode), or node -> first hop after it (node mode), with the number of
+// observations that used it.
 type RelayGraphEdge struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
@@ -140,17 +153,24 @@ type RelayGraphEdge struct {
 }
 
 // relayObs is one observation, copied under the store's read lock. path
-// shares the observation's string.
+// shares the observation's string. origin (node mode) says the anchor node
+// sent the packet, so every hop of the path is after it.
 type relayObs struct {
-	txID  int
-	ts    int64
-	path  string
-	flood bool
+	txID   int
+	ts     int64
+	path   string
+	flood  bool
+	origin bool
 }
 
 type relayGraphOpts struct {
-	anchorID     string // edge target for the last hop
-	anchorKey    string // lower-case key of the anchor: a hop naming it is dropped
+	anchorID  string // edge target for the last hop
+	anchorKey string // lower-case key of the anchor: a hop naming it is dropped
+	// fromAnchor is node mode: only the hops after the anchor's own hash
+	// count (all of them when the anchor sent the packet), edges start at
+	// the anchor and layers count from it; a copy without the anchor is
+	// skipped.
+	fromAnchor   bool
 	maxObs       int
 	minEdgeCount int
 	maxEdges     int
@@ -180,8 +200,12 @@ type relayAcc struct {
 	cpStamp  int32 // last copy that counted it
 }
 
-// relayEdgeAnchor is the node id of the anchor in an edge key.
-const relayEdgeAnchor = int32(-1)
+// relayEdgeAnchor is the node id of the anchor in an edge key; intern
+// answers relayAnchorTok for a hop that names the anchor.
+const (
+	relayEdgeAnchor = int32(-1)
+	relayAnchorTok  = int32(-2)
+)
 
 // buildRelayGraph aggregates in (it is reordered) for one anchor. O(n log n)
 // for the sort plus O(observations x hops).
@@ -226,15 +250,15 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 	)
 	intern := func(tok string) (int32, bool) {
 		if id, ok := byToken[tok]; ok {
-			return id, accs[id].idx >= 0
+			return id, id == relayAnchorTok || accs[id].idx >= 0
 		}
 		idx := int32(-1)
 		if r != nil {
 			idx = r.resolveRelay(tok)
 		}
 		if idx >= 0 && opt.anchorKey != "" && r.pks[idx] == opt.anchorKey {
-			byToken[tok] = -2
-			return -2, true
+			byToken[tok] = relayAnchorTok
+			return relayAnchorTok, true
 		}
 		var id int32
 		var ok bool
@@ -267,26 +291,36 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 		touched = touched[:0]
 		valid, zeroHop, oneByte, direct, first := 0, false, false, false, int32(-3)
 		for _, o := range in[i:j] {
-			g.Totals.Observations++
 			if !o.flood {
+				g.Totals.Observations++
 				g.Totals.DirectObservations++
 				direct = true
 				continue
 			}
-			g.Totals.FloodObservations++
 			ids = ids[:0]
 			tokens, unresolved, tokLen := 0, 0, 0
+			// Node mode: seen once the walk is past the anchor; head is the
+			// copy's first relay (its sender area), the anchor's marker when
+			// the anchor is the first.
+			seen, head := !opt.fromAnchor || o.origin, int32(-3)
 			it := newPropHopIter(o.path)
 			for {
 				h, more := it.next()
 				if !more {
 					break
 				}
-				tokens++
 				if tokLen == 0 {
 					tokLen = len(h)
 				}
 				id, named := intern(h)
+				if head == -3 {
+					head = id
+				}
+				if id == relayAnchorTok && opt.fromAnchor {
+					seen, ids, tokens, unresolved = true, ids[:0], 0, 0
+					continue
+				}
+				tokens++
 				if !named {
 					unresolved++
 				}
@@ -294,6 +328,11 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 					ids = append(ids, id)
 				}
 			}
+			if !seen {
+				continue // node mode: not this node's traffic
+			}
+			g.Totals.Observations++
+			g.Totals.FloodObservations++
 			if it.bad {
 				continue
 			}
@@ -312,6 +351,12 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 			}
 			if first == -3 {
 				first = ids[0]
+				if opt.fromAnchor && !o.origin {
+					first = head
+				}
+			}
+			if opt.fromAnchor {
+				edges[relayEdgeKey(relayEdgeAnchor, ids[0])]++
 			}
 			for k, id := range ids {
 				a := &accs[id]
@@ -323,7 +368,10 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 					a.cpStamp = cpStamp
 					a.cnt++
 				}
-				d := len(ids) - k
+				d := len(ids) - k // hops to the observer
+				if opt.fromAnchor {
+					d = k + 1 // hops from the node
+				}
 				if d > relayLayerBuckets {
 					d = relayLayerBuckets
 				}
@@ -332,7 +380,7 @@ func buildRelayGraph(in []relayObs, r *propResolver, opt relayGraphOpts) relayGr
 					if b := ids[k+1]; b != id {
 						edges[relayEdgeKey(id, b)]++
 					}
-				} else {
+				} else if !opt.fromAnchor {
 					edges[relayEdgeKey(id, relayEdgeAnchor)]++
 				}
 			}
@@ -418,7 +466,7 @@ func relayOutput(t *RelayTotals, accs []relayAcc, edges map[uint64]int, r *propR
 	list := make([]ek, 0, len(edges))
 	for k, n := range edges {
 		a, b := int32(uint32(k>>32)), int32(uint32(k))
-		if n < opt.minEdgeCount || !kept[a] || (b != relayEdgeAnchor && !kept[b]) {
+		if n < opt.minEdgeCount || (a != relayEdgeAnchor && !kept[a]) || (b != relayEdgeAnchor && !kept[b]) {
 			continue
 		}
 		list = append(list, ek{a, b, n})
