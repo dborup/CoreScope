@@ -30,7 +30,18 @@
  *    does itself (as for the detail pane at 1280x800, in the #1621 suite);
  *  - at 1280x800, the detail pane closed with the list at the top of the
  *    table, less than half a row in (no line-up of a packet runs then): the
- *    filter bar above unwraps, and the packet at the top stays.
+ *    filter bar above unwraps, and the packet at the top stays;
+ *  - at the end of the list and 40 px from it (the reader scrolled up there
+ *    from the end), the filters hidden at 375x560 and 360x640, and the
+ *    detail pane closed at 1280x800, leave the packet at the top where it
+ *    was: the content gets shorter than the list is scrolled, the browser
+ *    lowers scrollTop by itself, and the list makes up only for the rest;
+ *  - the reader's own scroll up from the end, reported in the frame the
+ *    filters are hidden, is not taken for the browser's: it stays;
+ *  - the same on a list only a little longer than its box with the filters
+ *    shown (the browser's clamp keeps the rows in place by itself), and on
+ *    one that gets shorter than its box when they are hidden (the list is
+ *    then at its top, the first packet shown).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1656-packets-list-jump-e2e.js
  */
@@ -55,14 +66,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 const hashOf = (i) => i.toString(16).padStart(16, '0');
 
 // `groups`: every packet heard by five observers, so that a group row
-// expands to five child rows at desktop width.
-async function openPackets(browser, w, h, { touch = w < 1000, groups = false } = {}) {
+// expands to five child rows at desktop width. `count`: the packets the
+// list gets (live.count, read at each fetch).
+async function openPackets(browser, w, h, { touch = w < 1000, groups = false, count = LOADED } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const live = { socket: null, real: [] };
+  const live = { socket: null, real: [], count };
   await page.routeWebSocket(/.*/, (ws) => { live.socket = ws; });
   // A packet's detail: the fixture's own, under the hash asked for.
   await page.route(/\/api\/packets\/[0-9a-f]{16}(\?|$)/, async (route) => {
@@ -83,13 +95,13 @@ async function openPackets(browser, w, h, { touch = w < 1000, groups = false } =
     live.real = body.packets || [];
     assert(live.real.length > 0, 'precondition: the fixture has recent packets');
     const grouped = /groupByHash=true/.test(route.request().url());
-    body.packets = Array.from({ length: LOADED }, (_, i) => {
+    body.packets = Array.from({ length: live.count }, (_, i) => {
       const at = new Date(Date.now() - (i + 5) * 1000).toISOString();
       const heard = groups ? { count: 5, observation_count: 5 } : {};
       return grouped ? { ...live.real[i % live.real.length], ...heard, hash: hashOf(i + 16), latest: at }
         : { ...live.real[i % live.real.length], id: 1000000 + i, hash: hashOf(i + 16), timestamp: at, first_seen: at };
     });
-    body.total = LOADED;
+    body.total = live.count;
     await route.fulfill({ response: res, json: body });
   });
   await page.goto(BASE + '/#/packets?timeWindow=180', { waitUntil: 'domcontentloaded' });
@@ -138,6 +150,107 @@ function packetOff(page, key) {
     const tr = document.querySelector('#pktBody tr[data-hash="' + hash + '"]' + (id ? '[data-id="' + id + '"]' : ':not([data-id])'));
     return tr ? tr.getBoundingClientRect().top - line : null;
   }, key);
+}
+
+// Where the table starts in the list's content, and the list's scroll.
+function listState(page) {
+  return page.evaluate(() => {
+    const list = document.getElementById('pktLeft');
+    const table = document.getElementById('pktTable');
+    return {
+      tableTop: table.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop,
+      scrollTop: list.scrollTop, max: list.scrollHeight - list.clientHeight, box: list.clientHeight,
+      rowsHeight: document.getElementById('pktBody').getBoundingClientRect().height, scrollHeight: list.scrollHeight,
+    };
+  });
+}
+
+// Show or hide the filters with a real tap on the navbar's Filters pill (it
+// is in the navbar, always on screen).
+async function tapFiltersPill(page, shown) {
+  const c = await page.evaluate(() => {
+    const r = document.querySelector('.filter-toggle-btn-mirror').getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+  });
+  await page.touchscreen.tap(c.x, c.y);
+  await page.waitForFunction((shown) => !!document.querySelector('#pktFilters.filters-expanded') === shown, shown);
+  await page.waitForTimeout(300);
+  await settle(page);
+}
+
+// Scroll to `fromEnd` px above the end of the list: to the end first, then
+// up by the reader's own scroll (as a swipe back up does). The rows drawn at
+// the end can move the end a little (they are counted at one height until
+// drawn), so the list goes to its end until it is there.
+async function toEnd(page, fromEnd) {
+  for (let i = 0; i < 5; i++) {
+    const st = await listState(page);
+    if (i && st.max - st.scrollTop <= 0.5) break;
+    await page.evaluate(() => { const l = document.getElementById('pktLeft'); l.scrollTop = l.scrollHeight; });
+    await page.waitForTimeout(200);
+    await settle(page);
+  }
+  if (fromEnd) {
+    await page.evaluate((d) => { document.getElementById('pktLeft').scrollTop -= d; }, fromEnd);
+    await page.waitForTimeout(200);
+    await settle(page);
+  }
+  const st = await listState(page);
+  assert(Math.abs(st.max - st.scrollTop - fromEnd) <= 1, `precondition: ${fromEnd} px from the end (${st.max - st.scrollTop})`);
+  return st;
+}
+
+// The packet at the top before `act` and after it: how far it moved, and
+// how the content above the table and the list's end changed.
+async function topPacketAcross(page, act) {
+  const st = await listState(page);
+  const start = await topPacket(page);
+  await act();
+  const after = await listState(page);
+  const off = await packetOff(page, start.key);
+  assert(off !== null, `the packet at the top (${start.key}) is no longer drawn`);
+  return { moved: off - start.off, tableMoved: after.tableTop - st.tableTop, before: st, after };
+}
+
+// Open the detail pane (1280x800) with a click on a row in the lower half
+// of the list, and close it again with its close button.
+async function openDetail(page) {
+  const pt = await page.evaluate(() => {
+    const r = document.getElementById('pktLeft').getBoundingClientRect();
+    for (const tr of document.querySelectorAll('#pktBody tr[data-action="select-hash"]')) {
+      const c = tr.querySelector('td.col-time').getBoundingClientRect();
+      if (c.top >= r.top + r.height / 2 && c.bottom <= r.bottom) return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
+    }
+    return null;
+  });
+  assert(pt, 'precondition: a row to click is on screen');
+  await page.mouse.click(pt.x, pt.y);
+  await page.waitForFunction(() => /^#\/packets\/./.test(location.hash));
+  await settle(page);
+}
+async function closeDetail(page) {
+  await page.click('#pktRight .panel-close-btn');
+  await page.waitForFunction(() => document.getElementById('pktRight').classList.contains('empty'));
+  await page.waitForTimeout(300);
+  await settle(page);
+}
+
+// Load the list again with `count` packets, the filters shown.
+async function reloadWith(s, count) {
+  s.live.count = count;
+  await s.page.reload({ waitUntil: 'domcontentloaded' });
+  await s.page.waitForSelector('#pktBody tr[data-entry-idx]');
+  await settle(s.page);
+  await tapFiltersPill(s.page, true);
+}
+
+// How many packets give a list, the filters shown, whose largest scrollTop
+// is `max` px: from the list of 900 just drawn (row heights and fonts differ
+// between machines, so they are measured, not assumed).
+function countForMax(st, max) {
+  const rowH = st.rowsHeight / LOADED;
+  const other = st.scrollHeight - st.rowsHeight;
+  return Math.ceil((st.box + max - other) / rowH);
 }
 
 // Set the list to `to` in one step, as a drag of the scrollbar does, and
@@ -224,17 +337,9 @@ async function main() {
           const start = await topPacket(s.page);
           const offs = [];
           for (const shown of [true, false]) {
-            const tableTop = await s.page.evaluate(() => document.getElementById('pktTable').getBoundingClientRect().top - document.getElementById('pktLeft').getBoundingClientRect().top + document.getElementById('pktLeft').scrollTop);
-            // A real tap on the pill (it is in the navbar, always on screen).
-            const c = await s.page.evaluate(() => {
-              const r = document.querySelector('.filter-toggle-btn-mirror').getBoundingClientRect();
-              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-            });
-            await s.page.touchscreen.tap(c.x, c.y);
-            await s.page.waitForFunction((shown) => !!document.querySelector('#pktFilters.filters-expanded') === shown, shown);
-            await s.page.waitForTimeout(300);
-            await settle(s.page);
-            const moved = await s.page.evaluate((t) => document.getElementById('pktTable').getBoundingClientRect().top - document.getElementById('pktLeft').getBoundingClientRect().top + document.getElementById('pktLeft').scrollTop - t, tableTop);
+            const { tableTop } = await listState(s.page);
+            await tapFiltersPill(s.page, shown);
+            const moved = (await listState(s.page)).tableTop - tableTop;
             assert(Math.abs(moved) > 30, `precondition: the filter bar ${shown ? 'grew' : 'shrank'} above the table (${moved.toFixed(1)} px)`);
             const off = await packetOff(s.page, start.key);
             assert(off !== null, `the packet at the top (${start.key}) is no longer drawn`);
@@ -251,18 +356,7 @@ async function main() {
       const s = await openPackets(browser, 1280, 800);
       try {
         await jump(s.page, 900);
-        const pt = await s.page.evaluate(() => {
-          const r = document.getElementById('pktLeft').getBoundingClientRect();
-          for (const tr of document.querySelectorAll('#pktBody tr[data-action="select-hash"]')) {
-            const c = tr.querySelector('td.col-time').getBoundingClientRect();
-            if (c.top >= r.top + r.height / 2 && c.bottom <= r.bottom) return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
-          }
-          return null;
-        });
-        assert(pt, 'precondition: a row to click is on screen');
-        await s.page.mouse.click(pt.x, pt.y);
-        await s.page.waitForFunction(() => /^#\/packets\/./.test(location.hash));
-        await settle(s.page);
+        await openDetail(s.page);
         // The top of the list at the top of the table: the first packet just
         // under the header, less than half a row in.
         await s.page.evaluate(() => {
@@ -272,10 +366,7 @@ async function main() {
         await settle(s.page);
         const start = await topPacket(s.page);
         const tableTop = await s.page.evaluate(() => document.getElementById('pktTable').offsetTop);
-        await s.page.click('#pktRight .panel-close-btn');
-        await s.page.waitForFunction(() => document.getElementById('pktRight').classList.contains('empty'));
-        await s.page.waitForTimeout(300);
-        await settle(s.page);
+        await closeDetail(s.page);
         const moved = await s.page.evaluate((t) => document.getElementById('pktTable').offsetTop - t, tableTop);
         assert(Math.abs(moved) > 30, `precondition: the filter bar above the table changed height (${moved} px)`);
         const off = await packetOff(s.page, start.key);
@@ -284,6 +375,111 @@ async function main() {
         assert(Math.abs(off - start.off) <= MAX_MOVE, `the packet at the top moved ${(off - start.off).toFixed(1)} px`);
       } finally { await s.ctx.close(); }
     });
+
+
+    // #1656 review F1: at the end of the list the browser lowers scrollTop by
+    // itself when the content gets shorter, which keeps the rows in place;
+    // the list must make up only for what it did not.
+    for (const [w, h] of [[375, 560], [360, 640]]) {
+      for (const fromEnd of [0, 40]) {
+        await step(`${w}x${h}: the filters hidden ${fromEnd ? fromEnd + ' px from' : 'at'} the end of the list leave the top packet in place`, async () => {
+          const s = await openPackets(browser, w, h);
+          try {
+            await tapFiltersPill(s.page, true);
+            await toEnd(s.page, fromEnd);
+            const r = await topPacketAcross(s.page, () => tapFiltersPill(s.page, false));
+            console.log(`    ${w}x${h}, ${fromEnd} px from the end: the table moved ${r.tableMoved.toFixed(1)} px, scrollTop ${r.before.scrollTop} -> ${r.after.scrollTop} (end ${r.after.max}); the top packet moved ${r.moved.toFixed(1)} px`);
+            assert(r.tableMoved < -30, `precondition: the filter bar shrank above the table (${r.tableMoved.toFixed(1)} px)`);
+            assert(r.before.scrollTop > r.after.max, `precondition: the content got shorter than the list was scrolled (${r.before.scrollTop} > ${r.after.max})`);
+            assert(Math.abs(r.moved) <= MAX_MOVE, `the packet at the top moved ${r.moved.toFixed(1)} px`);
+            assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
+          } finally { await s.ctx.close(); }
+        });
+      }
+    }
+
+    await step('375x560: the reader\'s own scroll up from the end, in the frame the filters are hidden, is not taken for the browser\'s', async () => {
+      const s = await openPackets(browser, 375, 560);
+      try {
+        await tapFiltersPill(s.page, true);
+        await toEnd(s.page, 0);
+        const r = await topPacketAcross(s.page, async () => {
+          // 40 px up by the reader, and the filters hidden as that scroll is
+          // reported (the page's scroll listener has run first): the scroll
+          // and the clamp come in the same frame.
+          await s.page.evaluate(() => new Promise((done) => {
+            const list = document.getElementById('pktLeft');
+            list.addEventListener('scroll', () => { document.getElementById('filterToggleBtn').click(); done(); }, { once: true });
+            list.scrollTop -= 40;
+          }));
+          await s.page.waitForTimeout(300);
+          await settle(s.page);
+        });
+        // The reader's 40 px count: the packet at the top is 40 px lower.
+        console.log(`    the table moved ${r.tableMoved.toFixed(1)} px, scrollTop ${r.before.scrollTop} -> ${r.after.scrollTop} (end ${r.after.max}); the top packet moved ${r.moved.toFixed(1)} px (40 by the reader)`);
+        assert(r.tableMoved < -30 && r.before.scrollTop - 40 > r.after.max, `precondition: the filter bar shrank by more than the reader's scroll (${r.tableMoved.toFixed(1)} px)`);
+        assert(Math.abs(r.moved - 40) <= MAX_MOVE, `the packet at the top moved ${r.moved.toFixed(1)} px, not the reader's 40`);
+      } finally { await s.ctx.close(); }
+    });
+
+    for (const fromEnd of [0, 40]) {
+      await step(`1280x800: the detail pane closed ${fromEnd ? fromEnd + ' px from' : 'at'} the end of the list leaves the top packet in place`, async () => {
+        const s = await openPackets(browser, 1280, 800);
+        try {
+          await toEnd(s.page, 0);
+          await openDetail(s.page);
+          await toEnd(s.page, fromEnd);
+          const r = await topPacketAcross(s.page, () => closeDetail(s.page));
+          console.log(`    1280x800, ${fromEnd} px from the end: the table moved ${r.tableMoved.toFixed(1)} px, scrollTop ${r.before.scrollTop} -> ${r.after.scrollTop} (end ${r.after.max}); the top packet moved ${r.moved.toFixed(1)} px`);
+          assert(r.tableMoved < -30, `precondition: the filter bar above the table unwrapped (${r.tableMoved.toFixed(1)} px)`);
+          assert(r.before.scrollTop > r.after.max, `precondition: the content got shorter than the list was scrolled (${r.before.scrollTop} > ${r.after.max})`);
+          assert(Math.abs(r.moved) <= MAX_MOVE, `the packet at the top moved ${r.moved.toFixed(1)} px`);
+          assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
+        } finally { await s.ctx.close(); }
+      });
+    }
+
+    await step('375x560: on a list a little longer than its box, the filters hidden at and near its end leave the top packet in place', async () => {
+      const s = await openPackets(browser, 375, 560);
+      try {
+        await tapFiltersPill(s.page, true);
+        const full = await listState(s.page);
+        // The list ends 150 px into the rows: the reader at its end is in
+        // the rows, and hiding the filters clamps all of the way.
+        await reloadWith(s, countForMax(full, full.tableTop + 150));
+        for (const fromEnd of [0, 40]) {
+          if (fromEnd) await tapFiltersPill(s.page, true);
+          const at = await toEnd(s.page, fromEnd);
+          assert(at.scrollTop >= at.tableTop && at.max < at.tableTop + 300, `precondition: the end is a little into the rows (end ${at.max}, table at ${at.tableTop.toFixed(1)})`);
+          const r = await topPacketAcross(s.page, () => tapFiltersPill(s.page, false));
+          console.log(`    ${fromEnd} px from the end: the table moved ${r.tableMoved.toFixed(1)} px, scrollTop ${r.before.scrollTop} -> ${r.after.scrollTop} (end ${r.after.max}); the top packet moved ${r.moved.toFixed(1)} px`);
+          assert(r.before.scrollTop > r.after.max && r.after.max > 0, `precondition: the browser lowered scrollTop, and the list is still longer than its box (end ${r.after.max})`);
+          assert(Math.abs(r.moved) <= MAX_MOVE, `${fromEnd} px from the end: the packet at the top moved ${r.moved.toFixed(1)} px`);
+        }
+        assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
+    await step('375x560: a list that gets shorter than its box when the filters are hidden shows its first packet at the top', async () => {
+      const s = await openPackets(browser, 375, 560);
+      try {
+        await tapFiltersPill(s.page, true);
+        const full = await listState(s.page);
+        await tapFiltersPill(s.page, false);
+        const bar = full.tableTop - (await listState(s.page)).tableTop;
+        await reloadWith(s, countForMax(full, Math.round(bar / 2)));
+        const at = await toEnd(s.page, 0);
+        assert(at.max > 0 && at.max < bar, `precondition: the list ends within the filter bar's height (${at.max} of ${bar.toFixed(1)} px)`);
+        await tapFiltersPill(s.page, false);
+        const st = await listState(s.page);
+        const top = await topPacket(s.page);
+        console.log(`    the list's end ${at.max} -> ${st.max} px; scrollTop ${st.scrollTop}; the packet at the top: ${top && top.key} at ${top && top.off.toFixed(1)} px`);
+        assert(st.max === 0 && st.scrollTop === 0, `the list is shorter than its box, at its top (end ${st.max}, scrollTop ${st.scrollTop})`);
+        assert(top && top.key.startsWith(hashOf(16)) && Math.abs(top.off) <= MAX_MOVE, `the first packet is not at the top (${top && top.key} at ${top && top.off})`);
+        assert(!s.errors.length, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
 
     await step('1280x800: with a group of five expanded above, jumps stay there', async () => {
       const s = await openPackets(browser, 1280, 800, { groups: true });

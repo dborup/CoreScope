@@ -4738,6 +4738,36 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     assert.strictEqual(_tableTopShift(null, 297, 900), 0);
     assert.strictEqual(_tableTopShift(297, 297, 900), 0);
   });
+  // The browser lowers scrollTop by itself when the content gets shorter than
+  // the list is scrolled (its clamp), which keeps the rows in place by as much.
+  // Arguments 4 and 5: the scrollTop when the table's place was held, and the
+  // list's largest scrollTop now. A list scrolled to 11950 of 12000:
+  test('_tableTopShift (#1656): at the end, the filters 430 px shorter, the browser has lowered scrollTop 430: no scroll', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 11570, 12000, 11570), 0);
+  });
+  test('_tableTopShift (#1656): 40 px from the end, the browser has lowered scrollTop 390: scroll up the other 40', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 11570, 11960, 11570), -40);
+  });
+  test('_tableTopShift (#1656): far from the end, no clamp: scroll up by the whole move', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 2000, 2000, 11570), -430);
+  });
+  test('_tableTopShift (#1656): the end just reached by the reader, not the clamp (scrollTop went up): scroll up by the whole move', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 11570, 11500, 11570), -430);
+  });
+  test('_tableTopShift (#1656): the reader scrolled up, not to the end, since the place was held: not counted as the clamp', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 9000, 12000, 11570), -430);
+  });
+  test('_tableTopShift (#1656): in the rows when the place was held, above them after the clamp: still the reader\'s rows', () => {
+    // A list a little longer than its box: 100 px into the rows at the end;
+    // the clamp took it to 280 px above the table and kept the rows in place.
+    assert.strictEqual(_tableTopShift(480, 50, 150, 580, 150), 0);
+  });
+  test('_tableTopShift (#1656): the clamp is never taken for more than the move (the rows got shorter too)', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 11000, 12000, 11000), 0);
+  });
+  test('_tableTopShift (#1656): above the table when the place was held: not moved, also at the end', () => {
+    assert.strictEqual(_tableTopShift(480, 50, 0, 300, 0), 0);
+  });
 
   test('observer filter in grouped mode includes packet when child matches (#537)', () => {
     const obsIds = new Set(['OBS_B']);

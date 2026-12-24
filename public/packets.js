@@ -1183,6 +1183,8 @@
   let _liveMoved = new Set();     // entries a live packet added or moved since the last render, or null: too many (#1641)
   let _queuedTop = null;          // a line-up queued and not run yet: { entries, offsets, top } (#1621)
   let _tableTop = null;           // where the table starts in the list, as last held (#1656)
+  let _tableTopScroll = null;     // the list's scrollTop when _tableTop was held (#1656)
+  let _tableTopBase = null;       // _tableTop when the list was built (#1656)
   let _tableTopObserver = null;   // ResizeObserver on what is above the table (#1656)
   let _observerFilterSet = null;  // cached Set from filters.observer, hoisted above loops (#427)
 
@@ -3272,9 +3274,17 @@
     if (theadEl) _vscrollTheadHeight = theadEl.offsetHeight || _vscrollTheadHeight;
     _scheduleTopRowRecord(); // #1511
 
+    // #1656: the rows drawn follow the table when what is above it changes
+    // height (the filter bar: 430 px on a phone), as last held. A scroll of
+    // the list with that move (_holdTableTop) then draws the same rows: drawn
+    // again, rows above the top packet became spacer at the counted height
+    // and moved it 4 px. Counted from where the table was when the list was
+    // built, so that the rows drawn around a list that did not move are the
+    // ones they were.
+    const tableMoved = _tableTop !== null && _tableTopBase !== null ? _tableTop - _tableTopBase : 0;
     const { startIdx, endIdx } = _calcVisibleRange(
       offsets, _displayPackets.length, scrollTop, viewportHeight,
-      VSCROLL_ROW_HEIGHT, _vscrollTheadHeight, VSCROLL_BUFFER
+      VSCROLL_ROW_HEIGHT, _vscrollTheadHeight + tableMoved, VSCROLL_BUFFER
     );
 
     // Skip DOM rebuild if visible range hasn't changed
@@ -3404,34 +3414,48 @@
   }
 
   // #1656 (pure): how far to scroll the list when the table in it has moved
-  // from `before` to `now` (px from the top of the list's content), the list
-  // scrolled to `scrollTop`: by as much as the table moved while the reader
-  // is in its rows, else not at all (they are reading what is above it).
-  function _tableTopShift(before, now, scrollTop) {
-    if (before === null || now === before || scrollTop < before) return 0;
-    return now - before;
+  // from `before` to `now` (px from the top of the list's content). The list
+  // was scrolled to `scrolled` when `before` was held (null: unknown, take
+  // `scrollTop`), and is at `scrollTop` now, `maxScrollTop` at most. By as
+  // much as the table moved while the reader was in its rows, else not at
+  // all (they are reading what is above it). Less what the browser has done
+  // already: when the content gets shorter than the list is scrolled, it
+  // lowers scrollTop to the new end itself, which keeps the rows in place by
+  // as much. Only a list now at its end has been lowered so; a scrollTop that
+  // went down anywhere else is the reader's own scroll.
+  function _tableTopShift(before, now, scrollTop, scrolled, maxScrollTop) {
+    if (before === null || now === before) return 0;
+    const was = scrolled == null ? scrollTop : scrolled;
+    if (was < before) return 0;
+    const shift = now - before;
+    if (shift >= 0 || !(scrollTop >= maxScrollTop - 1)) return shift;
+    return Math.min(0, shift + Math.max(0, was - scrollTop));
   }
 
   // #1656: the list turns the browser's scroll anchoring off (style.css), so
   // it keeps its place itself when what is above the table (the filter bar,
   // the filter's count, a notice) changes height: a wider list, the detail
   // pane closed, the filters shown on a phone. Scroll by as much as the
-  // table moved, and hold its new place. Runs from a ResizeObserver on what
-  // is above the table, and before each read of the row at the top: a
-  // redraw or a re-measure in the same task reads the rows where the reader
-  // left them. `recordOnly`: a line-up has just put a row back by where it
-  // is drawn, wherever the table is now; only hold that place.
+  // table moved and the browser did not, and hold its new place with the
+  // list's scrollTop. Runs from a ResizeObserver on what is above the table,
+  // on each scroll of the list (its scrollTop is then the reader's own: a
+  // move of the table it has not seen yet is made up for first, from the
+  // place before), and before each read of the row at the top: a redraw or a
+  // re-measure in the same task reads the rows where the reader left them.
+  // `recordOnly`: a line-up has just put a row back by where it is drawn,
+  // wherever the table is now; only hold that place.
   function _holdTableTop(recordOnly) {
     const list = document.getElementById('pktLeft');
     const table = document.getElementById('pktTable');
-    if (!list || !table) { _tableTop = null; return; }
+    if (!list || !table) { _tableTop = null; _tableTopScroll = null; return; }
     const now = table.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
-    const shift = recordOnly ? 0 : _tableTopShift(_tableTop, now, list.scrollTop);
+    const shift = recordOnly ? 0 : _tableTopShift(_tableTop, now, list.scrollTop, _tableTopScroll, list.scrollHeight - list.clientHeight);
     if (shift) {
       list.scrollTop += shift;
       if (window.__PERF_LOG_RENDER) console.log('[perf] table moved %s px: list scrolled with it', shift.toFixed(2));
     }
     _tableTop = now;
+    _tableTopScroll = list.scrollTop;
   }
 
   // Watch what is above the table: the elements before it, at each level
@@ -3446,11 +3470,14 @@
       for (let sib = el.previousElementSibling; sib; sib = sib.previousElementSibling) _tableTopObserver.observe(sib);
     }
     _holdTableTop();
+    _tableTopBase = _tableTop;
   }
 
   function _unwatchTableTop() {
     if (_tableTopObserver) { _tableTopObserver.disconnect(); _tableTopObserver = null; }
     _tableTop = null;
+    _tableTopScroll = null;
+    _tableTopBase = null;
   }
 
   // The row at the top of the list, counted from the first row whether drawn or
@@ -4208,6 +4235,7 @@
     if (_vsScrollHandler) return; // already attached
     let scrollRaf = null;
     _vsScrollHandler = function () {
+      _holdTableTop(); // #1656
       if (scrollRaf) return;
       scrollRaf = requestAnimationFrame(function () {
         scrollRaf = null;
