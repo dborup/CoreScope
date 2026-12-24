@@ -6,15 +6,12 @@
 
   // #1480: only the browser's own My Mesh list is copied. The account's
   // nodes count as favorites when read (app.js) and are never stored, so
-  // none stay behind after signing out.
+  // none stay behind after signing out. #342 M2: always into the browser's
+  // own favorites, never the account's: browser data reaches the account
+  // only by the account page's "Add all".
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.localList();
-    const favs = getStoredFavorites();
-    let changed = false;
-    myNodes.forEach(mn => {
-      if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
-    });
-    if (changed) localStorage.setItem('meshcore-favorites', JSON.stringify(favs));
+    if (typeof Favorites === 'undefined') return;
+    Favorites.addToBrowser(MyNodes.localList().map(mn => mn.pubkey));
   }
 
   let counts = {};
@@ -2596,6 +2593,29 @@
     init(appEl, pubkey);
   }
 
+  // #1662: the row the slide-over opens from (its control when that has the
+  // focus) as a TableFocus snapshot, taken before the slide-over takes the
+  // focus. Null when the node's row is not drawn (a link opened the node).
+  function slideOverOpener(pubkey) {
+    const tbody = document.getElementById('nodesBody');
+    const tr = tbody && tbody.querySelector('tr[data-key="' + CSS.escape(pubkey) + '"]');
+    if (!tr) return null;
+    return window.TableFocus.capture(tbody, (r) => r.getAttribute('data-key'), 'tr[data-key]',
+      tr.contains(document.activeElement) ? document.activeElement : tr);
+  }
+
+  // What closing the slide-over focuses: the same node's row, wherever a
+  // redraw has put it; a node no longer listed gives the row now in its
+  // place, or the last; no row left gives the table's first control.
+  function slideOverOpenerTarget(f, pubkey) {
+    const T = window.TableFocus;
+    const tbody = document.getElementById('nodesBody');
+    if (!tbody) return null;
+    const tr = tbody.querySelector('tr[data-key="' + CSS.escape(f ? f.key : pubkey) + '"]');
+    if (!f) return tr;
+    return T.target(tr, f, tbody.rows) || T.focusables(tbody.closest('table'))[0] || null;
+  }
+
   // Whether `hash` is the URL selectNode() writes for `pubkey`: the list's
   // URL with node=<key> (#1033 E), whatever list params sit beside it.
   function hashNamesNode(hash, pubkey) {
@@ -2678,15 +2698,12 @@
       // a second redraw must still find it and not fetch another snapshot.
       const current = previousRequests && previousRequests.closest('.slide-over-content');
       const targetHash = hashNamesNode(location.hash, pubkey) ? location.hash : paneHash(pubkey);
+      const opener = current ? null : slideOverOpener(pubkey);
       const so = current || window.SlideOver.open({
         title: 'Node detail',
         // Resolver runs after onClose re-renders rows, so look the row up
         // by data-key after the new tbody is in place.
-        restoreFocus: function () {
-          return document.querySelector('#nodesTable tbody tr[data-key="'
-            + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
-            + '"]');
-        },
+        restoreFocus: function () { return slideOverOpenerTarget(opener, pubkey); },
         // The sheet may be stale: after browser Back it can lie over another
         // node's full page. It must not end that page's view or its URL.
         onClose: function () {

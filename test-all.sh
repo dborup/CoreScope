@@ -32,6 +32,7 @@ run test-packet-filter.js
 run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
+run test-observer-relays.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -43,6 +44,7 @@ run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-issue-1480-account-favorites.js
+run test-342-favorites-sync.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js

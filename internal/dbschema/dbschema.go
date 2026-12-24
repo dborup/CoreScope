@@ -1771,20 +1771,23 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // #1170 M1 adds the account's passkeys.
 // Gateway phase 2 adds the admin keys and access lists the admin
 // console reported.
+// #342 M2 adds the account's favorites.
 var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys",
-	"account_admin_keys", "account_access_lists"}
+	"account_admin_keys", "account_access_lists", "account_favorites"}
 
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
 // own (the #1018 identity_pubkey column is retired, migrateAccountIdentities).
-// #1186 adds show_name_public (AccountNamePublicColumnDDL).
+// #1186 adds show_name_public (AccountNamePublicColumnDDL), #342 M2
+// sync_favorites (AccountSyncFavoritesColumnDDL).
 const accountsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		account_id TEXT PRIMARY KEY CHECK(length(account_id) = 32),
 		display_name TEXT NULL CHECK(display_name IS NULL OR length(display_name) BETWEEN 1 AND 32),
 		session_gen INTEGER NOT NULL DEFAULT 1 CHECK(session_gen >= 1),
 		created_at INTEGER NOT NULL,
 		last_login_at INTEGER NOT NULL,
-		` + AccountNamePublicColumnDDL + `
+		` + AccountNamePublicColumnDDL + `,
+		` + AccountSyncFavoritesColumnDDL + `
 	)`
 
 // accountProofsTableDDL is account_proofs as of #1129, %s its name. One row
@@ -1959,6 +1962,17 @@ var accountDDL = []string{
 		request_id TEXT NOT NULL,
 		PRIMARY KEY (account_id, pubkey)
 	) WITHOUT ROWID`,
+	// #342 M2: the account's favorites, kept only while the account's
+	// switch (accounts.sync_favorites) is on; turning it off deletes them.
+	// At most accounts.maxFavorites each, counted by the ingestor in the
+	// write's transaction. The cascade also removes them when a version
+	// from before #342 deletes the account (a rollback keeps this file).
+	`CREATE TABLE IF NOT EXISTS account_favorites (
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		added_at INTEGER NOT NULL,
+		PRIMARY KEY (account_id, pubkey)
+	) WITHOUT ROWID`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for
@@ -2013,6 +2027,15 @@ func EnsureAccounts(rw *sql.DB) error {
 	}
 	if !has {
 		if _, err := rw.Exec(`ALTER TABLE accounts ADD COLUMN ` + AccountNamePublicColumnDDL); err != nil {
+			return err
+		}
+	}
+	// #342 M2: the favorites switch, off on every existing account.
+	if has, err = TableHasColumn(rw, "accounts", "sync_favorites"); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE accounts ADD COLUMN ` + AccountSyncFavoritesColumnDDL); err != nil {
 			return err
 		}
 	}
@@ -2241,6 +2264,11 @@ const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHE
 // AccountNamePublicColumnDDL is accounts.show_name_public (#1186): the
 // account-wide opt-in to show the display name on the public owner list.
 const AccountNamePublicColumnDDL = `show_name_public INTEGER NOT NULL DEFAULT 0 CHECK(show_name_public IN (0, 1))`
+
+// AccountSyncFavoritesColumnDDL is accounts.sync_favorites (#342 M2), the
+// account's "Keep my favorites on my account" switch: 0 (off) on every
+// account until its owner turns it on.
+const AccountSyncFavoritesColumnDDL = `sync_favorites INTEGER NOT NULL DEFAULT 0 CHECK(sync_favorites IN (0, 1))`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the
