@@ -4516,6 +4516,76 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
 
   // --- Behavioral tests for observer filter logic (#537) ---
 
+  // --- #1609: the packet at the top of a scrolled list keeps its place
+  // when live packets come in (_liveTopRow, the real packets.js) ---
+  const _liveTopRow = pktCtx.window._packetsTestAPI._liveTopRow;
+  const pk = n => Array.from({ length: n }, (_, i) => ({ hash: 'h' + i }));
+
+  test('_liveTopRow (#1609): a new packet first moves the top row one down', () => {
+    const old = pk(50);
+    const fresh = [{ hash: 'new' }].concat(old);
+    // Row 12 at the top with a quarter of it scrolled past.
+    assert.strictEqual(_liveTopRow(old, cumulativeRowOffsets(old.map(() => 1)), 12.25,
+      fresh, cumulativeRowOffsets(fresh.map(() => 1))), 13.25);
+  });
+
+  test('_liveTopRow (#1609): three live packets, and an expanded group above the top', () => {
+    const old = pk(50);
+    const fresh = [{ hash: 'a' }, { hash: 'b' }, { hash: 'c' }].concat(old);
+    // h2 is expanded with 3 observations: 4 rows.
+    const oldOff = cumulativeRowOffsets(old.map((p, i) => i === 2 ? 4 : 1));
+    const newOff = cumulativeRowOffsets(fresh.map((p, i) => i === 5 ? 4 : 1));
+    assert.strictEqual(_liveTopRow(old, oldOff, 20.5, fresh, newOff), 23.5);
+  });
+
+  test('_liveTopRow (#1609): a child row of an expanded group stays the same child', () => {
+    const old = pk(10);
+    const fresh = [{ hash: 'new' }].concat(old);
+    // h3 is expanded (4 rows, rows 3..6); row 5 is its second child.
+    const oldOff = cumulativeRowOffsets(old.map((p, i) => i === 3 ? 4 : 1));
+    const newOff = cumulativeRowOffsets(fresh.map((p, i) => i === 4 ? 4 : 1));
+    assert.strictEqual(_liveTopRow(old, oldOff, 5, fresh, newOff), 6);
+  });
+
+  test('_liveTopRow (#1609): a group heard again above the top moves nothing', () => {
+    const old = pk(30);
+    // h4 gets a new reception and goes first; the rows above h10 are the same count.
+    const fresh = [old[4]].concat(old.slice(0, 4), old.slice(5));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 10, fresh, off), 10);
+  });
+
+  test('_liveTopRow (#1609): the top packet itself heard again goes first; the packet after it keeps its place', () => {
+    const old = pk(30);
+    const fresh = [old[10]].concat(old.slice(0, 10), old.slice(11));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    // h11 was row 11 and is row 11 still; the list stays where it was.
+    assert.strictEqual(_liveTopRow(old, off, 10.5, fresh, off), 10.5);
+  });
+
+  test('_liveTopRow (#1609): with another sort the top packet may move down; it is followed', () => {
+    const old = pk(30);
+    const fresh = old.slice(0, 10).concat(old.slice(11, 15), [old[10]], old.slice(15));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 10, fresh, off), 14);
+  });
+
+  test('_liveTopRow (#1609): nothing to keep when the packets around the top are gone', () => {
+    const old = pk(5);
+    const fresh = [{ hash: 'x' }];
+    assert.strictEqual(_liveTopRow(old, cumulativeRowOffsets([1, 1, 1, 1, 1]), 3, fresh, [0, 1]), null);
+  });
+
+  test('_liveTopRow (#1609): 30,000 packets, one live packet, under 5 ms', () => {
+    const old = pk(30000);
+    const fresh = [{ hash: 'new' }].concat(old);
+    const oldOff = cumulativeRowOffsets(old.map(() => 1));
+    const newOff = cumulativeRowOffsets(fresh.map(() => 1));
+    const t0 = Date.now();
+    for (let i = 0; i < 100; i++) assert.strictEqual(_liveTopRow(old, oldOff, 15000, fresh, newOff), 15001);
+    assert.ok((Date.now() - t0) / 100 < 5, 'per call ' + (Date.now() - t0) / 100 + ' ms');
+  });
+
   test('observer filter in grouped mode includes packet when child matches (#537)', () => {
     const obsIds = new Set(['OBS_B']);
     const packets = [
