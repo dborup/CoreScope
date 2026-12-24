@@ -118,9 +118,68 @@
 .acct-section { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
 .acct-h3 { font-size: 15px; margin: 12px 0 6px; }
 .acct-links-list, .acct-coowners, .acct-notices, .acct-link-rows { list-style: none; margin: 8px 0; padding: 0; }
-.acct-owner-card { padding: 10px 0; border-bottom: 1px solid var(--border); }
-.acct-owner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.acct-owner-name { font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; overflow-wrap: anywhere; }
+/* #1617 — one compact row per owned node: closed about 60 px (the name,
+ * the summary line, the short badge, the chevron); open, one 44 px line
+ * per action, then how the node was linked and its co-owners. */
+.acct-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 4px; }
+.acct-section-head .acct-h2 { margin: 0; min-width: 0; }
+.acct-head-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.acct-link-panel { margin: 0 0 8px; }
+.acct-rows { border-top: 1px solid var(--border); }
+.acct-owner-card { border-bottom: 1px solid var(--border); }
+.acct-owner-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.acct-owner-toggle:focus-visible, .acct-owner-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.acct-owner-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.acct-owner-name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.acct-owner-sum { font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.acct-owner-attn { color: var(--status-amber-text); font-weight: 600; }
+.acct-owner-toggle .acct-tier { flex: none; white-space: nowrap; }
+.acct-chevron { flex: none; transition: transform 0.15s ease; }
+.acct-owner-toggle[aria-expanded="true"] .acct-chevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .acct-chevron { transition: none; } }
+.acct-owner-card > .acct-owner-warn { margin: 0 0 8px; }
+.acct-owner-panel { padding: 0 0 8px; }
+.acct-owner-actions { list-style: none; margin: 0 0 4px; padding: 0; }
+.acct-owner-action-item { border-top: 1px solid var(--border); }
+.acct-owner-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  text-decoration: none;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+a.acct-owner-action { color: var(--link-color); }
+.acct-owner-action-label { min-width: 0; overflow-wrap: anywhere; }
+.acct-owner-action-end { flex: none; }
+label.acct-owner-action { justify-content: flex-start; color: var(--text); }
+.acct-visibility-help { margin: -6px 0 8px 32px; font-size: 13px; }
+.acct-visibility .acct-legacy-public { margin: 0 0 8px 4px; font-size: 13px; }
+.acct-leave { color: var(--danger); font-weight: 600; }
+.acct-leave[data-confirm="yes"] { border: 1px solid var(--danger); border-radius: var(--radius-sm); }
 .acct-tier, .acct-chip {
   display: inline-block;
   padding: 2px 8px;
@@ -196,7 +255,6 @@
 .acct-oneclick-step .acct-chip:empty { display: none; }
 .acct-oneclick-step[data-state="failed"] { color: var(--danger); }
 .acct-oneclick-guide { min-height: 44px; display: flex; align-items: center; }
-.acct-edit-station { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* #1129 — "Your companions": the account's companions, add/rename/remove. */
 .acct-ids-list { list-style: none; margin: 8px 0; padding: 0; }

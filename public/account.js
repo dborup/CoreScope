@@ -1140,6 +1140,9 @@
     v.linkFlash = null;
     v.linksSyncing = openWrites > 0;
     root.AccountLinks.render(host, {
+      // view: one visit of the page; its open rows are kept across redraws
+      // (#1617).
+      view: v,
       call: call,
       account: state.account,
       adminConsole: adminConsole(),
@@ -1166,7 +1169,9 @@
       stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); }
     });
-    root.AccountLinks.scrollToTab(el);
+    // Once per visit: a redraw after a write keeps the place and the focus
+    // (#1617).
+    if (!v.scrolledToTab) { v.scrolledToTab = true; root.AccountLinks.scrollToTab(el); }
   }
 
   function wireAccount(el, max) {

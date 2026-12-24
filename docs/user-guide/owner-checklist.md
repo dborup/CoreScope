@@ -24,8 +24,8 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 - [ ] **Link via USB** (one click): the same with **Link over USB** and a USB companion. *(Not yet tested with real hardware: check this one carefully.)*
 - [ ] A blank password, and the factory password `password`, are refused before anything is sent.
 - [ ] A wrong password ends with "No answer", and nothing is linked.
-- [ ] The node's card says **Admin login (self-reported)** and has **Edit station data**.
-- [ ] Upgrade: **Get one code**, run `set name` and `advert` on the node. The card then shows you as a verified owner. Give the node its old name back.
+- [ ] The node's row has the badge **Admin login**; opened, it has **Edit station data** and says the login was reported by your companion (self-reported).
+- [ ] Upgrade: **Link a node**, **Get one code**, run `set name` and `advert` on the node. The row then shows **Verified owner**. Give the node its old name back.
 
 ## 3. Station data
 
@@ -61,5 +61,5 @@ You need: a companion radio, a repeater or room server you run (with a real admi
 
 ## Clean up
 
-- [ ] **Leave** the node from the test account, or **Delete account**. The other owners get a notice.
+- [ ] **Leave this node** (in the node's open row, tapped twice) from the test account, or **Delete account**. The other owners get a notice.
 - [ ] Remove test photos and test station data you do not want to keep.

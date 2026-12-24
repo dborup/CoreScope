@@ -1864,6 +1864,9 @@ async function main() {
       const block = (pk) => card(pk).locator('[data-testid="account-admin-keys"]');
       const settled = (pk, state) => card(pk).locator('.acct-adminkeys-body[data-state="' + state + '"]').waitFor();
       const openBlock = async (pk, state) => {
+        // #1617: the block sits in the node's row, which opens with a tap.
+        const toggle = card(pk).locator('[data-testid="account-owner-toggle"]');
+        if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.tap();
         await block(pk).locator('summary').tap();
         await settled(pk, state || 'ready');
       };

@@ -297,7 +297,7 @@ test('the page loads the module after account-links.js, and the owner card mount
   const mine = html.indexOf('src="account-adminkeys.js?v=__BUST__"');
   assert.ok(links > 0 && mine > links, 'loaded, after account-links.js');
   const linksSrc = fs.readFileSync(path.join(__dirname, 'public', 'account-links.js'), 'utf8');
-  assert.match(linksSrc, /root\.AccountAdminKeys\.mount\(li, l, deps\)/);
+  assert.match(linksSrc, /root\.AccountAdminKeys\.mount\(panel, l, deps\)/);
   const accSrc = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
   assert.match(accSrc, /adminConsole: adminConsole\(\),/, 'the account page passes the config\'s flag');
 });
