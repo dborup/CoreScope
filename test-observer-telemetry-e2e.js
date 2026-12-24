@@ -73,10 +73,12 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
   if (!OBS || !OBS2) throw new Error('the fixture has no two observers with a key in upper case');
   const LOW = OBS.id.toLowerCase();
   const now = Math.floor(Date.now() / 1000);
-  // The Scout's list as the server sends it: by name, the second never read yet.
+  // The Scout's list as the server sends it: by name, the second never read
+  // yet and backed off. The times ahead are off the hour: a time ahead read
+  // in the same second shows rounded up (timeAgo floors the negative seconds).
   const LIST = [
-    { pubkey: FIX, name: FIX_NAME, lastOkAt: now - 300 },
-    { pubkey: FIX2, name: HOSTILE, lastOkAt: null },
+    { pubkey: FIX, name: FIX_NAME, lastOkAt: now - 300, intervalMinutes: 60, backedOff: false, lastTryAt: now - 300, nextAt: now + 3300 },
+    { pubkey: FIX2, name: HOSTILE, lastOkAt: null, intervalMinutes: 360, backedOff: true, lastTryAt: now - 7200, nextAt: now + 12600 },
   ].sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
   const SCOUT = { [OBS.id]: LIST };
   const newCtx = contextMaker(browser, FIX, OBS);
@@ -113,11 +115,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const m = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth, vw: window.innerWidth }));
     assert(m.doc <= m.vw && m.body <= m.vw, 'scrolls sideways: ' + JSON.stringify(m));
   }
-  // The rows as drawn: each name, its link, its time, its box.
+  // The rows as drawn: each name, its link, how often, its time, its box.
   const rowsOf = (page) => page.$$eval('[data-testid="observer-telemetry-row"]', (rows) => rows.map((li) => {
     const a = li.querySelector('a');
     const r = a.getBoundingClientRect();
-    return { name: a.textContent, href: a.getAttribute('href'), when: li.querySelector('.nt-scout-when').textContent, h: r.height, right: r.right };
+    const often = li.querySelector('.nt-scout-often');
+    return { name: a.textContent, href: a.getAttribute('href'), often: often ? often.textContent : '', when: li.querySelector('.nt-scout-when').textContent,
+      h: r.height, right: r.right };
   }));
   // A colour as the page resolves a CSS variable, for comparing with a computed colour.
   const varColour = (page, v) => page.evaluate((name) => {
@@ -147,6 +151,8 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     for (const [i, r] of LIST.entries()) {
       assert(rows[i].name === r.name && rows[i].href === '#/nodes/' + r.pubkey + '/telemetry', 'row ' + i + ': ' + JSON.stringify(rows[i]));
       assert(r.lastOkAt ? /^Last reading .*ago$/.test(rows[i].when) : rows[i].when === 'No reading through this observer yet', 'row ' + i + ' time: ' + rows[i].when);
+      assert((r.backedOff ? /^Asked every 6 hours: no answer lately, last 2h ago, next in 3h$/ : /^Asked every hour, last 5m ago, next in 5\dm$/).test(rows[i].often),
+        'row ' + i + ' how often: ' + rows[i].often);
     }
     const sec = await page.$eval(SECTION, (s) => ({
       heading: s.querySelector('h4').textContent.trim(), imgs: s.querySelectorAll('img').length, xss: window.__xss,
@@ -155,10 +161,11 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     }));
     assert(sec.heading === 'Telemetry' && sec.after, 'the section: ' + JSON.stringify(sec));
     assert(sec.imgs === 0 && sec.xss === undefined, 'the hostile name made an element: ' + JSON.stringify(sec));
-    // Nothing but the heading, the one line and the rows: no word, and no
-    // count, of the repeaters the server left out.
+    // Nothing but the heading, the first line, the observer's load against
+    // its limits and the rows: no word, and no number, of the repeaters the
+    // server left out.
     const only = ' Telemetry' + 'MeshView asks these repeaters for their readings through this observer, at their owners’ request.' +
-      rows.map((r) => r.name + r.when).join('');
+      'In the last hour MeshView sent 7 requests through this observer, of at most 20 an hour. They go 3 s apart or more, and MeshView looks for the ones due every 30 s.' + rows.map((r) => r.name + r.often + r.when).join('');
     assert(sec.text === only, 'the section says more: ' + JSON.stringify(sec.text));
     await shot(page, 'observer-telemetry-1280-light');
     // A new time range draws the page again: the section again, from the same answer.
@@ -172,7 +179,7 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
   });
 
   // ── 2. Dark ───────────────────────────────────────────────────────────
-  await step('dark at 1280x800: names in the link colour, times muted, nothing sideways', async () => {
+  await step('dark at 1280x800: names in the link colour, how often and times muted, nothing sideways', async () => {
     const { ctx, page, errors } = await newCtx({ viewport: { width: 1280, height: 800 }, theme: 'dark', scout: SCOUT });
     await page.goto(BASE + '/#/observers/' + OBS.id, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(SECTION, { timeout: 20000 });
@@ -181,8 +188,9 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
     const link = await varColour(page, '--link-color');
     const muted = await varColour(page, '--text-muted');
     const got = await page.$$eval('[data-testid="observer-telemetry-row"]', (rows) => rows.map((li) => [
-      getComputedStyle(li.querySelector('a')).color, getComputedStyle(li.querySelector('.nt-scout-when')).color]));
-    assert(got.length === 2 && got.every(([a, w]) => a === link && w === muted), 'colours ' + JSON.stringify(got) + ', want ' + link + ' / ' + muted);
+      getComputedStyle(li.querySelector('a')).color, getComputedStyle(li.querySelector('.nt-scout-when')).color,
+      getComputedStyle(li.querySelector('.nt-scout-often')).color]));
+    assert(got.length === 2 && got.every(([a, w, o]) => a === link && w === muted && o === muted), 'colours ' + JSON.stringify(got) + ', want ' + link + ' / ' + muted);
     await noSideways(page);
     await sectionInView(page);
     await shot(page, 'observer-telemetry-1280-dark');

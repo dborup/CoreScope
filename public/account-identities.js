@@ -152,15 +152,18 @@
     var acc = deps.account || {};
     var ids = Array.isArray(acc.identities) ? acc.identities : [];
     var max = (acc.limits && acc.limits.maxIdentities) || 0;
-    var sec = el('section', 'acct-ids', null, { 'data-testid': 'account-companions', 'aria-labelledby': 'acctIdsTitle' });
+    // #1617: the account page's shared section heading, rows and spacing.
+    var sec = el('section', 'acct-ids acct-section', null, { 'data-testid': 'account-companions', 'aria-labelledby': 'acctIdsTitle' });
+    var head = el('div', 'acct-section-head');
     var h = el('h2', 'acct-h2', 'Your companions ', { id: 'acctIdsTitle' });
     h.appendChild(el('span', 'acct-muted', ids.length + (max ? ' / ' + max : ''), { 'data-testid': 'account-companion-count' }));
-    sec.appendChild(h);
+    head.appendChild(h);
+    sec.appendChild(head);
     sec.appendChild(el('p', 'acct-note', 'Any of these companions signs in to this account. Only you see them; nobody else can tell they belong together.'));
     var line = el('p', 'acct-status', null, { 'aria-live': 'polite', 'data-testid': 'account-companions-status' });
     if (deps.flash) setLine(line, deps.flash);
 
-    var list = el('ul', 'acct-ids-list', null, { 'data-testid': 'account-companion-list' });
+    var list = el('ul', 'acct-ids-list acct-rows', null, { 'data-testid': 'account-companion-list' });
     ids.forEach(function (id) { list.appendChild(item(id, ids.length, deps, line)); });
     sec.appendChild(list);
     if (ids.length === 1) sec.appendChild(el('p', 'acct-muted', 'This is your only companion. To stop using it, delete the account.', { 'data-testid': 'account-companion-last' }));
@@ -177,7 +180,7 @@
   }
 
   function item(id, count, deps, line) {
-    var li = el('li', 'acct-id', null, { 'data-testid': 'account-companion', 'data-id': id.id });
+    var li = el('li', 'acct-id acct-row-item', null, { 'data-testid': 'account-companion', 'data-id': id.id });
     var head = el('div', 'acct-id-head');
     head.appendChild(el('strong', 'acct-id-title', title(id)));
     head.appendChild(el('span', 'acct-muted mono', ' ' + String(id.prefix || '') + '…'));

@@ -12,15 +12,20 @@ package main
 // (sqlTelemetryAdminHiddenOf) and not identityHidden. An opted-out repeater
 // has no opt-in row, so it is not listed: the Scout no longer asks it,
 // though its readings stay public on its own page. Nothing is said
-// about the repeaters left out, not even how many.
+// about the repeaters left out, by name or by number; only the
+// observer's own load (lastHour, the requests sent through it in the last
+// hour) counts their requests too, since a Scout's airtime is public.
 //
 // The observer itself is not checked: a blacklisted observer, and one
 // whose name has a hidden prefix, list their repeaters like any other. An
-// unknown key, and one with nothing to show, answer {"repeaters": []}.
+// unknown key, and one with nothing to show, answer {"repeaters": []}
+// with the settings and its load.
 //
 // The work is one statement over the opt-in rows (one row per opted-in
 // repeater; no index on observer, so a scan of that small table, never of
-// the readings: TestGatewayTelemetryObserver_QueryPlan) and one names
+// the readings: TestGatewayTelemetryObserver_QueryPlan), one count of the
+// last hour's requests through the observer (two index ranges on
+// (observer, time), at most ObserverPerHour rows each) and one names
 // lookup for the rows' keys (hiddenIdentityNames, none at all while no
 // hidden-name prefix is configured). No rate limit and no cache:
 // every answer, 404 included, is sent no-store, so a hide shows on the next
@@ -32,6 +37,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/gateway"
@@ -44,9 +50,16 @@ const gwScoutListMax = 200
 // GatewayTelemetryObserverRepeaters is GET
 // /api/gateway/telemetry/observer/{key}: the repeaters the observer is
 // asked through now whose readings are public, by name, at most
-// gwScoutListMax. Repeaters is never null.
+// gwScoutListMax. Repeaters is never null. Schedule is the instance's
+// settings, the same on every answer (an unknown key's too). LastHour is
+// the telemetry requests sent through the observer in the last hour, as
+// the runner's budget counts them against ObserverPerHour: all of them,
+// the repeaters the list leaves out included, since a Scout's airtime is
+// public.
 type GatewayTelemetryObserverRepeaters struct {
 	Repeaters []GatewayTelemetryObserverRepeater `json:"repeaters"`
+	Schedule  GatewayTelemetrySchedule           `json:"schedule"`
+	LastHour  int                                `json:"lastHour"`
 }
 
 // GatewayTelemetryObserverRepeater is one of them: its key (lower-case hex,
@@ -62,13 +75,26 @@ type GatewayTelemetryObserverRepeater struct {
 	// order from the observer; an empty list, never null, when the
 	// repeater is asked directly.
 	Hops []GatewayTelemetryHop `json:"hops"`
+	// IntervalMinutes is how often it is asked now, the back-off
+	// interval while BackedOff, as on its node page.
+	IntervalMinutes int  `json:"intervalMinutes"`
+	BackedOff       bool `json:"backedOff"`
+	// LastTryAt is when MeshView last asked it and NextAt when its next
+	// turn is due (an estimate, as on its node page); both null before
+	// the first turn.
+	LastTryAt *int64 `json:"lastTryAt"`
+	NextAt    *int64 `json:"nextAt"`
 }
 
 // scoutRow is a row of the observer page's list as read, with the chain as
-// stored ("" for none).
+// stored ("" for none) and what its back-off is counted from.
 type scoutRow struct {
 	GatewayTelemetryObserverRepeater
-	hop string
+	account  string
+	hop      string
+	awaiting int
+	misses   int
+	lastTry  *int64
 }
 
 // sqlGatewayTelemetryObserverRepeaters reads the repeaters opted in through
@@ -79,7 +105,8 @@ type scoutRow struct {
 // stored as the row's observer is), so a time on the list means the
 // repeater heard this observer, directly or through a hop.
 var sqlGatewayTelemetryObserverRepeaters = `SELECT t.pubkey, COALESCE(n.name, ''),
-		CASE WHEN t.last_ok_observer = t.observer THEN t.last_ok_at END, t.hop
+		CASE WHEN t.last_ok_observer = t.observer THEN t.last_ok_at END, t.hop,
+		t.awaiting, t.misses, t.last_try_at, t.account_id
 	FROM gateway_telemetry_nodes t
 	LEFT JOIN nodes n ON n.public_key = t.pubkey
 	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey") + `
@@ -113,7 +140,12 @@ func (s *Server) handleGatewayTelemetryObserver(w http.ResponseWriter, r *http.R
 // (upper case): the opt-in rows through it the admin did not hide, without
 // the identities the node list hides, the first gwScoutListMax by name.
 func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTelemetryObserverRepeaters, error) {
-	out := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{}}
+	svc := s.gatewayTelemetrySvc()
+	out := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{}, Schedule: svc.schedule()}
+	var err error
+	if out.LastHour, err = s.db.GatewayTelemetrySpend(ctx, key, svc.gw.now().Add(-time.Hour).Unix()); err != nil {
+		return out, err
+	}
 	rows, err := s.db.GatewayTelemetryObserverRepeaters(ctx, key)
 	if err != nil || len(rows) == 0 {
 		return out, err
@@ -127,9 +159,24 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 		return out, err
 	}
 	named := map[string]GatewayTelemetryHop{} // by prefix: a few at most
+	asked := map[string]bool{}                // by account: a few at most
 	for _, r := range rows {
 		if identityHidden(s.cfg, r.Pubkey, names[strings.ToLower(r.Pubkey)]...) {
 			continue
+		}
+		st := GatewayTelemetryNodeState{Awaiting: r.awaiting, Misses: r.misses, LastTryAt: r.lastTry}
+		r.IntervalMinutes, r.BackedOff = svc.every(st)
+		r.LastTryAt = r.lastTry
+		a, ok := asked[r.account]
+		if !ok {
+			if a, err = s.telemetryAsked(ctx, r.account); err != nil {
+				return out, err
+			}
+			asked[r.account] = a
+		}
+		if a { // the runner asks it: else no next turn
+			next, _ := svc.nextTurn(st)
+			r.NextAt = positiveInt64Ptr(next)
 		}
 		r.Hops = []GatewayTelemetryHop{}
 		if r.hop != "" {
@@ -155,6 +202,19 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 	return out, nil
 }
 
+// GatewayTelemetrySpend counts the telemetry requests sent through the
+// observer key (as stored: upper case) since a time, as the ingestor's
+// budget counts them (gateway.SQLTelemetrySpendByObserver); 0 before the
+// tables.
+func (db *DB) GatewayTelemetrySpend(ctx context.Context, key string, since int64) (int, error) {
+	if !db.hasGateway() || !db.hasGatewayTelemetry() {
+		return 0, nil
+	}
+	var n int
+	err := db.conn.QueryRowContext(ctx, gateway.SQLTelemetrySpendByObserver, key, since, gateway.LogKindTelemetry, key, since).Scan(&n)
+	return n, err
+}
+
 // GatewayTelemetryObserverRepeaters reads the repeaters opted in through
 // the observer key (as stored: upper case) that the admin did not hide, by
 // name; none before the ingestor's migration. The rows are the opt-ins
@@ -172,12 +232,12 @@ func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string)
 	var out []scoutRow
 	for rows.Next() {
 		var r scoutRow
-		var lastOK sql.NullInt64
+		var lastOK, lastTry sql.NullInt64
 		var hop sql.NullString
-		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop); err != nil {
+		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop, &r.awaiting, &r.misses, &lastTry, &r.account); err != nil {
 			return nil, err
 		}
-		r.LastOkAt, r.hop = nullInt64Ptr(lastOK), hop.String
+		r.LastOkAt, r.hop, r.lastTry = nullInt64Ptr(lastOK), hop.String, nullInt64Ptr(lastTry)
 		out = append(out, r)
 	}
 	return out, rows.Err()
