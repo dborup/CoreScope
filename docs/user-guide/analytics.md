@@ -10,7 +10,7 @@ The Analytics page (**Mesh Analytics**) has charts and tables about the whole me
 
 ## The tabs
 
-A visitor sees **27 tabs**. One more, **Owners**, appears only when the site has owner accounts turned on, and **Automatic senders** only when the site has turned it on. The tabs are in this order:
+A visitor sees **27 tabs**. Two more, **Owners** and **Automatic senders**, appear only when the site has turned them on: Owners with owner accounts, Automatic senders with `automaticSenders.enabled`. The tabs are in this order:
 
 | Tab | What it covers | Link name (`tab=`) |
 |---|---|---|
@@ -521,13 +521,13 @@ The tab updates every minute.
 
 Shown only when the site has turned it on (`automaticSenders.enabled: true`). It lists channel messages that arrive at a steady rhythm. Weather and ping bots are listed too, and a steady rhythm is not proof of anything about who sends.
 
-- **One row per channel and first repeater.** The channel is its name only when a message was decrypted here; otherwise it is its hash, such as **hash 7F**. The first repeater is the prefix as heard, or **heard directly**. A repeater is named only when exactly one known repeater has that prefix and it is not hidden.
-- **Runs.** A sender that falls silent for longer than the site's merge gap (6 hours by default) starts a new run. The row shows the newest run, a running one first; **More** lists the earlier runs under it, newest first. Pick a run to see its rhythm, its typical size, the sender names in its decrypted messages (at most 3) and links to its newest packets.
-- **Running** and **All** pick which rows are shown. A row is running while its newest run still keeps its rhythm; it stops after three missed messages or an hour of quiet.
+- **One row per channel, first repeater and route.** The channel is its name only when a message was decrypted here; otherwise it is its hash, such as **hash 7F**. The first repeater is the prefix as heard, or **heard directly**. A repeater is named only when exactly one known repeater has that prefix and it is not hidden. A sender whose messages carry a region code is marked **scoped** under its channel and gets its own row, so a scoped and an unscoped sender behind the same repeater are two rows, even when both run at the same time.
+- **Runs.** A sender that falls silent for longer than the site's merge gap (6 hours by default) starts a new run. The row shows the newest run, a running one first; **Messages** counts every run, and **Since** is when the first of them began. **More** lists the earlier runs under it, newest first. Pick a run to see its rhythm, its typical size, the sender names in its decrypted messages (at most 3) and links to its newest packets.
+- **Running** and **All** pick which rows are shown; the number on **Running** counts the senders that run now. A row is running while its newest run still keeps its rhythm; it stops after three missed messages or an hour of quiet.
 - **How it is found** gives the rule in force: how many messages, the shortest and longest gap, and which channel hashes are left out (`#wardriving` by default). A hash byte is shared by about 1 in 256 channel names, so other channels with that byte are left out too. A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found.
-- **Seen since** says how far back the list goes. The list lives in the server's memory: a restart rebuilds it from the packets the server holds, so it never reaches further back than those. While it rebuilds, the tab says so.
+- **Seen since** says how far back the list goes. The list lives in the server's memory: a restart rebuilds it from the packets the server holds, so it never reaches further back than those. While it rebuilds, the tab says so, and a link to a run it has not rebuilt yet keeps that run in the address.
 
-The filters do not apply. Link: `#/analytics?tab=automatic-senders&asstate=running&as=<run id>` opens the Running rows and the row holding that run.
+The filters do not apply. Link: `#/analytics?tab=automatic-senders&asstate=running&as=<run id>` opens the row holding that run, under **Running**, or under **All** when its row has stopped.
 
 ## Areas
 

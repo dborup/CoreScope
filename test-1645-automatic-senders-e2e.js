@@ -4,8 +4,10 @@
  * (a sender with five runs on one channel and first repeater, a hostile
  * name); then the real local server as-is, where the feature is off by
  * default: no tab, no request, and a deep link says so without asking.
- * Also deep links (as, asstate), the keyboard, warming up, truncated and a
- * 404. External requests are blocked in Chromium.
+ * Also deep links (as, asstate), the keyboard, warming up (a link keeps its
+ * run), truncated and a 404; a flood and a scoped sender behind one
+ * repeater as two rows; a detail opened near the bottom of a phone screen
+ * scrolled into view. External requests are blocked in Chromium.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -208,6 +210,42 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal(q.asstate, undefined);
     });
 
+    // F1: the reviewer's probe, two running senders on 22/68CE, every 600 s
+    // unscoped and every 420 s scoped.
+    const twoSenders = Object.assign({}, sample, { entries: [
+      entry({ id: ID(21), routeClass: 'flood', periodSec: 600, messages: 1200, since: T(30), lastSeen: T(0.1), running: true }),
+      entry({ id: ID(22), routeClass: 'tflood', periodSec: 420, messages: 300, since: T(20), lastSeen: T(0.2), running: true }),
+    ] });
+    for (const [width, height] of [[1280, 800], [375, 560]]) {
+      await check(`${width}x${height}: a scoped and an unscoped sender behind one repeater are two rows`, async (page) => {
+        await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+        await page.waitForSelector('.as-table');
+        const rows = page.locator('tr.as-row');
+        assert.deepEqual(await rows.evaluateAll(trs => trs.map(tr => tr.dataset.id)), [ID(21), ID(22)]);
+        const a = flat(await rows.nth(0).innerText());
+        const b = flat(await rows.nth(1).innerText());
+        assert(a.includes('10 min') && !/scoped/.test(a), a);
+        assert(b.includes('7 min') && b.includes('scoped'), b);
+        assert(flat(await page.locator('.as-filter').innerText()).includes('Running (2)'));
+        assert(/, scoped$/.test(await page.locator(`.as-toggle[data-id="${ID(22)}"]`).getAttribute('aria-label')));
+        await noSidewaysScroll(page);
+        if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1645-${width}-scoped.png`), fullPage: true });
+      }, { width, height, answer: twoSenders });
+    }
+
+    await check('375x560: More on the last card shows the start of its detail above the bottom nav', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+      await page.waitForSelector('.as-table');
+      await tap(page, `.as-toggle[data-id="${ID(8)}"]`);
+      await page.waitForSelector('.as-detail');
+      await page.waitForFunction(() => {
+        const d = document.querySelector('.as-detail').getBoundingClientRect();
+        const nav = document.querySelector('[data-bottom-nav]');
+        const bottom = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : innerHeight;
+        return d.top >= 0 && d.top + 40 <= bottom;
+      }, null, { timeout: 3000 });
+    }, { width: 375, height: 560 });
+
     await check('an unknown id leaves the URL', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders&as=' + 'f'.repeat(32));
       await page.waitForSelector('.as-table');
@@ -215,9 +253,11 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal(await page.locator('.as-detail').count(), 0);
     });
 
-    await check('375x560: warming up, truncated and coverage reduced say so', async (page) => {
-      await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+    await check('375x560: warming up, truncated and coverage reduced say so; a link to a run not rebuilt yet keeps it', async (page) => {
+      await page.goto(BASE + '/#/analytics?tab=automatic-senders&as=' + 'f'.repeat(32));
       await page.waitForSelector('.as-table');
+      assert.equal((await hashParams(page)).as, 'f'.repeat(32), 'as dropped while warming up');
+      assert.equal(await page.locator('.as-detail').count(), 0);
       const notes = await page.locator('.as-warn').allInnerTexts();
       assert.equal(notes.length, 3, JSON.stringify(notes));
       assert(/rebuilding/.test(notes[0]) && /full/.test(notes[1]) && /limit/.test(notes[2]), JSON.stringify(notes));

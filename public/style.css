@@ -9756,6 +9756,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .as-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--text-muted); vertical-align: middle; }
 .as-dot-on { background: var(--status-green); }
 .as-more { text-align: right; }
+.as-detail { scroll-margin-bottom: calc(var(--bottom-nav-reserve, 0px) + 8px); }
 .as-detail td { background: var(--surface-1, var(--card-bg)); }
 .as-detail-body p { margin: 0 0 6px; }
 .as-runs-title { color: var(--text-muted); font-size: 12px; }

@@ -5,8 +5,10 @@
  * The API lists runs: a sender that falls silent for longer than the
  * server's mergeGapHours starts a new entry, so one 59-minute sender gave
  * five entries in eight days. The page groups them: one row per channel
- * hash and first repeater (as heard, or heard directly), led by its newest
- * run (a running one first), with the earlier runs under it.
+ * hash, first repeater (as heard, or heard directly) and route class, led
+ * by its newest run (a running one first), with the earlier runs under it.
+ * The route class keeps a flood and a scoped sender behind one repeater
+ * apart: both can run at the same time.
  *
  * Only shown while the server says the feature is on (/api/config/client
  * automaticSenders, window.MC_AUTOMATIC_SENDERS): otherwise there is no
@@ -18,7 +20,9 @@
  * Deep link: #/analytics?tab=automatic-senders&as=<entryId>&asstate=running.
  * asstate picks Running or All (the default); as opens the row holding
  * that run and selects it. Values are only compared with ===; an unknown
- * id leaves the URL, and a stopped selection widens Running to All.
+ * id leaves the URL (except while the server is still warming up: the
+ * run may not be rebuilt yet), and a stopped selection widens Running to
+ * All.
  *
  * The DOM is built with createElement + textContent; no server value goes
  * into markup. Names from the network are wrapped in <bdi>.
@@ -41,9 +45,16 @@
   function isEntry(e) { return !!e && typeof e === 'object' && typeof e.id === 'string'; }
   function validId(id) { return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id); }
 
-  // The grouping key: one row per channel hash and first repeater.
+  // The grouping key: one row per channel hash, first repeater and route
+  // class (the server's stream key holds all three).
   function groupKey(e) {
-    return str(e.channelHash).toUpperCase() + '|' + (e.heardDirectly === true ? 'direct' : str(e.firstHop).toUpperCase());
+    return str(e.channelHash).toUpperCase() + '|' + (e.heardDirectly === true ? 'direct' : str(e.firstHop).toUpperCase()) + '|' + str(e.routeClass);
+  }
+
+  // "scoped" for a sender whose messages carry transport codes (route types
+  // 0 and 3, firmware docs/packet_format.md: a region scope), else nothing.
+  function routeText(e) {
+    return e.routeClass === 'tflood' || e.routeClass === 'tdirect' ? 'scoped' : '';
   }
 
   // Running first, then the newest last message.
@@ -71,7 +82,10 @@
         head: runs[0],
         runs: runs,
         running: runs[0].running === true,
+        runningRuns: runs.filter(function (r) { return r.running === true; }).length,
         messages: runs.reduce(function (s, r) { return s + num(r.messages); }, 0),
+        // when its first run began: the Messages column counts every run
+        since: runs.reduce(function (m, r) { var t = ms(r.since); return t && (!m || t < ms(m)) ? str(r.since) : m; }, ''),
       };
     });
     return groups.sort(function (a, b) { return byNewest(a.head, b.head); });
@@ -100,13 +114,15 @@
     return { asstate: view.state === 'running' ? 'running' : '', as: view.id || '' };
   }
 
-  // The view against the data: an id no row holds is dropped, and a
-  // selected run in a stopped row widens Running to All so it can be seen.
-  function resolveView(view, groups) {
+  // The view against the data: an id no row holds is dropped (kept while
+  // keepUnknown: the server is warming up and may not have rebuilt that run
+  // yet), and a selected run in a stopped row widens Running to All so it
+  // can be seen.
+  function resolveView(view, groups, keepUnknown) {
     var out = { state: STATES.indexOf(view.state) >= 0 ? view.state : 'all', id: view.id || '' };
     if (!out.id) return out;
     var hit = findRun(groups, out.id);
-    if (!hit) out.id = '';
+    if (!hit) out.id = keepUnknown === true ? out.id : '';
     else if (out.state === 'running' && !hit.group.running) out.state = 'all';
     return out;
   }
@@ -165,7 +181,7 @@
   function ruleText(rule) {
     rule = rule || {};
     var excluded = list(rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
-    return 'A row is one channel and the first repeater it was heard through, as heard. It is listed after ' +
+    return 'A row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
       plural(num(rule.minPulses), 'message', 'messages') + ' spaced evenly between ' + periodText(rule.minPeriodSec) + ' and ' +
       periodText(rule.maxPeriodSec) + ' apart, at a rhythm that chance alone would give with a probability of at most ' +
       num(rule.maxChance) + '. A run stops after three missed messages or an hour of quiet. When the same channel and first repeater start again, the newest run leads the row and the earlier runs are listed under it. ' +
@@ -181,6 +197,8 @@
     var all = groupEntries(d.entries);
     var running = all.filter(function (g) { return g.running; });
     var groups = view.state === 'running' ? running : all;
+    // Running counts senders: a row can hold two running runs.
+    var runningSenders = all.reduce(function (n, g) { return n + g.runningRuns; }, 0);
     var from = str(d.coverageFrom);
     var restart = 'The list lives in the server\'s memory: a restart rebuilds it from the packets the server holds, so it never reaches further back than those.';
     var coverage = from ? 'Seen since ' + fmt(from) + '. ' + restart : 'The server has not seen any data yet. ' + restart;
@@ -194,7 +212,7 @@
         ? 'None is running now. Choose All to see the ones that stopped.'
         : 'No channel messages at a steady rhythm' + (from ? ' seen since ' + fmt(from) + '.' : ' seen yet.');
     }
-    return { groups: groups, counts: { running: running.length, all: all.length }, coverage: coverage, notes: notes, empty: empty, rule: ruleText(d.rule) };
+    return { groups: groups, counts: { running: runningSenders, all: all.length }, coverage: coverage, notes: notes, empty: empty, rule: ruleText(d.rule) };
   }
 
   function errorText(err) {
@@ -230,6 +248,13 @@
   function channelCell(td, e) {
     if (e.channelName) td.appendChild(bdi(capName(e.channelName)));
     else td.appendChild(h('span', 'as-code', channelText(e)));
+    if (routeText(e)) td.appendChild(h('span', 'as-sub', routeText(e)));
+  }
+
+  // The More button's name: the channel capped like the cell, isolated
+  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>.
+  function toggleLabel(e, isOpen) {
+    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + capName(channelText(e)) + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
   function cell(tr, label, cls) {
@@ -287,6 +312,7 @@
       if (r.id === sel.id) li.setAttribute('aria-current', 'true');
       var b = h('button', 'as-run-btn', runSummary(r, fmt));
       b.type = 'button';
+      b.dataset.id = r.id;
       b.setAttribute('aria-pressed', String(r.id === sel.id));
       b.addEventListener('click', function () { onPick(r.id); });
       li.appendChild(b);
@@ -318,7 +344,7 @@
       var m = cell(tr, 'Messages', 'as-num');
       m.textContent = g.messages.toLocaleString('en-US');
       if (g.runs.length > 1) m.appendChild(h('span', 'as-sub', 'in ' + plural(g.runs.length, 'run', 'runs')));
-      cell(tr, 'Since', 'as-since').textContent = fmt(e.since);
+      cell(tr, 'Since', 'as-since').textContent = fmt(g.since);
       var st = cell(tr, 'State', 'as-state');
       st.appendChild(h('span', 'as-dot' + (g.running ? ' as-dot-on' : ''), null));
       st.appendChild(document.createTextNode(stateText(e, fmt)));
@@ -327,7 +353,7 @@
       btn.type = 'button';
       btn.dataset.id = e.id;
       btn.setAttribute('aria-expanded', String(isOpen));
-      btn.setAttribute('aria-label', (isOpen ? 'Hide' : 'Show') + ' details and runs of ' + channelText(e));
+      btn.setAttribute('aria-label', toggleLabel(e, isOpen));
       btn.addEventListener('click', function () { onToggle(g, isOpen); });
       cell(tr, '', 'as-more').appendChild(btn);
       if (isOpen) {
@@ -387,7 +413,9 @@
       return Promise.resolve(fetchJSON(PATH, { ttl: 30000, retry503: false })).then(function (d) {
         if (!live()) return;
         var groups = groupEntries(d && d.entries);
-        var view = resolveView(parseView(hashParams(getHash)), groups);
+        // While warming up a run may not be rebuilt yet: keep its id.
+        var warming = !!d && d.warmingUp === true;
+        var view = resolveView(parseView(hashParams(getHash)), groups, warming);
         function syncUrl() {
           if (!urlState || !live()) return;
           var nh = urlState.updateHashParams(viewParams(view), getHash());
@@ -419,7 +447,7 @@
           b.addEventListener('click', function () {
             if (view.state === p[0]) return;
             view.state = p[0];
-            view = resolveView(view, groups);
+            view = resolveView(view, groups, warming);
             if (view.state !== p[0]) { view.id = ''; view.state = p[0]; }
             syncUrl();
             draw();
@@ -432,7 +460,9 @@
         wrap.appendChild(slot);
         el.appendChild(wrap);
 
-        function draw(focusSel) {
+        // focus: { cls, id } of the button to focus after the redraw;
+        // reveal: scroll an opened detail into view (a closed row has none).
+        function draw(focus, reveal) {
           var model = buildModel(d, view, fmt);
           Object.keys(buttons).forEach(function (k) {
             buttons[k].el.textContent = buttons[k].label + ' (' + model.counts[k] + ')';
@@ -443,18 +473,22 @@
           slot.appendChild(table(model, view, fmt, function (g, isOpen) {
             view.id = isOpen ? '' : g.head.id;
             syncUrl();
-            draw('.as-toggle[data-id="' + g.head.id + '"]');
+            draw({ cls: 'as-toggle', id: g.head.id }, true);
           }, function (id) {
             view.id = id;
             syncUrl();
-            draw('.as-run[data-id="' + id + '"] .as-run-btn');
+            draw({ cls: 'as-run-btn', id: id });
           }));
-          // Keep the focus where it was: the table is redrawn. Ids are
-          // 32 hex characters (validId), so the selector is safe.
-          if (focusSel && slot.querySelector) {
-            var again = slot.querySelector(focusSel);
+          // Keep the focus where it was: the table is redrawn. The id is
+          // compared, never put in a selector (it comes from the API).
+          if (focus) {
+            var again = Array.prototype.filter.call(slot.querySelectorAll('.' + focus.cls), function (b) { return b.dataset.id === focus.id; })[0];
             if (again) again.focus();
           }
+          // A row near the bottom opens below the fold (and the phone's
+          // bottom nav): show the start of its detail.
+          var det = reveal ? slot.querySelector('.as-detail') : null;
+          if (det && det.scrollIntoView) det.scrollIntoView({ block: 'nearest' });
         }
         draw();
       }, function (err) {
@@ -467,7 +501,7 @@
   root.AnalyticsAutomaticSenders = {
     PATH: PATH, URL_PARAMS: URL_PARAMS, INTRO: INTRO,
     groupEntries: groupEntries, parseView: parseView, viewParams: viewParams, resolveView: resolveView,
-    periodText: periodText, channelText: channelText, hopModel: hopModel, stateText: stateText,
+    periodText: periodText, channelText: channelText, routeText: routeText, hopModel: hopModel, stateText: stateText,
     senderList: senderList, ruleText: ruleText, buildModel: buildModel, errorText: errorText,
     render: render,
   };

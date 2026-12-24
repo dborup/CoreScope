@@ -115,8 +115,8 @@ test('the tab table lists every tab, its tab= name and its section, in tab-bar o
 
 // #1645 M2: Automatic senders is off by default, so it is not counted either.
 test('"A visitor sees N tabs" counts every tab but Owners and Automatic senders', () => {
-  const m = md.match(/A visitor sees \*\*(\d+) tabs\*\*\. One more, \*\*Owners\*\*/);
-  assert.ok(m, 'no "A visitor sees **N tabs**. One more, **Owners**" sentence');
+  const m = md.match(/A visitor sees \*\*(\d+) tabs\*\*\. Two more, \*\*Owners\*\* and \*\*Automatic senders\*\*/);
+  assert.ok(m, 'no "A visitor sees **N tabs**. Two more, **Owners** and **Automatic senders**" sentence');
   assert.strictEqual(Number(m[1]), tabs.filter((t) => t.tab !== 'owners' && t.tab !== 'automatic-senders').length);
 });
 

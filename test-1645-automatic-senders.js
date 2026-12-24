@@ -78,10 +78,13 @@ function makeDoc() {
     dispatch(t) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {} })); }
     click() { this.dispatch('click'); }
     focus() { doc.activeElement = this; }
+    scrollIntoView(o) { doc.scrolled.push([this, o]); }
     all(pred, out) { out = out || []; this.children.forEach(c => { if (pred(c)) out.push(c); c.all(pred, out); }); return out; }
     byClass(c) { return this.all(n => n.classList && n.classList.contains(c)); }
     byTag(t) { return this.all(n => n.tagName === t.toUpperCase()); }
-    querySelector() { return null; }
+    // Only a single class selector (".x"), which is all the page uses.
+    querySelectorAll(sel) { if (!/^\.[\w-]+$/.test(sel)) throw new Error('selector not supported: ' + sel); return this.byClass(sel.slice(1)); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     createTHead() { return this.appendChild(new Node('thead')); }
     createTBody() { return this.appendChild(new Node('tbody')); }
     insertRow() { return this.appendChild(new Node('tr')); }
@@ -89,6 +92,7 @@ function makeDoc() {
   const doc = {
     body: new Node('body'),
     activeElement: null,
+    scrolled: [],
     createElement(t) { return new Node(t); },
     createTextNode(t) { const n = new Node(null); n._text = String(t); return n; },
   };
@@ -332,6 +336,131 @@ test('render: an answer after leaving the tab is dropped', async () => {
   el.appendChild(doc.createTextNode('keep'));
   await AS.render(el, () => Promise.resolve(DATA), () => false, { enabled: () => Promise.resolve(true), getHash: () => '', setHash() {} });
   assert.ok(!/Seen since/.test(texts(el)), texts(el));
+});
+
+// ---- review of PR 1698: F1, F2 and the nits ----
+const fmtId = iso => iso;
+function renderWith(d, hash0) {
+  const el = mount();
+  const st = { hash: hash0 || '#/analytics?tab=automatic-senders', el };
+  return AS.render(el, () => Promise.resolve(d), () => true, {
+    enabled: () => Promise.resolve(true), getHash: () => st.hash, setHash: h => { st.hash = h; }, urlState: ctx.URLState, fmt: fmtId,
+  }).then(() => st);
+}
+const withEntries = entries => Object.assign({}, DATA, { entries });
+
+test('F1: a flood and a scoped sender on one channel and first repeater are two rows', () => {
+  const g = AS.groupEntries([entry({ id: ID(1), running: true, routeClass: 'flood' }), entry({ id: ID(2), running: true, routeClass: 'tflood', periodSec: 420 })]);
+  eq(g.length, 2);
+  eq(g.map(x => x.runs.length), [1, 1]);
+  // An older server sends no routeClass: the runs still group.
+  eq(AS.groupEntries([entry({ id: ID(1) }), entry({ id: ID(2) })]).length, 1);
+});
+test('F1: "scoped" in plain words for tflood and tdirect, nothing otherwise', () => {
+  eq(['tflood', 'tdirect', 'flood', 'direct', 'mixed', 'unknown', undefined, 'TFLOOD'].map(rc => AS.routeText(entry({ routeClass: rc }))),
+    ['scoped', 'scoped', '', '', '', '', '', '']);
+});
+test('F1: Running counts running senders, not rows', () => {
+  const m = AS.buildModel(withEntries([
+    entry({ id: ID(1), running: true, routeClass: 'flood' }), entry({ id: ID(2), running: true, routeClass: 'tflood' }),
+    entry({ id: ID(3), running: false, routeClass: 'flood', lastSeen: T(5) }),
+  ]), { state: 'all', id: '' }, fmtId);
+  eq(m.counts, { running: 2, all: 2 });
+  // Two running runs that fall in one row (a direct key of another route
+  // kind) are two running senders.
+  const two = AS.buildModel(withEntries([entry({ id: ID(1), running: true, heardDirectly: true, firstHop: '' }),
+    entry({ id: ID(2), running: true, heardDirectly: true, firstHop: '' })]), { state: 'running', id: '' }, fmtId);
+  eq([two.counts.running, two.groups.length], [2, 1]);
+});
+test('F1: the row and its More button say scoped; the rule text says why', async () => {
+  const st = await renderWith(withEntries([entry({ id: ID(1), running: true, routeClass: 'flood' }),
+    entry({ id: ID(2), running: true, routeClass: 'tflood', lastSeen: T(9) })]));
+  const rows = st.el.byClass('as-row');
+  eq(rows.map(r => r.dataset.id), [ID(1), ID(2)]);
+  assert.ok(!/scoped/.test(texts(rows[0])), texts(rows[0]));
+  assert.ok(/scoped/.test(rows[1].byClass('as-channel')[0].textContent), texts(rows[1]));
+  assert.ok(/, scoped/.test(rows[1].byClass('as-toggle')[0].getAttribute('aria-label')));
+  assert.ok(!/scoped/.test(rows[0].byClass('as-toggle')[0].getAttribute('aria-label')));
+  assert.ok(/Running \(2\)/.test(texts(st.el)), texts(st.el));
+  assert.ok(/scoped/.test(AS.ruleText(DATA.rule)), AS.ruleText(DATA.rule));
+});
+
+test('F2: while warming up an id no row holds yet stays in the URL', async () => {
+  const hash = '#/analytics?tab=automatic-senders&as=' + ID(99);
+  const st = await renderWith(Object.assign({}, DATA, { warmingUp: true }), hash);
+  eq(st.hash, hash, 'as kept while warming up');
+  eq(st.el.byClass('as-detail').length, 0, 'nothing opened');
+  // Running keeps it too, the list is still incomplete.
+  st.el.byClass('as-filter-btn').filter(b => b.dataset.state === 'running')[0].click();
+  eq(st.hash, hash + '&asstate=running');
+  eq(AS.resolveView({ state: 'running', id: ID(99) }, AS.groupEntries(DATA.entries), true), { state: 'running', id: ID(99) });
+  // Once warm, it is dropped as before.
+  const done = await renderWith(DATA, hash);
+  eq(done.hash, '#/analytics?tab=automatic-senders');
+});
+
+test('N1: Since is when the row\'s first run began, next to the total over all runs', async () => {
+  const st = await renderWith(DATA);
+  const ee = st.el.byClass('as-row').filter(r => r.dataset.id === ID(5))[0];
+  eq(ee.byClass('as-since')[0].textContent, T(5), 'the oldest run of EE/F9EA5E began at T(5)');
+  eq(st.el.byClass('as-row').filter(r => r.dataset.id === ID(9))[0].byClass('as-since')[0].textContent, T(3));
+});
+test('N2: the More button\'s name caps the channel name and isolates it', async () => {
+  const evil = '‮evil' + 'x'.repeat(200);
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: evil })]));
+  const label = st.el.byClass('as-toggle')[0].getAttribute('aria-label');
+  const m = /⁨([^⁩]*)⁩/.exec(label);
+  assert.ok(m, 'isolated: ' + JSON.stringify(label));
+  eq(Array.from(m[1]).length, 32);
+  assert.ok(m[1].endsWith('…'));
+});
+test('N3/N6: focus returns to the redrawn toggle and run, also for an id a selector cannot hold', async () => {
+  const odd = 'x"] .y, [a="b';
+  const st = await renderWith(withEntries([entry({ id: odd, running: true }), entry({ id: ID(2), lastSeen: T(5) })]));
+  st.el.byClass('as-toggle')[0].click();
+  const t = doc.activeElement;
+  assert.ok(t && t.classList.contains('as-toggle') && t.dataset.id === odd && t.getAttribute('aria-expanded') === 'true', 'focus on the open toggle');
+  assert.ok(t.isConnected, 'the redrawn button, not the removed one');
+  st.el.byClass('as-run')[1].byTag('button')[0].click();
+  const r = doc.activeElement;
+  assert.ok(r && r.classList.contains('as-run-btn') && r.getAttribute('aria-pressed') === 'true' && r.isConnected, 'focus on the picked run');
+  eq(r.dataset.id, ID(2));
+});
+test('N4: opening a row scrolls its detail into view; picking a run or closing does not', async () => {
+  const st = await renderWith(DATA);
+  doc.scrolled.length = 0;
+  st.el.byClass('as-toggle')[3].click();
+  eq(doc.scrolled.length, 1);
+  assert.ok(doc.scrolled[0][0].classList.contains('as-detail'));
+  eq(doc.scrolled[0][1], { block: 'nearest' });
+  st.el.byClass('as-detail')[0].byClass('as-run-btn')[0].click();
+  eq(doc.scrolled.length, 1, 'no scroll when a run is picked');
+  st.el.byClass('as-toggle')[3].click();
+  eq(doc.scrolled.length, 1, 'no scroll on close');
+});
+test('N6: groups are sorted by the page, whatever order the API sends', () => {
+  const g = AS.groupEntries([entry({ id: ID(1), channelHash: 'AA', lastSeen: T(1) }), entry({ id: ID(2), channelHash: 'BB', lastSeen: T(9) }),
+    entry({ id: ID(3), channelHash: 'CC', lastSeen: T(2), running: true })]);
+  eq(g.map(x => x.head.id), [ID(3), ID(2), ID(1)]);
+});
+test('N6: a name is cut by code points, never inside a surrogate pair', () => {
+  const s = AS.senderList(entry({ senders: [{ name: '😀'.repeat(40), messages: 1 }] }))[0].name;
+  eq(Array.from(s).length, 32);
+  eq(s, '😀'.repeat(31) + '…');
+});
+test('N6: heard directly never joins the same prefix heard through a repeater', () => {
+  eq(AS.groupEntries([entry({ id: ID(1), heardDirectly: true, firstHop: '68CE' }), entry({ id: ID(2), firstHop: '68CE' })]).length, 2);
+});
+test('N6: the channel hash is compared without case', () => {
+  eq(AS.groupEntries([entry({ id: ID(1), channelHash: 'ee' }), entry({ id: ID(2), channelHash: 'EE' })]).length, 1);
+});
+test('N6: Running with a stopped run selected clears the selection and stays on Running', async () => {
+  const st = await renderWith(DATA, '#/analytics?tab=automatic-senders&as=' + ID(8));
+  eq(st.el.byClass('as-detail').length, 1);
+  st.el.byClass('as-filter-btn').filter(b => b.dataset.state === 'running')[0].click();
+  eq(st.hash, '#/analytics?tab=automatic-senders&asstate=running');
+  eq(st.el.byClass('as-detail').length, 0);
+  eq(st.el.byClass('as-filter-btn').filter(b => b.dataset.state === 'running')[0].getAttribute('aria-pressed'), 'true');
 });
 
 // ---- 7. analytics.js wiring ----
