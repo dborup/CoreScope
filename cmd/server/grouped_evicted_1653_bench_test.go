@@ -36,6 +36,9 @@ func BenchmarkGrouped1653(b *testing.B) {
 		for _, q := range []string{
 			`CREATE INDEX IF NOT EXISTS idx_observations_tx_ts ON observations(transmission_id, timestamp)`,
 			`CREATE INDEX IF NOT EXISTS idx_observations_dedup ON observations(transmission_id, observer_idx, COALESCE(path_json, ''))`,
+			// SQLite's node= filter (left empty: the ingestor fills it for adverts).
+			`ALTER TABLE transmissions ADD COLUMN from_pubkey TEXT`,
+			`CREATE INDEX IF NOT EXISTS idx_transmissions_from_pubkey ON transmissions(from_pubkey)`,
 		} {
 			if _, err := db.Exec(q); err != nil {
 				b.Fatal(err)
@@ -59,6 +62,16 @@ func BenchmarkGrouped1653(b *testing.B) {
 	// Windows end at the newest packet, so an older fixture gives the
 	// same numbers as a fresh one.
 	now, err := time.Parse(time.RFC3339, s.packets[len(s.packets)-1].FirstSeen)
+	// The node with the most packets in memory (the fixture gives each
+	// packet its own sender key), and the oldest loaded packet: a node=
+	// window from there reaches the evicted tenth but not before what was
+	// loaded (review F1).
+	busiest, oldest := "", s.oldestLoaded
+	for pk, txs := range s.byNode {
+		if busiest == "" || len(txs) > len(s.byNode[busiest]) {
+			busiest = pk
+		}
+	}
 	s.mu.Unlock()
 	if err != nil {
 		b.Fatal(err)
@@ -99,6 +112,10 @@ func BenchmarkGrouped1653(b *testing.B) {
 	run("store/24h/uncached", page(now.Add(-24*time.Hour)), store, true)
 	// 7 days: reaches the evicted tenth.
 	run("store/7d", page(now.Add(-7*24*time.Hour)), store, true)
+	// node= from the oldest loaded packet: reaches the evicted tenth.
+	nodeQ := PacketQuery{Node: busiest, Since: oldest, Limit: 50, Order: "DESC"}
+	run("store/node-evicted/grouped", nodeQ, store, true)
+	run("store/node-evicted/flat", nodeQ, s.QueryPackets, false)
 	// SQLite alone, for the header order (headerObservationOrderSQL).
 	run("sqlite/24h", page(now.Add(-24*time.Hour)), sqlite, false)
 	run("sqlite/7d", page(now.Add(-7*24*time.Hour)), sqlite, false)
