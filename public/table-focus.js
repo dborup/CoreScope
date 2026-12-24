@@ -4,10 +4,13 @@
  *
  *   TableFocus.focusables(root)        -> the controls Tab visits in root,
  *                                         in tab order (also SlideOver's).
- *   TableFocus.capture(root, keyOf, rowSelector)
+ *   TableFocus.capture(root, keyOf, rowSelector, from)
  *                                      -> a snapshot of the focus, or null
  *                                         when the focus is not in a row of
  *                                         root (keyOf(tr) == null is not one).
+ *                                         from: the control to snapshot in
+ *                                         place of the focused element, such
+ *                                         as the pill of an open popover.
  *   TableFocus.target(tr, f)           -> what to focus in tr, the row now
  *                                         drawn for f.key, or null.
  *   TableFocus.focus(el)               -> focus el without scrolling.
@@ -32,8 +35,8 @@
     });
   }
 
-  function capture(root, keyOf, rowSelector) {
-    var el = document.activeElement;
+  function capture(root, keyOf, rowSelector, from) {
+    var el = from || document.activeElement;
     if (!el || el === root || !root.contains(el)) return null;
     var tr = el.closest(rowSelector || 'tr');
     if (!tr || !root.contains(tr)) return null;

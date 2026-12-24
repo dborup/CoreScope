@@ -87,6 +87,7 @@ async function run(browser, { width, height, touch }) {
     window.fixturePages = {};
     registerPage = (name, mod) => { window.fixturePages[name] = mod; };
   });
+  await page.addScriptTag({ path: path.join(PUB, 'table-focus.js') }); // packets.js needs it (#1632)
   await page.addScriptTag({ path: path.join(PUB, 'packets.js') });
   await page.evaluate(async () => {
     await window.fixturePages.packets.init(document.getElementById('fixture'));

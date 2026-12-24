@@ -344,11 +344,24 @@
   }
 
   // ── Autocomplete ───────────────────────────────────────────────────────
+  // #1625: the list opens on focus, so Tab must not always take a suggestion
+  // or the box is a keyboard trap (WCAG 2.1.2). Tab takes the selected
+  // suggestion only when the person moved to it with the arrow keys, or typed
+  // and the caret ends a partly typed word; otherwise Tab moves on.
+  // Shift+Tab always goes back.
+  function tabAcceptsSuggestion(s) {
+    if (!s || s.shiftKey || !(s.sel >= 0)) return false;
+    return !!s.navigated || (!!s.typed && s.caret > s.replaceStart);
+  }
+
   function _wireAutocomplete(input) {
     var dd = _h('div', { id: 'filterAcDropdown', class: 'fux-ac-dropdown', role: 'listbox' });
     dd.style.display = 'none';
     input.parentNode.appendChild(dd);
     var sel = -1, items = [];
+    // typed: the person typed in the box since it got focus or since the
+    // last accepted suggestion. navigated: they moved in the open list.
+    var typed = false, navigated = false;
 
     function _gatherPayloadKeys() {
       // Best-effort: scan the first ~50 visible packets for decoded_json keys
@@ -390,6 +403,7 @@
       input.value = newVal;
       input.setSelectionRange(caret, caret);
       close();
+      typed = false; // the next Tab moves on unless the person types again
       // Trigger filter recompile
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
@@ -397,21 +411,31 @@
     function refresh() {
       var PF = window.PacketFilter;
       if (!PF || !PF.suggest) return close();
-      var r = PF.suggest(input.value, input.selectionStart || 0, { payloadKeys: _gatherPayloadKeys() });
+      var caret = input.selectionStart || 0;
+      var r = PF.suggest(input.value, caret, { payloadKeys: _gatherPayloadKeys() });
       items = (r && r.suggestions) ? r.suggestions.slice(0, 12) : [];
       items._replaceStart = r ? r.replaceStart : 0;
       items._replaceEnd = r ? r.replaceEnd : 0;
+      items._caret = caret;
       sel = items.length ? 0 : -1;
+      navigated = false;
       render();
     }
-    input.addEventListener('input', refresh);
-    input.addEventListener('focus', refresh);
-    input.addEventListener('blur', function() { setTimeout(close, 150); });
+    // Only the person's own input counts as typing: a value set by code
+    // (an accepted suggestion, a saved filter, right-click) is not trusted.
+    input.addEventListener('input', function(ev) { if (ev.isTrusted) typed = true; refresh(); });
+    // Back in the box within the 150 ms: the list just opened again stays.
+    var closing = 0;
+    input.addEventListener('focus', function() { clearTimeout(closing); typed = false; refresh(); });
+    input.addEventListener('blur', function() { closing = setTimeout(close, 150); });
     input.addEventListener('keydown', function(ev) {
       if (dd.style.display === 'none') return;
-      if (ev.key === 'ArrowDown') { sel = (sel + 1) % items.length; render(); ev.preventDefault(); }
-      else if (ev.key === 'ArrowUp') { sel = (sel - 1 + items.length) % items.length; render(); ev.preventDefault(); }
-      else if (ev.key === 'Tab' || ev.key === 'Enter') {
+      if (ev.key === 'ArrowDown') { sel = (sel + 1) % items.length; navigated = true; render(); ev.preventDefault(); }
+      else if (ev.key === 'ArrowUp') { sel = (sel - 1 + items.length) % items.length; navigated = true; render(); ev.preventDefault(); }
+      else if (ev.key === 'Tab') {
+        if (tabAcceptsSuggestion({ sel: sel, shiftKey: ev.shiftKey, typed: typed, navigated: navigated,
+          caret: items._caret, replaceStart: items._replaceStart })) { accept(sel); ev.preventDefault(); }
+      } else if (ev.key === 'Enter') {
         if (sel >= 0) { accept(sel); ev.preventDefault(); }
       } else if (ev.key === 'Escape') { close(); ev.preventDefault(); }
     });
@@ -587,6 +611,7 @@
     appendClauseToExpr: appendClauseToExpr,
     init: init,
     destroy: destroy,
+    tabAcceptsSuggestion: tabAcceptsSuggestion, // #1625, exposed for unit tests
     _showHelp: _showHelp, // exposed for E2E
   };
   if (typeof window !== 'undefined') window.FilterUX = _exports;

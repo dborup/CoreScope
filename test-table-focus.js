@@ -122,6 +122,13 @@ test('a sortable header and the +N button in a header cell', () => {
   eq(T.capture(t, keyOf), { key: '', section: 'thead', row: 0, cell: 1, control: 0 });
 });
 
+test('from: a control given in place of the focused element (a pill whose popover has the focus, #1608)', () => {
+  const { t, rows } = table();
+  ctx.document.activeElement = h('button', {}); // in the popover, outside the table
+  eq(T.capture(t, keyOf, 'tr', rows[0].cells[2].children[1]), { key: 'a', section: 'tbody', row: 0, cell: 2, control: 0 });
+  eq(T.capture(t, keyOf, 'tr', h('button', {})), null, 'a control outside the table is no snapshot either');
+});
+
 test('a row keyOf turns down: no snapshot', () => {
   const { t, rows } = table();
   ctx.document.activeElement = rows[0];

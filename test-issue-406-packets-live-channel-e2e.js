@@ -99,6 +99,7 @@ async function main() {
       window.fixturePages = {};
       registerPage = (name, mod) => { window.fixturePages[name] = mod; };
     });
+    await page.addScriptTag({ path: path.join(PUB, 'table-focus.js') }); // packets.js needs it (#1632)
     await page.addScriptTag({ path: path.join(PUB, 'packets.js') });
     await page.evaluate(async () => {
       await window.fixturePages.packets.init(document.getElementById('fixture'));
@@ -480,11 +481,14 @@ async function main() {
     const pick = row => Object.fromEntries(FIELDS.map(k => [k, row[k] ?? null]));
     // The path's overflow pill counts the hops that do not fit, measured
     // after layout, so it moves with a resize, not with the data: left out.
+    // So do the clipped hops' marks that keep them out of the tab order (#1608).
     const rowCells = h => page.locator('tr[data-hash="' + h + '"]:not(.group-child) td:not(.col-time)')
       .evaluateAll(tds => tds.map(td => {
         const c = td.cloneNode(true);
         c.querySelectorAll('.path-overflow-pill').forEach(el => el.remove());
         c.querySelectorAll('[data-overflow-checked]').forEach(el => el.removeAttribute('data-overflow-checked'));
+        c.querySelectorAll('[data-clipped-tab]').forEach(el => { el.removeAttribute('data-clipped-tab'); if (el.matches('a, button')) el.removeAttribute('tabindex'); });
+        c.querySelectorAll('[data-clipped-chip]').forEach(el => el.removeAttribute('data-clipped-chip'));
         return td.className + ': ' + c.innerHTML;
       }));
     const VIEWPORTS = [{ width: 1024, height: 900 }, { width: 1280, height: 800 }, { width: 375, height: 560 }];
