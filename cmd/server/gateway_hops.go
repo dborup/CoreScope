@@ -382,12 +382,11 @@ func (s *Server) buildGatewayHopsBase(ctx context.Context, g *gatewayService, no
 // each repeater with 2-byte paths confirmed whose forwarding is not known
 // to be off, alone among the repeaters and rooms under its prefix (?1, its
 // length in hex), with its name, position and, for the identity rule, its
-// observer name when it is an observer too and its inactive name
-// (gateway.SQLInactiveName; sqlHopRepeatersNoInactive without
+// observer names (gateway.SQLObserverNames: one index search each) and its
+// inactive name (gateway.SQLInactiveName; sqlHopRepeatersNoInactive without
 // inactive_nodes).
 const (
-	sqlHopRepeatersHead = `SELECT n.public_key, COALESCE(n.name, ''), n.lat, n.lon,
-		COALESCE((SELECT o.name FROM observers o WHERE o.id IN (UPPER(n.public_key), n.public_key) LIMIT 1), ''), `
+	sqlHopRepeatersHead       = `SELECT n.public_key, COALESCE(n.name, ''), n.lat, n.lon, ` + gateway.SQLObserverNames + `, `
 	sqlHopRepeaters           = sqlHopRepeatersHead + gateway.SQLInactiveName + sqlHopRepeatersTail
 	sqlHopRepeatersNoInactive = sqlHopRepeatersHead + `''` + sqlHopRepeatersTail
 	sqlHopRepeatersTail       = `
@@ -414,13 +413,17 @@ func (db *DB) hopRepeaters(ctx context.Context, cfg *Config) ([]GatewayHopRepeat
 	defer rows.Close()
 	out := []GatewayHopRepeater{}
 	for rows.Next() {
-		var pk, name, observerName, inactiveName string
+		var pk, name, observers, inactiveName string
 		var lat, lon sql.NullFloat64
-		if err := rows.Scan(&pk, &name, &lat, &lon, &observerName, &inactiveName); err != nil {
+		if err := rows.Scan(&pk, &name, &lat, &lon, &observers, &inactiveName); err != nil {
+			return nil, err
+		}
+		names, err := gateway.IdentityNames(name, inactiveName, observers)
+		if err != nil {
 			return nil, err
 		}
 		pk = strings.ToLower(pk)
-		if len(pk) != 64 || identityHidden(cfg, pk, name, observerName, inactiveName) {
+		if len(pk) != 64 || identityHidden(cfg, pk, names...) {
 			continue
 		}
 		h := GatewayHopRepeater{Prefix: pk[:gateway.HopHexLen], Pubkey: pk, Name: name}

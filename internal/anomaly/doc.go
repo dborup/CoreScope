@@ -3,20 +3,25 @@
 //
 // # Status
 //
-//   - Experimental and offline only. Nothing in the server or the ingestor
-//     calls this package: no ingestor, server, API, UI, database, config,
-//     webhook or notification wiring exists. Its only callers are its own
-//     tests and benchmarks and the offline tool cmd/anomaly (replay, and a
-//     read-only export of replay lines from a CoreScope database), which is
-//     not built into any image.
-//   - There are NO default thresholds. Every limit and threshold must be set
-//     explicitly in Config; New rejects the zero value and rejects a config
-//     that enables no rule. Values used in tests are named experimental
-//     fixtures, not recommendations.
+//   - Experimental. Its callers are its own tests and benchmarks, the
+//     offline tool cmd/anomaly (replay, and a read-only export of replay
+//     lines from a CoreScope database; not built into any image), and since
+//     #1645 the server's automaticSenders section (cmd/server
+//     automatic_senders.go), which is off by default. With it on, the
+//     server runs one Normalizer and one Detector with the periodic rule in
+//     memory and serves GET /api/analytics/automatic-senders read-only. The
+//     ingestor does not call this package, and nothing here writes a
+//     database, sends a webhook or a notification.
+//   - The library itself has NO default thresholds. Every limit and
+//     threshold must be set explicitly in Config; New rejects the zero
+//     value and rejects a config that enables no rule. Values used in tests
+//     are named experimental fixtures, not recommendations. The server's
+//     defaults are its own config (the #474 round-3 periodic rule).
 //   - Phase 1 of the study (a 30-day staging snapshot) validated only three
-//     incidents. No rule here is validated. A blind validation on a fresh
-//     snapshot starting no earlier than 2026-10-08 is required before any
-//     threshold is proposed for production.
+//     incidents. The #474 round-3 blind round (seven days of real traffic)
+//     found 15 of 16 injected periodic bots with no false alarm; it held no
+//     real bot, so the periodic rule is not proven on one. The other rules
+//     are not validated.
 //
 // # What "encryption-independent" means
 //

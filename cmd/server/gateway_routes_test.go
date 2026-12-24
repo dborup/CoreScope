@@ -11,6 +11,7 @@ import (
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/gateway"
+	"github.com/meshcore-analyzer/gateway/gatewaytest"
 )
 
 // Routes to a repeater: direct routes, routes through a
@@ -214,6 +215,29 @@ func TestGatewayRoutes_TheChecksOfM(t *testing.T) {
 	if len(got.Routes) != 1 || onlyHop(got.Routes[0].Hops) == nil || got.Routes[0].Hops[0].Pubkey != good {
 		t.Fatalf("want only the route through Good: %s", body)
 	}
+}
+
+// The routes call leaves out an M the identity rule hides, by the matrix
+// the hops call, the own-route check and the ingestor's checks share
+// (eachIdentityCase), and names it nowhere.
+func TestGatewayRoutes_TheIdentityRule(t *testing.T) {
+	e := newRoutesEnv(t)
+	e.middle(gwIdentityKey, "")
+	e.heard(gwIdentityKey, 5)
+	e.listNames(gwIdentityKey, 6, 10, 1_797_000_000)
+	e.eachIdentityCase(gwIdentityKey, func(c string, hidden bool) {
+		code, got, body := e.routes(e.target)
+		through := false
+		for _, r := range got.Routes {
+			for _, h := range r.Hops {
+				through = through || h.Pubkey == gwIdentityKey
+			}
+		}
+		named := strings.Contains(body, "abab") || strings.Contains(body, gatewaytest.IdentityNode)
+		if code != http.StatusOK || through == hidden || named == hidden {
+			t.Errorf("%s, hidden %v: %d, through it %v, named %v: %s", c, hidden, code, through, named, body)
+		}
+	})
 }
 
 // A known companion is no hop, even when one confirmed repeater shares its

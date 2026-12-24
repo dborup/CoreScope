@@ -37,6 +37,44 @@ type NormalizerConfig struct {
 	// MaxFinalizedIDs caps the remembered finalized IDs. Evicting one before
 	// its horizon is counted as reduced coverage.
 	MaxFinalizedIDs int
+	// EventTime chooses Event.Time from the included observations (#1645).
+	// The zero value, EventTimeEarliest, keeps the earliest observation
+	// time, as before; EventTimeMedian is opt-in.
+	EventTime EventTime
+}
+
+// EventTime says which included observation time becomes Event.Time.
+type EventTime uint8
+
+const (
+	// EventTimeEarliest: the earliest included observation time (the
+	// default). One observer whose clock runs behind moves every event it
+	// hears first back by its offset.
+	EventTimeEarliest EventTime = iota
+	// EventTimeMedian: the lower median of the included observation times
+	// (opt-in, #1645). Observations the settle window excluded as late are
+	// never part of it, so a re-hearing hours later cannot move the time,
+	// and one skewed observer among several cannot either.
+	EventTimeMedian
+)
+
+var eventTimeNames = [...]string{"earliest", "median"}
+
+func (m EventTime) String() string {
+	if int(m) < len(eventTimeNames) {
+		return eventTimeNames[m]
+	}
+	return fmt.Sprintf("eventtime(%d)", uint8(m))
+}
+
+// ParseEventTime reads "earliest" or "median".
+func ParseEventTime(s string) (EventTime, error) {
+	for i, n := range eventTimeNames {
+		if s == n {
+			return EventTime(i), nil
+		}
+	}
+	return 0, errors.New("anomaly: event time must be earliest or median")
 }
 
 // Bounds on the Normalizer's durations (they also keep nanosecond
@@ -61,6 +99,8 @@ func (c NormalizerConfig) Validate() error {
 		return errors.New("anomaly: NormalizerConfig.FinalizedHorizon must be >= SettleWindow")
 	case c.MaxFinalizedIDs <= 0:
 		return errors.New("anomaly: NormalizerConfig.MaxFinalizedIDs must be > 0")
+	case int(c.EventTime) >= len(eventTimeNames):
+		return errors.New("anomaly: NormalizerConfig.EventTime out of range")
 	}
 	return nil
 }
@@ -312,7 +352,7 @@ func (n *Normalizer) advanceTo(a int64, res *NormalizeResult) {
 
 func (n *Normalizer) finalize(p *pendingTx, at int64, res *NormalizeResult) {
 	delete(n.pending, p.id)
-	ev := buildEvent(p.obs, time.Unix(0, at).UTC(), p.dropped)
+	ev := buildEvent(p.obs, time.Unix(0, at).UTC(), p.dropped, n.cfg.EventTime)
 	ev.Truncated = p.truncated
 	res.Events = append(res.Events, ev)
 	n.stats.EventsFinalized++
@@ -408,5 +448,5 @@ func NormalizeTransmission(obs []Observation, settle time.Duration) (Event, Batc
 		p.add(o)
 	}
 	rep.Included = len(p.obs)
-	return buildEvent(p.obs, deadline, rep.ExcludedLate), rep, nil
+	return buildEvent(p.obs, deadline, rep.ExcludedLate, EventTimeEarliest), rep, nil
 }

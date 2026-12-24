@@ -407,6 +407,9 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/requests":       {Summary: "Who asks the most, and which prefixes are asked the most (#1548)", Description: "Network-wide tables from the counters of GET /api/nodes/{pubkey}/requests, over repeaterRequestStats.windowDays. Every row is a key prefix (one byte), never a proven node. Returns windowDays, coverageHours, incomplete, rowLimit (50), senders {total, rows} and receivers {total, rows}, most requests first. A sender row has prefix, requests, requestsPerDay, floodShare, airtimeMsPerDay, receivers (receiver prefixes asked), topReceivers (its five busiest: prefix, requests, nodes, nodeCount, ambiguous, and the pair's sender or senderCandidates) and name. Sender totals are summed over every pair, not over the ten senders each receiver keeps. A receiver row has prefix, requests, requestsPerDay, floodShare, airtimeMsPerDay, senders (distinct sender prefixes), topSender (prefix, requests, sender or senderCandidates), nodes (at most five current nodes with the prefix that are not blacklisted: pubkey, name, role, nameHidden), nodeCount and ambiguous (more than one key known, hidden, blacklisted, inactive and observer-only keys included). Pair names follow the node page's naming rule exactly; a row's name is given only when every named pair names the same single key, with receivers and requests saying for how much of the row it holds. Visibility is checked on every request; counters are cached 30 s. A receiver row stays whoever holds the prefix. Keys on nodeBlacklist or observerBlacklist are never named or listed, but count for ambiguous. Unlike every other endpoint, a node hidden by hiddenNamePrefixes (its node, inactive or observer name) is named and listed here by the same rule, with nameHidden true on its entry, so nobody can hide the airtime they spend asking other people's nodes by renaming; its node page still answers 404. Region, area and time filters do not apply. 404 when request statistics are disabled; 503 on a metadata error.", Tag: "analytics"},
 		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
 
+		// #1645 M1
+		"GET /api/analytics/automatic-senders": {Summary: "Channel messages that arrive at a steady rhythm (#1645)", Description: "Off by default (automaticSenders.enabled); while off it answers exactly like an unknown API path (404 {error}). The #474 round-3 periodic rule runs in server memory on live GRP_TXT traffic: a stream key is the channel hash byte, the route class and the first repeater prefix as heard (with its width); heard directly (no path) is its own key. Payload size is shown as typicalBytes but never splits a key. An entry is listed when the rule finds rule.minPulses well-spaced messages with a period in rule.minPeriodSec..rule.maxPeriodSec and a chance of at most rule.maxChance; since is the first message of that chain. It is running while the train is tracked and stops after three missed messages or 60 min of quiet (stoppedAt). A restart of the same key within automaticSenders.mergeGapHours joins the entry and counts a break. An entry leaves windowDays after its last message, or sooner when the store no longer holds its packets (coverageFrom). Entries come running first, then by lastSeen, newest first; at most maxEntries (default 500): a full list drops its oldest stopped entry, and when every entry is running new ones are refused and truncated is true. coverageReduced is true when a capacity limit (queue, normalizer, key table, dedup, reorder buffer) cut evidence within windowDays. warmingUp is true until the worker has rebuilt from the store after the startup load. A rebuild gives the same entries as the live run, except when an observer's clock runs further ahead than automaticSenders.limits.settle (default 30 s): an entry's `id` and `since` can then differ after a restart, and past limits.reorderDelay (default 60 s) it can count one message less. Excluded channels (rule.excludedHashes, default the hash of #wardriving) are never fed to the rule; a hash byte excludes every channel name with that hash. messages counts the chain that got the entry listed (since) and every message after it. senders, typicalBytes, samplePackets and channelName start at the detection: the chain's messages before it count in messages only, so an entry whose decrypted messages all fell in the chain has no channelName or senders yet. channelName is given only when a message of the entry was decrypted here, else only channelHash. firstHop is the raw prefix; firstHopNode names it only when exactly one known repeater has that prefix, no hidden key shares it, and that repeater is not hidden (nodeBlacklist, observerBlacklist, hiddenNamePrefixes, a hidden advert). senders are names from decrypted messages only, at most 3, never a hidden-prefix name or the name of a hidden node or blacklisted observer. samplePackets are the newest packet hashes still stored, at most 20. Visibility is applied on every request; the rest is cached 30 s. A steady rhythm is not proof of anything: weather and ping bots are listed too. Region, area and time filters do not apply. 503 on a metadata error.", Tag: "analytics", Response: schemaRef("AutomaticSendersResponse")},
+
 		// Analytics
 		"GET /api/analytics/rf":              {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
 		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
@@ -1198,6 +1201,70 @@ func propagationSchemas() map[string]*openAPISchema {
 				"workBudget":     count("Work units (one far-end point test or one far-end tree node) one judgement may spend."),
 				"truncatedEdges": count("Edges of the 14 judged days with an endpoint judged without the co-moving test because the budget ran out; 0 when the judgement was complete."),
 			},
+		},
+	}
+}
+
+// automaticSendersSchemas documents GET /api/analytics/automatic-senders
+// (#1645).
+func automaticSendersSchemas() map[string]*openAPISchema {
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	integer := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
+	boolean := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
+	return map[string]*openAPISchema{
+		"AutomaticSendersResponse": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"warmingUp":       boolean("The startup load or the rebuild from the store is not finished; entries may be missing."),
+				"coverageFrom":    str("RFC3339: the oldest data time the rule has seen, bounded by the store's oldest packet and windowDays; empty before any data."),
+				"generatedAt":     str("RFC3339 time the cached part was built (cached 30 s)."),
+				"truncated":       boolean("Every entry was running when a new one came, so it was refused (within windowDays)."),
+				"coverageReduced": boolean("A capacity limit cut evidence within windowDays."),
+				"rule":            openAPIRef("AutomaticSenderRule"),
+				"entries":         {Type: "array", Items: openAPIRef("AutomaticSenderEntry"), Description: "Running first, then by lastSeen, newest first."},
+			},
+		},
+		"AutomaticSenderRule": {
+			Type:        "object",
+			Description: "The rule values in force, for the help text.",
+			Properties: map[string]*openAPISchema{
+				"minPeriodSec":   integer("Shortest period searched, seconds."),
+				"maxPeriodSec":   integer("Longest period searched, seconds."),
+				"minPulses":      integer("Messages a chain needs."),
+				"maxChance":      {Type: "number", Description: "Largest chance a chain may have under the null model."},
+				"excludedHashes": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Excluded channel hash bytes, upper-case hex."},
+			},
+		},
+		"AutomaticSenderEntry": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"id":            str("Stable ID: the detector's EventID of the entry's first episode."),
+				"channelHash":   str("Channel hash byte, upper-case hex."),
+				"channelName":   str("Only when a message of this entry counted since the detection was decrypted with this site's key."),
+				"heardDirectly": boolean("No path: no first repeater."),
+				"firstHop":      str("First repeater prefix as heard, upper-case hex (1-3 bytes); omitted when heard directly."),
+				"firstHopNode":  openAPIRef("AutomaticSenderNode"),
+				"periodSec":     integer("Period, seconds."),
+				"jitterSec":     {Type: "number", Description: "Median gap deviation from the period, seconds."},
+				"messages":      integer("Messages counted while listed (the chain included)."),
+				"typicalBytes":  integer("Most common payload size of the messages since the detection, bytes; 0 when unknown."),
+				"since":         str("RFC3339: the first message of the chain."),
+				"lastSeen":      str("RFC3339: the newest message."),
+				"running":       boolean("The rhythm is still tracked."),
+				"stoppedAt":     str("RFC3339, when stopped: three missed messages or 60 min of quiet."),
+				"breaks":        integer("Restarts merged into this entry within mergeGapHours."),
+				"senders":       {Type: "array", Items: openAPIRef("AutomaticSenderName"), Description: "Visible sender names from decrypted messages since the detection (the chain before it is not counted), at most 3."},
+				"samplePackets": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Newest packet hashes since the detection still stored, at most 20."},
+			},
+		},
+		"AutomaticSenderNode": {
+			Type:        "object",
+			Description: "The one known, visible repeater with the first-hop prefix.",
+			Properties:  map[string]*openAPISchema{"publicKey": str("Public key."), "name": str("Name.")},
+		},
+		"AutomaticSenderName": {
+			Type:       "object",
+			Properties: map[string]*openAPISchema{"name": str("Sender name as decrypted (text from the air)."), "messages": integer("Messages with this name.")},
 		},
 	}
 }
@@ -2196,6 +2263,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range propagationSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range automaticSendersSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range heardBySchemas() {
