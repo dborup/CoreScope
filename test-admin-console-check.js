@@ -1892,6 +1892,20 @@ test('no Scout of its own: one line says MeshView sends only through the account
   assert.strictEqual(t.el('console-access-go').disabled, true);
 });
 
+// An own route starts at one of the account's own observers too, so with
+// none listed the picker offers no own route either: only the line.
+test('no Scout of its own, none quiet or quiet: no own route offered, only the line', async () => {
+  for (const ownScouts of [0, 1]) {
+    const own = fakeOwnPicker();
+    const t = mountCheck({ own, routes: { 'GET /api/gateway/observers': { status: 200, data: { observers: [], spacing_ms: 3000, own_scouts: ownScouts } } } });
+    t.screen.show(HANDLE, NODE);
+    await settle();
+    assert.deepStrictEqual([t.el('console-access-observer').children.length, t.el('console-access-pick').hidden, t.el('console-access-go').disabled], [0, true, true], 'own_scouts ' + ownScouts);
+    assert.strictEqual(t.el('console-access-none').hidden, false);
+    assert.strictEqual(own.made.length, 0);
+  }
+});
+
 // Its own Scout is linked but quiet now (own_scouts): the line says to
 // check it, not to link it.
 test('its own Scout quiet: the line says to check that it is on and online', async () => {
