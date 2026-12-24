@@ -23,6 +23,7 @@ func TestHashCollisionsUniquePrefixesSkipHidden1587(t *testing.T) {
 		{"1f11223344556677", "One", 1},
 		{"1f22aabbccddeeff", "Blacklisted two", 2}, // blacklisted
 		{"2a33bbddeeff0011", "Two", 2},
+		{"2a33ccddeeff0022", "Two b", 2}, // #1598: a visible pair on one 2-byte prefix, so counting nodes is not counting prefixes
 		{"2a44556677889900", "Three", 3},
 		{"3b55667788990011", "🚫 Hidden three", 3},  // hidden by name; alone on 3B, 3B55, 3B5566
 		{"4c66778899001122", "Blacklisted one", 1}, // blacklisted; alone on 4C

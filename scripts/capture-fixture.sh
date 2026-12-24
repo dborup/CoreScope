@@ -69,6 +69,11 @@ CREATE TABLE observations (
     path_json TEXT,
     timestamp INTEGER NOT NULL
 );
+
+-- The ingestor creates this index only together with the observations table,
+-- and its observation insert (ON CONFLICT on these columns) fails without it
+-- (#1607). cmd/ingestor/e2e_fixture_schema_1607_test.go checks this schema.
+CREATE UNIQUE INDEX idx_observations_dedup ON observations(transmission_id, observer_idx, COALESCE(path_json, ''));
 SQL
 
 # Fetch nodes
@@ -134,7 +139,7 @@ for p in packets:
             if rid is None:
                 unmapped += 1
                 continue  # observer not in fixture — skip rather than poison join
-            db.execute('INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp) VALUES (?,?,?,?,?,?,?,?)',
+            db.execute('INSERT OR IGNORE INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp) VALUES (?,?,?,?,?,?,?,?)',
                 (tid, rid, p.get('direction'),
                  p.get('snr'), p.get('rssi'), None,
                  p.get('path_json'),

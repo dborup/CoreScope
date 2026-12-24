@@ -2469,7 +2469,7 @@
           const isCollision = count >= 2 && repeaterCount >= 2;
           const isPossible = count >= 2 && !isCollision;
           const { cls, bg } = classifyHashCell(count, isCollision, isPossible);
-          const nodeLabel = m => (m.name || m.public_key.slice(0,12)) + (!m.role ? ' (unknown role)' : '');
+          const nodeLabel = m => (m.name || m.public_key.slice(0,12)) + collisionOwnSizeText(m.hash_size) + (!m.role ? ' (unknown role)' : '');
           const previewLines = nodes.slice(0,5).map(nodeLabel);
           if (nodes.length > 5) previewLines.push(`+${nodes.length-5} more`);
           const tip = count === 0 ? hashTooltipSpec(`0x${hex}`, 'Available')
@@ -2515,7 +2515,7 @@
           const hasConfirmed = overlapping.some(ns => ns.filter(n => n.role === 'repeater').length >= 2);
           const hasPossible = !hasConfirmed && overlapping.some(ns => ns.length >= 2);
           const { cls, bg } = classifyHashCell(maxCol > 0 ? maxCol : nodeCount === 0 ? 0 : 1, hasConfirmed, hasPossible);
-          const nodeLabel2 = m => (m.name || m.public_key.slice(0,8)) + (!m.role ? ' (?)' : '');
+          const nodeLabel2 = m => (m.name || m.public_key.slice(0,8)) + collisionOwnSizeText(m.hash_size) + (!m.role ? ' (?)' : '');
           const tip = nodeCount === 0
             ? hashTooltipSpec(`0x${hex}__`, 'No nodes in this group')
             : (info.collision_count || 0) === 0
@@ -2574,6 +2574,12 @@
     return ` <span class="badge badge-hash-${size} collision-own-size" title="Set to ${size}-byte paths">${size}-byte</span>`;
   }
 
+  // #1598: the same size as plain text for a matrix cell's tooltip, which a
+  // phone user sees after a tap while #hashDetail sits off-screen below.
+  function collisionOwnSizeText(size) {
+    return size >= 1 && size <= 3 ? ` (${size}-byte)` : '';
+  }
+
   function collisionRowHtml(c, bytes, showAppearances, t50, t200) {
     const scope = `on ${bytes}-byte paths`;
     let badge, tooltip;
@@ -2600,7 +2606,7 @@
     return `<tr role="row">
           <td role="cell" class="mono">${c.prefix}</td>
           ${showAppearances ? `<td role="cell" class="collision-appearances">${(c.appearances || 0).toLocaleString()}</td>` : ''}
-          <td role="cell">${distStr}</td>
+          <td role="cell" class="collision-dist">${distStr}</td>
           <td role="cell" title="${tooltip}">${badge}${note}</td>
           <td role="cell" class="collision-nodes">${nodes.map(m => {
             const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
@@ -2615,7 +2621,24 @@
   // list and puts the focus back on its button; a byte switch starts folded.
   function renderCollisionsFromServer(sizeData, bytes, keep) {
     const el = document.getElementById('collisionList');
-    if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return; }
+    const showAll = drawCollisionList(el, sizeData, bytes);
+    if (!keep || keep.bytes !== bytes) return;
+    if (showAll) {
+      if (keep.expanded) showAll.setExpanded(true);
+      if (keep.focused) showAll.btn.focus({ preventScroll: true });
+    } else if (keep.focused) {
+      // #1598: the new data has no "Show all" button (25 rows or fewer, no
+      // collisions, no data). Keep the focus in the list, not on <body>;
+      // the shorter list can pull the page up, so let focus() bring it
+      // into view if needed.
+      el.setAttribute('tabindex', '-1');
+      el.focus();
+    }
+  }
+
+  // Draws the list; returns the wired "Show all" control, or null.
+  function drawCollisionList(el, sizeData, bytes) {
+    if (!sizeData) { el.innerHTML = '<div class="text-muted">No data</div>'; return null; }
     const collisions = sizeData.collisions || [];
 
     if (!collisions.length) {
@@ -2623,7 +2646,7 @@
         ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No 3-byte prefix collisions detected — all repeaters have unique 3-byte prefixes.'
         : `<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No ${bytes}-byte collisions detected`;
       el.innerHTML = `<div class="text-muted" style="padding:8px">${cleanMsg}</div>`;
-      return;
+      return null;
     }
 
     const showAppearances = bytes < 3;
@@ -2656,12 +2679,8 @@
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
     </div>`;
-    if (!rest.length) return;
-    const showAll = wireCollisionShowAll(el, () => rest.map(rowHtml), total);
-    if (showAll && keep && keep.bytes === bytes) {
-      if (keep.expanded) showAll.setExpanded(true);
-      if (keep.focused) showAll.btn.focus({ preventScroll: true });
-    }
+    if (!rest.length) return null;
+    return wireCollisionShowAll(el, () => rest.map(rowHtml), total);
   }
 
   // The rows past the preview are built on the first "Show all" and then
