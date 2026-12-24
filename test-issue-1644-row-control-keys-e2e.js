@@ -9,6 +9,10 @@
  * Enter on the box opens nothing either: the key is the box's. A click or a
  * tap does what it did before.
  *
+ * The Nodes table has the same fault with its favourite star: Enter or Space
+ * on the star selected the node and left the star as it was. The star now
+ * takes the key, and Enter and Space on the row still select the node.
+ *
  * The keys are real keys (page.keyboard), and the focus is moved by Tab.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1644-row-control-keys-e2e.js
@@ -71,6 +75,116 @@ const state = (page) => page.evaluate(() => ({
   focusOnBox: !!(document.activeElement && document.activeElement.matches('input[data-compare-select]')),
   count: (document.querySelector('[data-role="compare-count"]') || {}).textContent,
 }));
+
+// ── Nodes: the favourite star in a row ─────────────────────────────────
+async function openNodes(browser, w, h, touch) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e.message)));
+  await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#nodesBody tr[data-action="select"] .fav-star', { state: 'attached' });
+  const key = await page.$eval('#nodesBody tr[data-action="select"]', tr => tr.dataset.key);
+  return { ctx, page, errors, key };
+}
+// Focus the node's row, then Tab to its star (the row's first control).
+async function tabToStar(page, key) {
+  await page.evaluate((k) => {
+    const tr = document.querySelector('#nodesBody tr[data-key="' + CSS.escape(k) + '"]');
+    tr.scrollIntoView({ block: 'center' });
+    tr.focus();
+  }, key);
+  for (let k = 0; k < 10; k++) {
+    await page.keyboard.press('Tab');
+    const where = await page.evaluate((pk) => {
+      const el = document.activeElement;
+      if (el.matches('.fav-star')) return el.dataset.fav === pk ? 'star' : 'other';
+      return 'out';
+    }, key);
+    if (where === 'star') return;
+    if (where !== 'out') break;
+  }
+  throw new Error('Tab never reached the star of the row');
+}
+const nodeState = (page, key) => page.evaluate((k) => {
+  const star = document.querySelector('#nodesBody .fav-star[data-fav="' + CSS.escape(k) + '"]');
+  const tr = document.querySelector('#nodesBody tr[data-key="' + CSS.escape(k) + '"]');
+  return {
+    hash: location.hash,
+    slideOver: !!(window.SlideOver && window.SlideOver.isOpen()),
+    selected: !!(tr && tr.classList.contains('selected')),
+    pressed: star ? star.getAttribute('aria-pressed') : null,
+  };
+}, key);
+const nodeOpened = (s, key) => s.slideOver || s.selected || s.hash.indexOf(encodeURIComponent(key)) >= 0 || s.hash.indexOf(key) >= 0;
+
+async function nodeSteps(browser, w, h, touch) {
+  const at = `${w}x${h}`;
+
+  await step(`${at} Nodes: Space on the star toggles it, the node is not selected`, async () => {
+    const { ctx, page, errors, key } = await openNodes(browser, w, h, touch);
+    try {
+      const before = (await nodeState(page, key)).pressed;
+      await tabToStar(page, key);
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(300);
+      let s = await nodeState(page, key);
+      assert(!nodeOpened(s, key), 'Space on the star selected the node: ' + JSON.stringify(s));
+      assert(s.pressed !== before, 'the star did not toggle (aria-pressed ' + s.pressed + ')');
+      // The redraw after a toggle puts the focus on the row: Tab to the star again.
+      await tabToStar(page, key);
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(300);
+      s = await nodeState(page, key);
+      assert(!nodeOpened(s, key), 'the second Space selected the node');
+      assert(s.pressed === before, 'the star did not toggle back');
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
+  });
+
+  await step(`${at} Nodes: Enter on the star toggles it, the node is not selected`, async () => {
+    const { ctx, page, key } = await openNodes(browser, w, h, touch);
+    try {
+      const before = (await nodeState(page, key)).pressed;
+      await tabToStar(page, key);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      const s = await nodeState(page, key);
+      assert(!nodeOpened(s, key), 'Enter on the star selected the node: ' + JSON.stringify(s));
+      assert(s.pressed !== before, 'the star did not toggle');
+    } finally { await ctx.close(); }
+  });
+
+  for (const key of ['Enter', 'Space']) {
+    await step(`${at} Nodes: ${key} on the row itself still selects the node`, async () => {
+      const o = await openNodes(browser, w, h, touch);
+      try {
+        const before = (await nodeState(o.page, o.key)).pressed;
+        await o.page.evaluate((k) => document.querySelector('#nodesBody tr[data-key="' + CSS.escape(k) + '"]').focus(), o.key);
+        await o.page.keyboard.press(key);
+        await o.page.waitForTimeout(500);
+        const s = await nodeState(o.page, o.key);
+        assert(nodeOpened(s, o.key), key + ' on the row did not select the node: ' + JSON.stringify(s));
+        if (s.pressed != null) assert(s.pressed === before, key + ' on the row toggled the star');
+      } finally { await o.ctx.close(); }
+    });
+  }
+
+  await step(`${at} Nodes: a ${touch ? 'tap' : 'click'} on the star toggles it and selects nothing`, async () => {
+    const { ctx, page, key } = await openNodes(browser, w, h, touch);
+    try {
+      const before = (await nodeState(page, key)).pressed;
+      const star = page.locator('#nodesBody .fav-star[data-fav="' + key + '"]');
+      await star.scrollIntoViewIfNeeded();
+      if (touch) await star.tap(); else await star.click();
+      await page.waitForTimeout(300);
+      const s = await nodeState(page, key);
+      assert(!nodeOpened(s, key), 'the star selected the node');
+      assert(s.pressed !== before, 'the star did not toggle');
+    } finally { await ctx.close(); }
+  });
+}
 
 async function run() {
   const browser = await chromium.launch({
@@ -175,6 +289,8 @@ async function run() {
       } finally { await ctx.close(); }
     });
   }
+
+  for (const [w, h, touch] of VIEWPORTS) await nodeSteps(browser, w, h, touch);
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
