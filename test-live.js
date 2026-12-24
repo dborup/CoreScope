@@ -828,6 +828,28 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     assert.ok(r.VCR.replayGen > 5, 'replayGen after destroy: ' + r.VCR.replayGen);
   });
 
+  // #1590 review — a ghost marker counts down in real time while Live is
+  // live, whatever speed is saved; only a replay runs it at the replay speed.
+  for (const saved of ['8', '0.25']) {
+    test(`#1590: with saved speed ${saved} a ghost counts down in real time in LIVE, at ${saved}x in a replay`, () => {
+      const ctx = makeLiveSandbox({ storage: { 'live-vcr-speed': saved } });
+      const VCR = ctx.window._liveVCR();
+      const stepGhost = ctx.window._liveStepGhost;
+      assert.ok(stepGhost, '_liveStepGhost must be exposed');
+      assert.strictEqual(VCR.mode, 'LIVE');
+      const g = { timeLeft: 3000, lastTick: null };
+      stepGhost(g, 1000, false);
+      stepGhost(g, 1100, false);
+      assert.strictEqual(g.timeLeft, 2900, 'LIVE: 100 ms off the time left');
+      VCR.mode = 'REPLAY';
+      stepGhost(g, 1200, false);
+      assert.strictEqual(g.timeLeft, 2900 - 100 * Number(saved), `REPLAY: 100 ms at ${saved}x`);
+      VCR.mode = 'PAUSED';
+      stepGhost(g, 1300, true);
+      assert.strictEqual(g.timeLeft, 2900 - 100 * Number(saved), 'PAUSED: no time off');
+    });
+  }
+
   test('Pause, then LIVE ends the replay; a later Pause/Play does not take it up', () => {
     const r = makeReplay();
     r.advance(2000);

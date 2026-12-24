@@ -143,7 +143,7 @@ function harness(opts) {
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(SEASONAL, ctx, { filename: 'public/live-seasonal.js' });
-  for (const fn of ['renderPacketTree', 'resolveHopPositions', 'chainOnHop', 'animatePath', 'seasonalFrameBus', 'startSeasonal']) {
+  for (const fn of ['renderPacketTree', 'resolveHopPositions', 'chainOnHop', 'animatePath', 'seasonalFrameBus', 'animSpeed', 'startSeasonal']) {
     vm.runInContext(liveFn(fn), ctx, { filename: 'public/live.js#' + fn });
   }
   const h = {

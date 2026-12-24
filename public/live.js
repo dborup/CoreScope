@@ -5199,6 +5199,7 @@
   window._vcrFormatTime = vcrFormatTime;
   window._liveDbPacketToLive = dbPacketToLive;
   window._liveStepPulse = stepPulse;
+  window._liveStepGhost = stepGhost;
   window._liveExpandToBufferEntries = expandToBufferEntries;
   window._liveExpandToBufferEntriesAsync = expandToBufferEntriesAsync;
   window._liveSEG_MAP = SEG_MAP;
@@ -5499,7 +5500,7 @@
       // The operator's long-hop threshold and gap (live.seasonal.santa).
       cfg: cfg.santa,
       // In step with the packet's dot (renderAnimations, tickDt).
-      speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
+      speed: animSpeed,
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
       // Path k is animated after paths 0..k-1, each of which takes a slot
       // while one is free (#1305 N5).
@@ -6590,13 +6591,18 @@
     requestAnimationFrame(tick);
   }
 
+  // The speed the map's animations run at: the replay speed during a
+  // replay, real time otherwise (the saved speed is for replays, #1590).
+  function animSpeed() {
+    return VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1;
+  }
+
   function tickDt(obj, fieldName, now) {
     if (obj[fieldName] === null) obj[fieldName] = now;
     const rawDt = now - obj[fieldName];
     const dt = Math.min(rawDt, 32);
     obj[fieldName] = now;
-    const speed = VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1;
-    return dt * speed;
+    return dt * animSpeed();
   }
 
   function stepPulse(pulse, now, isPaused) {
@@ -6612,6 +6618,14 @@
       pulse.hl_op -= 1.35 * dtSec;
       pulse.hl_weight = pulse.hl_op > 0.4 ? 3 : 2;
     }
+  }
+
+  // A ghost marker's time left, in the same time as the packet's dot.
+  function stepGhost(g, now, isPaused) {
+    if (g.lastTick === null) g.lastTick = now;
+    const dt = now - g.lastTick;
+    g.lastTick = now;
+    if (!isPaused) g.timeLeft -= dt * animSpeed();
   }
 
   function renderAnimations(now) {
@@ -6642,13 +6656,7 @@
     // Render Ghosts (VCR-aware timeout)
     for (let i = activeGhosts.length - 1; i >= 0; i--) {
       const g = activeGhosts[i];
-      if (g.lastTick === null) g.lastTick = now;
-      const dt = now - g.lastTick;
-      g.lastTick = now;
-
-      if (!isPaused) {
-        g.timeLeft -= dt * (VCR.speed || 1);
-      }
+      stepGhost(g, now, isPaused);
 
       if (g.timeLeft <= 0) {
         if (animLayer && animLayer.hasLayer(g.marker)) {
