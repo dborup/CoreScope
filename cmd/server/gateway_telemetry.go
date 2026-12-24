@@ -521,7 +521,9 @@ type GatewayTelemetrySchedule struct {
 // settings, and for a collected repeater when its next turn is due (NextAt,
 // Unix seconds, an estimate: the last turn plus the interval in force; null
 // before the first turn, while it is not collected, while its readings are
-// not public and while the runner does not ask it: telemetryPaused).
+// not public and while the runner does not ask it: telemetryPaused). The
+// owner's (ownerSchedule) is null as well while the identity rule hides the
+// repeater, which the runner skips.
 type GatewayTelemetryPublicSchedule struct {
 	GatewayTelemetrySchedule
 	NextAt *int64 `json:"nextAt"`
@@ -652,6 +654,15 @@ func (t *gatewayTelemetryService) state(ctx context.Context, s *Server, pk strin
 		asked = paused == ""
 		if paused == gateway.ReasonObserverNotOwned {
 			resp.Paused = &paused
+		}
+		// Nor does the runner ask a repeater the identity rule hides: it
+		// skips it and keeps its row (one names lookup, owner only).
+		if asked {
+			hidden, err := s.isIdentityHidden(ctx, pk)
+			if err != nil {
+				return resp, err
+			}
+			asked = !hidden
 		}
 	}
 	resp.Schedule = t.ownerSchedule(resp.GatewayTelemetryNodeState, resp.Enabled, asked)

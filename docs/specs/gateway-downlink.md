@@ -2464,8 +2464,9 @@ everything, with a note that the public does not.
   `backoffAfter`, `backoffHours`, `observerPerHour`, `spacingSeconds` and `tickSeconds` (the runner's
   30 s). Next to them is this repeater's `nextAt`: the last turn plus the interval in force, null
   before the first turn, while it is not opted in, while the readings are not public and while the
-  runner does not ask the repeater: its account left out by `gateway.allowCompanions` (§9), or
-  paused without its Scout.
+  runner does not ask the repeater: its account left out by `gateway.allowCompanions` (§9), paused
+  without its Scout, or, on the owner's view, the repeater hidden by the identity rule, which the
+  runner skips.
   The owner's state also has `paused`: `"observer_not_owned"` while paused that way, else null. The
   owner's `schedule` adds
   `unanswered` and `followUps [{kind, everyHours, lastAt, nextAt}]` (sensors, firmware, neighbours,
