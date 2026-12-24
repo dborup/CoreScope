@@ -604,7 +604,12 @@ type PacketStore struct {
 
 	// Bounded cold load: oldest packet timestamp loaded into memory.
 	// Empty string means all data is in memory (no limit applied).
+	// Eviction does not move it: it is also the background loader's cursor.
 	oldestLoaded string
+	// evictedMaxID is the highest transmission id evicted from memory; with
+	// analyticsHistory.evictedFrom it bounds what eviction removed, so a
+	// query that may select an evicted packet is read from SQLite (#1533).
+	evictedMaxID int
 
 	// Hot startup atomic gates — see contract below.
 	//
@@ -2640,36 +2645,72 @@ func (s *PacketStore) untrackAdvertPubkey(tx *StoreTx) {
 
 const defaultPacketQueryLimit = 50
 
-// QueryPackets returns filtered, paginated packets from memory.
+// evictedMayMatchLocked says whether q may select a packet that eviction
+// removed from memory (#1533). Every evicted packet has an id at most
+// evictedMaxID and a FirstSeen before analyticsHistory.evictedFrom, so a
+// query whose cursor is past that id, or whose since/until is at or after
+// that instant (rounded up to the second, the form FirstSeen is compared
+// in), misses none. A replay page cursor ahead of the playhead is the case
+// this catches: its since stays at the replay's start. Caller holds s.mu.
+func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
+	edge := s.analyticsHistory.evictedFrom
+	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
+		return false
+	}
+	if whole := edge.Truncate(time.Second); whole.Before(edge) {
+		edge = whole.Add(time.Second)
+	}
+	bound := edge.UTC().Format(time.RFC3339)
+	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
+}
+
+// QueryPackets returns filtered, paginated packets from memory, or from
+// SQLite when the window reaches packets that are not in memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
 	// SQL fallback: if the query window predates the in-memory window, delegate
 	// to the DB layer which covers the full SQLite retention period.
 	s.mu.RLock()
 	oldest := s.oldestLoaded
+	needsSQL := s.evictedMayMatchLocked(q) // #1533
 	s.mu.RUnlock()
 	if oldest != "" {
-		needsSQL := (q.Since != "" && q.Since < oldest) ||
+		needsSQL = needsSQL || (q.Since != "" && q.Since < oldest) ||
 			(q.Until != "" && q.Until < oldest)
-		if needsSQL {
-			// #569: carry the same cached area membership the in-memory
-			// filter uses, so SQL history applies it before COUNT/LIMIT.
-			if q.Area != "" {
-				q.AreaNodes = s.packetAreaNodes(q)
-			}
-			q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
-			if result, err := s.db.QueryPackets(q); err == nil {
-				return result
-			} else {
-				log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
-			}
-		}
 	}
+	if !needsSQL {
+		if result := s.queryPacketsInMemory(q, false); result != nil {
+			return result
+		}
+		// Evicted between the check above and the read: SQLite has them.
+	}
+	// #569: carry the same cached area membership the in-memory
+	// filter uses, so SQL history applies it before COUNT/LIMIT.
+	if q.Area != "" {
+		q.AreaNodes = s.packetAreaNodes(q)
+	}
+	q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
+	result, err := s.db.QueryPackets(q)
+	if err == nil {
+		return result
+	}
+	log.Printf("[store] QueryPackets SQL fallback failed: %v — using in-memory", err)
+	return s.queryPacketsInMemory(q, true)
+}
+
+// queryPacketsInMemory answers q from the packets in memory. partial says
+// the window is known not to be all in memory and SQLite failed, so the
+// answer may leave packets out, and is marked so (#1533). Without it, nil
+// says an eviction has just removed packets q may select: read SQLite.
+func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
+	if !partial && s.evictedMayMatchLocked(q) {
+		return nil
+	}
 
 	if q.Limit <= 0 {
 		q.Limit = defaultPacketQueryLimit
@@ -2704,7 +2745,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	// for ASC read forwards. Both are O(page_size) — no sort copy needed.
 	start := q.Offset
 	if start >= total {
-		return &PacketResult{Packets: []map[string]interface{}{}, Total: total}
+		return &PacketResult{Packets: []map[string]interface{}{}, Total: total, Partial: partial}
 	}
 	pageSize := q.Limit
 	if pageSize > total-start {
@@ -2725,7 +2766,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 			page = append(page, results[i])
 		}
 	}
-	result := &PacketResult{Total: total}
+	result := &PacketResult{Total: total, Partial: partial}
 	if q.ExpandObservations && q.MaxObservations > 0 {
 		if n := observationCapLen(page, q.MaxObservations); n < len(page) {
 			page = page[:n]
@@ -6311,6 +6352,7 @@ func (s *PacketStore) evictHeadLocked(cutoffIdx int) int {
 		delete(s.byHash, tx.Hash)
 		delete(s.byTxID, tx.ID)
 		evictedTxIDs[tx.ID] = struct{}{}
+		s.evictedMaxID = max(s.evictedMaxID, tx.ID)
 		evictedBytes += s.txChargedBytes(tx)
 
 		for _, obs := range tx.Observations {

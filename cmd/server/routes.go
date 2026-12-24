@@ -5553,7 +5553,7 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 	if s.wardrivingStatsCache != nil {
 		if cached, ok := s.wardrivingStatsCache[cacheKey]; ok && time.Since(s.wardrivingStatsCachedAt[cacheKey]) < wardrivingStatsTTL {
 			s.wardrivingStatsMu.Unlock()
-			writeJSON(w, cached)
+			writeJSON(w, s.servedWardrivingStats(cached))
 			return
 		}
 	}
@@ -5606,7 +5606,19 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 	s.wardrivingStatsCachedAt[cacheKey] = time.Now()
 	s.wardrivingStatsMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, s.servedWardrivingStats(resp))
+}
+
+// servedWardrivingStats is a shallow copy of a (possibly cached) wardriving
+// response with its discovery section named under the live hidden-node and
+// blacklist rules (#1643). The cached response is never written.
+func (s *Server) servedWardrivingStats(resp *WardrivingStatsResponse) *WardrivingStatsResponse {
+	if resp == nil || resp.Discovery == nil {
+		return resp
+	}
+	out := *resp
+	out.Discovery = visibleDiscovery(resp.Discovery, s.hiddenIdentities(), s.cfg)
+	return &out
 }
 
 // handleWardrivingSenderMessages is the drill-down behind the Wardriving

@@ -4462,6 +4462,12 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
  * on screen without a sideways scroll; names wrap anywhere. */
 .analytics-table-scroll .collision-risk-table { min-width: 0; }
 .collision-risk-table td:last-child { overflow-wrap: anywhere; }
+/* #1643: the two Passive wardriving (discovery) tables have two or three
+ * columns and fit a phone, so the count column is on screen without a
+ * sideways swipe. The name column wraps; the short columns keep one line. */
+.analytics-table-scroll .discovery-table { min-width: 0; }
+.discovery-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.discovery-table td:not(:first-child) { width: 1%; }
 /* #1587: on a phone Appearances is left out (it equals the number of names
  * in the row) and Colliding Nodes takes a line of its own under Prefix, Max
  * Distance and Assessment, so a long name keeps the full width. Each row is
