@@ -41,7 +41,7 @@ The Live page has a built-in VCR (video cassette recorder) for packet replay.
 | ⏪ Rewind | Replay the whole timeline scope from its start at 1×. Its tooltip names the span, for example "Replay the last 1 h from its start". |
 | ⏸ Pause / ▶ Play | Pause freezes the feed: new packets are buffered but not shown. Play goes on with a paused replay from where it stopped; with no replay to go on with, it returns to the live feed. |
 | LIVE | Leave the replay and jump back to the live feed. |
-| Speed (1x) | Each tap steps through ¼x, ½x, 1x, 2x, 4x and 8x. A running replay goes on from where it is at the new speed. The site remembers your choice in this browser. |
+| Speed (1x) | Each tap steps through ¼x, ½x, 1x, 2x, 4x and 8x. A running replay goes on from where it is at the new speed. The site remembers your choice in this browser. Rewind and LIVE go back to 1x; the saved speed applies the next time you open Live. |
 
 A replay loads its packets from the server in pages as it plays. A line in the VCR bar says what is happening:
 

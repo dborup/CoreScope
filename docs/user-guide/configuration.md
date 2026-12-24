@@ -146,7 +146,7 @@ unset keeps today's behaviour.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `db.vacuumOnStartup` | `false` | Run a one-time full `VACUUM` on startup to enable incremental auto-vacuum (blocks for minutes on large DBs) |
-| `db.incrementalVacuumPages` | `1024` | Free pages returned to the OS after each retention reaper cycle. The ingestor frees them in batches of 256 pages with a short pause between batches, so ingest keeps running; 0 or less frees nothing |
+| `db.incrementalVacuumPages` | `1024` | Free pages returned to the OS after each retention reaper cycle. The ingestor frees them in batches of 256 pages with a short pause between batches, so ingest keeps running. 0 or less uses the default (1024) |
 
 See [Database](database.md) for details on SQLite auto-vacuum, WAL, and manual maintenance.
 See [#919](https://github.com/Kpa-clawbot/CoreScope/issues/919) for background.

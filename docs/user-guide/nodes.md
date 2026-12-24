@@ -193,7 +193,7 @@ A link to a node that no longer advertises shows **Inactive node**: when its las
 
 ### Probably replaced hardware
 
-When a station gets new hardware, it usually gets a new key, so it shows up as a new node and the old one goes quiet. The node page, the side pane and the **Inactive node** page then show a note. On the old key it reads **Probably replaced by** and a link to the new key; on the new key, **Probably replaced** and a link to the old one. Both give the date the new key was first heard. The note gives the rule: the same name and role, positions within 100 m of each other, the old key not heard for at least 3 days, and the new key first heard within 24 hours of the old key's last packet. It also says the owner has not confirmed it.
+When a station gets new hardware, it usually gets a new key, so it shows up as a new node and the old one goes quiet. The node page, the side pane and the **Inactive node** page then show a note. On the old key it reads **Probably replaced by** and a link to the new key; on the new key, **Probably replaced** and a link to the old one. Both give the date the new key was first heard. The note gives the rule: the same name and role, positions within 100 m of each other, the old key not heard for at least 3 days, and the new key first heard within 24 hours of when the old key was last heard. It also says the owner has not confirmed it.
 
 It is a guess from the data, not a link the owner made. To keep wrong guesses out, the site names a pair only when nothing else fits:
 

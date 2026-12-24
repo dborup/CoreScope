@@ -311,7 +311,7 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - **Sort links**: **Most packets** (the default) or **Longest first**.
 - **Find a repeater or room server** (a name or the start of a key) adds a node as a chip; **My nodes** adds the repeaters and room servers you saved in My Mesh. Up to 20 nodes.
 - With nodes picked, the list and the map show only the links that touch one of them, from the whole period, not just the 50 rows a list shows. The status line then names the longest link "for selected nodes". The bars and opening periods still count every link.
-- Both ends of a link can be a repeater or a room server.
+- A link between two hops joins repeaters or room servers; the last link of a path ends at the observer that heard it.
 - The choice is in the link: `&sort=km` for longest first, `&nodes=<full keys, separated by commas>` for the picked nodes.
 
 **How we filter** (fold-out) explains the rules. In short:

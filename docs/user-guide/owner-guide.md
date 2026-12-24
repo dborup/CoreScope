@@ -383,7 +383,7 @@ A repeater is listed under **Only way in (all copies came through it)** when all
 - that is at least 50 such packets;
 - those packets came from at least 2 sender areas. The sender area of a packet is the first repeater it passed after its sender. Two or more means the packets reached this repeater from different directions, not only from one distant sender's chain.
 
-The carried share alone never puts a repeater here. Under the row the section says, for example, "In the last 24 h, 32% of packets came in only through *name*. If it goes down, other routes may or may not take over." It is a record of the window, not a forecast: when a repeater goes down, other repeaters can take its place.
+The carried share alone never puts a repeater here. Under the list, the section names the top one, for example: "In the last 24 h, 32% of packets came in only through *name*. If it goes down, other routes may or may not take over." It is a record of the window, not a forecast: when a repeater goes down, other repeaters can take its place.
 
 With no such repeater, the section gives the rule: the only way in for 20% or more of the packets, at least 50 of them, from 2 or more sender areas.
 
@@ -393,7 +393,7 @@ The other named repeaters are under **Carried (had alternatives)**, with both sh
 
 ### Unknown and hidden repeaters
 
-A path holds only the first bytes of each repeater's key (its hash). A hop is named only when its 2- or 3-byte hash fits exactly one known repeater or room server. A 1-byte hash is never named: in a busy mesh many repeaters share it. Unnamed hops are listed under **Unnamed hops (one hash can be several repeaters)** as their hash, for example `?33`, marked **unknown (shared prefix)**, with "on every copy" in place of "alone". One hash can stand for several repeaters, even across the copies of one packet, so an unnamed hop is never put under **Only way in**. The line "We could name 6% of hops" at the top says how much of the section is named; on a mesh that uses 1-byte hashes most hops stay unknown, and the line says what share of packets used them.
+A path holds only the first bytes of each repeater's key (its hash). A hop is named only when its 2- or 3-byte hash fits exactly one known node, and that node is a repeater or room server. A 1-byte hash is never named: in a busy mesh many repeaters share it. Unnamed hops are listed under **Unnamed hops (one hash can be several repeaters)** as their hash, for example `?33`, marked **unknown (shared prefix)**, with "on every copy" in place of "alone". One hash can stand for several repeaters, even across the copies of one packet, so an unnamed hop is never put under **Only way in**. The line "We could name 6% of hops" at the top says how much of the section is named; on a mesh that uses 1-byte hashes most hops stay unknown, and the line says what share of packets used them.
 
 A hidden repeater (`nodeBlacklist`, `hiddenNamePrefixes`) is not shown, and neither is an unnamed hop that could be one. They are counted in a note, for example "2 hops withheld". If one of them met the rule, the note adds that it met the dependency rule. When only a withheld repeater met the rule, the section says "No visible repeater met the dependency rule; at least one withheld repeater did." The other rows keep their numbers: nothing is recomputed around the gap.
 
