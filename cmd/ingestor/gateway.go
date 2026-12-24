@@ -601,7 +601,7 @@ type gatewayLogEntry struct {
 	PublishedAt int64
 	Kind        string // "" for a browser's command, logKindTelemetry
 	Via         string // gateway.ViaConsole, or "" for the main app's listener
-	SiteAdmin   bool   // marked as a site admin's (site_admin 1, else NULL)
+	SiteAdmin   bool   // the server's mark (site_admin 1, else NULL); a refused row keeps it
 }
 
 // nextSeq is the statement fragment that gives a row the next seq. The

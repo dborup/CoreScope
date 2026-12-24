@@ -92,7 +92,12 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 	}
 	// site_admin is 1 for a command the server marked as a site admin's
 	// (gateway.siteAdminAccounts, §9): to a repeater, or through an
-	// observer, the account has no link to. NULL otherwise.
+	// observer, the account has no link to. NULL otherwise. It records the
+	// server's claim, not how the command went out: the ingestor checks the
+	// account against its own list again and refuses the command when it is
+	// not there, and a refused row keeps the mark. Rarely, a link made
+	// between the two checks lets a marked command go out by ownership.
+	// Read it together with the row's status.
 	if err := addColumnIfMissing(rw, "gateway_log", "site_admin", "INTEGER", logf); err != nil {
 		return err
 	}
