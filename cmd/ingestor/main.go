@@ -1323,6 +1323,10 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			decision, uerr := store.UpsertAdvertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp, decoded.Payload.Timestamp, isNew || err != nil)
 			if uerr != nil {
 				log.Printf("MQTT [%s] node upsert error: %v", tag, uerr)
+			} else {
+				// #1389: the hidden trial log notes who heard it (a no-op
+				// unless the trial is on).
+				store.noteSilenceHeardBy(decoded.Payload.PubKey, pktData.ObserverID, pktData.Timestamp)
 			}
 			if foreign {
 				if err := store.MarkNodeForeign(decoded.Payload.PubKey); err != nil {

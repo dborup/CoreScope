@@ -34,6 +34,8 @@ CREATE TABLE silence_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT
 CREATE TABLE silence_group_nodes (group_id INTEGER NOT NULL, kind TEXT NOT NULL, public_key TEXT NOT NULL,
 	name TEXT NOT NULL DEFAULT '', lat REAL NOT NULL, lon REAL NOT NULL, last_heard INTEGER NOT NULL,
 	normal_gap_sec INTEGER NOT NULL, PRIMARY KEY (group_id, public_key)) WITHOUT ROWID;
+CREATE TABLE silence_group_node_observers (group_id INTEGER NOT NULL, public_key TEXT NOT NULL, observer_id TEXT NOT NULL,
+	last_heard INTEGER NOT NULL, PRIMARY KEY (group_id, public_key, observer_id)) WITHOUT ROWID;
 CREATE TABLE silence_trial_status (id INTEGER PRIMARY KEY CHECK (id = 1), started_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL, sensors INTEGER NOT NULL, overdue INTEGER NOT NULL, network_wide INTEGER NOT NULL,
 	warming_up INTEGER NOT NULL, settings TEXT NOT NULL);`
@@ -111,6 +113,9 @@ func (f *stServerFix) seed() {
 	} {
 		f.exec(`INSERT INTO silence_group_nodes VALUES (2, ?, ?, ?, ?, ?, ?, 300)`, n.kind, n.pk, n.name, n.lat, n.lon, ms(n.last))
 	}
+	// Review F4: the observers that last heard each silent member.
+	f.exec(`INSERT INTO silence_group_node_observers VALUES (2, 'aaaa', 'obs-north', ?), (2, 'aaaa', 'obs-south', ?), (2, 'cccc', 'obs-north', ?)`,
+		ms(-time.Minute), ms(0), ms(4*time.Minute))
 }
 
 func TestSilenceGroupsAnswerNonAdminsLikeAnUnknownPath1389(t *testing.T) {
@@ -197,6 +202,14 @@ func TestSilenceGroupsServesTheLogToAnAdmin1389(t *testing.T) {
 	}
 	if g.Members[0].Postnummer == nil || g.Members[0].Postnummer.Code != "7400" {
 		t.Fatalf("a member's postnummer = %+v", g.Members[0].Postnummer)
+	}
+	// Review F4: each member's observers, newest first; absent when none.
+	hb := g.Members[0].HeardBy
+	if len(hb) != 2 || hb[0].Observer != "obs-south" || hb[0].LastHeard != stT0.Format(time.RFC3339) || hb[1].Observer != "obs-north" {
+		t.Fatalf("aaaa heard by = %+v, want obs-south then obs-north", hb)
+	}
+	if len(g.Members[1].HeardBy) != 0 || len(g.Members[2].HeardBy) != 1 || len(g.StillHeardNodes[0].HeardBy) != 0 {
+		t.Fatalf("heard by of bbbb and cccc = %+v, %+v", g.Members[1].HeardBy, g.Members[2].HeardBy)
 	}
 	if len(g.StillHeardNodes) != 1 || g.StillHeardNodes[0].PubKey != "dddd" {
 		t.Fatalf("still heard = %+v", g.StillHeardNodes)
@@ -496,5 +509,21 @@ func TestSilenceGroupsVerdictIsPostOnly1389(t *testing.T) {
 	}
 	if w := f.do("POST", "/api/admin/silence-groups/2/verdict", strongTestKey, `{"verdict":"real-cut"}`); w.Code != http.StatusAccepted {
 		t.Fatalf("POST = %d %s, want 202", w.Code, w.Body)
+	}
+}
+
+// Review F4: a log written before the observer table existed is still
+// served, without observers.
+func TestSilenceGroupsServeALogWithoutTheObserverTable1389(t *testing.T) {
+	f := newSTServerFix(t, true, true)
+	f.seed()
+	f.exec(`DROP TABLE silence_group_node_observers`)
+	w := f.do("GET", "/api/admin/silence-groups", strongTestKey, "")
+	var resp SilenceGroupsResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Groups) != 2 || len(resp.Groups[0].Members) != 3 {
+		t.Fatalf("= %d %s", w.Code, w.Body)
+	}
+	if len(resp.Groups[0].Members[0].HeardBy) != 0 {
+		t.Fatalf("heard by without a table = %+v", resp.Groups[0].Members[0].HeardBy)
 	}
 }

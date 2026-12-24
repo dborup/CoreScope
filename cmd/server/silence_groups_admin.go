@@ -108,6 +108,16 @@ type SilenceGroupMember struct {
 	NormalGapSec int               `json:"normalGapSec"`
 	Postnummer   *SilenceGroupArea `json:"postnummer,omitempty"`
 	Kommune      *SilenceGroupArea `json:"kommune,omitempty"`
+	// HeardBy is, for a silent member, the observers that last heard it,
+	// newest first (review F4: for M2 to tell an observer outage from a
+	// cut). Absent when none is known, and for the nodes still heard.
+	HeardBy []SilenceGroupObserver `json:"heardBy,omitempty"`
+}
+
+// SilenceGroupObserver is one observer that heard a member, and when.
+type SilenceGroupObserver struct {
+	Observer  string `json:"observer"` // the observer's id
+	LastHeard string `json:"lastHeard"`
 }
 
 // SilenceGroupVerdictRequest is the verdict body.
@@ -286,12 +296,53 @@ func (s *Server) readSilenceGroups(r *http.Request, limit int) ([]SilenceGroup, 
 	if err := nodes.Err(); err != nil {
 		return nil, err
 	}
+	nodes.Close()
+	if err := s.readSilenceObservers(r, limit, out, byID); err != nil && !isNoSuchTable(err) {
+		return nil, err
+	}
 	for i := range out {
 		g := &out[i]
 		g.Postnummer = silenceMajority(g.Members, func(m SilenceGroupMember) *SilenceGroupArea { return m.Postnummer })
 		g.Kommune = silenceMajority(g.Members, func(m SilenceGroupMember) *SilenceGroupArea { return m.Kommune })
 	}
 	return out, nil
+}
+
+// readSilenceObservers adds each silent member's observers (review F4). A
+// log written before the table existed has none.
+func (s *Server) readSilenceObservers(r *http.Request, limit int, out []SilenceGroup, byID map[int64]int) error {
+	type memberKey struct {
+		gid int64
+		pk  string
+	}
+	members := map[memberKey]*SilenceGroupMember{}
+	for gid, i := range byID {
+		for j := range out[i].Members {
+			members[memberKey{gid, out[i].Members[j].PubKey}] = &out[i].Members[j]
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	rows, err := s.db.conn.QueryContext(r.Context(), `SELECT group_id, public_key, observer_id, last_heard
+		FROM silence_group_node_observers WHERE group_id IN (SELECT id FROM silence_groups ORDER BY opened_at DESC, id DESC LIMIT ?)
+		ORDER BY group_id, public_key, last_heard DESC, observer_id`, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k memberKey
+		var obs string
+		var last int64
+		if err := rows.Scan(&k.gid, &k.pk, &obs, &last); err != nil {
+			return err
+		}
+		if m := members[k]; m != nil {
+			m.HeardBy = append(m.HeardBy, SilenceGroupObserver{Observer: obs, LastHeard: silenceTime(last)})
+		}
+	}
+	return rows.Err()
 }
 
 func silenceArea(a *DagiArea) *SilenceGroupArea {

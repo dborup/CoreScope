@@ -19,7 +19,7 @@ import (
 )
 
 // #1389 M1: the trial log in the database. Only the ingestor writes it; the
-// schema is additive (three new tables, created when the trial is on); old
+// schema is additive (four new tables, created when the trial is on); old
 // entries are pruned; it survives a restart; an admin's verdict reaches it
 // through the server's command queue.
 
@@ -28,6 +28,9 @@ type stRunFix struct {
 	s   *Store
 	r   *silenceTrialRunner
 	now time.Time
+	// onHeard, when set, is called for each repeater the scene hears,
+	// as the ingest path notes its observer.
+	onHeard func(pk string, at time.Time)
 }
 
 func newSTRunFix(t *testing.T, mod func(*silencetrial.Settings)) *stRunFix {
@@ -73,6 +76,9 @@ func (f *stRunFix) scene(from, end int, stop map[string]int) {
 					continue
 				}
 				f.repeater(pk, d, f.now)
+				if f.onHeard != nil {
+					f.onHeard(pk, f.now)
+				}
 			}
 		}
 		f.r.RunOnce(context.Background())
@@ -282,8 +288,8 @@ func TestSilenceTrialSchemaIsCreatedOnlyWhenOn1389(t *testing.T) {
 	if err := r.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if tables() != 3 {
-		t.Fatalf("trial tables = %d, want 3", tables())
+	if tables() != 4 {
+		t.Fatalf("trial tables = %d, want 4", tables())
 	}
 	// Additive: Init again (the next start) keeps every row.
 	if _, err := s.db.Exec(`INSERT INTO silence_groups (kind, state, opened_at, since, ended_at, repeaters, verdict) VALUES ('group', 'ended', ?, ?, ?, 3, 'real-cut')`,

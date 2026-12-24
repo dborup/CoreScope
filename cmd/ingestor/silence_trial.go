@@ -64,8 +64,9 @@ package main
 // The log carries what the six-week scoring needs: when (since, opened,
 // ended), where (each node's position, which the server turns into
 // postnummer and kommune with its own DAGI index when an admin reads the
-// log), the silent repeaters, the sensors nearby that were still heard, and
-// a verdict (real cut, false alarm). Power classes are never part of it
+// log), the silent repeaters with the observers that last heard each one
+// (for M2, review F4), the sensors nearby that were still heard, and a
+// verdict (real cut, false alarm). Power classes are never part of it
 // (owner decision, #1389), and it stays separate from #1037.
 //
 // Cost per tick (TestSilenceDetectorBenchmark1389 measures it on 2,000
@@ -159,6 +160,10 @@ type silenceEntryNode struct {
 	Lat, Lon     float64
 	LastHeard    time.Time
 	NormalGapSec int
+	// HeardBy is, for a silent member, the observers that last heard it
+	// (review F4, silence_heard_by.go), so M2 can tell an observer outage
+	// from a cut afterwards; at most silenceHeardByMax, newest first.
+	HeardBy []silenceObserverSeen
 }
 
 // silenceEntry is one entry of the trial log.
@@ -217,6 +222,9 @@ type silenceDetector struct {
 	open       []*silenceEntry   // open groups
 	pending    []*silencePending // groups held back before they are logged
 	wide       *silenceEntry     // the open network-wide entry, nil for none
+	// heardBy looks up the observers that last heard a node; nil when
+	// nothing is known (the runner sets the Store's list).
+	heardBy func(pubkey string) []silenceObserverSeen
 
 	// reused buffers
 	watched []*silenceSensor
@@ -600,7 +608,11 @@ func (d *silenceDetector) openGroup(members []*silenceSensor, sites int, now tim
 		Repeaters: len(ms), Sites: sites, SpreadSec: int((ms[len(ms)-1].last - ms[0].last) / 1000), members: ms}
 	for _, m := range ms {
 		m.group, m.consumed = g, m.last
-		g.Members = append(g.Members, silenceNode(m))
+		n := silenceNode(m)
+		if d.heardBy != nil {
+			n.HeardBy = d.heardBy(m.pubkey)
+		}
+		g.Members = append(g.Members, n)
 	}
 	// The control: sensors within radiusKm of any member, not overdue. The
 	// list holds the first silenceMaxHeard by key, so it is the same every

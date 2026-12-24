@@ -150,6 +150,11 @@ type Store struct {
 	// which InsertTransmission holds for its whole body.
 	relayTouched map[string]time.Time
 
+	// heardBy is the hidden trial log's list of the observers that last
+	// heard each node (#1389, silence_heard_by.go); nil unless the trial
+	// is on.
+	heardBy silenceHeardByRef
+
 	// advertState holds the newest applied advert per pubkey (#1048),
 	// see advert_apply.go.
 	advertState
@@ -1179,7 +1184,10 @@ func hopsTransmitted(payloadType, routeType int) bool {
 //
 // Never inserts: the UPDATE matches an existing row or does nothing.
 // Never rewinds: the last_seen guard makes out-of-order ingest a no-op.
-func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
+//
+// observerID is the observation's observer; while the hidden trial log is
+// on (#1389) each write also notes it as one that heard the node.
+func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime, observerID string) {
 	if len(pubkeys) == 0 || s.stmtTouchNodeLastSeen == nil {
 		return
 	}
@@ -1198,6 +1206,7 @@ func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
 	if len(s.relayTouched) >= relayTouchedMaxEntries {
 		s.compactRelayTouched(ts)
 	}
+	heardBy := s.silenceHeardBy()
 	for _, pk := range pubkeys {
 		if pk == "" {
 			continue
@@ -1215,6 +1224,9 @@ func (s *Store) touchRelayNodesLocked(pubkeys []string, rxTime string) {
 		s.relayTouched[pk] = ts
 		if n, _ := res.RowsAffected(); n > 0 {
 			s.Stats.RelayTouches.Add(n)
+			if heardBy != nil {
+				heardBy.note(pk, observerID, ts)
+			}
 		}
 	}
 }
@@ -1393,7 +1405,7 @@ func (s *Store) InsertTransmission(data *PacketData) (bool, error) {
 		// still touched, as confirmedRelayKey counts it on the server.
 		// That node is alive at rxTime either way (PR #899).
 		if pathHopsTransmitted(data) {
-			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime)
+			s.touchRelayNodesLocked(resolvedPubkeys(resolvePath(hops, prefixIdx)), rxTime, data.ObserverID)
 		}
 		// #1690: bump transmissions.last_seen so cold-load can filter on
 		// effective recency. Conditional `last_seen < ?` so we never go

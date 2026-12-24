@@ -11,6 +11,9 @@ package main
 //     empty for not scored);
 //   - silence_group_nodes: per entry its silent members and the sensors
 //     still heard nearby, with name, position, last heard and normal gap;
+//   - silence_group_node_observers: per silent member the observers that
+//     last heard it, and when (at most silenceHeardByMax; review F4, for
+//     M2 to tell an observer outage from a cut);
 //   - silence_trial_status: one row, what the detector saw in its last tick
 //     and the settings it ran with.
 //
@@ -94,6 +97,13 @@ CREATE TABLE IF NOT EXISTS silence_group_nodes (
 	normal_gap_sec INTEGER NOT NULL,
 	PRIMARY KEY (group_id, public_key)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS silence_group_node_observers (
+	group_id    INTEGER NOT NULL,
+	public_key  TEXT    NOT NULL,
+	observer_id TEXT    NOT NULL,
+	last_heard  INTEGER NOT NULL,
+	PRIMARY KEY (group_id, public_key, observer_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS silence_trial_status (
 	id           INTEGER PRIMARY KEY CHECK (id = 1),
 	started_at   INTEGER NOT NULL,
@@ -146,6 +156,7 @@ func (r *silenceTrialRunner) Init(ctx context.Context) error {
 	now := r.now()
 	r.started = now
 	r.det = newSilenceDetector(r.set, r.vis, now)
+	r.det.heardBy = r.store.enableSilenceHeardBy().lookup
 	r.seeded, r.wroteOnce = false, false
 	err := r.store.WriterTx(silenceTrialComponent, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, silenceTrialSchema); err != nil {
@@ -219,6 +230,12 @@ func (r *silenceTrialRunner) write(ctx context.Context, res silenceTick, now tim
 						VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, set.kind, n.PubKey, n.Name, n.Lat, n.Lon, n.LastHeard.UnixMilli(), n.NormalGapSec); err != nil {
 						return err
 					}
+					for _, o := range n.HeardBy {
+						if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO silence_group_node_observers (group_id, public_key, observer_id, last_heard)
+							VALUES (?, ?, ?, ?)`, id, n.PubKey, o.Observer, o.At); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}
@@ -279,15 +296,22 @@ func silenceCapEnds(es []silenceEnd) []silenceEnd {
 func (r *silenceTrialRunner) prune(ctx context.Context) error {
 	now := r.now()
 	r.lastPrune = now
-	return pruneSilenceTrial(ctx, r.store, r.set.RetentionDays, now)
+	return pruneSilenceTrial(ctx, r.store, r.set.RetentionDays, now, true)
 }
 
-func pruneSilenceTrial(ctx context.Context, s *Store, retentionDays int, now time.Time) error {
+// pruneSilenceTrial deletes the old entries with their nodes and, when the
+// table exists (a log written before review F4 has none), their observers.
+func pruneSilenceTrial(ctx context.Context, s *Store, retentionDays int, now time.Time, observers bool) error {
 	cutoff := now.AddDate(0, 0, -retentionDays).UnixMilli()
 	return s.WriterTx(silenceTrialComponent, func(tx *sql.Tx) error {
 		old := `SELECT id FROM silence_groups WHERE state = 'ended' AND opened_at < ?
 			UNION SELECT id FROM silence_groups WHERE state = 'ended' AND id NOT IN (
 				SELECT id FROM silence_groups ORDER BY opened_at DESC, id DESC LIMIT ?)`
+		if observers {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM silence_group_node_observers WHERE group_id IN (`+old+`)`, cutoff, silenceMaxEntries); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM silence_group_nodes WHERE group_id IN (`+old+`)`, cutoff, silenceMaxEntries); err != nil {
 			return err
 		}
@@ -299,14 +323,15 @@ func pruneSilenceTrial(ctx context.Context, s *Store, retentionDays int, now tim
 // pruneSilenceTrialAtStart applies the retention to a log left by an earlier
 // trial when the trial is off now. It creates nothing.
 func pruneSilenceTrialAtStart(ctx context.Context, s *Store, set silencetrial.Settings, now time.Time) error {
-	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('silence_groups', 'silence_group_nodes')`).Scan(&n); err != nil {
+	var n, obs int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(name = 'silence_group_node_observers'), 0) FROM sqlite_master
+		WHERE type = 'table' AND name IN ('silence_groups', 'silence_group_nodes', 'silence_group_node_observers')`).Scan(&n, &obs); err != nil {
 		return err
 	}
-	if n < 2 {
+	if n-obs < 2 {
 		return nil
 	}
-	return pruneSilenceTrial(ctx, s, set.RetentionDays, now)
+	return pruneSilenceTrial(ctx, s, set.RetentionDays, now, obs == 1)
 }
 
 // drainVerdicts applies the verdict commands the server queued, oldest
