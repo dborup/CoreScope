@@ -1173,6 +1173,8 @@
   let _wsKeepTop = false;         // the running renderTableRows() brings live packets in (#1609)
   let _liveTopRows = null;        // the row the last live packet put at the top (#1609)
   let _queuedTop = null;          // a line-up queued and not run yet: { entries, offsets, top } (#1621)
+  let _tableTop = null;           // where the table starts in the list, as last held (#1656)
+  let _tableTopObserver = null;   // ResizeObserver on what is above the table (#1656)
   let _observerFilterSet = null;  // cached Set from filters.observer, hoisted above loops (#427)
 
   // Pure function: calculate visible entry range from scroll state.
@@ -1956,6 +1958,7 @@
     _unwatchPathColumnWidth();       // #1608
     _liveTopRows = null;             // #1609
     _queuedTop = null;               // #1621
+    _unwatchTableTop();              // #1656
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
     if (_docColMenuCloseHandler) { document.removeEventListener('click', _docColMenuCloseHandler); _docColMenuCloseHandler = null; }
@@ -2945,6 +2948,7 @@
         window.TableResponsive.register(_pktTbl);
       }
     }
+    _watchTableTop(); // #1656
 
     // Initialize table sorting (virtual scroll — sort data array, not DOM)
     if (window.TableSort) {
@@ -3386,6 +3390,56 @@
     return thead ? Math.max(top, thead.getBoundingClientRect().bottom) : top;
   }
 
+  // #1656 (pure): how far to scroll the list when the table in it has moved
+  // from `before` to `now` (px from the top of the list's content), the list
+  // scrolled to `scrollTop`: by as much as the table moved while the reader
+  // is in its rows, else not at all (they are reading what is above it).
+  function _tableTopShift(before, now, scrollTop) {
+    if (before === null || now === before || scrollTop < before) return 0;
+    return now - before;
+  }
+
+  // #1656: the list turns the browser's scroll anchoring off (style.css), so
+  // it keeps its place itself when what is above the table (the filter bar,
+  // the filter's count, a notice) changes height: a wider list, the detail
+  // pane closed, the filters shown on a phone. Scroll by as much as the
+  // table moved, and hold its new place. Runs from a ResizeObserver on what
+  // is above the table, and before each read of the row at the top: a
+  // redraw or a re-measure in the same task reads the rows where the reader
+  // left them. `recordOnly`: a line-up has just put a row back by where it
+  // is drawn, wherever the table is now; only hold that place.
+  function _holdTableTop(recordOnly) {
+    const list = document.getElementById('pktLeft');
+    const table = document.getElementById('pktTable');
+    if (!list || !table) { _tableTop = null; return; }
+    const now = table.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    const shift = recordOnly ? 0 : _tableTopShift(_tableTop, now, list.scrollTop);
+    if (shift) {
+      list.scrollTop += shift;
+      if (window.__PERF_LOG_RENDER) console.log('[perf] table moved %s px: list scrolled with it', shift.toFixed(2));
+    }
+    _tableTop = now;
+  }
+
+  // Watch what is above the table: the elements before it, at each level
+  // from the table up to the list. Built once with the list.
+  function _watchTableTop() {
+    _unwatchTableTop();
+    const list = document.getElementById('pktLeft');
+    const table = document.getElementById('pktTable');
+    if (!list || !table || typeof ResizeObserver !== 'function') return;
+    _tableTopObserver = new ResizeObserver(() => _holdTableTop());
+    for (let el = table; el && el !== list; el = el.parentElement) {
+      for (let sib = el.previousElementSibling; sib; sib = sib.previousElementSibling) _tableTopObserver.observe(sib);
+    }
+    _holdTableTop();
+  }
+
+  function _unwatchTableTop() {
+    if (_tableTopObserver) { _tableTopObserver.disconnect(); _tableTopObserver = null; }
+    _tableTop = null;
+  }
+
   // The row at the top of the list, counted from the first row whether drawn or
   // not, plus the fraction of it above the top: 12.25 is row 12 with a quarter
   // of it scrolled past. A binary search over the drawn rows (null if none).
@@ -3422,6 +3476,7 @@
       const list = document.getElementById('pktLeft');
       const topSpacer = document.getElementById('vscroll-top');
       if (!tbody || !list || !topSpacer || topSpacer.parentNode !== tbody || _lastVisibleStart < 0) return;
+      _holdTableTop(); // #1656
       const t = _topRow(list, tbody, _cumulativeRowOffsets());
       if (t !== null) _vscrollTopRow = t;
     });
@@ -3478,6 +3533,10 @@
     const bottomSpacer = document.getElementById('vscroll-bottom');
     if (!tbody || !list || !topSpacer || !bottomSpacer || topSpacer.parentNode !== tbody) return;
     if (!_displayPackets.length || _lastVisibleStart < 0) return;
+    // #1656: a new width moved the table as well. Scroll with it first: when
+    // the row height is the same, nothing below lines the rows up again;
+    // when it is not, the line-up places the row by where it is drawn.
+    _holdTableTop();
     // TableResponsive has hidden the columns of the rows drawn: it does that
     // as they are inserted, before this frame.
     const h = _measureRowHeight(tbody, topSpacer, bottomSpacer);
@@ -3520,6 +3579,9 @@
   function _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows, columnsHidden) {
     if (!(rows > 0)) return;
     list.scrollTop += rows * VSCROLL_ROW_HEIGHT - (_listTopLine(list) - topSpacer.getBoundingClientRect().top);
+    // #1656: placed by the rows, so a move of the table (the detail pane
+    // opened since the row was read) is in it already.
+    _holdTableTop(true);
     // `|| !columnsHidden` (#1621): from _redrawKeepingTopRow() the rows may be
     // fresh from its second draw at the re-measured height (h2), which no
     // apply() followed; when this scroll draws no other rows, they still
@@ -4276,6 +4338,10 @@
     const tbody = document.getElementById('pktBody');
     if (!tbody) return;
 
+    // #1656: first make up for a move of the table this task (the detail pane
+    // closed): the place kept below and the row read for the line-up are
+    // then the reader's.
+    _holdTableTop();
     // Preserve scroll position across re-render (#431)
     const scrollContainer = document.getElementById('pktLeft');
     const savedScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
@@ -6018,6 +6084,7 @@
       _calcVisibleRange,
       _liveTopRow,
       _sameEntries,
+      _tableTopShift,
       buildPacketsParams,
       buildPacketsQuery,
       normalizeTimeWindow,

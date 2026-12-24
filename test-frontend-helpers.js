@@ -4624,6 +4624,28 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     assert.ok((Date.now() - t0) / 100 < 2, 'per call ' + (Date.now() - t0) / 100 + ' ms');
   });
 
+  // --- #1656: the list keeps its place itself (no scroll anchoring) when
+  // what is above the table changes height (_tableTopShift, the real
+  // packets.js) ---
+  const _tableTopShift = pktCtx.window._packetsTestAPI._tableTopShift;
+  test('_tableTopShift (#1656): the filter bar 92 px shorter, the reader in the rows: scroll up 92 px', () => {
+    assert.strictEqual(_tableTopShift(389, 297, 732), -92);
+  });
+  test('_tableTopShift (#1656): the filters shown above the rows: scroll down by their height', () => {
+    assert.strictEqual(_tableTopShift(297, 377.5, 2000), 80.5);
+  });
+  test('_tableTopShift (#1656): the table top at the top of the list counts as in the rows', () => {
+    assert.strictEqual(_tableTopShift(300, 250, 300), -50);
+  });
+  test('_tableTopShift (#1656): the reader above the table (at the filter bar) is not moved', () => {
+    assert.strictEqual(_tableTopShift(389, 297, 0), 0);
+    assert.strictEqual(_tableTopShift(389, 297, 388), 0);
+  });
+  test('_tableTopShift (#1656): no place held yet, or the table did not move: no scroll', () => {
+    assert.strictEqual(_tableTopShift(null, 297, 900), 0);
+    assert.strictEqual(_tableTopShift(297, 297, 900), 0);
+  });
+
   test('observer filter in grouped mode includes packet when child matches (#537)', () => {
     const obsIds = new Set(['OBS_B']);
     const packets = [

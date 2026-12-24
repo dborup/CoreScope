@@ -1405,6 +1405,12 @@ img.brand-logo {
 .panel-left {
   flex: 1; min-width: 0; overflow: auto; padding: 8px 12px;
 }
+/* #1656: the Packets list draws only the rows in view and keeps its place
+   itself (live packets #1609/#1627, a redraw #1621, a new row height #1511,
+   what is above the table changing height: _holdTableTop in packets.js).
+   The browser's scroll anchoring moved it after a jump past the drawn rows,
+   where only a spacer row is in view (on a phone it ran on to the end). */
+#pktLeft { overflow-anchor: none; }
 .panel-right {
   width: 420px; min-width: 280px; max-width: 70vw; border-left: 1px solid var(--border);
   background: var(--detail-bg); overflow-y: auto; padding: 16px;
