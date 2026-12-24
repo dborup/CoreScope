@@ -4548,10 +4548,17 @@
   }
 
   let selectedObservationId = null;
+  // Whether the reader picked that observation (a child row, a row of the
+  // detail's table, an ?obs= link) or it is only the one the list row shows.
+  // Copy Link names it only when picked: the /p share link has no
+  // observation (#812 M4, #1547).
+  let observationPicked = false;
 
-  async function selectPacket(id, hash, prefetchedData, obsRowId) {
+  // fromRow: obsRowId is the observation the list row shows, not a pick.
+  async function selectPacket(id, hash, prefetchedData, obsRowId, fromRow) {
     selectedId = id;
     selectedObservationId = obsRowId || null;
+    observationPicked = !!obsRowId && !fromRow;
     updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
     renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
@@ -5031,6 +5038,7 @@
       row.addEventListener('click', () => {
         const obsId = row.dataset.obsId;
         selectedObservationId = obsId;
+        observationPicked = true;
         // Update URL hash to reflect selected observation (deep linking).
         // This detail renders on the packets list and on the standalone
         // #/packet/<id> page; each writer only writes on its own route.
@@ -5062,7 +5070,7 @@
         // #812 M4: /p?packet=<hash> when packet sharing is on (a chat
         // previews it as the packet card), else the plain link of before;
         // a selected observation keeps the plain ?obs= link.
-        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: selectedObservationId || null, id: copyLinkBtn.dataset.packetId });
+        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: (observationPicked && selectedObservationId) || null, id: copyLinkBtn.dataset.packetId });
         window.copyToClipboard(url, () => {
           copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => { copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-link"/></svg> Copy Link'; }, 1500);
@@ -5875,7 +5883,7 @@
       renderTableRows();
       // Also open detail panel — no extra fetch needed. It shows the
       // observation the row now heads (#1547).
-      selectPacket(pkt.id, hash, data, rowObservationId(group, data.observations));
+      selectPacket(pkt.id, hash, data, rowObservationId(group, data.observations), true);
     } catch {}
   }
   // row: the list entry clicked, so the detail shows its observation (#1547).
@@ -5883,7 +5891,7 @@
     // When grouped, select packet — reuse cached detail endpoint
     try {
       const data = await api(`/packets/${hash}`);
-      if (data?.packet) selectPacket(data.packet.id, hash, data, rowObservationId(row, data.observations));
+      if (data?.packet) selectPacket(data.packet.id, hash, data, rowObservationId(row, data.observations), true);
     } catch {}
   }
 
@@ -6045,6 +6053,7 @@
         // #/packet/<id>?obs=<id> selects that observation (#167); without
         // it the first one, not one left over from the packets list.
         selectedObservationId = getHashParams().get('obs');
+        observationPicked = !!selectedObservationId;
         await renderDetail(detail, data, selectedObservationId);
         app.innerHTML = '';
         app.appendChild(container);

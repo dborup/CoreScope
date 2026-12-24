@@ -97,6 +97,15 @@ function loadPage(opts) {
     if (!els.has(id)) els.set(id, makeEl(id));
     return els.get(id);
   }
+  // The detail's Copy Link button and the row of observation 43 in its table.
+  const copyBtn = makeEl('copy');
+  copyBtn.dataset.packetHash = HASH;
+  const obsRow = makeEl('obsRow');
+  obsRow.dataset.obsId = '43';
+  const makeDetail = () => Object.assign(makeEl('created'), {
+    querySelector: (sel) => (sel === '.copy-link-btn' ? copyBtn : null),
+    querySelectorAll: (sel) => (sel === '.detail-obs-row' ? [obsRow] : []),
+  });
   const location = {
     _hash: '#/packets',
     get hash() { return this._hash; },
@@ -125,7 +134,7 @@ function loadPage(opts) {
     document: {
       readyState: 'complete',
       body: { classList: { add: noop, remove: noop, toggle: noop, contains: () => false }, appendChild: noop },
-      createElement: () => makeEl('created'),
+      createElement: () => makeDetail(),
       head: { appendChild: noop },
       getElementById: (id) => el(id),
       addEventListener: noop, removeEventListener: noop,
@@ -161,7 +170,7 @@ function loadPage(opts) {
   };
   ctx.window.document = ctx.document;
   vm.createContext(ctx);
-  for (const f of ['public/payload-labels.js', 'public/roles.js', 'public/app.js', 'public/packet-helpers.js', 'public/table-sort.js']) {
+  for (const f of ['public/payload-labels.js', 'public/roles.js', 'public/app.js', 'public/packet-helpers.js', 'public/table-sort.js', 'public/link-margin.js']) {
     vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }
@@ -173,7 +182,7 @@ function loadPage(opts) {
   ctx.registerPage = (name, page) => { pages[name] = page; };
   ctx.history = ctx.window.history = ctx.history;
   vm.runInContext(fs.readFileSync(PACKETS_JS, 'utf8'), ctx, { filename: PACKETS_JS });
-  return { page: pages.packets, app: el('app'), el, errors, urls, testApi: ctx.window._packetsTestAPI };
+  return { page: pages.packets, app: el('app'), el, errors, urls, ctx, copyBtn, obsRow, testApi: ctx.window._packetsTestAPI };
 }
 
 async function start(opts) {
@@ -274,6 +283,35 @@ test('a flat row opens the detail on its own observation', async () => {
   const { url, obs } = lastObs(s);
   assert.strictEqual(obs, '43', 'the flat row of observation 43: ' + url);
 });
+
+// Copy Link (#812 M4): the observation of the row is not a pick, so the link
+// stays the shared packet link; one the reader picked keeps ?obs=.
+async function copyLink(s) {
+  const calls = [];
+  s.ctx.window.PacketShare = { copyURL: (hash, opts) => { calls.push({ hash, obs: opts.obs }); return 'url'; } };
+  s.ctx.window.copyToClipboard = noop;
+  const handlers = s.copyBtn.listeners.click || [];
+  assert.ok(handlers.length >= 1, 'the Copy Link button is wired');
+  handlers[handlers.length - 1]();
+  assert.strictEqual(calls.length, 1);
+  return calls[0].obs;
+}
+
+for (const [width, action] of [[1200, 'toggle-select'], [375, 'select-hash']]) {
+  test('Copy Link at ' + width + ' px: a detail opened from a grouped row names no observation, a picked one does', async () => {
+    const s = await start({ width });
+    s.el('mobileDetailSheet').querySelector = () => s.el('sheetContent');
+    await clickRow(s, { action, value: HASH, hash: HASH, entryIdx: '0' });
+    assert.strictEqual(lastObs(s).obs, '42', 'the detail shows the row\'s observation');
+    assert.strictEqual(await copyLink(s), null, 'opened from the row');
+    const pick = s.obsRow.listeners.click;
+    pick[pick.length - 1]();
+    await settle();
+    assert.strictEqual(await copyLink(s), '43', 'picked in the detail');
+    await clickRow(s, { action: 'select-hash', value: HASH, hash: HASH, entryIdx: '0' });
+    assert.strictEqual(await copyLink(s), null, 'opened from the row again');
+  });
+}
 
 // ── Part 3: the First heard order (the default) ─────────────────────────
 // What the row shows and lists: its header id, and the children's ids.
