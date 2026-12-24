@@ -2442,16 +2442,18 @@ everything, with a note that the public does not.
   `intervalMinutes`, `backedOff`, `schedule`, `lastOkAt`, `series` (the last 7 days, at most 5000
   readings), `firmware {version, at}`, `neighbours {at, total, list}`, `clock {offsetSeconds,
   forwardingOff, at}` and `via`. A verified owner also gets `key`, `grant`, `public`, the opt-in's
-  state (`observer`, `enabledAt`, `lastTryAt`, `lastFloodAt`, `pathAt`, `lastError`) and, with
-  `?request=`, an opt-in's outcome.
-- **How often.** `schedule` is the instance's settings, the same for every repeater, so it says
+  state (`observer`, `enabledAt`, `lastTryAt`, `lastFloodAt`, `pathAt`, `lastError`; the Scout's
+  list below shows everyone `lastTryAt` too) and, with `?request=`, an opt-in's outcome.
+- **How often.** `schedule` holds the instance's settings, the same for every repeater, so they say
   nothing of an owner's set-up: `turnMinutes`, `sensorsHours` (0 with the status off), `dailyHours`,
   `backoffAfter`, `backoffHours`, `observerPerHour`, `spacingSeconds` and `tickSeconds` (the runner's
-  30 s), and `nextAt`: the last turn plus the interval in force, null before the first turn and
-  while the readings are not public. The owner's `schedule` adds `unanswered` and
-  `followUps [{kind, everyHours, lastAt, nextAt}]` (sensors, firmware, neighbours, clock, in the
-  order they are asked). The times are estimates by the runner's own rules
-  (`gateway.TelemetryNextTurnAt`, `gateway.TelemetryFollowUpNext`).
+  30 s). Next to them is this repeater's `nextAt`: the last turn plus the interval in force, null
+  before the first turn, while the readings are not public and while the runner does not ask the
+  repeater (its account left out by `gateway.allowCompanions`, §9). The owner's `schedule` adds
+  `unanswered` and `followUps [{kind, everyHours, lastAt, nextAt}]` (sensors, firmware, neighbours,
+  clock, in the order they are asked; no `nextAt` either while the runner does not ask it). The times
+  are estimates by the runner's own rules (`gateway.TelemetryNextTurnAt`,
+  `gateway.TelemetryFollowUpNext`).
 - A neighbour's prefix that names exactly one node shows that node's key and name. A neighbour the
   identity rule hides is left out, and so is a prefix two known nodes share when either is hidden.
 - **The Scout is named.** `via {id, key, name}` is the opt-in row's observer:

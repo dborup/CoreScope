@@ -280,6 +280,9 @@ func (s *Server) handleGatewayTelemetrySet(w http.ResponseWriter, r *http.Reques
 // times in Unix seconds. Every field is null while it is not opted in, and
 // a time is null until it first happens.
 type GatewayTelemetryNodeState struct {
+	// Account is the account that opted the repeater in: the runner leaves
+	// its rows out while gateway.allowCompanions closes the gateway to it.
+	Account     string  `json:"-"`
 	Observer    *string `json:"observer"`
 	EnabledAt   *int64  `json:"enabledAt"`
 	LastTryAt   *int64  `json:"lastTryAt"`
@@ -576,7 +579,7 @@ func (s *Server) handleGatewayTelemetry(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, pub)
 		return
 	}
-	resp, err := t.state(ctx, s.db, pk)
+	resp, err := t.state(ctx, s, pk)
 	if err == nil {
 		s.hideHops(resp.Via)
 		s.hideHops(resp.SwitchedFrom)
@@ -605,7 +608,8 @@ func (s *Server) handleGatewayTelemetry(w http.ResponseWriter, r *http.Request) 
 
 // state reads the key, the repeater's opt-in, the observer it is asked
 // through and its readings of the last gwTelemetryWindow: four indexed reads.
-func (t *gatewayTelemetryService) state(ctx context.Context, db *DB, pk string) (GatewayTelemetryResponse, error) {
+func (t *gatewayTelemetryService) state(ctx context.Context, s *Server, pk string) (GatewayTelemetryResponse, error) {
+	db := s.db
 	resp := GatewayTelemetryResponse{
 		IntervalMinutes: int(t.gw.cfg.TelemetryInterval() / time.Minute),
 		Series:          []GatewayTelemetrySeries{},
@@ -620,10 +624,14 @@ func (t *gatewayTelemetryService) state(ctx context.Context, db *DB, pk string) 
 	if resp.GatewayTelemetryNodeState, resp.Enabled, err = db.GatewayTelemetryNode(ctx, pk); err != nil {
 		return resp, err
 	}
+	asked := false
 	if resp.Enabled {
 		resp.IntervalMinutes, resp.BackedOff = t.every(resp.GatewayTelemetryNodeState)
+		if asked, err = s.telemetryAsked(ctx, resp.Account); err != nil {
+			return resp, err
+		}
 	}
-	resp.Schedule = t.ownerSchedule(resp.GatewayTelemetryNodeState, resp.Enabled)
+	resp.Schedule = t.ownerSchedule(resp.GatewayTelemetryNodeState, resp.Enabled, asked)
 	if resp.Via, err = db.telemetryVia(ctx, resp.GatewayTelemetryNodeState, resp.Enabled); err != nil {
 		return resp, err
 	}
@@ -658,8 +666,14 @@ func (t *gatewayTelemetryService) public(ctx context.Context, s *Server, pk stri
 	out.Enabled, out.LastOkAt = enabled, st.LastOkAt
 	if enabled {
 		out.IntervalMinutes, out.BackedOff = t.every(st)
-		next, _ := t.nextTurn(st)
-		out.Schedule.NextAt = positiveInt64Ptr(next)
+		asked, err := s.telemetryAsked(ctx, st.Account)
+		if err != nil {
+			return out, err
+		}
+		if asked {
+			next, _ := t.nextTurn(st)
+			out.Schedule.NextAt = positiveInt64Ptr(next)
+		}
 	}
 	if out.Via, err = s.db.telemetryVia(ctx, st, enabled); err != nil {
 		return out, err
@@ -705,8 +719,10 @@ func (t *gatewayTelemetryService) schedule() GatewayTelemetrySchedule {
 // next turn and its follow-ups are due, by the runner's own rules
 // (gateway.TelemetryNextTurnAt, gateway.TelemetryFollowUpNext). The turn
 // counts as answered by a status answer with the status on, by any answer
-// with it off, as the runner's followUpDue has it.
-func (t *gatewayTelemetryService) ownerSchedule(st GatewayTelemetryNodeState, enabled bool) GatewayTelemetryOwnerSchedule {
+// with it off, as the runner's followUpDue has it. A repeater the runner
+// does not ask (asked false, telemetryAsked) has no next times: null, not
+// a time long past.
+func (t *gatewayTelemetryService) ownerSchedule(st GatewayTelemetryNodeState, enabled, asked bool) GatewayTelemetryOwnerSchedule {
 	out := GatewayTelemetryOwnerSchedule{GatewayTelemetrySchedule: t.schedule(), FollowUps: []GatewayTelemetryFollowUp{}}
 	if !enabled {
 		return out
@@ -731,7 +747,23 @@ func (t *gatewayTelemetryService) ownerSchedule(st GatewayTelemetryNodeState, en
 	add("firmware", st.OwnerAskedAt, daily)
 	add("neighbours", st.NeighboursAskedAt, daily)
 	add("clock", st.ClockAskedAt, daily)
+	if !asked {
+		out.NextAt = nil
+		for i := range out.FollowUps {
+			out.FollowUps[i].NextAt = nil
+		}
+	}
 	return out
+}
+
+// telemetryAsked reports whether the runner asks the repeaters account aid
+// opted in: always, unless gateway.allowCompanions closes the gateway to
+// that account (the runner's loadNodes leaves its rows out, and they stay).
+// While the list is set it is one read by account_identities' unique key;
+// otherwise no read.
+func (s *Server) telemetryAsked(ctx context.Context, aid string) (bool, error) {
+	closed, err := s.gatewayClosedTo(ctx, s.gatewayTelemetrySvc().gw, aid)
+	return !closed, err
 }
 
 // nextTurn is when an opted-in repeater's next turn is due, by the
@@ -1092,11 +1124,11 @@ func (db *DB) GatewayTelemetryNode(ctx context.Context, pk string) (GatewayTelem
 	err := db.conn.QueryRowContext(ctx, `SELECT observer, enabled_at, last_try_at, last_ok_at, last_flood_at, path_at, last_error,
 		awaiting, misses, firmware, firmware_at, neighbours_answer_at, neighbours_total, clock_offset, forwarding_off, clock_answer_at, hop,
 		auto_switch, switched_at, switched_from_observer, switched_from_hop, own_observer, own_hops,
-		last_status_at, sensors_at, owner_at, neighbours_at, clock_at
+		last_status_at, sensors_at, owner_at, neighbours_at, clock_at, account_id
 		FROM gateway_telemetry_nodes WHERE pubkey = ?`, pk).Scan(&observer, &enabledAt, &lastTry, &lastOK, &lastFlood,
 		&pathAt, &lastErr, &st.Awaiting, &st.Misses, &firmware, &firmwareAt, &neighboursAt, &neighboursTotal,
 		&clockOffset, &forwardingOff, &clockAt, &hop, &st.AutoSwitch, &switchedAt, &fromObserver, &fromHop, &ownObserver, &ownHops,
-		&statusAt, &sensorsAt, &ownerAt, &neighboursAsked, &clockAsked)
+		&statusAt, &sensorsAt, &ownerAt, &neighboursAsked, &clockAsked, &st.Account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, false, nil
 	}

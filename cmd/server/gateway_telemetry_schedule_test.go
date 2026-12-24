@@ -101,6 +101,48 @@ func TestGatewayTelemetrySchedule_PublicShowsTheNextTurn(t *testing.T) {
 	}
 }
 
+// A repeater the runner does not ask, its account left out by
+// gateway.allowCompanions, has no next times anywhere: not on its node
+// page, not on the owner's, not on the Scout's list. Its settings, its last
+// turn and how often it would be asked stay. Once the list allows the
+// account again the times come back.
+func TestGatewayTelemetrySchedule_NotAskedHasNoNext(t *testing.T) {
+	e := newGwTelEnv(t, nil)
+	now := e.clock.Unix()
+	e.scoutOptIn(e.target, gwTestObserver, now-55)
+	e.setAsked(e.target, now-58, now-4000, now-20000, nil, nil)
+	e.allowOnly(pk789("b")) // not the account's companion
+	if w, got := e.gwPublic(e.target); w.Code != http.StatusOK || !got.Enabled || got.Schedule.NextAt != nil ||
+		!strings.Contains(w.Body.String(), `"tickSeconds":30,"nextAt":null}`) {
+		t.Fatalf("public: %d %s", w.Code, w.Body)
+	}
+	w, got := e.get("/api/gateway/telemetry/" + e.target)
+	if w.Code != http.StatusOK || got.Schedule.NextAt != nil || len(got.Schedule.FollowUps) != 4 || got.LastTryAt == nil {
+		t.Fatalf("owner: %d %s", w.Code, w.Body)
+	}
+	for _, f := range got.Schedule.FollowUps {
+		if f.NextAt != nil || f.EveryHours == 0 {
+			t.Fatalf("owner follow-up %+v: %s", f, w.Body)
+		}
+	}
+	w2, list := e.scoutList(gwTestObserver)
+	if w2.Code != http.StatusOK || len(list.Repeaters) != 1 || list.Repeaters[0].NextAt != nil ||
+		!reflect.DeepEqual(list.Repeaters[0].LastTryAt, i64(now-60)) || list.Repeaters[0].IntervalMinutes != 60 {
+		t.Fatalf("scout list: %d %s", w2.Code, w2.Body)
+	}
+	// On the list again: asked again, the times are back.
+	e.allowOnly(pk789("a"))
+	if _, got := e.gwPublic(e.target); !reflect.DeepEqual(got.Schedule.NextAt, i64(now-60+3600)) {
+		t.Fatalf("public on the list: next %v", got.Schedule.NextAt)
+	}
+	if _, got := e.get("/api/gateway/telemetry/" + e.target); !reflect.DeepEqual(got.Schedule.NextAt, i64(now-60+3600)) {
+		t.Fatalf("owner on the list: next %v", got.Schedule.NextAt)
+	}
+	if _, list := e.scoutList(gwTestObserver); len(list.Repeaters) != 1 || !reflect.DeepEqual(list.Repeaters[0].NextAt, i64(now-60+3600)) {
+		t.Fatalf("scout list on the list: %+v", list.Repeaters)
+	}
+}
+
 // The settings follow the configuration, and with the status off each turn
 // asks the sensors, so there is no sensors follow-up (sensorsHours 0).
 func TestGatewayTelemetrySchedule_FollowsTheSettings(t *testing.T) {

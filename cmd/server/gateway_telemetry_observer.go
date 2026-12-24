@@ -90,6 +90,7 @@ type GatewayTelemetryObserverRepeater struct {
 // stored ("" for none) and what its back-off is counted from.
 type scoutRow struct {
 	GatewayTelemetryObserverRepeater
+	account  string
 	hop      string
 	awaiting int
 	misses   int
@@ -105,7 +106,7 @@ type scoutRow struct {
 // repeater heard this observer, directly or through a hop.
 var sqlGatewayTelemetryObserverRepeaters = `SELECT t.pubkey, COALESCE(n.name, ''),
 		CASE WHEN t.last_ok_observer = t.observer THEN t.last_ok_at END, t.hop,
-		t.awaiting, t.misses, t.last_try_at
+		t.awaiting, t.misses, t.last_try_at, t.account_id
 	FROM gateway_telemetry_nodes t
 	LEFT JOIN nodes n ON n.public_key = t.pubkey
 	WHERE t.observer = ?1 AND NOT ` + sqlTelemetryAdminHiddenOf("t.pubkey") + `
@@ -158,14 +159,25 @@ func (s *Server) telemetryScoutList(ctx context.Context, key string) (GatewayTel
 		return out, err
 	}
 	named := map[string]GatewayTelemetryHop{} // by prefix: a few at most
+	asked := map[string]bool{}                // by account: a few at most
 	for _, r := range rows {
 		if identityHidden(s.cfg, r.Pubkey, names[strings.ToLower(r.Pubkey)]...) {
 			continue
 		}
 		st := GatewayTelemetryNodeState{Awaiting: r.awaiting, Misses: r.misses, LastTryAt: r.lastTry}
 		r.IntervalMinutes, r.BackedOff = svc.every(st)
-		next, _ := svc.nextTurn(st)
-		r.LastTryAt, r.NextAt = r.lastTry, positiveInt64Ptr(next)
+		r.LastTryAt = r.lastTry
+		a, ok := asked[r.account]
+		if !ok {
+			if a, err = s.telemetryAsked(ctx, r.account); err != nil {
+				return out, err
+			}
+			asked[r.account] = a
+		}
+		if a { // the runner asks it: else no next turn
+			next, _ := svc.nextTurn(st)
+			r.NextAt = positiveInt64Ptr(next)
+		}
 		r.Hops = []GatewayTelemetryHop{}
 		if r.hop != "" {
 			for _, p := range storedHops(r.hop) {
@@ -222,7 +234,7 @@ func (db *DB) GatewayTelemetryObserverRepeaters(ctx context.Context, key string)
 		var r scoutRow
 		var lastOK, lastTry sql.NullInt64
 		var hop sql.NullString
-		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop, &r.awaiting, &r.misses, &lastTry); err != nil {
+		if err := rows.Scan(&r.Pubkey, &r.Name, &lastOK, &hop, &r.awaiting, &r.misses, &lastTry, &r.account); err != nil {
 			return nil, err
 		}
 		r.LastOkAt, r.hop, r.lastTry = nullInt64Ptr(lastOK), hop.String, nullInt64Ptr(lastTry)
