@@ -312,3 +312,107 @@ func TestMeshguidePostnummerKommunerGlostrup(t *testing.T) {
 		t.Fatalf("4000: %v", kommuneNames(t, idx, got))
 	}
 }
+
+// syntheticCoverage is an all-zero coverage grid shaped like idx's, to set
+// exact counts by hand.
+func syntheticCoverage(idx *dagiIndex) *meshguideCoverage {
+	return &meshguideCoverage{
+		total:     make([]int32, len(idx.layers[DagiKommune].features)),
+		hits:      map[string][]int32{},
+		pnTotal:   make([]int32, len(idx.layers[DagiPostnummer].features)),
+		pnKommune: map[int64]int32{},
+	}
+}
+
+// Review N1: exactly half counts. A scope polygon covering exactly half of
+// a kommune's grid points gives that kommune, and through it that
+// landsdel and region. One point fewer gives none of them.
+func TestMeshguideAreasExactlyHalfCounts(t *testing.T) {
+	idx := testDagiIndex(t)
+	kl := &idx.layers[DagiKommune]
+	half := kl.byCode[dagiCodeByName(t, idx, DagiKommune, "Aarhus")]
+	under := kl.byCode[dagiCodeByName(t, idx, DagiKommune, "Odense")]
+	cov := syntheticCoverage(idx)
+	row := make([]int32, len(cov.total))
+	cov.total[half], row[half] = 10, 5
+	cov.total[under], row[under] = 10, 4
+	cov.hits["synthetic"] = row
+	// The position lies on Bornholm, away from both.
+	l := &meshguideList{Channels: []MeshguideChannel{{Channel: "#half", Scope: "synthetic", Lat: 55.12, Lon: 14.92}}}
+	if err := annotateMeshguideAreasWith(l, idx, cov); err != nil {
+		t.Fatal(err)
+	}
+	a := l.Areas[0]
+	bornholm := dagiCodeByName(t, idx, DagiKommune, "Bornholm")
+	wantK := []string{kl.features[half].area.Code, bornholm}
+	slices.Sort(wantK)
+	if !slices.Equal(a.Kommuner, wantK) {
+		t.Errorf("kommuner %v, want %v (Aarhus at exactly half, Bornholm by position)", kommuneNames(t, idx, a.Kommuner), kommuneNames(t, idx, wantK))
+	}
+	par := idx.kommuneParent[half]
+	wantL := idx.layers[DagiLandsdel].features[par[0]].area.Code
+	wantR := idx.layers[DagiRegion].features[par[1]].area.Code
+	if !slices.Equal(a.Landsdele, []string{wantL}) || !slices.Equal(a.Regions, []string{wantR}) {
+		t.Errorf("landsdele %v regions %v, want [%s] [%s]", a.Landsdele, a.Regions, wantL, wantR)
+	}
+}
+
+// Review N2: a kommune is one of a postnummer's kommuner when it holds at
+// least 5 % of the postnummer's grid points. A 4 % sliver, which a
+// simplified border can make, adds no neighbour. 10 % does.
+func TestMeshguidePostnummerMinShare(t *testing.T) {
+	idx := testDagiIndex(t)
+	kl, pl := &idx.layers[DagiKommune], &idx.layers[DagiPostnummer]
+	key, _ := pl.filterKey("4000")
+	m := pl.members(key)
+	var want []string // the DAGI land rule's kommuner, which always count
+	for _, k := range idx.postnummerKommuner[m[0]]() {
+		want = append(want, kl.features[k].area.Code)
+	}
+	sliver := kl.byCode[dagiCodeByName(t, idx, DagiKommune, "Aarhus")]
+	share := kl.byCode[dagiCodeByName(t, idx, DagiKommune, "Odense")]
+	for _, k := range []int32{sliver, share} {
+		if slices.Contains(want, kl.features[k].area.Code) {
+			t.Fatalf("%s is in 4000's DAGI kommuner %v", kl.features[k].area.Name, want)
+		}
+	}
+	cov := syntheticCoverage(idx)
+	cov.pnTotal[m[0]] = 100
+	cov.pnKommune[int64(m[0])<<16|int64(sliver)] = 4
+	cov.pnKommune[int64(m[0])<<16|int64(share)] = 10
+	want = append(want, kl.features[share].area.Code)
+	slices.Sort(want)
+	if got := meshguidePostnummerKommuner(idx, cov, m); !slices.Equal(got, want) {
+		t.Errorf("4000 kommuner %v, want %v", kommuneNames(t, idx, got), kommuneNames(t, idx, want))
+	}
+}
+
+// Review N3: for a landsdel or a region, a channel whose areas list it is
+// kept, even with no kommune in it. In the areas annotateMeshguideAreas
+// makes today this is also implied by the kommune clause (a polygon that
+// covers half of a landsdel covers half of one of its kommuner). So the
+// filter is pinned here on its own input.
+func TestMeshguideAreaFilterCovers(t *testing.T) {
+	idx := testDagiIndex(t)
+	fyn := dagiCodeByName(t, idx, DagiLandsdel, "Fyn")
+	sjl := dagiCodeByName(t, idx, DagiRegion, "Region Sjælland")
+	nord := dagiCodeByName(t, idx, DagiRegion, "Region Nordjylland")
+	for _, c := range []struct {
+		area string
+		a    MeshguideAreas
+		want bool
+	}{
+		{"landsdel:" + fyn, MeshguideAreas{Landsdele: []string{fyn}}, true},
+		{"landsdel:" + fyn, MeshguideAreas{Regions: []string{sjl}}, false},
+		{"dkregion:" + sjl, MeshguideAreas{Regions: []string{sjl}}, true},
+		{"dkregion:" + sjl, MeshguideAreas{Regions: []string{nord}, Landsdele: []string{fyn}}, false},
+	} {
+		f, err := meshguideAreaFilter(idx, c.area)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f(c.a); got != c.want {
+			t.Errorf("%s keeps %+v: %v, want %v", c.area, c.a, got, c.want)
+		}
+	}
+}
