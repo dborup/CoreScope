@@ -1922,6 +1922,25 @@ test('no own route offered while the observers are being read, and none when the
   assert.strictEqual(own.made.length, 0);
 });
 
+// Another node starts without the list again (showFor puts st.noOwn back to
+// null), so the old node's "a Scout of its own" offers no own route on the
+// new node while its list is being read.
+test('another node: no own route offered while its observers are being read, though the old node had one', async () => {
+  const gw = deferred();
+  let reads = 0;
+  const own = fakeOwnPicker();
+  const t = await shown({ own, routes: { 'GET /api/gateway/observers': () => (++reads === 1 ? { status: 200, data: GW } : gw.p) } });
+  const offered = () => ownOpts(t).some((o) => o[0] === MS.OWN_KEY);
+  assert.strictEqual(offered(), true, 'the first node offers an own route: ' + JSON.stringify(ownOpts(t)));
+  t.screen.show(HANDLE, OTHER_NODE);
+  await settle();
+  assert.strictEqual(offered(), false, 'an own route offered while the new node\'s list is read: ' + JSON.stringify(ownOpts(t)));
+  gw.resolve({ status: 200, data: GW });
+  await settle();
+  assert.strictEqual(offered(), true, 'offered again once the list has come');
+  assert.strictEqual(own.made.length, 0);
+});
+
 // A test whose promise never settles would let Node exit 0 without a summary.
 process.on('beforeExit', () => { console.error('\nThe tests did not finish: a promise never settled.'); process.exit(1); });
 

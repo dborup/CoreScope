@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	}
 	nowTry, _, _, _, lastErr := r.node()
 	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
-		t.Fatalf("row changed while paused: try %v -> %v, error %v", lastTry, nowTry, lastErr)
+		t.Fatalf("row changed while paused: try %s -> %s, error %s", ptrOr(lastTry), ptrOr(nowTry), ptrOr(lastErr))
 	}
 	other := strings.Repeat("e", 32)
 	r.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, other)
@@ -137,11 +138,19 @@ func TestTelemetryLinkEndedMidRoundNotesNothing(t *testing.T) {
 	}
 	nowTry, _, _, _, lastErr := r.node()
 	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
-		t.Fatalf("row noted: try %v -> %v, error %v", lastTry, nowTry, lastErr)
+		t.Fatalf("row noted: try %s -> %s, error %s", ptrOr(lastTry), ptrOr(nowTry), ptrOr(lastErr))
 	}
 	r.linkObserver(gwObserver)
 	r.tick(time.Minute)
 	if len(r.pub.calls) != 2 {
 		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls))
 	}
+}
+
+// ptrOr prints what a nullable column holds, or "NULL", not the pointer.
+func ptrOr[T any](p *T) string {
+	if p == nil {
+		return "NULL"
+	}
+	return fmt.Sprint(*p)
 }
