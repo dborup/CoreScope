@@ -236,6 +236,35 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .telemetry-admin-hide { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
 .telemetry-admin-hide input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .telemetry-admin-hide input:disabled, .telemetry-admin-hide input:disabled + span { cursor: not-allowed; color: var(--text-muted); }
+/* Gateway — the Scout updates section of Tools → Node owners
+ * (gateway-update-admin.js): the Scouts with a 44 px Update button each,
+ * and the update log. Below 640 px each row is a card of labelled cells. */
+.gw-upd [hidden] { display: none; }
+.gw-upd-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 8px; }
+.gw-upd-table th { text-align: left; padding: 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .3px;
+  color: var(--text-muted); border-bottom: 2px solid var(--border); }
+.gw-upd-table td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: break-word; }
+/* A name or a reason without spaces may break anywhere; dates and builds
+ * keep their words, so the narrow columns are not split mid-number. */
+.gw-upd-table .gw-upd-who, .gw-upd-table .gw-upd-what { overflow-wrap: anywhere; }
+.gw-upd-name { font-weight: 600; }
+.gw-upd-meta, .gw-upd-why { display: block; font-size: 12px; color: var(--text-muted); }
+.gw-upd-why { margin-top: 2px; }
+.gw-upd-btn { min-height: 44px; min-width: 44px; white-space: nowrap; }
+.gw-upd-btn[data-confirm="yes"] { border-color: var(--danger); color: var(--danger); }
+.gw-upd-outcome[data-kind="success"] { color: var(--status-green-text); }
+.gw-upd-outcome[data-kind="warn"] { color: var(--status-amber-text); }
+.gw-upd-outcome[data-kind="error"] { color: var(--danger); }
+.gw-upd-log tr[data-mine="yes"] td { background: var(--surface-1); }
+@media (max-width: 640px) {
+  .gw-upd-table thead { display: none; }
+  .gw-upd-table, .gw-upd-table tbody, .gw-upd-table tr, .gw-upd-table td { display: block; width: auto; }
+  .gw-upd-table tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
+  .gw-upd-table td { border: 0; padding: 2px 4px; }
+  .gw-upd-table td::before { content: attr(data-label); display: block; font-size: 11px; color: var(--text-muted); }
+  .gw-upd-btn { width: 100%; }
+}
+/* end Scout updates */
 
 /* #1018 M2b — one-click linking over Bluetooth or USB (account-oneclick.js):
  * the form, the progress list and the warnings. */

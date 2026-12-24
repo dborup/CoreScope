@@ -625,6 +625,8 @@ run test-admin-console-tabs.js
 # the account page's view of the console's reports per node
 run test-account-adminkeys.js
 run test-telemetry-admin.js
+# The operator's Scout updates section (updates through MeshView).
+run test-gateway-update-admin.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
