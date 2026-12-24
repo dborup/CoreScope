@@ -214,7 +214,8 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
-	// Cache of /api/observers/{id}/relays (#951, relay_graph_route.go).
+	// Cache of /api/observers/{id}/relays and /api/nodes/{pubkey}/relays
+	// (#951, relay_graph_route.go).
 	relays relayState
 
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
@@ -602,6 +603,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
 	r.HandleFunc("/api/nodes/{pubkey}/reach", s.handleNodeReach).Methods("GET")
+	// #951 M2: where the node's traffic goes (relay_graph_route.go).
+	r.HandleFunc("/api/nodes/{pubkey}/relays", s.handleNodeRelays).Methods("GET")
 	// Reach leaderboard: every visible node's placement from the same degree
 	// snapshot as the /reach Rank card (reach_rank.go).
 	r.HandleFunc("/api/reach-rank", s.handleReachRank).Methods("GET")

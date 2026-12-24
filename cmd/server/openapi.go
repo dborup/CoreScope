@@ -643,6 +643,8 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/observers/{id}/analytics":                  {Summary: "Get observer analytics", Tag: "observers"},
 		"GET /api/observers/{id}/relays": {Summary: "Repeaters an observer's traffic depends on (#951)", Description: "Per repeater on the observer's flood paths in the window: share (unique flood packets with at least one copy through it) and sole share (every copy the observer heard went through it). A repeater is a dependency when it is named, its sole share is at least rules.dependency_min_sole_share, at least rules.dependency_min_packets packets came in only through it, and they came from at least rules.dependency_min_sender_areas first relays. Share never decides that. Only flood observations are drawn, judged per observation; direct ones are counted in totals. A hop is named only when its 2- or 3-byte hash fits exactly one repeater or room; other hops are rows keyed \"?\" + the token and are never a dependency. A hidden repeater (or an unnamed prefix of a hidden key) is left out with its edges and counted in totals.withheld_hops; the other rows keep their numbers. An observer on the observer blacklist is 404. Cached for 5 minutes per observer and window.", Tag: "observers", Response: schemaRef("RelayGraphResponse"),
 			QueryParams: []paramMeta{{Name: "hours", Description: "Window in hours, 1-168 (default 24; out of range is clamped, also to the store's retention)", Type: "integer"}}},
+		"GET /api/nodes/{pubkey}/relays": {Summary: "Where a node's traffic goes (#951 M2)", Description: "The relays view of GET /api/observers/{id}/relays with the node as anchor (anchor.kind \"node\"): the newest window.max_packets (2,000) transmissions the node sent or relayed in the window, at most 250,000 observations, cut at a whole transmission (either cap sets totals.truncated). Sent by counts only the node's own adverts with a valid signature: no other packet carries its full key. On each flood copy only the hops after the node's own hash count (all of them for its adverts), so share is the fraction of its packets with a copy through a repeater after it and sole share the fraction whose every copy went on through it (\"only way out\"). A copy on which the node cannot be named (another route, or a 1-byte hash) is not the node's traffic and is not counted. layer is the median hop distance from the node (1 = the first repeater after it); edges run node -> first hop and hop -> next hop, with no edge to an observer. A packet's sender area is its first relay, the node itself when it is first. The dependency rule, hop naming and serve-time withholding of hidden repeaters are the observer view's. The key is exactly 64 hex characters (400 otherwise). A hidden node (node or observer blacklist, hidden name prefix) and an unknown node are 404, checked on every serve. Cached for 5 minutes per node and window; cold builds share Reach's limiter (429).", Tag: "nodes", Response: schemaRef("RelayGraphResponse"),
+			QueryParams: []paramMeta{{Name: "hours", Description: "Window in hours, 1-168 (default 24; out of range is clamped, also to the store's retention)", Type: "integer"}}},
 		"GET /api/observers/{id}/neighbors":                  {Summary: "Get an observer's direct (zero-hop) neighbors", Description: "Ground truth from the observer's own /neighbors firmware report (#1865) -- distinct from the packet-path-inferred neighbor graph. Empty `neighbors` (never null) and an empty `reportedAt` mean the observer has never sent a /neighbors report: opt-in firmware, unavailable on non-PSRAM hardware -- absence is normal, not a fault. Each entry's `scopes` is null unless the neighbor's OTA scope query responded (status=\"responded\"); `name`/`role` are null when the pubkey doesn't resolve to a known node. `seenViaPackets` cross-references the packet-path-inferred neighbor_edges graph: false means this firmware-confirmed neighbor has never had a resolved packet path between it and the observer, a diagnostic signal (possible coverage gap or packet loss), not itself a fault. `snr` and `heardSecsAgo` are the neighbor's readings in the same report (#633). A hidden identity (#1023: node or observer blacklist, hidden-name prefix, hidden advert) is never listed; `totalNeighbors` is the report's own total_neighbors minus the hidden listed entries, present only when above the listed count.", Tag: "observers", Response: schemaRef("ObserverNeighborsResp")},
 		"GET /api/observers/{id}/neighbors/metrics":          {Summary: "Get the SNR history of every direct neighbor of one observer", Description: "One request for the observer page's SNR-trend column (#633 M3): for each neighbor in the observer's current /neighbors snapshot, the same points /api/observers/{id}/neighbors/{pubkey}/metrics serves for it, oldest first. A neighbor with no history in the window has an empty `points`; a former neighbor (no longer in the snapshot) is not served. A hidden identity (#1023: node or observer blacklist, hidden-name prefix, hidden advert) has no series. Bounded: at most the snapshot's neighbors (the ingestor stores at most 256), at most 500 points per series (the newest), and since never reaches back more than 90 days. A blacklisted observer is a 404; a since that is not RFC3339 is a 400.", Tag: "observers", QueryParams: []paramMeta{{Name: "since", Description: "RFC3339 lower bound (default: 30 days ago; clamped to 90 days ago)", Type: "string"}}, Response: schemaRef("ObserverNeighborSeriesResp")},
 		"GET /api/observers/{id}/neighbors/{pubkey}/metrics": {Summary: "Get SNR history for one observer<->neighbor direct-RF link", Description: "Raw (unaggregated) history of the snr/heard_secs_ago fields the observer's own /neighbors report carries per neighbor -- report volume per pair is inherently low so, unlike /api/observers/{id}/metrics, there is no resolution/downsampling. Defaults to the last 30 days.", Tag: "observers", QueryParams: []paramMeta{{Name: "since", Description: "RFC3339 lower bound (default: 30 days ago)", Type: "string"}, {Name: "until", Description: "RFC3339 upper bound (default: none)", Type: "string"}}},
@@ -1916,9 +1918,9 @@ func componentSchemas() map[string]interface{} {
 			"reportedAt":     {Type: "string", Description: "The report's own RFC3339 UTC timestamp; empty when the observer never reported."},
 			"totalNeighbors": {Type: "integer", Description: "The firmware's total_neighbors (it lists at most 20) minus the hidden listed entries. Present only when above the number listed."},
 		}},
-		"RelayGraphResponse": &openAPISchema{Type: "object", Description: "Which repeaters an observer's traffic depends on (#951 M1).", Properties: map[string]*openAPISchema{
+		"RelayGraphResponse": &openAPISchema{Type: "object", Description: "Which repeaters an observer's traffic depends on (#951 M1), or where a node's traffic goes (M2).", Properties: map[string]*openAPISchema{
 			"anchor": {Type: "object", Description: "Whose traffic it is.", Properties: map[string]*openAPISchema{
-				"kind": {Type: "string", Enum: []string{"observer"}},
+				"kind": {Type: "string", Enum: []string{"observer", "node"}},
 				"id":   {Type: "string"},
 				"name": {Type: "string"},
 			}},
@@ -1926,6 +1928,7 @@ func componentSchemas() map[string]interface{} {
 				"hours":     {Type: "integer"},
 				"since":     {Type: "string", Format: "date-time"},
 				"max_hours": {Type: "integer", Description: "The longest window this server can answer: 168, or less when the store keeps fewer hours."},
+				"max_packets": {Type: "integer", Description: "Node mode: the newest transmissions read (2,000); absent for an observer."},
 			}},
 			"totals": {Type: "object", Description: "Packets are unique flood packets: one heard several times counts once.", Properties: map[string]*openAPISchema{
 				"packets":             {Type: "integer"},
@@ -1958,7 +1961,7 @@ func componentSchemas() map[string]interface{} {
 			"lat":          {Type: "number", Nullable: true},
 			"lon":          {Type: "number", Nullable: true},
 			"resolved":     {Type: "boolean"},
-			"layer":        {Type: "integer", Description: "Median hop distance from the observer; 1 is its neighbour."},
+			"layer":        {Type: "integer", Description: "Median hop distance from the anchor: 1 is the observer's neighbour, or the first repeater after the node."},
 			"packets":      {Type: "integer"},
 			"share":        {Type: "number"},
 			"sole_packets": {Type: "integer"},
@@ -1967,7 +1970,7 @@ func componentSchemas() map[string]interface{} {
 			"dependency":   {Type: "boolean"},
 			"kommune":      {Type: "object", Description: "The kommune its position is in (DAGI code and name); absent without a place.", Properties: map[string]*openAPISchema{"code": {Type: "string"}, "name": {Type: "string"}}},
 		}},
-		"RelayGraphEdge": &openAPISchema{Type: "object", Description: "Hop to next hop, or last hop to the observer (to = anchor id).", Properties: map[string]*openAPISchema{
+		"RelayGraphEdge": &openAPISchema{Type: "object", Description: "Hop to next hop, last hop to the observer (to = anchor id), or the node to its first hop (from = anchor id).", Properties: map[string]*openAPISchema{
 			"from":  {Type: "string"},
 			"to":    {Type: "string"},
 			"count": {Type: "integer", Description: "Observations that used it."},

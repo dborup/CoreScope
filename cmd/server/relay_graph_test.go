@@ -760,7 +760,7 @@ func TestHandleObserverRelays_HiddenRelayServeTime_951(t *testing.T) {
 	// seed caches a synthetic answer under the current generation: a named
 	// hidden dependency, a named visible repeater, the store's unnamed rows.
 	seed := func() string {
-		key := "obs1|" + strconv.Itoa(relayDefaultHours) + "|g" + strconv.FormatUint(srv.cfg.BlacklistGeneration(), 10)
+		key := "obs:obs1|" + strconv.Itoa(relayDefaultHours) + "|g" + strconv.FormatUint(srv.cfg.BlacklistGeneration(), 10)
 		e, ok := srv.relays.get(key)
 		if !ok {
 			get() // build it under this generation
