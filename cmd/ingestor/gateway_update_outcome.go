@@ -73,6 +73,9 @@ func decideUpdateOutcome(o openUpdate, s scoutStatus, now time.Time) string {
 	// The old build, no restart: from before the Scout took its
 	// connections down inside the grace, and after a new build a status
 	// from before the update.
+	// A status sent before it went down but handled past the grace still
+	// counts: its own timestamp is optional and may be naive local time
+	// (parseEnvelopeTime), so it is no match for started_at, our clock.
 	if o.Outcome == "" && since >= int64(gateway.UpdateStatusGrace/time.Second) {
 		return gateway.OutcomeNotUpdated
 	}
