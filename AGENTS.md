@@ -287,6 +287,16 @@ CI runs the `cmd/server` tests (with `-race` and coverage) in three jobs, `go-se
   node scripts/rebalance-e2e-shards.js /tmp/e2e-run-<run-id> [/tmp/e2e-run-<other-id> ...]
   ```
 
+### Running suites side by side in a shard (#1663)
+`scripts/run-e2e-shard.js` runs the suites named in the manifest's top-level `parallelSafe` list `E2E_PARALLEL` at a time (default 2; `E2E_PARALLEL=1` runs one suite at a time in manifest order, as before). Every other suite runs alone: first the alone suites, then the `parallelSafe` ones, then the slide-over repeat gate, one run at a time.
+- **A new suite runs alone.** Leave it out of `parallelSafe` unless all of these hold:
+  - it does not write to the shared page server or its database (read-only requests are fine; an ingestor or server of its own must use a copy of the fixture in a `mkdtemp` folder, and an ingestor must set `CORESCOPE_INGESTOR_STATS` in that folder, because the shared server reads the default `/tmp/corescope-ingestor-stats.json`);
+  - it does not measure time: no duration or rate assertions, no performance budgets, and no short fixed sleep followed by "it must have happened by now";
+  - any port it opens is from `listen(0)` or counts up from `E2E_PORT_BASE` (in parallel the runner gives each slot its own `E2E_PORT_BASE`, 1000 ports apart). Fixed ports and fixed starting points such as `portFrom(13700)` run alone;
+  - it has no `setup` step and writes no fixed `/tmp` path.
+- **To mark a suite:** add its filename to `parallelSafe` (keep the list sorted, one name per line), then run the shard a few times with `E2E_PARALLEL=2`. A suite that fails even once beside another suite comes out of the list: a flaky CI is worse than a slow one.
+- Each parallel suite runs in its own process group and its output is written in one piece when it ends. The first failure starts no new suite and stops the running ones (SIGTERM to the group, SIGKILL after 5 s). Receipts list the runs in manifest order.
+
 ### What Needs Tests
 - Parsers and decoders (packet-filter, decoder)
 - Threshold/status calculations (aging, health)
