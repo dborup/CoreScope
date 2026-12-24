@@ -187,6 +187,22 @@ test('a page twice as slow fails the M2 verdict on every CI runner seen, the fas
   assert.ok(slowest.render.ref > 1.6 * fastest.render.ref, `runners ${fastest.render.ref}..${slowest.render.ref} ms span too little to prove the point`);
 });
 
+test('a missing measure fails the verdict, it does not slip under the limits', () => {
+  const opts = { ratioLimit: 3, ceilingMs: 500 };
+  for (const [work, ref] of [[240, NaN], [NaN, 100], [240, 0], [undefined, 100], [0, 100]]) {
+    const v = perf.verdict('x', [{ work, ref }], opts);
+    assert.ok(v.fails.some((f) => /no usable measure/.test(f)), `work ${work}, ref ${ref}: ${JSON.stringify(v.fails)}`);
+  }
+});
+
+test('the M2 step judges each measure by its own limits and always gets to the verdict', () => {
+  assert.ok(/verdict\('first render', runs\.map\(\(r\) => \(\{ work: r\.render, ref: r\.ref \}\)\), \{ ratioLimit: perf\.M2_RATIO_LIMIT\.render, /.test(m2src), 'the first render is not judged by the render limits');
+  assert.ok(/verdict\('re-sort', runs\.map\(\(r\) => \(\{ work: r\.sort, ref: r\.ref \}\)\), \{ ratioLimit: perf\.M2_RATIO_LIMIT\.sort, /.test(m2src), 'the re-sort is not judged by the re-sort limits');
+  const start = m2src.indexOf('await step(`perf: 605 postnummer rows'), end = m2src.indexOf('assert(!fails.length', start);
+  assert.ok(start > 0 && end > start, 'the perf step does not assert on the verdicts');
+  assert.ok(!/^\s*(if \(.*\)\s*\{?\s*)?return\b/m.test(m2src.slice(start, end)), 'the perf step can return before the verdict');
+});
+
 test('both suites use this one helper: the reference and the verdict, no copies', () => {
   for (const [f, src] of [[M3, m3src], [M2, m2src]]) {
     assert.ok(src.includes("require('./tests/dagi-perf-reference')"), f + ' does not require the helper');

@@ -35,8 +35,8 @@ const RATIO_LIMIT = { kommune: 2.7, postnummer: 4.5 };
 
 /* The M2 table's ratio limits (best time to the frame / lowest reference)
  * for the first render of the 605 postnummer rows and one re-sort.
- * Clean CI readings (4 runs since PR 1620): render 2.398 to 2.681, re-sort
- * 0.935 to 1.108. Below twice the local reading too (render 1.80). */
+ * Clean CI readings (5 runs since PR 1620): render 2.398 to 2.681, re-sort
+ * 0.935 to 1.121. Below twice the local reading too (render 1.80). */
 const M2_RATIO_LIMIT = { render: 3.4, sort: 1.45 };
 
 /** Runs in the page (serialised): ms for the reference workload. */
@@ -92,10 +92,14 @@ function layerRatio(runs) {
 
 /** The verdict on one measured quantity: the ratio of layerRatio(runs), and
  *  a failure when the ratio passes ratioLimit (null: logged, not judged) or
- *  the best work passes ceilingMs, the fixed limit. */
+ *  the best work passes ceilingMs, the fixed limit. A measure that is not a
+ *  positive number fails too: NaN is above no limit. */
 function verdict(label, runs, { ratioLimit, ceilingMs }) {
   const r = layerRatio(runs);
   const fails = [];
+  if (!(r.work > 0 && r.ref > 0 && Number.isFinite(r.ratio))) {
+    fails.push(`${label}: no usable measure (work ${r.work}, reference ${r.ref})`);
+  }
   if (ratioLimit != null && r.ratio > ratioLimit) {
     fails.push(`${label}: best ${r.work.toFixed(1)} ms / lowest reference ${r.ref.toFixed(1)} ms = ${r.ratio.toFixed(3)} > ${ratioLimit} (ratio limit)`);
   }
