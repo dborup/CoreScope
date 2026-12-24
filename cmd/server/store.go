@@ -2649,13 +2649,14 @@ const defaultPacketQueryLimit = 50
 
 // evictedMayMatchLocked says whether q may select a packet that eviction
 // removed from memory (#1533). Every evicted packet has an id at most
-// evictedMaxID and a FirstSeen before analyticsHistory.evictedFrom, so a
+// evictedMaxID and a FirstSeen before analyticsHistory.evictedQueryFrom
+// (for one whose FirstSeen does not parse: its observations, #1653), so a
 // query whose cursor is past that id, or whose since/until is at or after
 // that instant (rounded up to the second, the form FirstSeen is compared
 // in), misses none. A replay page cursor ahead of the playhead is the case
 // this catches: its since stays at the replay's start. Caller holds s.mu.
 func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
-	edge := s.analyticsHistory.evictedFrom
+	edge := s.analyticsHistory.evictedQueryFrom
 	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
 		return false
 	}
