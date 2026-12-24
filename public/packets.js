@@ -3599,7 +3599,9 @@
   }
 
   // Below the pill by default (#1128 Bug 2), above it when there is no room
-  // below; kept inside the viewport horizontally.
+  // below; kept inside the viewport horizontally. The viewport's width is the
+  // root's clientWidth (#1597): on a phone, innerWidth grows with whatever
+  // stands past the edge, this popover too, so it could not bring it back.
   function _positionPathPopover(pop, pill) {
     var r = pill.getBoundingClientRect();
     var popH = pop.getBoundingClientRect().height;
@@ -3610,8 +3612,9 @@
     pop.style.top = top + 'px';
     pop.style.left = (window.scrollX + r.left) + 'px';
     var pr = pop.getBoundingClientRect();
-    if (pr.right > window.innerWidth - 8) {
-      pop.style.left = Math.max(8, window.scrollX + window.innerWidth - pr.width - 8) + 'px';
+    var vw = document.documentElement.clientWidth;
+    if (pr.right > vw - 8) {
+      pop.style.left = Math.max(8, window.scrollX + vw - pr.width - 8) + 'px';
     }
   }
 
@@ -3620,6 +3623,11 @@
   // while the packets page is up: close(true) closes only a popover whose pill
   // left the DOM (its row scrolled out of the virtual window), close() always.
   function _closeStalePathPopover() { if (_pathPopover) _pathPopover.close(true); }
+  // #1597: a resize or a rotation moves the pill but not the popover, which
+  // then stood past the window's edge and widened the page. Place it by its
+  // pill again, in the resize event itself so no frame draws it out of place,
+  // or close it if the pill is no longer shown (its column hidden).
+  function _placePathPopover() { if (_pathPopover) _pathPopover.place(); }
   function _handOffPillFocus(from, to) {
     if (_pathPopover) _pathPopover.handOff(from, to);
     else to.focus({ preventScroll: true });
@@ -3748,6 +3756,11 @@
       refocus: function (pill, state) {
         focusQuietly(pill);
         if (state.open) open(pill, state.pinned);
+      },
+      place: function () {
+        if (!existing) return;
+        if (!anchor || !anchor.isConnected || !anchor.getClientRects().length) dismiss();
+        else _positionPathPopover(existing, anchor);
       },
       close: function (onlyIfStale) {
         if (!existing) return;
@@ -5487,6 +5500,7 @@
       _groupRowsSelect = groupRowSelectsOnActivate();
       window.addEventListener('resize', _onGroupRowModeResize);
       window.addEventListener('resize', _scheduleRowHeightRemeasure); // #1511
+      window.addEventListener('resize', _placePathPopover); // #1597
       var result = init(app, routeParam);
       // Install channel color picker on packets table (M2, #271)
       if (window.ChannelColorPicker) window.ChannelColorPicker.installPacketsTable();
@@ -5498,6 +5512,7 @@
       window.removeEventListener('resize', _onGroupRowModeResize);
       clearTimeout(_groupRowModeTimer);
       window.removeEventListener('resize', _scheduleRowHeightRemeasure);
+      window.removeEventListener('resize', _placePathPopover);
       if (_rowHeightRaf) { cancelAnimationFrame(_rowHeightRaf); _rowHeightRaf = null; }
       if (_topRowRaf) { cancelAnimationFrame(_topRowRaf); _topRowRaf = null; }
       return destroy();
