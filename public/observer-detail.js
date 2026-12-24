@@ -1149,8 +1149,11 @@ window.ObserverDetailNaiveBanner = {
   function renderRecentPackets(packets) {
     const el = document.getElementById('obsRecentPackets');
     if (!el || !packets.length) { if (el) el.innerHTML = '<div class="text-muted">No recent packets.</div>'; return; }
-    el.innerHTML = `<table class="data-table" style="font-size:0.85em">
-      <thead><tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Hash</th><th scope="col">SNR</th><th scope="col">RSSI</th><th scope="col">Hops</th><th scope="col"></th></tr></thead>
+    // #1634: the wrapper and data-priority, as Direct Neighbors does, so the
+    // table fits its card on a phone: RSSI and Hops (5) go behind "+N hidden"
+    // at <= 768 px, and a revealed table scrolls inside the wrapper, not the page.
+    el.innerHTML = `<div class="table-fluid-wrap"><table class="data-table" id="obsRecentTable" style="font-size:0.85em">
+      <thead><tr><th scope="col" data-priority="1">Time</th><th scope="col" data-priority="1">Type</th><th scope="col" data-priority="1">Hash</th><th scope="col" data-priority="1">SNR</th><th scope="col" data-priority="5">RSSI</th><th scope="col" data-priority="5">Hops</th><th scope="col" data-priority="1"></th></tr></thead>
       <tbody>${packets.map(p => {
         const decoded = typeof p.decoded_json === 'string' ? JSON.parse(p.decoded_json) : (p.decoded_json || {});
         const rawHops = typeof p.path_json === 'string' ? JSON.parse(p.path_json) : (p.path_json || []);
@@ -1173,7 +1176,9 @@ window.ObserverDetailNaiveBanner = {
           <td>${viewPathBtn}</td>
         </tr>`;
       }).join('')}</tbody>
-    </table>`;
+    </table></div>`;
+    var recentTable = document.getElementById('obsRecentTable');
+    if (recentTable && window.TableResponsive) window.TableResponsive.register(recentTable);
 
     // SECURITY (PR #1539, djb finding): inline onclick= is a CSP blocker and
     // an XSS-amplification path if data ever sneaks in. Replaced with a
@@ -1208,6 +1213,7 @@ window.ObserverDetailNaiveBanner = {
       location.hash = row.dataset.value;
     });
   }
+  window.renderRecentPackets = renderRecentPackets;
 
   // #1640 — populate the "Compare with…" dropdown with all other observers.
   // Uses the same /observers list endpoint the observers page already caches,
