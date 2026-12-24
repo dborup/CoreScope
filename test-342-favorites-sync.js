@@ -536,6 +536,30 @@ async function coldStart(o) {
     assert.deepEqual(browserList(env).sort(), [A, B, H].sort());
   });
 
+  await check('F1: signed out when Turn off is sent: none of the account\'s stars stay in this browser', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.routes.account = { status: 401, body: {} };
+    env.routes.write = { status: 401 };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.ok, false);
+    assert.deepEqual(browserList(env), [H]);
+    assert.equal(env.store[ACCT_FAV], undefined);
+    assert.deepEqual(favs(env), [H]);
+  });
+
+  await check('F1: a refusal also takes back what the second read added', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A] });
+    env.routes.account = { status: 200, body: accountBody({ sync: true, favorites: [A, X] }) };
+    env.routes.write = { status: 429 };
+    await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.deepEqual(browserList(env), [H]);
+    assert.deepEqual(favs(env).sort(), [A, X].sort(), 'the account still has them');
+  });
+
   await check('a star refused with a 401 never changes this browser\'s own list', async () => {
     const env = makeCtx();
     env.store[FAV] = JSON.stringify([H, X]);
