@@ -7458,6 +7458,262 @@ console.log('\n=== analytics.js: hashStatCardsHtml collision details ===');
   });
 }
 
+// ===== analytics.js: Prefix collisions card counts the Collision Risk rows (#1564) =====
+console.log('\n=== analytics.js: Prefix collisions card = Collision Risk rows (#1564) ===');
+{
+  const ctx = makeSandbox();
+  const matrixEl = { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'hashMatrix' ? matrixEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderHashMatrixFromServer;
+  const scopeText = ctx.window._analyticsCollisionScopeText;
+  const node = (pk, hs) => ({ public_key: pk, name: pk, role: 'repeater', hash_size: hs });
+  const row = prefix => ({ prefix, appearances: 2, classification: 'unknown', nodes: [] });
+  function card() {
+    const m = matrixEl.innerHTML.match(/<(button|div)\b[^>]*>\s*<span class="analytics-stat-label"[^>]*>Prefix collisions<\/span>\s*<span class="analytics-stat-value"[^>]*>(\d+)/);
+    assert.ok(m, 'Prefix collisions card not rendered');
+    return { tag: m[1], count: Number(m[2]) };
+  }
+
+  test('#1564 render helpers are exposed', () => {
+    assert.strictEqual(typeof render, 'function');
+    assert.strictEqual(typeof scopeText, 'function');
+  });
+
+  test('#1564 1-byte: a shared cell with no list row is not a link to an empty list', () => {
+    // Older server: cell 1F holds a 1-byte and a 2-byte repeater, list empty.
+    render({ stats: { total_nodes: 2, using_this_size: 1, collision_count: 0 },
+      one_byte_cells: { '1F': [node('1f01', 1), node('1f02', 2)] }, collisions: [] }, 1);
+    const c = card();
+    assert.strictEqual(c.count, 0, 'card must show the number of Collision Risk rows');
+    assert.strictEqual(c.tag, 'div', 'zero rows must not be a control');
+  });
+
+  test('#1564 1-byte: card counts the rows the list shows', () => {
+    render({ stats: { total_nodes: 2, using_this_size: 1, collision_count: 1 },
+      one_byte_cells: { '1F': [node('1f01', 1), node('1f02', 2)] }, collisions: [row('1F')] }, 1);
+    const c = card();
+    assert.strictEqual(c.count, 1);
+    assert.strictEqual(c.tag, 'button');
+  });
+
+  test('#1564 2-byte: two colliding prefixes in one group count as two', () => {
+    const ns = [node('ab12a', 2), node('ab12b', 2), node('ab34a', 2), node('ab34b', 2)];
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 2, collision_count: 2 },
+      two_byte_cells: { AB: { group_nodes: ns, max_collision: 2, collision_count: 2,
+        two_byte_map: { AB12: ns.slice(0, 2), AB34: ns.slice(2) } } },
+      collisions: [row('AB12'), row('AB34')] }, 2);
+    assert.strictEqual(card().count, 2, 'card counted first-byte groups, the list shows prefixes');
+  });
+
+  test('#1564 3-byte: card follows the rows, not a stale stats count', () => {
+    // Hidden identities (#1023) filter the rows but not stats.collision_count.
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 3, collision_count: 2 },
+      collisions: [row('AB1234')] }, 3);
+    assert.strictEqual(card().count, 1);
+    render({ stats: { total_nodes: 4, using_this_size: 4, unique_prefixes: 4, collision_count: 1 },
+      collisions: [] }, 3);
+    assert.strictEqual(card().count, 0);
+    assert.ok(!matrixEl.innerHTML.includes('See collision details below'), 'no pointer to an empty list');
+  });
+
+  test('#1564 each byte size says what it counts', () => {
+    assert.ok(/every repeater/i.test(scopeText(1)) && /2- or 3-byte/.test(scopeText(1)), scopeText(1));
+    // #1580: the 2-byte view counts repeaters set to 2 and 3 bytes.
+    assert.ok(/set to 2- or 3-byte/i.test(scopeText(2)) && /first 2 bytes/.test(scopeText(2)), scopeText(2));
+    assert.ok(/set to 3-byte/i.test(scopeText(3)) && !/2- or 3-byte/.test(scopeText(3)), scopeText(3));
+  });
+}
+
+// ===== analytics.js: Collision Risk list — first 25 rows, own size, path note (#1564 review) =====
+console.log('\n=== analytics.js: Collision Risk list preview, own size tag, path note (#1564) ===');
+{
+  const ctx = makeSandbox();
+  const listEl = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? listEl : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const node = (pk, hs, extra) => Object.assign({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk, role: 'repeater', hash_size: hs }, extra || {});
+  const rows = (n, bytes) => Array.from({ length: n }, (_, i) => {
+    const prefix = i.toString(16).toUpperCase().padStart(bytes * 2, '0');
+    return { prefix, byte_size: bytes, appearances: 2, classification: 'unknown', with_coords: 0,
+      nodes: [node(prefix.toLowerCase() + 'a', bytes), node(prefix.toLowerCase() + 'b', bytes)] };
+  });
+  const shownPrefixes = () => [...listEl.innerHTML.matchAll(/<tr\b[^>]*>\s*<td\b[^>]*class="mono">([0-9A-F]+)<\/td>/g)].map(m => m[1]);
+
+  test('#1564 a long list shows the first 25 rows, worst first, with "25 of N" and a Show all button', () => {
+    const list = rows(230, 1);
+    render({ collisions: list }, 1);
+    const html = listEl.innerHTML;
+    assert.deepStrictEqual(shownPrefixes(), list.slice(0, 25).map(c => c.prefix), 'first 25 rows in the server order');
+    assert.ok(/25 of 230/.test(html), 'says "25 of 230"');
+    const btn = html.match(/<button\b[^>]*class="[^"]*collision-show-all[^"]*"[^>]*>([^<]*)<\/button>/);
+    assert.ok(btn, 'Show all button');
+    assert.ok(/aria-expanded="false"/.test(btn[0]), 'button starts collapsed');
+    assert.ok(/aria-controls="collisionListMore"/.test(btn[0]), 'button names the rows it shows');
+    assert.strictEqual(btn[1].trim(), 'Show all 230');
+  });
+
+  test('#1564 25 rows or fewer: every row, no button, no count line', () => {
+    render({ collisions: rows(25, 2) }, 2);
+    assert.strictEqual(shownPrefixes().length, 25);
+    assert.ok(!/collision-show-all/.test(listEl.innerHTML), 'no button for 25 rows');
+    assert.ok(!/25 of 25/.test(listEl.innerHTML));
+    render({ collisions: rows(26, 2) }, 2);
+    assert.strictEqual(shownPrefixes().length, 25);
+    assert.ok(/Show all 26/.test(listEl.innerHTML) && /25 of 26/.test(listEl.innerHTML));
+  });
+
+  test('#1564 each colliding node carries a tag with its own path size', () => {
+    render({ collisions: [{ prefix: '1F', byte_size: 1, appearances: 3, classification: 'unknown', with_coords: 0,
+      nodes: [node('1f01', 1), node('1f02', 2), node('1f03', 3)] }] }, 1);
+    const tags = [...listEl.innerHTML.matchAll(/<span class="badge badge-hash-(\d) collision-own-size"[^>]*>(\d)-byte<\/span>/g)].map(m => m[1] + ':' + m[2]);
+    assert.deepStrictEqual(tags, ['1:1', '2:2', '3:3']);
+  });
+
+  test('#1564 the assessment says the collision clashes only on N-byte paths (#1587 wording)', () => {
+    const near = { lat: 55.6, lon: 12.5 };
+    // Two repeaters set to 2 bytes, 1 km apart, in the 1-byte view.
+    render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab01', 2, near), node('ab02', 2, { lat: 55.61, lon: 12.5 })] }] }, 1);
+    let html = listEl.innerHTML;
+    assert.ok(!/likely true collision,/.test(html), 'badge must not call it a true collision without the path size');
+    assert.ok(/likely true collision on 1-byte paths/.test(html), 'badge title names 1-byte paths');
+    assert.ok(/<div class="collision-path-note[^"]*"[^>]*>Clashes only on 1-byte paths<\/div>/.test(html), 'visible note: both are set to 2 bytes');
+    assert.ok(/true prefix collision on 1-byte paths/.test(html), 'legend names 1-byte paths');
+    // All set to the view's size: the title still names the size, no extra note.
+    render({ collisions: [{ prefix: 'AB', byte_size: 1, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab01', 1, near), node('ab02', 1, near)] }] }, 1);
+    html = listEl.innerHTML;
+    assert.ok(/likely true collision on 1-byte paths/.test(html));
+    assert.ok(!/collision-path-note/.test(html), 'no note when every node is set to this size');
+    // #1580: a 3-byte repeater in the 2-byte view.
+    render({ collisions: [{ prefix: 'AB12', byte_size: 2, appearances: 2, classification: 'local', with_coords: 2, max_dist_km: 1,
+      nodes: [node('ab1201', 2, near), node('ab1202', 3, near)] }] }, 2);
+    assert.ok(/Clashes only on 2-byte paths/.test(listEl.innerHTML));
+  });
+}
+
+// ===== analytics.js: Collision Risk badges, phone columns, redraw state (#1587) =====
+console.log('\n=== analytics.js: Collision Risk badge classes, Appearances class, Show all kept on redraw (#1587) ===');
+{
+  const ctx = makeSandbox();
+  // A minimal list container: the Show all button, the hidden rows and the
+  // count line are fakes with just what wireCollisionShowAll touches.
+  function fakeList() {
+    const attrs = {};
+    const btn = {
+      dataset: {}, textContent: '', focused: false,
+      setAttribute(k, v) { attrs[k] = String(v); }, getAttribute: k => (k in attrs ? attrs[k] : null),
+      addEventListener() {}, focus() { btn.focused = true; ctx.document.activeElement = btn; }, scrollIntoView() {},
+    };
+    const more = { hidden: true, innerHTML: '', get childElementCount() { return this.innerHTML ? 1 : 0; } };
+    const count = { textContent: '' };
+    const el = {
+      innerHTML: '',
+      querySelector(sel) {
+        if (sel === '.collision-show-all' || sel === '#collisionList .collision-show-all') {
+          const m = el.innerHTML.match(/<button\b[^>]*collision-show-all[^>]*>/);
+          if (!m) return null;
+          const b = m[0].match(/data-bytes="(\d)"/);
+          btn.dataset.bytes = b ? b[1] : undefined;
+          if (!('aria-expanded' in attrs)) attrs['aria-expanded'] = /aria-expanded="true"/.test(m[0]) ? 'true' : 'false';
+          return btn;
+        }
+        if (sel === '#collisionListMore') return /id="collisionListMore"/.test(el.innerHTML) ? more : null;
+        if (sel === '#collisionListCount') return /id="collisionListCount"/.test(el.innerHTML) ? count : null;
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    const reset = () => { for (const k of Object.keys(attrs)) delete attrs[k]; btn.focused = false; more.hidden = true; more.innerHTML = ''; ctx.document.activeElement = null; };
+    return { el, btn, more, count, reset };
+  }
+  const list = fakeList();
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => id === 'collisionList' ? list.el : (origGetById ? origGetById(id) : null);
+  ctx.window.document = ctx.document;
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) {
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  const render = ctx.window._analyticsRenderCollisionsFromServer;
+  const keepOf = ctx.window._analyticsCollisionListKeep;
+  const node = (pk, hs, lat) => ({ public_key: pk.padEnd(64, '0'), name: 'Rep ' + pk, role: 'repeater', hash_size: hs, lat, lon: lat ? 12.5 : 0 });
+  const kinds = ['local', 'regional', 'distant', 'incomplete'];
+  const rows = n => Array.from({ length: n }, (_, i) => {
+    const p = i.toString(16).toUpperCase().padStart(2, '0');
+    return { prefix: p, byte_size: 1, appearances: 2, classification: kinds[i % 4], with_coords: 2, max_dist_km: 10,
+      nodes: [node(p.toLowerCase() + 'a', 1, 55.6), node(p.toLowerCase() + 'b', 1, 55.7)] };
+  });
+
+  test('#1587 the four assessment badges are classes on palette variables, no inline colour', () => {
+    list.reset();
+    render({ collisions: rows(4) }, 1);
+    const badges = [...list.el.innerHTML.matchAll(/<span class="badge collision-class collision-class-(\w+)"([^>]*)>/g)];
+    assert.deepStrictEqual(badges.map(m => m[1]), ['local', 'regional', 'distant', 'unknown']);
+    for (const m of badges) assert.ok(!/style=/.test(m[2]), 'badge ' + m[1] + ' carries an inline style');
+    assert.ok(!/status-green\);color:#fff|#6b7280/.test(list.el.innerHTML), 'old inline badge colours are gone');
+  });
+
+  test('#1587 Appearances header and cells carry the class a phone hides', () => {
+    list.reset();
+    render({ collisions: rows(2) }, 1);
+    assert.ok(/<th\b[^>]*class="collision-appearances"[^>]*>Appearances<\/th>/.test(list.el.innerHTML), 'header');
+    assert.strictEqual((list.el.innerHTML.match(/<td\b[^>]*class="collision-appearances"/g) || []).length, 2, 'one cell per row');
+    assert.strictEqual((list.el.innerHTML.match(/<td\b[^>]*class="collision-nodes"/g) || []).length, 2, 'Colliding Nodes cells are marked for their own line');
+  });
+
+  test('#1587 a redraw of the same byte size keeps Show all open and the focus on it', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 1, expanded: true, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(list.btn.textContent, 'Show fewer');
+    assert.strictEqual(list.more.hidden, false, 'the rows past 25 are shown');
+    assert.strictEqual((list.more.innerHTML.match(/<tr\b/g) || []).length, 5, 'the 5 rows past 25 are built');
+    assert.strictEqual(list.count.textContent, '30 of 30');
+    assert.strictEqual(list.btn.focused, true, 'focus back on the button');
+  });
+
+  test('#1587 a folded list keeps only the focus; another byte size or no state starts folded', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 1, expanded: false, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(list.more.hidden, true);
+    assert.strictEqual(list.btn.focused, true);
+    list.reset();
+    render({ collisions: rows(30) }, 1, { bytes: 2, expanded: true, focused: true });
+    assert.strictEqual(list.btn.getAttribute('aria-expanded'), 'false', 'a byte switch is a new list');
+    assert.strictEqual(list.btn.focused, false);
+    list.reset();
+    render({ collisions: rows(30) }, 1);
+    assert.strictEqual(list.more.hidden, true);
+  });
+
+  test('#1587 collisionListKeep reads the byte size, open state and focus of the button', () => {
+    list.reset();
+    render({ collisions: rows(30) }, 2, { bytes: 2, expanded: true, focused: true });
+    const keep = keepOf(list.el);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(keep)), { bytes: 2, expanded: true, focused: true });
+    list.reset();
+    render({ collisions: rows(3) }, 1);
+    assert.strictEqual(keepOf(list.el), null, 'no button, nothing to keep');
+  });
+}
+
 // ===== analytics.js: renderCollisionsFromServer node links (#757) =====
 console.log('\n=== analytics.js: renderCollisionsFromServer collision table ===');
 {

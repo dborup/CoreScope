@@ -3928,14 +3928,14 @@ func TestHashCollisionsOnlyRepeaters(t *testing.T) {
 		t.Fatal("missing by_size[1]")
 	}
 
-	stats, ok := size1["stats"].(map[string]interface{})
+	stats, ok := size1["stats"].(collisionSizeStats)
 	if !ok {
 		t.Fatal("missing stats")
 	}
 
 	// Only Repeater1 and Repeater2 should be in nodesForByte (hash_size=1, role=repeater).
 	// UnknownNode (hash_size=0), Companion1, Room1, Sensor1 must all be excluded.
-	nodesForByte := stats["nodes_for_byte"]
+	nodesForByte := stats.NodesForByte
 	if nodesForByte != 2 {
 		t.Errorf("expected nodes_for_byte=2 (only repeaters with hash_size=1), got %v", nodesForByte)
 	}
@@ -4018,12 +4018,13 @@ func TestHashCollisionsOneByteIncludesMultiBytePrefixRepeaters(t *testing.T) {
 		t.Errorf("one_byte_cells[CC] unexpectedly contains DD repeater")
 	}
 
-	// Sanity: the same multi-byte repeaters must NOT be added to the 2/3-byte
-	// view's repeater roster (that view continues to bucket by configured size).
-	size2 := bySize["2"].(map[string]interface{})
-	stats2 := size2["stats"].(map[string]interface{})
-	if n, _ := stats2["nodes_for_byte"].(int); n != 1 {
-		t.Errorf("expected 2-byte view nodes_for_byte=1, got %v", stats2["nodes_for_byte"])
+	// The 2-byte view takes the 2- and 3-byte repeaters, never the 1-byte
+	// ones (#1580); the 3-byte view only the 3-byte repeater.
+	for size, want := range map[string]int{"2": 2, "3": 1} {
+		stats := bySize[size].(map[string]interface{})["stats"].(collisionSizeStats)
+		if n := stats.NodesForByte; n != want {
+			t.Errorf("expected %s-byte view nodes_for_byte=%d, got %v", size, want, stats.NodesForByte)
+		}
 	}
 }
 
