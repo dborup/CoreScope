@@ -32,7 +32,11 @@
  *     rows <= 250 ms and one re-sort <= 100 ms to the next painted frame
  *     (the tab's `:frame` measures, which include style, layout and paint;
  *     the JS-only part is printed too); best of 3. The budgets are asserted
- *     unscaled; the measured times and the throttle are logged.
+ *     unscaled; the measured times and the throttle are logged, and so is
+ *     each best over the lowest of a reference workload timed after each run
+ *     at the same throttle (#1490, tests/dagi-perf-reference.js: the ratio
+ *     the M3 choropleth is judged on, logged here until CI readings set a
+ *     limit for it).
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -43,6 +47,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { AxeBuilder } = require('@axe-core/playwright');
+const perf = require('./tests/dagi-perf-reference');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
@@ -315,6 +320,7 @@ function populate(resp) {
 
   await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame at a plain ${CPU_THROTTLE}x CPU throttle`, async () => {
     let bestRender = Infinity, bestSort = Infinity, bestRenderJs = 0, bestSortJs = 0;
+    const runs = [];
     console.log(`    CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), budgets ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms`);
     for (let run = 0; run < 3; run++) {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, { populate: true });
@@ -335,14 +341,20 @@ function populate(resp) {
       assert(render.length === 1 && sort.length === 1 && renderJs.length === 1 && sortJs.length === 1, 'measures ' + [render, renderJs, sort, sortJs].join(' / '));
       // The frame measure starts where the JS one does and ends later.
       assert(render[0] >= renderJs[0] && sort[0] >= sortJs[0], 'frame shorter than its JS part');
-      console.log(`    run ${run + 1}: render ${renderJs[0].toFixed(1)} ms JS, ${render[0].toFixed(1)} ms to the frame; re-sort ${sortJs[0].toFixed(1)} ms JS, ${sort[0].toFixed(1)} ms to the frame`);
+      // After the measures, at the same throttle (#1490).
+      const ref = await page.evaluate(`(${perf.referenceWork})(${perf.REF_SHAPES}, ${perf.REF_VERTS})`);
+      runs.push({ render: render[0], sort: sort[0], ref });
+      console.log(`    run ${run + 1}: render ${renderJs[0].toFixed(1)} ms JS, ${render[0].toFixed(1)} ms to the frame; re-sort ${sortJs[0].toFixed(1)} ms JS, ${sort[0].toFixed(1)} ms to the frame; reference ${ref.toFixed(1)} ms`);
       if (render[0] < bestRender) { bestRender = render[0]; bestRenderJs = renderJs[0]; }
       if (sort[0] < bestSort) { bestSort = sort[0]; bestSortJs = sortJs[0]; }
       await ctx.close();
     }
     console.log(`    605 rows at ${CPU_THROTTLE}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
-    assert(bestRender <= RENDER_BUDGET_MS, `first render ${bestRender.toFixed(1)} ms > ${RENDER_BUDGET_MS} (throttle ${CPU_THROTTLE}x)`);
-    assert(bestSort <= SORT_BUDGET_MS, `re-sort ${bestSort.toFixed(1)} ms > ${SORT_BUDGET_MS} (throttle ${CPU_THROTTLE}x)`);
+    const rv = perf.verdict('first render', runs.map((r) => ({ work: r.render, ref: r.ref })), { ratioLimit: null, ceilingMs: RENDER_BUDGET_MS });
+    const sv = perf.verdict('re-sort', runs.map((r) => ({ work: r.sort, ref: r.ref })), { ratioLimit: null, ceilingMs: SORT_BUDGET_MS });
+    console.log(`    over the lowest reference ${rv.ref.toFixed(1)} ms (${perf.REF_SHAPES} SVG paths of ${perf.REF_VERTS} points, same throttle): first render ${rv.ratio.toFixed(3)}, re-sort ${sv.ratio.toFixed(3)} (logged, #1490)`);
+    const fails = rv.fails.concat(sv.fails);
+    assert(!fails.length, `${fails.join('; ')} (throttle ${CPU_THROTTLE}x)`);
   });
 
   await step('no page errors', async () => {
