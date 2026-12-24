@@ -6,15 +6,12 @@
 
   // #1480: only the browser's own My Mesh list is copied. The account's
   // nodes count as favorites when read (app.js) and are never stored, so
-  // none stay behind after signing out.
+  // none stay behind after signing out. #342 M2: always into the browser's
+  // own favorites, never the account's: browser data reaches the account
+  // only by the account page's "Add all".
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.localList();
-    const favs = getStoredFavorites();
-    let changed = false;
-    myNodes.forEach(mn => {
-      if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
-    });
-    if (changed) localStorage.setItem('meshcore-favorites', JSON.stringify(favs));
+    if (typeof Favorites === 'undefined') return;
+    Favorites.addToBrowser(MyNodes.localList().map(mn => mn.pubkey));
   }
 
   let counts = {};
@@ -2436,6 +2433,9 @@
         const row = e.target.closest('tr[data-action="select"]');
         if (!row) return;
         if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        // #1644 — Enter/Space on the favourite star toggles the star: a key
+        // on a control in the row is the control's.
+        if (e.type === 'keydown' && !window.TableFocus.rowKey(e, row)) return;
         if (e.type === 'keydown') e.preventDefault();
         selectNode(row.dataset.value);
       };
@@ -2502,8 +2502,13 @@
     const tbody = document.getElementById('nodesBody');
     if (!tbody) return;
 
+    // #1616, #1658: the redraw replaces every row, and whatever had the
+    // keyboard focus in one with it (a theme refresh, a WS update, the
+    // favourite star's own toggle).
+    const kept = window.TableFocus ? rowFocus(tbody) : null;
     if (!nodes.length) {
       tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding:24px">No nodes found</td></tr>';
+      if (kept) restoreRowFocus(tbody, kept);
       return;
     }
 
@@ -2513,16 +2518,6 @@
     const myKeys = new Set(MyNodes.keys());
 
     const dupMap = buildDupNameMap(_allNodes);
-    // #1616 followup: capture the focused row's data-key BEFORE we replace
-    // the tbody — async events (`theme-refresh`, ws node updates, etc.)
-    // can fire renderRows() while the user is keyboard-navigating. Without
-    // restoration, focus drops to <body> on every re-render and the
-    // slide-over close-path focus-restore loses the race.
-    const tbodyHadFocus = tbody.contains(document.activeElement);
-    const focusedKey = tbodyHadFocus
-      ? (document.activeElement.closest('tr[data-key]') || {}).getAttribute &&
-        document.activeElement.closest('tr[data-key]').getAttribute('data-key')
-      : null;
     tbody.innerHTML = sorted.map(n => {
       const roleColor = ROLE_COLORS[n.role] || '#6b7280';
       const isClaimed = myKeys.has(n.public_key);
@@ -2559,17 +2554,30 @@
       var _ndTbl = document.getElementById('nodesTable');
       if (_ndTbl) window.TableResponsive.register(_ndTbl);
     }
-    // #1616 followup: re-land focus on the replacement <tr> with the
-    // same data-key, if the prior tbody had focus. Without this, an
-    // async re-render (theme-refresh, ws node update) blurs the row
-    // the user just keyboard-navigated to.
-    if (focusedKey) {
-      try {
-        const sel = (window.CSS && CSS.escape) ? CSS.escape(focusedKey) : focusedKey;
-        const fresh = tbody.querySelector('tr[data-key="' + sel + '"]');
-        if (fresh) fresh.focus({ preventScroll: true });
-      } catch (_) {}
+    if (kept) restoreRowFocus(tbody, kept);
+  }
+
+  // #1658: the focus in the rows (TableFocus, table-focus.js, as on
+  // Observers #1632): the row by its node, the control by its cell and its
+  // place among the cell's controls. Null when the focus is not in a row.
+  function rowFocus(tbody) {
+    return window.TableFocus.capture(tbody, tr => tr.getAttribute('data-key'), 'tr[data-key]');
+  }
+
+  // The same control (the star) in the same node's row wherever the order
+  // put it, found with one lookup, without scrolling. A node that is gone
+  // gives the row now in its place, or the last row; no row left gives the
+  // table's first control (a sortable header).
+  function restoreRowFocus(tbody, f) {
+    const T = window.TableFocus;
+    const tr = tbody.querySelector('tr[data-key="' + CSS.escape(f.key) + '"]');
+    let el = T.target(tr, f);
+    if (!tr) {
+      const rows = tbody.querySelectorAll('tr[data-key]');
+      if (rows.length) el = T.target(rows[Math.min(f.row, rows.length - 1)], f);
     }
+    const table = tbody.closest('table');
+    T.focus(el || (table && T.focusables(table)[0]));
   }
 
   /**
@@ -2583,6 +2591,29 @@
     var appEl = document.getElementById('app');
     history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
     init(appEl, pubkey);
+  }
+
+  // #1662: the row the slide-over opens from (its control when that has the
+  // focus) as a TableFocus snapshot, taken before the slide-over takes the
+  // focus. Null when the node's row is not drawn (a link opened the node).
+  function slideOverOpener(pubkey) {
+    const tbody = document.getElementById('nodesBody');
+    const tr = tbody && tbody.querySelector('tr[data-key="' + CSS.escape(pubkey) + '"]');
+    if (!tr) return null;
+    return window.TableFocus.capture(tbody, (r) => r.getAttribute('data-key'), 'tr[data-key]',
+      tr.contains(document.activeElement) ? document.activeElement : tr);
+  }
+
+  // What closing the slide-over focuses: the same node's row, wherever a
+  // redraw has put it; a node no longer listed gives the row now in its
+  // place, or the last; no row left gives the table's first control.
+  function slideOverOpenerTarget(f, pubkey) {
+    const T = window.TableFocus;
+    const tbody = document.getElementById('nodesBody');
+    if (!tbody) return null;
+    const tr = tbody.querySelector('tr[data-key="' + CSS.escape(f ? f.key : pubkey) + '"]');
+    if (!f) return tr;
+    return T.target(tr, f, tbody.rows) || T.focusables(tbody.closest('table'))[0] || null;
   }
 
   // Whether `hash` is the URL selectNode() writes for `pubkey`: the list's
@@ -2667,15 +2698,12 @@
       // a second redraw must still find it and not fetch another snapshot.
       const current = previousRequests && previousRequests.closest('.slide-over-content');
       const targetHash = hashNamesNode(location.hash, pubkey) ? location.hash : paneHash(pubkey);
+      const opener = current ? null : slideOverOpener(pubkey);
       const so = current || window.SlideOver.open({
         title: 'Node detail',
         // Resolver runs after onClose re-renders rows, so look the row up
         // by data-key after the new tbody is in place.
-        restoreFocus: function () {
-          return document.querySelector('#nodesTable tbody tr[data-key="'
-            + (window.CSS && CSS.escape ? CSS.escape(pubkey) : pubkey)
-            + '"]');
-        },
+        restoreFocus: function () { return slideOverOpenerTarget(opener, pubkey); },
         // The sheet may be stale: after browser Back it can lie over another
         // node's full page. It must not end that page's view or its URL.
         onClose: function () {

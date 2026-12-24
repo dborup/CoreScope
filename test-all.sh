@@ -32,6 +32,7 @@ run test-packet-filter.js
 run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
+run test-observer-relays.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
@@ -43,6 +44,7 @@ run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
 run test-issue-1480-account-favorites.js
+run test-342-favorites-sync.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
@@ -101,6 +103,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
 run test-issue-405-observers-listener-leak.js
@@ -274,6 +277,7 @@ run test-issue-1018-owner-guide-docs.js
 run test-issue-1197-m5-owner-guide-docs.js
 run test-issue-1247-exit-node-docs.js
 run test-issue-1397-score-margin-docs.js
+run test-issue-1677-guide-docs.js
 run test-issue-1033-map-guide-stale.js
 run test-docs-links.js
 run test-issue-727-m4-share-customizer.js
@@ -406,11 +410,13 @@ run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-issue-1326-home-newcomer.js
+run test-issue-1326-kommune-search.js
 run test-issue-1491-home-first-screen.js
 run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-analytics-dagi-links.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js

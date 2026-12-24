@@ -4394,7 +4394,7 @@ Resolve path hop hex prefixes to node names with regional disambiguation.
 
 ## GET /api/traces/:hash
 
-All observations of a specific packet hash, sorted chronologically.
+All observations of a specific packet hash, first heard first: in the order the site received them, not by each observer's own clock (`time`), which can be wrong.
 
 ### Path Parameters
 

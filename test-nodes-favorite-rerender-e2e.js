@@ -27,6 +27,13 @@
 // actual click on an actual rendered <button class="fav-star">, not a
 // direct call to computeDisplayOrder() in isolation and not a source-regex
 // check.
+//
+// #1658: the same redraw used to put the focus on the row, so a second Space
+// on the star selected the node. The focus now stays on the star in the
+// node's row wherever it moved (TableFocus.capture/target, as on Observers
+// #1632); a node that leaves the list gives the row in its place, the last
+// row, or the table header. Space is pressed twice with real keys at
+// 1280x800 and 375x560.
 'use strict';
 const { chromium } = require('playwright');
 const http = require('http');
@@ -52,16 +59,18 @@ function startServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<!DOCTYPE html><html><body><table><tbody id="nodesBody"></tbody></table></body></html>');
+      // #1658: a sortable header that takes the focus, as TableSort makes
+      // it on the real page: where the focus goes when no row is left.
+      res.end('<!DOCTYPE html><html><body><table id="nodesTable"><thead><tr><th tabindex="0" data-sort-key="name">Name</th></tr></thead><tbody id="nodesBody"></tbody></table></body></html>');
     });
     server.listen(0, '127.0.0.1', () => resolve(server));
   });
 }
 
-async function makePage(browser, baseUrl) {
+async function makePage(browser, baseUrl, opts) {
   // A fresh context per test -- not just a fresh page -- so localStorage
   // (favorites, claimed nodes) never leaks between test cases.
-  const context = await browser.newContext();
+  const context = await browser.newContext(opts || {});
   const page = await context.newPage();
   const requests = [];
   // Only /api/* requests count as "the click triggered a network call" --
@@ -106,8 +115,12 @@ async function makePage(browser, baseUrl) {
   // escapeHtml, truncate, ...), real nodes.js (renderRows,
   // computeDisplayOrder), real nodes-export.js (NodesExport).
   await page.addScriptTag({ path: APP_JS });
-  // #1018: index.html loads my-nodes.js before nodes.js.
+  // #1018: index.html loads my-nodes.js before nodes.js; #342 M2:
+  // favorites.js (the favorites store app.js reads) right after it.
   await page.addScriptTag({ path: path.join(__dirname, 'public', 'my-nodes.js') });
+  await page.addScriptTag({ path: path.join(__dirname, 'public', 'favorites.js') });
+  // #1658: index.html loads table-focus.js before nodes.js.
+  await page.addScriptTag({ path: path.join(__dirname, 'public', 'table-focus.js') });
   await page.addScriptTag({ path: NODES_JS });
   await page.addScriptTag({ path: NODES_EXPORT_JS });
 
@@ -258,7 +271,10 @@ async function seedAndRender(page, fixture, sortState) {
     await context.close();
   });
 
-  await test('focus is restored to the favorited row after the immediate re-render (existing #1616 mechanism)', async () => {
+  // #1658: the focus stays on the star through the redraw a toggle causes,
+  // in the node's row wherever the redraw put it (TableFocus.capture and
+  // TableFocus.target, as on Observers, #1632).
+  await test('a click on a star leaves the focus on that star in its moved row, with no focus ring', async () => {
     const { page, context } = await makePage(browser, baseUrl);
     const alpha = node('alpha', { name: 'Alpha' });
     const bravo = node('bravo', { name: 'Bravo' });
@@ -266,14 +282,168 @@ async function seedAndRender(page, fixture, sortState) {
 
     await page.click('button[data-fav="' + bravo.public_key + '"]');
 
-    const focused = await page.evaluate(() => {
+    const f = await focusInfo(page);
+    if (f.star !== bravo.public_key || f.row !== 0) {
+      throw new Error('after the click the focus is not on the favorited star in its moved row: ' + JSON.stringify(f));
+    }
+    // A click shows no focus ring, as before (#1658: a click behaves as before).
+    if (f.focusVisible) throw new Error('the star shows a focus ring after a click');
+
+    await context.close();
+  });
+
+  async function focusInfo(page) {
+    return page.evaluate(() => {
       const el = document.activeElement;
-      return { tag: el && el.tagName, dataKey: el && el.getAttribute && el.getAttribute('data-key') };
+      const tr = el && el.closest && el.closest('#nodesBody tr[data-key]');
+      return {
+        tag: el && el.tagName,
+        star: el && el.matches('.fav-star') ? el.getAttribute('data-fav') : null,
+        pressed: el && el.getAttribute ? el.getAttribute('aria-pressed') : null,
+        row: tr ? tr.sectionRowIndex : -1,
+        rowKey: tr ? tr.getAttribute('data-key') : null,
+        header: !!(el && el.closest && el.closest('#nodesTable thead')),
+        focusVisible: !!(el && el.matches && el.matches(':focus-visible')),
+      };
     });
-    if (focused.tag !== 'TR' || focused.dataKey !== bravo.public_key) {
-      throw new Error('focus was not restored to the favorited row after the immediate re-render: ' + JSON.stringify(focused));
+  }
+
+  // Focus the row (as Tab reaches it), then Tab to its star, the row's first
+  // control: real keys only.
+  async function tabToStar(page, pk) {
+    await page.evaluate(k => document.querySelector('#nodesBody tr[data-key="' + k + '"]').focus(), pk);
+    await page.keyboard.press('Tab');
+    const f = await focusInfo(page);
+    if (f.star !== pk) throw new Error('Tab from the row did not reach its star: ' + JSON.stringify(f));
+  }
+
+  for (const [w, h, touch] of [[1280, 800, false], [375, 560, true]]) {
+    const at = w + 'x' + h;
+
+    await test(at + ': Space on a star twice toggles it on and off, the focus stays on that star as its row moves', async () => {
+      const { page, context } = await makePage(browser, baseUrl, { viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
+      const alpha = node('alpha', { name: 'Alpha' });
+      const bravo = node('bravo', { name: 'Bravo' });
+      const charlie = node('charlie', { name: 'Charlie' });
+      await seedAndRender(page, [alpha, bravo, charlie]);
+      await tabToStar(page, charlie.public_key);
+
+      await page.keyboard.press('Space');
+      let f = await focusInfo(page);
+      if (f.star !== charlie.public_key || f.pressed !== 'true' || f.row !== 0) {
+        throw new Error('after the first Space the focus is not on the on star of Charlie, now first: ' + JSON.stringify(f));
+      }
+      if (!f.focusVisible) throw new Error('the star lost its keyboard focus ring after the first Space');
+
+      // The second Space goes to the same star, with no Tab in between.
+      await page.keyboard.press('Space');
+      f = await focusInfo(page);
+      if (f.star !== charlie.public_key || f.pressed !== 'false' || f.row !== 2) {
+        throw new Error('after the second Space the focus is not on the off star of Charlie, back last: ' + JSON.stringify(f));
+      }
+      const order = await domOrder(page);
+      if (order.join(',') !== [alpha.public_key, bravo.public_key, charlie.public_key].join(',')) {
+        throw new Error('the second Space did not restore the order: ' + order.join(','));
+      }
+      const favs = await page.evaluate(() => getFavorites());
+      if (favs.length) throw new Error('favorites after two toggles: ' + JSON.stringify(favs));
+
+      await context.close();
+    });
+
+    await test(at + ': a ' + (touch ? 'tap' : 'click') + ' on a star toggles it and reorders, as before', async () => {
+      const { page, context } = await makePage(browser, baseUrl, { viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
+      const alpha = node('alpha', { name: 'Alpha' });
+      const bravo = node('bravo', { name: 'Bravo' });
+      await seedAndRender(page, [alpha, bravo]);
+      const star = page.locator('button[data-fav="' + bravo.public_key + '"]');
+      if (touch) await star.tap(); else await star.click();
+      const order = await domOrder(page);
+      if (order[0] !== bravo.public_key) throw new Error('the ' + (touch ? 'tap' : 'click') + ' did not move Bravo first: ' + order.join(','));
+      const f = await focusInfo(page);
+      if (f.tag === 'BODY') throw new Error('the focus fell to <body>');
+      if (f.focusVisible) throw new Error('a focus ring shows after a ' + (touch ? 'tap' : 'click'));
+      await context.close();
+    });
+  }
+
+  await test('a focused star whose node leaves the list gives the row now in its place, not <body>', async () => {
+    const { page, context } = await makePage(browser, baseUrl);
+    const alpha = node('alpha', { name: 'Alpha' });
+    const bravo = node('bravo', { name: 'Bravo' });
+    const charlie = node('charlie', { name: 'Charlie' });
+    const delta = node('delta', { name: 'Delta' });
+    await seedAndRender(page, [alpha, bravo, charlie, delta]);
+    await tabToStar(page, bravo.public_key);
+
+    // A redraw without Bravo (a WS update, a filter): Charlie now sits where
+    // Bravo was, and is not the last row.
+    await page.evaluate(keep => { window._nodesSetFiltered(window._nodesGetFiltered().filter(n => keep.includes(n.public_key))); window._nodesRenderRows(); },
+      [alpha.public_key, charlie.public_key, delta.public_key]);
+    let f = await focusInfo(page);
+    if (f.star !== charlie.public_key || f.row !== 1) {
+      throw new Error('the focus did not go to the star of the row now in the gone row\'s place: ' + JSON.stringify(f));
     }
 
+    // The last row gone: the row now last.
+    await page.evaluate(() => { window._nodesSetFiltered(window._nodesGetFiltered().slice(0, 1)); window._nodesRenderRows(); });
+    f = await focusInfo(page);
+    if (f.star !== alpha.public_key || f.row !== 0) {
+      throw new Error('the focus did not go to the star of the last row left: ' + JSON.stringify(f));
+    }
+
+    // No node left ("No nodes found"): the table's first control, the header.
+    await page.evaluate(() => { window._nodesSetFiltered([]); window._nodesRenderRows(); });
+    f = await focusInfo(page);
+    if (!f.header) throw new Error('with no row left the focus did not go to the table header: ' + JSON.stringify(f));
+
+    await context.close();
+  });
+
+  await test('Space on a star deep in a long list does not scroll, though its row moves first', async () => {
+    const { page, context } = await makePage(browser, baseUrl, { viewport: { width: 375, height: 560 } });
+    const many = Array.from({ length: 80 }, (_, i) => node('n' + i, { name: 'Node ' + String(i).padStart(3, '0') }));
+    await seedAndRender(page, many);
+    await tabToStar(page, many[60].public_key);
+    const before = await page.evaluate(() => window.scrollY);
+    if (before < 300) throw new Error('precondition: the list is not scrolled, scrollY ' + before);
+
+    await page.keyboard.press('Space');
+    const f = await focusInfo(page);
+    if (f.star !== many[60].public_key || f.row !== 0) throw new Error('the focus is not on the star, now first: ' + JSON.stringify(f));
+    const after = await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok(window.scrollY)))));
+    if (after !== before) throw new Error('Space scrolled the list from ' + before + ' to ' + after);
+    await context.close();
+  });
+
+  await test('a focused row (not its star) keeps the focus on that row through a redraw that moves it (#1616)', async () => {
+    const { page, context } = await makePage(browser, baseUrl);
+    const alpha = node('alpha', { name: 'Alpha' });
+    const bravo = node('bravo', { name: 'Bravo' });
+    await seedAndRender(page, [alpha, bravo]);
+    await page.evaluate(pk => {
+      document.querySelector('#nodesBody tr[data-key="' + pk + '"]').focus();
+      localStorage.setItem('meshcore-favorites', JSON.stringify([pk]));
+      window._nodesRenderRows();
+    }, bravo.public_key);
+    const f = await focusInfo(page);
+    if (f.tag !== 'TR' || f.rowKey !== bravo.public_key || f.row !== 0) {
+      throw new Error('the focus did not stay on the moved row: ' + JSON.stringify(f));
+    }
+    await context.close();
+  });
+
+  await test('a redraw while the focus is outside the table leaves it there', async () => {
+    const { page, context } = await makePage(browser, baseUrl);
+    const alpha = node('alpha', { name: 'Alpha' });
+    await seedAndRender(page, [alpha]);
+    await page.evaluate(() => {
+      const b = document.createElement('button'); b.id = 'outside'; b.textContent = 'x';
+      document.body.appendChild(b); b.focus();
+      window._nodesRenderRows();
+    });
+    const id = await page.evaluate(() => document.activeElement.id);
+    if (id !== 'outside') throw new Error('the redraw moved a focus outside the table to ' + id);
     await context.close();
   });
 

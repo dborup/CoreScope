@@ -486,6 +486,11 @@ type Config struct {
 	// features read the same hourly ring.
 	RepeaterRequestStats *RepeaterRequestStatsConfig `json:"-"`
 
+	// #1645: the automaticSenders section (automatic_senders_config.go),
+	// read by canonical keys at startup only. nil when absent or not an
+	// object: the defaults apply (off).
+	AutomaticSenders *AutomaticSendersConfig `json:"-"`
+
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
 	ClientRegions *ClientRegionsConfig `json:"clientRegions,omitempty"`
@@ -1392,6 +1397,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	c.ExitNodeHint = readExitNodeHintConfig(keys, c.logf)
 	c.RepeaterRequestStats = readRepeaterRequestStatsConfig(keys, c.logf)
+	c.AutomaticSenders = readAutomaticSendersConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")

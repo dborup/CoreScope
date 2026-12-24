@@ -60,6 +60,7 @@
     "NodeShare": "readonly",
     "MyMeshObservers": "readonly",
     "MyNodes": "readonly",
+    "Favorites": "readonly",
     "Account": "readonly",
     "AccountLinks": "readonly",
     "OwnerBadge": "readonly",

@@ -55,6 +55,35 @@ corescope-anomaly export -db /snap/meshcore.db -immutable \
 - `-out` must not exist. The file appears only when the export succeeds. The
   summary (counts only) is printed as JSON on stderr.
 
+### Event time (optional, #1645)
+
+```sh
+corescope-anomaly export ... -event-time median
+```
+
+A line's `time` is the earliest observation within `-settle` (`earliest`, the
+default; the output is then byte-identical to before). With `median` it is
+the lower median of those observation times instead, as the server's
+`automaticSenders.eventTime` does. Observations outside the settle window
+never count. Everything else on a line is the same in both modes.
+
+One difference from the server: the export reads rows in time order, so a
+row's arrival is its own time. An observer whose clock runs behind by more
+than `-settle` therefore still starts a transmission of its own here, where
+the server (which feeds observations in the order they were stored) would
+put it with the others. The median removes skew within the settle window
+only.
+
+To replay the #474 round-3 periodic rule with both times, export twice and
+replay each file with the same config:
+
+```sh
+corescope-anomaly export -db snap.db -immutable -start S -end E -settle 30s -max-rows N -out earliest.jsonl
+corescope-anomaly export -db snap.db -immutable -start S -end E -settle 30s -max-rows N -event-time median -out median.jsonl
+corescope-anomaly replay -config p474.json -input earliest.jsonl -start S -end E -max-line-bytes 65536 -out earliest-report.json
+corescope-anomaly replay -config p474.json -input median.jsonl -start S -end E -max-line-bytes 65536 -out median-report.json
+```
+
 ### Ingest-backlog flag (optional, #473)
 
 ```sh

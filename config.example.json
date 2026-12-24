@@ -541,6 +541,7 @@
     "sessionMaxDays": 90,
     "loginCodeMinutes": 15,
     "maxMyNodes": 200,
+    "maxFavorites": 200,
     "loginsPerHour": 120,
     "loginsPerMinutePerIP": 2,
     "writesPerHour": 600,
@@ -632,6 +633,44 @@
     "windowDays": 7,
     "listRequestersFromPerDay": 100,
     "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. Invalid values use the defaults shown. Restart the server after changing these settings."
+  },
+  "automaticSenders": {
+    "enabled": false,
+    "excludeChannels": ["#wardriving"],
+    "windowDays": 7,
+    "maxEntries": 500,
+    "mergeGapHours": 6,
+    "eventTime": "median",
+    "rule": {
+      "minPeriod": "1m",
+      "maxPeriod": "1h",
+      "burstGap": "15s",
+      "jitterAbs": "10s",
+      "jitterRel": 0.02,
+      "maxMissing": 2,
+      "minPulses": 8,
+      "historyLen": 32,
+      "minCoverage": 0.6,
+      "maxJitterFraction": 0.5,
+      "maxChance": 0.01,
+      "endAfterMissedPulses": 3,
+      "endAfterQuiet": "60m"
+    },
+    "limits": {
+      "maxKeys": 20000,
+      "stateTtl": "48h",
+      "dedupHorizon": "6h",
+      "maxDedupIds": 200000,
+      "reorderDelay": "60s",
+      "maxReorderBuffer": 4096,
+      "settle": "30s",
+      "maxPendingTx": 10000,
+      "maxObsPerTx": 512,
+      "finalizedHorizon": "6h",
+      "maxFinalizedIds": 200000,
+      "queue": 65536
+    },
+    "_comment": "#1645: GET /api/analytics/automatic-senders lists channel messages (GRP_TXT) that arrive at a steady rhythm, found by the #474 round-3 periodic rule (the rule values shown are that validated round; do not tune them without a new blind round). Off by default: no worker, no queue, no memory, and the endpoint answers like an unknown API path. The rule runs in server memory on live traffic and is rebuilt from the packet store after a restart (nothing is persisted). An observer whose clock runs further ahead than limits.settle (default 30 s) can give an entry another 'id' and 'since' after a restart, and past limits.reorderDelay (default 60 s) one message less. excludeChannels: \"#name\" or two hex digits; a name is hashed to its 1-byte channel hash, so one entry also excludes about 1 in 256 other channels. windowDays (1-14, also capped by what the store holds): how long a stopped entry stays. maxEntries (1-5000). mergeGapHours (0-48): a restart of the same key within this joins its entry. eventTime: median (default) or earliest observation time of a transmission. rule durations are Go durations (\"1m\", \"60m\"). limits bound every map; when one cuts evidence the answer says coverageReduced. maxObsPerTx (default 512) is the observations kept per message: one message on a busy mesh is heard 200 times and more. An unusable member logs one warning and keeps its default; values that together do not form a valid detector reset rule and limits to the defaults. A steady rhythm is not proof of anything: weather and ping bots are listed too. Requires a server restart."
   },
   "exitNodeHint": {
     "enabled": true,

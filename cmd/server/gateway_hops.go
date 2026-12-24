@@ -56,6 +56,9 @@ type GatewayHopObserver struct {
 	IATA         string `json:"iata,omitempty"`
 	LeftMs       int64  `json:"leftMs"`
 	CLI          bool   `json:"cli"`
+	// SiteAdmin: offered only as a site admin (as GatewayObserver's); left
+	// out otherwise.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 	// HeardTarget: it heard the target directly (Heard By), Snr the mean
 	// SNR of those receptions (nil when none was measured).
 	HeardTarget bool     `json:"heardTarget"`
@@ -153,7 +156,7 @@ func (s *Server) handleGatewayHops(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.gatewayHopsFor(w, r, g, sess, mux.Vars(r)["pubkey"])
+	s.gatewayHopsFor(w, r, g, sess, mux.Vars(r)["pubkey"], "")
 }
 
 // consoleHopsPrefix is the hops call's path on the console listener, the
@@ -173,11 +176,11 @@ func (s *Server) handleConsoleGatewayHops(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	s.gatewayHopsFor(w, r, g, sess, strings.TrimPrefix(r.URL.Path, consoleHopsPrefix))
+	s.gatewayHopsFor(w, r, g, sess, strings.TrimPrefix(r.URL.Path, consoleHopsPrefix), gateway.ViaConsole)
 }
 
 // gatewayHopsFor answers the hops call for key on either listener.
-func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, key string) {
+func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatewayService, sess accountSession, key, via string) {
 	aid := sess.claims.AccountID
 	if s.gatewayClosed(w, r, g, aid) {
 		return
@@ -193,16 +196,16 @@ func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatew
 		writeError(w, http.StatusInternalServerError, "could not check the node link")
 		return
 	}
-	if !owns {
+	if !owns && !g.siteAdmin(aid, via) {
 		writeGatewayRefusal(w, http.StatusForbidden, gwReasonNotOwner, "only a verified owner of the node sees its hops")
 		return
 	}
-	owned, err := s.accountsSvc().ownedNodes(ctx, aid)
+	scouts, err := s.gatewayScoutsFor(ctx, g, aid, via)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read your links")
 		return
 	}
-	resp, err := s.gatewayHops(ctx, g, target, owned, g.now())
+	resp, err := s.gatewayHops(ctx, g, target, scouts, g.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not work out the hops")
 		return
@@ -214,9 +217,9 @@ func (s *Server) gatewayHopsFor(w http.ResponseWriter, r *http.Request, g *gatew
 // kept base, copied, with the target's part added. Cost on top of the
 // base: the target's evidence (targetEvidence, as the routes call reads
 // it) and its Heard By, one pass over the base's lists. The base is shared
-// by every account; the observers are filtered after it, to those of owned
-// (keys in lower case: the account's own Scouts, ownedNodes).
-func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target string, owned map[string]bool, now time.Time) (GatewayHopsResponse, error) {
+// by every account; the observers are filtered after it, to the account's
+// scouts (its own, or every one for a site admin).
+func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target string, scouts gatewayScouts, now time.Time) (GatewayHopsResponse, error) {
 	resp := GatewayHopsResponse{Target: target, MaxHops: g.limits.MaxHops, NeedsEvidence: g.cfg.OwnRouteEvidence(),
 		Observers: []GatewayHopObserver{}, Repeaters: []GatewayHopRepeater{}, Links: []GatewayHopLink{}}
 	base, err := s.gatewayHopsBase(ctx, g, now)
@@ -231,10 +234,11 @@ func (s *Server) gatewayHops(ctx context.Context, g *gatewayService, target stri
 	}
 	own := target[:gateway.HopHexLen]
 	for _, o := range base.observers {
-		if !owned[strings.ToLower(o.Observer)] {
+		if !scouts.has(o.Observer) {
 			continue
 		}
 		o.Snr, o.HeardTarget = heard[strings.ToUpper(o.Observer)]
+		o.SiteAdmin = scouts.onlyAsAdmin(o.Observer)
 		hears := make([]GatewayHopHeard, 0, len(o.Hears))
 		for _, h := range o.Hears {
 			if h.Prefix != own {
@@ -382,12 +386,11 @@ func (s *Server) buildGatewayHopsBase(ctx context.Context, g *gatewayService, no
 // each repeater with 2-byte paths confirmed whose forwarding is not known
 // to be off, alone among the repeaters and rooms under its prefix (?1, its
 // length in hex), with its name, position and, for the identity rule, its
-// observer name when it is an observer too and its inactive name
-// (gateway.SQLInactiveName; sqlHopRepeatersNoInactive without
+// observer names (gateway.SQLObserverNames: one index search each) and its
+// inactive name (gateway.SQLInactiveName; sqlHopRepeatersNoInactive without
 // inactive_nodes).
 const (
-	sqlHopRepeatersHead = `SELECT n.public_key, COALESCE(n.name, ''), n.lat, n.lon,
-		COALESCE((SELECT o.name FROM observers o WHERE o.id IN (UPPER(n.public_key), n.public_key) LIMIT 1), ''), `
+	sqlHopRepeatersHead       = `SELECT n.public_key, COALESCE(n.name, ''), n.lat, n.lon, ` + gateway.SQLObserverNames + `, `
 	sqlHopRepeaters           = sqlHopRepeatersHead + gateway.SQLInactiveName + sqlHopRepeatersTail
 	sqlHopRepeatersNoInactive = sqlHopRepeatersHead + `''` + sqlHopRepeatersTail
 	sqlHopRepeatersTail       = `
@@ -414,13 +417,17 @@ func (db *DB) hopRepeaters(ctx context.Context, cfg *Config) ([]GatewayHopRepeat
 	defer rows.Close()
 	out := []GatewayHopRepeater{}
 	for rows.Next() {
-		var pk, name, observerName, inactiveName string
+		var pk, name, observers, inactiveName string
 		var lat, lon sql.NullFloat64
-		if err := rows.Scan(&pk, &name, &lat, &lon, &observerName, &inactiveName); err != nil {
+		if err := rows.Scan(&pk, &name, &lat, &lon, &observers, &inactiveName); err != nil {
+			return nil, err
+		}
+		names, err := gateway.IdentityNames(name, inactiveName, observers)
+		if err != nil {
 			return nil, err
 		}
 		pk = strings.ToLower(pk)
-		if len(pk) != 64 || identityHidden(cfg, pk, name, observerName, inactiveName) {
+		if len(pk) != 64 || identityHidden(cfg, pk, names...) {
 			continue
 		}
 		h := GatewayHopRepeater{Prefix: pk[:gateway.HopHexLen], Pubkey: pk, Name: name}

@@ -96,9 +96,9 @@ func (r *telRig) answerTurn(lost ...byte) []byte {
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	var sent []byte
 	for i := 0; i < 5; i++ {
-		before := len(r.pub.calls)
+		before := len(r.pub.calls())
 		r.tick(30 * time.Second)
-		if len(r.pub.calls) == before {
+		if len(r.pub.calls()) == before {
 			return sent
 		}
 		typ := r.sentType()
@@ -151,8 +151,8 @@ func TestTelemetryDailyFollowAnAnsweredStatus(t *testing.T) {
 
 	r.tick(30 * time.Second)
 	ownerSent := r.clock.Unix()
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
-		t.Fatalf("published %d, the third is not GET_OWNER_INFO", len(r.pub.calls))
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
+		t.Fatalf("published %d, the third is not GET_OWNER_INFO", len(r.pub.calls()))
 	}
 	if d := r.daily(); !is64(d.ownerAt, ownerSent) || d.firmware != nil {
 		t.Fatalf("after sending: owner_at %v, firmware %v", d.ownerAt, d.firmware)
@@ -165,8 +165,8 @@ func TestTelemetryDailyFollowAnAnsweredStatus(t *testing.T) {
 
 	r.tick(30 * time.Second)
 	neighboursSent := r.clock.Unix()
-	if len(r.pub.calls) != 4 || r.sentType() != gateway.ReqTypeGetNeighbours {
-		t.Fatalf("published %d, the fourth is not GET_NEIGHBOURS", len(r.pub.calls))
+	if len(r.pub.calls()) != 4 || r.sentType() != gateway.ReqTypeGetNeighbours {
+		t.Fatalf("published %d, the fourth is not GET_NEIGHBOURS", len(r.pub.calls()))
 	}
 	_, _, _, plain := r.lastTX()
 	if !bytes.Equal(plain[5:11], []byte{0, gateway.NeighboursPerAnswer, 0, 0, 2, gateway.NeighbourPrefixLen}) {
@@ -183,12 +183,12 @@ func TestTelemetryDailyFollowAnAnsweredStatus(t *testing.T) {
 	}
 
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 5 || r.sentType() != reqKindClock {
-		t.Fatalf("published %d, the fifth is not the clock", len(r.pub.calls))
+	if len(r.pub.calls()) != 5 || r.sentType() != reqKindClock {
+		t.Fatalf("published %d, the fifth is not the clock", len(r.pub.calls()))
 	}
 	// Nothing more this turn, and none of them moved the turn.
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 5 {
+	if len(r.pub.calls()) != 5 {
 		t.Fatal("asked more in the same turn")
 	}
 	if lastTry, _, _, _, _ := r.node(); !is64(lastTry, start) {
@@ -273,8 +273,8 @@ func TestTelemetryDailyWaitForAnAnsweredTurn(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		r.tick(30 * time.Second)
 	}
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("published %d after an unanswered status", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("published %d after an unanswered status", len(r.pub.calls()))
 	}
 	if d := r.daily(); d.ownerAt != nil || d.neighboursAt != nil {
 		t.Fatal("daily requests marked asked")
@@ -292,7 +292,7 @@ func TestTelemetryDailyWithTheStatusOff(t *testing.T) {
 		t.Fatal("the turn is not the sensors")
 	}
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 1 {
+	if len(r.pub.calls()) != 1 {
 		t.Fatal("a daily request followed an unanswered turn")
 	}
 	r.tr.Observe(r.answer(false, r.sentTag(), lpp))
@@ -302,15 +302,15 @@ func TestTelemetryDailyWithTheStatusOff(t *testing.T) {
 	}
 	r.tr.Observe(r.answer(false, r.sentTag(), []byte(ownerText)))
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 3 || r.sentType() != gateway.ReqTypeGetNeighbours {
+	if len(r.pub.calls()) != 3 || r.sentType() != gateway.ReqTypeGetNeighbours {
 		t.Fatal("the neighbours did not follow")
 	}
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 4 || r.sentType() != reqKindClock {
+	if len(r.pub.calls()) != 4 || r.sentType() != reqKindClock {
 		t.Fatal("the clock did not follow")
 	}
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 4 {
+	if len(r.pub.calls()) != 4 {
 		t.Fatal("asked more in the same turn")
 	}
 }
@@ -365,8 +365,8 @@ func TestTelemetryLostDailyWaitsForAnAnsweredTurn(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		r.tick(30 * time.Second)
 	}
-	if len(r.pub.calls) != 6 || r.sentType() != gateway.ReqTypeGetStatus {
-		t.Fatalf("published %d after an unanswered status, the last %s", len(r.pub.calls), reqNames([]byte{r.sentType()}))
+	if len(r.pub.calls()) != 6 || r.sentType() != gateway.ReqTypeGetStatus {
+		t.Fatalf("published %d after an unanswered status, the last %s", len(r.pub.calls()), reqNames([]byte{r.sentType()}))
 	}
 	r.tick(start.Add(2 * time.Hour).Sub(r.clock))
 	if sent := r.answerTurn(); reqNames(sent) != "owner" {
@@ -398,8 +398,8 @@ func TestTelemetryRefusedDailyWaitsADay(t *testing.T) {
 	}
 	r.tick(30 * time.Second)
 	r.tick(30 * time.Second)
-	if len(r.pub.calls) != 4 { // the status, the owner request's one try, the neighbours, the clock
-		t.Fatalf("published %d", len(r.pub.calls))
+	if len(r.pub.calls()) != 4 { // the status, the owner request's one try, the neighbours, the clock
+		t.Fatalf("published %d", len(r.pub.calls()))
 	}
 	// The neighbours and clock requests got no answer: the next answered
 	// turn asks them once more, and not the refused owner request.
@@ -419,17 +419,17 @@ func TestTelemetryDailyWaitForTheObserverAndThePublisher(t *testing.T) {
 	r.tr.Observe(r.answer(false, r.sentTag(), stats(10_000, 100, 1000, 5000, 800, -112)))
 	r.pub.down = true
 	r.tick(30 * time.Second)
-	if d := r.daily(); len(r.pub.calls) != 1 || d.ownerAt != nil {
+	if d := r.daily(); len(r.pub.calls()) != 1 || d.ownerAt != nil {
 		t.Fatal("sent or marked asked with the publisher down")
 	}
 	r.pub.down = false
 	seedSent(t, r.store, 1, "someone-else", gwObserver, r.clock.Unix())
 	r.tick(time.Second)
-	if d := r.daily(); len(r.pub.calls) != 1 || d.ownerAt != nil {
+	if d := r.daily(); len(r.pub.calls()) != 1 || d.ownerAt != nil {
 		t.Fatal("sent or marked asked inside the observer spacing")
 	}
 	r.tick(3 * time.Second)
-	if len(r.pub.calls) != 2 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
+	if len(r.pub.calls()) != 2 || r.sentType() != gateway.ReqTypeGetOwnerInfo {
 		t.Fatal("the owner request did not go once the way was free")
 	}
 }

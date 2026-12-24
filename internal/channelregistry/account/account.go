@@ -227,7 +227,9 @@ type Command struct {
 	AdminKey   string `json:"adminKey,omitempty"`   // OpAdminKeyReport: the phase 2 key, 64 lowercase hex
 	KeyStatus  string `json:"keyStatus,omitempty"`  // OpAdminKeyReport
 	AccessList string `json:"accessList,omitempty"` // OpAccessListReport: the entries in wire form, hex
-	CreatedAt  int64  `json:"createdAt"`
+	// #342 M2: the "Keep my favorites on my account" switch (OpSyncSet).
+	SyncFavorites *bool `json:"syncFavorites,omitempty"`
+	CreatedAt     int64 `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -266,6 +268,7 @@ const (
 	fAdminKey
 	fKeyStatus
 	fAccessList
+	fSyncFavorites
 )
 
 func (c Command) fields() cmdField {
@@ -304,6 +307,7 @@ func (c Command) fields() cmdField {
 	set(c.AdminKey != "", fAdminKey)
 	set(c.KeyStatus != "", fKeyStatus)
 	set(c.AccessList != "", fAccessList)
+	set(c.SyncFavorites != nil, fSyncFavorites)
 	return f
 }
 
@@ -338,6 +342,10 @@ var opFields = map[string]cmdField{
 	OpSignInTouch:          fIdentityID,
 	OpAdminKeyReport:       fPubKey | fAdminKey | fKeyStatus,
 	OpAccessListReport:     fPubKey | fAccessList,
+	OpFavoriteAdd:          fPubKey,
+	OpFavoriteRemove:       fPubKey,
+	OpFavoritesAdd:         fPubKeys,
+	OpSyncSet:              fSyncFavorites,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -363,8 +371,12 @@ func (c Command) Validate() error {
 		ok = validNodes(c.Nodes) == nil
 	case OpMyNodeAdd:
 		ok = len(c.Nodes) == 1 && validNodes(c.Nodes) == nil
-	case OpMyNodeRemove, OpLeave:
+	case OpMyNodeRemove, OpLeave, OpFavoriteAdd, OpFavoriteRemove:
 		ok = antennaclaim.ValidPubKey(c.PubKey)
+	case OpFavoritesAdd:
+		ok = validFavoriteKeys(c.PubKeys)
+	case OpSyncSet:
+		ok = c.SyncFavorites != nil
 	case OpProfileSet:
 		// #1186: opting in to show the name needs a name.
 		ok = c.DisplayName != nil && (*c.DisplayName == "" || ValidDisplayName(*c.DisplayName)) &&
@@ -443,6 +455,9 @@ type Result struct {
 	Status      string `json:"status"`
 	Error       string `json:"error,omitempty"`
 	CompletedAt int64  `json:"completedAt"`
+	// FavoritesOff is set on a done OpSyncSet that turned favorites off
+	// (#342 M2): what it deleted, for the browser that turned it off.
+	FavoritesOff *FavoritesOff `json:"favoritesOff,omitempty"`
 }
 
 // Defaults. Every limit is bounded.
@@ -508,6 +523,8 @@ type Config struct {
 	ProbationHours *int `json:"probationHours,omitempty"`
 	// Companions per account (#1129).
 	MaxIdentities int `json:"maxIdentities,omitempty"`
+	// Favorites on one account (#342 M2).
+	MaxFavorites int `json:"maxFavorites,omitempty"`
 	// CompanionSignIn (#1170 M2): signing in with the companion's signature
 	// over Bluetooth/USB. Off by default; read from the exact key
 	// accounts.companionSignIn.enabled only (ApplyGates).
@@ -576,6 +593,8 @@ type Limits struct {
 	Probation time.Duration // a new co-owner's edits go to review this long; 0 is off
 	// Companions per account (#1129).
 	MaxIdentities int
+	// Favorites on one account (#342 M2).
+	MaxFavorites int
 	// Gateway phase 2 admin keys kept per account and node. Not
 	// an accounts setting: the ingestor sets it from gateway.adminKeysMax.
 	AdminKeysMax int
@@ -618,6 +637,7 @@ func (c *Config) Limits() Limits {
 	l.MaxPendingLinks = MaxPendingLinks
 	l.Probation = probationLimit(in.ProbationHours)
 	l.MaxIdentities = bounded(in.MaxIdentities, HardMaxIdentities, DefaultMaxIdentities)
+	l.MaxFavorites = bounded(in.MaxFavorites, HardMaxFavorites, DefaultMaxFavorites)
 	return l
 }
 

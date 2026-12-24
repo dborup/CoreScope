@@ -68,9 +68,10 @@
 #                            PREFLIGHT-XSS-OPTOUT: <file>:<line> reason="<≥40ch>"
 #                          AND the PR carries the `xss-optout` label (passed
 #                          via $PREFLIGHT_PR_LABELS, space/comma-separated).
-#   $0 --diff [BASE]       Walk git diff $BASE...HEAD for public/**/*.{js,html}
-#                          and apply the same rules to added lines only.
-#                          BASE defaults to origin/master.
+#   $0 --diff [BASE]       Walk git diff $BASE...HEAD for the files under
+#                          SCAN_PATHS (public/ and admin-console/, *.js and
+#                          *.html) and apply the same rules to added lines
+#                          only. BASE defaults to origin/master.
 #
 # CI scope: the PR-only `--diff` step in .github/workflows/deploy.yml sets
 # PREFLIGHT_PR_BODY and PREFLIGHT_PR_LABELS but NEVER PREFLIGHT_TEST_FILES.
@@ -93,6 +94,11 @@
 #   built-in default below                         (minimum viable set)
 
 set -u
+
+# The files --diff scans: the SPA (public/) and the gateway admin console
+# (admin-console/, a page of its own), *.js and *.html. One ERE over the
+# repo-relative paths git diff prints.
+SCAN_PATHS='^(public|admin-console)/.*\.(js|html)$'
 
 # Default allowlist — kept in lockstep with the skill-side
 # data/xss-node-controlled-fields.txt. Add new node/MQTT-controlled
@@ -481,8 +487,8 @@ scan_diff() {
   local base="$1"
   local files
   files=$(git diff "$base"...HEAD --name-only --diff-filter=AM \
-            | grep -E '^public/.*\.(js|html)$' || true)
-  [ -z "$files" ] && { echo "check-xss-sinks: no public/**/*.{js,html} changes to scan"; return 0; }
+            | grep -E "$SCAN_PATHS" || true)
+  [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,html} changes to scan"; return 0; }
   local rc=0
   local file
   while IFS= read -r file; do

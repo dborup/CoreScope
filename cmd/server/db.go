@@ -897,6 +897,10 @@ type PacketResult struct {
 	// an answer that was not cut.
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
+	// Partial says packets in the query's window are no longer in memory
+	// and SQLite could not be read, so the answer may leave some out
+	// (#1533). Absent from a complete answer.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // QueryPackets returns paginated, filtered packets as transmissions (matching Node.js shape).
@@ -1653,7 +1657,8 @@ func (db *DB) queryNodeAdvertRows(observations, routeClass bool, whereTail strin
 }
 
 // getObservationsForTransmissions fetches all observations for a set of transmission IDs,
-// returning a map of txID → []observation maps (matching Node.js recentAdverts shape).
+// returning a map of txID → []observation maps (matching Node.js recentAdverts shape),
+// each first heard first: the lowest id (heardFirst), not the observer's clock (#1547).
 func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]interface{} {
 	result := make(map[int][]map[string]interface{})
 	if len(txIDs) == 0 {
@@ -1675,14 +1680,14 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			FROM observations o
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		querySQL = fmt.Sprintf(`SELECT o.transmission_id, o.id, o.observer_id, o.observer_name, COALESCE(obs.iata, '') AS observer_iata,
 			o.direction, o.snr, o.rssi, o.score, o.path_json, o.timestamp AS obs_timestamp
 			FROM observations o
 			LEFT JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
-			ORDER BY o.timestamp DESC`, strings.Join(placeholders, ","))
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	}
 
 	rows, err := db.conn.Query(querySQL, args...)
@@ -2485,7 +2490,8 @@ func (db *DB) GetNetworkStatus(healthThresholds HealthThresholds, blacklisted fu
 	}, nil
 }
 
-// GetTraces returns observations for a hash using direct table queries.
+// GetTraces returns observations for a hash using direct table queries, first
+// heard first (heardFirst): an observer's clock can be wrong (#1547).
 func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 	var querySQL string
 	if db.isV3() {
@@ -2496,7 +2502,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			JOIN transmissions t ON t.id = o.transmission_id
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.id`
 	} else {
 		querySQL = `SELECT o.observer_id, o.observer_name,
 			strftime('%Y-%m-%dT%H:%M:%fZ', o.timestamp, 'unixepoch') AS timestamp,
@@ -2504,7 +2510,7 @@ func (db *DB) GetTraces(hash string) ([]map[string]interface{}, error) {
 			FROM observations o
 			JOIN transmissions t ON t.id = o.transmission_id
 			WHERE t.hash = ?
-			ORDER BY o.timestamp ASC`
+			ORDER BY o.id`
 	}
 	rows, err := db.conn.Query(querySQL, strings.ToLower(hash))
 	if err != nil {
@@ -6514,11 +6520,14 @@ func (db *DB) getChannelScopeRegions(since string) (map[string][]string, error) 
 func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsResponse, error) {
 	var since string
 	var bucketExpr string
+	windowDur := 24 * time.Hour
 	switch window {
 	case "1h":
+		windowDur = time.Hour
 		since = time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT%H:', first_seen) || printf('%02d', (CAST(strftime('%M', first_seen) AS INTEGER) / 5) * 5) || ':00Z'`
 	case "7d":
+		windowDur = 7 * 24 * time.Hour
 		since = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`
 	default:
@@ -6747,6 +6756,14 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 		return nil, err
 	}
 	resp.GPSShares = gpsShares
+
+	// Passive wardriving (#1643): discovery requests and answers. Not
+	// tied to the channel; the handler names it per request.
+	discovery, err := db.getWardrivingDiscovery(since, bucketExpr, windowDur)
+	if err != nil {
+		return nil, err
+	}
+	resp.Discovery = discovery
 
 	return resp, nil
 }
@@ -7039,17 +7056,22 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 	var obsQuery string
 	if db.isV3() {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
-			WHERE o.transmission_id IN (%s)`, strings.Join(placeholders, ","))
+			WHERE o.transmission_id IN (%s)
+			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	}
+	// #1547: each message's observations first heard first, the lowest id
+	// (heardFirst), not by the observer's clock. The order is the
+	// transmission_id index's own, so SQLite needs no sort for it.
 	obsRows, err := db.conn.Query(obsQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("wardriving sender messages observations query: %w", err)
@@ -7066,10 +7088,10 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 
 	for obsRows.Next() {
 		var txID int64
-		var observerName sql.NullString
+		var observerPubkey, observerName sql.NullString
 		var snr, rssi sql.NullFloat64
 		var direction, pathJSON sql.NullString
-		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
+		if err := obsRows.Scan(&txID, &observerPubkey, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
 			continue
 		}
 		idx, ok := txIndex[txID]
@@ -7081,8 +7103,9 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			ObserverName: observerName.String,
 			// #1371: as measured; the response has no null, so no reading
 			// stays 0 as a NULL column always did.
-			SNR:  measuredSNR(snr, rssi, direction.String).Float64,
-			RSSI: measuredRSSI(rssi, direction.String).Float64,
+			SNR:            measuredSNR(snr, rssi, direction.String).Float64,
+			RSSI:           measuredRSSI(rssi, direction.String).Float64,
+			observerPubkey: observerPubkey.String,
 		})
 		if pathJSON.Valid && pathJSON.String != "" {
 			var path []string
