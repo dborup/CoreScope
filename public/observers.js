@@ -331,6 +331,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       var row = e.target.closest('tr[data-action="navigate"]');
       if (!row) return;
       if (e.key !== 'Enter' && e.key !== ' ') return;
+      // #1644 — Space on the compare box ticks it: a key on a control in
+      // the row is the control's.
+      if (!window.TableFocus.rowKey(e, row)) return;
       e.preventDefault();
       if (window.SlideOver && window.SlideOver.shouldUse()) {
         openObserverSlideOver(row.dataset.value);

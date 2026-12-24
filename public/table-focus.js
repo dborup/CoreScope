@@ -1,6 +1,7 @@
 /* === CoreScope — table-focus.js ===
  * Keep the keyboard focus in a table through a redraw that replaces its rows
- * (#1581, #1596 Packets) or the whole table (#1632 Observers).
+ * (#1581, #1596 Packets) or the whole table (#1632 Observers), and tell a
+ * clickable row's own key from a key on a control inside it (#1644).
  *
  *   TableFocus.focusables(root)        -> the controls Tab visits in root,
  *                                         in tab order (also SlideOver's).
@@ -17,6 +18,10 @@
  *                                         tr is gone, the row now in f's
  *                                         place stands in (#1662).
  *   TableFocus.focus(el)               -> focus el without scrolling.
+ *   TableFocus.rowKey(e, row)          -> true when the key event e is the
+ *                                         clickable row's own: pressed on
+ *                                         row, not on a control inside it
+ *                                         (#1644).
  *
  * A snapshot holds no element: the row by its key and its place in its
  * section (thead or tbody), the cell by its index in the row, the control by
@@ -84,5 +89,19 @@
     if (el) el.focus({ preventScroll: true });
   }
 
-  window.TableFocus = { focusables: focusables, capture: capture, target: target, focus: focus };
+  // #1644: a key pressed on a control inside a clickable row belongs to that
+  // control (Space ticks a compare box, Enter follows a link); only a key on
+  // the row itself, or on what in it takes no focus, opens the row. A key
+  // event's target is the element that has the focus, so anything on the way
+  // up to the row that takes focus is a control.
+  function rowKey(e, row) {
+    var el = e && e.target;
+    if (!row || !el || !row.contains(el)) return false;
+    for (; el && el !== row; el = el.parentElement) {
+      if (el.tabIndex >= 0 || el.hasAttribute('tabindex')) return false;
+    }
+    return true;
+  }
+
+  window.TableFocus = { focusables: focusables, capture: capture, target: target, focus: focus, rowKey: rowKey };
 })();
