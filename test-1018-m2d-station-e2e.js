@@ -201,6 +201,8 @@ async function main() {
         const st = await page.locator('[data-testid="account-oneclick-status"]').textContent();
         assert.ok(/^Linked\./.test(st), 'status: ' + st);
         await tap('[data-testid="account-oneclick-done"]');
+        // #1617: the new node is a closed row; open it to reach its actions.
+        await tap(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-owner-toggle"]`);
         await page.waitForSelector(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-edit-station"]`);
       });
 
