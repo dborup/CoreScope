@@ -54,16 +54,28 @@ func BenchmarkAutomaticSendersHook1645(b *testing.B) {
 	b.Run("on/other_type", func(b *testing.B) { benchHook(b, asBenchOn(1<<20), PayloadADVERT) })
 }
 
-// The plan's bound: a hook record queued in under 1 µs.
+// asRaceBudget scales a perf budget for a -race test binary (CI runs the
+// cmd/server shards with -race): its instrumentation makes this CPU-bound
+// code about 10-15 times slower, so the bound gets a generous multiple
+// there and stays as the plan states it otherwise.
+func asRaceBudget(d time.Duration) time.Duration {
+	if raceBuild {
+		return 20 * d
+	}
+	return d
+}
+
+// The plan's bound: a hook record queued in under 1 µs (20 µs under -race).
 func TestAutomaticSendersHookUnderOneMicrosecond1645(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
 	}
+	budget := asRaceBudget(time.Microsecond)
 	r := testing.Benchmark(func(b *testing.B) { benchHook(b, asBenchOn(1<<20), PayloadGRP_TXT) })
 	ns := float64(r.T.Nanoseconds()) / float64(r.N)
-	t.Logf("hook on, GRP_TXT: %.0f ns/observation, %d allocs/op (N=%d)", ns, r.AllocsPerOp(), r.N)
-	if ns >= 1000 {
-		t.Fatalf("hook took %.0f ns per observation, bound 1 µs", ns)
+	t.Logf("hook on, GRP_TXT: %.0f ns/observation, %d allocs/op (N=%d, race %v, budget %s)", ns, r.AllocsPerOp(), r.N, raceBuild, budget)
+	if ns >= float64(budget.Nanoseconds()) {
+		t.Fatalf("hook took %.0f ns per observation, bound %s", ns, budget)
 	}
 }
 
@@ -126,7 +138,7 @@ func asSynthWeek(seed int64) []asRecord {
 	return recs
 }
 
-// The plan's bound: 7 synthetic days rebuilt in under 2 s.
+// The plan's bound: 7 synthetic days rebuilt in under 2 s (40 s under -race).
 func TestAutomaticSendersSevenDayRebuildUnderTwoSeconds1645(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing")
@@ -154,8 +166,8 @@ func TestAutomaticSendersSevenDayRebuildUnderTwoSeconds1645(t *testing.T) {
 	t.Logf("7 days: %d observations in %s (%.0f ns/observation), %d entries, %d stream keys, worker heap %+d KiB after GC (input records held throughout)",
 		len(recs), took, float64(took.Nanoseconds())/float64(len(recs)), len(s.entries), ds.Keys[1],
 		(int64(after.HeapAlloc)-int64(before.HeapAlloc))/1024)
-	if took >= 2*time.Second {
-		t.Fatalf("7-day rebuild took %s, bound 2 s", took)
+	if budget := asRaceBudget(2 * time.Second); took >= budget {
+		t.Fatalf("7-day rebuild took %s, bound %s", took, budget)
 	}
 	if len(s.entries) < 3 {
 		t.Fatalf("the three synthetic bots must be listed, got %d entries", len(s.entries))
