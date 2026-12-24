@@ -6,15 +6,12 @@
 
   // #1480: only the browser's own My Mesh list is copied. The account's
   // nodes count as favorites when read (app.js) and are never stored, so
-  // none stay behind after signing out.
+  // none stay behind after signing out. #342 M2: always into the browser's
+  // own favorites, never the account's: browser data reaches the account
+  // only by the account page's "Add all".
   function syncClaimedToFavorites() {
-    const myNodes = MyNodes.localList();
-    const favs = getStoredFavorites();
-    let changed = false;
-    myNodes.forEach(mn => {
-      if (!favs.includes(mn.pubkey)) { favs.push(mn.pubkey); changed = true; }
-    });
-    if (changed) localStorage.setItem('meshcore-favorites', JSON.stringify(favs));
+    if (typeof Favorites === 'undefined') return;
+    Favorites.addToBrowser(MyNodes.localList().map(mn => mn.pubkey));
   }
 
   let counts = {};
