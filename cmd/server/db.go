@@ -557,6 +557,17 @@ func observationEpochSQLForSchema(v3 bool) string {
 	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
 }
 
+// headerObservationOrderSQL orders a transmission's observations as
+// outranksHeader does in memory, best header first: the longer path, then
+// the lower observation id (#1653). Path length is compared as text: all
+// hops of one packet have the hash size its path_len byte sets
+// (Packet::getPathHashSize in the firmware), so within a transmission a
+// longer path is a longer string. "[]" counts as no path, as NULL does
+// (pathLen gives 0 for both). path_json appears only inside the COALESCE
+// that idx_observations_dedup indexes, so the subquery keeps reading that
+// covering index.
+const headerObservationOrderSQL = `ORDER BY CASE COALESCE(path_json, '') WHEN '[]' THEN 0 ELSE length(COALESCE(path_json, '')) END DESC, id ASC`
+
 // transmissionBaseSQL returns the SELECT columns and JOIN clause for transmission-centric queries.
 func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 	if db.isV3() {
@@ -566,7 +577,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				` + headerObservationOrderSQL + ` LIMIT 1
 			)
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx`
 	} else {
@@ -576,7 +587,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				` + headerObservationOrderSQL + ` LIMIT 1
 			)
 			LEFT JOIN observers obs2 ON obs2.id = o.observer_id`
 	}
@@ -898,8 +909,9 @@ type PacketResult struct {
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
 	// Partial says packets in the query's window are no longer in memory
-	// and SQLite could not be read, so the answer may leave some out
-	// (#1533). Absent from a complete answer.
+	// and SQLite could not be read (#1533), or was not asked because its
+	// node= filter is narrower than memory's (#1653), so the answer may
+	// leave some out. Absent from a complete answer.
 	Partial bool `json:"partial,omitempty"`
 }
 
@@ -1016,7 +1028,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
 			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+			`+headerObservationOrderSQL+` LIMIT 1
 		)
 		LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
@@ -1031,7 +1043,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
 			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+			`+headerObservationOrderSQL+` LIMIT 1
 		)
 		LEFT JOIN observers obs2 ON obs2.id = o.observer_id
 		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
