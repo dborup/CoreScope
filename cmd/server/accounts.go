@@ -196,6 +196,10 @@ type AccountResponse struct {
 	// it to this account, so the account page offers no admin console.
 	// Absent otherwise.
 	GatewayClosed bool `json:"gatewayClosed,omitempty"`
+	// GatewaySiteAdmin: the gateway is on and open to this account, and
+	// gateway.siteAdminAccounts names it, so the node page offers Ping and
+	// Guest status on every repeater (§9, Q10). Absent otherwise.
+	GatewaySiteAdmin bool `json:"gatewaySiteAdmin,omitempty"`
 }
 
 // AccountMyNodesRequest is POST /api/account/my-nodes: op "set" replaces the
@@ -1001,6 +1005,7 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[gateway] allowCompanions check failed: %v", err)
 		}
 		resp.GatewayClosed = closed
+		resp.GatewaySiteAdmin = err == nil && !closed && g.siteAdmin(sess.claims.AccountID, "")
 	}
 	writeJSON(w, resp)
 }

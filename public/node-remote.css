@@ -11,6 +11,8 @@
 .nr-label { font-size: 13px; font-weight: 600; flex-basis: 100%; }
 .nr-row .nr-select { min-height: 44px; flex: 1 1 200px; max-width: 480px; min-width: 0; box-sizing: border-box; font-size: 16px; }
 .nr-btn { min-height: 44px; min-width: 44px; }
+/* A link in a hint (the no-own line's): the theme's link colour, one piece a finger can hit. */
+.nr-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); }
 .nr-status { font-size: 13px; margin: 6px 0 0; min-height: 1em; color: var(--text-muted); overflow-wrap: anywhere; }
 .nr-status[data-kind="success"] { color: var(--status-green-text); }
 .nr-status[data-kind="warn"] { color: var(--status-amber-text); }

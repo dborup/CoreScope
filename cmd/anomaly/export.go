@@ -76,6 +76,9 @@ type exportOptions struct {
 	LateWindow, LateGap time.Duration
 	LateMinRows         int
 	LateShare           float64
+	// EventTime picks each line's time (#1645): the earliest observation
+	// within -settle (the default, unchanged output) or their lower median.
+	EventTime anomaly.EventTime
 }
 
 func (o exportOptions) validate() error {
@@ -214,7 +217,7 @@ func exportRecords(opt exportOptions, w io.Writer) (exportSummary, error) {
 	}
 	norm, err := anomaly.NewNormalizer(anomaly.NormalizerConfig{SettleWindow: opt.Settle,
 		MaxPendingTransmissions: exportMaxPending, MaxObservationsPerTransmission: exportMaxObsPerTx,
-		FinalizedHorizon: opt.Settle, MaxFinalizedIDs: exportMaxPending})
+		FinalizedHorizon: opt.Settle, MaxFinalizedIDs: exportMaxPending, EventTime: opt.EventTime})
 	if err != nil {
 		return sum, err
 	}
@@ -535,6 +538,7 @@ func runExport(args []string, stderr io.Writer) int {
 	lateMinRows := fs.Int("late-min-rows", 0, "with the other -late-* flags: rows a late burst holds at least (optional, no default)")
 	lateShare := fs.Float64("late-share", 0, "with the other -late-* flags: share of a late burst's rows that are already seen, (0, 1] (optional, no default)")
 	lateGap := fs.Duration("late-gap", 0, "with the other -late-* flags: a row is already seen when another observer heard its transmission this long before (optional, no default)")
+	eventTime := fs.String("event-time", "earliest", "a line's time: earliest (default) or median of the observations within -settle (#1645)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -549,6 +553,9 @@ func runExport(args []string, stderr io.Writer) int {
 		BacklogSilence: *silence, BacklogSpan: *spn,
 		LateWindow: *lateWindow, LateMinRows: *lateMinRows, LateShare: *lateShare, LateGap: *lateGap}
 	var err error
+	if opt.EventTime, err = anomaly.ParseEventTime(*eventTime); err != nil {
+		return usageErr(errors.New("-event-time must be earliest or median"))
+	}
 	if opt.Start, err = parseTime("start", *start); err != nil {
 		return usageErr(err)
 	}

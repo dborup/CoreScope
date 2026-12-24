@@ -151,6 +151,12 @@ type Request struct {
 	// admin console's, "" for the main app's. Only the console's may carry
 	// CLI (§9), and the audit log records it.
 	Via string `json:"via,omitempty"`
+	// SiteAdmin marks a command that goes to a repeater, or through an
+	// observer, the account has no verified link to, sent as a site admin
+	// (gateway.siteAdminAccounts): never CLI and never through the console.
+	// The ingestor checks the account against its own list again, and the
+	// audit log records the mark.
+	SiteAdmin bool `json:"siteAdmin,omitempty"`
 }
 
 // ViaConsole marks a request that came through the admin console's
@@ -285,7 +291,8 @@ func (r Request) Validate() error {
 		!isHex(r.Target, 64) || r.Target != strings.ToLower(r.Target),
 		r.Source == "",
 		r.TX == "" || r.TX != strings.ToLower(r.TX) || !isHex(r.TX, len(r.TX)),
-		r.Via != "" && r.Via != ViaConsole:
+		r.Via != "" && r.Via != ViaConsole,
+		r.SiteAdmin && r.Via == ViaConsole:
 		return errBadRequest
 	}
 	return nil

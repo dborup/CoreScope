@@ -32,6 +32,10 @@ replace github.com/meshcore-analyzer/dbschema => ../../internal/dbschema
 
 require github.com/meshcore-analyzer/lora v0.0.0
 
+require github.com/meshcore-analyzer/anomaly v0.0.0
+
+replace github.com/meshcore-analyzer/anomaly => ../../internal/anomaly
+
 replace github.com/meshcore-analyzer/lora => ../../internal/lora
 
 require (
