@@ -101,6 +101,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
 run test-issue-405-observers-listener-leak.js

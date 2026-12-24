@@ -306,7 +306,7 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/backup":         {Summary: "Download SQLite backup", Description: "Streams a consistent SQLite snapshot of the analyzer DB (VACUUM INTO). Response is application/octet-stream with attachment filename corescope-backup-<unix>.db.", Tag: "admin", Auth: true},
 
 		// Packets
-		"GET /api/packets": {Summary: "List packets", Description: "Returns decoded packets with filtering, sorting, and pagination.", Tag: "packets",
+		"GET /api/packets": {Summary: "List packets", Description: "Returns decoded packets with filtering, sorting, and pagination. Without groupByHash, a since/until window that reaches packets no longer in memory (never loaded, or evicted and not passed by afterId) is read from the database; if that fails, the in-memory answer carries partial: true (#1533).", Tag: "packets",
 			QueryParams: append([]paramMeta{
 				{Name: "limit", Description: "Max packets to return", Type: "integer"},
 				{Name: "offset", Description: "Rows to skip (default 0). Negative or unparseable values use 0. Past the end: an empty page.", Type: "integer"},

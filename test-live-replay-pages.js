@@ -177,6 +177,25 @@ test('pager: eviction of the oldest packets between pages skips nothing', () => 
   });
 });
 
+// #1533: the server marks an answer partial when packets of the window are
+// gone from its memory and it could not read them from the database.
+test('pager: an answer marked partial is remembered for the replay', () => {
+  let n = 0;
+  const pager = P.createPager({
+    since: 'S', first: { limit: 1, maxObservations: 10 }, page: { limit: 1, maxObservations: 10 },
+    fetchJson: () => { n++; return Promise.resolve({ packets: [{ id: n }], partial: n === 2 }); },
+  });
+  return pager.next().then(() => {
+    assert.strictEqual(pager.partial, false, 'a complete page');
+    return pager.next();
+  }).then(() => {
+    assert.strictEqual(pager.partial, true, 'the partial page');
+    return pager.next();
+  }).then(() => {
+    assert.strictEqual(pager.partial, true, 'stays set after a complete page');
+  });
+});
+
 // #1502 review F8: until is the server's clock, not the browser's.
 test('pager: later pages end at the server time of the first answer, not the browser clock', () => {
   const urls = [];
