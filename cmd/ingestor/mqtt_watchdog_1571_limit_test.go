@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/tls"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,8 +19,9 @@ import (
 // (disconnectedEscalationGap) gets one WARN with how long there has been no
 // open connection and how many attempts paho made, repeated with the hourly
 // heartbeat. If AttemptCount has not moved for that long, paho is not
-// retrying, and the watchdog forces a reconnect as in #1749, with the same
-// throttle. Shorter outages stay silent.
+// retrying, and the line is an escalation that says so. Nothing is forced:
+// Connect() does nothing while paho reports a retry. Shorter outages stay
+// silent.
 
 const reconnectLimitLine1571 = "no open connection to"
 
@@ -194,52 +197,112 @@ func TestMQTTStallWatchdog_OutagesInARowAreBoundedEach_1571(t *testing.T) {
 	})
 }
 
-// The hang the review describes: paho reports a retry (IsConnected true,
-// no open connection) but makes no attempt, and ConnectionLost never ran.
-// At the limit the watchdog treats it as #1749 and forces a reconnect, with
-// the same throttle. Once attempts move again it stops forcing.
-func TestMQTTStallWatchdog_HungRetryIsForced_1571(t *testing.T) {
-	t0 := time.Unix(time.Now().Unix(), 0)
-	const tag = "hung-retry"
-	w, open := retryingSim1571(tag, t0)
-	limit := disconnectedEscalationGap(tag, quietSourceThreshold)
+// The hang the review describes: paho reports a retry (IsConnected true, no
+// open connection) but makes no attempt, and ConnectionLost never ran. One
+// escalation once paho has made no attempt for the limit, then an hourly
+// heartbeat, and never a forced reconnect: Connect() does nothing in this
+// state (TestPahoConnectIsANoOpWhileRetrying_1571). The recovery line comes
+// once when the source is back. Also when paho hangs after it made attempts.
+func TestMQTTStallWatchdog_HungRetryEscalates_1571(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		trying   time.Duration // paho makes attempts this long, then hangs
+		warnings int           // reconnect-limit WARNs before the hang counts
+	}{
+		{"hung from the start", 0, 0},
+		{"hung after some attempts", 10 * time.Minute, 1},
+		{"hung long after the WARN", 40 * time.Minute, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := time.Unix(time.Now().Unix(), 0)
+			const tag = "hung-retry"
+			w, open := retryingSim1571(tag, t0)
+			limit := disconnectedEscalationGap(tag, quietSourceThreshold)
 
-	w.s.MarkMessage(t0)
-	atomic.StoreInt64(&w.s.AttemptCount, 3) // attempts from before the hang
-	open.Store(false)
-	resume := t0.Add(90 * time.Minute)
-	for at := t0.Add(time.Minute); !at.After(t0.Add(150 * time.Minute)); at = at.Add(time.Minute) {
-		if at.After(resume) {
-			atomic.AddInt64(&w.s.AttemptCount, 2)
-		}
-		tickStuck1571(w, at)
-	}
+			w.s.MarkMessage(t0)
+			atomic.StoreInt64(&w.s.AttemptCount, 3) // attempts from before the outage
+			open.Store(false)
+			lastTry := t0.Add(time.Minute) // the first tick that sees the outage
+			back := t0.Add(5 * time.Hour)
+			for at := t0.Add(time.Minute); !at.After(back.Add(30 * time.Minute)); at = at.Add(time.Minute) {
+				switch {
+				case at.Sub(t0) > time.Minute && at.Sub(t0) <= tc.trying:
+					atomic.AddInt64(&w.s.AttemptCount, 2)
+					lastTry = at
+				case at.Equal(back):
+					open.Store(true)
+					w.s.MarkReconnected(at)
+				case at.After(back) && at.Sub(t0)%(2*time.Minute) == 0:
+					w.s.MarkMessage(at)
+				}
+				tickStuck1571(w, at)
+			}
 
-	escalations := w.matching("ESCALATION")
-	forced := w.matching("WATCHDOG forcing reconnect")
-	if len(escalations) < 2 {
-		t.Fatalf("paho stuck for an hour past the limit: the escalation must fire and repeat with the throttle; got %d\n%s", len(escalations), w.summary())
+			if n := len(limitEdges1571(w)); n != tc.warnings {
+				t.Errorf("want %d reconnect-limit WARN; got %d\n%s", tc.warnings, n, w.summary())
+			}
+			escalations := w.matching("ESCALATION")
+			if len(escalations) == 0 {
+				t.Fatalf("paho made no attempt for hours: the escalation must fire\n%s", w.summary())
+			}
+			first := escalations[0]
+			if strings.Contains(first.text, "heartbeat") || first.at.Before(lastTry.Add(limit)) || first.at.After(lastTry.Add(limit+time.Minute)) {
+				t.Errorf("the escalation must come at the limit (%s) after the last attempt %s; got %s %q", limit, lastTry.Format("15:04:05"), first.at.Format("15:04:05"), first.text)
+			}
+			made := 0
+			if tc.trying > 0 {
+				made = 2 * int(tc.trying/time.Minute-1)
+			}
+			if !strings.Contains(first.text, reconnectLimitLine1571) || madeIn1571(t, first.text) != made {
+				t.Errorf("the escalation must say there is no open connection and that paho made %d attempts; got %q", made, first.text)
+			}
+			for k := 1; k < len(escalations); k++ {
+				if gap := escalations[k].at.Sub(escalations[k-1].at); gap != livenessHeartbeatInterval || !strings.Contains(escalations[k].text, "heartbeat") {
+					t.Errorf("the escalation repeats with the hourly heartbeat; line %d came after %s: %q", k, gap, escalations[k].text)
+				}
+			}
+			if want := 1 + int(back.Add(-time.Minute).Sub(first.at)/livenessHeartbeatInterval); len(escalations) != want {
+				t.Errorf("want %d escalation lines until the source is back; got %d\n%s", want, len(escalations), w.summary())
+			}
+			if n := len(w.matching("WATCHDOG forcing reconnect")); n != 0 {
+				t.Errorf("a forced reconnect does nothing while paho reports a retry; got %d\n%s", n, w.summary())
+			}
+			if n := len(w.stallEdges()); n != 0 {
+				t.Errorf("no stall WARN while there is no open connection; got %d\n%s", n, w.summary())
+			}
+			if r := w.matching("messages flowing again"); len(r) != 1 || r[0].at.Before(back) {
+				t.Errorf("the recovery line must come once, after the reconnect; got %d\n%s", len(r), w.summary())
+			}
+		})
 	}
-	if len(forced) != len(escalations) {
-		t.Errorf("every escalation line must force a reconnect: %d escalations, %d forced\n%s", len(escalations), len(forced), w.summary())
+}
+
+// Why the limit forces nothing: with a real paho client in its retry loop,
+// Connect() returns without a new connection attempt and leaves the loop
+// alone. If a paho update changes this, the escalation can force again.
+func TestPahoConnectIsANoOpWhileRetrying_1571(t *testing.T) {
+	var attempts atomic.Int64
+	opts := mqtt.NewClientOptions().AddBroker("tcp://127.0.0.1:1").
+		SetConnectRetry(true).SetConnectRetryInterval(time.Hour).
+		SetConnectionAttemptHandler(func(_ *url.URL, c *tls.Config) *tls.Config {
+			attempts.Add(1)
+			return c
+		})
+	c := mqtt.NewClient(opts)
+	c.Connect()
+	t.Cleanup(func() { c.Disconnect(0) })
+	if !pollUntil(forceReconnectTestDeadline, func() bool { return attempts.Load() == 1 }) {
+		t.Fatal("precondition: paho must make its first attempt")
 	}
-	firstSeen := t0.Add(time.Minute)
-	if e := escalations[0]; e.at.Before(firstSeen.Add(limit)) || e.at.After(firstSeen.Add(limit+time.Minute)) {
-		t.Errorf("the first escalation must come at the limit (%s after %s); got %s\n%s", limit, firstSeen.Format("15:04:05"), e.at.Format("15:04:05"), w.summary())
+	if !c.IsConnected() || c.IsConnectionOpen() {
+		t.Fatalf("precondition: paho must report a retry; IsConnected=%v IsConnectionOpen=%v", c.IsConnected(), c.IsConnectionOpen())
 	}
-	if !strings.Contains(escalations[0].text, reconnectLimitLine1571) || madeIn1571(t, escalations[0].text) != 0 {
-		t.Errorf("the escalation must say there is no open connection and that paho made 0 attempts; got %q", escalations[0].text)
+	if !c.Connect().WaitTimeout(forceReconnectTestDeadline) {
+		t.Error("Connect() while paho retries must return at once")
 	}
-	for k := 1; k < len(forced); k++ {
-		if gap := forced[k].at.Sub(forced[k-1].at); gap < forceReconnectThrottle {
-			t.Errorf("forced reconnects %d and %d are %s apart, under the throttle %s", k-1, k, gap, forceReconnectThrottle)
-		}
-	}
-	if last := forced[len(forced)-1]; last.at.After(resume.Add(time.Minute)) {
-		t.Errorf("attempts moved again at %s: no forced reconnect after it; last at %s\n%s", resume.Format("15:04:05"), last.at.Format("15:04:05"), w.summary())
-	}
-	if n := len(w.stallEdges()); n != 0 {
-		t.Errorf("no stall WARN while there is no open connection; got %d\n%s", n, w.summary())
+	time.Sleep(200 * time.Millisecond)
+	if n := attempts.Load(); n != 1 {
+		t.Errorf("Connect() while paho retries started an attempt (%d in all): the escalation of maybeBoundReconnecting could force a reconnect after all", n)
 	}
 }
 
