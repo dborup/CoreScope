@@ -431,6 +431,7 @@ func TestGatewayTelemetry_ObserverMustOfferDownlink(t *testing.T) {
 		})
 	}
 	e := newGwTelEnv(t, nil)
+	e.linkObserver(strings.Repeat("C1", 32), 20) // owned, so its state decides
 	if code, ref, _ := e.set(gwTelBody(e.target, strings.Repeat("C1", 32), true)); code != http.StatusConflict || ref.Reason != gwReasonObserver {
 		t.Fatalf("unknown observer: %d %+v", code, ref)
 	}
@@ -510,8 +511,11 @@ func TestGatewayTelemetry_StateForTheOwner(t *testing.T) {
 	week := int64(gwTelemetryWindow / time.Second)
 	// The ingestor stores the key in lowercase; any case reads the same.
 	e.seedKey(strings.ToUpper(gwTelKey))
-	// Opted in by a co-owner: the repeater's opt-in is one, whoever made it.
+	// Opted in by a co-owner, who owns the observer's node too: the
+	// repeater's opt-in is one, whoever made it.
 	other := strings.Repeat("7b", 16)
+	seedAccount1129(t, e.srv.db.conn, other, pk789("b"), nil, e.now.UnixMilli())
+	e.linkFixture(lnkID(30), other, strings.ToLower(gwTestObserver), account.TierVerified, e.now)
 	e.seedNode(e.target, other, gwTestObserver, now-3600, now-60, now-55, nil, nil, "observer_busy")
 	e.seedReading(e.target, now-1000, "voltage", 1, 3.70)
 	e.seedReading(e.target, now-1000, "temperature", 1, 21.0)
@@ -531,6 +535,14 @@ func TestGatewayTelemetry_StateForTheOwner(t *testing.T) {
 		Key: gwTelKey, Grant: "setperm " + gwTelKey + " 1", Enabled: true, Public: true,
 		GatewayTelemetryNodeState: GatewayTelemetryNodeState{Observer: &obs, EnabledAt: &enabledAt, LastTryAt: &lastTry, LastOkAt: &lastOK, LastError: &lastErr},
 		IntervalMinutes:           gateway.DefaultTelemetryIntervalMinutes,
+		// Asked an hour after the last turn; that turn has no status
+		// answer yet, so the follow-ups, never asked, wait for the next.
+		Schedule: GatewayTelemetryOwnerSchedule{GatewayTelemetrySchedule: defaultSchedule, NextAt: i64(now - 60 + 3600), FollowUps: []GatewayTelemetryFollowUp{
+			{Kind: "sensors", EveryHours: 3, NextAt: i64(now - 60 + 3600)},
+			{Kind: "firmware", EveryHours: 24, NextAt: i64(now - 60 + 3600)},
+			{Kind: "neighbours", EveryHours: 24, NextAt: i64(now - 60 + 3600)},
+			{Kind: "clock", EveryHours: 24, NextAt: i64(now - 60 + 3600)},
+		}},
 		// The observer it is asked through, by its observers row.
 		Via: &GatewayTelemetryVia{ID: gwTestObserver, Key: gwTestObserver, Name: "Bench", Hops: noHops},
 		Series: []GatewayTelemetrySeries{
@@ -563,7 +575,9 @@ func TestGatewayTelemetry_StateNotOptedIn(t *testing.T) {
 		t.Fatalf("GET: %d %s", w.Code, w.Body)
 	}
 	// No key before the ingestor made one; the interval is at least 15 min.
-	want := GatewayTelemetryResponse{Public: true, IntervalMinutes: gateway.MinTelemetryIntervalMinutes, Series: []GatewayTelemetrySeries{}}
+	sched := defaultOwnerSchedule()
+	sched.TurnMinutes = gateway.MinTelemetryIntervalMinutes
+	want := GatewayTelemetryResponse{Public: true, IntervalMinutes: gateway.MinTelemetryIntervalMinutes, Schedule: sched, Series: []GatewayTelemetrySeries{}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("state %s", w.Body)
 	}
@@ -740,7 +754,7 @@ func TestGatewayTelemetry_WithoutTheTables(t *testing.T) {
 	e.seedNode(e.target, accAID, gwTestObserver, 1, nil, nil, nil, nil, nil)
 	e.seedReading(e.target, e.clock.Unix(), "voltage", 1, 3.7)
 	e.srv.db.hasGatewayTelemetryFlag.v.Store(false)
-	empty := GatewayTelemetryResponse{Public: true, IntervalMinutes: gateway.DefaultTelemetryIntervalMinutes, Series: []GatewayTelemetrySeries{}}
+	empty := GatewayTelemetryResponse{Public: true, IntervalMinutes: gateway.DefaultTelemetryIntervalMinutes, Schedule: defaultOwnerSchedule(), Series: []GatewayTelemetrySeries{}}
 	if w, got := e.get("/api/gateway/telemetry/" + e.target); w.Code != http.StatusOK || !reflect.DeepEqual(got, empty) {
 		t.Fatalf("flag off: %d %s", w.Code, w.Body)
 	}
@@ -754,7 +768,7 @@ func TestGatewayTelemetry_WithoutTheTables(t *testing.T) {
 	if w, got := e.get("/api/gateway/telemetry/" + e.target); w.Code != http.StatusOK || !reflect.DeepEqual(got, empty) {
 		t.Fatalf("no tables: %d %s", w.Code, w.Body)
 	}
-	if w := e.req("GET", "/api/gateway/telemetry/"+e.target, ""); w.Code != http.StatusOK || w.Body.String() != `{"enabled":false,"intervalMinutes":60,"backedOff":false,"lastOkAt":null,"series":[],"firmware":null,"neighbours":null,"clock":null,"via":null}`+"\n" {
+	if w := e.req("GET", "/api/gateway/telemetry/"+e.target, ""); w.Code != http.StatusOK || w.Body.String() != `{"enabled":false,"intervalMinutes":60,"backedOff":false,"schedule":`+strings.TrimSuffix(defaultScheduleJSON, "}")+`,"nextAt":null},"lastOkAt":null,"series":[],"firmware":null,"neighbours":null,"clock":null,"via":null}`+"\n" {
 		t.Fatalf("no tables, public: %d %q", w.Code, w.Body)
 	}
 	if w := e.req("GET", "/api/admin/gateway/telemetry", "", gwAdminKey); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"nodes":[]`) {
@@ -943,7 +957,7 @@ func TestGatewayTelemetry_PublicView(t *testing.T) {
 	e.seedReading(e.target, now-1000, "voltage", 1, 3.70)
 	e.seedReading(e.target, now-int64(gwTelemetryWindow/time.Second)-1, "voltage", 1, 4.0) // past the window
 	lastOK := now - 55
-	want := GatewayTelemetryPublic{Enabled: true, IntervalMinutes: 60, LastOkAt: &lastOK,
+	want := GatewayTelemetryPublic{Enabled: true, IntervalMinutes: 60, Schedule: GatewayTelemetryPublicSchedule{GatewayTelemetrySchedule: defaultSchedule, NextAt: i64(now - 60 + 3600)}, LastOkAt: &lastOK,
 		Series: []GatewayTelemetrySeries{{Name: "voltage", Channel: 1, Points: []GatewayTelemetryPoint{{float64(now - 1000), 3.70}}}},
 		Via:    &GatewayTelemetryVia{ID: gwTestObserver, Key: gwTestObserver, Name: "Bench", Hops: noHops}}
 	otherTok := e.signedInAs(pk789("c"), accOtherAID, "e000000000000009")

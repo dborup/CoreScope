@@ -171,6 +171,9 @@ function warnedRows(page) {
       await page.reload({waitUntil: 'domcontentloaded'});
       const header = page.locator('#pktBody tr.group-header[data-hash="' + hash + '"]');
       await page.waitForFunction(() => document.querySelector('#pktBody .hop-named')?.textContent === 'CANON-FAR');
+      // The Observer sort, whose expanded header is the earliest observer;
+      // First heard, the default, keeps the longest path (#1547).
+      await page.locator('#fObsSort').selectOption('observer');
       await header.click();
       await page.waitForSelector('#pktBody tr.group-child[data-id="36302"]');
       await page.waitForFunction(() => document.querySelector('#pktBody tr.group-header .hop-named')?.textContent === 'CANON-NEAR');

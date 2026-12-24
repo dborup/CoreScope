@@ -20,12 +20,18 @@
  * #1511: when the set of hidden columns changes (a resize, the pill switched on
  * or off), the table gets a `table-columns-changed` event. A re-run that hides
  * the same columns sends none, so a render that re-applies costs nothing more.
+ *
+ * #1618: the pill works by keyboard. A re-run keeps the pill that is there
+ * (one runs after every render of the rows: a new pill each time took the
+ * focus off it), and Enter or Space on the pill or on "hide" puts the focus on
+ * the button that takes its place. A mouse click or a tap moves no focus.
  */
 (function () {
   if (window.TableResponsive) return;
 
   const REVEAL_FLAG = '__tr_reveal';
   const PILL_CLASS = 'col-hidden-pill';
+  const REHIDE_CLASS = 'col-rehide-pill';
   const HIDDEN_CLASS = 'col-hidden';
 
   function thsOf(table) { return Array.from(table.querySelectorAll('thead > tr > th')); }
@@ -38,10 +44,70 @@
     table.dispatchEvent(new CustomEvent('table-columns-changed'));
   }
 
-  function clearHidden(table) {
+  // Show every column and remove the pills, all but `keep`.
+  function clearHidden(table, keep) {
     table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
-    const pill = table.querySelector('.' + PILL_CLASS);
-    if (pill) pill.remove();
+    table.querySelectorAll('.' + PILL_CLASS).forEach(p => { if (p !== keep) p.remove(); });
+  }
+
+  // The "+N hidden" pill, not the "hide" button (both carry PILL_CLASS).
+  function revealPillOf(table) {
+    return Array.from(table.querySelectorAll('.' + PILL_CLASS)).find(p => !p.classList.contains(REHIDE_CLASS)) || null;
+  }
+
+  // #1618: Enter or Space on a focused button is a click with detail 0 on the
+  // element that has the focus. A mouse click or a tap has detail >= 1, and a
+  // click from script is not on the focused element: neither moves the focus.
+  function byKeyboard(ev, button) {
+    return ev.detail === 0 && document.activeElement === button;
+  }
+
+  // Enter/Space keydown on a pill must not bubble up to the <th>'s TableSort
+  // keydown handler, which would also sort (MAJOR-3).
+  function stopSortKeys(ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
+  }
+
+  function makeRevealPill(table) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = PILL_CLASS;
+    pill.title = 'Click to reveal hidden columns';
+    pill.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, pill);
+      const host = pill.parentNode;
+      table[REVEAL_FLAG] = true;
+      clearHidden(table);
+      notifyIfChanged(table);
+      // Add a small "hide again" affordance after reveal so the user isn't stuck.
+      const rehide = makeRehidePill(table);
+      if (host) host.appendChild(rehide);
+      if (keyboard) rehide.focus();
+    });
+    pill.addEventListener('keydown', stopSortKeys);
+    return pill;
+  }
+
+  function makeRehidePill(table) {
+    const rehide = document.createElement('button');
+    rehide.type = 'button';
+    rehide.className = PILL_CLASS + ' ' + REHIDE_CLASS;
+    rehide.textContent = 'hide';
+    rehide.title = 'Re-hide collapsed columns';
+    rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
+    rehide.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, rehide);
+      table[REVEAL_FLAG] = false;
+      apply(table);
+      const pill = keyboard && revealPillOf(table);
+      if (pill) pill.focus();
+    });
+    rehide.addEventListener('keydown', stopSortKeys);
+    return rehide;
   }
 
   // #258: run fn with this module's column hiding lifted -- no col-hidden on
@@ -91,7 +157,9 @@
       table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
       return;
     }
-    clearHidden(table);
+    // #1618: keep the pill that is there, and with it the keyboard focus.
+    const kept = revealPillOf(table);
+    clearHidden(table, kept);
 
     const ths = thsOf(table);
     if (ths.length === 0) return;
@@ -124,43 +192,20 @@
     if (hidden > 0) {
       const visible = ths.filter(th => !th.classList.contains(HIDDEN_CLASS));
       const host = visible[visible.length - 1] || ths[0];
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = PILL_CLASS;
-      pill.textContent = '+' + hidden + ' hidden';
-      pill.title = 'Click to reveal hidden columns';
-      pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
-      pill.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        ev.preventDefault();
-        table[REVEAL_FLAG] = true;
-        clearHidden(table);
-        notifyIfChanged(table);
-        // Add a small "hide again" affordance after reveal so the user isn't stuck.
-        const rehide = document.createElement('button');
-        rehide.type = 'button';
-        rehide.className = PILL_CLASS + ' col-rehide-pill';
-        rehide.textContent = 'hide';
-        rehide.title = 'Re-hide collapsed columns';
-        rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
-        rehide.addEventListener('click', function (ev2) {
-          ev2.stopPropagation();
-          ev2.preventDefault();
-          table[REVEAL_FLAG] = false;
-          apply(table);
-        });
-        rehide.addEventListener('keydown', function (ev2) {
-          // Prevent Enter/Space from bubbling up to TableSort handler on the <th>.
-          if (ev2.key === 'Enter' || ev2.key === ' ') ev2.stopPropagation();
-        });
-        host.appendChild(rehide);
-      });
-      // MAJOR-3: prevent Enter/Space keydown on the pill from bubbling to the
-      // <th>'s TableSort keydown handler (which would also trigger a sort).
-      pill.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
-      });
-      host.appendChild(pill);
+      const pill = kept || makeRevealPill(table);
+      const text = '+' + hidden + ' hidden';
+      if (pill.textContent !== text) {
+        pill.textContent = text;
+        pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
+      }
+      if (pill.parentNode !== host) {
+        // Moving the focused pill drops its focus: give it back.
+        const focused = document.activeElement === pill;
+        host.appendChild(pill);
+        if (focused) pill.focus();
+      }
+    } else if (kept) {
+      kept.remove();
     }
     notifyIfChanged(table);
   }
@@ -439,16 +484,8 @@
     });
   }
 
-  // The controls Tab visits inside `root`, in tab order. What is hidden, or
-  // held by a closed <details>, is in the DOM but cannot take focus.
-  function focusablesIn(root) {
-    return [...root.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-    )].filter(el => {
-      const shut = el.closest('details:not([open])');
-      return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
-    });
-  }
+  // The controls Tab visits inside `root`, in tab order (table-focus.js).
+  function focusablesIn(root) { return window.TableFocus.focusables(root); }
 
   function shouldUse() {
     return (window.innerWidth || document.documentElement.clientWidth) <= BP;
@@ -1915,6 +1952,7 @@
     _lastVisibleStart = -1;
     _lastVisibleEnd = -1;
     _vscrollTopRow = 0;              // #1511: the next visit opens at the top
+    _unwatchPathColumnWidth();       // #1608
     _liveTopRows = null;             // #1609
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
@@ -2264,7 +2302,8 @@
         </div>
         <!-- Group 5: Sort + Columns -->
         <div class="filter-group filter-group-sort">
-          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. First heard: in the order the observers heard the packet (default). Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+            <option value="first-heard">Sort: First heard</option>
             <option value="observer">Sort: Observer</option>
             <option value="path-asc">Sort: Path ↑ (shortest)</option>
             <option value="path-desc">Sort: Path ↓ (longest)</option>
@@ -2364,6 +2403,7 @@
     // #1124 (MAJOR-1): wire the path overflow popover on the table body
     // (#217: per visit, torn down by destroy()).
     _wirePathOverflowPopover();
+    _watchPathColumnWidth(); // #1608
 
     // --- Observer multi-select ---
     const obsMenu = document.getElementById('observerMenu');
@@ -2648,14 +2688,14 @@
     if (sortHelpEl) {
       const tip = document.createElement('span');
       tip.className = 'sort-help-tip';
-      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
+      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nFirst heard (default) — In the order the observers heard the packet. The header row keeps the observation with the longest path.\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
       sortHelpEl.appendChild(tip);
     }
     obsSortSel.addEventListener('change', async function () {
       obsSortMode = this.value;
       localStorage.setItem('meshcore-obs-sort', obsSortMode);
-      // For non-observer sorts, batch-fetch children for visible groups that don't have them yet
-      if (obsSortMode !== SORT_OBSERVER && groupByHash) {
+      // For Path and Time, batch-fetch children for visible groups that don't have them yet
+      if (!sortKeepsBestHeader(obsSortMode) && groupByHash) {
         const toFetch = packets.filter(p => p.hash && !p._children && (p.observation_count || 0) > 1);
         if (toFetch.length > 0) {
           const hashes = toFetch.map(p => p.hash);
@@ -2872,7 +2912,7 @@
             selectPacket(child.id, parentHash, {packet: obsPacket, observations: parentData?.observations}, child.id);
           }
         }
-        else if (action === 'select-hash') pktSelectHash(value);
+        else if (action === 'select-hash') pktSelectHash(value, _displayPackets[Number(row.dataset.entryIdx)]);
         else if (action === 'toggle-select') {
           // #1486: pktToggleGroup() already opens the detail panel on EXPAND
           // (via selectPacket()), and must NOT open it on COLLAPSE. The
@@ -3393,22 +3433,22 @@
   }
 
   // #1581: the keyboard focus in the rows, kept through a redraw that
-  // replaces every row: the row by its packet (data-hash, and data-id for an
-  // observation's row), the control in it by its cell and its place among the
-  // cell's controls, and for a "+N" pill its popover's state. Null if the
-  // focus is not in the rows.
+  // replaces every row (TableFocus, table-focus.js): the row by its packet
+  // (data-hash, and data-id for an observation's row), the control in it by
+  // its cell and its place among the cell's controls, and for a "+N" pill its
+  // popover's state. Null if the focus is not in the rows.
   function _rowFocus(tbody) {
-    const el = document.activeElement;
-    const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
-    if (!tr || !tr.dataset.hash) return null;
-    const td = el === tr ? null : el.closest('td');
-    return {
-      hash: tr.dataset.hash,
-      id: tr.dataset.id || '',
-      cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
-      control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
-      popover: _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null,
-    };
+    // #1608: a focus in a pill's popover is kept as that pill's, with the
+    // hop and control it is on.
+    const inPop = _pathPopover ? _pathPopover.focusedHop() : null;
+    const el = inPop ? inPop.pill : document.activeElement;
+    const f = window.TableFocus.capture(tbody,
+      tr => (tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null), 'tr[data-hash]', el);
+    if (f && _pathPopover && el.classList.contains('path-overflow-pill')) {
+      f.popover = _pathPopover.stateOf(el);
+      if (f.popover && inPop) { f.popover.hop = inPop.hop; f.popover.ctl = inPop.ctl; }
+    }
+    return f;
   }
 
   // Focus that row again, or its control while that is still shown, without
@@ -3417,17 +3457,15 @@
   function _restoreRowFocus(tbody, f) {
     if (!f) return;
     const esc = CSS.escape;
-    const tr = tbody.querySelector('tr[data-hash="' + esc(f.hash) + '"]' +
-      (f.id ? '[data-id="' + esc(f.id) + '"]' : ':not([data-id])'));
-    if (!tr) return;
-    const td = f.cell >= 0 ? tr.cells[f.cell] : null;
-    const control = td && f.control >= 0 ? window.SlideOver.focusables(td)[f.control] : null;
+    const tr = tbody.querySelector('tr[data-hash="' + esc(f.key.hash) + '"]' +
+      (f.key.id ? '[data-id="' + esc(f.key.id) + '"]' : ':not([data-id])'));
+    const el = window.TableFocus.target(tr, f);
     // A pill gets its popover back as the user left it (open, closed or
     // pinned), not the one its focusin would open.
-    if (control && f.popover && _pathPopover && control.classList.contains('path-overflow-pill')) {
-      _pathPopover.refocus(control, f.popover);
+    if (el && f.popover && _pathPopover && el.classList.contains('path-overflow-pill')) {
+      _pathPopover.refocus(el, f.popover);
     } else {
-      (control || tr).focus({ preventScroll: true });
+      window.TableFocus.focus(el);
     }
   }
 
@@ -3599,6 +3637,8 @@
   function _finalizePathOverflow(tbody) {
     if (!tbody) return;
     var hosts = tbody.querySelectorAll('.path-hops');
+    var tabWrites = []; // #1608: chip, clipped; written once every host is measured
+    var refocus = null; // #1608: what takes a focus whose pill went, after the writes
     for (var i = 0; i < hosts.length; i++) {
       var host = hosts[i];
       // Skip if already finalized for this content
@@ -3607,11 +3647,18 @@
       // Strip any leftover pill before measuring
       var existingPill = host.querySelector('.path-overflow-pill');
       // #1581: a pill with the keyboard focus hands it to its successor.
+      // #1608: so does its popover with the focus in it.
       var hadFocus = !!existingPill && existingPill === document.activeElement;
+      var popFocus = existingPill && _pathPopover ? _pathPopover.focusedHop(existingPill) : null;
       if (existingPill) existingPill.remove();
       var hostRight = host.getBoundingClientRect().right;
-      if (!hostRight) continue;
+      if (!hostRight) {
+        // The column is hidden: nothing of the path shows, the row keeps the focus.
+        if (hadFocus || popFocus) refocus = { el: host.closest('tr') };
+        continue;
+      }
       var hidden = 0;
+      var marked = !!host.dataset.clippedTab; // #1608: an earlier pass took controls out
       // Walk pairs of chip + arrow; count chips (not arrows) whose right edge
       // is past the host's right edge.
       for (var j = 0; j < children.length; j++) {
@@ -3619,8 +3666,12 @@
         // #165 — the path's ambiguity summary is not a hop.
         if (ch.classList.contains('arrow') || ch.classList.contains('hop-path-warn')) continue;
         var r = ch.getBoundingClientRect();
-        if (r.left >= hostRight || r.right > hostRight + 0.5) hidden++;
+        var clipped = r.left >= hostRight || r.right > hostRight + 0.5;
+        if (clipped) hidden++;
+        if (clipped || marked) tabWrites.push(ch, clipped);
       }
+      if (hidden > 0) host.dataset.clippedTab = '1';
+      else if (marked) delete host.dataset.clippedTab;
       if (hidden > 0) {
         var pill = document.createElement('span');
         pill.className = 'path-overflow-pill';
@@ -3630,10 +3681,102 @@
         pill.setAttribute('tabindex', '0');
         pill.setAttribute('aria-label', hidden + ' more hop' + (hidden === 1 ? '' : 's') + ', show the full path');
         host.appendChild(pill);
-        if (hadFocus) _handOffPillFocus(existingPill, pill);
+        if (hadFocus || popFocus) _handOffPillFocus(existingPill, pill);
+      } else if (popFocus) {
+        // #1608: every hop shows now: the same hop's control in the row.
+        refocus = { host: host, hop: popFocus.hop, ctl: popFocus.ctl };
+      } else if (hadFocus) {
+        refocus = { el: host.closest('tr') };
       }
       host.dataset.overflowChecked = '1';
     }
+    for (var w = 0; w < tabWrites.length; w += 2) _setClippedTab(tabWrites[w], tabWrites[w + 1]);
+    if (refocus) _refocusAfterPill(refocus);
+  }
+
+  // #1608: a hop link the cell clips stays out of the tab order: Tab to it
+  // would scroll the cell sideways, past the pill that stands in for it, and
+  // the next pill pass would see no overflow. The pill's popover lists it and
+  // is a keyboard stop. Only links and buttons with no tabindex of their own
+  // are taken out, and marked, so that a later pass that finds the hop shown
+  // puts back just those. Writes only what changes (the chip carries its
+  // state): the pass after each render re-checks every row.
+  var CLIPPED_TAB_SEL = 'a[href]:not([tabindex]), button:not([tabindex])';
+  function _setClippedTab(chip, clipped) {
+    if (chip.hasAttribute('data-clipped-chip') === clipped) return;
+    if (clipped) chip.setAttribute('data-clipped-chip', '');
+    else chip.removeAttribute('data-clipped-chip');
+    var sel = clipped ? CLIPPED_TAB_SEL : '[data-clipped-tab]';
+    var els = chip.matches(sel) ? [chip] : chip.querySelectorAll(sel);
+    for (var k = 0; k < els.length; k++) {
+      if (clipped) {
+        els[k].setAttribute('tabindex', '-1');
+        els[k].setAttribute('data-clipped-tab', '');
+      } else {
+        els[k].removeAttribute('tabindex');
+        els[k].removeAttribute('data-clipped-tab');
+      }
+    }
+  }
+
+  // The links and buttons of one hop of a path (a chip, or a hop-group of a
+  // chip and its buttons), in order.
+  function _hopControls(chip) {
+    var sel = 'a[href], button';
+    var els = Array.prototype.slice.call(chip.querySelectorAll(sel));
+    return chip.matches(sel) ? [chip].concat(els) : els;
+  }
+
+  // #1608: the pill pass took away the pill (or its column) whose popover or
+  // self had the focus. The same hop's control in the row takes it, else the row.
+  function _refocusAfterPill(r) {
+    var el = r.el || null;
+    if (r.host) {
+      var hops = Array.prototype.filter.call(r.host.children, function (c) {
+        return !c.classList.contains('arrow') && !c.classList.contains('hop-path-warn') && !c.classList.contains('path-overflow-pill');
+      });
+      var ctl = hops[r.hop] ? _hopControls(hops[r.hop]) : [];
+      el = ctl[r.ctl] || ctl[0] || r.host.closest('tr');
+    }
+    if (_pathPopover) _pathPopover.close(true); // the popover of the pill that went
+    if (el && el.isConnected) el.focus({ preventScroll: true });
+  }
+
+  // #1608: a hop shows again, or is cut off, when the Path column changes
+  // width without a redraw: a wider or narrower window, another column hidden
+  // or shown, the Path column itself shown again, a column dragged. Re-run the
+  // pill pass then, so that its pills and the hops' tab order match the cell
+  // without waiting for a scroll. Debounced: a window dragged wider sends a
+  // resize per frame, and the pass measures every drawn path.
+  var PATH_WIDTH_SETTLE_MS = 150;
+  var _pathColObserver = null;
+  function _watchPathColumnWidth() {
+    _unwatchPathColumnWidth();
+    var th = document.querySelector('#pktTable thead th.col-path');
+    if (!th || typeof ResizeObserver !== 'function') return;
+    var lastW = -1, timer = null;
+    var obs = new ResizeObserver(function (entries) {
+      var w = entries[entries.length - 1].contentRect.width;
+      if (Math.abs(w - lastW) < 0.5) return;
+      var first = lastW < 0;
+      lastW = w;
+      if (first) return; // observe() reports the width it starts from
+      clearTimeout(timer);
+      timer = setTimeout(_recheckPathOverflow, PATH_WIDTH_SETTLE_MS);
+    });
+    obs.observe(th);
+    _pathColObserver = { disconnect: function () { clearTimeout(timer); obs.disconnect(); } };
+  }
+  function _unwatchPathColumnWidth() {
+    if (_pathColObserver) { _pathColObserver.disconnect(); _pathColObserver = null; }
+  }
+  function _recheckPathOverflow() {
+    var tbody = document.getElementById('pktBody');
+    if (!tbody) return;
+    var hosts = tbody.querySelectorAll('.path-hops');
+    for (var i = 0; i < hosts.length; i++) hosts[i].dataset.overflowChecked = '';
+    _finalizePathOverflow(tbody);
+    _placePathPopover();
   }
 
   // #1128 (Bug 1): re-run overflow finalize after hop-resolver async pass has
@@ -3690,7 +3833,13 @@
       var cl = kids[i].classList;
       if (cl.contains('path-overflow-pill') || cl.contains('hop-path-warn') || cl.contains('arrow')) continue;
       hops++;
-      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + kids[i].outerHTML + '</span></li>';
+      // #1608: the popover's copy keeps the hop in the tab order.
+      var hop = kids[i];
+      if (hop.hasAttribute('data-clipped-chip')) {
+        hop = hop.cloneNode(true);
+        _setClippedTab(hop, false);
+      }
+      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + hop.outerHTML + '</span></li>';
     }
     return '<div class="path-popover-title">Full path (' + hops + (hops === 1 ? ' hop' : ' hops') + ')</div><ol class="path-popover-list">' + items + '</ol>';
   }
@@ -3751,6 +3900,39 @@
       try { pill.focus({ preventScroll: true }); } finally { handingOff = false; }
     }
     function inPopover(el) { return !!(existing && el && existing.contains(el)); }
+    function focusInPopover() { return inPopover(document.activeElement); }
+    function controls() { return existing ? window.SlideOver.focusables(existing) : []; }
+    // #1608: the popover is a keyboard stop between its pill and what follows
+    // the pill. Tab past its last control focuses the pill quietly and lets
+    // the browser's own Tab go on from there; Shift+Tab from its first goes
+    // back to the pill. Escape (_pktEsc) closes it and returns to the pill.
+    function onPopoverKeydown(ev) {
+      if (ev.key !== 'Tab' || !anchor || !anchor.isConnected) return;
+      var ctl = controls();
+      if (!ctl.length) return;
+      if (ev.shiftKey && document.activeElement === ctl[0]) {
+        ev.preventDefault();
+        focusQuietly(anchor);
+      } else if (!ev.shiftKey && document.activeElement === ctl[ctl.length - 1]) {
+        focusQuietly(anchor);
+      }
+    }
+    // The hop (its place in the list) and control a focus in the popover is
+    // on, with the pill; or null. With `pill`, only for that pill's popover.
+    function focusedHop(pill) {
+      if (!existing || !anchor || !focusInPopover() || (pill && pill !== anchor)) return null;
+      var li = document.activeElement.closest('li');
+      var lis = existing.querySelectorAll('.path-popover-list > li');
+      var hop = Array.prototype.indexOf.call(lis, li);
+      if (hop < 0) return null;
+      return { pill: anchor, hop: hop, ctl: _hopControls(li.querySelector('.path-hops')).indexOf(document.activeElement) };
+    }
+    function focusHop(hop, ctl) {
+      var li = existing ? existing.querySelectorAll('.path-popover-list > li')[hop] : null;
+      var els = li ? _hopControls(li.querySelector('.path-hops')) : [];
+      var el = els[ctl] || els[0];
+      if (el) el.focus();
+    }
     // pillOf() is how the E2E tells these document listeners from other pages'.
     function onOutsidePress(ev) { if (existing && !inPopover(ev.target) && !pillOf(ev.target)) dismiss(); }
     function dismiss() {
@@ -3771,8 +3953,16 @@
       var pop = document.createElement('div');
       pop.className = 'path-popover';
       pop.id = 'pathPopover';
-      pop.setAttribute('role', 'tooltip');
+      // #1608: it holds links, and Tab goes into it: a dialog (not modal),
+      // named by its title.
+      pop.setAttribute('role', 'dialog');
       pop.innerHTML = _pathPopoverHtml(host);
+      var title = pop.querySelector('.path-popover-title');
+      if (title) { title.id = 'pathPopoverTitle'; pop.setAttribute('aria-labelledby', title.id); }
+      pop.addEventListener('keydown', onPopoverKeydown);
+      pop.addEventListener('focusout', function (ev) {
+        if (!inPopover(ev.relatedTarget) && ev.relatedTarget !== anchor) scheduleHide();
+      });
       // Moving into the popover keeps it open; leaving it closes it.
       pop.addEventListener('mouseover', function () { clearTimeout(hideTimer); });
       pop.addEventListener('mouseout', function (ev) {
@@ -3790,7 +3980,8 @@
       clearTimeout(showTimer);
       if (pinned || !existing) return;
       clearTimeout(hideTimer);
-      hideTimer = setTimeout(dismiss, HIDE_GRACE_MS);
+      // #1608: not while the keyboard focus is in it (the mouse left it).
+      hideTimer = setTimeout(function () { if (!focusInPopover()) dismiss(); }, HIDE_GRACE_MS);
     }
     function toggle(pill) {
       if (existing && anchor === pill && pinned) dismiss(); else open(pill, true);
@@ -3822,7 +4013,14 @@
       },
       keydown: function (ev) {
         var pill = pillOf(ev.target);
-        if (!pill || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+        if (!pill) return;
+        // #1608: Tab from the pill whose popover is open goes into it.
+        if (ev.key === 'Tab' && !ev.shiftKey && existing && anchor === pill) {
+          var ctl = controls();
+          if (ctl.length) { ev.preventDefault(); ctl[0].focus(); }
+          return;
+        }
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
         toggle(pill);
@@ -3842,8 +4040,9 @@
           to.setAttribute('aria-describedby', existing.id);
           _positionPathPopover(existing, to);
         }
-        focusQuietly(to);
+        if (!focusInPopover()) focusQuietly(to); // #1608: a focus in it stays
       },
+      focusedHop: focusedHop,
       // #1581: a pill's popover state, for a redraw that replaces the pill
       // and closes its popover; refocus() gives it to the new pill.
       stateOf: function (pill) {
@@ -3853,16 +4052,25 @@
       refocus: function (pill, state) {
         focusQuietly(pill);
         if (state.open) open(pill, state.pinned);
+        if (state.open && state.hop >= 0) focusHop(state.hop, state.ctl); // #1608
       },
       place: function () {
         if (!existing) return;
-        if (!anchor || !anchor.isConnected || !anchor.getClientRects().length) dismiss();
-        else _positionPathPopover(existing, anchor);
+        if (!anchor || !anchor.isConnected || !anchor.getClientRects().length) {
+          // #1608: the pill's column went (a rotation, say): its row keeps a
+          // focus that was in the popover.
+          var tr = focusInPopover() && anchor && anchor.isConnected ? anchor.closest('tr') : null;
+          dismiss();
+          if (tr) tr.focus({ preventScroll: true });
+        } else _positionPathPopover(existing, anchor);
       },
       close: function (onlyIfStale) {
         if (!existing) return;
         if (onlyIfStale && anchor && anchor.isConnected) return;
+        // #1608: Escape in the popover returns to its pill.
+        var back = !onlyIfStale && focusInPopover() && anchor && anchor.isConnected ? anchor : null;
         dismiss();
+        if (back) focusQuietly(back);
       },
       destroy: function () {
         dismiss();
@@ -4185,13 +4393,16 @@
     const sameRows = !liveTop && keepTop && _sameEntries(keepTop.entries, _displayPackets)
       ? _liveTopRow(keepTop.entries, keepTop.offsets, keepTop.top, _displayPackets, _cumulativeRowOffsets()) : null;
     if (sameRows !== null) _liveTopRows = sameRows;
-    const keepRows = moved ? liveRows : sameRows;
+    const keepRows = liveRows !== null ? liveRows : sameRows;
 
     attachVScrollListener();
     renderVisibleRows();
 
     // Restore scroll position after re-render (#431)
     if (scrollContainer) scrollContainer.scrollTop = scrollTo;
+    // #1627: also when its row number stayed. A packet above it that is heard
+    // again goes to the top of the list; the rows are all new then too, and
+    // the browser's scroll anchoring follows them as their columns are hidden.
     // Unless another render has drawn other rows by then.
     const drawn = _displayPackets;
     if (keepRows !== null) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, keepRows); });
@@ -4353,10 +4564,17 @@
   }
 
   let selectedObservationId = null;
+  // Whether the reader picked that observation (a child row, a row of the
+  // detail's table, an ?obs= link) or it is only the one the list row shows.
+  // Copy Link names it only when picked: the /p share link has no
+  // observation (#812 M4, #1547).
+  let observationPicked = false;
 
-  async function selectPacket(id, hash, prefetchedData, obsRowId) {
+  // fromRow: obsRowId is the observation the list row shows, not a pick.
+  async function selectPacket(id, hash, prefetchedData, obsRowId, fromRow) {
     selectedId = id;
     selectedObservationId = obsRowId || null;
+    observationPicked = !!obsRowId && !fromRow;
     updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
     renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
@@ -4836,6 +5054,7 @@
       row.addEventListener('click', () => {
         const obsId = row.dataset.obsId;
         selectedObservationId = obsId;
+        observationPicked = true;
         // Update URL hash to reflect selected observation (deep linking).
         // This detail renders on the packets list and on the standalone
         // #/packet/<id> page; each writer only writes on its own route.
@@ -4867,7 +5086,7 @@
         // #812 M4: /p?packet=<hash> when packet sharing is on (a chat
         // previews it as the packet card), else the plain link of before;
         // a selected observation keeps the plain ?obs= link.
-        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: selectedObservationId || null, id: copyLinkBtn.dataset.packetId });
+        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: (observationPicked && selectedObservationId) || null, id: copyLinkBtn.dataset.packetId });
         window.copyToClipboard(url, () => {
           copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => { copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-link"/></svg> Copy Link'; }, 1500);
@@ -5338,7 +5557,11 @@
   const SORT_PATH_DESC = 'path-desc';
   const SORT_CHRONO_ASC = 'chrono-asc';
   const SORT_CHRONO_DESC = 'chrono-desc';
-  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_OBSERVER;
+  // The order a packet's observations were heard in, by observation id
+  // (#1547). The default: only a choice made in the dropdown is stored, so
+  // a user who never chose one gets it.
+  const SORT_FIRST_HEARD = 'first-heard';
+  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_FIRST_HEARD;
   let liveObsSeq = 0; // arrival order of live children, for heardBefore (#1517)
 
   function getPathHopCount(c) {
@@ -5431,6 +5654,17 @@
     if (!group || !group._children || !group._children.length) return;
     const mode = obsSortMode;
 
+    if (mode === SORT_FIRST_HEARD) {
+      // Each child's id is read once and kept on it, not per comparison:
+      // this runs per live frame on a row with children (up to 200). The
+      // row keeps the observation it shows folded (#1547).
+      group._children.sort((a, b) => {
+        const ia = heardIdOf(a), ib = heardIdOf(b);
+        return heardBefore(a, b, ia, ib) ? -1 : heardBefore(b, a, ib, ia) ? 1 : 0;
+      });
+      takeHeaderFrom(group, bestChild(group));
+      return;
+    }
     if (mode === SORT_CHRONO_ASC || mode === SORT_CHRONO_DESC) {
       const dir = mode === SORT_CHRONO_ASC ? 1 : -1;
       group._children.sort((a, b) => {
@@ -5484,10 +5718,19 @@
     clearParsedCache(group);
   }
 
-  // Which observation heads a row with children (#1517). An expanded row, or
-  // any row under a sort other than Observer, shows its first sorted child.
-  // A collapsed row under the Observer sort (the default) shows what a
-  // reload shows: the best observation, as adoptBestObservation keeps it.
+  // Whether the order keeps a collapsed row on the best observation, as a
+  // reload shows it, so its children need not be fetched to head it.
+  function sortKeepsBestHeader(mode) {
+    return mode === SORT_OBSERVER || mode === SORT_FIRST_HEARD;
+  }
+
+  // Whether sortGroupChildren sets the header of a row with children
+  // (#1517). An expanded row, or any row under Path or Time, shows its first
+  // sorted child. Under First heard every row with children is sorted, and
+  // sortGroupChildren keeps the best observation, so the row shows the same
+  // one folded and expanded (#1547). A collapsed row under Observer shows
+  // what a reload shows: the best observation, as adoptBestObservation
+  // keeps it.
   function headerFollowsChildren(group) {
     return !!(group._children && group._children.length) &&
       (expandedHashes.has(group.hash) || obsSortMode !== SORT_OBSERVER);
@@ -5500,13 +5743,36 @@
   // `id` of a WebSocket frame is the transmission's), so it comes after
   // every fetched child, and such live children keep their order of
   // arrival (#1517).
-  function heardBefore(a, b) {
-    const ia = observationIdOf(a), ib = observationIdOf(b);
+  // observationIdOf(c), kept on the child: a child's id does not change.
+  function heardIdOf(c) {
+    if (c._heardId === undefined) c._heardId = observationIdOf(c);
+    return c._heardId;
+  }
+
+  // ia and ib, when given, are observationIdOf(a) and observationIdOf(b).
+  function heardBefore(a, b, ia = observationIdOf(a), ib = observationIdOf(b)) {
     if (ia != null && ib != null) return ia < ib;
     const aLive = a._liveSeq != null, bLive = b._liveSeq != null;
     if (aLive !== bLive) return bLive;
     if (aLive) return a._liveSeq < b._liveSeq;
     return Number(a.id) < Number(b.id);
+  }
+
+  // The id of the observation a list row shows, in a packet's observations
+  // (GET /api/packets/{hash}), so a detail opened from the row shows it too
+  // (#1547): a flat row is one observation; a grouped row shows its header,
+  // which it knows by id once a client sort or a live frame set it, and
+  // otherwise by its observer and path. The server lists the observations
+  // first heard first, so of several with that observer and path this finds
+  // the first heard, the one headerObservationID in cmd/server/store.go
+  // names. undefined when nothing matches: the detail then shows the first
+  // heard observation.
+  function rowObservationId(row, observations) {
+    if (!row || !observations || !observations.length) return undefined;
+    const known = row._isObservation ? observationIdOf(row) : row._headerObsId;
+    let o = known != null ? observations.find(x => Number(x.id) === known) : null;
+    if (!o) o = observations.find(x => x.observer_id === row.observer_id && x.path_json === row.path_json);
+    return o ? o.id : undefined;
   }
 
   // Sets the header of a row with children by the rule above. The best
@@ -5515,12 +5781,16 @@
   function refreshGroupHeader(group) {
     if (!group || !group._children || !group._children.length) return;
     if (headerFollowsChildren(group)) { sortGroupChildren(group); return; }
+    takeHeaderFrom(group, bestChild(group));
+  }
+
+  function bestChild(group) {
     let best = null, bestLen = -1;
     for (const c of group._children) {
       const l = getPathHopCount(c);
       if (l > bestLen || (l === bestLen && heardBefore(c, best))) { best = c; bestLen = l; }
     }
-    takeHeaderFrom(group, best);
+    return best;
   }
 
   // Children fetched from the server: every observation of the packet, as
@@ -5627,15 +5897,17 @@
       await resolveHopsForPackets(group?._children || []);
       expandedHashes.add(hash);
       renderTableRows();
-      // Also open detail panel — no extra fetch needed
-      selectPacket(pkt.id, hash, data);
+      // Also open detail panel — no extra fetch needed. It shows the
+      // observation the row now heads (#1547).
+      selectPacket(pkt.id, hash, data, rowObservationId(group, data.observations), true);
     } catch {}
   }
-  async function pktSelectHash(hash) {
+  // row: the list entry clicked, so the detail shows its observation (#1547).
+  async function pktSelectHash(hash, row) {
     // When grouped, select packet — reuse cached detail endpoint
     try {
       const data = await api(`/packets/${hash}`);
-      if (data?.packet) selectPacket(data.packet.id, hash, data);
+      if (data?.packet) selectPacket(data.packet.id, hash, data, rowObservationId(row, data.observations), true);
     } catch {}
   }
 
@@ -5697,6 +5969,10 @@
       newLiveGroup,
       refreshGroupHeader,
       setFetchedChildren,
+      rowObservationId,
+      observationIdOf,
+      pktToggleGroup,
+      _getPackets: function() { return packets; },
       _setObsSortMode: function(m) { obsSortMode = m; },
       renderDecodedPacket,
       kv,
@@ -5742,6 +6018,7 @@
       resortGroupedPackets,
       _setSortState: function(column, direction) { _packetSortColumn = column; _packetSortDirection = direction; },
       _packetHashes: function() { return packets.map(p => p.hash); },
+      _displayedIds: function() { return _displayPackets.map(p => p.id); },
       // A copy of one grouped row's data fields, without the caches (#1497).
       _packetRow: function(h) {
         const p = hashIndex.get(h);
@@ -5793,6 +6070,7 @@
         // #/packet/<id>?obs=<id> selects that observation (#167); without
         // it the first one, not one left over from the packets list.
         selectedObservationId = getHashParams().get('obs');
+        observationPicked = !!selectedObservationId;
         await renderDetail(detail, data, selectedObservationId);
         app.innerHTML = '';
         app.appendChild(container);

@@ -321,7 +321,7 @@ func (t *telemetryRunner) followUpDue(n *telemetryNode) *telemetryFollowUp {
 		if f.at >= n.lastTry {
 			continue
 		}
-		if f.at == 0 || n.lastTry-f.at >= int64((f.every-t.interval/2)/time.Second) {
+		if f.at == 0 || n.lastTry >= gateway.TelemetryFollowUpAfter(f.at, f.every, t.interval) {
 			return f
 		}
 		if f.mayRetry && f.answerAt < f.at {
@@ -511,7 +511,7 @@ func (t *telemetryRunner) runNode(ctx context.Context, n *telemetryNode, now tim
 	follow := t.followUpDue(n)
 	if !pathDue && follow == nil {
 		every, _ := t.gw.cfg.TelemetryEvery(n.unanswered())
-		if now.Unix()-n.lastTry < int64(every/time.Second) {
+		if now.Unix() < gateway.TelemetryNextTurnAt(n.lastTry, every) {
 			return
 		}
 	}
@@ -1145,21 +1145,31 @@ func (t *telemetryRunner) seriesLimit() int {
 	return n * telemetrySeriesPerNode
 }
 
+// sqlTelemetryObserverOwned holds for an opt-in row (t) whose account owns
+// the node of the observer it is asked through: an active verified link,
+// as every command needs (§9). A row without one is paused: it stays,
+// nothing is sent for it, and it is asked again once linked. One lookup by
+// idx_links_one_active per row.
+const sqlTelemetryObserverOwned = `EXISTS (SELECT 1 FROM account_node_links l
+		WHERE l.account_id = t.account_id AND l.pubkey = lower(t.observer) AND l.status = 'active' AND l.tier = 'verified')`
+
 // loadNodes refreshes the opted-in repeaters from the table, keeping the
-// shared secrets of the ones it already has. With gateway.allowCompanions
-// set it loads only the rows of the accounts of the listed companions: the
-// other rows stay, and are asked again once the list allows their account.
+// shared secrets of the ones it already has. It loads only the rows whose
+// account owns their observer's node (sqlTelemetryObserverOwned), and with
+// gateway.allowCompanions set only those of the accounts of the listed
+// companions: the other rows stay, and are asked again once allowed.
 func (t *telemetryRunner) loadNodes(ctx context.Context) error {
 	q := `SELECT pubkey, account_id, observer, COALESCE(last_try_at, 0),
 		COALESCE(last_ok_at, 0), COALESCE(last_flood_at, 0), COALESCE(path_at, 0), COALESCE(sensors_at, 0), COALESCE(last_status_at, 0),
 		COALESCE(owner_at, 0), COALESCE(neighbours_at, 0), COALESCE(firmware_at, 0), COALESCE(neighbours_answer_at, 0),
 		owner_retry, neighbours_retry, COALESCE(clock_at, 0), COALESCE(clock_answer_at, 0), clock_retry,
-		awaiting, misses, COALESCE(hop, ''), path_due, path_ok FROM gateway_telemetry_nodes`
+		awaiting, misses, COALESCE(hop, ''), path_due, path_ok FROM gateway_telemetry_nodes t
+		WHERE ` + sqlTelemetryObserverOwned
 	var args []interface{}
 	if t.gw.cfg.Restricted() {
 		var in string
 		in, args = t.gw.companionsIn()
-		q += ` WHERE account_id IN (SELECT account_id FROM account_identities WHERE ` + in + `)`
+		q += ` AND account_id IN (SELECT account_id FROM account_identities WHERE ` + in + `)`
 	}
 	rows, err := t.store.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -1299,6 +1309,12 @@ func (t *telemetryRunner) apply(ctx context.Context, data []byte) gateway.QueueR
 	}
 	if strings.EqualFold(req.Target[:2], hex.EncodeToString(t.id.PubKey[:1])) {
 		return refuse(reasonSameHash)
+	}
+	// Only through an observer whose node the account owns, as every
+	// command (§9), and that link may have ended since the server's check;
+	// a switch too. Turning off, above, needs no such link.
+	if owns, err := t.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+		return refuse(gateway.ReasonObserverNotOwned)
 	}
 	if t.gw.blacklisted != nil && t.gw.blacklisted(req.Observer) {
 		return refuse(reasonObserver)
@@ -1517,7 +1533,7 @@ func startTelemetry(gw *gatewayRunner) (stop func()) {
 		return nil
 	}
 	telemetryHook.Store(tr)
-	stopRun := tr.Start(time.Second, 30*time.Second)
+	stopRun := tr.Start(time.Second, gateway.TelemetryRunTick)
 	log.Printf("[telemetry] on, every %v, key %X", tr.interval, id.PubKey[:4])
 	return func() {
 		telemetryHook.Store(nil)

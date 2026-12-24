@@ -524,6 +524,9 @@
     linkModule: linkModule,
     openLink: openLink,
     connectText: connectText,
+    // busy: a run is going; the account page keeps "Link a node" open
+    // for it (#1617).
+    busy: function () { return !!running; },
     render: render
   };
 })(typeof window !== 'undefined' ? window : this);

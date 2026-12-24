@@ -186,6 +186,52 @@ test('appendClauseToExpr() appends with && when expr present', () => {
   assert(UX.appendClauseToExpr('type == ADVERT', 'snr > 5') === 'type == ADVERT && snr > 5');
 });
 
+// ── #1625: Tab completes only what the person started, else moves on ─────
+console.log('\n=== #1625 Tab rule of the filter autocomplete ===');
+// The state the keydown handler passes in, after PF.suggest(value, caret).
+function tabState(value, caret, extra) {
+  const r = PF.suggest(value, caret);
+  return Object.assign({ sel: r.suggestions.length ? 0 : -1, shiftKey: false, typed: false, navigated: false,
+    caret: caret, replaceStart: r.replaceStart }, extra);
+}
+
+test('tabAcceptsSuggestion is exported', () => {
+  assert(typeof UX.tabAcceptsSuggestion === 'function', 'FilterUX.tabAcceptsSuggestion missing');
+});
+
+test('Tab moves on when nothing was typed or chosen (empty box, list open on focus)', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('', 0)) === false);
+});
+
+test('Tab moves on in a box that already holds a value the person did not type now', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('type == ADV', 11)) === false, 'value from the URL or a saved filter');
+});
+
+test('Tab completes a partly typed word', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('typ', 3, { typed: true })) === true);
+  assert(UX.tabAcceptsSuggestion(tabState('type == AD', 10, { typed: true })) === true, 'partial value');
+});
+
+test('Tab moves on after typing that ends between words (nothing to complete)', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('type == ', 8, { typed: true })) === false);
+  assert(UX.tabAcceptsSuggestion(tabState('snr ', 4, { typed: true })) === false);
+});
+
+test('Tab takes the suggestion the person moved to with the arrow keys', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('', 0, { sel: 1, navigated: true })) === true);
+  assert(UX.tabAcceptsSuggestion(tabState('type == ', 8, { sel: 2, navigated: true })) === true);
+});
+
+test('Shift+Tab never takes a suggestion', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('typ', 3, { typed: true, shiftKey: true })) === false);
+  assert(UX.tabAcceptsSuggestion(tabState('', 0, { sel: 1, navigated: true, shiftKey: true })) === false);
+});
+
+test('Tab moves on when no suggestion is selected', () => {
+  assert(UX.tabAcceptsSuggestion(tabState('typ', 3, { typed: true, sel: -1 })) === false);
+  assert(UX.tabAcceptsSuggestion(null) === false);
+});
+
 
 // ── #342 M1: saved filters in the customizer Export/Import file ──────────
 console.log('\n=== #342 M1 saved-filter export/import helpers ===');

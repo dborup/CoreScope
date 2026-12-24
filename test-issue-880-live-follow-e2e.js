@@ -400,8 +400,25 @@ const feedCount = (page) => page.evaluate(() => document.querySelectorAll('#live
     const page = await newPage();
     await coldStartLive(page);
     const icon = '#liveFeedFollowNextBtn';
-    // Armed in LIVE, then Rewind replays the last hour of the fixture DB
-    // (freshened to now): the arm is dropped.
+    // #1614: Rewind asks for the hour before now, and CI freshens the
+    // fixture to now once, when the job starts. Some 45 minutes later that
+    // hour holds a few packets, the replay ends before the checks below and
+    // Live is back in LIVE. So the replay's pages ask for the last hour of
+    // the fixture's own packets instead (from its newest packet), whatever
+    // its age; the button, the pager and the server answer stay real.
+    const replayFrom = await page.evaluate(async () => {
+      const since = new Date(Date.now() - 7 * 86400000).toISOString();
+      const times = await (await fetch('/api/packets/timestamps?since=' + encodeURIComponent(since))).json();
+      const newest = times.reduce((m, t) => Math.max(m, Date.parse(t) || 0), 0);
+      return newest ? new Date(newest - 3600000).toISOString() : null;
+    });
+    assert(replayFrom, 'the fixture has a packet in the last 7 days');
+    await page.route(/\/api\/packets\?.*since=/, (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set('since', replayFrom);
+      return route.continue({ url: url.toString() });
+    });
+    // Armed in LIVE, then Rewind replays that hour: the arm is dropped.
     await page.click(icon);
     assert((await state(page)).armed, 'armed in LIVE');
     await page.click('#vcrRewindBtn');

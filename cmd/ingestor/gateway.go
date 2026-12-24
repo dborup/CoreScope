@@ -78,7 +78,7 @@ const (
 // Only this process sets it, in-process (handleAs): a queue file
 // has no field for it, so a browser command is never counted as telemetry.
 // Browser commands are kind NULL.
-const logKindTelemetry = "telemetry"
+const logKindTelemetry = gateway.LogKindTelemetry
 
 // gatewayPublisher sends one command. Publish returns once the broker
 // acknowledged it (QoS 1) or failed. Connected reports an open connection:
@@ -348,14 +348,12 @@ func (g *gatewayRunner) checkDurable(ctx context.Context, req gateway.Request, i
 	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, req.Target); err != nil || !owns {
 		return reasonNotOwner
 	}
-	cli := info.PayloadType == gateway.PayloadTxtMsg
-	// CLI goes only through an observer whose node the account owns, and
-	// that link may have ended too (§9).
-	if cli {
-		if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
-			return gateway.ReasonObserverNotOwned
-		}
+	// Every command goes only through an observer whose node the account
+	// owns, telemetry's own too, and that link may have ended as well (§9).
+	if owns, err := g.store.OwnsVerifiedLink(ctx, req.AccountID, strings.ToLower(req.Observer)); err != nil || !owns {
+		return gateway.ReasonObserverNotOwned
 	}
+	cli := info.PayloadType == gateway.PayloadTxtMsg
 	if g.blacklisted != nil && g.blacklisted(req.Observer) {
 		return reasonObserver
 	}
@@ -793,9 +791,8 @@ func (s *Store) CountTelemetrySpend(ctx context.Context, observer string, since 
 			(SELECT COUNT(*) FROM gateway_log WHERE created_at >= ? AND published_at IS NOT NULL AND kind = ?) +
 			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE at >= ?)`, since, logKindTelemetry, since).Scan(&n)
 	} else {
-		err = s.db.QueryRowContext(ctx, `SELECT
-			(SELECT COUNT(*) FROM gateway_log WHERE observer = ? AND published_at >= ? AND kind = ?) +
-			(SELECT COUNT(*) FROM gateway_telemetry_floods WHERE observer = ? AND at >= ?)`,
+		// The same count the server shows on the observer page.
+		err = s.db.QueryRowContext(ctx, gateway.SQLTelemetrySpendByObserver,
 			observer, since, logKindTelemetry, observer, since).Scan(&n)
 	}
 	return n, err

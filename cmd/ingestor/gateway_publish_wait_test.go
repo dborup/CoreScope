@@ -63,6 +63,7 @@ func within(ch <-chan gateway.QueueResult, d time.Duration) (gateway.QueueResult
 
 func TestGatewayAPublishWaitingForThePubackHoldsUpNoOtherCommand(t *testing.T) {
 	r := newGwRig(t)
+	r.linkObserver(gwObserver2)
 	if err := r.store.UpsertObserverAt(gwObserver2, "bench2", "XXX", nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,7 @@ func TestGatewayAPublishWaitingForThePubackHoldsUpNoOtherCommand(t *testing.T) {
 // publish.
 func TestGatewayATelemetryPublishWaitingHoldsUpNoCommand(t *testing.T) {
 	r := newGwRig(t)
+	r.linkObserver(gwObserver2)
 	if err := r.store.UpsertObserverAt(gwObserver2, "bench2", "XXX", nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +168,7 @@ func TestGatewayATelemetryPublishWaitingHoldsUpNoCommand(t *testing.T) {
 // such waits. RunOnce returns once every publish has ended.
 func TestGatewayTheQueueHoldsUpNoCommandBehindAWaitingPublish(t *testing.T) {
 	r := newGwRig(t)
+	r.linkObserver(gwObserver2)
 	if err := r.store.UpsertObserverAt(gwObserver2, "bench2", "XXX", nil, ""); err != nil {
 		t.Fatal(err)
 	}
