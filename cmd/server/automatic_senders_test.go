@@ -678,3 +678,198 @@ func mustStreamKey(t *testing.T, h *asHarness) anomaly.Key {
 	}
 	return k
 }
+
+// fastPulse sends one message the way a live store sees it when one
+// observer's clock runs lead ahead of the server's: that observer hears it
+// first, so its row is stored first, at a wall-clock time of t+0.4 s with a
+// stamp of t+lead; three observers follow 1-3 s after t, stored at t+3.5 s.
+// A second packet on channel 0x01 is heard only by the fast observer, so
+// its event time is that observer's stamp. mid, when set, runs between the
+// fast row and the others (a restart there sees a stored time ahead of the
+// wall clock).
+func (h *asHarness) fastPulse(i int, t time.Time, lead time.Duration, mid func()) {
+	tx := asTx(fmt.Sprintf("w%04d", i), 0x7f, 99, "")
+	lone := asTx(fmt.Sprintf("lone%04d", i), 0x01, 40, "")
+	h.now = t.Add(400 * time.Millisecond)
+	h.w.feedAll([]asRecord{h.hear(tx, t.Add(lead), `["68CE","0102"]`), h.hear(lone, t.Add(lead), `["0102"]`)})
+	if mid != nil {
+		mid()
+	}
+	h.now = t.Add(3500 * time.Millisecond)
+	var recs []asRecord
+	for k := 1; k <= 3; k++ {
+		recs = append(recs, h.hear(tx, t.Add(time.Duration(k)*time.Second), `["68CE","0102"]`))
+	}
+	h.w.feedAll(recs)
+	h.now = t.Add(10 * time.Second)
+	h.advance(h.now)
+}
+
+// asFastSchedule: a 10-min bot for 4 h, then 2 h of quiet, so its entry
+// starts, runs and stops.
+const asFastPulses = 24
+
+func asFastAt(i int) time.Time { return asAt(time.Hour).Add(time.Duration(i) * 10 * time.Minute) }
+
+func asFastEnd() time.Time { return asFastAt(asFastPulses).Add(2 * time.Hour) }
+
+// rebuild replaces the worker with a new one rebuilt from every record
+// stored so far, as a restart at the harness's wall clock does.
+func (h *asHarness) rebuild() {
+	h.t.Helper()
+	w, err := newASWorker(h.cfg, func() time.Time { return h.now })
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	recs := append([]asRecord(nil), h.all...)
+	w.feedAll(recs)
+	w.advance(h.all[len(h.all)-1].ts) // the store's newest row
+	w.warm = false
+	h.w = w
+}
+
+func asSameEntries(t *testing.T, what string, a, b *asSnapshot) {
+	t.Helper()
+	if len(a.entries) == 0 || len(a.entries) != len(b.entries) {
+		t.Fatalf("%s: %d entries vs %d", what, len(a.entries), len(b.entries))
+	}
+	for i := range a.entries {
+		x, y := a.entries[i], b.entries[i]
+		if x.ID != y.ID || x.Since != y.Since || x.LastSeen != y.LastSeen || x.StoppedAt != y.StoppedAt ||
+			x.Messages != y.Messages || x.Running != y.Running || x.Breaks != y.Breaks || x.Period != y.Period {
+			t.Fatalf("%s: entry %d differs:\n%+v\n%+v", what, i, x, y)
+		}
+	}
+}
+
+// PR#1667 review F2: an observer stamped 1-2 s ahead of the server clock
+// must not change entry IDs or times across a restart. The event time is
+// the stored time; only the arrival clock is held back to the wall clock.
+func TestAutomaticSendersRestartSameWithFastObserver1645(t *testing.T) {
+	for _, lead := range []time.Duration{time.Second, 2 * time.Second} {
+		h := newASHarness(t, nil)
+		for i := 0; i < asFastPulses; i++ {
+			h.fastPulse(i, asFastAt(i), lead, nil)
+		}
+		h.now = asFastEnd()
+		h.advance(h.now)
+		live := h.snap()
+		if len(live.entries) != 2 {
+			t.Fatalf("lead %s: live run has %d entries, want the bot and the fast observer's own stream", lead, len(live.entries))
+		}
+		h.now = asFastEnd().Add(time.Minute) // the restart
+		h.rebuild()
+		h.advance(asFastEnd())
+		asSameEntries(t, fmt.Sprintf("lead %s, live vs restart", lead), live, h.w.snapshot(0))
+	}
+}
+
+// The same with several restarts while the bot runs: one between pulses,
+// one right after the fast observer's row was stored (its stamp is still
+// ahead of the wall clock), one after the entry started.
+func TestAutomaticSendersSeveralRestartsWithFastObserver1645(t *testing.T) {
+	const lead = 2 * time.Second
+	ref := newASHarness(t, nil)
+	for i := 0; i < asFastPulses; i++ {
+		ref.fastPulse(i, asFastAt(i), lead, nil)
+	}
+	ref.now = asFastEnd()
+	ref.advance(ref.now)
+
+	h := newASHarness(t, nil)
+	restarts := 0
+	for i := 0; i < asFastPulses; i++ {
+		var mid func()
+		switch i {
+		case 3, 15:
+			mid = func() { h.rebuild(); restarts++ }
+		}
+		h.fastPulse(i, asFastAt(i), lead, mid)
+		if i == 6 || i == 11 || i == 20 {
+			h.now = h.now.Add(time.Minute)
+			h.rebuild()
+			restarts++
+		}
+	}
+	h.now = asFastEnd()
+	h.advance(h.now)
+	if restarts != 5 {
+		t.Fatalf("%d restarts", restarts)
+	}
+	asSameEntries(t, "one run vs five restarts", ref.snap(), h.snap())
+}
+
+// A 2-min bot heard only by an observer whose clock runs 5 min fast: its events
+// wait in the hold until the arrival clock reaches their stored times, and
+// the clock's advance releases them without new traffic. The entry keeps
+// the stored times.
+func TestAutomaticSendersFastObserversOwnBotKeepsStoredTimes1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	const lead = 5 * time.Minute
+	start := asAt(time.Hour)
+	for i := 0; i < 12; i++ {
+		at := start.Add(time.Duration(i) * 2 * time.Minute)
+		h.now = at.Add(400 * time.Millisecond)
+		h.w.feedAll([]asRecord{h.hear(asTx(fmt.Sprintf("f%04d", i), 0x33, 50, ""), at.Add(lead), `["0102"]`)})
+	}
+	if h.w.ahead == 0 || h.w.hold.Len() == 0 {
+		t.Fatalf("ahead %d, held %d: the fast stamps never waited", h.w.ahead, h.w.hold.Len())
+	}
+	last := start.Add(11*2*time.Minute + lead)
+	for _, d := range []time.Duration{time.Minute, 10 * time.Minute} {
+		h.now = last.Add(d)
+		h.advance(h.now) // no new traffic: the tick
+	}
+	if h.w.hold.Len() != 0 {
+		t.Fatalf("%d events still held after the clock passed them", h.w.hold.Len())
+	}
+	e := asOnly(t, h.snap())
+	if e.Messages != 12 || e.Since != start.Add(lead).UnixNano() || e.LastSeen != last.UnixNano() {
+		t.Fatalf("entry %+v, want 12 messages from %s to %s (stored times)", e, start.Add(lead), last)
+	}
+}
+
+// The hold is bounded by limits.maxReorderBuffer: when full, the earliest
+// held event is fed at once and the cut counts as reduced coverage.
+func TestAutomaticSendersHoldIsBounded1645(t *testing.T) {
+	h := newASHarness(t, func(c *AutomaticSendersConfig) { c.Limits.MaxReorderBuffer = 8 })
+	start := asAt(time.Hour)
+	h.now = start
+	// packets only one fast observer heard, stamped 2-12 min ahead
+	for i := 0; i < 40; i++ {
+		h.w.feedAll([]asRecord{h.hear(asTx(fmt.Sprintf("x%04d", i), byte(i), 50, ""), start.Add(2*time.Minute+time.Duration(i)*15*time.Second), `["0102"]`)})
+	}
+	h.now = start.Add(time.Minute)
+	h.advance(h.now) // the Normalizer releases them; the hold takes at most 8
+	if h.w.hold.Len() > 8 || h.w.holdForced != 32 {
+		t.Fatalf("held %d, forced %d", h.w.hold.Len(), h.w.holdForced)
+	}
+	if ds := h.w.det.Snapshot(); ds.ReorderForced != 0 || ds.Late != 0 {
+		t.Fatalf("the detector cut evidence itself (reorder forced %d, late %d): the test must isolate the hold", ds.ReorderForced, ds.Late)
+	}
+	if !h.snap().coverageReduced {
+		t.Fatal("a full hold must set coverageReduced")
+	}
+}
+
+// The Normalizer finalizes in deadline order. After a clock jump (2 h with
+// no traffic) a fast observer's packet and an older message share a
+// deadline; they must reach the detector in time order, or the fast one
+// makes the older one late.
+func TestAutomaticSendersClockJumpFeedsInTimeOrder1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	at := func(i int) time.Time { return asAt(time.Hour).Add(time.Duration(i) * 90 * time.Second) }
+	for i := 0; i < 40; i++ {
+		h.fastPulse(i, at(i), 5*time.Minute, nil)
+	}
+	h.now = at(40).Add(2 * time.Hour)
+	h.advance(h.now)
+	if late := h.w.det.Snapshot().Late; late != 0 {
+		t.Fatalf("%d events late after the clock jump", late)
+	}
+	for _, e := range h.snap().entries {
+		if e.Messages != 40 {
+			t.Fatalf("entry on %02X counts %d of 40 messages", e.Channel, e.Messages)
+		}
+	}
+}

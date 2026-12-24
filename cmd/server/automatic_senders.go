@@ -32,12 +32,18 @@ import (
 // rejected by the Normalizer as a duplicate or as late, so nothing is
 // counted twice. Until the replay is done the answer says warmingUp.
 //
-// Time. The rule never reads the wall clock. An observation's arrival is
-// the newest observation time fed so far (a monotone clock over the stored
-// order), and Advance uses the newest observation time in the store. The
-// wall clock is read for one guard only: an observation stamped more than
-// asFutureTolerance ahead of it is dropped and counted, because it would
-// pull the arrival clock ahead and make every later observation late.
+// Time. An observation's event time is its stored time, never the wall
+// clock, so a restart rebuilds the same events, entry IDs and times. Its
+// arrival is the newest observation time fed so far (a monotone clock over
+// the stored order), and Advance uses the newest observation time in the
+// store. The wall clock is read for two guards only. An observation stamped
+// more than asFutureTolerance ahead of it is dropped and counted. One
+// stamped ahead by less (an observer whose clock runs fast) keeps its time,
+// but nothing is received in the future: it moves the arrival clock no
+// further than the wall clock, and an event whose time is still ahead of
+// the arrival clock waits in a bounded hold until the clock reaches it.
+// Fed at once, it would move the detector's frontier ahead of every other
+// observer's messages, which would then all come out late.
 //
 // Off (automaticSenders.enabled false, the default): the store holds a nil
 // *automaticSenders, so there is no goroutine, no queue, no memory and the
@@ -471,9 +477,14 @@ type asWorker struct {
 	truncatedAt, reducedAt    int64
 	truncatedSet, reducedSet  bool
 	futureDropped, oldDropped uint64
-	clamped                   uint64 // observation times ahead of the wall clock, set to it
+	ahead                     uint64 // observation times ahead of the wall clock (arrival held back)
 	lastNormCut, lastDetCut   uint64
 	lastQueueDrops            uint64
+	// finalized events on their way to the detector, in time order; one
+	// whose time is ahead of the arrival clock (a fast observer) waits
+	// until the clock reaches it (release)
+	hold       asHoldHeap
+	holdForced uint64
 }
 
 func newASWorker(cfg AutomaticSendersConfig, now func() time.Time) (*asWorker, error) {
@@ -508,13 +519,14 @@ func (w *asWorker) feedAll(recs []asRecord) {
 			w.dirty = true
 			continue
 		}
-		// An observer whose clock runs fast (by less than the guard) would
-		// pull the arrival clock, and with it the detector's frontier, ahead
-		// of every other observer's messages, which would then all be late.
-		// Nothing is received in the future: such a time counts as now.
+		// An observer whose clock runs fast (by less than the guard) keeps
+		// its stored time as event time, so a rebuild sees the same input.
+		// Nothing is received in the future: its arrival is now at the
+		// latest, so it cannot pull the arrival clock ahead.
+		arrival := r.ts
 		if r.ts > now {
-			r.ts = now
-			w.clamped++
+			arrival = now
+			w.ahead++
 		}
 		if w.cfg.isExcluded(r.fx.channel) {
 			continue
@@ -528,14 +540,14 @@ func (w *asWorker) feedAll(recs []asRecord) {
 			w.oldDropped++
 			continue
 		}
-		w.feed(r)
+		w.feed(r, arrival)
 	}
 	w.settle()
 }
 
-func (w *asWorker) feed(r *asRecord) {
-	if r.ts > w.clock {
-		w.clock = r.ts
+func (w *asWorker) feed(r *asRecord, arrival int64) {
+	if arrival > w.clock {
+		w.clock = arrival
 	}
 	if w.firstData == 0 || r.ts < w.firstData {
 		w.firstData = r.ts
@@ -570,12 +582,60 @@ func (w *asWorker) observe(evs []anomaly.Event) {
 		e := evs[i]
 		fx := w.facts[e.ID]
 		delete(w.facts, e.ID)
-		res := w.det.Observe(e)
-		if res.Status == anomaly.StatusAccepted && fx != nil {
-			heap.Push(&w.pend, asPending{t: e.Time.UnixNano(), id: e.ID, key: anomaly.StreamKeyOf(e).String(), fx: fx})
-		}
-		w.collect(res)
+		heap.Push(&w.hold, asHeld{ev: e, fx: fx})
 	}
+	w.release()
+}
+
+// release feeds the detector, in time order, every held event the arrival
+// clock has reached. The Normalizer finalizes in deadline order, so after
+// a clock jump a fast observer's event could otherwise come before an
+// older one and make it late. An event still ahead of the clock (a fast
+// observer's time) waits; when more than Limits.MaxReorderBuffer wait, the
+// earliest is fed early and the cut counts as reduced coverage.
+func (w *asWorker) release() {
+	for w.hold.Len() > 0 && w.hold[0].ev.Time.UnixNano() <= w.clock {
+		h := heap.Pop(&w.hold).(asHeld)
+		w.detect(h.ev, h.fx)
+	}
+	for w.hold.Len() > w.cfg.Limits.MaxReorderBuffer {
+		w.holdForced++
+		h := heap.Pop(&w.hold).(asHeld)
+		w.detect(h.ev, h.fx)
+	}
+}
+
+func (w *asWorker) detect(e anomaly.Event, fx *asTxFacts) {
+	res := w.det.Observe(e)
+	if res.Status == anomaly.StatusAccepted && fx != nil {
+		heap.Push(&w.pend, asPending{t: e.Time.UnixNano(), id: e.ID, key: anomaly.StreamKeyOf(e).String(), fx: fx})
+	}
+	w.collect(res)
+}
+
+// asHeld is an event held until the arrival clock reaches its time.
+type asHeld struct {
+	ev anomaly.Event
+	fx *asTxFacts
+}
+
+type asHoldHeap []asHeld
+
+func (h asHoldHeap) Len() int { return len(h) }
+func (h asHoldHeap) Less(i, j int) bool {
+	if !h[i].ev.Time.Equal(h[j].ev.Time) {
+		return h[i].ev.Time.Before(h[j].ev.Time)
+	}
+	return h[i].ev.ID < h[j].ev.ID
+}
+func (h asHoldHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
+func (h *asHoldHeap) Push(x interface{}) { *h = append(*h, x.(asHeld)) }
+func (h *asHoldHeap) Pop() interface{} {
+	old := *h
+	p := old[len(old)-1]
+	old[len(old)-1] = asHeld{}
+	*h = old[:len(old)-1]
+	return p
 }
 
 func (w *asWorker) collect(res anomaly.Result) {
@@ -595,7 +655,7 @@ func (w *asWorker) advance(newest int64) {
 	case newest > now+int64(asFutureTolerance):
 		newest = 0
 	case newest > now:
-		newest = now // as feedAll: a fast observer's time counts as now
+		newest = now // as feedAll: nothing is received in the future
 	}
 	if newest > w.clock {
 		w.clock = newest
@@ -604,7 +664,7 @@ func (w *asWorker) advance(newest int64) {
 		return
 	}
 	t := time.Unix(0, w.clock).UTC()
-	w.observe(w.norm.Advance(t).Events)
+	w.observe(w.norm.Advance(t).Events) // also releases held events the clock reached
 	w.collect(w.det.Advance(t))
 	w.settle()
 }
@@ -770,7 +830,7 @@ func (w *asWorker) noteCuts() {
 	ns := w.norm.Stats()
 	nc := ns.DroppedFanout + ns.ForcedFinalizations + ns.FinalizedIDsEvictedEarly
 	ds := w.det.Snapshot()
-	dc := ds.DedupEvictedEarly + ds.EpisodesEvicted + ds.ReorderForced + ds.CandidatesDropped + ds.TruncatedInputs
+	dc := ds.DedupEvictedEarly + ds.EpisodesEvicted + ds.ReorderForced + ds.CandidatesDropped + ds.TruncatedInputs + w.holdForced
 	for _, n := range ds.CapacityEvictions {
 		dc += n
 	}
