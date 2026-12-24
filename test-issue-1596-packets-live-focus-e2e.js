@@ -105,10 +105,17 @@ function focusState(page) {
   return page.evaluate(() => {
     const el = document.activeElement;
     const tr = el && el.closest ? el.closest('#pktBody tr[data-entry-idx]') : null;
+    // Scrolled as the page counts it (#1609): half the first row or more is
+    // past the top line, not just the toolbar above the table.
+    const list = document.getElementById('pktLeft');
+    const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
+    const first = document.querySelector('#pktBody tr[data-entry-idx="0"]');
+    const r0 = first ? first.getBoundingClientRect() : null;
+    const scrolled = !r0 || line - r0.top >= r0.height / 2;
     return { tag: el ? el.tagName : null, id: (el && el.id) || '', hash: tr ? tr.dataset.hash : null,
       dataId: tr ? tr.dataset.id || '' : null, row: !!tr && el === tr,
       pill: !!(el && el.classList && el.classList.contains('path-overflow-pill')),
-      scrollTop: document.getElementById('pktLeft').scrollTop };
+      rowTop: tr ? tr.getBoundingClientRect().top : null, scrollTop: list.scrollTop, scrolled };
   });
 }
 function describe(f) { return `${f.tag}${f.id ? '#' + f.id : ''} (row ${f.hash}${f.dataId ? '/' + f.dataId : ''}, pill ${f.pill})`; }
@@ -152,7 +159,11 @@ async function assertKept(page, f0, where) {
   const f = await focusState(page);
   const same = f.hash === f0.hash && f.dataId === f0.dataId && f.row === f0.row && f.pill === f0.pill;
   assert(same, `${where}: the focus went from ${describe(f0)} to ${describe(f)}`);
-  assert(Math.abs(f.scrollTop - f0.scrollTop) <= 1, `${where}: the list moved (scrollTop ${f0.scrollTop} -> ${f.scrollTop})`);
+  // #1609: a scrolled list scrolls past the new rows, so the row stays where
+  // it was on screen; at the very top they push in and nothing scrolls, also
+  // when that pushes the focused row below the fold.
+  if (f0.scrolled) assert(Math.abs(f.rowTop - f0.rowTop) <= 1, `${where}: the focused row moved (top ${f0.rowTop} -> ${f.rowTop})`);
+  else assert(f.scrollTop === f0.scrollTop, `${where}: the list moved (scrollTop ${f0.scrollTop} -> ${f.scrollTop})`);
 }
 
 // The next Tab goes on from the focused row: into it or to the next row.
@@ -171,13 +182,13 @@ async function assertNextTabFromRow(page, where) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
   try {
-    for (const [w, h, k] of [[1280, 800, 0], [1280, 800, 24], [375, 560, 0], [375, 560, 18]]) {
+    for (const [w, h, k] of [[1280, 800, 0], [1280, 800, 16], [1280, 800, 24], [375, 560, 0], [375, 560, 10], [375, 560, 18]]) {
       await step(`${w}x${h}: a row Tabbed to (row ${k + 1}) keeps the focus through live packets`, async () => {
         const { ctx, page, errors, live } = await openPackets(browser, w, h);
         try {
           const f0 = await tabToRow(page, k);
           assert(f0.row, 'precondition: a row has the focus');
-          if (k > 6) assert(f0.scrollTop > 0, 'precondition: the list is scrolled');
+          assert(f0.scrolled === (k >= 18), `precondition: the list is ${k >= 18 ? '' : 'not '}scrolled past its first row (scrollTop ${f0.scrollTop})`);
           await live();
           await assertKept(page, f0, 'after a live packet');
           await live();

@@ -265,14 +265,24 @@ function state(o) {
   }, o.extra || {});
 }
 
-// What the server answers someone who is not a verified owner: the readings
-// and the Scout only, and nothing at all when they are not public.
+// The settings and the next turn of an owner's schedule: all the public
+// answer carries of it.
+const SETTINGS = ['turnMinutes', 'sensorsHours', 'dailyHours', 'backoffAfter', 'backoffHours', 'observerPerHour', 'spacingSeconds', 'tickSeconds', 'nextAt'];
+function settingsOf(s) {
+  const o = {};
+  SETTINGS.forEach((k) => { o[k] = s[k]; });
+  return o;
+}
+
+// What the server answers someone who is not a verified owner: the readings,
+// the Scout and the site's settings only, and nothing at all when they are
+// not public.
 function publicView(st) {
   if (st.public === false) {
     return { enabled: false, intervalMinutes: 60, backedOff: false, lastOkAt: null, series: [], firmware: null, neighbours: null, clock: null, via: null };
   }
-  return { enabled: st.enabled, intervalMinutes: st.intervalMinutes, backedOff: st.backedOff, lastOkAt: st.lastOkAt, series: st.series,
-    firmware: st.firmware || null, neighbours: st.neighbours || null, clock: st.clock || null, via: st.via || null };
+  return { enabled: st.enabled, intervalMinutes: st.intervalMinutes, backedOff: st.backedOff, schedule: st.schedule ? settingsOf(st.schedule) : undefined,
+    lastOkAt: st.lastOkAt, series: st.series, firmware: st.firmware || null, neighbours: st.neighbours || null, clock: st.clock || null, via: st.via || null };
 }
 
 (async () => {
@@ -1163,9 +1173,26 @@ function publicView(st) {
   // Its firmware was read as 1.13.0, which drops every packet MeshView sends
   // (path length 0x40): a warning under the firmware line, in both views
   //.
-  await step('a repeater that stopped answering is asked less often, and both views say so, with its firmware before 1.14', async () => {
+  // The owner sees when each request goes next, everyone how often it is asked.
+  await step('a repeater that stopped answering is asked less often, and both views say so, with its firmware before 1.14; the owner sees the next requests, everyone how often', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const due = nowS - 600 + 6 * 3600; // the turn after the one 10 min ago, backed off
+    const sched = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30,
+      nextAt: due, unanswered: 3, followUps: [
+        { kind: 'sensors', everyHours: 3, lastAt: nowS - 3 * 3600 - 600, nextAt: due },
+        { kind: 'firmware', everyHours: 24, lastAt: null, nextAt: due },
+        { kind: 'neighbours', everyHours: 24, lastAt: nowS - 20 * 3600, nextAt: due },
+        { kind: 'clock', everyHours: 24, lastAt: nowS - 20 * 3600, nextAt: due },
+      ] };
     const t = { on: true, tried: true, answered: 'long ago', series: weekSeries(), extra: { intervalMinutes: 360, backedOff: true,
-      firmware: { version: 'v1.13.0-e2571ac', at: Math.floor(Date.now() / 1000) - 3 * 3600 } } };
+      firmware: { version: 'v1.13.0-e2571ac', at: Math.floor(Date.now() / 1000) - 3 * 3600 }, schedule: sched } };
+    const HOW_OFTEN = 'MeshView asks it for its status every hour, its sensors every 3 hours, and its firmware version, the repeaters it hears directly and its clock every 24 hours, each in the minutes after an answer. After 3 requests in a row without an answer it asks only every 6 hours until it answers again.';
+    const howOften = (page) => page.textContent(pub + ' [data-testid="node-telemetry-tiles"] + [data-testid="node-telemetry-how-often"]');
+    // The next turn as the page's clock reads it.
+    const nextClock = (page) => page.evaluate((s) => {
+      const d = new Date(s * 1000);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }, due);
     const OLD_FW = 'This firmware is older than 1.14, so the repeater cannot answer anything this site sends. Update it to 1.14 or later.';
     // The warning follows the firmware line, as text, in the theme's warning colour.
     const oldFirmware = (page) => page.$eval(pub + ' [data-testid="node-telemetry-firmware"] + [data-testid="node-telemetry-firmware-old"]', (p) => {
@@ -1183,7 +1210,15 @@ function publicView(st) {
       const st = await page.textContent('[data-testid="node-telemetry-state"]');
       assert(st === 'On, every 6 hours, through Hill observer (CPH). Its last requests got no answer, so MeshView asks only every 6 hours until it answers again. ' +
         'Last answer 3h ago. The requests since got no answer: check that the repeater still gives MeshView’s key read access (setperm ' + TKEY + ' 1).', 'state ' + st);
+      // Right under the state, a line a request: the turn, then the follow-ups.
+      const next = await page.$$eval('[data-testid="node-telemetry-state"] + [data-testid="node-telemetry-next"] > li', (li) => li.map((x) => x.textContent));
+      assert(JSON.stringify(next) === JSON.stringify(['Status every 6 hours: last asked 10m ago, next in 5h.', 'Sensors every 3 hours: last asked 3h ago, next in 5h.',
+        'Firmware version every 24 hours: not asked yet, next in 5h.', 'Repeaters it hears directly every 24 hours: last asked 20h ago, next in 5h.',
+        'Clock every 24 hours: last asked 20h ago, next in 5h.']), 'next ' + JSON.stringify(next));
       await page.waitForSelector(pub + ' [data-testid="node-telemetry-tile"]', { timeout: 15000 });
+      assert(await howOften(page) === HOW_OFTEN + ' The next request goes out about ' + await nextClock(page) + '.', 'how often ' + await howOften(page));
+      await shot(page, 'telemetry-next-owner');
+      await shot(page, 'telemetry-how-often-owner', pub);
       const intro = await page.textContent('[data-testid="node-telemetry-public-intro"]');
       assert(intro === 'Last reading 3h ago · asked through Hill observer, at its owner’s request. It has not answered lately, so it is asked only every 6 hours for now.', 'intro ' + intro);
       const fw = await oldFirmware(page);
@@ -1196,6 +1231,8 @@ function publicView(st) {
       await out.page.waitForSelector(pub + ' [data-testid="node-telemetry-tile"]', { timeout: 15000 });
       const intro = await out.page.textContent('[data-testid="node-telemetry-public-intro"]');
       assert(/It has not answered lately, so it is asked only every 6 hours for now\./.test(intro), 'signed out: ' + intro);
+      assert(await howOften(out.page) === HOW_OFTEN + ' The next request goes out about ' + await nextClock(out.page) + '.' && !(await out.page.$('[data-testid="node-telemetry-next"]')),
+        'signed out: how often and about when next, and not the owner’s list');
       const fw = await oldFirmware(out.page);
       assert(fw[0] === OLD_FW && fw[1], 'signed out, firmware warning ' + JSON.stringify(fw));
     } finally { await out.ctx.close(); }
