@@ -247,8 +247,8 @@ func TestTelemetryMaxHopsLoweredUnderAStoredRoute(t *testing.T) {
 	r.runner.limits.MaxHops = 1
 	logs := r.count(`SELECT COUNT(*) FROM gateway_log`)
 	r.tick(0)
-	if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
-		t.Fatalf("published %d along a chain over the limit", len(r.pub.calls))
+	if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
+		t.Fatalf("published %d along a chain over the limit", len(r.pub.calls()))
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {
 		t.Fatalf("error %v, want %s", lastErr, reasonHopInvalid)
@@ -271,7 +271,7 @@ func TestTelemetryMaxHopsLoweredUnderAStoredRoute(t *testing.T) {
 	r2.optIn(true, gwObserver, withHop(m))
 	r2.runner.limits.MaxHops = 0
 	r2.tick(0)
-	if len(r2.pub.calls) != 0 {
+	if len(r2.pub.calls()) != 0 {
 		t.Fatal("published along one hop at maxHops 0")
 	}
 	if _, _, _, _, lastErr := r2.node(); lastErr == nil || *lastErr != reasonHopInvalid {
@@ -315,7 +315,7 @@ func TestTelemetryHiddenHop(t *testing.T) {
 	}
 	r.runner.hidden = ownertrend.NewVisibility(nil, nil, []string{"secret"}).Hidden
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published through a hop hidden since")
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {
@@ -346,7 +346,7 @@ func TestTelemetryHiddenHopInactiveName(t *testing.T) {
 	// Nameless again after the opt-in: nothing more is sent.
 	r.exec(`UPDATE nodes SET name = '' WHERE public_key = ?`, k1)
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published through a hop hidden by its inactive name")
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {

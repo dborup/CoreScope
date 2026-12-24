@@ -271,6 +271,14 @@
   var NO_OWN_SCOUT = 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access.';
   var OWN_SCOUT_QUIET = 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.';
 
+  // ownOnly is a gateway list (the observers, the routes or the hops call's
+  // observers) without the entries the server offers this account only as
+  // a site admin (siteAdmin true): those carry Ping and Guest status, never
+  // telemetry (§9, Q10). A new list; holes are dropped.
+  function ownOnly(list) {
+    return (Array.isArray(list) ? list : []).filter(function (x) { return !!x && x.siteAdmin !== true; });
+  }
+
   // noOwnScout reads a gateway observers answer (its data): '' when it
   // lists an observer, else 'quiet' when the account owns a Scout that is
   // quiet now (own_scouts), else 'none'.
@@ -520,6 +528,9 @@
   //   answerMs      how long one step waits (default ANSWER_MS)
   //   maxSeen       bound of the remembered packet hashes (tests)
   //   onDrop(reason)  optional: the observer dropped a command (§5 reason)
+  //   onRefused(reason)  optional: CoreScope refused a command, the POST or
+  //                   its result, and said why (observer_not_owned: the
+  //                   caller's list of observers is out of date)
   //   onSent()        optional: the observer reported a command sent
   //   quietMs       optional: after an answer that came by flood, the next
   //                 send waits until no copy of it was heard for this long
@@ -619,6 +630,7 @@
           last = unconfirmed(d.status, d.reason) ? 'unconfirmed' : d.status;
           if (d.status === 'refused' && d.reason === 'observer_busy') return finish({ busy: true });
           if (d.status === 'dropped' && typeof deps.onDrop === 'function') deps.onDrop(d.reason);
+          if (d.status === 'refused' && d.reason && typeof deps.onRefused === 'function') deps.onRefused(d.reason);
           if (d.status === 'sent' && typeof deps.onSent === 'function') deps.onSent();
           var t = resultText(d.status, d.reason);
           if (t.final) return finish({ error: t.text, status: d.status });
@@ -677,6 +689,7 @@
             // The send limit a 429 names (account, cli, flood or instance),
             // when it names one: everyone's limit is worded apart.
             if (r.body && typeof r.body.window === 'string' && r.body.window) refused.window = r.body.window;
+            if (r.body && typeof r.body.reason === 'string' && r.body.reason && typeof deps.onRefused === 'function') deps.onRefused(r.body.reason);
             return finish(refused);
           }
           id = r.body.id;
@@ -772,7 +785,7 @@
     ANSWER_MS: ANSWER_MS, MAX_FIRMWARE_LEVEL: MAX_FIRMWARE_LEVEL, QUIET_MS: QUIET_MS, SETTLE_MAX_MS: SETTLE_MAX_MS, FLOOD_WAIT_TEXT: FLOOD_WAIT_TEXT, HOP_WAIT_TEXT: HOP_WAIT_TEXT,
     refusalText: refusalText, resultText: resultText, notSent: notSent, onAir: onAir, UNKNOWN_TEXT: UNKNOWN_TEXT,
     lostAnswerText: lostAnswerText, timeoutText: timeoutText, FEED_GAP: FEED_GAP,
-    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout,
+    OLD_FIRMWARE_UPDATE: OLD_FIRMWARE_UPDATE, NO_OWN_SCOUT: NO_OWN_SCOUT, OWN_SCOUT_QUIET: OWN_SCOUT_QUIET, noOwnScout: noOwnScout, ownOnly: ownOnly,
     firmwareVersion: firmwareVersion, oldFirmwareText: oldFirmwareText,
     loginShape: loginShape, loginMatch: loginMatch,
     phase2LoginMatch: phase2LoginMatch, accessListMatch: accessListMatch, cliMatch: cliMatch,

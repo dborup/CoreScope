@@ -735,8 +735,8 @@ func (a *accountService) ownsNode(ctx context.Context, aid, pk string, verified 
 
 // ownedNodes is the keys (lower-case hex) of the nodes account aid has an
 // active verified link to: the observers it may send through (§9). One
-// range read by idx_links_one_active (account_id, pubkey); an account has
-// a handful of links.
+// range read by idx_links_account (account_id, status); an account has a
+// handful of links.
 func (a *accountService) ownedNodes(ctx context.Context, aid string) (map[string]bool, error) {
 	out := map[string]bool{}
 	rows, err := a.db.QueryContext(ctx, `SELECT pubkey FROM account_node_links WHERE account_id = ? AND status = 'active' AND tier = 'verified'`, aid)

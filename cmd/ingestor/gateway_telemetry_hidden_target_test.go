@@ -67,16 +67,16 @@ func TestTelemetryAHiddenRepeaterIsNotAsked(t *testing.T) {
 		t.Fatalf("shown: %+v", res)
 	}
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published while shown, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published while shown, want 1", len(r.pub.calls()))
 	}
 	lastTry, _, _, _, _ := r.node()
 
 	// Hidden since: not asked, nothing noted.
 	r.runner.hidden = ownertrend.NewVisibility(nil, nil, []string{"secret"}).Hidden
 	r.tick(2 * time.Hour)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published, want 1: asked while hidden", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published, want 1: asked while hidden", len(r.pub.calls()))
 	}
 	nowTry, _, _, _, lastErr := r.node()
 	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
@@ -86,8 +86,8 @@ func TestTelemetryAHiddenRepeaterIsNotAsked(t *testing.T) {
 	// Shown again: asked again.
 	r.runner.hidden = nil
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("%d published, want 2: not asked once shown", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("%d published, want 2: not asked once shown", len(r.pub.calls()))
 	}
 }
 

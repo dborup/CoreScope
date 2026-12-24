@@ -127,6 +127,15 @@
   // with the admin console's overview (mesh-session.js, loaded before this
   // file.
   var MS = root.MeshSession || {};
+  // Telemetry goes only through the account's own Scouts: a site admin is
+  // offered others' for Ping and Guest status only, marked siteAdmin
+  // (MeshSession.ownOnly). Without MeshSession nothing is offered.
+  function ownOnly(list) { return typeof MS.ownOnly === 'function' ? MS.ownOnly(list) : []; }
+  // The hops call's answer with only the account's own observers.
+  function ownHops(r) {
+    if (r && r.status === 200 && r.body && Array.isArray(r.body.observers)) r.body.observers = ownOnly(r.body.observers);
+    return r;
+  }
 
   // ── Pure helpers ──────────────────────────────────────────────────────
 
@@ -1251,6 +1260,11 @@
   //   ctx.noOwn          the account has no Scout of its own that offers
   //                      remote access: nothing to turn on, so only telemetry
   //                      that is on, with its state and Turn off
+  //   ctx.note           optional: {text, kind} said at once (a refusal
+  //                      kept over a redraw)
+  //   ctx.onObserverNotOwned(note)  optional: a change was refused because
+  //                      the account no longer owns that observer; note is
+  //                      {text, kind} as said
   //   ctx.onShown()      optional: called once, when the block first shows
   //   ctx.routes()       optional: → a Promise of the routes call's answer
   //                      ({status, body}) the page already asked, so the
@@ -1271,6 +1285,11 @@
   function mount(host, ctx) {
     var view = { alive: true, timer: null, busy: false, state: null, note: '', kind: '', shown: false, routes: null, route: '', auto: false,
       own: null, toggle: null };
+    // A note handed over from the block this one replaces (its refusal).
+    if (ctx.note && typeof ctx.note.text === 'string') {
+      view.note = ctx.note.text;
+      view.kind = ctx.note.kind || '';
+    }
     var closed = ctx.closed === true;
     var noOwn = ctx.noOwn === true;
     var ago = typeof ctx.ago === 'function' ? ctx.ago : agoText;
@@ -1303,7 +1322,7 @@
       if (!view.own) {
         view.own = root.OwnRoutePicker.create({
           doc: root.document,
-          load: function () { return api('GET', '/api/gateway/hops/' + encodeURIComponent(String(ctx.pubkey).toLowerCase())); },
+          load: function () { return api('GET', '/api/gateway/hops/' + encodeURIComponent(String(ctx.pubkey).toLowerCase())).then(ownHops); },
           observer: ctx.observer(),
           map: typeof ctx.map === 'function' ? ctx.map : null,
           onChange: function () { if (alive()) toggleState(); },
@@ -1367,7 +1386,10 @@
       }
       var backedOff = state.backedOff === true;
       var hops = hopsOf(state.via && state.via.hops) || [];
-      var lines = ['On, every ' + every(minutes) + ', through ' + (ctx.observerName(state.observer) || String(state.observer || '').slice(0, 8)) +
+      // The gateway's list names only Scouts offered now; the owner's
+      // answer names the one asked through (via.name) when it is not.
+      var viaName = state.via && typeof state.via.name === 'string' ? state.via.name : '';
+      var lines = ['On, every ' + every(minutes) + ', through ' + (ctx.observerName(state.observer) || viaName || String(state.observer || '').slice(0, 8)) +
         (hops.length ? ' via ' + hopsLabel(hops) : '') + '.'];
       if (backedOff) lines.push('Its last requests got no answer, so MeshView asks only every ' + every(minutes) + ' until it answers again.');
       if (state.lastOkAt) {
@@ -1393,10 +1415,14 @@
         host.appendChild(nl);
       }
       switchedNote(state);
-      host.appendChild(autoSwitchBox(state.autoSwitch === true, function (v) {
-        send({ target: String(ctx.pubkey).toLowerCase(), autoSwitch: v }, 'Saving…',
-          v ? 'It switches route by itself now.' : 'It keeps this route now.');
-      }));
+      // Paused, it sends nothing, so a switch of route never comes; with no
+      // Scout of its own there is no route to switch to.
+      if (!noOwn && state.paused !== 'observer_not_owned') {
+        host.appendChild(autoSwitchBox(state.autoSwitch === true, function (v) {
+          send({ target: String(ctx.pubkey).toLowerCase(), autoSwitch: v }, 'Saving…',
+            v ? 'It switches route by itself now.' : 'It keeps this route now.');
+        }));
+      }
       publicNote(state);
     }
 
@@ -1418,6 +1444,8 @@
         (own ? 'your own route (' + route + ')' : route) + ', which had stopped answering.');
       p.setAttribute('data-testid', 'node-telemetry-switched');
       host.appendChild(p);
+      // With no Scout of its own, going back would be refused.
+      if (noOwn) return;
       var row = el('div', 'nr-row');
       var back = el('button', 'btn btn-secondary nr-btn', 'Go back');
       back.type = 'button';
@@ -1573,15 +1601,20 @@
       if (view.busy) return;
       view.busy = true;
       say(pending, 'pending');
-      function done(note, kind, state) {
+      function done(note, kind, state, reason) {
         view.busy = false;
         if (state) take(state);
         say(note, kind);
         if (state && alive() && typeof ctx.onState === 'function') ctx.onState(state);
+        // The account no longer owns the observer: the page's list is out
+        // of date, and the block is drawn again from a fresh one.
+        if (reason === 'observer_not_owned' && alive() && typeof ctx.onObserverNotOwned === 'function') ctx.onObserverNotOwned({ text: note, kind: kind });
       }
       api('POST', '/api/gateway/telemetry', body).then(function (r) {
         if (!alive()) return null;
-        if (r.status !== 202 || !r.body || typeof r.body.id !== 'string') return done(refusalText(r.status, r.body, r.retryAfter), 'error');
+        if (r.status !== 202 || !r.body || typeof r.body.id !== 'string') {
+          return done(refusalText(r.status, r.body, r.retryAfter), 'error', null, r.body && r.body.reason);
+        }
         return poll(r.body.id, 0, applied, done);
       }).catch(function () {
         if (alive()) done('Could not reach CoreScope.', 'error');
@@ -1600,7 +1633,7 @@
           var req = g.status === 200 && g.body && g.body.request;
           if (!req || req.status === 'pending') return poll(id, tries + 1, applied, done);
           if (req.status === 'applied') return done(applied, 'success', g.body);
-          if (req.status === 'refused') return done(reasonText(req.reason), 'error', g.body);
+          if (req.status === 'refused') return done(reasonText(req.reason), 'error', g.body, req.reason);
           return done('CoreScope lost track of it. Reload the page to see where it stands.', 'warn', g.body);
         });
       });
@@ -1617,7 +1650,7 @@
       var asked = closed ? null : typeof ctx.routes === 'function' ? Promise.resolve(ctx.routes())
         : api('GET', '/api/gateway/routes/' + encodeURIComponent(String(ctx.pubkey).toLowerCase()));
       var routes = closed ? Promise.resolve(null) : asked.then(function (r) {
-        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(r.body.routes, ago) : null;
+        return r.status === 200 && r.body && Array.isArray(r.body.routes) ? routeOptions(ownOnly(r.body.routes), ago) : null;
       }, function () { return null; });
       return Promise.all([api('GET', url), routes]).then(function (got) {
         var r = got[0];
