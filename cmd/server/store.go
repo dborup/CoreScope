@@ -2664,33 +2664,40 @@ func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
 }
 
+// windowNeedsSQL says whether q's window may select packets that are not in
+// memory: before the oldest loaded packet, or in the range eviction removed
+// (#1533). QueryPackets and QueryGroupedPackets both decide with it (#1653).
+func (s *PacketStore) windowNeedsSQL(q PacketQuery) bool {
+	s.mu.RLock()
+	oldest := s.oldestLoaded
+	evicted := s.evictedMayMatchLocked(q)
+	s.mu.RUnlock()
+	return evicted || (oldest != "" && ((q.Since != "" && q.Since < oldest) ||
+		(q.Until != "" && q.Until < oldest)))
+}
+
+// sqlPacketQuery is q as the SQLite path needs it: with the cached area
+// membership the in-memory filter uses, so SQL applies it before
+// COUNT/LIMIT (#569), and the hidden senders (#1023).
+func (s *PacketStore) sqlPacketQuery(q PacketQuery) PacketQuery {
+	if q.Area != "" {
+		q.AreaNodes = s.packetAreaNodes(q)
+	}
+	q.HiddenSenders = s.hiddenRowPredicate().sqlKeys()
+	return q
+}
+
 // QueryPackets returns filtered, paginated packets from memory, or from
 // SQLite when the window reaches packets that are not in memory.
 func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
-	// SQL fallback: if the query window predates the in-memory window, delegate
-	// to the DB layer which covers the full SQLite retention period.
-	s.mu.RLock()
-	oldest := s.oldestLoaded
-	needsSQL := s.evictedMayMatchLocked(q) // #1533
-	s.mu.RUnlock()
-	if oldest != "" {
-		needsSQL = needsSQL || (q.Since != "" && q.Since < oldest) ||
-			(q.Until != "" && q.Until < oldest)
-	}
-	if !needsSQL {
+	if !s.windowNeedsSQL(q) {
 		if result := s.queryPacketsInMemory(q, false); result != nil {
 			return result
 		}
 		// Evicted between the check above and the read: SQLite has them.
 	}
-	// #569: carry the same cached area membership the in-memory
-	// filter uses, so SQL history applies it before COUNT/LIMIT.
-	if q.Area != "" {
-		q.AreaNodes = s.packetAreaNodes(q)
-	}
-	q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
-	result, err := s.db.QueryPackets(q)
+	result, err := s.db.QueryPackets(s.sqlPacketQuery(q))
 	if err == nil {
 		return result
 	}
@@ -2796,29 +2803,32 @@ func observationCapLen(page []*StoreTx, maxObs int) int {
 	return len(page)
 }
 
-// QueryGroupedPackets returns transmissions grouped by hash (already 1:1).
+// QueryGroupedPackets returns transmissions grouped by hash (already 1:1),
+// from memory, or from SQLite when the window reaches packets that are not
+// in memory (windowNeedsSQL, #1653).
 func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	q.Offset = max(q.Offset, 0)
-	s.mu.RLock()
-	oldest := s.oldestLoaded
-	s.mu.RUnlock()
-	if oldest != "" {
-		needsSQL := (q.Since != "" && q.Since < oldest) ||
-			(q.Until != "" && q.Until < oldest)
-		if needsSQL {
-			// #569: carry the same cached area membership the in-memory
-			// filter uses, so SQL history applies it before COUNT/LIMIT.
-			if q.Area != "" {
-				q.AreaNodes = s.packetAreaNodes(q)
-			}
-			q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
-			if result, err := s.db.QueryGroupedPackets(q); err == nil {
-				return result
-			} else {
-				log.Printf("[store] QueryGroupedPackets SQL fallback failed: %v — using in-memory", err)
-			}
+	if !s.windowNeedsSQL(q) {
+		if result := s.queryGroupedInMemory(q, false); result != nil {
+			return result
 		}
+		// Evicted between the check above and the read: SQLite has them.
 	}
+	result, err := s.db.QueryGroupedPackets(s.sqlPacketQuery(q))
+	if err == nil {
+		return result
+	}
+	log.Printf("[store] QueryGroupedPackets SQL fallback failed: %v — using in-memory", err)
+	return s.queryGroupedInMemory(q, true)
+}
+
+// queryGroupedInMemory answers a grouped q from the packets in memory.
+// known says the window is known not to be all in memory and SQLite failed,
+// so the store's packets are the best answer there is. Without it, nil says
+// an eviction has just removed packets q may select: read SQLite (#1653).
+// A cached result needs no such check: eviction drops the cache, and a
+// result snapshotted before an eviction is never cached (cacheGroupedPackets).
+func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 
 	if q.Limit <= 0 {
@@ -2858,6 +2868,10 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	}
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
+	if !known && s.evictedMayMatchLocked(q) {
+		s.mu.RUnlock()
+		return nil
+	}
 	results := s.filterPacketsPrepared(q, filters)
 	sorted := make([]latestTx, len(results))
 	for i, tx := range results {
