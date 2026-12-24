@@ -3471,7 +3471,29 @@
     _applyColumns(tbody);
     const r = tr.getBoundingClientRect();
     list.scrollTop += r.top + (rows - k) * r.height - _listTopLine(list);
+    const at = tr.getBoundingClientRect().top;
     renderVisibleRows();
+    _keepRowAt(tr, at, topSpacer, bottomSpacer);
+  }
+
+  // #1581: a render picks the rows it draws from the scroll position alone,
+  // and counts each row it does not draw at the mean height. After the
+  // line-up it can stop drawing a taller row above the top, or draw one more,
+  // and that moves the row just lined up by that row's difference from the
+  // mean. Scrolling it back would make the render pick the rows it had
+  // before. Move the rows back with the top spacer instead, and give the
+  // bottom spacer the difference so the list keeps its height. The next
+  // render that draws other rows sets both spacers again.
+  function _keepRowAt(tr, top, topSpacer, bottomSpacer) {
+    if (!tr.isConnected) return;
+    const moved = tr.getBoundingClientRect().top - top;
+    if (Math.abs(moved) < 0.5) return;
+    const topTd = topSpacer.firstChild;
+    const bottomTd = bottomSpacer.firstChild;
+    const topPad = parseFloat(topTd.style.height) || 0;
+    const newTop = Math.max(0, topPad - moved);
+    topTd.style.height = newTop + 'px';
+    bottomTd.style.height = Math.max(0, (parseFloat(bottomTd.style.height) || 0) + topPad - newTop) + 'px';
   }
 
   // #1124 (MAJOR-1): when path chips overflow `.path-hops` (capped at 22px /

@@ -19,8 +19,10 @@
  *    leaving the page and coming back opens the list at its top;
  *  - right after the page opens, the undrawn rows are counted at the drawn
  *    height and the rows are drawn once;
- *  - with taller rows drawn above the top packet, a resize still keeps it:
- *    the re-measure's final line-up makes up the difference;
+ *  - with taller rows drawn above the top packet, a resize either way still
+ *    keeps it: the re-measure's final line-up makes up the difference, also
+ *    when the render after it draws other rows (rows of fixed heights, so
+ *    this does not depend on which fixture packets are in the time window);
  *  - (#1581) a row (grouped, flat, or a child of an expanded group) or a
  *    "+N" pill with the keyboard focus keeps it through the redraw a resize
  *    causes, without moving the list; focus outside the rows stays there, and
@@ -50,6 +52,13 @@ const MAX_JUMP = 8;
 // The packet at the top after a resize or a column change: the list lines it
 // up where it is drawn, so only rounding is left.
 const MAX_TOP_MOVE = 2;
+// Every row one fixed height at each width, taller than any fixture row is
+// drawn (38 px at 1440, 31 px at 768), so a case does not depend on which
+// fixture packets are in the time window.
+// The rows of packets 100 to 199 (and 10 to 19) are 10 px taller.
+const TALL = '#pktBody tr[data-entry-idx^="1"]:not([data-entry-idx="1"])';
+const FIXED_ROWS = '#pktBody tr[data-entry-idx] td { height: 44px; } ' + TALL + ' td { height: 54px; } ' +
+  '@media (max-width: 1000px) { #pktBody tr[data-entry-idx] td { height: 34px; } ' + TALL + ' td { height: 44px; } }';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -61,7 +70,7 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true, heardThrice = false } = {}) {
+async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, touch = true, heardThrice = false, style = '' } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
@@ -69,6 +78,16 @@ async function openPackets(browser, w, h, loaded = LOADED, { anchoring = false, 
   // and each re-measure that changed the counted height.
   const perf = { measured: [], remeasures: 0, changed: [] };
   await page.addInitScript(() => { window.__PERF_LOG_RENDER = true; });
+  // A style the rows have from their first draw on.
+  if (style) {
+    await page.addInitScript((css) => {
+      document.addEventListener('DOMContentLoaded', () => {
+        const el = document.createElement('style');
+        el.textContent = css;
+        document.head.appendChild(el);
+      });
+    }, style);
+  }
   page.on('console', (m) => {
     const t = m.text();
     // The arguments follow the format string: the numbers are at the end.
@@ -598,33 +617,55 @@ async function focusRowAt(page, at) {
 
     // #1511/#1581: after a resize the list puts the top packet back by the
     // counted height, then lines it up where it is drawn. The drawn rows above
-    // it differ from their mean: the line-up makes up the difference. Here the
-    // rows of packets 100 to 199 (and 10 to 19) are 10 px taller, and the top
-    // packet has 30 of them drawn above it and short rows below.
-    await step('1440x900 -> 768x900 with taller rows drawn above the top packet: the final line-up keeps it', async () => {
-      const { ctx, page } = await openPackets(browser, 1440, 900);
-      try {
-        await page.addStyleTag({ content: '#pktBody tr[data-entry-idx^="1"]:not([data-entry-idx="1"]) td { padding-bottom: 10px; }' });
-        await settle(page);
-        // Packet 206 at the top: its row is drawn after a jump just short of it.
-        await jumpTo(page, 6000);
-        await page.evaluate(() => {
-          const list = document.getElementById('pktLeft');
-          const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
-          list.scrollTop += document.querySelector('#pktBody tr[data-entry-idx="205"]').getBoundingClientRect().top - line;
-        });
-        await settle(page);
-        const top = await topPacket(page);
-        const r = await rowHeights(page);
-        assert(Number(top.idx) >= 200 && Number(top.idx) <= 230 && r.firstIdx < 200,
-          `precondition: the top packet follows the taller rows, some of them drawn above it (top ${Number(top.idx) + 1}, first drawn ${r.firstIdx + 1})`);
-        await page.setViewportSize({ width: 768, height: 900 });
-        await settle(page);
-        await assertSameTop(page, top, 'taller rows above, 1440 -> 768');
-      } finally {
-        await ctx.close();
-      }
-    });
+    // it differ from their mean: the line-up makes up the difference. Here
+    // every row is one fixed height at each width (whichever fixture packets
+    // are in the time window), the rows of packets 100 to 199 (and 10 to 19)
+    // are 10 px taller, and the top packet has some of them drawn above it and
+    // short rows below. The list picks the rows it draws from the scroll
+    // position alone, so the render after the line-up can stop drawing some
+    // of the taller rows above (1440 -> 768) or draw more of them
+    // (768 -> 1440). Before the fix, that moved the top packet by 20 to 40 px
+    // at each of these starts.
+    for (const { start, from, to } of [
+      { start: 205, from: 1440, to: 768 },
+      { start: 208, from: 1440, to: 768 },
+      { start: 205, from: 768, to: 1440 },
+      { start: 208, from: 768, to: 1440 },
+    ]) {
+      await step(`${from}x900 -> ${to}x900 with taller rows drawn above the top packet (from packet ${start + 1}): the final line-up keeps it`, async () => {
+        const { ctx, page } = await openPackets(browser, from, 900, LOADED, { style: FIXED_ROWS });
+        try {
+          // A jump just short of it draws its row: a few tries, the list
+          // counts the undrawn rows at the mean of the drawn ones.
+          for (let i = 0; i < 4 && !(await packetAt(page, start)); i++) {
+            const r0 = await rowHeights(page);
+            await jumpTo(page, (start - 10) * r0.mean);
+          }
+          await page.evaluate((idx) => {
+            const list = document.getElementById('pktLeft');
+            const line = Math.max(list.getBoundingClientRect().top, document.querySelector('#pktTable thead').getBoundingClientRect().bottom);
+            const tr = document.querySelector('#pktBody tr[data-entry-idx="' + idx + '"]');
+            list.scrollTop += tr.getBoundingClientRect().top + tr.getBoundingClientRect().height / 3 - line;
+          }, start);
+          await settle(page);
+          const top = await topPacket(page);
+          const r = await rowHeights(page);
+          console.log(`    packet ${Number(top.idx) + 1} at the top (${top.off.toFixed(1)} px), first drawn ${r.firstIdx + 1}, rows ${JSON.stringify(r.drawn)}`);
+          assert(Object.keys(r.drawn).length === 2,
+            `precondition: the rows are drawn at two heights, short and taller (${JSON.stringify(r.drawn)})`);
+          assert(Number(top.idx) >= 200 && Number(top.idx) <= 230 && r.firstIdx < 200,
+            `precondition: the top packet follows the taller rows, some of them drawn above it (top ${Number(top.idx) + 1}, first drawn ${r.firstIdx + 1})`);
+          await page.setViewportSize({ width: to, height: 900 });
+          await settle(page);
+          const after = await rowHeights(page);
+          assert(Object.keys(after.drawn).length === 2 && mainHeight(after) !== mainHeight(r),
+            `precondition: at ${to} the rows are drawn at two other heights (${JSON.stringify(r.drawn)} -> ${JSON.stringify(after.drawn)})`);
+          await assertSameTop(page, top, `taller rows above, ${from} -> ${to}`);
+        } finally {
+          await ctx.close();
+        }
+      });
+    }
 
     // #1581: a resize that changes the row height redraws every row. A row (or
     // the "+N" pill in it) that had the keyboard focus keeps it, without moving
