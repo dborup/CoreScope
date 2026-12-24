@@ -362,6 +362,52 @@ A status message without `role` keeps the last value, and `"role": null` is also
 
 Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `extractObserverMeta`; `db.go`), server (`cmd/server/observer_role.go`, `exit_node_hint.go`) and `public/observer-role.js`, `public/exit-node-hint.js`.
 
+## Repeaters your traffic depends on
+
+This section on the observer's own page, below **Direct Neighbors**, shows which repeaters the packets this observer heard came through. `#/observers/<id>?section=relays` jumps straight to it.
+
+### What it counts
+
+The section reads the flood packets the observer heard in the window: **24 h** by default, or **7 d** with the button (the link then gets `relays=7d`). The 7-day button is off when the server keeps a day of packets or less. A packet heard several times counts once; each time it was heard is a *copy*. Packets the observer heard only as direct packets are left out: a direct path is the route still ahead, so it does not show where the packet came from. The section says how many it left out.
+
+For each repeater on the paths it gives two shares of the packets:
+
+- *Carried*: at least one copy came through the repeater.
+- *Alone*: every copy came through it. It was the only way in for that packet.
+
+### Only way in
+
+A repeater is listed under **Only way in (all copies came through it)** when all of these hold:
+
+- it was the only way in for at least 20 % of the packets;
+- that is at least 50 such packets;
+- those packets came from at least 2 sender areas. The sender area of a packet is the first repeater it passed after its sender. Two or more means the packets reached this repeater from different directions, not only from one distant sender's chain.
+
+The carried share alone never puts a repeater here. Under the row the section says, for example, "In the last 24 h, 32% of packets came in only through *name*. If it goes down, other routes may or may not take over." It is a record of the window, not a forecast: when a repeater goes down, other repeaters can take its place.
+
+With no such repeater, the section gives the rule: the only way in for 20% or more of the packets, at least 50 of them, from 2 or more sender areas.
+
+A repeater that was the only way in for at least 20 % of the packets, but with too few packets or from one sender area, is listed under **Only way in, below the rule**, with the reason (for example "not a dependency: only 12 packets, 1 sender area").
+
+The other named repeaters are under **Carried (had alternatives)**, with both shares ("6% · alone 6%"), and the kommune of a repeater with a position. The first 10 rows show; **Show all** lists the rest. A name links to the repeater's node page.
+
+### Unknown and hidden repeaters
+
+A path holds only the first bytes of each repeater's key (its hash). A hop is named only when its 2- or 3-byte hash fits exactly one known repeater or room server. A 1-byte hash is never named: in a busy mesh many repeaters share it. Unnamed hops are listed under **Unnamed hops (one hash can be several repeaters)** as their hash, for example `?33`, marked **unknown (shared prefix)**, with "on every copy" in place of "alone". One hash can stand for several repeaters, even across the copies of one packet, so an unnamed hop is never put under **Only way in**. The line "We could name 6% of hops" at the top says how much of the section is named; on a mesh that uses 1-byte hashes most hops stay unknown, and the line says what share of packets used them.
+
+A hidden repeater (`nodeBlacklist`, `hiddenNamePrefixes`) is not shown, and neither is an unnamed hop that could be one. They are counted in a note, for example "2 hops withheld". If one of them met the rule, the note adds that it met the dependency rule. When only a withheld repeater met the rule, the section says "No visible repeater met the dependency rule; at least one withheld repeater did." The other rows keep their numbers: nothing is recomputed around the gap.
+
+### What it does not say
+
+- It covers only packets this observer heard. As the section says: Traffic that never arrived is not counted.
+- With fewer than 50 flood packets in the window it says "Not enough flood traffic", and suggests **7 d** when the server keeps more than a day.
+- To stay fast, it reads at most the newest 250,000 observations and lists at most 200 repeaters; it says so when it cuts.
+- If the server is busy or does not answer, the section says so, with **Retry** and the window buttons.
+
+The limits are fixed on the server for now.
+
+Sources: CoreScope's server (`cmd/server/relay_graph.go`, `relay_graph_route.go`) and `public/observer-relays.js`; MeshCore `src/Mesh.cpp` (`routeRecvPacket`: a flood forwarder appends its hash to the path).
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |

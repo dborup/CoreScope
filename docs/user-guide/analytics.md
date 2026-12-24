@@ -581,6 +581,13 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - **Gaps** shows **All areas**, or only areas with **No repeater** or **No observer**. It then adds the distance to the nearest repeater or observer.
 - **Show map** colours each area by the sorted column.
 
+**Links between areas** (the switch above the table, `view=links` in the link):
+- Shows which landsdele have a radio link between a repeater in one and a repeater in the other, and names the pairs of regioner with one.
+- Each row is a pair of landsdele: links, how often they were heard, and the busiest repeater. Open it for the links themselves.
+- Heard counts how often two repeaters were seen hearing each other. It is not the traffic carried.
+- Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
+- A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
+
 Notes under the table say how many nodes have no position, or are outside Denmark, and so count in no area. Postcodes have no density, because most are too small for a fair number.
 
 On a phone, each row shows the area and the sorted value; pick the column with the **Sort** list.
