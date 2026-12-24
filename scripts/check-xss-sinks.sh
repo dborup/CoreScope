@@ -487,10 +487,12 @@ scan_diff() {
   local base="$1"
   local files
   # --no-renames: a renamed or moved file is listed as added (A), not as R,
-  # so a sink added with a rename is scanned. core.quotePath=false: a
-  # non-ASCII path is printed as is, not quoted, so it matches SCAN_PATHS (#1683).
-  files=$(git -c core.quotePath=false diff --no-renames "$base"...HEAD --name-only --diff-filter=AM \
-            | grep -E "$SCAN_PATHS" || true)
+  # so a sink added with a rename is scanned. -z: a path is printed as is,
+  # never quoted (non-ASCII letters, a quote, a backslash), so it matches
+  # SCAN_PATHS (#1683). A line break in a name becomes "?", which the
+  # per-file diff below reads as a wildcard for it.
+  files=$(git diff --no-renames "$base"...HEAD --name-only -z --diff-filter=AM \
+            | tr '\n\0' '?\n' | grep -E "$SCAN_PATHS" || true)
   [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,html} changes to scan"; return 0; }
   local rc=0
   local file

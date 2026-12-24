@@ -244,6 +244,10 @@ const diffCases = [
     rels: [], expect: 0, flagged: [] },
   { label: '--diff flags a sink in a file with a non-ASCII name',
     rels: ['public/nøde-ü.js'], expect: 1, flagged: ['public/nøde-ü.js:6:'] },
+  // git quotes these names whatever core.quotePath says.
+  { label: '--diff flags a sink in files with a quote, a backslash and a line break in the name',
+    rels: ['public/a"b.js', 'public/a\\b.js', 'public/a\nb.js'], expect: 1,
+    flagged: ['public/a"b.js:6:', 'public/a\\b.js:6:', 'public/a?b.js:6:'] },
 ];
 
 for (const c of diffCases) {
