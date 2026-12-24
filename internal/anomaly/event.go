@@ -36,8 +36,9 @@ func validTime(t time.Time) bool { return !t.Before(minTime) && t.Before(maxTime
 // explicit settle policy.
 type Event struct {
 	ID TxID
-	// Time is the data timestamp of the transmission: the earliest included
-	// observation time. The detector never reads the wall clock.
+	// Time is the data timestamp of the transmission: for Normalizer the
+	// earliest included observation time, or with EventTimeMedian their
+	// lower median. The detector never reads the wall clock.
 	Time time.Time
 	// FinalAt is when the event's evidence was complete (for Normalizer:
 	// first arrival + settle window). The detector's decision clock never
@@ -278,8 +279,10 @@ func obsLess(a, b *Observation) bool {
 
 // buildEvent turns the included observations of one transmission into a
 // final Event. obs must be non-empty, validated, share TxID and payload
-// fields, and hold no duplicate ObsID. It does not modify obs.
-func buildEvent(obs []*Observation, finalAt time.Time, excluded int) Event {
+// fields, and hold no duplicate ObsID. It does not modify obs. mode picks
+// Event.Time; everything else, IngestBacklog included, is the same in both
+// modes.
+func buildEvent(obs []*Observation, finalAt time.Time, excluded int, mode EventTime) Event {
 	sorted := make([]*Observation, len(obs))
 	copy(sorted, obs)
 	sort.Slice(sorted, func(i, j int) bool { return obsLess(sorted[i], sorted[j]) })
@@ -337,6 +340,11 @@ func buildEvent(obs []*Observation, finalAt time.Time, excluded int) Event {
 		if o.PayloadKnown && !e.PayloadKnown {
 			e.PayloadBytes, e.PayloadKnown = o.PayloadBytes, true
 		}
+	}
+	if mode == EventTimeMedian {
+		// sorted is in (Time, ObsID) order: the lower median is a real
+		// observation time and the same for the same input.
+		e.Time = sorted[(len(sorted)-1)/2].Time
 	}
 	if classes&(classes-1) != 0 {
 		// Observations disagree on the route class. Keep the reference
