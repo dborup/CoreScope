@@ -1,0 +1,316 @@
+/* observer-relays.js — "Repeaters your traffic depends on" on the observer
+ * page (#951 M1).
+ *
+ * Reads GET /api/observers/{id}/relays?hours=24|168. The server decides what
+ * a dependency is (rule B: sole-path share over unique packets, plus the
+ * packet and sender-area minimums it returns in `rules`); this file only
+ * words and lays it out. Share alone never makes a dependency here either.
+ *
+ * Wording follows section 8 of the #951 plan: "Only way in" vs "Carried
+ * (had alternatives)", history is not a promise (never "you will lose N %"),
+ * survivor bias, unnamed prefixes, direct packets left out, hidden
+ * repeaters only as a count.
+ *
+ * Pure helpers (windowFromHash, windowHash, groups, describe, pct) need no
+ * DOM; section(resp, opts, doc) builds the body with createElement and
+ * textContent only. window.ObserverRelays in the browser, module.exports in
+ * Node.
+ *
+ * VISIBLE_ROWS could go into the customizer later (AGENTS.md rule 8).
+ */
+(function () {
+  'use strict';
+
+  var TITLE = 'Repeaters your traffic depends on';
+  var WINDOWS = [{ hours: 24, label: '24 h', param: null }, { hours: 168, label: '7 d', param: '7d' }];
+  var VISIBLE_ROWS = 10; // "Carried" rows before "Show all"
+
+  function hashParams(hash) {
+    var s = String(hash || '');
+    var i = s.indexOf('?');
+    return { base: i < 0 ? s : s.slice(0, i), params: new URLSearchParams(i < 0 ? '' : s.slice(i + 1)) };
+  }
+
+  // windowFromHash: 168 for ?relays=7d, else 24.
+  function windowFromHash(hash) {
+    return hashParams(hash).params.get('relays') === '7d' ? 168 : 24;
+  }
+
+  // windowHash: hash with the window written (?relays=7d, or dropped for
+  // 24 h) and ?section=relays, so the link opens on this section.
+  function windowHash(hash, hours) {
+    var h = hashParams(hash);
+    if (hours === 168) h.params.set('relays', '7d'); else h.params.delete('relays');
+    h.params.set('section', 'relays');
+    var qs = h.params.toString();
+    return h.base + (qs ? '?' + qs : '');
+  }
+
+  function windowLabel(hours) {
+    for (var i = 0; i < WINDOWS.length; i++) if (WINDOWS[i].hours === hours) return WINDOWS[i].label;
+    return hours + ' h';
+  }
+
+  // pct: 0.236 -> "24%"; a non-zero share under 0.5 % -> "<1%".
+  function pct(x) {
+    var v = Number(x) || 0;
+    if (v > 0 && v < 0.005) return '<1%';
+    return Math.round(v * 100) + '%';
+  }
+
+  function count(n) {
+    return Number(n || 0).toLocaleString('en-US');
+  }
+
+  function rulesOf(resp) {
+    var r = (resp && resp.rules) || {};
+    return {
+      share: r.dependency_min_sole_share != null ? r.dependency_min_sole_share : 0.2,
+      packets: r.dependency_min_packets != null ? r.dependency_min_packets : 50,
+      areas: r.dependency_min_sender_areas != null ? r.dependency_min_sender_areas : 2,
+    };
+  }
+
+  // groups, each in the server's order (sole share, then share):
+  //   dependencies  the server's verdict;
+  //   belowRule     the only way in for at least the rule's share of the
+  //                 packets, but not a dependency (too few packets, one
+  //                 sender area, or not named): they had no alternative
+  //                 either, so they are not "carried";
+  //   carried       the rest.
+  function groups(resp) {
+    var deps = [], below = [], carried = [];
+    var minShare = rulesOf(resp).share;
+    var nodes = (resp && Array.isArray(resp.nodes)) ? resp.nodes : [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.dependency === true) deps.push(n);
+      else if ((Number(n.sole_share) || 0) >= minShare) below.push(n);
+      else carried.push(n);
+    }
+    return { dependencies: deps, belowRule: below, carried: carried };
+  }
+
+  // belowRuleReason: why a row in belowRule is not a dependency.
+  function belowRuleReason(n, resp) {
+    var r = rulesOf(resp);
+    var why = [];
+    if (!n.resolved) why.push('not named');
+    if ((n.sole_packets || 0) < r.packets) why.push('only ' + count(n.sole_packets) + ' packet' + (n.sole_packets === 1 ? '' : 's'));
+    if ((n.sender_areas || 0) < r.areas) why.push(count(n.sender_areas) + ' sender area' + (n.sender_areas === 1 ? '' : 's'));
+    return why.join(', ');
+  }
+
+  function label(n) {
+    if (n.resolved && n.name) return n.name;
+    if (n.resolved) return n.prefix;
+    return '?' + n.prefix;
+  }
+
+  // describe: every sentence the section shows, as plain strings.
+  function describe(resp) {
+    var t = (resp && resp.totals) || {};
+    var rules = (resp && resp.rules) || {};
+    var hours = (resp && resp.window && resp.window.hours) || 24;
+    var win = windowLabel(hours);
+    var minPackets = rules.dependency_min_packets || 50;
+    var packets = t.packets || 0;
+    var g = groups(resp);
+    var out = {
+      summary: 'Last ' + win + ' · ' + count(packets) + ' packet' + (packets === 1 ? '' : 's'),
+      coverage: '',
+      empty: '',
+      dependencyNote: '',
+      noDependency: '',
+      notes: [],
+    };
+    if (packets === 0 && (t.direct_packets || 0) > 0) {
+      out.empty = "This observer reported only direct packets; they don't show where traffic came from.";
+    } else if (packets < minPackets) {
+      out.empty = 'Not enough flood traffic in ' + win + ' (' + count(packets) + ' packet' + (packets === 1 ? '' : 's') + ').'
+        + (hours < 168 ? ' Try 7 d.' : '');
+    }
+    if (t.hops > 0) {
+      out.coverage = 'We could name ' + pct((t.hops - (t.unresolved_hops || 0)) / t.hops) + ' of hops.';
+      if (t.one_byte_packets > 0 && packets > 0) {
+        out.coverage += ' ' + pct(t.one_byte_packets / packets) + ' of packets used 1-byte hashes and are shown as unknown.';
+      }
+    }
+    if (g.dependencies.length) {
+      var d = g.dependencies[0];
+      out.dependencyNote = 'In the last ' + win + ', ' + pct(d.sole_share) + ' of packets came in only through ' + label(d)
+        + '. If it goes down, other routes may or may not take over.';
+    } else {
+      var r = rulesOf(resp);
+      out.noDependency = 'No repeater met the dependency rule: the only way in for ' + pct(r.share) + ' or more of the packets, at least '
+        + count(r.packets) + ' of them, from ' + count(r.areas) + ' or more sender areas.';
+    }
+    if ((t.withheld_hops || 0) > 0) {
+      out.notes.push(count(t.withheld_hops) + ' hop' + (t.withheld_hops === 1 ? '' : 's') + ' withheld.'
+        + (t.withheld_dependency ? ' A repeater this traffic depends on may be among them.' : ''));
+    }
+    if ((t.direct_packets || 0) > 0 && packets > 0) {
+      out.notes.push(count(t.direct_packets) + ' direct packet' + (t.direct_packets === 1 ? '' : 's')
+        + " don't show where they came from and are left out.");
+    }
+    if (t.truncated) out.notes.push('Cut to the newest observations and the top rows to stay fast.');
+    out.notes.push('Based on packets this observer did hear. Traffic that never arrived is not counted.');
+    return out;
+  }
+
+  function el(doc, tag, cls, text) {
+    var e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function bar(doc, share) {
+    var b = el(doc, 'span', 'obs-relays-bar');
+    b.setAttribute('aria-hidden', 'true');
+    var fill = el(doc, 'span', 'obs-relays-bar-fill');
+    fill.style.width = Math.max(0, Math.min(100, Math.round((Number(share) || 0) * 100))) + '%';
+    b.appendChild(fill);
+    return b;
+  }
+
+  function nameCell(doc, n) {
+    var name;
+    if (n.resolved) {
+      name = el(doc, 'a', 'obs-relays-name', label(n));
+      name.href = '#/nodes/' + encodeURIComponent(n.key);
+    } else {
+      name = el(doc, 'span', 'obs-relays-name obs-relays-unknown', label(n));
+      name.title = 'Named only when the hash fits exactly one repeater.';
+    }
+    return name;
+  }
+
+  function row(doc, n, dep, reason) {
+    var li = el(doc, 'li', 'obs-relays-row' + (dep ? ' obs-relays-dep' : ''));
+    li.setAttribute('data-testid', dep ? 'obs-relays-dep-row' : 'obs-relays-row');
+    li.setAttribute('data-key', n.key);
+    var top = el(doc, 'div', 'obs-relays-top');
+    top.appendChild(nameCell(doc, n));
+    var val = el(doc, 'span', 'obs-relays-value',
+      dep || reason ? pct(n.sole_share) : pct(n.share) + ' · alone ' + pct(n.sole_share));
+    top.appendChild(val);
+    li.appendChild(top);
+    li.appendChild(bar(doc, dep || reason ? n.sole_share : n.share));
+    var sub = [];
+    if (n.kommune && n.kommune.name) sub.push(n.kommune.name);
+    if (dep) sub.push(count(n.sender_areas) + ' sender area' + (n.sender_areas === 1 ? '' : 's') + ' behind it');
+    if (!n.resolved) sub.push('unknown (shared prefix)');
+    if (reason) sub.push('not a dependency: ' + reason);
+    if (sub.length) li.appendChild(el(doc, 'div', 'obs-relays-sub', sub.join(' · ')));
+    return li;
+  }
+
+  // section: the body under the heading. opts.onWindow(hours) is called by
+  // the window buttons.
+  function section(resp, opts, doc) {
+    doc = doc || document;
+    opts = opts || {};
+    var text = describe(resp);
+    var hours = (resp && resp.window && resp.window.hours) || 24;
+    var root = el(doc, 'div', 'obs-relays');
+    root.setAttribute('data-testid', 'obs-relays');
+    root.setAttribute('data-hours', String(hours));
+    root.appendChild(el(doc, 'div', 'obs-relays-summary', text.summary));
+    if (text.coverage && !text.empty) root.appendChild(el(doc, 'div', 'obs-relays-coverage text-muted', text.coverage));
+
+    if (text.empty) {
+      var empty = el(doc, 'div', 'obs-relays-empty text-muted', text.empty);
+      empty.setAttribute('data-testid', 'obs-relays-empty');
+      root.appendChild(empty);
+    } else {
+      var g = groups(resp);
+      var depHead = el(doc, 'h5', 'obs-relays-group', 'Only way in (all copies came through it)');
+      root.appendChild(depHead);
+      if (g.dependencies.length) {
+        var dl = el(doc, 'ul', 'obs-relays-list');
+        g.dependencies.forEach(function (n) { dl.appendChild(row(doc, n, true)); });
+        root.appendChild(dl);
+        root.appendChild(el(doc, 'p', 'obs-relays-note', text.dependencyNote));
+      } else {
+        root.appendChild(el(doc, 'p', 'obs-relays-note text-muted', text.noDependency));
+      }
+      if (g.belowRule.length) {
+        root.appendChild(el(doc, 'h5', 'obs-relays-group', 'Only way in, below the rule'));
+        var bl = el(doc, 'ul', 'obs-relays-list');
+        bl.setAttribute('data-testid', 'obs-relays-below');
+        g.belowRule.forEach(function (n) {
+          var li = row(doc, n, false, belowRuleReason(n, resp));
+          li.setAttribute('data-testid', 'obs-relays-below-row');
+          bl.appendChild(li);
+        });
+        root.appendChild(bl);
+      }
+      if (g.carried.length) {
+        root.appendChild(el(doc, 'h5', 'obs-relays-group', 'Carried (had alternatives)'));
+        var cl = el(doc, 'ul', 'obs-relays-list');
+        cl.setAttribute('data-testid', 'obs-relays-carried');
+        g.carried.forEach(function (n, i) {
+          var li = row(doc, n, false);
+          if (i >= VISIBLE_ROWS) li.hidden = true;
+          cl.appendChild(li);
+        });
+        root.appendChild(cl);
+        if (g.carried.length > VISIBLE_ROWS) {
+          var more = el(doc, 'button', 'btn obs-relays-more', 'Show all ' + count(g.carried.length));
+          more.type = 'button';
+          more.setAttribute('data-testid', 'obs-relays-more');
+          more.addEventListener('click', function () {
+            var items = cl.children;
+            for (var i = 0; i < items.length; i++) items[i].hidden = false;
+            more.remove();
+          });
+          root.appendChild(more);
+        }
+      }
+    }
+
+    var notes = el(doc, 'ul', 'obs-relays-notes text-muted');
+    text.notes.forEach(function (line) { notes.appendChild(el(doc, 'li', null, line)); });
+    root.appendChild(notes);
+
+    var win = el(doc, 'div', 'obs-relays-window');
+    win.setAttribute('role', 'group');
+    win.setAttribute('aria-label', 'Time window');
+    // A window clamped to a shorter retention still shows its button.
+    var chosen = hours > 24 ? 168 : 24;
+    var buttons = [];
+    WINDOWS.forEach(function (w) {
+      var b = el(doc, 'button', 'btn obs-relays-win', w.label);
+      b.type = 'button';
+      b.setAttribute('data-hours', String(w.hours));
+      b.setAttribute('aria-pressed', w.hours === chosen ? 'true' : 'false');
+      // The latest choice counts, also while an earlier one is loading.
+      b.addEventListener('click', function () {
+        if (w.hours === chosen) return;
+        chosen = w.hours;
+        buttons.forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+        if (typeof opts.onWindow === 'function') opts.onWindow(w.hours);
+      });
+      buttons.push(b);
+      win.appendChild(b);
+    });
+    root.appendChild(win);
+    return root;
+  }
+
+  var api = {
+    TITLE: TITLE,
+    VISIBLE_ROWS: VISIBLE_ROWS,
+    windowFromHash: windowFromHash,
+    windowHash: windowHash,
+    windowLabel: windowLabel,
+    pct: pct,
+    groups: groups,
+    belowRuleReason: belowRuleReason,
+    describe: describe,
+    section: section,
+  };
+  if (typeof window !== 'undefined') window.ObserverRelays = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();

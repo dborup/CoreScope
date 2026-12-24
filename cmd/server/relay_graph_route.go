@@ -1,0 +1,302 @@
+package main
+
+// #951 M1: GET /api/observers/{id}/relays?hours=24, the store copy and the
+// response cache. The aggregation is relay_graph.go.
+//
+// Cost per cache miss: one pass over the observer's byObserver slice under
+// the store's read lock (pointers and a cached timestamp only), then
+// buildRelayGraph outside every lock. No ingest work, no SQL besides the
+// observer row and no inactive-roster read. Results are cached per observer, window and blacklist
+// generation for relayCacheTTL; hidden repeaters are removed on every
+// serve, so a visibility change never waits for the TTL.
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/mux"
+	"golang.org/x/sync/singleflight"
+)
+
+// The cache follows Reach's (node_reach.go).
+const (
+	relayCacheTTL = 5 * time.Minute
+	relayCacheMax = 256
+)
+
+var errRelayNoResolver = errors.New("relays: node snapshot unavailable")
+
+type relayCacheEntry struct {
+	at   time.Time
+	resp RelayGraphResponse // unfiltered
+}
+
+// relayState is the per-server cache of the relay view.
+type relayState struct {
+	mu    sync.Mutex
+	cache map[string]relayCacheEntry
+	sf    singleflight.Group
+}
+
+func (st *relayState) get(key string) (relayCacheEntry, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e, ok := st.cache[key]
+	if !ok || time.Since(e.at) > relayCacheTTL {
+		return relayCacheEntry{}, false
+	}
+	return e, true
+}
+
+// put stores e, first dropping expired entries and, at the cap, the oldest.
+func (st *relayState) put(key string, e relayCacheEntry) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.cache == nil {
+		st.cache = map[string]relayCacheEntry{}
+	}
+	if _, ok := st.cache[key]; !ok && len(st.cache) >= relayCacheMax {
+		var oldest string
+		var oldestAt time.Time
+		for k, v := range st.cache {
+			if time.Since(v.at) > relayCacheTTL {
+				delete(st.cache, k)
+			} else if oldest == "" || v.at.Before(oldestAt) {
+				oldest, oldestAt = k, v.at
+			}
+		}
+		if len(st.cache) >= relayCacheMax {
+			delete(st.cache, oldest)
+		}
+	}
+	st.cache[key] = e
+}
+
+// copyObserverRelayObs copies observer id's observations at or after since
+// under the read lock: flood judged per observation, bridge TX copies
+// skipped. known is false when the store holds no observation of id.
+func (s *PacketStore) copyObserverRelayObs(id string, since time.Time) (out []relayObs, known bool) {
+	s.mu.RLock()
+	n := len(s.byObserver[id])
+	s.mu.RUnlock()
+	out = make([]relayObs, 0, n) // sized outside the lock
+	sinceUnix := since.Unix()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list, known := s.byObserver[id]
+	for _, o := range list {
+		if o.Direction == "tx" {
+			continue
+		}
+		t, ok := o.ParsedTime()
+		if !ok {
+			continue
+		}
+		ts := t.Unix()
+		if ts < sinceUnix {
+			continue
+		}
+		var flood bool
+		if o.wireRoute != 0 {
+			rt := int(o.wireRoute) - 1
+			flood = rt == RouteFlood || rt == RouteTransportFlood
+		} else if tx := s.byTxID[o.TransmissionID]; tx != nil {
+			flood = propIsFlood(tx, o)
+		}
+		out = append(out, relayObs{txID: o.TransmissionID, ts: ts, path: o.PathJSON, flood: flood})
+	}
+	return out, known
+}
+
+// relayResolver is the propagation index's resolver (one naming of hops for
+// both views), checked for freshness by propResolverFor: the index's
+// resolver as is when the node snapshot, hidden keys and visibility are
+// unchanged, else a new one. It reads no SQL (the inactive roster is the
+// one the ingest paths refreshed) and never holds s.mu; nil without a
+// usable node snapshot.
+func (s *PacketStore) relayResolver() *propResolver {
+	ix := s.prop
+	if ix == nil {
+		return nil
+	}
+	nodes, pm, ok := s.getCachedNodesAndPMOK()
+	if !ok {
+		return nil
+	}
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	return s.propResolverFor(pm.propNodes(nodes))
+}
+
+// observerRelayAnchor reports whether observer id is known (it has
+// observations in the store or a row in the observers table) and its name.
+func (s *Server) observerRelayAnchor(id string) (name string, known bool) {
+	s.store.mu.RLock()
+	_, known = s.store.byObserver[id]
+	s.store.mu.RUnlock()
+	if s.db != nil {
+		if o, err := s.db.GetObserverByID(id); err == nil && o != nil {
+			known = true
+			if o.Name != nil {
+				name = *o.Name
+			}
+		}
+	}
+	return name, known
+}
+
+// relayHours parses ?hours=: default relayDefaultHours, clamped to
+// 1..relayMaxHours and to the store's retention.
+func relayHours(r *http.Request, retentionHours float64) int {
+	h := relayDefaultHours
+	if v := r.URL.Query().Get("hours"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			h = n
+		}
+	}
+	if h < 1 {
+		h = 1
+	}
+	if h > relayMaxHours {
+		h = relayMaxHours
+	}
+	if retentionHours > 0 && float64(h) > retentionHours {
+		h = int(retentionHours)
+		if h < 1 {
+			h = 1
+		}
+	}
+	return h
+}
+
+func (s *Server) handleObserverRelays(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	// A hidden observer is not found, as on the observer detail: the
+	// observer role is hidden by the observer blacklist only (#1023).
+	if s.cfg != nil && s.cfg.IsObserverBlacklisted(id) {
+		writeError(w, 404, "Observer not found")
+		return
+	}
+	if s.store == nil {
+		writeError(w, 503, "Packet store unavailable")
+		return
+	}
+	hours := relayHours(r, s.store.retentionHours)
+	var gen uint64
+	if s.cfg != nil {
+		gen = s.cfg.BlacklistGeneration()
+	}
+	key := id + "|" + strconv.Itoa(hours) + "|g" + strconv.FormatUint(gen, 10)
+	e, ok := s.relays.get(key)
+	if !ok {
+		// An unknown observer is answered before the cold limiter and never
+		// cached, so a new observer is found at once and random ids take no
+		// build slot.
+		name, known := s.observerRelayAnchor(id)
+		if !known {
+			writeError(w, 404, "Observer not found")
+			return
+		}
+		v, err, _ := s.relays.sf.Do(key, func() (interface{}, error) {
+			if e, ok := s.relays.get(key); ok {
+				return e, nil
+			}
+			// Cold work shares Reach's limiter (#341): at most two cold
+			// builds at a time, then 429.
+			if err := s.reach.cold.acquire(r.Context()); err != nil {
+				return nil, err
+			}
+			defer s.reach.cold.release()
+			e, err := s.computeObserverRelays(id, name, hours)
+			if err != nil {
+				return nil, err
+			}
+			s.relays.put(key, e)
+			return e, nil
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, errReachColdBusy):
+				writeReachColdBusy429(w)
+			case errors.Is(err, errRelayNoResolver):
+				w.Header().Set("Retry-After", "5")
+				writeError(w, 503, "Relays not ready")
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+				// The singleflight leader's request went away while queued.
+				w.Header().Set("Retry-After", "1")
+				writeError(w, 503, "Relays not ready")
+			default:
+				log.Printf("[relays] %s: %v", key, err)
+				writeError(w, 500, "relays computation failed")
+			}
+			return
+		}
+		e = v.(relayCacheEntry)
+	}
+	writeJSON(w, relayVisible(e.resp, s.relayHidden()))
+}
+
+// computeObserverRelays builds the unfiltered response for observer id.
+func (s *Server) computeObserverRelays(id, name string, hours int) (relayCacheEntry, error) {
+	now := time.Now().UTC()
+	since := now.Add(-time.Duration(hours) * time.Hour)
+	in, _ := s.store.copyObserverRelayObs(id, since)
+	res := s.store.relayResolver()
+	if res == nil {
+		return relayCacheEntry{}, errRelayNoResolver
+	}
+	opt := relayGraphOpts{
+		anchorID:     id,
+		anchorKey:    strings.ToLower(id),
+		maxObs:       relayMaxObs,
+		minEdgeCount: relayMinEdgeCount,
+		maxEdges:     relayMaxEdges,
+		maxNodes:     relayMaxNodes,
+		place: func(pk string, lat, lon float64) *DagiArea {
+			if p := s.store.nodePlace(pk, lat, lon); p != nil {
+				k := p.Kommune
+				return &k
+			}
+			return nil
+		},
+	}
+	g := buildRelayGraph(in, res, opt)
+	return relayCacheEntry{at: now, resp: RelayGraphResponse{
+		Anchor: RelayAnchor{Kind: "observer", ID: id, Name: name},
+		Window: RelayWindow{Hours: hours, Since: since.Format(time.RFC3339), MaxHours: relayMaxHours},
+		Totals: g.Totals,
+		Rules:  relayRules(),
+		Nodes:  g.Nodes,
+		Edges:  g.Edges,
+	}}, nil
+}
+
+// relayHidden is the serve-time rule: the request's hidden predicate and
+// every hidden key (DB snapshot and both blacklists); nil when nothing can
+// be hidden.
+func (s *Server) relayHidden() *relayHiddenRule {
+	p := s.hiddenIdentities()
+	if p == nil {
+		return nil
+	}
+	set := map[string]struct{}{}
+	if p.snap != nil {
+		for k := range p.snap.pk {
+			set[k] = struct{}{}
+		}
+	}
+	if p.cfg != nil {
+		hiddenConfigKeys(p.cfg, set)
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, strings.ToLower(k))
+	}
+	return &relayHiddenRule{identity: p.hidesIdentity, keys: keys}
+}

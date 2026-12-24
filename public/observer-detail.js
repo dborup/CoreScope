@@ -57,6 +57,9 @@ window.ObserverDetailNaiveBanner = {
   // The Scout's list, asked once a visit (a new time
   // range draws it again from the same answer); null until the first load.
   let scoutListP = null;
+  // #951 M1: the relays answer of the visit, per window, kept across the
+  // days selector's reloads (the section has its own window).
+  let relaysCache = {};
 
   function destroyCharts() {
     charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -159,6 +162,7 @@ window.ObserverDetailNaiveBanner = {
     destroyCharts();
     currentId = null;
     scoutListP = null;
+    relaysCache = {};
     airtimeSeq++;
   }
 
@@ -189,6 +193,8 @@ window.ObserverDetailNaiveBanner = {
       // empty list draws no section. It never rejects.
       if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
       const scoutP = scoutListP;
+      // #951 M1: asked now, drawn once the detail has its region.
+      if (window.ObserverRelays) loadRelays(loadId, window.ObserverRelays.windowFromHash(location.hash)).catch(function() {});
       const obs = await obsP;
       // Only the latest load of the current visit owns the detail view.
       if (generation !== detailGeneration) return;
@@ -196,6 +202,7 @@ window.ObserverDetailNaiveBanner = {
       // cards start as dashes and are filled in below.
       hintObserver = null;
       renderDetail(obs, window.ObserverAirtime.lookup());
+      const relaysDoneP = fillRelaysSection(loadId, generation);
       // #1329 F2: the hint section evaluates against the operator's
       // thresholds, so it waits for /api/config/client.
       const hintP = fillExitHintSection(obs, generation);
@@ -231,7 +238,7 @@ window.ObserverDetailNaiveBanner = {
       });
       // #633 M2: ?section=neighbors, once the regions above it have their
       // final height (the clock region fills in asynchronously too).
-      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP]).then(function() {
+      Promise.all([skewP, neighborsP, hintP, scoreDataDoneP, relaysDoneP]).then(function() {
         if (generation !== detailGeneration) return;
         scheduleSectionScroll(loadId);
       });
@@ -413,6 +420,8 @@ window.ObserverDetailNaiveBanner = {
   SECTION_IDS['exit-hint'] = 'obsExitHintHeading';
   // #1397 M2: ?section=score-data opens the "Score data" section.
   SECTION_IDS['score-data'] = 'obs-score-data';
+  // #951 M1: ?section=relays scrolls to "Repeaters your traffic depends on".
+  SECTION_IDS.relays = 'obsRelaysHeading';
   function scoreDataOpenFromHash(hash) { return observerDetailSectionId(hash) === SECTION_IDS['score-data']; }
   window.observerScoreDataOpen = scoreDataOpenFromHash;
   function scoreDataSectionHash(hash, open) { return sectionToggleHash(hash, 'score-data', open); }
@@ -743,6 +752,10 @@ window.ObserverDetailNaiveBanner = {
         <h4 class="obs-dn-heading" id="obsNeighborsHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors <span class="text-muted obs-dn-summary" id="obsNeighborsSummary" data-testid="obs-neighbors-summary"></span></h4>
         <div id="obsNeighborsRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
       </div>
+      <div class="node-full-card obs-relays-card" style="margin-bottom:20px;padding:12px">
+        <h4 class="obs-dn-heading" id="obsRelaysHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-path"/></svg> Repeaters your traffic depends on</h4>
+        <div id="obsRelaysRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
+      </div>
       <div id="obsTelemetryRegion"></div>
       <div id="obsChartsRegion" class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
@@ -887,6 +900,58 @@ window.ObserverDetailNaiveBanner = {
       region.appendChild(det);
       if (hadFocus) summary.focus();
     } catch (e) { console.warn('[observer-detail] Score data section skipped:', e); }
+  }
+
+  // #951 M1: "Repeaters your traffic depends on" (ObserverRelays.section,
+  // DOM-built). One GET /api/observers/{id}/relays per window and visit; the
+  // window is ?relays=7d in the hash (24 h without it). Resolves when the
+  // section (or its error note) is on the page, for ?section=relays.
+  function loadRelays(id, hours) {
+    if (!relaysCache[hours]) {
+      relaysCache[hours] = api('/observers/' + encodeURIComponent(id) + '/relays?hours=' + hours)
+        .catch(function (e) { delete relaysCache[hours]; throw e; });
+    }
+    return relaysCache[hours];
+  }
+
+  function fillRelaysSection(id, generation) {
+    var R = window.ObserverRelays;
+    if (!R) return Promise.resolve();
+    var hours = R.windowFromHash(location.hash);
+    return loadRelays(id, hours).then(function (resp) {
+      // A later window choice owns the section (7 d then 24 h, quickly).
+      if (generation !== detailGeneration || R.windowFromHash(location.hash) !== hours) return;
+      placeRelaysSection(id, resp, generation);
+    }, function (e) {
+      if (generation !== detailGeneration || R.windowFromHash(location.hash) !== hours) return;
+      var region = document.getElementById('obsRelaysRegion');
+      if (!region) return;
+      region.textContent = '';
+      var note = document.createElement('div');
+      note.className = 'text-muted obs-dn-note';
+      note.textContent = 'Relays unavailable: ' + (e && e.message ? e.message : String(e));
+      region.appendChild(note);
+    });
+  }
+
+  function placeRelaysSection(id, resp, generation) {
+    var region = document.getElementById('obsRelaysRegion');
+    if (!region) return;
+    var hadFocus = region.contains(document.activeElement);
+    region.textContent = '';
+    region.appendChild(window.ObserverRelays.section(resp, {
+      onWindow: function (hours) {
+        writeSectionHash(window.ObserverRelays.windowHash(location.hash, hours));
+        fillRelaysSection(id, generation).then(function () {
+          var btn = region.querySelector('.obs-relays-win[data-hours="' + hours + '"]');
+          if (btn) btn.focus();
+        });
+      },
+    }, document));
+    if (hadFocus) {
+      var pressed = region.querySelector('.obs-relays-win[aria-pressed="true"]');
+      if (pressed) pressed.focus();
+    }
   }
 
   function refreshExitHint() {
