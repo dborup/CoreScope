@@ -484,16 +484,8 @@
     });
   }
 
-  // The controls Tab visits inside `root`, in tab order. What is hidden, or
-  // held by a closed <details>, is in the DOM but cannot take focus.
-  function focusablesIn(root) {
-    return [...root.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-    )].filter(el => {
-      const shut = el.closest('details:not([open])');
-      return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
-    });
-  }
+  // The controls Tab visits inside `root`, in tab order (table-focus.js).
+  function focusablesIn(root) { return window.TableFocus.focusables(root); }
 
   function shouldUse() {
     return (window.innerWidth || document.documentElement.clientWidth) <= BP;
@@ -3438,22 +3430,16 @@
   }
 
   // #1581: the keyboard focus in the rows, kept through a redraw that
-  // replaces every row: the row by its packet (data-hash, and data-id for an
-  // observation's row), the control in it by its cell and its place among the
-  // cell's controls, and for a "+N" pill its popover's state. Null if the
-  // focus is not in the rows.
+  // replaces every row (TableFocus, table-focus.js): the row by its packet
+  // (data-hash, and data-id for an observation's row), the control in it by
+  // its cell and its place among the cell's controls, and for a "+N" pill its
+  // popover's state. Null if the focus is not in the rows.
   function _rowFocus(tbody) {
+    const f = window.TableFocus.capture(tbody,
+      tr => (tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null), 'tr[data-hash]');
     const el = document.activeElement;
-    const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
-    if (!tr || !tr.dataset.hash) return null;
-    const td = el === tr ? null : el.closest('td');
-    return {
-      hash: tr.dataset.hash,
-      id: tr.dataset.id || '',
-      cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
-      control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
-      popover: _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null,
-    };
+    if (f && _pathPopover && el.classList.contains('path-overflow-pill')) f.popover = _pathPopover.stateOf(el);
+    return f;
   }
 
   // Focus that row again, or its control while that is still shown, without
@@ -3462,17 +3448,15 @@
   function _restoreRowFocus(tbody, f) {
     if (!f) return;
     const esc = CSS.escape;
-    const tr = tbody.querySelector('tr[data-hash="' + esc(f.hash) + '"]' +
-      (f.id ? '[data-id="' + esc(f.id) + '"]' : ':not([data-id])'));
-    if (!tr) return;
-    const td = f.cell >= 0 ? tr.cells[f.cell] : null;
-    const control = td && f.control >= 0 ? window.SlideOver.focusables(td)[f.control] : null;
+    const tr = tbody.querySelector('tr[data-hash="' + esc(f.key.hash) + '"]' +
+      (f.key.id ? '[data-id="' + esc(f.key.id) + '"]' : ':not([data-id])'));
+    const el = window.TableFocus.target(tr, f);
     // A pill gets its popover back as the user left it (open, closed or
     // pinned), not the one its focusin would open.
-    if (control && f.popover && _pathPopover && control.classList.contains('path-overflow-pill')) {
-      _pathPopover.refocus(control, f.popover);
+    if (el && f.popover && _pathPopover && el.classList.contains('path-overflow-pill')) {
+      _pathPopover.refocus(el, f.popover);
     } else {
-      (control || tr).focus({ preventScroll: true });
+      window.TableFocus.focus(el);
     }
   }
 

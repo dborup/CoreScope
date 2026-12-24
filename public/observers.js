@@ -552,7 +552,40 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     );
     for (var _i = 0; _i < _prevBoxes.length; _i++) _prevSelected.add(_prevBoxes[_i].value);
 
+    // #1632: the rewrite replaces the whole table, and whatever had the
+    // keyboard focus in it with it.
+    var table = document.getElementById('obsTable');
+    var kept = table && window.TableFocus ? tableFocus(table) : null;
     renderList(el, { previousSelection: _prevSelected });
+    if (kept) restoreTableFocus(kept);
+  }
+
+  // #1632: the focus in the table (TableFocus, table-focus.js): a row by its
+  // observer, a header row by its place, and the control by its cell and its
+  // place among the cell's controls. Null when the focus is not in the table.
+  function tableFocus(table) {
+    return window.TableFocus.capture(table, function (tr) {
+      return tr.parentNode && tr.parentNode.tagName === 'THEAD' ? '' : tr.getAttribute('data-observer-id');
+    });
+  }
+
+  // The same control in the same observer's row (or the same header), found
+  // with one lookup, without scrolling. An observer that is gone gives the
+  // row now in its place, or the last row; nothing left to focus there gives
+  // the table's first control. No table (no observer left): nothing.
+  function restoreTableFocus(f) {
+    var T = window.TableFocus;
+    var table = document.getElementById('obsTable');
+    if (!table) return;
+    var body = table.tBodies[0];
+    var tr = f.section === 'thead'
+      ? table.tHead && table.tHead.rows[f.row]
+      : table.querySelector('tbody tr[data-observer-id="' + CSS.escape(f.key) + '"]');
+    var el = T.target(tr, f);
+    if (!el && !tr && body && body.rows.length && f.section !== 'thead') {
+      el = T.target(body.rows[Math.min(f.row, body.rows.length - 1)], f);
+    }
+    T.focus(el || T.focusables(table)[0]);
   }
 
   function renderList(el, { previousSelection, table }) {
