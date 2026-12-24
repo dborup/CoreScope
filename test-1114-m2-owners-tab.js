@@ -252,8 +252,10 @@ test('owner rows: a node key that is not hex gets no link', () => {
 });
 
 // ── 8. The account page's opt-in ────────────────────────────────────────
-test('the label names the owner list and the node page count', () => {
-  eq(AL.VISIBILITY_LABEL, 'Show me as an owner of this node publicly (owner list and the node page count)');
+// #1617: the label is short; its help text keeps the meaning.
+test('the label, with its help text, names the owner list and the node page count', () => {
+  eq(AL.VISIBILITY_LABEL, 'Show me publicly as owner');
+  assert.ok(/public owner list/.test(AL.VISIBILITY_HELP) && /owner count on the node page/.test(AL.VISIBILITY_HELP), AL.VISIBILITY_HELP);
 });
 
 test('visibilityState: ticked only for an opt-in under the owner-list label; an old one is told apart', () => {

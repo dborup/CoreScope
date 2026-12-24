@@ -304,6 +304,12 @@ function accountBody(rec) {
     });
 
     await step(`375x560 ${theme}: link two nodes with one code, by hand`, async () => {
+      // #1617: "Link a node" in the heading is closed while the account
+      // owns a node; one tap opens it.
+      const toggle = '[data-testid="account-link-toggle"]';
+      assert(await page.getAttribute(toggle, 'aria-expanded') === 'false', '"Link a node" is open on arrival');
+      await tapWhenSettled(page, toggle);
+      assert(await page.getAttribute(toggle, 'aria-expanded') === 'true', '"Link a node" did not open');
       const picks = page.locator('.acct-pick-node');
       const names = (await picks.allTextContents()).map((s) => s.trim());
       assert(names.length === 2 && /Club room/.test(names[0]) && /Ridge/.test(names[1]), 'only repeaters and rooms not yet owned: ' + names.join(' | '));
@@ -481,7 +487,8 @@ function accountBody(rec) {
     await page.waitForSelector('[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"]', { timeout: 10000 });
     assert(/My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an owned node is not offered again');
 
-    // Leave it: offered again.
+    // Leave it: offered again. #1617: open the node's row first.
+    await tapWhenSettled(page, '[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"] [data-testid="account-owner-toggle"]');
     await tapWhenSettled(page, '[data-testid="account-leave"]');
     await tapWhenSettled(page, '[data-testid="account-leave"]');
     assert(/Leaving…/.test(await page.locator('[data-testid="account-links-status"]').textContent()), 'Leaving… at the tap, before the 202 (N6): ' +
@@ -557,6 +564,8 @@ function accountBody(rec) {
     rec.hold = true;
     await tapWhenSettled(page, '.acct-remove[data-key="' + fixtureRepeater + '"]');
     await page.waitForFunction(() => !document.querySelector('[data-testid="account-nodes"]'), null, { timeout: 5000 });
+    // #1617: open the node's row to reach its opt-in.
+    await tapWhenSettled(page, '[data-testid="account-owner-card"][data-pubkey="' + RIDGE + '"] [data-testid="account-owner-toggle"]');
     await tapWhenSettled(page, '.acct-check:has([data-testid="account-show-public"])');
     await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 20000 });
     assert(flow.other.showPublic === true && rec.queued.f000000000000202.applied, 'the opt-in was applied');

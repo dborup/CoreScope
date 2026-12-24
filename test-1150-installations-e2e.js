@@ -206,6 +206,8 @@ async function main() {
       await tap('[data-testid="account-oneclick-start-serial"]');
       await page.waitForSelector('[data-testid="account-oneclick-done"]', { timeout: 60000 });
       await tap('[data-testid="account-oneclick-done"]');
+      // #1617: the new node is a closed row; open it to reach its actions.
+      await tap(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-owner-toggle"]`);
       await page.waitForSelector(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
       await tap(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
       // "Edit station data" opens Edit at once (#1306 M2).
