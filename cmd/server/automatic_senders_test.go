@@ -924,3 +924,59 @@ func TestAutomaticSendersAttributionStartsAtDetection1645(t *testing.T) {
 		t.Fatal("the OpenAPI description must say where the attributed counts start")
 	}
 }
+
+// PR#1667 review round 2, finding 2: a bot only a 5-min-fast observer
+// hears, then one ordinary row, then silence. The newest row is older than
+// the fast observer's events; the clock must still reach them, or the last
+// messages wait and the entry runs until the next packet.
+func TestAutomaticSendersHeldEventsLeaveOnAQuietStore1645(t *testing.T) {
+	const lead = 5 * time.Minute
+	h := newASHarness(t, nil)
+	at := func(i int) time.Time { return asAt(time.Hour).Add(time.Duration(i) * 2 * time.Minute) }
+	for i := 0; i < 12; i++ {
+		h.now = at(i)
+		h.w.feedAll([]asRecord{h.hear(asTx(fmt.Sprintf("q%04d", i), 0x7f, 99, ""), at(i).Add(lead), `["68CE","0102"]`)})
+		h.advance(h.now)
+	}
+	h.now = at(11).Add(20 * time.Second)
+	last := h.now // an ordinary row of another type is the store's newest
+	for i := 1; i <= 3*60; i++ {
+		h.now = last.Add(time.Duration(i) * time.Minute)
+		h.advance(last)
+	}
+	if n := h.w.hold.Len(); n != 0 {
+		t.Fatalf("%d events still held after 3 h", n)
+	}
+	// The newest message of any quiet store stays in the detector's reorder
+	// buffer (reorderDelay of data time), a fast observer's or not.
+	if e := asOnly(t, h.snap()); e.Messages != 11 {
+		t.Fatalf("%d messages counted, want all but the newest of 12", e.Messages)
+	}
+	live := h.snap()
+	h.rebuild()
+	h.advance(last)
+	asSameEntries(t, "quiet store, live vs restart", live, h.snap())
+}
+
+// PR#1667 review round 2, finding 3: observations of one message wait in
+// the queue when the tick comes, and the store's newest row is past that
+// message's settle deadline. They must be fed before the clock moves.
+func TestAutomaticSendersTickFeedsTheQueueFirst1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	a := &automaticSenders{cfg: h.cfg, now: func() time.Time { return h.now }}
+	tx := asTx("tick0001", 0x7f, 99, "")
+	start := asAt(time.Hour)
+	path := `["68CE","0102"]`
+	h.w.feedAll([]asRecord{h.hear(tx, start, path), h.hear(tx, start.Add(time.Second), path)})
+	a.queue = []asRecord{h.hear(tx, start.Add(2*time.Second), path), h.hear(tx, start.Add(3*time.Second), path)}
+	buf := a.step(h.w, newFakeASStore(nil, start.Add(2*time.Minute)), true, nil)
+	if len(buf) != 0 || len(a.queue) != 0 {
+		t.Fatalf("queue not drained: %d %d", len(buf), len(a.queue))
+	}
+	if s := h.w.norm.Stats(); s.Late != 0 || s.Accepted != 4 {
+		t.Fatalf("%d of 4 observations late, %d accepted", s.Late, s.Accepted)
+	}
+	if h.w.clock != start.Add(2*time.Minute).UnixNano() {
+		t.Fatal("the tick did not move the clock")
+	}
+}

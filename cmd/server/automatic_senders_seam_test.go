@@ -220,7 +220,11 @@ func TestAutomaticSendersRebuildWaitsForHashMigration1645(t *testing.T) {
 		t.Fatal("the worker started before the startup hash migration")
 	}
 	migrateContentHashesAsync(store, 5000, 0)
-	<-store.HashMigrationDone()
+	select {
+	case <-store.HashMigrationDone():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the hash migration never signalled that it is done")
+	}
 	asWaitFor(t, "the rebuild after the migration", func() bool { return !store.autoSenders.snap.Load().warmingUp })
 	migrateContentHashesAsync(store, 5000, 0) // a second run must not close the channel twice
 }

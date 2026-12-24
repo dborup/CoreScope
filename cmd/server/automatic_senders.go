@@ -370,23 +370,41 @@ func (a *automaticSenders) run(st asStore, ready <-chan struct{}) {
 	var buf []asRecord
 	lastPub := time.Now()
 	for {
+		ticked := false
 		select {
 		case <-a.stop:
 			return
 		case <-a.wake:
 		case <-tick.C:
-			w.advance(st.asNewestObsTime())
+			ticked = true
 		}
-		buf = a.swap(buf)
-		w.feedAll(buf)
-		clear(buf)
-		buf = buf[:0]
+		buf = a.step(w, st, ticked, buf)
 		// a queue drop alone (every record after it excluded) publishes too
 		if (w.dirty || a.dropped.Load() != w.lastQueueDrops) && time.Since(lastPub) >= asPublishMinPeriod {
 			a.publish(w)
 			lastPub = time.Now()
 		}
 	}
+}
+
+// step feeds what the queue holds and, on a tick, then moves the clocks to
+// the store's newest row. In that order: a tick first would finalize a
+// message whose other observations still wait in the queue, and a rebuild,
+// which feeds every row first, would count them. The newest row is read
+// before the swap, so every row up to it has been queued (the hook runs
+// under the store's write lock).
+func (a *automaticSenders) step(w *asWorker, st asStore, ticked bool, buf []asRecord) []asRecord {
+	var newest int64
+	if ticked {
+		newest = st.asNewestObsTime()
+	}
+	buf = a.swap(buf)
+	w.feedAll(buf)
+	clear(buf)
+	if ticked {
+		w.advance(newest)
+	}
+	return buf[:0]
 }
 
 // swap hands the queued records to the worker and gives the queue the
@@ -476,6 +494,7 @@ type asWorker struct {
 	norm  *anomaly.Normalizer
 	det   *anomaly.Detector
 	clock int64 // arrival clock: newest observation time fed (unix nanos)
+	maxTS int64 // newest stored time fed; ahead of clock while a fast observer's row waits
 	// facts of transmissions pending in the Normalizer, by ID; bounded by
 	// the Normalizer's pending cap (an entry leaves when its event does)
 	facts   map[anomaly.TxID]*asTxFacts
@@ -563,6 +582,9 @@ func (w *asWorker) feedAll(recs []asRecord) {
 func (w *asWorker) feed(r *asRecord, arrival int64) {
 	if arrival > w.clock {
 		w.clock = arrival
+	}
+	if r.ts > w.maxTS {
+		w.maxTS = r.ts
 	}
 	if w.firstData == 0 || r.ts < w.firstData {
 		w.firstData = r.ts
@@ -663,13 +685,19 @@ func (w *asWorker) collect(res anomaly.Result) {
 
 // advance moves both clocks to the store's newest observation time (never
 // back, never past the future guard), so pending transmissions finalize
-// and quiet episodes end without new traffic.
+// and quiet episodes end without new traffic. The newest time fed counts
+// too: the row stored last may be older than a fast observer's row before
+// it, whose event would otherwise wait for the next packet. A rebuild
+// reaches the same clock, because by then that time has passed.
 func (w *asWorker) advance(newest int64) {
 	now := w.now().UnixNano()
-	switch {
-	case newest > now+int64(asFutureTolerance):
+	if newest > now+int64(asFutureTolerance) {
 		newest = 0
-	case newest > now:
+	}
+	if w.maxTS > newest {
+		newest = w.maxTS
+	}
+	if newest > now {
 		newest = now // as feedAll: nothing is received in the future
 	}
 	if newest > w.clock {
