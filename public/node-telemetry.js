@@ -140,6 +140,7 @@
     not_enabled: 'It was not on.',
     bad_request: 'CoreScope could not read the request.',
     gateway_closed: 'This site no longer lets your account turn background telemetry on.',
+    observer_not_owned: 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.',
     hop_invalid: 'That route through a repeater in between is not offered for this repeater now. Pick another, or reload the page.',
   };
 
@@ -147,6 +148,13 @@
   // account out, while telemetry it turned on before is still on.
   var PAUSED = 'Paused: this site no longer lets your account use remote access, so MeshView does not ask this repeater for now. ' +
     'It starts again by itself if your account gets access back. Turn it off to stop it for good.';
+
+  // The owner's block while the state says paused: observer_not_owned:
+  // the account no longer owns the node of the observer the repeater is
+  // asked through, and MeshView sends only through the account's own.
+  var PAUSED_OBSERVER = 'Paused: MeshView sends only through an observer on a node your account owns, and your account no longer owns this one, ' +
+    'so MeshView does not ask this repeater for now. It starts again by itself once you link that observer again. ' +
+    'To use another, turn it off and turn it on through one of your own observers.';
 
   function reasonText(reason) {
     return REASONS[reason] || 'CoreScope refused it' + (reason ? ' (' + reason + ').' : '.');
@@ -1240,6 +1248,9 @@
   //                      is the state now, for the Telemetry section
   //   ctx.closed         gateway.allowCompanions leaves the account out: only
   //                      telemetry that is on, paused, with Turn off
+  //   ctx.noOwn          the account has no Scout of its own that offers
+  //                      remote access: nothing to turn on, so only telemetry
+  //                      that is on, with its state and Turn off
   //   ctx.onShown()      optional: called once, when the block first shows
   //   ctx.routes()       optional: → a Promise of the routes call's answer
   //                      ({status, body}) the page already asked, so the
@@ -1261,6 +1272,7 @@
     var view = { alive: true, timer: null, busy: false, state: null, note: '', kind: '', shown: false, routes: null, route: '', auto: false,
       own: null, toggle: null };
     var closed = ctx.closed === true;
+    var noOwn = ctx.noOwn === true;
     var ago = typeof ctx.ago === 'function' ? ctx.ago : agoText;
     var url = '/api/gateway/telemetry/' + encodeURIComponent(String(ctx.pubkey).toLowerCase());
     function alive() { return view.alive && host.isConnected; }
@@ -1368,6 +1380,11 @@
       var p = el('p', 'nr-hint', lines.join(' '));
       p.setAttribute('data-testid', 'node-telemetry-state');
       host.appendChild(p);
+      if (state.paused === 'observer_not_owned') {
+        var paused = el('p', 'nr-hint nr-airtime', PAUSED_OBSERVER);
+        paused.setAttribute('data-testid', 'node-telemetry-paused');
+        host.appendChild(paused);
+      }
       var next = nextLines(state, Math.floor(Date.now() / 1000), ago);
       if (next.length) {
         var nl = el('ul', 'nt-next');
@@ -1491,21 +1508,24 @@
       var state = view.state;
       var on = state.enabled === true;
       host.textContent = '';
-      // Closed to this account (gateway.allowCompanions): only telemetry it
-      // has on, paused, with its Turn off; once off, only the answer.
-      if (closed && !on && !view.note) {
+      // Nothing to turn on: closed to this account (gateway.allowCompanions),
+      // or no Scout of its own (ctx.noOwn). Only telemetry it has on, with
+      // its Turn off; once off, only the answer.
+      var shut = closed || noOwn;
+      if (shut && !on && !view.note) {
         host.hidden = true;
         return;
       }
       host.hidden = false;
       host.appendChild(el('h5', 'nr-subhead', 'Background telemetry'));
-      if (!closed) intro(state, on);
-      else if (on) {
-        var paused = el('p', 'nr-hint', PAUSED);
-        paused.setAttribute('data-testid', 'node-telemetry-paused');
-        host.appendChild(paused);
-      }
-      if (!closed || on) {
+      if (closed) {
+        if (on) {
+          var paused = el('p', 'nr-hint', PAUSED);
+          paused.setAttribute('data-testid', 'node-telemetry-paused');
+          host.appendChild(paused);
+        }
+      } else if (on || !noOwn) intro(state, on);
+      if (!shut || on) {
         var row = el('div', 'nr-row');
         var btn = el('button', 'btn btn-secondary nr-btn', on ? 'Turn off' : 'Turn on');
         btn.type = 'button';

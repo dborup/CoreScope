@@ -638,6 +638,7 @@ test('sorting group children keeps the header canonical path and parsed cache al
     const second = {...group, id: 721, observer_name: 'station', timestamp: '2026-01-01T00:01:00Z'};
     group._children = [second, first];
     await T.resolveHopsForPackets(group._children);
+    T._setObsSortMode('observer'); // a sort whose header follows the first child
     T.sortGroupChildren(group);
     const html = T.buildGroupRowHtml(group);
     if (answer) assert(/>NEAR-ONE</.test(html), 'sorted canonical header must follow first child: ' + html);

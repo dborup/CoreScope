@@ -668,7 +668,7 @@ test('CLI reply: one refused only for a clock behind the last one is still refus
 test('the CLI refusals have words, on the POST and on the WebSocket', () => {
   const words = {
     cli_console_only: 'CLI commands go only through the admin console.',
-    observer_not_owned: 'CLI goes only through an observer on a node your account owns. Pick another observer.',
+    observer_not_owned: 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.',
     observer_no_cli: 'That observer does not pass CLI replies on. Pick one that can.',
     cli_limit: 'Your account has sent as many CLI commands as it may this hour. Try again later.',
   };
@@ -919,6 +919,21 @@ test('a second copy with the hop still to go, heard while the first is being ope
   tr.close();
   await next;
   assert.strictEqual(r.listeners.length, 0, 'nothing left listening');
+});
+
+// The gateway lists only the account's own Scouts (contract §9, Q10): an
+// empty list is no Scout of its own, or one that is quiet now (own_scouts).
+test('noOwnScout: a listed observer, a quiet own Scout, or none; and the two texts', () => {
+  assert.strictEqual(MS.noOwnScout({ observers: [{ id: 'B0' }], own_scouts: 1 }), '');
+  assert.strictEqual(MS.noOwnScout({ observers: [{ id: 'B0' }], own_scouts: 0 }), '', 'listed but not counted: still listed');
+  assert.strictEqual(MS.noOwnScout({ observers: [], own_scouts: 2 }), 'quiet');
+  assert.strictEqual(MS.noOwnScout({ observers: [], own_scouts: '1' }), 'quiet', 'cast at the boundary');
+  assert.strictEqual(MS.noOwnScout({ observers: [], own_scouts: 0 }), 'none');
+  assert.strictEqual(MS.noOwnScout({ observers: [] }), 'none', 'an older server without own_scouts');
+  assert.strictEqual(MS.noOwnScout({ own_scouts: 1 }), 'quiet', 'no list at all');
+  assert.strictEqual(MS.noOwnScout(null), 'none');
+  assert.strictEqual(MS.NO_OWN_SCOUT, 'MeshView sends only through observers on nodes your account owns, and your account owns none that offers remote access.');
+  assert.strictEqual(MS.OWN_SCOUT_QUIET, 'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.');
 });
 
 // A test whose promise never settles would let Node exit 0 without a summary.

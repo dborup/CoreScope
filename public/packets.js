@@ -484,16 +484,8 @@
     });
   }
 
-  // The controls Tab visits inside `root`, in tab order. What is hidden, or
-  // held by a closed <details>, is in the DOM but cannot take focus.
-  function focusablesIn(root) {
-    return [...root.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
-    )].filter(el => {
-      const shut = el.closest('details:not([open])');
-      return el.getClientRects().length > 0 && (!shut || el.parentElement === shut && el.matches('summary'));
-    });
-  }
+  // The controls Tab visits inside `root`, in tab order (table-focus.js).
+  function focusablesIn(root) { return window.TableFocus.focusables(root); }
 
   function shouldUse() {
     return (window.innerWidth || document.documentElement.clientWidth) <= BP;
@@ -2310,7 +2302,8 @@
         </div>
         <!-- Group 5: Sort + Columns -->
         <div class="filter-group filter-group-sort">
-          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+          <select id="fObsSort" aria-label="Observation sort order" title="Controls how observations are ordered within packet groups and which observation appears in the header row. First heard: in the order the observers heard the packet (default). Observer: Groups by observer station, earliest first. Path: Orders by hop count. Time: Orders by observation timestamp.">
+            <option value="first-heard">Sort: First heard</option>
             <option value="observer">Sort: Observer</option>
             <option value="path-asc">Sort: Path ↑ (shortest)</option>
             <option value="path-desc">Sort: Path ↓ (longest)</option>
@@ -2695,14 +2688,14 @@
     if (sortHelpEl) {
       const tip = document.createElement('span');
       tip.className = 'sort-help-tip';
-      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
+      tip.textContent = "Sort controls how observations are ordered within packet groups and which observation appears in the header row.\n\nFirst heard (default) — In the order the observers heard the packet. The header row keeps the observation with the longest path.\nObserver — Groups by observer station, earliest first.\nPath \u2191 — Shortest paths first.\nPath \u2193 — Longest paths first.\nTime \u2191 — Earliest observation first.\nTime \u2193 — Most recent first.";
       sortHelpEl.appendChild(tip);
     }
     obsSortSel.addEventListener('change', async function () {
       obsSortMode = this.value;
       localStorage.setItem('meshcore-obs-sort', obsSortMode);
-      // For non-observer sorts, batch-fetch children for visible groups that don't have them yet
-      if (obsSortMode !== SORT_OBSERVER && groupByHash) {
+      // For Path and Time, batch-fetch children for visible groups that don't have them yet
+      if (!sortKeepsBestHeader(obsSortMode) && groupByHash) {
         const toFetch = packets.filter(p => p.hash && !p._children && (p.observation_count || 0) > 1);
         if (toFetch.length > 0) {
           const hashes = toFetch.map(p => p.hash);
@@ -2919,7 +2912,7 @@
             selectPacket(child.id, parentHash, {packet: obsPacket, observations: parentData?.observations}, child.id);
           }
         }
-        else if (action === 'select-hash') pktSelectHash(value);
+        else if (action === 'select-hash') pktSelectHash(value, _displayPackets[Number(row.dataset.entryIdx)]);
         else if (action === 'toggle-select') {
           // #1486: pktToggleGroup() already opens the detail panel on EXPAND
           // (via selectPacket()), and must NOT open it on COLLAPSE. The
@@ -3440,27 +3433,22 @@
   }
 
   // #1581: the keyboard focus in the rows, kept through a redraw that
-  // replaces every row: the row by its packet (data-hash, and data-id for an
-  // observation's row), the control in it by its cell and its place among the
-  // cell's controls, and for a "+N" pill its popover's state. Null if the
-  // focus is not in the rows.
+  // replaces every row (TableFocus, table-focus.js): the row by its packet
+  // (data-hash, and data-id for an observation's row), the control in it by
+  // its cell and its place among the cell's controls, and for a "+N" pill its
+  // popover's state. Null if the focus is not in the rows.
   function _rowFocus(tbody) {
     // #1608: a focus in a pill's popover is kept as that pill's, with the
     // hop and control it is on.
     const inPop = _pathPopover ? _pathPopover.focusedHop() : null;
     const el = inPop ? inPop.pill : document.activeElement;
-    const tr = el && el !== tbody && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
-    if (!tr || !tr.dataset.hash) return null;
-    const td = el === tr ? null : el.closest('td');
-    const popover = _pathPopover && el.classList.contains('path-overflow-pill') ? _pathPopover.stateOf(el) : null;
-    if (popover && inPop) { popover.hop = inPop.hop; popover.ctl = inPop.ctl; }
-    return {
-      hash: tr.dataset.hash,
-      id: tr.dataset.id || '',
-      cell: td ? Array.prototype.indexOf.call(tr.cells, td) : -1,
-      control: td ? window.SlideOver.focusables(td).indexOf(el) : -1,
-      popover: popover,
-    };
+    const f = window.TableFocus.capture(tbody,
+      tr => (tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null), 'tr[data-hash]', el);
+    if (f && _pathPopover && el.classList.contains('path-overflow-pill')) {
+      f.popover = _pathPopover.stateOf(el);
+      if (f.popover && inPop) { f.popover.hop = inPop.hop; f.popover.ctl = inPop.ctl; }
+    }
+    return f;
   }
 
   // Focus that row again, or its control while that is still shown, without
@@ -3469,17 +3457,15 @@
   function _restoreRowFocus(tbody, f) {
     if (!f) return;
     const esc = CSS.escape;
-    const tr = tbody.querySelector('tr[data-hash="' + esc(f.hash) + '"]' +
-      (f.id ? '[data-id="' + esc(f.id) + '"]' : ':not([data-id])'));
-    if (!tr) return;
-    const td = f.cell >= 0 ? tr.cells[f.cell] : null;
-    const control = td && f.control >= 0 ? window.SlideOver.focusables(td)[f.control] : null;
+    const tr = tbody.querySelector('tr[data-hash="' + esc(f.key.hash) + '"]' +
+      (f.key.id ? '[data-id="' + esc(f.key.id) + '"]' : ':not([data-id])'));
+    const el = window.TableFocus.target(tr, f);
     // A pill gets its popover back as the user left it (open, closed or
     // pinned), not the one its focusin would open.
-    if (control && f.popover && _pathPopover && control.classList.contains('path-overflow-pill')) {
-      _pathPopover.refocus(control, f.popover);
+    if (el && f.popover && _pathPopover && el.classList.contains('path-overflow-pill')) {
+      _pathPopover.refocus(el, f.popover);
     } else {
-      (control || tr).focus({ preventScroll: true });
+      window.TableFocus.focus(el);
     }
   }
 
@@ -4386,9 +4372,12 @@
 
     // Restore scroll position after re-render (#431)
     if (scrollContainer) scrollContainer.scrollTop = scrollTo;
+    // #1627: also when its row number stayed. A packet above it that is heard
+    // again goes to the top of the list; the rows are all new then too, and
+    // the browser's scroll anchoring follows them as their columns are hidden.
     // Unless another render has drawn other rows by then.
     const drawn = _displayPackets;
-    if (moved) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, liveRows); });
+    if (liveRows !== null) queueMicrotask(() => { if (_displayPackets === drawn) _keepLiveTop(scrollContainer, tbody, liveRows); });
   }
 
   // #1868 — CONTROL DISCOVER_REQ/RESP node-type + SNR display helpers.
@@ -4547,10 +4536,17 @@
   }
 
   let selectedObservationId = null;
+  // Whether the reader picked that observation (a child row, a row of the
+  // detail's table, an ?obs= link) or it is only the one the list row shows.
+  // Copy Link names it only when picked: the /p share link has no
+  // observation (#812 M4, #1547).
+  let observationPicked = false;
 
-  async function selectPacket(id, hash, prefetchedData, obsRowId) {
+  // fromRow: obsRowId is the observation the list row shows, not a pick.
+  async function selectPacket(id, hash, prefetchedData, obsRowId, fromRow) {
     selectedId = id;
     selectedObservationId = obsRowId || null;
+    observationPicked = !!obsRowId && !fromRow;
     updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
     renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
@@ -5030,6 +5026,7 @@
       row.addEventListener('click', () => {
         const obsId = row.dataset.obsId;
         selectedObservationId = obsId;
+        observationPicked = true;
         // Update URL hash to reflect selected observation (deep linking).
         // This detail renders on the packets list and on the standalone
         // #/packet/<id> page; each writer only writes on its own route.
@@ -5061,7 +5058,7 @@
         // #812 M4: /p?packet=<hash> when packet sharing is on (a chat
         // previews it as the packet card), else the plain link of before;
         // a selected observation keeps the plain ?obs= link.
-        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: selectedObservationId || null, id: copyLinkBtn.dataset.packetId });
+        const url = window.PacketShare.copyURL(copyLinkBtn.dataset.packetHash, { obs: (observationPicked && selectedObservationId) || null, id: copyLinkBtn.dataset.packetId });
         window.copyToClipboard(url, () => {
           copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Copied!';
           setTimeout(() => { copyLinkBtn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-link"/></svg> Copy Link'; }, 1500);
@@ -5532,7 +5529,11 @@
   const SORT_PATH_DESC = 'path-desc';
   const SORT_CHRONO_ASC = 'chrono-asc';
   const SORT_CHRONO_DESC = 'chrono-desc';
-  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_OBSERVER;
+  // The order a packet's observations were heard in, by observation id
+  // (#1547). The default: only a choice made in the dropdown is stored, so
+  // a user who never chose one gets it.
+  const SORT_FIRST_HEARD = 'first-heard';
+  let obsSortMode = localStorage.getItem('meshcore-obs-sort') || SORT_FIRST_HEARD;
   let liveObsSeq = 0; // arrival order of live children, for heardBefore (#1517)
 
   function getPathHopCount(c) {
@@ -5625,6 +5626,17 @@
     if (!group || !group._children || !group._children.length) return;
     const mode = obsSortMode;
 
+    if (mode === SORT_FIRST_HEARD) {
+      // Each child's id is read once and kept on it, not per comparison:
+      // this runs per live frame on a row with children (up to 200). The
+      // row keeps the observation it shows folded (#1547).
+      group._children.sort((a, b) => {
+        const ia = heardIdOf(a), ib = heardIdOf(b);
+        return heardBefore(a, b, ia, ib) ? -1 : heardBefore(b, a, ib, ia) ? 1 : 0;
+      });
+      takeHeaderFrom(group, bestChild(group));
+      return;
+    }
     if (mode === SORT_CHRONO_ASC || mode === SORT_CHRONO_DESC) {
       const dir = mode === SORT_CHRONO_ASC ? 1 : -1;
       group._children.sort((a, b) => {
@@ -5678,10 +5690,19 @@
     clearParsedCache(group);
   }
 
-  // Which observation heads a row with children (#1517). An expanded row, or
-  // any row under a sort other than Observer, shows its first sorted child.
-  // A collapsed row under the Observer sort (the default) shows what a
-  // reload shows: the best observation, as adoptBestObservation keeps it.
+  // Whether the order keeps a collapsed row on the best observation, as a
+  // reload shows it, so its children need not be fetched to head it.
+  function sortKeepsBestHeader(mode) {
+    return mode === SORT_OBSERVER || mode === SORT_FIRST_HEARD;
+  }
+
+  // Whether sortGroupChildren sets the header of a row with children
+  // (#1517). An expanded row, or any row under Path or Time, shows its first
+  // sorted child. Under First heard every row with children is sorted, and
+  // sortGroupChildren keeps the best observation, so the row shows the same
+  // one folded and expanded (#1547). A collapsed row under Observer shows
+  // what a reload shows: the best observation, as adoptBestObservation
+  // keeps it.
   function headerFollowsChildren(group) {
     return !!(group._children && group._children.length) &&
       (expandedHashes.has(group.hash) || obsSortMode !== SORT_OBSERVER);
@@ -5694,13 +5715,36 @@
   // `id` of a WebSocket frame is the transmission's), so it comes after
   // every fetched child, and such live children keep their order of
   // arrival (#1517).
-  function heardBefore(a, b) {
-    const ia = observationIdOf(a), ib = observationIdOf(b);
+  // observationIdOf(c), kept on the child: a child's id does not change.
+  function heardIdOf(c) {
+    if (c._heardId === undefined) c._heardId = observationIdOf(c);
+    return c._heardId;
+  }
+
+  // ia and ib, when given, are observationIdOf(a) and observationIdOf(b).
+  function heardBefore(a, b, ia = observationIdOf(a), ib = observationIdOf(b)) {
     if (ia != null && ib != null) return ia < ib;
     const aLive = a._liveSeq != null, bLive = b._liveSeq != null;
     if (aLive !== bLive) return bLive;
     if (aLive) return a._liveSeq < b._liveSeq;
     return Number(a.id) < Number(b.id);
+  }
+
+  // The id of the observation a list row shows, in a packet's observations
+  // (GET /api/packets/{hash}), so a detail opened from the row shows it too
+  // (#1547): a flat row is one observation; a grouped row shows its header,
+  // which it knows by id once a client sort or a live frame set it, and
+  // otherwise by its observer and path. The server lists the observations
+  // first heard first, so of several with that observer and path this finds
+  // the first heard, the one headerObservationID in cmd/server/store.go
+  // names. undefined when nothing matches: the detail then shows the first
+  // heard observation.
+  function rowObservationId(row, observations) {
+    if (!row || !observations || !observations.length) return undefined;
+    const known = row._isObservation ? observationIdOf(row) : row._headerObsId;
+    let o = known != null ? observations.find(x => Number(x.id) === known) : null;
+    if (!o) o = observations.find(x => x.observer_id === row.observer_id && x.path_json === row.path_json);
+    return o ? o.id : undefined;
   }
 
   // Sets the header of a row with children by the rule above. The best
@@ -5709,12 +5753,16 @@
   function refreshGroupHeader(group) {
     if (!group || !group._children || !group._children.length) return;
     if (headerFollowsChildren(group)) { sortGroupChildren(group); return; }
+    takeHeaderFrom(group, bestChild(group));
+  }
+
+  function bestChild(group) {
     let best = null, bestLen = -1;
     for (const c of group._children) {
       const l = getPathHopCount(c);
       if (l > bestLen || (l === bestLen && heardBefore(c, best))) { best = c; bestLen = l; }
     }
-    takeHeaderFrom(group, best);
+    return best;
   }
 
   // Children fetched from the server: every observation of the packet, as
@@ -5821,15 +5869,17 @@
       await resolveHopsForPackets(group?._children || []);
       expandedHashes.add(hash);
       renderTableRows();
-      // Also open detail panel — no extra fetch needed
-      selectPacket(pkt.id, hash, data);
+      // Also open detail panel — no extra fetch needed. It shows the
+      // observation the row now heads (#1547).
+      selectPacket(pkt.id, hash, data, rowObservationId(group, data.observations), true);
     } catch {}
   }
-  async function pktSelectHash(hash) {
+  // row: the list entry clicked, so the detail shows its observation (#1547).
+  async function pktSelectHash(hash, row) {
     // When grouped, select packet — reuse cached detail endpoint
     try {
       const data = await api(`/packets/${hash}`);
-      if (data?.packet) selectPacket(data.packet.id, hash, data);
+      if (data?.packet) selectPacket(data.packet.id, hash, data, rowObservationId(row, data.observations), true);
     } catch {}
   }
 
@@ -5891,6 +5941,10 @@
       newLiveGroup,
       refreshGroupHeader,
       setFetchedChildren,
+      rowObservationId,
+      observationIdOf,
+      pktToggleGroup,
+      _getPackets: function() { return packets; },
       _setObsSortMode: function(m) { obsSortMode = m; },
       renderDecodedPacket,
       kv,
@@ -5935,6 +5989,7 @@
       resortGroupedPackets,
       _setSortState: function(column, direction) { _packetSortColumn = column; _packetSortDirection = direction; },
       _packetHashes: function() { return packets.map(p => p.hash); },
+      _displayedIds: function() { return _displayPackets.map(p => p.id); },
       // A copy of one grouped row's data fields, without the caches (#1497).
       _packetRow: function(h) {
         const p = hashIndex.get(h);
@@ -5986,6 +6041,7 @@
         // #/packet/<id>?obs=<id> selects that observation (#167); without
         // it the first one, not one left over from the packets list.
         selectedObservationId = getHashParams().get('obs');
+        observationPicked = !!selectedObservationId;
         await renderDetail(detail, data, selectedObservationId);
         app.innerHTML = '';
         app.appendChild(container);
