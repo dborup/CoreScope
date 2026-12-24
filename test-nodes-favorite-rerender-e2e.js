@@ -370,13 +370,14 @@ async function seedAndRender(page, fixture, sortState) {
     const alpha = node('alpha', { name: 'Alpha' });
     const bravo = node('bravo', { name: 'Bravo' });
     const charlie = node('charlie', { name: 'Charlie' });
-    await seedAndRender(page, [alpha, bravo, charlie]);
+    const delta = node('delta', { name: 'Delta' });
+    await seedAndRender(page, [alpha, bravo, charlie, delta]);
     await tabToStar(page, bravo.public_key);
 
     // A redraw without Bravo (a WS update, a filter): Charlie now sits where
-    // Bravo was.
+    // Bravo was, and is not the last row.
     await page.evaluate(keep => { window._nodesSetFiltered(window._nodesGetFiltered().filter(n => keep.includes(n.public_key))); window._nodesRenderRows(); },
-      [alpha.public_key, charlie.public_key]);
+      [alpha.public_key, charlie.public_key, delta.public_key]);
     let f = await focusInfo(page);
     if (f.star !== charlie.public_key || f.row !== 1) {
       throw new Error('the focus did not go to the star of the row now in the gone row\'s place: ' + JSON.stringify(f));
@@ -394,6 +395,22 @@ async function seedAndRender(page, fixture, sortState) {
     f = await focusInfo(page);
     if (!f.header) throw new Error('with no row left the focus did not go to the table header: ' + JSON.stringify(f));
 
+    await context.close();
+  });
+
+  await test('Space on a star deep in a long list does not scroll, though its row moves first', async () => {
+    const { page, context } = await makePage(browser, baseUrl, { viewport: { width: 375, height: 560 } });
+    const many = Array.from({ length: 80 }, (_, i) => node('n' + i, { name: 'Node ' + String(i).padStart(3, '0') }));
+    await seedAndRender(page, many);
+    await tabToStar(page, many[60].public_key);
+    const before = await page.evaluate(() => window.scrollY);
+    if (before < 300) throw new Error('precondition: the list is not scrolled, scrollY ' + before);
+
+    await page.keyboard.press('Space');
+    const f = await focusInfo(page);
+    if (f.star !== many[60].public_key || f.row !== 0) throw new Error('the focus is not on the star, now first: ' + JSON.stringify(f));
+    const after = await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok(window.scrollY)))));
+    if (after !== before) throw new Error('Space scrolled the list from ' + before + ' to ' + after);
     await context.close();
   });
 
