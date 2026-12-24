@@ -2438,12 +2438,20 @@ GET_OWNER_INFO and GET_NEIGHBOURS answer any client in the ACL, so the read-only
 hid (`telemetry.adminCanHide`), or one the node page's identity rule hides (the node and observer
 blacklists, a hidden-name prefix), reads to the public as never collected. Its owner still sees
 everything, with a note that the public does not.
-- **`GET /api/gateway/telemetry/{pubkey}`** gives everyone nine fields: `enabled`,
-  `intervalMinutes`, `backedOff`, `lastOkAt`, `series` (the last 7 days, at most 5000 readings),
-  `firmware {version, at}`, `neighbours {at, total, list}`, `clock {offsetSeconds, forwardingOff,
-  at}` and `via`. A verified owner also gets `key`, `grant`, `public`, the opt-in's state
-  (`observer`, `enabledAt`, `lastTryAt`, `lastFloodAt`, `pathAt`, `lastError`) and, with `?request=`,
-  an opt-in's outcome.
+- **`GET /api/gateway/telemetry/{pubkey}`** gives everyone ten fields: `enabled`,
+  `intervalMinutes`, `backedOff`, `schedule`, `lastOkAt`, `series` (the last 7 days, at most 5000
+  readings), `firmware {version, at}`, `neighbours {at, total, list}`, `clock {offsetSeconds,
+  forwardingOff, at}` and `via`. A verified owner also gets `key`, `grant`, `public`, the opt-in's
+  state (`observer`, `enabledAt`, `lastTryAt`, `lastFloodAt`, `pathAt`, `lastError`) and, with
+  `?request=`, an opt-in's outcome.
+- **How often.** `schedule` is the instance's settings, the same for every repeater, so it says
+  nothing of an owner's set-up: `turnMinutes`, `sensorsHours` (0 with the status off), `dailyHours`,
+  `backoffAfter`, `backoffHours`, `observerPerHour`, `spacingSeconds` and `tickSeconds` (the runner's
+  30 s), and `nextAt`: the last turn plus the interval in force, null before the first turn and
+  while the readings are not public. The owner's `schedule` adds `unanswered` and
+  `followUps [{kind, everyHours, lastAt, nextAt}]` (sensors, firmware, neighbours, clock, in the
+  order they are asked). The times are estimates by the runner's own rules
+  (`gateway.TelemetryNextTurnAt`, `gateway.TelemetryFollowUpNext`).
 - A neighbour's prefix that names exactly one node shows that node's key and name. A neighbour the
   identity rule hides is left out, and so is a prefix two known nodes share when either is hidden.
 - **The Scout is named.** `via {id, key, name}` is the opt-in row's observer:
@@ -2452,11 +2460,17 @@ everything, with a note that the public does not.
   its observer, so no earlier one is named. No identity rule applies to the Scout: it is named even
   when a blacklist or a hidden-name prefix would hide it elsewhere (§13, T22).
 - **The Scout's list.** `GET /api/gateway/telemetry/observer/{key}` answers
-  everyone `{repeaters: [{pubkey, name, lastOkAt}]}`: the repeaters opted in now through that
-  observer whose readings the public sees, by name, at most 200. `lastOkAt` is the last answer to a
-  request sent through this observer (null before the first, also after a move to it; §13, T22).
-  The key may be in any case. It says nothing about the repeaters it leaves out, not even how many,
-  and the observer itself is not checked: an unknown key answers an empty list. A key that is not
+  everyone `{repeaters: [{pubkey, name, lastOkAt, hops, intervalMinutes, backedOff, lastTryAt,
+  nextAt}], schedule, lastHour}`: the repeaters opted in now through that observer whose readings
+  the public sees, by name, at most 200. `lastOkAt` is the last answer to a request sent through
+  this observer (null before the first, also after a move to it; §13, T22). `intervalMinutes`,
+  `backedOff` and `nextAt` are the node page's, `lastTryAt` the last turn, and `schedule` the
+  settings above, on every answer. `lastHour` is the telemetry requests sent through the observer
+  in the last hour, as the budget counts them against `observerPerHour`: a Scout's load is public,
+  so it counts the requests to repeaters the list leaves out too.
+  The key may be in any case. The list names none of the repeaters it leaves out and gives no
+  number of them (only `lastHour` counts their requests), and the observer itself is not checked:
+  an unknown key answers an empty list. A key that is not
   64 hex answers 400, and every answer is `no-store`.
 - **The admin's hide.** With the API key, under Tools → Node Owners → Telemetry:
   `GET /api/admin/gateway/telemetry` and `POST /api/admin/gateway/telemetry/{pubkey}/visibility
