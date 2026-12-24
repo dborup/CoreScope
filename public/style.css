@@ -1575,6 +1575,11 @@ img.brand-logo {
 @media (max-width: 768px) {
   .data-table td.col-details > .col-details-clip { line-height: max(17px, 1.3em); }
   .data-table td.col-details > .col-details-clip .ph-icon { vertical-align: top; }
+  /* #1595: the same for the "maybe" marker of My packets (16px tall with its
+   * border): at `middle` it reached below the line box, so its rows were
+   * 0.5-0.8px taller. Hung from the top it sits within half a pixel of the
+   * line's centre. */
+  .data-table td.col-details > .col-details-clip > .mine-maybe { vertical-align: top; }
   .data-table td.col-details > .col-details-clip :is(.chan-tag, code) { line-height: 0; }
 }
 /* Direct Neighbors' Configured Scope cell (observer-detail.js) can hold a
