@@ -182,5 +182,31 @@ test('focusables: hidden and disabled controls are skipped', () => {
   eq(T.focusables(td).map(e => e.tagName), ['A', 'INPUT']);
 });
 
+// #1644: a key pressed on a control inside a clickable row belongs to the
+// control. A key event's target is the element that has the focus.
+test('rowKey: the row itself has the key; a control in the row keeps its key', () => {
+  const { rows } = table();
+  const row = rows[0];
+  const score = row.cells[1].children[0];
+  const box = row.cells[2].children[1];
+  eq(T.rowKey({ target: row }, row), true, 'the row');
+  eq(T.rowKey({ target: box }, row), false, 'the compare box');
+  eq(T.rowKey({ target: score }, row), false, 'a [tabindex] span (the score)');
+  eq(T.rowKey({ target: row.cells[0] }, row), true, 'a plain cell is no control');
+});
+
+test('rowKey: a link or button in the row, and a target outside the row', () => {
+  const link = h('a', { href: '#/x' });
+  const span = h('span', {});
+  const btn = h('button', {}, span);
+  const row = h('tr', { tabindex: 0 }, h('td', {}, link), h('td', {}, btn));
+  eq(T.rowKey({ target: link }, row), false, 'a link');
+  eq(T.rowKey({ target: span }, row), false, 'inside a button');
+  eq(T.rowKey({ target: rows2()[1] }, row), false, 'another row');
+  eq(T.rowKey({ target: row }, null), false, 'no row');
+  eq(T.rowKey(null, row), false, 'no event');
+  function rows2() { return table().rows; }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
