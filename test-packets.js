@@ -1815,6 +1815,17 @@ console.log('\n=== packets.js: TableResponsive change event and reveal (#1511) =
     assert.strictEqual(focused(), pill, 'the focus moved with it');
   });
 
+  test('#1618: a re-apply that hides no column removes the kept button', () => {
+    const t = makeTable();
+    ctx.window.innerWidth = 768;
+    TR.apply(t);
+    revealPill(t).focus();
+    ctx.window.innerWidth = 1400;
+    TR.apply(t);
+    assert.strictEqual(hiddenThs(t), 0, 'precondition: every column fits');
+    assert(!revealPill(t), 'no "+N hidden" button when nothing is hidden');
+  });
+
   test('#1618: Enter or Space on "+N hidden" shows the columns and puts the focus on "hide"', () => {
     const t = makeTable();
     ctx.window.innerWidth = 768;
