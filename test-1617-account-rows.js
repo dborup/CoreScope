@@ -279,6 +279,36 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
     assert.strictEqual(leave().getAttribute('data-confirm'), null, 'Escape');
     assert.strictEqual(p.calls.length, 0);
   });
+  // Safari on iPhone: the tapped button has no focus, so no blur and no key
+  // event comes to it (review of PR 1619, F1).
+  test('without the focus on the button: a tap in another row, on the page, or Escape cancels', () => {
+    const doc = env.document;
+    [() => p.in(RIDGE, 'account-owner-toggle').dispatch('pointerdown'),
+      () => p.host.querySelector('h2').dispatch('pointerdown'),
+      () => doc.body.dispatch('keydown', { key: 'Escape' })].forEach((away, i) => {
+      doc.body.focus();
+      leave().click();
+      assert.strictEqual(leave().getAttribute('data-confirm'), 'yes', 'asked, ' + i);
+      leave().dispatch('pointerdown');
+      assert.strictEqual(leave().getAttribute('data-confirm'), 'yes', 'a press on the button itself keeps it, ' + i);
+      away();
+      assert.strictEqual(leave().getAttribute('data-confirm'), null, 'still asking, ' + i);
+      assert.strictEqual(leave().textContent, 'Leave this node');
+    });
+    assert.strictEqual(p.calls.length, 0);
+  });
+  test('the document listens only while the question shows, and a redraw leaves no listener behind', () => {
+    const n = () => ['pointerdown', 'keydown'].map((t) => (env.document.listeners[t] || []).length).join();
+    const before = n();
+    leave().click();
+    assert.notStrictEqual(n(), before, 'listening');
+    env.document.body.dispatch('pointerdown');
+    assert.strictEqual(n(), before, 'after a cancel');
+    leave().click();
+    p.draw();
+    env.document.body.dispatch('pointerdown');
+    assert.strictEqual(n(), before, 'after a redraw and one tap');
+  });
   test('the second press sends DELETE for that node', () => {
     leave().focus(); leave().click(); leave().click();
     assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [['DELETE', '/account/links/' + HILL]]);
@@ -288,6 +318,24 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
 
 // ── 5. Focus after a write ─────────────────────────────────────────────
 (async () => {
+  {
+    const env = load();
+    const co = (c, over) => Object.assign({ label: 'Co-owner ' + c, linkId: 'id-' + c, tier: 'verified', linkedAt: DAY, canObject: true }, over);
+    const acc = account({ links: [Object.assign({}, account().links[0], { coOwners: [co('A'), co('B', { myObjection: 'o1' })] })] });
+    const p = page(env, acc);
+    p.in(HILL, 'account-owner-toggle').click();
+    const w = p.in(HILL, 'account-withdraw');
+    w.focus();
+    w.click();
+    await flush();
+    delete acc.links[0].coOwners[1].myObjection;
+    p.applied();
+    test('after Withdraw the focus is on Object of the same co-owner', () => {
+      const f = env.document.activeElement;
+      assert.strictEqual(f.getAttribute('data-testid'), 'account-object');
+      assert.match(f.getAttribute('aria-label'), /Co-owner B/);
+    });
+  }
   {
     const env = load();
     const acc = account();

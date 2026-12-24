@@ -269,6 +269,21 @@ function makeLinks(n) {
       assert.strictEqual(await page.textContent(leave), 'Confirm leave');
       await tapWhenSettled(page, card(K(2)) + ' .acct-visibility-help', { minHeight: 1 });
       assert.strictEqual(await page.textContent(leave), 'Leave this node', 'a tap elsewhere did not cancel');
+      // Safari on iPhone gives a tapped button no focus, so no blur comes
+      // (review of PR 1619, F1). Modelled here, as CI runs Chromium: a
+      // prevented mousedown moves no focus. A tap in another row cancels too.
+      await page.evaluate(() => {
+        window.__noFocus = (e) => { if (e.target.closest('button')) e.preventDefault(); };
+        document.addEventListener('mousedown', window.__noFocus, true);
+      });
+      await tapWhenSettled(page, leave);
+      assert.strictEqual(await page.textContent(leave), 'Confirm leave');
+      assert(await page.evaluate((s) => document.activeElement !== document.querySelector(s), leave), 'the model gave the button the focus');
+      await tapWhenSettled(page, toggle(K(1)));
+      assert.strictEqual(await page.textContent(leave), 'Leave this node', 'a tap in another row did not cancel');
+      await tapWhenSettled(page, toggle(K(1)));
+      assert.strictEqual(await expanded(page, toggle(K(1))), 'true', 'the other row is open again');
+      await page.evaluate(() => document.removeEventListener('mousedown', window.__noFocus, true));
       assert(!st.posts.some((x) => x.m === 'DELETE'), 'sent before the second press');
       await tapWhenSettled(page, leave);
       await tapWhenSettled(page, leave);

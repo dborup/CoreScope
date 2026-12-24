@@ -296,8 +296,9 @@
   }
 
   // keepFocus says which control of a row gets focus back once the write
-  // it started is applied and the page is drawn again.
-  function keepFocus(pubkey, testid) { rows.focus = { pubkey: pubkey, testid: testid }; }
+  // it started is applied and the page is drawn again. linkId: that
+  // co-owner's Object or Withdraw, whichever the row shows then.
+  function keepFocus(pubkey, testid, linkId) { rows.focus = { pubkey: pubkey, testid: testid, linkId: linkId }; }
   // refocus puts focus back on a control that lost it to <body> (it was
   // disabled while its write was queued); focus the owner moved elsewhere
   // stays where it is.
@@ -401,11 +402,18 @@
     var cards = sec.querySelectorAll('[data-testid="account-owner-card"]');
     for (var i = 0; i < cards.length; i++) {
       if (cards[i].getAttribute('data-pubkey') !== f.pubkey) continue;
-      var t = cards[i].querySelector('[data-testid="' + f.testid + '"]');
+      var t = f.linkId ? coOwnerControl(cards[i], f.linkId) : cards[i].querySelector('[data-testid="' + f.testid + '"]');
       if (!t || t.disabled) t = cards[i].querySelector('[data-testid="account-owner-toggle"]');
       if (t) t.focus({ preventScroll: true });
       return;
     }
+  }
+
+  function coOwnerControl(card, linkId) {
+    var li = Array.prototype.filter.call(card.querySelectorAll('[data-testid="account-coowner"]'), function (c) {
+      return c.getAttribute('data-link-id') === String(linkId);
+    })[0];
+    return li ? li.querySelector('[data-testid="account-withdraw"], [data-testid="account-object"]') : null;
   }
 
   // afterWrite waits until the ingestor has applied a queued write (res is
@@ -511,8 +519,21 @@
     if (visibilityOffered(l)) action(visibilityControl(l, deps, line));
     var leave = button('Leave this node', 'acct-owner-action acct-leave', 'account-leave');
     leave.setAttribute('aria-label', 'Leave ' + name + ': stop being an owner of it');
+    // Moving on cancels the question: a tap elsewhere on the page, focus
+    // elsewhere, Escape, closing the row. Safari on iPhone gives a tapped
+    // button no focus, so neither blur nor a key reaches it there: while the
+    // question shows, the document listens. The listeners go with the
+    // question, and with a row that a redraw replaced.
+    function onAway(e) { if (!leave.contains(e.target)) cancelLeave(); }
+    function onKey(e) { if (e.key === 'Escape') cancelLeave(); }
+    function listenAway(on) {
+      var f = on ? 'addEventListener' : 'removeEventListener';
+      document[f]('pointerdown', onAway, true);
+      document[f]('keydown', onKey, true);
+    }
     function cancelLeave() {
-      if (leave.getAttribute('data-confirm') !== 'yes' || leave.disabled) return;
+      if (leave.getAttribute('data-confirm') !== 'yes' || (leave.disabled && leave.isConnected)) return;
+      listenAway(false);
       leave.removeAttribute('data-confirm');
       leave.textContent = 'Leave this node';
       leave.setAttribute('aria-label', 'Leave ' + name + ': stop being an owner of it');
@@ -520,6 +541,7 @@
     leave.addEventListener('click', function () {
       if (leave.getAttribute('data-confirm') !== 'yes') {
         leave.setAttribute('data-confirm', 'yes');
+        listenAway(true);
         leave.textContent = 'Confirm leave';
         leave.setAttribute('aria-label', 'Confirm: leave ' + name + '. The other owners are told.');
         return;
@@ -536,11 +558,7 @@
         status(line, 'Leaving did not work. Try again.', 'error');
       });
     });
-    // Moving on cancels the question: focus elsewhere, a tap elsewhere
-    // (Safari does not focus a tapped button), Escape, closing the row.
     leave.addEventListener('blur', cancelLeave);
-    leave.addEventListener('keydown', function (e) { if (e.key === 'Escape') cancelLeave(); });
-    li.addEventListener('pointerdown', function (e) { if (e.target !== leave && !leave.contains(e.target)) cancelLeave(); });
     action(leave).className = 'acct-owner-action-item acct-owner-leave-item';
     panel.appendChild(actions);
 
@@ -625,13 +643,14 @@
   function coOwnerRow(l, c, deps, line) {
     var li = el('li', 'acct-coowner');
     li.setAttribute('data-testid', 'account-coowner');
+    li.setAttribute('data-link-id', String(c.linkId));
     li.appendChild(el('span', 'acct-coowner-label', c.label));
     li.appendChild(el('span', 'acct-muted', ' · ' + tierLabel(c.tier) + ' · since ' + fmtDate(c.linkedAt)));
     if (c.myObjection) {
       var w = button('Withdraw objection', 'btn btn-secondary', 'account-withdraw');
       w.addEventListener('click', function () {
         w.disabled = true;
-        keepFocus(l.pubkey, 'account-withdraw');
+        keepFocus(l.pubkey, 'account-withdraw', c.linkId);
         queueWrite(deps, line, { waiting: 'Withdrawing…', done: 'Objection withdrawn.', failed: 'The objection was not withdrawn' }, function () {
           return deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw');
         }, function () { w.disabled = false; }, function () { status(line, 'That did not work. Try again.', 'error'); });
@@ -687,7 +706,7 @@
       var reason = (form.querySelector('input[type=radio]:checked') || {}).value;
       if (!objectionValid(reason, note.value)) { status(line, 'Choose a reason; the note is at most 200 characters.', 'error'); return; }
       send.disabled = true;
-      keepFocus(l.pubkey, 'account-withdraw');
+      keepFocus(l.pubkey, 'account-withdraw', c.linkId);
       queueWrite(deps, line, { waiting: 'Sending the objection…', done: 'Objection sent to the administrator.', failed: 'The objection was not sent' }, function () {
         return deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() });
       }, function () { send.disabled = false; }, function (err) {

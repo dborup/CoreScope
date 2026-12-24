@@ -115,7 +115,6 @@
 
 /* #1018 M2a — nodes the account owns (account-links.js), the notices, the
  * node page's owner count and the admin's Node Owners list. */
-.acct-section { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
 .acct-h3 { font-size: 15px; margin: 12px 0 6px; }
 .acct-links-list, .acct-coowners, .acct-notices, .acct-link-rows { list-style: none; margin: 8px 0; padding: 0; }
 /* #1617 — one compact row per owned node: closed about 60 px (the name,
@@ -125,7 +124,6 @@
 .acct-section-head .acct-h2 { margin: 0; min-width: 0; }
 .acct-head-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .acct-link-panel { margin: 0 0 8px; }
-.acct-rows { border-top: 1px solid var(--border); }
 .acct-owner-card { border-bottom: 1px solid var(--border); }
 .acct-owner-toggle {
   display: flex;

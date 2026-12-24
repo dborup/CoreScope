@@ -143,6 +143,7 @@ function fakeDom() {
   doc.activeElement = doc.body;
   doc.contains = (o) => doc.body.contains(o);
   doc.addEventListener = (t, fn) => { (doc.listeners[t] = doc.listeners[t] || []).push(fn); };
+  doc.removeEventListener = (t, fn) => { doc.listeners[t] = (doc.listeners[t] || []).filter((f) => f !== fn); };
   return doc;
 }
 
