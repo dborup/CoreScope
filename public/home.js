@@ -583,10 +583,15 @@
     const input = areaEl('input', 'home-area-input');
     input.id = 'homeAreaInput';
     input.type = 'text';
-    input.inputMode = 'numeric';
-    input.setAttribute('inputmode', 'numeric');
-    input.autocomplete = 'postal-code';
-    input.maxLength = 4;
+    // #1326 M2: a postnummer or a kommune/town name, so a text keyboard;
+    // no browser autofill or spellcheck over the pick list.
+    input.inputMode = 'text';
+    input.setAttribute('inputmode', 'text');
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.setAttribute('autocapitalize', 'words');
+    input.setAttribute('enterkeyhint', 'search');
+    input.maxLength = HomeArea.MAX_LENGTH;
     input.placeholder = HomeArea.TEXT.placeholder;
     input.setAttribute('aria-describedby', 'homeAreaHint');
     const find = areaEl('button', 'home-area-find', HomeArea.TEXT.find);
@@ -599,11 +604,50 @@
     hint.setAttribute('aria-live', 'polite');
     form.appendChild(hint);
     section.appendChild(form);
+    // #1326 M2: the pick list for a name with two or more matches, right
+    // under the field (above a phone keyboard), labelled by the hint.
+    const choices = areaEl('ul', 'home-area-choices');
+    choices.id = 'homeAreaChoices';
+    choices.setAttribute('aria-labelledby', 'homeAreaHint');
+    choices.hidden = true;
+    section.appendChild(choices);
     const card = areaEl('div', 'home-area-card');
     card.id = 'homeAreaCard';
     card.hidden = true;
     section.appendChild(card);
-    return { section, form, input, find, hint, card };
+    return { section, form, input, find, hint, choices, card };
+  }
+
+  function clearChoices(ui) {
+    ui.choices.hidden = true;
+    ui.choices.textContent = '';
+  }
+
+  // The pick list: one button per area (a kommune or a postnummer), then
+  // "N more: type more letters". A tap looks that one area up; nothing is
+  // requested before it.
+  function renderChoices(ui, gen, r) {
+    clearChoices(ui);
+    r.choices.forEach((c) => {
+      const li = areaEl('li', '');
+      const b = areaEl('button', 'home-area-choice');
+      b.type = 'button';
+      b.dataset.param = c.param;
+      b.dataset.code = c.code;
+      b.appendChild(areaEl('span', 'home-area-choice-name', c.label));
+      b.appendChild(areaEl('span', 'home-area-choice-kind', c.kind));
+      b.addEventListener('click', () => runSelLookup(ui, gen, c, true));
+      li.appendChild(b);
+      ui.choices.appendChild(li);
+    });
+    if (r.more) ui.choices.appendChild(areaEl('li', 'home-area-choices-more', HomeArea.moreText(r.more)));
+    ui.choices.hidden = false;
+    // A phone keyboard covers about the lower half (#1326 M1): when the
+    // list would end under it, the field moves up under the top bar, so
+    // the list starts right below it.
+    if (ui.choices.getBoundingClientRect().bottom > window.innerHeight / 2 && typeof ui.form.scrollIntoView === 'function') {
+      ui.form.scrollIntoView({ block: 'start' });
+    }
   }
 
   function areaHint(ui, text, isError) {
@@ -614,10 +658,10 @@
   }
 
   // The lookup in the URL only (never in localStorage), with replaceState.
-  function writeAreaHash(code) {
+  function writeAreaHash(sel) {
     const hash = String(location.hash || '');
     if (hash.indexOf('#/home') !== 0) return;
-    const next = HomeArea.hashWith(hash, code);
+    const next = HomeArea.hashWith(hash, sel);
     if (next === hash) return;
     try { history.replaceState(history.state, '', next); } catch { /* Safari throttles replaceState */ }
   }
@@ -625,7 +669,8 @@
   const areaDeps = {
     ready: () => DagiFilter.enabled(),
     entryFor: (sel) => DagiFilter.entryFor(sel),
-    fetchArea: (code) => api(HomeArea.requestPath(code), { ttl: AREA_TTL_MS }),
+    findByName: (q, layers) => DagiFilter.findByName(q, layers),
+    fetchArea: (code, param) => api(HomeArea.requestPath(code, param), { ttl: AREA_TTL_MS }),
     links: () => DagiFilter.gapLinks(),
     // The Areas tab's URL check (analytics-dagi-areas.js loads after this
     // file, so it is read at call time).
@@ -634,17 +679,16 @@
 
   function mountArea(slot) {
     if (!slot || !window.HomeArea || !window.DagiFilter) return;
-    const code = HomeArea.hashCode(location.hash);
+    const sel = HomeArea.hashSel(location.hash);
     const gen = ++areaGen;
     Promise.resolve(window.MeshConfigReady).then(() => {
       if (gen !== areaGen || !slot.isConnected || window.MC_DAGI !== true) return;
       const ui = buildAreaBlock();
       slot.appendChild(ui.section);
       wireArea(ui, gen);
-      if (code) {
-        ui.input.value = code;
-        runAreaLookup(ui, gen, code, false);
-      }
+      // A #/home?postnr= link is a postnummer code only (a name in it is
+      // invalid); #1326 M2: #/home?findKommune= gets the name once known.
+      if (sel) runSelLookup(ui, gen, sel, false);
     });
   }
 
@@ -657,7 +701,8 @@
       DagiFilter.enabled().then(() => { if (gen === areaGen) updateAreaPreview(ui); });
     };
     ui.input.addEventListener('focus', warm);
-    ui.input.addEventListener('input', () => { warm(); updateAreaPreview(ui); });
+    // A pick list belongs to the text it was made for: editing drops it.
+    ui.input.addEventListener('input', () => { warm(); clearChoices(ui); updateAreaPreview(ui); });
     ui.form.addEventListener('submit', (e) => {
       e.preventDefault();
       runAreaLookup(ui, gen, ui.input.value, true);
@@ -669,7 +714,7 @@
     if (p.state === 'invalid') { areaHint(ui, HomeArea.message(p), true); return; }
     if (p.state === 'short') { areaHint(ui, HomeArea.message(p), false); return; }
     if (p.state === 'empty') { areaHint(ui, '', false); return; }
-    areaHint(ui, HomeArea.preview(p.code, areaDeps.entryFor), false);
+    areaHint(ui, HomeArea.preview(p.code, areaDeps.entryFor, areaDeps.findByName), false);
   }
 
   function runAreaLookup(ui, gen, raw, scroll) {
@@ -681,26 +726,53 @@
       // request mounts the same lookup again; an unknown code leaves it below.
       writeAreaHash(p.code);
     }
-    HomeArea.lookup(raw, areaDeps).then((r) => {
+    showAreaResult(ui, gen, seq, HomeArea.lookup(raw, areaDeps), scroll);
+  }
+
+  // #1326 M2: one area by {param, code}: a pick, a related postnummer or a
+  // #/home?findKommune= link.
+  function runSelLookup(ui, gen, sel, scroll) {
+    const seq = ++lookupSeq;
+    clearChoices(ui);
+    if (sel.param === 'postnr') ui.input.value = sel.code;
+    const r0 = HomeArea.resolveSel(sel, areaDeps.entryFor);
+    areaHint(ui, HomeArea.lookingUp(r0.ok ? r0 : sel), false);
+    writeAreaHash(sel.param === 'postnr' ? sel.code : sel);
+    showAreaResult(ui, gen, seq, HomeArea.lookupSel(sel, areaDeps), scroll);
+  }
+
+  function showAreaResult(ui, gen, seq, pending, scroll) {
+    pending.then((r) => {
       if (seq !== lookupSeq || gen !== areaGen || !ui.section.isConnected) return;
       if (!r.ok) {
-        areaHint(ui, r.message, true);
         ui.card.hidden = true;
         ui.card.textContent = '';
+        if (r.state === 'choices') {
+          // A pick list is not an error; the hint names it.
+          areaHint(ui, r.message, false);
+          renderChoices(ui, gen, r);
+          writeAreaHash('');
+          return;
+        }
+        clearChoices(ui);
+        areaHint(ui, r.message, true);
         // An unchecked or unknown code leaves the link; a failed request
         // keeps it, so a reload tries again.
         if (r.state !== 'error') writeAreaHash('');
         return;
       }
-      writeAreaHash(r.resolved.typed);
+      clearChoices(ui);
+      const res = r.resolved;
+      writeAreaHash(res.param === 'kommune' ? { param: 'kommune', code: res.code } : res.typed);
+      if (res.param === 'kommune') ui.input.value = res.name;
       // The polite hint announces the result to screen readers.
       areaHint(ui, HomeArea.showing(r.view.title), false);
-      renderAreaCard(ui, r);
+      renderAreaCard(ui, r, gen);
       if (scroll && typeof ui.card.scrollIntoView === 'function') ui.card.scrollIntoView({ block: 'start' });
     });
   }
 
-  function renderAreaCard(ui, r) {
+  function renderAreaCard(ui, r, gen) {
     const v = r.view;
     const card = ui.card;
     card.textContent = '';
@@ -708,6 +780,28 @@
     head.appendChild(areaEl('h3', 'home-area-title', v.title));
     head.appendChild(areaEl('p', 'home-area-meta', [v.population, v.window].filter(Boolean).join(' · ')));
     card.appendChild(head);
+
+    // #1326 M2 (owner decision 3): a kommune card offers its same-named
+    // postnumre; a tap looks that postnummer up in place.
+    if (v.related.length) {
+      const rel = areaEl('nav', 'home-area-related');
+      rel.setAttribute('aria-labelledby', 'homeAreaRelatedTitle');
+      const rt = areaEl('span', 'home-area-related-title', v.relatedTitle);
+      rt.id = 'homeAreaRelatedTitle';
+      rel.appendChild(rt);
+      v.related.forEach((c) => {
+        const a = areaEl('a', 'home-area-chip home-area-related-link', c.label);
+        a.href = c.href;
+        a.dataset.code = c.code;
+        a.addEventListener('click', (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+          e.preventDefault();
+          runSelLookup(ui, gen, { param: 'postnr', code: c.code }, true);
+        });
+        rel.appendChild(a);
+      });
+      card.appendChild(rel);
+    }
 
     const stats = areaEl('dl', 'home-area-stats');
     v.stats.forEach((s) => {
@@ -763,7 +857,7 @@
 
     const nav = areaEl('nav', 'home-area-links');
     nav.setAttribute('aria-label', 'Explore ' + v.title);
-    HomeArea.links(v.code).forEach((l) => {
+    HomeArea.links(v.code, v.param).forEach((l) => {
       const a = areaEl('a', 'home-area-chip', l.label);
       a.href = l.href;
       a.dataset.link = l.key;
@@ -789,7 +883,7 @@
     status.setAttribute('role', 'status');
     share.addEventListener('click', () => {
       if (!window.AreaShare) return;
-      DagiFilter.shareOrCopy(window.AreaShare.copyURL(HomeArea.shareSel(v.code)), v.title, () => {
+      DagiFilter.shareOrCopy(window.AreaShare.copyURL(HomeArea.shareSel(v.code, v.param)), v.title, () => {
         if (!status.isConnected) return;
         status.textContent = 'Link copied';
         clearTimeout(areaShareTimer);
