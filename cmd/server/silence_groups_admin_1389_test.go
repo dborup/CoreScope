@@ -451,3 +451,50 @@ func stHas(xs []string, x string) bool {
 	}
 	return false
 }
+
+// Fix round F5 (review mutant A1): a server whose configured apiKey is weak
+// never opens the trial log, not even to the right (weak) key: the route
+// answers like an unknown path, as requireAPIKey's weak-key rule demands.
+func TestSilenceGroupsWeakConfiguredKeyIsNoAdmin1389(t *testing.T) {
+	for _, weak := range []string{"weak", "your-secret-api-key-here", "short-key-1389"} {
+		if !IsWeakAPIKey(weak) {
+			t.Fatalf("%q must count as weak for this test", weak)
+		}
+		f := newSTServerFix(t, true, true)
+		f.seed()
+		f.s.cfg.APIKey = weak
+		for _, rq := range []struct{ method, path, body string }{
+			{"GET", "/api/admin/silence-groups", ""},
+			{"POST", "/api/admin/silence-groups/2/verdict", `{"verdict":"real-cut"}`},
+		} {
+			got := f.do(rq.method, rq.path, weak, rq.body)
+			want := f.do(rq.method, "/api/admin/no-such-route-1389", weak, rq.body)
+			if got.Code != want.Code || got.Body.String() != want.Body.String() {
+				t.Errorf("apiKey %q: %s %s = %d %q, an unknown path = %d %q", weak, rq.method, rq.path, got.Code, got.Body, want.Code, want.Body)
+			}
+		}
+		if _, err := os.Stat(silencetrial.QueueDir(f.db.path)); err == nil {
+			t.Errorf("apiKey %q: a verdict was queued", weak)
+		}
+	}
+}
+
+// Fix round F5 (review mutant A6): only POST queues a verdict; any other
+// method on the verdict path, even an admin's, is an unknown path and
+// queues nothing.
+func TestSilenceGroupsVerdictIsPostOnly1389(t *testing.T) {
+	f := newSTServerFix(t, true, true)
+	f.seed()
+	for _, method := range []string{"GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		w := f.do(method, "/api/admin/silence-groups/2/verdict", strongTestKey, `{"verdict":"real-cut"}`)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s on the verdict path = %d %s, want 404", method, w.Code, w.Body)
+		}
+	}
+	if _, err := os.Stat(silencetrial.QueueDir(f.db.path)); err == nil {
+		t.Fatal("a verdict was queued by a method other than POST")
+	}
+	if w := f.do("POST", "/api/admin/silence-groups/2/verdict", strongTestKey, `{"verdict":"real-cut"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("POST = %d %s, want 202", w.Code, w.Body)
+	}
+}
