@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 // #1648: the wardriving lists follow observerBlacklist. A blacklisted
@@ -132,6 +134,40 @@ func TestWardrivingSenderMessagesSkipBlacklistedObserver(t *testing.T) {
 func TestWardrivingObserverBlacklistDBOnlyMode(t *testing.T) {
 	f := newWardrivingBlacklistFixture(t)
 	f.srv.store = nil
+	var stats WardrivingStatsResponse
+	f.getJSON("/api/analytics/wardriving?window=24h", &stats)
+	if len(stats.Observers) != 1 || stats.Observers[0].ObserverName != "Alpha" {
+		t.Errorf("observers = %+v, want only Alpha", stats.Observers)
+	}
+	var msgs WardrivingSenderMessagesResponse
+	f.getJSON("/api/analytics/wardriving/sender-messages?sender=Alice&window=24h", &msgs)
+	if len(msgs.Messages) != 1 || len(msgs.Messages[0].Observations) != 1 || msgs.Messages[0].Observations[0].ObserverName != "Alpha" {
+		t.Errorf("messages = %+v, want one message heard by Alpha only", msgs.Messages)
+	}
+}
+
+// The legacy schema (observations.observer_id) follows the same rule.
+func TestWardrivingObserverBlacklistV2Schema(t *testing.T) {
+	db := setupTestDBv2(t)
+	defer db.conn.Close()
+	at := time.Now().Add(-10 * time.Minute).UTC()
+	for _, q := range []struct {
+		sql  string
+		args []interface{}
+	}{
+		{`INSERT INTO observers (id, name) VALUES ('obs-alpha','Alpha'), ('OBS-BLACK','Blocked Observer')`, nil},
+		{`INSERT INTO transmissions (id,raw_hex,hash,first_seen,route_type,payload_type,channel_hash,decoded_json) VALUES (1,'aa','wd1648v2',?,1,5,'#wardriving','{"sender":"Alice","text":"Alice: MM:x"}')`, []interface{}{at.Format(time.RFC3339)}},
+		{`INSERT INTO observations (transmission_id, observer_id, snr, rssi, path_json, timestamp) VALUES (1,'obs-alpha',5,-90,'["AAAA"]',?), (1,'OBS-BLACK',5,-90,'["AAAA","BBBB"]',?)`, []interface{}{at.Unix(), at.Unix()}},
+	} {
+		if _, err := db.conn.Exec(q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+	srv := NewServer(db, &Config{Port: 3000, ObserverBlacklist: []string{" obs-black "}}, NewHub())
+	router := mux.NewRouter()
+	srv.RegisterRoutes(router)
+	f := &wardrivingBlacklistFixture{discoveryFixture: &discoveryFixture{t: t, srv: srv, router: router}}
+
 	var stats WardrivingStatsResponse
 	f.getJSON("/api/analytics/wardriving?window=24h", &stats)
 	if len(stats.Observers) != 1 || stats.Observers[0].ObserverName != "Alpha" {
