@@ -403,10 +403,11 @@ t('detail page: one Position card from the shared helper, for every state', () =
 // this process's CPU time, so a preemption by another process (a loaded CI
 // runner) is not counted; and a stall only adds time, so the best of
 // GROWTH_ROUNDS is kept on each side. Where the CPU clock is coarse
-// (Windows moves it in ~16 ms steps) the wall clock is used instead. Readings on a dev machine: about 1.0,
-// 1.08 at most with the test's cores overloaded 3x; a quadratic pass
-// (counts recomputed per row) 4.5. A fixed limit in ms (20 before #1646)
-// failed on a slow runner while the pass was linear.
+// (Windows moves it in ~16 ms steps) the wall clock is used instead.
+// Readings on a dev machine: about 1.0, 1.14 at most in 120 runs with the
+// test's cores overloaded 3x; a quadratic pass (counts recomputed per row)
+// 4.5. A fixed limit in ms (20 before #1646) failed on a slow runner while
+// the pass was linear.
 const GROWTH_LIMIT = 2;
 const GROWTH_ROUNDS = 9;
 const GROWTH_SMALL = 1000, GROWTH_FACTOR = 5;
@@ -472,7 +473,8 @@ t('perf verdict: a runner 0.25x to 8x as fast gives the same verdict; quadratic 
     assert.ok(!growthVerdict(scale(lin.s), scale(lin.b).map(x => x * GROWTH_FACTOR), GROWTH_LIMIT).ok, 'quadratic on a runner x' + k);
   }
   // A stall in some samples of either side leaves the best of each.
-  assert.ok(growthVerdict([7.6, 30, 7.9], [40, 7.7, 25], GROWTH_LIMIT).ok);
+  // Stalls on the big side only: a mean reads 3.1 and a maximum 5.1.
+  assert.ok(growthVerdict([7.6, 7.7, 7.9], [40, 7.7, 25], GROWTH_LIMIT).ok);
   assert.throws(() => growthVerdict([], [1], GROWTH_LIMIT), /no samples/);
 });
 
