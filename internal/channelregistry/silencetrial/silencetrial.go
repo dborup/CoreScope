@@ -23,10 +23,15 @@ type Settings struct {
 	// MaxNormalGapMinutes: a repeater is a sensor only when its normal gap
 	// between two last-heard updates is at most this. It stands in for the
 	// plan's minRelays24h, which the ingestor cannot count without work per
-	// packet (see cmd/ingestor/silence_trial.go).
+	// packet (see cmd/ingestor/silence_trial.go). last_seen moves at most
+	// once per 5 min, so the default 15 (about 96 updates a day) is a
+	// looser bar than the plan's 240 relays a day.
 	MaxNormalGapMinutes int `json:"maxNormalGapMinutes"`
 	// GapFactor: a sensor is overdue after GapFactor × its normal gap, and
-	// never before MinSilenceMinutes.
+	// never before MinSilenceMinutes. At the defaults it changes nothing:
+	// 15 × 3 = 45 = MinSilenceMinutes, so every sensor's threshold is
+	// MinSilenceMinutes; it gives a repeater its own, longer threshold only
+	// when GapFactor × MaxNormalGapMinutes is above MinSilenceMinutes.
 	GapFactor         float64 `json:"gapFactor"`
 	MinSilenceMinutes int     `json:"minSilenceMinutes"`
 	// MaxSilenceHours: a repeater silent longer than this is no sensor any
