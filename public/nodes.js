@@ -2436,6 +2436,9 @@
         const row = e.target.closest('tr[data-action="select"]');
         if (!row) return;
         if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        // #1644 — Enter/Space on the favourite star toggles the star: a key
+        // on a control in the row is the control's.
+        if (e.type === 'keydown' && !window.TableFocus.rowKey(e, row)) return;
         if (e.type === 'keydown') e.preventDefault();
         selectNode(row.dataset.value);
       };

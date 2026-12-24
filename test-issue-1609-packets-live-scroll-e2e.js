@@ -24,7 +24,8 @@
  *    The packet at the top keeps its row number and its place, whether new
  *    packets come in between or not. The same when several are drawn together,
  *    and while a finger holds the list; when the packet at the top is the one
- *    heard again, the next one keeps its place;
+ *    heard again, the next one keeps its place. Each of those ends with the
+ *    list scrolled back to the top and the packet heard last in its first row;
  *  - a sort after live packets does not follow the packet at the top.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1609-packets-live-scroll-e2e.js
@@ -207,6 +208,14 @@ async function scrollDeep(s, touch) {
   throw new Error('precondition: the list could not be scrolled ' + DEEP + ' packets down');
 }
 
+// #1627 (N1): the packet heard last went to the first row.
+async function assertFirstRow(s, hash) {
+  await s.page.evaluate(() => { document.getElementById('pktLeft').scrollTop = 0; });
+  await settle(s.page);
+  const top = await topPacket(s.page);
+  assert(top && top.key === hash + '/', `the packet heard again (${hash}) is not in the first row (${top && top.key})`);
+}
+
 async function assertKeepsTop(s, where) {
   const start = await topPacket(s.page);
   assert(start && start.scrollTop > 100, `${where}: precondition, the list is scrolled (${start && start.scrollTop})`);
@@ -317,6 +326,7 @@ async function main() {
         const s = await openPackets(browser, w, h);
         try {
           const moves = [];
+          let last = null;
           for (let k = 0; k < 3; k++) {
             if (!k) await scrollDeep(s, true);
             // Half of the top row out of view, so that no sliver of a pixel
@@ -337,6 +347,7 @@ async function main() {
             const before = await packetOff(s.page, next);
             assert(before !== null, 'precondition: the next packet is drawn');
             const first = await sendAgain(s, numberOf(top));
+            last = first;
             assert(first === top.key.split('/')[0], 'precondition: the top packet was the one heard again');
             const after = await packetOff(s.page, next);
             assert(after !== null, 'the next packet is no longer drawn');
@@ -344,6 +355,7 @@ async function main() {
           }
           console.log(`    the next packet moved ${moves.map(m => m.toFixed(1)).join(', ')} px`);
           assert(moves.every(m => Math.abs(m) <= MAX_MOVE), `the next packet moved: ${moves.map(m => m.toFixed(1)).join(', ')} px`);
+          await assertFirstRow(s, last);
           assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
         } finally { await s.ctx.close(); }
       });
@@ -353,14 +365,16 @@ async function main() {
         try {
           const start = await scrollDeep(s, true);
           const offs = [];
+          let last = null;
           for (const is of [[3, 4, 5], [6, 7, 8, 9]]) {
-            await sendAgain(s, ...is);
+            last = await sendAgain(s, ...is);
             const off = await packetOff(s.page, start.key);
             assert(off !== null, 'the packet at the top is no longer drawn');
             offs.push(off - start.off);
           }
           console.log(`    the top packet moved ${offs.map(o => o.toFixed(1)).join(', ')} px`);
           assert(offs.every(o => Math.abs(o) <= MAX_MOVE), `the packet at the top moved: ${offs.map(o => o.toFixed(1)).join(', ')} px`);
+          await assertFirstRow(s, last);
           assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
         } finally { await s.ctx.close(); }
       });
@@ -379,12 +393,13 @@ async function main() {
         const before = await under();
         assert(before, 'precondition: a packet is under the finger');
         await sendAgain(s, 3);
-        await sendAgain(s, 4);
+        const last = await sendAgain(s, 4);
         const after = await under();
         console.log(`    under the finger: ${before.key} at ${before.top.toFixed(1)}, after 2 packets heard again ${after && after.key} at ${after && after.top.toFixed(1)}`);
         await s.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         assert(after && after.key === before.key, `another packet is under the finger (${after && after.key}, was ${before.key})`);
         assert(Math.abs(after.top - before.top) <= MAX_MOVE, `the packet under the finger moved ${(after.top - before.top).toFixed(1)} px`);
+        await assertFirstRow(s, last);
       } finally { await s.ctx.close(); }
     });
 
