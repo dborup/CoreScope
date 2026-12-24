@@ -803,13 +803,23 @@ function favDropdownPosition(toggleRect, navRect, viewportWidth) {
   }
   return { top: (navRect ? navRect.bottom : 0) + GAP, right: EDGE };
 }
-// #1480: meshcore-favorites holds only this browser's own stars. While
-// signed in, the account's My Mesh nodes count as favorites when favorites
-// are read (MyNodes.accountRecord), and are never written there, so signing
-// out on a shared computer leaves none of them behind. Stored stars are
-// never deleted for the user: older versions copied account nodes in, and
-// those cannot be told from stars set by hand.
-const FAV_KEY = 'meshcore-favorites';
+// #1480: the stored favorites hold only stars set by hand. While signed
+// in, the account's My Mesh nodes count as favorites when favorites are
+// read (MyNodes.accountRecord), and are never stored, so signing out on a
+// shared computer leaves none of them behind. Stored stars are never
+// deleted for the user: older versions copied account nodes in, and those
+// cannot be told from stars set by hand.
+// #342 M2: the stored favorites live in Favorites (favorites.js): this
+// browser's own list, or the account's while it keeps its favorites on the
+// account. Without favorites.js nothing is stored and no star shows.
+const NO_FAV_RECORD = Object.freeze({ keys: Object.freeze([]) });
+// favRecord: hint is MyNodes' account record when the caller has it.
+function favRecord(hint) {
+  return typeof Favorites !== 'undefined' && Favorites.record ? Favorites.record(hint) : NO_FAV_RECORD;
+}
+function myNodesRecord() {
+  return typeof MyNodes !== 'undefined' && MyNodes.accountRecord ? MyNodes.accountRecord() : null;
+}
 // Account nodes whose star was clicked off, each with whether that click
 // also removed a stored star: turning the star on again puts that one back.
 // Never in localStorage (that would leave the account's keys behind again):
@@ -820,15 +830,7 @@ let favHidden = emptyFavHidden(); // { id, ids, keys: Map(pubkey -> removed a st
 let favHiddenLoaded = false; // read from sessionStorage once per page load
 let favHiddenRecord = null;
 let favHiddenRev = 0;
-let favCache = { raw: undefined, acct: null, rev: -1, list: [], set: new Set() };
-function parseFavorites(raw) {
-  try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
-}
-function getStoredFavorites() {
-  let raw = null;
-  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
-  return parseFavorites(raw);
-}
+let favCache = { rec: null, acct: null, rev: -1, list: [], set: new Set() };
 function emptyFavHidden(id, ids) { return { id: id || '', ids: ids || [], keys: new Map() }; }
 function loadFavHidden() {
   let v = null;
@@ -875,9 +877,9 @@ const NO_ACCOUNT_KEYS = Object.freeze([]);
 // accountFavoriteKeys: the account's node keys, in one storage read per call
 // (#1495). The clicked-off set is checked against the account only when the
 // stored account changes.
-function accountFavoriteKeys() {
-  if (typeof MyNodes === 'undefined' || !MyNodes.accountRecord) return NO_ACCOUNT_KEYS;
-  const rec = MyNodes.accountRecord();
+function accountFavoriteKeys(mrec) {
+  const rec = mrec === undefined ? myNodesRecord() : mrec;
+  if (!rec) return NO_ACCOUNT_KEYS;
   if (rec !== favHiddenRecord) {
     if (!favHiddenLoaded) { favHidden = loadFavHidden(); favHiddenLoaded = true; }
     favHiddenRecord = rec;
@@ -892,17 +894,20 @@ function accountFavoriteKeys() {
   }
   return rec.keys;
 }
-// favState is cached on the stored string and the account's key array, so
-// the nodes table (one isFavorite per row) parses nothing per row, while a
-// write by another tab is still seen at once.
+// favState is cached on the stored record (Favorites.record: the same
+// object while the stored strings are unchanged) and the account's key
+// array, so the nodes table (one isFavorite per row) parses nothing per
+// row, while a write by another tab is still seen at once.
 function favState() {
-  let raw = null;
-  try { raw = localStorage.getItem(FAV_KEY); } catch { /* private mode */ }
-  const acct = accountFavoriteKeys();
-  if (favCache.raw === raw && favCache.acct === acct && favCache.rev === favHiddenRev) return favCache;
-  const set = new Set(parseFavorites(raw));
+  // Two storage reads per star: MyNodes' account record, then the store
+  // it names (#342 M2).
+  const mrec = myNodesRecord();
+  const acct = accountFavoriteKeys(mrec);
+  const rec = favRecord(mrec);
+  if (favCache.rec === rec && favCache.acct === acct && favCache.rev === favHiddenRev) return favCache;
+  const set = new Set(rec.keys);
   acct.forEach(k => { if (!favHidden.keys.has(k)) set.add(k); });
-  favCache = { raw, acct, rev: favHiddenRev, list: [...set], set };
+  favCache = { rec, acct, rev: favHiddenRev, list: [...set], set };
   return favCache;
 }
 function getFavorites() { return favState().list.slice(); }
@@ -910,17 +915,19 @@ function isFavorite(pubkey) { return favState().set.has(pubkey); }
 function toggleFavorite(pubkey) {
   const wasOn = isFavorite(pubkey);
   const isAccountNode = accountFavoriteKeys().includes(pubkey);
-  const favs = getStoredFavorites();
-  const idx = favs.indexOf(pubkey);
+  const has = favRecord().keys.indexOf(pubkey) >= 0;
+  const F = typeof Favorites !== 'undefined' ? Favorites : null;
   if (wasOn) {
-    if (idx >= 0) { favs.splice(idx, 1); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
-    if (isAccountNode) { favHidden.keys.set(pubkey, idx >= 0); favHiddenRev++; saveFavHidden(); }
-    return false;
+    if (has && F) F.remove(pubkey);
+    if (isAccountNode) { favHidden.keys.set(pubkey, has); favHiddenRev++; saveFavHidden(); }
+    // #342 M2 review F2: a clear the account cannot take now stays on.
+    return isFavorite(pubkey);
   }
   const store = !isAccountNode || favHidden.keys.get(pubkey) === true;
   if (favHidden.keys.delete(pubkey)) { favHiddenRev++; saveFavHidden(); }
-  if (store && idx < 0) { favs.push(pubkey); localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
-  return true; // now favorited
+  // #342 M2: a full account list refuses the star (Favorites says so).
+  if (store && !has && F) F.add(pubkey);
+  return isFavorite(pubkey);
 }
 function favStarIconHtml(on) {
   var id = on ? 'ph-star-fill' : 'ph-star';
@@ -930,20 +937,34 @@ function favStar(pubkey, cls) {
   const on = isFavorite(pubkey);
   return '<button class="fav-star ' + (cls || '') + (on ? ' on' : '') + '" data-fav="' + pubkey + '" aria-label="Toggle favorite" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + (on ? 'Remove from favorites' : 'Add to favorites') + '">' + favStarIconHtml(on) + '</button>';
 }
+function setFavStarButton(btn, on) {
+  btn.innerHTML = favStarIconHtml(on);
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.title = on ? 'Remove from favorites' : 'Add to favorites';
+}
 function bindFavStars(container, onToggle) {
   container.querySelectorAll('.fav-star').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const pk = btn.dataset.fav;
       const nowOn = toggleFavorite(pk);
-      btn.innerHTML = favStarIconHtml(nowOn);
-      btn.classList.toggle('on', nowOn);
-      btn.setAttribute('aria-pressed', nowOn ? 'true' : 'false');
-      btn.title = nowOn ? 'Remove from favorites' : 'Add to favorites';
+      setFavStarButton(btn, nowOn);
       if (onToggle) onToggle(pk, nowOn);
     });
   });
 }
+// refreshFavStars draws the stars on the page from the favorites again:
+// account.js calls it once the account was read again after a star that
+// did not reach the account (#342 M2). One pass over the stars on the
+// page, and only then; each one already right is left alone.
+function refreshFavStars() {
+  document.querySelectorAll('.fav-star[data-fav]').forEach(btn => {
+    const on = isFavorite(btn.dataset.fav);
+    if (btn.getAttribute('aria-pressed') !== (on ? 'true' : 'false')) setFavStarButton(btn, on);
+  });
+}
+window.refreshFavStars = refreshFavStars;
 
 function formatHex(hex) {
   if (!hex) return '';

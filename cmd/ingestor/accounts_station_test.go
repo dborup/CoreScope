@@ -575,7 +575,7 @@ func TestStation1018_Refusals(t *testing.T) {
 	cmd := account.Command{RequestID: strings.Repeat("e", 32), Op: account.OpStationSet, AccountID: a, Gen: 1, PubKey: r.nodes[0].pk,
 		Station: heightEdit(15), CreatedAt: r.clock.UnixMilli()}
 	for i := 0; i < 2; i++ {
-		if err := r.store.applyAccountWrite(context.Background(), cmd, r.acc.limits, r.clock.UnixMilli()); err != nil {
+		if _, err := r.store.applyAccountWrite(context.Background(), cmd, r.acc.limits, r.clock.UnixMilli()); err != nil {
 			t.Fatalf("apply %d: %v", i, err)
 		}
 	}

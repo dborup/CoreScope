@@ -83,6 +83,27 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 - Each of your nodes shows **Station details N of 6**: the antenna height, hardware, antenna type, battery size, solar panel and a photo. Battery and solar count only when the station's power includes them. Each missing item is a link that opens **Edit** on the node page at that field (in a sheet from the bottom of the screen on a phone). The meter is gone once all six are given, and an incomplete station never gets an attention mark in the List.
 - My nodes is a watch list: adding a node proves nothing about who owns it, and it does not let you change its data. Setting a node's antenna height or station details still works per node: see [Setting your node's antenna height](antenna-height-claims.md).
 
+## Favorites on your account
+
+Stars (favorites) live in the browser unless you choose otherwise. Tick **Keep my favorites on my account** on the account page to have the same stars on every device signed in to your account. The switch is off for every account until its owner turns it on, and it belongs to the account: a device that signs in follows it.
+
+- **What is sent.** Before it turns on, the page says it: for each star you set or clear while signed in, only the node's public key; the server notes when it received it. Nothing else, and never your API key, channel keys or other settings.
+- **The stars this browser already had** are not sent on their own. While the switch is on they are hidden, and they come back if you turn it off. The account page lists their keys once and offers **Add all** (it adds them to the account's list and removes nothing from it) or **Not now**. After **Not now**, a short line keeps saying how many stars are in this browser only, with **Add all**, for as long as there are any. If they do not all fit, it says how many stay in this browser only.
+- An account keeps up to 200 favorites (the operator may set another limit). A star past that is refused on the spot, with a line that says so.
+- **Two devices.** A change names one node, so changes to different nodes never clash. When two devices change the same node, the change the server received last wins. The other device shows it the next time it loads a page.
+- **When a star does not reach the account** (no network, the account could not be reached when the page loaded, too many account changes in an hour, a full list, or the switch was turned off on another device), the page says **Not saved to your account** and the star goes back to how it was. If the server took the change but has not confirmed it yet, the page says **Not confirmed by your account yet**. A star never looks saved when it is not.
+- The nodes on your My Mesh list still count as favorites while you are signed in, as before.
+
+What happens to the two lists:
+
+| | This browser's own stars | The account's favorites on the server |
+|---|---|---|
+| Turning the switch on | Kept in this browser; sent only with **Add all** | Start empty |
+| Turning the switch off | Kept, and the account's favorites are added to them, also those another device added meanwhile (one added in the last few seconds can be missed if the connection drops before the server confirms). They are kept from the moment you confirm, unless the server refuses the change | Deleted. Your other devices show their own stars again |
+| Signing out, or the session ends | Kept, and shown again | Kept. The copy in this browser is removed |
+| Another account signs in on this browser | Kept | The first account's copy is replaced by the second account's |
+| Deleting the account | Kept | Deleted with the account |
+
 ## Linking your nodes
 
 Signed in, you can prove that you control a repeater or room server and link it to your account (**Nodes you own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
@@ -157,15 +178,16 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 
 ## Privacy
 
-- Nobody else can see that your companion has an account, which companions belong to the same account, or which nodes are on your list. A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
+- Nobody else can see that your companion has an account, which companions belong to the same account, which nodes are on your list, or which nodes are your favorites (they are only in your own account's answer). A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
 - The optional **display name** on the account page is not shown publicly unless you tick **Show my name on the public owner list**. Clearing the name also unticks it.
-- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. It stores no IP address and no browser details.
+- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. With **Keep my favorites on my account** on, it also stores the public key of each node you starred and when the server received it; turning the switch off deletes them. The server's answer to that request lists the deleted keys, so the browser that turned it off keeps them as its own stars; only a session of your account can read it, and it is removed with the server's other request answers within 24 hours. It stores no IP address and no browser details.
 
 ## Signing out and deleting
 
 - **Sign out** ends the session in this browser. While you are signed in, the nodes on your account count as favorites here; after signing out, only the stars set in this browser are left. If you click off the star of one of the account's nodes, it stays off in this tab, also after a reload, until you sign out. If that node also had a star you set by hand, turn it back on in the same tab: one clicked off in one tab and on in another, or in a browser that does not let the site keep data for the tab, can be gone after you sign out. Up to v0.2.13 the account's nodes were stored as favorites too, and those stars stay until you click them off.
 - **Sign out everywhere** ends every session of the account, on every device, within a few seconds. Use it if you lost a phone or signed in on a shared computer. It always works, however many changes the account made before, and the page says it is done only once the server confirms it; if it could not be applied, the page says so. A sign-in code you proved but did not finish using cannot be used after it either.
-- **Delete account** deletes the account, its list and its node links; the other owners of your nodes get a notice that a co-owner left. Station data you set for your nodes is not touched (it is not part of the account).
+- With **Keep my favorites on my account** on, signing out removes the account's favorites from this browser; this browser's own stars stay (see [Favorites on your account](#favorites-on-your-account)).
+- **Delete account** deletes the account, its list, its favorites and its node links; the other owners of your nodes get a notice that a co-owner left. Station data you set for your nodes is not touched (it is not part of the account).
 - An account nobody signs in to for 24 months is deleted automatically. A sign-in with a passkey counts: the site records the account's last sign-in at most once a day.
 - A session lasts 30 days and is renewed while you use it, but you must sign in again with your companion at least every 90 days.
 

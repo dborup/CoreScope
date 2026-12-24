@@ -891,6 +891,29 @@ test('search box: debounced, matching rows shown, tabs hidden, "N more" and "no 
   assert.strictEqual(one(g, 'dagi-option-meta').textContent, '232 street postcodes', 'browse mode restores the meta');
 });
 
+// #1326 M2 (owner decision 4): the control's search box takes the same
+// spellings as Home's Find your area: ø typed as "o", å as "a", the
+// aliases Copenhagen and Kbh, and a trailing "kommune".
+test('search box: the loose spelling, the aliases and "… Kommune" (#1326 M2)', async () => {
+  const s = load();
+  const c = await mount(s);
+  s.dispatch(one(c, 'dagi-trigger'), 'click');
+  type(s, c, 'Kobenhavn');
+  same(shownRows(c), ['København', '1050–1473 København K', '2100 København Ø']);
+  type(s, c, 'Copenhagen');
+  same(shownRows(c), ['København', '1050–1473 København K', '2100 København Ø']);
+  type(s, c, 'kbh');
+  same(shownRows(c), ['København', '1050–1473 København K', '2100 København Ø']);
+  type(s, c, 'Hjorring');
+  same(shownRows(c), ['Hjørring']);
+  type(s, c, 'Arhus Kommune');
+  same(shownRows(c), ['Aarhus', '8000 Aarhus C', '8200 Aarhus N']);
+  type(s, c, 'aar');
+  same(shownRows(c), ['Aarhus', '8000 Aarhus C', '8200 Aarhus N'], 'the exact key, as before');
+  type(s, c, 'zzz');
+  assert.strictEqual(one(c, 'dagi-empty').hidden, false);
+});
+
 test('search box: more than 30 hits show "… N more – keep typing"', async () => {
   const areas = [];
   for (let i = 0; i < 33; i++) areas.push({ code: String(5000 + i), name: 'Odense ' + i });

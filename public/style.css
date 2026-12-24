@@ -1819,6 +1819,33 @@ img.brand-logo {
 .obs-dn-heading:focus { outline: none; }
 .obs-dn-summary { font-size: 12px; font-weight: normal; margin-left: 6px; }
 .obs-dn-note { font-size: 12px; }
+/* #951 M1: Repeaters your traffic depends on (observer-relays.js) */
+.obs-relays-summary { font-size: 13px; font-weight: 600; }
+.obs-relays-coverage { font-size: 12px; margin-top: 2px; }
+.obs-relays-group { margin: 12px 0 4px; font-size: 13px; }
+.obs-relays-list { list-style: none; margin: 0; padding: 0; }
+.obs-relays-row { padding: 6px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.obs-relays-row.obs-relays-dep { border-left: 3px solid var(--warning); padding-left: 8px; }
+.obs-relays-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
+.obs-relays-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.obs-relays-name { color: var(--link-color); }
+.obs-relays-unknown { color: var(--text-muted); }
+.obs-relays-value { flex: none; font-variant-numeric: tabular-nums; font-size: 13px; }
+.obs-relays-bar { display: block; height: 4px; margin-top: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.obs-relays-bar-fill { display: block; height: 100%; background: var(--accent); }
+.obs-relays-dep .obs-relays-bar-fill { background: var(--warning); }
+.obs-relays-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
+.obs-relays-note { font-size: 12px; margin: 6px 0 0; }
+.obs-relays-empty { font-size: 13px; margin: 8px 0; }
+.obs-relays-notes { font-size: 12px; margin: 10px 0 0; padding-left: 18px; }
+.obs-relays-more { margin-top: 8px; min-height: 44px; }
+.obs-relays-window { display: flex; gap: 8px; margin-top: 10px; }
+.obs-relays-win { min-height: 44px; min-width: 64px; }
+/* #951 review 14: the accessible accent surface (#1668 M2), not --accent text. */
+.obs-relays-win[aria-pressed="true"] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
+.obs-relays-retry { margin-top: 8px; min-height: 44px; }
+.obs-relays-retry[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.obs-relays .obs-dn-note { overflow-wrap: anywhere; }
 .obs-dn-asof { font-size: 11px; margin-top: 6px; }
 .obs-dn-spark { font-size: 10px; }
 /* A 24 px tap target for the neighbor link, still ellipsized in its cell. */
@@ -4462,6 +4489,12 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
  * on screen without a sideways scroll; names wrap anywhere. */
 .analytics-table-scroll .collision-risk-table { min-width: 0; }
 .collision-risk-table td:last-child { overflow-wrap: anywhere; }
+/* #1643: the two Passive wardriving (discovery) tables have two or three
+ * columns and fit a phone, so the count column is on screen without a
+ * sideways swipe. The name column wraps; the short columns keep one line. */
+.analytics-table-scroll .discovery-table { min-width: 0; }
+.discovery-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.discovery-table td:not(:first-child) { width: 1%; }
 /* #1587: on a phone Appearances is left out (it equals the number of names
  * in the row) and Colliding Nodes takes a line of its own under Prefix, Max
  * Distance and Assessment, so a long name keeps the full width. Each row is
@@ -8684,9 +8717,25 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .analytics-dagi-compare-label { font-weight: var(--fw-medium); color: var(--text); }
 .analytics-dagi-layers { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-.analytics-dagi-layer { min-height: 36px; padding: 4px 12px; border: 0; border-right: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
-.analytics-dagi-layer:last-child { border-right: 0; }
-.analytics-dagi-layer[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+.analytics-dagi-layer, .analytics-dagi-view { min-height: 36px; padding: 4px 12px; border: 0; border-right: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-layer:last-child, .analytics-dagi-view:last-child { border-right: 0; }
+.analytics-dagi-layer[aria-pressed="true"], .analytics-dagi-view[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+/* #1036 M1: Links between areas (analytics-dagi-links.js) */
+.analytics-dagi-viewbar { margin: 12px 0 8px; }
+.analytics-dagi-links { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.analytics-dagi-links-title { margin: 0 0 8px; color: var(--text); }
+.analytics-dagi-links-body p { margin: 6px 0; overflow-wrap: anywhere; }
+.analytics-dagi-links-pairs, .analytics-dagi-links-top { margin: 8px 0; padding: 0; list-style: none; }
+.analytics-dagi-links-pair { border-bottom: 1px solid var(--border); }
+.analytics-dagi-links-pair summary, .analytics-dagi-links-doubtful > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 44px; padding: 4px 0; cursor: pointer; color: var(--text); }
+.analytics-dagi-links-pair summary::before, .analytics-dagi-links-doubtful > summary::before { content: "▸"; content: "▸" / ""; display: inline-block; width: 1em; color: var(--text-muted); transition: transform 0.15s; }
+.analytics-dagi-links-pair > details[open] > summary::before, .analytics-dagi-links-doubtful[open] > summary::before { transform: rotate(90deg); }
+.analytics-dagi-links-name { font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.analytics-dagi-links-meta { color: var(--text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.analytics-dagi-links-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding-left: 16px; overflow-wrap: anywhere; }
+.analytics-dagi-links-node { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--link-color); }
+.analytics-dagi-links-status:empty { display: none; }
+.analytics-dagi-links-island { color: var(--text); }
 .analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
@@ -8761,7 +8810,7 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-dagi-card { padding: 10px; }
   .analytics-dagi-sort-select { display: inline-flex; }
-  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-gap-select select, .analytics-dagi-map-toggle { min-height: 44px; }
+  .analytics-dagi-layer, .analytics-dagi-view, .analytics-dagi-sort-select select, .analytics-dagi-gap-select select, .analytics-dagi-map-toggle { min-height: 44px; }
   .analytics-dagi-map-canvas { height: 300px; }
   .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
   .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }

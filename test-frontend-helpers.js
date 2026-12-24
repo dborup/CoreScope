@@ -4586,6 +4586,44 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     assert.ok((Date.now() - t0) / 100 < 5, 'per call ' + (Date.now() - t0) / 100 + ' ms');
   });
 
+  // --- #1621: a redraw of the same packets in the same order (hex hashes,
+  // full names, the detail opened or closed) keeps the packet at the top;
+  // a sort, a filter or a new fetch does not (_sameEntries, the real
+  // packets.js) ---
+  const _sameEntries = pktCtx.window._packetsTestAPI._sameEntries;
+  test('_sameEntries (#1621): the same packets in the same order, in another array', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, old.slice()), true);
+  });
+  test('_sameEntries (#1621): a sort is not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, old.slice().reverse()), false);
+  });
+  test('_sameEntries (#1621): a filter is not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, old.filter((_, i) => i % 2)), false);
+    assert.strictEqual(_sameEntries(old, old.slice(0, 39)), false);
+  });
+  test('_sameEntries (#1621): a new fetch (other objects, same hashes) is not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, pk(40)), false);
+  });
+  test('_sameEntries (#1621): packets appended at the end are not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, old.concat(pk(3))), false);
+  });
+  test('_sameEntries (#1621): a live packet first is not the same list', () => {
+    const old = pk(40);
+    assert.strictEqual(_sameEntries(old, [{ hash: 'new' }].concat(old.slice(0, 39))), false);
+  });
+  test('_sameEntries (#1621): 30,000 packets compared in under 2 ms', () => {
+    const old = pk(30000);
+    const copy = old.slice();
+    const t0 = Date.now();
+    for (let i = 0; i < 100; i++) assert.strictEqual(_sameEntries(old, copy), true);
+    assert.ok((Date.now() - t0) / 100 < 2, 'per call ' + (Date.now() - t0) / 100 + ' ms');
+  });
+
   test('observer filter in grouped mode includes packet when child matches (#537)', () => {
     const obsIds = new Set(['OBS_B']);
     const packets = [
@@ -4929,6 +4967,7 @@ function makeNodesSandbox(opts) {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/app.js');
   ctx.registerPage = () => {};
   ctx.RegionFilter = { init: () => {}, onChange: () => () => {}, getRegionParam: () => '', offChange: () => {} };
@@ -6129,6 +6168,7 @@ console.log('\n=== app.js: favorites ===');
 {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: index.html loads it before app.js
   loadInCtx(ctx, 'public/app.js');
   // #1480: getFavorites builds its array in the sandbox's realm; spread it
   // into this realm before deepStrictEqual compares prototypes.
