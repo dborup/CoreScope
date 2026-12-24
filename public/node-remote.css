@@ -5,6 +5,7 @@
 .nr-section [hidden] { display: none !important; }
 /* A key in a hint (setperm <key> 1) wraps on a phone instead of running past the edge. */
 .nr-hint { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.nt-next { margin: 0 0 8px; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .nr-airtime { color: var(--status-amber-text); }
 .nr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
 .nr-label { font-size: 13px; font-weight: 600; flex-basis: 100%; }
@@ -68,6 +69,7 @@
 .nt-scout-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; border-top: 1px solid var(--border); }
 .nt-scout-name { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; max-width: 100%; color: var(--link-color); overflow-wrap: anywhere; }
 .nt-scout-when { margin-left: auto; padding: 4px 0; font-size: 12px; color: var(--text-muted); }
+.nt-scout-often { padding: 4px 0; font-size: 12px; color: var(--text-muted); }
 /* The repeater in between: "via <M>", M a 44 px link to its node page. */
 .nt-scout-hop { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; font-size: 12px; color: var(--text-muted); }
 .nt-scout-hop a.nt-scout-hop-name { display: inline-flex; align-items: center; min-height: 44px; color: var(--link-color); overflow-wrap: anywhere; }

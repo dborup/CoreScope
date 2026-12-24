@@ -185,8 +185,8 @@ window.ObserverDetailNaiveBanner = {
       analyticsP.catch(function() {});
       // The repeaters this observer is asked
       // through for their readings, one request a visit and only while the
-      // server collects telemetry (NodeTelemetry.scoutList); null or an
-      // empty list draws no section. It never rejects.
+      // server collects telemetry (NodeTelemetry.scoutList); null or no
+      // repeater draws no section. It never rejects.
       if (!scoutListP) scoutListP = window.NodeTelemetry ? window.NodeTelemetry.scoutList(loadId) : Promise.resolve(null);
       const scoutP = scoutListP;
       const obs = await obsP;
@@ -205,9 +205,9 @@ window.ObserverDetailNaiveBanner = {
       }
       const scoreDataDoneP = fillScoreDataSection(obs, generation, scoreDataP);
       loadAirtimeCards(loadId);
-      scoutP.then(function(list) {
+      scoutP.then(function(answer) {
         if (generation !== detailGeneration) return;
-        fillScoutRegion(list);
+        fillScoutRegion(answer);
       });
       skewP.then(function(arr) {
         if (generation !== detailGeneration) return;
@@ -264,14 +264,14 @@ window.ObserverDetailNaiveBanner = {
     }
   }
 
-  // The Telemetry section, the Scout's list
-  // (NodeTelemetry.scoutSection, built with createElement), or nothing when
-  // there is no repeater to show or the list was not asked.
-  function fillScoutRegion(list) {
+  // The Telemetry section, the Scout's list with the limits on one
+  // observer (NodeTelemetry.scoutSection, built with createElement), or
+  // nothing when there is no repeater to show or the list was not asked.
+  function fillScoutRegion(answer) {
     const region = document.getElementById('obsTelemetryRegion');
     const NT = window.NodeTelemetry;
     if (!region || !NT) return;
-    const box = list ? NT.scoutSection(list, NT.agoText) : null;
+    const box = answer ? NT.scoutSection(answer.repeaters, NT.agoText, answer) : null;
     region.textContent = '';
     if (box) region.appendChild(box);
   }
