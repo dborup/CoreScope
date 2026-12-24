@@ -31,6 +31,12 @@ const forceReconnectThrottle = 60 * time.Second
 // the watchdog forces a reconnect rather than trusting paho to recover.
 const disconnectedReconnectMultiplier = 5
 
+// livenessStallThreshold is how long a connected source may stay silent
+// before the watchdog reports a stall. main() runs the watchdog with it,
+// and prepareMQTTSource gives it to each source's StallThreshold for the
+// outage rule in MarkReconnected (#1571).
+const livenessStallThreshold = 5 * time.Minute
+
 // watchdogLastTickUnix (#1749) is the wall-clock unix-seconds timestamp
 // of the most recent runLivenessWatchdogLoop tick. The watchdog
 // goroutine has itself gone silent in production (#1749: 3 sources
@@ -240,6 +246,21 @@ type SourceLivenessState struct {
 	// by ConnectionAttemptHandler to log attempt # independent of paho's
 	// internal reconnect-loop state. atomic.
 	AttemptCount int64
+	// OutageStartUnix (#1571) is the unix-seconds time the connection was
+	// lost: stamped by MarkDisconnected, cleared by MarkReconnected. atomic.
+	OutageStartUnix int64
+	// StallThreshold (#1571) is the watchdog's stall threshold. Set once
+	// before registration, read-only after. Zero turns the outage rule in
+	// MarkReconnected off.
+	StallThreshold time.Duration
+}
+
+// MarkDisconnected records that the connection was lost, for the outage
+// rule in MarkReconnected (#1571). The first loss wins: a later stamp, such
+// as a forced reconnect of a source that is already down, must not shorten
+// the outage.
+func (s *SourceLivenessState) MarkDisconnected(now time.Time) {
+	atomic.CompareAndSwapInt64(&s.OutageStartUnix, 0, now.Unix())
 }
 
 // MarkMessage records the time of a received MQTT message. Cheap; safe to
@@ -272,6 +293,13 @@ func (s *SourceLivenessState) MarkReceipt(now time.Time) {
 // clock sees them; the compare-and-swap retries if a message lands in
 // between, so that message is not cleared without being kept.
 //
+// #1571: a reconnect that ends an outage of at least StallThreshold
+// (stamped by MarkDisconnected) re-stamps StartedAt too, with or without a
+// message before it. The source could not send while it was disconnected,
+// so the silence that counts starts again here. A shorter outage changes
+// nothing, so a broker that drops and re-accepts the connection at once
+// still cannot postpone the alarm. The kept message time is not touched.
+//
 // LastAlertUnix is cleared (the edge re-arms) only if a message arrived
 // after the alert. Otherwise the incident continues: a forced reconnect
 // that brings no message must not open a new stall edge and force again,
@@ -285,10 +313,15 @@ func (s *SourceLivenessState) MarkReceipt(now time.Time) {
 // alarm fires after the FIRST grace window regardless of reconnect
 // churn.
 func (s *SourceLivenessState) MarkReconnected(now time.Time) {
+	outageStart := atomic.LoadInt64(&s.OutageStartUnix)
+	longOutage := outageStart != 0 && s.StallThreshold > 0 &&
+		now.Sub(time.Unix(outageStart, 0)) >= s.StallThreshold
 	for {
 		last := atomic.LoadInt64(&s.LastMessageUnix)
-		if last != 0 {
+		if last != 0 || longOutage {
 			atomic.StoreInt64(&s.StartedAt, now.Unix())
+		}
+		if last != 0 {
 			atomic.StoreInt64(&s.LastMessageBeforeReconnectUnix, last)
 			if alert := atomic.LoadInt64(&s.LastAlertUnix); alert != 0 && last >= alert {
 				atomic.CompareAndSwapInt64(&s.LastAlertUnix, alert, 0)
@@ -306,6 +339,9 @@ func (s *SourceLivenessState) MarkReconnected(now time.Time) {
 	// reconnects on the first tick — making the escalation a
 	// trigger-on-flap instead of trigger-on-persistent-failure.
 	atomic.StoreInt64(&s.DisconnectedSinceUnix, 0)
+	// The outage is over. A loss stamped after the load above belongs to
+	// a new outage and stays.
+	atomic.CompareAndSwapInt64(&s.OutageStartUnix, outageStart, 0)
 }
 
 // livenessBetweenClockLoadsHook, when set, runs in checkSourceLiveness

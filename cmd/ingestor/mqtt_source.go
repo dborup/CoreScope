@@ -36,8 +36,9 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 	// Pre-allocate the liveness pointer so OnConnect can reset its
 	// stale-message clock on reconnect (PR #1216 r1 item 2).
 	liveness := &SourceLivenessState{
-		Tag:    tag,
-		Broker: logBroker, // the watchdog logs it
+		Tag:            tag,
+		Broker:         logBroker, // the watchdog logs it
+		StallThreshold: livenessStallThreshold,
 	}
 
 	// #1043: per-source status registry. Idempotent — repeated
@@ -90,6 +91,7 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 				// Deliberate Disconnect does not produce ConnectionLost.
 				// Do not leave the source marked connected if re-dial fails.
 				status.MarkDisconnect(time.Now(), errMQTTSubscriptionTimeout, secrets...)
+				liveness.MarkDisconnected(time.Now())
 				setup.reconnect(c)
 				return mqttRecoveryRetired
 			})
@@ -112,6 +114,7 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 		setup.subscriptions.stop()
 		log.Printf("MQTT [%s] disconnected from %s: %s", tag, logBroker, errForLog(err, secrets...))
 		status.MarkDisconnect(time.Now(), err, secrets...)
+		liveness.MarkDisconnected(time.Now())
 	})
 
 	opts.SetReconnectingHandler(func(c mqtt.Client, options *mqtt.ClientOptions) {
@@ -136,5 +139,11 @@ func (s *mqttSourceSetup) stopSubscriptions() {
 // logs Connect()'s error with the source's secrets masked.
 func (s *mqttSourceSetup) attachClient(client mqtt.Client) {
 	s.liveness.IsConnectedFn = client.IsConnected
-	s.liveness.ForceReconnectFn = buildForceReconnectFn(client, s.liveness.Tag, s.secrets...)
+	reconnect := buildForceReconnectFn(client, s.liveness.Tag, s.secrets...)
+	// A deliberate Disconnect does not produce ConnectionLost, so the
+	// forced reconnect stamps the outage itself (#1571).
+	s.liveness.ForceReconnectFn = func() {
+		s.liveness.MarkDisconnected(time.Now())
+		reconnect()
+	}
 }
