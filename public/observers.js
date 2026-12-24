@@ -563,29 +563,41 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   // #1632: the focus in the table (TableFocus, table-focus.js): a row by its
   // observer, a header row by its place, and the control by its cell and its
   // place among the cell's controls. Null when the focus is not in the table.
-  function tableFocus(table) {
+  // from: what to snapshot in place of the focused element (#1662).
+  function tableFocus(table, from) {
     return window.TableFocus.capture(table, function (tr) {
       return tr.parentNode && tr.parentNode.tagName === 'THEAD' ? '' : tr.getAttribute('data-observer-id');
-    });
+    }, null, from);
+  }
+
+  function restoreTableFocus(f) {
+    window.TableFocus.focus(tableFocusTarget(f));
   }
 
   // The same control in the same observer's row (or the same header), found
-  // with one lookup, without scrolling. An observer that is gone gives the
-  // row now in its place, or the last row; nothing left to focus there gives
-  // the table's first control. No table (no observer left): nothing.
-  function restoreTableFocus(f) {
+  // with one lookup. An observer that is gone gives the row now in its
+  // place, or the last row; nothing left to focus there gives the table's
+  // first control. No table (no observer left): null.
+  function tableFocusTarget(f) {
     var T = window.TableFocus;
     var table = document.getElementById('obsTable');
-    if (!table) return;
-    var body = table.tBodies[0];
+    if (!table) return null;
     var tr = f.section === 'thead'
       ? table.tHead && table.tHead.rows[f.row]
       : table.querySelector('tbody tr[data-observer-id="' + CSS.escape(f.key) + '"]');
-    var el = T.target(tr, f);
-    if (!el && !tr && body && body.rows.length && f.section !== 'thead') {
-      el = T.target(body.rows[Math.min(f.row, body.rows.length - 1)], f);
-    }
-    T.focus(el || T.focusables(table)[0]);
+    var rows = f.section !== 'thead' && table.tBodies[0] ? table.tBodies[0].rows : null;
+    return T.target(tr, f, rows) || T.focusables(table)[0] || null;
+  }
+
+  // #1662: the row the slide-over opens from (its control when that has the
+  // focus), snapshot before the slide-over takes the focus. A refresh while
+  // it is open replaces that row; closing focuses the same observer's row,
+  // found then.
+  function slideOverOpener(id) {
+    var table = document.getElementById('obsTable');
+    var tr = table && table.querySelector('tbody tr[data-observer-id="' + CSS.escape(id) + '"]');
+    if (!tr) return null;
+    return tableFocus(table, tr.contains(document.activeElement) ? document.activeElement : tr);
   }
 
   function renderList(el, { previousSelection, table }) {
@@ -970,7 +982,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     var sk = obsSkewMap[o.id];
     var skewLine = (sk && sk.samples) ? renderSkewBadge(observerSkewSeverity(sk.offsetSec), sk.offsetSec) + ' (' + sk.samples + ' samples)' : '—';
     var pkts = sparkBar(o.packetsLastHour || 0, Math.max(1, o.packetsLastHour || 1));
-    var content = window.SlideOver.open({ title: (o.name || o.id) });
+    var opener = slideOverOpener(id);
+    var content = window.SlideOver.open({
+      title: (o.name || o.id),
+      restoreFocus: opener ? function () { return tableFocusTarget(opener); } : null,
+    });
     var naiveChipHTML = window.ObserversNaiveChip.render(o);
     content.innerHTML =
       (naiveChipHTML ? '<div style="margin-bottom:10px">' + naiveChipHTML + ' <span class="text-muted">Clock is naive — per-packet timing clamped to ingest time. Clears itself 24h after the last skew event.</span></div>' : '') +
