@@ -344,10 +344,11 @@ func TestMQTTStallWatchdog_UpFourDownSixIsAlarmed_1571(t *testing.T) {
 	})
 }
 
-// #1749 interplay: while paho retries by itself the watchdog neither
-// escalates nor forces a reconnect, however long the outage (master forced
-// one at the false stall edge and one per hourly heartbeat). When paho has
-// given up (IsConnected false) the escalation still forces a reconnect.
+// #1749 interplay: while paho retries by itself (an attempt every 30 s) the
+// watchdog neither escalates nor forces a reconnect, however long the outage
+// (master forced one at the false stall edge and one per hourly heartbeat).
+// It logs the reconnect-limit WARN once and its hourly heartbeat. When paho
+// has given up (IsConnected false) the escalation still forces a reconnect.
 func TestMQTTStallWatchdog_RetryingOutageDoesNotEscalate_1571(t *testing.T) {
 	t0 := time.Unix(time.Now().Unix(), 0)
 	w, open := retryingSim1571("retrying-two-hours", t0)
@@ -355,12 +356,16 @@ func TestMQTTStallWatchdog_RetryingOutageDoesNotEscalate_1571(t *testing.T) {
 	open.Store(false)
 	w.s.MarkDisconnected(t0.Add(30 * time.Second))
 	for sec := 60; sec <= 2*60*60; sec += 60 {
+		atomic.AddInt64(&w.s.AttemptCount, 2)
 		w.tick(t0.Add(time.Duration(sec) * time.Second))
 	}
 	for _, line := range []string{"ESCALATION", "WATCHDOG forcing reconnect", "no messages received for"} {
 		if n := len(w.matching(line)); n != 0 {
 			t.Errorf("a 2 h outage that paho retries must log no %q; got %d\n%s", line, n, w.summary())
 		}
+	}
+	if n, hb := len(w.matching("no open connection to")), len(w.matching("heartbeat: still reconnecting")); n != 2 || hb != 1 {
+		t.Errorf("a 2 h outage that paho retries must log the reconnect-limit WARN and one heartbeat; got %d lines, %d heartbeats\n%s", n, hb, w.summary())
 	}
 
 	w, open = retryingSim1571("gave-up-two-hours", t0)

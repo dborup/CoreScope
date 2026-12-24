@@ -126,8 +126,10 @@ func (w *pahoWatchdog1571) awaitHandlers() {
 
 // The issue's shape: a message, a reconnect, a loss, and a long outage with
 // paho retrying by itself. A watchdog tick 6 min into that outage must not
-// log a stall or force a reconnect, and nor may the first tick after the
-// reconnect that ends it.
+// log a stall or force a reconnect. The last check (the first tick after the
+// reconnect that ends the outage) is only a guard: StartedAt is real time a
+// few seconds back here, so it passes on master too. The outage shift is
+// pinned by the simulated tests in mqtt_watchdog_1571_outage_test.go.
 func TestMQTTStallWatchdog_RealPahoOutageIsNotAStall_1571(t *testing.T) {
 	b := newForceReconnectTestBroker(t)
 	w := newPahoWatchdog1571(t, b)
@@ -148,7 +150,7 @@ func TestMQTTStallWatchdog_RealPahoOutageIsNotAStall_1571(t *testing.T) {
 		t.Errorf("a tick during an outage that paho is retrying must not force a reconnect; got %d\n%s", n, w.log())
 	}
 
-	w.restore(t, b) // the reconnect that ends the outage
+	w.restore(t, b) // the reconnect that ends the outage; guard only, see above
 	watchdogTickSource(s, quietSourceThreshold, time.Now().Add(30*time.Second), w.emit)
 	if n := w.count("no messages received for") + w.count("WATCHDOG forcing reconnect"); n != 0 {
 		t.Errorf("the first tick after the reconnect that ends the outage must stay quiet; got\n%s", w.log())
