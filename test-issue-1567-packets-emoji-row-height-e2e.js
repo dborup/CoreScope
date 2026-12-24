@@ -174,6 +174,50 @@ function assertNotCut(list, pillPx) {
     (r.cut > 0.5 ? `${r.what} by ${r.cut.toFixed(1)} px` : `pill by ${r.pill.toFixed(1)} px`)).join('; '));
 }
 
+// #1595: My packets with "maybe" on, for a made-up key. The page shows only
+// the rows the filter keeps: TXT_MSG rows whose 1-byte destination hash is
+// the key's (a possible match, drawn with the "maybe" marker) and the key's
+// own adverts (an exact match, no marker).
+const MINE_KEY = '15951595'.repeat(8);
+async function openMine(browser, bt, w, h) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: true,
+    ...(bt === 'chromium' ? { isMobile: true } : {}) });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  await page.route(/\/api\/packets\?.*groupByHash=true/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const real = body.packets || [];
+    assert(real.length > 0, 'precondition: the fixture has packets');
+    body.packets = Array.from({ length: 24 }, (_, i) => ({ ...real[i % real.length], path_json: '[]',
+      payload_type: i % 2 ? 2 : 4,
+      decoded_json: JSON.stringify(i % 2 ? { type: 'TXT_MSG', destHash: MINE_KEY.slice(0, 2), srcHash: 'ff' }
+        : { type: 'ADVERT', name: 'Mine gjÅ', pubKey: MINE_KEY, flags: { repeater: true } }),
+      hash: (0x1595000 + i).toString(16).padStart(16, '0'), latest: new Date(Date.now() - i * 1000).toISOString() }));
+    body.total = body.packets.length;
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.goto(BASE + `/#/packets?timeWindow=180&mine=${MINE_KEY}&possible=1`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#pktBody tr[data-entry-idx] .mine-maybe');
+  await page.waitForTimeout(300);
+  return { ctx, page };
+}
+
+// Each drawn row but the first (see heights()): its height, whether it has
+// the marker, how far the marker's box reaches outside the clip box, and how
+// far the marker's middle is from the clip's.
+function mineRows(page) {
+  return page.evaluate(() => Array.from(document.querySelectorAll('#pktBody tr[data-entry-idx]'))
+    .filter(tr => tr.dataset.entryIdx !== '0').map((tr) => {
+      const c = tr.querySelector('.col-details-clip').getBoundingClientRect();
+      const m = tr.querySelector('.col-details-clip > .mine-maybe');
+      const r = m && m.getBoundingClientRect();
+      return { h: tr.getBoundingClientRect().height, marker: !!m,
+        cut: r ? Math.max(c.top - r.top, r.bottom - c.bottom, 0) : 0,
+        off: r ? (r.top + r.bottom) / 2 - (c.top + c.bottom) / 2 : 0 };
+    }));
+}
+
 async function shot(page, bt, w, h) {
   if (!SHOT_DIR) return;
   await page.screenshot({ path: path.join(SHOT_DIR, `1567-${bt}-${w}x${h}.png`) });
@@ -253,6 +297,31 @@ async function shot(page, bt, w, h) {
             // it did at every font size before #1567 (2 px at 15 px).
             assertNotCut(list, 1.5);
             assert(Object.keys(by).length === 1, `rows are not all one height: ${JSON.stringify(by)}`);
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
+
+      // #1595: the "maybe" marker of My packets, through the real filter.
+      for (const vp of [{ w: 768, h: 1024 }, { w: 375, h: 560 }, { w: 1280, h: 800 }]) {
+        await step(`${bt} ${vp.w}x${vp.h}: rows with the "maybe" marker are as tall as rows without it, the marker whole and centred (#1595)`, async () => {
+          const { ctx, page } = await openMine(browser, bt, vp.w, vp.h);
+          try {
+            const list = await mineRows(page);
+            await shot(page, bt + '-1595', vp.w, vp.h);
+            const withM = list.filter(r => r.marker), without = list.filter(r => !r.marker);
+            assert(withM.length >= 2 && without.length >= 2, `precondition: rows with and without the marker are drawn (${withM.length}/${without.length})`);
+            const ref = without[0].h;
+            console.log(`    ${bt} ${vp.w}x${vp.h}: row without marker ${ref} px, with marker ${[...new Set(withM.map(r => r.h))]} px, marker off centre ${Math.max(...withM.map(r => Math.abs(r.off))).toFixed(2)} px`);
+            const bad = list.filter(r => Math.abs(r.h - ref) > 0.25);
+            assert(bad.length === 0, `rows are not all ${ref} px: ` + bad.map(r => `${r.marker ? 'with' : 'without'} marker ${r.h} px`).join(', '));
+            const cut = withM.filter(r => r.cut > 0.5);
+            assert(cut.length === 0, 'marker cut off by the Details clip by ' + cut.map(r => r.cut.toFixed(1) + ' px').join(', '));
+            // Centred on the line by eye: its middle within 1.5 px of the
+            // clip's (above 768 px it sits 1.3 px low, as it always has).
+            const off = withM.filter(r => Math.abs(r.off) > 1.5);
+            assert(off.length === 0, 'marker off the line centre by ' + off.map(r => r.off.toFixed(1) + ' px').join(', '));
           } finally {
             await ctx.close();
           }
