@@ -3457,8 +3457,7 @@
     // hop and control it is on.
     const inPop = _pathPopover ? _pathPopover.focusedHop() : null;
     const el = inPop ? inPop.pill : document.activeElement;
-    const f = window.TableFocus.capture(tbody,
-      tr => (tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null), 'tr[data-hash]', el);
+    const f = window.TableFocus.capture(tbody, _rowKey, 'tr[data-hash]', el);
     if (f && _pathPopover && el.classList.contains('path-overflow-pill')) {
       f.popover = _pathPopover.stateOf(el);
       if (f.popover && inPop) { f.popover.hop = inPop.hop; f.popover.ctl = inPop.ctl; }
@@ -3471,10 +3470,7 @@
   // focus was in none of them and nobody else has taken it since.
   function _restoreRowFocus(tbody, f) {
     if (!f) return;
-    const esc = CSS.escape;
-    const tr = tbody.querySelector('tr[data-hash="' + esc(f.key.hash) + '"]' +
-      (f.key.id ? '[data-id="' + esc(f.key.id) + '"]' : ':not([data-id])'));
-    const el = window.TableFocus.target(tr, f);
+    const el = window.TableFocus.target(_rowOf(tbody, f.key), f);
     // A pill gets its popover back as the user left it (open, closed or
     // pinned), not the one its focusin would open.
     if (el && f.popover && _pathPopover && el.classList.contains('path-overflow-pill')) {
@@ -3482,6 +3478,44 @@
     } else {
       window.TableFocus.focus(el);
     }
+  }
+
+  // A row's key in a snapshot: its packet, and its observation for a
+  // group's child row or a flat row.
+  function _rowKey(tr) {
+    return tr.dataset.hash ? { hash: tr.dataset.hash, id: tr.dataset.id || '' } : null;
+  }
+
+  // The row now drawn for a snapshot's key, or null.
+  function _rowOf(tbody, key) {
+    const esc = CSS.escape;
+    return tbody.querySelector('tr[data-hash="' + esc(key.hash) + '"]' +
+      (key.id ? '[data-id="' + esc(key.id) + '"]' : ':not([data-id])'));
+  }
+
+  // #1662: the row the slide-over opens from, as a _rowFocus snapshot taken
+  // before anything redraws the rows or takes the focus: the focused row
+  // when it shows this packet (a group's child row, one of a packet's flat
+  // rows), else the packet's first row. Null when no row of it is drawn (a
+  // link opened the packet).
+  function _openerFocus(tbody, id, hash) {
+    if (!tbody) return null;
+    const el = document.activeElement;
+    const want = String(hash || id);
+    let tr = el && tbody.contains(el) ? el.closest('tr[data-hash]') : null;
+    if (tr && tr.dataset.hash !== want && tr.dataset.id !== want) tr = null;
+    tr = tr || tbody.querySelector('tr[data-hash="' + CSS.escape(want) + '"]') ||
+      tbody.querySelector('tr[data-id="' + CSS.escape(want) + '"]');
+    if (!tr || !tr.dataset.hash) return null;
+    return window.TableFocus.capture(tbody, _rowKey, 'tr[data-hash]', tr.contains(el) ? el : tr);
+  }
+
+  // What closing the slide-over focuses for snapshot f: the same row,
+  // wherever a redraw has put it; a row no longer drawn gives the row now in
+  // its place, or the last.
+  function _openerTarget(f) {
+    const tbody = document.getElementById('pktBody');
+    return tbody ? window.TableFocus.target(_rowOf(tbody, f.key), f, tbody.rows) : null;
   }
 
   function _remeasureRowHeight() {
@@ -4617,7 +4651,6 @@
     selectedObservationId = obsRowId || null;
     observationPicked = !!obsRowId && !fromRow;
     updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
-    renderTableRows();
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
     // observers.js. On packets, ≤640 falls through to the legacy mobile bottom
@@ -4630,6 +4663,9 @@
     // side-anchored slide-over. Do NOT "fix" the inconsistency without
     // discussing with the issue author.
     const useSlideOver = !isMobileNow && window.SlideOver && window.SlideOver.shouldUse();
+    // #1662: before the redraw below, which replaces the focused row.
+    const opener = useSlideOver ? _openerFocus(document.getElementById('pktBody'), id, hash) : null;
+    renderTableRows();
     let panel;
     if (useSlideOver) {
       // #1056 AC#4: narrow viewports (641–1023) — open detail in slide-over
@@ -4640,6 +4676,7 @@
         // to look up the originating row in the post-render DOM by data-hash
         // / data-id, so keyboard focus restores to the actual table row.
         restoreFocus: function () {
+          if (opener) return _openerTarget(opener);
           const lookup = hash || id;
           if (!lookup) return null;
           const esc = (window.CSS && CSS.escape) ? CSS.escape(String(lookup)) : String(lookup);
