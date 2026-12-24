@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,14 +301,29 @@ func TestAutomaticSendersWarmingUpUntilRebuilt1645(t *testing.T) {
 	}
 }
 
-// fakeASStore is a store for the worker's lifecycle.
+// fakeASStore is a store for the worker's lifecycle. newest may change
+// while the worker runs; during, when set, runs inside the rebuild's copy
+// (live ingest while the store is being copied).
 type fakeASStore struct {
 	recs   []asRecord
-	newest int64
+	newest atomic.Int64
+	during func()
 }
 
-func (f *fakeASStore) asRebuildRecords() []asRecord { return append([]asRecord(nil), f.recs...) }
-func (f *fakeASStore) asNewestObsTime() int64       { return f.newest }
+func newFakeASStore(recs []asRecord, newest time.Time) *fakeASStore {
+	f := &fakeASStore{recs: recs}
+	f.newest.Store(newest.UnixNano())
+	return f
+}
+
+func (f *fakeASStore) asRebuildRecords() []asRecord {
+	out := append([]asRecord(nil), f.recs...)
+	if f.during != nil {
+		f.during()
+	}
+	return out
+}
+func (f *fakeASStore) asNewestObsTime() int64 { return f.newest.Load() }
 
 func asWaitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -337,7 +353,7 @@ func TestAutomaticSendersLifecycle1645(t *testing.T) {
 			h.hear(tx, start.Add(time.Duration(i)*10*time.Minute+time.Duration(k)*time.Second), `["68CE"]`)
 		}
 	}
-	st := &fakeASStore{recs: h.all, newest: start.Add(81 * time.Minute).UnixNano()}
+	st := newFakeASStore(h.all, start.Add(81*time.Minute))
 	ready := make(chan struct{})
 	a.start(st, ready)
 	defer a.close()

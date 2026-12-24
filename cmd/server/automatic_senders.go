@@ -92,8 +92,11 @@ type asRecord struct {
 
 type automaticSenders struct {
 	cfg AutomaticSendersConfig
-	// now is read only by the future-time guard. Tests replace it.
+	// now is read only by the future-time guards. Tests replace it.
 	now func() time.Time
+	// tick is how often the worker advances to the store's newest time
+	// without new GRP_TXT traffic (asTickInterval; tests shorten it).
+	tick time.Duration
 
 	armed atomic.Bool
 	qmu   sync.Mutex
@@ -119,7 +122,7 @@ func newAutomaticSenders(cfg *Config) *automaticSenders {
 	if !c.Enabled {
 		return nil
 	}
-	a := &automaticSenders{cfg: c, now: time.Now, wake: make(chan struct{}, 1),
+	a := &automaticSenders{cfg: c, now: time.Now, tick: asTickInterval, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{})}
 	a.snap.Store(&asSnapshot{warmingUp: true, rule: c.ruleView()})
 	return a
@@ -351,7 +354,7 @@ func (a *automaticSenders) run(st asStore, ready <-chan struct{}) {
 	a.publish(w)
 	log.Printf("[automatic-senders] rebuilt from %d stored observations in %s", n, time.Since(started).Round(time.Millisecond))
 
-	tick := time.NewTicker(asTickInterval)
+	tick := time.NewTicker(a.tick)
 	defer tick.Stop()
 	var buf []asRecord
 	lastPub := time.Now()
