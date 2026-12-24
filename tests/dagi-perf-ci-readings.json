@@ -1,4 +1,4 @@
-{"note": "Clean CI readings of the #1002 M3 choropleth perf step (#1490): shard 2 of every full CI run of master and PRs from 2026-12-23 05:56 UTC (PR 1515 merged) to 2026-12-24 06:00 UTC, the last attempt of each run, none of which changes public/analytics-dagi*. work = best decode + draw of 3, ref = lowest reference of 3, in ms at a 4x CPU throttle.", "readings": [
+{"note": "Clean CI readings of the #1002 M3 choropleth perf step (#1490): shard 2 of every full CI run of master and PRs from 2026-12-23 05:56 UTC (PR 1515 merged) to 2026-12-24 11:40 UTC, the last attempt of each run, none of which changes public/analytics-dagi*. work = best decode + draw of 3, ref = lowest reference of 3, in ms at a 4x CPU throttle.", "readings": [
   {"run": 51261429946, "kommune": {"work": 79.5, "ref": 46.1}, "postnummer": {"work": 159.6, "ref": 47.6}},
   {"run": 51261600038, "kommune": {"work": 101.3, "ref": 47.8}, "postnummer": {"work": 203, "ref": 52.8}},
   {"run": 51267817202, "kommune": {"work": 79, "ref": 44.2}, "postnummer": {"work": 156.5, "ref": 43.1}},
@@ -63,5 +63,13 @@
   {"run": 51488089967, "kommune": {"work": 98.3, "ref": 52.6}, "postnummer": {"work": 184.4, "ref": 59.5}},
   {"run": 51495052742, "kommune": {"work": 96.5, "ref": 51.6}, "postnummer": {"work": 167.6, "ref": 54}},
   {"run": 51497698496, "kommune": {"work": 125.7, "ref": 65.7}, "postnummer": {"work": 223.9, "ref": 67.9}},
-  {"run": 51511903232, "kommune": {"work": 96.8, "ref": 52.1}, "postnummer": {"work": 177.3, "ref": 53.7}} ]
+  {"run": 51511903232, "kommune": {"work": 96.8, "ref": 52.1}, "postnummer": {"work": 177.3, "ref": 53.7}},
+  {"run": 51546595382, "kommune": {"work": 72.5, "ref": 40.6}, "postnummer": {"work": 126.6, "ref": 46.1}},
+  {"run": 51551840227, "kommune": {"work": 87.8, "ref": 46.0}, "postnummer": {"work": 155.5, "ref": 50.5}},
+  {"run": 51557533302, "kommune": {"work": 70.9, "ref": 40.7}, "postnummer": {"work": 125.8, "ref": 44.6}} ],
+"m2Note": "Clean CI readings of the #1002 M2 table perf step (#1490): shard 1 of every full CI run from 2026-12-24 08:21 UTC (PR 1620 merged, the first to log the M2 reference) to 2026-12-24 11:40 UTC that reached the step, none of which changes public/analytics-dagi*. work = best of 3 to the next painted frame (first render of the 605 postnummer rows; one re-sort), ref = lowest reference of 3, in ms at a 4x CPU throttle.", "m2": [
+  {"run": 51546595382, "render": {"work": 111.0, "ref": 45.5}, "sort": {"work": 50.4, "ref": 45.5}},
+  {"run": 51548345235, "render": {"work": 152.3, "ref": 63.5}, "sort": {"work": 61.5, "ref": 63.5}},
+  {"run": 51551840227, "render": {"work": 201.1, "ref": 75.0}, "sort": {"work": 70.1, "ref": 75.0}},
+  {"run": 51557533302, "render": {"work": 125.7, "ref": 51.7}, "sort": {"work": 53.1, "ref": 51.7}} ]
 }

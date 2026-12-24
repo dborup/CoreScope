@@ -9,13 +9,14 @@
  * measured run, at the same 4x, a step times this workload, and the best work
  * over the lowest reference is a ratio that leaves the runner out.
  *
- * The M3 choropleth is judged on that ratio, below RATIO_LIMIT per layer, with
- * its fixed limits kept as an outer ceiling. The limits come from the 65 clean
- * CI readings in tests/dagi-perf-ci-readings.json: each sits above every clean
- * ratio and below twice the lowest, so a page twice as slow fails on every
- * runner seen while the fixed limit alone lets it pass on the fastest. The M2
- * table logs its ratios and keeps its fixed limits (an owner decision, PR
- * #1069) until CI has given readings to set its ratio limits from.
+ * Both steps are judged on that ratio, the M3 choropleth below RATIO_LIMIT
+ * per layer and the M2 table below M2_RATIO_LIMIT for its first render and
+ * its re-sort, with their fixed limits kept as an outer ceiling. The limits
+ * come from the clean CI readings in tests/dagi-perf-ci-readings.json: each
+ * sits above every clean ratio and below twice the lowest, so a page twice as
+ * slow fails on every runner seen while the fixed limit alone lets it pass on
+ * the fastest (except the M2 re-sort, where 2 x 50.4 ms only just passes
+ * 100 ms there).
  *
  * The reference uses only the browser's DOM, no app or Leaflet code, so a
  * slower choropleth, table, decoder or Leaflet cannot slow it down with the
@@ -31,6 +32,12 @@ const REF_VERTS = 50;
 /* The M3 choropleth's ratio limits (best decode + draw / lowest reference).
  * Clean CI readings: kommune 1.642 to 2.212, postnummer 2.707 to 3.845. */
 const RATIO_LIMIT = { kommune: 2.7, postnummer: 4.5 };
+
+/* The M2 table's ratio limits (best time to the frame / lowest reference)
+ * for the first render of the 605 postnummer rows and one re-sort.
+ * Clean CI readings (4 runs since PR 1620): render 2.398 to 2.681, re-sort
+ * 0.935 to 1.108. Below twice the local reading too (render 1.80). */
+const M2_RATIO_LIMIT = { render: 3.4, sort: 1.45 };
 
 /** Runs in the page (serialised): ms for the reference workload. */
 function referenceWork(shapes, verts) {
@@ -96,4 +103,4 @@ function verdict(label, runs, { ratioLimit, ceilingMs }) {
   return { ...r, fails };
 }
 
-module.exports = { REF_SHAPES, REF_VERTS, RATIO_LIMIT, referenceWork, layerRatio, verdict };
+module.exports = { REF_SHAPES, REF_VERTS, RATIO_LIMIT, M2_RATIO_LIMIT, referenceWork, layerRatio, verdict };
