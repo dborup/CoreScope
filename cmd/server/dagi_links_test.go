@@ -600,3 +600,29 @@ func TestAreaLinksCacheHitCost(t *testing.T) {
 	}
 	t.Logf("area links cache hit: %d ns/op, %d allocs/op", res.NsPerOp(), res.AllocsPerOp())
 }
+
+// A rename to a hidden name reaches the node snapshot before the hidden
+// snapshot is rebuilt: the DAGI snapshot in the serve check must catch it.
+func TestAreaLinksEndpointFollowsRenameToHiddenPrefix(t *testing.T) {
+	srv, router := newAreaLinksServer(t, dagiSeedConfig())
+	var before AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links", &before)
+	if alFind(before, dagiLandsdelOestjylland, dagiLandsdelFyn) == nil {
+		t.Fatal("no pair to hide")
+	}
+	epoch := srv.hiddenKeyEpoch()
+	if _, err := srv.db.conn.Exec(`UPDATE nodes SET name = 'zzHidden Odense' WHERE public_key = ?`, pkDagi("5")); err != nil {
+		t.Fatal(err)
+	}
+	srv.store.InvalidateNodeCache()
+	srv.store.getCachedNodesAndPM() // the node snapshot publishes, DAGI refreshes
+	if srv.hiddenKeyEpoch() != epoch {
+		t.Fatal("the hidden snapshot moved: this test isolates the node snapshot")
+	}
+	for _, u := range []string{"/api/analytics/dagi-links", "/api/analytics/dagi-links?layer=landsdel&area=" + dagiLandsdelFyn, "/api/analytics/dagi-links?layer=kommune"} {
+		w := dagiGet(t, router, u)
+		if b := w.Body.String(); strings.Contains(b, pkDagi("5")) || strings.Contains(b, "zzHidden") {
+			t.Errorf("%s still names the renamed hidden node: %s", u, b)
+		}
+	}
+}

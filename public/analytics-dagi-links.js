@@ -122,7 +122,7 @@
     li.appendChild(nodeLink(doc, e.from));
     li.appendChild(doc.createTextNode ? doc.createTextNode(' ↔ ') : make(doc, 'span', '', ' ↔ '));
     li.appendChild(nodeLink(doc, e.to));
-    li.appendChild(make(doc, 'span', 'analytics-dagi-links-meta', ' · ' + Number(e.km).toFixed(1) + ' km · heard ' + plural(e.heard, 'time', 'times')));
+    li.appendChild(make(doc, 'span', 'analytics-dagi-links-meta', Number(e.km).toFixed(1) + ' km · heard ' + plural(e.heard, 'time', 'times')));
     return li;
   }
 
