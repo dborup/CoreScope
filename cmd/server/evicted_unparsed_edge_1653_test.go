@@ -74,3 +74,26 @@ func TestEvictedUnparsedRowWithoutObservationTimeLeavesEdge1653(t *testing.T) {
 		t.Fatal("since at the newest evicted second: windowNeedsSQL = false, want true")
 	}
 }
+
+// With several observations on such a row, the newest one is the edge,
+// wherever it stands in the list: any other one would leave a window that
+// SQLite selects the evicted row by in memory.
+func TestEvictedUnparsedRowUsesNewestObservation1653(t *testing.T) {
+	for _, newestAt := range []int{0, 1, 2} {
+		_, base, store := setupObsCap1502ServerStore(t, 0)
+		at := func(m int) string { return base.Add(time.Duration(m) * time.Minute).Format(time.RFC3339) }
+		store.mu.Lock()
+		head := store.packets[0]
+		obs := []*StoreObs{{Timestamp: at(-10)}, {Timestamp: at(-9)}, {Timestamp: at(-8)}}
+		obs[newestAt].Timestamp = at(-5)
+		head.Observations = obs
+		store.mu.Unlock()
+		evictUnparsedHead1653(t, store, false)
+		if !store.windowNeedsSQL(PacketQuery{Since: at(-5)}) {
+			t.Errorf("newest observation at place %d: since its second stays in memory", newestAt)
+		}
+		if store.windowNeedsSQL(PacketQuery{Since: at(-4)}) {
+			t.Errorf("newest observation at place %d: since a minute later goes to SQLite", newestAt)
+		}
+	}
+}
