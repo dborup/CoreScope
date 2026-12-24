@@ -706,13 +706,9 @@ func (s *Store) OwnsVerifiedLink(ctx context.Context, accountID, pubkey string) 
 // UpdateObserverDownlink stores an observer's reported downlink object and
 // the source it came through. Only live statuses call it.
 func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkStatus, at time.Time) error {
-	cli := 0
-	if d.CLI {
-		cli = 1
-	}
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = ?, downlink_state = ?, downlink_budget_ms = ?,
-		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ? WHERE id = ?`,
-		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, cli, id)
+		downlink_left_ms = ?, downlink_at = ?, downlink_source = ?, downlink_cli = ?, downlink_update = ? WHERE id = ?`,
+		d.V, d.State, d.BudgetMs, d.LeftMs, at.Unix(), source, boolInt(d.CLI), boolInt(d.Update), id)
 	return err
 }
 
@@ -722,7 +718,7 @@ func (s *Store) UpdateObserverDownlink(id, source string, d *gateway.DownlinkSta
 func (s *Store) ClearObserverDownlink(key, source string) error {
 	up, low := observerIDs(key)
 	_, err := s.db.Exec(`UPDATE observers SET downlink_v = NULL, downlink_state = NULL, downlink_budget_ms = NULL,
-		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL
+		downlink_left_ms = NULL, downlink_at = NULL, downlink_source = NULL, downlink_cli = NULL, downlink_update = NULL
 		WHERE id IN (?, ?) AND downlink_source = ?`, up, low, source)
 	return err
 }
@@ -733,21 +729,23 @@ type observerDownlink struct {
 	At     int64
 	Source string
 	CLI    bool // the slot lets TXT_MSG through (status cli: true)
+	Update bool // the Scout would act on an update message (status update: true)
 }
 
 func (s *Store) ObserverDownlink(ctx context.Context, key string) (observerDownlink, error) {
 	var (
-		d             observerDownlink
-		v, at, cli    sql.NullInt64
-		state, source sql.NullString
+		d                  observerDownlink
+		v, at, cli, update sql.NullInt64
+		state, source      sql.NullString
 	)
 	up, low := observerIDs(key)
-	err := s.db.QueryRowContext(ctx, `SELECT downlink_v, downlink_state, downlink_at, downlink_source, downlink_cli
-		FROM observers WHERE id IN (?, ?) ORDER BY downlink_at DESC LIMIT 1`, up, low).Scan(&v, &state, &at, &source, &cli)
+	err := s.db.QueryRowContext(ctx, `SELECT downlink_v, downlink_state, downlink_at, downlink_source, downlink_cli, downlink_update
+		FROM observers WHERE id IN (?, ?) ORDER BY downlink_at DESC LIMIT 1`, up, low).Scan(&v, &state, &at, &source, &cli, &update)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, nil
 	}
-	d.V, d.State, d.At, d.Source, d.CLI = int(v.Int64), state.String, at.Int64, source.String, cli.Int64 == 1
+	d.V, d.State, d.At, d.Source = int(v.Int64), state.String, at.Int64, source.String
+	d.CLI, d.Update = cli.Int64 == 1, update.Int64 == 1
 	return d, err
 }
 

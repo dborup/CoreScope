@@ -574,7 +574,11 @@ type GatewayObserver struct {
 	Source   string `json:"-"`
 	// CLI: the observer's slot also passes TXT_MSG, so a CLI reply gets
 	// back (status cli: true, phase 2). False on a database without it.
-	CLI    bool `json:"cli"`
+	CLI bool `json:"cli"`
+	// Update: the Scout would act on an update message (status update:
+	// true, §6). False on a database without it. Never served on the
+	// observer list: only the operator and the Scout's owner see it (§9).
+	Update bool `json:"-"`
 	Usable bool `json:"usable"` // on, fresh, a known version and a configured source
 	// SiteAdmin: offered to this account only as a site admin, on a node it
 	// does not own: Ping and Guest status may go through it, telemetry
@@ -698,21 +702,37 @@ const gatewayObserverCols = `id, COALESCE(name, ''), COALESCE(iata, ''), COALESC
 	COALESCE(downlink_state, ''), COALESCE(downlink_budget_ms, 0), COALESCE(downlink_left_ms, 0),
 	COALESCE(downlink_at, 0), COALESCE(downlink_source, '')`
 
-// gatewayObserverSelect is the column list, with downlink_cli when cli. A
-// caller reads hasGatewayCli once and passes the same answer to
-// scanGatewayObserver: the flag may latch between two reads.
-func gatewayObserverSelect(cli bool) string {
-	if cli {
-		return gatewayObserverCols + `, COALESCE(downlink_cli, 0) = 1`
-	}
-	return gatewayObserverCols
+// gwObserverCols is one reading of the optional observer columns' flags.
+// A caller takes one and passes it to both gatewayObserverSelect and
+// scanGatewayObserver: a flag may latch between two reads, and a query
+// built with one answer and scanned with the other fails.
+type gwObserverCols struct{ cli, update bool }
+
+func (db *DB) gatewayObserverCols() gwObserverCols {
+	return gwObserverCols{cli: db.hasGatewayCli(), update: db.hasGatewayUpdate()}
 }
 
-func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, cli bool) (GatewayObserver, error) {
+// gatewayObserverSelect is the column list, with downlink_cli and
+// downlink_update where the database has them.
+func gatewayObserverSelect(c gwObserverCols) string {
+	q := gatewayObserverCols
+	if c.cli {
+		q += `, COALESCE(downlink_cli, 0) = 1`
+	}
+	if c.update {
+		q += `, COALESCE(downlink_update, 0) = 1`
+	}
+	return q
+}
+
+func scanGatewayObserver(sc interface{ Scan(...interface{}) error }, c gwObserverCols) (GatewayObserver, error) {
 	var o GatewayObserver
 	dest := []interface{}{&o.ID, &o.Name, &o.IATA, &o.V, &o.State, &o.BudgetMs, &o.LeftMs, &o.At, &o.Source}
-	if cli {
+	if c.cli {
 		dest = append(dest, &o.CLI)
+	}
+	if c.update {
+		dest = append(dest, &o.Update)
 	}
 	err := sc.Scan(dest...)
 	return o, err
@@ -725,10 +745,10 @@ func (db *DB) GatewayObserver(ctx context.Context, key string) (GatewayObserver,
 	}
 	// Ids are stored as their topics spell them; IN keeps the primary key
 	// index that UPPER(id) would lose.
-	cli := db.hasGatewayCli()
-	o, err := scanGatewayObserver(db.conn.QueryRowContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+	cols := db.gatewayObserverCols()
+	o, err := scanGatewayObserver(db.conn.QueryRowContext(ctx, `SELECT `+gatewayObserverSelect(cols)+`
 		FROM observers WHERE id IN (?, ?) AND downlink_state IS NOT NULL ORDER BY downlink_at DESC LIMIT 1`,
-		strings.ToUpper(key), strings.ToLower(key)), cli)
+		strings.ToUpper(key), strings.ToLower(key)), cols)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GatewayObserver{}, false, nil
 	}
@@ -741,15 +761,15 @@ func (db *DB) GatewayObservers(ctx context.Context, since int64) ([]GatewayObser
 	if !db.hasGateway() {
 		return out, nil
 	}
-	cli := db.hasGatewayCli()
-	rows, err := db.conn.QueryContext(ctx, `SELECT `+gatewayObserverSelect(cli)+`
+	cols := db.gatewayObserverCols()
+	rows, err := db.conn.QueryContext(ctx, `SELECT `+gatewayObserverSelect(cols)+`
 		FROM observers WHERE downlink_state IS NOT NULL AND downlink_at >= ? ORDER BY downlink_at DESC LIMIT 500`, since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		o, err := scanGatewayObserver(rows, cli)
+		o, err := scanGatewayObserver(rows, cols)
 		if err != nil {
 			return nil, err
 		}
