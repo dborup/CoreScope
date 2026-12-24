@@ -356,9 +356,10 @@ jobs:
           (cd internal/scopeguide && go vet ./... && go test -race ./...)
           (cd internal/scopeguide && go test -count=1 -run 'TestRecommendCompare5kWithinBudget|TestRecommendCompareAllocs|TestPostnummerLookupConstantTime|TestGuideMemoryBounded|TestConformanceWithMeshguideEngine' -v . | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|nodes:|target|allocs per call|lookup:|guide heap|points')
 
-      # internal/anomaly is its own module (not wired into any binary), so the
-      # server/ingestor steps above do not reach it. No -fuzz and no -bench:
-      # fuzz targets run their in-code seeds only, benchmarks do not run.
+      # internal/anomaly is its own module (cmd/server and cmd/anomaly import
+      # it), so the server/ingestor steps above do not run its tests. No
+      # -fuzz and no -bench: fuzz targets run their in-code seeds only,
+      # benchmarks do not run.
 
       - name: Vet and test anomaly library (internal/anomaly, with -race)
         run: |
