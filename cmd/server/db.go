@@ -909,8 +909,9 @@ type PacketResult struct {
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
 	// Partial says packets in the query's window are no longer in memory
-	// and SQLite could not be read, so the answer may leave some out
-	// (#1533). Absent from a complete answer.
+	// and SQLite could not be read (#1533), or was not asked because its
+	// node= filter is narrower than memory's (#1653), so the answer may
+	// leave some out. Absent from a complete answer.
 	Partial bool `json:"partial,omitempty"`
 }
 

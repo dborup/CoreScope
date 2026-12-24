@@ -348,6 +348,8 @@ type PacketStore struct {
 	groupedCacheExp   time.Time
 	groupedCacheTxs   []*StoreTx // sorted by LatestSeen DESC
 	groupedCacheTotal int
+	// groupedCachePartial is the cached result's PacketResult.Partial (#1653).
+	groupedCachePartial bool
 	// Short-lived cache for GetChannels (avoids repeated full scan + JSON unmarshal)
 	channelsCacheMu  sync.Mutex
 	channelsCacheKey string
@@ -2664,13 +2666,24 @@ func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	return (q.Since != "" && q.Since < bound) || (q.Until != "" && q.Until < bound)
 }
 
+// evictedNeedsSQLLocked says whether q may select evicted packets and
+// SQLite can answer it as memory would. A node= query cannot: memory's node
+// filter (byNode) matches the node as sender, destPubKey/srcPubKey or
+// resolved relay, SQLite's only transmissions.from_pubkey, so SQLite would
+// drop most of the node's packets. Such a query stays in memory and its
+// answer is marked partial (#1653). Caller holds s.mu.
+func (s *PacketStore) evictedNeedsSQLLocked(q PacketQuery) bool {
+	return q.Node == "" && s.evictedMayMatchLocked(q)
+}
+
 // windowNeedsSQL says whether q's window may select packets that are not in
 // memory: before the oldest loaded packet, or in the range eviction removed
-// (#1533). QueryPackets and QueryGroupedPackets both decide with it (#1653).
+// (#1533, not for node=). QueryPackets and QueryGroupedPackets both decide
+// with it (#1653).
 func (s *PacketStore) windowNeedsSQL(q PacketQuery) bool {
 	s.mu.RLock()
 	oldest := s.oldestLoaded
-	evicted := s.evictedMayMatchLocked(q)
+	evicted := s.evictedNeedsSQLLocked(q)
 	s.mu.RUnlock()
 	return evicted || (oldest != "" && ((q.Since != "" && q.Since < oldest) ||
 		(q.Until != "" && q.Until < oldest)))
@@ -2708,15 +2721,19 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 // queryPacketsInMemory answers q from the packets in memory. partial says
 // the window is known not to be all in memory and SQLite failed, so the
 // answer may leave packets out, and is marked so (#1533). Without it, nil
-// says an eviction has just removed packets q may select: read SQLite.
+// says an eviction has just removed packets q may select: read SQLite. A
+// node= query is answered instead, marked partial (evictedNeedsSQLLocked).
 func (s *PacketStore) queryPacketsInMemory(q PacketQuery, partial bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs, false) }()
-	if !partial && s.evictedMayMatchLocked(q) {
-		return nil
+	if s.evictedMayMatchLocked(q) {
+		if !partial && q.Node == "" {
+			return nil
+		}
+		partial = true
 	}
 
 	if q.Limit <= 0 {
@@ -2824,10 +2841,13 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 
 // queryGroupedInMemory answers a grouped q from the packets in memory.
 // known says the window is known not to be all in memory and SQLite failed,
-// so the store's packets are the best answer there is. Without it, nil says
-// an eviction has just removed packets q may select: read SQLite (#1653).
+// so the store's packets are the best answer there is; it is marked partial,
+// as QueryPackets marks its own (#1533). Without it, nil says an eviction
+// has just removed packets q may select: read SQLite (#1653). A node= query
+// is answered instead, marked partial (evictedNeedsSQLLocked).
 // A cached result needs no such check: eviction drops the cache, and a
-// result snapshotted before an eviction is never cached (cacheGroupedPackets).
+// result snapshotted before an eviction is never cached (cacheGroupedPackets),
+// so the partial flag cached with it still holds.
 func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketResult {
 	atomic.AddInt64(&s.queryCount, 1)
 
@@ -2853,8 +2873,11 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 	if s.groupedCacheTxs != nil && s.groupedCacheKey == cacheKey && time.Now().Before(s.groupedCacheExp) {
 		cachedTxs := s.groupedCacheTxs
 		cachedTotal := s.groupedCacheTotal
+		partial := known || s.groupedCachePartial
 		s.groupedCacheMu.Unlock()
-		return s.groupedPageWithRP(cachedTxs, cachedTotal, q.Offset, q.Limit)
+		res := s.groupedPageWithRP(cachedTxs, cachedTotal, q.Offset, q.Limit)
+		res.Partial = partial
+		return res
 	}
 	s.groupedCacheMu.Unlock()
 
@@ -2868,9 +2891,13 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 	}
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
-	if !known && s.evictedMayMatchLocked(q) {
-		s.mu.RUnlock()
-		return nil
+	partial := known
+	if s.evictedMayMatchLocked(q) {
+		if !known && q.Node == "" {
+			s.mu.RUnlock()
+			return nil
+		}
+		partial = true
 	}
 	results := s.filterPacketsPrepared(q, filters)
 	sorted := make([]latestTx, len(results))
@@ -2907,8 +2934,10 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 		txs[i] = sorted[i].tx
 	}
 
-	s.cacheGroupedPackets(txs, cacheKey, evictedGen)
-	return s.groupedPageWithRP(txs, total, q.Offset, q.Limit)
+	s.cacheGroupedPackets(txs, cacheKey, evictedGen, partial)
+	res := s.groupedPageWithRP(txs, total, q.Offset, q.Limit)
+	res.Partial = partial
+	return res
 }
 
 // cacheGroupedPackets caches a sorted grouped result (the StoreTx slice, not
@@ -2916,7 +2945,7 @@ func (s *PacketStore) queryGroupedInMemory(q PacketQuery, known bool) *PacketRes
 // it was snapshotted (evictedGen, s.evicted read under s.mu): that eviction
 // already dropped the cache, and publishing would keep the transmissions it
 // removed alive (#621, upstream PR 2327).
-func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evictedGen int64) {
+func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evictedGen int64, partial bool) {
 	s.groupedCacheMu.Lock()
 	defer s.groupedCacheMu.Unlock()
 	if atomic.LoadInt64(&s.evicted) != evictedGen {
@@ -2925,6 +2954,7 @@ func (s *PacketStore) cacheGroupedPackets(txs []*StoreTx, cacheKey string, evict
 	s.groupedCacheTxs = txs
 	s.groupedCacheTotal = len(txs)
 	s.groupedCacheKey = cacheKey
+	s.groupedCachePartial = partial
 	s.groupedCacheExp = time.Now().Add(3 * time.Second)
 }
 

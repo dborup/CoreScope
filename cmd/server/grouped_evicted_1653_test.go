@@ -123,19 +123,20 @@ func TestGroupedNoEvictionStaysInMemory1653(t *testing.T) {
 func TestGroupedEvictedBetweenCheckAndReadRefused1653(t *testing.T) {
 	_, base, store := setupObsCap1502ServerStore(t, 0)
 	q := PacketQuery{Since: base.Add(-10 * time.Minute).Format(time.RFC3339), Limit: 50}
-	if r := store.queryGroupedInMemory(q, false); r == nil || r.Total != 10 {
-		t.Fatalf("before eviction: %+v, want ids 2..11 from memory", r)
+	if r := store.queryGroupedInMemory(q, false); r == nil || r.Total != 10 || r.Partial {
+		t.Fatalf("before eviction: %+v, want ids 2..11 from memory, complete", r)
 	}
 	evict1533(t, store, 7)
 	if r := store.queryGroupedInMemory(q, false); r != nil {
 		t.Fatalf("after eviction: %+v, want nil (ids 1..7 are gone from memory)", r)
 	}
-	if r := store.queryGroupedInMemory(q, true); r == nil || r.Total != 4 {
-		t.Fatalf("known gap: %+v, want the 4 packets still in memory", r)
+	if r := store.queryGroupedInMemory(q, true); r == nil || r.Total != 4 || !r.Partial {
+		t.Fatalf("known gap: %+v, want the 4 packets still in memory, partial", r)
 	}
 }
 
-// When SQLite cannot be read, the grouped query still answers from memory.
+// When SQLite cannot be read, the grouped query still answers from memory,
+// and says it is partial, as QueryPackets does (#1533; review F3).
 func TestGroupedEvictedRangeSQLFailureFallsBackToMemory1653(t *testing.T) {
 	router, base, store := setupObsCap1502ServerStore(t, 0)
 	evict1533(t, store, 7)
@@ -149,6 +150,12 @@ func TestGroupedEvictedRangeSQLFailureFallsBackToMemory1653(t *testing.T) {
 	}
 	if got, total := grouped1653IDs(t, body); fmt.Sprint(got) != "[11 10 9 8]" || total != 4 {
 		t.Fatalf("grouped = %v (total %d), want the in-memory [11 10 9 8]", got, total)
+	}
+	var a struct {
+		Partial bool `json:"partial"`
+	}
+	if err := json.Unmarshal(body, &a); err != nil || !a.Partial {
+		t.Fatalf("partial = false (%v), want true (ids 1..7 are gone): %s", err, body)
 	}
 }
 
