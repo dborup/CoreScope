@@ -408,7 +408,7 @@ func TestMeshguideAreaFilterCovers(t *testing.T) {
 		{"dkregion:" + sjl, MeshguideAreas{Regions: []string{sjl}}, true},
 		{"dkregion:" + sjl, MeshguideAreas{Regions: []string{nord}, Landsdele: []string{fyn}}, false},
 	} {
-		f, err := meshguideAreaFilter(idx, c.area)
+		f, _, err := meshguideAreaFilter(idx, c.area)
 		if err != nil {
 			t.Fatal(err)
 		}

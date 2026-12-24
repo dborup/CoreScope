@@ -951,6 +951,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
