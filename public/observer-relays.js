@@ -25,7 +25,7 @@
   var TITLE = 'Repeaters your traffic depends on';
   var WINDOWS = [{ hours: 24, label: '24 h', param: null }, { hours: 168, label: '7 d', param: '7d' }];
   var VISIBLE_ROWS = 10; // "Carried" rows before "Show all"
-  var PANEL_SECTIONS = ['score-data', 'obs-placement']; // ?section= values that open a panel
+  var PANEL_SECTIONS = ['score', 'score-data', 'obs-placement']; // ?section= values that open a panel
 
   function hashParams(hash) {
     var s = String(hash || '');
@@ -292,7 +292,7 @@
     var status = e && e.status;
     if (status === 429 || status === 503) return 'the server is busy (' + status + '). Try again in a moment.';
     if (status) return 'the server answered with an error (' + status + ').';
-    return 'no answer from the server. Check the connection.';
+    return 'no usable answer from the server. Check the connection.';
   }
 
   // errorSection: a failed request. The note, a Retry button

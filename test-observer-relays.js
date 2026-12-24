@@ -96,8 +96,9 @@ t('windowHash writes the window and section=relays, keeps other params', () => {
 t('windowHash keeps another open section (review 9)', () => {
   assert.strictEqual(R.windowHash('#/observers/ABC?section=score-data', 168), '#/observers/ABC?section=score-data&relays=7d');
   assert.strictEqual(R.windowHash('#/observers/ABC?relays=7d&section=obs-placement', 24), '#/observers/ABC?section=obs-placement');
+  assert.strictEqual(R.windowHash('#/observers/ABC?section=score', 168), '#/observers/ABC?section=score&relays=7d');
   // A section that is only a place to scroll to gives way: the link opens here.
-  for (const s of ['neighbors', 'score', 'exit-hint']) assert.strictEqual(R.windowHash('#/observers/ABC?section=' + s, 168), '#/observers/ABC?section=relays&relays=7d');
+  for (const s of ['neighbors', 'exit-hint']) assert.strictEqual(R.windowHash('#/observers/ABC?section=' + s, 168), '#/observers/ABC?section=relays&relays=7d');
 });
 
 t('pct rounds and shows <1% for a small non-zero share', () => {
@@ -248,8 +249,8 @@ t('errorText is for the reader: the status, never the API path', () => {
   assert.strictEqual(R.errorText(api(429)), 'the server is busy (429). Try again in a moment.');
   assert.strictEqual(R.errorText(api(503)), 'the server is busy (503). Try again in a moment.');
   assert.strictEqual(R.errorText(api(500)), 'the server answered with an error (500).');
-  assert.strictEqual(R.errorText(new TypeError('Failed to fetch')), 'no answer from the server. Check the connection.');
-  assert.strictEqual(R.errorText(undefined), 'no answer from the server. Check the connection.');
+  assert.strictEqual(R.errorText(new TypeError('Failed to fetch')), 'no usable answer from the server. Check the connection.');
+  assert.strictEqual(R.errorText(undefined), 'no usable answer from the server. Check the connection.');
 });
 
 t('describe: empty and thin states', () => {

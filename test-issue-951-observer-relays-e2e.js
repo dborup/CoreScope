@@ -271,6 +271,30 @@ async function section(page) {
     await ctx.close();
   });
 
+  await step('375x560 a late answer leaves the focus and the scroll with a reader who moved on; the score breakdown stays open', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+    const page = await ctx.newPage();
+    let hold = null;
+    await page.route('**/api/observers/*/relays*', async (route) => {
+      const h = Number(new URL(route.request().url()).searchParams.get('hours'));
+      if (h === 168) await new Promise(r => { hold = r; });
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(routed(h)) }).catch(() => {});
+    });
+    await page.goto(BASE + '/?r=' + Date.now() + '#/observers/' + A + '?section=score', { waitUntil: 'domcontentloaded' });
+    await section(page);
+    await page.locator('.obs-relays-win[data-hours="168"]').tap();
+    await page.evaluate(() => { document.getElementById('obsDaysSelect').focus(); window.scrollTo(0, 0); });
+    await page.waitForFunction(() => window.scrollY === 0);
+    hold();
+    await page.waitForSelector('[data-testid="obs-relays"][data-hours="168"]', { state: 'attached' });
+    await page.waitForTimeout(300);
+    const r = await page.evaluate(() => ({ focus: document.activeElement && document.activeElement.id, y: window.scrollY, hash: location.hash }));
+    assert.equal(r.focus, 'obsDaysSelect', JSON.stringify(r));
+    assert.equal(r.y, 0, JSON.stringify(r));
+    assert.match(r.hash, /section=score&relays=7d/);
+    await ctx.close();
+  });
+
   await step('1280x800 a withheld dependency and no visible one: no contradiction', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await ctx.newPage();

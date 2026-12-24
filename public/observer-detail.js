@@ -940,24 +940,25 @@ window.ObserverDetailNaiveBanner = {
     });
   }
 
-  // placeRelaysSection draws build(opts) into the region. Focus inside the
-  // region (a window button, Retry) moves to the pressed window button, so
-  // a redraw never drops it to <body>.
+  // focusRelaysWindow: the pressed window button, or the first one that can
+  // take focus (7 d is pressed but disabled on a server that keeps a day or
+  // less).
   function focusRelaysWindow(region) {
-    // 7 d is pressed but disabled on a server that keeps a day or less.
     var btn = region.querySelector('.obs-relays-win[aria-pressed="true"]:not(:disabled)')
       || region.querySelector('.obs-relays-win:not(:disabled)');
     if (btn) btn.focus();
   }
 
+  // placeRelaysSection draws build(opts) into the region. Focus inside the
+  // region (a window button, Retry) goes to the window buttons, so a redraw
+  // never drops it to <body>. A reader who has moved on meanwhile keeps the
+  // focus and the place on the page.
   function placeRelaysSection(id, generation, build) {
     var region = document.getElementById('obsRelaysRegion');
     if (!region) return;
     var R = window.ObserverRelays;
     var hadFocus = region.contains(document.activeElement);
-    function refill() {
-      fillRelaysSection(id, generation).then(function () { focusRelaysWindow(region); });
-    }
+    function refill() { fillRelaysSection(id, generation); }
     region.textContent = '';
     region.appendChild(build({
       hours: R.windowFromHash(location.hash),
