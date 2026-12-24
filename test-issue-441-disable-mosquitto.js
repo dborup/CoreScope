@@ -17,6 +17,10 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// Removed when the process ends, also after a failure.
+const tempDirs = [];
+process.on('exit', () => { for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 const root = __dirname;
 let passed = 0;
 let failed = 0;
@@ -35,6 +39,7 @@ const show = (v) => (v === null ? '<unset>' : JSON.stringify(v));
 // silently running the entrypoint against the real filesystem.
 function entrypointSandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs441-ep-'));
+  tempDirs.push(dir);
   fs.mkdirSync(path.join(dir, 'app', 'data'), { recursive: true });
   const stub = path.join(dir, 'supervisord');
   fs.writeFileSync(stub, '#!/bin/sh\necho "argv: $*"\n');
@@ -134,6 +139,7 @@ function manage(args, opts) {
 
 function runManage(args, { value, route = 'env', config = externalWithGoodBroker }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs441-ms-'));
+  tempDirs.push(dir);
   fs.copyFileSync(path.join(root, 'manage.sh'), path.join(dir, 'manage.sh'));
   for (const name of ['docker-compose.yml', 'docker-compose.no-mosquitto.yml']) {
     fs.copyFileSync(path.join(root, name), path.join(dir, name));
