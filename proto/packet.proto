@@ -121,6 +121,8 @@ message GroupedPacket {
   optional double snr = 14;
   // Best RSSI across observations.
   optional double rssi = 15;
+  // Transmission ID. Rows with the same `latest` are ordered by it, newest first.
+  int64 id = 16;
 }
 
 // ─── Byte Breakdown ────────────────────────────────────────────────────────────

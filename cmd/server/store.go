@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"container/heap"
 	"crypto/sha256"
 	"database/sql"
@@ -1215,7 +1216,7 @@ func (s *PacketStore) Load() error {
 				RawHex:      nullStrVal(rawHex),
 				Hash:        hashStr,
 				FirstSeen:   nullStrVal(firstSeen),
-				LatestSeen:  nullStrVal(firstSeen),
+				LatestSeen:  latestSeenForm(nullStrVal(firstSeen)),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
 				DecodedJSON: nullStrVal(decodedJSON),
@@ -1280,9 +1281,7 @@ func (s *PacketStore) Load() error {
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
 			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 			s.analyticsHistory.observedFrom = earlierNodeAnalyticsEvidence(s.analyticsHistory.observedFrom, obs.Timestamp)
-			if obs.Timestamp > tx.LatestSeen {
-				tx.LatestSeen = obs.Timestamp
-			}
+			tx.raiseLatestSeen(obs.Timestamp)
 
 			s.byObsID[oid] = obs
 			if oid > s.maxObsID {
@@ -1546,7 +1545,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				RawHex:      nullStrVal(rawHex),
 				Hash:        hashStr,
 				FirstSeen:   nullStrVal(firstSeen),
-				LatestSeen:  nullStrVal(firstSeen),
+				LatestSeen:  latestSeenForm(nullStrVal(firstSeen)),
 				RouteType:   nullIntPtr(routeType),
 				PayloadType: nullIntPtr(payloadType),
 				DecodedJSON: nullStrVal(decodedJSON),
@@ -1598,9 +1597,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 
 			tx.mergeObservedPathHashSize(obsPJ)
 			localTrackedBytes += tx.addObservation(obs, knownObserver)
-			if obs.Timestamp > tx.LatestSeen {
-				tx.LatestSeen = obs.Timestamp
-			}
+			tx.raiseLatestSeen(obs.Timestamp)
 
 			localByObsID[oid] = obs
 			if oid > localMaxObsID {
@@ -2781,23 +2778,40 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	type latestTx struct {
 		tx     *StoreTx
 		latest string
+		id     int
 	}
 	filters := s.preparePacketFilters(q)
 	s.mu.RLock()
 	results := s.filterPacketsPrepared(q, filters)
 	sorted := make([]latestTx, len(results))
 	for i, tx := range results {
-		sorted[i] = latestTx{tx: tx, latest: tx.LatestSeen}
+		sorted[i] = latestTx{tx: tx, latest: tx.LatestSeen, id: tx.ID}
 	}
 	evictedGen := atomic.LoadInt64(&s.evicted)
 	s.mu.RUnlock()
 
 	total := len(sorted)
 
-	// Full sort by LatestSeen DESC so the cached slice supports all page offsets.
+	// Full sort by LatestSeen DESC so the cached slice supports all page
+	// offsets. Rows heard in the same second tie; they go by transmission
+	// id DESC (the newest transmission first), as in the SQL fallback
+	// (db.QueryGroupedPackets) and on the Packets page (compareGroupedRows
+	// in public/packets.js), so a reload keeps their order (#1578). Two
+	// passes: sorting by latest alone keeps pdqsort's fast path for runs of
+	// equal keys, then each run, a few rows long, is sorted by id.
 	slices.SortFunc(sorted, func(a, b latestTx) int {
 		return strings.Compare(b.latest, a.latest)
 	})
+	for i := 0; i < len(sorted); {
+		j := i + 1
+		for j < len(sorted) && sorted[j].latest == sorted[i].latest {
+			j++
+		}
+		if j-i > 1 {
+			slices.SortFunc(sorted[i:j], func(a, b latestTx) int { return cmp.Compare(b.id, a.id) })
+		}
+		i = j
+	}
 	txs := make([]*StoreTx, len(sorted))
 	for i := range sorted {
 		txs[i] = sorted[i].tx
@@ -2911,6 +2925,7 @@ func groupedTxsToPage(txs []*StoreTx, total, offset, limit int) (*PacketResult, 
 		// public/packets.js.
 		distinctIatas := storeTxDistinctIatas(tx)
 		m := map[string]interface{}{
+			"id":                tx.ID,
 			"hash":              strOrNil(tx.Hash),
 			"first_seen":        strOrNil(tx.FirstSeen),
 			"count":             tx.ObservationCount,
@@ -3788,7 +3803,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				RawHex:      r.rawHex,
 				Hash:        r.hash,
 				FirstSeen:   r.firstSeen,
-				LatestSeen:  r.firstSeen,
+				LatestSeen:  latestSeenForm(r.firstSeen),
 				RouteType:   r.routeType,
 				PayloadType: r.payloadType,
 				DecodedJSON: r.decodedJSON,
@@ -3875,9 +3890,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			tx.mergeObservedPathHashSize(r.pathJSON)
 			propAdded = append(propAdded, propObsRef{tx, obs}) // #1111 M1
 			s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
-			if obs.Timestamp > tx.LatestSeen {
-				tx.LatestSeen = obs.Timestamp
-			}
+			tx.raiseLatestSeen(obs.Timestamp)
 			s.byObsID[oid] = obs
 			if oid > s.maxObsID {
 				s.maxObsID = oid
@@ -4296,9 +4309,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		tx.mergeObservedPathHashSize(r.pathJSON)
 		s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
 		newObs = append(newObs, obs)
-		if obs.Timestamp > tx.LatestSeen {
-			tx.LatestSeen = obs.Timestamp
-		}
+		tx.raiseLatestSeen(obs.Timestamp)
 		s.byObsID[r.obsID] = obs
 		if r.obsID > s.maxObsID {
 			s.maxObsID = r.obsID
@@ -5209,6 +5220,42 @@ func (s *PacketStore) txToMapDeferredRP(tx *StoreTx, jobs *[]resolvedPathJob, in
 func strOrNil(s string) interface{} {
 	if s == "" {
 		return nil
+	}
+	return s
+}
+
+// raiseLatestSeen moves LatestSeen up to ts, a reception time, in
+// latestSeenForm (#1578). An equal ts is taken too: the reception's string
+// then backs LatestSeen, and the copy latestSeenForm made of first_seen is
+// not kept. Caller holds s.mu for writing.
+func (tx *StoreTx) raiseLatestSeen(ts string) {
+	if ts = latestSeenForm(ts); ts >= tx.LatestSeen {
+		tx.LatestSeen = ts
+	}
+}
+
+// latestSeenForm returns a transmission time in the form the store's
+// observation times have ("2006-01-02T15:04:05.000Z", what
+// strftime('%Y-%m-%dT%H:%M:%fZ') renders), so LatestSeen holds one form.
+// first_seen is written in whole seconds ("…:05Z"); without this a
+// transmission heard only in the second of its first_seen kept "…:05Z",
+// which as a string is newer than "…:05.000Z" of the same second, so the
+// grouped sort's tie-break by id never ran (#1578). The two common forms
+// cost a length check (and one concatenation); anything else is parsed,
+// and left as it is when it does not parse.
+func latestSeenForm(s string) string {
+	switch {
+	case len(s) == 24 && s[10] == 'T' && s[19] == '.' && s[23] == 'Z':
+		return s
+	case len(s) == 20 && s[10] == 'T' && s[19] == 'Z':
+		return s[:19] + ".000Z"
+	case s == "":
+		return s
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05.000Z")
+		}
 	}
 	return s
 }

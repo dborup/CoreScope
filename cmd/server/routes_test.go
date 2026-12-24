@@ -3232,8 +3232,10 @@ func TestLatestSeenMaintained(t *testing.T) {
 			t.Errorf("packet %s has empty LatestSeen (FirstSeen=%s)", tx.Hash, tx.FirstSeen)
 			continue
 		}
-		// LatestSeen must be >= FirstSeen (string comparison works for RFC3339/ISO8601)
-		if tx.LatestSeen < tx.FirstSeen {
+		// LatestSeen must be >= FirstSeen. String order is time order only
+		// within one form: LatestSeen is "…:05.000Z", first_seen "…:05Z"
+		// (#1578), so compare first_seen in LatestSeen's form.
+		if tx.LatestSeen < latestSeenForm(tx.FirstSeen) {
 			t.Errorf("packet %s: LatestSeen %q < FirstSeen %q", tx.Hash, tx.LatestSeen, tx.FirstSeen)
 		}
 		// For packets with observations, LatestSeen must be >= all observation timestamps.

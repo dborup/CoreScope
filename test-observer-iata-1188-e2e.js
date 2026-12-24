@@ -70,20 +70,27 @@ async function run() {
     const iata = (await firstBadge.textContent() || '').trim();
     assert(/^[A-Z]{3}$/.test(iata), `expected IATA, got "${iata}"`);
 
+    // The IATA badges of each drawn row
+    const rowAreas = () => page.evaluate(() =>
+      Array.from(document.querySelectorAll('#pktTable tbody tr[data-hash]'), tr =>
+        Array.from(tr.querySelectorAll('td.col-observer .badge-iata'), b => b.textContent.trim())));
+    assert((await rowAreas()).some(areas => !areas.includes(iata)),
+      `precondition: every drawn row has IATA ${iata}, so the filter has nothing to remove`);
+
     // Apply the filter — `iata == "XXX"` should leave rows visible
     const input = await page.$('#packetFilterInput');
     assert(input, 'packet filter input not found');
     await input.fill(`iata == "${iata}"`);
     await page.waitForTimeout(500); // debounce
 
-    const rowsAfter = await page.$$('table tbody tr:not([id^=vscroll])');
+    const rowsAfter = await rowAreas();
     assert(rowsAfter.length > 0, `expected matching rows for iata == "${iata}"`);
 
-    // Every remaining observer cell should carry the same IATA
-    const badges = await page.$$('td.col-observer .badge-iata');
-    for (const b of badges) {
-      const t = (await b.textContent() || '').trim();
-      assert(t === iata, `unexpected IATA ${t} in row when filter is iata == "${iata}"`);
+    // Every remaining row should carry the IATA. A packet heard in several
+    // areas has a badge for each (#1189), so its row may show others too.
+    // Whether such rows match depends on which row comes first (#1578).
+    for (const areas of rowsAfter) {
+      assert(areas.includes(iata), `row with IATA ${areas.join('+') || '(none)'} when filter is iata == "${iata}"`);
     }
   });
 

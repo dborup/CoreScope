@@ -953,6 +953,20 @@ console.log('\n=== packets.js: sortGroupChildren ===');
     api.refreshGroupHeader(group);
     assert.strictEqual(group.observer_id, 'd', 'id 43 before 44');
   });
+  // #1578: takeHeaderFrom keeps the id of the header it takes, so a later
+  // live tie compares with that header and not with an earlier one.
+  test('takeHeaderFrom remembers the observation id of the header (#1578)', () => {
+    const group = api.newLiveGroup(frame1552(20, 'b', '["AA"]', 't2'));
+    api.setFetchedChildren(group, { hash: 'h', id: 1 }, [fetchedObs(10, 'c', 'CCC', '["BB"]', 't1'),
+      fetchedObs(20, 'b', 'AAA', '["AA"]', 't2')]);
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'c', 'id 10 heads the row');
+    // Heard after id 10: with the header's id still 20, id 15 would take it.
+    api.mergeLiveObservation(group, frame1552(15, 'd', '["CC"]', 't3'));
+    assert.strictEqual(group.observer_id, 'c', 'a live tie with id 15 must not take the header of id 10');
+    api.refreshGroupHeader(group);
+    assert.strictEqual(group.observer_id, 'c', 'refreshGroupHeader agrees');
+  });
   test('setFetchedChildren recounts observer_count and distinct_iatas from the whole list (#1517)', () => {
     const group = liveGroup({ observer_count: 4, distinct_iatas: ['AAA', 'ZZZ'] });
     const observations = [fetchedObs(1, 'a', 'AAA', '["AA"]', 't0'), fetchedObs(2, 'b', 'CCC', '[]', 't1'),
@@ -2637,6 +2651,40 @@ console.log('\n=== packets.js: the DAGI param (#740 M3b) ===');
     } finally { delete ctx.window.DagiFilter; }
     assert.strictEqual(api.buildPacketsQuery(15, '', true), '', 'no DagiFilter loaded');
   });
+}
+
+console.log('\n=== packets.js: grouped rows heard in the same second (#1578) ===');
+{
+  const ctx = loadPacketsSandbox();
+  loadInCtx(ctx, 'public/table-sort.js');
+  const api = ctx._packetsTestAPI;
+  const at = s => '2026-12-23T10:00:0' + s + '.000Z';
+  // Rows in the order they arrived: a new live row is put first (unshift)
+  // before the re-sort, so it leads the rows heard in its second. A grouped
+  // row's `id` is its transmission's; the hashes are not in id order.
+  const arrival = () => [{ id: 7, hash: 'dd', latest: at(5) }, { id: 9, hash: 'aa', latest: at(5) },
+    { id: 3, hash: 'ee', latest: at(6) }, { id: 8, hash: 'ff', latest: at(5) }, { id: 12, hash: 'bb', latest: at(4) }];
+  const sortedHashes = (column, direction, rows) => {
+    api._setSortState(column, direction);
+    api._setPackets(rows);
+    api.resortGroupedPackets();
+    return [...api._packetHashes()];
+  };
+  // The live re-sort itself, through init() and the WS handler, is in
+  // test-1578-packets-live-tie.js.
+  try {
+    test('a new live row carries its transmission id, the tie-break (#1578)', () => {
+      const g = api.newLiveGroup({ id: 10, hash: 'cc', observation_id: 55, observation_timestamp: at(5),
+        timestamp: at(1), first_seen: at(1), observer_id: 'o', path_json: '[]' });
+      assert.strictEqual(g.id, 10);
+      // Heard in the same second as aa (id 9) and ff (id 8): the newer
+      // transmission goes first, as after a reload.
+      const rows = [g].concat(arrival());
+      assert.deepStrictEqual(sortedHashes('time', 'desc', rows), ['ee', 'cc', 'aa', 'ff', 'dd', 'bb']);
+    });
+  } finally {
+    api._setSortState(null, 'desc');
+  }
 }
 
 testChannelDestinations().then(() => {

@@ -1797,12 +1797,8 @@
               if (h) hashIndex.set(h, newGroup);
             }
           }
-          // Re-sort by active sort column (or latest DESC as default), then evict oldest beyond the limit
-          if (_packetSortColumn) {
-            sortPacketsArray();
-          } else {
-            packets.sort((a, b) => (b.latest || '').localeCompare(a.latest || ''));
-          }
+          // Re-sort, then evict oldest beyond the limit
+          resortGroupedPackets();
           if (packets.length > PACKET_LIMIT) {
             const evicted = packets.splice(PACKET_LIMIT);
             for (const p of evicted) { if (p.hash) hashIndex.delete(p.hash); }
@@ -3683,6 +3679,36 @@
     _vsScrollHandler = null;
   }
 
+  // Rows heard in the same second tie on `latest`. The server breaks the
+  // tie by transmission id, the newest transmission first
+  // (QueryGroupedPackets and its SQL fallback in cmd/server), and so does
+  // the page, so a live re-sort and a reload show one order (#1578). A
+  // grouped row's `id` and a live frame's `id` are the transmission's, a
+  // JSON number. Ascending here; callers pick the direction. Rows without
+  // an id tie (undefined compares false both ways).
+  function compareTxId(a, b) {
+    const ia = a.id, ib = b.id;
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  }
+
+  // The server's order of grouped rows: latest DESC, then id DESC. Plain
+  // string order for `latest`, as Go's strings.Compare and SQLite's.
+  function compareGroupedRows(a, b) {
+    const la = a.latest || '', lb = b.latest || '';
+    if (la !== lb) return la < lb ? 1 : -1;
+    return compareTxId(b, a);
+  }
+
+  // Grouped rows after a live update: by the active sort column, or the
+  // server's order when none is set.
+  function resortGroupedPackets() {
+    if (_packetSortColumn) {
+      sortPacketsArray();
+    } else {
+      packets.sort(compareGroupedRows);
+    }
+  }
+
   /** Sort the packets array by the current sort column. Called before renderTableRows. */
   function sortPacketsArray() {
     if (!_packetSortColumn || !packets.length) return;
@@ -3722,6 +3748,8 @@
       } else {
         result = TableSort.comparators.text(va, vb);
       }
+      // A time tie goes by transmission id, so Time ↓ is the server's order (#1578).
+      if (result === 0 && isDate) result = compareTxId(a, b);
       // Stable tiebreaker: sort by timestamp (desc) when primary values are equal
       if (result === 0 && !isDate) {
         result = TableSort.comparators.date(
@@ -5099,9 +5127,11 @@
   // A row for a packet first heard live: the fields of a grouped API row
   // (groupedTxsToPage in cmd/server/store.go) that the row and the filter
   // read, so `snr > 5` or the Scope cell is the same before a reload (#1470).
-  // Its time is the reception's, as `latest` is after a reload (#1552).
+  // Its time is the reception's, as `latest` is after a reload (#1552). Its
+  // id is the transmission's (a frame's `id`), which orders a tie (#1578).
   function newLiveGroup(p) {
     return {
+      id: p.id,
       hash: p.hash,
       count: 1,
       observer_count: 1,
@@ -5462,6 +5492,8 @@
       buildReplayPackets,
       renderTableRows,
       _setPackets: function(p) { packets = p; },
+      resortGroupedPackets,
+      _setSortState: function(column, direction) { _packetSortColumn = column; _packetSortDirection = direction; },
       _packetHashes: function() { return packets.map(p => p.hash); },
       // A copy of one grouped row's data fields, without the caches (#1497).
       _packetRow: function(h) {

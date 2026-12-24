@@ -100,17 +100,24 @@ func TestLiveFrameReception1552_NewTransmissionAndLateObservation(t *testing.T) 
 	checkFrame1552(t, frames[`["AA"]`], 2, t2, fs, 2)
 	checkFrame1552(t, frames[`["BB"]`], 3, t3, fs, 2)
 
-	// A reception of a transmission already in the store.
+	// Two receptions of a transmission already in the store. The second is
+	// older than the first (#1578): a frame that carried the transmission's
+	// newest time instead of its own reception's would show here.
 	rmInsertObs(t, db, 4, 2, 1, `["CC"]`, "110000", base.Add(50*time.Second).Unix())
+	rmInsertObs(t, db, 5, 2, 2, `["DD"]`, "110000", base.Add(35*time.Second).Unix())
 	maps, _ = s.IngestNewObservations(3, 100)
 	frames = decodeFrames1552(t, maps)
-	if len(frames) != 1 {
-		t.Fatalf("IngestNewObservations frames = %d, want 1", len(frames))
+	if len(frames) != 2 {
+		t.Fatalf("IngestNewObservations frames = %d, want 2", len(frames))
 	}
 	s.mu.RLock()
-	t4, latest := s.byObsID[4].Timestamp, tx.LatestSeen
+	t4, t5, latest := s.byObsID[4].Timestamp, s.byObsID[5].Timestamp, tx.LatestSeen
 	s.mu.RUnlock()
+	if t5 >= t4 || t5 == latest {
+		t.Fatalf("setup: reception 5 (%q) must be older than 4 (%q) and the newest (%q)", t5, t4, latest)
+	}
 	checkFrame1552(t, frames[`["CC"]`], 4, t4, fs, 2)
+	checkFrame1552(t, frames[`["DD"]`], 5, t5, fs, 2)
 	// The newest frame's time is what a reload shows as the row's time:
 	// the grouped row's `latest` (groupedTxsToPage).
 	if got := frames[`["CC"]`].Packet.ObservationTimestamp; got != latest {
