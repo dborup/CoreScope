@@ -12,6 +12,10 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// Removed when the process ends, also after a failure.
+const tempDirs = [];
+process.on('exit', () => { for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 const root = __dirname;
 let passed = 0;
 let failed = 0;
@@ -24,6 +28,7 @@ function test(name, fn) {
 // `docker` so manage.sh's compose detection succeeds without a daemon.
 function sandbox({ env = {}, config = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs372-'));
+  tempDirs.push(dir);
   fs.copyFileSync(path.join(root, 'manage.sh'), path.join(dir, 'manage.sh'));
   fs.chmodSync(path.join(dir, 'manage.sh'), 0o755);
   for (const name of ['docker-compose.yml', 'docker-compose.no-mosquitto.yml']) {
