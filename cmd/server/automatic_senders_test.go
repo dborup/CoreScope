@@ -925,37 +925,56 @@ func TestAutomaticSendersAttributionStartsAtDetection1645(t *testing.T) {
 	}
 }
 
-// PR#1667 review round 2, finding 2: a bot only a 5-min-fast observer
-// hears, then one ordinary row, then silence. The newest row is older than
-// the fast observer's events; the clock must still reach them, or the last
-// messages wait and the entry runs until the next packet.
-func TestAutomaticSendersHeldEventsLeaveOnAQuietStore1645(t *testing.T) {
-	const lead = 5 * time.Minute
+// PR#1667 review round 3, finding 1: a 90-s-fast observer that hears only
+// its own packets must not cost an honest bot the row its slowest observer
+// stores 40 s late, on a store with no other traffic: the live run and a
+// rebuild list the same bot.
+func TestAutomaticSendersFastObserverLeavesHonestBotAlone1645(t *testing.T) {
+	type row struct {
+		store, ts time.Time
+		hash      string
+		ch        byte
+		path      string
+	}
+	t0 := asAt(time.Hour)
+	var rows []row
+	for i := 0; i < 30; i++ {
+		at := t0.Add(time.Duration(i) * 7 * time.Minute)
+		for _, o := range []struct{ heard, late time.Duration }{{time.Second, time.Second}, {3 * time.Second, 2 * time.Second}, {6 * time.Second, 40 * time.Second}} {
+			rows = append(rows, row{at.Add(o.heard + o.late), at.Add(o.heard), fmt.Sprintf("b%04d", i), 0x7f, `["68CE","0102"]`})
+		}
+	}
+	for j := 0; j < 70; j++ {
+		at := t0.Add(time.Duration(j)*3*time.Minute + 37*time.Second)
+		rows = append(rows, row{at.Add(300 * time.Millisecond), at.Add(90 * time.Second), fmt.Sprintf("l%04d", j), 0x01, `["0102"]`})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].store.Before(rows[j].store) })
 	h := newASHarness(t, nil)
-	at := func(i int) time.Time { return asAt(time.Hour).Add(time.Duration(i) * 2 * time.Minute) }
-	for i := 0; i < 12; i++ {
-		h.now = at(i)
-		h.w.feedAll([]asRecord{h.hear(asTx(fmt.Sprintf("q%04d", i), 0x7f, 99, ""), at(i).Add(lead), `["68CE","0102"]`)})
-		h.advance(h.now)
+	newest := t0
+	next := 0
+	for h.now = t0; next < len(rows); h.now = h.now.Add(5 * time.Second) {
+		for next < len(rows) && !rows[next].store.After(h.now) {
+			r := rows[next]
+			h.w.feedAll([]asRecord{h.hear(asTx(r.hash, r.ch, 99, ""), r.ts, r.path)})
+			newest = r.ts
+			next++
+		}
+		h.advance(newest)
 	}
-	h.now = at(11).Add(20 * time.Second)
-	last := h.now // an ordinary row of another type is the store's newest
-	for i := 1; i <= 3*60; i++ {
-		h.now = last.Add(time.Duration(i) * time.Minute)
-		h.advance(last)
+	bot := func(s *asSnapshot) asEntryView {
+		for _, e := range s.entries {
+			if e.Channel == 0x7f {
+				return e
+			}
+		}
+		t.Fatal("the bot is not listed")
+		return asEntryView{}
 	}
-	if n := h.w.hold.Len(); n != 0 {
-		t.Fatalf("%d events still held after 3 h", n)
-	}
-	// The newest message of any quiet store stays in the detector's reorder
-	// buffer (reorderDelay of data time), a fast observer's or not.
-	if e := asOnly(t, h.snap()); e.Messages != 11 {
-		t.Fatalf("%d messages counted, want all but the newest of 12", e.Messages)
-	}
-	live := h.snap()
+	live := bot(h.snap())
 	h.rebuild()
-	h.advance(last)
-	asSameEntries(t, "quiet store, live vs restart", live, h.snap())
+	if again := bot(h.snap()); again.ID != live.ID || again.Since != live.Since || again.Period != live.Period {
+		t.Fatalf("the bot differs after a restart:\n%+v\n%+v", live, again)
+	}
 }
 
 // PR#1667 review round 2, finding 3: observations of one message wait in
@@ -979,4 +998,35 @@ func TestAutomaticSendersTickFeedsTheQueueFirst1645(t *testing.T) {
 	if h.w.clock != start.Add(2*time.Minute).UnixNano() {
 		t.Fatal("the tick did not move the clock")
 	}
+}
+
+// The newest row is read before the queue is taken: a row stored in
+// between waits for the next step, and the clock must not pass it.
+func TestAutomaticSendersTickReadsNewestBeforeTheQueue1645(t *testing.T) {
+	h := newASHarness(t, nil)
+	a := &automaticSenders{cfg: h.cfg, now: func() time.Time { return h.now }}
+	tx := asTx("tick0002", 0x7f, 99, "")
+	start := asAt(time.Hour)
+	path := `["68CE","0102"]`
+	h.w.feedAll([]asRecord{h.hear(tx, start, path)})
+	late := h.hear(tx, start.Add(2*time.Second), path)
+	st := &queueOnReadStore{a: a, rec: late, newest: start.Add(2 * time.Minute)}
+	a.step(h.w, st, true, nil)
+	a.step(h.w, st, false, nil)
+	if s := h.w.norm.Stats(); s.Late != 0 || s.Accepted != 2 {
+		t.Fatalf("%d late, %d accepted, want both rows counted", s.Late, s.Accepted)
+	}
+}
+
+// queueOnReadStore stores a row at the moment its newest time is read.
+type queueOnReadStore struct {
+	a      *automaticSenders
+	rec    asRecord
+	newest time.Time
+}
+
+func (q *queueOnReadStore) asRebuildRecords() []asRecord { return nil }
+func (q *queueOnReadStore) asNewestObsTime() int64 {
+	q.a.queue = append(q.a.queue, q.rec)
+	return q.newest.UnixNano()
 }

@@ -494,7 +494,6 @@ type asWorker struct {
 	norm  *anomaly.Normalizer
 	det   *anomaly.Detector
 	clock int64 // arrival clock: newest observation time fed (unix nanos)
-	maxTS int64 // newest stored time fed; ahead of clock while a fast observer's row waits
 	// facts of transmissions pending in the Normalizer, by ID; bounded by
 	// the Normalizer's pending cap (an entry leaves when its event does)
 	facts   map[anomaly.TxID]*asTxFacts
@@ -582,9 +581,6 @@ func (w *asWorker) feedAll(recs []asRecord) {
 func (w *asWorker) feed(r *asRecord, arrival int64) {
 	if arrival > w.clock {
 		w.clock = arrival
-	}
-	if r.ts > w.maxTS {
-		w.maxTS = r.ts
 	}
 	if w.firstData == 0 || r.ts < w.firstData {
 		w.firstData = r.ts
@@ -685,17 +681,15 @@ func (w *asWorker) collect(res anomaly.Result) {
 
 // advance moves both clocks to the store's newest observation time (never
 // back, never past the future guard), so pending transmissions finalize
-// and quiet episodes end without new traffic. The newest time fed counts
-// too: the row stored last may be older than a fast observer's row before
-// it, whose event would otherwise wait for the next packet. A rebuild
-// reaches the same clock, because by then that time has passed.
+// and quiet episodes end without new traffic. Only stored rows move the
+// clock: following a fast observer's stamp ahead of them would finalize an
+// honest message before its slowest observer's row came (a rebuild counts
+// that row). So on a quiet store a fast observer's own events wait for the
+// next row.
 func (w *asWorker) advance(newest int64) {
 	now := w.now().UnixNano()
 	if newest > now+int64(asFutureTolerance) {
 		newest = 0
-	}
-	if w.maxTS > newest {
-		newest = w.maxTS
 	}
 	if newest > now {
 		newest = now // as feedAll: nothing is received in the future
