@@ -77,16 +77,17 @@
     });
     var groups = order.map(function (k) {
       var runs = byKey[k].slice().sort(byNewest);
-      return {
-        key: k,
-        head: runs[0],
-        runs: runs,
-        running: runs[0].running === true,
-        runningRuns: runs.filter(function (r) { return r.running === true; }).length,
-        messages: runs.reduce(function (s, r) { return s + num(r.messages); }, 0),
-        // when its first run began: the Messages column counts every run
-        since: runs.reduce(function (m, r) { var t = ms(r.since); return t && (!m || t < ms(m)) ? str(r.since) : m; }, ''),
-      };
+      // since: when its first run began (the Messages column counts every
+      // run); runningRuns: Running counts senders, and a row can hold two.
+      var g = { key: k, head: runs[0], runs: runs, running: runs[0].running === true, runningRuns: 0, messages: 0, since: '' };
+      var first = 0;
+      runs.forEach(function (r) {
+        if (r.running === true) g.runningRuns++;
+        g.messages += num(r.messages);
+        var t = ms(r.since);
+        if (t && (!first || t < first)) { first = t; g.since = str(r.since); }
+      });
+      return g;
     });
     return groups.sort(function (a, b) { return byNewest(a.head, b.head); });
   }
