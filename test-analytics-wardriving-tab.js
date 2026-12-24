@@ -456,6 +456,105 @@ function makeApiStub(wardrivingResp, resolveHopsResp) {
     assert.ok(ctx.__clearedIntervalIds.length >= 1, 'clearInterval should have actually been called');
   });
 
+  // ── Passive wardriving (#1643) ──────────────────────────────────────
+  function makeDiscovery(overrides) {
+    return Object.assign({
+      requests: 42, answers: 130,
+      timeSeries: [{ t: '2026-07-20T08:00:00Z', requests: 10, answers: 30 }, { t: '2026-07-20T09:00:00Z', requests: 32, answers: 100 }],
+      observers: [{ observerId: '1', observerName: 'SeattleObs', iata: 'SEA', requests: 40 }],
+      observerCount: 1,
+      repeaters: [{ pubkey: 'aa'.repeat(32), name: 'Hill <Rep>', answers: 90 }],
+      repeaterCount: 1,
+      unnamedAnswers: 40,
+      fixedStationsChecked: true,
+      fixedStations: [{ observerId: '2', observerName: 'RoofObs', filter: 4, requests: 288, intervalSeconds: 300, firstSeen: '2026-07-19T10:00:00Z', lastSeen: '2026-07-20T09:55:00Z' }],
+      fixedStationRequests: 288,
+      fixedStationMinHours: 3,
+    }, overrides);
+  }
+  function sectionOf(html) {
+    const i = html.indexOf('id="wardrivingDiscovery"');
+    assert.ok(i > -1, 'the passive wardriving section should render');
+    return html.slice(i);
+  }
+
+  await testAsync('#1643: a note says the lists of people show active wardriving only', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const note = el.innerHTML.indexOf('id="wardrivingActiveOnly"');
+    assert.ok(note > -1, 'the note should render');
+    assert.ok(note < el.innerHTML.indexOf('id="wardrivingCards"'), 'the note should sit at the top, above the cards');
+    const text = el.innerHTML.slice(note, note + 600);
+    assert.ok(/active wardriving only/.test(text), 'the note should say the lists show active wardriving only');
+    assert.ok(/no name/.test(text), 'the note should say why: a passive request carries no name');
+  });
+
+  await testAsync('#1643: the section shows counts, chart, observers and named repeaters, and says it cannot show who', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const s = sectionOf(el.innerHTML);
+    assert.ok(el.innerHTML.includes('Passive wardriving (discovery)'), 'section heading');
+    assert.ok(s.includes('<div class="stat-value">42</div><div class="stat-label">Discovery requests</div>'), 'request card');
+    assert.ok(s.includes('<div class="stat-value">130</div><div class="stat-label">Answers</div>'), 'answer card');
+    assert.ok(/cannot show who/.test(s), 'the text should say it cannot show who');
+    assert.ok(/counts once/.test(s), 'the text should say what is counted');
+    assert.ok(s.includes('aria-label="Discovery requests and answers over time"'), 'two-line chart');
+    assert.ok(s.includes('SeattleObs'), 'observer listed');
+    assert.ok(s.includes('href="#/nodes/' + 'aa'.repeat(32) + '"'), 'repeater links to its node');
+    assert.ok(s.includes('Hill &lt;Rep&gt;') && !s.includes('Hill <Rep>'), 'repeater name is escaped');
+    assert.ok(/Not named[^<]*<\/td><td>40</.test(s), 'unnamed answers in one row');
+  });
+
+  await testAsync('#1643: probable fixed stations are listed apart with the rule in the text', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery() })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const s = sectionOf(el.innerHTML);
+    const i = s.indexOf('id="wardrivingFixedStations"');
+    assert.ok(i > -1, 'fixed station table');
+    const fixed = s.slice(i);
+    assert.ok(fixed.includes('RoofObs') && fixed.includes('5 min') && fixed.includes('0x04') && fixed.includes('288'), 'row: observer, interval, filter, requests');
+    assert.ok(/same observer/.test(s) && /at least 3 hours/.test(s) && /not counted/.test(s), 'the rule is written on the page');
+  });
+
+  await testAsync('#1643: a window too short for the rule says so instead of guessing', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ window: '1h', discovery: makeDiscovery({ fixedStationsChecked: false, fixedStations: [], fixedStationRequests: 0 }) })));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const s = sectionOf(el.innerHTML);
+    assert.ok(/too short to tell fixed stations apart/.test(s), 'too-short text');
+    assert.ok(!s.includes('id="wardrivingFixedStations"'), 'no fixed station table');
+  });
+
+  await testAsync('#1643: long lists collapse to top 10 with "Show all", empty states are plain', async () => {
+    const reps = [];
+    for (let i = 0; i < 12; i++) reps.push({ pubkey: ('0' + i).slice(-2).repeat(32), name: 'Rep' + i, answers: 20 - i });
+    let ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery({ repeaters: reps, repeaterCount: 12 }) })));
+    let el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    let s = sectionOf(el.innerHTML);
+    assert.ok(s.includes('Rep9') && !s.includes('Rep10<'), 'top 10 shown');
+    assert.ok(s.includes('Show all 12 repeaters'), 'show-all toggle');
+
+    ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({ discovery: makeDiscovery({ requests: 0, answers: 0, timeSeries: [], observers: [], observerCount: 0, repeaters: [], repeaterCount: 0, unnamedAnswers: 0, fixedStations: [], fixedStationRequests: 0 }) })));
+    el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    s = sectionOf(el.innerHTML);
+    assert.ok(s.includes('No observer heard a discovery request in this window.'), 'observers empty state');
+    assert.ok(s.includes('No repeater answer was heard in this window.'), 'repeaters empty state');
+    assert.ok(s.includes('No probable fixed station in this window.'), 'fixed stations empty state');
+  });
+
+  await testAsync('#1643: a response without a discovery section still renders the tab', async () => {
+    const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse()));
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    assert.ok(el.innerHTML.includes('id="wardrivingCards"'), 'active part renders');
+    assert.ok(!el.innerHTML.includes('Failed to load'), 'no error');
+  });
+
   console.log('\n════════════════════════════════════════');
   console.log(`  Wardriving tab: ${passed} passed, ${failed} failed`);
   console.log('════════════════════════════════════════');

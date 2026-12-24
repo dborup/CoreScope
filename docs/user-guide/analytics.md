@@ -484,6 +484,8 @@ Coverage-mapping traffic on the `#wardriving` channel. The wardriving app's mess
 
 Pick the window with **1h**, **24h** or **7d**.
 
+A note at the top says that the cards and the lists of people show **active** wardriving only: messages on `#wardriving`. Passive wardriving sends no name, so it cannot be listed by person. Someone who switches between both modes is listed with their channel messages only.
+
 - Cards: **Messages**, **Active Senders**, **Entry-Point Repeaters**, **Observers Reached**, **Avg SNR**, **Avg RSSI**, **Sessions** and **GPS Shared**.
 - A chart of the number of messages over time.
 - **Signal Quality Trends:** average SNR and RSSI over time, across all observers.
@@ -492,6 +494,10 @@ Pick the window with **1h**, **24h** or **7d**.
 - **Entry Points:** the local repeater that first relayed each message.
 - **Coverage by Observer:** which observers heard wardriving traffic. Observers sit at known places, so this is the reliable part of "how far did it reach".
 - **GPS Sharing:** senders who chose to add their own position to the message.
+- **Passive wardriving (discovery):** in passive mode the app sends a discovery request that repeaters nearby answer directly. Nobody forwards these packets, so only observers close to the wardriver hear them, and a low number does not prove there was little passive wardriving. A request has no name, so the section cannot show who is wardriving. Each request counts once, and each answer counts once per repeater, however many observers heard it.
+  - Cards: **Discovery requests**, **Answers**, **Observers**, **Repeaters** and **Probable fixed stations**, and a chart of requests and answers over time.
+  - **Observers that heard requests** and **Repeaters that answered**. A repeater is named only when its key matches exactly one node that is not hidden; the other answers are counted in one **Not named** row.
+  - **Probable fixed stations:** requests that the same observer heard with the same type filter at a steady interval for at least 3 hours. They are most likely a fixed station, not a wardriver, and are not counted above, nor are the answers to them. The 1h window is too short to tell, and says so.
 
 **Click a sender's name** to list their messages.
 - Columns: **Time**, **Path (path[0] first)**, **Heard By (SNR / RSSI)** and **Shared Position**.
