@@ -528,6 +528,50 @@ func TestWardrivingDiscoveryTagReuse(t *testing.T) {
 	}
 }
 
+// The edges of the 10 minutes: a request at exactly 10:00 is the same use
+// and one at 10:01 a new one; an answer the server got before its request
+// belongs to that request.
+func TestWardrivingDiscoveryTagReuseEdges(t *testing.T) {
+	f := newDiscoveryFixture(t)
+	a := f.observer("obs-a", "Alpha")
+	f.node(key32(0x11), "Rep One")
+	now := time.Now().UTC().Truncate(time.Second)
+	f.req(now.Add(-2*time.Hour), 50, 255, a)
+	f.req(now.Add(-2*time.Hour+10*time.Minute), 50, 255, a)
+	f.req(now.Add(-3*time.Hour), 51, 255, a)
+	f.req(now.Add(-3*time.Hour+10*time.Minute+time.Second), 51, 255, a)
+	f.resp(now.Add(-4*time.Hour-2*time.Minute), 52, key32(0x11), a)
+	f.req(now.Add(-4*time.Hour), 52, 255, a)
+	f.resp(now.Add(-4*time.Hour+30*time.Second), 52, key32(0x11), a)
+	if d := f.get("24h"); d.Requests != 4 || d.Answers != 1 {
+		t.Errorf("%d requests, %d answers; want 4 (tag 50 once, 51 twice, 52 once) and 1", d.Requests, d.Answers)
+	}
+}
+
+// nearestUse against a plain scan, on uses more than 10 minutes apart, with
+// answers on, between, before and after them.
+func TestWardrivingNearestUseMatchesScan(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var uses []*discoveryRequest
+	for _, m := range []int{0, 11, 22, 40, 60, 71} {
+		uses = append(uses, &discoveryRequest{at: base.Add(time.Duration(m) * time.Minute)})
+	}
+	for n := 0; n <= len(uses); n++ {
+		for sec := -15 * 60; sec <= 90*60; sec += 15 {
+			at := base.Add(time.Duration(sec) * time.Second)
+			var want *discoveryRequest
+			for _, u := range uses[:n] {
+				if d := at.Sub(u.at).Abs(); d <= discoveryTagReuse && (want == nil || d < at.Sub(want.at).Abs()) {
+					want = u
+				}
+			}
+			if got := nearestUse(uses[:n], at); got != want {
+				t.Fatalf("%d uses, answer at %s: got %v, want %v", n, at.Format(time.TimeOnly), got, want)
+			}
+		}
+	}
+}
+
 // discoveryPlan is the EXPLAIN QUERY PLAN detail of q, one line per step.
 func discoveryPlan(t *testing.T, db *DB, q, since string) string {
 	t.Helper()

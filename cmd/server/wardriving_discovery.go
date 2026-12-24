@@ -337,17 +337,19 @@ type discoveryAnswer struct {
 }
 
 // nearestUse is the use of a tag whose request lies closest to at, within
-// discoveryTagReuse; nil when none does.
+// discoveryTagReuse; nil when none does. uses is in time order, so the
+// closest is one of the two around at (the earlier one when both are as
+// close): a binary search, also for one tag with many uses and answers.
 func nearestUse(uses []*discoveryRequest, at time.Time) *discoveryRequest {
+	next := sort.Search(len(uses), func(i int) bool { return !uses[i].at.Before(at) })
 	var best *discoveryRequest
-	var bestD time.Duration
-	for _, r := range uses {
-		d := at.Sub(r.at)
-		if d < 0 {
-			d = -d
-		}
-		if d <= discoveryTagReuse && (best == nil || d < bestD) {
-			best, bestD = r, d
+	bestD := discoveryTagReuse
+	if next > 0 && at.Sub(uses[next-1].at) <= bestD {
+		best, bestD = uses[next-1], at.Sub(uses[next-1].at)
+	}
+	if next < len(uses) {
+		if d := uses[next].at.Sub(at); d < bestD || (best == nil && d == bestD) {
+			best = uses[next]
 		}
 	}
 	return best

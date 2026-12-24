@@ -7600,7 +7600,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           'Nobody forwards these packets, so only observers close to the wardriver hear them: a low number does not prove there was little passive wardriving. ' +
           'A request carries a random tag but no name, so this section cannot show who is wardriving. ' +
           'Each request counts once, and each answer counts once per repeater, however many observers heard it. ' +
-          'A tag heard more than 10 minutes after its request counts again, as a new request.</p>' +
+          'A tag heard more than 10 minutes after its request counts again: as a new request, or as a new answer when no new request was heard.</p>' +
         '<div class="stats-grid" style="margin-bottom:16px">' + discoveryCardsHtml(disc) + '</div>' +
         '<div style="margin-bottom:16px">' + discoveryChartHtml(disc.timeSeries) + '</div>' +
         '<h5 style="margin:16px 0 4px">Observers that heard requests</h5>' +
