@@ -147,7 +147,7 @@ function makeCtx(opts) {
       run.forEach(fn => { try { fn(); } catch (e) { /* a timer of another module */ } });
     }
   }
-  return { ctx, store, session, routes, parses, gets, requests, load, listeners, body, flush };
+  return { ctx, store, session, routes, parses, gets, requests, load, listeners, body, flush, timers };
 }
 
 function accountBody(o) {
@@ -185,8 +185,18 @@ async function settle(env, fn) {
   await env.flush();
   return p;
 }
+// findEl: the first element under root (depth first) that matches.
+function findEl(root, match) {
+  for (const c of root.children) {
+    if (match(c)) return c;
+    const d = findEl(c, match);
+    if (d) return d;
+  }
+  return null;
+}
+const noticeEl = env => findEl(env.body, c => c.attrs['data-testid'] === 'fav-notice');
 const notice = env => {
-  const n = env.body.children.find(c => c.attrs['data-testid'] === 'fav-notice');
+  const n = noticeEl(env);
   return n ? n.textContent : '';
 };
 
@@ -756,6 +766,152 @@ async function coldStart(o) {
     env.ctx.MyNodes.add(X, 'New');
     await env.flush();
     assert.deepEqual(myNodesWrites(env).map(r => r.body.op), ['add'], 'read through and sent, not kept here only');
+  });
+
+  // ── #1685: a refused My Mesh change is taken back ───────────────────
+
+  // ticks lets the promises of a POST and its failure settle without
+  // running the status poller's timers.
+  const ticks = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
+  const signedInMyMesh = async () => { const env = makeCtx(); await signIn(env, { myNodes: [M] }); return env; };
+  const NOT_SAVED_RE = /^Not saved to your account\. /;
+
+  for (const status of [500, 503, 429]) {
+    await check('#1685: a ' + status + ' takes a My Mesh add and a remove back and says Not saved', async () => {
+      const env = await signedInMyMesh();
+      env.routes.write = { status };
+      env.routes.account = { status: 'network' }; // taken back even when it cannot be read again
+      assert.equal(env.ctx.MyNodes.add(X, 'New'), true);
+      assert.equal(env.ctx.MyNodes.has(X), true, 'shown at once, as before');
+      await env.flush();
+      assert.equal(env.ctx.MyNodes.has(X), false, 'the add is taken back');
+      assert.match(notice(env), NOT_SAVED_RE);
+      env.ctx.MyNodes.remove(M);
+      assert.equal(env.ctx.MyNodes.has(M), false);
+      await env.flush();
+      assert.deepEqual(myKeys(env), [M], 'the remove is taken back');
+      assert.equal(env.ctx.MyNodes.list()[0].name, 'n', 'with its name');
+    });
+  }
+
+  await check('#1685: a My Mesh change the ingestor refuses is taken back and says why', async () => {
+    const env = await signedInMyMesh();
+    env.routes.applied = { status: 'error', error: 'this node is already on another list' };
+    env.ctx.MyNodes.add(X, 'New');
+    await env.flush();
+    assert.equal(env.ctx.MyNodes.has(X), false);
+    assert.equal(notice(env), 'Not saved to your account. This node is already on another list.');
+  });
+
+  await check('#1685: a My Mesh change whose reply is lost says it is not confirmed and keeps it', async () => {
+    const env = await signedInMyMesh();
+    env.routes.write = { status: 'lost' };
+    env.ctx.MyNodes.add(X, 'New');
+    await env.flush();
+    assert.equal(notice(env), 'Not confirmed by your account yet. Reload the page in a moment to check.');
+    assert.equal(env.ctx.MyNodes.has(X), true, 'it may be saved: not taken back');
+  });
+
+  await check('#1685: a My Mesh change the poller gives up on, or whose request is gone, says it is not confirmed', async () => {
+    for (const applied of [{ status: 'queued' }, 404]) {
+      const env = await signedInMyMesh();
+      env.routes.applied = applied;
+      env.ctx.MyNodes.add(X, 'New');
+      await env.flush(400);
+      assert.match(notice(env), /^Not confirmed by your account yet/, JSON.stringify(applied));
+    }
+  });
+
+  await check('#1685: two quick changes to different nodes: the failure of one leaves the other alone', async () => {
+    const Y = '9a'.repeat(32);
+    for (const second of ['add', 'remove']) {
+      const env = await signedInMyMesh();
+      // X's add is refused while the other change is still on its way
+      // (its reply is held until release), then queued; the account the
+      // server reads back has not applied it yet.
+      const realFetch = env.ctx.fetch;
+      let release;
+      const held = new Promise(r => { release = r; });
+      env.ctx.fetch = (url, init) => {
+        const b = init && init.body ? JSON.parse(init.body) : null;
+        if (b && url === '/api/account/my-nodes' && b.op === 'add' && b.nodes[0].pubkey === X) {
+          env.requests.push({ method: 'POST', url, body: b });
+          return Promise.resolve({ status: 500, ok: false, json: () => Promise.resolve({ error: 'internal error' }) });
+        }
+        if (b && url === '/api/account/my-nodes') return held.then(() => realFetch(url, init));
+        return realFetch(url, init);
+      };
+      env.routes.applied = { status: 'queued' };
+      env.ctx.MyNodes.add(X, 'New');
+      if (second === 'add') env.ctx.MyNodes.add(Y, 'Other'); else env.ctx.MyNodes.remove(M);
+      await ticks();
+      assert.equal(env.ctx.MyNodes.has(X), false, second + ': X is taken back');
+      if (second === 'add') assert.equal(env.ctx.MyNodes.has(Y), true, 'Y stays while its reply is on its way');
+      else assert.equal(env.ctx.MyNodes.has(M), false, 'M stays removed while its reply is on its way');
+      release();
+      await ticks();
+      if (second === 'add') assert.equal(env.ctx.MyNodes.has(Y), true, 'Y stays');
+      else assert.equal(env.ctx.MyNodes.has(M), false, 'M stays removed');
+      assert.match(notice(env), NOT_SAVED_RE);
+      // The other one is applied: the read after it shows it.
+      env.routes.applied = { status: 'done' };
+      env.routes.account = { status: 200, body: accountBody({ myNodes: second === 'add' ? [M, Y] : [] }) };
+      await env.flush();
+      assert.deepEqual(myKeys(env), second === 'add' ? [M, Y] : [], second + ': after the read');
+    }
+  });
+
+  // Review of PR 1684: three small additions.
+
+  await check('#1685: a double tap on a card\'s remove while the account read is pending sends one remove', async () => {
+    const env = await coldMyMesh();
+    env.routes.config = { enabled: true };
+    env.routes.account = { status: 200, body: accountBody({ myNodes: [M] }) };
+    env.ctx.MyNodes.remove(M);
+    env.ctx.MyNodes.remove(M);
+    await ticks();
+    assert.deepEqual(myNodesWrites(env).map(r => r.body), [{ op: 'remove', pubkey: M }]);
+    assert.equal(env.ctx.MyNodes.has(M), false);
+  });
+
+  await check('#1685: an add that waits for the account read and finds the list full says List full', async () => {
+    const env = await coldMyMesh();
+    env.routes.config = { enabled: true };
+    const b = accountBody({ myNodes: [M] });
+    b.limits.maxMyNodes = 1;
+    env.routes.account = { status: 200, body: b };
+    assert.equal(env.ctx.MyNodes.add(X, 'New'), null, 'waits for the read');
+    await env.flush();
+    assert.equal(env.ctx.MyNodes.has(X), false);
+    assert.equal(notice(env), 'List full. Your account keeps at most 1 node in My Mesh. Remove one to add another.');
+    assert.equal(myNodesWrites(env).length, 0);
+  });
+
+  await check('#1685: the notice\'s status region is there, empty, from load, and a second notice with the same text is shown again', async () => {
+    const env = makeCtx();
+    env.load('account.js');
+    const region = findEl(env.body, c => c.attrs.role === 'status');
+    assert.ok(region, 'a role=status region at load');
+    assert.equal(region.textContent, '');
+    assert.equal(region.children.length, 0, 'empty');
+    await signIn(env, { myNodes: [M] });
+    env.routes.write = { status: 500 };
+    env.ctx.MyNodes.add(X, 'New');
+    await ticks();
+    const n = noticeEl(env);
+    assert.ok(n && n.parentNode === region, 'the notice is inside the region');
+    assert.equal(n.hidden, false);
+    const text = n.textContent;
+    assert.match(text, NOT_SAVED_RE);
+    assert.equal(findEl(env.body, c => c.attrs.role === 'status' && c !== region), null, 'one region only');
+    // The same text again while it is shown: it goes and comes back, so a
+    // screen reader says it again.
+    env.ctx.MyNodes.add(X, 'New');
+    await ticks();
+    assert.equal(n.hidden, true, 'hidden for a moment');
+    env.timers.splice(0).forEach(fn => fn());
+    assert.equal(n.hidden, false, 'and shown again');
+    assert.equal(n.textContent, text);
   });
 
   // ── Review F6: the texts ─────────────────────────────────────────────

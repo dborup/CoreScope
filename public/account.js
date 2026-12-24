@@ -390,9 +390,10 @@
   function refreshAccount() {
     return call('GET', '/account').then(function (acc) {
       state.account = acc;
-      // While a My nodes change is queued the server's list is behind this
-      // browser's: keep MyNodes, the re-read after the last one adopts it.
-      if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes, identityIds(acc), favoritesOn(acc));
+      // While a My nodes change is queued, or still on its way (#1685), the
+      // server's list is behind this browser's: keep MyNodes, the re-read
+      // after the last one (or a refusal's) adopts it.
+      if (!openWrites && !sendingMyNodes) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes, identityIds(acc), favoritesOn(acc));
       if (!openWrites) adoptFavorites(acc);
       if (!openWrites && favRedraw) redrawStars();
       return acc;
@@ -427,27 +428,53 @@
   // remove and the migration's set): each 202 goes to trackWrite, so the
   // account is read again once the ingestor has applied it and the link
   // picker follows (review PR#1062 F4/F5). It resolves with the 202 and
-  // rejects with the error, after writeFailed.
-  function sendMyNodes(body) {
+  // rejects with the error, after writeFailed. onFail (optional, #1685)
+  // gets the outcome ({error, unknown}) of a change that did not reach
+  // the account: an HTTP error answer is a refusal, a lost reply (no
+  // answer at all) is unknown, and so is a poller that gave up.
+  // sendingMyNodes counts the POSTs still on their way.
+  var sendingMyNodes = 0;
+  function sendMyNodes(body, onFail) {
+    sendingMyNodes++;
     return call('POST', '/account/my-nodes', body).then(function (res) {
-      trackWrite(res);
+      sendingMyNodes--;
+      trackWrite(res, onFail);
       return res;
     }, function (err) {
+      sendingMyNodes--;
       writeFailed(err);
+      if (onFail) onFail({ ok: false, unknown: !(err && err.status), error: (err && err.message) || '' });
       throw err;
     });
   }
   function ignore() {}
+  // myFailed (#1685): a My Mesh change that did not reach the account goes
+  // the favorites' way (writeRefused): a refused one is taken back in this
+  // browser at once (MyNodes.revert), only that node's.
+  function myFailed(op, entry) {
+    return function (out) { writeRefused(out, function () { MyNodes.revert(op, entry); }); };
+  }
+  function myFullText(max) {
+    return 'List full. ' + (max > 0 ? 'Your account keeps at most ' + max + ' node' + (max === 1 ? '' : 's') + ' in My Mesh. ' : '') + 'Remove one to add another.';
+  }
   // writer is registered once, at load (#1670): a page whose account read
   // failed, or another tab's sign-in, still reaches it. Without the
   // account read on this page it changes nothing yet (sendOrRead).
   var writer = {
     add: function (entry) {
-      return sendOrRead(function () { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }).catch(ignore); },
-        function () { MyNodes.add(entry.pubkey, entry.name); });
+      return sendOrRead(function () { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }, myFailed('add', entry)).catch(ignore); },
+        function () {
+          // The account read found the list full (#1685 review): say so.
+          if (MyNodes.add(entry.pubkey, entry.name) === false) {
+            favNotice(myFullText(state.account && state.account.limits && Number(state.account.limits.maxMyNodes)));
+          }
+        });
     },
     remove: function (pubkey) {
-      return sendOrRead(function () { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); },
+      var k = String(pubkey).trim().toLowerCase();
+      // What a refusal puts back (#1685): the entry as the list holds it now.
+      var entry = MyNodes.list().filter(function (n) { return String(n.pubkey).trim().toLowerCase() === k; })[0];
+      return sendOrRead(function () { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }, myFailed('remove', entry)).catch(ignore); },
         function () { MyNodes.remove(pubkey); });
     }
   };
@@ -475,23 +502,48 @@
   function favFullText(max) { return 'Your account keeps at most ' + max + ' favorites. Remove one to star another.'; }
   // favNotice shows a line on whatever page the star (or My Mesh change,
   // #1670) was made, for a few seconds. One element, built with DOM
-  // calls; nothing per row.
-  function favNotice(text) {
+  // calls; nothing per row. It lives in a role="status" region that is
+  // there, empty, from load (#1685 review), so a screen reader says the
+  // first notice too; the same text again while it is shown goes and
+  // comes back a moment later, so it is said again.
+  var noticeRegion = null, noticeBox = null;
+  function ensureNoticeRegion() {
     var doc = root.document;
-    if (!doc || !doc.body) return;
-    var n = doc.getElementById('favNotice');
+    if (noticeRegion || !doc || !doc.body) return noticeRegion;
+    noticeRegion = doc.createElement('div');
+    noticeRegion.className = 'fav-notice-region';
+    noticeRegion.setAttribute('role', 'status');
+    doc.body.appendChild(noticeRegion);
+    return noticeRegion;
+  }
+  if (root.document) {
+    if (root.document.body) ensureNoticeRegion();
+    else if (root.document.addEventListener) root.document.addEventListener('DOMContentLoaded', ensureNoticeRegion);
+  }
+  function favNotice(text) {
+    var region = ensureNoticeRegion();
+    if (!region) return;
+    var n = noticeBox;
     if (!n) {
-      n = doc.createElement('div');
+      n = noticeBox = root.document.createElement('div');
       n.id = 'favNotice';
       n.className = 'fav-notice';
-      n.setAttribute('role', 'status');
       n.setAttribute('data-testid', 'fav-notice');
-      doc.body.appendChild(n);
+      n.hidden = true;
+      region.appendChild(n);
+    }
+    clearTimeout(favNotice.timer);
+    function show() {
+      n.hidden = false;
+      favNotice.timer = setTimeout(function () { n.hidden = true; }, 8000);
+    }
+    if (!n.hidden && n.textContent === text) {
+      n.hidden = true;
+      favNotice.timer = setTimeout(show, 150);
+      return;
     }
     n.textContent = text;
-    n.hidden = false;
-    clearTimeout(favNotice.timer);
-    favNotice.timer = setTimeout(function () { n.hidden = true; }, 8000);
+    show();
   }
   // favFailed: a star that did not reach the account says so. A refused
   // one is taken back in this browser at once (Favorites.revert), so it
@@ -507,13 +559,20 @@
   }
   var FAV_UNCONFIRMED = 'Not confirmed by your account yet. Reload the page in a moment to check.';
   var FAV_UNREACHABLE = 'it cannot be reached right now, try again in a moment';
-  function favFailed(out, op, pubkey) {
+  // writeRefused is that failure path, shared by favorites and My Mesh
+  // (#1685): takeBack undoes the refused change in this browser.
+  function writeRefused(out, takeBack) {
     if (out.unknown) { favNotice(FAV_UNCONFIRMED); return; }
     favNotice(favNoticeText(out.error));
-    if (root.Favorites) root.Favorites.revert(op, pubkey);
-    redrawStars();
-    favRedraw = true;
+    takeBack();
     if (!openWrites && state.account) refreshAccount();
+  }
+  function favFailed(out, op, pubkey) {
+    writeRefused(out, function () {
+      if (root.Favorites) root.Favorites.revert(op, pubkey);
+      redrawStars();
+      favRedraw = true;
+    });
   }
   // sendFavorites is the only sender of POST /api/account/favorites for a
   // single star; each 202 goes to trackWrite like a My nodes change.
