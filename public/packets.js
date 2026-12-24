@@ -3485,6 +3485,7 @@
   function _finalizePathOverflow(tbody) {
     if (!tbody) return;
     var hosts = tbody.querySelectorAll('.path-hops');
+    var tabWrites = []; // #1596: chip, clipped; written once every host is measured
     for (var i = 0; i < hosts.length; i++) {
       var host = hosts[i];
       // Skip if already finalized for this content
@@ -3498,6 +3499,7 @@
       var hostRight = host.getBoundingClientRect().right;
       if (!hostRight) continue;
       var hidden = 0;
+      var marked = !!host.dataset.clippedTab; // #1596: an earlier pass took links out
       // Walk pairs of chip + arrow; count chips (not arrows) whose right edge
       // is past the host's right edge.
       for (var j = 0; j < children.length; j++) {
@@ -3505,8 +3507,12 @@
         // #165 — the path's ambiguity summary is not a hop.
         if (ch.classList.contains('arrow') || ch.classList.contains('hop-path-warn')) continue;
         var r = ch.getBoundingClientRect();
-        if (r.left >= hostRight || r.right > hostRight + 0.5) hidden++;
+        var clipped = r.left >= hostRight || r.right > hostRight + 0.5;
+        if (clipped) hidden++;
+        if (clipped || marked) tabWrites.push(ch, clipped);
       }
+      if (hidden > 0) host.dataset.clippedTab = '1';
+      else if (marked) delete host.dataset.clippedTab;
       if (hidden > 0) {
         var pill = document.createElement('span');
         pill.className = 'path-overflow-pill';
@@ -3519,6 +3525,31 @@
         if (hadFocus) _handOffPillFocus(existingPill, pill);
       }
       host.dataset.overflowChecked = '1';
+    }
+    for (var w = 0; w < tabWrites.length; w += 2) _setClippedTab(tabWrites[w], tabWrites[w + 1]);
+  }
+
+  // #1596: a hop link the cell clips stays out of the tab order: Tab to it
+  // would scroll the cell sideways, past the pill that stands in for it, and
+  // the next pill pass would see no overflow. The pill's popover lists it.
+  // Only links and buttons with no tabindex of their own are taken out, and
+  // marked, so that a later pass that finds the hop shown puts back just those.
+  // Writes only what changes (the chip carries its state): the pass after
+  // each render re-checks every row.
+  function _setClippedTab(chip, clipped) {
+    if (chip.hasAttribute('data-clipped-chip') === clipped) return;
+    if (clipped) chip.setAttribute('data-clipped-chip', '');
+    else chip.removeAttribute('data-clipped-chip');
+    var sel = clipped ? 'a[href]:not([tabindex]), button:not([tabindex])' : '[data-clipped-tab]';
+    var els = chip.matches(sel) ? [chip] : chip.querySelectorAll(sel);
+    for (var k = 0; k < els.length; k++) {
+      if (clipped) {
+        els[k].setAttribute('tabindex', '-1');
+        els[k].setAttribute('data-clipped-tab', '');
+      } else {
+        els[k].removeAttribute('tabindex');
+        els[k].removeAttribute('data-clipped-tab');
+      }
     }
   }
 
@@ -3576,7 +3607,13 @@
       var cl = kids[i].classList;
       if (cl.contains('path-overflow-pill') || cl.contains('hop-path-warn') || cl.contains('arrow')) continue;
       hops++;
-      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + kids[i].outerHTML + '</span></li>';
+      // #1596: the popover's copy keeps the hop in the tab order.
+      var hop = kids[i];
+      if (hop.hasAttribute('data-clipped-chip')) {
+        hop = hop.cloneNode(true);
+        _setClippedTab(hop, false);
+      }
+      items += '<li><span class="path-popover-idx">' + hops + '</span><span class="path-hops">' + hop.outerHTML + '</span></li>';
     }
     return '<div class="path-popover-title">Full path (' + hops + (hops === 1 ? ' hop' : ' hops') + ')</div><ol class="path-popover-list">' + items + '</ol>';
   }
