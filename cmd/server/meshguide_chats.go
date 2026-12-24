@@ -1,0 +1,417 @@
+package main
+
+// #1326 M3a: channel suggestions from meshguide.dk's public chat list.
+//
+// The operator's nightly job copies meshguide.dk's /api/chats.json unchanged
+// into a file (temp file, then rename); meshguideChatsPath points at it.
+// This server makes no outbound request for it and imports no network
+// package here (TestMeshguideNoOutboundImports). Empty path = off: no file
+// is read, no goroutine starts and /api/known-channels answers as before.
+//
+// The file's shape is meshguide's own:
+//
+//	{"chats":[{"key","name","scope","localChat","geometry":{"type":"Point","coordinates":[lon,lat]}}]}
+//
+// localChat is the channel name, name the place, scope the region scope.
+// The file's "key" is meshguide's city id, not a channel key, and is never
+// read: the only key ever used for a row is the one derived from its public
+// #name (M3c).
+//
+// Which rows are kept: only the hand-made ones (owner decision 1 on #1326).
+// meshguide generates a postnummer room per postnummer prefix, named "#dk"
+// followed by 1 to 4 digits (#dk5, #dk52, #dk520, #dk5200); a row with such
+// a name is generated and is left out. That is the whole rule: there is no
+// list of names here. On the file of 2026-12-13 it splits the 412 rows into
+// 385 generated and 27 hand-made rows, with none on the wrong side.
+//
+// Everything in the file is untrusted. A row is dropped and counted, never
+// repaired, when it fails any check: the name ^#[a-z0-9-]{1,31}$, the place
+// at most 40 characters with no control or format character (bidi
+// overrides, zero-width characters), the scope
+// ^[a-z0-9-]{0,31}$, a Point inside Denmark's bounding box, a name not seen
+// before in the file, and at most 200 rows kept. The whole file is refused,
+// and the last good list stays, when it is over 1 MB, not JSON, not an
+// object with a "chats" array, empty, over 1,000 rows, has more failing rows
+// than good ones, keeps no row, or keeps fewer than half the rows of the
+// last good list. A refused file is read again only when it changes; a
+// restart takes any valid file.
+//
+// Constants that may become config later (AGENTS.md rule 8): the check
+// interval, the minimum file age and the caps.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	meshguideMaxFileBytes  = 1 << 20
+	meshguideMaxRows       = 1000
+	meshguideMaxKept       = 200
+	meshguideMaxPlaceRunes = 40
+	// meshguideCheckInterval is how often the file's modification time is
+	// checked.
+	meshguideCheckInterval = 10 * time.Minute
+	// meshguideMinFileAge: a file changed less than this ago may still be
+	// being written by a job that does not rename; it is read on a retry.
+	meshguideMinFileAge = 5 * time.Second
+	meshguideRetryFresh = 10 * time.Second
+	// meshguideRegion is the catalogue region the rows are stamped with, so
+	// ?region=dk keeps them.
+	meshguideRegion     = "dk"
+	meshguideRegionName = "Denmark"
+	meshguideSourceName = "meshguide"
+)
+
+// Denmark's bounding box, Bornholm and Skagen included.
+const (
+	meshguideMinLat, meshguideMaxLat = 54.4, 57.9
+	meshguideMinLon, meshguideMaxLon = 7.8, 15.3
+)
+
+var (
+	meshguideNameRe      = regexp.MustCompile(`^#[a-z0-9-]{1,31}$`)
+	meshguideScopeRe     = regexp.MustCompile(`^[a-z0-9-]{0,31}$`)
+	meshguideGeneratedRe = regexp.MustCompile(`^#dk[0-9]{1,4}$`)
+)
+
+// meshguideStat and meshguideReadFile are the only file access; tests
+// replace them to prove the feature touches no file when off.
+var (
+	meshguideStat     = os.Stat
+	meshguideReadFile = readFileCapped
+)
+
+// readFileCapped reads at most one byte over meshguideMaxFileBytes, so a
+// file that grew after the stat is refused by the size check without being
+// read whole.
+func readFileCapped(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, meshguideMaxFileBytes+1))
+}
+
+// meshguideGeneratedName reports whether a channel name is one of
+// meshguide's generated postnummer rooms (see the file comment).
+func meshguideGeneratedName(name string) bool {
+	return meshguideGeneratedRe.MatchString(name)
+}
+
+// MeshguideChannel is one kept row.
+type MeshguideChannel struct {
+	Channel string // "#dk-fyn"
+	Place   string // "Fyn", as written in the file
+	Scope   string // "dk-fyn", may be ""
+	Lat     float64
+	Lon     float64
+}
+
+// meshguideList is one accepted version of the file. Immutable once stored.
+type meshguideList struct {
+	Channels       []MeshguideChannel
+	Rows           int // rows in the file
+	Generated      int // generated postnummer rooms left out
+	Rejected       int // rows dropped by a check
+	FileModifiedAt time.Time
+	LoadedAt       time.Time
+}
+
+// meshguideFile is the top level; Chats is nil when the key is missing or null.
+type meshguideFile struct {
+	Chats *[]json.RawMessage `json:"chats"`
+}
+
+// meshguideRow is one row as the file has it. "key" is deliberately absent.
+type meshguideRow struct {
+	Name      string `json:"name"`
+	Scope     string `json:"scope"`
+	LocalChat string `json:"localChat"`
+	Geometry  *struct {
+		Type        string    `json:"type"`
+		Coordinates []float64 `json:"coordinates"`
+	} `json:"geometry"`
+}
+
+// parseMeshguideChats validates one version of the file (see the file
+// comment). The list it returns has no timestamps yet.
+func parseMeshguideChats(raw []byte) (*meshguideList, error) {
+	if len(raw) > meshguideMaxFileBytes {
+		return nil, fmt.Errorf("file is %d bytes, over the %d-byte cap", len(raw), meshguideMaxFileBytes)
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	var f meshguideFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("not valid JSON of the expected shape: %v", err)
+	}
+	if f.Chats == nil {
+		return nil, errors.New(`no "chats" array`)
+	}
+	rows := *f.Chats
+	switch {
+	case len(rows) == 0:
+		return nil, errors.New("empty chat list")
+	case len(rows) > meshguideMaxRows:
+		return nil, fmt.Errorf("%d rows, over the %d-row cap", len(rows), meshguideMaxRows)
+	}
+	l := &meshguideList{Rows: len(rows), Channels: make([]MeshguideChannel, 0, 32)}
+	seen := make(map[string]bool, 32)
+	bad := 0 // rows that are not a valid row at all (the format check)
+	for _, r := range rows {
+		c, ok := meshguideCheckRow(r)
+		switch {
+		case !ok:
+			bad++
+			l.Rejected++
+		case meshguideGeneratedName(c.Channel):
+			l.Generated++
+		case seen[c.Channel] || len(l.Channels) >= meshguideMaxKept:
+			l.Rejected++
+		default:
+			seen[c.Channel] = true
+			l.Channels = append(l.Channels, c)
+		}
+	}
+	if bad*2 > len(rows) {
+		return nil, fmt.Errorf("%d of %d rows fail the checks: unknown format", bad, len(rows))
+	}
+	if len(l.Channels) == 0 {
+		return nil, errors.New("no usable hand-made row")
+	}
+	return l, nil
+}
+
+// meshguideCheckRow decodes and checks one row; ok is false for a bad row.
+func meshguideCheckRow(raw json.RawMessage) (MeshguideChannel, bool) {
+	var r meshguideRow
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &r) != nil {
+		return MeshguideChannel{}, false
+	}
+	if !meshguideNameRe.MatchString(r.LocalChat) || !meshguideScopeRe.MatchString(r.Scope) || !meshguidePlaceOK(r.Name) {
+		return MeshguideChannel{}, false
+	}
+	g := r.Geometry
+	if g == nil || g.Type != "Point" || len(g.Coordinates) != 2 {
+		return MeshguideChannel{}, false
+	}
+	lon, lat := g.Coordinates[0], g.Coordinates[1]
+	if math.IsNaN(lat) || math.IsNaN(lon) || lat < meshguideMinLat || lat > meshguideMaxLat || lon < meshguideMinLon || lon > meshguideMaxLon {
+		return MeshguideChannel{}, false
+	}
+	return MeshguideChannel{Channel: r.LocalChat, Place: r.Name, Scope: r.Scope, Lat: lat, Lon: lon}, true
+}
+
+func meshguidePlaceOK(s string) bool {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > meshguideMaxPlaceRunes {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// meshguideCheck is what one check of the file did.
+type meshguideCheck int
+
+const (
+	meshguideUnchanged meshguideCheck = iota
+	meshguideLoaded
+	meshguideRefused
+	meshguideTooFresh
+)
+
+func (c meshguideCheck) String() string {
+	return [...]string{"unchanged", "loaded", "refused", "too fresh"}[c]
+}
+
+// MeshguideStatus is the file's state, served with the rows.
+type MeshguideStatus struct {
+	LoadedAt       time.Time `json:"loadedAt"`
+	FileModifiedAt time.Time `json:"fileModifiedAt"`
+	Rows           int       `json:"rows"`
+	Kept           int       `json:"kept"`
+	Generated      int       `json:"generated"`
+	Rejected       int       `json:"rejected"`
+	// Refused counts versions of the file refused since the start;
+	// LastRefusal says why the last one was.
+	Refused     int64  `json:"refused,omitempty"`
+	LastRefusal string `json:"lastRefusal,omitempty"`
+}
+
+// meshguideSource reads the file and holds the last good list. check runs
+// on one goroutine at a time (the loop, or a test); readers use load.
+type meshguideSource struct {
+	path string
+	now  func() time.Time
+
+	cur atomic.Pointer[meshguideList]
+
+	mu          sync.Mutex // guards the fields below
+	lastMod     time.Time  // the version last read, accepted or refused
+	lastSize    int64
+	refused     int64
+	lastRefusal string
+
+	// onLoad runs after a new list is stored, on the checking goroutine.
+	onLoad func(*meshguideList)
+}
+
+func newMeshguideSource(path string) *meshguideSource {
+	return &meshguideSource{path: path, now: time.Now}
+}
+
+// newMeshguideServed is a source that serves l without a file (tests).
+func newMeshguideServed(l *meshguideList) *meshguideSource {
+	s := &meshguideSource{now: time.Now}
+	s.cur.Store(l)
+	return s
+}
+
+// load is the last good list, or nil before the first.
+func (m *meshguideSource) load() *meshguideList {
+	if m == nil {
+		return nil
+	}
+	return m.cur.Load()
+}
+
+func (m *meshguideSource) refuse(why string, mod time.Time, size int64) meshguideCheck {
+	m.mu.Lock()
+	m.refused++
+	m.lastRefusal = why
+	m.lastMod, m.lastSize = mod, size
+	m.mu.Unlock()
+	log.Printf("[meshguide] %s refused, keeping the last good list: %s", m.path, why)
+	return meshguideRefused
+}
+
+// check reads the file if it changed since the last read (see the file
+// comment for what is refused).
+func (m *meshguideSource) check() meshguideCheck {
+	fi, err := meshguideStat(m.path)
+	if err != nil {
+		m.mu.Lock()
+		again := m.lastSize == -1 // the last check failed the same way
+		m.mu.Unlock()
+		if again {
+			return meshguideUnchanged
+		}
+		return m.refuse("cannot stat the file: "+err.Error(), time.Time{}, -1)
+	}
+	mod, size := fi.ModTime(), fi.Size()
+	m.mu.Lock()
+	same := mod.Equal(m.lastMod) && size == m.lastSize
+	m.mu.Unlock()
+	if same {
+		return meshguideUnchanged
+	}
+	// A modification time in the future (clock skew, a touch) is read at
+	// once rather than waited for forever.
+	if age := m.now().Sub(mod); age >= 0 && age < meshguideMinFileAge {
+		return meshguideTooFresh
+	}
+	if size > meshguideMaxFileBytes {
+		return m.refuse(fmt.Sprintf("file is %d bytes, over the %d-byte cap", size, meshguideMaxFileBytes), mod, size)
+	}
+	raw, err := meshguideReadFile(m.path)
+	if err != nil {
+		return m.refuse("cannot read the file", mod, size)
+	}
+	l, err := parseMeshguideChats(raw)
+	if err != nil {
+		return m.refuse(err.Error(), mod, size)
+	}
+	if prev := m.cur.Load(); prev != nil && len(l.Channels)*2 < len(prev.Channels) {
+		return m.refuse(fmt.Sprintf("%d rows kept, under half of the last good list's %d", len(l.Channels), len(prev.Channels)), mod, size)
+	}
+	l.FileModifiedAt, l.LoadedAt = mod.UTC(), m.now().UTC()
+	m.mu.Lock()
+	m.lastMod, m.lastSize = mod, size
+	m.mu.Unlock()
+	m.cur.Store(l)
+	log.Printf("[meshguide] loaded %s: %d channels (%d rows, %d generated left out, %d rejected)", m.path, len(l.Channels), l.Rows, l.Generated, l.Rejected)
+	if m.onLoad != nil {
+		m.onLoad(l)
+	}
+	return meshguideLoaded
+}
+
+// status is the served state; zero values before the first list.
+func (m *meshguideSource) status() MeshguideStatus {
+	var st MeshguideStatus
+	if l := m.load(); l != nil {
+		st = MeshguideStatus{LoadedAt: l.LoadedAt, FileModifiedAt: l.FileModifiedAt, Rows: l.Rows,
+			Kept: len(l.Channels), Generated: l.Generated, Rejected: l.Rejected}
+	}
+	m.mu.Lock()
+	st.Refused, st.LastRefusal = m.refused, m.lastRefusal
+	m.mu.Unlock()
+	return st
+}
+
+// run checks the file now and then every meshguideCheckInterval (sooner
+// after a file too fresh to read) until ctx ends.
+func (m *meshguideSource) run(ctx context.Context) {
+	go func() {
+		for {
+			next := meshguideCheckInterval
+			if m.check() == meshguideTooFresh {
+				next = meshguideRetryFresh
+			}
+			t := time.NewTimer(next)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+// MeshguideChatsFile is the configured file, a relative path resolved
+// against the config file's directory (like hashRegionsPath); "" is off.
+func (c *Config) MeshguideChatsFile() string {
+	if c == nil {
+		return ""
+	}
+	if c.meshguideChatsFile != "" {
+		return c.meshguideChatsFile
+	}
+	return strings.TrimSpace(c.MeshguideChatsPath)
+}
+
+// startMeshguideChats starts the file check when meshguideChatsPath is set;
+// with it unset it touches nothing and returns nil. store may be nil (no
+// usage counts).
+func startMeshguideChats(ctx context.Context, cfg *Config, store *PacketStore) *meshguideSource {
+	path := cfg.MeshguideChatsFile()
+	if path == "" {
+		return nil
+	}
+	src := newMeshguideSource(path)
+	src.run(ctx)
+	return src
+}

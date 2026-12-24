@@ -493,6 +493,15 @@ func main() {
 		log.Printf("[known-channels] disabled (knownChannelsUrl unset in config)")
 	}
 
+	// Channel suggestions from meshguide.dk's chat list (#1326 M3). OPT-IN:
+	// an empty meshguideChatsPath reads no file and starts nothing. The
+	// file is the operator's nightly copy; this server fetches nothing.
+	mgCtx, stopMeshguide := context.WithCancel(context.Background())
+	defer stopMeshguide()
+	if srv.meshguide = startMeshguideChats(mgCtx, cfg, store); srv.meshguide != nil {
+		log.Printf("[meshguide] channel suggestions on (file %s, checked every %s)", cfg.MeshguideChatsFile(), meshguideCheckInterval)
+	}
+
 	// Steady-state repeater-enrichment recomputer (issue #1262).
 	// Prewarms the bulk caches feeding handleNodes so the very first
 	// /api/nodes?limit=2000 from live.js's SPA bootstrap hits a

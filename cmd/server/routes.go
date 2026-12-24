@@ -214,6 +214,9 @@ type Server struct {
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
+	// meshguide is the meshguide chat list (#1326 M3); nil when
+	// meshguideChatsPath is unset.
+	meshguide *meshguideSource
 
 	// Ping-score highscore/leaderboard cache, refreshed by
 	// StartPingScoresRecomputer (see ping_scores.go).
