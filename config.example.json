@@ -541,6 +541,7 @@
     "sessionMaxDays": 90,
     "loginCodeMinutes": 15,
     "maxMyNodes": 200,
+    "maxFavorites": 200,
     "loginsPerHour": 120,
     "loginsPerMinutePerIP": 2,
     "writesPerHour": 600,

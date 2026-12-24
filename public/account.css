@@ -311,3 +311,26 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-section > .acct-note, .acct-section > .acct-muted { margin: 4px 0 8px; }
 /* The notice's link gets its own 44 px line instead of stretching a line of text. */
 .acct-notice .acct-notice-link { display: flex; width: max-content; max-width: 100%; }
+
+/* #342 M2: favorites on the account. The keys "Add all" would send, and
+   the line a star that did not reach the account shows on any page (above
+   the bottom nav on a phone). */
+.acct-fav-keys { margin: 0 0 8px; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.acct-fav-keys code { font-family: var(--mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.acct-fav-row { margin-top: 0; }
+.fav-notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--bottom-nav-reserve, 0px) + 16px);
+  transform: translateX(-50%);
+  z-index: 9999;
+  max-width: min(480px, calc(100vw - 24px));
+  padding: 10px 14px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 14px;
+  box-shadow: 0 4px 12px var(--shadow);
+}
+.fav-notice[hidden] { display: none; }

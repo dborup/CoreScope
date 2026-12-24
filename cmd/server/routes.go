@@ -666,6 +666,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/account/requests/{requestId}", capability(http.HandlerFunc(s.handleAccountRequestStatus))).Methods("GET")
 	r.HandleFunc("/api/account/my-nodes", s.handleAccountMyNodes).Methods("POST")
 	r.HandleFunc("/api/account/profile", s.handleAccountProfile).Methods("POST")
+	// Favorites on the account (#342 M2).
+	r.HandleFunc("/api/account/favorites", s.handleAccountFavorites).Methods("POST")
+	r.HandleFunc("/api/account/sync", s.handleAccountSync).Methods("POST")
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
 	// Several companions per account (#1129).
 	r.HandleFunc("/api/account/identities", s.handleAccountIdentityAdd).Methods("POST")

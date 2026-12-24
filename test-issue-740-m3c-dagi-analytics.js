@@ -231,6 +231,9 @@ function pageEnv(opts) {
   load('public/payload-labels.js');
   load('public/roles.js');
   load('public/url-state.js');
+  // #342 M2: the favorites store app.js reads stars through (index.html
+  // loads it before app.js).
+  load('public/favorites.js');
   try { load('public/app.js'); } catch (e) { /* DOM-only tail */ }
   ctx.registerPage = (name, obj) => { pages[name] = obj; };
   load('public/dagi-filter.js');
