@@ -20,12 +20,18 @@
  * #1511: when the set of hidden columns changes (a resize, the pill switched on
  * or off), the table gets a `table-columns-changed` event. A re-run that hides
  * the same columns sends none, so a render that re-applies costs nothing more.
+ *
+ * #1618: the pill works by keyboard. A re-run keeps the pill that is there
+ * (one runs after every render of the rows: a new pill each time took the
+ * focus off it), and Enter or Space on the pill or on "hide" puts the focus on
+ * the button that takes its place. A mouse click or a tap moves no focus.
  */
 (function () {
   if (window.TableResponsive) return;
 
   const REVEAL_FLAG = '__tr_reveal';
   const PILL_CLASS = 'col-hidden-pill';
+  const REHIDE_CLASS = 'col-rehide-pill';
   const HIDDEN_CLASS = 'col-hidden';
 
   function thsOf(table) { return Array.from(table.querySelectorAll('thead > tr > th')); }
@@ -38,10 +44,70 @@
     table.dispatchEvent(new CustomEvent('table-columns-changed'));
   }
 
-  function clearHidden(table) {
+  // Show every column and remove the pills, all but `keep`.
+  function clearHidden(table, keep) {
     table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
-    const pill = table.querySelector('.' + PILL_CLASS);
-    if (pill) pill.remove();
+    table.querySelectorAll('.' + PILL_CLASS).forEach(p => { if (p !== keep) p.remove(); });
+  }
+
+  // The "+N hidden" pill, not the "hide" button (both carry PILL_CLASS).
+  function revealPillOf(table) {
+    return Array.from(table.querySelectorAll('.' + PILL_CLASS)).find(p => !p.classList.contains(REHIDE_CLASS)) || null;
+  }
+
+  // #1618: Enter or Space on a focused button is a click with detail 0 on the
+  // element that has the focus. A mouse click or a tap has detail >= 1, and a
+  // click from script is not on the focused element: neither moves the focus.
+  function byKeyboard(ev, button) {
+    return ev.detail === 0 && document.activeElement === button;
+  }
+
+  // Enter/Space keydown on a pill must not bubble up to the <th>'s TableSort
+  // keydown handler, which would also sort (MAJOR-3).
+  function stopSortKeys(ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
+  }
+
+  function makeRevealPill(table) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = PILL_CLASS;
+    pill.title = 'Click to reveal hidden columns';
+    pill.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, pill);
+      const host = pill.parentNode;
+      table[REVEAL_FLAG] = true;
+      clearHidden(table);
+      notifyIfChanged(table);
+      // Add a small "hide again" affordance after reveal so the user isn't stuck.
+      const rehide = makeRehidePill(table);
+      if (host) host.appendChild(rehide);
+      if (keyboard) rehide.focus();
+    });
+    pill.addEventListener('keydown', stopSortKeys);
+    return pill;
+  }
+
+  function makeRehidePill(table) {
+    const rehide = document.createElement('button');
+    rehide.type = 'button';
+    rehide.className = PILL_CLASS + ' ' + REHIDE_CLASS;
+    rehide.textContent = 'hide';
+    rehide.title = 'Re-hide collapsed columns';
+    rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
+    rehide.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const keyboard = byKeyboard(ev, rehide);
+      table[REVEAL_FLAG] = false;
+      apply(table);
+      const pill = keyboard && revealPillOf(table);
+      if (pill) pill.focus();
+    });
+    rehide.addEventListener('keydown', stopSortKeys);
+    return rehide;
   }
 
   // #258: run fn with this module's column hiding lifted -- no col-hidden on
@@ -91,7 +157,9 @@
       table.querySelectorAll('.' + HIDDEN_CLASS).forEach(el => el.classList.remove(HIDDEN_CLASS));
       return;
     }
-    clearHidden(table);
+    // #1618: keep the pill that is there, and with it the keyboard focus.
+    const kept = revealPillOf(table);
+    clearHidden(table, kept);
 
     const ths = thsOf(table);
     if (ths.length === 0) return;
@@ -124,43 +192,20 @@
     if (hidden > 0) {
       const visible = ths.filter(th => !th.classList.contains(HIDDEN_CLASS));
       const host = visible[visible.length - 1] || ths[0];
-      const pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = PILL_CLASS;
-      pill.textContent = '+' + hidden + ' hidden';
-      pill.title = 'Click to reveal hidden columns';
-      pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
-      pill.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        ev.preventDefault();
-        table[REVEAL_FLAG] = true;
-        clearHidden(table);
-        notifyIfChanged(table);
-        // Add a small "hide again" affordance after reveal so the user isn't stuck.
-        const rehide = document.createElement('button');
-        rehide.type = 'button';
-        rehide.className = PILL_CLASS + ' col-rehide-pill';
-        rehide.textContent = 'hide';
-        rehide.title = 'Re-hide collapsed columns';
-        rehide.setAttribute('aria-label', 'Re-hide previously collapsed columns');
-        rehide.addEventListener('click', function (ev2) {
-          ev2.stopPropagation();
-          ev2.preventDefault();
-          table[REVEAL_FLAG] = false;
-          apply(table);
-        });
-        rehide.addEventListener('keydown', function (ev2) {
-          // Prevent Enter/Space from bubbling up to TableSort handler on the <th>.
-          if (ev2.key === 'Enter' || ev2.key === ' ') ev2.stopPropagation();
-        });
-        host.appendChild(rehide);
-      });
-      // MAJOR-3: prevent Enter/Space keydown on the pill from bubbling to the
-      // <th>'s TableSort keydown handler (which would also trigger a sort).
-      pill.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation();
-      });
-      host.appendChild(pill);
+      const pill = kept || makeRevealPill(table);
+      const text = '+' + hidden + ' hidden';
+      if (pill.textContent !== text) {
+        pill.textContent = text;
+        pill.setAttribute('aria-label', hidden + ' columns hidden — click to reveal');
+      }
+      if (pill.parentNode !== host) {
+        // Moving the focused pill drops its focus: give it back.
+        const focused = document.activeElement === pill;
+        host.appendChild(pill);
+        if (focused) pill.focus();
+      }
+    } else if (kept) {
+      kept.remove();
     }
     notifyIfChanged(table);
   }
