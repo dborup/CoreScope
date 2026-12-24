@@ -65,6 +65,9 @@ func newGwEnv(t *testing.T, mod func(*gateway.Config)) *gwEnv {
 	e.srv.gateway = e.g
 	e.addNode(e.target, "Hilltop", "repeater", true)
 	e.linkFixture(lnkID(1), accAID, e.target, account.TierVerified, e.now)
+	// The account owns the observer's node too: the gateway sends only
+	// through an observer whose node the account owns (§9).
+	e.linkFixture(lnkID(9), accAID, strings.ToLower(gwTestObserver), account.TierVerified, e.now)
 	e.setObserver(gwTestObserver, gateway.StateOn, 1, gwTestSource, e.clock)
 	return e
 }
@@ -450,7 +453,10 @@ func TestGatewayTx_ObserverMustOfferDownlink(t *testing.T) {
 			}
 		})
 	}
+	// The observers below are each linked to the account, so their
+	// downlink state decides, not the ownership check before it.
 	e := newGwEnv(t, nil)
+	e.linkObserver(strings.Repeat("C1", 32), 20)
 	w := e.req("POST", "/api/gateway/tx", gwBody(strings.Repeat("C1", 32), e.target, e.req1()), withCookie(e.tok))
 	if w.Code != http.StatusConflict {
 		t.Fatalf("unknown observer: %d %s", w.Code, w.Body)
@@ -463,6 +469,7 @@ func TestGatewayTx_ObserverMustOfferDownlink(t *testing.T) {
 	e.g.blacklisted = nil
 	// An observer that never reported downlink has no state.
 	plain := strings.Repeat("C4", 32)
+	e.linkObserver(plain, 21)
 	if _, err := e.srv.db.conn.Exec(`INSERT INTO observers (id, name, iata) VALUES (?, 'Plain', 'XXX')`, plain); err != nil {
 		t.Fatal(err)
 	}
@@ -472,6 +479,7 @@ func TestGatewayTx_ObserverMustOfferDownlink(t *testing.T) {
 	}
 	// Ids are stored as the topic spelled them: a lowercase one is found too.
 	lower := strings.ToLower(strings.Repeat("C6", 32))
+	e.linkObserver(lower, 22)
 	e.setObserver(lower, gateway.StateOn, 1, gwTestSource, e.clock)
 	w = e.req("POST", "/api/gateway/tx", gwBody(strings.ToUpper(lower), e.target, e.req1()), withCookie(e.tok))
 	if w.Code != http.StatusAccepted {

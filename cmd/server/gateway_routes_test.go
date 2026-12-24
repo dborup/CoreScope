@@ -324,6 +324,7 @@ func TestGatewayTelemetry_OnThroughAHop(t *testing.T) {
 	// Another usable observer that does not hear M is no route through M.
 	other := strings.Repeat("C1", 32)
 	e.setObserver(other, "on", 1, gwTestSource, e.clock)
+	e.linkObserver(other, 20) // owned, so the route decides
 	if code, ref, _ := e.set(gwTelHopBody(e.target, other, "ffff", true)); code != http.StatusUnprocessableEntity || ref.Reason != gwReasonHopInvalid {
 		t.Fatalf("an observer that does not hear M: %d %+v", code, ref)
 	}
@@ -389,6 +390,7 @@ func TestGatewayTx_AHopMustBeOffered(t *testing.T) {
 	// Another usable observer that does not hear M is no route through M.
 	other := strings.Repeat("C1", 32)
 	e.setObserver(other, "on", 1, gwTestSource, e.clock)
+	e.linkObserver(other, 20) // owned, so the route decides
 	w := e.req("POST", "/api/gateway/tx", gwBody(other, e.target, gwAlong(req(), "41", "ffff")), withCookie(e.tok))
 	if !strings.Contains(w.Body.String(), gwReasonHopInvalid) || w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("an observer that does not hear M: %d %s", w.Code, w.Body)

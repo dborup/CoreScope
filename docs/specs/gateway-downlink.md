@@ -76,7 +76,7 @@ with an empty key prefix no longer deletes the first entry.
 |---|---|
 | P1 | D2 is decided: one stable key per browser, account and node. It is kept locked with a passkey and a reserve passphrase (D2b), and the owner enrolls it with `setperm <key> 3` from their own admin client. So no password ever passes through the browser (§10, §11). |
 | P2 | The observer says whether its slot also uploads `TXT_MSG` (`cli` in §6). |
-| P3 | CLI goes only through an observer whose node the account has an active verified link to (§9). Otherwise the one-byte target binding gives remote CLI reach (§16). |
+| P3 | CLI goes only through an observer whose node the account has an active verified link to (§9). Otherwise the one-byte target binding gives remote CLI reach (§16). Every command since v5 (Q10). |
 | P4 | Every admin session reads the node's own access list. A removal counts only when that list shows it, and unknown admin entries are flagged (§11). |
 | P5 | Answers to a stable key are checked against state kept with the key, not per page (§10). |
 | P6 | Phase 2 stays limited to repeaters, like phase 1 (§9). |
@@ -95,6 +95,7 @@ sections named carry the detail.
 | Q7 | **2-byte path hashes on every packet with no hops.** Repeaters before firmware 1.14.0 cannot answer (§14, §15). |
 | Q8 | **More from the repeaters.** The status every hour, the sensors every 3 hours, and the firmware version, the neighbours and the clock once a day. The background round never logs in (§1, §7, §16). |
 | Q9 | **The telemetry view.** Readings are kept for years, in a series table, a readings table and a daily summary. A period API serves them, a Telemetry view and five tiles on the node page show them, the node page names the Scout, and the Scout's own page lists its repeaters (§16). |
+| Q10 | **A Scout is closed to other accounts.** An account's commands go only through an observer whose node that account has an active verified link to: pings, guest status, logins and CLI, and the background telemetry it turns on too. Telemetry turned on through an observer the account no longer owns is paused, not dropped: nothing is sent for it, the owner's page says so, and it goes on once the account links that node again. Turning it off still works. The automatic switch moves it only to an observer the account owns (§9, §16). |
 
 **Changes from v4: Scout** (2026-12-15). Scout is MeshView's own build of the observer firmware.
 These rows are not built, tested and running as the rows above are. The status column says how far
@@ -791,7 +792,7 @@ about a later check: a non-owner of the target learns nothing about the observer
 | 422 | `target_mismatch` | the destination hash equals the first byte of `target` |
 | 403 | `not_verified_owner` | the account has an **active, verified** link to `target`: the node's own signed advert carried the link code, which proves control of the node. `self_reported` links do not count |
 | 422 | `target_not_repeater` | the target's adverts call it a repeater (`role` in `nodes`, ignoring case and surrounding spaces). A room server keeps a guest login in flash and answers it in another layout, and companions and sensors are not built for remote access. A node missing from `nodes` is refused too, and so is one the site hides (the node and observer blacklists, `hiddenNamePrefixes`), the same way, before any limit is charged |
-| 403 | `observer_not_owned` | for CLI: the account has an active verified link to the observer's node, whose key is the observer's |
+| 403 | `observer_not_owned` | the account has an active verified link to the observer's node, whose key is the observer's. This holds for every kind of command and for the telemetry an account turns on (Q10) |
 | 409 | `observer_unavailable` | the observer reported `downlink.state: "on"` with `v` 1 within `observerFreshMinutes`, through a source in `sources`, and is not in `observerBlacklist` |
 | 409 | `observer_no_cli` | for CLI: the observer's status says `cli: true` (§6); unknown reads as false |
 | 422 | `hop_invalid` | a packet with hops has 2-byte path hashes and, without `own`, exactly one hop, whose bytes are `hops[0].prefix` of a route `GET /api/gateway/routes/{pubkey}` offers for the target through the observer now. With `own: true` the offered routes are not looked at: the path must pass the checks of the owner's own route instead (§16), up to `gateway.maxHops` hops. Any other shape with hops is refused too. A packet without hops is not checked for a route, `own` or not |
@@ -854,7 +855,7 @@ refuses, in this order:
 - `bad_request`: the destination hash is not `target`'s; `no_source`: no publisher for the source;
 - `gateway_closed`: `gateway.allowCompanions` no longer allows the account, or that cannot be read
   (§9);
-- `not_verified_owner`; for CLI `observer_not_owned`; `observer_unavailable` (the state, version,
+- `not_verified_owner`; `observer_not_owned`; `observer_unavailable` (the state, version,
   source and freshness, and `observerBlacklist`); for CLI `observer_no_cli`; `seen_before`;
 - the counts, read from the log: `account_limit` (the account's browser commands handed to a broker
   in the last hour), `cli_limit` (its `TXT_MSG` rows among them), `flood_limit` (one flood login per
@@ -1924,7 +1925,7 @@ built. T22 to T24 are background telemetry's, as built (§16).
 | T9 | Admin entries pile up on a repeater | §11: one key per admin passkey and node, reused, so a replay can bring back only that key; the access list read when the owner checks and after each removal (since 2026-12-10 no longer before every session's commands, §0 Q5), with unknown entries flagged; removal confirmed only by that list; a move removes the old passkey's key only once the new one shows as admin |
 | T10 | Flood amplification | Floods only for `ANON_REQ`, at 4× budget cost, and once per 10 minutes per account and target |
 | T11 | An observer with downlink on loses its uploads on an older broker | Refusal detection (§8). Proposed: a Scout has downlink on by default, so the broker MeshView's slot points at has the rules first (§9). |
-| T12 | A verified owner reaches other nodes that share its node's first key byte | Not prevented for logins and `REQ`s (§9): the destination hash is one byte, and the prefix can be chosen. Such a node gets only what a radio in range could send it, within the account, flood and budget limits. CLI goes only through an observer the account owns, so it needs the sender's own radio in range (§9). Accepted with that rule (§16). `gateway.allowCompanions` keeps the whole gateway to some accounts (§9). |
+| T12 | A verified owner reaches other nodes that share its node's first key byte | Not prevented (§9): the destination hash is one byte, and the prefix can be chosen. But the account's commands go only through an observer it owns (CLI since v4, the rest since v5, Q10), so it needs the sender's own radio in range: such a node gets only what that radio could send it anyway, within the account, flood and budget limits. Accepted with that rule (§16). `gateway.allowCompanions` keeps the whole gateway to some accounts (§9). |
 | T13 | A radio sends the browser's own packet back with its hashes or type changed, to pass as an answer | The MAC does not cover the header, so the browser skips any packet that carries a cipher block it sealed itself (§10). A login answer must also carry a newer repeater clock than the last one, in the login layout, and not one of the browser's own tags. |
 | T14 | An admin key is used without its owner | Nothing secret is stored: each node key is worked out from the admin passkey's PRF result when the console is unlocked (D2b, §10), so a copy of the browser profile gives nothing without the passkey and its user verification. The keys are usable only while unlocked in the admin console (§10), and during that time by any script in the console: an XSS hole, a compromised server (T5), or someone at the unlocked browser. Such a script can run CLI as admin, and can decrypt any archived packet of an unlocked key. It can also seal CLI packets with future timestamps and carry them off; sent later from any radio, they still work while the key stays admin (§12). It never sees a raw shared secret (§10). A script that runs while the user unlocks can do more: take the PRF result itself, by wrapping the console's own WebAuthn or WebCrypto calls or by asking the passkey (the user sees the usual passkey prompt). With those 32 bytes it can work out the key of every node for that passkey, anywhere and past any lock, for as long as the passkey is in use; each key works until it is removed from its node, and all of them go only by moving every node to a new admin passkey (§11). The main app cannot ask for the admin passkey: its RP ID is the console's host name, which is neither the main app's host nor a parent of it. Any script on the console's origin can also rewrite the console's records, which are kept in the clear (§10), and could show another key in the enrolment box (§11, step 1). No node password is sealed under a key: enrolment uses `setperm` from the owner's client, and the console refuses commands that set or show a password (§11). Answers: the passkey's user verification and the short unlock window; the console on its own host name with a strict CSP and Trusted Types, apart from pages that render node-controlled text, with its own sign-in and a mark only the console knows (D2c, §10); CLI accepted only through the console's listener; `allowCli`; CLI only through observers the account owns; `cliPerHour`; the audit log; the access-list check when the owner checks (in every session before 2026-12-10), which flags unknown admin entries; removal from the console or from the owner's own client; a move to a new admin passkey. |
 | T15 | MeshView's data, read on the console's origin, brings a script or a credential there | The data door (§10): only with the console's session; never the account, console, operator, debug or backup routes, nor the gateway's send route; `GET` only; no cookie, `Authorization` or `X-API-Key` passed on; only JSON and raster images out, under the console's own headers (CSP, `nosniff`, no CORS, cookies or redirects from MeshView). The answers hold node-controlled text, so the console shows them as text only, and Trusted Types makes any HTML sink throw. What is left is a flaw in how the console draws that text, on the origin where the keys are unlocked (T14). |
@@ -2088,6 +2089,10 @@ it off while the build still knows the message.
   does not. A chosen-prefix node and someone else's observer would give remote CLI on repeaters with
   known or guessable admin passwords. So CLI goes only through an observer the account owns (§9).
 
+  **Revisited 2026-12-24 (Q10):** an account's commands go only through an observer it owns, and
+  so does the telemetry it turns on. Another account's Scout is no longer a way to reach a
+  chosen-prefix node.
+
 ### Still open
 
 - **Who may set an own route through someone else's observer.** Decided so far (2026-12-17): it
@@ -2148,21 +2153,30 @@ repeaters in between, the owner's own route and the automatic switch.
 - Only a verified owner of a repeater may turn its telemetry on or off, 30 times an hour per
   account with bursts of 5. `on` needs an observer that offers downlink now. `off` needs only a
   verified owner: the repeater role, the observer and `same_hash` are checked only for `on`, so an
-  owner can turn off a node that stopped being a repeater, or whose observer went away. The server
-  refuses with `not_verified_owner`, `target_not_repeater`, `observer_unavailable`, `hop_invalid` or 429 as for
+  owner can turn off a node that stopped being a repeater, or whose observer went away or is no
+  longer theirs. `on` goes only through an observer whose node the account owns, as every command
+  (§9, Q10). The server refuses with `not_verified_owner`, `target_not_repeater`,
+  `observer_not_owned`, `observer_unavailable`, `hop_invalid` or 429 as for
   `POST /api/gateway/tx`, or answers `202 {id}`; the owner's page polls
   `GET /api/gateway/telemetry/{pubkey}?request=<id>` for the outcome. As for commands (§9), a
   repeater the site hides (the node and observer blacklists, `hiddenNamePrefixes`) is refused with
   `target_not_repeater`, the same way as one that is not a repeater.
 - The ingestor checks again and refuses with `expired` (more than a minute away from its clock),
   `gateway_closed` (only to turn it on; §9), `not_verified_owner`, `not_enabled` (an opt-out with nothing to turn off), `target_not_repeater`,
-  `same_hash` (the repeater's key starts with the same byte as MeshView's, so its answers could
-  not be told from packets to MeshView), `observer_unavailable` or `hop_invalid`.
+  `observer_not_owned` (only to turn it on or switch it), `same_hash` (the repeater's key starts
+  with the same byte as MeshView's, so its answers could not be told from packets to MeshView),
+  `observer_unavailable` or `hop_invalid`.
 - An opt-in clears the back-off but asks no sooner: the next request is due an interval after the
   last one MeshView sent that repeater, through any observer, for any owner.
 - A repeater the site hides after its opt-in is not asked: the ingestor skips it while it is
   hidden, sends it nothing and notes nothing, keeps its row and readings, and asks it again once
   it is shown.
+- **Paused without its Scout.** A repeater whose account no longer owns the node of the observer it
+  is asked through (that link ended, or was only ever self-reported) is not asked either: the
+  ingestor leaves its row out of the round, sends nothing and notes nothing, and asks it again
+  once the account links that node again. The owner's state says `paused: "observer_not_owned"`
+  and the page offers Turn off; nobody's answer gives it a next time (`nextAt` null). Every command
+  is checked again before it goes out, so one built just before the link ended is refused too.
 - **Opting out takes effect at once:** an answer that arrives after the opt-out, or after the
   owner's link ended, is not stored. The readings already stored stay public for the retention. A
   repeater whose owner's link ended is dropped at its next due request, and the hourly prune drops
@@ -2344,13 +2358,14 @@ prefixes, or none.
   the evidence would be kept for `switchHours`. A load marked failed has ended too, since nothing
   more is loaded after it (the coverage gate also marks a store whose memory cap is below its
   database). For each row it reads, after the owner's own checks for `on` (the gateway open to the
-  account, a verified owner, a repeater), it takes the first route the routes call offers that is not the row's, and queues it with the
+  account, a verified owner, a repeater), it takes the first route the routes call offers that is not the row's
+  and goes through an observer whose node the account owns (Q10), and queues it with the
   route switched from. No other route: nothing. The server only reads the database and writes the
   queue file, as for the owner's own change.
 - **The ingestor checks again**: the switch is still on; the row's route is still the one switched
   from (else `route_changed`: the owner picked a route meanwhile); enough unanswered, and neither a
   switch nor the owner's last `on` within `switchHours` (else `switch_not_due`); and the owner, the
-  observer and M pass as for `on`.
+  observer (owned by the account too, else `observer_not_owned`) and M pass as for `on`.
   Then it stores the new route, the route switched from and the time, and clears the counts, so the
   new route starts afresh; a change of hop makes a PATH due.
 - **No switching back by itself.** It never switches only because the old route works again. A
@@ -2448,8 +2463,11 @@ everything, with a note that the public does not.
   nothing of an owner's set-up: `turnMinutes`, `sensorsHours` (0 with the status off), `dailyHours`,
   `backoffAfter`, `backoffHours`, `observerPerHour`, `spacingSeconds` and `tickSeconds` (the runner's
   30 s). Next to them is this repeater's `nextAt`: the last turn plus the interval in force, null
-  before the first turn, while the readings are not public and while the runner does not ask the
-  repeater (its account left out by `gateway.allowCompanions`, §9). The owner's `schedule` adds
+  before the first turn, while it is not opted in, while the readings are not public and while the
+  runner does not ask the repeater: its account left out by `gateway.allowCompanions` (§9), or
+  paused without its Scout.
+  The owner's state also has `paused`: `"observer_not_owned"` while paused that way, else null. The
+  owner's `schedule` adds
   `unanswered` and `followUps [{kind, everyHours, lastAt, nextAt}]` (sensors, firmware, neighbours,
   clock, in the order they are asked; no `nextAt` either while the runner does not ask it). The times
   are estimates by the runner's own rules (`gateway.TelemetryNextTurnAt`,

@@ -362,18 +362,17 @@ func (s *Server) gatewayTx(w http.ResponseWriter, r *http.Request, g *gatewaySer
 		writeGatewayRefusal(w, http.StatusUnprocessableEntity, gwReasonNotRepeater, "the gateway reaches repeaters only")
 		return
 	}
-	// CLI goes only through an observer whose node the account owns: its
-	// key is its node's (§9).
-	if cli {
-		ownsObs, err := a.ownsNode(ctx, aid, strings.ToLower(observer), true)
-		if err != nil {
-			gatewayFail(w, "could not check the observer's link", err)
-			return
-		}
-		if !ownsObs {
-			writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonObserverNotOwned, "CLI goes only through an observer whose node you own")
-			return
-		}
+	// Every command goes only through an observer whose node the account
+	// owns (its key is its node's): a Scout is closed to everyone else
+	// (§9).
+	ownsObs, err := a.ownsNode(ctx, aid, strings.ToLower(observer), true)
+	if err != nil {
+		gatewayFail(w, "could not check the observer's link", err)
+		return
+	}
+	if !ownsObs {
+		writeGatewayRefusal(w, http.StatusForbidden, gateway.ReasonObserverNotOwned, "the gateway sends only through an observer whose node you own")
+		return
 	}
 	now := g.now()
 	obs, found, err := s.db.GatewayObserver(ctx, observer)

@@ -135,9 +135,10 @@ func (s *Server) telemetrySwitchPass(ctx context.Context) (int, error) {
 }
 
 // telemetrySwitchFor is the switch for row: to the first route
-// gatewayRoutes offers that is not the row's, after the checks the owner's
-// own opt-in has (the gateway open to the account, a verified owner, a
-// repeater). ok is false when there is none.
+// gatewayRoutes offers that is not the row's and goes through an observer
+// whose node the account owns, after the checks the owner's own opt-in has
+// (the gateway open to the account, a verified owner, a repeater). ok is
+// false when there is none.
 func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row telemetrySwitchRow, now time.Time) (gateway.TelemetryRequest, bool, error) {
 	var none gateway.TelemetryRequest
 	if closed, err := s.gatewayClosedTo(ctx, g, row.account); err != nil || closed {
@@ -154,10 +155,23 @@ func (s *Server) telemetrySwitchFor(ctx context.Context, g *gatewayService, row 
 	if err != nil {
 		return none, false, err
 	}
+	owned := map[string]bool{} // by observer: a few at most
 	for _, r := range routes {
 		hop := r.chain()
 		observer := gateway.NormalizeKey(r.Observer)
 		if observer == "" || (strings.EqualFold(observer, row.observer) && hop == row.hop) {
+			continue
+		}
+		// Only to an observer whose node the account owns: a Scout is
+		// closed to everyone else (§9).
+		o, ok := owned[observer]
+		if !ok {
+			if o, err = a.ownsNode(ctx, row.account, strings.ToLower(observer), true); err != nil {
+				return none, false, err
+			}
+			owned[observer] = o
+		}
+		if !o {
 			continue
 		}
 		id, err := gateway.NewCommandID()

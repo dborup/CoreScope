@@ -985,6 +985,47 @@ function publicView(st) {
     } finally { await ctx.close(); }
   });
 
+  // The account no longer owns the Scout the repeater is asked through: the
+  // owner's block says paused, why and what to do, right under the state,
+  // lists no next requests, and still offers Turn off; the public line says
+  // how often and no next request (the server sends none while paused).
+  const PAUSED_OBSERVER = 'Paused: MeshView sends only through an observer on a node your account owns, and your account no longer owns this one, ' +
+    'so MeshView does not ask this repeater for now. It starts again by itself once you link that observer again. ' +
+    'To use another, turn it off and turn it on through one of your own observers.';
+  await step('an owner who no longer owns the Scout, telemetry on: paused and why, no next requests, and Turn off', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const sched = { turnMinutes: 60, sensorsHours: 3, dailyHours: 24, backoffAfter: 3, backoffHours: 6, observerPerHour: 20, spacingSeconds: 3, tickSeconds: 30,
+      nextAt: null, unanswered: 0, followUps: [
+        { kind: 'sensors', everyHours: 3, lastAt: nowS - 3600, nextAt: null },
+        { kind: 'firmware', everyHours: 24, lastAt: nowS - 20 * 3600, nextAt: null },
+        { kind: 'neighbours', everyHours: 24, lastAt: nowS - 20 * 3600, nextAt: null },
+        { kind: 'clock', everyHours: 24, lastAt: nowS - 20 * 3600, nextAt: null },
+      ] };
+    const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 },
+      telemetry: { on: true, tried: true, answered: true, series: weekSeries(), extra: Object.assign(daily(), { paused: 'observer_not_owned', schedule: sched }) } });
+    try {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-telemetry-paused"]', { timeout: 15000 });
+      const paused = await page.textContent('[data-testid="node-telemetry-paused"]');
+      assert(paused === PAUSED_OBSERVER, 'paused ' + paused);
+      assert(await page.$('[data-testid="node-telemetry-state"] + [data-testid="node-telemetry-paused"]'), 'not right under the state line');
+      assert(!(await page.$('[data-testid="node-telemetry-next"]')), 'next requests listed while paused');
+      const toggle = '[data-testid="node-telemetry-toggle"]';
+      assert(await page.textContent(toggle) === 'Turn off' && !(await page.$eval(toggle, (b) => b.disabled)), 'no Turn off to press');
+      const how = await page.textContent(pub + ' [data-testid="node-telemetry-how-often"]');
+      assert(/^MeshView asks it for its status every hour/.test(how) && !/next request/i.test(how), 'public line ' + how);
+      await shot(page, 'telemetry-paused-observer-phone', '#node-remote');
+      await noSideways(page);
+      await notCut(page, '#node-remote');
+      await press(page, toggle, true);
+      await page.waitForFunction(() => document.querySelector('[data-testid="node-telemetry-status"]').textContent === 'Off.', null, { timeout: 10000 });
+      const last = rec.posts[rec.posts.length - 1];
+      assert(rec.posts.length === 1 && last.on === false && !('observer' in last) && last.target === FIX.toLowerCase(), 'posts ' + JSON.stringify(rec.posts));
+      assert(!(await page.$('[data-testid="node-telemetry-paused"]')), 'still says paused');
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
+  });
+
   await step('an owner the gateway is closed to, telemetry off: no Remote access at all', async () => {
     const { ctx, page, rec, errors } = await newCtx({ viewport: DESK, gatewayClosed: true });
     try {

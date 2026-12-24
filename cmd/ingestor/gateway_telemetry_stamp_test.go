@@ -13,6 +13,7 @@ import (
 // observer, a second observer kept fresh at the rig's clock.
 func (r *telRig) addRepeaterVia(seed byte, observer string) string {
 	r.t.Helper()
+	r.linkObserver(observer)
 	if err := r.store.UpsertObserverAt(observer, "bench2", "XXX", nil, ""); err != nil {
 		r.t.Fatal(err)
 	}

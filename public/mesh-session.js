@@ -76,7 +76,7 @@
     bad_request: 'CoreScope could not read the command.',
     // CLI: only the admin console sends it.
     cli_console_only: 'CLI commands go only through the admin console.',
-    observer_not_owned: 'CLI goes only through an observer on a node your account owns. Pick another observer.',
+    observer_not_owned: 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.',
     observer_no_cli: 'That observer does not pass CLI replies on. Pick one that can.',
     cli_limit: 'Your account has sent as many CLI commands as it may this hour. Try again later.',
     // gateway.allowCompanions: the ingestor checks it again before it sends.

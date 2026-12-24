@@ -668,7 +668,7 @@ test('CLI reply: one refused only for a clock behind the last one is still refus
 test('the CLI refusals have words, on the POST and on the WebSocket', () => {
   const words = {
     cli_console_only: 'CLI commands go only through the admin console.',
-    observer_not_owned: 'CLI goes only through an observer on a node your account owns. Pick another observer.',
+    observer_not_owned: 'MeshView sends only through an observer on a node your account owns. Pick one of your own observers.',
     observer_no_cli: 'That observer does not pass CLI replies on. Pick one that can.',
     cli_limit: 'Your account has sent as many CLI commands as it may this hour. Try again later.',
   };

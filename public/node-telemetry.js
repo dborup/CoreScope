@@ -140,6 +140,7 @@
     not_enabled: 'It was not on.',
     bad_request: 'CoreScope could not read the request.',
     gateway_closed: 'This site no longer lets your account turn background telemetry on.',
+    observer_not_owned: 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.',
     hop_invalid: 'That route through a repeater in between is not offered for this repeater now. Pick another, or reload the page.',
   };
 
@@ -147,6 +148,13 @@
   // account out, while telemetry it turned on before is still on.
   var PAUSED = 'Paused: this site no longer lets your account use remote access, so MeshView does not ask this repeater for now. ' +
     'It starts again by itself if your account gets access back. Turn it off to stop it for good.';
+
+  // The owner's block while the state says paused: observer_not_owned:
+  // the account no longer owns the node of the observer the repeater is
+  // asked through, and MeshView sends only through the account's own.
+  var PAUSED_OBSERVER = 'Paused: MeshView sends only through an observer on a node your account owns, and your account no longer owns this one, ' +
+    'so MeshView does not ask this repeater for now. It starts again by itself once you link that observer again. ' +
+    'To use another, turn it off and turn it on through one of your own observers.';
 
   function reasonText(reason) {
     return REASONS[reason] || 'CoreScope refused it' + (reason ? ' (' + reason + ').' : '.');
@@ -1368,6 +1376,11 @@
       var p = el('p', 'nr-hint', lines.join(' '));
       p.setAttribute('data-testid', 'node-telemetry-state');
       host.appendChild(p);
+      if (state.paused === 'observer_not_owned') {
+        var paused = el('p', 'nr-hint nr-airtime', PAUSED_OBSERVER);
+        paused.setAttribute('data-testid', 'node-telemetry-paused');
+        host.appendChild(paused);
+      }
       var next = nextLines(state, Math.floor(Date.now() / 1000), ago);
       if (next.length) {
         var nl = el('ul', 'nt-next');

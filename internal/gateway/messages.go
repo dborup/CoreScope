@@ -162,7 +162,7 @@ const ViaConsole = "console"
 const (
 	// ReasonCliConsoleOnly: TXT_MSG that did not come through the console.
 	ReasonCliConsoleOnly = "cli_console_only"
-	// ReasonObserverNotOwned: TXT_MSG through an observer whose node the
+	// ReasonObserverNotOwned: a command through an observer whose node the
 	// account has no active verified link to.
 	ReasonObserverNotOwned = "observer_not_owned"
 	// ReasonObserverNoCli: TXT_MSG through an observer whose status lacks
