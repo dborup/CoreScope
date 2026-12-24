@@ -17,7 +17,7 @@ import (
 // routeMeta holds metadata for a single API route.
 type routeMeta struct {
 	Summary     string      `json:"summary"`
-	Description string      `json:"description,omitempty"`
+	Description string                    `json:"description,omitempty"`
 	Tag         string      `json:"tag"`
 	Auth        bool        `json:"auth,omitempty"`
 	QueryParams []paramMeta `json:"queryParams,omitempty"`
@@ -42,7 +42,7 @@ type routeError struct {
 
 type paramMeta struct {
 	Name        string   `json:"name"`
-	Description string   `json:"description"`
+	Description string         `json:"description"`
 	Required    bool     `json:"required,omitempty"`
 	Type        string   `json:"type"`           // "string", "integer", "boolean"
 	Enum        []string `json:"enum,omitempty"` // the only accepted values, if fixed
@@ -56,7 +56,7 @@ func dagiParamMetas(what string) []paramMeta {
 		{Name: "landsdel", Description: "DAGI landsdel id_lokalid (e.g. 218546), as kommune.", Type: "string"},
 		{Name: "dkregion", Description: "DAGI regionskode (e.g. 1082), as kommune. Not region, the observer IATA filter.", Type: "string"},
 		{Name: "postnr", Description: "Postnummer (e.g. 8000), as kommune; a node at sea matches none, and a street postcode selects its group.", Type: "string"},
-	}
+}
 }
 
 // routeDescriptions returns metadata for all known API routes.
@@ -78,7 +78,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "hours", Description: "Window in UTC hours ending now (default 168, clamped to 1..rules.maxHours: retention.packetDays in hours, at least 336 and at most 744). Not together with from/to (400).", Type: "integer"},
 				{Name: "from", Description: "First UTC hour of a range, RFC3339 whole hour (e.g. 2026-12-04T09:00:00Z), within the last rules.maxHours hours. Requires to; 400 otherwise.", Type: "string"},
 				{Name: "to", Description: "Last UTC hour of the range, inclusive, RFC3339 whole hour, not before from and not in the future. Requires from; 400 otherwise.", Type: "string"},
-			}},
+		}},
 		"GET /api/analytics/propagation/now": {Summary: "Lifted conditions now (#1111 M3)", Description: "Whether the last hour looks like a tropospheric opening, for the badge on the Map and Live pages. packets (X) counts the transmissions first seen in the window that were counted over at least one long edge that is neither persistent nor hidden; hubEdges (Yh) counts those edges, distinct, after dropping every edge that touches one of the window's thresholds.hubDrop highest-degree nodes (a node needs degree >= 2; equal degrees go to the smaller key), as in GET /api/analytics/propagation. Long, persistent and hidden mean the same as there. The window is the current thresholds.slotMinutes slot and the slots before it, windowMinutes in all (so it covers the last windowMinutes minus up to one slot). Only observations this process ingested live are counted, never the startup load, a background fill or the history walk. state is lifted when packets >= thresholds.minPackets and hubEdges >= thresholds.minHubEdges, else normal; it is unknown (and lifted false) until windowMinutes of live ingest are held after a start, after a live poll that could not be classified, or after a pause of thresholds.staleMinutes, and while nothing was ingested for thresholds.staleMinutes. The counts are given in every state. Cached for 60 seconds; served from memory, no database query. No node is named.", Tag: "analytics", Response: schemaRef("PropagationNowResponse")},
 
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
@@ -93,20 +93,20 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "role", Description: "Only this role. Omitted: every role.", Type: "string", Enum: []string{"repeater", "companion", "room", "sensor", "observer"}},
 				{Name: "from", Description: "First UTC day, YYYY-MM-DD. Default: 89 days before to.", Type: "string"},
 				{Name: "to", Description: "Last UTC day, YYYY-MM-DD, inclusive. Default: yesterday (the newest day that can have a snapshot). At most 731 days from from.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "An unknown scope, region or kommune code (or DAGI off with a region or area scope), an unknown role, a malformed date, from after to, or a range over 731 days."},
 				{Status: "500", Description: "The database could not be read."},
-			}},
+		}},
 		// #1038 M3: every area's first-heard counts in one answer.
 		"GET /api/analytics/growth/areas": {Summary: "First heard by month per DAGI region and kommune, for one node role", Description: "#1038 M3. {role, available, regions: [{code, months: [{month, domestic, foreign}]}], areas: [...the same per kommune], unplaced: [{month, domestic, foreign}]}. One answer with every DAGI region and kommune (in code order, each listed even without a count), so the Growth tab's per-area table switches area with no request. An area's months are the UTC months with at least one node of the role first heard there, oldest first, at most 120 months back; a month without one is left out. The counts are firstHeardByMonth of GET /api/analytics/growth?scope=region:<code>|area:<code> for the role: the earliest first_seen over nodes and inactive_nodes, a node placed by its position with the DAGI lookup, domestic and foreign by the same geographic rule, hidden identities in no count. unplaced is the nodes of the role in no kommune (no usable position, or abroad). available is false when DAGI is off (no areas; every node unplaced). Cached per role until the next snapshot or a visibility change.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "role", Description: "The node role counted. Default: repeater.", Type: "string", Enum: []string{"repeater", "companion", "room", "sensor"}},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "A role that is not a node role (observers have no first-heard count)."},
 				{Status: "500", Description: "The database could not be read."},
-			}},
+		}},
 
 		// DAGI (#740 M2)
 		"GET /api/analytics/growth/timelapse.gif":    {Summary: "Timelapse of network growth (animated 1080x1080 GIF)", Description: "The map time machine as an animated GIF for posts and newsletters (#1038 M6): one frame per UTC day, ISO week or month from the first node first heard by MeshView (with range, the step that holds the range's first day, when later; a node first heard before the first frame is active in it, never new) to today, 150 ms per frame, the last held for 3 s, looping. Each frame draws the outline of Denmark (every DAGI region) or of the scope's area, a dot per node active in the step (first heard by its end and last heard in or after it) in its role colour, the nodes first heard in the step larger and brighter, the step (\"17 Dec 2026\", \"Week 47 · Nov 2026\" or \"Nov 2026\") and \"N active · M new\" in the header, after the scope the choice (#1460: node types and period, e.g. \"Repeaters · 90 days\", or \"Last 104 days\" when cut; every type and the whole history add nothing), the article milestones of the validated growth.events (label only, no link) for 5 frames from the frame that holds their date (two at most; none outside the range or after today), the site name and \"first heard by MeshView\" in the footer. The nodes are those of GET /api/nodes/timeline: nodes and inactive_nodes, hidden identities (nodeBlacklist, the observer blacklist, hiddenNamePrefixes, hidden adverts) and nodes without a position left out; foreign nodes (outside every Danish kommune by more than 0.5 km, dagi.IsForeign) only with foreign=1. Only the nodes inside the map frame are drawn and counted, and the first frame is the step of the earliest of them, so with foreign=1 the counts can be lower than the time machine's (foreign nodes far from Denmark are left out; near the border they count). With role, only those node types are drawn and counted. Unlike the time machine, a node disappears in the first step it is silent in (no fading). Each frame carries its numbers as a 7-bit ASCII GIF comment: frame=<k> lo=<YYYY-MM-DD> hi=<YYYY-MM-DD> active=<N> new=<M>. Read-only. Query keys, each read only when given once: scope (all, region:<regionskode> or area:<kommunekode>, the growth endpoint's rule; a scope keeps the nodes the growth series place in it), step (day, week or month, default week), foreign (1 to include foreign nodes; the whole network only: with a scope it is read as off, the same GIF), role (#1460: a comma-separated list of repeater, companion, room, sensor; normalised to a fixed order, repeats and anything else such as observer dropped, none or all four no filter) and range (#1460: 30d, 90d, 1y or all, default all). Unknown or crafted values fall back to the defaults and unknown keys are ignored. Cached per scope, step, foreign, node types, range, milestones (dates and labels), UTC day and visibility (16 GIFs or 32 MiB, LRU), so a link renders once a day; a GIF not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in a render slot of its own, one GIF at a time, apart from the share cards' slots (503 with Retry-After, the charge refunded, while another GIF renders or when a render runs past 60 s). Cache-Control public, max-age=600 (the share cards'); Content-Disposition names the file from the parsed values (network-growth[-<kind>-<code>][-<role>...][-<range>]-<step>[-foreign].gif). X-CoreScope-Card says hit, miss or refused. At most 104 frames (the newest). The size grows with the nodes drawn: about 0.9 MB at 3,000 nodes over 104 weeks, 0.8 MB over 104 days with foreign nodes and milestones, 3.7 MB at 30,000 over 104 weeks (measured on synthetic nodes); the 4 MiB budget is enforced at run time: a GIF that would pass it is a 500 in plain text, never a cut-off file, and is not cached. 404 unless share.growth.enabled. (#1038)", Tag: "analytics"},
@@ -119,11 +119,11 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "layer", Description: "The layer.", Type: "string", Required: true, Enum: []string{"kommune", "landsdel", "region", "postnummer"}},
 				{Name: "code", Description: "Only this code's feature (a postnummer group: every member). Omitted: the whole layer.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "No or an unknown layer, or an empty code."},
 				{Status: "404", Description: "An unknown code, or DAGI is off (dagi.enabled false)."},
-			}},
+		}},
 
 		"GET /api/analytics/dagi-area": {Summary: "Overview of one DAGI area (kommune, landsdel, region, postnummer)", Description: "#1002 M1: the Areas (DAGI) tab's numbers for one area, from one background pass over every area per analytics cycle (no per-request compute). {layer, param, generatedAt, windowFrom, windowTo, partialWindow, coveredHours, credit, region? (a kommune's region), row: {code, name, outsideKommune?, group?, areaKm2, nodes, repeaters, activeRepeaters, rooms, companions, sensors, otherRoles, active, degraded, silent, new7d, observers, heard, relayed, avgHopsHeard, avgHopsRelayed, repeatersPer100Km2, observersPer100Km2, gaps?, observersListed, region? (kommune), staleRepeaterLastSeen?, nearestRepeaterKm?, nearestObserverKm?, population?}, heardPerHour[24], relayedPerHour[24], busiestRepeaters: [{publicKey, name, relayed}] (at most 5), totals: {nodes, unpositioned, outsideDenmark, observersUnpositioned}, population? ({credit, owner, referenceDate, license, licenseUrl, termsUrl, tables, tableLinks: [{id, period, url}] (the StatBank tables this layer's numbers come from)})}. Nodes count by their own position through the DAGI filter's membership, so row.nodes equals /api/nodes' total for the same param. Traffic covers the last 24 h: heard counts a transmission once per area with an observation by an observer whose node is in the area; relayed once per area with a resolved relay hop on a node in the area. Hidden identities (nodeBlacklist, hiddenNamePrefixes, and for observers and relays also the observer blacklist) are left out of every count and list; a blacklist or hidden-prefix change is never served from an older pass. region, area and window do not apply. areaKm2 is the land area (postnumre are clipped to the coast, #1032). activeRepeaters is how many of repeaters are active (the rest are degraded or silent). repeatersPer100Km2 (active repeaters only) and observersPer100Km2 are unrounded and null for Christiansø and for every postnummer; gaps as in GET /api/analytics/dagi-areas. #1037 M1: with station details on, power is {repeaters (= row.repeaters), withPower (of them, with an approved station that gives power sources), classes (the Power cut tab's classes over the area's shown stations of repeaters), stations: [{pubkey, name, role, class, batteryWh?, solarW?}] (those with power sources, best class first, at most 20), truncated, enough (at least 5 with power and half the repeaters: only then may shares be shown)}; a station counts exactly when GET /api/nodes/{pubkey}/station shows it (hidden, blacklisted, moved and unpositioned ones never). Absent with station details off.", Tag: "analytics",
 			QueryParams: []paramMeta{
@@ -131,49 +131,49 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "landsdel", Description: "A landsdel id_lokalid.", Type: "string"},
 				{Name: "dkregion", Description: "A regionskode, e.g. 1082.", Type: "string"},
 				{Name: "postnr", Description: "A postnummer; a street postcode selects its group.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "None or more than one DAGI param, or an unknown code (unknown kommune, ...)."},
 				{Status: "404", Description: "DAGI is off (dagi.enabled false, or the asset does not load)."},
-			}},
+		}},
 		"GET /api/analytics/dagi-area/nodes": {Summary: "The nodes behind one count of a DAGI area's card", Description: "#1230: the Areas (DAGI) card's list for one count, from the same background pass as GET /api/analytics/dagi-area (one predicate per kind, shared with the count, so total equals the card's number). {layer, param, code (the area's filter key), name, kind, generatedAt (the pass, equal to the card's), windowFrom, windowTo, total, truncated, limit (500), rows: [{publicKey, name, role, lastSeen? (nodes.last_seen as the pass read it, RFC 3339: what /api/nodes reports as last_seen and last_heard), state? (quiet only: degraded or silent), observerId?, observerName?, lastObservation? (observers only: the node's latest observation in the window, whose observer name is visible)}], stale?, card?}. With generatedAt (the pass of the card the client shows) and another pass published: stale is true and card is {row (dagi-area's row), coveredHours} from the list's own pass, so the client redraws the counts with the list; both absent otherwise. Rows are by name, then key; at most limit of them, truncated when total is larger. Kinds: nodes, repeaters, inactive-repeaters (repeaters minus activeRepeaters), rooms, companions, sensors, other (otherRoles), active, quiet (degraded plus silent), new (new7d) and observers (an observation in the window). Hidden identities are in no list, as in no count. Computed per request from the published pass: O(members of the area).", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "layer", Description: "kommune, landsdel, region or postnummer.", Type: "string"},
 				{Name: "key", Description: "A code of the layer (the card's row.code); a street postcode selects its group.", Type: "string"},
 				{Name: "kind", Description: "nodes, repeaters, inactive-repeaters, rooms, companions, sensors, other, active, quiet, new or observers.", Type: "string"},
 				{Name: "generatedAt", Description: "Optional: the generatedAt of the card the client shows. Another pass than the list's gives stale and card (never echoed).", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "No or an unknown layer, key or kind (never echoed)."},
 				{Status: "404", Description: "DAGI is off (dagi.enabled false, or the asset does not load)."},
-			}},
+		}},
 
 		"GET /api/analytics/dagi-links": {Summary: "Radio links between DAGI areas (region, landsdel, kommune)", Description: "#1036 M1: which areas of one layer have a radio link between a repeater in one and a repeater in the other, from the server's neighbour graph over the store window (hours; 0 = unlimited). Built once per graph rebuild and served pre-encoded; with area= filtered per request in O(pairs). ?layer=region|landsdel|kommune (default landsdel; postnummer is refused) and optionally &area=<a code of that layer>. {layer, area? (with area=), builtAt (when the graph was built), hours, rules: {minHeard (5), maxKm (120), roles ([repeater])}, totals: {links, placed, ambiguous, withheld, nonRepeater, belowMinHeard, unpositioned, abroad, doubtful} (every graph edge except a self-loop in exactly one bucket, in that order of rules, whole network also with area=), within, crossing (placed links inside one area / between two; with area=: inside it / out of it), pairs: [{a, b ({code, name}; a.code < b.code), links, heard, repeaters (distinct repeaters on the pair's links), busiest ({pubkey, name, area}: the repeater with the largest sum of heard over the pair's links), topShare (that sum's share of heard, 0..1), top: [{from (in a), to (in b), heard, km}] (at most 5, by heard)}] (by links, then heard, then codes), isolated: [{area, repeaters}] (areas whose repeaters have placed links, none out of the area), doubtful: [link] (links over maxKm between two areas of the layer: never counted; at most 50, by heard), doubtfulCrossing (how many there are)}. heard is how often the two repeaters were heard hearing each other (the neighbour graph's count, mostly from adverts), not the packets carried across the link. A link counts only between two repeaters of the node list (room servers ship with forwarding off), both resolved to one key (ambiguous hop prefixes are never guessed), both with an own position in a DAGI kommune (estimated positions are not used), heard at least minHeard times and at most maxKm apart. Hidden identities (nodeBlacklist, hiddenNamePrefixes) are left out and counted as withheld; a blacklist or hidden-prefix change, or a change of the hidden key set, is never served from an older build. 404 with DAGI off; 400 for another layer or an unknown area.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "layer", Description: "The layer (default landsdel).", Type: "string", Enum: []string{"region", "landsdel", "kommune"}},
 				{Name: "area", Description: "A code of the layer: only the pairs, island entry and doubtful links that touch it.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Another layer (postnummer too), or an unknown area code."},
 				{Status: "404", Description: "DAGI is off (dagi.enabled false)."},
-			}},
+		}},
 		"GET /api/analytics/dagi-links/cuts": {Summary: "Single points of failure per DAGI area (region, landsdel, kommune)", Description: "#1036 M2: per area, the repeaters whose removal cuts at least minCutOff (3) of the area's repeaters off the largest radio network, and the separate networks, over the links GET /api/analytics/dagi-links counts (its placed links, the same rules). Built with those links once per graph rebuild and served pre-encoded; with area= filtered per request. ?layer=region|landsdel|kommune (default landsdel; postnummer is refused) and optionally &area=<a code of that layer>. {layer, area? (with area=), builtAt, hours, rules: {minHeard, maxKm, roles, minCutOff}, totals (dagi-links' totals: links that are not placed are not in the network and may hold a second path; withheld counts links of hidden identities, which are never named), repeaters (repeaters with a placed link), mainRepeaters (of them in the largest network), areas: [{area ({code, name}), repeaters (the area's repeaters with a placed link), separate (of them outside the largest network), cuts: [{repeater ({pubkey, name, area}; it may be in another area), cutOff (repeaters it cuts off in all), cutOffHere (of them in this area), areas: [{area, count}] (what it cuts off per area, by count)}] (by cutOffHere, cutOff, pubkey; at most 20), cutsTotal (all of them, listed or not)}] (areas with a cut, by their largest cutOffHere then code; with area=: that area's entry, cuts or not), networks: [{repeaters, areas: [{area, count}]}] (the components other than the largest, by repeaters; with area=: those with a repeater in it)}. When a repeater is removed, the largest piece left stays and the others are cut off (ties: the piece with the lowest key); a cut inside a separate network is not listed. It describes the links counted in the window: a link heard less often, longer, unplaced, hidden or not seen (few observers) may be a second path. #1037 M3: with area= and station details on, each listed cut has power, the repeater's power-cut class (unknown when its station is not shown). 404 with DAGI off; 400 for another layer or an unknown area.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "layer", Description: "The layer (default landsdel).", Type: "string", Enum: []string{"region", "landsdel", "kommune"}},
 				{Name: "area", Description: "A code of the layer: only its entry and the separate networks with a repeater in it.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Another layer (postnummer too), or an unknown area code."},
 				{Status: "404", Description: "DAGI is off (dagi.enabled false)."},
-			}},
+		}},
 		"GET /api/analytics/dagi-areas": {Summary: "Comparison of every DAGI area of one layer", Description: "#1002 M2: the Areas (DAGI) tab's comparison table, from the same background pass as GET /api/analytics/dagi-area (no per-request compute). {layer, param, generatedAt, windowFrom, windowTo, partialWindow, coveredHours, credit, totals: {nodes, unpositioned, outsideDenmark, observersUnpositioned}, population? (the population table's {credit, owner, referenceDate, license, licenseUrl, termsUrl, tables, tableLinks: [{id, period, url}] (the StatBank tables this layer's numbers come from: FOLK1A, or POSTNR1 for postnumre)}; show the credit with any population), rows: [row]}, where row is dagi-area's row: {code, name, outsideKommune?, group?, areaKm2, nodes, repeaters, activeRepeaters, rooms, companions, sensors, otherRoles, active, degraded, silent, new7d, observers, heard, relayed, avgHopsHeard, avgHopsRelayed, repeatersPer100Km2, observersPer100Km2, gaps?, observersListed, region? (kommune), staleRepeaterLastSeen?, nearestRepeaterKm?, nearestObserverKm?, population?}. Every area of the layer is a row, the empty ones too (kommune 99, landsdel 11, region 5, postnummer 605 with the three street-postcode groups as one row each, keyed by the group key), in /api/config/dagi's order (by code). activeRepeaters is how many of repeaters are active (the rest are degraded or silent). repeatersPer100Km2 is the active repeaters with a position in the area (not degraded or silent) divided by areaKm2 (DAGI land area) in units of 100 km², unrounded; observersPer100Km2 the same for observers; both null for Christiansø and for every postnummer row, the street-postcode groups included (most postnumre are under 20 km², so one repeater would give an extreme value); the counts stay. gaps lists no-nodes, no-repeater (no repeater with a position in the area, of any health: stale ones count), no-observer (no listed observer with a position in the area; silent ones count) and nothing-heard (nodes, but nothing heard or relayed in the area in 24 h); an empty area has no-nodes, no-repeater and no-observer; absent when none (#1034: one definition for these badges and the gap list). observersListed is the listed observers with a position in the area (what no-observer reads); observers stays the ones with an observation in 24 h. staleRepeaterLastSeen (RFC 3339) is the latest last-seen of the area's repeaters when none is active. nearestRepeaterKm (only with no-repeater) and nearestObserverKm (only with no-observer) are the great-circle km from the area's border (the embedded, simplified DAGI boundary) to the nearest visible repeater / listed visible observer that counts in another DAGI area; absent when there is none. population is Danmarks Statistik's population on 1 January (FOLK1A per kommune, POSTNR1 per postnummer, a street-postcode group summing its members; landsdel and region the sum of their kommuner), absent where the table has none. totals.observersUnpositioned is the listed, visible observers with no usable position: they count in no area, so an area can show no-observer while one runs there. Hidden identities are left out as in dagi-area. A DAGI selection, region, area and window do not apply.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "layer", Description: "The layer to compare.", Type: "string", Required: true, Enum: []string{"kommune", "landsdel", "region", "postnummer"}},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "layer missing or not one of kommune, landsdel, region, postnummer."},
 				{Status: "404", Description: "DAGI is off (dagi.enabled false, or the asset does not load)."},
-			}},
+		}},
 
 		"GET /api/analytics/message-hash-scope": {Summary: "Messages by path hash size (1, 2, 3 bytes) and scope (#1045, #1522)", Description: "Channel messages (GRP_TXT) and direct messages (TXT_MSG) sent as flood, counted once per transmission (never per observation), for 24h, 7d and 30d in one answer. oneByte: the sender's path hash width is 1 byte (the Channels page's \"Sent with: 1-byte\"; a zero-hop flood encodes its width too). noScope: sent as plain FLOOD (route 1), the Channels page's \"no scope\"; a TRANSPORT_FLOOD counts as scoped even when its region name is unknown. both: oneByte and noScope. twoByte and threeByte: the other two widths, so oneByte + twoByte + threeByte + unknownHashSize = total; twoByteNoScope and threeByteNoScope: that width and noScope, like both for 1 byte (#1522). unknownHashSize: the width cannot be read from the stored frame (no path byte, reserved 4-byte width); unknownScope: the route type was not decoded. Neither is ever counted as a width or as noScope. total includes them and is the share denominator, except for both, twoByteNoScope and threeByteNoScope, whose denominator is their own width's count. A server older than #1522 answers without the four new fields. Direct-routed messages (routes 2/3) carry no scope by design and are left out; directRouted counts them. coveredDays is how much of each window the database holds of every kind of traffic, direct messages included; complete is false when that is less than the window. channelCoveredDays is the same for channel messages alone, which retention.channelDays can keep longer. A pause in the reception inside the covered part is not detected. One read-only query over the first_seen index for all three windows, cached 5 minutes. A stale result is answered at once with ageSeconds while one rebuild runs in the background (refreshing true); a failed rebuild keeps the last result and sets lastError, and no new build starts for 5 minutes after a failure. Before the first build finishes the answer is building true with no windows; retry later. Not filtered by region; no per-sender data.", Tag: "analytics", Response: schemaRef("MessageHashScopeResponse"),
 			Errors: []routeError{{Status: "503", Description: "The first build failed and no earlier result exists."}}},
@@ -197,7 +197,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "hb", Description: "antenna height above ground at B, 0-100 m", Type: "number"},
 				{Name: "k", Description: "effective earth factor, 0.5-10 (default config radio.kFactor or 4/3)", Type: "number"},
 				{Name: "freq", Description: "frequency in MHz, 150-2500", Type: "number"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Invalid or unknown parameter, identical endpoints, or path longer than map.dhm.profile.maxPathKm (default 80 km; no upstream call). A path that is too long answers {\"error\":\"path too long\",\"maxPathKm\":<limit>}."},
 				{Status: "404", Description: "Profile disabled, or a public key that is unknown, hidden or has no position."},
@@ -205,7 +205,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "The elevation service failed; no upstream detail is returned."},
 				{Status: "503", Description: "map.dhm.profile.maxInFlight uncached profiles (default 4) are already being fetched, server-wide; no upstream call. Requests for a profile already being fetched share that fetch and take no slot; a refused request starts no fetch, so there is nothing to join. A refusal is not charged to the per-client budget. Retry-After gives the seconds to wait."},
 				{Status: "504", Description: "The elevation service timed out (per raster, or 25 s for the whole profile)."},
-			}},
+		}},
 		"GET " + coverageRoute: {Summary: "Predicted reach of a radio at a node or a map point (terrain-aware coverage)", Description: "The area within a radius where a receiver is predicted to hear a transmitter at the centre: free-space loss plus ITU-R P.526 Bullington diffraction over the terrain with the earth bulge, along one radial per 100 m raster pixel at the edge, sampled every map.coverage.resolutionM (default 30 m), with a receiver every 100 m. Terrain is the DHM terrain model (DTM) where DHM covers, and with map.dhm.profile.foreignFill.enabled Copernicus DEM GLO-30 elsewhere (a surface model); sources and attribution say which were used. The answer describes a raster of path loss in dB (raster.encoding loss-u8: one byte per pixel, row 0 north, value v is raster.lossBaseDb + v * raster.lossStepDb dB, raster.noData outside the radius or where the terrain has a gap) on Web Mercator bounds, fetched from raster.url. Power, antenna gains, cable loss and sensitivity are not parameters: the margin is power + gains - loss - cable loss - sensitivity - environment loss, which the browser computes from the loss with the operator's defaults (/api/config/client coverage.radio, and coverage.environmentLossDb for the buildings, trees and other clutter the terrain does not include: map.coverage.environmentLossDb, default 25 dB, #962) or the viewer's own. The model is model=bullington (P.526 section 4.5.1) or model=delta (the complete method of section 4.5.2, delta-Bullington), default map.coverage.model (delta); params.model names it with its version. Results are cached per centre (snapped to 4 decimals), radius, antenna heights (0.5 m steps), frequency, k, model, resolution and sources (map.coverage.cacheEntries, default 32, 24 h); X-CoreScope-Cache says hit or miss. The transmitter height follows the terrain profile's rules (request, config radio.antennaHeightsM, owner height, cached surface estimate, role default; a map point 2 m); the receiver is 2 m unless hr is given. reach lists the nodes in reach (#941 M2): every repeater and room with a valid position inside the radius (not the centre node), evaluated point to point with the same model over the same elevation grid (no extra upstream call) and its own antenna height (config radio.antennaHeightsM, approved owner height, role default), lowest loss first, at most 1000 (omitted counts the rest), as {roles, budgetDb, counts: {good, marginal, weak, none}, nodes: [{pubkey, name, role, distanceKm, heightM, heightSource, lossDb}], omitted, noTerrain}. counts are at the operator's link budget budgetDb (config radio, without the environment loss); the margin of a node is the budget minus lossDb. A hidden identity (blacklists, hidden name prefixes, observer aliases) is never named and is in no count (counts, omitted, noTerrain): the response is the one it would be without that node, decided on every response, cached or not. reach is null when the node snapshot was not ready (that result is kept 5 minutes) or when node visibility could not be checked. 404 unless map.coverage.enabled with DHM active or the foreign fill on. (#941)", Tag: "config",
 			QueryParams: []paramMeta{
 				{Name: "at", Description: "the transmitter: a node's 64-hex public key or lat,lon in decimal degrees", Type: "string", Required: true},
@@ -214,7 +214,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "r", Description: "radius in km, from 1 to map.coverage.maxRadiusKm (default 40, or the maximum if lower)", Type: "number"},
 				{Name: "freq", Description: "frequency in MHz, 150-2500 (default as the terrain profile: config, observers, firmware)", Type: "number"},
 				{Name: "model", Description: "propagation model: bullington or delta (default map.coverage.model, delta)", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Invalid or unknown parameter; a radius over map.coverage.maxRadiusKm ({\"error\":\"radius too large\",\"maxRadiusKm\":<limit>}); or a centre no terrain source covers ({\"error\":\"point not covered\"}). No upstream call."},
 				{Status: "404", Description: "Predicted reach disabled, or a public key that is unknown, hidden or has no position."},
@@ -222,7 +222,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "The elevation service failed; no upstream detail is returned."},
 				{Status: "503", Description: "map.coverage.maxInFlight computations (default 1) are already running server-wide, or the server-wide budget of DHM rasters (map.coverage.upstreamPerMin, default 240/min) cannot pay a cold computation; no upstream call, not charged to the per-client budget. Requests for a computation already running share it. Retry-After gives the seconds to wait."},
 				{Status: "504", Description: "The elevation service timed out (10 s per raster, 30 s for the whole computation). Tiles that arrived are cached, so a retry is faster."},
-			}},
+		}},
 		"GET " + coverageRasterRoute: {Summary: "Loss raster of a predicted reach", Description: "The raster GET /api/terrain/coverage described: width x height bytes, application/octet-stream, gzip Content-Encoding when the client accepts it. Served from the result cache only: a key that is not cached (or expired) is 404, and never causes a computation. (#941)", Tag: "config",
 			QueryParams: []paramMeta{{Name: "key", Description: "the 32-hex key of a coverage response", Type: "string", Required: true}},
 			Errors:      []routeError{{Status: "400", Description: "Missing, malformed or extra parameter."}, {Status: "404", Description: "Not cached, or predicted reach disabled."}}},
@@ -236,27 +236,27 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "k", Description: "effective earth factor, 0.5-10", Type: "number"},
 				{Name: "freq", Description: "frequency in MHz, 150-2500", Type: "number"},
 				{Name: "v", Description: "preview cache-bust, at most 64 bytes; ignored", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Invalid or unknown parameter, identical endpoints, or path longer than map.dhm.profile.maxPathKm; no upstream call."},
 				{Status: "404", Description: "Sharing disabled, or a public key that is unknown, hidden or has no position."},
 				{Status: "429", Description: "Per-client budget of cards not in the cache exceeded (map.dhm.profile.rateLimitPerMin). Retry-After gives the seconds to wait."},
 				{Status: "503", Description: "map.dhm.profile.maxInFlight uncached profiles are already being fetched, or the server is drawing as many cards as it draws at once; nothing was done, and neither the per-client charge nor the share budget is spent. Retry-After gives the seconds to wait."},
-			}},
+		}},
 		"GET /api/nodes/{pubkey}/card.png": {Summary: "Share card of a node (1200x630 PNG, the og:image of /p?node=)", Description: "The link-preview card of a repeater, room or sensor (#811): name and role, the configured area the node is in when it is in one, when it was last heard, for repeaters and rooms the relays in the last 24 h and 1 h and the seen airtime (a lower bound), the neighbour count, an as-of time and the site name. With the node's station photo (#1146 M2), the card draws it in a 360 px panel right of the clauses (a 1:1 centre crop of the thumbnail) and at most six clauses: the photo is the cover /api/nodes/{pubkey}/station names (coverPhotoId, the node's primary photo, #1304), so the card never shows a photo /station does not list, and it follows antennaClaims.photos and the station details switch. No position, map or packet content. An absent value drops its clause. The key is exactly 64 hex characters (no short prefixes). Hidden nodes (node or observer blacklist, hidden name prefixes), unknown and inactive nodes and companions are the same 404. The only query key is v, a cache-bust of at most 64 bytes that is accepted and ignored. Values come from the in-memory node, relay and neighbour snapshots, never from a per-request scan. Cards are cached (64 entries, 10 min) by the values they show and the photo's id; a cached card is not charged. A card whose photo cannot be read is drawn without it, not cached, and served as degraded with Cache-Control public, max-age=60, so a crawler does not keep it for the photo's URL. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots of the terrain share card. Cache-Control public, max-age=600. X-CoreScope-Card says hit, miss, degraded or refused. The card's theme and names setting are map.dhm.profile.card's. 404 unless share.nodes.enabled. (#811, #1146)", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "v", Description: "preview cache-bust, at most 64 bytes; ignored", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "A key that is not exactly 64 hex characters, or a query key other than one v."},
 				{Status: "404", Description: "Node sharing disabled, or a node that is unknown, hidden, inactive or a companion."},
 				{Status: "429", Description: "Per-client budget of cards not in the cache exceeded (map.dhm.profile.rateLimitPerMin, shared with the terrain share card). Retry-After gives the seconds to wait."},
 				{Status: "503", Description: "The server is drawing as many cards as it draws at once; nothing was done and the per-client charge is given back. Retry-After gives the seconds to wait."},
-			}},
+		}},
 		"GET /api/masts": {Summary: "Antenna sites of one grid cell (Mastedatabasen, Denmark)", Description: "Existing antenna positions from Mastedatabasen (Digitaliseringsstyrelsen, CC0) inside one fixed 2 km x 2 km EPSG:25832 grid cell: cell E,N spans easting [E*2000, (E+1)*2000) and northing [N*2000, (N+1)*2000). Rows at identical coordinates are grouped into one site. Response: {cell: {e, n}, truncated, sites: [{lat, lon, street?, houseNumber?, postcode?, city?, stations[], entries: [{technology, bandMHz?, service?, commissioned?, interference}], interference, likelyMast}]}. interference is set when an entry is in the 700, 800 or 900 MHz band or is GSM-R; likelyMast is a heuristic (a broadcast technology), not a fact from the source. truncated is set when upstream returned its 500-row page limit, so the cell may be missing sites. Only published fields appear: no operator, height or structure type. The server fetches a cell from the Mastedatabasen WFS only when it is requested and not cached (7 days); it never prefetches or walks the grid. X-CoreScope-Cache says hit or miss; responses may be browser-cached for 24 hours. Stale-if-error (#872): when Mastedatabasen times out, fails to connect or answers 5xx, or the circuit breaker is open, a cell cached within map.masts.maxStaleDays (default 90) is answered 200 from that copy with X-CoreScope-Cache: stale, X-CoreScope-Masts-Stale: 1 and Cache-Control: no-store; an older cell gets the error below. At most map.masts.upstreamSlots (default 16) requests are open towards Mastedatabasen at once. 404 unless map.masts.enabled. (#724)", Tag: "config",
 			QueryParams: []paramMeta{
 				{Name: "cell", Description: "E,N grid cell indexes as plain decimal integers, E 219-462 and N 3017-3209 (the Danish extent); the only accepted key", Type: "string", Required: true},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Missing, malformed or out-of-extent cell, or any other query key; no upstream call and no charge."},
 				{Status: "404", Description: "map.masts is not enabled."},
@@ -264,12 +264,12 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "Mastedatabasen failed or returned something other than a well-formed feature collection; no upstream detail is returned and nothing is cached."},
 				{Status: "503", Description: "map.masts.maxInFlight uncached cells (default 16) are already being fetched, server-wide; no upstream call and no charge. Requests for a cell already being fetched share that fetch. Retry-After gives the seconds to wait. With header X-CoreScope-Masts-Source: down and body error \"antenna data source unavailable\" it is the circuit breaker instead (#872): after map.masts.breakerFailures consecutive upstream timeouts, connection errors or 5xx (default 3) no uncached cell goes upstream for map.masts.breakerCooldownSec (default 300); Retry-After is the remaining cool-down. Cached cells are still served, and stale ones within map.masts.maxStaleDays are answered 200 instead; no charge."},
 				{Status: "504", Description: "Mastedatabasen timed out."},
-			}},
+		}},
 		"GET /api/terrain/heritage": {Summary: "Protected ancient monument at a map point (Denmark)", Description: "What the Slots- og Kulturstyrelsen register of protected ancient monuments (Fund og Fortidsminder) says about one point: the protection zone (layer fundogfortidsminder_areal_beskyttelse) holding it, or else the nearest one whose edge lies within map.heritage.radiusM (default 100 m). nearest carries the dataset's own anlaegstype (type), datering (dating), fred_status (status), frednr (protectionNumber) and systemnr (systemNumber), the distance to the zone's edge in whole metres (0 inside) and insideZone; it is null when no zone qualifies. zones lists every qualifying zone the same way, best first (inside zones by depth, then by distance), at most 5 of them, and is [] when none qualifies; zones[0] is nearest (#1033). count is the zones holding the point or within the radius, so count minus the length of zones is how many more there are; truncated means the area held more zones than one upstream page. Nothing from the request is echoed. The server asks the agency's public WFS for one fixed 250 m EPSG:25832 cell grown by the radius and computes the answer locally; cells are cached (default 168 h) and X-CoreScope-Cache says hit, miss or none (outside the layers' extent: answered empty with no upstream call). Credit: (c) Slots- og Kulturstyrelsen. 404 unless map.heritage.enabled. (#723 M2)", Tag: "config",
 			QueryParams: []paramMeta{
 				{Name: "lat", Description: "latitude in decimal degrees, plain decimal", Type: "number", Required: true},
 				{Name: "lon", Description: "longitude in decimal degrees, plain decimal", Type: "number", Required: true},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Missing, repeated, malformed or unknown parameter (no upstream call)."},
 				{Status: "404", Description: "map.heritage is not enabled."},
@@ -277,7 +277,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "The register's service failed or answered something unexpected; no upstream detail is returned."},
 				{Status: "503", Description: "map.heritage.maxInFlight upstream lookups (default 4) are already running, server-wide; no upstream call, not charged to the per-client budget. Retry-After: 5."},
 				{Status: "504", Description: "The register's service timed out (map.heritage.upstreamTimeoutMs)."},
-			}},
+		}},
 		"GET /api/skraafoto/search": {Summary: "Oblique aerial photos of a map point (Skråfoto, Denmark)", Description: "The Skråfoto oblique aerial photos (Klimadatastyrelsen) of one point: at most one photo per direction, in the order north, east, south, west, nadir; a direction without a photo is absent. Response: {collection, year, years[], photos: [{id, collection, direction, datetime, viewerUrl, previewUrl?, frame?: {width, height}, point?: {x, y}, inFrame, path?: [{x, y}], beam?: {x, y}, approx}], credit: {attribution, owner, datasetName, datasetUrl, licenseName, licenseUrl}}. Of up to 5 candidates per direction the photo shown is the one whose image centre is nearest the point (#737 M3a). point is the point on the ground, projected with the photo's camera model into its preview (frame: the preview's size in pixels, x right and y down from the top-left corner); it may lie outside the frame, which inFrame says; frame and point are absent when the photo has no usable camera model. The ground height is the DHM terrain model at the point, fetched like a terrain profile's (map.dhm.profile limits); without it each photo's footprint height is used and approx is true. With path, path is the line of sight between the two antennas, 32 points where it is in the frame, and beam the line's point above the point (nearest it, at the line's height there), for a point within 25 m of the line: point is on the ground, the line at antenna height, so in an oblique photo they are apart (#839). The answers are cached by the point, the path and the antenna heights. years are the years offered, newest first (2017 is not); without year the newest is searched. viewerUrl opens the photo at full resolution in the official viewer; previewUrl is GET /api/skraafoto/preview. No upstream URL and no token is ever returned. The server asks the Dataforsyningen STAC API with the operator's map.dhm token, one fixed query per direction, for the point snapped to a 10 m EPSG:25832 grid; answers are cached 24 h and X-CoreScope-Cache says hit (no upstream, neither STAC nor DHM, was asked), miss or none (outside Denmark: answered empty with no upstream call). Credit: Klimadatastyrelsen, Skråfotos, CC BY 4.0. 404 unless map.skraafoto.enabled and map.dhm has a token. (#737 M1)", Tag: "config",
 			QueryParams: []paramMeta{
 				{Name: "lat", Description: "latitude in decimal degrees, plain decimal", Type: "number", Required: true},
@@ -286,7 +286,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "path", Description: "a line of sight to project: latA,lonA,latB,lonB, plain decimals, at least 1 m and at most map.dhm.profile.maxPathKm (default 80 km) long (#737 M3a)", Type: "string"},
 				{Name: "ha", Description: "antenna height above the ground at A in metres, 0–100; only with path; default the profile's point height", Type: "number"},
 				{Name: "hb", Description: "antenna height above the ground at B in metres, 0–100; only with path; default the profile's point height", Type: "number"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Missing, repeated, malformed or unknown parameter, ha or hb without path, a path out of bounds, or a year the API does not have (no upstream call once the year list is cached)."},
 				{Status: "404", Description: "map.skraafoto is not enabled, or map.dhm has no token."},
@@ -294,13 +294,13 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "The STAC API failed or answered something unexpected; no upstream detail is returned and nothing is cached."},
 				{Status: "503", Description: "The server-wide budget of uncached searches and previews per UTC day is spent (map.skraafoto.dailyCap, default 2000; Retry-After: until 00:00 UTC), or map.skraafoto.maxInFlight upstream calls (default 8) are already running (Retry-After: 5). No upstream call, not charged to the per-client budget."},
 				{Status: "504", Description: "The STAC API timed out."},
-			}},
+		}},
 		"GET /api/skraafoto/preview/{collection}/{item}": {Summary: "Reduced preview of one Skråfoto photo (JPEG)", Description: "One photo of GET /api/skraafoto/search as an image/jpeg of at most 1024 px on the long edge. The server reads only the tiles of one overview of the photo's Cloud-Optimized GeoTIFF on the Skråfoto CDN, by HTTP range requests, and re-encodes them; the CDN is never sent the token. collection is skraafotos<year> (2019 or later) and item a photo id of that year; the only query string is a zoom's. A photo no search has cached is looked up in the STAC API first. Previews are cached 7 days (map.skraafoto.cacheMB, default 64), served with Cache-Control: public, max-age=604800, and X-CoreScope-Cache says hit or miss. With zoom=1, x and y (#737 M3b) the image is a crop of at most 1024 px on the long edge around point (x, y) of the preview (the pixels of the search's point and path), cut 1:1 from a finer overview: the smallest at least four times the preview's (IFD2 of a real photo, about 0.3 m/px against the preview's 1.1). Only the tiles under the crop are read, at most 9, within the preview's byte budget. Near the photo's border the crop is moved inside it, so the point is off centre. X-CoreScope-Skraafoto-Marker is the point in the crop's pixels (x,y) and X-CoreScope-Skraafoto-Crop the crop in the preview's pixels (x0,y0,x1,y1), both to two decimals. Crops are cached with the previews, by the photo, the overview and the crop's box, whose origin is snapped to half a tile, so nearby points share one; they count against the same budgets. Credit: Klimadatastyrelsen, Skråfotos, CC BY 4.0. 404 unless map.skraafoto.enabled and map.dhm has a token. (#737 M1, M3b)", Tag: "config",
 			QueryParams: []paramMeta{
 				{Name: "zoom", Description: "1: a zoomed crop around (x, y) instead of the preview (#737 M3b); only with x and y", Type: "string", Enum: []string{"1"}},
 				{Name: "x", Description: "the point's x in the preview's pixels, a plain decimal 0–1024 inside the preview; only with zoom", Type: "number"},
 				{Name: "y", Description: "the point's y in the preview's pixels, a plain decimal 0–1024 inside the preview; only with zoom", Type: "number"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "Malformed collection or photo id, a query string other than zoom=1&x=&y= with each once, or a zoom point outside the photo's preview (no upstream call once the photo's frame is cached)."},
 				{Status: "404", Description: "map.skraafoto is not enabled, or the photo does not exist."},
@@ -308,7 +308,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "502", Description: "The STAC API or the CDN failed, or the photo is not a COG the preview (or the crop) can read within its bounds; nothing is cached."},
 				{Status: "503", Description: "The daily budget (map.skraafoto.dailyCap) is spent or map.skraafoto.maxInFlight upstream calls are running, as for the search."},
 				{Status: "504", Description: "The STAC API or the CDN timed out."},
-			}},
+		}},
 
 		// Admin / system
 		"GET /api/health": {Summary: "Health check", Description: "Returns server health, uptime, and memory stats.", Tag: "admin"},
@@ -342,19 +342,19 @@ func routeDescriptions() map[string]routeMeta {
 			}, dagiParamMetas("Only ADVERT packets whose sender is in it; an unknown code is ignored, as an unknown area is. With a DAGI filter the response carries dagi.unpositionedHidden.")...),
 			Errors: []routeError{
 				{Status: "400", Description: "Invalid filter: malformed or repeated excludeTypes, excludeTypes combined with nodes, a nodes list over its bounds (50 distinct entries, 100 comma-separated entries, 4096 characters; #335), a maxObservations that is not a positive integer, or an afterId that is not a non-negative integer or is combined with nodes or groupByHash (#1502)."},
-			}},
+		}},
 		"GET /api/packets/{id}":       {Summary: "Get packet detail", Description: "Each observation carries snr, rssi and score: the firmware's packet score, 0-1000, null when the observer's software sent none or sends a constant one (client_version starting with meshcore-dev/meshcore-ha, which reports 1000 for every packet; its snr and rssi are kept) (#1397; POST /api/packets/observations carries it too).", Tag: "packets"},
 		"GET /api/packets/timestamps": {Summary: "Get packet timestamp ranges", Tag: "packets"},
 		"POST /api/packets/observations": {Summary: "Get observations for several packets", Description: "Returns the stored observations for up to 200 content hashes in one call: {\"hashes\": [...]} in, {\"results\": {\"<hash>\": [...]}} out. More than 200 hashes is 400. The request body is capped at 65536 bytes before it is parsed (#334) — a larger body is 413 regardless of its shape or of whether it declares a Content-Length, and the byte cap leaves roughly 17x headroom over a full 200-hash request, so the 200-hash limit is what a client actually meets first.", Tag: "packets",
 			Errors: []routeError{
 				{Status: "413", Description: "Request body over 65536 bytes (#334). Enforced before parsing, on bytes received, so it also applies to a chunked request with no Content-Length."},
-			}},
+		}},
 
 		// Decode
 		"POST /api/decode": {Summary: "Decode a raw packet", Description: "Decodes a hex-encoded packet without storing it. The request body is capped at 4096 bytes before it is parsed (#334) — a larger body is 413 regardless of its shape or of whether it declares a Content-Length. The largest frame the decoder can accept (header + transport codes + MAX_PATH_SIZE path bytes + MAX_PACKET_PAYLOAD payload bytes) is a ~520-byte body, so the cap leaves roughly 7x headroom.", Tag: "packets",
 			Errors: []routeError{
 				{Status: "413", Description: "Request body over 4096 bytes (#334). Enforced before parsing, on bytes received, so it also applies to a chunked request with no Content-Length."},
-			}},
+		}},
 
 		// Nodes
 		"GET /api/nodes": {Summary: "List nodes", Description: "Returns all known mesh nodes with status and metadata. Repeater/room rows carry the issue #672 usefulness metrics (traffic_share_score, bridge_score, coverage_score, redundancy_score), the composite usefulness_score + usefulness_grade, and relay-activity counters. See the Node schema.", Tag: "nodes",
@@ -373,11 +373,11 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/{pubkey}": {Summary: "Get node detail", Description: "Returns full detail for a single node by public key, or by a prefix of at least 8 hex characters (#772 short URL): the one nodes row whose key starts with it, else the one such inactive_nodes row (answered as that key's #199 404), 409 when two rows of the table searched match. For repeater/room nodes this includes the issue #672 usefulness axes + composite score/grade (see the Node schema). recentAdverts is the chronological list; with include=advertRoutes, recentAdvertsByRoute and advertCounts (#2073) split the node's adverts into flood / zero_hop / mixed, advertIntervals (#245) estimates the flood and zero-hop advert intervals, and the ADVERT rows of recentAdverts carry route_class. A 404 for a key with no nodes row (#199) is {error, inactive_node?, observer?}: inactive_node {public_key, name, role, last_seen, first_seen} is the inactive_nodes row when retention retired the node (no advert in retention.nodeDays; last_seen is the last advert), observer {id, name, last_seen} is the observers row when the key uploads as an observer. Both are omitted for an unknown key and for a blacklisted or hidden identity. replacement (#1340 M3, optional, NodeReplacementHint) is the replaced-hardware hint, on the 200 answer and with inactive_node on the 404.", Tag: "nodes", Response: schemaRef("NodeDetailResponse"),
 			QueryParams: []paramMeta{
 				{Name: "include", Description: "Opt-in extras, comma-separated (the parameter may also repeat). advertRoutes (#2073): adds recentAdvertsByRoute, advertCounts, advertIntervals (#245) and route_class on the recentAdverts ADVERT rows. That costs a scan of all the node's ADVERT rows (cached per node for up to 30 s), so only the node page asks for it; without it the response has neither field and no route_class. Unknown values are ignored. Hidden identities never get the extras.", Type: "string"},
-			}},
+		}},
 		"GET /api/nodes/{pubkey}/clock-skew": {Summary: "Get node clock skew", Description: "Per-node clock-skew analysis derived from ADVERT advert-timestamps vs observation times, calibrated per observer (see ClockSkewEngine). samples is the full per-advert time series in chronological order (sparkline data) by default. Fase 5.2b's sample_limit trims that array before it's sent to the client — it only reduces JSON serialization/payload/client-decoding cost, not the server-side computation or allocation that already produced the full samples slice.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "sample_limit", Description: "Trims samples to at most the N most-recent entries, chronological order preserved. Omitted, non-numeric, or negative: unchanged, every sample returned (legacy default). 0: samples is omitted from the response entirely. N at or above the current sample count: unchanged, every sample returned. sampleCount and every other field are unaffected regardless of sample_limit.", Type: "integer"},
-			}},
+		}},
 		"POST /api/my-mesh/summary": {Summary: "My Mesh summary", Description: "Body {keys: [pubkey, …]}: everything the My Mesh cards need, for up to accounts.maxMyNodes (200) distinct keys in one read-only request (#1303 M1), instead of one /api/nodes/{pubkey}/health call per card. Keys are 64 hex characters, any case; duplicates are collapsed and the answer keeps the request order. An unknown, blacklisted, hidden-prefix or otherwise hidden key answers exactly {key, found:false}. stats, activity24h and the Heard By counts are those of /health; heard.top lists at most 5 direct observers, hidden observers removed. advertIntervals is set for repeaters and rooms; at most 24 cold advert scans run per request and the rest answer pending:true (ask again). Same-origin JSON only.", Tag: "nodes", Response: schemaRef("MyMeshSummaryResponse"),
 			Errors: []routeError{{Status: "403", Description: "Not a same-origin JSON request."}, {Status: "413", Description: "More distinct keys than accounts.maxMyNodes."}, {Status: "500", Description: "A visibility or node lookup failed; nothing unfiltered is returned."}}},
 		"GET /api/nodes/{pubkey}/health":    {Summary: "Get node health", Description: "Health of one node: stats, recent packets, the rolling 24 h activity and its Heard By lists. directObservers received the node's own transmission; relayObservers saw only other evidence (see HeardDirectObserver). Both lists describe observed routing evidence, not radio range.", Tag: "nodes", Response: schemaRef("NodeHealthResponse")},
@@ -386,11 +386,11 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/nodes/{pubkey}/analytics/summary": {Summary: "Get node analytics summary", Description: "Light sibling of /analytics: requested timeRange, effective UTC retained-history coverage, and computedStats. No node object, clockSkew, or heavy display arrays. Shares coverage, packet membership and computed statistics with the full endpoint for the same pubkey/days/instant. Partial/loading/unknown history is explicit; rates use coverage.seconds, not the requested days. Zero supported duration yields zero rates. This is available store data, not measured radio uptime.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Time window in days, 1-365. Default 7.", Type: "integer"},
-			}},
+		}},
 		"GET /api/nodes/{pubkey}/hop_analytics": {Summary: "Get node hop-count analytics", Description: "Issue #1812. For each recent transmission that passed through this node as a relay, its hop-count AT THIS NODE — the node's own 0-based index within the packet's resolved relay path, i.e. the number MeshCore firmware compares against flood_max/flood_max_advert/flood_max_unscoped in allowPacketForward. Deliberately not the same number as /analytics' hopDistribution field, which is path length to whichever observer reported the packet (a different, unrelated distance). Only transmissions with a resolved relay path are included.", Tag: "nodes", Response: schemaRef("NodeHopAnalyticsResponse"),
 			QueryParams: []paramMeta{
 				{Name: "days", Description: "Time window in days, 1-365.", Type: "integer"},
-			}},
+		}},
 		"GET /api/nodes/{pubkey}/scope-check":      {Summary: "Recommended scopes for where a node stands", Description: "#1035 M2. For a repeater or room with an advertised position in Denmark: the region scopes meshguide.dk recommends there (postal scopes only on Fyn and Sjælland, where meshguide has postnumre) and dk, next to the node's default scope and, when an observer reported it, its configured allow-list. defaultSource says where the default comes from: confirmed (the firmware reported it, defaultConfirmedAt; * = none set), advert (the newest flood advert, defaultAdvertAt: unscoped = none, a transport code this instance has no region name for = undecoded) or inferred (nodes.default_scope from an earlier named advert); absent when nothing is known. Information only, never a verdict on the node. applicable is false with notApplicable role (companion, sensor), position (no advertised position) or outside (not in a DAGI postnummer). Rules from the vendored meshguide.dk commit named in source; source.url is the page to link to (scopeCheck.meshguideUrl). 404 for an unknown, hidden or blacklisted node and while dagi.enabled is off.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/declared-regions": {Summary: "Declared-region reports for a node", Description: "Issue #126. The regions this repeater told mobile collectors it lets flood, one report per answer, newest reported_at first, at most 100 (truncated=true when older reports exist). Each report: collector (an opaque number valid only within this response; collector keys and positions are never served), regions ([] = the repeater answered and floods nothing, with empty=true), truncated (the app's hint), reported_at (collector clock), ingested_at (ingest clock), repeater_clock (the repeater's RTC seconds as reported, or null), has_position. Reports are the collectors' claims, not authoritative. 404 unless clientRegions.enabled; 400 for a key that is not 64 hex; 404 for a blacklisted or hidden node. See docs/client-regions.md.", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/reach": {Summary: "Get per-node Reach", Description: "Observed directional links and direct observers from matching path observations in the requested window, not a measure of radio range. Requires a full 64-hex pubkey. Hidden or unknown targets return 404; hidden neighbours are omitted. The all-time neighbour count and rank come independently from the shared /api/reach-rank snapshot. At most 200,000 matching observations are selected. V3 alone retries newest first when the cap is exceeded, using only the second query's snapshot and truncation flag. Uncapped and V2 legacy scans remain unordered. Cached for 5 minutes per node and window, with visibility and rank applied on every serve. (#1418)", Tag: "nodes", Response: schemaRef("NodeReachResponse"),
@@ -405,13 +405,13 @@ func routeDescriptions() map[string]routeMeta {
 						Schema:      &openAPISchema{Type: "integer"},
 					}}},
 				{Status: "500", Description: "Reach computation or live visibility failed. No partial report is cached."},
-			}},
+		}},
 		"GET /api/reach-rank": {Summary: "Reach leaderboard", Description: "Nodes ranked by all-time neighbour count: distinct neighbours over valid neighbor_edges rows (both endpoints 64-hex pubkeys, not equal; within the ingestor's edge retention) — a historical count, not a measure of radio quality, range or traffic. Only nodes with a Reach page (node row, or named observer row) that are not blacklisted or hidden are ranked. Rank is competition ranking (1, 1, 3) with ties listed in pubkey order; a search or page never renumbers. Served from a shared snapshot (60s TTL, refreshed in the background) that also backs the Rank on /api/nodes/{pubkey}/reach; snapshot_at is when it was read.", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "q", Description: "Case-insensitive substring of node name or pubkey (max 64 characters)", Type: "string"},
 				{Name: "offset", Description: "Rows to skip within the (filtered) list; non-negative (default 0)", Type: "integer"},
 				{Name: "limit", Description: "Rows per page (default 50; above 100 → 100; zero, negative or non-numeric → 50)", Type: "integer"},
-			}},
+		}},
 		"GET /api/nodes/{pubkey}/requests":  {Summary: "Requests to a repeater, room server or sensor", Description: "Public totals per destination byte over repeaterRequestStats.windowDays (default 7, range 1-14). Returns prefix, windowDays, coverageHours (number of included UTC hour starts proven covered by the startup history or by live ingest since the startup poll cursors were read, whichever starts earlier, including the current hour; zero if none are proven), requests, logins (every ANON_REQ to the byte: the kind is encrypted, so failed logins and anonymous regions, owner or clock requests count too), responses, requestsPerDay, loginsPerDay, responsesPerDay, flood, direct, floodShare (0-1), relays, airtimeMsPerDay, percentile (percent of visible repeaters strictly below this count), ambiguous (including blacklisted, hidden, inactive or observer-only keys and keys with unreadable metadata), sharedPrefix (other visible current nodes), distinctRequesters, requesters and incomplete. Daily rates divide by the full configured window even when history is partial. The top 10 sender bytes each have prefix and requests. At listRequestersFromPerDay (default 100), with the window start proven covered and no REQ from the byte predating the candidate key's earliest login to that destination byte in the window, a visible identity can add requestsPerDay, floodShare, airtimeMsPerDay, pubkey, name, knownExit and matchedBy (login-prefix: probable, not authenticated). Multiple logged-in keys give sharedPrefix true and timing-eligible visible candidates together, with one count for the byte; if no candidate qualifies, only prefix and count are returned. A counter cap sets incomplete and suppresses names. Aggregates cached 30 s. Disabled, unknown, hidden or other roles return 404. Metadata errors return 503.", Tag: "nodes"},
 		"GET /api/analytics/requests":       {Summary: "Who asks the most, and which prefixes are asked the most (#1548)", Description: "Network-wide tables from the counters of GET /api/nodes/{pubkey}/requests, over repeaterRequestStats.windowDays. Every row is a key prefix (one byte), never a proven node. Returns windowDays, coverageHours, incomplete, rowLimit (50), senders {total, rows} and receivers {total, rows}, most requests first. A sender row has prefix, requests, requestsPerDay, floodShare, airtimeMsPerDay, receivers (receiver prefixes asked), topReceivers (its five busiest: prefix, requests, nodes, nodeCount, ambiguous, and the pair's sender or senderCandidates) and name. Sender totals are summed over every pair, not over the ten senders each receiver keeps. A receiver row has prefix, requests, requestsPerDay, floodShare, airtimeMsPerDay, senders (distinct sender prefixes), topSender (prefix, requests, sender or senderCandidates), nodes (at most five current nodes with the prefix that are not blacklisted: pubkey, name, role, nameHidden), nodeCount and ambiguous (more than one key known, hidden, blacklisted, inactive and observer-only keys included). Pair names follow the node page's naming rule exactly; a row's name is given only when every named pair names the same single key, with receivers and requests saying for how much of the row it holds. Visibility is checked on every request; counters are cached 30 s. A receiver row stays whoever holds the prefix. Keys on nodeBlacklist or observerBlacklist are never named or listed, but count for ambiguous. Unlike every other endpoint, a node hidden by hiddenNamePrefixes (its node, inactive or observer name) is named and listed here by the same rule, with nameHidden true on its entry, so nobody can hide the airtime they spend asking other people's nodes by renaming; its node page still answers 404. Region, area and time filters do not apply. 404 when request statistics are disabled; 503 on a metadata error.", Tag: "analytics"},
 		"GET /api/nodes/{pubkey}/neighbors": {Summary: "Get node neighbors", Description: "Returns the queried node's first-hop neighbors with affinity scores and observation metadata (count, SNR, distance, observers). Ambiguous edges carry candidate pubkeys.", Tag: "nodes", Response: schemaRef("NodeNeighborsResponse")},
@@ -420,16 +420,16 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/automatic-senders": {Summary: "Channel messages that arrive at a steady rhythm (#1645)", Description: "Off by default (automaticSenders.enabled); while off it answers exactly like an unknown API path (404 {error}). The #474 round-3 periodic rule runs in server memory on live GRP_TXT traffic: a stream key is the channel hash byte, the route class and the first repeater prefix as heard (with its width); heard directly (no path) is its own key. Payload size is shown as typicalBytes but never splits a key. An entry is listed when the rule finds rule.minPulses well-spaced messages with a period in rule.minPeriodSec..rule.maxPeriodSec and a chance of at most rule.maxChance; since is the first message of that chain. It is running while the train is tracked and stops after three missed messages or 60 min of quiet (stoppedAt). A restart of the same key within automaticSenders.mergeGapHours joins the entry and counts a break. An entry leaves windowDays after its last message, or sooner when the store no longer holds its packets (coverageFrom). Entries come running first, then by lastSeen, newest first; at most maxEntries (default 500): a full list drops its oldest stopped entry, and when every entry is running new ones are refused and truncated is true. coverageReduced is true when a capacity limit (queue, normalizer, key table, dedup, reorder buffer) cut evidence within windowDays. warmingUp is true until the worker has rebuilt from the store after the startup load. A rebuild gives the same entries as the live run, except when an observer's clock runs further ahead than automaticSenders.limits.settle (default 30 s): an entry's `id` and `since` can then differ after a restart, and past limits.reorderDelay (default 60 s) it can count one message less. Excluded channels (rule.excludedHashes, default the hash of #wardriving) are never fed to the rule; a hash byte excludes every channel name with that hash. messages counts the chain that got the entry listed (since) and every message after it. senders, typicalBytes, samplePackets and channelName start at the detection: the chain's messages before it count in messages only, so an entry whose decrypted messages all fell in the chain has no channelName or senders yet. channelName is given only when a message of the entry was decrypted here, else only channelHash. firstHop is the raw prefix; firstHopNode names it only when exactly one known repeater has that prefix, no hidden key shares it, and that repeater is not hidden (nodeBlacklist, observerBlacklist, hiddenNamePrefixes, a hidden advert). senders are names from decrypted messages only, at most 3, never a hidden-prefix name or the name of a hidden node or blacklisted observer. samplePackets are the newest packet hashes still stored, at most 20. Visibility is applied on every request; the rest is cached 30 s. A steady rhythm is not proof of anything: weather and ping bots are listed too. Region, area and time filters do not apply. 503 on a metadata error.", Tag: "analytics", Response: schemaRef("AutomaticSendersResponse")},
 
 		// Analytics
-		"GET /api/analytics/rf":       {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
-		"GET /api/analytics/topology": {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
-		"GET /api/analytics/channels": {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
-		"GET /api/analytics/distance": {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
+		"GET /api/analytics/rf":              {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
+		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
+		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
+		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
 		"GET /api/analytics/hash-sizes": {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network. The selected window bounds total, distribution, hourly and topHops by when each packet was first seen. Repeater and adopter statistics span all retained history.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "Relative window: 1h, 24h/1d, 3d, 7d/1w or 30d (default: all retained data)", Type: "string"},
 				{Name: "from", Description: "RFC3339 start. An explicit from or to takes precedence over window.", Type: "string"},
 				{Name: "to", Description: "RFC3339 end. An explicit from or to takes precedence over window.", Type: "string"},
-			}},
+		}},
 		"GET /api/analytics/hash-collisions": {Summary: "Hash collision detection", Description: "Identifies nodes sharing hash prefixes.", Tag: "analytics"},
 		"GET /api/analytics/subpaths":        {Summary: "Subpath analysis", Description: "Common routing subpaths through the mesh.", Tag: "analytics"},
 		"GET /api/analytics/subpaths-bulk":   {Summary: "Bulk subpath analysis", Tag: "analytics"},
@@ -440,7 +440,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "window", Description: "Relative window: 1h, 24h/1d, 3d, 7d/1w or 30d (default: all loaded packets)", Type: "string"},
 				{Name: "from", Description: "RFC3339 start; if from or to is given, window is ignored (an unparseable value leaves that bound open)", Type: "string"},
 				{Name: "to", Description: "RFC3339 end; if from or to is given, window is ignored (an unparseable value leaves that bound open)", Type: "string"},
-			}},
+		}},
 		"GET /api/analytics/advert-intervals": {Summary: "Mesh-wide estimated advert intervals", Description: "#245 M2: the flood and zero-hop advert intervals the nodes run with, estimated per node exactly as node detail's advertIntervals (include=advertRoutes) - the newest 20 flood and 20 zero-hop adverts, the same classifier and estimator, snapped to the firmware's settable values (flood.advert.interval whole hours 3-168, advert.interval even minutes 60-240 or the 2-minute new-install default). Counts only nodes in the node list with at least one ADVERT; hidden identities are left out. Distributions (buckets) hold medium and high confidence estimates; low confidence, irregular, too few and not observed are counted beside them. No zero-hop adverts means the zero-hop interval is 0 (off) or no observer hears the node directly, so it is reported as not observed. Computed once per analytics cycle by a background pass over the database (config analytics.recomputeIntervalSeconds.advertIntervals, #492 pauseWhenIdle applies to it); every request, filtered or not, is answered from that snapshot.", Tag: "analytics", Response: schemaRef("AdvertIntervalAnalyticsResponse"),
 			QueryParams: append([]paramMeta{
 				{Name: "region", Description: "Comma-separated region (IATA) codes: only nodes whose sampled adverts an observer in one of them heard.", Type: "string"},
@@ -457,12 +457,12 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "offset", Description: "Visible members to skip (default 0).", Type: "integer"},
 				{Name: "limit", Description: "Members per page: default 50, at most 200 (larger values are capped).", Type: "integer"},
 				{Name: "snapshot", Description: "generated_at of the snapshot the client paged from; 409 when the published snapshot differs.", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "409", Description: "snapshot= is no longer the published snapshot; the body (AdvertIntervalBucketConflict) carries the current generated_at. Restart from offset 0."},
 				{Status: "500", Description: "Identity metadata could not be read (fails closed, no list)."},
 				{Status: "503", Description: "No analytics snapshot published yet (warming up); Retry-After gives the seconds to wait."},
-			}},
+		}},
 		"GET /api/scope-audit": {Summary: "Declared versus observed forwarding scopes", Description: "Observer-confirmed scope declarations compared with collision-safe flood path evidence. Everything is observed behaviour, not confirmed configuration; missing observations are not proof of a configuration error. #1370 evidence policy (minEvidenceTransmissions, 2): a negative verdict needs that many distinct eligible transmissions (different packets: flood, heard in the window, not an observer TX report, with at least one path hop; several observations of one packet count once). notObserved lists a declared scope only when that many transmissions carried the scope and that many were credited to the repeater; otherwise the scope is in insufficientEvidence (neutral). wildcardContradiction needs that many distinct unscoped transmissions on a repeater without *. status is no-evidence (nothing credited), insufficient-evidence (fewer than the minimum credited), incomplete, findings or consistent. Unknown scopes, ambiguous hops, too little forwarding, and declarations older than seven days make evidence incomplete. Observer scope lists may be truncated without a completeness flag. #1455: each of the three supported windows is built in the background, one build at a time, at most once every 30 seconds after the last build finished; a request waits up to 5 seconds for a running build, or half a second when a finished report exists. The answer is the last finished report with ageSeconds (since generatedAt, its window end), refreshing (a newer report is being built) and refreshError (the last refresh after this report failed; the report is kept). Before the first report of a window exists the answer is 202 with status building, startedAt, elapsedSeconds and a Retry-After header; a failed first build is a 500 that is not retried for 30 seconds. Identity visibility is applied live.", Tag: "analytics", QueryParams: []paramMeta{{Name: "window", Description: "Observation window: 1h, 24h (default), or 7d", Type: "string"}}},
 		"GET /api/scope-check": {Summary: "Recommended scopes for where each repeater and room stands", Description: "#1035 M3, the Scope Audit Location view. Every repeater and room with an advertised position in Denmark (a DAGI postnummer), each row the same check GET /api/nodes/{pubkey}/scope-check answers (pubkey, applicable, recommendation, default, list, defaultConfirmedAt, listReportedAt) plus name and role: the scopes meshguide.dk recommends there next to the node's observed default scope and, when an observer reported it, its configured list. Information only, never a verdict on a node. Rows are sorted by postnummer, name and key; filtering and sorting are left to the client. summary counts the rows by neutral category (default recommended / in the list / recommended elsewhere / not a meshguide.dk scope / cannot be decoded / none; lists reported, without dk, with names that are not meshguide.dk scopes) and the repeaters and rooms not listed (outside: a position outside Denmark; unpositioned: none). Companions and sensors are never listed. Rules from the vendored meshguide.dk commit named in source; source.url is the page to link to (scopeCheck.meshguideUrl). One read-only build is cached 30 seconds (singleflight); identity visibility is applied live. Public unless scopeCheck.publicList is false, then 403 without the API key (X-API-Key). 404 while dagi.enabled is off.", Tag: "analytics"},
 		"GET /api/scope-audit/transport": {Summary: "Observed scope transport by repeater", Description: "#414: every repeater or room seen forwarding flood traffic (TRANSPORT_FLOOD/FLOOD observations) in the window, including repeaters never asked for a declaration (declaration null, not the same as an empty declaration). With scope, each row reports carrier (distinct transmissions seen carrying it) and nonCarrier (forwarded without it) and an evidence label: carrier, not-seen-carrying, ambiguous (a hop prefix shared with another repeater carried the scope), incomplete (unknown scopes or frames without headers), low-evidence (fewer than minForwarded transmissions) or no-scope-traffic (nobody in the population was seen carrying it). Evidence is observation only, never a configuration verdict: quiet traffic and observer coverage explain absence. Uses the same collision-safe attribution and per-transmission deduplication as /api/scope-audit; repeaters seen only through ambiguous prefixes are not listed. region restricts the whole population (counts, rows and details) to observations heard by observers in those IATA regions. One read-only scan per window and region serves every scope; identity visibility is applied live. coverage.complete is false when the oldest stored observation is newer than the window start. #1469: scans are built in the background as for /api/scope-audit: one build per window and region at a time, at most once every 30 seconds after the last build finished; at most 8 scans are kept (the least recently used goes first) and at most 2 are built at once. A request waits up to 5 seconds for a running build, or half a second when a finished scan exists. The answer is the last finished scan with ageSeconds (since generatedAt), refreshing and refreshError. Before the first scan exists the answer is 202 with status building, startedAt, elapsedSeconds and a Retry-After header, or status queued (no build could start because 2 are running; nothing was started, ask again after Retry-After); a failed first build is a 500 that is not retried for 30 seconds.", Tag: "analytics", QueryParams: []paramMeta{
@@ -474,11 +474,11 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "Time window: 1h, 24h (default), or 7d", Type: "string"},
 				{Name: "channel", Description: "Channel name to analyze (default #wardriving)", Type: "string"},
-			}},
+		}},
 		"GET /api/analytics/hop-depth": {Summary: "Network-wide hop-depth analytics", Description: "Answers three flood-containment questions in one pass over resolved relay paths, using the same 0-based per-node path-index hop count as /api/nodes/{pubkey}/hop_analytics (issue #1812), not the unrelated observer-distance hopDistribution field: (1) does scoped (TRANSPORT_FLOOD/TRANSPORT_DIRECT) traffic actually travel fewer hops network-wide than unscoped (plain FLOOD, non-advert) traffic, (2) which repeater/room nodes are relaying unscoped flood traffic that already traveled far (high hops, a stronger containment-problem signal) vs merely locally (low hops), and (3) is that containment trending better or worse over the window (timeSeries). Plain DIRECT traffic never undergoes flood propagation and is excluded throughout. Cached 30s per window.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "window", Description: "Time window: 1h, 24h (default), or 7d", Type: "string"},
-			},
+		},
 			Response: schemaRef("HopDepthAnalyticsResponse")},
 		"GET /api/analytics/wardriving/sender-messages": {Summary: "Wardriving sender message drill-down", Description: "Individual #wardriving messages from one sender (drill-down behind Top Senders/Sessions): each message's entry-point path (path[0] first, resolve names via /api/resolve-hops), per-observer SNR/RSSI (observers on the observerBlacklist left out), and lat/lon when that message carried an explicit shared position. Pass since+until (RFC3339) to scope to one session's exact range; otherwise window covers the sender's whole activity in that period. Capped at 200 messages, most-recent-first. Not cached.", Tag: "analytics",
 			QueryParams: []paramMeta{
@@ -487,14 +487,14 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "window", Description: "Time window when since/until aren't given: 1h, 24h (default), or 7d", Type: "string"},
 				{Name: "since", Description: "RFC3339 start time — overrides window when paired with until", Type: "string"},
 				{Name: "until", Description: "RFC3339 end time — overrides window when paired with since", Type: "string"},
-			}},
+		}},
 
 		"GET /api/analytics/observer-comparison": {Summary: "Reference-to-many observer comparison", Description: "Descriptive packet-overlap comparison between one reference observer and one or more other observers (#122). Computed server-side from every eligible RX observation.timestamp in [window.start, window.end) -- not from a client-side packet-list sample, and not from transmissions.first_seen -- so a transmission re-observed inside the window counts even if first seen earlier. Each transmission_id counts once per observer regardless of how many paths/observations reached it; TX and any non-RX/unknown direction are excluded. rows[].referenceCoveragePct/otherCoveragePct are null (not 0) when their denominator is zero. No SNR/RSSI comparison and no health classification -- counts and percentages only. Bounded to observerComparisonMaxObservers (40) compared observers per request and cached 30s per (ref, hours, observer set).", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "ref", Description: "Reference observer id (required)", Type: "string"},
 				{Name: "hours", Description: "Window size: 1, 6, or 24 (required)", Type: "integer"},
 				{Name: "observers", Description: "Comma-separated ids of the other observers to compare against the reference (required, 1-40, must not include ref)", Type: "string"},
-			}},
+		}},
 
 		// Channels
 		"GET /api/channels": {Summary: "List channels", Description: "Returns known mesh channels with message counts. approvedChannels ([{name, hash}]) lists the shared hashtag channels an administrator approved, even before they carry traffic; omitted when empty. A channel with stored messages whose shared-channel proposal is not approved (revoked, suggested again and pending, or that re-suggestion rejected) is left out of the list (#251), unless the ingestor also decrypts that name through its built-in/config list (rainbow table, hashChannels, channelKeys); only approving the proposal lists it again, with its history. hiddenChannels ([string], omitted when empty) names the channels left out, so the page does not re-create their rows from live packets; it only names channels that have stored messages (never an unreviewed suggestion), it is global and not filtered by region, and another open tab keeps the set it last loaded, also after a re-approval. The messages stay readable per channel (GET /api/channels/{hash}/messages) and nothing is deleted. Decided per channel with stored messages from a short-lived snapshot of the proposals table (10s, dropped early when an approve/revoke result is read), never a per-request query and without a row cap. When the ingestor's built-in names file is missing or unreadable nothing is hidden. GET /api/analytics/channels is not filtered and still counts these channels.", Tag: "channels"},
@@ -503,7 +503,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "limit", Description: "Max messages to return", Type: "integer"},
 				{Name: "offset", Description: "Pagination offset", Type: "integer"},
 				{Name: "region", Description: "Filter to transmissions observed by an observer in the given region code(s).", Type: "string"},
-			}},
+		}},
 
 		// Shared channel proposals (internal/channelregistry). The server only
 		// queues requests; the ingestor applies them. Timestamps are Unix ms.
@@ -522,7 +522,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "403", Description: "Owner claims are disabled, or the body sets details while antennaClaims.detailsEnabled is off."},
 				{Status: "429", Description: "Global budget of antennaClaims.submissionsPerHour (default 20) exceeded; Retry-After gives the seconds to wait."},
 				{Status: "503", Description: "The claim queue is full (antennaClaims.maxQueuedRequests); Retry-After is set. The budget is refunded."},
-			}},
+		}},
 		"GET /api/hardware":                                            {Summary: "The station hardware catalogue", Description: "#1017: {version, source, entries: [{key, name, maker, group, mcu?, radio?, repeaterCapable, retired?, aliases?, kits?}]}, one entry per device of the official MeshCore flasher device list (source credits it) plus `other` (last). group is esp, nrf or other; mcu and radio come from the flasher name or the reviewed firmware variant. repeaterCapable marks the entries a claim offers; a retired entry left the flasher list and its key stays valid. aliases are the observer model strings that map to the key (GET /api/observers hardware). kits (#1302), only on entries whose variants ship a battery or a solar panel in the box: [{id, name, batteryWh?, solarW?, battery?: {cells, cellMah, cellV, cellVAssumed?, cellVSource}, source}], where batteryWh = cells × cellMah × cellV ÷ 1000 on the 0.1 grid and source is the vendor page; every value is one a claim can save. Built into the server; Cache-Control public, max-age=86400, and an ETag of the version (If-None-Match gives 304).", Tag: "config"},
 		"GET /api/nodes/{pubkey}/station":                              {Summary: "A node's owner-confirmed station details", Description: "Returns {details, approvedAt, stale, photos, coverPhotoId}: the station details of the node's approved claim (#898): antennaType, gainDbi, power (canonical order mains, solar, battery), installation (one of " + strings.Join(antennaclaim.Installations, ", ") + "), installationNote (#1150: a short free-text note under installation other), hardware (a key of GET /api/hardware, #1017; left out when this server's catalogue does not know it), hardwareModel (a short free-text model name under hardware other), the #1017 M3 radio, direction and power fields txPowerDbm (at the antenna port), cableLossDb, azimuthDeg, beamwidthDeg (absent when the owner gave none; no default is filled in), batteryWh and solarW, and the owner's optional contactPublic, each absent when not given (a zero is a value). details is null when there are none, they were removed, station details are off (antennaClaims.detailsEnabled), or the node moved more than antennaClaims.staleMoveM metres from where they were proven (then stale is true). photos (#1017 M5) lists the approved photos of those details, {id, width, height, approvedAt, primary} in the owner's order (#1304: by position, then approval time), served at GET /api/nodes/{pubkey}/photo/{id}.jpg; absent while photos are off. The first is the node's primary photo and the only entry with primary: true. coverPhotoId (#1146) is the id of the primary photo, photos[0].id, the one the Map popup and the share card show; absent with no photos. On the upgrade to #1304 the newest approved photo of each node became its primary, so the cover did not change. The administrator contact is never returned. Served from a snapshot refreshed every 30 s; it does not need the terrain profile. Hidden, unknown and unpositioned nodes all answer the same 404.", Tag: "nodes"},
 		"GET /api/antenna-claims/config":                               {Summary: "Antenna height claim availability", Description: "Returns {enabled, detailsEnabled, autoApproveDetails, photosEnabled, maxPendingPerNode, maxApprovedPerNode, pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}: whether owners can claim a node's antenna height (requires antennaClaims.enabled and a strong apiKey), the same gate as POST /api/nodes/{pubkey}/antenna-claims, whether they can also set station details (antennaClaims.detailsEnabled on top of that), whether a proven, unflagged claim that sets details is approved without an administrator (antennaClaims.autoApproveDetails with detailsEnabled, #1007), whether owners can add station photos (antennaClaims.photos.enabled, on by default, with detailsEnabled; #1017 M5), the per-node photo caps (antennaClaims.photos.maxPendingPerNode and maxApprovedPerNode, resolved; #1304 M3), and the operator's antennaClaims settings for the claim status polling (first delay, growth factor, cap per delay, number of checks) and the admin queue's first filter.", Tag: "nodes"},
@@ -597,7 +597,7 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "range", Description: "the period and its averaging", Type: "string", Required: true, Enum: []string{"24h", "7d", "30d", "90d", "180d", "365d", "all"}},
 				{Name: "end", Description: "Unix seconds, the last second of the period; default now; ignored for all", Type: "integer"},
-			}},
+		}},
 		"GET /api/gateway/telemetry/observer/{key}": {Summary: "The repeaters an observer is asked through for background telemetry", Description: "The observer page's Telemetry section: {repeaters: [{pubkey, name, lastOkAt, hops, intervalMinutes, backedOff, lastTryAt, nextAt}], schedule, lastHour}, the repeaters whose owners turned telemetry on through this observer and whose readings the public sees, by name, at most 200. pubkey is the repeater's key (lower-case hex), name its name (\"\" when the node list has none), lastOkAt when its last answer to a request sent through this observer came (Unix seconds; null before the first through it, also after the owner moved the repeater here or turned telemetry off and on again). hops is the repeaters in between in order from the observer, each {prefix, pubkey, name}, [] when it is asked directly (never null): prefix the first 2 bytes of its key as the packets carry them (4 lower-case hex), pubkey and name the one repeater MeshView knows by that prefix (both \"\" when it knows none or more than one, or the node list hides it). intervalMinutes is how often the repeater is asked now and backedOff whether that is the back-off, as on its node page; lastTryAt when MeshView last asked it and nextAt when its next turn is due (an estimate), both null before the first turn; nextAt also while the runner does not ask it. schedule is the instance's settings as GET /api/gateway/telemetry/{pubkey} gives them (without nextAt), the same on every answer. lastHour is the telemetry requests sent through this observer in the last hour as the runner's budget counts them against schedule.observerPerHour: all of them, those to repeaters the list leaves out included. A repeater the admin hid (gateway.telemetry.adminCanHide) or the node list hides is left out, and so is one whose owner turned telemetry off, whose readings stay public on its own page; the list says nothing of the repeaters it leaves out, by name or by number; only lastHour counts their requests too. The observer itself is not checked: one the node list would hide lists its repeaters too. key is the observer's key, 64 hex in any case; an unknown key, and one with none to show, answer {repeaters: [], schedule, lastHour}. The answer is never cached (no-store). 404 while telemetry is off; 400 for a bad key.", Tag: "account"},
 		// Node links (#1018 M2a)
 		"POST /api/account/links":                                              {Summary: "Get one code to link repeaters and room servers", Description: "Body {pubkeys: [...]}: 1 to accounts.maxNodesPerCode (20) distinct keys. Returns 202 {requestId, code, expiresAt, nodes: [{pubkey, name, nameBudgetBytes, suggestedName}]}: put the code in each node's name (set name <suggestedName>) as a whole word within nameBudgetBytes (23 with a position, 31 without) and send an advert from each; each node is proven by its own new, signature-valid advert that is newer than the last one applied for it. The code lasts 24 hours. An unknown node, a node that is not a repeater or room server, and a hidden one all answer the same 404; 409 when the node has accounts.maxOwnersPerNode owners and none is self-reported, or the account already owns it. Bounded by accounts.linkCodesPerHourPerAccount and the account write windows (429). Same-origin JSON only (403); 401 without a session.", Tag: "account"},
@@ -630,9 +630,9 @@ func routeDescriptions() map[string]routeMeta {
 			}, dagiParamMetas("Only observers whose node position is in it; an unknown code matches nothing, as on GET /api/nodes.")...)},
 		"GET /api/observers/approx-neighbors": {Summary: "The neighbours approximate observer placements rest on (#1197)", Description: "For up to 50 observers (ids, comma separated, any case; duplicates and empties ignored, ids past the 50th ignored), the positioned neighbours their approximate postnummer placement (#1122) was estimated from, strongest first, at most limit of them (1-20, default 20). Built at the placement rebuild (every neighbour-graph rebuild, 5 minutes by default) from the same contributors the estimate used: hidden neighbours and those beyond 30 km of the strongest are already left out. An id that is unknown, hidden, blacklisted or not placed is simply absent: those cases give the same body. Hidden rules are checked again at serve time (stored and current names); if any neighbour of an observer is hidden now, that observer is absent until the next rebuild. weightPct is over the full list (it sums to 100 over all neighbourCount neighbours, not over the limited ones). distanceKm is measured from the marker shown (approxLat/approxLon, the postnummer's label point), never from the raw estimate, which is not served anywhere. Nothing when estimatedPositions.observers is off. GET /api/observers carries none of this; GET /api/observers/{id} carries the full list as approxNeighbors.", Tag: "observers", Response: schemaRef("ObserverApproxNeighborsResponse"),
 			QueryParams: []paramMeta{{Name: "ids", Description: "Observer ids, comma separated, at most 50 used", Type: "string"}, {Name: "limit", Description: "Neighbours per observer, 1-20 (default 20; out of range is clamped)", Type: "integer"}}},
-		"GET /api/observers/{id}":           {Summary: "Get observer detail", Description: "One observer, with the same approximate postnummer placement fields as GET /api/observers (#1122). Its lat/lon are always null (see ObserverDetail).", Tag: "observers", Response: schemaRef("ObserverDetail")},
-		"GET /api/observers/{id}/metrics":   {Summary: "Get observer metrics", Description: "Packet rates, uptime, and performance metrics.", Tag: "observers"},
-		"GET /api/observers/{id}/analytics": {Summary: "Get observer analytics", Tag: "observers"},
+		"GET /api/observers/{id}":                            {Summary: "Get observer detail", Description: "One observer, with the same approximate postnummer placement fields as GET /api/observers (#1122). Its lat/lon are always null (see ObserverDetail).", Tag: "observers", Response: schemaRef("ObserverDetail")},
+		"GET /api/observers/{id}/metrics":                    {Summary: "Get observer metrics", Description: "Packet rates, uptime, and performance metrics.", Tag: "observers"},
+		"GET /api/observers/{id}/analytics":                  {Summary: "Get observer analytics", Tag: "observers"},
 		"GET /api/observers/{id}/relays": {Summary: "Repeaters an observer's traffic depends on (#951)", Description: "Per repeater on the observer's flood paths in the window: share (unique flood packets with at least one copy through it) and sole share (every copy the observer heard went through it). A repeater is a dependency when it is named, its sole share is at least rules.dependency_min_sole_share, at least rules.dependency_min_packets packets came in only through it, and they came from at least rules.dependency_min_sender_areas first relays. Share never decides that. Only flood observations are drawn, judged per observation; direct ones are counted in totals. A hop is named only when its 2- or 3-byte hash fits exactly one repeater or room; other hops are rows keyed \"?\" + the token and are never a dependency. A hidden repeater (or an unnamed prefix of a hidden key) is left out with its edges and counted in totals.withheld_hops; the other rows keep their numbers. An observer on the observer blacklist is 404. Cached for 5 minutes per observer and window.", Tag: "observers", Response: schemaRef("RelayGraphResponse"),
 			QueryParams: []paramMeta{{Name: "hours", Description: "Window in hours, 1-168 (default 24; out of range is clamped, also to the store's retention)", Type: "integer"}}},
 		"GET /api/observers/{id}/neighbors":                  {Summary: "Get an observer's direct (zero-hop) neighbors", Description: "Ground truth from the observer's own /neighbors firmware report (#1865) -- distinct from the packet-path-inferred neighbor graph. Empty `neighbors` (never null) and an empty `reportedAt` mean the observer has never sent a /neighbors report: opt-in firmware, unavailable on non-PSRAM hardware -- absence is normal, not a fault. Each entry's `scopes` is null unless the neighbor's OTA scope query responded (status=\"responded\"); `name`/`role` are null when the pubkey doesn't resolve to a known node. `seenViaPackets` cross-references the packet-path-inferred neighbor_edges graph: false means this firmware-confirmed neighbor has never had a resolved packet path between it and the observer, a diagnostic signal (possible coverage gap or packet loss), not itself a fault. `snr` and `heardSecsAgo` are the neighbor's readings in the same report (#633). A hidden identity (#1023: node or observer blacklist, hidden-name prefix, hidden advert) is never listed; `totalNeighbors` is the report's own total_neighbors minus the hidden listed entries, present only when above the listed count.", Tag: "observers", Response: schemaRef("ObserverNeighborsResp")},
@@ -665,13 +665,13 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/packets/{hash}/card.png": {Summary: "Share card of a packet (1200x630 PNG, the og:image of /p?packet=)", Description: "The link-preview card of one packet (#812): its firmware payload type, route type and deepest hop count, the observer that heard it first and how many observers heard it, the path as a schematic with no basemap (hop points and lines, observers, faint outlines of the touched areas), the spread, the farthest observer from the first, the estimated flood airtime (a lower bound), the first-heard time in UTC and the site name. Every payload type gets a card; nothing of the payload is shown (no message text, channel or sender), and only an advert names its origin. The path follows the ping-score path's visibility rule: a branch through a hidden node or observer is removed whole, a hidden first observation is dropped (the card then shows counts only), approximate positions are left out under an active visibility policy, and every count is computed from what is drawn. The hash is exactly 16 hex characters (no numeric ids). Unknown packets, packets no longer in the store or the database, and adverts from a hidden node are the same 404. The only query key is v, a cache-bust of at most 64 bytes that is accepted and ignored. Cards are cached (64 entries) by the values they show: 2 min while the packet was first heard less than 10 min ago, 24 h after that, with Cache-Control public, max-age to match; a cached card is not charged. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots shared with the other share cards. X-CoreScope-Card says hit, miss or refused. The card's theme and names setting are map.dhm.profile.card's. 404 unless share.packets.enabled. (#812)", Tag: "packets",
 			QueryParams: []paramMeta{
 				{Name: "v", Description: "preview cache-bust, at most 64 bytes; ignored", Type: "string"},
-			},
+		},
 			Errors: []routeError{
 				{Status: "400", Description: "A hash that is not exactly 16 hex characters, or a query key other than one v."},
 				{Status: "404", Description: "Packet sharing disabled, an unknown packet, a packet no longer stored, or an advert from a hidden node."},
 				{Status: "429", Description: "Per-client budget of cards not in the cache exceeded (map.dhm.profile.rateLimitPerMin, shared with the other share cards). Retry-After gives the seconds to wait."},
 				{Status: "503", Description: "The server is drawing as many cards as it draws at once; nothing was done and the per-client charge is given back. Retry-After gives the seconds to wait."},
-			}},
+		}},
 		"GET /api/packets/{hash}/path": {Summary: "Get a packet's full geographic flood spread", Description: "Resolves EVERY distinct station that observed a packet to its own branch: hop count (from that station's deepest observation) plus, where resolvable, each relay's name/role/lat/lon in path order and the station's own position (self-advertised GPS when known, same as /api/observers, else its configured IATA code). A station heard more than once (later flood copies via longer routes) contributes only its deepest observation. Lat/lon are null for any hop or observer that has no known position -- callers should draw a gap, not guess. Also returns `first`: the single earliest-arriving observation across every station (usually 0 hops, close to the sender) -- an approximate origin landmark, distinct from branches[0] which is the deepest/farthest-traveled branch. Backs the Channels tab's ping-bot \"View path\" map link.", Tag: "packets",
 			Response: schemaRef("PacketPathResponse")},
 		"GET /api/iata-coords":       {Summary: "Get IATA airport coordinates", Description: "Returns lat/lon for known airport codes (used for observer positioning).", Tag: "config"},
@@ -690,11 +690,11 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "sort", Description: "The owner list's order: nodes (most nodes first, then named before anonymous, then by name) or name (named owners by name, anonymous ones last). Any other value is nodes.", Type: "string", Enum: []string{"nodes", "name"}},
 				{Name: "offset", Description: "The first owner of the page (0-based). Negative or invalid: 0. Past the end: no rows.", Type: "integer"},
 				{Name: "limit", Description: "Owners per page, 1-200 (default 50).", Type: "integer"},
-			},
+		},
 			Response: schemaRef("OwnerAnalyticsResponse")},
 		"GET /api/analytics/gps-sanity": {Summary: "Nodes whose self-reported GPS disagrees with their own RF neighbors", Description: "The neighbor-centroid technique nearestPositionedNeighbor uses to ESTIMATE a position for a node with no GPS, flipped around to sanity-check a node that DOES report one. For each node with a real (non-zero) GPS fix, takes its strongest neighbor_edges neighbor as an anchor, keeps whichever other positioned neighbors agree with the anchor within GPSSanityClusterTightKm (50km), and -- only if at least GPSSanityMinClusterSize (2) survive that filter -- compares the node's own position against their weighted centroid. Flags it when the distance exceeds GPSSanitySuspectKm (100km). Most nodes are skipped, not evaluated (no neighbor_edges, no positioned neighbor, or too scattered a neighbor set to trust), so evaluated is always well under totalRealGps. v1: doesn't weight by neighbor_edges' hash-prefix ambiguity mode (the confidence indicator public/nodes.js's Neighbors panel shows) since that breakdown only lives in the in-memory NeighborGraph, not the persisted table this reads. Not area-scoped -- works regardless of whether Areas are configured. Cached 30s.", Tag: "analytics",
 			Response: schemaRef("GPSSanityResponse")},
-	}
+}
 }
 
 // schemaRef returns an OpenAPI $ref pointing at a named component schema.
@@ -727,7 +727,7 @@ func nodeReachSchemas() map[string]*openAPISchema {
 	count := func(desc string) *openAPISchema { return &openAPISchema{Type: "integer", Description: desc} }
 	value := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
-	}
+}
 	return map[string]*openAPISchema{
 		"NodeReachBusy": {Type: "object", Properties: map[string]*openAPISchema{
 			"error":      str("Reason the report could not be computed now."),
@@ -740,7 +740,7 @@ func nodeReachSchemas() map[string]*openAPISchema {
 				"since":        {Type: "string", Format: "date-time", Description: "Requested lower time bound in UTC, not the effective coverage start."},
 				"truncated":    {Type: "boolean", Description: "True when an additional matching SQL row exists beyond the 200,000-row cap. Malformed rows still consume the cap. A V3 capped report selects the newest observations from its retry's read snapshot; V2 remains unordered."},
 				"newest_first": {Type: "boolean", Description: "Optional true only for a truncated V3 report: the selected matching observations are newest first by timestamp, ties by descending observation ID. Absent for uncapped and V2 legacy reports; absence is not an ordering guarantee."},
-			}},
+		}},
 			"reliable_tokens":  {Type: "array", Items: str("Unique uppercase hex hop prefix (1-3 bytes); an empty array means no reliable path attribution.")},
 			"importance":       openAPIRef("NodeReachImportance"),
 			"direct_observers": {Type: "array", Items: openAPIRef("NodeReachObserver")},
@@ -765,7 +765,7 @@ func nodeReachSchemas() map[string]*openAPISchema {
 			"pubkey": str("Observer public key."), "name": str("Observer display name."),
 			"count":   count("Selected observations where the target is the last hop received by this observer."),
 			"avg_snr": value("Mean of valid SNR observations, null when unavailable."),
-			"lat":     value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
+			"lat": value("Latitude, null without GPS."), "lon": value("Longitude, null without GPS."),
 			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
 		}},
 		"NodeReachLink": {Type: "object", Properties: map[string]*openAPISchema{
@@ -776,7 +776,7 @@ func nodeReachSchemas() map[string]*openAPISchema {
 			"bidir":       {Type: "boolean", Description: "Positive evidence in both directions."},
 			"distance_km": value("Distance to target in km, null without GPS at either endpoint."),
 		}},
-	}
+}
 }
 
 // openAPIResponse / openAPIMediaType are typed OpenAPI 3.0 response objects.
@@ -784,7 +784,7 @@ func nodeReachSchemas() map[string]*openAPISchema {
 // response; routeMeta.Errors uses them instead of new untyped map literals
 // (#1383).
 type openAPIResponse struct {
-	Description string                      `json:"description"`
+	Description string         `json:"description"`
 	Content     map[string]openAPIMediaType `json:"content,omitempty"`
 	Headers     map[string]openAPIHeader    `json:"headers,omitempty"`
 }
@@ -803,12 +803,12 @@ func (e routeError) response() openAPIResponse {
 	schema := e.Schema
 	if schema == nil {
 		schema = openAPIRef("ApiError")
-	}
+}
 	return openAPIResponse{
 		Description: e.Description,
 		Headers:     e.Headers,
 		Content:     map[string]openAPIMediaType{"application/json": {Schema: schema}},
-	}
+}
 }
 
 // companionSignInSchemas documents the companion signature sign-in (#1170
@@ -817,44 +817,44 @@ func companionSignInSchemas() map[string]*openAPISchema {
 	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
 	ms := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "integer", Format: "int64", Description: desc}
-	}
+}
 	return map[string]*openAPISchema{
 		"AccountChallengeResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"challengeId": str("The challenge's 128-bit nonce, 32 lower-case hex."),
 				"challenge":   str("The ASCII text the companion signs, one field per line: the prefix (CoreScope-login-v1, or CoreScope-addid-v1 to add a companion), the public host, (to add: the companion's key,) the nonce and the expiry."),
 				"expiresAt":   ms("Unix ms; the challenge works once, until then."),
-			},
+		},
 		},
 		"AdminKeysResponse": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The account's own reports for one node: for display, never seen by other accounts.",
 			Properties: map[string]*openAPISchema{
 				"keys":       {Type: "array", Items: openAPIRef("AdminKeyEntry"), Description: "The phase 2 admin keys the account's admin console reported (worked out from its admin passkeys), first reported first; [] when none."},
 				"accessList": {Ref: "#/components/schemas/AccessListReport", Description: "The last access list an admin session of the account read from the node; null until one is reported."},
 				"coOwners":   {Type: "boolean", Description: "Another account also owns the node: its admin keys show here as unknown entries."},
 				"max":        {Type: "integer", Description: "gateway.adminKeysMax: the keys kept per account and node."},
-			},
+		},
 		},
 		"AdminKeyEntry": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"key":        str("The phase 2 key, 64 lower-case hex."),
 				"status":     str("pending, enrolled, removal_requested or removed (removed: a list read by the account no longer had it)."),
 				"firstAt":    ms("Unix ms (the server's clock) when the key was first reported."),
 				"reportedAt": ms("Unix ms when this status was reported."),
-			},
+		},
 		},
 		"AccessListReport": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"readAt":  ms("Unix ms when the list was reported."),
 				"entries": {Type: "array", Items: openAPIRef("AccessListEntry"), Description: "In the node's order."},
-			},
+		},
 		},
 		"AccessListEntry": {
-			Type:        "object",
+		Type:        "object",
 			Description: "One entry of the node's access list, matched to the first key the server knows of with its prefix that explains no earlier entry: MeshView's telemetry key, then the account's companions, then the keys the account reported. A known key explains one entry only.",
 			Properties: map[string]*openAPISchema{
 				"prefix":           str("The key's first 6 bytes, 12 lower-case hex."),
@@ -864,25 +864,25 @@ func companionSignInSchemas() map[string]*openAPISchema {
 				"key":              str("The full key that explains it; omitted when none."),
 				"status":           str("The reported key's status; omitted unless known is reported."),
 				"backAfterRemoval": {Type: "boolean", Description: "A reported key that was reported removed before this list was read: a replayed enrollment after a reboot can bring a key back."},
-			},
+		},
 		},
 		"AccountSignedLoginRequest": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"challengeId": str("From POST /api/account/login/challenge."),
 				"pubkey":      str("The companion's key, 64 lower-case hex, as its SELF_INFO reports it."),
 				"signature":   str("The companion's ed25519 signature over the challenge's bytes, 128 lower-case hex."),
-			},
+		},
 		},
 		"AccountSessionResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"identityPrefix": str("The first 8 hex characters of the companion that signed in."),
 				"identityName":   str("Its advert name, when known."),
 				"expiresAt":      ms("Unix ms; when this session token expires (it slides on use)."),
-			},
 		},
-	}
+		},
+}
 }
 
 // momentSchemas documents GET /api/moments and the {"type":"moment"}
@@ -892,26 +892,26 @@ func momentSchemas() map[string]*openAPISchema {
 	num := func(desc string) *openAPISchema { return &openAPISchema{Type: "number", Description: desc} }
 	return map[string]*openAPISchema{
 		"MomentNode": {
-			Type:        "object",
+		Type:        "object",
 			Description: "A node in a moment. Never a companion.",
 			Properties: map[string]*openAPISchema{
 				"publicKey": {Type: "string"},
 				"name":      {Type: "string", Description: "Omitted when the node has no name."},
-				"role":      {Type: "string"},
+			"role":         {Type: "string"},
 				"lat":       num("Advertised latitude; omitted without GPS (never 0,0 or an estimate)."),
 				"lon":       num("Advertised longitude; omitted without GPS."),
-			},
+		},
 		},
 		"MomentLink": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"a":          openAPIRef("MomentNode"),
 				"b":          openAPIRef("MomentNode"),
 				"distanceKm": num("Great-circle distance between the advertised positions, 0.1 km."),
-			},
+		},
 		},
 		"Moment": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"id":            {Type: "string", Description: "Unique per server run; clients deduplicate by it."},
 				"kind":          {Type: "string", Enum: []string{MomentKindNewNode, MomentKindBackOnline, MomentKindRecordLink, MomentKindBusiest}},
@@ -923,13 +923,13 @@ func momentSchemas() map[string]*openAPISchema {
 				"windowMinutes": {Type: "integer", Minimum: &zero, Description: "busiest_repeater: the busy window."},
 				"previousKm":    num("record_link: the record this link beat; omitted for the first record."),
 				"more":          {Type: "integer", Minimum: &zero, Description: "Further nodes of the same kind folded into this moment by the per-kind cap; omitted when 0."},
-			},
+		},
 		},
 		"MomentsResponse": {
-			Type:       "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{"moments": {Type: "array", Items: openAPIRef("Moment"), Description: "Newest first."}},
 		},
-	}
+}
 }
 
 // networkDigestSchemas documents GET /api/analytics/network-digest (moved
@@ -939,36 +939,36 @@ func networkDigestSchemas() map[string]*openAPISchema {
 	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
 	count := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
-	}
+}
 	flag := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
 	return map[string]*openAPISchema{
 		"AreaGrowth": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
-				"label": str("The area's display label."),
+				"label":        str("The area's display label."),
 				"count": {Type: "integer", Description: "New nodes in this area within the digest window."},
 				"nodes": {Type: "array", Items: openAPIRef("AreaNodeRef"), Description: "Every new node counted toward this area, newest first."},
-			},
+		},
 		},
 		"AreaNodeRef": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
-				"publicKey": str("The node's public key."),
+				"publicKey":   str("The node's public key."),
 				"name":      str("Display name, when known."),
 				"firstSeen": str("RFC3339 timestamp the node was first seen."),
-			},
+		},
 		},
 		"DigestScope": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The DAGI area a scoped digest is narrowed to (#1042).",
 			Properties: map[string]*openAPISchema{
 				"param": {Type: "string", Enum: dagiParams[:], Description: "The query param the area was asked by."},
 				"code":  str("The area's filter code; a street postcode gives its group's code."),
 				"name":  str("The area's name, as GET /api/config/dagi lists it."),
-			},
+		},
 		},
 		"NetworkDigest": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Rolling-window summary of New Nodes + Node Changes activity (Tools > Network Digest).",
 			Properties: map[string]*openAPISchema{
 				"window":           str("The requested window, e.g. \"7d\"."),
@@ -987,10 +987,10 @@ func networkDigestSchemas() map[string]*openAPISchema {
 				"goneQuiet":        openAPIRef("DigestGoneQuiet"),
 				"missingObservers": openAPIRef("DigestMissingObservers"),
 				"busiestRepeaters": openAPIRef("DigestBusiest"),
-			},
+		},
 		},
 		"DigestQuietNode": {
-			Type:        "object",
+		Type:        "object",
 			Description: "A repeater or room that went silent in the window (#1042 M2).",
 			Properties: map[string]*openAPISchema{
 				"publicKey":   str("The node's public key."),
@@ -999,10 +999,10 @@ func networkDigestSchemas() map[string]*openAPISchema {
 				"lastSeen":    str("RFC3339 last_seen."),
 				"silentSince": str("RFC3339: lastSeen plus the role's silent threshold (healthThresholds.infraSilentHours), when it crossed into silent."),
 				"inactive":    flag("True when the node is no longer in the node list (moved to inactive_nodes); its area is its last advertised position. Omitted (false) otherwise."),
-			},
+		},
 		},
 		"DigestGoneQuiet": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Nodes whose health crossed into silent inside the window and that are still silent (observer credit counts as active, as on the Nodes page). Repeaters and rooms are listed; companions and sensors only counted; other roles neither. Includes nodes moved to inactive_nodes. Hidden identities are in no list and no count.",
 			Properties: map[string]*openAPISchema{
 				"nodes":          {Type: "array", Items: openAPIRef("DigestQuietNode"), Description: "Repeaters and rooms, newest silentSince first, at most 20."},
@@ -1012,46 +1012,46 @@ func networkDigestSchemas() map[string]*openAPISchema {
 				"sensors":        count("Sensors that went quiet (not listed)."),
 				"capped":         flag("True when more repeaters and rooms went quiet than nodes lists. Omitted (false) otherwise."),
 				"inactiveCapped": flag("True when the inactive_nodes read hit its cap (500 rows): the counts can then be a floor. Omitted (false) otherwise."),
-			},
+		},
 		},
 		"DigestMissingObserver": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"id":           str("The observer's key, lower case."),
 				"name":         str("The observer's name; omitted when unknown."),
 				"lastSeen":     str("RFC3339 time of its last report."),
 				"missingSince": str("RFC3339: lastSeen plus healthThresholds.observerStaleMinutes and 30 s, when the Observers page shows it Offline."),
-			},
+		},
 		},
 		"DigestMissingObservers": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Listed observers whose last report crossed into Offline inside the window, placed by their node's position. Blacklisted observers and hidden identities (node blacklist, hidden name prefix on the node or the observer name) are left out.",
 			Properties: map[string]*openAPISchema{
 				"observers":     {Type: "array", Items: openAPIRef("DigestMissingObserver"), Description: "Newest missingSince first, at most 20."},
 				"count":         count("Observers that went offline inside the window, listed or not."),
 				"missingBefore": count("Listed observers already offline when the window started."),
 				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, with the scope's DAGI param in a scoped digest (the tab opens on that area); omitted with DAGI off."),
-			},
+		},
 		},
 		"DagiAreaRepeater": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"publicKey": str("The repeater's public key."),
 				"name":      str("Display name."),
 				"relayed":   count("Distinct transmissions it relayed in the window."),
-			},
+		},
 		},
 		"DigestBusiest": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The busiest repeaters of the last 24 hours (not the digest window), from the Areas (DAGI) background pass: the scope's top 5 is /api/analytics/dagi-area's busiestRepeaters for the same code; nationally, every visible repeater, the ones in no area too. Absent with DAGI off.",
 			Properties: map[string]*openAPISchema{
 				"windowFrom":    str("RFC3339 start of the pass's window."),
 				"windowTo":      str("RFC3339 end of the pass's window."),
 				"partialWindow": flag("True when the store holds less than the 24 h."),
 				"repeaters":     {Type: "array", Items: openAPIRef("DagiAreaRepeater"), Description: "Most relayed first, at most 5."},
-			},
 		},
-	}
+		},
+}
 }
 
 // propagationSchemas documents GET /api/analytics/propagation (#1111 M1).
@@ -1060,13 +1060,13 @@ func propagationSchemas() map[string]*openAPISchema {
 	num := func(desc string) *openAPISchema { return &openAPISchema{Type: "number", Description: desc} }
 	count := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
-	}
+}
 	edges := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "array", Items: openAPIRef("PropagationEdge"), Description: desc}
-	}
+}
 	return map[string]*openAPISchema{
 		"PropagationRules": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"longHopKm":            num("Shortest long hop, km."),
 				"maxKm":                num("Longer hops are dropped as implausible, km."),
@@ -1079,13 +1079,13 @@ func propagationSchemas() map[string]*openAPISchema {
 				"edgeCap":              count("Edges kept in memory."),
 				"liftedMinPackets":     count("An hour is lifted at uniquePackets >= this (X)."),
 				"liftedMinHubEdges":    count("... and hubEdges >= this (Yh)."),
-				"hubDrop":              count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
+				"hubDrop":      count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
 				"openingGapHours":      count("Runs of lifted hours separated by at most this many unlifted hours form one opening."),
 				"maxHours":             count("The longest window served, hours: retention.packetDays (14 to 31 days; packetDays 0: 31) times 24 (#1258)."),
-			},
+		},
 		},
 		"PropagationHour": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"hour":            {Type: "string", Description: "RFC3339 start of the UTC hour."},
 				"uniquePackets":   count("Transmissions first seen this hour with at least one long hop."),
@@ -1094,10 +1094,10 @@ func propagationSchemas() map[string]*openAPISchema {
 				"maxKm":           num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in edges); 0 without an edge within rules.maxKm."),
 				"hubEdges":        count("Yh: edges of the hour that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes."),
 				"lifted":          {Type: "boolean", Description: "uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges."},
-			},
+		},
 		},
 		"PropagationOpening": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"start":         {Type: "string", Description: "RFC3339 first lifted hour (clipped to the window)."},
 				"end":           {Type: "string", Description: "RFC3339 last lifted hour, inclusive (clipped to the window)."},
@@ -1107,31 +1107,31 @@ func propagationSchemas() map[string]*openAPISchema {
 				"peakHubEdges":  count("hubEdges of the peak hour."),
 				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
 				"maxKm":         num("Longest of those edges, 0.1 km, measured between the ends' positions now (#1456). Leaves out an edge whose ends are now more than rules.maxKm apart (still counted in distinctEdges); 0 without an edge within rules.maxKm."),
-			},
+		},
 		},
 		"PropagationEndpoint": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"publicKey": {Type: "string"},
-				"name":      {Type: "string"},
-				"role":      {Type: "string"},
+			"name":         {Type: "string"},
+			"role":         {Type: "string"},
 				"lat":       num("Advertised latitude."),
 				"lon":       num("Advertised longitude."),
 				"observer":  {Type: "boolean", Description: "This end was the observer of a last hop -> observer reception."},
 				"inactive":  {Type: "boolean", Description: "Present and true for an inactive repeater or room last heard within 60 days."},
-			},
+		},
 		},
 		"PropagationLongestLink": {
 			Type: "object", Nullable: true,
 			Description: "Longest visible link heard in the requested hours or from/to range after the nodes filter, including persistent and suspect links. Independent of sort and all 50-row list limits. Leaves out a link whose ends are now more than rules.maxKm apart (#1456); it stays in the lists, so the first row of sort=km can be farther. Distance descending (before display rounding), packet count descending, then endpoint keys ascending. Null when no matching visible link is within rules.maxKm; provisional while history.loading is true.",
 			Properties: map[string]*openAPISchema{
-				"from": openAPIRef("PropagationEndpoint"),
-				"to":   openAPIRef("PropagationEndpoint"),
+				"from":          openAPIRef("PropagationEndpoint"),
+				"to":            openAPIRef("PropagationEndpoint"),
 				"km":   num("Distance between from and to as shown (the advertised positions now), 0.1 km. An end that moved since the link was heard keeps the link's counts, not its old distance (#1456)."),
-			},
+		},
 		},
 		"PropagationEdge": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"from":          openAPIRef("PropagationEndpoint"),
 				"to":            openAPIRef("PropagationEndpoint"),
@@ -1146,10 +1146,10 @@ func propagationSchemas() map[string]*openAPISchema {
 				"isolatedHours": count("Of hoursSeen, hours in which an endpoint (not the observer end) was isolated: no relay neighbour under suspectNeighbourKm vouched for it."),
 				"persistent":    {Type: "boolean"},
 				"suspect":       {Type: "boolean"},
-			},
+		},
 		},
 		"PropagationResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"hours":           count("The window actually served."),
 				"from":            {Type: "string", Description: "RFC3339 first hour of the window."},
@@ -1168,10 +1168,10 @@ func propagationSchemas() map[string]*openAPISchema {
 				"evictedEdges":    count("Edges dropped by the edge cap since startup."),
 				"judgement":       openAPIRef("PropagationJudgement"),
 				"history":         openAPIRef("PropagationHistory"),
-			},
+		},
 		},
 		"PropagationNowResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"lifted":        {Type: "boolean", Description: "True only when state is lifted."},
 				"state":         {Type: "string", Enum: []string{"lifted", "normal", "unknown"}, Description: "unknown until windowMinutes of live ingest are held, while ingest is stale, and while the history load that persistent edges are judged on still runs; the badge shows only for lifted."},
@@ -1180,36 +1180,36 @@ func propagationSchemas() map[string]*openAPISchema {
 				"hubEdges":      count("Yh: distinct such edges after the hub collapse."),
 				"thresholds":    openAPIRef("PropagationNowThresholds"),
 				"evaluatedAt":   {Type: "string", Description: "RFC3339 time the answer was computed (it is cached for 60 seconds)."},
-			},
+		},
 		},
 		"PropagationNowThresholds": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"minPackets":   count("lifted needs packets >= this (X)."),
 				"minHubEdges":  count("... and hubEdges >= this (Yh)."),
 				"hubDrop":      count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
 				"slotMinutes":  count("The window slides in slots of this many minutes."),
 				"staleMinutes": count("state is unknown when nothing was ingested for this many minutes."),
-			},
+		},
 		},
 		"PropagationHistory": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The walk that seeds the index from the database after a restart (#1258), over the days of rules.maxHours.",
 			Properties: map[string]*openAPISchema{
 				"loading":    {Type: "boolean", Description: "The walk is running: the days before the restart are not all in the index yet."},
 				"daysLoaded": count("Whole days of the walk done; days once it has finished."),
 				"days":       count("Days the walk covers; 0 when none ran."),
-			},
+		},
 		},
 		"PropagationJudgement": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Whether the suspect rule's judgement behind this response ran out of its work budget (#1228). The co-moving test has a fixed work budget per judgement; once it is spent, the nodes still to be judged are judged without it (every neighbour present vouches). Nodes, their edges and their relay neighbours are walked in key order, so the same data gives the same verdicts and truncatedEdges whatever order it was ingested in.",
 			Properties: map[string]*openAPISchema{
 				"workBudget":     count("Work units (one far-end point test or one far-end tree node) one judgement may spend."),
 				"truncatedEdges": count("Edges of the 14 judged days with an endpoint judged without the co-moving test because the budget ran out; 0 when the judgement was complete."),
-			},
 		},
-	}
+		},
+}
 }
 
 // automaticSendersSchemas documents GET /api/analytics/automatic-senders
@@ -1220,7 +1220,7 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 	boolean := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
 	return map[string]*openAPISchema{
 		"AutomaticSendersResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"warmingUp":       boolean("The startup load or the rebuild from the store is not finished; entries may be missing."),
 				"coverageFrom":    str("RFC3339: the oldest data time the rule has seen, bounded by the store's oldest packet and windowDays; empty before any data."),
@@ -1229,10 +1229,10 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"coverageReduced": boolean("A capacity limit cut evidence within windowDays."),
 				"rule":            openAPIRef("AutomaticSenderRule"),
 				"entries":         {Type: "array", Items: openAPIRef("AutomaticSenderEntry"), Description: "Running first, then by lastSeen, newest first."},
-			},
+		},
 		},
 		"AutomaticSenderRule": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The rule values in force, for the help text.",
 			Properties: map[string]*openAPISchema{
 				"minPeriodSec":   integer("Shortest period searched, seconds."),
@@ -1240,10 +1240,10 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"minPulses":      integer("Messages a chain needs."),
 				"maxChance":      {Type: "number", Description: "Largest chance a chain may have under the null model."},
 				"excludedHashes": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Excluded channel hash bytes, upper-case hex."},
-			},
+		},
 		},
 		"AutomaticSenderEntry": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"id":            str("Stable ID: the detector's EventID of the entry's first episode."),
 				"channelHash":   str("Channel hash byte, upper-case hex."),
@@ -1262,18 +1262,18 @@ func automaticSendersSchemas() map[string]*openAPISchema {
 				"breaks":        integer("Restarts merged into this entry within mergeGapHours."),
 				"senders":       {Type: "array", Items: openAPIRef("AutomaticSenderName"), Description: "Visible sender names from decrypted messages since the detection (the chain before it is not counted), at most 3."},
 				"samplePackets": {Type: "array", Items: &openAPISchema{Type: "string"}, Description: "Newest packet hashes since the detection still stored, at most 20."},
-			},
+		},
 		},
 		"AutomaticSenderNode": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The one known, visible repeater with the first-hop prefix.",
 			Properties:  map[string]*openAPISchema{"publicKey": str("Public key."), "name": str("Name.")},
 		},
 		"AutomaticSenderName": {
-			Type:       "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{"name": str("Sender name as decrypted (text from the air)."), "messages": integer("Messages with this name.")},
 		},
-	}
+}
 }
 
 // heardBySchemas documents the node health endpoints and their Heard By
@@ -1283,11 +1283,11 @@ func heardBySchemas() map[string]*openAPISchema {
 	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
 	num := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "number", Nullable: true, Description: desc}
-	}
+}
 	canRelay := &openAPISchema{Type: "boolean", Description: "Node health only: false for an observer that reported repeat off (listener), true for repeat on; omitted when it never reported repeat."}
 	stats := &openAPISchema{
-		Type: "object",
-		Properties: map[string]*openAPISchema{
+		Type:        "object",
+			Properties: map[string]*openAPISchema{
 			"totalTransmissions": {Type: "integer", Minimum: &zero},
 			"totalObservations":  {Type: "integer", Minimum: &zero},
 			"totalPackets":       {Type: "integer", Minimum: &zero, Description: "Same as totalTransmissions (backward compatibility)."},
@@ -1298,12 +1298,12 @@ func heardBySchemas() map[string]*openAPISchema {
 			"lastAdvert":         {Type: "string", Nullable: true, Description: "Newest own ADVERT: from the packet-store window, else the newest own ADVERT in the database (#848)."},
 			"lastAdvertSource":   {Type: "string", Description: "Where lastAdvert came from: window (in-memory packet store) or db (database, outside the window). Omitted when lastAdvert is null (#848)."},
 		},
-	}
+}
 	direct := &openAPISchema{Type: "array", Items: openAPIRef("HeardDirectObserver"), Description: "Observers that received the node's own transmission, most direct receptions first."}
 	relay := &openAPISchema{Type: "array", Items: openAPIRef("HeardRelayObserver"), Description: "Every other observer of the node's transmissions, most transmissions first."}
 	return map[string]*openAPISchema{
 		"HeardDirectObserver": {
-			Type: "object",
+		Type:        "object",
 			Description: "Heard By (#76), direct: at least one observation shows this observer received the node's own transmission on air. Observed routing evidence, not radio range. Only an ADVERT (signature not known invalid) can show it, with the observation's own route type (its frame header; else the transmission's route type, unknown when the transmission was heard on both flood and direct routes) and its own path: " +
 				"a FLOOD or TRANSPORT_FLOOD path that is empty credits the advertiser, a non-empty one its last hop when that hop is the node's full key or a wire prefix unique among relay-capable nodes and the node is not a listener; " +
 				"an empty DIRECT or TRANSPORT_DIRECT path (zero hop) credits the advertiser; a non-empty direct path is the remaining route and credits nobody. " +
@@ -1315,20 +1315,20 @@ func heardBySchemas() map[string]*openAPISchema {
 				"avgSnr":        num("Mean SNR (dB) over the direct receptions: the node's signal at this observer."),
 				"avgRssi":       num("Mean RSSI (dBm) over the direct receptions."),
 				"can_relay":     canRelay,
-			},
+		},
 		},
 		"HeardRelayObserver": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Heard By (#76), relay: this observer saw the node's traffic, but no observation shows it received the node's own transmission (relayed copies, non-ADVERT traffic, direct routes, an ambiguous last hop). Its signal values describe another transmitter and are not reported. An empty directObservers list is missing evidence, not proof of missing coverage.",
 			Properties: map[string]*openAPISchema{
 				"observer_id":   str(""),
 				"observer_name": str(""),
 				"packetCount":   {Type: "integer", Minimum: &zero, Description: "The node's transmissions this observer saw (any copy)."},
 				"can_relay":     canRelay,
-			},
+		},
 		},
 		"NodeHealthResponse": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"node":            {Type: "object", Description: "The node row."},
 				"stats":           stats,
@@ -1336,49 +1336,49 @@ func heardBySchemas() map[string]*openAPISchema {
 				"relayObservers":  relay,
 				"recentPackets":   {Type: "array", Items: &openAPISchema{Type: "object"}, Description: "Newest 20 transmissions, observations stripped."},
 				"activity24h":     {Type: "object", Description: "The rolling 24-hour window of the node's transmissions: 24 one-hour buckets, windowStart/windowEnd, coverageStart and complete, plus previous {windowStart, windowEnd, count, complete} — the equally long window before it, for a like-for-like comparison only (#304). A window is complete only when the in-memory history is proven to cover all of it; an incomplete window is a lower bound, never a quiet period."},
-			},
+		},
 		},
 		"BulkHealthEntry": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"public_key":      str(""),
 				"name":            {Type: "string", Nullable: true},
 				"role":            {Type: "string", Nullable: true},
-				"lat":             {Type: "number", Nullable: true},
-				"lon":             {Type: "number", Nullable: true},
+			"lat":          {Type: "number", Nullable: true},
+			"lon":          {Type: "number", Nullable: true},
 				"stats":           stats,
 				"directObservers": direct,
 				"relayObservers":  relay,
-			},
+		},
 		},
 		"BulkHealthResponse": {Type: "array", Items: openAPIRef("BulkHealthEntry"), Description: "A bare array, not wrapped in an object."},
-	}
+}
 }
 
 // nodeReplacementSchemas documents the #1340 M3 replaced-hardware hint.
 func nodeReplacementSchemas() map[string]*openAPISchema {
 	return map[string]*openAPISchema{
 		"NodeReplacementHint": {
-			Type: "object",
+		Type:        "object",
 			Description: "#1340 M3, optional: a likely hardware swap, never a confirmed one. replacedBy on the old key, replaces on the new key (a key in the middle of three in a row has both); the field is omitted when there is no hint. " +
 				"Computed read-only over nodes and inactive_nodes: the same name (exact, trimmed) and role, both with a position, positions within 100 m, the new key first heard after the old key was last heard and within 24 h of it, the old key silent for at least 72 h (repeaters send a flood advert every 47 h by default) and sending on a timer (a repeater or room server, or a key that uploads as an observer, whose last upload also counts; never a plain companion), no timestamp of either key in the future, " +
 				"and unique both ways (two possible keys on either side give no hint; a same-name key without a position or a usable time counts unless its known data rules it out). Hidden and blacklisted identities never appear on either side. Cached for 15 minutes per visibility generation.",
 			Properties: map[string]*openAPISchema{
 				"replacedBy": openAPIRef("NodeReplacementLink"),
 				"replaces":   openAPIRef("NodeReplacementLink"),
-			},
+		},
 		},
 		"NodeReplacementLink": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The other key of a NodeReplacementHint.",
 			Properties: map[string]*openAPISchema{
 				"publicKey":    {Type: "string", Description: "The other key, lower case."},
 				"name":         {Type: "string", Description: "Its name (the same name, trimmed)."},
 				"oldLastSeen":  {Type: "string", Format: "date-time", Description: "RFC 3339 UTC: the old key's last heard (last_seen)."},
 				"newFirstSeen": {Type: "string", Format: "date-time", Description: "RFC 3339 UTC: the new key's first heard (first_seen), the date of the swap."},
-			},
 		},
-	}
+		},
+}
 }
 
 // nodeAdvertRouteSchemas documents the #2073 node-detail advert route fields
@@ -1388,10 +1388,10 @@ func nodeAdvertRouteSchemas() map[string]*openAPISchema {
 	count := &openAPISchema{Type: "integer", Minimum: &zero}
 	list := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "array", Items: openAPIRef("NodeAdvert"), Description: desc}
-	}
+}
 	return map[string]*openAPISchema{
 		"NodeAdvertsByRoute": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Node detail with include=advertRoutes only (#2073): the newest ADVERTs of the node per route class (see NodeAdvert.route_class), newest ingest first. The class is filtered before the per-class limit, so frequent zero-hop adverts cannot push rare flood adverts out; a mixed advert is listed only under mixed. Rows are the NodeAdvert shape without the observations array (observation_count and the best observation's observer/snr/rssi/path fields are kept); route_class is the class the row was listed under. Absent without include=advertRoutes and when the node's identity is hidden (node or observer blacklist, hidden-name prefix). Cached per node for up to 30 s (refreshed once the node has a newer transmission, at most every 5 s).",
 			Properties: map[string]*openAPISchema{
 				"limit":    {Type: "integer", Description: "Maximum rows per class (20)."},
@@ -1399,33 +1399,33 @@ func nodeAdvertRouteSchemas() map[string]*openAPISchema {
 				"zero_hop": list("Adverts seen only on zero-hop routes (2/3)."),
 				"mixed":    list("Adverts seen on both flood and zero-hop routes."),
 				"unknown":  list("Adverts with no usable route (Relay Airtime Share's legacy bucket); present only when the node has any."),
-			},
+		},
 		},
 		"NodeAdvertCounts": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Node detail with include=advertRoutes only (#2073): distinct ADVERTs (by content hash) per route class whose first_seen - when the advert was first heard, the axis flood_advert_count_7d also uses - lies in the last 24 hours / 7 days. Classified like NodeAdvert.route_class. Unlike Node.flood_advert_count_7d (route_type 1 only, unchanged external contract), 7d.flood also counts transport flood (route 0) and never counts a mixed advert. Rows whose first_seen cannot be parsed are skipped, as for flood_advert_count_7d. unknown is the bucket Relay Airtime Share calls legacy (same classifier, see NodeAdvert.route_class). Absent without include=advertRoutes and when the node's identity is hidden.",
 			Properties: map[string]*openAPISchema{
 				"24h":                 openAPIRef("AdvertRouteCounts"),
 				"7d":                  openAPIRef("AdvertRouteCounts"),
 				"truncated":           {Type: "boolean", Description: "true when the node had more adverts at or after the 7d date floor than the per-request row cap (50000); the counts then cover the newest rows only."},
 				"route_mask_backfill": openAPIRef("RouteMaskBackfillStatus"),
-			},
+		},
 		},
 		"AdvertRouteCounts": {
-			Type:       "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{"flood": count, "zero_hop": count, "mixed": count, "unknown": count},
 		},
 		"NodeAdvertIntervals": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Node detail with include=advertRoutes only (#245): the node's estimated flood and zero-hop advert intervals, from the gaps between the adverts listed in recentAdvertsByRoute.flood / .zero_hop (mixed and unknown adverts are not used). A gap uses the adverts' own (sender) timestamps when both are plausible - not ahead of first_seen by more than 10 min, positive, and within max(10 min, 10 %) of the first_seen gap - else first_seen. The interval must be seen directly in at least two gaps and a quarter of them, and be one the class's timer can run at (flood 3 h or more, zero-hop 2 min or 60 min or more, each less 10 %); gaps of 2-4x it count as missed adverts, shorter gaps (manual adverts, reboots) are dropped, longer gaps that are no multiple are irregular. When the newest 3 gaps that fit are all the same multiple k > 1 the interval was raised, and the estimate is redone on the adverts since the change. It is the median of gap/k over the gaps that fit k x the interval, snapped to the firmware's settable values: flood.advert.interval whole hours 3-168, advert.interval even minutes 60-240 or the 2-minute new-install default. No zero-hop adverts can mean the node's zero-hop interval is 0 (off) or that no observer hears it directly. Absent without include=advertRoutes and when the node's identity is hidden; cached with recentAdvertsByRoute.",
 			Properties: map[string]*openAPISchema{
 				"window":   {Type: "integer", Description: "Most adverts per class considered (the recentAdvertsByRoute limit, 20)."},
 				"flood":    openAPIRef("AdvertIntervalEstimate"),
 				"zero_hop": openAPIRef("AdvertIntervalEstimate"),
-			},
+		},
 		},
 		"AdvertIntervalEstimate": {
-			Type:        "object",
+		Type:        "object",
 			Description: "One route class of NodeAdvertIntervals.",
 			Properties: map[string]*openAPISchema{
 				"interval_s":     {Type: "integer", Nullable: true, Description: "Estimated interval in seconds, snapped when snapped is true; null when confidence is none."},
@@ -1436,17 +1436,17 @@ func nodeAdvertRouteSchemas() map[string]*openAPISchema {
 				"confidence":     {Type: "string", Enum: []string{advertConfidenceHigh, advertConfidenceMedium, advertConfidenceLow, advertConfidenceNone}, Description: "high: >= 6 fitting gaps and >= 75 % of the non-short gaps fit; medium: >= 3 and >= 50 %; low: fewer; none: under 3 adverts or no interval seen at least twice."},
 				"status":         {Type: "string", Enum: []string{advertIntervalEstimated, advertIntervalNoneObserved, advertIntervalTooFew, advertIntervalIrregular}, Description: "estimated: interval_s is set; none_observed: no adverts of the class; too_few: under 3 adverts; irregular: enough adverts but no interval fits."},
 				"last_advert":    {Type: "string", Nullable: true, Description: "RFC3339 first_seen of the newest advert in the class; null when there is none."},
-			},
+		},
 		},
 		"RouteMaskBackfillStatus": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The ingestor's transmissions.route_mask backfill (#89). Until complete, rows without a mask are classified by their first-inserted route_type, so route classes are provisional.",
 			Properties: map[string]*openAPISchema{
 				"status":    {Type: "string", Enum: []string{"pending", "backfilling", "complete"}},
 				"remaining": {Type: "integer", Nullable: true, Description: "Rows still without a mask; null when it cannot be counted cheaply."},
-			},
 		},
-	}
+		},
+}
 }
 
 // advertIntervalAnalyticsSchemas documents GET /api/analytics/advert-intervals
@@ -1455,22 +1455,22 @@ func advertIntervalAnalyticsSchemas() map[string]*openAPISchema {
 	zero := 0
 	count := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
-	}
+}
 	str := &openAPISchema{Type: "string"}
 	summary := openAPIRef("AdvertIntervalClassSummary")
 	groups := func(desc string) *openAPISchema {
 		return &openAPISchema{Type: "array", Items: openAPIRef("AdvertIntervalGroup"), Description: desc}
-	}
+}
 	return map[string]*openAPISchema{
 		"AdvertIntervalAnalyticsResponse": {
-			Type:        "object",
+		Type:        "object",
 			Description: "Mesh-wide estimated advert intervals (#245 M2), see GET /api/analytics/advert-intervals.",
 			Properties: map[string]*openAPISchema{
 				"window":            {Type: "integer", Description: "Most adverts per class and node estimated from (20, as node detail)."},
 				"min_confidence":    {Type: "string", Enum: []string{advertConfidenceMedium}, Description: "Least confidence an estimate needs to be in buckets."},
 				"nodes":             count("Nodes counted (after the region/area filter)."),
-				"flood":             summary,
-				"zero_hop":          summary,
+				"flood":    summary,
+				"zero_hop": summary,
 				"by_role":           groups("Per normalized role (empty: unknown), largest first."),
 				"by_region":         groups("Per region of the observers that heard the node's sampled adverts, largest first; a node heard in two regions counts in both, one heard by no observer with a region under \"unknown\"."),
 				"regions_truncated": {Type: "boolean", Description: "true when by_region holds only the 50 largest regions."},
@@ -1479,10 +1479,10 @@ func advertIntervalAnalyticsSchemas() map[string]*openAPISchema {
 				"outliers_withheld": count("Outlier rows left out of outliers because the instance hides their identity (checked at serve time, including observer and inactive-node names); still counted in outliers_total (#896)."),
 				"flood_re_arm":      openAPIRef("AdvertIntervalFloodReArm"),
 				"scan":              openAPIRef("AdvertIntervalScanInfo"),
-			},
+		},
 		},
 		"AdvertIntervalClassSummary": {
-			Type:        "object",
+		Type:        "object",
 			Description: "One route class: every counted node is in exactly one of estimated, low_confidence, irregular, too_few and not_observed (node detail's status and confidence).",
 			Properties: map[string]*openAPISchema{
 				"estimated":      count("Medium or high confidence estimates; these are in buckets."),
@@ -1491,55 +1491,55 @@ func advertIntervalAnalyticsSchemas() map[string]*openAPISchema {
 				"too_few":        count("Fewer than 3 adverts."),
 				"not_observed":   count("No adverts of the class. For zero-hop: off, or no observer in direct range."),
 				"buckets":        {Type: "array", Items: openAPIRef("AdvertIntervalBucket"), Description: "By interval_s ascending."},
-			},
+		},
 		},
 		"AdvertIntervalBucket": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"interval_s": {Type: "integer", Description: "The snapped firmware value, or an estimate outside the settable range rounded to the hour (flood) or minute (zero-hop)."},
 				"snapped":    {Type: "boolean", Description: "false for estimates outside the settable range."},
-				"nodes":      count(""),
-			},
+				"nodes":    count(""),
+		},
 		},
 		"AdvertIntervalGroup": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"key":      {Type: "string", Description: "Role, or region code (\"unknown\": no observer with a region)."},
 				"nodes":    count(""),
 				"flood":    summary,
 				"zero_hop": summary,
-			},
+		},
 		},
 		"AdvertIntervalOutlier": {
-			Type:        "object",
+		Type:        "object",
 			Description: "A node advertising more often than the class's shortest timer setting allows (median gap of its sampled adverts under 3 h flood or 60 min zero-hop, less 10 %: manual or scripted adverts, a reboot loop, other firmware), or with a zero-hop estimate at the 2-minute new-install default. One row per node and class.",
 			Properties: map[string]*openAPISchema{
-				"public_key":   str,
-				"name":         str,
-				"role":         str,
-				"regions":      {Type: "array", Items: &openAPISchema{Type: "string"}},
+				"public_key": str,
+				"name":       str,
+				"role":       str,
+				"regions":    {Type: "array", Items: &openAPISchema{Type: "string"}},
 				"class":        {Type: "string", Enum: []string{advertClassFlood, advertClassZeroHop}},
 				"reason":       {Type: "string", Enum: []string{advertOutlierFloodFast, advertOutlierZeroHopFast, advertOutlierZeroHopDefault}},
 				"median_gap_s": {Type: "integer", Description: "Median gap between the class's sampled adverts, in seconds."},
 				"samples":      count("Adverts the class estimate used."),
 				"interval_s":   {Type: "integer", Nullable: true, Description: "The class estimate (AdvertIntervalEstimate.interval_s)."},
-			},
+		},
 		},
 		"AdvertIntervalFloodReArm": {
-			Type:        "object",
+		Type:        "object",
 			Description: "A flood advert re-arms the zero-hop timer (MeshCore examples/simple_repeater/MyMesh.cpp:1294-1306), which shapes the zero-hop reading (#247 review F7/N4). Both counts compare medium/high estimates only.",
 			Properties: map[string]*openAPISchema{
 				"zero_hop_paced_by_flood":   count("Zero-hop estimate equal to the flood interval (within 10 %): with zero-hop Z < flood F <= 2Z every zero-hop gap is F, so the setting is between F/2 and F."),
 				"zero_hop_maybe_suppressed": count("Zero-hop not observed and flood interval at most 240 min: with advert.interval >= flood the zero-hop timer never fires."),
-			},
+		},
 		},
 		"AdvertIntervalBucketResponse": {
-			Type:        "object",
+		Type:        "object",
 			Description: "The nodes of one distribution bucket (#896), see GET /api/analytics/advert-intervals/bucket.",
 			Properties: map[string]*openAPISchema{
 				"class":        {Type: "string", Enum: []string{advertClassFlood, advertClassZeroHop}},
 				"interval_s":   {Type: "integer", Description: "The bucket's interval_s, as requested."},
-				"snapped":      {Type: "boolean"},
+				"snapped":    {Type: "boolean"},
 				"generated_at": {Type: "string", Description: "scan.generated_at of the snapshot served; pass it as snapshot= for further pages."},
 				"nodes":        count("The bucket's count in this snapshot and filter (the histogram's)."),
 				"visible":      count("Listable members over all pages."),
@@ -1547,10 +1547,10 @@ func advertIntervalAnalyticsSchemas() map[string]*openAPISchema {
 				"offset":       count(""),
 				"limit":        count("Page size served (default 50, at most 200)."),
 				"members":      {Type: "array", Items: openAPIRef("AdvertIntervalBucketMember"), Description: "At most limit visible members from offset; [] past the end."},
-			},
+		},
 		},
 		"AdvertIntervalBucketMember": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"public_key": str,
 				"name":       str,
@@ -1561,25 +1561,25 @@ func advertIntervalAnalyticsSchemas() map[string]*openAPISchema {
 				"confidence": {Type: "string", Enum: []string{advertConfidenceHigh, advertConfidenceMedium}},
 				"samples":    count("Adverts the estimate used."),
 				"gaps_used":  count("Gaps between them that fit the interval."),
-			},
+		},
 		},
 		"AdvertIntervalBucketConflict": {
-			Type:        "object",
+		Type:        "object",
 			Description: "409 of GET /api/analytics/advert-intervals/bucket.",
 			Properties: map[string]*openAPISchema{
 				"error":        str,
 				"generated_at": {Type: "string", Description: "The published snapshot's generated_at."},
-			},
+		},
 		},
 		"AdvertIntervalScanInfo": {
-			Type: "object",
+		Type:        "object",
 			Properties: map[string]*openAPISchema{
 				"generated_at": {Type: "string", Description: "RFC3339 time of the pass the response comes from."},
 				"rows":         count("ADVERT rows the pass read."),
 				"truncated":    {Type: "boolean", Description: "true when the pass stopped at its row cap (1000000, newest first)."},
-			},
 		},
-	}
+		},
+}
 }
 
 // componentSchemas returns the reusable OpenAPI schemas surfaced under
@@ -1594,22 +1594,22 @@ func componentSchemas() map[string]interface{} {
 		return map[string]interface{}{
 			"type": "number", "format": "double", "minimum": 0, "maximum": 1,
 			"description": desc,
-		}
-	}
+}
+}
 	// prop is a plain typed property with a description.
 	prop := func(typ, desc string) map[string]interface{} {
 		return map[string]interface{}{"type": typ, "description": desc}
-	}
+}
 	str := func(desc string) map[string]interface{} {
 		m := map[string]interface{}{"type": "string"}
 		if desc != "" {
 			m["description"] = desc
-		}
+}
 		return m
-	}
+}
 	schemas := map[string]interface{}{
 		"Node": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			// additionalProperties:true — the node object carries more fields
 			// than documented here (e.g. hash-size and multi-byte
 			// enrichment); only the stable + #672 fields are spelled out. The
@@ -1625,8 +1625,8 @@ func componentSchemas() map[string]interface{} {
 				"foreign":                     &openAPISchema{Type: "boolean", Description: "Historical foreign_advert flag recorded at ingest."},
 				"foreign_geo":                 &openAPISchema{Type: "boolean", Description: "Geographic classification of the stored position. Falls back to foreign for an unusable position or when no boundary is available."},
 				"foreign_source":              &openAPISchema{Type: "string", Enum: []string{"dagi", "homeArea", "geofilter", "flag"}, Description: "First available source in priority order. DAGI includes the 0.5 km coast tolerance."},
-				"lat":                         map[string]interface{}{"type": "number", "nullable": true},
-				"lon":                         map[string]interface{}{"type": "number", "nullable": true},
+				"lat":                 map[string]interface{}{"type": "number", "nullable": true},
+				"lon":                 map[string]interface{}{"type": "number", "nullable": true},
 				"estimated_lat":               map[string]interface{}{"type": "number", "nullable": true, "description": "Node detail endpoint only: an approximate position from the same neighbor-centroid estimate (geo-sanity-filtered via Config.NeighborMaxEdgeKm) that backs Position-Fix Coverage Gaps, View Path's approx markers, and Suspicious GPS Positions. Present whenever the node has a trustworthy neighbor cluster to estimate from, regardless of whether it also has a real (lat/lon) fix -- lets the detail page show both side by side to visually cross-check a node flagged by Suspicious GPS Positions."},
 				"estimated_lon":               map[string]interface{}{"type": "number", "nullable": true, "description": "Paired with estimated_lat."},
 				"estimated_contributor_count": map[string]interface{}{"type": "integer", "description": "Number of positioned neighbors the estimated_lat/estimated_lon centroid was averaged from. Present only alongside estimated_lat/estimated_lon."},
@@ -1664,11 +1664,11 @@ func componentSchemas() map[string]interface{} {
 				"usefulness_grade": map[string]interface{}{
 					"type": "string", "enum": []string{"A", "B", "C", "D", "F"},
 					"description": "Letter grade derived from usefulness_score. Repeater/room only.",
-				},
-			},
+		},
+		},
 		},
 		"ChannelMessage": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			// additionalProperties:true — the message object carries more
 			// fields than are spelled out here (area/bot-reply annotations,
 			// resolved path data). Only the stable contract fields are
@@ -1681,15 +1681,15 @@ func componentSchemas() map[string]interface{} {
 				"timestamp": map[string]interface{}{
 					"type": "string", "nullable": true,
 					"description": "Existing observation/ingest-based display timestamp: the latest observation time recorded for this transmission (server-side), falling back to first-seen when no observation timestamp exists. It reflects when the message was observed, not when the sender stamped it, and it moves forward as further observations of the same transmission arrive. Unchanged by this schema.",
-				},
+		},
 				"sender_timestamp": map[string]interface{}{
 					"type": "integer", "nullable": true,
 					"description": "The sender's own embedded wire timestamp, read verbatim from the decrypted payload. The key is always present; its value is null when unavailable (the decoded packet carries no sender timestamp). Unchanged by this schema.",
-				},
+		},
 				"channelHashHex": map[string]interface{}{
 					"type": "string", "pattern": "^[0-9A-F]{2}$",
 					"description": "The two-digit uppercase hexadecimal representation of the actual one-byte channel hash carried by the packet, taken from the decoded payload. Always exactly two uppercase hex characters when present, including a leading zero (\"00\", \"03\", \"A7\", \"FF\") — \"00\" is a valid, meaningful present value, never an absence. Optional, and its absence does not mean every new message eventually gets it: the field stays absent whenever the wire byte was never available or could not be trusted, which includes (1) legacy records stored before this field existed, (2) malformed stored values, rejected rather than guessed, and (3) every message ingested through the Companion/MQTT bridge — permanently and by design, not merely legacy backlog, because that path delivers already-decrypted text and never observes the raw packet envelope. Absence always means \"unavailable\", never \"zero\". Non-secret — it is the first byte of the GRP_TXT/GRP_DATA payload envelope, sent unencrypted ahead of the encrypted body (it is not a field of every packet header), and no channel key or PSK is read or exposed to produce it. Never derived or reconstructed from the operator-assigned channel name, the {hash} route/path label, transmissions.channel_hash, or a channel key/PSK — only ever copied from the value the ingestor decoder read off the wire. COLLISION-PRONE: one byte is not a unique channel identity — distinct channels collide, so this field is an evidence component to be combined with other signals, never sufficient on its own to identify a channel. This validated contract covers GET /api/channels/{hash}/messages only. CoreScope's live WebSocket broadcast is a separate, unvalidated surface: it passes each packet's raw decoded_json through verbatim as decoded.payload, so a channelHashHex value observed there has not gone through this validator and must not be treated as equivalent REST evidence.",
-				},
+		},
 				"packetId":   map[string]interface{}{"type": "integer", "description": "CoreScope row id associated with this message, but its identity semantics are backend-dependent: which row it identifies (observation vs. transmission) varies by storage backend, a divergence that pre-dates and is unrelated to this schema addition. Must not be used as a cross-backend correlation key. Consumers that need to correlate the same packet across backends should use packetHash instead, which is stable regardless of backend."},
 				"packetHash": map[string]interface{}{"type": "string", "nullable": true, "description": "Transmission hash used for dedup."},
 				"repeats":    map[string]interface{}{"type": "integer", "description": "Number of observations aggregated into this message."},
@@ -1697,27 +1697,27 @@ func componentSchemas() map[string]interface{} {
 				"hops":       map[string]interface{}{"type": "integer", "description": "Relay path length for the reported observation."},
 				"snr":        map[string]interface{}{"type": "number", "nullable": true},
 				"scope":      map[string]interface{}{"type": "string", "nullable": true},
-			},
+		},
 		},
 		"ChannelMessagesResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"messages": map[string]interface{}{"type": "array", "items": schemaRef("ChannelMessage")},
 				"total":    map[string]interface{}{"type": "integer", "description": "Total messages in the channel after region filtering, before pagination."},
-			},
+		},
 		},
 		"NodeListResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"nodes":      map[string]interface{}{"type": "array", "items": schemaRef("Node")},
 				"total":      map[string]interface{}{"type": "integer", "description": "Matching node count; under post-filtering, the count for the returned page."},
 				"limit":      &openAPISchema{Type: "integer", Description: "Effective page size after applying the configured nodesMax cap."},
 				"nextOffset": &openAPISchema{Type: "integer", Description: "Database offset for the next page, including rows skipped by post-filtering."},
 				"counts":     map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "integer"}, "description": "Per-role node counts."},
-			},
+		},
 		},
 		"NodeDetailResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"node":                 schemaRef("Node"),
 				"recentAdverts":        map[string]interface{}{"type": "array", "items": schemaRef("NodeAdvert"), "description": "Up to 20 most recent transmissions from this node (newest ingest first, #1345), all route classes together."},
@@ -1726,10 +1726,10 @@ func componentSchemas() map[string]interface{} {
 				"advertIntervals":      openAPIRef("NodeAdvertIntervals"),
 				"replacement":          openAPIRef("NodeReplacementHint"),
 				"telemetry":            &openAPISchema{Type: "boolean", Description: "With include=advertRoutes, while gateway telemetry is on: true when the public would see readings in the node's Telemetry view (#/nodes/{pubkey}/telemetry): readings are kept for it, the admin has not hidden them and the node list does not hide its identity. Omitted otherwise. Read fresh on every answer (one statement), never cached on the server."},
-			},
+		},
 		},
 		"NodeAdvert": map[string]interface{}{
-			"type":                 "object",
+			"type":        "object",
 			"description":          "A recent transmission/advert from a node (the /api/packets transmission shape). Only the commonly-used fields are documented.",
 			"additionalProperties": true,
 			"properties": map[string]interface{}{
@@ -1739,14 +1739,14 @@ func componentSchemas() map[string]interface{} {
 				"first_seen":   str("RFC3339 time the transmission was first observed."),
 				"from_pubkey":  str("Originating node public key."),
 				"route_class":  &openAPISchema{Type: "string", Enum: []string{advertClassFlood, advertClassZeroHop, advertClassMixed, advertClassUnknown}, Description: "Node detail with include=advertRoutes, ADVERT rows only (absent on other payload types and without the opt-in): the advert's route class, classified like Relay Airtime Share's ADVERT rows. flood: only route 0/1 (transport flood/flood) seen for the content hash; zero_hop: only route 2/3 (a zero-hop advert is sent DIRECT with an empty path); mixed: both; unknown: no usable route - the same bucket Relay Airtime Share's route_class calls \"legacy\" (its historical plain ADVERT row); node detail names it for what it is, both come from one classifier. Omitted when the node's identity is hidden. From transmissions.route_mask, falling back to the first-inserted route_type while the mask is not backfilled (see advertCounts.route_mask_backfill)."},
-			},
+		},
 		},
 		"CandidateEntry": map[string]interface{}{
 			"type":        "object",
 			"description": "A candidate pubkey offered when a neighbor edge is ambiguous.",
 			"properties": map[string]interface{}{
 				"pubkey": str("Candidate node public key (hex)."), "name": str("Candidate node display name."), "role": str("Candidate node role (e.g. repeater, room)."),
-			},
+		},
 		},
 		"NeighborEntry": map[string]interface{}{
 			"type":        "object",
@@ -1767,15 +1767,15 @@ func componentSchemas() map[string]interface{} {
 				"ambiguous":      map[string]interface{}{"type": "boolean"},
 				"unresolved":     map[string]interface{}{"type": "boolean"},
 				"candidates":     map[string]interface{}{"type": "array", "items": schemaRef("CandidateEntry")},
-			},
+		},
 		},
 		"NodeNeighborsResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"node":               str("The queried node's public key."),
 				"neighbors":          map[string]interface{}{"type": "array", "items": schemaRef("NeighborEntry")},
 				"total_observations": map[string]interface{}{"type": "integer"},
-			},
+		},
 		},
 		"HopAnalyticsPacket": map[string]interface{}{
 			"type":        "object",
@@ -1786,13 +1786,13 @@ func componentSchemas() map[string]interface{} {
 				"hops":      map[string]interface{}{"type": "integer", "description": "0-based index of the queried node within the packet's resolved relay path — the value MeshCore firmware compares against flood_max in allowPacketForward. NOT distance to the reporting observer."},
 				"transport": map[string]interface{}{"type": "string", "enum": []string{"flood", "flood_advert", "flood_unscoped", "direct", "unknown"}, "description": "Which firmware flood.max* knob (if any) caps this packet's hop count."},
 				"scoped":    map[string]interface{}{"type": "boolean", "description": "Whether the transmission carried a region scope (TRANSPORT_FLOOD/TRANSPORT_DIRECT)."},
-			},
+		},
 		},
 		"NodeHopAnalyticsResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"packets": map[string]interface{}{"type": "array", "items": schemaRef("HopAnalyticsPacket")},
-			},
+		},
 		},
 		"HopDepthBucket": map[string]interface{}{
 			"type":        "object",
@@ -1800,7 +1800,7 @@ func componentSchemas() map[string]interface{} {
 			"properties": map[string]interface{}{
 				"hops":  map[string]interface{}{"type": "integer", "description": "0-based hop index."},
 				"count": map[string]interface{}{"type": "integer"},
-			},
+		},
 		},
 		"RepeaterUnscopedHopDepth": map[string]interface{}{
 			"type":        "object",
@@ -1812,7 +1812,7 @@ func componentSchemas() map[string]interface{} {
 				"minHops":    map[string]interface{}{"type": "integer"},
 				"medianHops": map[string]interface{}{"type": "number"},
 				"maxHops":    map[string]interface{}{"type": "integer"},
-			},
+		},
 		},
 		"HopDepthTimePoint": map[string]interface{}{
 			"type":        "object",
@@ -1821,17 +1821,17 @@ func componentSchemas() map[string]interface{} {
 				"t":                 str("Bucket start, RFC3339 UTC."),
 				"scopedMedianHop":   map[string]interface{}{"type": "integer", "nullable": true, "description": "Median hop depth of scoped traffic in this bucket, or null if there was none (0 is a valid median, so absence isn't the same as zero)."},
 				"unscopedMedianHop": map[string]interface{}{"type": "integer", "nullable": true, "description": "Median hop depth of unscoped traffic in this bucket, or null if there was none."},
-			},
+		},
 		},
 		"HopDepthAnalyticsResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"window":             str("Time window this response covers: 1h, 24h, or 7d."),
 				"scopedHopDepth":     map[string]interface{}{"type": "array", "items": schemaRef("HopDepthBucket"), "description": "Hop-depth histogram for scoped (TRANSPORT_FLOOD/TRANSPORT_DIRECT) traffic."},
 				"unscopedHopDepth":   map[string]interface{}{"type": "array", "items": schemaRef("HopDepthBucket"), "description": "Hop-depth histogram for unscoped (plain FLOOD) traffic."},
 				"unscopedByRepeater": map[string]interface{}{"type": "array", "items": schemaRef("RepeaterUnscopedHopDepth"), "description": "Per-repeater/room breakdown of unscoped hop depth, sorted by count descending."},
 				"timeSeries":         map[string]interface{}{"type": "array", "items": schemaRef("HopDepthTimePoint"), "description": "Scoped/unscoped median hop depth over time within the window — is containment trending better or worse."},
-			},
+		},
 		},
 		"PacketPathPoint": map[string]interface{}{
 			"type":        "object",
@@ -1845,7 +1845,7 @@ func componentSchemas() map[string]interface{} {
 				"approx":              map[string]interface{}{"type": "boolean", "description": "True when lat/lon are not this node's own position but a count-weighted centroid of its positioned neighbor_edges neighbors instead -- a last-resort stand-in, not a real fix."},
 				"approxNeighborCount": map[string]interface{}{"type": "integer", "description": "Present only when approx=true. How many positioned neighbors fed the centroid -- a rough confidence signal, higher is more confident."},
 				"approxSpreadKm":      map[string]interface{}{"type": "number", "nullable": true, "description": "Present only when approx=true and approxNeighborCount>1. Widest distance (km) between any two contributing neighbors -- larger means they disagree more about where 'nearby' is."},
-			},
+		},
 		},
 		"PacketPathObserver": map[string]interface{}{
 			"type":        "object",
@@ -1861,7 +1861,7 @@ func componentSchemas() map[string]interface{} {
 				"approxNeighborCount": map[string]interface{}{"type": "integer", "description": "Present only when approx=true. See PacketPathPoint.approxNeighborCount."},
 				"approxSpreadKm":      map[string]interface{}{"type": "number", "nullable": true, "description": "Present only when approx=true and approxNeighborCount>1. See PacketPathPoint.approxSpreadKm."},
 				"positionSource":      map[string]interface{}{"type": "string", "enum": []string{"real", "iata", "none"}, "description": "Where lat/lon came from: \"real\" (own GPS, matched by pubkey or name), \"iata\" (the configured IATA code's centroid, only because no real position exists), or \"none\" (lat/lon are nil). Omitted when positioned via the approx neighbor-centroid estimate instead (#381)."},
-			},
+		},
 		},
 		"PacketPathBranch": map[string]interface{}{
 			"type":        "object",
@@ -1873,7 +1873,7 @@ func componentSchemas() map[string]interface{} {
 				"snr":                 map[string]interface{}{"type": "number", "nullable": true, "description": "SNR of this station's deepest observation."},
 				"secondsAfterFirst":   map[string]interface{}{"type": "number", "description": "Seconds after the earliest-arriving observation (see PacketPathResponse.first) this branch's own observation arrived. Zero for first itself. Omitted when either timestamp is unknown."},
 				"distanceFromFirstKm": map[string]interface{}{"type": "number", "description": "Great-circle distance (km) between this branch's own observer and first's observer. Zero for first itself. Omitted when either position is unknown, or when either observer is positioned via approx (an estimate compounding another estimate isn't worth surfacing)."},
-			},
+		},
 		},
 		"TouchedAreaShape": map[string]interface{}{
 			"type":        "object",
@@ -1885,10 +1885,10 @@ func componentSchemas() map[string]interface{} {
 				"latMax":  map[string]interface{}{"type": "number", "nullable": true},
 				"lonMin":  map[string]interface{}{"type": "number", "nullable": true},
 				"lonMax":  map[string]interface{}{"type": "number", "nullable": true},
-			},
+		},
 		},
 		"PacketPathResponse": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"hash":               str("The packet hash this path was resolved for."),
 				"branches":           map[string]interface{}{"type": "array", "items": schemaRef("PacketPathBranch"), "description": "One branch per distinct station that observed the packet, each kept at that station's own deepest observation, sorted deepest-first -- shows the full flood spread, not just the single farthest route."},
@@ -1896,7 +1896,7 @@ func componentSchemas() map[string]interface{} {
 				"touchedAreas":       map[string]interface{}{"type": "array", "items": schemaRef("TouchedAreaShape"), "description": "Every configured area any point or observer on the path falls in, deduped and alphabetized by label. Omitted when no areas are configured or none resolved."},
 				"estimatedAirtimeMs": map[string]interface{}{"type": "number", "nullable": true, "description": "Estimated LoRa Time-on-Air (milliseconds) x distinct-relay-count for this packet's whole flood -- same formula as the Relay Airtime Share analytics metric (issue #1768), applied to a single packet. Assumes the configured/default LoRa PHY preset; relay count is inferred from the union of every hearing station's resolved relay path, not a literal per-retransmission log. Omitted when the in-memory store doesn't have this transmission (DB-only mode, or evicted)."},
 				"airtimeRelayCount":  map[string]interface{}{"type": "integer", "description": "Distinct relay count behind estimatedAirtimeMs. Present only alongside it."},
-			},
+		},
 		},
 		"ObserverListResponse": &openAPISchema{Type: "object", Properties: map[string]*openAPISchema{
 			"observers":   {Type: "array", Items: openAPIRef("Observer")},
@@ -1912,15 +1912,15 @@ func componentSchemas() map[string]interface{} {
 			"anchor": {Type: "object", Description: "Whose traffic it is.", Properties: map[string]*openAPISchema{
 				"kind": {Type: "string", Enum: []string{"observer"}},
 				"id":   {Type: "string"},
-				"name": {Type: "string"},
-			}},
+			"name":         {Type: "string"},
+		}},
 			"window": {Type: "object", Properties: map[string]*openAPISchema{
 				"hours":     {Type: "integer"},
 				"since":     {Type: "string", Format: "date-time"},
 				"max_hours": {Type: "integer", Description: "The longest window this server can answer: 168, or less when the store keeps fewer hours."},
-			}},
+		}},
 			"totals": {Type: "object", Description: "Packets are unique flood packets: one heard several times counts once.", Properties: map[string]*openAPISchema{
-				"packets":             {Type: "integer"},
+			"packets":      {Type: "integer"},
 				"observations":        {Type: "integer"},
 				"flood_observations":  {Type: "integer"},
 				"direct_observations": {Type: "integer", Description: "Counted, not drawn: a direct path says nothing about where a packet came from."},
@@ -1932,13 +1932,13 @@ func componentSchemas() map[string]interface{} {
 				"withheld_hops":       {Type: "integer", Description: "Hidden repeaters left out."},
 				"withheld_dependency": {Type: "boolean", Description: "One of the withheld repeaters met the dependency rule."},
 				"truncated":           {Type: "boolean", Description: "A cap cut the observations read, the rows or the edges."},
-			}},
+		}},
 			"rules": {Type: "object", Properties: map[string]*openAPISchema{
 				"dependency_min_sole_share":   {Type: "number"},
 				"dependency_min_packets":      {Type: "integer"},
 				"dependency_min_sender_areas": {Type: "integer"},
 				"min_edge_count":              {Type: "integer"},
-			}},
+		}},
 			"nodes": {Type: "array", Items: openAPIRef("RelayGraphNode"), Description: "By sole share, then share; at most 200; never null."},
 			"edges": {Type: "array", Items: openAPIRef("RelayGraphEdge"), Description: "By count; at least min_edge_count; at most 300; never null."},
 		}},
@@ -1968,7 +1968,7 @@ func componentSchemas() map[string]interface{} {
 			"series": {Type: "array", Items: openAPIRef("ObserverNeighborSeries"), Description: "One entry per neighbor of the current snapshot, sorted by key; never null."},
 		}},
 		"ObserverNeighborSeries": &openAPISchema{Type: "object", Description: "One neighbor's SNR history.", Properties: map[string]*openAPISchema{
-			"pubkey": {Type: "string", Description: "The neighbor's full public key (lower-case hex)."},
+			"pubkey":         {Type: "string", Description: "The neighbor's full public key (lower-case hex)."},
 			"points": {Type: "array", Items: openAPIRef("NeighborMetricPoint"), Description: "Oldest first; empty, never null, when there is none in the window."},
 		}},
 		"NeighborMetricPoint": &openAPISchema{Type: "object", Description: "One /neighbors report's reading of a neighbor.", Properties: map[string]*openAPISchema{
@@ -2034,26 +2034,26 @@ func componentSchemas() map[string]interface{} {
 				"airtimeMs":          map[string]interface{}{"type": "number", "nullable": true, "description": "Estimated LoRa Time-on-Air x distinct-relay-count for this ping's whole flood -- same estimate as /api/packets/{hash}/path's estimatedAirtimeMs."},
 				"relayCount":         map[string]interface{}{"type": "integer", "description": "Distinct relay count behind airtimeMs. Present only alongside it."},
 				"kmPerSecondAirtime": map[string]interface{}{"type": "number", "nullable": true, "description": "farthestKm / (airtimeMs/1000) -- geographic distance covered per second of estimated RF airtime spent relaying this ping. Only set when both farthestKm and airtimeMs (with relayCount>0) are available."},
-			},
+		},
 		},
 		"WeeklyPingRecords": map[string]interface{}{
 			"type":        "object",
 			"description": "Mirrors PingScoresResponse's 5 all-time record slots, scoped to the trailing 7 days -- an achievable target that resets on its own, instead of a slot that locks in forever once someone sets a big all-time record.",
 			"properties": map[string]interface{}{
-				"farthestPing":      schemaRef("PingScore"),
-				"mostHopsPing":      schemaRef("PingScore"),
-				"widestSpreadPing":  schemaRef("PingScore"),
+				"farthestPing":        schemaRef("PingScore"),
+				"mostHopsPing":        schemaRef("PingScore"),
+				"widestSpreadPing":    schemaRef("PingScore"),
 				"fastestSpreadPing": map[string]interface{}{"allOf": []interface{}{schemaRef("PingScore")}, "description": "Same >=2-station rule as the all-time fastestSpreadPing, applied within the 7-day window."},
-				"mostEfficientPing": schemaRef("PingScore"),
-			},
+				"mostEfficientPing":   schemaRef("PingScore"),
+		},
 		},
 		"PingLeaderboardEntry": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"pubkey": str("The node/observer's pubkey."),
-				"name":   str("Display name, falling back to the raw pubkey when unresolved."),
+				"name":            str("Display name, falling back to the raw pubkey when unresolved."),
 				"count":  map[string]interface{}{"type": "integer", "description": "How many distinct pings this entry earned credit for."},
-			},
+		},
 		},
 		"PingScoresResponse": map[string]interface{}{
 			"type":        "object",
@@ -2070,33 +2070,33 @@ func componentSchemas() map[string]interface{} {
 				"relayLeaderboard":    map[string]interface{}{"type": "array", "items": schemaRef("PingLeaderboardEntry"), "description": "Top nodes ranked by number of distinct pings they appeared as a relay hop in (deduped per ping first, so one busy ping's many branches can't over-credit a relay)."},
 				"observerLeaderboard": map[string]interface{}{"type": "array", "items": schemaRef("PingLeaderboardEntry"), "description": "Top observers ranked by number of pings they were the first station to hear."},
 				"senderLeaderboard":   map[string]interface{}{"type": "array", "items": schemaRef("PingLeaderboardEntry"), "description": "Top senders ranked by number of pings sent in the last 30 days (unlike the other leaderboards and records, which are all-time). Keyed by the sender display name from the channel message itself -- no resolved pubkey, so entries never carry one."},
-			},
+		},
 		},
 		"AreaDensity": map[string]interface{}{
 			"type":        "object",
 			"description": "One configured area's node count, active/degraded/silent health breakdown, and role mix. Multi-membership: a node in a sub-area also counts toward its parent region.",
 			"properties": map[string]interface{}{
-				"areaKey":    str("The area's config key."),
-				"label":      str("The area's display label."),
+				"areaKey":      str("The area's config key."),
+				"label":        str("The area's display label."),
 				"total":      map[string]interface{}{"type": "integer", "description": "Total nodes with a real GPS fix inside this area (or any of its sub-areas)."},
 				"active":     map[string]interface{}{"type": "integer", "description": "Nodes heard within their role's active threshold."},
 				"degraded":   map[string]interface{}{"type": "integer", "description": "Nodes heard within their role's degraded threshold but not active."},
 				"silent":     map[string]interface{}{"type": "integer", "description": "Nodes not heard within either threshold."},
 				"roleCounts": map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "integer"}, "description": "Node count per role string."},
-			},
+		},
 		},
 		"AreaBridgeNode": map[string]interface{}{
 			"type":        "object",
 			"description": "One node whose packet-derived neighbor_edges reach into at least one other configured area than its own -- distinct from the network-wide, area-unaware bridge_score betweenness centrality.",
 			"properties": map[string]interface{}{
-				"publicKey":      str("The node's pubkey."),
-				"name":           str("Display name, falling back to the raw pubkey when unresolved."),
+				"publicKey":       str("The node's pubkey."),
+				"name":            str("Display name, falling back to the raw pubkey when unresolved."),
 				"areaKey":        str("This node's own single most-specific area."),
-				"label":          str("That area's display label."),
+				"label":            str("That area's display label."),
 				"edgeCount":      map[string]interface{}{"type": "integer", "description": "Number of neighbor_edges reaching into a different area than this node's own."},
 				"otherAreaCount": map[string]interface{}{"type": "integer", "description": "Number of distinct other areas reached."},
 				"otherAreas":     map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Display labels of every other area reached."},
-			},
+		},
 		},
 		"AreaPositionGap": map[string]interface{}{
 			"type":        "object",
@@ -2106,21 +2106,21 @@ func componentSchemas() map[string]interface{} {
 				"label":        str("The area's display label."),
 				"realFix":      map[string]interface{}{"type": "integer", "description": "Nodes in this area with an actual reported GPS position."},
 				"approximated": map[string]interface{}{"type": "integer", "description": "Nodes with no GPS fix whose neighbor-centroid estimate landed in this area."},
-			},
+		},
 		},
 		"EstimatedAreaNode": map[string]interface{}{
 			"type":        "object",
 			"description": "One node with no real GPS fix, plotted at its nearestPositionedNeighbor weighted-centroid estimate -- the same technique View Path's approximate markers use.",
 			"properties": map[string]interface{}{
-				"publicKey":        str("The node's pubkey."),
-				"name":             str("Display name, falling back to the raw pubkey when unresolved."),
+				"publicKey":       str("The node's pubkey."),
+				"name":            str("Display name, falling back to the raw pubkey when unresolved."),
 				"areaKey":          str("The area this estimated position falls inside."),
 				"label":            str("That area's display label."),
 				"lat":              map[string]interface{}{"type": "number", "description": "Estimated latitude (weighted centroid of positioned neighbors)."},
 				"lon":              map[string]interface{}{"type": "number", "description": "Estimated longitude."},
 				"contributorCount": map[string]interface{}{"type": "integer", "description": "How many positioned neighbors fed into the estimate."},
 				"spreadKm":         map[string]interface{}{"type": "number", "description": "How spread out (km) those contributing neighbors were -- a rough confidence signal, wider spread means a less certain estimate."},
-			},
+		},
 		},
 		"AreaAnalyticsResponse": map[string]interface{}{
 			"type":        "object",
@@ -2133,7 +2133,7 @@ func componentSchemas() map[string]interface{} {
 				"unpositionedTotal":         map[string]interface{}{"type": "integer", "description": "Every node with no real GPS fix, regardless of area."},
 				"unpositionedNoNeighborFix": map[string]interface{}{"type": "integer", "description": "The subset of unpositionedTotal that also has no positioned neighbor to estimate from -- can't be placed even approximately, so absent from every area's positionGaps.approximated."},
 				"estimatedNodes":            map[string]interface{}{"type": "array", "items": schemaRef("EstimatedAreaNode"), "description": "Flat, network-wide list of every node behind positionGaps' approximated counts, with actual estimated coordinates for plotting on a map."},
-			},
+		},
 		},
 		"SuspiciousGPSNode": map[string]interface{}{
 			"type":        "object",
@@ -2148,7 +2148,7 @@ func componentSchemas() map[string]interface{} {
 				"distanceKm":      map[string]interface{}{"type": "number", "description": "Distance between the node's own position and its cluster centroid -- always > GPSSanitySuspectKm for a flagged node."},
 				"clusterSpreadKm": map[string]interface{}{"type": "number", "description": "Max distance between any two cluster members -- a confidence signal, tighter is more trustworthy."},
 				"clusterSize":     map[string]interface{}{"type": "integer", "description": "How many neighbors fed the cluster centroid."},
-			},
+		},
 		},
 		"GPSSanityResponse": map[string]interface{}{
 			"type":        "object",
@@ -2158,7 +2158,7 @@ func componentSchemas() map[string]interface{} {
 				"nodes":                     map[string]interface{}{"type": "array", "items": schemaRef("SuspiciousGPSNode"), "description": "Flagged nodes, sorted worst (largest distanceKm) first."},
 				"totalRealGps":              map[string]interface{}{"type": "integer", "description": "Every node with a real (non-zero) GPS fix -- the population this check ran over."},
 				"evaluated":                 map[string]interface{}{"type": "integer", "description": "The subset of totalRealGps that had a trustworthy neighbor cluster to compare against."},
-			},
+		},
 		},
 		"AllObserverNeighborsEntry": map[string]interface{}{
 			"type":        "object",
@@ -2174,7 +2174,7 @@ func componentSchemas() map[string]interface{} {
 				"status":         str("The /neighbors report's status for this entry (e.g. \"responded\", \"timeout\")."),
 				"seenViaPackets": map[string]interface{}{"type": "boolean", "description": "Cross-references the packet-path-inferred neighbor_edges graph -- false means this firmware-confirmed neighbor has never had a resolved packet path to the observer (possible coverage gap or packet loss, not necessarily a fault)."},
 				"reportedAt":     str("RFC3339 timestamp of the /neighbors report this row came from."),
-			},
+		},
 		},
 		"UnknownScopeEntry": map[string]interface{}{
 			"type":        "object",
@@ -2183,7 +2183,7 @@ func componentSchemas() map[string]interface{} {
 				"scope":    str("The scope name (e.g. \"#dk-storkbh\"), always #-prefixed."),
 				"count":    map[string]interface{}{"type": "integer", "description": "Number of distinct neighbors (by display name, falling back to pubkey) that reported this scope."},
 				"examples": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Up to 5 example neighbor display names/pubkeys that reported this scope."},
-			},
+		},
 		},
 		"AllObserverNeighborsResponse": map[string]interface{}{
 			"type":        "object",
@@ -2191,12 +2191,12 @@ func componentSchemas() map[string]interface{} {
 			"properties": map[string]interface{}{
 				"neighbors":     map[string]interface{}{"type": "array", "items": schemaRef("AllObserverNeighborsEntry")},
 				"unknownScopes": map[string]interface{}{"type": "array", "items": schemaRef("UnknownScopeEntry"), "description": "Region-scope names observed in the wild that aren't part of this deployment's configured hashRegions, ranked by how many distinct neighbors reported them."},
-			},
+		},
 		},
 		"NewNodeEntry": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
-				"publicKey": str("The node's full public key."),
+				"publicKey":  str("The node's full public key."),
 				"name":      str("Display name, when known."),
 				"role":      str("Node role (repeater/room/companion/sensor/etc), when known."),
 				"lat":       map[string]interface{}{"type": "number", "nullable": true, "description": "Last known latitude, when known."},
@@ -2204,17 +2204,17 @@ func componentSchemas() map[string]interface{} {
 				"firstSeen": str("RFC3339 timestamp this node was first ever seen."),
 				"areas":     map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Every configured area this node's position falls in, alphabetized. Omitted when the node has no known position or no areas are configured."},
 				"foreign":   map[string]interface{}{"type": "boolean", "description": "True when this node's ADVERT GPS lay outside the configured geofilter polygon (#730, same flag the node list's \"foreign\" field uses)."},
-			},
+		},
 		},
 		"NewNodesResponse": map[string]interface{}{
 			"type":        "object",
 			"description": "Most recently first-seen nodes, network-wide (Tools > New Nodes). Empty (not an error) when nothing qualifies.",
 			"properties": map[string]interface{}{
 				"newNodes": map[string]interface{}{"type": "array", "items": schemaRef("NewNodeEntry")},
-			},
+		},
 		},
 		"NodeChangeEntry": map[string]interface{}{
-			"type": "object",
+			"type":        "object",
 			"properties": map[string]interface{}{
 				"id":         map[string]interface{}{"type": "integer", "description": "node_changes row id."},
 				"publicKey":  str("The node's full public key."),
@@ -2226,69 +2226,69 @@ func componentSchemas() map[string]interface{} {
 				"newValue":   str("For role/name: the new raw value. For position: \"lat,lon\". Empty for resurrected."),
 				"detectedAt": str("RFC3339 timestamp this change was detected."),
 				"distanceKm": map[string]interface{}{"type": "number", "nullable": true, "description": "Distance between old and new position. Only present when changeType is \"position\"."},
-			},
+		},
 		},
 		"NodeChangesResponse": map[string]interface{}{
 			"type":        "object",
 			"description": "Recent node role/name/position changes and pruned-node returns (Tools > Node Changes). Empty (not an error) when nothing has been logged yet.",
 			"properties": map[string]interface{}{
 				"nodeChanges": map[string]interface{}{"type": "array", "items": schemaRef("NodeChangeEntry")},
-			},
 		},
-	}
+		},
+}
 	schemas["ApiError"] = &openAPISchema{
 		Type:        "object",
 		Description: "The shared error body every /api/* error answer uses (#266): a single human-readable message. Status codes carry the machine-readable meaning, not this string.",
 		Properties:  map[string]*openAPISchema{"error": {Type: "string"}},
-	}
+}
 	for name, schema := range nodeAdvertRouteSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range nodeReplacementSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range nodeReachSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range advertIntervalAnalyticsSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range regionsObservedSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range messageHashScopeSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range companionSignInSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range momentSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range networkDigestSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range propagationSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range automaticSendersSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range heardBySchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range ownerAnalyticsSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range passkeySchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range ownerTrendSchemas() {
 		schemas[name] = schema
-	}
+}
 	for name, schema := range myMeshSummarySchemas() {
 		schemas[name] = schema
-	}
+}
 	return schemas
 }
 
@@ -2301,38 +2301,38 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 		path    string
 		method  string
 		authReq bool
-	}
+}
 	var routes []routeInfo
 
 	router.Walk(func(route *mux.Route, router *mux.Router, ancestors []*mux.Route) error {
 		path, err := route.GetPathTemplate()
 		if err != nil {
-			return nil
-		}
+		return nil
+}
 		if !strings.HasPrefix(path, "/api/") {
-			return nil
-		}
+		return nil
+}
 		// Skip the spec/docs endpoints themselves
 		if path == "/api/spec" || path == "/api/docs" {
-			return nil
-		}
+		return nil
+}
 		methods, err := route.GetMethods()
 		if err != nil {
-			return nil
-		}
+		return nil
+}
 		for _, m := range methods {
 			routes = append(routes, routeInfo{path: path, method: m})
-		}
+}
 		return nil
-	})
+			})
 
 	// Sort routes for deterministic output
 	sort.Slice(routes, func(i, j int) bool {
 		if routes[i].path != routes[j].path {
 			return routes[i].path < routes[j].path
-		}
+}
 		return routes[i].method < routes[j].method
-	})
+			})
 
 	// Build paths object
 	paths := make(map[string]interface{})
@@ -2350,7 +2350,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 		respSchema := map[string]interface{}{"type": "object"}
 		if hasMeta && meta.Response != nil {
 			respSchema = meta.Response
-		}
+}
 
 		responses := map[string]interface{}{
 			"200": map[string]interface{}{
@@ -2358,40 +2358,40 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 				"content": map[string]interface{}{
 					"application/json": map[string]interface{}{
 						"schema": respSchema,
-					},
-				},
-			},
-		}
+		},
+		},
+		},
+}
 		if hasMeta {
 			for _, e := range meta.Errors {
 				responses[e.Status] = e.response()
-			}
-		}
+}
+}
 
 		// Build operation
 		op := map[string]interface{}{
 			"summary": func() string {
-				if hasMeta {
+		if hasMeta {
 					return meta.Summary
-				}
+}
 				return ri.path
 			}(),
 			"responses": responses,
-		}
+}
 
 		if hasMeta {
 			if meta.Description != "" {
 				op["description"] = meta.Description
-			}
+}
 			if meta.Tag != "" {
 				op["tags"] = []string{meta.Tag}
 				tagSet[meta.Tag] = true
-			}
+}
 			if meta.Auth {
 				op["security"] = []map[string]interface{}{
 					{"ApiKeyAuth": []string{}},
-				}
-			}
+}
+}
 
 			// Add query parameters
 			if len(meta.QueryParams) > 0 {
@@ -2400,21 +2400,21 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 					schema := map[string]interface{}{"type": qp.Type}
 					if len(qp.Enum) > 0 {
 						schema["enum"] = qp.Enum
-					}
+}
 					p := map[string]interface{}{
 						"name":     qp.Name,
 						"in":       "query",
 						"required": qp.Required,
 						"schema":   schema,
-					}
+}
 					if qp.Description != "" {
 						p["description"] = qp.Description
-					}
+}
 					params = append(params, p)
-				}
+}
 				op["parameters"] = params
-			}
-		}
+}
+}
 
 		// Extract path parameters from {name} patterns
 		pathParams := extractPathParams(openAPIPath)
@@ -2426,18 +2426,18 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 					"in":       "path",
 					"required": true,
 					"schema":   map[string]interface{}{"type": "string"},
-				})
-			}
+			})
+}
 			op["parameters"] = existing
-		}
+}
 
 		// Add to paths
 		methodLower := strings.ToLower(ri.method)
 		if _, ok := paths[openAPIPath]; !ok {
 			paths[openAPIPath] = make(map[string]interface{})
-		}
+}
 		paths[openAPIPath].(map[string]interface{})[methodLower] = op
-	}
+}
 
 	// Build tags array (sorted)
 	tagOrder := []string{"account", "admin", "analytics", "channels", "config", "nodes", "observers", "packets"}
@@ -2450,7 +2450,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 		"nodes":     "Mesh node operations",
 		"observers": "Packet observer/gateway operations",
 		"packets":   "Packet capture and decoding",
-	}
+}
 	var tags []interface{}
 	for _, t := range tagOrder {
 		if tagSet[t] {
@@ -2458,8 +2458,8 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 				"name":        t,
 				"description": tagDescriptions[t],
 			})
-		}
-	}
+}
+}
 
 	spec := map[string]interface{}{
 		"openapi": "3.0.3",
@@ -2469,7 +2469,7 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 			"version":     version,
 			"license": map[string]interface{}{
 				"name": "MIT",
-			},
+		},
 		},
 		"paths": paths,
 		"tags":  tags,
@@ -2479,11 +2479,11 @@ func buildOpenAPISpec(router *mux.Router, version string) map[string]interface{}
 					"type": "apiKey",
 					"in":   "header",
 					"name": "X-API-Key",
-				},
-			},
+		},
+		},
 			"schemas": componentSchemas(),
 		},
-	}
+}
 
 	return spec
 }
@@ -2495,14 +2495,14 @@ func extractPathParams(path string) []string {
 		start := strings.Index(path, "{")
 		if start == -1 {
 			break
-		}
+}
 		end := strings.Index(path[start:], "}")
 		if end == -1 {
 			break
-		}
+}
 		params = append(params, path[start+1:start+end])
 		path = path[start+end+1:]
-	}
+}
 	return params
 }
 
@@ -2517,7 +2517,7 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(spec); err != nil {
 		http.Error(w, fmt.Sprintf("failed to encode spec: %v", err), http.StatusInternalServerError)
-	}
+}
 }
 
 // handleSwaggerUI serves a minimal Swagger UI page.
@@ -2585,7 +2585,7 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 		"role":                {Type: "string", Nullable: true, Enum: []string{"exitnode"}, Description: "#1247: \"exitnode\" for an observer that bridges the mesh to the internet, else null. Always sent. A label only: it grants no access and does not change how packets are trusted."},
 		"role_source":         {Type: "string", Nullable: true, Enum: []string{"device", "rule"}, Description: "#1247: where role came from. \"device\": the observer sent role in its /status JSON; it wins over every rule, also when it withdrew the role with an empty string (role is then null), and a value other than exitnode is served as null. \"rule\": it never sent the key and its firmware or client_version starts with a firmwarePrefix of observerRoleRules (default meshmaster-agent; case-insensitive; as sent or after one leading meshcore/). Null otherwise. Always sent."},
 		"hasPosition":         {Type: "boolean", Description: "True when the observer's own node holds a real position (#1182): set by its own adverts, not 0,0 (the firmware default for set lat/set lon), NaN or out of range. Always sent. An approximate placement (positionSource) never sets it; an IATA code does not either (a region, not a position)."},
-	}
+}
 	if withLatLon {
 		p["neighbors_count"] = &openAPISchema{Type: "integer", Description: "Neighbors listed in the observer's latest /neighbors report, hidden identities (#1023) not counted (#633). Absent when the observer never reported."}
 		p["neighbors_total"] = &openAPISchema{Type: "integer", Description: "The report's own total_neighbors (the firmware lists at most 20) minus the hidden listed entries (#633). Present only when above neighbors_count."}
@@ -2597,7 +2597,7 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 		// #1197: the detail only, never the list.
 		p["approxNeighbors"] = &openAPISchema{Type: "array", Items: openAPIRef("ObserverApproxNeighbor"), Description: "Present only with positionSource: every neighbour the placement rests on, strongest first (#1197; as GET /api/observers/approx-neighbors). Absent, with approxNeighborCount still set, when a neighbour has become hidden since the last rebuild: the whole list is withheld until the next one. Not on GET /api/observers."}
 		p["approxSpreadKm"] = &openAPISchema{Type: "number", Description: "Present with approxNeighbors: the widest distance (km, 0.1) between two of the neighbours, 0 with one."}
-	}
+}
 	return p
 }
 
