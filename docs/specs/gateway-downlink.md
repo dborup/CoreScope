@@ -2270,9 +2270,10 @@ own route, below).
   below. `hop` with `on` is the repeaters in between: each one's prefix (4 hex, any case) run
   together in order from the observer, one to four of them, or the server answers 400. Without
   `own`, the observer through `hop` must be a route the routes call offers now, or the server
-  refuses with `hop_invalid`. Without `hop` the repeater is asked directly. The ingestor checks the
-  route again when it applies the request, at a switch, and before every send (the checks of the
-  owner's own route, below): a route that no longer passes sends
+  refuses with `hop_invalid`; only the routes through that one observer are counted, so the
+  routes call's cap of 40 does not leave it out. Without `hop` the repeater is asked directly.
+  The ingestor checks the route again when it applies the request, at a switch, and before every
+  send (the checks of the owner's own route, below): a route that no longer passes sends
   nothing and stores `hop_invalid` as the row's last error. One route per repeater per instance;
   the telemetry key's saved path on the repeater is one path.
 - **PATH on a route through repeaters in between.** The firmware sends a DIRECT packet on through
