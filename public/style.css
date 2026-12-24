@@ -1560,6 +1560,23 @@ img.brand-logo {
 @media (min-width: 769px) {
   .data-table td.col-details > .col-details-clip { line-height: 18px; }
 }
+/* #1567: at 768px and below the clip kept `line-height: normal`, and with
+ * `normal` Chromium grows the line box to the metrics of every font on the
+ * line, so a taller fallback font (Apple's emoji font) made those rows 4px
+ * taller and the virtual list (one row height) moved. A fixed line-height
+ * takes the line box from the text font only. 17px is the line box rows
+ * without an emoji already had (24/28/30px rows), so they keep their height;
+ * 1.3em lets it grow with a larger table font, or the clip would cut glyphs.
+ * Under a fixed line-height the children would set it instead: the 16px icon
+ * (vertical-align -0.125em) and the pills/<code> (their own font centred in
+ * 17px) each pushed it to 18px. Hang the icon from the line's top and give
+ * the inline children no line height of their own; neither changes how they
+ * are painted, and the pill's 2px padding now fits inside the clip. */
+@media (max-width: 768px) {
+  .data-table td.col-details > .col-details-clip { line-height: max(17px, 1.3em); }
+  .data-table td.col-details > .col-details-clip .ph-icon { vertical-align: top; }
+  .data-table td.col-details > .col-details-clip :is(.chan-tag, code) { line-height: 0; }
+}
 /* Direct Neighbors' Configured Scope cell (observer-detail.js) can hold a
  * long comma-joined scope list (e.g. a #eu/#dk/#dk-sjl/... catch-all
  * observer) -- the generic max-width:0 ellipsis rule above truncated it
