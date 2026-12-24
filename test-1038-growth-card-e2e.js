@@ -40,6 +40,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { requiredFile, stop, startServer, meta, crawl } = require('./tests/e2e-area-share-server');
 
 const SHOTS = process.env.SCREENSHOT_DIR || '';
@@ -77,7 +78,6 @@ async function main() {
       opts = opts || {};
       const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
       await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
-      await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, (route) => route.fulfill({ status: 204, body: '' }));
       await ctx.addInitScript((webShare) => {
         try {
           ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']

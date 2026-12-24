@@ -48,6 +48,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub({ httpCache: true }); // no host but ours, browser cache kept (#1575)
 const { startFakeBroker, freePort, createProcessGroup, waitFor, logText } = require('./scripts/e2e-real-stack');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const JPEG = require('./tests/jpeg-fixture');

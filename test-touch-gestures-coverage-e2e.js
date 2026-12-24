@@ -38,6 +38,7 @@
 'use strict';
 
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 // The fixture is freshened once per shard: pin the packets window so the
 // rows do not depend on when this suite runs in it (#777).
 const { pinPacketsTimeWindow, withoutPinnedWindow } = require('./tests/e2e-packets-window');

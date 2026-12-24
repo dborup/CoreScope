@@ -34,6 +34,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
 const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
 const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');

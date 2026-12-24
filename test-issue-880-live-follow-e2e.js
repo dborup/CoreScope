@@ -38,6 +38,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const { createFollowStubs, HASH, HASH2 } = require('./tests/live-follow-e2e-stubs');

@@ -57,6 +57,7 @@ const path = require('path');
 const http = require('http');
 const zlib = require('zlib');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const perf = require('./tests/dagi-choropleth-perf');
 

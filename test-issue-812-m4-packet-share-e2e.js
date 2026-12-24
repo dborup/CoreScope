@@ -59,6 +59,7 @@ const path = require('path');
 const net = require('net');
 const { spawn, execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { pinPacketsTimeWindow, withoutPinnedWindow } = require('./tests/e2e-packets-window');
 
 const ROOT = __dirname;
@@ -171,8 +172,6 @@ async function main() {
       // The phone flow reads packet rows: pin the window (shard timing).
       await pinPacketsTimeWindow(ctx);
       const rec = { errors: [], documents: [] };
-      // Map tiles stay on this machine.
-      await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, route => route.fulfill({ status: 204, body: '' }));
       await ctx.addInitScript(() => {
         try {
           ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']

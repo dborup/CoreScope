@@ -8,6 +8,7 @@
  *   BASE_URL=http://localhost:13581 node test-1110-live-filter.js
  */
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 let pass = 0, fail = 0, failed = [];

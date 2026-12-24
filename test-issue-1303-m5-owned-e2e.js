@@ -42,6 +42,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { AxeBuilder } = require('@axe-core/playwright');
 const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
 const { summaryFor, postedKeys } = require('./tests/e2e-my-mesh-summary.js');

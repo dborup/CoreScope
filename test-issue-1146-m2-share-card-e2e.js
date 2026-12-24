@@ -51,6 +51,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const { createProcessGroup, waitFor, logText } = require('./scripts/e2e-real-stack');
 
 const SELF = 'test-issue-1146-m2-share-card-e2e.js';

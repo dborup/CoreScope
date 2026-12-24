@@ -6,6 +6,7 @@
 // visible even after bringToFront(), so this is not an OS-background test.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+require('./tests/e2e-offsite-stub').installOffsiteStub(); // map tiles never come from the internet (#1575)
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:13991';
 assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname), 'local server only');
 const measureOnly = process.argv.includes('--measure') || process.env.NAV_STATS_MEASURE === '1';
