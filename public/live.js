@@ -615,7 +615,8 @@
     return m;
   }
   // The speed last chosen with the Speed button (#771), read when it is
-  // needed: a return visit to Live shows the last choice (#1577).
+  // needed: the first load (#1590) and a return visit (#1577) show the last
+  // choice.
   function savedVcrSpeed() {
     const saved = parseFloat(localStorage.getItem('live-vcr-speed'));
     return [0.25, 0.5, 1, 2, 4, 8].includes(saved) ? saved : 1;
@@ -669,7 +670,7 @@
     buffer: [],          // { ts: Date.now(), pkt } — all packets seen
     playhead: -1,        // index in buffer (-1 = live tail)
     missedCount: 0,      // packets arrived while paused
-    speed: 1,            // replay speed: 1, 2, 4, 8
+    speed: savedVcrSpeed(), // replay speed (0.25–8x): the last choice, from the first load on (#1590)
     replayTimer: null,
     timelineScope: 3600000, // 1h default ms
     timelineTimestamps: [], // historical timestamps from DB for sparkline
@@ -7880,11 +7881,12 @@
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
     feedHold = createFeedHold(FEED_HOLD_MAX);
-    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
     // #1577 — move the generation on, never back to 0: a Rewind or scrub
     // whose first page is still loading must not pass its check when the
-    // next visit's generation climbs back to the same number.
+    // next visit's generation climbs back to the same number. First, so that
+    // nothing below can skip it (#1590).
     VCR.replayGen++;
+    VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = savedVcrSpeed(); VCR.pager = null; VCR.replayClock = null;
     // #1518 review F1 — leaving Live ends the replay for good: the old
     // replay's resume() and its page callback must not pass their checks
     // in a new visit either.

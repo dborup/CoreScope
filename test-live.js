@@ -156,9 +156,11 @@ function addLiveGlobals(ctx) {
   ctx.RegionFilter = { init() {}, getSelected: () => null, onRegionChange: () => {} };
 }
 
-function makeLiveSandbox({ withAppJs = false, withHopFilter = false } = {}) {
+function makeLiveSandbox({ withAppJs = false, withHopFilter = false, storage = {} } = {}) {
   const ctx = makeSandbox();
   addLiveGlobals(ctx);
+  // Saved settings as a first page load finds them (#1590).
+  for (const [k, v] of Object.entries(storage)) ctx.localStorage.setItem(k, v);
 
   // index.html load order: hop-filter.js, then app.js, then live.js.
   if (withHopFilter) loadInCtx(ctx, 'public/hop-filter.js');
@@ -798,6 +800,32 @@ console.log('\n=== live.js: replay speed and Pause/Play (#1518) ===');
     r.ctx.localStorage.setItem('live-vcr-speed', 'junk');
     r.ctx.__pages.live.destroy();
     assert.strictEqual(r.VCR.speed, 1, 'an unknown saved value falls back to 1x');
+    // #1590 N1 — a number that is not one of the speeds is not taken either.
+    r.ctx.localStorage.setItem('live-vcr-speed', '3');
+    r.ctx.__pages.live.destroy();
+    assert.strictEqual(r.VCR.speed, 1, 'a saved 3 is not a speed: 1x');
+  });
+
+  // #1590 N2 — the first page load also starts at the speed last chosen,
+  // not at 1x (a reload used to show 1x, a return from Nodes the saved one).
+  for (const [saved, want] of [['8', 8], ['0.25', 0.25], ['3', 1], ['junk', 1], [null, 1]]) {
+    test(`#1590: the first load with ${saved === null ? 'no saved speed' : 'saved speed ' + saved} starts at ${want}x`, () => {
+      const ctx = makeLiveSandbox({ storage: saved === null ? {} : { 'live-vcr-speed': saved } });
+      assert.strictEqual(ctx.window._liveVCR().speed, want);
+    });
+  }
+
+  // #1590 N4 — destroy() moves the replay generation on before it reads the
+  // saved speed, so a storage read that throws cannot skip the #1577 bump.
+  test('#1590: destroy() moves the replay generation on even if reading the saved speed throws', () => {
+    const r = makeReplay();
+    r.VCR.replayGen = 5;
+    r.ctx.document.body.classList = { add() {}, remove() {}, contains() { return false; } };
+    const getItem = r.ctx.localStorage.getItem;
+    r.ctx.localStorage.getItem = () => { throw new Error('storage blocked'); };
+    try { r.ctx.__pages.live.destroy(); } catch (e) { /* the read throws */ }
+    r.ctx.localStorage.getItem = getItem;
+    assert.ok(r.VCR.replayGen > 5, 'replayGen after destroy: ' + r.VCR.replayGen);
   });
 
   test('Pause, then LIVE ends the replay; a later Pause/Play does not take it up', () => {
