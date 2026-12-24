@@ -207,6 +207,10 @@ func main() {
 	stopScopeApprovals := scopeApprovals.Start()
 	defer stopScopeApprovals()
 
+	// The hidden trial log of likely power cuts (#1389 M1): off unless
+	// silenceGroups.enabled; a minute ticker, never work per packet.
+	defer startSilenceTrial(cfg, store)()
+
 	// Subscribe-early + buffer (#1608): the MQTT subscription is brought up
 	// before startup maintenance so no packets are missed while the single
 	// SQLite writer is blocked (e.g. a large CREATE INDEX migration). Received

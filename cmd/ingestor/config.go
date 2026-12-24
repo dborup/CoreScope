@@ -13,6 +13,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/channelregistry/ownertrend"
+	"github.com/meshcore-analyzer/channelregistry/silencetrial"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
 	"github.com/meshcore-analyzer/gateway"
@@ -198,6 +199,11 @@ type Config struct {
 	// DecodeBackfill tunes the re-decoding of historical rows after the
 	// effective channel/region key set grows (#380, decode_backfill.go).
 	DecodeBackfill *DecodeBackfillConfig `json:"decodeBackfill,omitempty"`
+
+	// SilenceGroups is the hidden trial log of likely power cuts (#1389 M1,
+	// silence_trial.go). Off unless silenceGroups.enabled is a canonical
+	// true; read it through SilenceTrialSettings.
+	SilenceGroups *silencetrial.Settings `json:"silenceGroups,omitempty"`
 }
 
 // NeighborEdgesDaysOrDefault returns the configured pruning window or 5.
@@ -670,6 +676,16 @@ func LoadConfig(path string) (*Config, error) {
 		if cfg.ClientRegions != nil {
 			cfg.ClientRegions.Enabled = keys.On("clientRegions", "enabled")
 		}
+		// Always asked, so a variant spelling is warned about even
+		// without a canonical section.
+		on := keys.On("silenceGroups", "enabled")
+		if cfg.SilenceGroups != nil || on {
+			if cfg.SilenceGroups == nil {
+				cfg.SilenceGroups = &silencetrial.Settings{}
+			}
+			cfg.SilenceGroups.Enabled = on
+			cfg.SilenceGroups.Normalize(log.Printf)
+		}
 	}
 
 	// Env var overrides
@@ -738,4 +754,13 @@ func (c *Config) ResolvedSources() []MQTTSource {
 		// connections natively via gorilla/websocket.
 	}
 	return c.MQTTSources
+}
+
+// SilenceTrialSettings is the trial log's settings (#1389 M1): off with the
+// defaults when config.json has no silenceGroups section.
+func (c *Config) SilenceTrialSettings() silencetrial.Settings {
+	if c == nil || c.SilenceGroups == nil {
+		return silencetrial.Defaults()
+	}
+	return *c.SilenceGroups
 }
