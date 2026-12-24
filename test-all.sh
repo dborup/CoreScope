@@ -411,6 +411,7 @@ run test-issue-1499-hints-customizer.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-analytics-dagi-links.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js

@@ -71,6 +71,13 @@
  * the area does not show is dropped from it. Built with textContent only.
  * The server caps a list at 500 rows (customizer later, rule 8).
  *
+ * #1036 M1: a view switch above the comparison, "Compare areas" or "Links
+ * between areas" (view=links in the URL; the comparison is the default and
+ * writes no view=). The links view (analytics-dagi-links.js) replaces the
+ * comparison below the overview and keeps it, so switching back draws the
+ * same rows with no request. A picked kommune, landsdel or region also gets
+ * a "Links to neighbouring areas" card under its overview, in either view.
+ *
  * Region and time-window filters do not apply: the numbers cover the whole
  * network and the last 24 h, which the tab says above the card.
  * Customizer (AGENTS.md rule 8, #1002 M4): the 24 h window, the 7-day
@@ -781,8 +788,15 @@
       sort: sortFor(layer, gap, p.get('sort')),
       map: p.get('map') === '1',
       gap: gap,
+      view: viewKey(p.get('view')), // #1036 M1
     };
   }
+
+  /** #1036 M1: the view below the overview: 'links' or the comparison (''). */
+  function viewKey(v) { return v === 'links' ? 'links' : ''; }
+
+  /** The hash param of a view switch: the comparison writes none. */
+  function viewSwitchParams(v) { return { view: viewKey(v) }; }
 
   /** The hash params for a view (URLState.updateHashParams); the default
    *  sort (of the gap) and no gap are left out. The layer is always
@@ -1437,6 +1451,31 @@
     return cmp;
   }
 
+  /** #1036 M1: the view switch (Compare areas / Links between areas), in
+   *  the comparison's segmented style. onSwitch is set by render. */
+  function makeViewBar(doc) {
+    var bar = { onSwitch: null };
+    var el = make(doc, 'div', 'analytics-dagi-compare-bar analytics-dagi-viewbar');
+    var group = make(doc, 'div', 'analytics-dagi-layers');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'View');
+    var btns = [['', 'Compare areas'], ['links', 'Links between areas']].map(function (v) {
+      var b = make(doc, 'button', 'analytics-dagi-view', v[1]);
+      b.type = 'button';
+      b.setAttribute('data-view', v[0] || 'compare');
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', function () { if (bar.onSwitch) bar.onSwitch(v[0]); });
+      group.appendChild(b);
+      return [v[0], b];
+    });
+    el.appendChild(group);
+    bar.el = el;
+    bar.mark = function (which) {
+      btns.forEach(function (x) { x[1].setAttribute('aria-pressed', x[0] === which ? 'true' : 'false'); });
+    };
+    return bar;
+  }
+
   /** Draw the tab into `container`. deps (tests): dagi (DagiFilter), fetch,
    *  doc, getHash/setHash (the location hash). Returns a promise that
    *  settles when the tab is drawn. A render into the same container (a
@@ -1459,8 +1498,13 @@
       v.root.appendChild(make(doc, 'p', 'analytics-dagi-note', FILTER_NOTE));
       v.body = make(doc, 'div', 'analytics-dagi-body', 'Loading…');
       v.root.appendChild(v.body);
+      v.viewBar = makeViewBar(doc);
+      v.root.appendChild(v.viewBar.el);
       v.slot = make(doc, 'div', 'analytics-dagi-compare-slot');
       v.root.appendChild(v.slot);
+      v.linksSlot = make(doc, 'div', 'analytics-dagi-links-slot');
+      v.linksSlot.hidden = true;
+      v.root.appendChild(v.linksSlot);
       v.notices = make(doc, 'div', 'analytics-dagi-notices');
       v.root.appendChild(v.notices);
       container.appendChild(v.root);
@@ -1485,6 +1529,7 @@
       // while the overview loads is not undone.
       var before = view.hold && view.cmp ? topOf(view.cmp.el) : null;
       if (view.lists) { view.lists.stop(); view.lists = null; } // #1230: the old card's list is gone
+      if (view.linksCard) { view.linksCard.stop(); view.linksCard = null; } // #1036 M1
       view.card = null;
       view.body.textContent = '';
       view.body.appendChild(node);
@@ -1531,6 +1576,36 @@
       view.cmp.setGap(pv.gap, false);
       return view.cmp.show(pv.layer, pv.sort, false);
     }
+    /** #1036 M1: the links view, made once per drawn tab. */
+    function linksPanel() {
+      var Links = deps.links || window.AnalyticsDagiLinks;
+      if (!Links) return Promise.resolve();
+      if (!view.links) {
+        view.links = Links.panel({ doc: doc, fetch: fetchFn });
+        view.linksSlot.appendChild(view.links.el);
+      }
+      return view.links.load();
+    }
+    /** What goes below the overview: the comparison or (view=links) the
+     *  links, the other one hidden and kept. */
+    function below(entry) {
+      var getHash = deps.getHash || locationHash;
+      var which = parseView(getHash(), entry).view;
+      view.viewBar.mark(which);
+      view.slot.hidden = which === 'links';
+      view.linksSlot.hidden = which !== 'links';
+      return which === 'links' ? linksPanel() : comparison(entry);
+    }
+    view.viewBar.onSwitch = function (which) {
+      if (view !== _view) return;
+      var getHash = deps.getHash || locationHash;
+      var urlState = deps.urlState || window.URLState;
+      var hash = getHash();
+      var next = urlState.updateHashParams(viewSwitchParams(which), hash);
+      if (next !== hash) setHash(next);
+      var e = dagi.queryString && dagi.queryString() ? dagi.selectedEntry() : null;
+      below(e);
+    };
     if (!dagi) { show(make(doc, 'p', 'text-muted', OFF)); return Promise.resolve(); }
     show(make(doc, 'span', '', 'Loading…'));
     return dagi.enabled().then(function (on) {
@@ -1540,7 +1615,7 @@
         if (!current()) return null;
         var entry = dagi.selectedEntry();
         var qs = dagi.queryString();
-        var table = comparison(qs ? entry : null);
+        var table = below(qs ? entry : null);
         credit();
         var canPick = pickable(dagi);
         if (view.root.classList) {
@@ -1565,6 +1640,15 @@
             var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
             show(frag);
+            // #1036 M1: the picked area's links to its neighbours (no card
+            // for a postnummer).
+            var Links = deps.links || window.AnalyticsDagiLinks;
+            var linksCard = Links && Links.areaCard({ doc: doc, fetch: fetchFn, layer: entry.layer, code: entry.code, name: entry.label || entry.name });
+            if (linksCard) {
+              frag.appendChild(linksCard.el);
+              view.linksCard = linksCard;
+              linksCard.load();
+            }
             // #1230: the card lists, and card= from the URL once the card
             // is drawn; a card this area does not show is dropped.
             if (view.lists) view.lists.stop();
@@ -1609,6 +1693,8 @@
     _abort = null;
     if (_view && _view.cmp) _view.cmp.stop();
     if (_view && _view.lists) _view.lists.stop();
+    if (_view && _view.links) _view.links.stop();
+    if (_view && _view.linksCard) _view.linksCard.stop();
     _view = null;
   }
 
@@ -1644,7 +1730,7 @@
     // check, sort or view URL.
     gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
     _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
-      fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
+      fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams, viewSwitchParams: viewSwitchParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,
       GAPS: GAPS, gapKey: gapKey, inGap: inGap, agoText: agoText, staleHint: staleHint, safeLink: safeLink, gapLinkList: gapLinkList,
