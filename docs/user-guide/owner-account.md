@@ -87,11 +87,11 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 
 Stars (favorites) live in the browser unless you choose otherwise. Tick **Keep my favorites on my account** on the account page to have the same stars on every device signed in to your account. The switch is off for every account until its owner turns it on, and it belongs to the account: a device that signs in follows it.
 
-- **What is sent.** Before it turns on, the page says it: for each star you set or clear while signed in, the node's public key and the time. Nothing else, and never your API key, channel keys or other settings.
-- **The stars this browser already had** are not sent on their own. The account page lists their keys once and offers **Add all** (it adds them to the account's list and removes nothing from it) or **Not now** (asks no more in this browser). If they do not all fit, it says how many stay starred in this browser only.
+- **What is sent.** Before it turns on, the page says it: for each star you set or clear while signed in, only the node's public key; the server notes when it received it. Nothing else, and never your API key, channel keys or other settings.
+- **The stars this browser already had** are not sent on their own. While the switch is on they are hidden, and they come back if you turn it off. The account page lists their keys once and offers **Add all** (it adds them to the account's list and removes nothing from it) or **Not now**. After **Not now**, a short line keeps saying how many stars are in this browser only, with **Add all**, for as long as there are any. If they do not all fit, it says how many stay in this browser only.
 - An account keeps up to 200 favorites (the operator may set another limit). A star past that is refused on the spot, with a line that says so.
 - **Two devices.** A change names one node, so changes to different nodes never clash. When two devices change the same node, the change the server received last wins. The other device shows it the next time it loads a page.
-- **When a star does not reach the account** (no network, too many account changes in an hour, a full list, or the switch was turned off on another device), the page says **Not saved to your account** and shows the account's list again. A favorite is never dropped without that line.
+- **When a star does not reach the account** (no network, the account could not be reached when the page loaded, too many account changes in an hour, a full list, or the switch was turned off on another device), the page says **Not saved to your account** and the star goes back to how it was. If the server took the change but has not confirmed it yet, the page says **Not confirmed by your account yet**. A star never looks saved when it is not.
 - The nodes on your My Mesh list still count as favorites while you are signed in, as before.
 
 What happens to the two lists:
@@ -99,7 +99,7 @@ What happens to the two lists:
 | | This browser's own stars | The account's favorites on the server |
 |---|---|---|
 | Turning the switch on | Kept in this browser; sent only with **Add all** | Start empty |
-| Turning the switch off | Kept, and the account's favorites are added to them | Deleted. Your other devices show their own stars again |
+| Turning the switch off | Kept, and the account's favorites are added to them, also those another device added meanwhile. They are kept from the moment you confirm, unless the server refuses the change | Deleted. Your other devices show their own stars again |
 | Signing out, or the session ends | Kept, and shown again | Kept. The copy in this browser is removed |
 | Another account signs in on this browser | Kept | The first account's copy is replaced by the second account's |
 | Deleting the account | Kept | Deleted with the account |

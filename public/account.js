@@ -381,6 +381,7 @@
       return refreshAccount();
     }, function () {
       state.config = {};
+      state.configFailed = true; // readForStar boots again (#342 M2 review F2)
       return null; // offline or an older server: keep what MyNodes has
     }).then(function (r) { state.booted = true; return r; });
     return state.boot;
@@ -394,7 +395,6 @@
       if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes, identityIds(acc), favoritesOn(acc));
       MyNodes.setWriter(writer);
       if (!openWrites) adoptFavorites(acc);
-      if (root.Favorites) root.Favorites.setWriter(favWriter);
       if (!openWrites && favRedraw) redrawStars();
       return acc;
     }, function (err) {
@@ -415,7 +415,7 @@
     MyNodes.setWriter(null);
     MyNodes.clearAccount();
     // #342 M2: the account's favorites leave this browser; its own stars stay.
-    if (root.Favorites) { root.Favorites.setWriter(null); root.Favorites.clearAccount(); }
+    if (root.Favorites) root.Favorites.clearAccount();
     // #1495: the account's clicked-off stars go at the sign-out itself.
     if (typeof root.forgetAccountFavorites === 'function') root.forgetAccountFavorites();
   }
@@ -484,67 +484,131 @@
     clearTimeout(favNotice.timer);
     favNotice.timer = setTimeout(function () { n.hidden = true; }, 8000);
   }
-  // favFailed: a star that did not reach the account says so, and the
-  // account is read again so this browser shows what the account holds:
-  // the stars on the page are drawn again once it is (favRedraw), now or
-  // after the last open write.
+  // favFailed: a star that did not reach the account says so. A refused
+  // one is taken back in this browser at once (Favorites.revert), so it
+  // never looks saved, and the account is read again so this browser shows
+  // what the account holds: the stars on the page are drawn again once it
+  // is (favRedraw), now or after the last open write. One the server has
+  // not confirmed (out.unknown: the poller gave up, or the request is
+  // gone) says so, and the read after the last open write shows the truth.
   var favRedraw = false;
   function redrawStars() {
     favRedraw = false;
     if (typeof root.refreshFavStars === 'function') root.refreshFavStars();
   }
-  function favFailed(reason) {
-    favNotice(favNoticeText(reason));
+  var FAV_UNCONFIRMED = 'Not confirmed by your account yet. Reload the page in a moment to check.';
+  var FAV_UNREACHABLE = 'it cannot be reached right now, try again in a moment';
+  function favFailed(out, op, pubkey) {
+    if (out.unknown) { favNotice(FAV_UNCONFIRMED); return; }
+    favNotice(favNoticeText(out.error));
+    if (root.Favorites) root.Favorites.revert(op, pubkey);
+    redrawStars();
     favRedraw = true;
     if (!openWrites && state.account) refreshAccount();
   }
   // sendFavorites is the only sender of POST /api/account/favorites for a
   // single star; each 202 goes to trackWrite like a My nodes change.
-  function sendFavorites(body) {
-    return call('POST', '/account/favorites', body).then(function (res) {
-      trackWrite(res, favFailed);
+  function sendFavorites(op, pubkey) {
+    var fail = function (out) { favFailed(out, op, pubkey); };
+    return call('POST', '/account/favorites', { op: op, pubkey: String(pubkey).toLowerCase() }).then(function (res) {
+      trackWrite(res, fail);
       return res;
     }, function (err) {
       writeFailed(err);
-      favFailed(err && err.message);
+      fail({ unknown: false, error: err && err.message });
       throw err;
     });
   }
+  // favRead: one account read for every star set while the account was not
+  // read on this page (coalesced: a burst of taps costs one GET). When the
+  // config could not be read at boot, boot runs again, so the account page
+  // knows accounts are on once the server can be reached.
+  var favRead = null;
+  function readForStar() {
+    if (!favRead) {
+      var p;
+      if (state.configFailed) { state.configFailed = false; state.boot = null; p = boot(); }
+      else p = state.booted || !state.boot ? refreshAccount() : state.boot;
+      favRead = p.then(function () { favRead = null; }, function () { favRead = null; });
+    }
+    return favRead;
+  }
+  // favSend (review F2): with the account read on this page the change is
+  // sent. Without (boot still running, or the account API could not be
+  // reached at boot) nothing changes yet (false): the account is read
+  // first, then the change is made again through Favorites, in the store
+  // that is current then (the account's, or this browser's own after a
+  // sign-out); while the account still cannot be reached the page says it
+  // was not saved.
+  function favSend(op, pubkey) {
+    if (state.account) { sendFavorites(op, pubkey).catch(ignore); return true; }
+    readForStar().then(function () {
+      var F = root.Favorites;
+      if (state.account || !MyNodes.signedIn()) {
+        if (op === 'add') F.add(pubkey); else F.remove(pubkey);
+      } else {
+        favNotice(favNoticeText(FAV_UNREACHABLE));
+      }
+      redrawStars();
+    });
+    return false;
+  }
   var favWriter = {
-    add: function (pubkey) { sendFavorites({ op: 'add', pubkey: String(pubkey).toLowerCase() }).catch(ignore); },
-    remove: function (pubkey) { sendFavorites({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); },
+    add: function (pubkey) { return favSend('add', pubkey); },
+    remove: function (pubkey) { return favSend('remove', pubkey); },
     full: function (max) { favNotice(favFullText(max)); }
   };
+  if (root.Favorites) root.Favorites.setWriter(favWriter);
 
   // queuedOutcome posts body to path and resolves once the ingestor applied
-  // or refused it: {ok, error, unknown}.
+  // or refused it: {ok, error, unknown, deleted}. Only the ingestor's
+  // "error" and a 4xx answer to the POST are refusals; a lost reply, a 5xx
+  // or a poller that gave up is unknown (it may still be applied). deleted
+  // is what a done "turn off" deleted (favoritesDeleted).
   function queuedOutcome(path, body) {
     var AL = root.AccountLinks;
     return call('POST', path, body).then(function (res) {
       return new Promise(function (resolve) {
         waitApplied(res && res.requestId, function () { return true; }, function (st) {
-          resolve(AL ? AL.writeOutcome(st) : { ok: false, unknown: true, error: '' });
+          var out = AL ? AL.writeOutcome(st) : { ok: false, unknown: true, error: '' };
+          out.deleted = st && Array.isArray(st.favoritesDeleted) ? st.favoritesDeleted : [];
+          resolve(out);
         });
       });
     }, function (err) {
       writeFailed(err);
-      return { ok: false, unknown: false, error: (err && err.message) || '' };
+      var refused = !!(err && err.status >= 400 && err.status < 500);
+      return { ok: false, unknown: !refused, error: (err && err.message) || '', deleted: [] };
     });
   }
   // setFavoritesSync turns "Keep my favorites on my account" on or off.
-  // Off: once the server applied it, this browser keeps the account's
-  // favorites as its own stars (the server deleted its copy). Either way
-  // the account is read again. Resolves {ok, error, unknown}.
+  // Off (review F1): this browser keeps the account's favorites as its own
+  // stars from the moment it is sent, so a tab closed meanwhile, a lost
+  // reply or an unconfirmed outcome loses none; once applied it adds what
+  // the server says it deleted (a star another device added after this
+  // page read the account). Only an explicit refusal takes back what it
+  // added. Either way the account is read again. Resolves {ok, error,
+  // unknown, kept}: kept counts the favorites this browser keeps.
   function setFavoritesSync(on) {
     var F = root.Favorites;
     var keep = (!on && F && F.syncOn()) ? F.stored() : [];
+    var added = keep.length ? F.addToBrowser(keep) : [];
     return queuedOutcome('/account/sync', { favorites: !!on }).then(function (out) {
-      if (out.ok && !on && F) F.addToBrowser(keep.concat(F.syncOn() ? F.stored() : []));
+      if (!on && F) {
+        if (out.ok || out.unknown) {
+          var more = out.deleted.concat(F.syncOn() ? F.stored() : []);
+          F.addToBrowser(more);
+          out.kept = keep.concat(more.filter(function (k) { return keep.indexOf(k) < 0; }))
+            .filter(function (k, i, a) { return a.indexOf(k) === i; }).length;
+        } else {
+          F.removeFromBrowser(added);
+        }
+      }
       return refreshAccount().then(function () { return out; });
     });
   }
   // addAllFavorites sends this browser's stars the account lacks, as many
-  // as fit, in one add-all; the rest stay starred in this browser only.
+  // as fit, in one add-all; the rest stay in this browser only.
   // Resolves {ok, error, unknown, sent, left}.
   function addAllFavorites() {
     var F = root.Favorites;
@@ -563,7 +627,9 @@
   // last one the account is read again (syncAccount). The poller ends on
   // its own after pollMaxAttempts, or once the account is signed out.
   var openWrites = 0;
-  // onFail (optional) gets the server's reason when the ingestor refused it.
+  // onFail (optional) gets the outcome ({error, unknown}) when the ingestor
+  // refused it, or when it is not confirmed (the request is gone, or the
+  // poller gave up).
   function trackWrite(res, onFail) {
     var id = res && res.requestId;
     var AC = root.AntennaClaims, AL = root.AccountLinks;
@@ -584,10 +650,13 @@
       onUpdate: function (st) {
         var out = AL.writeOutcome(st);
         if (!out.done) return;
-        if (!out.ok && !out.unknown && onFail) onFail(out.error);
+        if (!out.ok && onFail) onFail(out);
         settle();
       },
-      onGiveUp: settle
+      onGiveUp: function () {
+        if (onFail) onFail({ ok: false, unknown: true, error: '' });
+        settle();
+      }
     }).start(id);
   }
 
@@ -1186,11 +1255,22 @@
   // the switch on says exactly what is sent before anything is.
   var FAV_TEXT = {
     hint: 'Off by default. When on, the stars you set on any device signed in to this account are the same everywhere. ' +
-      'This site\'s server keeps the public key of each starred node and when you starred it. Turning it off deletes that list from the server.',
+      'This site\'s server keeps the public key of each starred node and when it received it. Turning it off deletes that list from the server.',
+    // Review F6: only the key is sent (the server notes when it received
+    // it), and this browser's own stars are hidden while it is on.
     confirmOn: function (n) {
+      var one = n === 1;
       return 'Keep your favorites on your account? While this is on, each star you set or clear here or on another signed-in device ' +
-        'is sent to this site\'s server: the node\'s public key and the time, nothing else. Your other devices signed in to this account show the same stars. ' +
-        (n ? 'This browser\'s ' + n + ' star' + (n === 1 ? '' : 's') + ' stay' + (n === 1 ? 's' : '') + ' here; you can add ' + (n === 1 ? 'it' : 'them') + ' next.' : 'Nothing from this browser is sent now.');
+        'is sent to this site\'s server: only the node\'s public key, and the server notes when it received it. Your other devices signed in to this account show the same stars. ' +
+        (n ? 'This browser\'s ' + n + ' star' + (one ? ' is' : 's are') + ' not sent: ' + (one ? 'it is' : 'they are') +
+          ' hidden while this is on and come' + (one ? 's' : '') + ' back if you turn it off. You can add ' + (one ? 'it' : 'them') + ' to your account next.'
+          : 'Nothing from this browser is sent now.');
+    },
+    // local: the line that stays while this browser has stars the account
+    // lacks, after "Not now" or when they do not fit.
+    local: function (n, canAdd) {
+      return n + ' star' + (n === 1 ? '' : 's') + ' in this browser only, hidden while this is on' +
+        (canAdd ? '.' : ': your account has no room for ' + (n === 1 ? 'it' : 'them') + '.');
     },
     confirmOff: function (n) {
       return 'Stop keeping favorites on your account? Its ' + n + ' favorite' + (n === 1 ? ' is' : 's are') + ' deleted from this site\'s server. ' +
@@ -1200,7 +1280,7 @@
     off: function (n) { return 'Off. The server copy is deleted' + (n ? '; this browser keeps your ' + n + ' favorite' + (n === 1 ? '' : 's') + ' as its own stars.' : '.'); },
     added: function (sent, left) {
       return 'Added ' + sent + '. Your favorites are saved to your account.' +
-        (left ? ' ' + left + ' did not fit and stay starred in this browser only.' : '');
+        (left ? ' ' + left + ' did not fit and stay in this browser only, hidden while this is on.' : '');
     },
     failed: function (out) {
       if (out.unknown) return 'Not confirmed yet: the server has not applied it. Reload the page to check.';
@@ -1219,7 +1299,11 @@
     var plan = on ? F.addAllPlan() : { send: [], left: [] };
     var cands = plan.send.concat(plan.left);
     var offer = '';
-    if (on && cands.length && !F.migrationDismissed()) {
+    if (on && cands.length && F.migrationDismissed()) {
+      offer = '<div class="acct-fav-local" data-testid="account-fav-local"><p class="acct-note">' + esc(FAV_TEXT.local(cands.length, plan.send.length > 0)) + '</p>' +
+        (plan.send.length ? '<div class="acct-actions"><button type="button" class="btn btn-secondary acct-fav-add" data-testid="account-fav-add">Add all</button></div>' : '') +
+      '</div>';
+    } else if (on && cands.length) {
       var keys = cands.slice(0, FAV_KEYS_SHOWN).map(function (k) {
         return '<li><code>' + esc(String(k).slice(0, 8)) + '…</code></li>';
       }).join('') + (cands.length > FAV_KEYS_SHOWN ? '<li class="acct-muted">and ' + (cands.length - FAV_KEYS_SHOWN) + ' more</li>' : '');
@@ -1228,7 +1312,7 @@
           ' not on your account. Add all sends ' + (cands.length === 1 ? 'its public key' : 'their public keys') + ':</p>' +
         '<ul class="acct-fav-keys" data-testid="account-fav-keys">' + keys + '</ul>' +
         (plan.left.length ? '<p class="acct-note" data-testid="account-fav-left">Your account has room for ' + plan.send.length + ' more: ' +
-          plan.left.length + ' stay' + (plan.left.length === 1 ? 's' : '') + ' starred in this browser only.</p>' : '') +
+          plan.left.length + ' stay' + (plan.left.length === 1 ? 's' : '') + ' in this browser only, hidden while this is on.</p>' : '') +
         '<div class="acct-actions">' +
           (plan.send.length ? '<button type="button" class="btn btn-primary acct-fav-add" data-testid="account-fav-add">Add all</button>' : '') +
           '<button type="button" class="btn btn-secondary acct-fav-later" data-testid="account-fav-later">Not now</button></div>' +
@@ -1276,7 +1360,7 @@
         c.busy(true);
         c.line.textContent = 'Saving…';
         setFavoritesSync(on).then(function (out) {
-          if (out.ok) after(on ? FAV_TEXT.on : FAV_TEXT.off(n), 'success');
+          if (out.ok) after(on ? FAV_TEXT.on : FAV_TEXT.off(out.kept != null ? out.kept : n), 'success');
           else { c.busy(false); c.line.textContent = FAV_TEXT.failed(out); c.line.setAttribute('data-kind', 'error'); }
         });
       });

@@ -22,7 +22,14 @@
  *      copy is gone; signing in again shows the account's;
  *   6. unticking asks first and says what is deleted; Turn off sends one
  *      sync write and this browser keeps the account's favorites;
- *   7. controls are at least 44 px and nothing scrolls sideways.
+ *   7. controls are at least 44 px and nothing scrolls sideways;
+ *   8. (review F2) a cold start with the account API down: a tapped star
+ *      is refused with "Not saved to your account", nothing is sent and it
+ *      does not look saved; once the API is back the next tap is sent;
+ *   9. (review F1) a star another device added after this page read the
+ *      account is kept in this browser when the switch is turned off;
+ *  10. (review F6) after Not now a line keeps "N stars in this browser
+ *      only" with Add all.
  * And with accounts off: no switch, stars stay in the browser, nothing is
  * sent.
  *
@@ -83,12 +90,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         }
       } catch (_) {}
     }, [theme, [OLD, C]]);
-    const rec = { signedIn: true, sync: false, favorites: [], writes: [], refuseNext: 0, n: 0 };
+    // down: every /api/account* request fails, as with the account API
+    // unreachable (review F2); deleted: what each "turn off" deleted, by
+    // request id, for its status (review F1).
+    const rec = { signedIn: true, sync: false, favorites: [], writes: [], refuseNext: 0, n: 0, down: false, tried: 0, deleted: {} };
     const json = (r, status, b) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) });
     await ctx.route((u) => pathOf(u).startsWith('/api/account'), (r) => {
       const req = r.request();
       const p = pathOf(req.url());
       const m = req.method();
+      if (rec.down) { if (m === 'POST') rec.tried++; return r.abort('failed'); }
       if (p === '/api/account/config') return json(r, 200, { enabled: accountsOn, available: accountsOn, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
       if (!accountsOn) return json(r, 404, { error: 'owner accounts are not enabled' });
       if (p === '/api/account/session' && m === 'DELETE') { rec.signedIn = false; return r.fulfill({ status: 204, body: '' }); }
@@ -104,14 +115,18 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         const b = JSON.parse(req.postData() || '{}');
         rec.writes.push({ path: p, body: b });
         if (rec.refuseNext > 0) { rec.refuseNext--; return json(r, 429, { error: 'too many account changes right now, please try again later' }); }
-        if (p === '/api/account/sync') { rec.sync = !!b.favorites; if (!rec.sync) rec.favorites = []; }
+        rec.n++;
+        const id = 'fa' + String(rec.n).padStart(14, '0');
+        if (p === '/api/account/sync') { rec.sync = !!b.favorites; if (!rec.sync) { rec.deleted[id] = rec.favorites; rec.favorites = []; } }
         else if (b.op === 'add' && !rec.favorites.includes(b.pubkey)) rec.favorites.push(b.pubkey);
         else if (b.op === 'remove') rec.favorites = rec.favorites.filter((k) => k !== b.pubkey);
         else if (b.op === 'add-all') b.pubkeys.forEach((k) => { if (!rec.favorites.includes(k)) rec.favorites.push(k); });
-        rec.n++;
-        return json(r, 202, { requestId: 'fa' + String(rec.n).padStart(14, '0') });
+        return json(r, 202, { requestId: id });
       }
-      if (p.startsWith('/api/account/requests/')) return json(r, 200, { status: 'done' });
+      if (p.startsWith('/api/account/requests/')) {
+        const del = rec.deleted[p.split('/').pop()];
+        return json(r, 200, del ? { status: 'done', favoritesDeleted: del } : { status: 'done' });
+      }
       return json(r, 404, { error: 'Not found' });
     });
     const page = await ctx.newPage();
@@ -192,7 +207,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         const yes = page.locator('[data-testid="account-confirm-yes"]');
         await yes.waitFor({ timeout: 5000 });
         const q = await page.textContent('#acctConfirmQ');
-        assert(/public key and the time, nothing else/.test(q) && /2 stars stay here/.test(q), 'question: ' + q);
+        assert(/only the node's public key/.test(q) && !/the time/.test(q) && /2 stars are not sent/.test(q) &&
+          /hidden while this is on and come back if you turn it off/.test(q), 'question: ' + q);
         assert(rec.writes.length === 0, 'sent before the owner confirmed');
         assert(!(await page.isChecked('#acctSyncFav')), 'ticked before the owner confirmed');
         await confirmInView();
@@ -206,8 +222,17 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         assert(same(listed, [OLD.slice(0, 8) + '…', C.slice(0, 8) + '…']), 'listed keys: ' + JSON.stringify(listed));
         await layoutOk();
         await shot('3-offer');
+        // Review F6: after Not now a line keeps saying they are here.
+        await press('[data-testid="account-fav-later"]');
+        await page.waitForSelector('[data-testid="account-fav-local"]', { timeout: 10000 });
+        assert(await page.locator('[data-testid="account-fav-migrate"]').count() === 0, 'the offer is still shown');
+        const local = await page.textContent('[data-testid="account-fav-local"]');
+        assert(/2 stars in this browser only, hidden while this is on/.test(local), 'line: ' + local);
+        assert(rec.writes.length === 1, 'Not now sent something: ' + JSON.stringify(favWrites()));
+        await layoutOk();
+        await shot('3b-local');
         await press('[data-testid="account-fav-add"]');
-        await page.waitForFunction(() => !document.querySelector('[data-testid="account-fav-migrate"]') && /Added 2/.test(document.querySelector('#acctFavStatus')?.textContent || ''), null, { timeout: 15000 });
+        await page.waitForFunction(() => !document.querySelector('[data-testid="account-fav-local"]') && /Added 2/.test(document.querySelector('#acctFavStatus')?.textContent || ''), null, { timeout: 15000 });
         assert(same(favWrites()[1], { op: 'add-all', pubkeys: [OLD, C] }), 'add-all: ' + JSON.stringify(favWrites()[1]));
         assert(/2 \/ 200/.test(await page.textContent('[data-testid="account-fav-count"]')), 'count');
         await shot('4-on');
@@ -244,6 +269,44 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         await shot('5-not-saved');
       });
 
+      await step(`${tag}: the account API down at a cold start: a tapped star says Not saved, nothing is sent, it does not look saved`, async () => {
+        rec.down = true;
+        const before = rec.writes.length;
+        try {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        for (const k of [A, B, C]) await page.waitForSelector(star(k), { state: 'attached', timeout: 20000 });
+        await waitPressed(A, 'true'); // this browser's copy of the account's list
+        await press(star(B));
+        await page.waitForFunction(() => /cannot be reached/.test(document.querySelector('[data-testid="fav-notice"]:not([hidden])')?.textContent || ''), null, { timeout: 8000 });
+        const t = await page.textContent('[data-testid="fav-notice"]');
+        assert(/^Not saved to your account/.test(t), 'notice: ' + t);
+        await page.waitForTimeout(300);
+        assert(await page.getAttribute(star(B), 'aria-pressed') === 'false', 'the star looks saved');
+        assert(!JSON.parse(await acctCopy()).keys.includes(B), 'kept in the account copy');
+        assert(!(await browserList()).includes(B), 'kept in the browser list');
+        assert(rec.tried === 0 && rec.writes.length === before, 'a write was sent: ' + rec.tried);
+        const box = await page.evaluate(() => {
+          const n = document.querySelector('[data-testid="fav-notice"]').getBoundingClientRect();
+          const nav = document.querySelector('.bottom-nav');
+          const nr = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect() : null;
+          return { top: n.top, bottom: n.bottom, navTop: nr && nr.height > 0 ? nr.top : window.innerHeight };
+        });
+        assert(box.top >= 0 && box.bottom <= box.navTop, 'the notice is not in view: ' + JSON.stringify(box));
+        await shot('5b-unreachable');
+        } finally {
+          rec.down = false; // the later steps need the account API back
+        }
+        // Back: the next tap reads the account and is sent.
+        await press(star(B));
+        await waitPressed(B, 'true');
+        await waitWrites(before + 1);
+        assert(same(rec.writes[before].body, { op: 'add', pubkey: B }), 'write: ' + JSON.stringify(rec.writes[before]));
+        await press(star(B));
+        await waitPressed(B, 'false');
+        await waitWrites(before + 2);
+        assert(same(rec.favorites, [OLD, A]), 'account: ' + JSON.stringify(rec.favorites));
+      });
+
       await step(`${tag}: sign out shows this browser's stars; signing in again shows the account's`, async () => {
         await openAccount();
         await press('[data-testid="account-sign-out"]');
@@ -268,15 +331,20 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         await confirmInView();
         await shot('6-confirm-off');
         const before = rec.writes.length;
+        // Review F1: another device stars B after this page read the account.
+        rec.favorites.push(B);
         await press('[data-testid="account-confirm-yes"]');
         await page.waitForFunction(() => /^Off\./.test(document.querySelector('#acctFavStatus')?.textContent || ''), null, { timeout: 15000 });
+        const offText = await page.textContent('#acctFavStatus');
+        assert(/keeps your 3 favorites/.test(offText), 'status: ' + offText);
         assert(same(favWrites().slice(before), [{ favorites: false }]), 'writes: ' + JSON.stringify(favWrites().slice(before)));
         assert(!(await page.isChecked('#acctSyncFav')), 'still ticked');
-        assert(same((await browserList()).slice().sort(), [OLD, C, A].sort()), 'browser list: ' + JSON.stringify(await browserList()));
+        assert(same((await browserList()).slice().sort(), [OLD, C, A, B].sort()), 'browser list: ' + JSON.stringify(await browserList()));
         assert(await acctCopy() === null, 'the account copy is still in this browser');
         await layoutOk();
         await openNodes();
         await waitPressed(A, 'true');
+        await waitPressed(B, 'true');
         await waitPressed(C, 'true');
       });
 

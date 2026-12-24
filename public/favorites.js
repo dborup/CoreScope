@@ -132,7 +132,10 @@
 
   // add stars pubkey in the current store. With the switch on a full
   // account list refuses it (writer.full) and returns false; nothing is
-  // sent then.
+  // sent then. With the switch on the writer sends it first, and a writer
+  // that cannot send it now (writer.add returns false; review F2: the
+  // account was not read on this page) or no writer at all changes
+  // nothing: a star never looks saved when it is not.
   function add(pubkey) {
     if (!pubkey) return false;
     var r = record();
@@ -142,37 +145,62 @@
         if (writer && writer.full) writer.full(r.max);
         return false;
       }
+      if (!writer || writer.add(pubkey) === false) return false;
       writeAccount(r, r.keys.concat([pubkey]));
-      if (writer && writer.add) writer.add(pubkey);
     } else {
       writeBrowser(r.keys.concat([pubkey]));
     }
     return true;
   }
 
+  // remove clears pubkey's star in the current store, as add sets it.
   function remove(pubkey) {
     var r = record();
     if (r.keys.indexOf(pubkey) < 0) return;
     var keep = r.keys.filter(function (k) { return k !== pubkey; });
     if (r.sync) {
+      if (!writer || writer.remove(pubkey) === false) return;
       writeAccount(r, keep);
-      if (writer && writer.remove) writer.remove(pubkey);
     } else {
       writeBrowser(keep);
     }
+  }
+
+  // revert takes back a change the account did not take (account.js,
+  // once its write failed): op 'add' clears the star, 'remove' sets it
+  // again, in the account copy only, so the page shows what the account
+  // holds even when it cannot be read again.
+  function revert(op, pubkey) {
+    var r = record();
+    if (!r.sync) return;
+    var has = r.keys.indexOf(pubkey) >= 0;
+    if (op === 'add' && has) writeAccount(r, r.keys.filter(function (k) { return k !== pubkey; }));
+    else if (op === 'remove' && !has) writeAccount(r, r.keys.concat([pubkey]));
   }
 
   // addToBrowser puts keys on the browser's own list, whatever the switch:
   // nodes.js copies the browser's own My Mesh list there, which must never
   // reach the account without "Add all"; turning the switch off keeps the
   // account's favorites there (account.js), as the server deletes its copy.
+  // It returns the keys it added.
   function addToBrowser(keys) {
     var have = browserList();
-    var changed = false;
+    var added = [];
     keyList(keys).forEach(function (k) {
-      if (have.indexOf(k) < 0) { have.push(k); changed = true; }
+      if (have.indexOf(k) < 0) { have.push(k); added.push(k); }
     });
-    if (changed) writeBrowser(have);
+    if (added.length) writeBrowser(have);
+    return added;
+  }
+  // removeFromBrowser takes keys off the browser's own list: account.js
+  // takes back what addToBrowser added for a "turn off" the server
+  // refused.
+  function removeFromBrowser(keys) {
+    var drop = keyList(keys);
+    if (!drop.length) return;
+    var have = browserList();
+    var keep = have.filter(function (k) { return drop.indexOf(k) < 0; });
+    if (keep.length !== have.length) writeBrowser(keep);
   }
 
   // setAccount adopts the account's favorites (GET /api/account, switch
@@ -222,7 +250,9 @@
     browserList: browserList,
     add: add,
     remove: remove,
+    revert: revert,
     addToBrowser: addToBrowser,
+    removeFromBrowser: removeFromBrowser,
     setAccount: setAccount,
     clearAccount: clearAccount,
     setWriter: setWriter,

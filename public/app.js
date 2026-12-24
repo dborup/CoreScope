@@ -920,7 +920,8 @@ function toggleFavorite(pubkey) {
   if (wasOn) {
     if (has && F) F.remove(pubkey);
     if (isAccountNode) { favHidden.keys.set(pubkey, has); favHiddenRev++; saveFavHidden(); }
-    return false;
+    // #342 M2 review F2: a clear the account cannot take now stays on.
+    return isFavorite(pubkey);
   }
   const store = !isAccountNode || favHidden.keys.get(pubkey) === true;
   if (favHidden.keys.delete(pubkey)) { favHiddenRev++; saveFavHidden(); }

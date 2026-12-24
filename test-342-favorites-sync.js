@@ -95,14 +95,19 @@ function makeCtx(opts) {
       const reqBody = init && init.body ? JSON.parse(init.body) : undefined;
       requests.push({ method, url, body: reqBody });
       const reply = (status, b) => Promise.resolve({ status, ok: status >= 200 && status < 300, json: () => Promise.resolve(b) });
-      if (url === '/api/account/config') return reply(200, routes.config);
-      if (url === '/api/account') return reply(routes.account.status, routes.account.body || { error: 'signed out' });
+      if (url === '/api/account/config') return routes.config === 'network' ? Promise.reject(new TypeError('Failed to fetch')) : reply(200, routes.config);
+      if (url === '/api/account') {
+        if (routes.account.status === 'network') return Promise.reject(new TypeError('Failed to fetch'));
+        return reply(routes.account.status, routes.account.body || { error: 'signed out' });
+      }
       if (method === 'POST' && (url === '/api/account/favorites' || url === '/api/account/sync' || url === '/api/account/my-nodes')) {
         if (routes.write.status === 'network') return Promise.reject(new TypeError('Failed to fetch'));
+        // The reply is lost on the way back, but the server queued it.
+        if (routes.write.status === 'lost') { rid++; return Promise.reject(new TypeError('Failed to fetch')); }
         rid++;
         return reply(routes.write.status, routes.write.status === 202 ? { requestId: 'f'.repeat(15) + rid.toString(16) } : { error: 'too many account changes right now, please try again later' });
       }
-      if (url.indexOf('/api/account/requests/') === 0) return reply(200, routes.applied);
+      if (url.indexOf('/api/account/requests/') === 0) return routes.applied === 404 ? reply(404, { error: 'Not found' }) : reply(200, routes.applied);
       return reply(404, {});
     },
   };
@@ -134,8 +139,8 @@ function makeCtx(opts) {
   load('account-links.js');
   // flush runs the queued timers (the status poller) and lets the promises
   // they start settle, until nothing is left.
-  async function flush() {
-    for (let round = 0; round < 50; round++) {
+  async function flush(rounds) {
+    for (let round = 0; round < (rounds || 50); round++) {
       await new Promise(r => setImmediate(r));
       if (!timers.length) { await new Promise(r => setImmediate(r)); if (!timers.length) return; }
       const run = timers.splice(0);
@@ -184,6 +189,22 @@ const notice = env => {
   const n = env.body.children.find(c => c.attrs['data-testid'] === 'fav-notice');
   return n ? n.textContent : '';
 };
+
+// coldStart (review F2): a page load with this browser's records from a
+// signed-in visit (o), while the account API cannot be reached.
+async function coldStart(o) {
+  const first = makeCtx();
+  first.store[FAV] = JSON.stringify([H]);
+  await signIn(first, o);
+  const env = makeCtx();
+  Object.assign(env.store, first.store);
+  env.routes.config = 'network';
+  env.routes.account = { status: 'network' };
+  env.load('account.js');
+  await env.ctx.Account.boot();
+  await env.flush();
+  return env;
+}
 
 (async () => {
   console.log('\n=== #342 M2: favorites follow the account ===');
@@ -443,7 +464,178 @@ const notice = env => {
     assert.deepEqual(favs(env), [H]);
     env.ctx.toggleFavorite(X);
     assert.deepEqual(JSON.parse(env.store[ACCT_FAV]).keys, [B], 'the other account\'s copy is not written');
-    assert.ok(!env.requests.some(r => r.url === '/api/account/favorites' && /"pubkey":"[0-9a-f]+"/.test(r.body || '') && (r.body || '').includes(X)), 'nothing sent for the wrong account');
+    // Review F5: the request log keeps each body as an object.
+    assert.ok(!env.requests.some(r => r.url === '/api/account/favorites' && JSON.stringify(r.body || {}).includes(X)), 'nothing sent for the wrong account');
+  });
+
+  // ── Review F1: no star is lost when the switch is turned off ─────────
+
+  await check('F1: turning it off keeps a favorite another device added after this page read the account', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    // Another device starred X since: the ingestor deletes A, B and X.
+    env.routes.applied = { status: 'done', favoritesDeleted: [A, B, X] };
+    env.routes.account = { status: 200, body: accountBody({ sync: false }) };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.ok, true);
+    assert.deepEqual(browserList(env).sort(), [A, B, H, X].sort(), 'X is kept in this browser');
+    assert.deepEqual(favs(env), [A, B, H, X].sort());
+  });
+
+  await check('F1 (R2): the reply to Turn off is lost but the server applied it: this browser keeps them', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.routes.write = { status: 'lost' };
+    env.routes.account = { status: 200, body: accountBody({ sync: false }) };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.ok, false);
+    assert.equal(out.unknown, true, 'a lost reply is not a refusal');
+    assert.deepEqual(browserList(env).sort(), [A, B, H].sort());
+    assert.equal(env.store[ACCT_FAV], undefined, 'the account read again says it is off');
+    assert.deepEqual(favs(env), [A, B, H].sort());
+  });
+
+  await check('F1 (R3): the poller gives up and the ingestor applies Turn off later: this browser keeps them', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.routes.applied = { status: 'queued' };
+    const p = env.ctx.Account.setFavoritesSync(false);
+    await env.flush(400);
+    const out = await p;
+    assert.equal(out.unknown, true, 'not confirmed');
+    // Applied after the page stopped asking; the next read says so.
+    env.routes.account = { status: 200, body: accountBody({ sync: false }) };
+    await env.ctx.Account.refresh();
+    assert.deepEqual(browserList(env).sort(), [A, B, H].sort());
+    assert.deepEqual(favs(env), [A, B, H].sort());
+  });
+
+  await check('F1: this browser keeps them from the moment Turn off is confirmed (a tab closed while it saves)', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.ctx.Account.setFavoritesSync(false); // not awaited: the tab goes away
+    assert.deepEqual(browserList(env).sort(), [A, B, H].sort());
+  });
+
+  await check('F1: an explicit refusal of Turn off (429) takes back only what it added', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H, A]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    env.routes.write = { status: 429 };
+    const out = await settle(env, () => env.ctx.Account.setFavoritesSync(false));
+    assert.equal(out.ok, false);
+    assert.equal(out.unknown, false);
+    assert.deepEqual(browserList(env), [H, A], 'A was this browser\'s own star before');
+    assert.equal(env.ctx.Favorites.syncOn(), true);
+  });
+
+  // ── Review F2: a star never looks saved when it is not ───────────────
+
+  await check('F2 (R1): cold start with the account API down: a star is refused with a notice, nothing looks saved', async () => {
+    const env = await coldStart({ sync: true, favorites: [A] });
+    assert.equal(env.ctx.Favorites.syncOn(), true, 'the cached record still says the switch is on');
+    assert.equal(env.ctx.toggleFavorite(X), false, 'the star is not drawn on');
+    await env.flush();
+    assert.equal(env.ctx.isFavorite(X), false);
+    assert.match(notice(env), /Not saved to your account/);
+    assert.match(notice(env), /cannot be reached/);
+    assert.deepEqual(JSON.parse(env.store[ACCT_FAV]).keys, [A], 'the account copy is unchanged');
+    assert.deepEqual(browserList(env), [H], 'and the browser list too');
+    assert.equal(favWrites(env).length, 0);
+    // Clearing a star is refused the same way.
+    assert.equal(env.ctx.toggleFavorite(A), true, 'A stays starred');
+    await env.flush();
+    assert.equal(env.ctx.isFavorite(A), true);
+  });
+
+  await check('F2: once the account can be reached again, the next star is read through and sent', async () => {
+    const env = await coldStart({ sync: true, favorites: [A] });
+    env.routes.config = { enabled: true };
+    env.routes.account = { status: 200, body: accountBody({ sync: true, favorites: [A] }) };
+    env.ctx.toggleFavorite(X);
+    // The read and the POST, before the status poller runs (this stub's
+    // account does not apply writes, so its read after would drop X).
+    for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r));
+    assert.equal(env.ctx.isFavorite(X), true);
+    assert.equal(env.ctx.Account.enabled(), true, 'the config is read again too');
+    assert.deepEqual(favWrites(env).map(r => r.body), [{ op: 'add', pubkey: X }]);
+    assert.equal(notice(env), '');
+  });
+
+  await check('F2: cold start, and the session ended meanwhile: the star goes to this browser\'s own list', async () => {
+    const env = await coldStart({ sync: true, favorites: [A] });
+    env.routes.config = { enabled: true };
+    env.routes.account = { status: 401, body: { error: 'not signed in' } };
+    env.ctx.toggleFavorite(X);
+    await env.flush();
+    assert.deepEqual(browserList(env), [H, X]);
+    assert.equal(env.ctx.isFavorite(X), true);
+    assert.equal(favWrites(env).length, 0);
+  });
+
+  await check('F2: a refused star is taken back at once, also when the account cannot be read again', async () => {
+    const env = makeCtx();
+    await signIn(env, { sync: true, favorites: [A] });
+    env.routes.write = { status: 429 };
+    env.routes.account = { status: 'network' };
+    env.ctx.toggleFavorite(X);
+    await env.flush();
+    assert.equal(env.ctx.isFavorite(X), false);
+    assert.match(notice(env), /Not saved to your account/);
+    env.routes.write = { status: 'network' };
+    env.ctx.toggleFavorite(A);
+    await env.flush();
+    assert.equal(env.ctx.isFavorite(A), true, 'a clear that did not go out is taken back');
+  });
+
+  await check('F2: a single star the poller gives up on says it is not confirmed', async () => {
+    const env = makeCtx();
+    await signIn(env, { sync: true, favorites: [A] });
+    env.routes.applied = { status: 'queued' };
+    env.ctx.toggleFavorite(X);
+    await env.flush(400);
+    assert.match(notice(env), /Not confirmed/);
+  });
+
+  await check('F2: a single star whose request is gone (404) says it is not confirmed', async () => {
+    const env = makeCtx();
+    await signIn(env, { sync: true, favorites: [A] });
+    env.routes.applied = 404;
+    env.ctx.toggleFavorite(X);
+    await env.flush();
+    assert.match(notice(env), /Not confirmed/);
+  });
+
+  // ── Review F4 (JM8): clearing a star with the switch on ──────────────
+
+  await check('F4: clearing a star with the switch on leaves this browser\'s own star alone', async () => {
+    const env = makeCtx();
+    env.store[FAV] = JSON.stringify([H, A]);
+    await signIn(env, { sync: true, favorites: [A, B] });
+    assert.equal(env.ctx.toggleFavorite(A), false);
+    assert.deepEqual(browserList(env), [H, A]);
+    assert.deepEqual(JSON.parse(env.store[ACCT_FAV]).keys, [B]);
+  });
+
+  // ── Review F6: the texts ─────────────────────────────────────────────
+
+  await check('F6: turning it on says this browser\'s stars are hidden while it is on, and only the key is sent', async () => {
+    const env = makeCtx();
+    env.load('account.js');
+    const T = env.ctx.Account.FAV_TEXT;
+    const q = T.confirmOn(2);
+    assert.match(q, /only the node's public key/);
+    assert.match(q, /hidden while this is on/);
+    assert.match(q, /come back if you turn it off/);
+    assert.doesNotMatch(q, /the time/);
+    assert.doesNotMatch(T.hint, /when you starred it/);
+    assert.match(T.hint, /when it received it/);
+    assert.match(T.local(3, true), /3 stars in this browser only/);
+    assert.match(T.local(1, true), /1 star in this browser only/);
   });
 
   await check('without favorites.js (a page missing the file) app.js shows no stars and throws nothing', async () => {
