@@ -4767,7 +4767,9 @@
 
   function getFavoritePubkeys() {
     let favs = [];
-    try { favs = favs.concat(JSON.parse(localStorage.getItem('meshcore-favorites') || '[]')); } catch {}
+    // #342 M2: the same stars as every other page (app.js: this browser's
+    // or the account's, and the account's My Mesh nodes).
+    if (typeof getFavorites === 'function') favs = favs.concat(getFavorites());
     try { favs = favs.concat(MyNodes.keys()); } catch {}
     return favs.filter(Boolean);
   }

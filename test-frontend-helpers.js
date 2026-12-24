@@ -4929,6 +4929,7 @@ function makeNodesSandbox(opts) {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
   loadInCtx(ctx, 'public/my-nodes.js'); // #1018: index.html loads it right after roles.js
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: and favorites.js after it
   loadInCtx(ctx, 'public/app.js');
   ctx.registerPage = () => {};
   ctx.RegionFilter = { init: () => {}, onChange: () => () => {}, getRegionParam: () => '', offChange: () => {} };
@@ -6129,6 +6130,7 @@ console.log('\n=== app.js: favorites ===');
 {
   const ctx = makeSandbox();
   loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/favorites.js'); // #342 M2: index.html loads it before app.js
   loadInCtx(ctx, 'public/app.js');
   // #1480: getFavorites builds its array in the sandbox's realm; spread it
   // into this realm before deepStrictEqual compares prototypes.
