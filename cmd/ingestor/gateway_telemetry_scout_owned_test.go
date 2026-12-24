@@ -112,8 +112,8 @@ func TestTelemetryLinkEndedMidRoundNotesNothing(t *testing.T) {
 	r := newTelRig(t)
 	r.mustOptIn()
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published while owned, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published while owned, want 1", len(r.pub.calls()))
 	}
 	lastTry, _, _, _, _ := r.node()
 	ctx := context.Background()
@@ -130,8 +130,8 @@ func TestTelemetryLinkEndedMidRoundNotesNothing(t *testing.T) {
 	for _, n := range r.tr.nodes {
 		r.tr.runNode(ctx, n, r.clock, budget)
 	}
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published, want 1", len(r.pub.calls()))
 	}
 	if n := r.count(`SELECT COUNT(*) FROM gateway_log WHERE kind = ? AND reason = ?`, logKindTelemetry, gateway.ReasonObserverNotOwned); n != 1 {
 		t.Fatalf("%d refused observer_not_owned, want 1", n)
@@ -142,8 +142,8 @@ func TestTelemetryLinkEndedMidRoundNotesNothing(t *testing.T) {
 	}
 	r.linkObserver(gwObserver)
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls()))
 	}
 }
 
