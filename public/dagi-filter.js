@@ -108,6 +108,28 @@
     return t.replace(/[^a-z0-9]+/g, ' ').trim();
   }
 
+  /** #1326 M2: the loose key of a normalised string, for ø typed as "o"
+   *  and å as "a" ("Kobenhavn", "Arhus", "Alborg"). Used only when the
+   *  normalised key finds nothing, so "aa" and "oe" still match first. Over
+   *  the embedded asset it maps no two kommune names, and no two
+   *  postnummer names, to the same key (test-issue-1326-kommune-search.js). */
+  function looseKey(norm) {
+    return norm.replace(/aa/g, 'a').replace(/oe/g, 'o');
+  }
+
+  // #1326 M2 (owner decision 5): the only aliases, as normalised whole
+  // queries. Other towns need none: a town inside a kommune is a
+  // postnummer name, or the kommune's name by word start.
+  var NAME_ALIASES = { copenhagen: 'koebenhavn', kbh: 'koebenhavn' };
+  var KOMMUNE_SUFFIX = / kommunes?$/;
+
+  /** The normalised query a name search runs on: a trailing "kommune" or
+   *  "kommunes" dropped ("Roskilde Kommune") and an alias replaced. */
+  function nameQuery(query) {
+    var q = normalize(query).replace(KOMMUNE_SUFFIX, '');
+    return Object.prototype.hasOwnProperty.call(NAME_ALIASES, q) ? NAME_ALIASES[q] : q;
+  }
+
   var _collator = null;
   /** Danish collation when the browser has it, else the normalised form. */
   function compareNames(a, b) {
@@ -129,7 +151,9 @@
   function makeEntry(layer, param, a) {
     var code = String(a.code);
     var name = String(a.name == null ? '' : a.name);
-    var e = { layer: layer, param: param, code: code, name: name, codes: null, meta: '', norm: normalize(name) };
+    var norm = normalize(name);
+    // loose: #1326 M2, precomputed here so a keystroke only compares.
+    var e = { layer: layer, param: param, code: code, name: name, codes: null, meta: '', norm: norm, loose: looseKey(norm) };
     if (Array.isArray(a.codes) && a.codes.length > 1) {
       // Street postcodes: one row per group (M2's `codes`), never its members.
       e.codes = a.codes.map(String).sort();
@@ -191,9 +215,10 @@
   /** Whether `e` matches the normalised query `q`: a word start in the name,
    *  or a code prefix (a group matches on any member). Returns null for no
    *  match, else the note to show ('' or "includes 1051"). */
-  function matchEntry(e, q) {
+  function matchEntry(e, q, loose) {
     if (!q) return '';
-    if ((' ' + e.norm).indexOf(' ' + q) >= 0) return '';
+    if ((' ' + (loose ? e.loose : e.norm)).indexOf(' ' + q) >= 0) return '';
+    if (loose) return null;
     if (!/^[0-9]+$/.test(q)) return null;
     if (e.code.indexOf(q) === 0) return '';
     if (!e.codes) return null;
@@ -203,22 +228,91 @@
     return null;
   }
 
+  function anyMatch(layers, q, loose) {
+    for (var i = 0; i < layers.length; i++) {
+      var es = layers[i].entries;
+      for (var j = 0; j < es.length; j++) if (matchEntry(es[j], q, loose) !== null) return true;
+    }
+    return false;
+  }
+
+  /** #1326 M2: how `query` is matched over `layers` (config layers), one
+   *  rule for the control's search and Home's name lookup (owner decision
+   *  4): the normalised key first, then the loose key, then the same two
+   *  without a trailing genitive "s" ("Københavns"). The first try with a
+   *  hit in any of the layers wins. null for an empty query, else {q,
+   *  loose, test(e) → note or null, whole(e)}: whole is true when the
+   *  entry's whole name is the query in either spelling: "Fano" is a word
+   *  start of the key "fanoe", so the exact key wins, and it is still all
+   *  of Fanø. */
+  function matcherFor(query, layers) {
+    var base = nameQuery(query);
+    if (!base) return null;
+    var tries = [base];
+    if (/[a-z]s$/.test(base)) tries.push(base.slice(0, -1));
+    var q = base, loose = false;
+    var digits = /^[0-9]+$/.test(base);
+    for (var i = 0; i < tries.length; i++) {
+      if (anyMatch(layers, tries[i], false)) { q = tries[i]; loose = false; break; }
+      if (!digits && anyMatch(layers, looseKey(tries[i]), true)) { q = looseKey(tries[i]); loose = true; break; }
+    }
+    var lq = looseKey(q);
+    return {
+      q: q, loose: loose,
+      test: function (e) { return matchEntry(e, q, loose); },
+      whole: function (e) { return e.loose === lq || (!loose && e.norm === q); },
+    };
+  }
+
   /** Search every layer: [{layer, param, title, hits: [{code, label, note}],
    *  more}] for the layers with a hit, at most SEARCH_CAP hits each. param
    *  is the layer's link param (the TV mode dialog writes it, #1040 M3). */
   function search(query) {
-    var q = normalize(query);
-    if (!q || !_config) return [];
+    if (!_config) return [];
+    var m = matcherFor(query, _config.layers);
+    if (!m) return [];
     var out = [];
     _config.layers.forEach(function (l) {
       var hits = [], total = 0;
       l.entries.forEach(function (e) {
-        var note = matchEntry(e, q);
+        var note = m.test(e);
         if (note === null) return;
         total++;
         if (hits.length < SEARCH_CAP) hits.push({ code: e.code, label: e.label, note: note });
       });
       if (total) out.push({ layer: l.layer, param: l.param, title: l.title, hits: hits, more: total - hits.length });
+    });
+    return out;
+  }
+
+  function publicEntry(e) {
+    return { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer),
+      codes: e.codes ? e.codes.slice() : null };
+  }
+
+  /** #1326 M2: the entries of `layers` (layer names, in that order; each
+   *  layer in the config's order) whose name matches `query` by
+   *  matcherFor's rule, for a page that looks an area up by name without
+   *  selecting it (Home's Find your area). Each is entryFor's shape plus
+   *  `whole` (the whole name is the query). [] before the config or for an
+   *  empty query; the selection, the storage and the URL are never touched,
+   *  and nothing is requested. One pass over the layers, keys precomputed. */
+  function findByName(query, layers) {
+    if (!_config || !Array.isArray(layers)) return [];
+    var ls = [];
+    layers.forEach(function (name) {
+      for (var i = 0; i < _config.layers.length; i++) if (_config.layers[i].layer === name) ls.push(_config.layers[i]);
+    });
+    var m = matcherFor(query, ls);
+    if (!m) return [];
+    var out = [];
+    ls.forEach(function (l) {
+      l.entries.forEach(function (e) {
+        if (m.test(e) === null) return;
+        var h = publicEntry(e);
+        h.whole = m.whole(e);
+        out.push(h);
+      });
     });
     return out;
   }
@@ -589,8 +683,7 @@
    *  code; the selection, the storage and the URL are never touched. */
   function entryFor(sel) {
     var e = findEntry(cleanSel(sel));
-    return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer),
-      codes: e.codes ? e.codes.slice() : null } : null;
+    return e ? publicEntry(e) : null;
   }
 
   /** The credit line (the DAGI credit, Licence and Terms) as a new element
@@ -1021,6 +1114,8 @@
     var q = normalize(ui.input.value);
     ui.applied = q;
     var browsing = !q;
+    // #1326 M2: the same rule as search() and Home (loose key, aliases).
+    var m = browsing || !_config ? null : matcherFor(ui.input.value, _config.layers);
     var hits = 0;
     setHidden(ui.tabs, !browsing);
     ui.tabBtns.forEach(function (t) {
@@ -1044,7 +1139,7 @@
       fillSection(s);
       var shown = 0, total = 0;
       s.rows.forEach(function (r) {
-        var note = matchEntry(r.entry, q);
+        var note = m ? m.test(r.entry) : null;
         var show = note !== null && shown < SEARCH_CAP;
         if (note !== null) total++;
         if (show) { shown++; setMeta(r, note || r.entry.meta); }
@@ -1252,6 +1347,7 @@
     hiddenCount: hiddenCount,
     notAppliedNotice: notAppliedNotice,
     search: search,
+    findByName: findByName,
     normalize: normalize,
     compareNames: compareNames,
     select: select,
