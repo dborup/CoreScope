@@ -3473,23 +3473,32 @@
   // Scroll the list so that row `rows` (12.25: row 12, a quarter of it above
   // the top) is at the top of the list, first by the counted row height, then
   // by where the row is drawn (#1511, #1609). `columnsHidden`: TableResponsive
-  // has hidden the columns of the rows drawn already.
+  // has hidden the columns of the rows drawn already. A row drawn here is
+  // taller until its columns are hidden (30 px, then 23.5 px at 768 px), so
+  // that comes before each place is read: else the packet at the top moves up
+  // as soon as TableResponsive gets to those rows.
   function _scrollRowToTop(list, tbody, topSpacer, bottomSpacer, rows, columnsHidden) {
     if (!(rows > 0)) return;
     list.scrollTop += rows * VSCROLL_ROW_HEIGHT - (_listTopLine(list) - topSpacer.getBoundingClientRect().top);
-    renderVisibleRows();
+    if (_drawRowsInView() || !columnsHidden) _applyColumns(tbody);
     // Drawn rows differ by a px here and there, which adds up over the rows
     // above. Line the row up where it is drawn.
     const k = Math.floor(rows);
     const i = 1 + k - _cumulativeRowOffsets()[_lastVisibleStart];
     const tr = i >= 1 ? tbody.children[i] : null;
     if (!tr || tr === bottomSpacer) return;
-    if (!columnsHidden) _applyColumns(tbody);
     const r = tr.getBoundingClientRect();
     list.scrollTop += r.top + (rows - k) * r.height - _listTopLine(list);
     const at = tr.getBoundingClientRect().top;
-    renderVisibleRows();
+    if (_drawRowsInView()) _applyColumns(tbody);
     _keepRowAt(tr, at, topSpacer, bottomSpacer);
+  }
+
+  // renderVisibleRows(), and whether it drew other rows than before.
+  function _drawRowsInView() {
+    const start = _lastVisibleStart, end = _lastVisibleEnd;
+    renderVisibleRows();
+    return _lastVisibleStart !== start || _lastVisibleEnd !== end;
   }
 
   // #1581: a render picks the rows it draws from the scroll position alone,

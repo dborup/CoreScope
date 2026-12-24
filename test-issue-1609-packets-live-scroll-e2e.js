@@ -15,7 +15,12 @@
  *  - at the very top of the list, new packets push in and show;
  *  - a live packet while a finger holds the list leaves the packet under the
  *    finger where it was;
- *  - the flat list (Group by Hash off) keeps its top packet too.
+ *  - the flat list (Group by Hash off) keeps its top packet too;
+ *  - with rows of different heights the line-up draws other rows than the
+ *    render did. Those must have their columns hidden before they are
+ *    measured (at 768 px a row is 30 px tall before that, 23.5 px after),
+ *    or the packet at the top moves up 13 px or more;
+ *  - a sort after live packets does not follow the packet at the top.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1609-packets-live-scroll-e2e.js
  */
@@ -246,6 +251,42 @@ async function main() {
       try {
         await scrollDown(s, true);
         await assertKeepsTop(s, '375x560 flat');
+      } finally { await s.ctx.close(); }
+    });
+    await step('768x1024, rows of different heights, scroll anchoring off: the top packet stays, wherever the list is scrolled to', async () => {
+      const s = await openPackets(browser, 768, 1024, { anchoring: false });
+      try {
+        await s.page.addStyleTag({ content: '#pktBody tr[data-hash$="3"] td, #pktBody tr[data-hash$="4"] td { height: 30px; }' });
+        const moved = [];
+        for (let i = 0; i < 8; i++) {
+          await s.page.evaluate((y) => { document.getElementById('pktLeft').scrollTop = y; }, 900 + 3 * i);
+          await settle(s.page);
+          const start = await topPacket(s.page);
+          for (let k = 0; k < 3; k++) {
+            await sendLive(s);
+            const off = await packetOff(s.page, start.key);
+            assert(off !== null, `from ${900 + 3 * i} px: the packet at the top is no longer drawn`);
+            moved.push(off - start.off);
+          }
+        }
+        const bad = moved.filter(m => Math.abs(m) > MAX_MOVE);
+        assert(!bad.length, `the packet at the top was out of place after ${bad.length} of ${moved.length} live packets (${bad.map(m => m.toFixed(1)).join(', ')} px)`);
+        assert(s.errors.length === 0, 'page errors: ' + s.errors.join('; '));
+      } finally { await s.ctx.close(); }
+    });
+
+    await step('1280x800: a sort after a live packet leaves the scroll position, not the packet, where it was', async () => {
+      const s = await openPackets(browser, 1280, 800);
+      try {
+        await scrollDown(s, false);
+        await sendLive(s);
+        const at = () => s.page.evaluate(() => ({ scrollTop: document.getElementById('pktLeft').scrollTop, first: document.querySelector('#pktBody tr[data-hash]').dataset.hash }));
+        const before = await at();
+        await s.page.evaluate(() => document.querySelector('#pktTable th.col-time').click());
+        await settle(s.page);
+        const after = await at();
+        assert(after.first !== before.first, 'precondition: the click on Time sorted the list the other way');
+        assert(Math.abs(after.scrollTop - before.scrollTop) <= 1, `the sort scrolled the list (${before.scrollTop} -> ${after.scrollTop})`);
       } finally { await s.ctx.close(); }
     });
   } finally {
