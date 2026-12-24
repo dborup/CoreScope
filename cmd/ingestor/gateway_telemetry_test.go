@@ -1084,11 +1084,10 @@ func TestTelemetryStartAndStop(t *testing.T) {
 	}
 }
 
-func (r *telRig) pubCalls() []published {
-	r.runner.handleMu.Lock()
-	defer r.runner.handleMu.Unlock()
-	return append([]published(nil), r.pub.calls...)
-}
+// pubCalls reads the publisher's calls while the runner's goroutine may
+// still publish: handleMu does not cover Publish, the publisher's own lock
+// does (#1657).
+func (r *telRig) pubCalls() []published { return r.pub.snapshot() }
 
 func TestStartTelemetry(t *testing.T) {
 	r := newTelRig(t)

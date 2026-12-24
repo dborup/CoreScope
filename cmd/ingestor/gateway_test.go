@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,10 @@ type published struct {
 }
 
 type fakePublisher struct {
+	// mu guards calls: Publish can run on a runner's goroutine (handleAs
+	// publishes outside handleMu), so a reader while one is live uses
+	// snapshot.
+	mu    sync.Mutex
 	calls []published
 	err   error
 	// down is a connection not open (yet): Publish fails as paho's does.
@@ -40,7 +45,9 @@ type fakePublisher struct {
 }
 
 func (f *fakePublisher) Publish(topic string, payload []byte) error {
+	f.mu.Lock()
 	f.calls = append(f.calls, published{topic, append([]byte(nil), payload...)})
+	f.mu.Unlock()
 	if f.down {
 		return errNotConnected
 	}
@@ -51,6 +58,13 @@ func (f *fakePublisher) Publish(topic string, payload []byte) error {
 }
 
 func (f *fakePublisher) Connected() bool { return !f.down }
+
+// snapshot is a copy of calls, taken under mu.
+func (f *fakePublisher) snapshot() []published {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]published(nil), f.calls...)
+}
 
 type gwRig struct {
 	t      *testing.T
