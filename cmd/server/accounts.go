@@ -160,6 +160,7 @@ type AccountLimits struct {
 	ObjectionDays    int `json:"objectionDays"`
 	MaxIdentities    int `json:"maxIdentities"`         // #1129: companions per account
 	MaxPasskeys      int `json:"maxPasskeys,omitempty"` // #1170: absent while passkeys are off
+	MaxFavorites     int `json:"maxFavorites"`          // #342 M2: favorites kept on the account
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
@@ -174,7 +175,12 @@ type AccountResponse struct {
 	Identities     []AccountIdentity `json:"identities"`
 	SignedInAt     int64             `json:"signedInAt"`
 	MyNodes        []AccountNode     `json:"myNodes"`
-	Limits         AccountLimits     `json:"limits"`
+	// Favorites on the account (#342 M2): Sync is the owner's switch, off
+	// by default; Favorites the node keys starred on any of the account's
+	// devices, empty while the switch is off.
+	Sync      AccountSync   `json:"sync"`
+	Favorites []string      `json:"favorites"`
+	Limits    AccountLimits `json:"limits"`
 	// Node links (#1018 M2a): the nodes the account owns, with their
 	// anonymous co-owner rosters, and its newest notices.
 	Links         []AccountLink   `json:"links"`
@@ -1009,7 +1015,8 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		MyNodes:        []AccountNode{},
 		Limits: AccountLimits{MaxMyNodes: a.limits.MaxMyNodes, MaxOwnersPerNode: a.limits.MaxOwnersPerNode,
 			MaxNodesPerCode: a.limits.MaxNodesPerCode, MaxLinkedNodes: a.limits.MaxLinkedNodes,
-			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour)), MaxIdentities: a.limits.MaxIdentities},
+			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour)), MaxIdentities: a.limits.MaxIdentities,
+			MaxFavorites: a.limits.MaxFavorites},
 	}
 	ids, err := s.readIdentities(ctx, sess)
 	if err != nil {
@@ -1054,6 +1061,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		return resp, err
 	}
 	if resp.ShowNamePublic, err = readShowNamePublic(ctx, a.db, sess.claims.AccountID); err != nil {
+		return resp, err
+	}
+	if err := s.readAccountFavorites(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
 	return resp, s.readLinks(ctx, sess, &resp)

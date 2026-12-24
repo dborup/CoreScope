@@ -417,6 +417,10 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if err := applyAdminReport(ctx, tx, cmd, l.AdminKeysMax, nowMs); err != nil {
 			return err
 		}
+	case account.OpSyncSet, account.OpFavoriteAdd, account.OpFavoriteRemove, account.OpFavoritesAdd:
+		if err := applyFavoriteWrite(ctx, tx, cmd, l, nowMs); err != nil {
+			return err
+		}
 	default:
 		return account.ErrInvalidCommand
 	}
@@ -458,7 +462,7 @@ func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_passkeys WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
-	for _, t := range []string{"account_admin_keys", "account_access_lists"} {
+	for _, t := range []string{"account_admin_keys", "account_access_lists", "account_favorites"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+t+` WHERE account_id IN (`+sel+`)`, args...); err != nil {
 			return err
 		}
@@ -645,7 +649,7 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err), isPasskeyOutcome(err), isAdminKeyOutcome(err):
+		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err), isPasskeyOutcome(err), isAdminKeyOutcome(err), isFavoritesOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)
