@@ -321,7 +321,7 @@ func (t *telemetryRunner) followUpDue(n *telemetryNode) *telemetryFollowUp {
 		if f.at >= n.lastTry {
 			continue
 		}
-		if f.at == 0 || n.lastTry-f.at >= int64((f.every-t.interval/2)/time.Second) {
+		if f.at == 0 || n.lastTry >= gateway.TelemetryFollowUpAfter(f.at, f.every, t.interval) {
 			return f
 		}
 		if f.mayRetry && f.answerAt < f.at {
@@ -511,7 +511,7 @@ func (t *telemetryRunner) runNode(ctx context.Context, n *telemetryNode, now tim
 	follow := t.followUpDue(n)
 	if !pathDue && follow == nil {
 		every, _ := t.gw.cfg.TelemetryEvery(n.unanswered())
-		if now.Unix()-n.lastTry < int64(every/time.Second) {
+		if now.Unix() < gateway.TelemetryNextTurnAt(n.lastTry, every) {
 			return
 		}
 	}
@@ -1517,7 +1517,7 @@ func startTelemetry(gw *gatewayRunner) (stop func()) {
 		return nil
 	}
 	telemetryHook.Store(tr)
-	stopRun := tr.Start(time.Second, 30*time.Second)
+	stopRun := tr.Start(time.Second, gateway.TelemetryRunTick)
 	log.Printf("[telemetry] on, every %v, key %X", tr.interval, id.PubKey[:4])
 	return func() {
 		telemetryHook.Store(nil)

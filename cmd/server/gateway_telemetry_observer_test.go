@@ -72,8 +72,9 @@ func scoutPubkeys(l GatewayTelemetryObserverRepeaters) []string {
 }
 
 // emptyScoutBody is the answer for an unknown key, and for one with nothing
-// to show: never null, never a count.
-const emptyScoutBody = `{"repeaters":[]}` + "\n"
+// to show and no request through it in the last hour: never null, never
+// a count of repeaters.
+const emptyScoutBody = `{"repeaters":[],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
 
 // Only the repeaters opted in through this observer, by name, each with its
 // key, its name and its last answer (null before the first); nothing of
@@ -92,18 +93,18 @@ func TestGatewayTelemetryObserver_ListsItsRepeaters(t *testing.T) {
 	e.seedReading(e.target, now-55, "voltage", 1, 3.7)
 	w, got := e.scoutList(gwTestObserver)
 	lastHill, lastRidge := now-55, now-7200
-	want := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{
+	want := atDefaults(now, GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{
 		{Pubkey: e.target, Name: "Hilltop", LastOkAt: &lastHill, Hops: noHops},
 		{Pubkey: ridge, Name: "ridge", LastOkAt: &lastRidge, Hops: noHops}, // by name, case ignored
 		{Pubkey: valley, Name: "Valley", Hops: noHops},
-	}}
+	}})
 	if w.Code != http.StatusOK || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if !strings.Contains(w.Body.String(), `{"pubkey":"`+valley+`","name":"Valley","lastOkAt":null,"hops":[]}`) {
+	if !strings.Contains(w.Body.String(), `{"pubkey":"`+valley+`","name":"Valley","lastOkAt":null,"hops":[],"intervalMinutes":60,"backedOff":false,"lastTryAt":`+jsonInt(now-60)+`,"nextAt":`+jsonInt(now+3540)+`}`) {
 		t.Fatalf("no reading yet: lastOkAt is not null: %s", w.Body)
 	}
-	for _, secret := range []string{other, "Other's", accAID, gwTestObserver, "Bench", `"observer"`, `"enabledAt"`, `"lastTryAt"`, `"lastError"`} {
+	for _, secret := range []string{other, "Other's", accAID, gwTestObserver, "Bench", `"observer"`, `"enabledAt"`, `"lastError"`, `"followUps"`} {
 		if strings.Contains(w.Body.String(), secret) {
 			t.Fatalf("the list shows %s: %s", secret, w.Body)
 		}
@@ -135,11 +136,11 @@ func TestGatewayTelemetryObserver_TimeOnlyFromAnAnswerThroughIt(t *testing.T) {
 	e.seedReading(e.target, now-55, "voltage", 1, 3.7)
 	e.seedReading(moved, now-30, "voltage", 1, 3.9)
 	lastHill, lastMoved := now-55, now-30
-	want := GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{
+	want := atDefaults(now, GatewayTelemetryObserverRepeaters{Repeaters: []GatewayTelemetryObserverRepeater{
 		{Pubkey: again, Name: "Again", Hops: noHops},
 		{Pubkey: e.target, Name: "Hilltop", LastOkAt: &lastHill, Hops: noHops},
 		{Pubkey: moved, Name: "Moved", Hops: noHops},
-	}}
+	}})
 	if w, got := e.scoutList(gwTestObserver); w.Code != http.StatusOK || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -187,7 +188,8 @@ func TestGatewayTelemetryObserver_LeavesOutWithoutACount(t *testing.T) {
 			hide(e)
 			w, got := e.scoutList(gwTestObserver)
 			last := now - 60
-			want := `{"repeaters":[{"pubkey":"` + valley + `","name":"Valley","lastOkAt":` + jsonInt(last) + `,"hops":[]}]}` + "\n"
+			want := `{"repeaters":[{"pubkey":"` + valley + `","name":"Valley","lastOkAt":` + jsonInt(last) + `,"hops":[],"intervalMinutes":60,"backedOff":false,"lastTryAt":` +
+				jsonInt(now-60) + `,"nextAt":` + jsonInt(now+3540) + `}],"schedule":` + defaultScheduleJSON + `,"lastHour":0}` + "\n"
 			if w.Code != http.StatusOK || w.Body.String() != want || len(got.Repeaters) != 1 {
 				t.Fatalf("after: %d %s", w.Code, w.Body)
 			}
