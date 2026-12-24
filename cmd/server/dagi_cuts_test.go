@@ -540,6 +540,11 @@ func TestAreaCutsListIsCapped(t *testing.T) {
 					t.Fatalf("%s %s: not the largest first", l, a.Area.Code)
 				}
 			}
+			// The listed ones are the largest: in a chain that splits in the
+			// middle, the first cuts off half of the area's own repeaters.
+			if a.CutsTotal > areaCutMaxPerArea && a.Cuts[0].CutOffHere < a.Repeaters/3 {
+				t.Fatalf("%s %s: the first listed cut cuts off %d of %d", l, a.Area.Code, a.Cuts[0].CutOffHere, a.Repeaters)
+			}
 			one := snap.forAreaCuts(l, a.Area).Areas[0]
 			if len(one.Cuts) != len(a.Cuts) || one.CutsTotal != a.CutsTotal {
 				t.Fatalf("%s %s with area=: %d of %d, want %d of %d", l, a.Area.Code, len(one.Cuts), one.CutsTotal, len(a.Cuts), a.CutsTotal)

@@ -256,7 +256,8 @@ func buildAreaCuts(idx *dagiIndex, placed []areaLink, names map[string]string) (
 			})
 			total := len(cuts)
 			if total > areaCutMaxPerArea {
-				cuts = cuts[:areaCutMaxPerArea:areaCutMaxPerArea]
+				// A copy, so the snapshot does not keep the dropped ones.
+				cuts = append([]AreaCut(nil), cuts[:areaCutMaxPerArea]...)
 			}
 			resp.Areas = append(resp.Areas, AreaCuts{Area: a.feats[f].area, Repeaters: a.repeater[f], Separate: a.separate[f], Cuts: cuts, CutsTotal: total})
 		}

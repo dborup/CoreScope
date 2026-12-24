@@ -11,7 +11,7 @@ package main
 // how many packets crossed the link; the page says so ("heard").
 //
 // Rules (every edge lands in exactly one AreaLinkTotals bucket, in this
-// order):
+// order, except a self-loop, which is no link and is in none):
 //   - ambiguous: an end is an unresolved hop prefix (never guessed);
 //   - withheld: an end is a hidden identity (#1023 M3's predicate);
 //   - nonRepeater: an end is not a repeater in the node list. Room servers
@@ -111,7 +111,8 @@ type AreaLinkRules struct {
 	Roles    []string `json:"roles"`
 }
 
-// AreaLinkTotals counts every edge of the graph in exactly one bucket.
+// AreaLinkTotals counts every edge of the graph in exactly one bucket; a
+// self-loop is in none.
 type AreaLinkTotals struct {
 	Links         int `json:"links"`
 	Placed        int `json:"placed"`

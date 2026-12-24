@@ -145,14 +145,18 @@
   }
 
   /** The area's repeaters outside the main network, as one sentence; ''
-   *  when none are. */
-  function separateText(e, nm, win) {
+   *  when none are. nets: how many separate networks they are in. */
+  function separateText(e, nm, win, nets) {
     var sep = Number(e && e.separate) || 0, all = Number(e && e.repeaters) || 0;
     if (!sep) return '';
     var tail = ' with no counted link to the main network in ' + win + '. Packets from there can still reach this site through internet-connected observers.';
-    if (sep === all) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + ' are a separate radio network' + tail;
-    return fmtInt(sep) + ' of the ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + ' are in a separate radio network' + tail;
+    if (sep === all) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + (nets > 1 ? ' are in ' + fmtInt(nets) + ' separate radio networks' : ' are a separate radio network') + tail;
+    return fmtInt(sep) + ' of the ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + ' are in ' + (nets > 1 ? fmtInt(nets) + ' separate radio networks' : 'a separate radio network') + tail;
   }
+
+  /** How many separate networks have a repeater in the area: the area=
+   *  answer lists exactly those. */
+  function separateNetworks(r) { return Array.isArray(r && r.networks) ? r.networks.length : 0; }
 
   /** No cut listed: what that means, or that nothing can be said. */
   function noCutText(e, nm, win, minCutOff) {
@@ -175,9 +179,9 @@
     if (unplaced) parts.push(plural(unplaced, 'link', 'links') + ' that could not be placed');
     if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden repeater');
     if (parts.length) {
-      var sep = Number(e && e.separate) || 0;
+      var sep = Number(e && e.separate) || 0, many = separateNetworks(r) > 1;
       s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
-        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate network.' : 'connect this network to the main one.');
+        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks.' : 'network.') : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
     }
     return s;
   }
@@ -215,7 +219,7 @@
         var more = (Number(e.cutsTotal) || 0) - cuts.length;
         if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more repeater', 'more repeaters') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
       }
-      var sep = separateText(e, nm, win);
+      var sep = separateText(e, nm, win, separateNetworks(r));
       if (sep) body.appendChild(make(doc, 'p', 'analytics-dagi-cuts-separate', sep));
       if (!cuts.length) {
         var none = noCutText(e, nm, win, (r.rules && r.rules.minCutOff) || 3);
