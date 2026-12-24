@@ -121,6 +121,17 @@ func TestGatewayTelemetry_OnNeedsTheObserverOwned(t *testing.T) {
 	if n := len(e.telQueued()); n != 0 {
 		t.Fatalf("queued %d", n)
 	}
+	// A self-reported link to the observer's node is no ownership either.
+	e.linkFixture(lnkID(12), accAID, strings.ToLower(gwTestObserver), account.TierSelfReported, e.now)
+	if code, ref, _ := e.set(gwTelBody(e.target, gwTestObserver, true)); code != http.StatusForbidden || ref.Reason != gateway.ReasonObserverNotOwned {
+		t.Fatalf("on, self-reported: %d %+v", code, ref)
+	}
+	if n := len(e.telQueued()); n != 0 {
+		t.Fatalf("queued %d after a self-reported link", n)
+	}
+	if _, err := e.srv.db.conn.Exec(`DELETE FROM account_node_links WHERE link_id = ?`, lnkID(12)); err != nil {
+		t.Fatal(err)
+	}
 	if code, ref, _ := e.set(gwTelBody(e.target, gwTestObserver, false)); code != http.StatusAccepted {
 		t.Fatalf("off, not owned: %d %+v", code, ref)
 	}

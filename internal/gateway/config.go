@@ -25,6 +25,12 @@ type Config struct {
 	// off. It lets a test instance keep the gateway to its own owner. Unset
 	// or empty, every account may use it as §9 describes.
 	AllowCompanions []string `json:"allowCompanions,omitempty"`
+	// SiteAdminAccounts names the accounts (their ids) of the site's
+	// admins: their Ping and Guest status may go to any repeater, through
+	// any Scout with downlink on, theirs or not. Never CLI, and through the
+	// main site only; the audit log marks such a send. Unset or empty: no
+	// site admin (§9, Q10).
+	SiteAdminAccounts []string `json:"siteAdminAccounts,omitempty"`
 
 	AccountPerHour       int `json:"accountPerHour,omitempty"`
 	AccountBurst         int `json:"accountBurst,omitempty"`
@@ -66,6 +72,21 @@ func (c *Config) OwnRouteEvidence() bool { return c != nil && c.OwnRouteNeedsEvi
 // entry counts, valid or not, so a mistyped key closes the gateway to
 // everyone rather than opening it.
 func (c *Config) Restricted() bool { return c != nil && len(c.AllowCompanions) > 0 }
+
+// SiteAdmin reports whether gateway.siteAdminAccounts names account aid, in
+// any case, spaces trimmed. An empty id is never one.
+func (c *Config) SiteAdmin(aid string) bool {
+	aid = strings.TrimSpace(aid)
+	if c == nil || aid == "" {
+		return false
+	}
+	for _, a := range c.SiteAdminAccounts {
+		if strings.EqualFold(strings.TrimSpace(a), aid) {
+			return true
+		}
+	}
+	return false
+}
 
 // Companions is gateway.allowCompanions as lower-case public keys, the way
 // account_identities stores them, without repeats, and the number of

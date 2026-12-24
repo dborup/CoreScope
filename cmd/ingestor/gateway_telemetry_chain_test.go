@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
-	"strings"
 	"testing"
 	"time"
 
@@ -247,8 +247,8 @@ func TestTelemetryMaxHopsLoweredUnderAStoredRoute(t *testing.T) {
 	r.runner.limits.MaxHops = 1
 	logs := r.count(`SELECT COUNT(*) FROM gateway_log`)
 	r.tick(0)
-	if len(r.pub.calls) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
-		t.Fatalf("published %d along a chain over the limit", len(r.pub.calls))
+	if len(r.pub.calls()) != 0 || r.count(`SELECT COUNT(*) FROM gateway_log`) != logs {
+		t.Fatalf("published %d along a chain over the limit", len(r.pub.calls()))
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {
 		t.Fatalf("error %v, want %s", lastErr, reasonHopInvalid)
@@ -271,7 +271,7 @@ func TestTelemetryMaxHopsLoweredUnderAStoredRoute(t *testing.T) {
 	r2.optIn(true, gwObserver, withHop(m))
 	r2.runner.limits.MaxHops = 0
 	r2.tick(0)
-	if len(r2.pub.calls) != 0 {
+	if len(r2.pub.calls()) != 0 {
 		t.Fatal("published along one hop at maxHops 0")
 	}
 	if _, _, _, _, lastErr := r2.node(); lastErr == nil || *lastErr != reasonHopInvalid {
@@ -280,9 +280,9 @@ func TestTelemetryMaxHopsLoweredUnderAStoredRoute(t *testing.T) {
 }
 
 // A hop the identity rule hides (the node blacklist, observerBlacklist, or
-// a name under hiddenNamePrefixes, the server's own rule) is refused as an
-// unknown one is: at the opt-in, and before each send once it is hidden
-// later.
+// a name under hiddenNamePrefixes, the server's own rule: the matrix its
+// tests share) is refused as an unknown one is: at the opt-in, and before
+// each send once it is hidden later.
 func TestTelemetryHiddenHop(t *testing.T) {
 	r, m1, m2 := chainRig(t, 2)
 	keyOf := func(prefix string) string {
@@ -295,19 +295,19 @@ func TestTelemetryHiddenHop(t *testing.T) {
 	}
 	k1, k2 := keyOf(m1), keyOf(m2)
 	r.exec(`UPDATE nodes SET name = 'secret relay' WHERE public_key = ?`, k2)
-	// m1 is an observer too, under a name of its own.
-	r.exec(`INSERT INTO observers (id, name) VALUES (?, 'lookout')`, strings.ToUpper(k1))
-	for name, vis := range map[string]ownertrend.Visibility{
-		"a blacklisted node":     ownertrend.NewVisibility([]string{k1}, nil, nil),
-		"a blacklisted observer": ownertrend.NewVisibility(nil, []string{k1}, nil),
-		"a hidden name":          ownertrend.NewVisibility(nil, nil, []string{"secret"}),
-		"a hidden observer name": ownertrend.NewVisibility(nil, nil, []string{"lookout"}),
-	} {
-		r.runner.hidden = vis.Hidden
-		if res := r.optIn(true, gwObserver, withHop(m1+m2)); res.Status != gateway.StatusRefused || res.Reason != reasonHopInvalid {
-			t.Errorf("%s: %+v, want refused %s", name, res, reasonHopInvalid)
+	// The matrix, on the first hop: the check before each send
+	// (gateway.RouteUsable, the server's too) and the opt-in.
+	r.eachIdentityCase(k1, func(c string, hidden bool) {
+		if usable, err := r.tr.routeUsable(context.Background(), m1+m2, r.repHex, gwObserver); err != nil || usable == hidden {
+			t.Errorf("%s, hidden %v: usable %v (%v)", c, hidden, usable, err)
 		}
-	}
+		if !hidden {
+			return
+		}
+		if res := r.optIn(true, gwObserver, withHop(m1+m2)); res.Status != gateway.StatusRefused || res.Reason != reasonHopInvalid {
+			t.Errorf("%s: %+v, want refused %s", c, res, reasonHopInvalid)
+		}
+	})
 	// Hidden after the opt-in: nothing more is sent.
 	r.runner.hidden = nil
 	if res := r.optIn(true, gwObserver, withHop(m1+m2)); res.Status != telemetryStatusOK {
@@ -315,7 +315,7 @@ func TestTelemetryHiddenHop(t *testing.T) {
 	}
 	r.runner.hidden = ownertrend.NewVisibility(nil, nil, []string{"secret"}).Hidden
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published through a hop hidden since")
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {
@@ -346,7 +346,7 @@ func TestTelemetryHiddenHopInactiveName(t *testing.T) {
 	// Nameless again after the opt-in: nothing more is sent.
 	r.exec(`UPDATE nodes SET name = '' WHERE public_key = ?`, k1)
 	r.tick(0)
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published through a hop hidden by its inactive name")
 	}
 	if _, _, _, _, lastErr := r.node(); lastErr == nil || *lastErr != reasonHopInvalid {

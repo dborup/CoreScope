@@ -649,9 +649,12 @@ func delivered(res gateway.QueueResult) bool {
 // waitsForNextTick reports a request that did not go out: held back before
 // the gateway (a busy observer or a publisher not connected; nothing
 // logged), or refused by it as too old (expired; logged). It is not a try,
-// and the next tick sends it.
+// and the next tick sends it. Refused because the observer's link ended
+// after the round loaded its repeaters (observer_not_owned; logged), the
+// row is paused from the next load on and is noted nothing, as one (§9).
 func waitsForNextTick(res gateway.QueueResult) bool {
-	return res.Reason == reasonObserverBusy || res.Reason == reasonSourceDown || res.Reason == reasonExpired
+	return res.Reason == reasonObserverBusy || res.Reason == reasonSourceDown || res.Reason == reasonExpired ||
+		res.Reason == gateway.ReasonObserverNotOwned
 }
 
 // send hands one packet to the gateway's checks and log, through the

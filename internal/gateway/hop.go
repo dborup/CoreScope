@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -125,14 +127,39 @@ func HopKnown(ctx context.Context, q RowQuerier, hop string) (bool, error) {
 const SQLInactiveName = `CASE WHEN COALESCE(n.name, '') = '' THEN
 		COALESCE((SELECT i.name FROM inactive_nodes i WHERE i.public_key = n.public_key), '') ELSE '' END`
 
+// SQLObserverNames is the names of the observers whose id is the key of
+// the node n in any case, as a JSON array (IdentityNames reads it): the
+// ingestor stores an id as its observer's topic spells it, and the
+// identity rule reads every observer name of a key, as it does everywhere
+// else (the server's hiddenNamesSQL). The NOCASE comparison is the
+// collation of the ingestor's index on observers(id COLLATE NOCASE)
+// (dbschema.ObserverIDNocaseIndex), so each read is one search of that
+// index; lower(o.id) would match no index and scan observers once per node.
+const SQLObserverNames = `(SELECT json_group_array(COALESCE(o.name, '')) FROM observers o
+		WHERE o.id = n.public_key COLLATE NOCASE)`
+
+// IdentityNames is the names the identity rule asks about a node by: its
+// node name, its inactive name (SQLInactiveName) and its observer names
+// (observers, SQLObserverNames' array). An empty name is left in: no
+// hidden-name prefix matches it.
+func IdentityNames(name, inactiveName, observers string) ([]string, error) {
+	names := []string{name, inactiveName}
+	if observers == "[]" {
+		return names, nil
+	}
+	var more []string
+	if err := json.Unmarshal([]byte(observers), &more); err != nil {
+		return nil, fmt.Errorf("observer names: %w", err)
+	}
+	return append(names, more...), nil
+}
+
 // sqlHopIdentity reads the repeater HopKnown found alone under a prefix:
-// its key, its node name, when it is an observer too that name, and its
+// its key, its node name, its observer names (SQLObserverNames) and its
 // inactive name (SQLInactiveName; sqlHopIdentityNoInactive without
-// inactive_nodes). The observers table keeps ids as reported, so both cases
-// are looked up.
+// inactive_nodes).
 const (
-	sqlHopIdentityHead = `SELECT n.public_key, COALESCE(n.name, ''),
-		COALESCE((SELECT o.name FROM observers o WHERE o.id IN (UPPER(n.public_key), n.public_key) LIMIT 1), ''), `
+	sqlHopIdentityHead = `SELECT n.public_key, COALESCE(n.name, ''), ` + SQLObserverNames + `, `
 	sqlHopIdentityTail = `
 	FROM nodes n WHERE n.public_key >= ? AND n.public_key < ? AND n.role IN ('repeater', 'room')`
 	sqlHopIdentity           = sqlHopIdentityHead + SQLInactiveName + sqlHopIdentityTail
@@ -140,10 +167,10 @@ const (
 )
 
 // IdentityHidden reports whether hidden (the identity rule; nil hides none)
-// hides the node key, asked as RouteUsable asks for a hop: by its key, node
-// name, observer name and inactive name (SQLInactiveName). A key with no
-// node row is asked by its key alone. Background telemetry asks it for its
-// target, at the opt-in and before each send.
+// hides the node key, asked as RouteUsable asks for a hop: by its key and
+// IdentityNames. A key with no node row is asked by its key alone.
+// Background telemetry asks it for its target, at the opt-in and before
+// each send.
 func IdentityHidden(ctx context.Context, q RowQuerier, key string, hidden func(pubkey string, names ...string) bool) (bool, error) {
 	if hidden == nil {
 		return false, nil
@@ -156,14 +183,18 @@ func IdentityHidden(ctx context.Context, q RowQuerier, key string, hidden func(p
 	if inactive {
 		query = sqlHopIdentityHead + SQLInactiveName + sqlNodeIdentityTail
 	}
-	var k, name, observerName, inactiveName string
-	switch err := q.QueryRowContext(ctx, query, key).Scan(&k, &name, &observerName, &inactiveName); {
+	var k, name, observers, inactiveName string
+	switch err := q.QueryRowContext(ctx, query, key).Scan(&k, &name, &observers, &inactiveName); {
 	case errors.Is(err, sql.ErrNoRows):
 		return hidden(key), nil
 	case err != nil:
 		return false, err
 	}
-	return hidden(k, name, observerName, inactiveName), nil
+	names, err := IdentityNames(name, inactiveName, observers)
+	if err != nil {
+		return false, err
+	}
+	return hidden(k, names...), nil
 }
 
 // sqlNodeIdentityTail is sqlHopIdentityTail for one node by its key, any
@@ -183,9 +214,9 @@ func HasInactiveNodes(ctx context.Context, q RowQuerier) (bool, error) {
 // observer and target on this instance: no more hops than maxHops; each
 // passing the checks of M and none twice (HopsClear, HopKnown); and none
 // that hidden (the identity rule; nil hides none) hides, asked for the one
-// repeater HopKnown found under its prefix, by its key, node name,
-// observer name and inactive name (SQLInactiveName). A hidden repeater is refused as an unknown one is, so the
-// answer tells nothing of it. keys are the hops' repeaters in order, when
+// repeater HopKnown found under its prefix, by its key and IdentityNames.
+// A hidden repeater is refused as an unknown one is, so the answer tells
+// nothing of it. keys are the hops' repeaters in order, when
 // ok. The ingestor checks a route with it before each send,
 // the server the owner's own route when it is set: one rule.
 func RouteUsable(ctx context.Context, q RowQuerier, route, target, observer string, maxHops int,
@@ -209,11 +240,18 @@ func RouteUsable(ctx context.Context, q RowQuerier, route, target, observer stri
 		if known, err := HopKnown(ctx, q, h); err != nil || !known {
 			return nil, false, err
 		}
-		var name, observerName, inactiveName string
-		if err := q.QueryRowContext(ctx, identity, h, h+"g").Scan(&keys[i], &name, &observerName, &inactiveName); err != nil {
+		var name, observers, inactiveName string
+		if err := q.QueryRowContext(ctx, identity, h, h+"g").Scan(&keys[i], &name, &observers, &inactiveName); err != nil {
 			return nil, false, err
 		}
-		if hidden != nil && hidden(keys[i], name, observerName, inactiveName) {
+		if hidden == nil {
+			continue
+		}
+		names, err := IdentityNames(name, inactiveName, observers)
+		if err != nil {
+			return nil, false, err
+		}
+		if hidden(keys[i], names...) {
 			return nil, false, nil
 		}
 	}

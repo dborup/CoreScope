@@ -374,6 +374,10 @@ type PacketStore struct {
 	// lock; nil when both are off). main.go replaces the default one
 	// with the config's before Load.
 	exitHint *exitHintCounter
+	// autoSenders runs the #1645 automatic-senders rule; nil when
+	// automaticSenders.enabled is false (the default). main.go sets it
+	// before Load.
+	autoSenders *automaticSenders
 	// Cached node list + prefix map (rebuilt on demand, shared across analytics)
 	nodeCache     []nodeInfo
 	nodePM        *prefixMap
@@ -689,6 +693,9 @@ type PacketStore struct {
 
 	// Async hash migration state: set after migrateContentHashesAsync completes.
 	hashMigrationComplete atomic.Bool
+	// hashMigrationDone is closed with it, once (HashMigrationDone, #1645).
+	hashMigrationDone     chan struct{}
+	hashMigrationSignaled atomic.Bool
 
 	// Chunked startup load state (#1009). LoadChunked closes
 	// firstChunkReady after the first chunk is merged so the HTTP
@@ -3963,6 +3970,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
 			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
+			s.autoSenders.observe(tx, obs)                 // #1645
 			tx.mergeObservedPathHashSize(r.pathJSON)
 			propAdded = append(propAdded, propObsRef{tx, obs}) // #1111 M1
 			s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
@@ -4382,6 +4390,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 
 		s.trackedBytes += tx.addObservation(obs, knownObserver)
 		s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
+		s.autoSenders.observe(tx, obs)                 // #1645
 		tx.mergeObservedPathHashSize(r.pathJSON)
 		s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
 		newObs = append(newObs, obs)

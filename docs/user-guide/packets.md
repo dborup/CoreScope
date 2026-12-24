@@ -142,7 +142,7 @@ Turn off **Group by Hash** first, so the filters test every observation.
 
 The **Sort** menu in the filter bar orders the observations of an expanded group:
 
-- **First heard** (the default) — in the order the observers heard the packet. The row keeps showing the observation with the longest path, folded or expanded, and so does the packet detail you open from it.
+- **First heard** (the default) — in the order the observers heard the packet. The row keeps showing the observation with the longest path, folded or expanded, and so does the packet detail you open from it. Among equally long paths it is the one that reached the site first (not the one with the earliest observer clock, which can be wrong), so the row shows the same observation on every visit.
 - **Observer** — grouped by observer, the observer that heard it earliest first.
 - **Path ↑ / Path ↓** — shortest or longest path first.
 - **Time ↑ / Time ↓** — by the observer's own clock, earliest or latest first.
