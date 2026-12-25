@@ -592,6 +592,29 @@ func TestAreaTrafficRecomputeAndEndpoint(t *testing.T) {
 	}
 }
 
+// A links build made before the first walk is not served once a walk is
+// published: areaLinks keys its cache on the traffic snapshot too (review
+// F2). Here the walk is published without the links rebuild that
+// recomputeAreaTraffic does, as when a request built the links between
+// the walk's Store and its own areaLinks call.
+func TestAreaLinksRebuildWhenTrafficMoves(t *testing.T) {
+	srv, router := newAreaLinksServer(t, dagiSeedConfig())
+	before := srv.areaLinks()
+	if before == nil || before.traffic != nil {
+		t.Fatalf("links before the walk = %+v", before)
+	}
+	walk := buildAreaTraffic(areaTrafficInput{r: srv.store.relayResolver(), dagi: srv.store.dagiSnapshot()})
+	srv.areaTrafficSnap.Store(walk)
+	var resp AreaLinksResponse
+	dagiGetJSON(t, router, "/api/analytics/dagi-links", &resp)
+	if resp.Traffic == nil {
+		t.Fatal("the links built before the walk were served: traffic is null")
+	}
+	if got := srv.areaLinksSnap.Load(); got == before || got.traffic != walk {
+		t.Error("the links were not rebuilt on the walk")
+	}
+}
+
 // Until the first walk ran, the loop tries again every retry; after it,
 // every interval.
 func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
