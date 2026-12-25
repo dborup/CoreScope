@@ -545,25 +545,25 @@ func (t *areaTrafficSnapshot) totalsFor(l DagiLayer) *AreaTrafficTotals {
 // outside the lock, then the links rebuilt on it, so a request normally
 // reads a finished build (one that raced it with the older walk rebuilds
 // once more, about 2 ms).
-// false with DAGI off or before the node snapshot and the resolver are
-// ready.
-func (s *Server) recomputeAreaTraffic() (built bool) {
+// Not ready with DAGI off or before the node snapshot and the resolver
+// are; failed when the walk panicked.
+func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[dagi-traffic] build panic: %v\n%s", r, debug.Stack())
-			built = false
+			try = areaTrafficFailed
 		}
 	}()
 	if s.store == nil || s.dagiIndex() == nil {
-		return false
+		return areaTrafficNotReady
 	}
 	dagi := s.store.dagiSnapshot()
 	if dagi == nil {
-		return false
+		return areaTrafficNotReady
 	}
 	res := s.store.relayResolver()
 	if res == nil {
-		return false
+		return areaTrafficNotReady
 	}
 	start := time.Now()
 	in := areaTrafficInput{txs: s.store.copyAreaTrafficTxs(), r: res, dagi: dagi, hours: int(s.store.retentionHours), builtAt: start}
@@ -573,8 +573,31 @@ func (s *Server) recomputeAreaTraffic() (built bool) {
 	snap := buildAreaTraffic(in)
 	s.areaTrafficSnap.Store(snap)
 	s.areaLinks()
-	log.Printf("[dagi-traffic] build ok in %v: %d packets, %d of %d hop pairs placed", time.Since(start).Round(time.Millisecond), snap.totals.Packets, snap.totals.Placed, snap.totals.HopPairs)
-	return true
+	log.Printf("[dagi-traffic] build ok in %v: %d packets, %d of %d hop pairs placed, %d too far", time.Since(start).Round(time.Millisecond), snap.totals.Packets, snap.totals.Placed, snap.totals.HopPairs, snap.totals.TooFar)
+	return areaTrafficBuilt
+}
+
+// areaTrafficTry is what one walk attempt came to.
+type areaTrafficTry uint8
+
+const (
+	// areaTrafficNotReady: DAGI off, or the node snapshot or the resolver
+	// not up yet (they come up after the store load). Tried again soon.
+	areaTrafficNotReady areaTrafficTry = iota
+	areaTrafficBuilt
+	// areaTrafficFailed: the walk panicked. Trying again soon would log
+	// the same stack every retry, so the loop waits the interval.
+	areaTrafficFailed
+)
+
+func (t areaTrafficTry) String() string {
+	switch t {
+	case areaTrafficBuilt:
+		return "built"
+	case areaTrafficFailed:
+		return "failed"
+	}
+	return "not ready"
 }
 
 // areaTrafficRetry is how soon a walk is tried again until the first one
@@ -582,20 +605,28 @@ func (s *Server) recomputeAreaTraffic() (built bool) {
 const areaTrafficRetry = 10 * time.Second
 
 // startAreaTrafficRecomputer runs the walk now, then every interval until
-// stop closes: the one background build.
-func (s *Server) startAreaTrafficRecomputer(interval time.Duration, stop <-chan struct{}) {
+// stop closes: the one background build. With DAGI off (dagi.enabled
+// false) it starts nothing and reports false: the config is read once at
+// startup, so no walk could ever run.
+func (s *Server) startAreaTrafficRecomputer(interval time.Duration, stop <-chan struct{}) bool {
+	if !s.cfg.DagiEnabled() {
+		return false
+	}
 	if interval <= 0 {
 		interval = areaTrafficInterval
 	}
 	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, stop)
+	return true
 }
 
 // runAreaTrafficLoop calls build now and every interval; until build first
-// reports true (and with DAGI off, all along) every retry instead.
-func runAreaTrafficLoop(build func() bool, interval, retry time.Duration, stop <-chan struct{}) {
-	done := build()
+// reports built, every retry instead, unless the last try failed (a
+// panic), which waits the interval too.
+func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Duration, stop <-chan struct{}) {
+	last := build()
+	done := last == areaTrafficBuilt
 	next := func() time.Duration {
-		if done {
+		if done || last == areaTrafficFailed {
 			return interval
 		}
 		return retry
@@ -605,7 +636,8 @@ func runAreaTrafficLoop(build func() bool, interval, retry time.Duration, stop <
 	for {
 		select {
 		case <-t.C:
-			done = build() || done
+			last = build()
+			done = done || last == areaTrafficBuilt
 			t.Reset(next())
 		case <-stop:
 			return

@@ -479,9 +479,11 @@ func main() {
 	log.Printf("[neighbor-graph-cache] background recompute enabled (interval=%s)", ngInterval)
 
 	// #1036 M3: traffic across DAGI area borders, one walk every 15 min
-	// (nothing with DAGI off; the walk checks on every tick).
+	// (no loop at all with DAGI off).
 	stopAreaTraffic := make(chan struct{})
-	srv.startAreaTrafficRecomputer(areaTrafficInterval, stopAreaTraffic)
+	if srv.startAreaTrafficRecomputer(areaTrafficInterval, stopAreaTraffic) {
+		log.Printf("[dagi-traffic] background walk enabled (interval=%s)", areaTrafficInterval)
+	}
 	defer close(stopAreaTraffic)
 
 	// Known-channels catalogue cache (issue #1323). OPT-IN: an empty

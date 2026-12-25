@@ -621,11 +621,14 @@ func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
 	var mu sync.Mutex
 	var calls []time.Time
 	ready := 3
-	build := func() bool {
+	build := func() areaTrafficTry {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, time.Now())
-		return len(calls) >= ready
+		if len(calls) >= ready {
+			return areaTrafficBuilt
+		}
+		return areaTrafficNotReady
 	}
 	stop := make(chan struct{})
 	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
@@ -645,6 +648,65 @@ func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
 	defer mu.Unlock()
 	if len(calls) != ready {
 		t.Errorf("builds = %d, want %d (retries until the first, then the hour)", len(calls), ready)
+	}
+}
+
+// A walk that panicked is not tried again every retry (it would log the
+// same stack every 10 s for as long as the process runs, review F8): the
+// loop waits the interval, also before the first walk ran.
+func TestAreaTrafficLoopWaitsAfterPanic(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	build := func() areaTrafficTry {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return areaTrafficFailed
+	}
+	stop := make(chan struct{})
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	time.Sleep(60 * time.Millisecond) // a dozen retries' worth: none may come
+	close(stop)
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("builds = %d, want 1 (a panic waits the hour)", calls)
+	}
+}
+
+// A walk that panics is recovered, logged once and reported as failed,
+// not as not ready yet.
+func TestAreaTrafficRecomputeRecoversPanic(t *testing.T) {
+	srv, _ := newAreaLinksServer(t, dagiSeedConfig())
+	if got := srv.recomputeAreaTraffic(); got != areaTrafficBuilt {
+		t.Fatalf("first walk = %v, want built", got)
+	}
+	srv.store.mu.Lock()
+	srv.store.packets = append(srv.store.packets, nil) // the copy dereferences it
+	srv.store.mu.Unlock()
+	if got := srv.recomputeAreaTraffic(); got != areaTrafficFailed {
+		t.Errorf("a panicking walk = %v, want failed", got)
+	}
+	srv.store.mu.Lock()
+	srv.store.packets = srv.store.packets[:len(srv.store.packets)-1]
+	srv.store.mu.Unlock()
+}
+
+// With DAGI off no loop is started at all (review F8): it would wake every
+// 10 s for as long as the process runs.
+func TestAreaTrafficNoLoopWithDagiOff(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	off, _ := newAreaLinksServer(t, dagiOff())
+	if off.startAreaTrafficRecomputer(time.Hour, stop) {
+		t.Error("the traffic loop started with DAGI off")
+	}
+	if got := off.recomputeAreaTraffic(); got != areaTrafficNotReady {
+		t.Errorf("a walk with DAGI off = %v, want not ready", got)
+	}
+	on, _ := newAreaLinksServer(t, dagiSeedConfig())
+	if !on.startAreaTrafficRecomputer(time.Hour, stop) {
+		t.Error("the traffic loop did not start with DAGI on")
 	}
 }
 
