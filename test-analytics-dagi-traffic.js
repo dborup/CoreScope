@@ -193,6 +193,28 @@ test('a pairs= deep link draws the filtered list; an empty kind says so', async 
   assert(/Every pair with counted links also had traffic\./.test(e.p.el.textContent));
 });
 
+test('a bad pairs= value is dropped from the address; a good one stays (review F6)', async () => {
+  for (const bad of ['xyz', 'TRAFFIC-ONLY', '']) {
+    const w = panel('#/analytics?tab=dagi-areas&view=links&pairs=' + bad);
+    await w.p.load();
+    assert.strictEqual(w.hash, '#/analytics?tab=dagi-areas&view=links', 'pairs=' + bad + ' stayed');
+    assert.strictEqual(rowNames(w.p.el).length, 3, 'pairs=' + bad + ' is all pairs');
+    assert.strictEqual(byClass(w.p.el, 'analytics-dagi-view').find((b) => b.getAttribute('data-pairs') === 'all').getAttribute('aria-pressed'), 'true');
+  }
+  const g = panel('#/analytics?tab=dagi-areas&view=links&pairs=links-only');
+  await g.p.load();
+  assert.strictEqual(g.hash, '#/analytics?tab=dagi-areas&view=links&pairs=links-only');
+  const none = panel('#/analytics?tab=dagi-areas&view=links');
+  await none.p.load();
+  assert.strictEqual(none.hash, '#/analytics?tab=dagi-areas&view=links');
+  // Before the first count there is no filter, but a bad value still goes.
+  const a = answer({ traffic: null });
+  a.pairs = a.pairs.slice(0, 2).map((p) => Object.assign({}, p, { traffic: null }));
+  const early = panel('#/analytics?tab=dagi-areas&view=links&pairs=nope', a);
+  await early.p.load();
+  assert.strictEqual(early.hash, '#/analytics?tab=dagi-areas&view=links');
+});
+
 test('before the first count: no filter, no packets, and the page says traffic is not counted yet', async () => {
   const a = answer({ traffic: null });
   a.pairs = a.pairs.slice(0, 2).map((p) => Object.assign({}, p, { traffic: null }));

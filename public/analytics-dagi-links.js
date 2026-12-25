@@ -472,10 +472,21 @@
   function abortable() { return typeof AbortController === 'function' ? new AbortController() : null; }
 
   /** The pair filter in the hash (pairs=), checked; '' for all. */
-  function parseFilter(hash) {
+  function parseFilter(hash) { return filterKey(rawFilter(hash)); }
+
+  /** pairs= as written in the hash; null when there is none. */
+  function rawFilter(hash) {
     var h = String(hash || '');
     var q = h.indexOf('?');
-    return filterKey(new URLSearchParams(q >= 0 ? h.slice(q + 1) : '').get('pairs'));
+    return new URLSearchParams(q >= 0 ? h.slice(q + 1) : '').get('pairs');
+  }
+
+  /** Whether the hash has a pairs= that is no filter (#1036 review F6),
+   *  an empty one included (all pairs writes none): it shows all pairs,
+   *  and draw takes it out of the address. */
+  function badFilter(hash) {
+    var raw = rawFilter(hash);
+    return raw !== null && (raw === '' || filterKey(raw) !== raw);
   }
 
   /** The country view. o: doc, fetch, and (M3, for pairs= in the hash)
@@ -495,9 +506,18 @@
     sec.appendChild(body);
     p.el = sec;
 
+    /** Puts key in the hash as pairs= ('' takes it out). */
+    function writeFilter(key) {
+      if (!o.urlState || !o.setHash) return;
+      var hash = getHash();
+      var next = o.urlState.updateHashParams({ pairs: key }, hash);
+      if (next !== hash) o.setHash(next);
+    }
+
     function draw(land, region) {
       status.textContent = '';
       body.textContent = '';
+      if (badFilter(getHash())) writeFilter('');
       var win = windowText(land.hours);
       body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between repeaters in different landsdele, seen in ' + win + '. ' +
         plural(land.crossing, 'link crosses', 'links cross') + ' a landsdel border.'));
@@ -518,11 +538,7 @@
             key === 'links-only' ? 'Every pair with counted links also had traffic.' : 'Every pair with traffic also has a counted link.'));
         };
         bar = filterBar(doc, function (key) {
-          var hash = getHash();
-          if (o.urlState && o.setHash) {
-            var next = o.urlState.updateHashParams({ pairs: key }, hash);
-            if (next !== hash) o.setHash(next);
-          }
+          writeFilter(key);
           showPairs(key);
         });
         body.appendChild(bar.el);

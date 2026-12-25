@@ -28,7 +28,8 @@
  *      the busiest repeater (44 px).
  *   4. A tap on "Traffic, no link" writes pairs=traffic-only and leaves one
  *      row, with no new request; a reload of that link keeps it; "All
- *      pairs" removes pairs=.
+ *      pairs" removes pairs=. A bad value (pairs=TRAFFIC-ONLY) shows all
+ *      pairs and leaves the address.
  *   5. A picked kommune (kommune=0370, Næstved) lists København with its
  *      packets on the card.
  *   6. No sideways scroll, no console errors.
@@ -212,6 +213,16 @@ async function run(browser, base, phone, theme) {
     assert.ok(!('pairs' in await hashParams(page)), 'all pairs removes pairs=');
     await noSideways(page);
     await shot(page, `${tag}-filter`);
+  });
+
+  await step(`${label}: a bad pairs= value shows all pairs and leaves the address`, async () => {
+    await page.goto('/#/analytics?tab=dagi-areas&view=links&pairs=TRAFFIC-ONLY');
+    await page.reload();
+    await page.waitForSelector(panel + ' .analytics-dagi-links-pair', { timeout: 20000 });
+    await page.waitForFunction(() => !/[?&]pairs=/.test(location.hash), null, { timeout: 5000 });
+    assert.equal(await rows.count(), 2);
+    assert.equal((await hashParams(page)).view, 'links');
+    assert.equal(await page.locator(panel + ' button[data-pairs="all"]').getAttribute('aria-pressed'), 'true');
   });
 
   await step(`${label}: a picked Næstved lists København with its packets on the card`, async () => {
