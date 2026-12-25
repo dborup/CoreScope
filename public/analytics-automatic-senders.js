@@ -169,9 +169,26 @@
     return b ? s + ', ' + b : s;
   }
 
+  // chars: a string's characters as a reader sees them (grapheme clusters),
+  // so a joined emoji (ZWJ sequence, flag, skin tone) stays whole; code
+  // points where Intl.Segmenter is missing. Never UTF-16 units. The same
+  // helper as chars() in relay-graph.js (PR 1722), to be shared later.
+  var segmenter = null;
+  function chars(s) {
+    if (segmenter === null) {
+      segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false;
+    }
+    if (!segmenter) return Array.from(s);
+    return Array.from(segmenter.segment(s), function (x) { return x.segment; });
+  }
+
+  // A name capped at MAX_NAME characters (#1735 R3). A name of at most
+  // MAX_NAME UTF-16 units has no more characters than that.
   function capName(name) {
-    var chars = Array.from(str(name));
-    return chars.length > MAX_NAME ? chars.slice(0, MAX_NAME - 1).join('') + '…' : chars.join('');
+    var s = str(name);
+    if (s.length <= MAX_NAME) return s;
+    var c = chars(s);
+    return c.length > MAX_NAME ? c.slice(0, MAX_NAME - 1).join('') + '…' : s;
   }
 
   function senderList(e) {

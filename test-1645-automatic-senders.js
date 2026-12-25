@@ -443,7 +443,7 @@ test('N6: groups are sorted by the page, whatever order the API sends', () => {
     entry({ id: ID(3), channelHash: 'CC', lastSeen: T(2), running: true })]);
   eq(g.map(x => x.head.id), [ID(3), ID(2), ID(1)]);
 });
-test('N6: a name is cut by code points, never inside a surrogate pair', () => {
+test('N6: a name is cut by whole characters, never inside a surrogate pair', () => {
   const s = AS.senderList(entry({ senders: [{ name: '😀'.repeat(40), messages: 1 }] }))[0].name;
   eq(Array.from(s).length, 32);
   eq(s, '😀'.repeat(31) + '…');
@@ -492,6 +492,32 @@ test('#1735 R2: direction marks are removed from the channel name in the More bu
   // The name itself is otherwise kept: only the marks go.
   const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x⁩‮after-pdi' })]));
   assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨#xafter-pdi⁩'));
+});
+test('#1735 R3: a long name is cut by whole characters, so a joined emoji stays whole', async () => {
+  const family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
+  const name = '#' + 'a'.repeat(29) + family + 'tail';
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: name, senders: [{ name, messages: 1 }] })]));
+  const want = '#' + 'a'.repeat(29) + family + '…';
+  eq(st.el.byClass('as-channel')[0].byTag('bdi')[0].textContent, want, 'the cell');
+  assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨' + want + '⁩'), 'the label');
+  eq(AS.senderList(entry({ senders: [{ name, messages: 1 }] }))[0].name, want, 'a sender name');
+  // Cut one character earlier, the family is left out whole, never split.
+  const early = AS.senderList(entry({ senders: [{ name: '#' + 'a'.repeat(30) + family + 'tail', messages: 1 }] }))[0].name;
+  eq(early, '#' + 'a'.repeat(30) + '…');
+  // A name of at most 32 characters is kept as it is.
+  eq(AS.senderList(entry({ senders: [{ name: 'a'.repeat(31) + family, messages: 1 }] }))[0].name, 'a'.repeat(31) + family);
+});
+test('#1735 R3: without Intl.Segmenter a name is cut by code points, never inside a surrogate pair', () => {
+  const c2 = { console, Math, JSON, Object, Array, String, Number, Date, isFinite, URLSearchParams, Promise, setTimeout,
+    Intl: { DateTimeFormat: Intl.DateTimeFormat }, location: { hash: '' }, document: doc };
+  c2.window = c2;
+  vm.createContext(c2);
+  const p = path.join(__dirname, 'public', 'analytics-automatic-senders.js');
+  vm.runInContext(fs.readFileSync(p, 'utf8'), c2, { filename: p });
+  const name = '#' + 'a'.repeat(29) + '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}' + 'tail';
+  const got = c2.AnalyticsAutomaticSenders.senderList(entry({ senders: [{ name, messages: 1 }] }))[0].name;
+  eq(Array.from(got).length, 32);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(got), 'no lone surrogate');
 });
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
