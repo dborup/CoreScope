@@ -189,6 +189,7 @@ type silenceEntry struct {
 // is held back until due (unix ms), windowMinutes after it first met it.
 type silencePending struct {
 	seed    *silenceSensor
+	from    int64 // the seed's last-heard time when the group formed
 	members []*silenceSensor
 	due     int64
 }
@@ -501,16 +502,17 @@ func (d *silenceDetector) group(now time.Time, res *silenceTick) {
 	free := func(s *silenceSensor) bool {
 		return s.overdue && s.group == nil && s.pending == nil && s.consumed != s.last
 	}
-	joins := func(seed, c *silenceSensor) bool {
-		return c != seed && free(c) && c.last >= seed.last && c.last-seed.last <= window &&
+	joins := func(seed *silenceSensor, from int64, c *silenceSensor) bool {
+		return c != seed && free(c) && c.last >= from && c.last-from <= window &&
 			silenceKm(seed.lat, seed.lon, c.lat, c.lon) <= r
 	}
 	// The pending groups first take the sensors that went overdue since:
-	// the members of one event join the group it already has.
+	// the members of one event join the group it already has. The window
+	// counts from p.from: a seed heard again has a newer last, and the rest
+	// of its event must still find the group.
 	for _, p := range d.pending {
-		seed := p.seed
-		d.near(seed, func(c *silenceSensor) {
-			if joins(seed, c) {
+		d.near(p.seed, func(c *silenceSensor) {
+			if joins(p.seed, p.from, c) {
 				c.pending = p
 				p.members = append(p.members, c)
 			}
@@ -543,14 +545,14 @@ func (d *silenceDetector) group(now time.Time, res *silenceTick) {
 		}
 		d.cand = append(d.cand[:0], seed)
 		d.near(seed, func(c *silenceSensor) {
-			if joins(seed, c) {
+			if joins(seed, seed.last, c) {
 				d.cand = append(d.cand, c)
 			}
 		})
 		if len(d.cand) < d.set.MinRepeaters || silenceSites(d.cand, siteKm) < d.set.MinSites {
 			continue
 		}
-		p := &silencePending{seed: seed, members: append([]*silenceSensor(nil), d.cand...), due: nowMs + window}
+		p := &silencePending{seed: seed, from: seed.last, members: append([]*silenceSensor(nil), d.cand...), due: nowMs + window}
 		for _, m := range p.members {
 			m.pending = p
 		}
