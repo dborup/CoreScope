@@ -433,6 +433,19 @@ test('a slow status read inside the window still counts (F2: only a read past th
   assert.deepStrictEqual([r.outcome, r.restored], ['verified', true]);
 });
 
+test('the last status read of the window gets a poll interval: a 2 s read started at the end still counts (F2)', async () => {
+  const s = setup({ waitSeconds: 60 });
+  const real = s.api.linkStatus;
+  s.api.linkStatus = (id) => {
+    if (!s.node.adverts.length) return real(id);
+    const startAt = s.clock.now();
+    const linked = startAt - s.node.adverts[0].at >= 60000;
+    return new Promise((res) => s.clock.setTimeout(() => res({ status: 'pending', nodes: [{ pubkey: NODE, status: linked ? 'linked' : 'pending' }] }), 2000));
+  };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored], ['verified', true]);
+});
+
 test('the reads before the rename have a time limit too (F2): a code request or a code read that never settles stops, nothing changed', async () => {
   const cases = [
     { name: 'linkStatus', apply: (s) => { s.api.linkStatus = never; } },
