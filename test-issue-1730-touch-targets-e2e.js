@@ -216,6 +216,12 @@ async function phone(browser, theme, obsId) {
   await step('T5 Observers: Compare >= 44, "without position" >= 40, summary height kept' + tag, () => P(async (page) => {
     await open(page, '#/observers', '.obs-position-stat');
     await minHit(page, '.observers-page .page-header .btn-secondary[data-action="compare-observers"]', 44, 44);
+    // Refresh sits beside "Compare selected", so the taller buttons do not push the list down.
+    const tops = await page.evaluate(() => ['compare-selected', 'obs-refresh'].map((x) => {
+      const r = document.querySelector('.observers-page .page-header [data-action="' + x + '"]').getBoundingClientRect();
+      return r.top + r.height / 2;
+    }));
+    assert(Math.abs(tops[0] - tops[1]) < 2, 'Refresh is not on the line of Compare selected: ' + tops.join(' / '));
     await minHit(page, '.obs-position-stat', 40, 40);
     const rowH = await page.evaluate(() => { const a = document.querySelector('.obs-position-stat'); return a.parentElement.getBoundingClientRect().height; });
     // The summary's rows keep the text's height: 17 px links, 20 px gaps.

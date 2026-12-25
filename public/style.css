@@ -6078,6 +6078,13 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .path-symbols-legend > summary { position: relative; }
   .path-symbols-legend > summary::after { content: ""; position: absolute; top: -17px; bottom: -8px; left: -8px; right: 0; }
   .observers-page .page-header .btn-secondary { min-height: var(--tap-target-min); }
+  /* The taller buttons would push the list down, so on a phone Refresh goes
+     beside "Compare selected" instead of on a line of its own. */
+  @media (max-width: 640px) {
+    .observers-page .page-header { flex-flow: row wrap; align-items: center; justify-content: center; }
+    .observers-page .page-header h2 { flex: 1 0 100%; text-align: center; margin: 0; }
+    .observers-page .page-header .obs-refresh-spacer { display: none; }
+  }
   /* "N without position" is with .obs-position-stat (#1182's test reads those rules in order). */
   /* 46 + the group's border = the 48 px time-range select beside it. */
   .observer-detail-page .compare-with-group select.time-range-select { min-height: 46px; }
