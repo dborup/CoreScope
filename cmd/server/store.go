@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
@@ -1195,7 +1196,7 @@ func (s *PacketStore) Load() error {
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1289,7 +1290,7 @@ func (s *PacketStore) Load() error {
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -1530,7 +1531,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1610,7 +1611,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -3840,7 +3841,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		var obsIDVal sql.NullInt64
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snrVal, rssiVal sql.NullFloat64
-		var scoreVal sql.NullInt64
+		var scoreVal lora.StoredScore // #1742
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var scopeName sql.NullString
@@ -3894,7 +3895,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			routeMask:    routeMask,
 			snr:          obsSNR(snrVal, rssiVal, direction.String),
 			rssi:         obsRSSI(rssiVal, direction.String),
-			score:        nullIntPtr(scoreVal),
+			score:        scoreVal.Ptr(),
 		}
 		if obsIDVal.Valid {
 			oid := int(obsIDVal.Int64)
@@ -4343,7 +4344,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		var oid, txID int
 		var observerID, observerName, observerIATA, direction, pathJSON, ts sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var routeMask sql.NullInt64
@@ -4374,7 +4375,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 				nullStrVal(observerIATA), nullStrVal(direction)),
 			snr:          obsSNR(snr, rssi, direction.String),
 			rssi:         obsRSSI(rssi, direction.String),
-			score:        nullIntPtr(score),
+			score:        score.Ptr(),
 			pathJSON:     nullStrVal(pathJSON),
 			rawHex:       nullStrVal(obsRawHex),
 			resolvedPath: decodePersistedRelayPath(nullStrVal(resolvedPath)), // outside s.mu

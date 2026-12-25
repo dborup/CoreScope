@@ -5,16 +5,12 @@ The Map and Live pages can show Denmark's protected ancient monuments
 layer. A click on the layer shows what the register says about every zone
 at that point: where neighbouring monuments' zones overlap, the popup lists
 up to five of them, best first (the zones holding the point, the deepest
-first, then the nearest), and then "+N more" (#1033). The Map page's Path
+first, then the nearest), and then "+N more". The Map page's Path
 profile also warns when one of its ends is in or near a zone.
 
 The layer is off by default on the server, and each viewer still turns it
-on for themselves. It was built in #723:
-
-- M1: the overlay;
-- M2: click-for-info;
-- M3: the profile warning;
-- M4: the customizer settings and this page.
+on for themselves. It has three parts: the overlay, click-for-info and the
+profile warning, plus its settings in the customizer.
 
 ## Data source and credit
 
@@ -142,8 +138,7 @@ customizer:
 
 These keys decide how much the server asks the agency for, and the
 no-harvesting rule makes that the operator's decision. This follows the
-earlier decisions for the terrain profile (#681 M6) and share previews
-(#727 M4). See `config.example.json` for what each key does.
+earlier decisions for the terrain profile and share previews. See `config.example.json` for what each key does.
 
 ## Enabling it (operators)
 

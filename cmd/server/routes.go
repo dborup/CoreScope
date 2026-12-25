@@ -3481,6 +3481,13 @@ func (s *Server) handleNodeHopAnalytics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, result)
 }
 
+// NodeClockSkewNoData is GET /api/nodes/{pubkey}/clock-skew's answer for a
+// node without clock data when the caller asks with optional=1, as the
+// node page does (#1745); every other caller keeps the 404.
+type NodeClockSkewNoData struct {
+	NoData bool `json:"noData"`
+}
+
 func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
 	// #1023 M3: a hidden node's section answers like its detail.
@@ -3494,6 +3501,12 @@ func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.store.GetNodeClockSkew(pubkey)
 	if result == nil {
+		// #1745: the node page opts in, so an ordinary node page has no
+		// failed request. Hidden nodes answered 404 above, as before.
+		if r.URL.Query().Get("optional") == "1" {
+			writeJSON(w, NodeClockSkewNoData{NoData: true})
+			return
+		}
 		writeError(w, 404, "No clock skew data for this node")
 		return
 	}
@@ -4509,13 +4522,8 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute packetsLastHour from observations
-	oneHourAgo := time.Now().Add(-1 * time.Hour).Unix()
-	pktCounts := s.db.GetObserverPacketCounts(oneHourAgo)
-	plh := 0
-	if c, ok := pktCounts[id]; ok {
-		plh = c
-	}
+	// packetsLastHour: this observer's count only (#1743), not every one's.
+	plh := s.db.GetObserverPacketCount(id, time.Now().Add(-1*time.Hour).Unix())
 
 	// One location lookup serves hasPosition (#1182) and the placement
 	// check; the detail still returns no lat/lon.
