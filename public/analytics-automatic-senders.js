@@ -45,9 +45,13 @@
   function isEntry(e) { return !!e && typeof e === 'object' && typeof e.id === 'string'; }
   function validId(id) { return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id); }
 
-  // The grouping key: one row per channel hash, first repeater and route
-  // class (the server's stream key holds all three).
+  // The grouping key: one row per server stream key. groupId names it
+  // (#1794): on a channel decrypted there the key is the sender name, whose
+  // runs can show different first repeaters while two senders can show the
+  // same one. An older server without groupId keys every stream by channel
+  // hash, first repeater and route class, so those three group it.
   function groupKey(e) {
+    if (validId(e.groupId)) return 'g|' + e.groupId;
     return str(e.channelHash).toUpperCase() + '|' + (e.heardDirectly === true ? 'direct' : str(e.firstHop).toUpperCase()) + '|' + str(e.routeClass);
   }
 
@@ -196,6 +200,14 @@
       .map(function (s) { return { name: capName(s.name), messages: num(s.messages) }; });
   }
 
+  // The one sender name a row stands for (#1794), shown under its channel so
+  // two senders behind the same repeater can be told apart; '' without a
+  // name, or with more than one.
+  function rowSender(e) {
+    var s = senderList(e);
+    return s.length === 1 ? s[0].name : '';
+  }
+
   function sampleHashes(e) {
     return list(e.samplePackets).filter(function (h) { return typeof h === 'string' && /^[0-9a-f]{8,64}$/i.test(h); })
       .map(function (h) { return h.toLowerCase(); });
@@ -204,14 +216,14 @@
   function ruleText(rule) {
     rule = rule || {};
     var excluded = list(rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
-    return 'A row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
+    return 'On a channel decrypted here, a row is one sender name on that channel, whichever repeater relays each message first; its first repeater is the one that relayed most of its messages first since it was listed. Two senders with the same name on one channel count as one and may not be found; a sender that changes its name starts a new row. On any other channel, a row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
       plural(num(rule.minPulses), 'message', 'messages') + ' spaced evenly between ' + periodText(rule.minPeriodSec) + ' and ' +
       periodText(rule.maxPeriodSec) + ' apart, at a rhythm that chance alone would give with a probability of at most ' +
-      num(rule.maxChance) + '. A run stops after three missed messages or an hour of quiet. When the same channel and first repeater start again, the newest run leads the row and the earlier runs are listed under it. ' +
+      num(rule.maxChance) + '. A run stops after three missed messages or an hour of quiet. When the same sender, or the same channel and first repeater, start again, the newest run leads the row and the earlier runs are listed under it. ' +
       (excluded.length
         ? 'Left out: channel hash ' + excluded.join(', ') + '. A hash byte is shared by about 1 in 256 channel names, so other channels with that byte are left out too. '
         : 'No channel is left out. ') +
-      'The channel name is shown only when a message was decrypted here, otherwise its hash. A repeater is named only when exactly one known repeater has that prefix; otherwise the prefix is shown. A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found.';
+      'The channel name is shown only when a message was decrypted here, otherwise its hash. A repeater is named only when exactly one known repeater has that prefix; otherwise the prefix is shown. A rhythm that drifts by more than a few seconds may not be found. On a channel not decrypted here, two senders behind the same repeater may not be found, nor may a sender that many repeaters hear first, as its first repeater then changes from message to message.';
   }
 
   // Pure: what the tab shows. fmt formats an RFC3339 time.
@@ -278,6 +290,11 @@
   function channelCell(td, e) {
     if (e.channelName) td.appendChild(bdi(capName(e.channelName)));
     else td.appendChild(h('span', 'as-code', channelText(e)));
+    if (rowSender(e)) {
+      var from = h('span', 'as-sub as-from', 'from ');
+      from.appendChild(bdi(rowSender(e)));
+      td.appendChild(from);
+    }
     if (routeText(e)) td.appendChild(h('span', 'as-sub', routeText(e)));
   }
 
@@ -286,7 +303,8 @@
   // without the name's own direction marks (#1735 R2).
   function toggleLabel(e, isOpen) {
     var name = capName(channelText(e).replace(BIDI_MARKS, ''));
-    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
+    var from = rowSender(e).replace(BIDI_MARKS, '');
+    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (from ? ' from \u2068' + from + '\u2069' : '') + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
   function cell(tr, label, cls) {
