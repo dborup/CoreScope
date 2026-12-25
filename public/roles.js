@@ -1067,6 +1067,9 @@
     window.MC_GROWTH_EVENTS = cfg.growth && Array.isArray(cfg.growth.events) ? cfg.growth.events : [];
     // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
     window.MC_DAGI = cfg.dagi === true;
+    // #1326 M4 — whether /api/known-channels has meshguide suggestions; absent
+    // unless meshguideChatsPath is set, and Channels then stays as before.
+    window.MC_CHANNEL_SUGGESTIONS = cfg.channelSuggestions === true;
     // #1034 M3 — dagi.gapLinks for the Home recruiting card; absent unless
     // DAGI is on and a link is set (checked again by the card).
     window.MC_DAGI_GAP_LINKS = cfg.dagiGapLinks || null;

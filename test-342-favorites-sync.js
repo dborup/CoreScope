@@ -680,6 +680,84 @@ async function coldStart(o) {
     assert.deepEqual(JSON.parse(env.store[ACCT_FAV]).keys, [B]);
   });
 
+  // ── #1670: My Mesh shares the read-through ───────────────────────────
+
+  const myNodesWrites = env => env.requests.filter(r => r.method === 'POST' && r.url === '/api/account/my-nodes');
+  const myKeys = env => JSON.parse(JSON.stringify(env.ctx.MyNodes.keys()));
+  const coldMyMesh = () => coldStart({ myNodes: [M] });
+
+  await check('#1670: cold start with the account API down: a My Mesh add or remove says Not saved and changes nothing', async () => {
+    const env = await coldMyMesh();
+    assert.equal(env.ctx.MyNodes.signedIn(), true, 'the cached record still says signed in');
+    let changes = 0;
+    env.ctx.MyNodes.onChange(() => changes++);
+    assert.notEqual(env.ctx.MyNodes.add(X, 'New'), true, 'the add is not done yet');
+    assert.equal(env.ctx.MyNodes.has(X), false, 'nothing looks saved, not even before the read');
+    await env.flush();
+    assert.equal(env.ctx.MyNodes.has(X), false);
+    assert.match(notice(env), /^Not saved to your account\. It cannot be reached right now, try again in a moment\.$/);
+    env.ctx.MyNodes.remove(M);
+    assert.equal(env.ctx.MyNodes.has(M), true, 'the remove is not done before the read');
+    await env.flush();
+    assert.deepEqual(myKeys(env), [M], 'the list shows the old state');
+    assert.equal(changes, 0, 'no re-render with a change that was not made');
+    assert.equal(myNodesWrites(env).length, 0, 'nothing is sent');
+  });
+
+  await check('#1670: once the account can be reached again, the next My Mesh change is read through and sent', async () => {
+    const env = await coldMyMesh();
+    env.routes.config = { enabled: true };
+    env.routes.account = { status: 200, body: accountBody({ myNodes: [M] }) };
+    env.ctx.MyNodes.add(X, 'New');
+    for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r));
+    assert.equal(env.ctx.MyNodes.has(X), true);
+    assert.deepEqual(myNodesWrites(env).map(r => r.body.op), ['add']);
+    assert.equal(myNodesWrites(env)[0].body.nodes[0].pubkey, X);
+    assert.equal(notice(env), '');
+    env.ctx.MyNodes.remove(M);
+    assert.equal(env.ctx.MyNodes.has(M), false, 'with the account read, a remove is made at once');
+    assert.deepEqual(myNodesWrites(env).map(r => r.body), [myNodesWrites(env)[0].body, { op: 'remove', pubkey: M }]);
+  });
+
+  await check('#1670: cold start, and the session ended meanwhile: the My Mesh add goes to this browser\'s own list', async () => {
+    const env = await coldMyMesh();
+    env.routes.config = { enabled: true };
+    env.routes.account = { status: 401, body: { error: 'not signed in' } };
+    env.ctx.MyNodes.add(X, 'New');
+    await env.flush();
+    assert.equal(env.ctx.MyNodes.signedIn(), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(env.ctx.MyNodes.localList().map(n => n.pubkey))), [X]);
+    assert.equal(myNodesWrites(env).length, 0);
+  });
+
+  await check('#1670: signed out, a My Mesh add or remove is the browser list at once and sends nothing', async () => {
+    const env = makeCtx();
+    env.store['meshcore-my-nodes'] = JSON.stringify([{ pubkey: L, name: 'L' }]);
+    env.routes.account = { status: 401, body: {} };
+    env.load('account.js');
+    await env.ctx.Account.boot();
+    assert.equal(env.ctx.MyNodes.add(X, 'New'), true);
+    env.ctx.MyNodes.remove(L);
+    assert.deepEqual(myKeys(env), [X]);
+    await env.flush();
+    assert.deepEqual(myKeys(env), [X]);
+    assert.equal(myNodesWrites(env).length, 0);
+    assert.equal(notice(env), '');
+  });
+
+  await check('#1670: a sign-in in another tab (no account read on this page) still reaches the writer', async () => {
+    const env = makeCtx();
+    env.routes.account = { status: 401, body: {} };
+    env.load('account.js');
+    await env.ctx.Account.boot();
+    // Another tab signs in: the shared storage now holds the account copy.
+    env.ctx.MyNodes.setAccount('a1b2c3d4', [{ pubkey: M, name: 'm' }], 50, ['id-a1']);
+    env.routes.account = { status: 200, body: accountBody({ myNodes: [M] }) };
+    env.ctx.MyNodes.add(X, 'New');
+    await env.flush();
+    assert.deepEqual(myNodesWrites(env).map(r => r.body.op), ['add'], 'read through and sent, not kept here only');
+  });
+
   // ── Review F6: the texts ─────────────────────────────────────────────
 
   await check('F6: turning it on says this browser\'s stars are hidden while it is on, and only the key is sent', async () => {

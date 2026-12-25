@@ -591,3 +591,36 @@ func TestMeshguideRefusalReasonsFixed(t *testing.T) {
 		}
 	}
 }
+
+// Review of M3: lastRefusal stays after a later good load. lastRefusalAt
+// says when it happened, so a reader can tell it is older than loadedAt.
+func TestMeshguideLastRefusalAt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chats.json")
+	src := newMeshguideSource(path)
+	t0 := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC) // after the file's mtime, so it is not too fresh
+	src.now = func() time.Time { return t0 }
+	if got := src.check(); got != meshguideRefused { // missing file
+		t.Fatalf("missing file: %v", got)
+	}
+	st := src.status()
+	if st.LastRefusalAt == nil || !st.LastRefusalAt.Equal(t0) {
+		t.Fatalf("lastRefusalAt %v, want %v", st.LastRefusalAt, t0)
+	}
+	t1 := t0.Add(time.Hour)
+	src.now = func() time.Time { return t1 }
+	writeMeshguideFile(t, path, string(readMeshguideFixture(t)), time.Hour)
+	if got := src.check(); got != meshguideLoaded {
+		t.Fatalf("good file: %v", got)
+	}
+	st = src.status()
+	if st.LastRefusal == "" || st.LastRefusalAt == nil || !st.LastRefusalAt.Equal(t0) || !st.LastRefusalAt.Before(st.LoadedAt) {
+		t.Fatalf("after a good load: lastRefusal %q at %v, loadedAt %v", st.LastRefusal, st.LastRefusalAt, st.LoadedAt)
+	}
+	// Never refused: no key.
+	b, _ := json.Marshal(newMeshguideServed(parseMeshguideFixture(t)).status())
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	if _, ok := m["lastRefusalAt"]; ok {
+		t.Fatalf("lastRefusalAt served with no refusal: %s", b)
+	}
+}
