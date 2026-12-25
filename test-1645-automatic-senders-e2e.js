@@ -9,7 +9,8 @@
  * repeater as two rows; a detail opened near the bottom of a phone screen
  * scrolled into view. #1735: a mixed route labelled, direction marks out of
  * the More button's name, a joined emoji kept whole at the cap, and a
- * link kept while warming up says to reload. External requests are
+ * link kept while warming up says to reload. #1794: How it is found says
+ * a decrypted channel has one row per sender name. External requests are
  * blocked in Chromium.
  */
 'use strict';
@@ -140,7 +141,7 @@ const flat = s => s.replace(/\s+/g, ' ');
   try {
     for (const [width, height] of [[1280, 800], [375, 560]]) {
       for (const theme of ['light', 'dark']) {
-        await check(`${width}x${height} ${theme}: cold taps, one row per channel and first repeater, runs, one request`, async (page, calls) => {
+        await check(`${width}x${height} ${theme}: cold taps, one row per sender or channel and first repeater, runs, one request`, async (page, calls) => {
           await openAnalytics(page);
           await page.waitForSelector('#analyticsTabs [data-tab="automatic-senders"]:not([hidden])');
           await tap(page, '#analyticsTabs [data-tab="automatic-senders"]');
@@ -158,11 +159,19 @@ const flat = s => s.replace(/\s+/g, ' ');
           const ee = flat(await root.locator(`tr.as-row[data-id="${ID(5)}"]`).innerText());
           for (const t of ['hash EE', 'F9EA5E', '59 min', '75', 'in 5 runs', 'running, 1 break']) assert(ee.includes(t), 'missing ' + t + ' in ' + ee);
           const wx = flat(await root.locator(`tr.as-row[data-id="${ID(9)}"]`).innerText());
-          for (const t of ['#weather', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
+          for (const t of ['#weather', 'from WX-Station', 'RPT-Hill', '(68CE)', '30 min']) assert(wx.includes(t), 'missing ' + t + ' in ' + wx);
           assert(flat(await root.locator(`tr.as-row[data-id="${ID(7)}"]`).innerText()).includes('heard directly'));
           assert.equal(await root.locator(`a[href="#/nodes/${key('68', 'ce')}"]`).count(), 1);
           assert(!/\bbot\b/i.test(flat(await root.locator('table').innerText())), 'a row calls its sender a bot');
+          // #1794: How it is found says what a row stands for on a decrypted channel.
+          await tap(page, '.as-how > summary');
+          const how = flat(await root.locator('.as-how').innerText());
+          for (const t of ['On a channel decrypted here, a row is one sender name on that channel', 'the one that relayed most of its messages first',
+            'On a channel not decrypted here, two senders behind the same repeater may not be found']) {
+            assert(how.includes(t), 'missing ' + t + ' in ' + how);
+          }
           await noSidewaysScroll(page);
+          await tap(page, '.as-how > summary');
           if (width <= 640) {
             const small = await root.evaluate(e => [...e.querySelectorAll('button, summary')].filter(b => b.getBoundingClientRect().height && b.getBoundingClientRect().height < 31.5).map(b => b.textContent));
             assert.deepEqual(small, [], 'touch targets too small');
