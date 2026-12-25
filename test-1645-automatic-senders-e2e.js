@@ -148,8 +148,10 @@ const flat = s => s.replace(/\s+/g, ' ');
           await page.waitForSelector('.as-table');
           assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
           const root = page.locator('.as-an');
+          assert.equal(await page.locator('#analyticsTabs [data-tab="automatic-senders"]').innerText(), 'Bots');
+          assert.equal(await root.locator('.as-title').innerText(), 'Bots');
           const text = flat(await root.innerText());
-          for (const t of ['Automatic senders', 'steady rhythm', 'not proof', 'Seen since', 'a restart rebuilds it from the packets the server holds',
+          for (const t of ['Automatic senders: channel messages', 'steady rhythm', 'not proof', 'Seen since', 'a restart rebuilds it from the packets the server holds',
             'the time window above do not apply here', 'Running (2)', 'All (4)']) {
             assert(text.includes(t), 'missing ' + t + ' in ' + text);
           }
@@ -212,6 +214,11 @@ const flat = s => s.replace(/\s+/g, ' ');
           await tap(page, '.as-detail a[href="#/packets/a1b2c3d4e5f60718"]');
           await page.waitForFunction(() => location.hash.indexOf('#/packets/a1b2c3d4e5f60718') === 0);
           assert.equal(calls.length, 1, 'one request for the whole visit: ' + calls.join(', '));
+          // The line on #wardriving leads to the Wardriving tab.
+          await page.goBack();
+          await tap(page, '.as-wardriving a');
+          await page.waitForSelector('#analyticsTabs [data-tab="wardriving"].active');
+          await page.waitForFunction(() => /Wardriving \(#wardriving\)/.test(document.querySelector('#analyticsContent').innerText));
         }, { width, height, theme });
       }
     }
@@ -327,7 +334,7 @@ const flat = s => s.replace(/\s+/g, ' ');
     await check('a 404 says so after one request', async (page, calls) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-error');
-      assert.equal(await page.locator('.as-error').innerText(), 'Automatic senders is switched off on this server.');
+      assert.equal(await page.locator('.as-error').innerText(), 'The Bots tab is switched off on this server.');
       await page.waitForTimeout(1500);
       assert.equal(calls.length, 1, 'requests: ' + calls.join(', '));
     }, { status: 404 });
@@ -340,7 +347,7 @@ const flat = s => s.replace(/\s+/g, ' ');
         assert.equal(await page.locator('#analyticsTabs [data-tab="automatic-senders"]').isHidden(), true, 'tab shown while off');
         await page.goto(BASE + '/#/analytics?tab=automatic-senders');
         await page.waitForSelector('.as-off');
-        assert.equal(await page.locator('.as-off').innerText(), 'Automatic senders is not switched on for this site.');
+        assert.equal(await page.locator('.as-off').innerText(), 'The Bots tab is not switched on for this site.');
         await page.waitForTimeout(1000);
         assert.equal(calls.length, 0, 'requests while off: ' + calls.join(', '));
       }, { width, height, on: false });

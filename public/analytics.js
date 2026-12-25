@@ -271,7 +271,7 @@
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
             <!-- #1645 M2 — channel messages at a steady rhythm; shown only
                  while /api/config/client says automaticSenders is on. -->
-            <button class="tab-btn" data-tab="automatic-senders" hidden>Automatic senders</button>
+            <button class="tab-btn" data-tab="automatic-senders" hidden>Bots</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
             <button class="tab-btn" data-tab="hardware">Hardware</button>
             <button class="tab-btn" data-tab="power">Power cut</button>
