@@ -43,6 +43,20 @@ type KnownChannelEntry struct {
 	Key         string `json:"key,omitempty"` // optional PSK (base64) — present for some entries
 	Region      string `json:"region"`        // ISO 3166-1 alpha-2 lowercase
 	RegionName  string `json:"regionName,omitempty"`
+	// Source is "meshguide" for a row of the meshguide file (#1326 M3);
+	// omitted for a catalogue entry. Place and Scope are the file's.
+	Source string `json:"source,omitempty"`
+	Place  string `json:"place,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+	// Where a meshguide row belongs (M3b): national, or DAGI kommune,
+	// landsdel and region codes.
+	National  bool     `json:"national,omitempty"`
+	Kommuner  []string `json:"kommuner,omitempty"`
+	Landsdele []string `json:"landsdele,omitempty"`
+	Regions   []string `json:"regions,omitempty"`
+	// Usage is how much a meshguide row's channel is used (M3c), omitted
+	// before the first count.
+	Usage *MeshguideUsage `json:"usage,omitempty"`
 }
 
 // KnownChannelsSnapshot is the immutable parsed catalogue surfaced over /api.
@@ -52,6 +66,9 @@ type KnownChannelsSnapshot struct {
 	FetchedAt   time.Time           `json:"fetchedAt"`
 	Source      string              `json:"source"`
 	Entries     []KnownChannelEntry `json:"entries"`
+	// Meshguide is the meshguide file's state; omitted when
+	// meshguideChatsPath is unset (#1326 M3).
+	Meshguide *MeshguideStatus `json:"meshguide,omitempty"`
 }
 
 // upstreamPayload mirrors the channels-by-country.json shape.
@@ -127,6 +144,7 @@ func filterSnapshotByRegion(snap *KnownChannelsSnapshot, region string) *KnownCh
 		FetchedAt:   snap.FetchedAt,
 		Source:      snap.Source,
 		Entries:     []KnownChannelEntry{},
+		Meshguide:   snap.Meshguide,
 	}
 	for _, e := range snap.Entries {
 		if e.Region == region {
