@@ -69,6 +69,9 @@ func TestRequestNameShareEnough1765(t *testing.T) {
 		{149, 150, 100, false},
 		{math.MaxUint32, math.MaxUint32, 100, true},
 		{math.MaxUint32 - 1, math.MaxUint32, 100, false},
+		// Wrong if either product were kept in 32 bits.
+		{50_000_000, 100_000_000, 50, true},
+		{49_999_999, 100_000_000, 50, false},
 	} {
 		if got := requestNameShareEnough(tc.named, tc.total, tc.percent); got != tc.want {
 			t.Errorf("%d of %d at %d%%: %v", tc.named, tc.total, tc.percent, got)
