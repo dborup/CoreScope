@@ -706,6 +706,7 @@ Server settings for the **Exit node** label on observers; the values shown are t
 | `enabled` | `true` | Counts requests and serves them. With `false` the two lists are not served. |
 | `windowDays` | `7` | Days counted, 1 to 14. |
 | `listRequestersFromPerDay` | `100` | A sender prefix shows a node name only when it sends at least this many requests a day and has logged in to the receiver; otherwise only the prefix and count show. `0` or more. |
+| `nameMinSharePercent` | `50` | Analytics › Requests puts a name on a sender row only when the receivers that give it account for at least this share of the row's requests, exactly at the limit included. A whole number from 0 to 100; `0` names the row whenever those receivers agree. Below the limit each of the five receivers in **Asks most** shows its own name. Node pages are not affected. |
 
 Invalid values use the defaults. Restart the server after changing them.
 

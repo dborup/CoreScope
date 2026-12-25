@@ -633,7 +633,8 @@
     "enabled": true,
     "windowDays": 7,
     "listRequestersFromPerDay": 100,
-    "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. Invalid values use the defaults shown. Restart the server after changing these settings."
+    "nameMinSharePercent": 50,
+    "_comment": "#1335: public GET /api/nodes/{pubkey}/requests for repeaters, room servers and sensors. One count per first key byte over windowDays (1-14), independent of exitNodeHint. A sender byte needs at least listRequestersFromPerDay REQs per day (non-negative) and a login to this destination byte to show a visible node name. Otherwise only the prefix and count appear. #1765: a sender row of Analytics > Requests shows its probable name only when the receivers that name it account for at least nameMinSharePercent of the row's requests (a whole number, 0-100; 0 shows it whenever those receivers agree); below that, each receiver shows its own name. Invalid values use the defaults shown. Restart the server after changing these settings."
   },
   "automaticSenders": {
     "enabled": false,
