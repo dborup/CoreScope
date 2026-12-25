@@ -51,7 +51,7 @@ function makeEl(tag) {
   Object.defineProperty(el, 'innerHTML', { set() { throw new Error('innerHTML used'); }, get() { return ''; } });
   return el;
 }
-const doc = { createElement: makeEl, activeElement: null };
+const doc = { createElement: makeEl, createElementNS: (ns, t) => makeEl(t), activeElement: null };
 function all(root, pred, out = []) {
   if (pred(root)) out.push(root);
   root.children.forEach(c => all(c, pred, out));
@@ -63,7 +63,7 @@ const text = (root) => (root.textContent || '') + root.children.map(text).join('
 
 const ctx = { window: {}, URLSearchParams, Math, Number, String, Array, Object, Promise, encodeURIComponent, console };
 vm.createContext(ctx);
-for (const f of ['public/observer-relays.js', 'public/node-relays.js']) {
+for (const f of ['public/layered-layout.js', 'public/relay-graph.js', 'public/observer-relays.js', 'public/node-relays.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx);
 }
 const R = ctx.window.ObserverRelays;
@@ -275,6 +275,44 @@ t('nodes.js wires the card: kept across re-renders, ?section=relays scrolls to i
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   // Both are read when the page draws, not when they load: order is free.
   assert.ok(html.includes('src="observer-relays.js?v=__BUST__"') && html.includes('src="node-relays.js?v=__BUST__"'), 'scripts not loaded');
+});
+
+// ---- #951 M3: the drawn graph on the node page ----
+t('sectionHash: closing the card drops relaysGraph too', () => {
+  assert.strictEqual(N.sectionHash('#/nodes/' + PK + '?section=relays&relaysGraph=1&tab=x', false, 24), '#/nodes/' + PK + '?tab=x');
+  assert.strictEqual(N.sectionHash('#/nodes/' + PK + '?relaysGraph=1', true, 24), '#/nodes/' + PK + '?relaysGraph=1&section=relays');
+});
+
+function withEdges() {
+  const r = resp();
+  r.edges = [{ from: PK, to: r.nodes[0].key, count: 60 }, { from: r.nodes[0].key, to: r.nodes[1].key, count: 20 }];
+  return r;
+}
+
+t('mount: ?relaysGraph=1 opens the graph; its button writes and drops relaysGraph=1', async () => {
+  const el = makeEl('div');
+  const api = fakeApi(withEdges());
+  const win = fakeWin('#/nodes/' + PK + '?section=relays&relaysGraph=1');
+  N.mount(el, PK, { api: api, win: win, doc: doc });
+  await tick();
+  const btn = byTestId(el, 'obs-relays-graph-toggle')[0];
+  assert.ok(btn, 'no graph button');
+  assert.strictEqual(btn.attrs['aria-expanded'], 'true');
+  assert.strictEqual(all(el, e => e.tagName === 'SVG').length, 1);
+  btn.click();
+  assert.strictEqual(win.location.hash, '#/nodes/' + PK + '?section=relays');
+  btn.click();
+  assert.strictEqual(win.location.hash, '#/nodes/' + PK + '?section=relays&relaysGraph=1');
+  assert.strictEqual(api.calls.length, 1, 'the graph asks the server nothing');
+});
+
+t('mount: a closed card never draws the graph', async () => {
+  const el = makeEl('div');
+  const api = fakeApi(withEdges());
+  N.mount(el, PK, { api: api, win: fakeWin('#/nodes/' + PK + '?relaysGraph=1'), doc: doc });
+  await tick();
+  assert.strictEqual(api.calls.length, 0);
+  assert.strictEqual(all(el, e => e.tagName === 'SVG').length, 0);
 });
 
 Promise.all(pending).then(() => {

@@ -13,11 +13,15 @@
  * survivor bias, unnamed prefixes, direct packets left out, hidden
  * repeaters only as a count.
  *
- * Pure helpers (windowFromHash, windowHash, groups, describe, pct,
- * errorText) need no DOM; section(resp, opts, doc) and
+ * Pure helpers (windowFromHash, windowHash, graphFromHash, graphHash,
+ * groups, describe, pct, errorText) need no DOM; section(resp, opts, doc) and
  * errorSection(message, opts, doc) build the body with createElement and
  * textContent only. window.ObserverRelays in the browser, module.exports
  * in Node.
+ *
+ * #951 M3: under the lists, "Show as a graph" (RelayGraph.panel,
+ * relay-graph.js) draws the same answer as a layered graph when pressed;
+ * ?relaysGraph=1 keeps it open across a reload.
  *
  * VISIBLE_ROWS could go into the customizer later (AGENTS.md rule 8).
  */
@@ -69,16 +73,32 @@
     return hashParams(hash).params.get('relays') === '7d' ? 168 : 24;
   }
 
-  // windowHash: hash with the window written (?relays=7d, or dropped for
-  // 24 h) and ?section=relays, so the link opens on this section. A section
-  // that opens a panel (PANEL_SECTIONS) is kept, so the panel stays open on
-  // the next reload; one that is only scrolled to gives way.
-  function windowHash(hash, hours) {
+  // relaysHash: hash with param name set to value (dropped for null) and
+  // ?section=relays, so the link opens on this section. A section that
+  // opens a panel (PANEL_SECTIONS) is kept, so the panel stays open on the
+  // next reload; one that is only scrolled to gives way.
+  function relaysHash(hash, name, value) {
     var h = hashParams(hash);
-    if (hours === 168) h.params.set('relays', '7d'); else h.params.delete('relays');
+    if (value != null) h.params.set(name, value); else h.params.delete(name);
     if (PANEL_SECTIONS.indexOf(h.params.get('section')) < 0) h.params.set('section', 'relays');
     var qs = h.params.toString();
     return h.base + (qs ? '?' + qs : '');
+  }
+
+  // windowHash: hash with the window written (?relays=7d, or dropped for
+  // 24 h).
+  function windowHash(hash, hours) {
+    return relaysHash(hash, 'relays', hours === 168 ? '7d' : null);
+  }
+
+  // graphFromHash: the graph is open (?relaysGraph=1, #951 M3).
+  function graphFromHash(hash) {
+    return hashParams(hash).params.get('relaysGraph') === '1';
+  }
+
+  // graphHash: hash with the graph open (relaysGraph=1) or closed.
+  function graphHash(hash, open) {
+    return relaysHash(hash, 'relaysGraph', open ? '1' : null);
   }
 
   function windowLabel(hours) {
@@ -359,7 +379,8 @@
   }
 
   // section: the body under the heading. opts.hours is the asked window;
-  // opts.onWindow(hours) is called by the window buttons.
+  // opts.onWindow(hours) is called by the window buttons; opts.graphOpen
+  // opens the graph, opts.onGraph(open) is called by its button.
   function section(resp, opts, doc) {
     doc = doc || document;
     opts = opts || {};
@@ -401,6 +422,9 @@
       }
       rowList(doc, root, g.carried, 'Carried (had alternatives)', 'obs-relays-carried');
       rowList(doc, root, g.unnamed, 'Unnamed hops (one hash can be several repeaters)', 'obs-relays-unnamed');
+      var RG = typeof window !== 'undefined' ? window.RelayGraph : null;
+      var graph = RG && RG.panel(resp, { open: !!opts.graphOpen, onToggle: opts.onGraph }, doc);
+      if (graph) root.appendChild(graph);
     }
 
     var notes = el(doc, 'ul', 'obs-relays-notes text-muted');
@@ -417,8 +441,12 @@
     VISIBLE_ROWS: VISIBLE_ROWS,
     windowFromHash: windowFromHash,
     windowHash: windowHash,
+    graphFromHash: graphFromHash,
+    graphHash: graphHash,
     windowLabel: windowLabel,
     pct: pct,
+    count: count,
+    label: label,
     groups: groups,
     belowRuleReason: belowRuleReason,
     describe: describe,

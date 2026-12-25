@@ -35,6 +35,7 @@ run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
 run test-observer-relays.js
 run test-layered-layout.js
+run test-relay-graph.js
 run test-issue-1686-observer-relays-retry.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js

@@ -1846,6 +1846,31 @@ a.obs-relays-name { color: var(--link-color); }
 .obs-relays-retry { margin-top: 8px; min-height: 44px; }
 .obs-relays-retry[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .obs-relays .obs-dn-note { overflow-wrap: anywhere; }
+/* #951 M3: the relay graph (relay-graph.js), drawn on a press. It scrolls in
+ * its own box and never widens the page; existing theme colours only. */
+.obs-relays-graph { margin-top: 12px; min-width: 0; }
+.obs-relays-graph-toggle { min-height: 44px; }
+.obs-relays-graph-body { margin-top: 8px; min-width: 0; }
+/* rtl: the box starts scrolled to its right end, where the observer (or node) is. */
+.obs-relays-graph-box { direction: rtl; max-width: 100%; max-height: 70vh; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); }
+.obs-relays-graph-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-relays-graph-svg { display: block; direction: ltr; }
+.obs-relays-graph-svg text { font-size: 12px; fill: var(--text); }
+.obs-relays-graph-svg text.obs-relays-graph-col { font-size: 11px; fill: var(--text-muted); }
+.obs-relays-graph-edge { fill: none; stroke: var(--accent); stroke-opacity: 0.65; }
+.obs-relays-graph-edge-unknown { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-arrow { fill: var(--accent); }
+.obs-relays-graph-node rect { fill: var(--card-bg); stroke: var(--border); stroke-width: 1; }
+a.obs-relays-graph-node text { fill: var(--link-color); }
+a.obs-relays-graph-node:focus { outline: none; }
+a.obs-relays-graph-node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
+.obs-relays-graph-unknown rect { stroke: var(--text-muted); stroke-dasharray: 4 3; }
+.obs-relays-graph-svg .obs-relays-graph-unknown text { fill: var(--text-muted); }
+.obs-relays-graph-dep rect { stroke: var(--warning); stroke-width: 3; }
+.obs-relays-graph-anchor rect { fill: var(--accent-strong); stroke: var(--accent-strong); }
+.obs-relays-graph-svg .obs-relays-graph-anchor text { fill: var(--text-on-accent); font-weight: 600; }
+.obs-relays-graph-note, .obs-relays-graph-legend { font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+.obs-relays-graph-links { font-size: 12px; margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 /* #951 M2: the node page's card (node-relays.js), closed until opened. */
 .node-relays-toggle { cursor: pointer; min-height: 44px; padding: 10px 0; box-sizing: border-box; font-weight: 600; font-size: 15px; }
 .node-relays-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
