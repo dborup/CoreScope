@@ -1024,6 +1024,8 @@
       reach: MyMeshReach, geo: GeoDistance,
       // #1303 M5: the completeness meter on owned cards (shared with #1306 M3).
       completeness: window.StationCompleteness || null,
+      // #1780: the repeater badges' line on a card (one request per page load).
+      badges: window.NodeBadges || null,
       tools: typeof window.nodeToolActions === 'function' && typeof window.mountConfigAction === 'function'
         ? { actions: window.nodeToolActions, mount: window.mountConfigAction } : null,
       timeAgo, truncate,

@@ -189,6 +189,9 @@ type dagiAreaStats struct {
 	// card's list reads, so it lists what the counts counted.
 	members []dagiAreaMember
 	bySlot  [][]int32
+	// holders is each kommune's busiest holder after this pass (#1780,
+	// stepKommuneHolders), by kommune code; at most one per kommune.
+	holders map[string]kommuneHold
 }
 
 // DagiAreaTotals is national, from the same pass: visible nodes only.
@@ -739,6 +742,17 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
+	// #1780: the busiest holders, stepped once per scheduled pass from
+	// the last one. A pass forced soon after (a blacklist change) keeps
+	// them; a holder it no longer lists simply shows no badge until then.
+	s.dagiHoldMu.Lock()
+	if s.dagiHoldGap > 0 && !s.dagiHoldAt.IsZero() && now.Sub(s.dagiHoldAt) < s.dagiHoldGap {
+		st.holders = s.dagiHolders
+	} else {
+		st.holders = stepKommuneHolders(s.dagiHolders, st)
+		s.dagiHolders, s.dagiHoldAt = st.holders, now
+	}
+	s.dagiHoldMu.Unlock()
 	t1 := time.Now()
 	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock
 	st.gapDistance = time.Since(t1)

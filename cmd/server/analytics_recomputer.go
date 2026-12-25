@@ -540,8 +540,12 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	// #1002 M1: every DAGI area in one pass; only with DAGI on and the
 	// asset loaded, so a deployment without it runs no extra pass.
 	if s.dagiMembership() != nil {
+		dagiEvery := pickInterval(ov.DagiAreas, defaultInterval)
+		s.dagiHoldMu.Lock()
+		s.dagiHoldGap = dagiEvery / 2 // #1780: half, so a late scheduled pass still steps
+		s.dagiHoldMu.Unlock()
 		s.recompDagiAreas = newAnalyticsRecomputer(
-			"dagi-areas", pickInterval(ov.DagiAreas, defaultInterval),
+			"dagi-areas", dagiEvery,
 			func() interface{} {
 				if st := s.computeDagiAreaStats(s.dagiAreaClock()); st != nil {
 					return st

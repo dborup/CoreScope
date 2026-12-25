@@ -66,6 +66,7 @@ var serverKeys = []string{
 	"meshguideChatsPath",
 	"moments",
 	"neighborGraph",
+	"nodeBadges",
 	"nodeBlacklist",
 	"nodeColors",
 	"nodes",

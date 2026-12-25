@@ -804,6 +804,17 @@ type PacketStore struct {
 	// flips a flag so a query built from a fresh flag read instead of the
 	// snapshot is caught too.
 	ingestAfterColsHook func()
+
+	// #1780: each kommune's busiest holder after the last DAGI pass, by
+	// kommune code (at most one each), so the next pass keeps it until
+	// another repeater is clearly ahead (node_badges.go).
+	// A pass sooner than dagiHoldGap after the last step (one forced by a
+	// blacklist change) keeps the holders: only the scheduled passes
+	// count. 0 (no recomputer, as in tests): every pass steps.
+	dagiHoldMu  sync.Mutex
+	dagiHolders map[string]kommuneHold
+	dagiHoldAt  time.Time
+	dagiHoldGap time.Duration
 }
 
 // Precomputed distance records for fast analytics aggregation.

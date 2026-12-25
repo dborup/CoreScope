@@ -116,6 +116,11 @@ type Server struct {
 	areaLinksSnap atomic.Pointer[areaLinksSnapshot]
 	// areaTrafficSnap is the last traffic walk (#1036 M3, dagi_traffic.go).
 	areaTrafficSnap atomic.Pointer[areaTrafficSnapshot]
+	// #1780: the node badges' encoded answer and the builds it came from
+	// (node_badges.go).
+	nodeBadgesSnap atomic.Pointer[nodeBadgesCache]
+	nodeBadgesMu   sync.Mutex           // one build at a time: it steps hubHolders
+	hubHolders     map[string]hubHolder // the hub per kommune code, at most one each
 
 	// #2073 node-detail advert route breakdown, per pubkey
 	// (node_advert_routes_cache.go).
@@ -488,6 +493,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
 	r.HandleFunc("/api/analytics/dagi-links", s.handleAnalyticsDagiLinks).Methods("GET")          // #1036 M1
 	r.HandleFunc("/api/analytics/dagi-links/cuts", s.handleAnalyticsDagiCuts).Methods("GET")      // #1036 M2
+	r.HandleFunc("/api/analytics/node-badges", s.handleAnalyticsNodeBadges).Methods("GET")        // #1780 M1
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET")         // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")             // #1114 M1
