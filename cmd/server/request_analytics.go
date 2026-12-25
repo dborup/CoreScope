@@ -46,8 +46,9 @@ type RequestSenderRow struct {
 }
 
 // The row's probable name: given only when every pair named by the
-// #1335 rule names this one key, and only for those pairs' receivers and
-// requests, never for the whole row.
+// #1335 rule names this one key, and those pairs' requests are at least
+// repeaterRequestStats.nameMinSharePercent of the row's (#1765). It holds
+// only for those pairs' receivers and requests, never for the whole row.
 type RequestSenderName struct {
 	RequesterIdentity
 	Receivers int    `json:"receivers"`
@@ -196,7 +197,9 @@ func (p *requestSnapshot) requestAnalytics(cfg RepeaterRequestStatsConfig, vis r
 		for _, rank := range v.keyed {
 			claim(rank, pairName(rank, rank.src))
 		}
-		if single && name.Pubkey != "" {
+		// #1765: and only when those pairs carry enough of the row. Below
+		// that, each listed receiver still shows the name it gives.
+		if single && name.Pubkey != "" && requestNameShareEnough(name.Requests, row.Requests, cfg.NameMinSharePercent) {
 			row.Name = &name
 		}
 		out.Senders.Rows = append(out.Senders.Rows, row)
@@ -228,4 +231,11 @@ func requestRoleRank(role string) int {
 		return 0
 	}
 	return 1
+}
+
+// requestNameShareEnough reports whether named requests are at least
+// percent of total (#1765), exactly at the limit included. In uint64 a
+// uint32 times 100 cannot overflow, and no division can round.
+func requestNameShareEnough(named, total uint32, percent int) bool {
+	return uint64(named)*100 >= uint64(percent)*uint64(total)
 }

@@ -90,6 +90,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-release-walk.js
 run test-1645-automatic-senders.js

@@ -198,7 +198,7 @@ func TestRepeaterRequestsSkewLateObservation1481(t *testing.T) {
 // The exit hint shares the counter but keeps its own rule: it refuses a
 // session REQ stamped after the server's hour and counts that once.
 func TestRepeaterRequestsSkewHintUnchanged1481(t *testing.T) {
-	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}}
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}}
 	s, h := requestServer(t, cfg)
 	requestProof1335(s.store, boundary1481.Add(-24*time.Hour))
 	c := s.store.exitHint
@@ -393,7 +393,7 @@ func TestRepeaterRequestsSlotTaken1509(t *testing.T) {
 // tolerance is counted in outOfWindow by the hint only, not again by the
 // request stats.
 func TestRepeaterRequestsBeyondCountedOnce1509(t *testing.T) {
-	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0}}
+	cfg := &Config{RepeaterRequestStats: &RepeaterRequestStatsConfig{true, 1, 0, 0}}
 	s, _ := requestServer(t, cfg)
 	c := s.store.exitHint
 	skewed1481(c, PayloadREQ, eh1282Req("ab", "11"), boundary1481.Add(-time.Second), skewBeyond1481)
