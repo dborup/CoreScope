@@ -1341,11 +1341,11 @@ func TestBuildTransmissionWhereRFC3339(t *testing.T) {
 		if len(args) != 1 {
 			t.Errorf("expected 1 arg, got %d", len(args))
 		}
-		// PR #1187 r2: RFC3339 since/until MUST use observations.timestamp
-		// subquery so re-observed packets (older first_seen but recent
-		// observation) are still included. Anything else breaks semantics.
-		if !strings.Contains(where[0], "observations") || !strings.Contains(where[0], "timestamp >= ?") {
-			t.Errorf("expected observations.timestamp subquery for RFC3339 since, got %q", where[0])
+		// #1692 (replaces PR #1187 r2's observations.timestamp subquery):
+		// since/until select by the first time heard, with the string
+		// compare the in-memory filter uses, so both sources agree.
+		if where[0] != "t.first_seen > ?" || args[0] != q.Since {
+			t.Errorf("expected t.first_seen > since for RFC3339 since, got %q %v", where[0], args)
 		}
 	})
 
@@ -1358,8 +1358,8 @@ func TestBuildTransmissionWhereRFC3339(t *testing.T) {
 		if len(args) != 1 {
 			t.Errorf("expected 1 arg, got %d", len(args))
 		}
-		if !strings.Contains(where[0], "observations") || !strings.Contains(where[0], "timestamp <= ?") {
-			t.Errorf("expected observations.timestamp subquery for RFC3339 until, got %q", where[0])
+		if where[0] != "t.first_seen < ?" || args[0] != q.Until {
+			t.Errorf("expected t.first_seen < until for RFC3339 until, got %q %v", where[0], args)
 		}
 	})
 
