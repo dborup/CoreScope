@@ -113,7 +113,11 @@ path profiles and node links, and uses the same `/p` route.
 Copy link keeps the plain link when:
 
 - an observation is selected (`?obs=<id>`): `/p` does not carry an
-  observation, so the plain `#/packets/<hash>?obs=<id>` link keeps it;
+  observation, so the plain `#/packets/<hash>?obs=<id>` link keeps it. A
+  selected observation is one picked in the detail, or one a pasted
+  `?obs=` link names. The observation a list row opens on is not a pick:
+  Copy link hands out `/p?packet=` for it, also after Back, Forward or a
+  reload (the browser keeps that in the history entry, #1735);
 - the packet has no 16-hex hash (`/p?packet=` takes the hash only, never a
   numeric id);
 - the Ping scores page's View Path links (`#/ping-scores/…`): they show

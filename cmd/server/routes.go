@@ -948,6 +948,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Tiles:               s.cfg.Tiles,
 		Customizer:          CustomizerClientConfig{DisabledTabs: disabledTabs, OneByteHopsDefault: s.cfg.OneByteHopsDefault()},
 		ClientRxCoverage:    s.cfg.ClientRxCoverageEnabled(),
+		RequestStats:        s.cfg.repeaterRequestStatsConfig().Enabled,
 		Moments:             s.cfg.momentsClientConfig(),
 		Kiosk:               s.cfg.kioskClientConfig(),
 		Seasonal:            s.cfg.seasonalClientConfig(),

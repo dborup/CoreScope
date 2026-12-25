@@ -7,7 +7,10 @@
  * Also deep links (as, asstate), the keyboard, warming up (a link keeps its
  * run), truncated and a 404; a flood and a scoped sender behind one
  * repeater as two rows; a detail opened near the bottom of a phone screen
- * scrolled into view. External requests are blocked in Chromium.
+ * scrolled into view. #1735: a mixed route labelled, direction marks out of
+ * the More button's name, a joined emoji kept whole at the cap, and a
+ * link kept while warming up says to reload. External requests are
+ * blocked in Chromium.
  */
 'use strict';
 const assert = require('node:assert/strict');
@@ -250,6 +253,30 @@ const flat = s => s.replace(/\s+/g, ' ');
       }, { width, height, answer: twoSenders });
     }
 
+    // #1735 R1-R3: a mixed route is labelled; direction marks leave the
+    // More button's name; a long name keeps its joined emoji whole.
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const leftovers = Object.assign({}, sample, { entries: [
+      entry({ id: ID(31), routeClass: 'tflood', periodSec: 600, since: T(30), lastSeen: T(0.1), running: true, channelName: '#x\u2069\u202Eafter-pdi' }),
+      entry({ id: ID(32), routeClass: 'mixed', periodSec: 1200, since: T(30), lastSeen: T(0.2), running: true, channelName: '#' + 'a'.repeat(29) + family + 'tail' }),
+    ] });
+    for (const [width, height] of [[1280, 800], [375, 560]]) {
+      await check(`${width}x${height}: #1735 a mixed route says route unclear, marks leave the label, a joined emoji stays whole`, async (page) => {
+        await page.goto(BASE + '/#/analytics?tab=automatic-senders');
+        await page.waitForSelector('.as-table');
+        const mixed = page.locator(`tr.as-row[data-id="${ID(32)}"]`);
+        const cellText = await mixed.locator('.as-channel').innerText();
+        assert(/route unclear/.test(cellText), cellText);
+        assert(cellText.includes('#' + 'a'.repeat(29) + family + '…'), JSON.stringify(cellText));
+        const mixedLabel = await mixed.locator('.as-toggle').getAttribute('aria-label');
+        assert(mixedLabel.includes('\u2068#' + 'a'.repeat(29) + family + '…\u2069, route unclear'), JSON.stringify(mixedLabel));
+        const scopedLabel = await page.locator(`.as-toggle[data-id="${ID(31)}"]`).getAttribute('aria-label');
+        assert.equal(scopedLabel, 'Show details and runs of \u2068#xafter-pdi\u2069, scoped');
+        await noSidewaysScroll(page);
+        if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `1735-${width}-leftovers.png`), fullPage: true });
+      }, { width, height, answer: leftovers });
+    }
+
     await check('375x560: More on the last card shows the start of its detail above the bottom nav', async (page) => {
       await page.goto(BASE + '/#/analytics?tab=automatic-senders');
       await page.waitForSelector('.as-table');
@@ -276,8 +303,9 @@ const flat = s => s.replace(/\s+/g, ' ');
       assert.equal((await hashParams(page)).as, 'f'.repeat(32), 'as dropped while warming up');
       assert.equal(await page.locator('.as-detail').count(), 0);
       const notes = await page.locator('.as-warn').allInnerTexts();
-      assert.equal(notes.length, 3, JSON.stringify(notes));
-      assert(/rebuilding/.test(notes[0]) && /full/.test(notes[1]) && /limit/.test(notes[2]), JSON.stringify(notes));
+      assert.equal(notes.length, 4, JSON.stringify(notes));
+      // #1735 R4: the kept link says how to open it.
+      assert(/rebuilding/.test(notes[0]) && /Reload in a minute to open the linked run/.test(notes[1]) && /full/.test(notes[2]) && /limit/.test(notes[3]), JSON.stringify(notes));
       await noSidewaysScroll(page);
     }, { width: 375, height: 560, answer: Object.assign({}, sample, { warmingUp: true, truncated: true, coverageReduced: true }) });
 

@@ -52,9 +52,14 @@
   }
 
   // "scoped" for a sender whose messages carry transport codes (route types
-  // 0 and 3, firmware docs/packet_format.md: a region scope), else nothing.
+  // 0 and 3, firmware docs/packet_format.md: a region scope). "route
+  // unclear" when the server could not tell (mixed: observers disagree on a
+  // message's header; unknown), so such a row never reads as a second,
+  // unscoped sender (#1735 R1). Plain flood and direct, or no class from an
+  // older server: nothing.
   function routeText(e) {
-    return e.routeClass === 'tflood' || e.routeClass === 'tdirect' ? 'scoped' : '';
+    if (e.routeClass === 'tflood' || e.routeClass === 'tdirect') return 'scoped';
+    return e.routeClass === 'mixed' || e.routeClass === 'unknown' ? 'route unclear' : '';
   }
 
   // Running first, then the newest last message.
@@ -164,9 +169,26 @@
     return b ? s + ', ' + b : s;
   }
 
+  // chars: a string's characters as a reader sees them (grapheme clusters),
+  // so a joined emoji (ZWJ sequence, flag, skin tone) stays whole; code
+  // points where Intl.Segmenter is missing. Never UTF-16 units. The same
+  // helper as chars() in relay-graph.js (PR 1722), to be shared later.
+  var segmenter = null;
+  function chars(s) {
+    if (segmenter === null) {
+      segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false;
+    }
+    if (!segmenter) return Array.from(s);
+    return Array.from(segmenter.segment(s), function (x) { return x.segment; });
+  }
+
+  // A name capped at MAX_NAME characters (#1735 R3). A name of at most
+  // MAX_NAME UTF-16 units has no more characters than that.
   function capName(name) {
-    var chars = Array.from(str(name));
-    return chars.length > MAX_NAME ? chars.slice(0, MAX_NAME - 1).join('') + '…' : chars.join('');
+    var s = str(name);
+    if (s.length <= MAX_NAME) return s;
+    var c = chars(s);
+    return c.length > MAX_NAME ? c.slice(0, MAX_NAME - 1).join('') + '…' : s;
   }
 
   function senderList(e) {
@@ -205,6 +227,9 @@
     var coverage = from ? 'Seen since ' + fmt(from) + '. ' + restart : 'The server has not seen any data yet. ' + restart;
     var notes = [];
     if (d.warmingUp === true) notes.push('The server is still rebuilding this list after a restart, so it may be incomplete.');
+    // A linked run kept while warming up (resolveView) opens nothing yet:
+    // the page fetches once per visit, so say how to open it (#1735 R4).
+    if (d.warmingUp === true && view.id && !findRun(all, view.id)) notes.push('This link names a run that is not rebuilt yet. Reload in a minute to open the linked run.');
     if (d.truncated === true) notes.push('The list is full and every entry in it is running, so new ones are not added until one stops.');
     if (d.coverageReduced === true) notes.push('A capacity limit on the server cut some evidence, so a sender may be missing or show fewer messages.');
     var empty = '';
@@ -230,7 +255,11 @@
     if (text != null) e.textContent = text;
     return e;
   }
-  function bdi(text) { return h('bdi', null, text); }
+  // A name's own direction marks (embeddings, overrides and isolates) are
+  // removed: a stray U+2069 ends the isolate around the name early, <bdi>
+  // included, and an override after it turns the text (#1735 R2).
+  var BIDI_MARKS = /[\u202A-\u202E\u2066-\u2069]/g;
+  function bdi(text) { return h('bdi', null, str(text).replace(BIDI_MARKS, '')); }
 
   function hopCell(td, e) {
     var m = hopModel(e);
@@ -253,9 +282,11 @@
   }
 
   // The More button's name: the channel capped like the cell, isolated
-  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>.
+  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>, and
+  // without the name's own direction marks (#1735 R2).
   function toggleLabel(e, isOpen) {
-    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + capName(channelText(e)) + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
+    var name = capName(channelText(e).replace(BIDI_MARKS, ''));
+    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
   function cell(tr, label, cls) {

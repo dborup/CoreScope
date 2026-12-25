@@ -103,10 +103,16 @@ test('signed out: boot asks the config only, never GET /api/account', async () =
   // skipped read must still sign this page out.
   p.ctx.MyNodes.setAccount('a1b2c3d4', [{ pubkey: PK, name: 'n' }], 50, ['id-a1'], false);
   assert.equal(p.ctx.MyNodes.signedIn(), true, 'seeded as signed in');
+  // #342: the browser's own stars stay, the account's copy goes.
+  const ls = p.ctx.localStorage;
+  ls.setItem('meshcore-favorites', JSON.stringify([PK]));
+  ls.setItem('meshcore-account-favorites', JSON.stringify({ account: 'a1b2c3d4', favorites: [PK] }));
   await p.ctx.Account.boot();
   assert.deepEqual(p.calls.map(c => c.url), ['/api/account/config']);
   assert.equal(p.ctx.Account.signedIn(), false);
   assert.equal(p.ctx.MyNodes.signedIn(), false);
+  assert.equal(ls.getItem('meshcore-favorites'), JSON.stringify([PK]), 'own stars stay');
+  assert.equal(ls.getItem('meshcore-account-favorites'), null, "the account's stars are gone");
 });
 
 test('signed in: one GET /api/account with X-Account-Optional: 1, the account is read', async () => {
