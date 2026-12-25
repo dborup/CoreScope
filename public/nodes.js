@@ -425,10 +425,11 @@
   function renderPrefixPartners(n, table) {
     const list = Array.isArray(n.prefix_partners) ? n.prefix_partners : [];
     if (!list.length || n.role !== 'repeater') return '';
-    const hashIssues = '#/analytics?tab=collisions&section=collisionRiskSection';
     const own = String(n.public_key || '').toLowerCase();
     const lines = list.map(p => {
       const pk = String(p.public_key || '');
+      // Hash Issues opens at the line's own prefix size (#1807).
+      const hashIssues = `#/analytics?tab=collisions&bytes=${p.bytes === 2 ? 2 : 1}&section=collisionRiskSection`;
       const facts = [];
       if (p.dist_km != null) facts.push(formatDistance(p.dist_km) + ' away');
       if (p.common_neighbors != null) facts.push(`${p.common_neighbors} neighbour${p.common_neighbors === 1 ? '' : 's'} in common`);

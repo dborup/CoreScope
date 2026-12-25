@@ -53,6 +53,17 @@ test('several partners: the named one, then "and N more" linking to Hash Issues'
   assert.ok(/and 1 more\b/.test(one), one);
 });
 
+test('each line links Hash Issues at its own prefix size (#1807: bytes=2 on the 2-byte line)', () => {
+  const two = partner({ bytes: 2, prefix: '4932', public_key: k('493299'), name: 'Charlie', others: 3 });
+  const n = self({ public_key: k('493211'), prefix_partners: [partner({ public_key: k('4932aa') }), two] });
+  const html = line(n, true);
+  const lines = html.split('</div>');
+  const hrefs = l => (l.match(/href="#\/analytics\?[^"]*"/g) || []);
+  assert.ok(hrefs(lines[0]).length && hrefs(lines[0]).every(h => /[?&]bytes=1(&|")/.test(h)), lines[0]);
+  assert.ok(hrefs(lines[1]).length && hrefs(lines[1]).every(h => /[?&]bytes=2(&|")/.test(h)), lines[1]);
+  assert.ok(hrefs(lines[1]).every(h => /tab=collisions/.test(h) && /section=collisionRiskSection/.test(h)), lines[1]);
+});
+
 test('a single partner still links Hash Issues', () => {
   assert.ok(/href="#\/analytics\?tab=collisions/.test(line(self({ prefix_partners: [partner()] }), true)));
 });

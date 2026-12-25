@@ -235,6 +235,11 @@ async function newNodePage(browser, vp, theme, nodes) {
     if (other) {
       body.node.prefix_partners = [{ bytes: 1, prefix: body.node.public_key.slice(0, 2).toUpperCase(),
         public_key: other.public_key, name: other.name, dist_km: 1.0, common_neighbors: 8, are_neighbors: true, others: 2 }];
+      // #1807: A also has a 2-byte line, whose links open the 2-byte list.
+      if (body.node.public_key === nodes.a.public_key) {
+        body.node.prefix_partners.push({ bytes: 2, prefix: body.node.public_key.slice(0, 4).toUpperCase(),
+          public_key: other.public_key, name: other.name, dist_km: 1.0, common_neighbors: 3, are_neighbors: false, others: 1 });
+      }
     }
     return route.fulfill({ response: res, json: body });
   });
@@ -272,6 +277,8 @@ function checkLine(r, other, theme, where) {
   assert(/1\.0 km away · 8 neighbours in common · neighbours of each other; and 2 more/.test(r.text), `${where}: ${r.text}`);
   assert(r.links.includes('#/nodes/' + encodeURIComponent(other.public_key)), `${where}: no link to the partner ${r.links}`);
   assert(r.links.some(h => h.startsWith('#/analytics?tab=collisions')), `${where}: no link to Hash Issues ${r.links}`);
+  // #1807: each line's Hash Issues links carry its prefix size.
+  assert(r.links.some(h => /^#\/analytics\?tab=collisions&bytes=1&/.test(h)), `${where}: no bytes=1 link ${r.links}`);
   assert(r.contrast >= 4.5, `${where}: contrast ${r.contrast}`);
   assert(r.inside && r.overflow <= 0, `${where}: off screen or sideways scroll ${r.overflow}px`);
 }
@@ -285,10 +292,13 @@ async function nodePage(browser, vp, theme, nodes) {
     console.log(`    ${theme} full page A: "${r.text}" contrast ${r.contrast}`);
     assert(r.inTable && !r.inTopCard, 'the line is not in the overview table');
     checkLine(r, nodes.b, theme, 'A full page');
+    assert(r.text.includes('Shares the 2-byte prefix ' + nodes.a.public_key.slice(0, 4).toUpperCase()), 'A: no 2-byte line: ' + r.text);
+    const two = await page.locator(sel + ' div').nth(1).locator('a[href^="#/analytics"]').evaluateAll(as => as.map(a => a.getAttribute('href')));
+    assert(two.length && two.every(h => /[?&]bytes=2&/.test(h)), 'A: the 2-byte line\'s Hash Issues link lacks bytes=2: ' + two);
     await page.locator(sel).scrollIntoViewIfNeeded();
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/1787-${vp.label}-${theme}-node.png` });
     // Both nodes of the pair: follow the link to the partner.
-    const link = page.locator(sel + ' a[href^="#/nodes/"]');
+    const link = page.locator(sel + ' a[href^="#/nodes/"]').first(); // the 1-byte line's (A has a 2-byte line too)
     await (vp.mobile ? link.tap() : link.click());
     await page.waitForFunction(pk => location.hash.includes(pk), nodes.b.public_key);
     await page.waitForFunction(o => { const el = document.querySelector(o.sel); return el && el.innerHTML.includes(o.pk); }, { sel, pk: encodeURIComponent(nodes.a.public_key) });
@@ -305,6 +315,25 @@ async function nodePage(browser, vp, theme, nodes) {
     await page.waitForFunction(() => /Hash Prefix/.test(document.body.textContent));
     assert(await page.locator('[data-prefix-partners]').count() === 0, 'a companion shows a prefix line');
     assert(!seen.some(p => p.includes('hash-collisions')), 'a node page asked for the collision analytics');
+    assert(!errors.length, 'page errors: ' + errors.join('; '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+// #1807: the 2-byte line's "N more" opens Hash Issues on the 2-byte list.
+async function twoByteLink(browser, vp, nodes) {
+  const { ctx, page, errors } = await newNodePage(browser, vp, 'light', nodes);
+  try {
+    await page.goto(BASE + '/#/nodes/' + encodeURIComponent(nodes.a.public_key), { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#row-prefix-partners');
+    const more = page.locator('#row-prefix-partners div').nth(1).getByRole('link', { name: '1 more' });
+    await (vp.mobile ? more.tap() : more.click());
+    await page.waitForFunction(() => location.hash.startsWith('#/analytics'));
+    await page.waitForSelector('#hashByteSelector .hash-byte-btn', { timeout: 30000 });
+    await page.waitForFunction(() => { const b = document.querySelector('.hash-byte-btn.active'); return b && b.dataset.bytes === '2'; }, null, { timeout: 5000 }).catch(() => {});
+    const active = await page.locator('.hash-byte-btn.active').getAttribute('data-bytes');
+    assert(active === '2', `the 2-byte link opened the ${active}-byte list (${await page.evaluate(() => location.hash)})`);
     assert(!errors.length, 'page errors: ' + errors.join('; '));
   } finally {
     await ctx.close();
@@ -345,6 +374,7 @@ async function nodePage(browser, vp, theme, nodes) {
       await step(`${vp.label} ${theme}: Collision Risk lists the 49 group first and names its pairs`, () => collisionList(browser, vp, theme));
       await step(`${vp.label} ${theme}: both node pages of a pair say which node shares the prefix (#1787)`, () => nodePage(browser, vp, theme, nodes));
     }
+    await step(`${vp.label}: the 2-byte line's link opens the 2-byte Collision Risk list (#1807)`, () => twoByteLink(browser, vp, nodes));
   }
 
   await browser.close();
