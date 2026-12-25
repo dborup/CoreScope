@@ -10178,7 +10178,11 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 				byNode[pk] = n
 			}
 			n.packets++
-			n.lastSeen = tx.FirstSeen
+			// The newest advert by time (#1807): ingest can be out of
+			// order, so the last one in the store need not be the newest.
+			if tx.FirstSeen > n.lastSeen {
+				n.lastSeen = tx.FirstSeen
+			}
 			// #1788: a zero-hop direct advert whose path byte is entirely
 			// zero declares no size (the sender's path_len = 0 wiped the
 			// size bits, MeshCore src/Mesh.cpp sendZeroHop); every other
