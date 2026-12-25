@@ -27,8 +27,9 @@
  *      #/account?tab=links&node=<a node to link>; the picker and its code
  *      still work from inside it;
  *   7. the CSS uses theme variables only, and every icon is in the sprite;
- *   8. the rest of the page (My nodes, Notices, Your companions, Login
- *      methods, Display name) uses the same section heading row and rows.
+ *   8. the rest of the page (You follow, Notices, Your companions, Login
+ *      methods) uses the same section heading row and rows; Display name
+ *      is a settings row with the profile form.
  *
  * Usage: node test-1617-account-rows.js
  */
@@ -496,7 +497,7 @@ console.log('\n=== #1617 compact rows for Nodes you own (account-links.js) ===\n
     });
     // #1762: My nodes became "You follow" (the same section, heading row
     // and rows); Display name is a settings row, whose summary names it.
-    test('You follow and Display name (account.js) use the same section, heading row and rows', () => {
+    test('You follow uses the section, heading row and rows; Display name is a settings row holding the profile form (account.js)', () => {
       const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
       assert.match(src, /<section class="acct-section acct-section-mynodes" id="acct-follow" data-testid="account-follow">' \+ followHtml\(acc\)/);
       assert.match(src, /'<div class="acct-section-head"><h2 class="acct-h2">You follow /);

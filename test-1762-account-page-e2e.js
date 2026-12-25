@@ -27,7 +27,15 @@
  *      to You own with no reload and focus kept;
  *   6. the keyboard: Tab reaches each row's summary, Enter opens it,
  *      aria-expanded/open is said; Delete account still asks first;
- *   7. the page's height with 10 owned and 4 followed nodes at 375 px.
+ *   7. the page's height with 10 owned and 4 followed nodes at 375 px;
+ *   8. review of PR #1771: a refused My Mesh add or remove from an owned
+ *      row puts its button back, focus kept (F1); ?tab=constructor,
+ *      __proto__ and toString open nothing and throw nothing (F2); a
+ *      sign-out and a sign-in in one visit leave no row of the earlier
+ *      page open (F3a); Tab alone reaches the summaries and the open one
+ *      is said to be expanded (F4); the Notices summary reads the count
+ *      first, then "n new" (N1); an open Notices row has no empty strip
+ *      or empty line (N4).
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-1762-account-page-e2e.js
@@ -70,6 +78,7 @@ function makeState(own, fol, o) {
     notices: o.unread ? [{ id: 'n1', kind: 'co_owner_added', nodeName: 'Owned 3', pubkey: K(3), tier: 'verified', createdAt: DAY, read: false },
       { id: 'n2', kind: 'co_owner_left', nodeName: 'Owned 3', createdAt: DAY, read: false }] : [],
     displayName: 'Alice', showNamePublic: true,
+    refuseMy: !!o.refuseMy, signedOut: false, loginPolls: 0,
   };
 }
 
@@ -106,7 +115,14 @@ function makeState(own, fol, o) {
       const m = req.method();
       if (/\/owners$/.test(p)) return json(r, 200, { verifiedOwners: 0 });
       if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, passkeys: true });
+      if (p === '/api/account/session' && m === 'DELETE') { st.signedOut = true; return r.fulfill({ status: 204, body: '' }).catch(() => {}); }
+      if (p === '/api/account/login' && m === 'POST') {
+        return json(r, 202, { requestId: 'L1', code: 'AB12', redeemSecret: 's', expiresAt: Date.now() + 15 * 60e3, nameBudgetBytes: 31, suggestedName: 'Alice AB12' });
+      }
+      if (p === '/api/account/login/L1') return json(r, 200, { status: ++st.loginPolls < 2 ? 'pending' : 'proven', expiresAt: Date.now() + 60e3 });
+      if (p === '/api/account/session' && m === 'POST') { st.signedOut = false; return json(r, 200, { identityPrefix: 'aaaa1111', identityName: 'Alice', expiresAt: Date.now() + 30 * 86400e3 }); }
       if (p === '/api/account' && m === 'GET') {
+        if (st.signedOut) return json(r, 401, { error: 'not signed in' });
         return json(r, 200, {
           identityPrefix: 'aaaa1111', identityName: 'Alice', displayName: st.displayName, showNamePublic: st.showNamePublic, signedInAt: DAY,
           myNodes: st.my, links: st.links, notices: st.notices, unreadNotices: st.notices.filter((n) => !n.read).length,
@@ -139,6 +155,7 @@ function makeState(own, fol, o) {
       if (p === '/api/account/my-nodes' && m === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
         st.posts.push({ m, p, body });
+        if (st.refuseMy) return queue(null);
         return queue(() => {
           if (body.op === 'remove') st.my = st.my.filter((n) => n.pubkey !== body.pubkey);
           if (body.op === 'add') body.nodes.forEach((n) => { if (!st.my.some((x) => x.pubkey === n.pubkey)) st.my.push(Object.assign({ role: 'repeater' }, n)); });
@@ -148,11 +165,13 @@ function makeState(own, fol, o) {
       if (q && st.queued[q[1]]) {
         const x = st.queued[q[1]];
         if (++x.polls < 2) return json(r, 200, { status: 'queued' });
+        if (!x.apply) return json(r, 200, { status: 'error', error: 'refused by the test' });
         if (!x.applied) { x.applied = true; x.apply(); }
         return json(r, 200, { status: 'done' });
       }
       return json(r, 404, { error: 'Not found' });
     });
+    await ctx.route((u) => pathOf(u) === '/api/nodes/search', (r) => json(r, 200, { nodes: [{ public_key: 'aaaa1111'.repeat(8), name: 'Alice', role: 'companion' }] }));
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
@@ -182,6 +201,17 @@ function makeState(own, fol, o) {
   const rowState = (page) => page.evaluate(() => [...document.querySelectorAll('[data-testid="account-settings"] details')].map((d) => ({
     key: d.getAttribute('data-row'), open: d.open, title: d.querySelector('.acct-set-title').textContent,
     state: d.querySelector('.acct-set-state').textContent, attn: (d.querySelector('.acct-set-attn') || {}).textContent || '' })));
+  // focusedAx: the focused element as the browser's accessibility tree says it
+  // (role, name, expanded): what a screen reader is told.
+  async function focusedAx(page) {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const t = await cdp.send('Accessibility.getFullAXTree');
+      const prop = (n, k) => ((n.properties || []).find((x) => x.name === k) || { value: {} }).value.value;
+      const n = t.nodes.filter((x) => prop(x, 'focused') === true && !(x.role && x.role.value === 'RootWebArea')).pop();
+      return n ? { role: n.role && n.role.value, name: (n.name && n.name.value) || '', expanded: prop(n, 'expanded') } : {};
+    } finally { await cdp.detach(); }
+  }
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     await page.waitForTimeout(300);
@@ -274,8 +304,11 @@ function makeState(own, fol, o) {
         await open(page);
         const rows = await rowState(page);
         const nt = rows.find((r) => r.key === 'notices');
-        assert.strictEqual(nt.state, '2');
+        assert.strictEqual(nt.state, '2 notices');
         assert.strictEqual(nt.attn, '2 new');
+        // Review N1: the count first, then "2 new", for the eye and a screen reader.
+        const said = await page.evaluate(() => [...document.querySelectorAll('[data-testid="account-row-notices-toggle"] span')].map((e) => e.textContent));
+        assert.deepStrictEqual(said, ['Notices', '2 notices', '2 new']);
         assert(await page.isVisible('[data-testid="account-row-notices-attention"]'), 'the unread notices are not seen on the closed row');
         const si = rows.find((r) => r.key === 'signin');
         assert.strictEqual(si.attn, 'Code waiting');
@@ -286,6 +319,18 @@ function makeState(own, fol, o) {
         await page.waitForSelector('[data-testid="account-settings"]');
         assert((await rowState(page)).find((r) => r.key === 'notices').open, '?tab=notices does not open Notices');
         assert(await page.isVisible('[data-testid="account-notices-read"]'));
+        // Review N4: no empty strip above the first notice, no empty line under the button.
+        const gap = await page.evaluate(() => {
+          const sum = document.querySelector('[data-testid="account-row-notices-toggle"]').getBoundingClientRect();
+          const first = document.querySelector('[data-testid="account-notice"]').getBoundingClientRect();
+          const line = document.querySelector('[data-testid="account-notices-status"]');
+          const sec = document.querySelector('#acctNoticesHost > .acct-section');
+          return { gap: Math.round(first.top - sum.bottom), line: Math.round(line.getBoundingClientRect().height), lineMargin: getComputedStyle(line).marginTop, border: getComputedStyle(sec).borderTopWidth };
+        });
+        assert(gap.gap <= 2, 'a strip of ' + gap.gap + ' px above the first notice');
+        assert.strictEqual(gap.border, '0px', 'the notices section draws its own line under the summary');
+        assert.strictEqual(gap.line, 0, 'the empty status line takes ' + gap.line + ' px');
+        assert.strictEqual(gap.lineMargin, '0px');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });
@@ -307,6 +352,81 @@ function makeState(own, fol, o) {
       assert.strictEqual(f, 'account-owner-mymesh', 'focus went to ' + f);
       const counts = await nodeCounts(page);
       assert.strictEqual(counts[K(1)], 1);
+      assert.deepStrictEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+
+  // Review F1: a refused write from an owned row is taken back, and the
+  // row's button says so again, with focus kept on it.
+  for (const c of [{ key: 1, before: 'Remove from My Mesh', tapped: 'Add to My Mesh', op: 'remove' }, { key: 2, before: 'Add to My Mesh', tapped: 'Remove from My Mesh', op: 'add' }]) {
+    await step(`375x560: a refused ${c.op} from an owned row: the button tells the truth again, focus kept`, async () => {
+      const { ctx, page, st, errors } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, own: 3, fol: 1, refuseMy: true });
+      try {
+        await open(page);
+        const card = '[data-testid="account-owner-card"][data-pubkey="' + K(c.key) + '"]';
+        const btn = card + ' [data-testid="account-owner-mymesh"]';
+        const inMesh = (k) => page.evaluate((key) => MyNodes.keys().some((x) => x.toLowerCase() === key), k);
+        const wasIn = await inMesh(K(c.key));
+        await tapWhenSettled(page, card + ' [data-testid="account-owner-toggle"]');
+        assert.strictEqual(await page.textContent(btn), c.before);
+        await tapWhenSettled(page, btn);
+        await page.waitForFunction((a) => { const b = document.querySelector(a.btn); return b && b.textContent === a.t; }, { btn, t: c.tapped });
+        assert(st.posts.some((x) => x.body && x.body.op === c.op), 'no ' + c.op + ' sent');
+        // The refusal: "Not saved to your account", the node back as it was.
+        await page.waitForFunction(() => /Not saved to your account/.test((document.querySelector('.fav-notice') || {}).textContent || ''), null, { timeout: 20000 });
+        await page.waitForFunction((a) => { const b = document.querySelector(a.btn); return b && b.textContent === a.t; }, { btn, t: c.before }, { timeout: 10000 });
+        assert.strictEqual(await inMesh(K(c.key)), wasIn, 'My Mesh was not put back');
+        assert.strictEqual(await page.getAttribute(btn, 'data-in-mesh'), wasIn ? 'yes' : 'no');
+        assert.strictEqual(await page.getAttribute(card, 'data-open'), 'yes', 'the row closed');
+        const f = await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-testid'));
+        assert.strictEqual(f, 'account-owner-mymesh', 'focus went to ' + f);
+        assert.deepStrictEqual(errors, []);
+      } finally { await ctx.close(); }
+    });
+  }
+
+  // Review F2: a ?tab= named after an Object.prototype key opens nothing.
+  await step('1280x800: ?tab=constructor, __proto__ and toString open no row and throw nothing', async () => {
+    const { ctx, page, errors } = await newCtx({ viewport: { width: 1280, height: 800 }, own: 2, fol: 1 });
+    try {
+      for (const t of ['constructor', '__proto__', 'toString']) {
+        await open(page, '#/account?tab=' + t);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-testid="account-settings"]');
+        await page.waitForTimeout(300);
+        const rows = await rowState(page);
+        assert(rows.every((r) => !r.open), t + ' opened ' + rows.filter((r) => r.open).map((r) => r.key).join(','));
+        assert.strictEqual(await page.locator('[data-testid="account-owner-card"][data-open="yes"]').count(), 0, t + ' opened an owned row');
+      }
+      assert.deepStrictEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+
+  // Review F3a: sign out and in again in one visit: no row of the earlier
+  // account page is still open.
+  await step('375x560: after a sign-out and a sign-in in the same visit, the rows open on arrival again', async () => {
+    const { ctx, page, errors } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, own: 2, fol: 1 });
+    try {
+      await open(page);
+      await tapWhenSettled(page, '[data-testid="account-row-name-toggle"]');
+      await page.waitForFunction(() => document.querySelector('[data-testid="account-row-name"]').open);
+      await tapWhenSettled(page, '[data-testid="account-row-favorites-toggle"]');
+      await page.waitForFunction(() => document.querySelector('[data-testid="account-row-favorites"]').open && /tab=favorites/.test(location.hash));
+      await page.evaluate(() => { window.__e2eLoad = 1; });
+      await tapWhenSettled(page, '[data-testid="account-sign-out"]');
+      await page.waitForSelector('#acctSearch', { timeout: 10000 });
+      await page.fill('#acctSearch', 'Alice');
+      await page.locator('.acct-pick').first().waitFor({ timeout: 5000 });
+      await tapWhenSettled(page, '.acct-pick');
+      await page.waitForSelector('[data-testid="account-this-is-me"]', { timeout: 20000 });
+      await tapWhenSettled(page, '[data-testid="account-this-is-me"]');
+      await page.waitForSelector('[data-testid="account-settings"]', { timeout: 10000 });
+      assert.strictEqual(await page.evaluate(() => window.__e2eLoad), 1, 'the page was reloaded');
+      const opened = (await rowState(page)).filter((r) => r.open).map((r) => r.key);
+      // Only what the address names now may be open, not Display name from before.
+      const want = /tab=favorites/.test(await page.evaluate(() => location.hash)) ? ['favorites'] : [];
+      assert.deepStrictEqual(opened, want, 'open after signing in again: ' + opened.join(','));
+      assert.strictEqual(await page.inputValue('#acctName'), 'Alice', 'the Display name body is the new one');
       assert.deepStrictEqual(errors, []);
     } finally { await ctx.close(); }
   });
@@ -340,15 +460,28 @@ function makeState(own, fol, o) {
       try {
         await open(page, '#/account?tab=links&node=' + K(3));
         assert.strictEqual(await page.getAttribute('[data-testid="account-owner-card"][data-pubkey="' + K(3) + '"]', 'data-open'), 'yes', 'the old link does not open its row');
-        await page.focus('[data-testid="account-row-security-toggle"]');
+        // Review F4: from Sign out at the top, Tab alone reaches each summary, in the page's order.
+        await page.focus('[data-testid="account-sign-out"]');
+        const seen = [];
+        for (let i = 0; i < 120 && seen[seen.length - 1] !== 'account-row-security-toggle'; i++) {
+          await page.keyboard.press('Tab');
+          const id = await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-testid'));
+          if (/^account-row-.*-toggle$/.test(id || '')) seen.push(id);
+        }
+        assert.deepStrictEqual(seen, ['signin', 'name', 'favorites', 'notices', 'security'].map((k) => 'account-row-' + k + '-toggle'), 'the summaries Tab reached');
+        const closedAx = await focusedAx(page);
+        assert.strictEqual(closedAx.role, 'DisclosureTriangle', 'the summary is not a disclosure: ' + closedAx.role);
+        assert.match(closedAx.name, /^Security/);
+        assert.notStrictEqual(closedAx.expanded, true, 'said open while closed');
         await page.keyboard.press('Enter');
-        await page.waitForFunction(() => document.querySelector('[data-testid="account-row-security"]').open);
+        await page.waitForFunction(() => document.querySelector('[data-testid="account-row-security"]').open && /tab=security/.test(location.hash));
+        assert.strictEqual((await focusedAx(page)).expanded, true, 'the open row is not said to be expanded');
         await page.keyboard.press('Tab');
         assert.strictEqual(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'account-sign-out-all');
         await page.keyboard.press('Tab');
         await page.keyboard.press('Enter');
         await page.waitForSelector('[data-testid="account-confirm-yes"]');
-        assert.match(await page.textContent('#acctConfirmQ'), /^Delete your account and its My nodes list\? This browser keeps its own saved nodes\.$/);
+        assert.match(await page.textContent('#acctConfirmQ'), /^Delete your account and its My Mesh list\? This browser keeps its own saved nodes\.$/);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('#acctConfirm'));
         assert.strictEqual(await page.evaluate(() => document.activeElement.getAttribute('data-testid')), 'account-delete');

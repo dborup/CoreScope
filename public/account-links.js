@@ -158,10 +158,16 @@
   // words for the co-owner rows and the notices.
   function badgeLabel(tier) { return tier === 'self_reported' ? 'Admin login' : 'Verified owner'; }
 
-  // inMyMesh: pubkey is in keys (MyNodes' keys), any case.
+  // keySet: MyNodes' keys as a Set of lower-case keys, built once per draw
+  // (review N3: no scan of the list per owned row).
+  function keySet(keys) {
+    var s = new Set();
+    if (Array.isArray(keys)) for (var i = 0; i < keys.length; i++) s.add(String(keys[i]).toLowerCase());
+    return s;
+  }
+  // inMyMesh: pubkey is in keys (a keySet, or MyNodes' keys), any case.
   function inMyMesh(pubkey, keys) {
-    var k = String(pubkey || '').toLowerCase();
-    return (Array.isArray(keys) ? keys : []).some(function (x) { return String(x).toLowerCase() === k; });
+    return (keys instanceof Set ? keys : keySet(keys)).has(String(pubkey || '').toLowerCase());
   }
 
   // noticeSummary is the closed Notices row's state (#1762): "None", the
@@ -169,7 +175,8 @@
   function noticeSummary(acc) {
     var n = ((acc && acc.notices) || []).length;
     var unread = Number(acc && acc.unreadNotices) || 0;
-    return { text: n ? String(n) : 'None', unread: unread, attention: unread ? unread + ' new' : '' };
+    // Review N1: "2 notices", then "2 new" beside it.
+    return { text: n ? n + ' notice' + (n === 1 ? '' : 's') : 'None', unread: unread, attention: unread ? unread + ' new' : '' };
   }
 
   // ownerCount: this account and its co-owners.
@@ -417,7 +424,8 @@
     var links = deps.account.links || [];
     if (links.length) {
       var list = el('ul', 'acct-links-list acct-rows');
-      links.forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
+      var mesh = keySet(deps.myNodeKeys);
+      links.forEach(function (l) { list.appendChild(ownerCard(l, deps, line, mesh)); });
       listHost.appendChild(list);
     } else {
       listHost.appendChild(el('p', 'acct-muted', 'No linked nodes yet.'));
@@ -517,7 +525,7 @@
   // (node page, Edit station data, the opt-in, Leave), then when and how
   // the node was linked, the co-owners and the admin console's reports.
   // The links are never inside the button.
-  function ownerCard(l, deps, line) {
+  function ownerCard(l, deps, line, mesh) {
     var li = el('li', 'acct-owner-card acct-row-item');
     li.setAttribute('data-testid', 'account-owner-card');
     li.setAttribute('data-pubkey', l.pubkey);
@@ -588,7 +596,7 @@
     // #1762: the owned node's place in My Mesh, said and changed here (the
     // "You follow" list leaves owned nodes out).
     if (deps.onMyMesh) {
-      var inMesh = inMyMesh(l.pubkey, deps.myNodeKeys);
+      var inMesh = inMyMesh(l.pubkey, mesh || deps.myNodeKeys);
       var mesh = button(inMesh ? 'Remove from My Mesh' : 'Add to My Mesh', 'acct-owner-action acct-owner-mymesh', 'account-owner-mymesh');
       mesh.setAttribute('data-in-mesh', inMesh ? 'yes' : 'no');
       mesh.setAttribute('aria-label', (inMesh ? 'In My Mesh. Remove ' : 'Not in My Mesh. Add ') + name + (inMesh ? ' from My Mesh' : ' to My Mesh'));
@@ -814,8 +822,8 @@
     if (!cands.length) {
       // A My nodes change the server has not applied yet: the list follows
       // once it has (account.js re-reads the account then).
-      flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My nodes list…'
-        : 'Add your repeaters and room servers to My nodes first (search on Home → My Mesh), then link them here.'));
+      flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My Mesh list…'
+        : 'Add your repeaters and room servers to My Mesh first (search on Home → My Mesh), then link them here.'));
       return;
     }
     var want = hashParam('node');

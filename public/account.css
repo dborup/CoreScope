@@ -372,3 +372,9 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 .acct-set-body { padding: 0 0 12px; }
 .acct-set-body > :first-child { margin-top: 0; }
 .acct-set-body .acct-danger-zone { margin-top: 0; padding-top: 0; border-top: 0; }
+/* Review N4: the notices in their row: no second line and strip under the
+ * summary, and no room kept for a status line with nothing to say (it
+ * stays in the page, so what it says later is still read out). */
+.acct-notices-host > .acct-section { margin-top: 0; padding-top: 0; border-top: 0; }
+.acct-notices-host .acct-notices { margin-top: 0; }
+.acct-notices-host .acct-status:empty { min-height: 0; margin: 0; }

@@ -122,8 +122,9 @@ const link = (pk, over) => Object.assign({ pubkey: pk, name: 'N' + pk[0].toUpper
   test('what needs an answer shows on the closed row as a number and a word', () => {
     const s = Acc.settingsState(Object.assign({}, base, { notices: [{}, {}, {}], unreadNotices: 2 }), { companionCode: true, favOffer: 4 });
     assert.strictEqual(s.signin.attention, 'Code waiting');
-    assert.strictEqual(s.notices.text, '3');
+    assert.strictEqual(s.notices.text, '3 notices');
     assert.strictEqual(s.notices.attention, '2 new');
+    assert.strictEqual(Acc.settingsState(Object.assign({}, base, { notices: [{}], unreadNotices: 1 }), {}).notices.text, '1 notice');
     assert.strictEqual(s.favorites.attention, '4 to add');
   });
 }
@@ -150,6 +151,13 @@ const link = (pk, over) => Object.assign({ pubkey: pk, name: 'N' + pk[0].toUpper
     assert.strictEqual(T.security, 'security');
     assert.strictEqual(T.links, undefined, 'links is the owned section, not a settings row');
   });
+  test('tabRow (review F2): ?tab= names from Object.prototype, junk and other case open no row', () => {
+    ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', 'links', 'bogus', 'SIGNIN', '', undefined, null].forEach((t) => {
+      assert.strictEqual(Acc.tabRow(t), '', String(t));
+    });
+    assert.strictEqual(Acc.tabRow('passkeys'), 'signin');
+    assert.strictEqual(Acc.tabRow('security'), 'security');
+  });
   test('account.js: an opened row goes in the address with replaceState (no navigation), a closed one leaves it', () => {
     const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
     assert.match(src, /h\.replaceState\(h\.state, '', next\)/);
@@ -169,9 +177,9 @@ const link = (pk, over) => Object.assign({ pubkey: pk, name: 'N' + pk[0].toUpper
     assert.strictEqual(icons.length, 5);
     icons.forEach((i) => assert.ok(sprite.includes('id="' + i + '"'), 'not in the sprite: ' + i));
   });
-  test('account.js: "Delete account" keeps its confirmation as it was', () => {
+  test('account.js: "Delete account" still asks first, in the page\'s words (My Mesh, review N2)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
-    assert.ok(src.includes("confirmStep(this, 'Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {\n          return call('DELETE', '/account');\n        }, REVOKE_TEXT.del);"));
+    assert.ok(src.includes("confirmStep(this, 'Delete your account and its My Mesh list? This browser keeps its own saved nodes.', 'Delete account', function () {\n          return call('DELETE', '/account');\n        }, REVOKE_TEXT.del);"));
     assert.ok(src.includes("confirmStep(this, 'End every session of this account, on all devices?', 'Sign out everywhere', function () {"));
   });
   test('account.css: the #1762 block uses theme variables only and 44 px rows', () => {
@@ -326,16 +334,45 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
     assert.strictEqual(now.getAttribute('data-testid'), 'account-owner-mymesh');
     assert.strictEqual(now.closest('[data-testid="account-owner-card"]').getAttribute('data-pubkey'), A);
   });
-  test('account.js: one confirm box on the whole page; a line in a closed row never takes focus (review)', () => {
+  test('account.js: one confirm box on the whole page (review)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
     assert.match(src, /openConfirm\(page\(\) \|\| el, box,/);
-    assert.match(src, /closest\('details:not\(\[open\]\)'\)\) continue;/);
-    assert.match(src, /\(TAB_ROWS\[cur\] \|\| cur\) !== tab/);
+  });
+  test('landFocus: a status line in a closed row never takes focus; the first one that says something in an open row does (review F3b)', () => {
+    const d = env.document;
+    const mk = (tag, cls, text) => { const e = d.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+    const scope = mk('div');
+    const closed = mk('details'); const shut = mk('p', 'acct-status', 'Saved.'); closed.appendChild(shut);
+    const opened = mk('details'); opened.setAttribute('open', ''); const empty = mk('p', 'acct-status'); const said = mk('p', 'acct-status', 'Marked read.');
+    opened.appendChild(empty); opened.appendChild(said);
+    scope.appendChild(mk('h1', null, 'Your account')); scope.appendChild(closed); scope.appendChild(opened);
+    d.body.appendChild(scope);
+    try {
+      d.activeElement = d.body;
+      assert.strictEqual(env.ctx.Account.landFocus(scope), said, 'focus went to ' + (d.activeElement && d.activeElement.textContent));
+      assert.strictEqual(d.activeElement, said);
+      // With nothing said in an open row, the heading takes it, not the closed row's line.
+      said.textContent = '';
+      d.activeElement = d.body;
+      assert.strictEqual(env.ctx.Account.landFocus(scope).tagName, 'H1');
+    } finally { scope.remove(); d.activeElement = d.body; }
+  });
+  test('redrawRows reads My Mesh\'s keys once per draw, not once per owned row (review N3)', () => {
+    const many = []; const keys = [];
+    for (let i = 0; i < 200; i++) { const pk = (i + 1).toString(16).padStart(64, '0'); many.push(link(pk, { linkId: 'x' + i })); keys.push(pk); }
+    let reads = 0;
+    const spy = new Proxy(keys, { get(t, k) { if (typeof k === 'string' && /^\d+$/.test(k)) reads++; return t[k]; } });
+    const env3 = load();
+    const q = page(env3, { myNodes: [], limits: {}, links: many, notices: [], unreadNotices: 0 }, { keys: spy });
+    reads = 0;
+    assert.strictEqual(env3.L.redrawRows(q.root, q.deps()), true);
+    const inMesh = q.host.querySelectorAll('[data-testid="account-owner-mymesh"]').filter((b) => b.getAttribute('data-in-mesh') === 'yes').length;
+    assert.strictEqual(inMesh, 200, 'every owned node is in My Mesh');
+    assert.ok(reads <= 2 * keys.length, reads + ' key reads for 200 owned rows and 200 keys (a scan per row reads up to 40000)');
   });
   test('account.js: a kept row body belongs to this account page only, and a redraw its own modules ask for rebuilds it', () => {
     const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
     assert.match(src, /b\.el\.isConnected && b\.sig && b\.sig === bodySig\(r\.key, acc, v\)/);
-    assert.match(src, /if \(!el\.querySelector\('\[data-testid="account-signed-in"\]'\)\) \{ v\.openRows = null; v\.bodies = null; \}/);
     assert.strictEqual((src.match(/v\.signinStale = true;/g) || []).length, 2, 'companions and passkeys both force a rebuild');
     assert.match(src, /if \(v\.idFlash \|\| v\.pkFlash \|\| v\.signinStale\) return '';/);
   });

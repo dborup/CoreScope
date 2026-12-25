@@ -474,7 +474,21 @@
   function myFailed(op, entry) {
     var k = String(entry.pubkey).toLowerCase();
     var n = myLast[k] = ++myChanges;
-    return function (out) { writeRefused(out, function () { if (myLast[k] === n) MyNodes.revert(op, entry); }); };
+    return function (out) {
+      writeRefused(out, function () {
+        if (myLast[k] !== n) return;
+        MyNodes.revert(op, entry);
+        redrawOwnedRows(); // #1762 review F1: an owned row's button says so again
+      });
+    };
+  }
+  // redrawOwnedRows draws the owned rows of an open Account page again from
+  // the list as it is now (their My Mesh buttons); focus stays on the same
+  // control of the same row (AccountLinks.redrawRows).
+  function redrawOwnedRows() {
+    var v = view;
+    var el = v && v.alive && state.account && page();
+    if (el && root.AccountLinks) root.AccountLinks.redrawRows(el, linkDeps(v, el));
   }
   function myFullText(max) {
     return 'List full. ' + (max > 0 ? 'Your account keeps at most ' + max + ' node' + (max === 1 ? '' : 's') + ' in My Mesh. ' : '') + 'Remove one to add another.';
@@ -1314,6 +1328,11 @@
   ];
   // TAB_ROWS: the ?tab= of a link into the page and the row it opens.
   var TAB_ROWS = { signin: 'signin', companions: 'signin', passkeys: 'signin', name: 'name', favorites: 'favorites', notices: 'notices', security: 'security' };
+  // tabRow: the row a ?tab= value opens, or '' (review F2: only TAB_ROWS'
+  // own names, so ?tab=constructor or __proto__ opens nothing).
+  function tabRow(t) {
+    return typeof t === 'string' && Object.prototype.hasOwnProperty.call(TAB_ROWS, t) ? TAB_ROWS[t] : '';
+  }
 
   // ownedKeys: the lower-case keys of the nodes the account owns (any tier).
   function ownedKeys(acc) {
@@ -1364,7 +1383,7 @@
     var loc = root.location, h = root.history;
     if (!loc || !h || typeof h.replaceState !== 'function') return;
     var cur = hashParam('tab');
-    if (closing && ((TAB_ROWS[cur] || cur) !== tab || (node && hashParam('node').toLowerCase() !== String(node).toLowerCase()))) return;
+    if (closing && ((tabRow(cur) || cur) !== tab || (node && hashParam('node').toLowerCase() !== String(node).toLowerCase()))) return;
     var next = tabAddress(loc.hash, closing ? '' : tab, closing ? '' : node);
     if (next !== loc.hash) h.replaceState(h.state, '', next);
   }
@@ -1377,8 +1396,8 @@
     return '<details class="acct-set" id="acct-row-' + r.key + '" data-row="' + r.key + '" data-testid="account-row-' + r.key + '">' +
       '<summary class="acct-set-sum" data-testid="account-row-' + r.key + '-toggle">' + sprite(r.icon, 'acct-set-icon') +
         '<span class="acct-set-title">' + esc(r.title) + '</span>' +
-        (st.attention ? '<span class="acct-unread acct-set-attn" data-testid="account-row-' + r.key + '-attention">' + esc(st.attention) + '</span>' : '') +
         '<span class="acct-set-state" data-testid="account-row-' + r.key + '-state">' + esc(st.text) + '</span>' +
+        (st.attention ? '<span class="acct-unread acct-set-attn" data-testid="account-row-' + r.key + '-attention">' + esc(st.attention) + '</span>' : '') +
         sprite('ph-caret-down', 'acct-chevron') +
       '</summary><div class="acct-set-body"></div></details>';
   }
@@ -1415,7 +1434,7 @@
     if (!v.openRows) {
       // On arrival: the row the link names, and the one with a pending code.
       v.openRows = {};
-      var want = TAB_ROWS[hashParam('tab')];
+      var want = tabRow(hashParam('tab'));
       if (want) v.openRows[want] = true;
       if (companionCodePending()) v.openRows.signin = true;
     }
@@ -1491,7 +1510,7 @@
     renderLinks(el);
     if (!v.scrolledToRow) {
       v.scrolledToRow = true;
-      var row = TAB_ROWS[hashParam('tab')] && el.querySelector('#acct-row-' + TAB_ROWS[hashParam('tab')]);
+      var row = tabRow(hashParam('tab')) && el.querySelector('#acct-row-' + tabRow(hashParam('tab')));
       if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'start' });
     }
     refocus(el);
@@ -1554,7 +1573,7 @@
         }, REVOKE_TEXT.signOutAll);
       });
       body.querySelector('.acct-delete').addEventListener('click', function () {
-        confirmStep(this, 'Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
+        confirmStep(this, 'Delete your account and its My Mesh list? This browser keeps its own saved nodes.', 'Delete account', function () {
           return call('DELETE', '/account');
         }, REVOKE_TEXT.del);
       });
@@ -1960,7 +1979,7 @@
     },
     del: {
       waiting: 'Deleting your account…',
-      done: 'Your account and its My nodes list are deleted.',
+      done: 'Your account and its My Mesh list are deleted.',
       failed: 'The account was not deleted. Sign in again and retry.'
     }
   };
@@ -2088,6 +2107,7 @@
     settingsState: settingsState,
     tabAddress: tabAddress,
     TAB_ROWS: TAB_ROWS,
+    tabRow: tabRow,
     landFocus: landFocus,
     openConfirm: openConfirm,
     // #342 M2
