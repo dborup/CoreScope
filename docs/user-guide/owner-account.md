@@ -66,7 +66,7 @@ An account can have several companions, for example the one at home and the one 
 
 When the operator has switched passkeys on, **Login methods** on the account page lets you sign in with a passkey: Face ID, a fingerprint or your device PIN, with no rename and no advert. It also lists the code in the name for each of your companions, which always works.
 
-- **Add a passkey** only while you are signed in: give it a name (for example "Phone") and confirm in your browser's prompt. An account has up to 10 passkeys.
+- Add a passkey only while you are signed in: type a **Name for a new passkey** (for example "Phone"), tap **Add passkey** and confirm in your browser's prompt. An account has up to 10 passkeys.
 - **Sign in with passkey** is at the top of the sign-in page. It signs you in to the account the passkey belongs to.
 - **A passkey cannot make an account or add a companion.** That still needs the code in your companion's name (or its Bluetooth/USB signature). If you lose a passkey, sign in with your companion and add a new one.
 - **Remove** takes a passkey off the account and ends every session of the account, this one too. Sign out everywhere does not remove passkeys: remove any passkey you do not recognise.
@@ -155,9 +155,9 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 
 Once a node is linked to your account, you fill in its station data on the node page, with no code and no advert:
 
-1. On the account page, open the node's row and tap **Edit station data** (or open the node page while signed in).
-2. The owner section says **You own this node** and its button is **Save**. Choose **Set the height** and **Set the details**, fill in what you know: the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
-3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** block straight away.
+1. On the account page, open the node's row and tap **Edit station data** (or open the node page while signed in and tap **Edit** in the **Station** card's header).
+2. The fields say **You own this node** and start from the values in use. Fill in what you know: the antenna height, the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
+3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** card straight away. To take the height or the details away, use **⋯** in the card's header: **Remove height** or **Remove details**. See [Enter your station data](owner-guide.md#3-enter-your-station-data).
 
 This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
 

@@ -252,6 +252,7 @@
     "ensureHopAffinity": "readonly",
     "ensureHopCatalogue": "readonly",
     "escapeHtml": "readonly",
+    "stripDirectionMarks": "readonly",
     "exports": "readonly",
     "favStar": "readonly",
     "fetchAllNodes": "readonly",

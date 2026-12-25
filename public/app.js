@@ -1501,10 +1501,35 @@ window.connectWS = connectWS;
      - ~/.openclaw/skills/pr-preflight/scripts/check-xss-sinks.sh  (canonical)
      - test-preflight-xss-gate.js                            (CI gate)
    See also: escapeAttr (public/home.js, public/path-inspector.js) for
-   attribute-only contexts. */
+   attribute-only contexts.
+
+   #1740: it also removes a name's invisible direction marks (embeddings and
+   overrides U+202A-U+202E, isolates U+2066-U+2069) for display. An override
+   turns the text after the name, and a stray U+2069 closes the isolate around
+   it early, <bdi> included. Emoji, joiners (U+200D), LRM/RLM and right-to-left
+   names are untouched. The stored name, search, the API and exports keep the
+   marks. Pass true as a second argument (escapeHtml(s, true)) for an
+   attribute whose value is read back and compared with the stored name
+   (e.g. the Packets filter cells).
+   The signature stays escapeHtml(s) and the regexes stay inside the body:
+   several tests cut this exact function out of app.js and run it alone. */
 function escapeHtml(s) {
   if (s == null) return '';
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  var t = String(s);
+  // Most names hold none of these, so one test returns them as they are.
+  if (!/[&<>"'\u202A-\u202E\u2066-\u2069]/.test(t)) return t;
+  if (arguments[1] !== true) t = t.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+  return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* #1751: the same marks out of a name that is written with textContent, a
+   title or document.title, where escapeHtml does not apply. Display only:
+   pass the exact name wherever it is read back or compared. escapeHtml keeps
+   its own copy of the pattern because tests run it alone. */
+function stripDirectionMarks(s) {
+  if (s == null) return '';
+  var t = String(s);
+  return /[\u202a-\u202e\u2066-\u2069]/.test(t) ? t.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : t;
 }
 
 /* Global debounce */

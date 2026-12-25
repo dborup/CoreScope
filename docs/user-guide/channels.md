@@ -23,6 +23,17 @@ The list header holds the **+ Add** button and, when the site has two or more re
 | **Encrypted (N)** | Channels the server hears but has no key for. Collapsed by default; click the header to open it. See [Encrypted channels](#encrypted-channels). |
 | **Known channels (catalogue)** | A community list of hashtag channels, each with a region and, if it has one, a description. Collapsed by default. **+ Add** on a row adds that channel to My Channels. Names are shown, and added, in lower case. When the catalogue is empty it says "No catalogue entries"; when it cannot be loaded, "Catalogue unavailable". |
 
+### Suggested channels
+
+On sites whose operator loaded a channel list from meshguide.dk (see [Configuration](configuration.md#channel-suggestions-from-meshguidedk)), a **Suggested channels (N)** block sits above **Network**, and on a phone above the list. It is open while you have added no channel yourself; click its header to fold it, and the browser remembers that. Each row shows:
+
+- the channel name, its place (or **Whole country**) and its scope;
+- how much it is used here, for example "12 messages in 7 days · last heard 2h ago", or **No messages heard here yet** or **Not counted yet**;
+- how it was counted: **Counted from decoded messages**, **Counted by check value** (the message's check value matches the key of that name; nothing is decrypted), or both;
+- **+ Add**, which adds the channel to My Channels and opens it, or **Added** when you already have it.
+
+On a phone the block shows 3 rows; **Show all N** shows the rest. A link such as `#/channels?suggest=kommune:0101` opens the block as **Suggested for <area>**, with the channels of that Danish area first, and `&add=<name>` adds one of the suggested channels at once.
+
 Each row shows the channel name, how long ago it was last active, and a preview of the last message ("sender: text").
 
 A number badge appears only on channels you added with **+ Add**: it counts the live messages your browser decrypted with that key while another channel was open. Channels the server decrypts never get a badge. The count is kept only in the open tab, is not saved, and resets when you open the channel.
