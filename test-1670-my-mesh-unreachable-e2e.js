@@ -204,7 +204,8 @@ const pathOf = (u) => new URL(u).pathname;
       await press(page, vp, claimSel(B.public_key));
       await page.waitForFunction((pk) => document.querySelector('#homeSuggest .suggest-claim[data-key="' + pk + '"]').classList.contains('claimed'), B.public_key, { timeout: 10000 });
       await page.waitForSelector(cardSel(B.public_key), { timeout: 10000 });
-      assert(await page.locator('#homeHealth .health-claim').count() === 0, tag + 'the health panel follows: B is on My Mesh');
+      // #1715: the button stays in the panel, hidden while B is on My Mesh.
+      assert(!(await page.locator('#homeHealth .health-claim').isVisible()), tag + 'the health panel follows: B is on My Mesh');
       assert(rec.writes.length === 1 && rec.writes[0].op === 'add' && rec.writes[0].nodes[0].pubkey === B.public_key, tag + 'one add with B: ' + JSON.stringify(rec.writes));
       assert(await page.evaluate(() => { const n = document.getElementById('favNotice'); return !n || n.hidden; }), tag + 'no notice');
       // The reload reads the account: the cached copy is dropped first, so
