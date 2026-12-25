@@ -1,7 +1,9 @@
 /* observer-relays.js — "Repeaters your traffic depends on" on the observer
- * page (#951 M1).
+ * page (#951 M1), and the same section in node wording, "Where this node's
+ * traffic goes", on the node page (M2, mounted by node-relays.js).
  *
- * Reads GET /api/observers/{id}/relays?hours=24|168. The server decides what
+ * Reads GET /api/observers/{id}/relays?hours=24|168, or
+ * /api/nodes/{pubkey}/relays (anchor.kind "node"). The server decides what
  * a dependency is (rule B: sole-path share over unique packets, plus the
  * packet and sender-area minimums it returns in `rules`); this file only
  * words and lays it out. Share alone never makes a dependency here either.
@@ -23,6 +25,35 @@
   'use strict';
 
   var TITLE = 'Repeaters your traffic depends on';
+  // The words that differ by anchor: an observer's traffic comes in, a
+  // node's goes on (#951 M2). Picked by the answer's anchor.kind, else
+  // opts.kind (an error before any answer).
+  var TEXT = {
+    observer: {
+      packets: '',
+      depHeading: 'Only way in (all copies came through it)',
+      belowHeading: 'Only way in, below the rule',
+      only: 'came in only through',
+      way: 'the only way in for',
+      directOnly: "This observer reported only direct packets; they don't show where traffic came from.",
+      survivor: 'Based on packets this observer did hear. Traffic that never arrived is not counted.',
+      coverage: '',
+    },
+    node: {
+      packets: ' it sent or relayed',
+      depHeading: 'Only way out (all copies went on through it)',
+      belowHeading: 'Only way out, below the rule',
+      only: 'went on only through',
+      way: 'the only way out for',
+      directOnly: "Observers heard this node's packets only on direct routes; they don't show where traffic went.",
+      survivor: 'Based on packets observers did hear. Traffic that never arrived is not counted.',
+      coverage: "Sent counts only this node's own adverts; other packets it sent can't be told apart. A relayed copy counts only when its hash names this node without doubt.",
+    },
+  };
+  function textOf(resp, kind) {
+    var k = (resp && resp.anchor && resp.anchor.kind) || kind;
+    return TEXT[k] || TEXT.observer;
+  }
   var WINDOWS = [{ hours: 24, label: '24 h', param: null }, { hours: 168, label: '7 d', param: '7d' }];
   var VISIBLE_ROWS = 10; // "Carried" rows before "Show all"
   var PANEL_SECTIONS = ['score', 'score-data', 'obs-placement']; // ?section= values that open a panel
@@ -116,6 +147,7 @@
 
   // describe: every sentence the section shows, as plain strings.
   function describe(resp) {
+    var words = textOf(resp);
     var t = (resp && resp.totals) || {};
     var rules = (resp && resp.rules) || {};
     var hours = (resp && resp.window && resp.window.hours) || 24;
@@ -125,7 +157,7 @@
     var packets = t.packets || 0;
     var g = groups(resp);
     var out = {
-      summary: 'Last ' + win + ' · ' + count(packets) + ' packet' + (packets === 1 ? '' : 's'),
+      summary: 'Last ' + win + ' · ' + count(packets) + ' packet' + (packets === 1 ? '' : 's') + words.packets,
       coverage: '',
       empty: '',
       dependencyNote: '',
@@ -133,7 +165,7 @@
       notes: [],
     };
     if (packets === 0 && (t.direct_packets || 0) > 0) {
-      out.empty = "This observer reported only direct packets; they don't show where traffic came from.";
+      out.empty = words.directOnly;
     } else if (packets < minPackets) {
       out.empty = 'Not enough flood traffic in ' + win + ' (' + count(packets) + ' packet' + (packets === 1 ? '' : 's') + ').'
         + (hours < 168 && maxHours > hours ? ' Try 7 d.' : '');
@@ -146,13 +178,13 @@
     }
     if (g.dependencies.length) {
       var d = g.dependencies[0];
-      out.dependencyNote = 'In the last ' + win + ', ' + pct(d.sole_share) + ' of packets came in only through ' + label(d)
+      out.dependencyNote = 'In the last ' + win + ', ' + pct(d.sole_share) + ' of packets ' + words.only + ' ' + label(d)
         + '. If it goes down, other routes may or may not take over.';
     } else if (t.withheld_dependency) {
       out.noDependency = 'No visible repeater met the dependency rule; at least one withheld repeater did.';
     } else {
       var r = rulesOf(resp);
-      out.noDependency = 'No repeater met the dependency rule: the only way in for ' + pct(r.share) + ' or more of the packets, at least '
+      out.noDependency = 'No repeater met the dependency rule: ' + words.way + ' ' + pct(r.share) + ' or more of the packets, at least '
         + count(r.packets) + ' of them, from ' + count(r.areas) + ' or more sender areas.';
     }
     if ((t.withheld_hops || 0) > 0) {
@@ -164,8 +196,15 @@
       out.notes.push(count(t.direct_packets) + ' direct packet' + (t.direct_packets === 1 ? '' : 's')
         + " don't show where they came from and are left out.");
     }
-    if (t.truncated) out.notes.push('Cut to the newest observations and the top rows to stay fast.');
-    out.notes.push('Based on packets this observer did hear. Traffic that never arrived is not counted.');
+    var maxPackets = resp && resp.window && resp.window.max_packets;
+    if (t.truncated) {
+      // truncated is also set by the observation and row caps, so the
+      // packet cap is named as a bound, not as the cut (review).
+      out.notes.push(maxPackets ? 'Cut to the newest packets (at most ' + count(maxPackets) + ') and the top rows to stay fast.'
+        : 'Cut to the newest observations and the top rows to stay fast.');
+    }
+    if (words.coverage) out.notes.push(words.coverage);
+    out.notes.push(words.survivor);
     return out;
   }
 
@@ -338,7 +377,8 @@
       root.appendChild(empty);
     } else {
       var g = groups(resp);
-      var depHead = el(doc, 'h5', 'obs-relays-group', 'Only way in (all copies came through it)');
+      var words = textOf(resp, opts.kind);
+      var depHead = el(doc, 'h5', 'obs-relays-group', words.depHeading);
       root.appendChild(depHead);
       if (g.dependencies.length) {
         var dl = el(doc, 'ul', 'obs-relays-list');
@@ -349,7 +389,7 @@
         root.appendChild(el(doc, 'p', 'obs-relays-note text-muted', text.noDependency));
       }
       if (g.belowRule.length) {
-        root.appendChild(el(doc, 'h5', 'obs-relays-group', 'Only way in, below the rule'));
+        root.appendChild(el(doc, 'h5', 'obs-relays-group', words.belowHeading));
         var bl = el(doc, 'ul', 'obs-relays-list');
         bl.setAttribute('data-testid', 'obs-relays-below');
         g.belowRule.forEach(function (n) {
