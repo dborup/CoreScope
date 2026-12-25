@@ -1888,8 +1888,8 @@ Paginated packet (transmission) list with filtering.
 | `region`     | string | —       | Filter by region (IATA code substring)             |
 | `observer`   | string | —       | Filter by observer ID                              |
 | `hash`       | string | —       | Filter by packet hash                              |
-| `since`      | string | —       | ISO timestamp lower bound                          |
-| `until`      | string | —       | ISO timestamp upper bound                          |
+| `since`      | string | —       | Only packets first heard after this time (RFC 3339); see below |
+| `until`      | string | —       | Only packets first heard before this time (RFC 3339); see below |
 | `node`       | string | —       | Filter by node pubkey                              |
 | `nodes`      | string | —       | Comma-separated pubkeys or node names (multi-node filter); see below |
 | `order`      | string | `DESC`  | Sort direction: `asc` or `desc`                    |
@@ -1897,6 +1897,17 @@ Paginated packet (transmission) list with filtering.
 | `expand`     | string | —       | Set to `"observations"` to include observation arrays |
 | `maxObservations` | integer | — | With `expand=observations`: the most observations in one answer (#1502) |
 | `afterId`    | integer | —       | Keyset cursor: only transmissions with an id above it (#1502) |
+
+`since` and `until` go by when a packet was **first heard** by any observer
+(`first_seen`), and the bounds themselves are not included (they are with
+`nodes`). A packet first heard before `since` and heard again inside the window
+is left out, whether the answer comes from memory or from the database (#1692).
+`first_seen` is the time the ingestor stored the first copy, by its own clock
+(#1370). A later copy never moves it, even when the ingestor's clock has
+stepped back, so memory and the database agree without a restart (#1725). Only
+the one-time merge of old rows with the same content (#215) can lower it.
+A time with an offset (`+02:00`, sent as `%2B02:00`) is read as that moment; a
+time without a zone is not converted, so send UTC with a `Z`.
 
 `excludeTypes=11` excludes CONTROL transmissions before `limit`, `offset`, and
 `total` are calculated, for both raw and `groupByHash=true` responses. It uses

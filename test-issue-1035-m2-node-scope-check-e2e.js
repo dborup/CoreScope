@@ -180,8 +180,7 @@ async function main() {
         if (asks) await page.waitForResponse((r) => /\/scope-check$/.test(r.url()), { timeout: 10000 }).catch(() => {});
         await page.waitForTimeout(1500);
         assert.equal(requests.length, asks, name + ' requests: ' + requests);
-        const visible = await page.$('#node-scope-check:not([hidden])');
-        assert.equal(visible, null, name + ' shows the card');
+        assert.equal(await page.locator('#node-scope-check:not([hidden])').count(), 0, name + ' shows the card');
         assert.deepEqual(errors, []);
         await ctx.close();
       });

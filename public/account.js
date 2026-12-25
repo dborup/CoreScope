@@ -50,6 +50,7 @@
   var HINT_AFTER_MS = 2 * 60 * 1000;
   var REDEEM_WINDOW_MS = 10 * 60 * 1000;
 
+  // #1751: stays local and exact: the account's own text, and inputs such as the display name are saved back as read.
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
   // ── Pure helpers ──────────────────────────────────────────────────────
@@ -342,8 +343,10 @@
 
   // ── Network ───────────────────────────────────────────────────────────
 
-  function call(method, path, body) {
+  // headers (optional): more request headers, as { name: value }.
+  function call(method, path, body, headers) {
     var init = { method: method, credentials: 'same-origin', headers: {} };
+    for (var h in headers || {}) init.headers[h] = headers[h];
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
@@ -377,7 +380,10 @@
     state.configP = configCall.then(null, function () { return null; });
     state.boot = configCall.then(function (cfg) {
       state.config = cfg || {};
-      if (!state.config.enabled) { signedOut(); return null; }
+      // #1734: sessionCookie false (no session cookie came with the config
+      // read, which the page cannot see itself) is signed out without a
+      // request; an older server does not say, and the account is read.
+      if (!state.config.enabled || state.config.sessionCookie === false) { signedOut(); return null; }
       return refreshAccount();
     }, function () {
       state.config = {};
@@ -387,8 +393,14 @@
     return state.boot;
   }
 
+  // The page's account read opts in to 200 {"signedIn":false} for a
+  // missing or stale session instead of a 401 (#1734); an older server
+  // still answers 401, handled the same way.
+  var ACCOUNT_READ_HEADERS = { 'X-Account-Optional': '1' };
+
   function refreshAccount() {
-    return call('GET', '/account').then(function (acc) {
+    return call('GET', '/account', undefined, ACCOUNT_READ_HEADERS).then(function (acc) {
+      if (acc && acc.signedIn === false) { signedOut(); return null; }
       state.account = acc;
       // While a My nodes change is queued, or still on its way (#1685), the
       // server's list is behind this browser's: keep MyNodes, the re-read

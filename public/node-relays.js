@@ -8,8 +8,9 @@
  * read the server's verdict the same way.
  *
  * The URL holds the state (AGENTS.md deep linking): ?section=relays while
- * the card is open, plus ?relays=7d for the 7-day window, written with
- * replaceState (no history entry, no re-route).
+ * the card is open, plus ?relays=7d for the 7-day window and ?relaysGraph=1
+ * while the graph is open (#951 M3), written with replaceState (no history
+ * entry, no re-route).
  *
  * Pure helpers (isOpen, sectionHash) need no DOM; mount(el, pubkey, deps)
  * builds the card with createElement and textContent only. deps: api (the
@@ -32,7 +33,8 @@
   }
 
   // sectionHash: hash with the card open (section=relays, relays=7d for
-  // 168 h) or closed (both dropped; another section is left alone).
+  // 168 h) or closed (those and relaysGraph dropped; another section is
+  // left alone).
   function sectionHash(hash, open, hours) {
     var h = hashParams(hash);
     if (open) {
@@ -41,6 +43,7 @@
     } else {
       if (h.params.get('section') === 'relays') h.params.delete('section');
       h.params.delete('relays');
+      h.params.delete('relaysGraph');
     }
     var qs = h.params.toString();
     return h.base + (qs ? '?' + qs : '');
@@ -103,6 +106,8 @@
           fill();
         },
         onRetry: fill,
+        graphOpen: R.graphFromHash(win.location.hash),
+        onGraph: function (open) { writeHash(R.graphHash(win.location.hash, open)); },
       }));
       if (hadFocus) {
         var btn = region.querySelector('.obs-relays-win[aria-pressed="true"]:not(:disabled)')

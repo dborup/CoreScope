@@ -178,7 +178,11 @@ type silenceEntry struct {
 	SpreadSec  int
 	Members    []silenceEntryNode
 	Heard      []silenceEntryNode
-	members    []*silenceSensor
+	// Explanation is what else could explain the entry (M2,
+	// silence_explain.go), set by the runner before it is written; nil
+	// when it could not be worked out.
+	Explanation *silencetrial.Explanation
+	members     []*silenceSensor
 }
 
 // silencePending is a group that meets the rule but is not logged yet: it

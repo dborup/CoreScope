@@ -34,6 +34,8 @@ run test-link-margin.js
 run test-observer-score-check.js
 run test-issue-1397-m2-observer-score-data.js
 run test-observer-relays.js
+run test-layered-layout.js
+run test-relay-graph.js
 run test-issue-1686-observer-relays-retry.js
 run test-packet-filter-ux.js
 run test-issue-995-saved-menu-listener.js
@@ -46,8 +48,11 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-issue-1740-bidi-marks.js
+run test-issue-1751-direction-marks.js
 run test-issue-1480-account-favorites.js
 run test-342-favorites-sync.js
+run test-1734-expected-errors.js
 run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
@@ -85,6 +90,8 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1726-request-stats-off.js
+run test-release-walk.js
 run test-1645-automatic-senders.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
@@ -107,6 +114,7 @@ run test-issue-259-nodes-esc-listener.js
 run test-issue-282-pktesc-listener.js
 run test-881-packets-init-race.js
 run test-1578-packets-live-tie.js
+run test-issue-1692-live-window.js
 run test-issue-1547-row-observation.js
 run test-issue-282-comment-guards.js
 run test-issue-314-chscroll-listener.js
@@ -126,6 +134,7 @@ run test-channel-qr.js
 run test-channel-qr-wiring.js
 run test-channel-issue-1087.js
 run test-issue-1326-channel-suggestions.js
+run test-issue-1326-home-channels.js
 run test-issue-1409-no-encrypted-flood.js
 run test-analytics-channels-integration.js
 run test-analytics-foreign-traffic-tab.js

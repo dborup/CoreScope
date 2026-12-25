@@ -682,7 +682,7 @@ func LoadConfig(path string) (*Config, error) {
 			HomeArea dailyGeoSection[string]                      `json:"homeArea"`
 		}{Config: &cfg}
 		if err := json.Unmarshal(data, &decoded); err != nil {
-			return nil, fmt.Errorf("parsing config %s: %w", path, err)
+			return nil, fmt.Errorf("parsing config %s: %s%w", path, configErrorPlace(err, data), err)
 		}
 		// The opt-in gates take their canonical, exact-case keys only,
 		// read the same way as the server reads them (#884, #888).
@@ -770,4 +770,23 @@ func (c *Config) SilenceTrialSettings() silencetrial.Settings {
 		return silencetrial.Defaults()
 	}
 	return *c.SilenceGroups
+}
+
+// configErrorPlace is "line L, column C: " for a decode error that carries
+// an offset, else "" (#1736). encoding/json's own text names no place for a
+// syntax error, and a config.json runs to about 1,000 lines.
+func configErrorPlace(err error, data []byte) string {
+	var offset int64
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntaxErr):
+		offset = syntaxErr.Offset
+	case errors.As(err, &typeErr):
+		offset = typeErr.Offset
+	default:
+		return ""
+	}
+	line, col := configkey.Position(data, offset)
+	return fmt.Sprintf("line %d, column %d: ", line, col)
 }

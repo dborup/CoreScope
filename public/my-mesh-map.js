@@ -31,10 +31,12 @@
   // The view when nothing has a position: Denmark, like the Propagation map.
   var EMPTY_VIEW = { center: [56, 11], zoom: 6 };
 
+  // #1751: the tooltips are display only, so a name drops its direction
+  // marks (stripDirectionMarks, app.js); without app.js it is as given.
   function el(doc, tag, cls, text) {
     var e = doc.createElement(tag);
     if (cls) e.className = cls;
-    if (text != null) e.textContent = String(text);
+    if (text != null) e.textContent = typeof root.stripDirectionMarks === 'function' ? root.stripDirectionMarks(text) : String(text);
     return e;
   }
   function icon(doc, glyph) {

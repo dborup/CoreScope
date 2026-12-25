@@ -408,26 +408,25 @@ func TestPruneTransmissionsPrunesBackdatedInsertBelowFloor(t *testing.T) {
 	}
 }
 
-// TestPruneTransmissionsPrunesLoweredFirstSeenBelowFloor covers the other
-// ingest write of first_seen: a later observation with an earlier receive
-// time lowers an existing transmission's first_seen (stmtUpdateTxFirstSeen).
-// When that moves a non-channel row below the floor, the next run must still
-// prune it.
-func TestPruneTransmissionsPrunesLoweredFirstSeenBelowFloor(t *testing.T) {
-	store := openPruneStore(t, "prune-floor-lowered.db")
+// TestPruneTransmissionsKeepsRowALateEarlierCopyReached1725: a later copy
+// with an earlier timestamp no longer lowers an existing transmission's
+// first_seen (#1725), so a copy stamped 20 days back does not carry a
+// 4-day-old advert below the cutoff, and the prune keeps it.
+func TestPruneTransmissionsKeepsRowALateEarlierCopyReached1725(t *testing.T) {
+	store := openPruneStore(t, "prune-floor-late-copy.db")
 	ingestRetentionPacket(t, store, "advert", 4, 0)
 	if _, err := store.PruneTransmissions(14, 90); err != nil {
 		t.Fatalf("first PruneTransmissions: %v", err)
 	}
 
-	// A second observer uploads the same advert, received 20 days ago.
+	// A later copy of the same advert, stamped 20 days back.
 	ingestRetentionPacket(t, store, "advert", 4, 20)
 	got, err := store.PruneTransmissions(14, 90)
 	if err != nil {
 		t.Fatalf("second PruneTransmissions: %v", err)
 	}
-	if got.Packets != 1 || countRows(t, store, "transmissions") != 0 {
-		t.Fatalf("second run pruned %d packets, kept %v; want the advert whose first_seen moved 20 days back",
+	if got.Packets != 0 || countRows(t, store, "transmissions") != 1 {
+		t.Fatalf("second run pruned %d packets, kept %v; want the advert first stored 4 days ago kept",
 			got.Packets, remainingHashes(t, store))
 	}
 }
