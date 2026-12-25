@@ -4686,8 +4686,25 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       // text: the visitor may have edited it after checking.
       checked: el.querySelector('#ptCheckerResults')?.childElementCount
         ? el.querySelector('#ptCheckerResults').dataset.checked : null,
+      // #1789: the place card's fields, while the visitor is in them.
+      place: keptField(el.querySelector('#ptPlaceInput')),
+      reach: keptField(el.querySelector('#ptReachInput')),
     } : null;
+    function keptField(inp) {
+      if (!inp || document.activeElement !== inp) return null;
+      let selection = null;
+      try { selection = [inp.selectionStart, inp.selectionEnd]; } catch (_) { /* type=number */ }
+      return { value: inp.value, selection };
+    }
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
+    // #1789: a point in the address is rounded (~100 m) before anything
+    // loads, so no failure below leaves the precise point there.
+    const PP0 = window.PrefixPlace;
+    if (PP0 && /[?&]at=/.test(location.hash)) {
+      const at0 = PP0.serializeState(PP0.parseState(new URLSearchParams(location.hash.split('?')[1] || '')))
+        .filter(kv => kv[0] === 'at');
+      history.replaceState(null, '', PP0.withParams(location.hash, at0));
+    }
 
     const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
     const regionLabel = rq ? (new URLSearchParams(rq.slice(1)).get('region') || '') : '';
@@ -4835,6 +4852,40 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     const initPrefix = typed ? typed.value : (hashParams.get('prefix') || '');
     const initGenerate = hashParams.get('generate') || '';
 
+    // #1789: the place (a picked node, or a point from the address) and the
+    // reach. The logic is prefix-place.js; a point never leaves the page.
+    const PP = window.PrefixPlace || null;
+    const place = PP ? PP.parseState(hashParams) : null;
+    const defaultReach = PP ? PP.defaultReachKm(window.MAX_HOP_DIST) : 0;
+    const placePicker = !!(PP && window.OwnPacketsPicker && window.OwnPackets);
+    const placeCard = PP ? `
+      <div class="analytics-card pt-place" id="ptPlace">
+        <h3 style="margin-top:0">Near a place <span class="text-muted" style="font-size:0.7em;font-weight:normal">optional</span></h3>
+        <p class="text-muted" style="margin-top:0;font-size:0.9em">Pick a node to stand next to. The check and the generator then look at the repeaters within reach of it, not at every repeater.</p>
+        <div style="display:flex;gap:8px 12px;align-items:flex-end;flex-wrap:wrap">
+          ${placePicker ? `<div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:200px">
+            <label for="ptPlaceInput" style="font-size:0.85em">Node</label>
+            <div class="node-filter-wrap mine-filter-wrap" id="ptPlaceWrap" style="display:flex">
+              <input type="text" id="ptPlaceInput" class="pt-place-input" placeholder="Name or key…" autocomplete="off"
+                role="combobox" aria-expanded="false" aria-controls="ptPlaceDropdown" aria-autocomplete="list" aria-activedescendant=""
+                style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;flex:1;min-width:0">
+              <div class="node-filter-dropdown hidden" id="ptPlaceDropdown" role="listbox" aria-label="Nodes"></div>
+            </div>
+          </div>` : ''}
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label for="ptReachInput" style="font-size:0.85em">Reach (km)</label>
+            <input type="number" id="ptReachInput" class="pt-place-input" min="${PP.REACH_MIN_KM}" max="${PP.REACH_MAX_KM}" step="1" inputmode="numeric"
+              value="${place.reach || defaultReach}" aria-describedby="ptReachHint"
+              style="font-size:1em;padding:6px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;width:7em">
+          </div>
+          <button type="button" id="ptPlaceClear" class="pt-place-btn" hidden
+            style="padding:6px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Clear place</button>
+        </div>
+        <p id="ptReachHint" class="text-muted" style="font-size:0.8em;margin:6px 0 0">Default ${defaultReach} km: this site's hop distance limit.</p>
+        <div id="ptPlaceStatus" style="margin-top:10px;font-size:0.88em"></div>
+        <p id="ptPlaceAnnounce" class="sr-only" aria-live="polite"></p>
+      </div>` : '';
+
     const regionNote = regionLabel
       ? `<p class="text-muted" style="font-size:0.85em;margin:4px 0 0">Showing data for region: <strong>${esc(regionLabel)}</strong>. <a href="#/analytics?tab=prefix-tool" style="color:var(--link-color)">Check all repeaters →</a></p>`
       : '';
@@ -4944,7 +4995,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
       <div class="analytics-card" id="ptGenerator">
         <h3 style="margin-top:0">Generate Available Prefix</h3>
-        <p class="text-muted" style="margin-top:0;font-size:0.9em">Find a prefix with zero current collisions.</p>
+        <p class="text-muted" id="ptGenIntro" style="margin-top:0;font-size:0.9em">Find a prefix with zero current collisions.</p>
         <p class="text-muted" style="margin:4px 0 10px;font-size:0.82em">
           <span aria-hidden="true"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-prohibit"/></svg></span>
           <strong>0x00 and 0xFF excluded</strong> as a first byte — the MeshCore firmware keygen routine re-rolls identities whose <code>pub_key[0]</code> is <code>00</code> or <code>FF</code>, so by convention you should not see those prefixes on real nodes (see
@@ -4972,15 +5023,175 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             Read the MeshCore FAQ on multi-byte support →
           </a>
         </div>
-      </div>`;
+      </div>
+${placeCard}`;
 
     // --- Helpers ---
-    function nodeEntry(n) {
+    // extra: constant-text HTML after the entry (#1789: distance, reason).
+    function nodeEntry(n, extra) {
       const name = esc(n.name || n.public_key.slice(0, 12));
       const role = n.role ? `<span class="text-muted" style="font-size:0.82em">${esc(n.role)}</span>` : '';
       const hs = n.hash_size ? ` <span class="text-muted" style="font-size:0.78em;opacity:0.7">${n.hash_size}B hash</span>` : '';
       const when = n.last_seen ? ` <span class="text-muted" style="font-size:0.8em">${(typeof formatAbsoluteTimestamp === 'function') ? formatAbsoluteTimestamp(n.last_seen) : new Date(n.last_seen).toLocaleDateString()}</span>` : '';
-      return `<div style="padding:3px 0"><a href="#/nodes/${encodeURIComponent(n.public_key)}" class="analytics-link">${name}</a> ${role}${hs}${when}</div>`;
+      return `<div style="padding:3px 0"><a href="#/nodes/${encodeURIComponent(n.public_key)}" class="analytics-link">${name}</a> ${role}${hs}${when}${extra || ''}</div>`;
+    }
+
+    // --- #1789 place ---
+    const allByKey = new Map(allNodes.map(n => [n.public_key.toLowerCase(), n]));
+    let graphEdges = null;   // the neighbour graph's edges once loaded
+    let graphState = 'idle'; // idle | loading | ok | failed
+    let placeCtx;            // cached activePlace(); undefined = recompute
+    const fmtKm = km => (window.GeoDistance ? GeoDistance.formatKm(km) : Math.round(km) + ' km');
+    const scopeWords = regionLabel ? `the ${totalNodes.toLocaleString()} repeaters in region ${esc(regionLabel)}`
+      : rq ? `the ${totalNodes.toLocaleString()} repeaters the filters leave in` : `all ${totalNodes.toLocaleString()} repeaters`;
+    let genKeep = null;      // a shown place prefix to keep while still free
+
+    // The active place, classified, or null (no place: the tool as before).
+    function activePlace() {
+      if (placeCtx !== undefined) return placeCtx;
+      placeCtx = null;
+      if (!place || (!place.near && !place.at)) return null;
+      const reachKm = place.reach || defaultReach;
+      let ctx;
+      if (place.near) {
+        const n = allByKey.get(place.near);
+        if (!n) return null; // not in the list (or hidden): no place
+        const position = PP.hasPosition(n) ? { lat: Number(n.lat), lon: Number(n.lon) } : null;
+        // No position and no heard neighbours (yet): nothing can be judged.
+        if (!position && graphState !== 'ok') return null;
+        const hops = graphEdges ? PP.twoHopNeighbours(graphEdges, place.near) : null;
+        ctx = { node: n, position, hops, reachKm };
+      } else {
+        ctx = { node: null, position: place.at, hops: null, reachKm };
+      }
+      ctx.selfKey = ctx.node ? ctx.node.public_key : null;
+      ctx.classified = PP.classify(nodes, ctx);
+      placeCtx = ctx;
+      return ctx;
+    }
+
+    // The place in words (escaped): the node's name, or the rounded point.
+    function placeWhere(ctx) {
+      return ctx.node
+        ? `<strong>${esc(ctx.node.name || ctx.node.public_key.slice(0, 12))}</strong>`
+        : `a point on the map (${ctx.position.lat.toFixed(3)}, ${ctx.position.lon.toFixed(3)})`;
+    }
+
+    // Why a repeater counts as in reach, or how far it is. Constant text.
+    function placeReason(r, ctx) {
+      if (r.self) return ' <span class="text-muted" style="font-size:0.8em" data-pt-reason="picked">· the picked node</span>';
+      const parts = [];
+      if (r.byDistance) parts.push(`within ${ctx.reachKm} km (${fmtKm(r.km)})`);
+      if (r.byNeighbours) parts.push(`heard neighbour, ${r.hops} hop${r.hops !== 1 ? 's' : ''}`);
+      // An outside row never shows the reach itself (11.1 km, not 11 km).
+      if (!r.byDistance && r.km != null) parts.push(PP.distanceText(r.km, ctx.reachKm, fmtKm));
+      if (!parts.length) return '';
+      return ` <span class="text-muted" style="font-size:0.8em" data-pt-reason="${r.byDistance ? 'distance' : ''}${r.byDistance && r.byNeighbours ? '+' : ''}${r.byNeighbours ? 'neighbours' : ''}">· ${parts.join(' · ')}</span>`;
+    }
+
+    function placeGroup(rows, title, kind, ctx) {
+      if (!rows.length) return '';
+      return `<div data-pt-group="${kind}" style="margin-top:6px">
+        <div class="text-muted" style="font-size:0.8em;font-weight:600">${title} (${rows.length})</div>
+        <div style="font-size:0.85em;max-height:140px;overflow-y:auto">${rows.map(r => nodeEntry(r.node, placeReason(r, ctx))).join('')}</div>
+      </div>`;
+    }
+
+    // The holders of one prefix at the place: in reach, outside (nearest
+    // first) and without a position (not judged).
+    function placeHoldersHtml(h, ctx) {
+      return placeGroup(h.reach, 'Within reach', 'reach', ctx)
+        + placeGroup(h.far, 'Outside reach, nearest first', 'far', ctx)
+        + placeGroup(h.unknown, ctx.position ? 'No position known: distance not judged'
+          : 'Not judged: the picked node has no position, and these are not heard neighbours', 'unknown', ctx);
+    }
+
+    function renderPlaceStatus() {
+      const st = document.getElementById('ptPlaceStatus');
+      if (!st) return;
+      const clearBtn = document.getElementById('ptPlaceClear');
+      if (clearBtn) clearBtn.hidden = !(place.near || place.at);
+      const ctx = activePlace();
+      const genIntro = document.getElementById('ptGenIntro');
+      if (genIntro) genIntro.textContent = ctx ? 'Find a prefix no repeater within reach of the place uses.' : 'Find a prefix with zero current collisions.';
+      const reachInput = document.getElementById('ptReachInput');
+      if (reachInput) reachInput.disabled = !!(ctx && ctx.node && !ctx.position);
+      const announce = document.getElementById('ptPlaceAnnounce');
+      if (!ctx) {
+        const n = place.near ? allByKey.get(place.near) : null;
+        const name = n ? `<strong>${esc(n.name || n.public_key.slice(0, 12))}</strong>` : '';
+        st.innerHTML = !place.near
+          ? `<p class="text-muted" style="margin:0">No place picked: the tool checks against ${scopeWords}.</p>`
+          : !n
+            ? `<p style="margin:0;color:var(--status-yellow)">That node is not in this list${rq ? ' (the filters may leave it out)' : ''}. The tool checks against ${scopeWords}.</p>`
+            : graphState === 'loading' || graphState === 'idle'
+              ? `<p class="text-muted" style="margin:0">${name} has no position: loading its heard neighbours…</p>`
+              : `<p style="margin:0;color:var(--status-yellow)">${name} has no position, and its heard neighbours could not be loaded: nothing near it can be judged. The tool checks against ${scopeWords}.</p>`;
+        st.dataset.place = '';
+        if (announce && announce.textContent) announce.textContent = '';
+        return;
+      }
+      const s = PP.summary(ctx.classified, nodes);
+      const where = placeWhere(ctx);
+      const rules = [];
+      if (ctx.position) rules.push(`within ${ctx.reachKm} km of it`);
+      if (ctx.node && graphState === 'ok') rules.push('heard within two hops of it in the neighbour graph');
+      const notes = [];
+      if (ctx.node && !ctx.position) notes.push('This node has no position: only heard neighbours count.');
+      if (ctx.node && graphState === 'loading') notes.push('Loading heard neighbours…');
+      if (ctx.node && graphState === 'failed') notes.push('Heard neighbours could not be loaded: only distance counts.');
+      st.dataset.place = ctx.node ? 'node' : 'point';
+      const unknownWords = ctx.position
+        ? 'with no position known (counted as neither; the generator leaves their prefixes out)'
+        : 'not judged (the picked node has no position; the generator leaves their prefixes out)';
+      // The two numbers and the radio line; the rest in "How it is judged"
+      // (kept open across redraws once the reader opened it).
+      const howOpen = !!st.querySelector('details.pt-place-how[open]');
+      st.innerHTML = `
+        <div style="display:flex;gap:8px 16px;flex-wrap:wrap;margin:0 0 6px">
+          <span data-pt-free-here="${s.freeHere}"><strong>${s.freeHere}</strong> of ${s.freeTotal} first bytes free near here</span>
+          <span data-pt-free-network="${s.freeNetwork}" class="text-muted"><strong>${s.freeNetwork}</strong> of ${s.freeTotal} free across ${scopeWords}</span>
+        </div>
+        <p class="text-muted" style="margin:0 0 6px;font-size:0.9em">"In reach" is distance or heard neighbours, not a radio calculation: a repeater inside it may not hear the place, and one outside it may.</p>
+        <details class="pt-place-how"${howOpen ? ' open' : ''}>
+          <summary style="cursor:pointer">How it is judged</summary>
+          <p style="margin:6px 0">Near ${where}. A repeater counts as in reach when it is ${rules.join(', or ')}.${rq ? ' Repeaters the filters leave out are not checked.' : ''}</p>
+          ${notes.map(t => `<p class="text-muted" style="margin:0 0 6px">${t}</p>`).join('')}
+          <p class="text-muted" style="margin:0" data-pt-counts="${s.reachCount},${s.farCount},${s.unknownCount}">${s.reachCount} in reach · ${s.farCount} outside reach · ${s.unknownCount} ${unknownWords}</p>
+        </details>`;
+      // One short line for screen readers, only when it changes.
+      const said = `${s.freeHere} of ${s.freeTotal} first bytes free near here, ${s.reachCount} repeaters in reach.`;
+      if (announce && announce.textContent !== said) announce.textContent = said;
+    }
+
+    function loadGraph() {
+      if (graphState !== 'idle') return;
+      graphState = 'loading';
+      api('/analytics/neighbor-graph', { ttl: CLIENT_TTL.analyticsRF }).then(d => {
+        graphEdges = (d && d.edges) || [];
+        graphState = 'ok';
+      }, () => { graphState = 'failed'; }).then(() => {
+        if (myGen !== _prefixToolGen || _currentTab !== 'prefix-tool') return;
+        placeChanged(false);
+      }).catch(e => console.error('Prefix Tool: place update failed', e));
+    }
+
+    // After a place, reach or graph change: the address, the status and
+    // the results shown (re-checked; a shown generated prefix redrawn).
+    function placeChanged(writeHash) {
+      placeCtx = undefined;
+      if (writeHash) history.replaceState(null, '', PP.withParams(location.hash, PP.serializeState(place)));
+      if (place.near && allByKey.has(place.near)) loadGraph();
+      renderPlaceStatus();
+      const res = document.getElementById('ptCheckerResults');
+      if (res && res.childElementCount) doCheck(res.dataset.checked || '');
+      const gen = document.getElementById('ptGenResult');
+      if (gen && gen.childElementCount) {
+        const shown = gen.querySelector('[data-pt-place-gen]');
+        genKeep = shown ? shown.dataset.ptPlaceGen : null;
+        doGenerate();
+        genKeep = null;
+      }
     }
 
     function severityBadge(count) {
@@ -5030,7 +5241,42 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         html += `<p class="text-muted" style="font-size:0.85em;margin:0 0 10px">Derived prefixes: <code class="mono">${input.slice(0,2)}</code> / <code class="mono">${input.slice(0,4)}</code> / <code class="mono">${input.slice(0,6)}</code>${!inNetwork ? ' — <em>this node is not yet in the network</em>' : ''}</p>`;
       }
 
+      const ctx = activePlace();
+      // The place card sits under the generator: say here that this answer
+      // is by place.
+      if (ctx) {
+        html += `<p class="text-muted" data-pt-checked-near style="font-size:0.85em;margin:0 0 10px">Checked near ${placeWhere(ctx)}${ctx.position ? `, reach ${ctx.reachKm} km` : ', by heard neighbours'}: change it under <em>Near a place</em> below.</p>`;
+      }
       tiers.forEach(({ b, prefix }) => {
+        if (ctx) {
+          // #1789: by place. Every holder is listed; only those in reach
+          // make the prefix taken here.
+          const h = PP.holders(ctx.classified, prefix, b, isFullKey ? input : null);
+          const n = h.reach.length;
+          const total = n + h.far.length + h.unknown.length;
+          // Free only when no repeater in reach and none with an unknown
+          // distance uses it (the generator's rule); a repeater with no
+          // known distance makes it "not judged", never green.
+          const v = PP.verdict(h);
+          const plural = (k, one, many) => (k === 1 ? one : many);
+          const badge = v.kind === 'free'
+            ? '<span data-pt-badge="free" style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> Free near here</span>'
+            : v.kind === 'unjudged'
+              ? `<span data-pt-badge="unjudged" style="font-weight:600"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Not judged: ${v.count} ${plural(v.count, 'repeater', 'repeaters')} with no known distance ${plural(v.count, 'uses', 'use')} it</span>`
+              : `<span data-pt-badge="taken" style="font-weight:600"><svg class="ph-icon" aria-hidden="true" style="color:var(--status-red)"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> ${n} ${plural(n, 'repeater', 'repeaters')} in reach ${plural(n, 'uses', 'use')} it</span>`;
+          html += `
+          <div data-pt-place-tier="${b}" data-pt-in-reach="${n}" data-pt-verdict="${v.kind}" style="margin-bottom:10px;padding:10px 14px;border:1px solid var(--border);border-radius:6px;background:var(--bg-secondary,var(--bg))">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+              <code class="mono" style="font-weight:700">${prefix}</code>
+              <span class="text-muted" style="font-size:0.82em">${b}-byte</span>
+              ${badge}
+            </div>
+            ${total === 0
+              ? '<div class="text-muted" style="font-size:0.85em">No existing nodes use this prefix.</div>'
+              : placeHoldersHtml(h, ctx)}
+          </div>`;
+          return;
+        }
         const matches = idx[b].get(prefix) || [];
         const colliders = isFullKey ? matches.filter(n => n.public_key.toUpperCase() !== input) : matches;
         const count = colliders.length;
@@ -5058,6 +5304,8 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       const b = sizeInput ? parseInt(sizeInput.value) : 2;
       const hexLen = b * 2;
       const totalSpace = spaceSizes[b];
+      const ctx = activePlace();
+      if (ctx) { doGeneratePlace(genResultEl, b, ctx); return; }
       // #1473 — Reserved prefixes (first byte 0x00 / 0xFF) are dropped from
       // the candidate pool because the MeshCore firmware keygen routine
       // re-rolls identities whose pub_key[0] is 0x00 or 0xFF — a keygen
@@ -5129,6 +5377,48 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       document.getElementById('ptRegenBtn').addEventListener('click', doGenerate);
     }
 
+    // #1789: a prefix no repeater in reach of the place has (and none
+    // without a known position), with the far holders still listed.
+    function doGeneratePlace(genResultEl, b, ctx) {
+      // A shown prefix that is still free here stays (a place, reach or
+      // neighbour-graph change does not re-roll it under the reader).
+      const blockedSet = PP.blocked(ctx.classified, b);
+      const keep = genKeep && genKeep.length === b * 2 && !blockedSet.has(genKeep)
+        && !(window.PrefixReserved && PrefixReserved.isReservedPrefix(genKeep)) ? genKeep : null;
+      const g = keep ? { prefix: keep, available: PP.availableCount(b, blockedSet) } : PP.generate(b, blockedSet, Math.random);
+      if (!g.prefix) {
+        const next = b < 3 ? (b + 1) + '-byte' : 'a different size';
+        // A smaller reach is offered only when it could free a prefix: never
+        // with the reach field off, nor when heard neighbours or repeaters
+        // with no known distance block them all.
+        const smaller = ctx.position && PP.smallerReachHelps(ctx.classified, b) ? ', or a smaller reach' : '';
+        const unknownToo = ctx.classified.unknown.length ? ' or with no known distance' : '';
+        genResultEl.innerHTML = `<p style="color:var(--status-red);margin:0">No ${b}-byte prefix is free of the repeaters within reach${unknownToo}. Try ${next}${smaller}.</p>`;
+        return;
+      }
+      const h = PP.holders(ctx.classified, g.prefix, b);
+      const far = h.far.length
+        ? `<div style="margin-top:8px">${placeGroup(h.far, 'Also used outside reach, nearest first', 'far', ctx)}</div>`
+        : '';
+      genResultEl.innerHTML = `
+        <div data-pt-place-gen="${g.prefix}" style="padding:12px 16px;border:1px solid var(--status-green);border-radius:6px;background:var(--bg-secondary,var(--bg))">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <code class="mono" style="font-size:1.3em;font-weight:700;color:var(--status-green-text)">${g.prefix}</code>
+            <span style="color:var(--status-green-text)"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg> No repeater in reach of the place uses this prefix</span>
+          </div>
+          <div class="text-muted" style="font-size:0.85em;margin-top:6px">${g.available.toLocaleString()} of ${(spaceSizes[b] - (window.PrefixReserved ? PrefixReserved.reservedCount(b) : 0)).toLocaleString()} usable ${b}-byte prefixes are free near here (first bytes 00 and FF are left out).</div>
+          ${far}
+          <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button id="ptRegenBtn" style="padding:5px 14px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.9em">Try another</button>
+            <a href="https://agessaman.github.io/meshcore-web-keygen/?prefix=${g.prefix}" target="_blank" rel="noopener noreferrer"
+              style="padding:5px 14px;background:var(--bg);color:var(--link-color);border:1px solid var(--border);border-radius:4px;text-decoration:none;font-size:0.9em">
+              Generate key with this prefix →
+            </a>
+          </div>
+        </div>`;
+      document.getElementById('ptRegenBtn').addEventListener('click', doGenerate);
+    }
+
     // --- Wire up ---
     const checkBtn = document.getElementById('ptCheckBtn');
     const prefixInput = document.getElementById('ptPrefixInput');
@@ -5137,6 +5427,69 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     checkBtn.addEventListener('click', () => doCheck(prefixInput.value));
     prefixInput.addEventListener('keydown', e => { if (e.key === 'Enter') doCheck(prefixInput.value); });
     genBtn.addEventListener('click', doGenerate);
+
+    // #1789: the place card. The node picker is the shared one
+    // (own-packets-picker.js); its search runs over this tab's own node
+    // list, so picking or typing sends no request.
+    if (PP) {
+      const placeInput = document.getElementById('ptPlaceInput');
+      if (placePicker && placeInput) {
+        const picker = OwnPacketsPicker.mount({
+          els: { wrap: document.getElementById('ptPlaceWrap'), input: placeInput, dropdown: document.getElementById('ptPlaceDropdown') },
+          classes: { option: 'node-filter-option', active: 'node-filter-active', group: 'mine-filter-group', key: 'mine-filter-key' },
+          idPrefix: 'ptPlaceOpt-',
+          fetchJson: (url) => {
+            const m = /^\/api\/nodes\/search\?q=(.*)$/.exec(url);
+            if (!m) return Promise.resolve(null);
+            const q = decodeURIComponent(m[1]).trim().toLowerCase();
+            const found = [];
+            for (const n of allNodes) {
+              if (found.length >= OwnPacketsPicker.NAME_SEARCH_LIMIT) break;
+              if ((n.name || '').toLowerCase().includes(q) || n.public_key.toLowerCase().startsWith(q)) found.push({ public_key: n.public_key, name: n.name || '' });
+            }
+            return Promise.resolve({ nodes: found });
+          },
+          myNodes: () => (window.MyNodes ? MyNodes.list() : []).filter(e => allByKey.has(String(e.pubkey || '').toLowerCase())),
+          isAlive: () => myGen === _prefixToolGen && _currentTab === 'prefix-tool' && el.contains(placeInput),
+          storage: null,
+          nodes: allNodes,
+          initial: { key: place.near },
+          onChange: (why) => {
+            if (why !== 'pick' && why !== 'clear') return;
+            const node = picker.node();
+            place.near = node ? node.public_key.toLowerCase() : null;
+            if (node) place.at = null;
+            placeChanged(true);
+          },
+        });
+        document.getElementById('ptPlaceClear').addEventListener('click', () => {
+          place.at = null;
+          if (picker.node()) picker.set(null); else placeChanged(true);
+          // The button hides itself: the keyboard focus goes to the reach.
+          document.getElementById('ptReachInput').focus({ preventScroll: true });
+        });
+      } else {
+        document.getElementById('ptPlaceClear').addEventListener('click', () => {
+          place.near = null; place.at = null; placeChanged(true);
+          document.getElementById('ptReachInput').focus({ preventScroll: true });
+        });
+      }
+      const reachInput = document.getElementById('ptReachInput');
+      const applyReach = () => {
+        const v = Math.round(Number(reachInput.value));
+        if (!(v >= PP.REACH_MIN_KM && v <= PP.REACH_MAX_KM)) { reachInput.value = place.reach || defaultReach; return; }
+        reachInput.value = v;
+        const next = v === defaultReach ? null : v;
+        if (next === place.reach) return;
+        place.reach = next;
+        placeChanged(true);
+      };
+      reachInput.addEventListener('change', applyReach);
+      reachInput.addEventListener('keydown', e => { if (e.key === 'Enter') applyReach(); });
+      // A link with a place gets its address normalised (a point rounded to
+      // ~100 m); one without keeps its address untouched.
+      placeChanged(['near', 'at', 'reach'].some(k => hashParams.has(k)));
+    }
 
     // Network Overview toggle
     document.getElementById('ptOverviewToggle').addEventListener('click', () => {
@@ -5170,6 +5523,16 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         prefixInput.focus({ preventScroll: true });
         prefixInput.setSelectionRange(typed.selection[0], typed.selection[1]);
       }
+      // #1789: text typed in the place card, its focus and caret; a typed
+      // node name asks the picker's list again.
+      [['ptPlaceInput', typed.place], ['ptReachInput', typed.reach]].forEach(([id, kept]) => {
+        const inp = kept && document.getElementById(id);
+        if (!inp) return;
+        inp.focus({ preventScroll: true });
+        inp.value = kept.value;
+        if (kept.selection) { try { inp.setSelectionRange(kept.selection[0], kept.selection[1]); } catch (_) { /* type=number */ } }
+        if (id === 'ptPlaceInput' && kept.value) inp.dispatchEvent(new Event('input'));
+      });
     } else if (initPrefix) {
       doCheck(initPrefix);
       setTimeout(() => { document.getElementById('ptChecker')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 150);
