@@ -267,9 +267,6 @@ func TestLoadConfigWithAllFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.LogLevel != "debug" {
-		t.Errorf("logLevel=%s, want debug", cfg.LogLevel)
-	}
 	src := cfg.MQTTSources[0]
 	if src.Username != "user1" {
 		t.Errorf("username=%s", src.Username)

@@ -507,7 +507,9 @@ async function run(vp, way) {
   // F6: the Rewind button names the scope it replays from its start.
   await test('375x560: the Rewind label follows the scope', async () => {
     const { ctx, page, errors } = await openLive({ width: 375, height: 560 });
-    await page.tap('.vcr-scope-btn[data-scope="21600000"]');
+    // On a touch phone 6h is in the scope menu (#1565).
+    await page.tap('[data-vcr-scope-more]');
+    await page.tap('.vcr-scope-more-item[data-scope="21600000"]');
     const r = await page.evaluate(() => {
       const b = document.getElementById('vcrRewindBtn');
       return { title: b.title, aria: b.getAttribute('aria-label') };
