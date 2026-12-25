@@ -717,7 +717,7 @@ Invalid values use the defaults. Restart the server after changing them.
 
 ## Automatic senders
 
-`automaticSenders` adds the **Automatic senders** tab to Analytics: channel messages that arrive at a steady rhythm, such as weather or ping bots. Off by default; while off nothing runs and the tab is not shown. It works on live traffic in memory and is rebuilt from the packet store after a restart. A steady rhythm is not proof of anything.
+`automaticSenders` adds the **Bots** tab to Analytics: automatic senders, that is channel messages that arrive at a steady rhythm, such as weather or ping bots. Off by default; while off nothing runs and the tab is not shown. It works on live traffic in memory and is rebuilt from the packet store after a restart. A steady rhythm is not proof of anything.
 
 | Field | Default | Description |
 |-------|---------|-------------|

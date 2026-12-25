@@ -319,7 +319,8 @@ test('render: names stay text, links only from well-formed keys and hashes', asy
   const links = el.byTag('a').map(a => a.href);
   assert.ok(links.indexOf('#/nodes/' + K('68', 'ce')) >= 0, links.join(' '));
   assert.ok(links.indexOf('#/packets/a1b2c3d4e5f60718') >= 0, links.join(' '));
-  assert.ok(links.every(h => /^#\/(nodes|packets)\/[0-9a-f]+$/.test(h)), links.join(' '));
+  // The one fixed link leads to the Wardriving tab.
+  assert.ok(links.every(h => h === '#/analytics?tab=wardriving' || /^#\/(nodes|packets)\/[0-9a-f]+$/.test(h)), links.join(' '));
   assert.strictEqual(ctx.__asXss, undefined);
 });
 
@@ -406,6 +407,21 @@ test('F1: Running counts running senders, not rows', () => {
   const two = AS.buildModel(withEntries([entry({ id: ID(1), running: true, heardDirectly: true, firstHop: '' }),
     entry({ id: ID(2), running: true, heardDirectly: true, firstHop: '' })]), { state: 'running', id: '' }, fmtId);
   eq([two.counts.running, two.groups.length], [2, 1]);
+});
+test('#wardriving left out: named in the rule text, with a link to its tab; neither when it is not excluded', async () => {
+  const crypto = require('crypto');
+  const sha = b => crypto.createHash('sha256').update(b).digest();
+  eq(sha(sha('#wardriving').subarray(0, 16))[0].toString(16), '81', 'the hash byte of #wardriving');
+  assert.ok(/Left out: channel hash 81 \(#wardriving\), 7F\./.test(AS.ruleText(Object.assign({}, DATA.rule, { excludedHashes: ['81', '7f'] }))));
+  assert.ok(!/#wardriving/.test(AS.ruleText(Object.assign({}, DATA.rule, { excludedHashes: ['7F'] }))));
+  const on = (await renderWith(DATA)).el.byClass('as-wardriving');
+  eq(on.length, 1);
+  eq(on[0].textContent, 'Wardriving messages (#wardriving) are left out here. They are on the Wardriving tab.');
+  eq(on[0].byTag('a')[0].href, '#/analytics?tab=wardriving');
+  for (const excludedHashes of [['7F'], [], undefined]) {
+    const st = await renderWith(Object.assign({}, DATA, { rule: Object.assign({}, DATA.rule, { excludedHashes }) }));
+    eq(st.el.byClass('as-wardriving').length, 0);
+  }
 });
 test('F1: the row and its More button say scoped; the rule text says why', async () => {
   const st = await renderWith(withEntries([entry({ id: ID(1), running: true, routeClass: 'flood' }),
@@ -576,7 +592,7 @@ test('#1735 R4: a kept link opened while warming up says to reload; a found or a
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
 test('analytics.js: the tab button is hidden until the client config says on', () => {
-  assert.ok(/<button class="tab-btn" data-tab="automatic-senders" hidden>Automatic senders<\/button>/.test(analyticsSrc));
+  assert.ok(/<button class="tab-btn" data-tab="automatic-senders" hidden>Bots<\/button>/.test(analyticsSrc));
   assert.ok(/MC_AUTOMATIC_SENDERS === true/.test(analyticsSrc));
   assert.ok(/'automatic-senders': \['as', 'asstate'\]/.test(analyticsSrc));
   eq(AS.URL_PARAMS, ['as', 'asstate']);

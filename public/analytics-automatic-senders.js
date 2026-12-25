@@ -1,5 +1,5 @@
 /* === CoreScope — analytics-automatic-senders.js (#1645 M2) ===
- * Analytics › Automatic senders: channel messages that arrive at a steady
+ * Analytics › Bots (automatic senders): channel messages that arrive at a steady
  * rhythm, from one GET /api/analytics/automatic-senders (#1645 M1).
  *
  * The API lists runs: a sender that falls silent for longer than the
@@ -14,7 +14,7 @@
  * automaticSenders, window.MC_AUTOMATIC_SENDERS): otherwise there is no
  * tab, and a deep link makes no request and says so.
  *
- * Nothing here calls a sender a bot: a row "sends at a steady rhythm", and
+ * The tab is called Bots, but no row calls its sender a bot: a row "sends at a steady rhythm", and
  * weather and ping bots are listed too.
  *
  * Deep link: #/analytics?tab=automatic-senders&as=<entryId>&asstate=running.
@@ -35,7 +35,10 @@
   var STATES = ['all', 'running'];
   var MAX_NAME = 32;
   var MAX_SENDERS = 3;
-  var INTRO = 'Channel messages that arrive at a steady rhythm. Weather and ping bots are listed too. A steady rhythm is not proof of anything about who sends.';
+  // The channel hash byte of #wardriving, left out by default: those
+  // messages have a tab of their own.
+  var WARDRIVING_HASH = '81';
+  var INTRO = 'Automatic senders: channel messages that arrive at a steady rhythm. Weather and ping bots are listed too. A steady rhythm is not proof of anything about who sends.';
 
   function list(v) { return Array.isArray(v) ? v : []; }
   function num(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? v : 0; }
@@ -213,9 +216,13 @@
       .map(function (h) { return h.toLowerCase(); });
   }
 
+  function excludedHashes(rule) {
+    return list(rule && rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
+  }
+
   function ruleText(rule) {
     rule = rule || {};
-    var excluded = list(rule.excludedHashes).map(function (h) { return str(h).toUpperCase(); });
+    var excluded = excludedHashes(rule).map(function (h) { return h === WARDRIVING_HASH ? h + ' (#wardriving)' : h; });
     return 'On a channel decrypted here, a row is one sender name on that channel, whichever repeater relays each message first; its first repeater is the one that relayed most of its messages first since it was listed. Two senders with the same name on one channel count as one and may not be found; a sender that changes its name starts a new row. On any other channel, a row is one channel, the first repeater it was heard through, as heard, and whether it was scoped: a scoped sender sends its messages with a region code, and gets its own row. It is listed after ' +
       plural(num(rule.minPulses), 'message', 'messages') + ' spaced evenly between ' + periodText(rule.minPeriodSec) + ' and ' +
       periodText(rule.maxPeriodSec) + ' apart, at a rhythm that chance alone would give with a probability of at most ' +
@@ -255,7 +262,7 @@
 
   function errorText(err) {
     var status = err && err.status;
-    if (status === 404) return 'Automatic senders is switched off on this server.';
+    if (status === 404) return 'The Bots tab is switched off on this server.';
     if (status === 503) return 'The list is not ready yet. Try again in a minute.';
     return 'Could not load the automatic senders.';
   }
@@ -458,7 +465,7 @@
     say('as-loading', 'Loading…');
     return Promise.resolve().then(enabled).then(function (on) {
       if (!live()) return;
-      if (!on) { say('as-off', 'Automatic senders is not switched on for this site.'); return; }
+      if (!on) { say('as-off', 'The Bots tab is not switched on for this site.'); return; }
       // retry503:false: no minute of retries; the text below says to try again.
       return Promise.resolve(fetchJSON(PATH, { ttl: 30000, retry503: false })).then(function (d) {
         if (!live()) return;
@@ -474,7 +481,7 @@
         syncUrl();
         el.textContent = '';
         var wrap = h('div', 'as-an');
-        wrap.appendChild(h('h3', 'as-title', 'Automatic senders'));
+        wrap.appendChild(h('h3', 'as-title', 'Bots'));
         wrap.appendChild(h('p', 'as-intro', INTRO));
         var how = h('details', 'as-how');
         how.appendChild(h('summary', null, 'How it is found'));
@@ -483,6 +490,14 @@
         wrap.appendChild(how);
         wrap.appendChild(h('p', 'as-note as-coverage', model0.coverage));
         wrap.appendChild(h('p', 'as-note as-scope', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here.'));
+        if (excludedHashes(d && d.rule).indexOf(WARDRIVING_HASH) >= 0) {
+          var wd = h('p', 'as-note as-wardriving', 'Wardriving messages (#wardriving) are left out here. They are on the ');
+          var wdLink = h('a', null, 'Wardriving tab');
+          wdLink.href = '#/analytics?tab=wardriving';
+          wd.appendChild(wdLink);
+          wd.appendChild(document.createTextNode('.'));
+          wrap.appendChild(wd);
+        }
         var notes = h('div', 'as-notes');
         model0.notes.forEach(function (n) { notes.appendChild(h('p', 'as-note as-warn', n)); });
         wrap.appendChild(notes);
