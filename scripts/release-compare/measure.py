@@ -16,6 +16,7 @@ See README.md for the full procedure. Ports and paths are arguments; nothing
 here talks to anything but 127.0.0.1.
 """
 import argparse
+import calendar
 import glob
 import json
 import os
@@ -566,10 +567,66 @@ def cmd_migrate(a):
 
 # ---------------------------------------------------------------- builddb
 
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def restamp_db(db, stream):
+    """Give the rows of a freshly built database (stamped at ingest, #1370)
+    the times of their messages in the stream: observations exactly;
+    transmissions, observers and nodes (adverts, relay hops) from those.
+    Neighbour edges are deleted for the ingestor's next start to rebuild.
+    Returns transmissions per day."""
+    when = {}
+    with open(stream) as f:
+        for line in f:
+            m = json.loads(line)
+            if m["topic"].endswith("/packets"):
+                ts = m["payload"]["timestamp"][:19]
+                when[(m["topic"].split("/")[2], m["payload"]["raw"])] = calendar.timegm(
+                    time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+    c = sqlite3.connect(db)
+    c.create_function("iso", 1, iso)
+    c.execute("create temp table st (oid text, raw text, ts integer, primary key (oid, raw))")
+    c.executemany("insert or replace into st values (?, ?, ?)", ((o, r, t) for (o, r), t in when.items()))
+    c.execute("create temp table ot as select o.id, st.ts from observations o "
+              "left join observers ob on ob.rowid = o.observer_idx "
+              "left join st on st.oid = ob.id and st.raw = upper(o.raw_hex)")
+    missing = c.execute("select count(*) from ot where ts is null").fetchone()[0]
+    if missing:
+        c.close()
+        raise RuntimeError(f"{missing} observations are not in {stream}")
+    c.executescript("""
+      create index temp.ot_id on ot (id);
+      update observations set timestamp = (select ts from ot where ot.id = observations.id);
+      update transmissions set first_seen = iso(a.lo), last_seen = a.hi, created_at = datetime(a.lo, 'unixepoch')
+        from (select transmission_id i, min(timestamp) lo, max(timestamp) hi from observations group by 1) a
+        where a.i = transmissions.id;
+      update observers set first_seen = iso(a.lo), last_seen = iso(a.hi), last_packet_at = iso(a.hi)
+        from (select observer_idx i, min(timestamp) lo, max(timestamp) hi from observations group by 1) a
+        where a.i = observers.rowid;
+      delete from neighbor_edges;
+    """)
+    seen = {}
+    for pk, t in c.execute("select t.from_pubkey, o.timestamp from transmissions t join observations o "
+                           "on o.transmission_id = t.id where t.payload_type = 4 and t.from_pubkey is not null"):
+        seen.setdefault(pk, []).append(t)
+    for path, t in c.execute("select resolved_path, timestamp from observations where resolved_path like '[%'"):
+        for pk in json.loads(path):
+            if pk:
+                seen.setdefault(pk, []).append(t)
+    c.executemany("update nodes set first_seen = ?, last_seen = ? where public_key = ?",
+                  ((iso(min(ts)), iso(max(ts)), pk) for pk, ts in seen.items()))
+    per_day = dict(c.execute("select substr(first_seen, 1, 10), count(*) from transmissions group by 1"))
+    c.commit()
+    c.close()
+    return per_day
+
+
 def cmd_builddb(a):
-    """Ingest the whole stream with one (the older) ingestor into a fresh
-    database, let its background jobs finish, restart it once so start-up
-    jobs see the full data, and save the checkpointed file."""
+    """Ingest the stream with the older ingestor into a fresh database, give
+    the rows the stream's times, restart the ingestor once so start-up jobs
+    and retention see them, and save the checkpointed file."""
     work = os.path.abspath(a.work_dir)
     if os.path.exists(work):
         shutil.rmtree(work)
@@ -592,6 +649,7 @@ def cmd_builddb(a):
         wait_quiet(ing.pid, time.time())
     finally:
         stop(ing, timeout=120)
+    log("builddb: transmissions per day", restamp_db(db, a.stream))
     lg2 = os.path.join(work, "ingestor-settle.log")
     ing = start([a.ingestor, "-config", cfg], work, lg2)
     try:
