@@ -287,6 +287,9 @@ async function checkOld(browser) {
     // #1764: the line under the title recommends 2- or 3-byte hashes; no row or bar shows one.
     const text = await page.$eval('#scopes-message-hash-scope', (b) => b.textContent.replace(b.querySelector('.mhs-lead').textContent, ''));
     assert.doesNotMatch(text, /[23]-byte/);
+    // #1764 review F7: one short line says why the other sizes are missing.
+    assert.equal(await page.$eval('#scopes-message-hash-scope .mhs-bars .mhs-sizes-missing', (e) => e.textContent),
+      'This server does not report counts for hash sizes of 2 and 3 bytes.');
     assert.deepEqual(await cells(page, 'all', 'both', 'share'), ['75.0%', '75.0%', '75.0%']);
     assert.deepEqual(errors, []);
   });

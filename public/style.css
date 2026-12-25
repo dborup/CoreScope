@@ -9834,6 +9834,7 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mhs-headline { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
 .mhs-hl-label { font-size: 13px; color: var(--text-muted); }
 .mhs-hl-value { font-size: 28px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.mhs-hl-coverage { font-size: 12px; color: var(--text-muted); }
 .mhs-hl-compare { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-muted); }
 .mhs-bars { max-width: 640px; margin: 0 0 8px; }
 .mhs-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; font-size: 13px; }
@@ -9855,6 +9856,8 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
 .mhs-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 640px) {
   .mhs-hl-value { font-size: 24px; }
+  /* 44x44 whatever the font: "All" alone is under 44 px wide in a narrow one (review F1). */
+  .mhs-controls .req-an-switch-btn { min-width: 44px; }
 }
 
 /* #1548: Analytics › Requests. A fixed layout that wraps instead of

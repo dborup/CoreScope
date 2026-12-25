@@ -149,7 +149,7 @@ for (const [days, want] of [[3.04, ''], [3.4, ''], [3.6, '3.6 days']]) {
   assert.strictEqual(M.buildModel(near).channelLonger, want, 'half a day apart is worth a note: ' + days);
 }
 const longBox = new Node('div'); M.render(longBox, longer);
-assert.ok(longBox.textContent.includes('their counts cover up to 30 days, direct messages 3 days. "All messages" adds the two.'));
+assert.ok(longBox.textContent.includes('their counts cover up to 30 days, direct messages 3 days. "All" adds the two.'));
 
 // Render: DOM only (innerHTML throws), labels and notes present, server text as text.
 const box = new Node('div');

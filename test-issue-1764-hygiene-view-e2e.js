@@ -22,6 +22,10 @@
  *      the address; Space on a focused button chooses it and keeps the focus.
  *   4. A failed refresh is said under the bars.
  *   5. Real server: the default view's numbers equal the API's.
+ *   6. A late answer after another Scopes view was chosen writes nothing
+ *      to the address (review F5).
+ * On a phone, the two button rows are also measured with a narrow font
+ * forced, so the 44 px check does not depend on the machine's fonts (F1).
  *
  * Optional SCREENSHOT_DIR writes one screenshot per viewport and theme. */
 'use strict';
@@ -60,8 +64,13 @@ const FIXED = {
   ],
 };
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const LEAD = 'Use a 2- or 3-byte hash and a scope: a larger hash means fewer mix-ups between nodes in a path, ' +
-  'and a scope lets repeaters keep a message in its region, so there is less traffic elsewhere.';
+// #1764 review F2: when a larger hash helps (firmware docs/faq.md 3.9.1, 3.9.6).
+const LEAD = 'A 2- or 3-byte hash means fewer mix-ups between nodes in a path, once most repeaters in your area run firmware 1.14 or newer; ' +
+  'older ones drop such messages. A scope lets repeaters that are set up for it keep a message in its region.';
+// #1764 review F1: a narrow font, forced. A condensed family where one is
+// installed, and negative letter spacing so the text is narrow on any machine.
+const NARROW_CSS = SEL + ' * { font-family: "Liberation Sans Narrow", "DejaVu Sans Condensed", "Arial Narrow", sans-serif !important; ' +
+  'font-stretch: condensed !important; letter-spacing: -1px !important; }';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -129,10 +138,12 @@ async function checkLayout(browser, label, ctxOpts, theme) {
     assert.deepEqual(await page.$$eval(SEL + ' .req-an-switch', (els) => els.map((e) => e.getAttribute('aria-label'))), ['Message type', 'Period']);
     assert.deepEqual(await texts(page, '.mhs-hl-label'), ['Sent with a 1-byte hash', 'Sent without a scope']);
     assert.deepEqual(await texts(page, '.mhs-hl-value'), ['20.0%', '30.0%']);
+    assert.deepEqual(await texts(page, '.mhs-hl-coverage'), ['only 3.2 days of data', 'only 3.2 days of data'],
+      'the chosen period\'s coverage by its numbers (review F3)');
     assert.deepEqual(await texts(page, '.mhs-hl-compare-item'),
       ['24 h: 20.0%', '30 days: 25.0% (only 3.2 days of data)', '24 h: 36.7%', '30 days: 50.0% (only 3.2 days of data)']);
     assert.deepEqual(await texts(page, '.mhs-legend-item'), ['With a scope', 'Without a scope']);
-    assert.deepEqual(await texts(page, '.mhs-msgs'), ['5,000 messages in 7 days · only 3.2 days of data']);
+    assert.deepEqual(await texts(page, '.mhs-msgs'), ['5,000 messages in 7 days'], 'said once in sight: by the numbers just above');
     assert.deepEqual(await texts(page, '.mhs-bar-left'), ['1-byte · 20.0% of messages', '2-byte · 80.0% of messages', '3-byte · no messages']);
     assert.deepEqual(await texts(page, '.mhs-bar-right'), ['50.0% of them without a scope', '25.0% of them without a scope', '']);
     assert.equal(await page.locator(SEL + ' .mhs-bar-row[data-size="3"] .mhs-bar').count(), 0, 'a size with no messages has no bar');
@@ -199,6 +210,28 @@ async function checkLayout(browser, label, ctxOpts, theme) {
     }
   });
 
+  if (touch) {
+    await step(label + ': with a narrow font forced, every button in the two rows is still 44x44 px and nothing scrolls sideways', async () => {
+      await page.addStyleTag({ content: NARROW_CSS });
+      const m = await page.evaluate((sel) => {
+        const r = (e) => e.getBoundingClientRect();
+        const all = Array.from(document.querySelectorAll(sel + ' .mhs-controls .req-an-switch-btn'));
+        return {
+          sw: document.documentElement.scrollWidth,
+          narrow: getComputedStyle(all[0]).letterSpacing,
+          btns: all.map((b) => [b.textContent, Math.round(r(b).width * 100) / 100, Math.round(r(b).height * 100) / 100]),
+          rows: Array.from(document.querySelectorAll(sel + ' .mhs-controls .req-an-switch')).map((g) => Math.round(r(g).right)),
+        };
+      }, SEL);
+      assert.equal(m.narrow, '-1px', 'the narrow font is applied');
+      assert.equal(m.btns.length, 6);
+      assert.deepEqual(m.btns.filter((b) => b[1] < 44 || b[2] < 44), [], 'buttons under 44 px: ' + JSON.stringify(m.btns));
+      assert.ok(m.sw <= width + 1, 'page scrollWidth ' + m.sw + ' > ' + width);
+      assert.ok(m.rows.every((x) => x <= width), 'a button row sticks out: ' + JSON.stringify(m.rows));
+      await page.evaluate(() => { const s = document.querySelectorAll('style'); s[s.length - 1].remove(); });
+    });
+  }
+
   await step(label + ': ' + (touch ? 'taps' : 'clicks') + ' on Channel and 30 days: the address, aria-pressed, channel coverage', async () => {
     const choose = async (text) => {
       const sel = SEL + ' .req-an-switch-btn[data-mhs-focus$=":' + text + '"]';
@@ -208,12 +241,14 @@ async function checkLayout(browser, label, ctxOpts, theme) {
     await page.waitForFunction(() => location.hash.includes('htype=channel'), null, { timeout: 5000 });
     assert.deepEqual(await pressed(page), ['Channel', '7 days']);
     assert.deepEqual(await texts(page, '.mhs-msgs'), ['4,000 messages in 7 days'], 'channel messages are fully held for 7 days');
+    assert.deepEqual(await texts(page, '.mhs-hl-coverage'), [], 'no note by the numbers');
     await choose('30d');
     await page.waitForFunction(() => location.hash.includes('hwin=30d'), null, { timeout: 5000 });
     const hp = await hashParams(page);
     assert.deepEqual([hp.tab, hp.sub, hp.htype, hp.hwin], ['scopes', 'hygiene', 'channel', '30d']);
     assert.deepEqual(await pressed(page), ['Channel', '30 days']);
-    assert.deepEqual(await texts(page, '.mhs-msgs'), ['5,000 messages in 30 days · only 14.4 days of data']);
+    assert.deepEqual(await texts(page, '.mhs-msgs'), ['5,000 messages in 30 days']);
+    assert.deepEqual(await texts(page, '.mhs-hl-coverage'), ['only 14.4 days of data', 'only 14.4 days of data']);
     assert.deepEqual(await texts(page, '.mhs-bar-right'), ['50.0% of them without a scope', '50.0% of them without a scope', '']);
     assert.deepEqual(await texts(page, '.mhs-hl-compare-item'), ['24 h: 20.0%', '7 days: 20.0%', '24 h: 37.0%', '7 days: 30.0%']);
     const sw = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -270,6 +305,50 @@ async function checkBadValueAndKeyboard(browser) {
   await ctx.close();
 }
 
+// #1764 review F5: the answer comes after another Scopes view was chosen.
+// The Hygiene panel is hidden but still on the page; the late answer must
+// not write to the address (here: it must not take out the bad htype=).
+async function checkLateAnswer(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const asked = { n: 0, done: 0 };
+  await ctx.route((url) => url.pathname === API, async (route) => {
+    asked.n++;
+    await gate;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FIXED) });
+    asked.done++;
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  const writes = [];
+  await page.exposeFunction('__mhsWrite', (h) => writes.push(h));
+  await page.addInitScript(() => {
+    const orig = history.replaceState.bind(history);
+    history.replaceState = function (s, t, u) { if (u && /[?&]h(type|win)=/.test(String(location.hash)) !== /[?&]h(type|win)=/.test(String(u))) window.__mhsWrite(String(u)); return orig(s, t, u); };
+  });
+  await page.goto(BASE + HASH + '&htype=bogus', { waitUntil: 'domcontentloaded' });
+  await step('1280x800: an answer that comes after another Scopes view was chosen writes nothing to the address', async () => {
+    await page.waitForFunction(() => document.querySelector('#scopesSubtabs [data-subtab="overview"]'), null, { timeout: 30000 });
+    const until = Date.now() + 15000;
+    while (!asked.n && Date.now() < until) await page.waitForTimeout(50);
+    assert.ok(asked.n > 0, 'the Hygiene view asked for its counts');
+    await page.click('#scopesSubtabs [data-subtab="overview"]');
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('scopes-panel-hygiene')).display === 'none', null, { timeout: 5000 });
+    release();
+    await page.waitForSelector(SEL + ' .mhs-bars', { state: 'attached', timeout: 15000 });
+    await page.waitForTimeout(200);
+    assert.match(await page.evaluate(() => location.hash), /[?&]htype=bogus/, 'the late answer left the address alone');
+    assert.deepEqual(writes, [], 'no replaceState touched htype or hwin');
+    // Back on Hygiene, the shown view takes the bad value out as usual.
+    await page.click('#scopesSubtabs [data-subtab="hygiene"]');
+    await page.waitForFunction(() => !/[?&]htype=/.test(location.hash), null, { timeout: 15000 });
+    assert.deepEqual(errors, []);
+  });
+  await ctx.close();
+}
+
 async function checkError(browser) {
   const failedRefresh = Object.assign(clone(FIXED), { lastError: 'database is locked', refreshing: true });
   const { ctx, page, errors } = await fixedPage(browser, { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true }, 'light', [failedRefresh]);
@@ -320,6 +399,7 @@ async function main() {
     await checkLayout(browser, '360x640 light', { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'light');
     await checkRefresh(browser);
     await checkBadValueAndKeyboard(browser);
+    await checkLateAnswer(browser);
     await checkError(browser);
     await checkReal(browser);
   } finally {

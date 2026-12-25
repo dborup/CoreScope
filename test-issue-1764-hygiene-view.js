@@ -75,6 +75,7 @@ function sample() {
 }
 
 const { M, doc } = loadModule();
+const HASH0 = '#/analytics?tab=scopes&sub=hygiene';
 
 // --- The view in the address: htype= and hwin=, defaults All and 7 days. ---
 same(M.URL_PARAMS, ['htype', 'hwin']);
@@ -117,6 +118,8 @@ assert.ok(Math.abs(widthSum - 99.4) < 1e-9, 'the three bars add up to the known 
 assert.strictEqual(b2.sr, '2-byte: 804 of 1,000 messages, 80.4%. With a scope: 553. Without a scope: 251, 31.2% of them.');
 assert.strictEqual(v24.unknownSize, '6 messages (0.6%) have a hash size that could not be read; they are in no bar.');
 assert.strictEqual(v24.unknownScope, '');
+same(v24.legend, ['With a scope', 'Without a scope'], 'no message of unknown scope: the plain legend');
+assert.strictEqual(v24.sizesMissing, '', 'a server that reports 2- and 3-byte counts needs no note');
 
 const v7 = M.buildView(sample(), { type: 'all', window: '7d' });
 assert.strictEqual(v7.count, '5,000 messages in 7 days');
@@ -128,6 +131,7 @@ same([b3.empty, b3.left, b3.right, b3.scopedPct, b3.noScopePct], [true, '3-byte 
 assert.strictEqual(b3.sr, '3-byte: no messages in 7 days.');
 assert.strictEqual(v7.unknownSize, '500 messages (10.0%) have a hash size that could not be read; they are in no bar.');
 assert.strictEqual(v7.unknownScope, '20 messages have a scope that could not be read; the bars count them as with a scope.');
+same(v7.legend, ['With a scope (or unknown)', 'Without a scope'], 'unknown scope is in the solid part, and the legend says so');
 
 // Channel messages can be kept longer: their own coverage, not the rest's.
 assert.strictEqual(M.buildView(sample(), { type: 'channel', window: '7d' }).coverage, null);
@@ -151,6 +155,15 @@ same(M.buildView(sample(), { type: 'direct', window: '7d' }).headlines[0].compar
 const old = sample();
 old.windows.forEach(w => ['channel', 'direct', 'all'].forEach(k => NEW_FIELDS.forEach(f => { delete w[k][f]; })));
 same(M.buildView(old, { type: 'all', window: '24h' }).bars.map(b => b.size), [1], 'an older answer: one bar, no zero rows');
+// #1764 review F7: and one short line says why the other sizes are missing.
+assert.strictEqual(M.buildView(old, { type: 'all', window: '24h' }).sizesMissing, 'This server does not report counts for hash sizes of 2 and 3 bytes.');
+{
+  const oldBox = new Node('div', doc);
+  M.render(oldBox, old, { getHash: () => HASH0, setHash: () => {} });
+  const bars = one(oldBox, 'mhs-bars');
+  assert.strictEqual(one(bars, 'mhs-sizes-missing').textContent, 'This server does not report counts for hash sizes of 2 and 3 bytes.');
+  assert.ok(bars.children.indexOf(one(bars, 'mhs-sizes-missing')) > bars.children.indexOf(byClass(bars, 'mhs-bar-row')[0]), 'under the bar');
+}
 // Strings are cast at the boundary.
 const str = sample(); str.windows[0].all.twoByte = '804'; str.windows[0].all.total = '1000';
 assert.strictEqual(M.buildView(str, { type: 'all', window: '24h' }).bars[1].left, '2-byte · 80.4% of messages');
@@ -174,8 +187,13 @@ const HASH = '#/analytics?tab=scopes&sub=hygiene';
     'the page order: title, line, buttons, numbers, bars, notes, All numbers, How this is counted');
   assert.strictEqual(kids[0].tagName, 'h4');
   assert.strictEqual(kids[0].textContent, 'How messages are sent');
+  // #1764 review F2: repeaters older than firmware 1.14 drop 2- and 3-byte
+  // messages (firmware docs/faq.md 3.9.1, 3.9.6), so the line says when a
+  // larger hash helps, and that a scope works where repeaters are set up for it.
   assert.strictEqual(kids[1].textContent,
-    'Use a 2- or 3-byte hash and a scope: a larger hash means fewer mix-ups between nodes in a path, and a scope lets repeaters keep a message in its region, so there is less traffic elsewhere.');
+    'A 2- or 3-byte hash means fewer mix-ups between nodes in a path, once most repeaters in your area run firmware 1.14 or newer; ' +
+    'older ones drop such messages. A scope lets repeaters that are set up for it keep a message in its region.');
+  assert.ok(!/^Use /.test(kids[1].textContent), 'no plain order to switch');
   // Buttons: two groups, aria-pressed, real buttons.
   const groups = byClass(box, 'req-an-switch');
   same(groups.map(g => g.getAttribute('aria-label')), ['Message type', 'Period']);
@@ -188,12 +206,21 @@ const HASH = '#/analytics?tab=scopes&sub=hygiene';
   const hl = byClass(box, 'mhs-headline');
   same(hl.map(h => one(h, 'mhs-hl-label').textContent), ['Sent with a 1-byte hash', 'Sent without a scope']);
   same(hl.map(h => one(h, 'mhs-hl-value').textContent), ['20.0%', '30.0%']);
+  // #1764 review F3: the chosen period's coverage stands by its big number,
+  // right under it, as the other two periods' notes do.
+  same(hl.map(h => one(h, 'mhs-hl-coverage').textContent), ['only 3.2 days of data', 'only 3.2 days of data']);
+  same(hl.map(h => h.children.map(c => c.className)), [
+    ['mhs-hl-label', 'mhs-hl-value', 'mhs-hl-coverage', 'mhs-hl-compare'],
+    ['mhs-hl-label', 'mhs-hl-value', 'mhs-hl-coverage', 'mhs-hl-compare'],
+  ]);
   same(byClass(hl[0], 'mhs-hl-compare-item').map(n => n.textContent), ['24 h: 15.0%', '30 days: 25.0% (only 3.2 days of data)']);
   // Bars: legend, number of messages, coverage, one row per size.
   const bars = one(box, 'mhs-bars');
-  same(byClass(bars, 'mhs-legend-item').map(n => n.textContent), ['With a scope', 'Without a scope']);
+  // #1764 review F4: 20 messages of unknown scope are in the solid part; the legend says so.
+  same(byClass(bars, 'mhs-legend-item').map(n => n.textContent), ['With a scope (or unknown)', 'Without a scope']);
   assert.ok(byClass(bars, 'mhs-swatch').every(s => s.getAttribute('aria-hidden') === 'true'));
-  assert.strictEqual(one(bars, 'mhs-msgs').textContent, '5,000 messages in 7 days · only 3.2 days of data');
+  // F3: said once in sight, by the numbers just above, so the count line is short.
+  assert.strictEqual(one(bars, 'mhs-msgs').textContent, '5,000 messages in 7 days');
   const rows = byClass(bars, 'mhs-bar-row');
   same(rows.map(r => r.getAttribute('data-size')), ['1', '2', '3']);
   same(rows.map(r => one(r, 'mhs-bar-left').textContent), ['1-byte · 20.0% of messages', '2-byte · 70.0% of messages', '3-byte · no messages']);
@@ -228,12 +255,17 @@ const HASH = '#/analytics?tab=scopes&sub=hygiene';
   let btns = byClass(box, 'req-an-switch-btn');
   same(btns.map(b => b.getAttribute('aria-pressed')), ['false', 'true', 'false', 'false', 'true', 'false']);
   assert.strictEqual(one(box, 'mhs-msgs').textContent, '4,000 messages in 7 days', 'channel messages are fully held for 7 days');
+  assert.strictEqual(byClass(box, 'mhs-hl-coverage').length, 0, 'a fully held period has no note by its numbers');
+  same(byClass(box, 'mhs-legend-item').map(n => n.textContent), ['With a scope', 'Without a scope'],
+    'no message of unknown scope among channel messages in 7 days: the plain legend');
   assert.strictEqual(doc.activeElement && doc.activeElement.textContent, 'Channel', 'the focus stays on the chosen button');
   assert.ok(box.contains(doc.activeElement));
   btn = btns.find(b => b.textContent === '30 days');
   btn.focus(); btn.dispatch('click');
   assert.strictEqual(state.hash, HASH + '&htype=channel&hwin=30d');
-  assert.strictEqual(one(box, 'mhs-msgs').textContent, '5,000 messages in 30 days · only 14.4 days of data');
+  assert.strictEqual(one(box, 'mhs-msgs').textContent, '5,000 messages in 30 days');
+  same(byClass(box, 'mhs-hl-coverage').map(n => n.textContent), ['only 14.4 days of data', 'only 14.4 days of data'],
+    'with Channel chosen, channel messages\' own coverage by the numbers');
   // Back to the defaults: they leave the address.
   for (const t of ['All', '7 days']) { const b = byClass(box, 'req-an-switch-btn').find(x => x.textContent === t); b.focus(); b.dispatch('click'); }
   assert.strictEqual(state.hash, HASH);
@@ -258,7 +290,8 @@ const HASH = '#/analytics?tab=scopes&sub=hygiene';
   assert.strictEqual(doc.activeElement.textContent, '24 h', 'the focus survives the refresh');
   same(doc.focusOpts, { preventScroll: true }, 'without scrolling the page');
   assert.ok(box.contains(doc.activeElement));
-  assert.strictEqual(one(box, 'mhs-msgs').textContent, '3,001 messages in 30 days · only 3.2 days of data');
+  assert.strictEqual(one(box, 'mhs-msgs').textContent, '3,001 messages in 30 days');
+  same(byClass(box, 'mhs-hl-coverage').map(n => n.textContent), ['only 3.2 days of data', 'only 3.2 days of data']);
   // A summary keeps its focus too.
   byClass(box, 'mhs-fold')[1].children[0].focus();
   M.render(box, newer, deps);
@@ -287,6 +320,20 @@ const HASH = '#/analytics?tab=scopes&sub=hygiene';
   box.isConnected = false;
   M.render(box, sample(), { getHash: () => '#/packets?filter=a,b', setHash: (h) => hashes.push(h) });
   same(hashes, [], 'no address write from a detached section');
+}
+// #1764 review F5: nor after another Scopes view was chosen, which hides the
+// Hygiene panel but leaves it on the page (no layout box: no client rects).
+{
+  const hashes = [];
+  const box = new Node('div', doc);
+  box.getClientRects = () => [];
+  M.render(box, sample(), { getHash: () => HASH + '&htype=bogus', setHash: (h) => hashes.push(h) });
+  same(hashes, [], 'no address write from a hidden section');
+  assert.ok(byClass(box, 'mhs-bars').length === 1, 'it still draws, ready for when it is shown again');
+  // Shown (one client rect): the bad value leaves the address as before.
+  box.getClientRects = () => [{}];
+  M.render(box, sample(), { getHash: () => HASH + '&htype=bogus', setHash: (h) => hashes.push(h) });
+  same(hashes, [HASH]);
 }
 
 // The honest parts: refresh error, refreshing, channel kept longer, direct-routed, still counting.

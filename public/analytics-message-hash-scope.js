@@ -269,6 +269,11 @@
         ' a hash size that could not be read; ' + (unknownSize === 1 ? 'it is' : 'they are') + ' in no bar.' : '',
       unknownScope: unknownScope ? messages(unknownScope) + ' ' + (unknownScope === 1 ? 'has' : 'have') +
         ' a scope that could not be read; the bars count ' + (unknownScope === 1 ? 'it' : 'them') + ' as with a scope.' : '',
+      // The answer has no unknown-scope count per size, so those messages
+      // are in the solid part; the legend says so (review F4).
+      legend: [unknownScope ? 'With a scope (or unknown)' : 'With a scope', 'Without a scope'],
+      // An older server's answer: why there is only the 1-byte bar (F7).
+      sizesMissing: sized ? '' : 'This server does not report counts for hash sizes of 2 and 3 bytes.',
     };
   }
 
@@ -281,10 +286,13 @@
 
   // The one line under the title (#1764), worded as the user guide and the
   // firmware FAQ say it: a 1-byte prefix is shared by many nodes, so a path
-  // hop can be ambiguous (FAQ 3.9, Channels), and repeaters can keep a
+  // hop can be ambiguous (FAQ 3.9, Channels). Not a plain order to switch
+  // (review F2): repeaters older than 1.14 silently drop 2- and 3-byte
+  // messages (FAQ 3.9.1, 3.9.6), and only repeaters set up for it keep a
   // scoped flood in its region (region denyf, flood.max.unscoped; Scopes).
-  var LEAD = 'Use a 2- or 3-byte hash and a scope: a larger hash means fewer mix-ups between nodes in a path, ' +
-    'and a scope lets repeaters keep a message in its region, so there is less traffic elsewhere.';
+  // Where to change the size (FAQ 3.9.3) is in the user guide.
+  var LEAD = 'A 2- or 3-byte hash means fewer mix-ups between nodes in a path, once most repeaters in your area run firmware 1.14 or newer; ' +
+    'older ones drop such messages. A scope lets repeaters that are set up for it keep a message in its region.';
 
   function heading() {
     var frag = document.createDocumentFragment();
@@ -368,7 +376,7 @@
     text += model.directRouted ? ' (' + model.directRouted.toLocaleString() + ' in ' + model.directRoutedWindow + '). ' : '. ';
     if (model.channelLonger) {
       text += 'Channel messages are kept for longer here: their counts cover up to ' + model.channelLonger + ', direct messages ' +
-        model.otherDays + '. "All messages" adds the two. ';
+        model.otherDays + '. "All" adds the two. ';
     }
     text += 'Updated ' + model.age + (model.refreshing ? ', refreshing' : '') + '.';
     notes.textContent = text;
@@ -431,6 +439,8 @@
       box.setAttribute('data-key', h.key);
       box.appendChild(el('div', 'mhs-hl-label', h.label));
       box.appendChild(el('div', 'mhs-hl-value', h.value));
+      // The chosen period's coverage, as its comparison lines carry theirs (review F3).
+      if (v.coverage) box.appendChild(el('div', 'mhs-hl-coverage', v.coverage));
       var cmp = el('ul', 'mhs-hl-compare');
       h.compare.forEach(function (o) {
         cmp.appendChild(el('li', 'mhs-hl-compare-item', o.label + ': ' + o.value + (o.note ? ' (' + o.note + ')' : '')));
@@ -444,7 +454,7 @@
   function renderBars(v) {
     var wrap = el('div', 'mhs-bars');
     var legend = el('p', 'mhs-legend');
-    [['mhs-swatch-scoped', 'With a scope'], ['mhs-swatch-unscoped', 'Without a scope']].forEach(function (l) {
+    [['mhs-swatch-scoped', v.legend[0]], ['mhs-swatch-unscoped', v.legend[1]]].forEach(function (l) {
       var item = el('span', 'mhs-legend-item');
       var sw = el('span', 'mhs-swatch ' + l[0]);
       sw.setAttribute('aria-hidden', 'true');
@@ -453,7 +463,8 @@
       legend.appendChild(item);
     });
     wrap.appendChild(legend);
-    wrap.appendChild(el('p', 'mhs-msgs', v.count + (v.coverage ? ' · ' + v.coverage : '')));
+    // The coverage is by the headline numbers just above, so it is said once in sight.
+    wrap.appendChild(el('p', 'mhs-msgs', v.count));
     v.bars.forEach(function (b) {
       var row = el('div', 'mhs-bar-row' + (b.empty ? ' mhs-bar-empty' : ''));
       row.setAttribute('data-size', String(b.size));
@@ -480,6 +491,7 @@
     });
     if (v.unknownSize) wrap.appendChild(el('p', 'mhs-unknown text-muted', v.unknownSize));
     if (v.unknownScope) wrap.appendChild(el('p', 'mhs-unknown text-muted', v.unknownScope));
+    if (v.sizesMissing) wrap.appendChild(el('p', 'mhs-unknown mhs-sizes-missing text-muted', v.sizesMissing));
     return wrap;
   }
 
@@ -505,6 +517,13 @@
     return null;
   }
 
+  // On the page and laid out: a hidden panel (display: none on it or an
+  // ancestor) has no client rects.
+  function isShown(container) {
+    if (container.isConnected === false) return false;
+    return typeof container.getClientRects !== 'function' || container.getClientRects().length > 0;
+  }
+
   // deps (tests): getHash, setHash.
   function render(container, data, deps) {
     if (!container) return;
@@ -526,8 +545,9 @@
     var hash = deps.getHash();
     var view = parseView(hashParams(hash));
     // A value that is not a choice leaves the address (other keys stay); an
-    // answer that comes after the section left the page writes nothing.
-    if (root.URLState && container.isConnected !== false) {
+    // answer that comes after the section left the page, or after another
+    // Scopes view hid it (review F5), writes nothing.
+    if (root.URLState && isShown(container)) {
       var canonical = root.URLState.updateHashParams(viewParams(view), hash);
       if (canonical !== hash) deps.setHash(canonical);
     }
