@@ -46,6 +46,7 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-issue-1740-bidi-marks.js
 run test-issue-1480-account-favorites.js
 run test-342-favorites-sync.js
 run test-deep-link-scroll.js
