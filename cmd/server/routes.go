@@ -1922,9 +1922,16 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		var result *PacketResult
 		var err error
 		if s.store != nil {
-			result = s.store.QueryGroupedPackets(q)
+			result, err = s.store.QueryGroupedPacketsContext(r.Context(), q)
 		} else {
 			result, err = s.db.QueryGroupedPackets(q)
+		}
+		if errors.Is(err, errPacketsSQLBusy) {
+			writePacketsSQLBusy429(w)
+			return
+		}
+		if r.Context().Err() != nil {
+			return // the client went away
 		}
 		if err != nil {
 			writeError(w, 500, err.Error())
@@ -1939,9 +1946,16 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	var result *PacketResult
 	var err error
 	if s.store != nil {
-		result = s.store.QueryPackets(q)
+		result, err = s.store.QueryPacketsContext(r.Context(), q)
 	} else {
 		result, err = s.db.QueryPackets(q)
+	}
+	if errors.Is(err, errPacketsSQLBusy) {
+		writePacketsSQLBusy429(w)
+		return
+	}
+	if r.Context().Err() != nil {
+		return // the client went away
 	}
 	if err != nil {
 		writeError(w, 500, err.Error())
