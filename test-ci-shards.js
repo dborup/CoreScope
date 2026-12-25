@@ -178,12 +178,14 @@ test('real child non-zero exit and signal fail the shard without running later s
   }
 });
 
-test('#1727 a suite over the memory limit is stopped with a clear message and later suites do not run', t => {
+// The guard reads /proc, so it is there on Linux (CI) only.
+test('#1727 a suite over the memory limit is stopped with a clear message and later suites do not run', { skip: !fs.existsSync('/proc/self/status') && 'no /proc on this system' }, t => {
   const f = fixture(t);
-  // Grows ~32 MB every 20 ms. It stops on its own at 600 MB and exits 0, so
-  // a guard that never fires fails this test instead of taking the machine.
+  // Grows ~16 MB every 20 ms, so the guard gets more than one look. It stops
+  // on its own at 600 MB and exits 0, so a guard that never fires fails this
+  // test instead of taking the machine.
   fs.writeFileSync(path.join(f.root, 'test-e2e-playwright.js'),
-    "const b = []; setInterval(() => { b.push(Buffer.alloc(32 * 2 ** 20, 1)); if (b.length * 32 >= 600) { console.log('NOT STOPPED'); process.exit(0); } }, 20);\n");
+    "const b = []; setInterval(() => { b.push(Buffer.alloc(16 * 2 ** 20, 1)); if (b.length * 16 >= 600) { console.log('NOT STOPPED'); process.exit(0); } }, 20);\n");
   fs.writeFileSync(path.join(f.root, 'test-probe-e2e.js'), "require('node:fs').writeFileSync('incorrectly-ran', 'yes');\n");
   const result = f.run('2b', [], { E2E_SUITE_RSS_LIMIT_MB: '200' });
   assert.notEqual(result.status, 0);

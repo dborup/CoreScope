@@ -8,11 +8,11 @@ const { spawn } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { PARTS, CORE_SUITE, readManifest, partSuites, partPort, expectedRuns, runContext } = require('./ci/e2e-manifest');
 
-// #1727: a suite whose own process grows past this (resident memory) is
-// stopped, so one runaway suite cannot take the runner and its neighbours
-// with it. A failing assert.*equal on a Playwright handle grows the test
-// process by hundreds of MB a second outside the V8 heap, where
-// --max-old-space-size does not reach. 4096 MB is about V8's own heap
+// #1727: a suite whose own node process grows past this (resident memory; its
+// browsers and servers are not counted) is stopped, so one runaway suite
+// cannot take the runner and its neighbours with it. A failing assert.*equal
+// on a Playwright handle grows the test process by hundreds of MB a second
+// outside the V8 heap, where --max-old-space-size does not reach. 4096 MB is about V8's own heap
 // ceiling, far above what a suite uses.
 const DEFAULT_RSS_LIMIT_MB = 4096;
 const RSS_POLL_MS = 250;
@@ -50,7 +50,7 @@ function spawnLogged(command, args, options) {
       const rss = readRssBytes(child.pid);
       if (rss === null || rss <= limit || memoryError) return;
       memoryError = `${options.label || args.join(' ')} used ${Math.round(rss / 2 ** 20)} MB, over the ${Math.round(limit / 2 ** 20)} MB memory limit (E2E_SUITE_RSS_LIMIT_MB); stopped it. ` +
-        'A failing assert.*equal on a Playwright handle does this: see scripts/check-assert-playwright-handle.js (#1727).';
+        'One known cause is a failing assert.*equal on a Playwright handle: see scripts/check-assert-playwright-handle.js (#1727).';
       write(`\nE2E memory guard: ${memoryError}\n`);
       child.kill('SIGKILL');
     }, RSS_POLL_MS) : null;
