@@ -1023,13 +1023,15 @@
       buildNodeSection();
 
       var geo = el('fieldset', 'reach-group');
-      geo.appendChild(el('legend', null, 'Geometry'));
+      ui.geoLegend = el('legend', null, 'Geometry');
+      geo.appendChild(ui.geoLegend);
       field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx');
       field(geo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx');
       field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius');
       REQUEST_FIELDS.forEach(function (f) {
         ui[f].addEventListener('input', onGeometryInput);
         ui[f].addEventListener('keydown', onGeometryKey);
+        ui[f].setAttribute('enterkeyhint', 'go'); // a phone's keyboard shows Go; Enter calculates
       });
       var mrow = el('label', 'reach-field');
       mrow.appendChild(el('span', 'reach-field-label', 'Model'));
@@ -1359,6 +1361,9 @@
       }
       setText(ui.calcNote, note);
       ui.calcNote.hidden = !note;
+      // On a phone the button is below the keyboard while a field is typed
+      // in, so the group's own heading says it too.
+      setText(ui.geoLegend, note === NOT_CALCULATED ? 'Geometry (not calculated yet)' : 'Geometry');
     }
 
     function onCalculate() {

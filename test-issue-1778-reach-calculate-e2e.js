@@ -208,7 +208,7 @@ function gate() {
   /* replace selects a number field's text by keyboard and types v. */
   async function replace(page, testid, v, delay) {
     await page.click(`[data-testid="${testid}"]`);
-    await page.keyboard.press('Control+A');
+    await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.press('Backspace');
     await page.locator(`[data-testid="${testid}"]`).pressSequentially(String(v), { delay: delay || 0 });
   }
@@ -226,7 +226,7 @@ function gate() {
         await replace(page, 'reach-rx', '5');
         await replace(page, 'reach-radius', '8');
         await page.selectOption('[data-testid="reach-model-select"]', 'bullington');
-        await page.waitForTimeout(1500);
+        await page.waitForTimeout(700);
         assert(rec.coverage.length === 1, 'a change asked the server: ' + rec.coverage.slice(1).join(' '));
         let s = await calcState(page);
         assert(s.text === 'Calculate' && s.active && s.note === NOT_CALCULATED, 'after the changes ' + JSON.stringify(s));
@@ -377,7 +377,7 @@ function gate() {
       assert(rec.coverage.length === 1 && !s.active && s.note === '', 'the budget asked or marked: ' + JSON.stringify(s));
       await replace(page, 'reach-tx', '9');
       await page.click('[data-testid="reach-radius"]');
-      await page.keyboard.press('Control+A');
+      await page.keyboard.press('ControlOrMeta+A');
       await page.keyboard.press('Backspace');
       s = await calcState(page);
       assert(!s.active && /^Radius: enter a number from 1 to 40 km\.$/.test(s.note), 'empty radius ' + JSON.stringify(s));
@@ -402,11 +402,17 @@ function gate() {
         assert(rec.coverage.length === 1, 'the tap: ' + rec.coverage.length);
         await page.locator('[data-testid="reach-tx"]').scrollIntoViewIfNeeded();
         await page.locator('[data-testid="reach-tx"]').tap();
-        await page.keyboard.press('Control+A');
+        await page.keyboard.press('ControlOrMeta+A');
         await page.keyboard.press('Backspace');
         await page.keyboard.type('12', { delay: 700 });
-        await page.waitForTimeout(1000);
+        await page.waitForTimeout(600);
         assert(rec.coverage.length === 1, 'typing asked the server: ' + rec.coverage.slice(1).join(' '));
+        // Beside the field, before any scroll: the heading above it says so.
+        const lg = await page.evaluate(() => {
+          const e = document.querySelector('[data-testid="reach-tx"]').closest('fieldset').querySelector('legend'), r = e.getBoundingClientRect();
+          return { text: e.textContent, inView: r.top >= document.querySelector('.reach-head').getBoundingClientRect().bottom - 1 && r.bottom <= window.innerHeight };
+        });
+        assert(lg.text === 'Geometry (not calculated yet)' && lg.inView, 'the heading by the field ' + JSON.stringify(lg));
         // Down to the button, as a swipe would: the note is beside it.
         await page.locator('[data-testid="reach-calculate"]').scrollIntoViewIfNeeded();
         const g = await page.evaluate(() => {

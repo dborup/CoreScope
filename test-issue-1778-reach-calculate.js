@@ -159,7 +159,9 @@ function harness(o) {
     async release(answer) {
       const p = pending.shift();
       assert.ok(p, 'no request to answer');
-      if (!answer || answer.ok !== false) {
+      if (answer && answer.notJSON) {
+        p.resolve({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.reject(new SyntaxError('not JSON')) });
+      } else if (!answer || answer.ok !== false) {
         const body = response(p.q);
         p.resolve({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(body) });
       } else {
@@ -464,6 +466,37 @@ test('a field being typed in keeps its text and its mark when an answer arrives'
   assert.ok(/Radius/.test(h.note().textContent), h.note().textContent);
   h.type('reach-radius', 9);
   assert.strictEqual(h.active(), true);
+});
+
+test('a 200 answer that is not JSON fails the attempt instead of calculating for ever', async () => {
+  const h = await opened();
+  h.type('reach-tx', 12);
+  h.calc().fire('click');
+  assert.strictEqual(h.calc().textContent, 'Calculating…');
+  await h.release({ notJSON: true });
+  assert.strictEqual(h.q('reach-status').textContent, 'The prediction failed.');
+  assert.strictEqual(h.calc().textContent, 'Calculate');
+  assert.strictEqual(h.active(), true, 'the attempt failed');
+});
+
+test('on a phone the heading above the fields says it too, and the keyboard offers Go', async () => {
+  const h = await opened();
+  const legend = () => {
+    let found = null;
+    (function walk(n) { if (!n) return; if (n.tagName === 'LEGEND' && /^Geometry/.test(n.textContent)) found = n; (n.children || []).forEach(walk); })(h.q('reach-panel'));
+    return found.textContent;
+  };
+  for (const id of ['reach-tx', 'reach-rx', 'reach-radius']) assert.strictEqual(h.q(id).getAttribute('enterkeyhint'), 'go', id);
+  assert.strictEqual(legend(), 'Geometry');
+  h.type('reach-tx', 12);
+  assert.strictEqual(legend(), 'Geometry (not calculated yet)');
+  h.type('reach-tx', '');
+  assert.strictEqual(legend(), 'Geometry', 'an empty field is what the note is about');
+  h.type('reach-tx', 12);
+  h.press('reach-tx', 'Enter');
+  assert.strictEqual(legend(), 'Geometry', 'being calculated');
+  await h.release();
+  assert.strictEqual(legend(), 'Geometry');
 });
 
 test('the Geometry legend no longer says it recomputes', async () => {
