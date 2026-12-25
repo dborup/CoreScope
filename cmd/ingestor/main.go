@@ -1819,9 +1819,8 @@ func resolveRxTime(msg map[string]interface{}, tag string) (string, int64) {
 		return now.Format(time.RFC3339), 0
 	}
 	// Hard reject: > 30 days in the past is an RTC-reset node reporting a
-	// factory date (e.g. 2020-01-01). Such a value would permanently drag
-	// transmissions.first_seen backwards via stmtUpdateTxFirstSeen in
-	// InsertTransmission. No legitimate buffered upload is that stale.
+	// factory date (e.g. 2020-01-01). No legitimate buffered upload is that
+	// stale.
 	if t.Before(now.Add(-30 * 24 * time.Hour)) {
 		log.Printf("MQTT [%s] stale timestamp %q (>30d old), using ingest time", tag, raw)
 		return now.Format(time.RFC3339), 0
