@@ -2668,8 +2668,10 @@ const defaultPacketQueryLimit = 50
 // (for one whose FirstSeen does not parse: its observations, #1653), so a
 // query whose cursor is past that id, or whose since/until is at or after
 // that instant (rounded up to the second, the form FirstSeen is compared
-// in), misses none. A replay page cursor ahead of the playhead is the case
-// this catches: its since stays at the replay's start. Caller holds s.mu.
+// in), misses none. since/until select by the first time heard in memory
+// and in SQLite alike (#1692), so an evicted packet heard again later still
+// falls before the edge. A replay page cursor ahead of the playhead is the
+// case this catches: its since stays at the replay's start. Caller holds s.mu.
 func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	edge := s.analyticsHistory.evictedQueryFrom
 	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
@@ -4785,6 +4787,8 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 		if filterHash != "" && tx.Hash != filterHash {
 			return false
 		}
+		// #1692: the first time heard, compared as SQLite compares
+		// first_seen (buildTransmissionWhere).
 		if hasSince && tx.FirstSeen <= q.Since {
 			return false
 		}
