@@ -12,8 +12,11 @@
  * and the environment loss (#962) — is applied here, through a 256-entry
  * lookup table built from CSS variables, so moving those sliders
  * recolours the same pixels without a request. Heights, radius and the
- * model (Bullington or delta-Bullington, #941 M2) change the loss and
- * ask again.
+ * model (Bullington or delta-Bullington, #941 M2) change the loss, so they
+ * ask again, but only when the viewer presses Calculate or Enter in a
+ * field (#1778): new predictions are rate limited per client and run one
+ * at a time on the server, so a change is never sent by itself. A point,
+ * a node or a link still asks at once.
  *
  * #941 M2 — nodes in reach: the response lists the repeaters and rooms
  * inside the radius with their predicted path loss. The panel counts them
@@ -118,7 +121,6 @@
   // Bearing bins of a directional raster: 0.5° each.
   var BIN_COUNT = 720;
   var OWNER_KEY = 'mc-reach-owner';
-  var REQUEST_DEBOUNCE_MS = 500;
   var HASH_DEBOUNCE_MS = 250;
   var OPACITY_KEY = 'mc-reach-opacity';
   var DEFAULT_OPACITY = 0.6;
@@ -237,6 +239,33 @@
     });
     if (st.model && Object.prototype.hasOwnProperty.call(MODELS, st.model)) q += '&model=' + st.model;
     return ENDPOINT + '?' + q;
+  }
+
+  function numOrNull(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  /* changedSince (#1778): whether st asks the server something other than
+   * calc, the last good result: {st, the state it was asked with;
+   * resolved, the server's tx, rx and radius (resolvedOf)}. A value set
+   * back to the calculated one is no change, and so is a value equal to
+   * the one the server resolved for a field calc left to it. A field st
+   * leaves to the server that calc did not is a change. True without a
+   * result. */
+  function changedSince(st, calc, defModel) {
+    if (!st || !st.at) return false;
+    if (!calc || !calc.st || !calc.st.at) return true;
+    var c = calc.st, r = calc.resolved || {};
+    if (atString(st.at) !== atString(c.at) || (st.model || defModel || '') !== (c.model || defModel || '')) return true;
+    return REQUEST_FIELDS.some(function (f) {
+      var a = numOrNull(st[f]), b = numOrNull(c[f]);
+      if (b === null) return a !== null && a !== numOrNull(r[f]);
+      return a !== b;
+    });
+  }
+
+  /* resolvedOf is a response's tx, rx and radius, for changedSince. */
+  function resolvedOf(params) {
+    var p = params || {};
+    return { tx: p.txHeightM, rx: p.rxHeightM, radius: p.radiusKm };
   }
 
   /* sameGeometry: two states ask the server the same question. */
@@ -849,7 +878,13 @@
     var fetchFn = opts.fetchFn || (global.fetch ? global.fetch.bind(global) : null);
     var state = null, armed = false, panel = null, ui = {}, btn = null, hint = null;
     var overlay = null, canvas = null, centreDot = null, raster = null, meta = null, data = null;
-    var generation = 0, aborter = null, requestTimer = null, hashTimer = null, fitPending = false;
+    var generation = 0, aborter = null, hashTimer = null, fitPending = false;
+    // #1778: calc is the last good result ({st, resolved}, changedSince;
+    // data and status, the body and status line it was shown with),
+    // running the state of the request on its way, badFields the request
+    // fields whose text is not a value, retryUntil the end of a refusal's
+    // Retry-After (Date.now ms; 0 for none) and retryTimer its countdown.
+    var calc = null, running = null, badFields = {}, retryUntil = 0, retryTimer = null;
     var opacity = DEFAULT_OPACITY;
     try {
       var saved = Number(storage() && storage().getItem(OPACITY_KEY));
@@ -942,6 +977,7 @@
       ui[f] = input;
       ui[f + 'Out'] = out;
       ui[f + 'Unit'] = unit;
+      ui[f + 'Label'] = label;
       return input;
     }
 
@@ -987,11 +1023,14 @@
       buildNodeSection();
 
       var geo = el('fieldset', 'reach-group');
-      geo.appendChild(el('legend', null, 'Geometry — recomputes'));
+      geo.appendChild(el('legend', null, 'Geometry'));
       field(geo, 'tx', 'Antenna height', 'm', 'number', 'reach-tx');
       field(geo, 'rx', 'Receiver height', 'm', 'number', 'reach-rx');
       field(geo, 'radius', 'Radius', 'km', 'number', 'reach-radius');
-      REQUEST_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onGeometryInput); });
+      REQUEST_FIELDS.forEach(function (f) {
+        ui[f].addEventListener('input', onGeometryInput);
+        ui[f].addEventListener('keydown', onGeometryKey);
+      });
       var mrow = el('label', 'reach-field');
       mrow.appendChild(el('span', 'reach-field-label', 'Model'));
       ui.modelSelect = el('select', 'reach-input reach-model-select');
@@ -1008,6 +1047,19 @@
       ui.freqUsed = el('p', 'reach-freq-used');
       ui.freqUsed.setAttribute('data-testid', 'reach-freq-used');
       geo.appendChild(ui.freqUsed);
+      // #1778: the button and, beside it, why it is off or what it would do.
+      var crow = el('div', 'reach-calc-row');
+      ui.calc = el('button', 'reach-calc', 'Calculate');
+      ui.calc.type = 'button';
+      ui.calc.setAttribute('data-testid', 'reach-calculate');
+      ui.calc.setAttribute('aria-describedby', 'reach-calc-note');
+      ui.calc.addEventListener('click', onCalculate);
+      crow.appendChild(ui.calc);
+      ui.calcNote = el('p', 'reach-calc-note');
+      ui.calcNote.setAttribute('id', 'reach-calc-note');
+      ui.calcNote.setAttribute('data-testid', 'reach-calc-note');
+      crow.appendChild(ui.calcNote);
+      geo.appendChild(crow);
       panel.appendChild(geo);
 
       var bud = el('fieldset', 'reach-group');
@@ -1097,7 +1149,7 @@
       if (!state || !Object.prototype.hasOwnProperty.call(MODELS, v)) return;
       if (v === defaultModel()) delete state.model; else state.model = v;
       writeHash();
-      scheduleRequest();
+      syncCalc();
     }
 
     /* The nodes-in-reach section: class chips that open the list, a note,
@@ -1233,7 +1285,10 @@
       if (!p) resolved = { tx: null, rx: cfg.rxHeightM, radius: cfg.radiusKm };
       REQUEST_FIELDS.forEach(function (f) {
         var v = typeof state[f] === 'number' ? state[f] : resolved[f];
-        if (global.document.activeElement !== ui[f]) ui[f].value = v === null || v === undefined ? '' : String(v);
+        if (global.document.activeElement === ui[f]) return;
+        ui[f].value = v === null || v === undefined ? '' : String(v);
+        delete badFields[f];
+        ui[f].classList.toggle('is-invalid', false);
       });
       ui.freqUsed.textContent = p && typeof p.freqMHz === 'number'
         ? 'Frequency ' + fmt(p.freqMHz, 3) + ' MHz' + (p.freqSource ? ' (' + p.freqSource + ')' : '')
@@ -1263,6 +1318,80 @@
         + (SETTINGS.resolve(viewer()).environmentLossDb !== null ? 'your default, ' : 'the server default, ')
         + fmt(r.environmentLossDb, 0) + ' dB');
       if (ui.modelSelect && global.document.activeElement !== ui.modelSelect) ui.modelSelect.value = state.model || defaultModel();
+      syncCalc();
+    }
+
+    // ── Calculate (#1778) ──
+
+    var NOT_CALCULATED = 'Settings changed, not calculated yet.';
+
+    function retryLeft() {
+      var ms = retryUntil - Date.now();
+      return ms > 0 ? Math.ceil(ms / 1000) : 0;
+    }
+
+    function badList() { return REQUEST_FIELDS.filter(function (f) { return badFields[f]; }); }
+
+    /* canCalculate: something to calculate, nothing running or waiting,
+     * and every field a value. A failed attempt never becomes calc, so its
+     * values still differ from it. */
+    function canCalculate() {
+      return !!state && !running && !retryLeft() && !badList().length && changedSince(state, calc, defaultModel());
+    }
+
+    function setText(e, text) { if (e.textContent !== text) e.textContent = text; }
+
+    /* syncCalc shows the button and its note. The countdown is the
+     * button's text only: the live status region is never written by it. */
+    function syncCalc() {
+      if (!ui.calc) return;
+      var left = retryLeft(), bad = badList();
+      setText(ui.calc, running ? 'Calculating…' : left ? 'Calculate in ' + left + ' s' : 'Calculate');
+      ui.calc.setAttribute('aria-disabled', canCalculate() ? 'false' : 'true');
+      var note = '';
+      if (bad.length) {
+        note = bad.map(function (f) {
+          return ui[f + 'Label'] + ': enter a number from ' + ui[f].min + ' to ' + ui[f].max + ' ' + ui[f + 'Unit'] + '.';
+        }).join(' ');
+      } else if (state && (running ? changedSince(state, { st: running }, defaultModel())
+        : raster && changedSince(state, calc, defaultModel()))) {
+        note = NOT_CALCULATED;
+      }
+      setText(ui.calcNote, note);
+      ui.calcNote.hidden = !note;
+    }
+
+    function onCalculate() {
+      if (canCalculate()) request();
+    }
+
+    /* Enter in a number field is the button; never a submit. */
+    function onGeometryKey(e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      onCalculate();
+    }
+
+    function stopRetryWait() {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      retryUntil = 0;
+    }
+
+    /* startRetryWait counts a refusal's Retry-After down in the button,
+     * on each whole second left, then makes it active. No retry by itself. */
+    function startRetryWait(seconds) {
+      stopRetryWait();
+      retryUntil = Date.now() + seconds * 1000;
+      tickRetry();
+    }
+
+    function tickRetry() {
+      retryTimer = null;
+      var ms = retryUntil - Date.now();
+      if (ms <= 0) retryUntil = 0;
+      syncCalc();
+      if (ms > 0) retryTimer = setTimeout(tickRetry, ms % 1000 || 1000);
     }
 
     function syncCentre() {
@@ -1404,18 +1533,25 @@
       if (!state || !fetchFn) return;
       var gen = ++generation;
       if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
+      stopRetryWait();
+      running = Object.assign({}, state);
       aborter = typeof global.AbortController === 'function' ? new global.AbortController() : null;
       var signal = aborter ? aborter.signal : undefined;
       setStatus('Predicting the reach… a cold area can take up to half a minute.');
       panel && panel.classList.add('is-busy');
+      syncCalc();
       fetchFn(requestURL(state), { signal: signal, credentials: 'same-origin' }).then(function (resp) {
         if (gen !== generation) return null;
         return resp.json().catch(function () { return null; }).then(function (body) {
           if (gen !== generation) return null;
           if (!resp.ok) {
             var retry = resp.headers && resp.headers.get ? resp.headers.get('Retry-After') : null;
-            throw { shown: refusal(resp.status, body, retry, cfg) };
+            var wait = Number(retry);
+            throw { shown: refusal(resp.status, body, retry, cfg),
+              retry: (resp.status === 429 || resp.status === 503) && isFinite(wait) && wait > 0 ? Math.ceil(wait) : 0 };
           }
+          // An answer that is not JSON must not leave the button running.
+          if (!body) throw { shown: 'The prediction failed.' };
           return body;
         });
       }).then(function (body) {
@@ -1435,8 +1571,11 @@
           if (bytes.length !== r.width * r.height) throw { shown: 'The prediction failed.' };
           data = body;
           raster = bytes;
+          var covered = r.coveredPct < 100 ? 'Terrain data covers ' + Math.round(r.coveredPct) + ' % of the area.' : '';
+          calc = { st: running, resolved: resolvedOf(body.params), data: body, status: covered };
+          running = null;
           meta = { width: r.width, height: r.height, bounds: r.bounds, lossBaseDb: r.lossBaseDb, lossStepDb: r.lossStepDb, noData: r.noData };
-          setStatus(r.coveredPct < 100 ? 'Terrain data covers ' + Math.round(r.coveredPct) + ' % of the area.' : '');
+          setStatus(covered);
           panel && panel.classList.remove('is-busy');
           fillNodeList();
           draw();
@@ -1448,14 +1587,11 @@
       }).catch(function (e) {
         if (gen !== generation) return;
         if (e && e.name === 'AbortError') return;
+        running = null;
         panel && panel.classList.remove('is-busy');
         setStatus(e && e.shown ? e.shown : 'The prediction failed: network error.', true);
+        if (e && e.retry) startRetryWait(e.retry); else syncCalc();
       });
-    }
-
-    function scheduleRequest() {
-      clearTimeout(requestTimer);
-      requestTimer = setTimeout(request, REQUEST_DEBOUNCE_MS);
     }
 
     function writeHash() {
@@ -1485,11 +1621,14 @@
       var f = REQUEST_FIELDS.filter(function (k) { return ui[k] === e.target; })[0];
       var v = boundedNumber(f, e.target.value);
       if (f === 'radius' && v !== null && cfg.maxRadiusKm && v > cfg.maxRadiusKm) v = null;
-      e.target.classList.toggle('is-invalid', v === null && e.target.value !== '');
-      if (v === null) return;
-      state[f] = v;
-      writeHash();
-      scheduleRequest();
+      // #1778: an empty field is not a value either; Calculate is off.
+      e.target.classList.toggle('is-invalid', v === null);
+      if (v === null) badFields[f] = true; else delete badFields[f];
+      if (v !== null) {
+        state[f] = v;
+        writeHash();
+      }
+      syncCalc();
     }
 
     /* guardRangeTouch keeps a vertical scroll from moving a slider (#1093
@@ -1584,22 +1723,47 @@
       if (!st || !st.at) return;
       if (opts.onOpen) opts.onOpen();
       buildPanel();
-      var same = sameGeometry(state, st);
+      // On the map already: the last good result asked the same question.
+      // On its way: the request running asks it (#1778: never sent twice).
+      var shown = !!raster && !changedSince(st, calc, defaultModel());
+      var onItsWay = !shown && !!running && !changedSince(st, { st: running }, defaultModel());
       state = Object.assign({}, st);
       fitPending = !!(o && o.fit);
       panel.hidden = false;
-      if (!same) { data = null; fillNodeList(); }
+      if (shown) {
+        // A failed open of another reach may have dropped its body or left
+        // its error: the shown result comes back whole, and an answer for
+        // another reach still on its way is no longer wanted.
+        if (running) dropRunning();
+        if (data !== calc.data) { data = calc.data; fillNodeList(); }
+        setStatus(calc.status);
+      } else if (!onItsWay) {
+        data = null;
+        fillNodeList();
+      }
       syncInputs();
       syncCentre();
       writeHash();
-      if (same && raster) { recolor(); return; }
+      if (shown) { syncModel(); syncCredit(); recolor(); return; }
+      if (onItsWay) return;
       request();
+    }
+
+    /* dropRunning stops waiting for the request on its way. */
+    function dropRunning() {
+      generation++;
+      if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
+      running = null;
+      panel && panel.classList.remove('is-busy');
     }
 
     function closePanel() {
       generation++;
       if (aborter) try { aborter.abort(); } catch (_) { /* gone */ }
-      clearTimeout(requestTimer);
+      running = null;
+      calc = null;
+      badFields = {};
+      stopRetryWait();
       disarm();
       clearLayer();
       state = null;
@@ -1662,6 +1826,7 @@
     withReachParams: withReachParams,
     requestURL: requestURL,
     sameGeometry: sameGeometry,
+    changedSince: changedSince,
     MODELS: MODELS,
     LIST_FILTERS: LIST_FILTERS,
     nodeHref: nodeHref,
