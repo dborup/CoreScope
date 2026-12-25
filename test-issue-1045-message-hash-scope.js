@@ -8,8 +8,11 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
+// #1764: the view adds buttons, bars and folds (style, listeners, contains).
 class Node {
-  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this._text = ''; this.className = ''; this.isConnected = true; }
+  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this._text = ''; this.className = ''; this.isConnected = true; this.style = {}; }
+  addEventListener() {}
+  contains() { return false; }
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   set innerHTML(v) { throw new Error('innerHTML sink used'); }
@@ -26,7 +29,7 @@ function loadModule() {
   const timers = [];
   const ctx = {
     console,
-    document: { createElement: t => new Node(t), createDocumentFragment: () => new Node('#fragment') },
+    document: { createElement: t => new Node(t), createDocumentFragment: () => new Node('#fragment'), activeElement: null },
     setTimeout: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
     clearTimeout: t => { if (t) t.cleared = true; },
   };
@@ -120,7 +123,9 @@ const oldModel = M.buildModel(old);
 same(oldModel.groups[0].rows.map(r => r.key), ['total', 'oneByte', 'both', 'noScope', 'unknownHashSize'], 'older answer: no 2/3-byte rows');
 assert.strictEqual(row(oldModel.groups[0].rows, 'both').cells[1].share, '50.0%');
 const oldBox = new Node('div'); M.render(oldBox, old);
-assert.ok(!oldBox.textContent.includes('2-byte') && !oldBox.textContent.includes('3-byte'), 'older answer renders no 2/3-byte text');
+// #1764: the line under the title recommends 2- or 3-byte hashes; no count, bar or row does.
+const oldText = oldBox.textContent.replace(all(oldBox).find(n => n.className === 'mhs-lead').textContent, '');
+assert.ok(!oldText.includes('2-byte') && !oldText.includes('3-byte'), 'older answer renders no 2/3-byte text');
 // One window without the fields is enough to leave the rows out: no half-zero rows.
 const mixed = sample(); NEW_FIELDS.forEach(f => { delete mixed.windows[1].all[f]; });
 assert.ok(!M.buildModel(mixed).groups[0].rows.some(r => r.key === 'twoByte'), 'a window without the fields leaves the rows out');
@@ -152,12 +157,13 @@ const withErr = sample(); withErr.lastError = '<img src=x onerror=alert(1)>'; wi
 withErr.windows[2].directRouted = 1234;
 M.render(box, withErr);
 const text = box.textContent;
-assert.ok(text.includes('Messages by Hash Size and Scope'), '#1522: the neutral heading');
-assert.ok(!text.includes('1-Byte Hash or Without'), 'the old heading is gone');
+assert.ok(text.includes('How messages are sent'), '#1764: the heading of the new layout');
+assert.ok(!text.includes('Messages by Hash Size and Scope') && !text.includes('1-Byte Hash or Without'), 'the old headings are gone');
 assert.ok(text.includes('Sent with 1-byte hash') && text.includes('Sent with 2-byte hash') && text.includes('Sent with 3-byte hash'));
 assert.ok(text.includes('No scope') && text.includes('– of these, no scope'));
 assert.ok(!/\bBoth\b/.test(text), 'the Both row is replaced by the 1-byte "of these" row');
-assert.ok(text.includes('on an "of these, no scope" row it is of that hash size\'s messages'), 'the intro says what an "of these" share is of');
+assert.ok(text.includes('the share on an "of these, no scope" row under All numbers, is of that hash size\'s messages'),
+  'How this is counted (#1764: the old intro) says what an "of these" share is of');
 // The "of these" rows: indented (class), the visible label hidden from a
 // screen reader, which reads the full label instead.
 const subRows = all(box).filter(n => n.tagName === 'tr' && n.className === 'mhs-sub');

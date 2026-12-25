@@ -9795,6 +9795,38 @@ path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-col
   .mhs-table th, .mhs-table td { padding-left: 6px; padding-right: 6px; }
 }
 .mhs-error { color: var(--status-red); font-size: 0.85em; margin: 0 0 8px; }
+/* #1764: the Hygiene view's choices (.req-an-switch from Requests), two
+   headline numbers and a bar per hash size. A bar's track is all messages;
+   the part with a scope is solid, the part without striped, so the two are
+   told apart by more than colour (the text says both shares too). */
+.mhs-lead { margin: 0 0 10px; font-size: 0.9em; max-width: 72ch; }
+.mhs-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; }
+.mhs-headlines { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 640px; margin: 0 0 12px; }
+.mhs-headline { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); }
+.mhs-hl-label { font-size: 13px; color: var(--text-muted); }
+.mhs-hl-value { font-size: 28px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.mhs-hl-compare { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-muted); }
+.mhs-bars { max-width: 640px; margin: 0 0 8px; }
+.mhs-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; font-size: 13px; }
+.mhs-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.mhs-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; }
+.mhs-swatch-scoped, .mhs-seg-scoped { background: var(--success); }
+.mhs-swatch-unscoped, .mhs-seg-unscoped { background: repeating-linear-gradient(135deg, var(--warning) 0 5px, var(--card-bg) 5px 7px); }
+.mhs-msgs { margin: 0 0 8px; font-size: 13px; color: var(--text-muted); }
+.mhs-bar-row { margin: 0 0 10px; }
+.mhs-bar-text { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 0 0 3px; font-size: 13px; }
+.mhs-bar-left { font-weight: 600; font-variant-numeric: tabular-nums; }
+.mhs-bar-right { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.mhs-bar-empty .mhs-bar-left { font-weight: 400; color: var(--text-muted); }
+.mhs-bar { display: flex; height: 14px; overflow: hidden; border-radius: 3px; background: var(--border); }
+.mhs-seg { display: block; height: 100%; }
+.mhs-unknown { margin: 0 0 4px; font-size: 12px; }
+.mhs-fold { margin: 4px 0 0; }
+.mhs-fold > summary { min-height: 44px; padding: 12px 0; box-sizing: border-box; font-weight: 600; cursor: pointer; }
+.mhs-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .mhs-hl-value { font-size: 24px; }
+}
 
 /* #1548: Analytics › Requests. A fixed layout that wraps instead of
    scrolling sideways; on a phone the side columns go (data-col wide). */

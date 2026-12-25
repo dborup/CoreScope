@@ -442,16 +442,23 @@ The tab has five views. Pick one with the buttons under **Scope Statistics**:
 - **Bridge Repeaters:** repeaters that relayed traffic for more than one region.
 
 **Hygiene** (link: `#/analytics?tab=scopes&sub=hygiene`):
-- **Messages by Hash Size and Scope:** a table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages.
-  - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope (% of N-byte)**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
-  - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row (its label ends in "% of 1-byte", "% of 2-byte" or "% of 3-byte") is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
-  - 1-byte + 2-byte + 3-byte + **Hash size unknown** = **Total**.
-  - A server older than this version does not send the 2-byte and 3-byte counts; the page then shows only the 1-byte rows.
+- **How messages are sent:** how channel and direct messages are sent: with which hash size, and with or without a scope. The line under the title sums up why it matters: a 1-byte prefix is shared by many nodes, so a larger hash means fewer mix-ups between nodes in a path, and a scope lets repeaters keep a message in its region.
+  - Two rows of buttons choose the messages: **All**, **Channel** or **Direct**, and the period: **24 h**, **7 days** or **30 days**. It opens on **All** and **7 days**. The address keeps the choice, as `htype=` (`channel`, `direct`) and `hwin=` (`24h`, `30d`), for example `#/analytics?tab=scopes&sub=hygiene&htype=channel&hwin=30d`. An address with another value shows the defaults.
+  - Two numbers: **Sent with a 1-byte hash** and **Sent without a scope**, each as a share of all the chosen messages, with the other two periods under it for comparison.
+  - One bar per hash size (1, 2 and 3 bytes). The full width of a bar is all the chosen messages, so the three bars add up. The text above a bar says the size's share of all messages, for example "2-byte · 80.4% of messages", and how many of its messages had no scope, for example "31.2% of them without a scope". Each bar is solid for the part with a scope and striped for the part without, as the legend says. A size with no messages in the period has no bar and says "no messages". Above the bars: the number of messages and, when the database holds less than the period, how much it covers, for example "only 3.2 days of data".
+  - Messages with a hash size that could not be read are in no bar; a line under the bars says how many. Messages whose scope could not be read are in the part with a scope, which a line also says.
+  - **All numbers** (closed at first) is the full table for the last **24 h**, **7 days** and **30 days**, for all messages and separately for channel messages and direct messages:
+    - Rows: **Total**; **Sent with 1-byte hash**, **Sent with 2-byte hash** and **Sent with 3-byte hash**, each followed by **– of these, no scope (% of N-byte)**; then **No scope**. Each shows a count and a share. The marks are the same as the Channels page's "Sent with: N-byte" and "no scope".
+    - The share of a hash size and of **No scope** is of all counted messages in the window. The share on an **– of these, no scope** row (its label ends in "% of 1-byte", "% of 2-byte" or "% of 3-byte") is of that hash size's messages, so the three sizes can be compared: for example, whether those who send with a 1-byte hash also leave out the scope more often. A size with no messages in a window shows "—" there.
+    - 1-byte + 2-byte + 3-byte + **Hash size unknown** = **Total**.
+    - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as a hash size or as no scope.
+    - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data".
+  - **How this is counted** (closed at first) says what is counted and what each share is of.
+  - A server older than this version does not send the 2-byte and 3-byte counts; the page then shows only the 1-byte bar and rows.
   - Counted: channel and direct messages sent as flood, once per message, however many observers heard it. Channel messages this server cannot read count too, so the total can be higher than on the Channels page. A zero-hop flood counts too: the sender still chose a hash size.
-  - Left out: direct-routed messages, which carry no scope by design. The note under the table says how many.
-  - **Hash size unknown** and **Scope unknown** appear only when there are such messages. They are never counted as a hash size or as no scope.
-  - When the database holds less than a window, the column says how much it covers, for example "only 3.2 days of data". A server can keep channel messages longer than other traffic; a note under the table then says how long each is kept. A pause in the reception inside a window is not detected.
-  - The counts are refreshed at most every 5 minutes. On a large database the first count can take a while; the table appears when it is ready. If a refresh fails, the previous result stays, with a note.
+  - Left out: direct-routed messages, which carry no scope by design. The note under the bars says how many.
+  - A server can keep channel messages longer than other traffic; a note under the bars then says how long each is kept, and with **Channel** chosen the coverage is that of channel messages. A pause in the reception inside a period is not detected.
+  - The counts are refreshed at most every 5 minutes, and the page asks again every minute; your choice and the open parts stay. On a large database the first count can take a while; the numbers appear when they are ready. If a count on the server fails, the previous result stays, with a note under the bars. If the page cannot reach the server at all, it says so instead of the numbers until the next minute's try succeeds.
 - **Nodes Without a Default Scope:** nodes that never set a region in their own adverts.
   - Filter by role, and by **All**, **Domestic** or **Foreign**.
   - Search by name or key.
