@@ -142,6 +142,23 @@ func (x *pairRank) before(y *pairRank) bool {
 	return x.b < y.b
 }
 
+// collisionPairBefore is the pair order (pairRank.before) for served pairs.
+func collisionPairBefore(x, y *collisionPair) bool {
+	rx, ry := rankOfPair(x), rankOfPair(y)
+	return rx.before(&ry)
+}
+
+func rankOfPair(p *collisionPair) pairRank {
+	r := pairRank{a: p.A, b: p.B}
+	if p.DistKm != nil {
+		r.dist, r.hasDist = *p.DistKm, true
+	}
+	if p.CommonNeighbors != nil {
+		r.common, r.hasNbrs = *p.CommonNeighbors, true
+	}
+	return r
+}
+
 func (x *pairRank) pair() collisionPair {
 	p := collisionPair{A: x.a, B: x.b}
 	if x.hasDist {

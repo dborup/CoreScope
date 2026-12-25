@@ -21,6 +21,22 @@
  *  3. The legend says the assessment follows the closest pair and how the
  *     list is ordered.
  *
+ * #1787, the node page, on the fixture's own nodes: two repeaters that
+ * share their first key byte (the fixture's 1F pair when it is there),
+ * with node.prefix_partners added to their /api/nodes/<key> answer in the
+ * browser (the fixture has no neighbour pair that passes the neighbour
+ * graph's thresholds, so the server sends none; the server side is covered
+ * by cmd/server/prefix_partners_1787_test.go):
+ *
+ *  4. Both full node pages show one "Prefix shared" line naming the other,
+ *     with the distance and neighbours, a link to the partner and to Hash
+ *     Issues; it sits in the overview table, not in the top card; it is on
+ *     the page without a sideways scroll and has a contrast of 4.5:1.
+ *     Following the partner link shows the line naming the first node.
+ *  5. The side pane (1280x800) shows the same line.
+ *  6. A companion's page has no line, and no node page asks the server
+ *     for anything more (no hash-collisions request).
+ *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1786-collision-pairs-e2e.js
  */
 'use strict';
@@ -171,6 +187,130 @@ async function collisionList(browser, vp, theme) {
   }
 }
 
+// --- #1787: the node page ---
+
+const CONTRAST_JS = `(() => {
+  const lum = c => {
+    const m = c.match(/[\\d.]+/g).map(Number);
+    const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]);
+  };
+  const bgOf = el => {
+    for (let e = el; e; e = e.parentElement) {
+      const m = getComputedStyle(e).backgroundColor.match(/[\\d.]+/g);
+      if (m && (m.length < 4 || Number(m[3]) > 0.9)) return getComputedStyle(e).backgroundColor;
+    }
+    return 'rgb(255,255,255)';
+  };
+  window.__contrast = el => { const a = lum(getComputedStyle(el).color), b = lum(bgOf(el)); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+})()`;
+
+async function pickNodes() {
+  const j = await fetch(BASE + '/api/analytics/hash-collisions').then(r => r.json());
+  const c = ((j.by_size || {})['1'] || {}).collisions || [];
+  let pair = c.length ? c[0].nodes.slice(0, 2) : null;
+  if (!pair) {
+    const reps = (await fetch(BASE + '/api/nodes?role=repeater&limit=2').then(r => r.json())).nodes;
+    pair = reps.slice(0, 2);
+  }
+  const comp = (await fetch(BASE + '/api/nodes?role=companion&limit=1').then(r => r.json())).nodes[0];
+  return { a: pair[0], b: pair[1], comp };
+}
+
+async function newNodePage(browser, vp, theme, nodes) {
+  const ctx = await browser.newContext(vp.opts);
+  const origin = new URL(BASE).origin;
+  const seen = [];
+  await ctx.route('**/*', route => {
+    const u = new URL(route.request().url());
+    if (u.origin !== origin) return route.abort();
+    seen.push(u.pathname);
+    return route.continue();
+  });
+  const partnerOf = { [nodes.a.public_key]: nodes.b, [nodes.b.public_key]: nodes.a };
+  await ctx.route(/\/api\/nodes\/[0-9a-fA-F]{64}(\?.*)?$/, async route => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const other = body && body.node && partnerOf[body.node.public_key];
+    if (other) {
+      body.node.prefix_partners = [{ bytes: 1, prefix: body.node.public_key.slice(0, 2).toUpperCase(),
+        public_key: other.public_key, name: other.name, dist_km: 1.0, common_neighbors: 8, are_neighbors: true, others: 2 }];
+    }
+    return route.fulfill({ response: res, json: body });
+  });
+  await ctx.addInitScript(t => { try { localStorage.setItem('meshcore-theme', t); } catch (_) {} }, theme);
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  return { ctx, page, errors, seen };
+}
+
+async function readLine(page, sel) {
+  await page.waitForSelector(sel);
+  await page.evaluate(CONTRAST_JS);
+  return page.evaluate(s => {
+    const el = document.querySelector(s);
+    const b = el.getBoundingClientRect();
+    return {
+      text: el.textContent.replace(/\s+/g, ' ').trim(),
+      links: [...el.querySelectorAll('a')].map(a => a.getAttribute('href')),
+      inTopCard: !!el.closest('.node-full-card.node-top, .node-header, .node-detail-header'),
+      inTable: !!el.closest('table'),
+      count: document.querySelectorAll(s).length,
+      contrast: Math.round(window.__contrast(el) * 100) / 100,
+      inside: b.left >= 0 && b.right <= innerWidth + 0.5 && b.height > 0,
+      overflow: document.documentElement.scrollWidth - innerWidth,
+    };
+  }, sel);
+}
+
+function checkLine(r, other, theme, where) {
+  const name = other.name || other.public_key.slice(0, 10);
+  assert(r.count === 1, `${where}: ${r.count} lines`);
+  assert(r.text.includes('Shares the 1-byte prefix ' + other.public_key.slice(0, 2).toUpperCase() + ' with ' + name), `${where} (${theme}): ${r.text}`);
+  assert(/1\.0 km away · 8 neighbours in common · neighbours of each other; and 2 more/.test(r.text), `${where}: ${r.text}`);
+  assert(r.links.includes('#/nodes/' + encodeURIComponent(other.public_key)), `${where}: no link to the partner ${r.links}`);
+  assert(r.links.some(h => h.startsWith('#/analytics?tab=collisions')), `${where}: no link to Hash Issues ${r.links}`);
+  assert(r.contrast >= 4.5, `${where}: contrast ${r.contrast}`);
+  assert(r.inside && r.overflow <= 0, `${where}: off screen or sideways scroll ${r.overflow}px`);
+}
+
+async function nodePage(browser, vp, theme, nodes) {
+  const { ctx, page, errors, seen } = await newNodePage(browser, vp, theme, nodes);
+  try {
+    const sel = '#row-prefix-partners';
+    await page.goto(BASE + '/#/nodes/' + encodeURIComponent(nodes.a.public_key), { waitUntil: 'domcontentloaded' });
+    let r = await readLine(page, sel);
+    console.log(`    ${theme} full page A: "${r.text}" contrast ${r.contrast}`);
+    assert(r.inTable && !r.inTopCard, 'the line is not in the overview table');
+    checkLine(r, nodes.b, theme, 'A full page');
+    await page.locator(sel).scrollIntoViewIfNeeded();
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/1787-${vp.label}-${theme}-node.png` });
+    // Both nodes of the pair: follow the link to the partner.
+    const link = page.locator(sel + ' a[href^="#/nodes/"]');
+    await (vp.mobile ? link.tap() : link.click());
+    await page.waitForFunction(pk => location.hash.includes(pk), nodes.b.public_key);
+    await page.waitForFunction(o => { const el = document.querySelector(o.sel); return el && el.innerHTML.includes(o.pk); }, { sel, pk: encodeURIComponent(nodes.a.public_key) });
+    r = await readLine(page, sel);
+    checkLine(r, nodes.a, theme, 'B full page');
+    if (!vp.mobile) {
+      await page.goto(BASE + '/#/nodes?node=' + encodeURIComponent(nodes.a.public_key), { waitUntil: 'domcontentloaded' });
+      r = await readLine(page, '#nodesRight dd[data-prefix-partners]');
+      console.log(`    ${theme} side pane A: "${r.text}"`);
+      checkLine(r, nodes.b, theme, 'A side pane');
+    }
+    // A companion: no line.
+    await page.goto(BASE + '/#/nodes/' + encodeURIComponent(nodes.comp.public_key), { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => /Hash Prefix/.test(document.body.textContent));
+    assert(await page.locator('[data-prefix-partners]').count() === 0, 'a companion shows a prefix line');
+    assert(!seen.some(p => p.includes('hash-collisions')), 'a node page asked for the collision analytics');
+    assert(!errors.length, 'page errors: ' + errors.join('; '));
+  } finally {
+    await ctx.close();
+  }
+}
+
 (async () => {
   const requireChromium = process.env.CHROMIUM_REQUIRE === '1';
   let browser;
@@ -199,9 +339,11 @@ async function collisionList(browser, vp, theme) {
     }
   }
 
+  const nodes = await pickNodes();
   for (const vp of VIEWPORTS) {
     for (const theme of THEMES) {
       await step(`${vp.label} ${theme}: Collision Risk lists the 49 group first and names its pairs`, () => collisionList(browser, vp, theme));
+      await step(`${vp.label} ${theme}: both node pages of a pair say which node shares the prefix (#1787)`, () => nodePage(browser, vp, theme, nodes));
     }
   }
 

@@ -602,6 +602,10 @@ type PacketStore struct {
 	// (issue #1203 sub-fix).
 	graph atomic.Pointer[NeighborGraph]
 
+	// #1787: the node page's prefix partners, published by the
+	// hash-collisions recomputer with its pass (nil before the first).
+	prefixPartners atomic.Pointer[prefixPartnerIndex]
+
 	// #881 moments: the detector's hooks, called after a neighbor-graph
 	// snapshot swap and after a repeater-relay recompute (nil: moments
 	// off), and its busy window for RepeaterRelayInfo.relayCountRecent
@@ -10443,6 +10447,14 @@ type twoByteCellInfo struct {
 }
 
 func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+	res, _ := s.computeHashCollisionsAndPartners(region, area)
+	return res
+}
+
+// computeHashCollisionsAndPartners is computeHashCollisions plus, for the
+// unscoped pass, the #1787 prefix-partner index from the same neighbour
+// sets (nil for a region or area).
+func (s *PacketStore) computeHashCollisionsAndPartners(region, area string) (map[string]interface{}, prefixPartnerIndex) {
 	// Get all nodes from DB. A mid-scan failure degrades to an empty list
 	// here (best-effort analytics, not cached), same as the old deepest
 	// schema-failure case.
@@ -10704,10 +10716,14 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		collisionsBySize[strconv.Itoa(bytes)] = sizeData
 	}
 
+	var partners prefixPartnerIndex
+	if region == "" && area == "" {
+		partners = buildPrefixPartnerIndex(allCNodes, nbrSets)
+	}
 	return map[string]interface{}{
 		"inconsistent_nodes": inconsistentNodes,
 		"by_size":            collisionsBySize,
-	}
+	}, partners
 }
 
 // setUniquePrefixes sets the number of prefixes in use and its share of the

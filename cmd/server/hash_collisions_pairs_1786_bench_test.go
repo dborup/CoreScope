@@ -106,3 +106,32 @@ func BenchmarkVisibleHashCollisionsPairs1786(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkPrefixPartnersFor1787 measures the node detail's #1787 lookup on
+// the same mesh: one key, from the index the recompute pass built, with
+// nothing hidden and with five nodes hidden (the case that redoes pairs).
+func BenchmarkPrefixPartnersFor1787(b *testing.B) {
+	store, hide := pairsBench1786(b)
+	_, idx := store.computeHashCollisionsAndPartners("", "")
+	store.prefixPartners.Store(&idx)
+	var keys []string
+	for k := range idx {
+		keys = append(keys, k)
+	}
+	b.ReportMetric(float64(len(idx)), "nodes-with-partners")
+	none := &Config{HiddenNamePrefixes: []string{"🚫"}}
+	some := &Config{HiddenNamePrefixes: []string{"🚫"}}
+	some.SetNodeBlacklist(hide)
+	for _, c := range []struct {
+		name string
+		cfg  *Config
+	}{{"nothing-hidden", none}, {"five-hidden", some}} {
+		p := &hiddenPredicate{snap: &hiddenIdentitySnapshot{}, cfg: c.cfg}
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				store.PrefixPartnersFor(keys[i%len(keys)], func() *hiddenPredicate { return p })
+			}
+		})
+	}
+}

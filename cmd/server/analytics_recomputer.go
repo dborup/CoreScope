@@ -529,7 +529,11 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	)
 	s.recompHashCollisions = newAnalyticsRecomputer(
 		"hash-collisions", pickInterval(ov.HashCollisions, defaultInterval),
-		func() interface{} { return s.computeHashCollisions("", "") },
+		func() interface{} {
+			res, partners := s.computeHashCollisionsAndPartners("", "")
+			s.prefixPartners.Store(&partners) // #1787: the node page reads it by key
+			return res
+		},
 	)
 	s.recompHashSizes = newAnalyticsRecomputer(
 		"hash-sizes", pickInterval(ov.HashSizes, defaultInterval),

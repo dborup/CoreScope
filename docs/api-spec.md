@@ -829,7 +829,13 @@ claimed-nodes lookups do not.
     "place": {                        // #740 M1; absent unless set (see "Node place" below)
       "postnummer": { "code": string, "name": string } | undefined,
       "kommune":    { "code": string, "name": string }
-    } | undefined
+    } | undefined,
+    "prefix_partners": [              // #1787; repeaters and rooms only, absent when there is none
+      { "bytes": 1 | 2, "prefix": string,           // upper-case hex
+        "public_key": string, "name": string,       // the partner named
+        "dist_km": number | null, "common_neighbors": number | null, "are_neighbors": boolean | null,
+        "others": number }                          // further partners at this size
+    ] | undefined
   },
   "recentAdverts": [Packet],  // last 20 packets for this node, newest ingest first;
                               // with include=advertRoutes ADVERT rows also carry route_class
@@ -858,6 +864,18 @@ claimed-nodes lookups do not.
   }
 }
 ```
+
+**Prefix partners (#1787).** On a repeater or room server, `prefix_partners`
+lists, per prefix size (the first byte, the first two bytes), another
+repeater or room server with the same first bytes that has a first-hop
+neighbour in common with it or is its neighbour: a #1786 pair (see
+[hash-collisions](#get-apianalyticshash-collisions)), from the neighbour
+graph's unambiguous edges. Of several, it names the one with the most
+neighbours in common, then the nearest, then by key; `others` counts the
+rest. It is read by key from the index the hash-collisions recompute builds
+(every 5 minutes by default), never computed per request, and is absent
+before the first recompute. Hidden and blacklisted nodes are neither named
+nor counted, and hidden neighbours are not counted.
 
 #### Node place
 
