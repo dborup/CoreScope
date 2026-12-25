@@ -399,3 +399,27 @@ func TestExplainUnknownObserverBesideAQuietOne1389(t *testing.T) {
 		t.Fatalf("%+v", x)
 	}
 }
+
+// A quiet observer in the town keeps the entry a candidate also when a live
+// observer far away heard every member it did (review of M2, F1).
+func TestExplainNearQuietObserverBlocksObserverQuiet1389(t *testing.T) {
+	a := sxSince
+	seen := func(at time.Time, obs ...string) []silenceObserverSeen {
+		var out []silenceObserverSeen
+		for _, o := range obs {
+			out = append(out, sxSeen(o, at))
+		}
+		return out
+	}
+	e := &silenceEntry{Kind: silencetrial.KindGroup, OpenedAt: sxNow, Since: sxSince, Repeaters: 4, Sites: 3,
+		Members: []silenceEntryNode{
+			sxMember("m1", 0, a, seen(a, "town", "far")...),
+			sxMember("m2", 0.1, a.Add(time.Minute), seen(a.Add(time.Minute), "town", "far")...),
+			sxMember("m3", 1.5, a.Add(2*time.Minute), seen(a.Add(2*time.Minute), "o12")...),
+			sxMember("m4", 2.5, a.Add(3*time.Minute), seen(a.Add(3*time.Minute), "o12")...),
+		}}
+	x := sxExplain(e, map[string]silenceObserverState{"town": sxQuiet(0.5), "far": sxLive(30), "o12": sxQuiet(-12)})
+	if x.Explained() || !x.CannotTell {
+		t.Fatalf("a quiet observer in the town must keep the entry a candidate: %+v", x)
+	}
+}

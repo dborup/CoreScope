@@ -20,9 +20,10 @@ package main
 //     mains goes down in the same cut as the repeaters it hears. So
 //     observer-quiet explains the entry only when the group no longer meets
 //     the rule without its quiet-only members AND every quiet observer of
-//     those members is known to be more than observerKm from every member.
-//     When the group falls without them but one of those observers is
-//     near, or of unknown position, it cannot tell: no reason, cannotTell
+//     members (also one whose members a live observer heard too) is known
+//     to be more than observerKm from every member. When the group falls
+//     without them but one of those observers is near, or of unknown
+//     position, it cannot tell: no reason, cannotTell
 //     is set, and the entry stays a candidate. Either way the entry lists
 //     the quiet observers and how many members only they heard;
 //   - one-packet: every member's last heard is one observation of one
@@ -135,15 +136,15 @@ func explainSilenceEntry(e *silenceEntry, obs map[string]silenceObserverState, s
 		}
 	}
 
+	// A quiet observer near the group may be down in the same cut: then
+	// neither a quiet observer nor thin coverage explains it, also when a
+	// live observer heard every member the near one did.
+	nearQuiet := false
+	for _, q := range quiet {
+		nearQuiet = nearQuiet || q.Near
+	}
 	if x.QuietOnlyMembers > 0 && !silenceStandsWithout(e.Members, quietOnly, set) {
-		cannotTell := false
-		for _, q := range quiet {
-			if q.OnlyMembers > 0 && q.Near {
-				cannotTell = true
-				break
-			}
-		}
-		if cannotTell {
+		if nearQuiet {
 			x.CannotTell = true
 		} else {
 			x.Reasons = append(x.Reasons, silencetrial.ReasonObserverQuiet)
@@ -151,13 +152,6 @@ func explainSilenceEntry(e *silenceEntry, obs map[string]silenceObserverState, s
 	}
 	if silenceOnePacket(e.Members) {
 		x.Reasons = append(x.Reasons, silencetrial.ReasonOnePacket)
-	}
-	// A quiet observer near the group may be down in the same cut (review
-	// F1), whether or not the group stands without the members only it
-	// heard: then thin coverage explains nothing either.
-	nearQuiet := false
-	for _, q := range quiet {
-		nearQuiet = nearQuiet || q.Near
 	}
 	if !x.CannotTell && !nearQuiet && x.NearbyObservers <= 1 {
 		x.Reasons = append(x.Reasons, silencetrial.ReasonThinCoverage)
