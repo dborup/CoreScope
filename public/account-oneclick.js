@@ -202,8 +202,9 @@
   //     code rename can answer a lost restore line);
   //   - the record { pubkey, originalName, startedAt } is written before
   //     the first `set name` and removed only once the name is confirmed.
-  //     It holds no password and no code. Storage that throws (private
-  //     mode) is ignored; the result then says recorded: false;
+  //     It holds no password and no code. When it cannot be written
+  //     (storage blocked, quota full), the run stops before `set name`
+  //     (outcome record-unwritable; nothing changed on the node);
   //   - a run does not start while a record for the node exists (outcome
   //     restore-pending, nothing sent): the node may still carry the old
   //     code, and `get name` would read that as its own name;
@@ -280,11 +281,13 @@
       return true;
     } catch (e) { return false; }
   }
+  // putRecord: '' once rec is stored, else why not ('storage': it cannot
+  // be written).
   function putRecord(st, rec) {
     var list = restoreRecords(st).filter(function (r) { return r.pubkey !== rec.pubkey; });
     list.push(rec);
     while (list.length > MAX_RESTORE_RECORDS) list.shift();
-    return writeRecords(st, list);
+    return writeRecords(st, list) ? '' : 'storage';
   }
   // dismissRestoreRecord: the owner closed the warning, or the name is back.
   function dismissRestoreRecord(st, pubkey) {
@@ -442,8 +445,11 @@
       return reg === 'timeout' ? { outcome: 'code-unconfirmed' } : { outcome: 'code-refused', message: reg.error || AL().issueError({}) };
     }
     cx.tempName = tempName(issued, cx.pk);
+    // No rename without a record: a page closed mid-wait must leave the
+    // exact name on this device (review F4).
+    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: cx.clock.now() });
+    if (unstored) { step('rename', 'failed'); return { outcome: 'record-unwritable', reason: unstored }; }
     cx.originalName = original;
-    cx.recorded = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: cx.clock.now() });
     try {
       return await proveSteps(d, cx, step);
     } finally {
@@ -461,18 +467,19 @@
 
   async function runVerifiedLink(d) {
     var step = safe(d.onStep), warn = safe(d.onWarn);
-    var prior = restoreRecord(storageOf(d), d.node.pubkey);
+    var st = storageOf(d);
+    if (!st) { takePassword(d); return { outcome: 'record-unwritable', reason: 'storage' }; }
+    var prior = restoreRecord(st, d.node.pubkey);
     if (prior) { takePassword(d); return pendingResult(prior); }
     var li = await loginStep(d, step, warn);
     if (li.result) return li.result;
-    var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: storageOf(d), login: li.login,
-      requestId: null, tempName: null, originalName: null, recorded: null, restore: null };
+    var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: st, login: li.login,
+      requestId: null, tempName: null, originalName: null, restore: null };
     var res;
     try { res = await verifiedSteps(d, cx, step); } catch (e) { res = { outcome: 'error', message: errText(e) }; }
     if (cx.restore) {
       for (var k in cx.restore) res[k] = cx.restore[k];
       res.tempName = cx.tempName;
-      res.recorded = cx.recorded;
     }
     await logoutStep(d.session, step);
     res.drained = drainedOf(d.cli);

@@ -185,7 +185,7 @@ function setup(o) {
   const node = fakeNode(clock, opt.node);
   const session = fakeSession(clock, opt.session);
   const api = fakeApi(clock, node, opt.api);
-  const storage = opt.storage || fakeStorage();
+  const storage = 'storage' in opt ? opt.storage : fakeStorage();
   const steps = [], warns = [], ticks = [];
   const deps = {
     session, cli: node.cli, api, clock, storage,
@@ -546,11 +546,26 @@ test('the restore advert fails: the name is back, the record goes, the owner is 
   assert.ok(!s.storage.map.has(KEY));
 });
 
-test('storage that throws (private mode): the flow still runs and restores; the result says it was not recorded', async () => {
-  const s = setup({ storage: fakeStorage({ throws: true }) });
+test('a record that cannot be written (review F4): refused before `set name`, nothing changed on the node, logout', async () => {
+  const quota = fakeStorage();
+  quota.setItem = () => { throw new Error('QuotaExceededError'); };
+  for (const [name, storage] of [['throws', fakeStorage({ throws: true })], ['quota full', quota]]) {
+    const s = setup({ storage });
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.deepStrictEqual([r.outcome, r.reason, r.restored], ['record-unwritable', 'storage', undefined], name);
+    assert.deepStrictEqual(lines(s), ['get name'], name + ': no `set name`');
+    assert.strictEqual(s.node.name, 'Hilltop', name);
+    assert.strictEqual(s.session.logouts, 1, name);
+    assert.deepStrictEqual(s.steps.slice(-4), ['rename:active', 'rename:failed', 'logout:active', 'logout:done'], name);
+  }
+  // No storage at all (the browser blocks it): known before anything is sent.
+  const s = setup({ storage: null });
   const r = await s.clock.run(O.runVerifiedLink(s.deps));
-  assert.deepStrictEqual([r.outcome, r.restored, r.recorded], ['verified', true, false]);
+  assert.deepStrictEqual([r.outcome, r.reason], ['record-unwritable', 'storage']);
+  assert.deepStrictEqual([lines(s).length, s.session.logins.length, s.api.calls.length], [0, 0, 0]);
+  assert.strictEqual(s.deps.password, null);
   assert.deepStrictEqual(plain(O.restoreRecords(fakeStorage({ throws: true }))), []);
+  assert.deepStrictEqual(plain(O.restoreRecords(null)), []);
 });
 
 test('page callbacks that throw (review F3) never skip the restore: onStep at restore:active, on every step, onCountdown, onWarn', async () => {
