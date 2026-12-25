@@ -21,7 +21,13 @@
  * Plus, at both sizes: a first 429 followed by a good answer fills the list
  * without a click; a time-window change that fails keeps the rows; a partial
  * answer shows the line and the next complete answer takes it away; a normal
- * load asks for the list once.
+ * load asks for the list once. Live packets (the app WebSocket replaced by
+ * page.routeWebSocket) after a failed first load or a failed update change
+ * the line once to say new ones are shown, keep "Try again", and an empty
+ * list a client filter caused says so rather than "No packets loaded".
+ * At 1280x800: leaving the page during the 429 wait sends no further
+ * request; the line is role=status from load and keeps it; after "Try
+ * again" the keyboard focus is on the new button or on the table.
  */
 'use strict';
 const { chromium } = require('playwright');
@@ -44,8 +50,12 @@ let browser;
 // A page whose /api/packets list request goes through `ctl`:
 //   ctl.fail = null | 429 | 500 | 'network'; ctl.failTimes = how many to fail
 //   (Infinity by default); ctl.partial = add partial:true to real answers.
-async function newPage(vp) {
+// opts.ws: the app WebSocket is replaced (page.routeWebSocket) and ctl.send(m)
+// feeds it a frame, so live packets arrive when the test says.
+async function newPage(vp, opts) {
   const ctx = await browser.newContext(vp.opts);
+  const sockets = [];
+  if (opts && opts.ws) await ctx.routeWebSocket(/.*/, (ws) => { sockets.push(ws); });
   await ctx.addInitScript(() => {
     try {
       if (sessionStorage.getItem('e2e-1711-init')) return;
@@ -54,7 +64,8 @@ async function newPage(vp) {
     } catch (_) {}
   });
   const page = await ctx.newPage();
-  const ctl = { fail: null, failTimes: Infinity, partial: false, listRequests: [] };
+  const ctl = { fail: null, failTimes: Infinity, partial: false, listRequests: [],
+    send: (m) => { assert(sockets.length, 'no app WebSocket'); sockets[sockets.length - 1].send(JSON.stringify(m)); } };
   page.__errors = [];
   page.on('pageerror', (e) => page.__errors.push(String(e)));
   await page.route((url) => url.pathname === '/api/packets', async (route) => {
@@ -127,7 +138,7 @@ function assertFailedPage(s, vp, label) {
   assert(s.table, label + ': no table ' + JSON.stringify(s));
   if (vp === PHONE) assert(s.filtersMirror, label + ': no Filters button on the phone ' + JSON.stringify(s));
   else assert(s.timeWindow, label + ': no filter bar ' + JSON.stringify(s));
-  assert(s.lineShown && s.kind === 'failed' && s.role === 'alert', label + ': no failed line ' + JSON.stringify(s));
+  assert(s.lineShown && s.kind === 'failed' && s.role === 'status', label + ': no failed line ' + JSON.stringify(s));
   assert(/could not be loaded/i.test(s.text), label + ': text ' + s.text);
   assert(!/\/packets|API \d/.test(s.text), label + ': the text carries the request ' + s.text);
   assert(s.rows === 0 && /No packets loaded/.test(s.emptyText), label + ': empty table ' + JSON.stringify(s));
@@ -135,6 +146,20 @@ function assertFailedPage(s, vp, label) {
   assert(s.button && s.button.shown && b.left >= 0 && b.right <= s.iw && b.top >= 0 && b.bottom <= s.ih, label + ': Try again not on screen ' + JSON.stringify(s.button));
   if (vp === PHONE) assert(b.h >= 44, label + ': tap target ' + b.h);
   assertNoSideways(s, vp, label);
+}
+
+// A live packet frame as the server broadcasts it (data.packet), heard now.
+let liveSeq = 0;
+function livePacket() {
+  liveSeq++;
+  const now = new Date().toISOString();
+  const hash = ('1711' + String(liveSeq).padStart(4, '0') + 'feedbeefcafe0000').slice(0, 16);
+  return { type: 'packet', data: { packet: {
+    id: 17110000 + liveSeq, hash, payload_type: 2, route_type: 1,
+    timestamp: now, first_seen: now, latest: now,
+    observer_id: 'obs1711', observer_name: 'E2E-1711', snr: 5, rssi: -90,
+    raw_hex: '0a00' + hash, path_json: '[]', decoded_json: '{"type":"TXT_MSG"}', observation_count: 1,
+  } } };
 }
 
 // The count a normal load shows for a route, measured once per size.
@@ -233,7 +258,7 @@ async function normalCount(vp, route) {
       await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line after the change');
       const s = await page.evaluate(stateNow);
       assert(s.rows === before.rows && s.count === before.count && JSON.stringify(s.hashes) === JSON.stringify(before.hashes), 'rows changed ' + JSON.stringify({ before: before.count, now: s.count, rows: [before.rows, s.rows] }));
-      assert(/could not be updated/i.test(s.text) && s.role === 'alert', 'text ' + s.text);
+      assert(/could not be updated/i.test(s.text) && s.role === 'status', 'text ' + s.text);
       const b = s.button && s.button.box;
       assert(s.button && s.button.shown && b.left >= 0 && b.right <= s.iw, 'Try again ' + JSON.stringify(s.button));
       assertNoSideways(s, vp, 'later failure');
@@ -242,6 +267,77 @@ async function normalCount(vp, route) {
       await waitFor(page, () => document.getElementById('packetsLoadStatus').hidden, null, 'line gone after Try again');
       assert(ctl.listRequests.length === 3, 'list requests ' + ctl.listRequests.length);
       assert(new URL(ctl.listRequests[2].url).searchParams.get('since'), 'the retry asks for the new window');
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    // Review finding 1 + 5: live packets after a failed first load.
+    await test(vp.name + ' a failed first load, then live packets: the line says new ones are shown, once; Try again stays', async () => {
+      const { page, ctl } = await newPage(vp, { ws: true });
+      ctl.fail = 500;
+      await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
+      await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line');
+      const first = livePacket();
+      ctl.send(first);
+      await waitFor(page, (h) => !!document.querySelector('#pktBody tr[data-hash="' + h + '"]'), first.data.packet.hash, 'live row');
+      const s = await page.evaluate(stateNow);
+      assert(s.kind === 'failed' && s.lineShown, 'the line went ' + JSON.stringify(s));
+      assert(/older packets could not be loaded/i.test(s.text) && /new ones are shown as they arrive/i.test(s.text), 'text ' + s.text);
+      assert(!/could not be loaded\.Try|loaded before/i.test(s.text), 'old text ' + s.text);
+      assert(s.button && s.button.shown, 'Try again gone ' + JSON.stringify(s));
+      assert(!s.emptyText, 'empty text with a live row: ' + s.emptyText);
+      // The text changes once: a second packet leaves the line's nodes alone.
+      await page.evaluate(() => { document.getElementById('packetsLoadStatus').firstChild.__e2e1711 = 1; });
+      const second = livePacket();
+      ctl.send(second);
+      await waitFor(page, (h) => !!document.querySelector('#pktBody tr[data-hash="' + h + '"]'), second.data.packet.hash, 'second live row');
+      const kept = await page.evaluate(() => document.getElementById('packetsLoadStatus').firstChild.__e2e1711 === 1);
+      assert(kept, 'the line was redrawn for the second live packet');
+      assert(ctl.listRequests.length === 1, 'live packets asked for the list: ' + ctl.listRequests.length);
+      assertNoSideways(await page.evaluate(stateNow), vp, 'live after failure');
+      // Try again, which fails again: only live rows on screen, so never "loaded before".
+      await tapOrClick(page, vp, '#packetsLoadRetry');
+      await waitFor(page, () => !!document.getElementById('packetsLoadRetry') && !document.getElementById('packetsLoadRetry').disabled, null, 'Try again back');
+      const again = await page.evaluate(stateNow);
+      assert(again.rows >= 2 && /older packets could not be loaded/i.test(again.text) && !/loaded before/i.test(again.text), 'after a second failure ' + JSON.stringify(again));
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    await test(vp.name + ' a failed first load, a live packet a client filter hides: the filter\'s text, not "No packets loaded"', async () => {
+      const { page, ctl } = await newPage(vp, { ws: true });
+      ctl.fail = 500;
+      await page.goto(BASE + '/#/packets?filter=' + encodeURIComponent('hash == "00000000"'), { waitUntil: 'load' });
+      await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line');
+      const before = await page.evaluate(stateNow);
+      assert(/No packets loaded/.test(before.emptyText), 'before the live packet ' + before.emptyText);
+      ctl.send(livePacket());
+      await waitFor(page, () => /new ones are shown/i.test(document.getElementById('packetsLoadStatus').textContent), null, 'line after the live packet');
+      const s = await page.evaluate(stateNow);
+      assert(s.rows === 0 && s.emptyText === 'No packets found', 'empty text ' + JSON.stringify(s.emptyText));
+      assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+      await page.context().close();
+    });
+
+    await test(vp.name + ' a failed update, then a live packet: the earlier rows and the new ones', async () => {
+      const { page, ctl } = await newPage(vp, { ws: true });
+      await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
+      await waitLoaded(page);
+      await waitFor(page, () => document.querySelectorAll('#pktBody tr[data-hash]').length > 0, null, 'first rows');
+      ctl.fail = 500;
+      if (vp === PHONE) await tapOrClick(page, vp, '.filter-toggle-btn-mirror');
+      await page.waitForSelector('#fTimeWindow', { state: 'visible' });
+      await page.selectOption('#fTimeWindow', '60');
+      await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line after the change');
+      const pre = await page.evaluate(stateNow);
+      assert(/loaded before\.Try again$/.test(pre.text), 'text before the live packet ' + pre.text);
+      const p = livePacket();
+      ctl.send(p);
+      await waitFor(page, (h) => !!document.querySelector('#pktBody tr[data-hash="' + h + '"]'), p.data.packet.hash, 'live row');
+      const s = await page.evaluate(stateNow);
+      assert(s.kind === 'failed' && /could not be updated/i.test(s.text) && /loaded before and new ones as they arrive/i.test(s.text), 'text ' + s.text);
+      assert(s.button && s.button.shown, 'Try again gone');
+      assert(ctl.listRequests.length === 2, 'list requests ' + ctl.listRequests.length);
       assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
       await page.context().close();
     });
@@ -266,6 +362,58 @@ async function normalCount(vp, route) {
       await page.context().close();
     });
   }
+
+  // Review finding 2: leaving the page during the 429 wait sends nothing more
+  // (destroy() clears the timer, and the timer checks the load generation).
+  await test('1280x800 leaving Packets during the 429 wait: no further list request', async () => {
+    const { page, ctl } = await newPage(DESKTOP);
+    ctl.fail = 429;
+    await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
+    await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'busy'; }, null, 'busy line');
+    assert(ctl.listRequests.length === 1, 'requests before leaving ' + ctl.listRequests.length);
+    await page.evaluate(() => { location.hash = '#/nodes'; });
+    await page.waitForFunction(() => !document.getElementById('packetsLoadStatus'), null, { timeout: 10000 });
+    await page.waitForTimeout(2500); // Retry-After is 1 s
+    assert(ctl.listRequests.length === 1, 'a list request after leaving the page: ' + ctl.listRequests.length);
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  // Review finding 4: the line is a live region from load (its role never
+  // changes), and "Try again" leaves the keyboard focus somewhere useful.
+  await test('1280x800 keyboard: the role is fixed from load; focus after Try again', async () => {
+    const { page, ctl } = await newPage(DESKTOP);
+    ctl.fail = 500;
+    await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
+    await page.waitForSelector('#packetsLoadStatus', { state: 'attached' });
+    await waitFor(page, () => { const s = document.getElementById('packetsLoadStatus'); return s && s.dataset.kind === 'failed'; }, null, 'failed line');
+    assert((await page.evaluate(stateNow)).role === 'status', 'failed role');
+    await page.focus('#packetsLoadRetry');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => { const b = document.getElementById('packetsLoadRetry'); return b && !b.disabled; }, null, { timeout: 10000 });
+    await page.waitForTimeout(300);
+    const f1 = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    assert(ctl.listRequests.length === 2, 'Enter asked ' + (ctl.listRequests.length - 1) + ' times');
+    assert(f1 === 'packetsLoadRetry', 'focus after a second failure: ' + f1);
+    ctl.fail = null;
+    await page.keyboard.press('Enter');
+    await waitFor(page, () => document.getElementById('packetsLoadStatus').hidden, null, 'line gone');
+    const f2 = await page.evaluate(() => ({ id: document.activeElement && document.activeElement.id, body: document.activeElement === document.body }));
+    assert(!f2.body && f2.id === 'pktTable', 'focus after a good answer: ' + JSON.stringify(f2));
+    const role = await page.evaluate(() => document.getElementById('packetsLoadStatus').getAttribute('role'));
+    assert(role === 'status', 'role after a good answer: ' + role);
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  await test('1280x800 a normal load: the hidden line is already a status region', async () => {
+    const { page } = await newPage(DESKTOP);
+    await page.goto(BASE + '/#/packets', { waitUntil: 'load' });
+    await waitLoaded(page);
+    const s = await page.evaluate(stateNow);
+    assert(!s.lineShown && s.role === 'status', 'normal load ' + JSON.stringify({ shown: s.lineShown, role: s.role }));
+    await page.context().close();
+  });
 
   await test('375x560 Compare: a failed comparison\'s error text wraps (no sideways scroll)', async () => {
     const obs = (await (await fetch(BASE + '/api/observers')).json()).observers || [];

@@ -912,6 +912,13 @@
   // 'busy', 'failed') and the one automatic retry a 429 waits for.
   let loadStatusKind = null;
   let busyRetryTimer = null;
+  // #1711: whether a list answer arrived on this visit; the input of
+  // the last failed load, so the first live packet after it can redraw the
+  // line once (loadFailure.live); and whether "Try again" took the keyboard
+  // focus, so the next line (or the table) gets it back.
+  let hadAnswer = false;
+  let loadFailure = null;
+  let focusAfterRetry = false;
   let packetsPaused = false;
   let pauseBuffer = [];
   let observers = [];
@@ -1514,21 +1521,45 @@
       const delayMs = packetsRetryDelayMs(e.retryAfter);
       return { kind: 'busy', text: 'The server is busy. Trying again in ' + Math.ceil(delayMs / 1000) + ' s…', delayMs };
     }
-    const text = o.shownRows
-      ? 'The list could not be updated' + (busy ? ', because the server is busy' : '') + '. It shows the packets loaded before.'
-      : 'Packets could not be loaded' + (busy ? ', because the server is busy' : '') + '.';
+    // shownRows: rows on screen when the load failed. hadAnswer: one of
+    // them came from a list answer, not only from the live feed. live: live
+    // packets have arrived since the failure.
+    const why = busy ? ', because the server is busy' : '';
+    let text;
+    if (o.shownRows && o.hadAnswer) text = 'The list could not be updated' + why + '. It shows the packets loaded before' + (o.live ? ' and new ones as they arrive.' : '.');
+    else if (o.shownRows || o.live) text = 'Older packets could not be loaded' + why + '. New ones are shown as they arrive.';
+    else text = 'Packets could not be loaded' + why + '.';
     return { kind: 'failed', text, retry: true };
   }
+  // The empty table's text. "No packets loaded" only when the failed load is
+  // why there is nothing: once live packets are in the list, a client
+  // filter that hides them says so as usual.
+  function packetsEmptyText(o) {
+    if ((o.loadKind === 'failed' || o.loadKind === 'busy') && !o.loaded) return 'No packets loaded';
+    if (o.myNodes) return 'No packets from your claimed/favorited nodes';
+    if (o.mine) return 'No packets from or to your node';
+    if (o.emptiedByControl) return 'No packets found (CONTROL packets are hidden)';
+    return 'No packets found';
+  }
   // Built with createElement/textContent; the button is the page's usual
-  // "Try again" (as #978's notice and the account pages).
+  // "Try again" (as #978's notice and the account pages). The element is a
+  // role=status live region from the page's first draw, so its role never
+  // changes with its text. After "Try again" the focus goes to the new
+  // button, or to the table when the list loaded (the button is gone).
   function renderLoadStatus(outcome) {
     loadStatusKind = outcome.kind;
     const el = document.getElementById('packetsLoadStatus');
     if (!el) return;
+    const refocus = focusAfterRetry && outcome.kind !== 'busy';
+    if (refocus) focusAfterRetry = false;
     el.textContent = '';
-    if (!outcome.kind) { el.hidden = true; delete el.dataset.kind; el.removeAttribute('role'); return; }
+    if (!outcome.kind) {
+      el.hidden = true; delete el.dataset.kind;
+      const table = refocus && document.getElementById('pktTable');
+      if (table) { table.tabIndex = -1; table.focus({ preventScroll: true }); }
+      return;
+    }
     el.dataset.kind = outcome.kind;
-    el.setAttribute('role', outcome.kind === 'failed' ? 'alert' : 'status');
     const text = document.createElement('span');
     text.textContent = outcome.text;
     el.appendChild(text);
@@ -1538,10 +1569,25 @@
       btn.id = 'packetsLoadRetry';
       btn.className = 'btn btn-secondary';
       btn.textContent = 'Try again';
-      btn.addEventListener('click', function () { btn.disabled = true; loadPackets(); });
+      btn.addEventListener('click', function () {
+        focusAfterRetry = document.activeElement === btn;
+        loadFailure = null; // the retry's answer decides the line now
+        btn.disabled = true;
+        loadPackets();
+      });
       el.appendChild(btn);
+      el.hidden = false;
+      if (refocus) btn.focus();
+      return;
     }
     el.hidden = false;
+  }
+
+  // #1711: the first live packet after a failed load changes the
+  // line once, so it says that new packets are shown; later ones do nothing.
+  function noteLiveAfterFailure() {
+    loadFailure.live = true;
+    renderLoadStatus(packetsLoadOutcome(loadFailure));
   }
 
   // Incremental path (WS/poll): resolve only remaining heuristic hops.
@@ -1927,6 +1973,7 @@
           for (const p of accepted) noteLiveMoved(p); // #1641
         }
         totalCount += accepted.length;
+        if (loadFailure && !loadFailure.live) noteLiveAfterFailure();
         // Coalesce WS-triggered renders via rAF (#396)
         scheduleWSRender();
       });
@@ -2016,6 +2063,9 @@
     removeViewPathLoadError(); // #978
     clearTimeout(busyRetryTimer); busyRetryTimer = null; // #1711
     loadStatusKind = null;
+    hadAnswer = false;
+    loadFailure = null;
+    focusAfterRetry = false;
     _displayPackets = [];
     _rowCounts = [];
     _rowCountsDirty = false;
@@ -2240,6 +2290,8 @@
 
       sortPacketsArray();
       loadStatusKind = null; // before the rows: the empty-list text reads it
+      hadAnswer = true;
+      loadFailure = null;
       renderLeft();
       renderDagiNotice();
       renderLoadStatus(packetsLoadOutcome({ error: null, partial }));
@@ -2249,7 +2301,9 @@
       // #1711: the rows shown stay (a filter change that fails keeps the
       // last answer); a first load draws the page around an empty table, so
       // the filters and the message are there to try again from.
-      const outcome = packetsLoadOutcome({ error: e, shownRows: filtersBuilt ? packets.length : 0, autoRetried });
+      const failure = { error: e, shownRows: filtersBuilt ? packets.length : 0, hadAnswer, autoRetried };
+      const outcome = packetsLoadOutcome(failure);
+      loadFailure = outcome.kind === 'failed' ? failure : null;
       loadStatusKind = outcome.kind;
       if (!filtersBuilt) { packets = []; hashIndex = new Map(); totalCount = 0; renderLeft(); }
       renderLoadStatus(outcome);
@@ -2413,7 +2467,7 @@
         </div>
       </div>
       <div id="packetsDagiNotice" class="dagi-notice" role="status" hidden></div>
-      <div id="packetsLoadStatus" class="dagi-notice packets-load-status" hidden></div>
+      <div id="packetsLoadStatus" class="dagi-notice packets-load-status" role="status" hidden></div>
       <div class="path-symbols-legend-wrapper">${(window.HopDisplay && HopDisplay.renderPathSymbolsLegend) ? HopDisplay.renderPathSymbolsLegend() : ''}</div>
       <div class="table-fluid-wrap"><table class="data-table${showFullNames ? ' pkt-full-names' : ''}" id="pktTable">
         <thead><tr>
@@ -4503,7 +4557,7 @@
         list = applyObserverFilter(list, filters, groupByHash, hashOnly);
         return filters._packetFilter ? list.filter(filters._packetFilter) : list;
       });
-      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (loadStatusKind === 'failed' || loadStatusKind === 'busy' ? 'No packets loaded' : filters.myNodes ? 'No packets from your claimed/favorited nodes' : _mineFiltered ? 'No packets from or to your node' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + packetsEmptyText({ loadKind: loadStatusKind, loaded: packets.length, myNodes: filters.myNodes, mine: _mineFiltered, emptiedByControl }) + '</td></tr>';
       // Restore scroll position after DOM rebuild (#431)
       if (scrollContainer) scrollContainer.scrollTop = savedScrollTop;
       return;
@@ -6164,6 +6218,7 @@
       buildPacketsParams,
       buildPacketsQuery,
       packetsLoadOutcome,
+      packetsEmptyText,
       packetsRetryDelayMs,
       normalizeTimeWindow,
       applyObserverFilter,

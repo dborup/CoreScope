@@ -2,9 +2,10 @@
 /* #1711 — what the Packets page says after a load, decided by two pure
  * functions in the REAL public/packets.js (loaded into a vm context):
  *
- *   packetsLoadOutcome({ error, partial, shownRows, autoRetried })
+ *   packetsLoadOutcome({ error, partial, shownRows, hadAnswer, autoRetried, live })
  *     -> { kind: null | 'partial' | 'busy' | 'failed', text, retry, delayMs }
  *   packetsRetryDelayMs(rawRetryAfter) -> ms
+ *   packetsEmptyText({ loadKind, loaded, myNodes, mine, emptiedByControl })
  *
  * A complete answer clears the line, a partial one says older packets could
  * not be read; a first 429 waits for Retry-After and tries once by itself;
@@ -75,6 +76,7 @@ function err(status, retryAfter) {
 test('both helpers are exposed', () => {
   assert.strictEqual(typeof api.packetsLoadOutcome, 'function');
   assert.strictEqual(typeof api.packetsRetryDelayMs, 'function');
+  assert.strictEqual(typeof api.packetsEmptyText, 'function');
 });
 
 test('a complete answer clears the line', () => {
@@ -116,11 +118,51 @@ for (const [label, e] of [['500', err(500)], ['network error', new TypeError('Fa
   });
 }
 
-test('a failure with rows on screen says the list was not updated', () => {
-  const o = api.packetsLoadOutcome({ error: err(500), partial: false, shownRows: 12, autoRetried: false });
+test('a failure with the rows of an earlier answer on screen says the list was not updated', () => {
+  const o = api.packetsLoadOutcome({ error: err(500), partial: false, shownRows: 12, hadAnswer: true, autoRetried: false });
   assert.strictEqual(o.kind, 'failed');
   assert.strictEqual(o.retry, true);
-  assert.ok(/could not be updated/i.test(o.text), o.text);
+  assert.ok(/could not be updated/i.test(o.text) && /loaded before\.$/.test(o.text), o.text);
+});
+
+// Review finding 1: live packets after a failure. The line says what is on
+// screen; "Try again" stays.
+test('live packets after a failed first load: older ones could not be loaded, new ones are shown', () => {
+  const o = api.packetsLoadOutcome({ error: err(500), partial: false, shownRows: 0, hadAnswer: false, autoRetried: false, live: true });
+  assert.strictEqual(o.kind, 'failed');
+  assert.strictEqual(o.retry, true);
+  assert.ok(/older packets could not be loaded/i.test(o.text) && /new ones are shown as they arrive/i.test(o.text), o.text);
+  assert.ok(!/loaded before/i.test(o.text), o.text);
+});
+
+test('a failure when only live rows are on screen (no answer yet) never says "loaded before"', () => {
+  const o = api.packetsLoadOutcome({ error: err(429, '2'), partial: false, shownRows: 3, hadAnswer: false, autoRetried: true });
+  assert.strictEqual(o.kind, 'failed');
+  assert.ok(/older packets could not be loaded/i.test(o.text) && /busy/i.test(o.text) && /new ones are shown/i.test(o.text), o.text);
+  assert.ok(!/loaded before/i.test(o.text), o.text);
+});
+
+test('live packets after a failed update: the earlier answer and the new ones', () => {
+  const o = api.packetsLoadOutcome({ error: err(500), partial: false, shownRows: 12, hadAnswer: true, autoRetried: false, live: true });
+  assert.strictEqual(o.kind, 'failed');
+  assert.strictEqual(o.retry, true);
+  assert.ok(/could not be updated/i.test(o.text) && /loaded before and new ones as they arrive/i.test(o.text), o.text);
+});
+
+// Review finding 5: "No packets loaded" only when the failure emptied the list.
+test('empty-list text: "No packets loaded" only when the failure left no packets at all', () => {
+  const t = api.packetsEmptyText;
+  assert.strictEqual(typeof t, 'function');
+  assert.strictEqual(t({ loadKind: 'failed', loaded: 0 }), 'No packets loaded');
+  assert.strictEqual(t({ loadKind: 'busy', loaded: 0 }), 'No packets loaded');
+  // Live rows are loaded, a client filter hid them: the filter's text.
+  assert.strictEqual(t({ loadKind: 'failed', loaded: 2 }), 'No packets found');
+  assert.strictEqual(t({ loadKind: 'failed', loaded: 2, myNodes: true }), 'No packets from your claimed/favorited nodes');
+  assert.strictEqual(t({ loadKind: 'failed', loaded: 2, mine: true }), 'No packets from or to your node');
+  assert.strictEqual(t({ loadKind: 'failed', loaded: 2, emptiedByControl: true }), 'No packets found (CONTROL packets are hidden)');
+  // Without a failure, as before.
+  assert.strictEqual(t({ loadKind: null, loaded: 0 }), 'No packets found');
+  assert.strictEqual(t({ loadKind: 'partial', loaded: 0, myNodes: true }), 'No packets from your claimed/favorited nodes');
 });
 
 test('the failure text never carries the request path or a key', () => {
