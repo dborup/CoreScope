@@ -1,19 +1,6 @@
 #!/usr/bin/env python3
-"""Release comparison harness (#1723). Linux only (reads /proc). Stdlib only.
-
-Subcommands (each writes one JSON result to --out):
-
-  server   start a server build on a copy of a database and measure start-up,
-           memory, goroutines, DB connections and GET latency (cold and warm),
-           then memory again at --rest-seconds after the start
-  ingest   start an ingestor (and a server) on a copy of a database, measure
-           CPU at a steady message rate and the burst throughput
-  migrate  run a newer ingestor on a copy of an older database, time the
-           migrations, then check the older ingestor and server still open it
-  summary  print markdown tables from the result files
-
-See README.md for the full procedure. Ports and paths are arguments; nothing
-here talks to anything but 127.0.0.1.
+"""Release comparison harness (#1723): builddb, migrate, server, ingest,
+summary. Linux only (reads /proc), stdlib only; see README.md.
 """
 import argparse
 import calendar
@@ -33,9 +20,8 @@ import urllib.request
 
 HZ = os.sysconf("SC_CLK_TCK")
 
-# The 25 GET endpoints the SPA calls most (page loads of home, packets, nodes,
-# map, channels, observers and the analytics tabs), all present in v0.2.13.
-# {pk} {obs} {hash} {chan} are filled from the database / first answers.
+# The 25 GET endpoints the SPA calls most, all present in v0.2.13. {pk} {obs}
+# {hash} come from the database, {chan} from the /api/channels answer.
 ENDPOINTS = [
     "/api/config/client",
     "/api/stats",
@@ -86,21 +72,14 @@ def rss_kb(pid):
 
 
 def db_fds(pid, db):
-    """Open file descriptors on the database file: one per SQLite connection."""
-    db = os.path.realpath(db)
-    n = {"db": 0, "wal": 0, "shm": 0}
+    """Open file descriptors on the database file (one per SQLite connection)."""
+    links = []
     for fd in os.listdir(f"/proc/{pid}/fd"):
         try:
-            t = os.readlink(f"/proc/{pid}/fd/{fd}")
+            links.append(os.readlink(f"/proc/{pid}/fd/{fd}"))
         except OSError:
-            continue
-        if t == db:
-            n["db"] += 1
-        elif t == db + "-wal":
-            n["wal"] += 1
-        elif t == db + "-shm":
-            n["shm"] += 1
-    return n
+            pass
+    return {"db": links.count(os.path.realpath(db))}
 
 
 def cpu_pct(pid, seconds):
@@ -113,20 +92,12 @@ def wait_quiet(pid, t0, threshold=5.0, need=5, timeout=300):
     """First time after which the process used < threshold % of one core for
     `need` consecutive 1 s samples. Returns seconds since t0 (start of the
     quiet stretch) or None on timeout."""
-    quiet = 0
-    start_quiet = None
-    end = time.time() + timeout
+    quiet, end = [], time.time() + timeout
     while time.time() < end:
         s = time.time()
-        p = cpu_pct(pid, 1.0)
-        if p < threshold:
-            if quiet == 0:
-                start_quiet = s
-            quiet += 1
-            if quiet >= need:
-                return round(start_quiet - t0, 2)
-        else:
-            quiet = 0
+        quiet = quiet + [s] if cpu_pct(pid, 1.0) < threshold else []
+        if len(quiet) >= need:
+            return round(quiet[0] - t0, 2)
     return None
 
 
@@ -134,10 +105,9 @@ JOB_START = re.compile(r'\[(async-migration\] "[^"]+"|[\w-]+\]) (?:starting|wait
 
 
 def wait_jobs(logfile, t0, timeout=1800, min_wait=90):
-    """Seconds until every background job the log announced as "starting" or
-    "waiting" has logged its "done" line (async migrations, backfills). Some
-    jobs only announce themselves after the first neighbour-graph build (60 s
-    tick), so nothing counts as done before min_wait. None on timeout."""
+    """Seconds until every job the log announced as "starting"/"waiting" has
+    logged "done"; not before min_wait, as some jobs announce themselves only
+    after the first neighbour-graph build. None on timeout."""
     end = time.time() + timeout
     while time.time() < end:
         txt = open(logfile, errors="replace").read()
@@ -221,12 +191,7 @@ def first_answer(base, proc, t0, timeout=600):
 def pprof_mem(pport, gc=False):
     url = f"http://127.0.0.1:{pport}/debug/pprof/heap?debug=1" + ("&gc=1" if gc else "")
     _, body, _ = get(url)
-    out = {}
-    for k in ("HeapAlloc", "HeapInuse", "HeapSys", "Sys", "NumGC"):
-        m = re.search(rb"# " + k.encode() + rb" = (\d+)", body)
-        if m:
-            out[k] = int(m.group(1))
-    return out
+    return {k: int(v) for k, v in re.findall(r"# (HeapAlloc|HeapInuse|Sys) = (\d+)", body.decode())}
 
 
 def goroutines(pport):
@@ -269,8 +234,8 @@ def fill(path, p):
     return path
 
 
-def channel_param(base):
-    code, body, _ = get(base + "/api/channels")
+def channel_from(body):
+    """The Public channel's hash from an /api/channels answer."""
     try:
         data = json.loads(body)
         chans = data.get("channels", data) if isinstance(data, dict) else data
@@ -283,20 +248,25 @@ def channel_param(base):
 
 
 def pctl(xs, q):
-    xs = sorted(xs)
-    if not xs:
-        return None
-    i = max(0, min(len(xs) - 1, int(round(q * (len(xs) - 1)))))
-    return xs[i]
+    return sorted(xs)[round(q * (len(xs) - 1))]
 
 
 # ---------------------------------------------------------------- server
 
-def copy_db(src, dst_dir):
-    os.makedirs(dst_dir, exist_ok=True)
-    dst = os.path.join(dst_dir, "meshcore.db")
-    shutil.copyfile(src, dst)
-    return dst
+MARK = ".relcmp-scratch"
+
+
+def fresh_dir(path):
+    """Make an empty scratch directory; empty an existing one only if this
+    tool made it, so a mistyped path is never deleted."""
+    path = os.path.abspath(path)
+    if os.path.isdir(path) and os.listdir(path):
+        if not os.path.exists(os.path.join(path, MARK)):
+            sys.exit(f"{path} is not empty and has no {MARK}; refusing to delete it")
+        shutil.rmtree(path)
+    os.makedirs(path, exist_ok=True)
+    open(os.path.join(path, MARK), "w").close()
+    return path
 
 
 def write_config(path, cfg_template, db, port, broker):
@@ -308,15 +278,28 @@ def write_config(path, cfg_template, db, port, broker):
         json.dump(cfg, f, indent=1)
 
 
+def prepare(a):
+    """Fresh run directory with a copy of the database and a config."""
+    run = fresh_dir(a.run_dir)
+    db = os.path.join(run, "meshcore.db")
+    shutil.copyfile(a.db, db)
+    cfg = os.path.join(run, "config.json")
+    write_config(cfg, a.config, db, a.port, a.broker)
+    return run, db, cfg
+
+
+def finish(a, res, run):
+    with open(a.out, "w") as f:
+        json.dump(res, f, indent=1)
+    if not a.keep:
+        shutil.rmtree(run, ignore_errors=True)
+
+
 def cmd_server(a):
     for p in (a.port, a.pprof_port):
         if not port_free(p):
             sys.exit(f"port {p} is busy")
-    run = os.path.abspath(a.run_dir)
-    if os.path.exists(run):
-        shutil.rmtree(run)
-    db = copy_db(a.db, run)
-    write_config(os.path.join(run, "config.json"), a.config, db, a.port, a.broker)
+    run, db, _ = prepare(a)
     params = pick_params(db)
     base = f"http://127.0.0.1:{a.port}"
     env = {"ENABLE_PPROF": "true", "PPROF_HOST_SERVER": "127.0.0.1", "PPROF_PORT_SERVER": str(a.pprof_port)}
@@ -334,13 +317,16 @@ def cmd_server(a):
         res["at_start"] = snapshot(proc.pid, a.pprof_port, db)
         log(a.label, "first", first, "ready", ready, "quiet", res["quiet_s"], res["at_start"])
 
-        params["chan"] = channel_param(base)
-        paths = [fill(e, params) for e in ENDPOINTS]
-        res["params"] = params
+        # Cold pass; {chan} comes from its own /api/channels answer, so that
+        # one is a first request too.
         cold, warm, codes, sizes = {}, {e: [] for e in ENDPOINTS}, {}, {}
-        for e, p in zip(ENDPOINTS, paths):
-            code, body, ms = get(base + p)
+        for e in ENDPOINTS:
+            code, body, ms = get(base + fill(e, params))
             cold[e], codes[e], sizes[e] = round(ms, 2), code, len(body)
+            if e == "/api/channels":
+                params["chan"] = channel_from(body)
+        res["params"] = params
+        paths = [fill(e, params) for e in ENDPOINTS]
         for _ in range(a.warm_rounds):
             for e, p in zip(ENDPOINTS, paths):
                 _, _, ms = get(base + p)
@@ -361,10 +347,7 @@ def cmd_server(a):
         shutil.copyfile(os.path.join(run, "server.log"), a.out + ".server.log")
         with open(os.path.join(run, "server.log"), errors="replace") as f:
             res["log_errors"] = sum(1 for l in f if re.search(r"(?i)\b(panic|fatal)\b", l))
-    with open(a.out, "w") as f:
-        json.dump(res, f, indent=1)
-    if not a.keep:
-        shutil.rmtree(run, ignore_errors=True)
+    finish(a, res, run)
 
 
 # ---------------------------------------------------------------- ingest
@@ -419,19 +402,14 @@ def packet_lines(path, skip, limit):
 
 
 def cmd_ingest(a):
-    run = os.path.abspath(a.run_dir)
-    if os.path.exists(run):
-        shutil.rmtree(run)
-    db = copy_db(a.db, run)
-    cfg = os.path.join(run, "config.json")
-    write_config(cfg, a.config, db, a.port, a.broker)
+    run, db, cfg = prepare(a)
     res = {"kind": "ingest", "label": a.label, "bin": a.ingestor, "db": a.db, "run_dir_fs": a.run_dir,
            "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
     env = {"ENABLE_PPROF": "true", "PPROF_HOST_INGESTOR": "127.0.0.1", "PPROF_PORT_INGESTOR": str(a.pprof_port),
            "PPROF_HOST_SERVER": "127.0.0.1", "PPROF_PORT_SERVER": str(a.pprof_port + 1)}
     t0 = time.time()
     ing = start([a.ingestor, "-config", cfg], run, os.path.join(run, "ingestor.log"), env)
-    srv = None
+    srv = p = None
     try:
         if not wait_subscribed(os.path.join(run, "ingestor.log")):
             raise RuntimeError("ingestor never subscribed; see ingestor.log")
@@ -448,8 +426,7 @@ def cmd_ingest(a):
             if ready is None:
                 raise RuntimeError("server never became ready")
             wait_quiet(srv.pid, ts)
-        # Steady rate: CPU of both processes over the measured window
-        # (skipped with --steady-seconds 0).
+        # Steady rate: CPU of both processes (skipped with --steady-seconds 0).
         n_steady = int(a.rate * (a.steady_seconds + a.warmup_seconds)) if a.steady_seconds > 0 else 0
         if n_steady:
             before = obs_count(db)
@@ -487,24 +464,19 @@ def cmd_ingest(a):
         log(a.label, "burst", res["burst"])
         res["ingestor_after"] = snapshot(ing.pid, a.pprof_port, db)
     finally:
+        if p and p.poll() is None:  # steady publisher, if a step after its start failed
+            p.kill()
+            p.wait()
         if srv:
             res["server_exit"] = stop(srv)
         res["ingestor_exit"] = stop(ing)
-    with open(a.out, "w") as f:
-        json.dump(res, f, indent=1)
-    if not a.keep:
-        shutil.rmtree(run, ignore_errors=True)
+    finish(a, res, run)
 
 
 # ---------------------------------------------------------------- migrate
 
 def cmd_migrate(a):
-    run = os.path.abspath(a.run_dir)
-    if os.path.exists(run):
-        shutil.rmtree(run)
-    db = copy_db(a.db, run)
-    cfg = os.path.join(run, "config.json")
-    write_config(cfg, a.config, db, a.port, a.broker)
+    run, db, cfg = prepare(a)
     res = {"kind": "migrate", "label": a.label, "new": a.new_ingestor, "old": a.old_ingestor,
            "db_mb_before": round(os.path.getsize(db) / 2**20, 1), "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
     t0 = time.time()
@@ -559,10 +531,7 @@ def cmd_migrate(a):
     txt = open(lg2, errors="replace").read() + open(os.path.join(run, "old-server.log"), errors="replace").read()
     res["old_fatal"] = len(re.findall(r"(?i)\bfatal\b|panic", txt))
     log(a.label, json.dumps(res))
-    with open(a.out, "w") as f:
-        json.dump(res, f, indent=1)
-    if not a.keep:
-        shutil.rmtree(run, ignore_errors=True)
+    finish(a, res, run)
 
 
 # ---------------------------------------------------------------- builddb
@@ -627,10 +596,7 @@ def cmd_builddb(a):
     """Ingest the stream with the older ingestor into a fresh database, give
     the rows the stream's times, restart the ingestor once so start-up jobs
     and retention see them, and save the checkpointed file."""
-    work = os.path.abspath(a.work_dir)
-    if os.path.exists(work):
-        shutil.rmtree(work)
-    os.makedirs(work)
+    work = fresh_dir(a.work_dir)
     db = os.path.join(work, "meshcore.db")
     cfg = os.path.join(work, "config.json")
     write_config(cfg, a.config, db, 0, a.broker)
@@ -693,73 +659,64 @@ def change(a, b):
     return f"{(b - a) / a * 100:+.0f} %"
 
 
+def table(title, runs, labels, rows):
+    if not any(runs.values()):
+        return
+
+    def val(f, r):
+        try:
+            return f(r)
+        except (KeyError, TypeError, ZeroDivisionError):
+            return None
+    print(f"| {title} | " + " | ".join(f"{l} (n={len(runs[l])})" for l in labels) + " | change |")
+    print("|---|" + "---|" * len(labels) + "---|")
+    for name, f in rows:
+        vals = [[val(f, r) for r in runs[l]] for l in labels]
+        ch = change(med(vals[0]), med(vals[1])) if len(labels) > 1 else ""
+        print(f"| {name} | " + " | ".join(spread(v) for v in vals) + f" | {ch} |")
+    print()
+
+
 def cmd_summary(a):
     runs = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(a.results, "*.json")))]
     labels = a.labels.split(",")
-    by = {l: [r for r in runs if r.get("label") == l] for l in labels}
-    srv = {l: [r for r in by[l] if r["kind"] == "server"] for l in labels}
-
-    def row(name, f):
-        vals = [[f(r) for r in srv[l]] for l in labels]
-        cells = [spread(v) for v in vals]
-        ch = change(med(vals[0]), med(vals[1])) if len(labels) > 1 else ""
-        print(f"| {name} | " + " | ".join(cells) + f" | {ch} |")
-
-    if not any(srv.values()):
-        return cmd_summary_ingest(labels, by)
-    print("| Server, at rest | " + " | ".join(f"{l} (n={len(srv[l])})" for l in labels) + " | change |")
-    print("|---|" + "---|" * len(labels) + "---|")
-    row("first answer (s)", lambda r: r["first_answer_s"])
-    row("ready, /api/healthz 200 (s)", lambda r: r["ready_s"])
-    row("background done, CPU quiet (s)", lambda r: r["quiet_s"])
-    row("CPU used until quiet (s)", lambda r: r["cpu_s_to_quiet"])
-    for when in ("at_start", "at_rest"):
-        row(f"RSS {when} (MB)", lambda r, w=when: r[w]["rss_mb"])
-        row(f"heap in use {when} (MB)", lambda r, w=when: r[w]["heap_inuse_mb"])
-        row(f"goroutines {when}", lambda r, w=when: r[w]["goroutines"])
-        row(f"DB connections {when}", lambda r, w=when: r[w]["db_fds"]["db"])
-    row("live heap after GC at rest (MB)", lambda r: r["at_rest"].get("heap_live_after_gc_mb"))
-    row("CPU used in the first 10 min (s)", lambda r: r.get("cpu_s_total"))
-    print()
-    print("| Endpoint | " + " | ".join(f"{l} cold" for l in labels) + " | " +
-          " | ".join(f"{l} warm median / p95" for l in labels) + " | warm median change |")
-    print("|---|" + "---|" * (2 * len(labels) + 1))
-    for e in ENDPOINTS:
-        cold = [spread([r["endpoints"][e]["cold_ms"] for r in srv[l]]) for l in labels]
-        wm = [[r["endpoints"][e]["warm_median_ms"] for r in srv[l]] for l in labels]
-        wp = [[r["endpoints"][e]["warm_p95_ms"] for r in srv[l]] for l in labels]
-        codes = {r["endpoints"][e]["code"] for l in labels for r in srv[l]}
-        warm = [f"{spread(m)} / {spread(p)}" for m, p in zip(wm, wp)]
-        ch = change(med(wm[0]), med(wm[1])) if len(labels) > 1 else ""
-        flag = "" if codes == {200} else f" (HTTP {sorted(codes)})"
-        print(f"| `{e}`{flag} | " + " | ".join(cold) + " | " + " | ".join(warm) + f" | {ch} |")
-    print()
-    cmd_summary_ingest(labels, by)
-
-
-def cmd_summary_ingest(labels, by):
-    ing = {l: [r for r in by[l] if r["kind"] == "ingest"] for l in labels}
-    if any(ing.values()):
-        print("| Ingest | " + " | ".join(f"{l} (n={len(ing[l])})" for l in labels) + " | change |")
-        print("|---|" + "---|" * len(labels) + "---|")
-
-        def irow(name, f):
-            def safe(r):
-                try:
-                    return f(r)
-                except (KeyError, TypeError, ZeroDivisionError):
-                    return None
-            vals = [[safe(r) for r in ing[l]] for l in labels]
-            print(f"| {name} | " + " | ".join(spread(v) for v in vals) + f" | {change(med(vals[0]), med(vals[1])) if len(labels) > 1 else ''} |")
-        irow("ingestor start → subscribed (s)", lambda r: r["ingestor_subscribed_s"])
-        irow("ingestor start → quiet (s)", lambda r: r["ingestor_quiet_s"])
-        irow("ingestor RSS at rest (MB)", lambda r: r["ingestor_at_rest"]["rss_mb"])
-        irow("ingestor goroutines at rest", lambda r: r["ingestor_at_rest"]["goroutines"])
-        irow("ingestor DB connections at rest", lambda r: r["ingestor_at_rest"]["db_fds"]["db"])
-        irow("ingestor CPU at steady rate (% of a core)", lambda r: r["steady"]["ingestor_cpu_pct"])
-        irow("server CPU at steady rate (% of a core)", lambda r: r["steady"]["server_cpu_pct"])
-        irow("burst throughput (msg/s)", lambda r: r["burst"]["msg_per_s"])
-        irow("burst rows landed / sent", lambda r: r["burst"]["rows_landed"] / max(1, r["burst"]["messages"]))
+    srv, ing = ({l: [r for r in runs if r.get("label") == l and r["kind"] == k] for l in labels}
+                for k in ("server", "ingest"))
+    rows = [("first answer (s)", lambda r: r["first_answer_s"]),
+            ("ready, /api/healthz 200 (s)", lambda r: r["ready_s"]),
+            ("CPU used until quiet (s)", lambda r: r["cpu_s_to_quiet"])]
+    for w in ("at_start", "at_rest"):
+        rows += [(f"RSS {w} (MB)", lambda r, w=w: r[w]["rss_mb"]),
+                 (f"heap in use {w} (MB)", lambda r, w=w: r[w]["heap_inuse_mb"]),
+                 (f"goroutines {w}", lambda r, w=w: r[w]["goroutines"]),
+                 (f"DB connections {w}", lambda r, w=w: r[w]["db_fds"]["db"])]
+    rows += [("live heap after GC at rest (MB)", lambda r: r["at_rest"]["heap_live_after_gc_mb"]),
+             ("CPU used in the first 10 min (s)", lambda r: r["cpu_s_total"])]
+    table("Server", srv, labels, rows)
+    if any(srv.values()):
+        print("| Endpoint | " + " | ".join(f"{l} cold" for l in labels) + " | " +
+              " | ".join(f"{l} warm median / p95" for l in labels) + " | warm median change |")
+        print("|---|" + "---|" * (2 * len(labels) + 1))
+        for e in ENDPOINTS:
+            cold = [spread([r["endpoints"][e]["cold_ms"] for r in srv[l]]) for l in labels]
+            wm = [[r["endpoints"][e]["warm_median_ms"] for r in srv[l]] for l in labels]
+            wp = [[r["endpoints"][e]["warm_p95_ms"] for r in srv[l]] for l in labels]
+            codes = {r["endpoints"][e]["code"] for l in labels for r in srv[l]}
+            warm = [f"{spread(m)} / {spread(p)}" for m, p in zip(wm, wp)]
+            ch = change(med(wm[0]), med(wm[1])) if len(labels) > 1 else ""
+            flag = "" if codes == {200} else f" (HTTP {sorted(codes)})"
+            print(f"| `{e}`{flag} | " + " | ".join(cold) + " | " + " | ".join(warm) + f" | {ch} |")
+        print()
+    table("Ingest", ing, labels, [
+        ("ingestor start → subscribed (s)", lambda r: r["ingestor_subscribed_s"]),
+        ("ingestor start → quiet (s)", lambda r: r["ingestor_quiet_s"]),
+        ("ingestor RSS at rest (MB)", lambda r: r["ingestor_at_rest"]["rss_mb"]),
+        ("ingestor goroutines at rest", lambda r: r["ingestor_at_rest"]["goroutines"]),
+        ("ingestor DB connections at rest", lambda r: r["ingestor_at_rest"]["db_fds"]["db"]),
+        ("ingestor CPU at steady rate (% of a core)", lambda r: r["steady"]["ingestor_cpu_pct"]),
+        ("server CPU at steady rate (% of a core)", lambda r: r["steady"]["server_cpu_pct"]),
+        ("burst throughput (msg/s)", lambda r: r["burst"]["msg_per_s"]),
+        ("burst rows landed / sent", lambda r: r["burst"]["rows_landed"] / r["burst"]["messages"])])
 
 
 def main():
@@ -769,7 +726,7 @@ def main():
     def common(p):
         p.add_argument("--label", required=True)
         p.add_argument("--db", required=True, help="database to copy for this run")
-        p.add_argument("--config", required=True, help="config template (port, dbPath, mqttSources are set here)")
+        p.add_argument("--config", required=True, help="config template (cfg-*.json)")
         p.add_argument("--run-dir", required=True)
         p.add_argument("--port", type=int, default=18080)
         p.add_argument("--broker", default="127.0.0.1:18883")
@@ -815,7 +772,7 @@ def main():
     p.add_argument("--stream", required=True)
     p.add_argument("--config", required=True)
     p.add_argument("--broker", default="127.0.0.1:18883")
-    p.add_argument("--work-dir", required=True, help="scratch directory; tmpfs makes this minutes, not hours")
+    p.add_argument("--work-dir", required=True, help="scratch directory, on tmpfs")
     p.add_argument("--rate", type=float, default=3000)
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_builddb)
@@ -826,6 +783,8 @@ def main():
     p.set_defaults(fn=cmd_summary)
 
     a = ap.parse_args()
+    if a.cmd != "summary":
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     a.fn(a)
 
 

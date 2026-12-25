@@ -62,3 +62,25 @@ class RestampDB(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             measure.restamp_db(self.db, self.stream)
         self.assertEqual(self.q("select timestamp from observations where id=1"), [(9,)])
+
+
+class FreshDir(unittest.TestCase):
+    def test_refuses_a_foreign_directory(self):
+        d = tempfile.mkdtemp()
+        open(os.path.join(d, "keep.txt"), "w").close()
+        with self.assertRaises(SystemExit):
+            measure.fresh_dir(d)
+        self.assertEqual(os.listdir(d), ["keep.txt"])
+
+    def test_empties_its_own_directory(self):
+        d = os.path.join(tempfile.mkdtemp(), "run")
+        measure.fresh_dir(d)
+        open(os.path.join(d, "old.log"), "w").close()
+        measure.fresh_dir(d)
+        self.assertEqual(os.listdir(d), [measure.MARK])
+
+
+class ChannelFrom(unittest.TestCase):
+    def test_public_hash(self):
+        body = json.dumps({"channels": [{"name": "#x", "hash": "1"}, {"name": "Public", "hash": "17"}]})
+        self.assertEqual(measure.channel_from(body.encode()), "17")
