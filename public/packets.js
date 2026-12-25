@@ -1551,7 +1551,7 @@
     const el = document.getElementById('packetsLoadStatus');
     if (!el) return;
     // The button may also have the focus when a live packet redraws the line.
-    const refocus = (focusAfterRetry || el.contains(document.activeElement)) && outcome.kind !== 'busy';
+    const refocus = (focusAfterRetry || (document.activeElement || {}).id === 'packetsLoadRetry') && outcome.kind !== 'busy';
     if (refocus) focusAfterRetry = false;
     el.textContent = '';
     if (!outcome.kind) {
