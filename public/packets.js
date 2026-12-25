@@ -3654,13 +3654,16 @@
     }
     // Rows below the top that are drawn: bounded, never a scan per packet.
     const last = Math.min(oldEntries.length, lo + VSCROLL_BUFFER);
-    const reach = moved.size;
+    // Only indices inside the new list: after a long hidden tab the set can
+    // be far larger than the list (#1719).
+    const n = newEntries.length;
     for (let j = lo; j < last; j++) {
       const entry = oldEntries[j];
       if (moved.has(entry)) continue;
+      const reach = Math.min(moved.size, Math.max(j, n - 1 - j));
       for (let d = 0; d <= reach; d++) {
-        if (newEntries[j + d] === entry) return top + newOffsets[j + d] - oldOffsets[j];
-        if (d && newEntries[j - d] === entry) return top + newOffsets[j - d] - oldOffsets[j];
+        if (j + d < n && newEntries[j + d] === entry) return top + newOffsets[j + d] - oldOffsets[j];
+        if (d && j - d >= 0 && j - d < n && newEntries[j - d] === entry) return top + newOffsets[j - d] - oldOffsets[j];
       }
     }
     return null;

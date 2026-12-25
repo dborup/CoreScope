@@ -4638,6 +4638,31 @@ console.log('\n=== packets.js: savedTimeWindowMin defaults ===');
     }
   });
 
+  test('_liveTopRow (#1719, PR 1676 F2): a large set of moved packets reads no index outside the new list', () => {
+    // After a long hidden tab the set can hold tens of thousands of packets
+    // and the drawn ones are gone: the search must stay inside the list.
+    const old = pk(2000);
+    const fresh = pk(2000).map(p => ({ hash: 'n' + p.hash }));
+    const moved = new Set(fresh);
+    const outside = [];
+    const counted = new Proxy(fresh, { get(t, k) {
+      if (typeof k === 'string' && /^-?\d+$/.test(k) && (+k < 0 || +k >= t.length)) outside.push(+k);
+      return t[k];
+    } });
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    assert.strictEqual(_liveTopRow(old, off, 1000, counted, off, moved), null);
+    assert.strictEqual(outside.length, 0, outside.length + ' reads outside [0, ' + fresh.length + '), e.g. ' + outside.slice(0, 3).join(','));
+  });
+
+  test('_liveTopRow (#1719, PR 1676 F2): the top packet near the end of a long list is still found with a large set', () => {
+    const old = pk(50);
+    const fresh = old.slice(5).concat(pk(5).map(p => ({ hash: 'n' + p.hash })));
+    const off = cumulativeRowOffsets(old.map(() => 1));
+    const moved = new Set(fresh.slice(45));
+    for (let i = 0; i < 40000; i++) moved.add({});
+    assert.strictEqual(_liveTopRow(old, off, 47.5, fresh, off, moved), 42.5);
+  });
+
   test('_liveTopRow (#1641): too many live packets to tell what moved (a hidden tab rendered nothing): nothing is kept', () => {
     const old = pk(30);
     const off = cumulativeRowOffsets(old.map(() => 1));
