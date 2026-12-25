@@ -356,9 +356,9 @@ test('F1: a flood and a scoped sender on one channel and first repeater are two 
   // An older server sends no routeClass: the runs still group.
   eq(AS.groupEntries([entry({ id: ID(1) }), entry({ id: ID(2) })]).length, 1);
 });
-test('F1: "scoped" in plain words for tflood and tdirect, nothing otherwise', () => {
+test('F1: "scoped" in plain words for tflood and tdirect, "route unclear" for mixed and unknown (#1735 R1), nothing otherwise', () => {
   eq(['tflood', 'tdirect', 'flood', 'direct', 'mixed', 'unknown', undefined, 'TFLOOD'].map(rc => AS.routeText(entry({ routeClass: rc }))),
-    ['scoped', 'scoped', '', '', '', '', '', '']);
+    ['scoped', 'scoped', '', '', 'route unclear', 'route unclear', '', '']);
 });
 test('F1: Running counts running senders, not rows', () => {
   const m = AS.buildModel(withEntries([
@@ -463,6 +463,21 @@ test('N6: Running with a stopped run selected clears the selection and stays on 
   eq(st.el.byClass('as-filter-btn').filter(b => b.dataset.state === 'running')[0].getAttribute('aria-pressed'), 'true');
 });
 
+// ---- #1735: R1–R4 from the second review of PR 1698 ----
+test('#1735 R1: a mixed or unknown route is labelled, so it never reads as a second, unscoped sender', () => {
+  eq(['mixed', 'unknown'].map(rc => AS.routeText(entry({ routeClass: rc }))), ['route unclear', 'route unclear']);
+  // An older server sends no routeClass: no word, as before.
+  eq(AS.routeText(entry({})), '');
+  const guide = fs.readFileSync(path.join(__dirname, 'docs', 'user-guide', 'analytics.md'), 'utf8');
+  assert.ok(/\*\*route unclear\*\*/.test(guide), 'the guide explains route unclear');
+});
+test('#1735 R1: the mixed row and its More button say route unclear', async () => {
+  const st = await renderWith(withEntries([entry({ id: ID(1), running: true, routeClass: 'tflood' }),
+    entry({ id: ID(2), running: true, routeClass: 'mixed', lastSeen: T(9) })]));
+  const mixed = st.el.byClass('as-row').filter(r => r.dataset.id === ID(2))[0];
+  assert.ok(/route unclear/.test(mixed.byClass('as-channel')[0].textContent), texts(mixed));
+  assert.ok(/, route unclear$/.test(mixed.byClass('as-toggle')[0].getAttribute('aria-label')));
+});
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
 test('analytics.js: the tab button is hidden until the client config says on', () => {

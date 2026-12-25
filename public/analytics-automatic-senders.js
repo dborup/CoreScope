@@ -52,9 +52,14 @@
   }
 
   // "scoped" for a sender whose messages carry transport codes (route types
-  // 0 and 3, firmware docs/packet_format.md: a region scope), else nothing.
+  // 0 and 3, firmware docs/packet_format.md: a region scope). "route
+  // unclear" when the server could not tell (mixed: observers disagree on a
+  // message's header; unknown), so such a row never reads as a second,
+  // unscoped sender (#1735 R1). Plain flood and direct, or no class from an
+  // older server: nothing.
   function routeText(e) {
-    return e.routeClass === 'tflood' || e.routeClass === 'tdirect' ? 'scoped' : '';
+    if (e.routeClass === 'tflood' || e.routeClass === 'tdirect') return 'scoped';
+    return e.routeClass === 'mixed' || e.routeClass === 'unknown' ? 'route unclear' : '';
   }
 
   // Running first, then the newest last message.
