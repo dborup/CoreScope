@@ -3966,10 +3966,12 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
 
 Channel message streams that arrive at a steady rhythm, such as bots and
 beacons. Off by default (`automaticSenders.enabled`); while off it answers
-`404` like an unknown path. A stream is the channel hash byte, the route class
-and the first repeater prefix as heard; a stream heard directly (no path) is
-its own. A steady rhythm is not proof of anything: weather and ping bots are
-listed too. No query parameters; the region, area and time filters do not
+`404` like an unknown path. A message decrypted here with a sender name
+belongs to the stream of that sender name on its channel (#1794), whichever
+repeater relayed it first; any other message belongs to the stream of its
+channel hash byte, route class and first repeater prefix as heard, and one
+heard directly (no path) to its own. Each message belongs to one stream. A
+steady rhythm is not proof of anything: weather and ping bots are listed too. No query parameters; the region, area and time filters do not
 apply. `503` on a metadata error.
 
 ### Response `200`
@@ -3986,11 +3988,14 @@ apply. `503` on a metadata error.
   "entries": [                 // running first, then by lastSeen, newest first
     {
       "id": string,
+      "groupId": string,         // id of the oldest entry of the same stream key: its runs share it (one row)
       "channelHash": "7F",
       "channelName": "#weather", // only when a message was decrypted here
       "heardDirectly": false,
       "routeClass": "flood",     // flood, tflood, direct, tdirect, mixed or unknown; tflood and tdirect are scoped
-      "firstHop": "68CE",        // the prefix as heard; absent when heard directly
+      "firstHop": "68CE",        // the prefix as heard; absent when heard directly. On a sender's
+                                 // stream: the first repeater (and its routeClass, heardDirectly)
+                                 // of most of its messages since the detection
       "firstHopNode": { "publicKey": string, "name": string }, // only one visible repeater with that prefix
       "periodSec": 1800, "jitterSec": 4.2,
       "messages": 40,            // the chain that got it listed and every message after

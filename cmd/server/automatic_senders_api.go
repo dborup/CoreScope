@@ -45,6 +45,7 @@ type AutomaticSenderRule struct {
 
 type AutomaticSenderEntry struct {
 	ID            string                `json:"id"`                     // EventID of its first episode
+	GroupID       string                `json:"groupId"`                // id of the oldest entry of the same stream key: the tab's row (#1794)
 	ChannelHash   string                `json:"channelHash"`            // hex, e.g. "7F"
 	ChannelName   string                `json:"channelName,omitempty"`  // only if a message since the detection decrypted here
 	HeardDirectly bool                  `json:"heardDirectly"`          // no path: no first repeater
@@ -180,13 +181,7 @@ func (s *Server) buildAutomaticSendersBase(snap *asSnapshot) *asBase {
 		if from != 0 && e.LastSeen < from {
 			continue
 		}
-		out := AutomaticSenderEntry{ID: e.ID, ChannelHash: asHashHex(e.Channel), ChannelName: e.ChanName,
-			HeardDirectly: e.Direct, RouteClass: e.Route.String(), FirstHop: e.hopHex(), PeriodSec: int(e.Period.Round(time.Second) / time.Second),
-			JitterSec: e.Jitter.Seconds(), Messages: e.Messages, TypicalBytes: e.Typical, Since: asTime(e.Since),
-			LastSeen: asTime(e.LastSeen), Running: e.Running, Breaks: e.Breaks, SamplePackets: []string{}}
-		if !e.Running {
-			out.StoppedAt = asTime(e.StoppedAt)
-		}
+		out := asEntryOut(e)
 		for _, h := range e.Samples {
 			if stored(h) {
 				out.SamplePackets = append(out.SamplePackets, h)
@@ -302,6 +297,18 @@ func (b *asBase) visible(v asVisibilitySet) AutomaticSendersResponse {
 				e.Senders = append(e.Senders, n)
 			}
 		}
+	}
+	return out
+}
+
+// asEntryOut is an entry's answer fields that come from the snapshot alone.
+func asEntryOut(e asEntryView) AutomaticSenderEntry {
+	out := AutomaticSenderEntry{ID: e.ID, GroupID: e.Group, ChannelHash: asHashHex(e.Channel), ChannelName: e.ChanName,
+		HeardDirectly: e.Direct, RouteClass: e.Route.String(), FirstHop: e.hopHex(), PeriodSec: int(e.Period.Round(time.Second) / time.Second),
+		JitterSec: e.Jitter.Seconds(), Messages: e.Messages, TypicalBytes: e.Typical, Since: asTime(e.Since),
+		LastSeen: asTime(e.LastSeen), Running: e.Running, Breaks: e.Breaks, SamplePackets: []string{}}
+	if !e.Running {
+		out.StoppedAt = asTime(e.StoppedAt)
 	}
 	return out
 }

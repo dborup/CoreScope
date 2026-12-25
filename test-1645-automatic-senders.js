@@ -253,6 +253,23 @@ test('rule text: the values in force and the excluded hashes', () => {
   assert.ok(/8 messages/.test(t) && /1 min/.test(t) && /1 h/.test(t) && /0\.01/.test(t) && /81/.test(t), t);
   assert.ok(/1 in 256/.test(t), t);
 });
+test('#1794: groupId groups runs: one id is one row whatever the first repeater; two ids are two rows', () => {
+  const one = AS.groupEntries([entry({ id: ID(2), groupId: ID(1), firstHop: '2222', running: true }), entry({ id: ID(1), groupId: ID(1), firstHop: '1111' })]);
+  eq(one.length, 1);
+  eq(one[0].runs.map(r => r.id), [ID(2), ID(1)]);
+  eq(AS.groupEntries([entry({ id: ID(1), groupId: ID(1), firstHop: '68CE' }), entry({ id: ID(2), groupId: ID(2), firstHop: '68CE' })]).length, 2);
+  // an older server without groupId: channel, first repeater and route, as before
+  eq(AS.groupEntries([entry({ id: ID(1), firstHop: '68CE' }), entry({ id: ID(2), firstHop: '68CE' })]).length, 1);
+  // a malformed groupId is ignored
+  eq(AS.groupEntries([entry({ id: ID(1), groupId: 'x', firstHop: '68CE' }), entry({ id: ID(2), groupId: 'y', firstHop: '68CE' })]).length, 1);
+});
+test('#1794 rule text: a decrypted channel has one row per sender name; the old limit only where not decrypted', () => {
+  const t = AS.ruleText(DATA.rule);
+  assert.ok(/decrypted here, a row is one sender name/.test(t), t);
+  assert.ok(/most of its messages first/.test(t), t);
+  assert.ok(/not decrypted here, two senders behind the same repeater/.test(t), t);
+  assert.ok(!/A rhythm that drifts by more than a few seconds, or two senders behind the same repeater on one channel, may not be found/.test(t), t);
+});
 
 // ---- 5./6. render ----
 function mount() { const el = doc.createElement('div'); doc.body.appendChild(el); return el; }

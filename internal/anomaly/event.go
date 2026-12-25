@@ -59,6 +59,12 @@ type Event struct {
 	// FullRoute is optional separate evidence; if set on a relay event its
 	// first hop must equal FirstHop.
 	FullRoute Route
+	// Origin is the caller's opaque identity of the sender, zero when
+	// unknown. When set, the stream key is the sender on its channel and the
+	// route fields no longer split it (StreamKeyOf); every other scope and
+	// the route fields themselves are unchanged. The Normalizer never sets
+	// it: a caller that knows the sender sets it on the finalized event.
+	Origin Origin
 	// WireBytes is the size of the reference frame in bytes (not hex
 	// characters). 0 means unknown.
 	WireBytes int
