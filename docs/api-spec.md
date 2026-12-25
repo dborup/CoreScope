@@ -2108,7 +2108,7 @@ picks it, as a hop or as an alternative. It is left out of the node lists of
 `/api/nodes/:pubkey/neighbors` (also as an ambiguous neighbour's candidate),
 `/api/analytics/neighbor-graph`, `/api/analytics/topology`,
 `/api/analytics/distance` (`topHops`, `topPaths`), `/api/analytics/hash-sizes`
-(`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
+(`multiByteNodes`, `oneByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
 (a collision left with one node is no longer listed), `/api/analytics/hop-depth`
 (`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
 per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
@@ -3303,6 +3303,15 @@ Hash size analysis across the network. The time window limits `total`,
 `distribution`, `hourly` and `topHops`. Repeater and adopter statistics
 cover the retained history within the applicable geographic filters.
 
+A node's hash size in `distributionByRepeaters`, `multiByteNodes` and
+`oneByteNodes` is the one its node badge shows, the node API's `hash_size`
+(#1788): the size declared by its newest advert in the last 7 days, else the
+size the database remembers (#807). A zero-hop direct advert whose path byte
+is `0x00` declares no size (the firmware's `sendZeroHop` writes
+`path_len = 0`); a zero-hop flood advert does (`sendFlood` writes the size
+with a zero hop count). A node whose size is unknown is counted under `"0"`
+in `distributionByRepeaters` and is in neither list.
+
 ### Query Parameters
 
 | Param    | Type   | Default | Description                         |
@@ -3334,17 +3343,39 @@ cover the retained history within the applicable geographic filters.
       "pubkey": string | null
     }
   ],
+  "distributionByRepeaters": {   // unique repeaters by hash size
+    "1": number, "2": number, "3": number,
+    "0": number                 // only when some repeater's size is unknown
+  },
   "multiByteNodes": [
     {
       "name":     string,
       "hashSize": number,
       "packets":  number,
       "lastSeen": string (ISO),
-      "pubkey":   string | null
+      "pubkey":   string | null,
+      "role":     string
+    }
+  ],
+  "oneByteNodes": [             // #1788: nodes whose hash size is 1
+    {
+      "pubkey":         string,
+      "name":           string,
+      "role":           string,  // "" when the node list does not know it
+      "oneBytePackets": number,  // own adverts declaring 1 byte, in the window
+      "lastAdvert":     string (ISO)  // newest advert, retained history
     }
   ]
 }
 ```
+
+`oneByteNodes` is sorted by `oneBytePackets`, most first, then by `pubkey`.
+It spans the retained history like `distributionByRepeaters`, so a node with
+no 1-byte advert in the window is listed with `oneBytePackets: 0`. The
+repeaters in it (role containing `repeater`) are as many as
+`distributionByRepeaters["1"]` for the same window and filters. Hidden and
+blacklisted identities are left out of `multiByteNodes` and `oneByteNodes`
+but are still counted in `distributionByRepeaters`.
 
 ---
 

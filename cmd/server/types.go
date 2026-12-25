@@ -1468,12 +1468,28 @@ type MultiByteNode struct {
 	Pubkey   interface{} `json:"pubkey"`
 }
 
+// OneByteNode is a node whose own adverts show a 1-byte path hash by the
+// node badge's rule (badgeHashSize), in Analytics → Hash Sizes (#1788).
+type OneByteNode struct {
+	Pubkey string `json:"pubkey"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	// OneBytePackets counts the node's own adverts in the selected window
+	// whose path byte declares a 1-byte hash (a zero-hop direct advert with
+	// path byte 0x00 declares nothing and is not counted).
+	OneBytePackets int `json:"oneBytePackets"`
+	// LastAdvert is the first_seen of the node's newest advert under the
+	// answer's region and area filters, over the retained history.
+	LastAdvert string `json:"lastAdvert"`
+}
+
 type HashSizeAnalyticsResponse struct {
 	Total          int              `json:"total"`
 	Distribution   map[string]int   `json:"distribution"`
 	Hourly         []HashSizeHourly `json:"hourly"`
 	TopHops        []HashSizeHop    `json:"topHops"`
 	MultiByteNodes []MultiByteNode  `json:"multiByteNodes"`
+	OneByteNodes   []OneByteNode    `json:"oneByteNodes"`
 }
 
 // ─── Analytics — Subpaths ──────────────────────────────────────────────────────
