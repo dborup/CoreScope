@@ -691,6 +691,11 @@ func TestSilencePendingGroupGrowsAfterItsSeedIsHeard1389(t *testing.T) {
 	if len(f.opened) != 1 || memberKeys(f.opened[0]) != "bbbb,cccc,xxxx" {
 		t.Fatalf("want one group of bbbb, cccc and xxxx, got %+v", f.opened)
 	}
+	// Formed at 146 and logged at 166. A group dropped and formed anew by
+	// the same three would come 20 minutes later.
+	if at := f.opened[0].OpenedAt.Sub(stBase) / time.Minute; at != 166 {
+		t.Fatalf("logged at minute %d, want 166", at)
+	}
 }
 
 // Second review N2: enough members but one site left when the window is
@@ -698,7 +703,7 @@ func TestSilencePendingGroupGrowsAfterItsSeedIsHeard1389(t *testing.T) {
 func TestSilencePendingGroupWithOneSiteLeftIsDropped1389(t *testing.T) {
 	f, ns := stScene(t, nil)
 	f.node("xxxx", 0.2, 0, 5).stopAt = 100 // a third one at the first site
-	ns[2].resumeAt = 150                    // cccc, the only one at the second site
+	ns[2].resumeAt = 150                   // cccc, the only one at the second site
 	f.run(300)
 	if len(f.opened) != 0 {
 		t.Fatalf("one site left, yet a group was logged: %s", memberKeys(f.opened[0]))
