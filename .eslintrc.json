@@ -12,6 +12,7 @@
     "AnalyticsStations": "readonly",
     "AnalyticsOwners": "readonly",
     "AnalyticsRequests": "readonly",
+    "AnalyticsAutomaticSenders": "readonly",
     "AnalyticsPropagation": "readonly",
     "AnalyticsGrowth": "readonly",
     "AreaFilter": "readonly",

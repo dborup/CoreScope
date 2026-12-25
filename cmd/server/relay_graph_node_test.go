@@ -107,6 +107,33 @@ func TestRelayGraphNode_CopyWithoutNodeSkipped_951(t *testing.T) {
 	}
 }
 
+// The copies skipped because the node cannot be named on them are counted,
+// so the page can say how many were left out (#1719, PR 1688 review).
+// Observer mode skips none.
+func TestRelayGraphNode_SkippedCopiesCounted_1719(t *testing.T) {
+	in := []relayObs{
+		relayFlood(1, 100, `["E5F6","A1B2"]`),
+		relayFlood(1, 101, `["C3D4"]`),      // another route
+		relayFlood(1, 102, `["E5","D0D0"]`), // a 1-byte hash
+		relayFlood(2, 103, `["C3D4"]`),      // no copy through the node
+		relaySent(3, 104, `["A1B2"]`),       // the node's own advert: not skipped
+		{txID: 4, ts: 105, path: `[]`, flood: false},
+	}
+	g := buildRelayGraph(in, relayTestResolver(), relayNodeOpts())
+	if g.Totals.SkippedCopies != 3 {
+		t.Fatalf("skipped copies = %d, want 3 (totals %+v)", g.Totals.SkippedCopies, g.Totals)
+	}
+	opt := relayOpts()
+	opt.anchorID, opt.anchorKey = relayTestAnchor, relayNodeAnchor
+	if obs := buildRelayGraph(in, relayTestResolver(), opt); obs.Totals.SkippedCopies != 0 {
+		t.Fatalf("observer mode skipped %d copies", obs.Totals.SkippedCopies)
+	}
+	b, _ := json.Marshal(buildRelayGraph(in[:1], relayTestResolver(), relayNodeOpts()).Totals)
+	if strings.Contains(string(b), "skipped_copies") {
+		t.Errorf("zero is left out of the answer: %s", b)
+	}
+}
+
 // Observer mode is unchanged by node mode: a copy without the anchor counts.
 func TestRelayGraphNode_ObserverModeKeepsEveryCopy_951(t *testing.T) {
 	in := []relayObs{relayFlood(1, 100, `["E5F6","A1B2"]`), relayFlood(1, 101, `["C3D4"]`)}

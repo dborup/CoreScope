@@ -77,6 +77,10 @@
   // The health panel's "+ Add to My Mesh" waiting for that read: {key,
   // done}, one at a time; done runs once the node is on the list.
   let healthClaimWait = null;
+  // #1715: the health panel's "+ Add to My Mesh" is there while its node is
+  // not on My Mesh, hidden while it is. MyNodes.onChange paints it again,
+  // so an add the account refuses brings it back in the open panel.
+  function paintHealthClaim(btn) { btn.hidden = isMyNode(btn.dataset.key); }
   // My Mesh cards opt into advert intervals on their health request. The
   // health panel reuses that URL for claimed nodes so the client cache
   // answers it; other nodes keep the plain URL and skip the advert scan.
@@ -430,6 +434,7 @@
       if (document.getElementById('myNodesGrid')) loadMyNodes();
       // #1670: at most 10 search results.
       document.querySelectorAll('#homeSuggest .suggest-claim').forEach(paintClaim);
+      document.querySelectorAll('#homeHealth .health-claim').forEach(paintHealthClaim);
       if (healthClaimWait && isMyNode(healthClaimWait.key)) {
         const w = healthClaimWait;
         healthClaimWait = null;
@@ -1401,7 +1406,7 @@
         <div class="health-banner ${color}">
           <span class="${ev.cls}" aria-label="${escapeAttr(ev.text)}">${ev.confident && status === 'healthy' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check-circle"/></svg>' : status === 'silent' ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x-circle"/></svg>' : ev.quiet ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-moon"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>'}</span>
           <span><strong>${escapeHtml(node.name || truncate(pubkey, 16))}</strong> — ${statusMsg}</span>
-          ${!claimed ? `<button class="health-claim" data-key="${pubkey}" data-name="${escapeAttr(node.name || '')}">+ Add to My Mesh</button>` : ''}
+          <button class="health-claim" data-key="${escapeAttr(pubkey)}" data-name="${escapeAttr(node.name || '')}"${claimed ? ' hidden' : ''}>+ Add to My Mesh</button>
         </div>
         <div class="health-body">
           <div class="health-metrics">
@@ -1443,7 +1448,7 @@
         const btn = e.currentTarget;
         const done = () => {
           if (!btn.isConnected) return; // the panel shows another node now
-          btn.remove();
+          paintHealthClaim(btn);
           fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
           const h1 = document.querySelector('.home-hero > h1');
           if (h1) h1.textContent = 'My Mesh';
