@@ -422,6 +422,12 @@ jobs:
           node scripts/check-sqlite3-busy-timeout.js
           node scripts/test-check-sqlite3-busy-timeout.js
 
+      - name: Lint asserts that compare a Playwright handle (issue #1727)
+        run: |
+          set -e
+          node scripts/check-assert-playwright-handle.js
+          node scripts/test-check-assert-playwright-handle.js
+
       - name: Run JS unit tests (test-all.sh)
         # One list: test-all.sh runs every unit file and prints a summary of
         # the failed ones; the step fails if any file fails (#174).

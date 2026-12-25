@@ -45,10 +45,10 @@ function fixture(t) {
   const manifestFile = path.join(root, 'e2e-shards.json');
   function save() { fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + '\n'); }
   save();
-  function run(part, args = []) {
+  function run(part, args = [], extraEnv = {}) {
     return spawnSync(process.execPath, [path.join(__dirname, 'scripts/run-e2e-shard.js'), ...args], {
       cwd: root, encoding: 'utf8', timeout: 15000,
-      env: { ...process.env, E2E_MANIFEST: manifestFile, E2E_PART: part, E2E_PORT: String(partPort(part)), BASE_URL: `http://localhost:${partPort(part)}` },
+      env: { ...process.env, E2E_MANIFEST: manifestFile, E2E_PART: part, E2E_PORT: String(partPort(part)), BASE_URL: `http://localhost:${partPort(part)}`, ...extraEnv },
     });
   }
   function receipt(part) { return JSON.parse(fs.readFileSync(path.join(root, '.ci-e2e', `shard-${part}`, 'result.json'), 'utf8')); }
@@ -176,6 +176,43 @@ test('real child non-zero exit and signal fail the shard without running later s
     assert.equal(receipt.runs.length, 1);
     assert.ok(receipt.runs[0].code !== 0 || receipt.runs[0].signal !== null);
   }
+});
+
+// The guard reads /proc, so it is there on Linux (CI) only.
+test('#1727 a suite over the memory limit is stopped with a clear message and later suites do not run', { skip: !fs.existsSync('/proc/self/status') && 'no /proc on this system' }, t => {
+  const f = fixture(t);
+  // Grows ~16 MB every 20 ms, so the guard gets more than one look. It stops
+  // on its own at 600 MB and exits 0, so a guard that never fires fails this
+  // test instead of taking the machine.
+  fs.writeFileSync(path.join(f.root, 'test-e2e-playwright.js'),
+    "const b = []; setInterval(() => { b.push(Buffer.alloc(16 * 2 ** 20, 1)); if (b.length * 16 >= 600) { console.log('NOT STOPPED'); process.exit(0); } }, 20);\n");
+  fs.writeFileSync(path.join(f.root, 'test-probe-e2e.js'), "require('node:fs').writeFileSync('incorrectly-ran', 'yes');\n");
+  const result = f.run('2b', [], { E2E_SUITE_RSS_LIMIT_MB: '200' });
+  assert.notEqual(result.status, 0);
+  const out = result.stdout + result.stderr;
+  assert.doesNotMatch(out, /NOT STOPPED/, 'the guard never stopped the suite');
+  assert.match(out, /test-e2e-playwright\.js used \d+ MB, over the 200 MB memory limit/);
+  assert.match(out, /check-assert-playwright-handle/, 'the message points at the likely cause');
+  assert.ok(!fs.existsSync(path.join(f.root, 'incorrectly-ran')), 'fail-fast must prevent next suite');
+  const receipt = f.receipt('2b');
+  assert.equal(receipt.status, 'failure');
+  assert.equal(receipt.runs.length, 1);
+  assert.equal(receipt.runs[0].signal, 'SIGKILL');
+  assert.match(receipt.error, /over the 200 MB memory limit/);
+  assert.match(fs.readFileSync(path.join(f.root, '.ci-e2e/shard-2b/e2e-output.txt'), 'utf8'), /over the 200 MB memory limit/, 'the message is in the shard log');
+});
+
+test('#1727 the memory limit defaults to 4096 MB and refuses a value that is not a positive number', t => {
+  const { rssLimitBytes } = require('./scripts/run-e2e-shard');
+  assert.equal(rssLimitBytes({}), 4096 * 2 ** 20);
+  assert.equal(rssLimitBytes({ E2E_SUITE_RSS_LIMIT_MB: '512' }), 512 * 2 ** 20);
+  for (const bad of ['0', '-1', 'abc', ' ']) assert.throws(() => rssLimitBytes({ E2E_SUITE_RSS_LIMIT_MB: bad }), /E2E_SUITE_RSS_LIMIT_MB/);
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, 'test-alpha-e2e.js'), "require('node:fs').writeFileSync('incorrectly-ran', 'yes');\n");
+  const result = f.run('1b', [], { E2E_SUITE_RSS_LIMIT_MB: 'abc' });
+  assert.notEqual(result.status, 0, 'a bad limit fails the shard');
+  assert.match(result.stderr, /E2E_SUITE_RSS_LIMIT_MB must be a positive number/);
+  assert.ok(!fs.existsSync(path.join(f.root, 'incorrectly-ran')), 'no suite runs under a bad limit');
 });
 
 test('report imports coverage from every successful shard without overwriting shared filenames', t => {

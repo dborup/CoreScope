@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/mbcapqueue"
 	"github.com/meshcore-analyzer/packetpath"
 	"golang.org/x/sync/singleflight"
@@ -1195,7 +1196,7 @@ func (s *PacketStore) Load() error {
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1289,7 +1290,7 @@ func (s *PacketStore) Load() error {
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -1530,7 +1531,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 	var obsID sql.NullInt64
 	var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 	var snr, rssi sql.NullFloat64
-	var score sql.NullInt64
+	var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 	var obsRawHex sql.NullString
 	var resolvedPathStr sql.NullString
 	var scopeName sql.NullString
@@ -1610,7 +1611,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				sharedStrs:     om.shared,
 				SNR:            obsSNR(snr, rssi, direction.String),
 				RSSI:           obsRSSI(rssi, direction.String),
-				Score:          nullIntPtr(score),
+				Score:          score.Ptr(),
 				PathJSON:       obsPJ,
 				Timestamp:      normalizeTimestamp(nullStrVal(obsTimestamp)),
 				wireRoute:      wireRouteFromRawHex(obsRawHex.String),
@@ -2668,8 +2669,10 @@ const defaultPacketQueryLimit = 50
 // (for one whose FirstSeen does not parse: its observations, #1653), so a
 // query whose cursor is past that id, or whose since/until is at or after
 // that instant (rounded up to the second, the form FirstSeen is compared
-// in), misses none. A replay page cursor ahead of the playhead is the case
-// this catches: its since stays at the replay's start. Caller holds s.mu.
+// in), misses none. since/until select by the first time heard in memory
+// and in SQLite alike (#1692), so an evicted packet heard again later still
+// falls before the edge. A replay page cursor ahead of the playhead is the
+// case this catches: its since stays at the replay's start. Caller holds s.mu.
 func (s *PacketStore) evictedMayMatchLocked(q PacketQuery) bool {
 	edge := s.analyticsHistory.evictedQueryFrom
 	if edge.IsZero() || q.AfterID >= s.evictedMaxID {
@@ -3838,7 +3841,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 		var obsIDVal sql.NullInt64
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snrVal, rssiVal sql.NullFloat64
-		var scoreVal sql.NullInt64
+		var scoreVal lora.StoredScore // #1742
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var scopeName sql.NullString
@@ -3892,7 +3895,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			routeMask:    routeMask,
 			snr:          obsSNR(snrVal, rssiVal, direction.String),
 			rssi:         obsRSSI(rssiVal, direction.String),
-			score:        nullIntPtr(scoreVal),
+			score:        scoreVal.Ptr(),
 		}
 		if obsIDVal.Valid {
 			oid := int(obsIDVal.Int64)
@@ -4341,7 +4344,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 		var oid, txID int
 		var observerID, observerName, observerIATA, direction, pathJSON, ts sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 		var obsRawHex sql.NullString
 		var resolvedPath sql.NullString
 		var routeMask sql.NullInt64
@@ -4372,7 +4375,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) ([]map[string
 				nullStrVal(observerIATA), nullStrVal(direction)),
 			snr:          obsSNR(snr, rssi, direction.String),
 			rssi:         obsRSSI(rssi, direction.String),
-			score:        nullIntPtr(score),
+			score:        score.Ptr(),
 			pathJSON:     nullStrVal(pathJSON),
 			rawHex:       nullStrVal(obsRawHex),
 			resolvedPath: decodePersistedRelayPath(nullStrVal(resolvedPath)), // outside s.mu
@@ -4785,6 +4788,8 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 		if filterHash != "" && tx.Hash != filterHash {
 			return false
 		}
+		// #1692: the first time heard, compared as SQLite compares
+		// first_seen (buildTransmissionWhere).
 		if hasSince && tx.FirstSeen <= q.Since {
 			return false
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/meshcore-analyzer/dagi"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/geofilter"
+	"github.com/meshcore-analyzer/lora"
 	"github.com/meshcore-analyzer/packetpath"
 	regionutil "github.com/meshcore-analyzer/regions"
 	"golang.org/x/sync/singleflight"
@@ -952,7 +953,7 @@ func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketRe
 	// sorting to the top/middle and hiding fresh ingest. Ordering by id keeps
 	// "latest activity" semantically equal to "what we ingested last" — which
 	// is what the packets page is showing. The `since=` filter still uses
-	// first_seen / observation timestamp, preserving "received-by-radio since X."
+	// first_seen, preserving "received-by-radio since X" (#1692).
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s %s ORDER BY t.id %s LIMIT ? OFFSET ?",
 		selectCols, observerJoin, w, q.Order)
@@ -1214,27 +1215,18 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		where = append(where, "t.hash = ?")
 		args = append(args, strings.ToLower(q.Hash))
 	}
+	// #1692: since/until select a packet by its first time heard, with the
+	// string compare the in-memory filter uses (filterPacketsPrepared), so
+	// both sources give the same packets on the borders. A packet first
+	// heard before the window and heard again inside it is not in the
+	// window. evictedMayMatchLocked's edge relies on this rule.
 	if q.Since != "" {
-		// RFC3339 since/until use an observations.timestamp subquery so that
-		// re-observed packets (whose t.first_seen is older than the window
-		// but which have observations inside the window) are still included.
-		// Non-RFC3339 falls back to t.first_seen string compare.
-		if ts, err := time.Parse(time.RFC3339Nano, q.Since); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp >= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen > ?")
-			args = append(args, q.Since)
-		}
+		where = append(where, "t.first_seen > ?")
+		args = append(args, q.Since)
 	}
 	if q.Until != "" {
-		if ts, err := time.Parse(time.RFC3339Nano, q.Until); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp <= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen < ?")
-			args = append(args, q.Until)
-		}
+		where = append(where, "t.first_seen < ?")
+		args = append(args, q.Until)
 	}
 	if q.Node != "" {
 		clause, nodeArgs := db.nodePacketClause(db.resolveNodePubkey(q.Node))
@@ -1756,7 +1748,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 		var txID, obsID int
 		var observerID, observerName, observerIATA, direction, pathJSON, obsTimestamp sql.NullString
 		var snr, rssi sql.NullFloat64
-		var score sql.NullInt64
+		var score lora.StoredScore // #1742: a bad score is no score, never a lost row
 
 		if err := rows.Scan(&txID, &obsID, &observerID, &observerName, &observerIATA, &direction,
 			&snr, &rssi, &score, &pathJSON, &obsTimestamp); err != nil {
@@ -1776,7 +1768,7 @@ func (db *DB) getObservationsForTransmissions(txIDs []int) map[int][]map[string]
 			"observer_iata":   nullStr(observerIATA),
 			"snr":             floatPtrOrNil(obsSNR(snr, rssi, direction.String)),
 			"rssi":            floatPtrOrNil(obsRSSI(rssi, direction.String)),
-			"score":           nullInt(score),
+			"score":           intPtrOrNil(score.Ptr()),
 			"path_json":       nullStr(pathJSON),
 			"timestamp":       ts,
 		}
@@ -5276,35 +5268,6 @@ func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, o
 }
 
 // --- Helpers ---
-
-func scanPacketRow(rows *sql.Rows) map[string]interface{} {
-	var id int
-	var rawHex, ts, obsID, obsName, direction, hash, pathJSON, decodedJSON, createdAt sql.NullString
-	var snr, rssi sql.NullFloat64
-	var score, routeType, payloadType, payloadVersion sql.NullInt64
-
-	if err := rows.Scan(&id, &rawHex, &ts, &obsID, &obsName, &direction, &snr, &rssi, &score, &hash, &routeType, &payloadType, &payloadVersion, &pathJSON, &decodedJSON, &createdAt); err != nil {
-		return nil
-	}
-	return map[string]interface{}{
-		"id":              id,
-		"raw_hex":         nullStr(rawHex),
-		"timestamp":       nullStr(ts),
-		"observer_id":     nullStr(obsID),
-		"observer_name":   nullStr(obsName),
-		"direction":       nullStr(direction),
-		"snr":             nullFloat(snr),
-		"rssi":            nullFloat(rssi),
-		"score":           nullInt(score),
-		"hash":            nullStr(hash),
-		"route_type":      nullInt(routeType),
-		"payload_type":    nullInt(payloadType),
-		"payload_version": nullInt(payloadVersion),
-		"path_json":       nullStr(pathJSON),
-		"decoded_json":    nullStr(decodedJSON),
-		"created_at":      nullStr(createdAt),
-	}
-}
 
 // scanNodeRow scans a node row. When hasDefaultScope is true the SELECT must
 // include default_scope as the last column.

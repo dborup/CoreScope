@@ -750,6 +750,16 @@
         return o && o.iata ? {...p, observer_iata: o.iata} : p;
       });
   }
+  // #1692: whether a live row belongs in a window of the last `windowMin`
+  // minutes. /api/packets selects since= by a packet's first time heard,
+  // from memory and from SQLite alike (first_seen > since, as strings), so
+  // the live list keeps a row by the same rule: a packet first heard before
+  // the window and heard again inside it stays out, as it would on reload.
+  function liveInWindow(p, windowMin, nowMs) {
+    if (!(windowMin > 0)) return true;
+    const t = p.first_seen || p.timestamp;
+    return !t || t > new Date(nowMs - windowMin * 60000).toISOString();
+  }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
   function obsNameOnly(id) {
@@ -1056,6 +1066,29 @@
     cb.style.display = active ? '' : 'none';
   }
 
+  // #1735: a detail opened from a list row writes ?obs=<the row's
+  // observation>, which is not a pick: Copy Link hands out the share link
+  // (#812 M4, #1547). The entry's history.state remembers that, so Back,
+  // Forward and a reload, which hand an entry's state back, keep both the
+  // row's observation and the share link. A pasted ?obs= link has no state
+  // and stays a pick.
+  // withRowObs: the entry's state with the row mark set to rowObs, or
+  // removed (no rowObs); the entry's other keys (packet-path-map.js's
+  // modal mark, #180) are kept, and an unchanged state is the same object.
+  function withRowObs(state, rowObs) {
+    var cur = state && typeof state === 'object' ? state : null;
+    var want = rowObs != null && rowObs !== '' ? String(rowObs) : null;
+    if ((cur ? cur.packetsRowObs : undefined) === (want === null ? undefined : want)) return state;
+    var next = {};
+    if (cur) for (var k in cur) if (k !== 'packetsRowObs') next[k] = cur[k];
+    if (want !== null) next.packetsRowObs = want;
+    return Object.keys(next).length ? next : null;
+  }
+  // rowObsOf: the observation the entry's state marks as a row open, or null.
+  function rowObsOf(state) {
+    return state && typeof state === 'object' && typeof state.packetsRowObs === 'string' ? state.packetsRowObs : null;
+  }
+
   // The only writer of the packets list URL #/packets… in packets.js (#147).
   // Filter params come from buildPacketsQuery; the packet-detail params it
   // does not own are added after them: ?obs= (selected observation) while a
@@ -1072,10 +1105,11 @@
   //   #/packets?hash=<hash> or #/packets/<hash>, a new list query or a new
   //   selection. That re-runs init(), whose cold-load call here writes the
   //   restored filters back; the previous packet's ?obs= does not apply.
-  // detail (optional): { subpath: '/<hash|id>' or '', obs: id or null } when
-  // the caller changes the selection or closes the detail (Clear Filters,
-  // #180); without it the current subpath and ?obs= are kept (filter
-  // changes, cold load).
+  // detail (optional): { subpath: '/<hash|id>' or '', obs: id or null,
+  // rowObs: obs when it is the list row's, not a pick (#1735) } when the
+  // caller changes the selection or closes the detail (Clear Filters,
+  // #180); without it the current subpath, ?obs= and the row mark are
+  // kept (filter changes, cold load).
   function updatePacketsUrl(detail) {
     var cur = String(location.hash || '');
     // The packets list route: #/packets, #/packets/…, #/packets?…, or no
@@ -1103,8 +1137,10 @@
     }
     if (keep.length) query += (query ? '&' : '?') + keep.join('&');
     // Keeps the entry's history.state: packet-path-map.js marks the entry
-    // its modal opened on there (#180).
-    history.replaceState(history.state, '', '#/packets' + subpath + query);
+    // its modal opened on there (#180). A selection sets or clears the row
+    // mark (#1735).
+    var state = detail ? withRowObs(history.state, subpath && detail.obs ? detail.rowObs : null) : history.state;
+    history.replaceState(state, '', '#/packets' + subpath + query);
     updateClearFiltersVisibility();
   }
 
@@ -1658,6 +1694,7 @@
   let _docColMenuCloseHandler = null;
 
   let directObsId = null;
+  let directObsFromRow = false;
 
   // #282 (1): the packets list view's Escape-to-close-the-detail-panel handler.
   // It used to be a fresh `pktEsc` closure registered inside renderLeft(), the
@@ -1741,6 +1778,9 @@
     // the auto-opened detail below (#147: it used to be parsed from
     // routeParam, which never carries the query).
     directObsId = _initUrlParams.get('obs');
+    // #1735: this entry opened that observation from a list row (Back,
+    // Forward or a reload hand its state back), so it is not a pick.
+    directObsFromRow = directObsId != null && rowObsOf(history.state) === directObsId;
     // Shareable "View Path" link (?viewPath=1) -- packet-path-map.js's
     // "Copy link" button builds #/packets/<hash>?viewPath=1, so a shared
     // link reopens the exact same modal instead of leaving the recipient
@@ -1819,8 +1859,10 @@
     if (directPacketHash) {
       const h = directPacketHash;
       const obsTarget = directObsId;
+      const obsFromRow = directObsFromRow;
       directPacketHash = null;
       directObsId = null;
+      directObsFromRow = false;
       try {
         const data = await api(`/packets/${h}`);
         if (gen === initGeneration && data?.packet) {
@@ -1831,7 +1873,7 @@
               expandedHashes.add(h);
               const obsPacket = {...data.packet, observer_id: obs.observer_id, observer_name: obs.observer_name, snr: obs.snr, rssi: obs.rssi, path_json: obs.path_json, resolved_path: obs.resolved_path, direction: obs.direction, timestamp: obs.timestamp, first_seen: obs.timestamp};
               clearParsedCache(obsPacket);
-              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id);
+              selectPacket(obs.id, h, {packet: obsPacket, observations: data.observations}, obs.id, obsFromRow);
             } else {
               selectPacket(data.packet.id, h, data);
             }
@@ -1920,12 +1962,7 @@
         // Excluded live traffic must not consume the bounded matching page.
         if (hideControl && p.payload_type === PAYLOAD_TYPE_CONTROL) return false;
         // Respect time window filter — drop packets outside the selected window
-        const windowMin = savedTimeWindowMin;
-        if (windowMin > 0) {
-          const cutoff = new Date(Date.now() - windowMin * 60000).toISOString();
-          const pktTime = p.latest || p.timestamp || p.first_seen;
-          if (pktTime && pktTime < cutoff) return false;
-        }
+        if (!liveInWindow(p, savedTimeWindowMin, Date.now())) return false;
         if (filters.type) { const types = filters.type.split(',').map(Number); if (!types.includes(p.payload_type)) return false; }
         if (filters.observer) { const obsSet = new Set(filters.observer.split(',')); if (!obsSet.has(p.observer_id) && !(p._children && p._children.some(c => obsSet.has(String(c.observer_id))))) return false; }
         if (RegionFilter.getRegionParam()) {
@@ -4824,7 +4861,7 @@
     selectedId = id;
     selectedObservationId = obsRowId || null;
     observationPicked = !!obsRowId && !fromRow;
-    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId });
+    updatePacketsUrl({ subpath: '/' + (hash || id), obs: selectedObservationId, rowObs: fromRow ? selectedObservationId : null });
     const isMobileNow = window.innerWidth <= 640;
     // #1168 review note: this branch is intentionally narrower than nodes.js /
     // observers.js. On packets, ≤640 falls through to the legacy mobile bottom
@@ -6215,6 +6252,7 @@
       scopeDetailHtml,
       sortGroupChildren,
       livePackets,
+      liveInWindow,
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,
