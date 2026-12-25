@@ -90,6 +90,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1765-request-name-share.js
 run test-1726-request-stats-off.js
 run test-release-walk.js
 run test-1645-automatic-senders.js
@@ -225,6 +226,7 @@ run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
+run test-1154-verified-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1111-propagation-tab.js

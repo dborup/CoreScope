@@ -649,6 +649,7 @@
   let _onDragManagerResize = null;
   let _feedResizeHandlers = null;
   let _moreMenuDocClickHandler = null;
+  let _scopeCoarseHandler = null; // #1565 { mql, fn }: the scope label follows the pointer
   let _timelineScrubHandlers = null;
   // #839 — Live's data-theme MutationObserver, the DragManager's media-query
   // listener and an open feed card's outside-click listener: none of them
@@ -2990,12 +2991,13 @@
             <div id="vcrMode" class="vcr-mode vcr-mode-live"><span class="vcr-live-dot"></span> LIVE</div>
           </div>
           <div class="vcr-scope-btns" role="radiogroup" aria-label="Timeline scope">
-            <button class="vcr-scope-btn active" data-scope="3600000" role="radio" aria-checked="true" aria-label="Scope 1 hour">1h</button>
-            <button class="vcr-scope-btn" data-scope="21600000" role="radio" aria-checked="false" aria-label="Scope 6 hours">6h</button>
+            <button class="vcr-scope-btn vcr-scope-btn--touch-overflow active" data-scope="3600000" role="radio" aria-checked="true" aria-label="Scope 1 hour">1h</button>
+            <button class="vcr-scope-btn vcr-scope-btn--touch-overflow" data-scope="21600000" role="radio" aria-checked="false" aria-label="Scope 6 hours">6h</button>
             <button class="vcr-scope-btn vcr-scope-btn--overflow" data-scope="43200000" role="radio" aria-checked="false" aria-label="Scope 12 hours">12h</button>
             <button class="vcr-scope-btn vcr-scope-btn--overflow" data-scope="86400000" role="radio" aria-checked="false" aria-label="Scope 24 hours">24h</button>
             <!-- #1234: at ≤640px buttons marked .vcr-scope-btn--overflow are
-                 hidden and surfaced via this More dropdown instead. -->
+                 hidden and surfaced via this More dropdown instead; on a
+                 touch phone .vcr-scope-btn--touch-overflow too (#1565). -->
             <div class="vcr-scope-more-wrap" data-vcr-scope-more-wrap>
               <button type="button" class="vcr-scope-btn vcr-scope-more" data-vcr-scope-more
                       aria-haspopup="true" aria-expanded="false" aria-controls="vcrScopeMoreMenu"
@@ -4165,6 +4167,12 @@
     updateVCRUI();
 
     // Scope buttons (#1234: exclude .vcr-scope-more which is the dropdown trigger)
+    // #1565 — the markup marks 1h; a return visit marks the scope destroy() kept.
+    document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(b => {
+      const on = parseInt(b.dataset.scope) === VCR.timelineScope;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
     document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-checked', 'false'); });
@@ -4178,30 +4186,72 @@
 
     // #1234: VCR scope "More ▾" overflow dropdown. At ≤640px, scope buttons
     // tagged .vcr-scope-btn--overflow (12h, 24h) are hidden via CSS and
-    // surfaced through this menu. Clicking a menu item proxies the click
-    // to the underlying hidden button so the existing scope handler runs.
+    // surfaced through this menu; on a touch phone 1h and 6h
+    // (.vcr-scope-btn--touch-overflow) too, so the bar's buttons have room
+    // for a 44 px touch area each (#1565). Clicking a menu item proxies the
+    // click to the underlying hidden button so the existing scope handler runs.
     (function wireVcrScopeMore() {
       var moreBtn = document.querySelector('[data-vcr-scope-more]');
       var menu = document.getElementById('vcrScopeMoreMenu');
       if (!moreBtn || !menu) return;
-      var overflowBtns = Array.from(document.querySelectorAll('.vcr-scope-btn--overflow'));
+      var coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+      // The button names the active scope when it is only in the menu, to a
+      // screen reader too (its radio is hidden then), and the menu marks it.
+      function syncLabel() {
+        var a = document.querySelector('.vcr-scope-btn[data-scope].active');
+        menu.querySelectorAll('.vcr-scope-more-item').forEach(function (it) {
+          it.setAttribute('aria-checked', a && it.dataset.scope === a.dataset.scope ? 'true' : 'false');
+        });
+        var label = window.LiveReplayPages.scopeMoreLabel(a && {
+          text: a.textContent,
+          overflow: a.classList.contains('vcr-scope-btn--overflow'),
+          touchOverflow: a.classList.contains('vcr-scope-btn--touch-overflow'),
+        }, !!(coarse && coarse.matches));
+        moreBtn.textContent = label;
+        moreBtn.setAttribute('aria-label', label === 'More ▾' ? 'More timeline scopes'
+          : 'Timeline scope ' + a.textContent + ', more scopes');
+      }
+      var menuBtns = Array.from(document.querySelectorAll('.vcr-scope-btn--touch-overflow, .vcr-scope-btn--overflow'));
       // Populate menu from overflow buttons (preserves label + scope).
       menu.innerHTML = '';
-      overflowBtns.forEach(function (src) {
+      menuBtns.forEach(function (src) {
         var item = document.createElement('button');
         item.type = 'button';
-        item.className = 'vcr-scope-more-item';
-        item.setAttribute('role', 'menuitem');
+        item.className = 'vcr-scope-more-item' +
+          (src.classList.contains('vcr-scope-btn--touch-overflow') ? ' vcr-scope-more-item--touch' : '');
+        item.setAttribute('role', 'menuitemradio');
         item.setAttribute('data-scope', src.dataset.scope);
         item.textContent = src.textContent;
         item.addEventListener('click', function () {
           src.click(); // delegate to original handler — keeps single source of truth
-          menu.setAttribute('hidden', '');
-          moreBtn.setAttribute('aria-expanded', 'false');
-          // Reflect the chosen scope on the More button label so the user sees feedback.
-          moreBtn.textContent = item.textContent + ' ▾';
+          closeMenu(false);
         });
         menu.appendChild(item);
+      });
+      // Closes the menu. The focus goes back to its button (always, or when
+      // it was in the menu), not to <body> (#1565).
+      function closeMenu(focusBack) {
+        var inMenu = menu.contains(document.activeElement);
+        menu.setAttribute('hidden', '');
+        moreBtn.setAttribute('aria-expanded', 'false');
+        if (focusBack || inMenu) moreBtn.focus();
+      }
+      // After the scope handler above, from the menu or the bar.
+      document.querySelectorAll('.vcr-scope-btn[data-scope]').forEach(function (b) { b.addEventListener('click', syncLabel); });
+      syncLabel();
+      // 1h and 6h leave or join the bar when the primary pointer changes;
+      // removed in destroy().
+      if (coarse && coarse.addEventListener) {
+        if (_scopeCoarseHandler) _scopeCoarseHandler.mql.removeEventListener('change', _scopeCoarseHandler.fn);
+        coarse.addEventListener('change', syncLabel);
+        _scopeCoarseHandler = { mql: coarse, fn: syncLabel };
+      }
+      // Escape closes the menu; the window's Escape (leave fullscreen) does
+      // not also act on it.
+      moreBtn.parentElement.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || menu.hasAttribute('hidden')) return;
+        e.preventDefault();
+        closeMenu(true);
       });
       moreBtn.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -7864,6 +7914,7 @@
     if (_onTileProviderChanged) { window.removeEventListener('mc-tile-provider-changed', _onTileProviderChanged); _onTileProviderChanged = null; }
     if (_themeObs) { _themeObs.disconnect(); _themeObs = null; }
     if (_dragMediaHandlers) { _dragMediaHandlers.mql.removeEventListener('change', _dragMediaHandlers.fn); _dragMediaHandlers = null; }
+    if (_scopeCoarseHandler) { _scopeCoarseHandler.mql.removeEventListener('change', _scopeCoarseHandler.fn); _scopeCoarseHandler = null; }
     if (_feedCardDismiss) { document.removeEventListener('click', _feedCardDismiss); _feedCardDismiss = null; }
     if (_onDragManagerResize) { window.removeEventListener('resize', _onDragManagerResize); _onDragManagerResize = null; }
     liveDragMgr = null;

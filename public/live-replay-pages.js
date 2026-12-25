@@ -121,6 +121,16 @@
     return 'Replay the last ' + span + ' from its start';
   }
 
+  // The scope button's label (#1234, #1565). It names the active scope
+  // when that scope is only in its menu: 12h and 24h always (overflow), 1h
+  // and 6h on a touch phone (touchOverflow, coarse). The button shows only
+  // at <= 640 px, so `coarse` alone tells whether 1h and 6h are on the bar.
+  // active: { text, overflow, touchOverflow } or null.
+  function scopeMoreLabel(active, coarse) {
+    if (active && (active.overflow || (active.touchOverflow && coarse))) return active.text + ' ▾';
+    return 'More ▾';
+  }
+
   // Buffer entries ({ts, pkt}) grouped by hash and sorted by each group's
   // latest time; equal times keep the order of first appearance. This is
   // the order startReplay played one answer in before #1502.
@@ -190,5 +200,6 @@
     RETRY_DELAYS: RETRY_DELAYS,
     clockAfter: clockAfter,
     rewindLabel: rewindLabel,
+    scopeMoreLabel: scopeMoreLabel,
   };
 })(typeof window !== 'undefined' ? window : this);

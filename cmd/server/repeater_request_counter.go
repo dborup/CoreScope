@@ -16,11 +16,15 @@ type RepeaterRequestStatsConfig struct {
 	Enabled                  bool    `json:"enabled"`
 	WindowDays               int     `json:"windowDays"`
 	ListRequestersFromPerDay float64 `json:"listRequestersFromPerDay"`
+	// #1765: the least share of a sender row's requests, in whole
+	// percent, that the pairs naming it must account for. 0 is the
+	// #1548 rule.
+	NameMinSharePercent int `json:"nameMinSharePercent"`
 }
 
 func (c *Config) repeaterRequestStatsConfig() RepeaterRequestStatsConfig {
 	if c == nil || c.RepeaterRequestStats == nil {
-		return RepeaterRequestStatsConfig{Enabled: true, WindowDays: 7, ListRequestersFromPerDay: 100}
+		return RepeaterRequestStatsConfig{Enabled: true, WindowDays: 7, ListRequestersFromPerDay: 100, NameMinSharePercent: 50}
 	}
 	return *c.RepeaterRequestStats
 }
@@ -58,6 +62,10 @@ func readRepeaterRequestStatsConfig(keys *configkey.Doc, logf func(string, ...in
 	}
 	if get("listRequestersFromPerDay", &f, func() bool { return f >= 0 }) {
 		c.ListRequestersFromPerDay = f
+	}
+	// Absent keeps the default; 0 is a value (the #1548 rule).
+	if get("nameMinSharePercent", &f, func() bool { return f == math.Trunc(f) && f >= 0 && f <= 100 }) {
+		c.NameMinSharePercent = int(f)
 	}
 	return &c
 }
