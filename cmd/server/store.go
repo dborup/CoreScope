@@ -10054,6 +10054,9 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 
 	obsIATA := s.observerIATAs()
 	allNodes, pm := s.getCachedNodesAndPM()
+	// #1788: each node's hash size is its badge's (badgeHashSize). Read
+	// before s.mu: GetNodeHashSizeInfo takes s.mu itself (15 s cache).
+	hashInfo, lastKnown := s.GetNodeHashSizeInfo(), s.LastKnownAdverts()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	// #804: derive each node's HOME region from ADVERT observations heard
@@ -10077,7 +10080,13 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 
 	distribution := map[string]int{"1": 0, "2": 0, "3": 0}
 	byHour := map[string]map[string]int{}
-	byNode := map[string]map[string]interface{}{}
+	// The originators of the adverts that pass the region and area filters.
+	type advertNode struct {
+		name, role, lastSeen string
+		packets              int // adverts over the retained history
+		oneBytePackets       int // 1-byte declaring adverts in the window (#1788)
+	}
+	byNode := map[string]*advertNode{}
 	uniqueHops := map[string]map[string]interface{}{}
 	total := 0
 	hasWindow := !window.IsZero()
@@ -10159,30 +10168,23 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 					name = pk
 				}
 			}
-			// Skip zero-hop direct adverts whose path byte is entirely zero —
-			// there the size bits were wiped by the sender and say nothing.
-			// A non-zero byte with a zero hop count (0x40 / 0x80) is a
-			// deliberate size declaration; keep it. Same rule as
-			// computeNodeHashSizeInfo. Skipped packets still count and still
-			// update lastSeen.
+			n := byNode[pk]
+			if n == nil {
+				n = &advertNode{name: name, role: nodeRoleByPK[pk]} // role empty if unknown
+				byNode[pk] = n
+			}
+			n.packets++
+			n.lastSeen = tx.FirstSeen
+			// #1788: a zero-hop direct advert whose path byte is entirely
+			// zero declares no size (the sender's path_len = 0 wiped the
+			// size bits, MeshCore src/Mesh.cpp sendZeroHop); every other
+			// advert path byte does, a zero-hop flood one included
+			// (sendFlood's setPathHashSizeAndCount). Same rule as
+			// advertDeclaredHashSize.
 			isUndeclaredZeroHop := (routeType == RouteDirect || routeType == RouteTransportDirect) && actualPathByte == 0x00
-			if byNode[pk] == nil {
-				role := nodeRoleByPK[pk] // empty if unknown
-				initHS := hashSize
-				if isUndeclaredZeroHop {
-					initHS = 0
-				}
-				byNode[pk] = map[string]interface{}{
-					"hashSize": initHS, "packets": 0,
-					"lastSeen": tx.FirstSeen, "name": name,
-					"role": role,
-				}
+			if hashSize == 1 && !isUndeclaredZeroHop && (!hasWindow || window.Includes(tx.FirstSeen)) {
+				n.oneBytePackets++
 			}
-			byNode[pk]["packets"] = byNode[pk]["packets"].(int) + 1
-			if !isUndeclaredZeroHop {
-				byNode[pk]["hashSize"] = hashSize
-			}
-			byNode[pk]["lastSeen"] = tx.FirstSeen
 		}
 
 		// Node evidence above spans the retained history. Only count
@@ -10267,9 +10269,13 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		})
 	}
 
-	// Multi-byte nodes
+	// Per node: its badge's hash size (#1788), so a node is in the adopters
+	// list, the 1-byte list and the repeater figure by the same rule as the
+	// badge on its node page. 0 (unknown) is in none of the lists.
 	multiByteNodes := make([]map[string]interface{}, 0)
-	for pk, data := range byNode {
+	oneByteNodes := make([]OneByteNode, 0)
+	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
+	for pk, n := range byNode {
 		// #804: when a region filter is active, prefer the repeater's HOME
 		// region over the observer that happened to relay it. Falls back to
 		// the (already-applied) observer-region filter when the node's home
@@ -10279,11 +10285,22 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 				continue
 			}
 		}
-		if data["hashSize"].(int) > 1 {
+		hs := badgeHashSize(hashInfo[pk], lastKnown[pk].HashSize)
+		// Distribution by repeaters: count unique REPEATER nodes per hash size
+		if strings.Contains(strings.ToLower(n.role), "repeater") {
+			distributionByRepeaters[strconv.Itoa(hs)]++
+		}
+		switch {
+		case hs > 1:
 			multiByteNodes = append(multiByteNodes, map[string]interface{}{
-				"name": data["name"], "hashSize": data["hashSize"],
-				"packets": data["packets"], "lastSeen": data["lastSeen"],
-				"pubkey": pk, "role": data["role"],
+				"name": n.name, "hashSize": hs,
+				"packets": n.packets, "lastSeen": n.lastSeen,
+				"pubkey": pk, "role": n.role,
+			})
+		case hs == 1:
+			oneByteNodes = append(oneByteNodes, OneByteNode{
+				Pubkey: pk, Name: n.name, Role: n.role,
+				OneBytePackets: n.oneBytePackets, LastAdvert: n.lastSeen,
 			})
 		}
 	}
@@ -10296,24 +10313,13 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		}
 		return multiByteNodes[i]["pubkey"].(string) < multiByteNodes[j]["pubkey"].(string)
 	})
-
-	// Distribution by repeaters: count unique REPEATER nodes per hash size
-	distributionByRepeaters := map[string]int{"1": 0, "2": 0, "3": 0}
-	for pk, data := range byNode {
-		role, _ := data["role"].(string)
-		if !strings.Contains(strings.ToLower(role), "repeater") {
-			continue
+	// Most own 1-byte adverts in the window first, ties on pubkey (#256).
+	sort.Slice(oneByteNodes, func(i, j int) bool {
+		if oneByteNodes[i].OneBytePackets != oneByteNodes[j].OneBytePackets {
+			return oneByteNodes[i].OneBytePackets > oneByteNodes[j].OneBytePackets
 		}
-		// #804: same repeater-region preference as multiByteNodes.
-		if region != "" {
-			if home, ok := nodeHomeRegion[pk]; ok && !iataMatchesRegion(home, region) {
-				continue
-			}
-		}
-		hs := data["hashSize"].(int)
-		key := strconv.Itoa(hs)
-		distributionByRepeaters[key]++
-	}
+		return oneByteNodes[i].Pubkey < oneByteNodes[j].Pubkey
+	})
 
 	return map[string]interface{}{
 		"total":                   total,
@@ -10322,6 +10328,7 @@ func (s *PacketStore) computeAnalyticsHashSizes(region, area string, window Time
 		"hourly":                  hourly,
 		"topHops":                 topHops,
 		"multiByteNodes":          multiByteNodes,
+		"oneByteNodes":            oneByteNodes,
 		"attributionMethod":       attributionMethod,
 	}
 }

@@ -3767,6 +3767,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		"hourly":                  []HashSizeHourly{},
 		"topHops":                 []HashSizeHop{},
 		"multiByteNodes":          []MultiByteNode{},
+		"oneByteNodes":            []OneByteNode{},
 	})
 }
 
