@@ -1030,9 +1030,11 @@
   color: var(--link-color); font-weight: 600; cursor: pointer; list-style: none;
 }
 .home-area-card .ch-suggest-national-name::-webkit-details-marker { display: none; }
-/* The two-tap menu's own marker: closed ▸, open ▾. */
-.home-area-card .ch-suggest-national-name::before { content: '\25B8'; font-size: .8em; }
-.home-area-card .ch-suggest-national-item[open] > .ch-suggest-national-name::before { content: '\25BE'; }
+/* The two-tap menu's own marker: closed ▸, open ▾. Decoration only (review
+   N2): the empty alt text keeps it out of the name, as <details> announces
+   open and closed; a browser without alt text keeps the first content. */
+.home-area-card .ch-suggest-national-name::before { content: '\25B8'; content: '\25B8' / ''; font-size: .8em; }
+.home-area-card .ch-suggest-national-item[open] > .ch-suggest-national-name::before { content: '\25BE'; content: '\25BE' / ''; }
 /* Open, the item takes the whole line: its usage and "+ Add" under the name. */
 .home-area-card .ch-suggest-national-item[open] { flex-basis: 100%; }
 .home-area-card .ch-suggest-national-menu {

@@ -23,7 +23,13 @@
  *   5. Lolland (no local channel): the empty text and the national line.
  *   6. Off (the client config without channelSuggestions): the card shows,
  *      no /api/known-channels request, and its DOM equals the "on" card's
- *      DOM with the channel list taken out.
+ *      DOM with the channel list taken out; its shape is pinned to master's
+ *      card (review N4).
+ *   Review fixes: a list 5 s late leaves the card shown within the grace
+ *   without it, and is never drawn, also not over a newer lookup (F2); a
+ *   503 is one request (N1); a meshguide file not loaded or a malformed
+ *   answer gives no list at all (F3); the national "+ Add #dk" is 44 px on
+ *   phones (N5); the triangle is not in the national names (N2).
  *   7. DAGI off: no area block, no /api/known-channels request.
  *   8. The #1668 axe rules on the card with the list, light and dark,
  *      desktop and phone.
@@ -275,6 +281,10 @@ async function main() {
       await noOverflow(page, 1280);
       await shot(page, 'desktop', LIST);
       assert.equal(await page.isVisible(natSel('#dk') + ' .ch-suggest-add'), false, 'closed before the first click');
+      // Review N2: the triangle is decoration, not part of the name.
+      const names = await page.locator(`${LIST} .ch-suggest-national`).ariaSnapshot();
+      assert(!/[\u25B8\u25BE]/.test(names), 'no triangle in the accessible names:\n' + names);
+      assert(/"?#dk"?/.test(names) && /"?#danmark"?/.test(names), names);
       await page.click(natSel('#dk') + ' summary');
       await page.waitForSelector(natSel('#dk') + ' .ch-suggest-add', { state: 'visible' });
       assert.equal(await page.textContent(natSel('#dk') + ' .ch-suggest-add'), '+ Add #dk');
