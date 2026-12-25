@@ -3643,6 +3643,55 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   white-space: nowrap;
 }
 
+/* #1124 M3 — the elevation range and steps under the legend (behind the
+   mc-elevation-raw flag). The two handles are range inputs laid over one
+   track; only their thumbs take pointer events, and each thumb is a 44 px
+   hit area (a 18 px dot drawn inside it), as is the slider row. */
+.mc-elev-legend-range { width: 210px; }
+.mc-elev-range { margin-top: 2px; font-size: 12px; }
+.mc-elev-range-choice { display: flex; align-items: center; gap: 0 6px; }
+.mc-elev-range-choice-name { width: 38px; flex: none; color: var(--text-muted); }
+/* Leaflet's own `.leaflet-control-layers label { display: block }` loads
+   after this file, hence the longer selector. */
+.leaflet-control-layers .mc-elev-range-choice label,
+.mc-elev-range-choice label {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-size: 12px; cursor: pointer;
+}
+.mc-elev-range-choice input { margin: 0; }
+/* The layer rows' flex span (#859) would put each choice's text on a line
+   of its own. */
+.leaflet-control-layers-list .mc-elev-range-choice label > span { display: inline; min-height: 0; white-space: nowrap; }
+@media (pointer: coarse) {
+  .leaflet-control-layers .mc-elev-range-choice label { min-height: 32px; }
+}
+.mc-elev-range-slider { position: relative; height: 44px; touch-action: none; }
+.mc-elev-range-track {
+  position: absolute; left: 22px; right: 22px; top: 20px; height: 4px;
+  border-radius: 2px; background: var(--border);
+}
+.mc-elev-range-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; }
+.mc-elev-range-slider input[type="range"] {
+  position: absolute; left: 0; top: 0; width: 100%; height: 44px; margin: 0;
+  background: none; pointer-events: none; touch-action: none;
+  -webkit-appearance: none; appearance: none;
+}
+.mc-elev-range-slider input[type="range"]::-webkit-slider-runnable-track { height: 44px; background: none; border: 0; }
+.mc-elev-range-slider input[type="range"]::-moz-range-track { height: 44px; background: none; border: 0; }
+.mc-elev-range-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; pointer-events: auto; cursor: grab;
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: radial-gradient(circle, var(--accent) 0 8px, var(--surface-1) 8px 10px, transparent 10.5px);
+}
+.mc-elev-range-slider input[type="range"]::-moz-range-thumb {
+  pointer-events: auto; cursor: grab;
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: radial-gradient(circle, var(--accent) 0 8px, var(--surface-1) 8px 10px, transparent 10.5px);
+}
+.mc-elev-range-slider input[type="range"]:focus-visible { outline: none; }
+.mc-elev-range-slider input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: inset 0 0 0 2px var(--accent); }
+.mc-elev-range-slider input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: inset 0 0 0 2px var(--accent); }
+.mc-elev-range-value { margin: -6px 0 2px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
 /* #724 M3 — antenna sites: the status line under the overlay toggles and
    the site popup. */
 .mc-masts-status {
