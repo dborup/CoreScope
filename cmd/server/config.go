@@ -604,11 +604,6 @@ type CompressionConfig struct {
 	// 0 / out-of-range means "use compress/gzip.DefaultCompression".
 	Level int `json:"level,omitempty"`
 
-	// MinSizeBytes is an advisory minimum response size below which gzip
-	// would not pay off. Currently informational — kept here so operators
-	// can express intent and so future small-body fast-paths can use it.
-	MinSizeBytes int `json:"minSizeBytes,omitempty"`
-
 	// ContentTypes overrides the default compressible-MIME allow-list. When
 	// empty, a conservative default (application/json, text/html, text/css,
 	// application/javascript, text/plain, image/svg+xml, application/xml)
