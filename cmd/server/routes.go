@@ -948,6 +948,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Tiles:               s.cfg.Tiles,
 		Customizer:          CustomizerClientConfig{DisabledTabs: disabledTabs, OneByteHopsDefault: s.cfg.OneByteHopsDefault()},
 		ClientRxCoverage:    s.cfg.ClientRxCoverageEnabled(),
+		RequestStats:        s.cfg.repeaterRequestStatsConfig().Enabled,
 		Moments:             s.cfg.momentsClientConfig(),
 		Kiosk:               s.cfg.kioskClientConfig(),
 		Seasonal:            s.cfg.seasonalClientConfig(),
@@ -1825,13 +1826,13 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil {
 			result = s.store.QueryMultiNodePackets(cleaned,
 				lim, queryOffset(r),
-				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
+				order, utcWindowBound(r.URL.Query().Get("since")), utcWindowBound(r.URL.Query().Get("until")))
 		} else {
 			var hidden *hiddenPredicate
 			if hidden, err = s.hiddenRows(); err == nil {
 				result, err = s.db.QueryMultiNodePacketsHidden(cleaned,
 					lim, queryOffset(r),
-					order, r.URL.Query().Get("since"), r.URL.Query().Get("until"), hidden.sqlKeys())
+					order, utcWindowBound(r.URL.Query().Get("since")), utcWindowBound(r.URL.Query().Get("until")), hidden.sqlKeys())
 			}
 		}
 		if err != nil {
@@ -1850,8 +1851,8 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		Offset:             queryOffset(r),
 		Observer:           r.URL.Query().Get("observer"),
 		Hash:               r.URL.Query().Get("hash"),
-		Since:              r.URL.Query().Get("since"),
-		Until:              r.URL.Query().Get("until"),
+		Since:              utcWindowBound(r.URL.Query().Get("since")),
+		Until:              utcWindowBound(r.URL.Query().Get("until")),
 		Region:             r.URL.Query().Get("region"),
 		Node:               r.URL.Query().Get("node"),
 		Channel:            r.URL.Query().Get("channel"),
@@ -1966,6 +1967,24 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	result.Offset = q.Offset
 	result.Dagi = dagiInfo
 	writeJSON(w, result)
+}
+
+// utcWindowBound writes a since/until bound that carries a zone offset in
+// UTC. The window is compared as text with first_seen, which is UTC with a
+// "Z", in memory and in SQLite alike (#1692), so "12:00+02:00" would else
+// count as 12:00 UTC. A bound with "Z", or not in RFC 3339, is unchanged.
+func utcWindowBound(v string) string {
+	if v == "" || strings.HasSuffix(v, "Z") {
+		return v
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return v
+	}
+	if strings.Contains(v, ".") {
+		return t.UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func (s *Server) handlePacketTimestamps(w http.ResponseWriter, r *http.Request) {

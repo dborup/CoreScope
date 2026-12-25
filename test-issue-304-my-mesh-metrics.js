@@ -399,9 +399,12 @@ test('the card adds no API request of its own', () => {
   // dagi-area lookup per postnummer the user asks for.
   // #1303 M2: the per-card health call became the one My Mesh summary, and
   // "View all" observers reads the node's health after the tap (the eighth).
-  assert.strictEqual(calls.length, 8, 'exactly: node search, observers, My Mesh summary, stats, panel health, #1076 panel claim, #1039 Find your area, View all observers');
+  // #1326 M5 adds the ninth, not the card's either: Find your area's one
+  // channel-suggestions request per lookup, only with suggestions on.
+  assert.strictEqual(calls.length, 9, 'exactly: node search, observers, My Mesh summary, stats, panel health, #1076 panel claim, #1039 Find your area, View all observers, #1326 M5 area channels');
   assert.ok(!/\bapi\(|fetch\(/.test(overviewJs), 'the card drawing makes no request');
   assert.strictEqual((homeJs.match(/\bapi\(HomeArea\.requestPath\(/g) || []).length, 1, 'the #1039 call site is the area lookup');
+  assert.strictEqual((homeJs.match(/\bapi\(ChannelSuggestions\.areaPath\(/g) || []).length, 1, 'the #1326 M5 call site is the area\'s channels');
   assert.ok(!/api\([^)]*activity|api\([^)]*previous/.test(homeJs), 'no separate activity request');
 });
 

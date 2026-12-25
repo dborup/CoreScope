@@ -43,6 +43,9 @@ test('the block texts: heading, label, placeholder and button', () => {
     find: 'Find',
     kommune: 'kommune',
     postnummer: 'postnummer',
+    // #1326 M5: the card's channel list.
+    channels: 'Channels here',
+    national: 'Whole country:',
   });
 });
 
