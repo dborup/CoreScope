@@ -21,7 +21,8 @@
  * and in every link; the card's title names the member the user typed.
  * #1326 M5: with channel suggestions on, deps.channels is the area's one
  * /api/known-channels?area= request, made alongside the area request; its
- * groups become the card's channel list (view.channels). Without it the
+ * groups become the card's channel list (view.channels). Without it, or
+ * when the list is not in CHANNELS_GRACE_MS after the area answer, the
  * card is as before.
  *
  * Nothing is stored: the lookup lives in the URL only, and it never
@@ -254,11 +255,14 @@
       if (loaded === false) return fail('error', code);
       var r = check();
       if (!r.ok) return r;
-      return Promise.all([deps.fetchArea(r.code, r.param), areaChannels(deps, r)]).then(function (res) {
-        var resp = res[0];
+      var area = Promise.resolve(deps.fetchArea(r.code, r.param));
+      var channels = areaChannels(deps, r);
+      return area.then(function (resp) {
         if (!resp || !resp.row || String(resp.row.code) !== r.code) return fail('error', code);
-        var links = typeof deps.links === 'function' ? deps.links() : deps.links;
-        return { ok: true, resolved: r, view: view(resp, r, links, deps.safeLink, res[1]) };
+        return withinGrace(channels).then(function (groups) {
+          var links = typeof deps.links === 'function' ? deps.links() : deps.links;
+          return { ok: true, resolved: r, view: view(resp, r, links, deps.safeLink, groups) };
+        });
       });
     }).then(null, function () { return fail('error', code); });
   }
@@ -277,6 +281,23 @@
     if (typeof deps.channels !== 'function') return null;
     return Promise.resolve().then(function () { return deps.channels(channelArea(r.code, r.param)); })
       .then(function (g) { return g && typeof g === 'object' ? g : null; }, function () { return null; });
+  }
+
+  /** #1326 M5 review F2: how long the card waits for its channel list
+   *  once the area answer is in. A slower list is left out of this card
+   *  (never drawn later); the card is as without suggestions. Rule 8: a
+   *  constant for now. */
+  var CHANNELS_GRACE_MS = 1000;
+
+  /** The groups of p (areaChannels, which never rejects), or null when p is
+   *  null or has not settled within CHANNELS_GRACE_MS. */
+  function withinGrace(p) {
+    if (!p) return Promise.resolve(null);
+    var timer;
+    var late = new Promise(function (resolve) {
+      timer = setTimeout(function () { resolve(null); }, CHANNELS_GRACE_MS);
+    });
+    return Promise.race([p, late]).then(function (g) { clearTimeout(timer); return g; });
   }
 
   /** The card's channel list from the groups, or null. */
@@ -413,6 +434,7 @@
     lookupSel: lookupSel,
     view: view,
     channelArea: channelArea,
+    CHANNELS_GRACE_MS: CHANNELS_GRACE_MS,
     links: links,
     shareSel: shareSel,
     hashCode: hashCode,

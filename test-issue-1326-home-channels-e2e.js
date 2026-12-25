@@ -69,7 +69,8 @@ async function step(name, fn) {
 
 // A fresh context (no stored keys, no saved level) whose /api/known-channels
 // requests are counted. opts.off drops channelSuggestions from the client
-// config; opts.dagiOff sets dagi false in it.
+// config; opts.dagiOff sets dagi false in it; opts.areaRoute handles the
+// ?area= requests (a delay, a 503, another answer).
 async function open(browser, base, ctxOpts, hash, opts) {
   opts = opts || {};
   const ctx = await browser.newContext(Object.assign({ colorScheme: opts.dark ? 'dark' : 'light' }, ctxOpts));
@@ -78,6 +79,7 @@ async function open(browser, base, ctxOpts, hash, opts) {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.on('request', r => { if (/\/api\/known-channels/.test(r.url())) known.push(r.url().replace(base, '')); });
+  if (opts.areaRoute) await ctx.route(/\/api\/known-channels\?area=/, opts.areaRoute);
   if (opts.off || opts.dagiOff) {
     await ctx.route('**/api/config/client', async (route) => {
       const res = await route.fetch();
@@ -306,6 +308,53 @@ async function main() {
       assert.deepEqual(st.national.slice().sort(), ['#danmark', '#dk']);
       assert.deepEqual(st.all, ['All channels for Lolland →', '#/channels?suggest=kommune%3A0360']);
       await shot(page, 'phone-empty', LIST);
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    });
+
+    // Review F2: the card never waits long on its list. Roskilde's list
+    // answers 5 s late: the card shows within the grace without it; a
+    // second lookup (Lolland) overtakes, and the late Roskilde list is
+    // never drawn.
+    await step('slow list: the card shows without it; a late list is never drawn, a newer lookup keeps its own', async () => {
+      const LATE_MS = 5000;
+      const { ctx, page, known, errors } = await open(browser, srv.base, DESKTOP, '#/home', {
+        areaRoute: async (route) => {
+          if (/kommune%3A0265/.test(route.request().url())) await new Promise(r => setTimeout(r, LATE_MS));
+          try { await route.continue(); } catch (_) { /* the page closed */ }
+        },
+      });
+      await page.waitForSelector('#homeAreaInput', { state: 'visible', timeout: 15000 });
+      await page.fill('#homeAreaInput', 'Roskilde');
+      const t0 = Date.now();
+      await page.click('.home-area-find');
+      await waitCard(page, 'Roskilde (kommune)');
+      const shownMs = Date.now() - t0;
+      assert(shownMs < 3500, 'card shown after ' + shownMs + ' ms, with the list ' + LATE_MS + ' ms late');
+      assert.equal(await page.locator(LIST).count(), 0, 'no list for the late answer');
+      await page.fill('#homeAreaInput', 'Lolland');
+      await page.click('.home-area-find');
+      await waitCard(page, 'Lolland (kommune)');
+      await page.waitForSelector(`${LIST} .ch-suggest-empty`, { state: 'attached', timeout: 15000 });
+      await page.waitForTimeout(Math.max(0, LATE_MS + 800 - (Date.now() - t0)));
+      assert.equal(await page.textContent('#homeAreaCard .home-area-title'), 'Lolland (kommune)');
+      assert.equal(await page.locator(rowSel('#dk-sjaelland')).count(), 0, 'no Roskilde row on the Lolland card');
+      assert.equal((await listState(page)).empty, 'No local channel listed for Lolland yet.');
+      assert.deepEqual(known, [AREA_REQ, '/api/known-channels?area=kommune%3A0360']);
+      assert.deepEqual(errors, []);
+      await ctx.close();
+    });
+
+    // Review N1: a 503 is not retried (retry503: false); the card shows
+    // without the list and no second request follows.
+    await step('503 on the list: one request, the card without the list', async () => {
+      const { ctx, page, known, errors } = await open(browser, srv.base, DESKTOP, '#/home?findKommune=0265', {
+        areaRoute: (route) => route.fulfill({ status: 503, headers: { 'Retry-After': '1' }, contentType: 'application/json', body: '{"error":"warming up"}' }),
+      });
+      await waitCard(page, 'Roskilde (kommune)');
+      await page.waitForTimeout(2500);
+      assert.equal(await page.locator(LIST).count(), 0, 'no list');
+      assert.deepEqual(known, [AREA_REQ], 'one request, no retry');
       assert.deepEqual(errors, []);
       await ctx.close();
     });

@@ -13,6 +13,8 @@
  *     fails, the card's view is exactly as before (no channels);
  *   - the card's texts: "Channels here", the empty text, "All channels for
  *     <name> →" linking to the Channels page's ?suggest=;
+ *   - the card waits at most CHANNELS_GRACE_MS for its list once the area
+ *     answer is in; a later list is never drawn (review F2);
  *   - the DOM: rows with a "+ Add" link to #/channels?add=, "Added" for a
  *     saved channel, the "Whole country" line as a two-tap menu, built with
  *     textContent (a hostile place is text, never markup).
@@ -25,9 +27,16 @@ const path = require('path');
 const vm = require('vm');
 const { makeDoc } = require('./tests/fake-dom');
 
+// A fake timer queue (review F2): a test fires the card's grace timer
+// itself, so nothing waits on the wall clock.
+const timers = [];
+function fakeSetTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; }
+function fakeClearTimeout(t) { if (t) t.cleared = true; }
+
 function load() {
   const ctx = { window: {}, console, Date, Math, Number, String, JSON, Array, Object, Set, Map, Promise,
-    isFinite, isNaN, parseInt, encodeURIComponent, URLSearchParams };
+    isFinite, isNaN, parseInt, encodeURIComponent, URLSearchParams,
+    setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout };
   vm.createContext(ctx);
   for (const f of ['channel-suggestions.js', 'home-area.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: 'public/' + f });
@@ -180,6 +189,41 @@ test('lookup: without deps.channels, or when it gives nothing or fails, the view
   y.d.fetchArea = () => Promise.reject(new Error('HTTP 500'));
   const e = await HA.lookupSel({ param: 'kommune', code: '0265' }, y.d);
   assert.strictEqual(e.state, 'error');
+});
+
+test('lookup: the card waits at most CHANNELS_GRACE_MS for a slow list, then shows without it (review F2)', async () => {
+  assert.strictEqual(HA.CHANNELS_GRACE_MS, 1000);
+  const before = await HA.lookupSel({ param: 'kommune', code: '0265' }, deps().d);
+  let late;
+  const x = withChannels(new Promise((res) => { late = res; }));
+  timers.length = 0;
+  const pending = HA.lookupSel({ param: 'kommune', code: '0265' }, x.d);
+  let settled = null;
+  pending.then((r) => { settled = r; });
+  for (let i = 0; i < 20 && !timers.length; i++) await Promise.resolve();
+  const grace = timers.filter((t) => t.ms === HA.CHANNELS_GRACE_MS && !t.cleared);
+  assert.strictEqual(grace.length, 1, 'one grace timer once the area answer is in');
+  assert.strictEqual(settled, null, 'the card waits while the grace runs');
+  grace[0].fn();
+  const r = await pending;
+  assert(r.ok);
+  same(r.view, plain(before.view));
+  // The list arriving after that changes nothing: it is never drawn.
+  late({ rows: [sjl], national: [dk] });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.strictEqual(r.view.channels, null);
+});
+
+test('lookup: a list in time clears the grace timer; a failed area request starts none', async () => {
+  timers.length = 0;
+  const r = await HA.lookupSel({ param: 'kommune', code: '0265' }, withChannels(Promise.resolve({ rows: [sjl], national: [] })).d);
+  same(r.view.channels.rows.map((e) => e.channel), ['#dk-sjaelland']);
+  assert(timers.every((t) => t.cleared), 'no grace timer left running');
+  timers.length = 0;
+  const y = withChannels(new Promise(() => {}));
+  y.d.fetchArea = () => Promise.reject(new Error('HTTP 500'));
+  assert.strictEqual((await HA.lookupSel({ param: 'kommune', code: '0265' }, y.d)).state, 'error');
+  assert.strictEqual(timers.length, 0);
 });
 
 /* ---------- the DOM ---------- */
