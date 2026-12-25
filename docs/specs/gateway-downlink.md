@@ -14,8 +14,8 @@ Status: **v5 draft, in progress (2026-12-15): the contract brought to what is bu
 Scout is MeshView's observer build. In the telemetry text, a repeater's Scout is the observer its
 owner picked to ask it. Not running anywhere yet: Scout the build, with its default, its role and an
 update message (§0, U1 to U5). Its firmware side is built and host-tested, not yet tried on a
-device. CoreScope reads the role; its side of the update is decided in part and not built. Each
-Scout part says how far it is.
+device. CoreScope reads the role. Its side of the update is built in a small form, off by default:
+the operator, or a site admin, asks one Scout at a time (§9). Each Scout part says how far it is.
 
 This revision goes section by section, so until it is done a section may still carry v4 text next
 to an "As built" note, and where the two differ the note is right. §0 lists what v5
@@ -227,7 +227,8 @@ Message from CoreScope to the observer:
 ### The update message (Scout only)
 
 *Status:* proposed, and built in the Scout firmware. That MeshView can ask a Scout to update is
-decided; this form of asking is not. CoreScope does not send the message yet (§9).
+decided; this form of asking is not. CoreScope sends it only while the operator has switched
+updates on, and only when the operator or a site admin asks for one Scout (§9).
 
 It comes on the same topic as a packet command:
 
@@ -410,12 +411,13 @@ One result is published per command (an update message can get one more, below):
 | `at` | The observer's clock, unix seconds. |
 
 **The answer to an update message (Scout only).** *Status:* built in the Scout firmware; the
-words are proposed. CoreScope does not read it yet (§9).
+words are proposed. CoreScope reads it (§9).
 - One result with the message's `id`, published before the flash: `started`, or `dropped` with
   `bad_json`, `version` or a reason of §5. `left_ms` is as for any result.
 - `started` means the checks passed and the Scout now downloads and flashes. It is not the outcome.
   The outcome shows in the Scout's next status messages: a new `firmware_version` means it updated,
-  the same one that it did not.
+  the same one that it did not. CoreScope also reads `uptime_secs`: the same build after a restart
+  is back on the old build, without one the update did not succeed (§9, the outcome).
 - One more result for the same `id` may follow, and only one:
   - `failed`, reason `update_failed`, from a Scout that is still running after an update that could
     not start or did not finish, and still knows the `id`. It is sent once its connection is back;
@@ -901,8 +903,10 @@ Each command has one log row. A logged request reaches the browser like any resu
 
 **Results.** Browsers get a WebSocket message `downlink_result` with `id`, `status` and, when
 CoreScope refused or failed the command, `reason`. Nothing names the account, observer or target.
-Every browser gets every result. The id is random and cannot be guessed, but it is not secret: the
-observer and its broker see it too. A browser shows a result only for an id it sent itself. The
+Every browser gets every result of a packet command. An update message's results are not on this
+stream: they are read through the operator's and the site admin's own routes (Updates through
+MeshView, below). The id is random and cannot be guessed, but it is not secret: the observer and
+its broker see it too. A browser shows a result only for an id it sent itself. The
 server polls the log about once a second, so the WebSocket carries the **latest** status: a quick
 `sent` can replace `published` before it is seen. A browser must not wait for `published`, and a
 silent observer leaves the command at `published`.
@@ -935,11 +939,14 @@ came last would win.
 
 **The audit log** (`gateway_log`, written by the ingestor): time, account, observer, target, source,
 route, type, length, packet hash, status and reason, the listener (`via`), `kind = 'telemetry'` for
-telemetry's rows, and for `ANON_REQ` the sender key, which travels in clear. It is pruned hourly to
-`logDays`, also while the gateway is off, except the row changed last: each change takes the next
-`seq`, and the browser's results follow `seq`, so that row keeps a number from coming again. It
-outlives `logDays` only while nothing new is logged. It is not a privacy promise: the packet itself
-becomes public anyway (§13, T7).
+telemetry's rows, `kind = 'update'` for update messages' rows, with the build the Scout ran before
+and after and the outcome (below), and for `ANON_REQ` the sender key, which travels in clear. It is
+pruned hourly to `logDays`, also while the gateway is off, except the row changed last: each change
+takes the next `seq`, and the browser's results follow `seq`, so that row keeps a number from coming
+again. It outlives `logDays` only while nothing new is logged. An update a Scout answered `started`
+is kept at least 168 hours, whatever `logDays`, so a short log cannot shorten
+`updates.perScoutHours`. It is not a privacy promise: the packet itself becomes public anyway (§13,
+T7).
 
 **Config** (`gateway`, read by both binaries at start, so a change needs both restarted). A number
 outside its range is the default, except where the range says otherwise:
@@ -962,6 +969,10 @@ outside its range is the default, except where the range says otherwise:
 | `observerSpacingSeconds` | 3 | 1–600 | The least time between two commands through one observer |
 | `observerFreshMinutes` | 15 | 1–1440 | How recent an observer's `on` must be |
 | `logDays` | 30 | 1–3650 | How long the audit log is kept |
+| `updates.enabled` | off | — | Updates through MeshView (Scout), read from this exact key only. It also needs the gateway on |
+| `updates.perScoutHours` | 6 | 1–168 | At most one update a Scout answered `started` in this many hours; an answer that started nothing does not count |
+| `updates.confirmMinutes` | 12 | 1–60 | How long a new build counts as updated, not confirmed, from its first status |
+| `updates.noNewVersionMinutes` | 30 | 15–60 | An update with no outcome this long after `started` is "no new version seen" |
 | `adminKeysMax` | 20 | 1–100 | Reported admin keys kept per account and node (§11) |
 | `adminIdleMinutes` | 10 | 1–60 | Minutes without a command before the console locks its keys (§10) |
 | `removeWaitSeconds` | 6 | 5–60 | The wait after a removal before the access list is read again (§11) |
@@ -1015,24 +1026,28 @@ Two flags tell a page what is on: `GET /api/account/config` has `adminConsole`, 
 
 ### Updates through MeshView (Scout)
 
-*Status:* nothing here is built in CoreScope. Its routes, config keys and limits are not in the
-tables above; they are named when it is built. Each rule says what is decided and what is proposed.
+*Status:* built in a small form, off by default: the operator and site admins ask one Scout at a
+time, and CoreScope logs each update and reads its outcome. Not built: the owner's door, asking
+all at once, and how "behind" is judged. Its config keys are in the table above.
 
 | Rule | Status |
 |---|---|
-| **On only when** the gateway is on and the operator has switched updates on in the config. Off by default. | Proposed |
-| **Who may ask.** The instance's operator, with the API key, for one Scout or for all of them. And an account with an active, verified link to the Scout's own node, for that Scout; the observer's key is its node's key. Nobody else, and a `self_reported` link does not count. | Decided: the operator, for one or all; the owner, for their own. Proposed: the link rule, as for a target. |
+| **On only when** the gateway is on and the operator has switched updates on in the config. Off by default. | Built: `updates.enabled`, off by default. |
+| **Who may ask.** The instance's operator, with the API key, for one Scout or for all of them. And an account with an active, verified link to the Scout's own node, for that Scout; the observer's key is its node's key. And a site admin (`siteAdminAccounts`), for any Scout, one at a time, on the main app's listener; the ingestor checks the account against its own list again. Nobody else, and a `self_reported` link does not count. | Decided: the operator, for one or all; site admins, for any Scout (2026-12-24); the owner, for their own. Built: the operator, for one; site admins. Not built: all at once, and the owner. |
 | **The owner's door.** The main app's listener, with the account's session and its write check, as for the telemetry opt-in. Every account with an active verified link to the Scout's node may ask, as every owner check in this section works. Not the admin console's listener: an update uses no admin key. | Proposed |
-| **Which Scout.** One whose last live status said `update: true`, as recently as a packet command needs (`observerFreshMinutes`), through a source in `sources`. Its `state` need not be `on`. The message goes out through that same source, one request per Scout at a time. | Proposed |
-| **Limits.** Only CoreScope limits how often a Scout is asked: the Scout sets no limit of its own (§5, T17). | Decided. The numbers are not set yet. |
+| **The operator's door.** `POST /api/admin/gateway/update/{observer}`, with the instance's API key, asks one Scout to update; no body. CoreScope answers the first check that fails, in this order: the gateway is on (403 `gateway_disabled`); `updates.enabled` (403 `updates_disabled`); the database has the update migration (503 `not_ready`); the observer reported a downlink object at `v` 1 within `observerFreshMinutes`, through a source in `sources`, and is not in `observerBlacklist`, its state need not be `on` (409 `observer_unavailable`); that status says `update: true` (409 `observer_no_update`); no update of it is under way (409 `update_in_progress`); it answered no update `started` within `updates.perScoutHours` (429 `update_limit`, with `Retry-After`). It then queues the request through the source that status came through and answers 202 `{id}`; the ingestor checks it all again, logs it with no account and publishes it. A full queue is 503 with `Retry-After`. `GET /api/admin/gateway/update`, with the same key, lists the Scouts with a fresh downlink status (state `off` included) and whether each can be asked now, the newest 200 update rows, and with `?request={id}` that request's state. | Built. |
+| **The site admin's door.** An account that `siteAdminAccounts` names may ask any Scout to update, through `POST /api/gateway/update/{observer}` on the main app's listener only, with its session and the write check every account write has (same-origin JSON). The admin console's listener has no such route: there a site admin is an account like any other. The server answers 404 while the gateway is off or `allowCompanions` leaves the account out, 401 without a session and 403 `not_site_admin` for any other account. Past that it runs the operator's checks in the same order with the same reasons, and queues the request with the account, marked as a site admin's. The ingestor checks the site admin list and `allowCompanions` again before it publishes, and logs the account with `site_admin` set. `GET /api/gateway/update/{observer}` gives a site admin the Scout as the operator's list has it, without its source, whether it can be asked now, and what came of the account's own newest request for it. A request id reads back only for the account's own requests. A site admin never sees the operator's or another account's requests. | Decided 2026-12-24. Built. |
+| **Which Scout.** One whose last live status said `update: true`, as recently as a packet command needs (`observerFreshMinutes`), through a source in `sources`. Its `state` need not be `on`. The message goes out through that same source, one request per Scout at a time. | Built. The request names the source, and it must be the one the status came through. |
+| **Limits.** Only CoreScope limits how often a Scout is asked: the Scout sets no limit of its own (§5, T17). At most one update the Scout answered `started` every `updates.perScoutHours` hours (default 6), whoever asked. An answer that started nothing, `dropped` with any reason, does not count, so the next request may go at once. One request per Scout at a time: an update holds its Scout from its log row until its first answer, two minutes at most, and after `started` until it has an outcome. | Decided 2026-12-24: one every 6 hours. Built. |
 | **All at once** is one request from the operator. The messages go out spread, one Scout every 10 s, and the operator can stop the rest. | Decided: spread. Proposed: 10 s and the stop. |
 | **Nothing to choose.** CoreScope names no build and no channel (§3). It reads no release file either: a Scout is behind when its build number is lower than the highest one reported on the same channel. | How "behind" is judged: decided. The message's form: proposed. |
 | **Version unknown.** A Scout that reports no build number, or no channel, is shown as "version unknown": never as up to date and never as behind, and it does not count toward any channel's highest build number. The operator, or its owner, can still ask it to update one at a time; the Scout itself decides whether there is a build for it (§5, check 7). | Decided 2026-12-16. Not built. |
-| **Who sees `update`.** The operator, and the Scout's owner for their own Scout. No other user and no public answer carries it, unlike `cli`, which every signed-in user's observer list has. So the observer list other users get leaves `update` out. The state gives it away too: a Scout sends `state: "off"` only while updates are on, and `GET /api/gateway/observers` gives every signed-in user each observer's `state`. So that list, for anyone but the operator and that Scout's owner, is to leave out a row whose state is `off`. Such a row is not usable for packets anyway. | Decided: who sees it. Proposed: leaving out a row whose state is `off`. |
-| **The audit log.** Each update message has a log row of its own: the time, who asked (the operator or the account), the Scout and the result. The log is the operator's alone: a Scout's owner is not shown the updates others asked of their Scout, only the result of a request they made themselves. | Decided: who sees it. Proposed: the row. |
-| **Results.** A result is read from the result topic and shown to whoever asked. After `started`, the outcome is read from the Scout's `firmware_version` (§6). One more result for the same `id` counts after `started`: `failed` or `dropped` (§6). For every other command, and for an update message answered otherwise, only the first counts. Without that second result, CoreScope could not tell an update that was switched off, or that failed while the Scout kept running, from one that is still under way. | Proposed |
-| **An unknown `started`.** A `started` for an id no update message of CoreScope's is waiting on, or a second `started` for an id whose result already came (a resent id can start another update, §12), is no result of any request. It gets a log row of its own, for the operator only: the time, the Scout, the id and that nobody asked. So an update that someone else's message started, or a resend did, still shows. | Decided 2026-12-16. Not built. |
-| **Packet commands are unchanged.** They still need `state: "on"`. A status with `state: "off"` and `update: true` keeps the Scout stored and gives it no packets. | Built for packets (above); `update` proposed |
+| **Who sees `update`.** The operator, and a site admin (`gateway.siteAdminAccounts`), for every Scout. No other user and no public answer carries it. A Scout's owner is to see it for their own Scout as well. | Decided. Built for the operator and site admins (their update routes). Not built for the owner. Every signed-in user's observer list leaves out a row whose state is `off`, the owner's included. |
+| **The audit log.** Each update message has a log row of its own: the time, who asked (the operator or the account), the Scout and the result. The log is the operator's alone: a Scout's owner is not shown the updates others asked of their Scout, only the result of a request they made themselves. | Decided: who sees it. Built: the row, with the account, `site_admin`, the build before and after and the outcome. |
+| **Results.** A result is read from the result topic and shown to whoever asked. `started` is a result. One more result for the same `id` counts after it: `failed` or `dropped`, with any reason (§6). It takes the row's status and reason and wins over what a status suggested, before or after it. `started_at` stays, so the per-Scout limit still counts the update. A second `started` and a third result are ignored. For every other command, and for an update message answered otherwise, only the first counts. | Built. |
+| **The outcome.** After `started`, CoreScope reads the outcome from the Scout's live statuses through the source the update went out through. It compares `firmware_version` with the build the Scout reported when the update was published, and treats `uptime_secs` lower than the time since `started` as a restart. Another build: *updated, not confirmed* for `updates.confirmMinutes` from its first status, then *updated*. The old build after a restart: *back on the old build*. The old build without a restart, a minute or more after `started`: *the update did not succeed; the Scout runs the old build*. None of these within `updates.noNewVersionMinutes` after `started`: *no new version seen*. One more result wins (Results). | Built. |
+| **An unknown `started`.** A `started` for an id that has no log row is no result of any request. It gets a log row of its own, for the operator only: the time, the Scout, the id, and that nobody asked. It holds no Scout and counts against no limit. There is at most one such row per Scout in two minutes. A second `started` for an id whose result already came is ignored. | Decided 2026-12-16 and 2026-12-24. Built. |
+| **Packet commands are unchanged.** They still need `state: "on"`. A status with `state: "off"` and `update: true` keeps the Scout stored and gives it no packets. | Built. |
 
 ## 10. Browser rules
 
@@ -1961,8 +1976,8 @@ built. T22 to T24 are background telemetry's, as built (§16).
 | T14 | An admin key is used without its owner | Nothing secret is stored: each node key is worked out from the admin passkey's PRF result when the console is unlocked (D2b, §10), so a copy of the browser profile gives nothing without the passkey and its user verification. The keys are usable only while unlocked in the admin console (§10), and during that time by any script in the console: an XSS hole, a compromised server (T5), or someone at the unlocked browser. Such a script can run CLI as admin, and can decrypt any archived packet of an unlocked key. It can also seal CLI packets with future timestamps and carry them off; sent later from any radio, they still work while the key stays admin (§12). It never sees a raw shared secret (§10). A script that runs while the user unlocks can do more: take the PRF result itself, by wrapping the console's own WebAuthn or WebCrypto calls or by asking the passkey (the user sees the usual passkey prompt). With those 32 bytes it can work out the key of every node for that passkey, anywhere and past any lock, for as long as the passkey is in use; each key works until it is removed from its node, and all of them go only by moving every node to a new admin passkey (§11). The main app cannot ask for the admin passkey: its RP ID is the console's host name, which is neither the main app's host nor a parent of it. Any script on the console's origin can also rewrite the console's records, which are kept in the clear (§10), and could show another key in the enrolment box (§11, step 1). No node password is sealed under a key: enrolment uses `setperm` from the owner's client, and the console refuses commands that set or show a password (§11). Answers: the passkey's user verification and the short unlock window; the console on its own host name with a strict CSP and Trusted Types, apart from pages that render node-controlled text, with its own sign-in and a mark only the console knows (D2c, §10); CLI accepted only through the console's listener; `allowCli`; CLI only through observers the account owns; `cliPerHour`; the audit log; the access-list check when the owner checks (in every session before 2026-12-10), which flags unknown admin entries; removal from the console or from the owner's own client; a move to a new admin passkey. |
 | T15 | MeshView's data, read on the console's origin, brings a script or a credential there | The data door (§10): only with the console's session; never the account, console, operator, debug or backup routes, nor the gateway's send route; `GET` only; no cookie, `Authorization` or `X-API-Key` passed on; only JSON and raster images out, under the console's own headers (CSP, `nosniff`, no CORS, cookies or redirects from MeshView). The answers hold node-controlled text, so the console shows them as text only, and Trusted Types makes any HTML sink throw. What is left is a flaw in how the console draws that text, on the origin where the keys are unlocked (T14). |
 | T16 | A planted hand-over token signs the console in to another account | A link with another account's token, opened within its 60 s, does that (§10). The cost is accepted (§16). The console shows the signed-in account's companion fingerprint, and lists only that account's repeaters. The admin keys never leave the console and do not depend on the account: the same passkey gives the same keys whatever account the console is signed in to. What the console does meanwhile is that account's: its reports go there, and its commands are charged and logged to it. A token works once. |
-| T17 | Someone starts updates who should not: with a publisher's broker login, with CoreScope's operator key, or as CoreScope itself | **They can** start an update on every Scout that says `update: true`, to the build named by the release file meshview.dk serves for that Scout's board and channel, when that is a build the Scout does not count as up to date (§5, check 7). Each such Scout is off the air for about 30 s. With a broker login that can be all of them in the same minute, since CoreScope's spreading (§9) does not bind it. They can also hold a Scout's mesh loop for as long as each look takes (each network step can wait up to 20 s), and with a broker login as often as they send the message: as decided, the Scout has no limit of its own (§5), so its radio can be kept from relaying for as long as the login works, and packet commands that arrive beyond the inbox's four places are lost. **They cannot** name an address, a file, a version or a channel; make a Scout install anything but the build its release file on meshview.dk names, which is what its owner's own `ota update` would install; reach a Scout whose owner switched updates off, a Scout through any connection but MeshView's, or any other observer build; send a packet or read anything with it. Answers: the message has nothing to choose (§3); the Scout's own checks (§5); the owner's switch (§8); the publish rule (§9); on the honest path, CoreScope's limits, its spreading and its audit log (§9, not built). |
-| T18 | A Scout is given a build that does not come from MeshView | A Scout reads its release file only from meshview.dk, and downloads the build from the HTTPS address that file names, both over TLS checked against the root certificates in its firmware. Among its checks, it installs only a build it does not count as up to date and that fits its partition layout (§5). The update message names no address (§3), so it cannot point a Scout anywhere else. A new build is to go to the beta channel first, and on the honest path spreading and the stop limit how fast it reaches the Scouts (§9, not built). The owner's switch turns updates through MeshView off. |
+| T17 | Someone starts updates who should not: with a publisher's broker login, with CoreScope's operator key, or as CoreScope itself | **They can** start an update on every Scout that says `update: true`, to the build named by the release file meshview.dk serves for that Scout's board and channel, when that is a build the Scout does not count as up to date (§5, check 7). Each such Scout is off the air for about 30 s. With a broker login that can be all of them in the same minute, since CoreScope's spreading (§9) does not bind it. They can also hold a Scout's mesh loop for as long as each look takes (each network step can wait up to 20 s), and with a broker login as often as they send the message: as decided, the Scout has no limit of its own (§5), so its radio can be kept from relaying for as long as the login works, and packet commands that arrive beyond the inbox's four places are lost. **They cannot** name an address, a file, a version or a channel; make a Scout install anything but the build its release file on meshview.dk names, which is what its owner's own `ota update` would install; reach a Scout whose owner switched updates off, a Scout through any connection but MeshView's, or any other observer build; send a packet or read anything with it. Answers: the message has nothing to choose (§3); the Scout's own checks (§5); the owner's switch (§8); the publish rule (§9); on the honest path, CoreScope's limit of one update per Scout every `updates.perScoutHours` and its audit log, which also logs an update nobody asked for (§9); its spreading is not built. |
+| T18 | A Scout is given a build that does not come from MeshView | A Scout reads its release file only from meshview.dk, and downloads the build from the HTTPS address that file names, both over TLS checked against the root certificates in its firmware. Among its checks, it installs only a build it does not count as up to date and that fits its partition layout (§5). The update message names no address (§3), so it cannot point a Scout anywhere else. On the honest path MeshView asks one Scout at a time, and each at most once in `updates.perScoutHours` hours (default 6) (§9). Asking all at once, spread out and with a stop, is not built. The owner's switch turns updates through MeshView off. |
 | T19 | Someone on a Scout's network path answers its first look for a build | That look (§5, check 7) reads the release file over plain HTTP. A forged answer can make the Scout say `up_to_date` or `needs_cable`, and so hold an update back. It cannot make the Scout install anything: before the download the Scout reads its release file again, only from meshview.dk, and downloads the build from the HTTPS address that file names, both over TLS. A forged answer that says a build is there makes the Scout answer `started` and go offline for about 30 s, each time MeshView asks. A second result may follow once it is back: usually `failed`, or `dropped` if updates were switched off in between (§6). Read in the Scout firmware's code, not tried. |
 | T20 | A new build starts but cannot reach MeshView, on many Scouts at once | Not solved in what is built. A build that dies at its start goes back by itself. One that starts and cannot connect stays. Proposed, not built: a new build proves itself within 10 minutes or the Scout goes back (§16). Until then: beta first, spreading, and the stop (§9, not built). |
 | T21 | A Scout sends for others, or is updated, without its owner having chosen it | The terms on the flash page, read before installing (§8; the page is not built). The device's own page shows what is in force and says when it is the default (built in the Scout firmware). The default holds for MeshView's slot only, within the checks and the budget of a hand-made `on`. No Scout build undoes an owner's off that its saved settings still hold; §8 says the cases that lose it. |
@@ -2065,14 +2080,14 @@ A Scout's status on MeshView's connection with downlink off and updates on carri
 | Repeaters before firmware 1.14.0 | They cannot answer anything the gateway sends: the admin console, Remote access on the node page and the server's telemetry. Every packet carries path length `0x40`, which they read as 64 path bytes, so they drop it (§14). The pages warn where the repeater's firmware version is known and older. Where no answer came they do not name the firmware: there it read as a guess, also for a repeater that had answered before (decided on 2026-12-18). |
 | A CoreScope image from before the telemetry storage | Its first start after the upgrade drops the old readings table with everything in it, without a copy. An image from before that, run as a rollback, shows only what it collects itself on a new empty table, and the next upgrade drops that table again. So a rollback past the telemetry storage loses the readings taken while it ran. |
 | An observer build from before the update message | Its status has no `update`, so it is never to be sent one. If one arrives anyway it has no `tx`, and is dropped with `bad_json`. Nothing is sent or flashed. *Built: this is how the older builds read a message (§14).* |
-| This CoreScope, as built, with a Scout | It never sends the update message. It ignores `update` in the `downlink` object, as any unknown key, and reads `role` (§6). From a Scout whose owner switched downlink off and left updates on, it gets `state: "off"` where it got no object before: it stores that state, lists the observer as not usable, and sends it nothing. *Read in this code.* |
+| This CoreScope, as built, with a Scout | It sends the update message only while `updates.enabled` is on and the operator or a site admin asks (§9). It reads `update` in the `downlink` object and `role` (§6). From a Scout whose owner switched downlink off and left updates on, it gets `state: "off"` where it got no object before: it stores that state, lists the observer as not usable, and sends it nothing. *Read in this code.* |
 | A Scout on a broker without the rules of §9 | As "Newer observers on an older broker", but by default and without its owner's doing (§8). Its updates through MeshView are refused with it, and `update` reads `false`. *Built in the Scout firmware.* |
 
 A breaking change raises `v`. The observer reports the version it speaks in `downlink.v`, and
 CoreScope sends only versions the observer reports. A new kind of message stays inside a version
 when two things hold: an observer that does not know it drops it and does nothing, and CoreScope
-sends it only to an observer whose status names the ability. The update message is such a kind:
-`do` inside v1, reported as `update` (proposed; built so in the Scout firmware). `v: 2` would not
+sends it only to an observer whose status names the ability. The update message is such a kind: `do`
+inside v1, reported as `update` (built so in the Scout firmware and in CoreScope). `v: 2` would not
 do: `downlink.v` is one number, so a Scout that reported 2 would get no packets from a CoreScope
 that knows only v1. And the ability needs a flag of its own anyway, since the owner's switch turns
 it off while the build still knows the message.
@@ -2148,9 +2163,9 @@ it off while the build still knows the message.
   warning, a constant in the page (below). Open: whether it moves to Customize.
 - **An account's own audit entries.** Nothing serves the audit log to an account today; the
   operator reads it from the database (§13, T8). Open: whether an account is shown its own entries.
-- **CoreScope's side of the update** (§9). Decided in part and not built: who may ask, who sees
-  what, the spreading and how "behind" is judged. Its routes, config keys and limits are named when
-  it is built.
+- **CoreScope's side of the update** (§9). Built in a small form: the operator's and site
+  admins' doors, the checks, the limit, the log and the outcome. Not built: the owner's door,
+  asking all at once with its spreading and stop, and how "behind" is judged.
 - **A way back from a build that does not work** (§13, T20). Proposed, not built, not tried on a
   device: a new build proves itself within 10 minutes of its first start, by joining WiFi and
   bringing MeshView's connection up, or the Scout restarts and its boot loader starts the old build
