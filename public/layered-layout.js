@@ -15,7 +15,8 @@
  *
  * Bounded: the heaviest edges are drawn first, up to maxEdges, and only as
  * long as their new ends fit in maxNodes; a node on no drawn edge is left
- * out. What was left out is counted, so the caller can say so.
+ * out. What was left out is counted, and the nodes on no edge at all apart
+ * from those the limits left out, so the caller can say why.
  *
  * Cost: O(E log E) to sort, then per sweep O(N log N + E); crossings are
  * counted per pair of edges between the same two columns, O(E^2) at the
@@ -70,12 +71,18 @@
   function select(nodes, edges, anchor, maxNodes, maxEdges) {
     var known = {};
     nodes.forEach(function (n) { if (n && n.key != null && n.key !== anchor) known[n.key] = n; });
-    var list = [];
+    var list = [], linked = {};
     edges.forEach(function (e) {
       if (!e || e.from === e.to) return;
       var okFrom = e.from === anchor || known[e.from], okTo = e.to === anchor || known[e.to];
-      if (okFrom && okTo) list.push({ from: e.from, to: e.to, count: Number(e.count) || 0 });
+      if (okFrom && okTo) {
+        list.push({ from: e.from, to: e.to, count: Number(e.count) || 0 });
+        linked[e.from] = true;
+        linked[e.to] = true;
+      }
     });
+    var unlinked = 0;
+    Object.keys(known).forEach(function (k) { if (!linked[k]) unlinked++; });
     list.sort(function (x, y) { return (y.count - x.count) || cmpStr(x.from, y.from) || cmpStr(x.to, y.to); });
     var drawn = [], used = {}, usedCount = 0;
     for (var i = 0; i < list.length && drawn.length < maxEdges; i++) {
@@ -88,7 +95,7 @@
       });
       drawn.push(e);
     }
-    return { edges: drawn, used: used, known: known, totalEdges: list.length, totalNodes: Object.keys(known).length };
+    return { edges: drawn, used: used, known: known, totalEdges: list.length, totalNodes: Object.keys(known).length, unlinked: unlinked };
   }
 
   // layout(graph, opts): graph is { anchor, nodes: [{ key, layer }],
@@ -96,7 +103,10 @@
   // in DEFAULTS. Returns { width, height, box, columns: [{ layer, x }],
   // nodes: [{ key, layer, col, row, x, y, anchor }], edges: [{ from, to,
   // count, width, d }], crossings, total: { nodes, edges }, left: { nodes,
-  // edges } }. d is an SVG path from the from-box to the to-box.
+  // edges, unlinked }, limits: { nodes, edges } }. d is an SVG path from the
+  // from-box to the to-box. left.unlinked counts the nodes on no edge of the
+  // input at all; the rest of left.nodes and all of left.edges were left out
+  // by the limits.
   function layout(graph, opts) {
     graph = graph || {};
     opts = opts || {};
@@ -209,7 +219,8 @@
       edges: outEdges,
       crossings: bestX,
       total: { nodes: sel.totalNodes, edges: sel.totalEdges },
-      left: { nodes: sel.totalNodes - keys.length, edges: sel.totalEdges - sel.edges.length },
+      left: { nodes: sel.totalNodes - keys.length, edges: sel.totalEdges - sel.edges.length, unlinked: sel.unlinked },
+      limits: { nodes: maxNodes, edges: maxEdges },
     };
   }
 

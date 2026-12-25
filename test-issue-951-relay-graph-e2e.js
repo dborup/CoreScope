@@ -12,8 +12,8 @@
 //     left, writes ?relaysGraph=1 without a history entry; a reload opens
 //     the same picture; closing drops the parameter.
 //  2. 1280x800, a routed answer over the caps (150 repeaters, 250 links,
-//     a hostile name, a dependency, 3 withheld hops): one line says what
-//     was left out, the drawing holds at most 60 repeaters, the name stays
+//     a hostile name, a dependency, 3 withheld hops, cut by the server):
+//     one line says what was left out and why, the drawing holds at most 60 repeaters, the name stays
 //     text, the dependency has the --warning outline; opened by keyboard
 //     (Enter), Tab reaches the scroll box and then a node link; while open
 //     no redraw without an action; a window switch while closed draws
@@ -86,7 +86,7 @@ function routed(hours) {
     anchor: { kind: 'observer', id: A, name: 'lutin-observer-1' },
     window: { hours, since: new Date(Date.now() - hours * 3600e3).toISOString(), max_hours: 168 },
     totals: { packets: 3214, observations: 9100, flood_observations: 8900, direct_observations: 200, direct_packets: 150, zero_hop_packets: 12,
-      hops: 22000, unresolved_hops: 880, one_byte_packets: 418, withheld_hops: 3, withheld_dependency: false, truncated: false },
+      hops: 22000, unresolved_hops: 880, one_byte_packets: 418, withheld_hops: 3, withheld_dependency: false, truncated: true },
     rules: { dependency_min_sole_share: 0.2, dependency_min_packets: 50, dependency_min_sender_areas: 2, min_edge_count: 3 },
     nodes, edges,
   };
@@ -104,7 +104,7 @@ function tall60() {
   }
   nodes.forEach((n, i) => edges.push({ from: n.key, to: n.layer === 1 ? A : nodes[i - 12].key, count: 200 - i }));
   const r = routed(24);
-  return Object.assign(r, { nodes, edges, totals: Object.assign({}, r.totals, { withheld_hops: 0 }) });
+  return Object.assign(r, { nodes, edges, totals: Object.assign({}, r.totals, { withheld_hops: 0, truncated: false }) });
 }
 
 // graphState: what the drawing shows, read from the page.
@@ -181,9 +181,13 @@ function expectedNodes(resp) {
     const want = expectedNodes(api);
     assert.equal(s.nodes.length, want.size + 1, 'repeaters on a link, and the observer');
     s.nodes.forEach(n => assert.ok(n.key === A || want.has(n.key), 'unexpected node ' + n.key));
-    assert.equal(s.note, want.size < api.nodes.length
-      ? 'Drawn: ' + want.size + ' of ' + api.nodes.length + ' repeaters and ' + api.edges.length + ' of ' + api.edges.length + ' links. Every repeater is in the list above.'
-      : '');
+    // Every repeater the answer has on no link is missing for that reason,
+    // and the note says so (review F3); the drawing's limit is not reached.
+    const unlinked = api.nodes.length - want.size;
+    assert.ok(unlinked > 0 && !api.totals.truncated && !api.totals.withheld_hops, 'fixture: ' + JSON.stringify([unlinked, api.totals]));
+    assert.equal(s.note, 'Drawn: ' + want.size + ' of ' + api.nodes.length + ' repeaters and ' + api.edges.length + ' of ' + api.edges.length + ' links. '
+      + unlinked + ' repeater' + (unlinked === 1 ? ' has' : 's have') + ' no link seen ' + api.rules.min_edge_count + ' or more times. Every repeater is in the list above.');
+    console.log('    note: ' + s.note);
     // Columns: the observer on the right, a farther hop never right of a nearer one.
     const anchor = s.nodes.find(n => n.key === A);
     const layer = {};
@@ -233,7 +237,14 @@ function expectedNodes(resp) {
     await page.waitForSelector('svg.obs-relays-graph-svg');
     const s = await graphState(page, '#obsRelaysRegion');
     assert.equal(s.notes, 1, 'one line');
-    assert.match(s.note, /^Drawn: \d+ of 150 repeaters and \d+ of 250 links\. Every repeater is in the list above\. 3 withheld hops are not drawn\.$/, s.note);
+    // Every repeater is on a link, so all that is missing is the drawing's
+    // limit (review F3), and the server's cut is said too (review F4).
+    const m = s.note.match(/^Drawn: (\d+) of 150 repeaters and (\d+) of 250 links\. (\d+) repeaters and (\d+) links are left out by the drawing's limit of 60 repeaters and 120 links\. Every repeater is in the list above\. The server cut its answer to stay fast, so more repeaters and links may exist than it sent\. 3 withheld hops are not drawn\.$/);
+    assert.ok(m, s.note);
+    assert.equal(Number(m[1]) + Number(m[3]), 150, s.note);
+    assert.equal(Number(m[2]) + Number(m[4]), 250, s.note);
+    assert.equal(Number(m[1]), s.nodes.length - 1, 'repeaters drawn');
+    assert.equal(Number(m[2]), s.edges, 'links drawn');
     assert.ok(s.nodes.length - 1 <= 60 && s.edges <= 120, s.nodes.length + ' nodes, ' + s.edges + ' links');
     assert.equal(s.links.length, s.edges);
     const host = s.nodes.find(n => n.key === key('a000'));

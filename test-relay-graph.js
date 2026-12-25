@@ -220,14 +220,44 @@ t('note: one line when something is left out, nothing when all is drawn', () => 
   const r = resp();
   const L = ctx.window.LayeredLayout;
   const res = L.layout(G.graphOf(r));
-  // "No links" has no edge: left out.
-  assert.strictEqual(G.note(r, res), 'Drawn: 3 of 4 repeaters and 3 of 3 links. Every repeater is in the list above.');
+  // "No links" has no edge: left out, and said why (review F3).
+  assert.strictEqual(G.note(r, res), 'Drawn: 3 of 4 repeaters and 3 of 3 links. 1 repeater has no link seen 3 or more times. Every repeater is in the list above.');
   const all = resp({ nodes: resp().nodes.slice(0, 3) });
   assert.strictEqual(G.note(all, L.layout(G.graphOf(all))), '');
   const withheld = resp({ nodes: resp().nodes.slice(0, 3) }, { withheld_hops: 2 });
   assert.strictEqual(G.note(withheld, L.layout(G.graphOf(withheld))), '2 withheld hops are not drawn.');
   const capped = L.layout(G.graphOf(r), { maxNodes: 1, maxEdges: 1 });
-  assert.strictEqual(G.note(r, capped), 'Drawn: 1 of 4 repeaters and 1 of 3 links. Every repeater is in the list above.');
+  assert.strictEqual(G.note(r, capped), 'Drawn: 1 of 4 repeaters and 1 of 3 links. 1 repeater has no link seen 3 or more times.'
+    + " 2 repeaters and 2 links are left out by the drawing's limit of 1 repeater and 1 link. Every repeater is in the list above.");
+});
+
+t('note says apart why repeaters are missing: no link, the drawing\'s limit, the server\'s limit (review F3, F4)', () => {
+  const L = ctx.window.LayeredLayout;
+  // Only the drawing's limit: one link between drawn repeaters left out, no repeater.
+  const a = key('aa11'), b = key('bb22');
+  const linked = resp({ nodes: resp().nodes.slice(0, 2), edges: [{ from: a, to: OBS, count: 50 }, { from: b, to: OBS, count: 40 }, { from: a, to: b, count: 3 }] });
+  const oneEdge = L.layout(G.graphOf(linked), { maxEdges: 2 });
+  assert.strictEqual(G.note(linked, oneEdge), "Drawn: 2 of 2 repeaters and 2 of 3 links. 1 link is left out by the drawing's limit of 60 repeaters and 2 links."
+    + ' Every repeater is in the list above.');
+  // Repeaters and links over the default caps.
+  const big = resp({ nodes: [], edges: [] });
+  for (let i = 0; i < 70; i++) {
+    big.nodes.push(node(key('d' + String(i).padStart(3, '0')), { name: 'R' + i }));
+    big.edges.push({ from: key('d' + String(i).padStart(3, '0')), to: OBS, count: 100 - i });
+  }
+  assert.strictEqual(G.note(big, L.layout(G.graphOf(big))), "Drawn: 60 of 70 repeaters and 60 of 70 links. 10 repeaters and 10 links are left out by the drawing's limit"
+    + ' of 60 repeaters and 120 links. Every repeater is in the list above.');
+  // The rule's own number, as the answer gives it.
+  const rule = resp(); rule.rules = Object.assign({}, rule.rules, { min_edge_count: 5 });
+  assert.ok(G.note(rule, L.layout(G.graphOf(rule))).includes('1 repeater has no link seen 5 or more times.'));
+  const noRule = resp(); delete noRule.rules;
+  assert.ok(G.note(noRule, L.layout(G.graphOf(noRule))).includes('1 repeater has no link in the answer.'));
+  // The server cut its answer: said even when the drawing holds all it sent, so "of N" is not read as the full total.
+  const cut = resp({ nodes: resp().nodes.slice(0, 3) }, { truncated: true });
+  assert.strictEqual(G.note(cut, L.layout(G.graphOf(cut))), 'The server cut its answer to stay fast, so more repeaters and links may exist than it sent.');
+  const cutAndLeft = resp({}, { truncated: true, withheld_hops: 1 });
+  assert.strictEqual(G.note(cutAndLeft, L.layout(G.graphOf(cutAndLeft))), 'Drawn: 3 of 4 repeaters and 3 of 3 links. 1 repeater has no link seen 3 or more times.'
+    + ' Every repeater is in the list above. The server cut its answer to stay fast, so more repeaters and links may exist than it sent. 1 withheld hop is not drawn.');
 });
 
 t('the note line is shown in the drawing when something is left out', () => {

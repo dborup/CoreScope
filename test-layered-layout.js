@@ -160,7 +160,7 @@ t('a node on no drawn edge is left out and counted, the anchor never counts', ()
   const res = L.layout(graph([n('a', 1), n('lonely', 2)], [e('a', ANCHOR, 5)]));
   assert.deepStrictEqual(plain(res.nodes.map(x => x.key).sort()), [ANCHOR, 'a']);
   assert.deepStrictEqual(plain(res.total), { nodes: 2, edges: 1 });
-  assert.deepStrictEqual(plain(res.left), { nodes: 1, edges: 0 });
+  assert.deepStrictEqual(plain(res.left), { nodes: 1, edges: 0, unlinked: 1 });
 });
 
 t('caps: the heaviest edges are drawn first, at most maxNodes nodes and maxEdges edges, the rest counted', () => {
@@ -173,19 +173,32 @@ t('caps: the heaviest edges are drawn first, at most maxNodes nodes and maxEdges
   assert.strictEqual(res.edges.length, 8);
   assert.strictEqual(res.nodes.length, 8 + 1, 'eight nodes and the anchor');
   assert.deepStrictEqual(plain(res.edges.map(x => x.count).sort((a, b) => b - a)), [100, 99, 98, 97, 96, 95, 94, 93]);
-  assert.deepStrictEqual(plain(res.left), { nodes: 42, edges: 42 });
+  assert.deepStrictEqual(plain(res.left), { nodes: 42, edges: 42, unlinked: 0 });
+  assert.deepStrictEqual(plain(res.limits), { nodes: 10, edges: 8 });
 
   const res2 = L.layout(graph(nodes, edges), { maxNodes: 5, maxEdges: 100 });
   assert.strictEqual(res2.nodes.length, 5 + 1);
   assert.strictEqual(res2.edges.length, 5);
-  assert.deepStrictEqual(plain(res2.left), { nodes: 45, edges: 45 });
+  assert.deepStrictEqual(plain(res2.left), { nodes: 45, edges: 45, unlinked: 0 });
 });
 
 t('the node cap skips an edge that needs two new nodes but keeps a lighter one between drawn nodes', () => {
   const res = L.layout(graph([n('a', 1), n('b', 2), n('c', 2), n('d', 3)],
     [e('a', ANCHOR, 50), e('b', 'a', 40), e('d', 'c', 30), e('b', ANCHOR, 5)]), { maxNodes: 2, maxEdges: 10 });
   assert.deepStrictEqual(plain(res.edges.map(x => x.from + '>' + x.to)), ['a>OBS', 'b>a', 'b>OBS']);
-  assert.deepStrictEqual(plain(res.left), { nodes: 2, edges: 1 });
+  assert.deepStrictEqual(plain(res.left), { nodes: 2, edges: 1, unlinked: 0 });
+});
+
+t('left.unlinked: repeaters on no link of the answer, apart from those the caps leave out (review F3)', () => {
+  // lonely: no link at all. gone: only a link to a key not in nodes, so none either.
+  // c: on a link, but left out by the node cap.
+  const res = L.layout(graph([n('a', 1), n('b', 2), n('c', 2), n('lonely', 1), n('gone', 3)],
+    [e('a', ANCHOR, 50), e('b', 'a', 40), e('c', 'a', 3), e('gone', 'nowhere', 99)]), { maxNodes: 2 });
+  assert.deepStrictEqual(plain(res.left), { nodes: 3, edges: 1, unlinked: 2 });
+  assert.deepStrictEqual(plain(res.limits), { nodes: 2, edges: L.MAX_EDGES });
+  const all = L.layout(graph([n('a', 1)], [e('a', ANCHOR, 5)]));
+  assert.deepStrictEqual(plain(all.left), { nodes: 0, edges: 0, unlinked: 0 });
+  assert.deepStrictEqual(plain(all.limits), { nodes: L.MAX_NODES, edges: L.MAX_EDGES });
 });
 
 t('no edges: nothing but the anchor, a usable size', () => {

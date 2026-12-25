@@ -79,14 +79,39 @@
     return endText(edge.from, resp, nodes) + ' → ' + endText(edge.to, resp, nodes) + ' · seen ' + count(c) + ' time' + (c === 1 ? '' : 's');
   }
 
-  // note: one line, or '' when the drawing holds everything.
+  function nOf(n, one) { return count(n) + ' ' + one + (n === 1 ? '' : 's'); }
+
+  // note: one line, or '' when the drawing holds everything. It says apart
+  // why repeaters are missing (PR review F3, F4): no link seen often enough
+  // to be in the answer, the drawing's own limit, or the server's.
   function note(resp, res) {
     var parts = [];
-    if (res && (res.left.nodes > 0 || res.left.edges > 0)) {
-      parts.push('Drawn: ' + count(res.total.nodes - res.left.nodes) + ' of ' + count(res.total.nodes) + ' repeaters and '
-        + count(res.total.edges - res.left.edges) + ' of ' + count(res.total.edges) + ' links. Every repeater is in the list above.');
+    var t = (resp && resp.totals) || {};
+    var left = res && res.left;
+    if (left && (left.nodes > 0 || left.edges > 0)) {
+      parts.push('Drawn: ' + count(res.total.nodes - left.nodes) + ' of ' + count(res.total.nodes) + ' repeaters and '
+        + count(res.total.edges - left.edges) + ' of ' + count(res.total.edges) + ' links.');
+      var unlinked = left.unlinked || 0;
+      if (unlinked > 0) {
+        var min = resp && resp.rules && resp.rules.min_edge_count;
+        parts.push(nOf(unlinked, 'repeater') + (unlinked === 1 ? ' has' : ' have')
+          + (min > 0 ? ' no link seen ' + count(min) + ' or more times.' : ' no link in the answer.'));
+      }
+      var capNodes = left.nodes - unlinked, capEdges = left.edges;
+      if (capNodes > 0 || capEdges > 0) {
+        var what = [];
+        if (capNodes > 0) what.push(nOf(capNodes, 'repeater'));
+        if (capEdges > 0) what.push(nOf(capEdges, 'link'));
+        var many = what.length > 1 || (capNodes || capEdges) > 1;
+        parts.push(what.join(' and ') + (many ? ' are' : ' is') + " left out by the drawing's limit of "
+          + nOf(res.limits.nodes, 'repeater') + ' and ' + nOf(res.limits.edges, 'link') + '.');
+      }
+      parts.push('Every repeater is in the list above.');
     }
-    var w = (resp && resp.totals && resp.totals.withheld_hops) || 0;
+    // The server caps its answer too (observations, repeaters, links), so
+    // "of N" is then not the full total.
+    if (t.truncated) parts.push('The server cut its answer to stay fast, so more repeaters and links may exist than it sent.');
+    var w = t.withheld_hops || 0;
     if (w > 0) parts.push(count(w) + ' withheld hop' + (w === 1 ? ' is' : 's are') + ' not drawn.');
     return parts.join(' ');
   }
