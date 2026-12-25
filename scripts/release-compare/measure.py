@@ -123,9 +123,18 @@ def wait_jobs(logfile, t0, timeout=1800, min_wait=90):
     return None, sorted(set(JOB_START.findall(open(logfile, errors="replace").read())))
 
 
+def child_env(extra=None):
+    """The environment without the variables that both releases let override
+    their config: with DB_PATH or MQTT_BROKER set (a sourced .env), the
+    ingestor would write to that database or read from that broker."""
+    drop = ("DB_PATH", "MQTT_", "CORESCOPE_", "CHANNEL_KEYS_PATH", "CORS_ALLOWED_ORIGINS", "GOMEMLIMIT", "GOGC")
+    e = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+    e.update(extra or {})
+    return e
+
+
 def start(cmd, cwd, logfile, env=None):
-    e = dict(os.environ)
-    e.update(env or {})
+    e = child_env(env)
     f = open(logfile, "w")
     return subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=e)
 

@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import measure  # noqa: E402
@@ -62,6 +63,28 @@ class RestampDB(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             measure.restamp_db(self.db, self.stream)
         self.assertEqual(self.q("select timestamp from observations where id=1"), [(9,)])
+
+
+    def test_same_packet_heard_by_two_observers(self):
+        c = sqlite3.connect(self.db)
+        c.execute("update observations set raw_hex='R1A' where id=2")
+        c.commit()
+        c.close()
+        with open(self.stream, "a") as f:
+            f.write(json.dumps({"topic": "meshcore/AAA/O2/packets",
+                                "payload": {"raw": "R1A", "timestamp": iso(T0 + 60)}}) + "\n")
+        measure.restamp_db(self.db, self.stream)
+        self.assertEqual(self.q("select timestamp from observations where id < 3 order by id"), [(T0,), (T0 + 60,)])
+
+
+class ChildEnv(unittest.TestCase):
+    def test_nothing_overrides_the_config(self):
+        bad = {"DB_PATH": "/real.db", "MQTT_BROKER": "mqtt://real", "MQTT_TOPIC": "x", "CORESCOPE_INGESTOR_STATS": "y"}
+        with unittest.mock.patch.dict(os.environ, bad):
+            e = measure.child_env({"CORESCOPE_INGESTOR_STATS": "mine"})
+        self.assertEqual([k for k in bad if k in e], ["CORESCOPE_INGESTOR_STATS"])
+        self.assertEqual(e["CORESCOPE_INGESTOR_STATS"], "mine")
+        self.assertIn("PATH", e)
 
 
 class FreshDir(unittest.TestCase):
