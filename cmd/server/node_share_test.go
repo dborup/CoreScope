@@ -190,9 +190,10 @@ func TestNodeShare_ParseTable(t *testing.T) {
 		{"mixed case", "node=" + strings.ToUpper(nsRepeater[:10]) + nsRepeater[10:], 200},
 		{"v is ignored", "node=" + nsRepeater + "&v=abc123", 200},
 		{"tracking keys are ignored", "node=" + nsRepeater + "&fbclid=x1&utm_source=discord&gclid=y", 200},
-		{"63 characters", "node=" + nsRepeater[:63], 400},
+		{"63 characters (a #1770 prefix)", "node=" + nsRepeater[:63], 200},
 		{"65 characters", "node=" + nsRepeater + "a", 400},
-		{"an 8-character prefix (#772)", "node=" + nsRepeater[:8], 400},
+		{"an 8-character prefix (#772, #1770)", "node=" + nsRepeater[:8], 200},
+		{"a 7-character prefix", "node=" + nsRepeater[:7], 400},
 		{"not hex", "node=" + strings.Repeat("g", 64), 400},
 		{"empty", "node=", 400},
 		{"a duplicated key", "node=" + nsRepeater + "&node=" + nsRepeater, 400},
@@ -224,7 +225,8 @@ func TestNodeShare_ParseTable(t *testing.T) {
 			}
 		})
 	}
-	// The card route takes the same keys, and v only.
+	// The card route takes full keys only (#1770: not /p's prefixes), and
+	// v only.
 	for path, code := range map[string]int{
 		"/api/nodes/" + nsRepeater[:63] + "/card.png":                 400,
 		"/api/nodes/" + nsRepeater[:8] + "/card.png":                  400,
