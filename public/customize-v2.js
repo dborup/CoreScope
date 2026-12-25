@@ -2693,6 +2693,8 @@
       '.cv2-local-banner{font-size:10px;color:var(--text-muted);padding:4px 16px;background:var(--surface-1);border-bottom:1px solid var(--border);text-align:center;flex-shrink:0}',
       '.cust-close{background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-muted);padding:4px 8px;border-radius:4px}',
       '.cust-close:hover{background:var(--surface-3);color:var(--text)}',
+      // #1730: 44 px to hit on touch; the negative margin keeps the header's height.
+      '@media (pointer: coarse){.cust-close{min-width:44px;min-height:44px;margin:-8px -8px -8px 0}}',
       '.cust-inner{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0}',
       '.cust-body{flex:1;overflow-y:auto;min-height:0}',
       '.cust-tabs{display:flex;gap:0;border-bottom:1px solid var(--border);flex-shrink:0}',

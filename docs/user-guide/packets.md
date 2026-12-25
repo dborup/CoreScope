@@ -41,7 +41,7 @@ If [areas are configured](area-filter.md), an area pill bar appears above the pa
 
 Choose how far back to look: 15 minutes, 1 hour, 6 hours, 24 hours, etc. On mobile, the window is capped at 3 hours for performance.
 
-A packet belongs to the window in which it was **first heard**. If it was first heard before the window and another observer heard it again later, it is not in the list. Choose a longer window to see it.
+A packet belongs to the window in which it was **first heard**. If it was first heard before the window and another observer heard it again later, it is not in the list. Choose a longer window to see it. The first heard time is when CoreScope stored the first copy; later copies do not change it.
 
 ### Wireshark-style filter bar
 

@@ -61,6 +61,15 @@ func ensureGatewaySchema(rw *sql.DB, logf Logger) error {
 		}
 		logf("[dbschema] added %s column to observers", col)
 	}
+	// downlink_result_published_at is the published_at of the command whose
+	// result last moved downlink_left_ms, so an older decision that arrives
+	// later does not replace a newer one. NULL until a result moves it, and
+	// again after each live status: a status starts the comparison afresh.
+	// The ingestor's own: the server does not read it, so it is not one of
+	// GatewayObserverColumns.
+	if err := addColumnIfMissing(rw, "observers", "downlink_result_published_at", "INTEGER", logf); err != nil {
+		return err
+	}
 	// Made before the gateway tables the server probes for, so a server that
 	// reads observer names for the gateway finds it.
 	// PREFLIGHT: async=false reason="index on observers (~1k rows in prod): one pass over a small table, once"
@@ -330,7 +339,7 @@ func addColumnIfMissing(rw *sql.DB, table, col, decl string, logf Logger) error 
 	if err != nil || has {
 		return err
 	}
-	// PREFLIGHT: async=true reason="nullable or constant-default column ALTER on a gateway table (small, new with the gateway), SQLite only updates the schema, no row scan"
+	// PREFLIGHT: async=true reason="nullable or constant-default column ALTER on a gateway table (small, new with the gateway) or on observers (~1k rows in prod), SQLite only updates the schema, no row scan"
 	if _, err := rw.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, decl)); err != nil {
 		return err
 	}
