@@ -5163,8 +5163,9 @@ Nothing is written.
 ### POST /api/gateway/tx
 
 Send a ready-made, browser-encrypted packet to a node the account owns,
-through an observer on a node the account also owns. `404` while the gateway
-is off.
+through an observer on a node the account also owns. A site admin
+(`gateway.siteAdminAccounts`) may send Ping and Guest status to any repeater
+through any observer, on the main site only. `404` while the gateway is off.
 
 ```jsonc
 // Request
@@ -5181,7 +5182,9 @@ is off.
 
 ### GET /api/gateway/observers
 
-The observers that offer downlink to the account, newest first.
+The account's own observers that reported downlink within
+`observerFreshMinutes`, usable or not, newest first. A site admin gets every
+such observer. A blacklisted observer is left out.
 
 ```jsonc
 {

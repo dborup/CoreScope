@@ -327,7 +327,7 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 
 ## Gateway downlink
 
-`gateway` lets a signed-in owner send a ready-made packet to a node they own, through an observer that offers downlink: **Ping** and **Guest status** on the node page, and optional background telemetry. It is off unless `gateway.enabled` is `true` **and** owner accounts are on. The server and the ingestor read the same block; restart both after a change. The full design is in [the gateway downlink spec](../specs/gateway-downlink.md), and [Deployment](../deployment.md) covers the broker.
+`gateway` lets a signed-in owner send a ready-made packet to a node they own, through an observer that offers downlink on a node they also own (`siteAdminAccounts` below is the exception): **Ping** and **Guest status** on the node page, and optional background telemetry. It is off unless `gateway.enabled` is `true` **and** owner accounts are on. The server and the ingestor read the same block; restart both after a change. The full design is in [the gateway downlink spec](../specs/gateway-downlink.md), and [Deployment](../deployment.md) covers the broker.
 
 > **Warning:** the broker of each source in `gateway.sources` must let no one but CoreScope publish to `meshcore/downlink/+`. An observer sends what arrives there. Never name a source on the bundled Mosquitto, which lets any client publish.
 
@@ -337,7 +337,7 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 | `sources` | `[]` | The `mqttSources` (by name) whose broker carries downlink. |
 | `allowCompanions` | `[]` | When it lists companion public keys, the gateway is open only to the accounts of those companions; to every other account it looks off. A list of only invalid keys closes it to everyone. Meant for a test instance. |
 | `siteAdminAccounts` | `[]` | Account ids of the site's admins. They may send Ping and Guest status to any repeater, through any observer that offers downlink, within the same limits. Never CLI, never through the admin console; the log marks each such send. |
-| `allowCli` | `false` | Lets CLI commands through, and only from the admin console. Keep it off. |
+| `allowCli` | `false` | Lets CLI commands through, only from the admin console and through the account's own observer. No effect without `adminConsole.listen`. Leave it off unless your owners need the console's commands. |
 | `adminConsole.listen` | `""` | The admin console (`adminConsole`) gets its own address, for example `127.0.0.1:18092`. Never the site's own port. Empty: no console. |
 | `adminConsole.origin` | `""` | The console's exact public address, a host name of its own under the host of `branding.publicBaseUrl` (which must be set), with the same scheme. Never change it once admin keys exist. |
 | `adminConsole.sessionHours` | `8` | How long a console sign-in lasts. At most 24. |
@@ -347,22 +347,20 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 | `accountPerHour` | `60` | Commands per account per hour. At most 600. |
 | `accountBurst` | `10` | Commands one account may send in a burst. At most 100. |
 | `cliPerHour` | `30` | CLI commands per account per hour, on top of `accountPerHour`. At most 600. |
-| `floodLoginMinutes` | `10` | One flood login per account and node in this many minutes. |
+| `floodLoginMinutes` | `10` | One flood login per account and node in this many minutes. 1 to 1440. |
 | `instancePerHour` | `600` | Commands for the whole site per hour. At most 10000. |
-| `observerSpacingSeconds` | `3` | Least time between two commands through one observer. |
-| `observerFreshMinutes` | `15` | An observer is offered only while its last downlink status is this recent. |
-| `logDays` | `30` | Days the command log is kept. It holds who sent what kind of command through which observer, never the payload. |
+| `observerSpacingSeconds` | `3` | Least time between two commands through one observer. 1 to 600. |
+| `observerFreshMinutes` | `15` | An observer is offered only while its last downlink status is this recent. 1 to 1440. |
+| `logDays` | `30` | Days the command log is kept. It holds who sent what kind of command to which node through which observer and how it went, never the payload. 1 to 3650. |
 | `maxHops` | `1` | Most repeaters between the observer and the node, 0 to 4. `0` sends direct only. |
 | `ownRouteNeedsEvidence` | `false` | When `true`, an owner's own route is taken only when each of its links has evidence, as an offered route's links do. |
 
-A value out of range is the default.
-
-**Background telemetry** (`gateway.telemetry`) is off unless `gateway.telemetry.enabled` is `true` and the gateway is on. A verified owner turns it on for a repeater on its node page and grants the site's telemetry key read access on the repeater. The ingestor then asks the repeater for its status and sensors on a timer, and the readings are shown in the node page's **Telemetry** section for everyone. The ingestor makes the key `gateway-telemetry.key` next to the database on its first start; keep it with the database's backups.
+**Background telemetry** (`gateway.telemetry`) is off unless `gateway.telemetry.enabled` is `true` and the gateway is on. A verified owner turns it on for a repeater on its node page and grants the site's telemetry key read access on the repeater. Only routes through the owner's own observers are offered; if they stop owning that observer, collecting pauses until they link it again. The ingestor asks the repeater for its status and sensors on a timer, and the readings are shown in the node page's **Telemetry** section for everyone. The ingestor makes the key `gateway-telemetry.key` next to the database on its first start; keep it with the database's backups.
 
 | Field | Default | Description |
 |-------|---------|-------------|
 | `telemetry.enabled` | `false` | Turns background telemetry on. Read by its exact spelling. |
-| `telemetry.intervalMinutes` | `60` | Time between two requests to one repeater. At least 15, at most 10080. |
+| `telemetry.intervalMinutes` | `60` | Time between two requests to one repeater. At least 15 (a smaller value counts as 15), at most 10080. |
 | `telemetry.status` | `true` | Each turn asks for the status (battery, airtime, noise floor, packets). With `false` every turn asks the sensors. |
 | `telemetry.sensorsHours` | `3` | With the status on, the sensors are asked every this many hours. 1 to 168. |
 | `telemetry.dailyHours` | `24` | How often the firmware version, the neighbours and the clock are asked. 1 to 168. |
@@ -370,9 +368,11 @@ A value out of range is the default.
 | `telemetry.instancePerHour` | `200` | Telemetry requests for the whole site per hour, apart from the owners' limits. At most 10000. |
 | `telemetry.observerPerHour` | `20` | Telemetry requests per observer per hour. At most 600. |
 | `telemetry.backoffAfter` | `3` | Unanswered requests in a row before a repeater is asked less often. At most 100. |
-| `telemetry.backoffHours` | `6` | Then, hours between two requests. At most 168. |
+| `telemetry.backoffHours` | `6` | Then, hours between two requests. At most 168, and never shorter than `intervalMinutes`. |
 | `telemetry.switchHours` | `24` | With the owner's automatic switch on, the least time between two moves to another route. 1 to 168. |
-| `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools → Node Owners → Telemetry**). Its verified owners still see them. |
+| `telemetry.adminCanHide` | `false` | Lets the admin hide a repeater's graphs from its public node page (**Tools › Node Owners › Telemetry**). Its verified owners still see them. |
+
+In both tables a value out of range is the default, except `retentionDays` and `intervalMinutes`, as their rows say.
 
 ## Recommended advert settings
 
