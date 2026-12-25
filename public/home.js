@@ -568,7 +568,7 @@
   function areaEl(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
+    if (text != null) n.textContent = plainName(text); // #1751: names in the area card
     return n;
   }
 
@@ -1280,12 +1280,12 @@
     const dialog = document.getElementById('homeObserversDialog');
     if (!dialog) return;
     const cardName = trigger.closest('.my-node-card')?.querySelector('.mnc-name')?.textContent || 'Node';
-    dialog.querySelector('#homeObserversTitle').textContent = `${cardName} · ${heard.direct.length} direct, ${heard.relay.length} via relay`;
+    dialog.querySelector('#homeObserversTitle').textContent = `${plainName(cardName)} · ${heard.direct.length} direct, ${heard.relay.length} via relay`;
     const list = dialog.querySelector('.mnc-dialog-list');
     const fragment = document.createDocumentFragment();
     heard.direct.concat(heard.relay).forEach((observer, i) => {
       const item = document.createElement('li');
-      item.textContent = HeardBy.observerName(observer) + (i >= heard.direct.length ? ' (via relay)' : '');
+      item.textContent = plainName(HeardBy.observerName(observer)) + (i >= heard.direct.length ? ' (via relay)' : '');
       fragment.appendChild(item);
     });
     list.replaceChildren(fragment);
@@ -1501,7 +1501,17 @@
   }
 
   // ==================== HELPERS ====================
-  function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  // #1751: the shared escapeHtml of app.js, which also drops a name's
+  // direction marks; every call here is element text, nothing is read back.
+  // plainName (stripDirectionMarks, app.js) does the same for textContent.
+  // The bodies below only run without app.js, as in unit tests.
+  function escapeHtml(s) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(s);
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function plainName(s) {
+    return typeof window.stripDirectionMarks === 'function' ? window.stripDirectionMarks(s) : String(s);
+  }
   /* #368: one shared implementation, defined and exported by public/roles.js
      (which index.html loads before this file) so the Markdown link
      destinations in miniMarkdown() and the attribute sinks here cannot drift
@@ -1541,5 +1551,8 @@
     return html;
   }
 
+  window._homeEscapeHtmlForTest = escapeHtml;
+  window._homeAreaElForTest = areaEl;
+  window._homeShowObserversForTest = showObservers;
   registerPage('home', { init, destroy });
 })();

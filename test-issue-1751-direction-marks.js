@@ -273,5 +273,75 @@ test('30,000 path rows of 4 hops are not slower with the shared escapeHtml than 
   assert.ok(bestShared <= bestLocal * 1.25, 'shared ' + bestShared.toFixed(1) + ' ms vs local ' + bestLocal.toFixed(1) + ' ms');
 });
 
+// ---------------------------------------------------------------------------
+console.log('\n=== #1751: Home (home.js, my-mesh-overview.js) ===');
+
+function fakeEl(tag) {
+  return { tagName: tag, className: '', textContent: '', title: '', children: [], style: {}, dataset: {},
+    appendChild(c) { this.children.push(c); return c; }, setAttribute(k, v) { this[k] = v; },
+    replaceChildren(f) { this.children = f ? f.children : []; }, addEventListener() {} };
+}
+function loadHome(withApp) {
+  const noop = () => {};
+  const doc = { createElement: fakeEl, createDocumentFragment: () => fakeEl('#fragment'), getElementById: () => null,
+    querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, documentElement: fakeEl('html') };
+  const win = Object.assign({ addEventListener: noop, removeEventListener: noop }, shared(withApp));
+  const ctx = { window: win, document: doc, console, registerPage: noop, HeardBy: { observerName: (o) => o.name },
+    setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: noop } };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/home.js', 'utf8'), ctx, { filename: 'public/home.js' });
+  return { w: win, doc };
+}
+
+test('home.js escapeHtml: names drop their marks, all five characters are escaped', () => {
+  const { w } = loadHome(true);
+  assert.strictEqual(w._homeEscapeHtmlForTest('No' + RLO + 'de <b>"\''), 'Node &lt;b&gt;&quot;&#39;');
+});
+
+test('home.js alone: escapeHtml escapes & < > as before', () => {
+  const { w } = loadHome(false);
+  assert.strictEqual(w._homeEscapeHtmlForTest('a<b>&'), 'a&lt;b&gt;&amp;');
+});
+
+test('area card text (busiest repeaters) holds no mark', () => {
+  const { w } = loadHome(true);
+  const a = w._homeAreaElForTest('a', 'home-area-repeater', HOP_NAME);
+  assert.strictEqual(a.textContent, 'Repeater');
+  assert.strictEqual(w._homeAreaElForTest('p', '', null).textContent, '', 'no text stays unset');
+});
+
+test('observers dialog: the observer names hold no mark', () => {
+  const { w, doc } = loadHome(true);
+  const title = fakeEl('h2'), list = fakeEl('ul'), close = fakeEl('button');
+  const dialog = Object.assign(fakeEl('dialog'), { querySelector: (sel) => sel === '#homeObserversTitle' ? title : sel === '.mnc-dialog-list' ? list : close,
+    showModal() {}, close() {} });
+  const trigger = { closest: () => ({ querySelector: () => ({ textContent: 'My node' }) }) };
+  doc.getElementById = (id) => (id === 'homeObserversDialog' ? dialog : null);
+  w._homeShowObserversForTest(trigger, { direct: [{ name: 'Obs' + PDI + RLO + ' A' }], relay: [{ name: LRI + 'Obs B' }] });
+  assert.ok(!MARK_RE.test(title.textContent), title.textContent);
+  const names = list.children.map(c => c.textContent);
+  assert.deepStrictEqual(names, ['Obs A', 'Obs B (via relay)']);
+});
+
+function loadOverview(withApp) {
+  const ctx = Object.assign({ console }, shared(withApp));
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/my-mesh-overview.js', 'utf8'), ctx, { filename: 'public/my-mesh-overview.js' });
+  return ctx.MyMeshOverview;
+}
+
+test('My Mesh cards and list rows (shared el): text holds no mark', () => {
+  const MMO = loadOverview(true);
+  const doc = { createElement: fakeEl };
+  assert.strictEqual(MMO.parts.el(doc, 'div', 'mnc-name', HOP_NAME).textContent, 'Repeater');
+  assert.strictEqual(MMO.parts.el(doc, 'span', 'x', 7).textContent, '7');
+});
+
+test('my-mesh-overview.js alone: text as given', () => {
+  const MMO = loadOverview(false);
+  assert.strictEqual(MMO.parts.el({ createElement: fakeEl }, 'div', 'mnc-name', HOP_NAME).textContent, HOP_NAME);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
