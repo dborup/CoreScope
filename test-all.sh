@@ -641,6 +641,7 @@ run test-test-all.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
 run test-ci-shard-parallel.js
+run test-ci-sleep-audit.js
 run test-api-ready-helper.js
 run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
