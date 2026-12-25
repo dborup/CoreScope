@@ -34,8 +34,8 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-const RLO = '‮', PDI = '⁩';
-const MARK_RE = /[‪-‮⁦-⁩]/;
+const RLO = '\u202e', PDI = '\u2069';
+const MARK_RE = /[\u202a-\u202e\u2066-\u2069]/;
 function mark(v, kind) { return (typeof v !== 'string' || v.length < 4) ? v : v.slice(0, 3) + (kind === 'obs' ? PDI + RLO : RLO) + v.slice(3); }
 function walk(o) {
   if (Array.isArray(o)) { o.forEach(walk); return; }

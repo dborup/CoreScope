@@ -1529,7 +1529,7 @@ function escapeHtml(s) {
 function stripDirectionMarks(s) {
   if (s == null) return '';
   var t = String(s);
-  return /[‪-‮⁦-⁩]/.test(t) ? t.replace(/[‪-‮⁦-⁩]/g, '') : t;
+  return /[\u202a-\u202e\u2066-\u2069]/.test(t) ? t.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : t;
 }
 
 /* Global debounce */
