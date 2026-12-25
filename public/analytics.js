@@ -2745,21 +2745,43 @@
     return size >= 1 && size <= 3 ? ` (${size}-byte)` : '';
   }
 
+  // #1786: the group's best pair (most first-hop neighbours in common,
+  // then the closest) and, when it is another pair, the closest one. The
+  // server sends null for what it does not know: said as unknown, never 0.
+  function collisionPairsHtml(c) {
+    const pairs = c.pairs || [];
+    if (!pairs.length) return '';
+    const names = {};
+    for (const m of c.nodes || []) names[m.public_key] = m.name || m.public_key.slice(0, 8);
+    const nm = pk => `<strong>${esc(names[pk] || String(pk || '').slice(0, 8))}</strong>`;
+    const top = pairs[0];
+    const facts = [top.dist_km != null ? formatDistance(top.dist_km) : 'distance unknown'];
+    if (top.common_neighbors == null) facts.push('neighbours unknown');
+    else facts.push(top.common_neighbors ? `${top.common_neighbors} neighbour${top.common_neighbors === 1 ? '' : 's'} in common` : 'no neighbours in common');
+    if (top.are_neighbors) facts.push('neighbours of each other');
+    let html = `<div>${nm(top.a)} ↔ ${nm(top.b)}: ${facts.join(' · ')}</div>`;
+    const cp = c.closest_pair;
+    if (cp && cp.length === 2 && c.min_dist_km != null && !(cp[0] === top.a && cp[1] === top.b)) {
+      html += `<div>Closest: ${nm(cp[0])} ↔ ${nm(cp[1])}, ${formatDistance(c.min_dist_km)}</div>`;
+    }
+    return `<div class="collision-pairs text-muted" style="font-size:0.8em;margin-bottom:4px">${html}</div>`;
+  }
+
   function collisionRowHtml(c, bytes, showAppearances, t50, t200) {
     const scope = `on ${bytes}-byte paths`;
     let badge, tooltip;
     if (c.classification === 'local') {
-      badge = `<span class="badge collision-class collision-class-local" title="All nodes within ${t50} — likely true collision ${scope}, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
-      tooltip = `Nodes close enough for direct RF — probably genuine prefix collision ${scope}`;
+      badge = `<span class="badge collision-class collision-class-local" title="Closest pair within ${t50} — likely true collision ${scope}, same RF neighborhood"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</span>`;
+      tooltip = `The closest pair is close enough for direct RF — probably genuine prefix collision ${scope}`;
     } else if (c.classification === 'regional') {
-      badge = `<span class="badge collision-class collision-class-regional" title="Nodes ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
+      badge = `<span class="badge collision-class collision-class-regional" title="Closest pair ${t50}–${t200} apart — edge of LoRa range, could be atmospheric"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</span>`;
       tooltip = 'At edge of 915MHz range — could indicate atmospheric ducting or hilltop-to-hilltop links';
     } else if (c.classification === 'distant') {
-      badge = `<span class="badge collision-class collision-class-distant" title="Nodes >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
+      badge = `<span class="badge collision-class collision-class-distant" title="Every pair with known positions >${t200} apart — beyond typical 915MHz range"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</span>`;
       tooltip = 'Beyond typical LoRa range — likely internet bridging, MQTT gateway, or separate mesh networks sharing prefix';
     } else {
       badge = '<span class="badge collision-class collision-class-unknown"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</span>';
-      tooltip = 'Not enough coordinate data to classify';
+      tooltip = 'Fewer than two positions, so no distance to classify by';
     }
     const nodes = c.nodes || [];
     // A node set to a larger size answers to these first bytes only when a
@@ -2773,7 +2795,7 @@
           ${showAppearances ? `<td role="cell" class="collision-appearances">${(c.appearances || 0).toLocaleString()}</td>` : ''}
           <td role="cell" class="collision-dist">${distStr}</td>
           <td role="cell" title="${tooltip}">${badge}${note}</td>
-          <td role="cell" class="collision-nodes">${nodes.map(m => {
+          <td role="cell" class="collision-nodes">${collisionPairsHtml(c)}${nodes.map(m => {
             const loc = (m.lat && m.lon && !(m.lat === 0 && m.lon === 0))
               ? ` <span class="text-muted" style="font-size:0.75em">(${m.lat.toFixed(2)}, ${m.lon.toFixed(2)})</span>`
               : ' <span class="text-muted" style="font-size:0.75em">(no coords)</span>';
@@ -2840,9 +2862,12 @@
     </table>
     ${moreBar}
     <div class="text-muted" style="padding:8px;font-size:0.8em">
+      The assessment follows the closest pair with known positions:
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-buildings"/></svg> Local</strong> &lt;${t50}: true prefix collision on ${bytes}-byte paths, same mesh area &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
-      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong> &gt;${t200}: beyond 915MHz range — internet bridge, MQTT gateway, or separate networks
+      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong>: every pair &gt;${t200} apart, beyond 915MHz range — internet bridge, MQTT gateway, or separate networks &nbsp;
+      <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</strong>: fewer than two positions; listed by its neighbours in common like any other row.
+      Rows with the most first-hop neighbours in common (two repeaters that hear the same nodes) come first, then the closest pair. Neighbours come from the neighbour graph; "unknown" means it has no unambiguous link of a repeater (a link the graph had to guess does not count).
     </div>`;
     if (!rest.length) return null;
     return wireCollisionShowAll(el, () => rest.map(rowHtml), total);

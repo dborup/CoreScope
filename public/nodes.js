@@ -412,7 +412,39 @@
       const seen = (Array.isArray(n.hash_sizes_seen) ? n.hash_sizes_seen : []).join(', ');
       value += ' <span style="color:var(--status-yellow);cursor:help" title="Seen: ' + escapeHtml(seen) + '-byte"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> varies</span>';
     }
-    return table ? `<tr><td>Hash Prefix</td><td>${value}</td></tr>` : `<dt>Hash Prefix</dt><dd>${value}</dd>`;
+    return (table ? `<tr><td>Hash Prefix</td><td>${value}</td></tr>` : `<dt>Hash Prefix</dt><dd>${value}</dd>`) +
+      renderPrefixPartners(n, table);
+  }
+
+  // #1787: a repeater or room server that shares its first key byte (or
+  // first two bytes) with another one it hears the same nodes as, or is a
+  // neighbour of. The server names the partner with the most first-hop
+  // neighbours in common, then the nearest, and counts the others
+  // (node.prefix_partners, hidden nodes left out). Nothing without one.
+  function renderPrefixPartners(n, table) {
+    const list = Array.isArray(n.prefix_partners) ? n.prefix_partners : [];
+    if (!list.length || (n.role !== 'repeater' && n.role !== 'room')) return '';
+    const hashIssues = '#/analytics?tab=collisions&section=collisionRiskSection';
+    const own = String(n.public_key || '').toLowerCase();
+    const lines = list.map(p => {
+      const pk = String(p.public_key || '');
+      const facts = [];
+      if (p.dist_km != null) facts.push(formatDistance(p.dist_km) + ' away');
+      if (p.common_neighbors != null) facts.push(`${p.common_neighbors} neighbour${p.common_neighbors === 1 ? '' : 's'} in common`);
+      if (p.are_neighbors) facts.push('neighbours of each other');
+      const more = p.others > 0 ? `; and <a href="${hashIssues}">${p.others} more</a>` : '';
+      const next = (p.bytes + 1) * 2;
+      const apart = !(p.others > 0) && own.length >= next && own.slice(0, next) !== pk.toLowerCase().slice(0, next)
+        ? ` On ${p.bytes + 1}-byte paths the two are told apart.` : '';
+      return `<div>Shares the ${escapeHtml(String(p.bytes))}-byte prefix <code style="font-family:var(--mono)">${escapeHtml(String(p.prefix || ''))}</code> with ` +
+        `<a href="#/nodes/${encodeURIComponent(pk)}">${escapeHtml(p.name || pk.slice(0, 10))}</a>` +
+        (facts.length ? ': ' + facts.join(' · ') : '') + more + '.' + apart +
+        (p.others > 0 ? '' : ` <a href="${hashIssues}">Hash Issues</a>`) + '</div>';
+    }).join('');
+    const label = '<span title="Another repeater or room server with the same first key bytes hears the same nodes: on paths of that size a hop through one reads the same as a hop through the other.">Prefix shared</span>';
+    return table
+      ? `<tr id="row-prefix-partners" data-prefix-partners><td>${label}</td><td>${lines}</td></tr>`
+      : `<dt>${label}</dt><dd data-prefix-partners>${lines}</dd>`;
   }
 
   // Copy URL (#811 M4): the link that previews as a node card when the

@@ -602,6 +602,10 @@ type PacketStore struct {
 	// (issue #1203 sub-fix).
 	graph atomic.Pointer[NeighborGraph]
 
+	// #1787: the node page's prefix partners, published by the
+	// hash-collisions recomputer with its pass (nil before the first).
+	prefixPartners atomic.Pointer[prefixPartnerIndex]
+
 	// #881 moments: the detector's hooks, called after a neighbor-graph
 	// snapshot swap and after a repeater-relay recompute (nil: moments
 	// off), and its busy window for RepeaterRelayInfo.relayCountRecent
@@ -10371,7 +10375,7 @@ func (s *PacketStore) GetAnalyticsHashCollisions(region, area string) map[string
 	s.cacheMisses++
 	s.cacheMu.Unlock()
 
-	result := s.computeHashCollisions(region, area)
+	result, _ := s.computeHashCollisions(region, area) // the index is the recomputer's (#1787)
 
 	s.cacheMu.Lock()
 	putCachedResultLocked(s.collisionCache, cacheKey, &cachedResult{data: result, expiresAt: time.Now().Add(s.collisionCacheTTL)})
@@ -10401,6 +10405,18 @@ type collisionEntry struct {
 	MaxDistKm      float64         `json:"max_dist_km"`
 	Classification string          `json:"classification"`
 	WithCoords     int             `json:"with_coords"`
+	// #1786: the closest pair with a known distance (null without one),
+	// the most first-hop neighbours a pair shares (null when no pair has
+	// neighbour data), the best pairs (collisionPairCap) and the number of
+	// all pairs. See collision_pairs.go.
+	MinDistKm          *float64        `json:"min_dist_km"`
+	ClosestPair        []string        `json:"closest_pair"`
+	MaxCommonNeighbors *int            `json:"max_common_neighbors"`
+	Pairs              []collisionPair `json:"pairs"`
+	PairCount          int             `json:"pair_count"`
+	// nbrs[i] are the first-hop neighbours of Nodes[i], for the hidden
+	// filter (visibleCollisionEntry); not served.
+	nbrs [][]collisionNbr
 }
 
 // collisionSizeStats is the "stats" of one hash size in
@@ -10419,6 +10435,9 @@ type collisionSizeStats struct {
 	// already hold every repeater of their size.
 	bytes    int
 	uncelled []collisionNode
+	// nbrs holds the distinct first-hop neighbours of this size's colliding
+	// repeaters, so the hidden filter tests each once (#1786).
+	nbrs []collisionNbr
 }
 
 // prefixCellInfo holds per-prefix-cell data for the matrix view.
@@ -10434,12 +10453,22 @@ type twoByteCellInfo struct {
 	CollisionCount int                        `json:"collision_count"`
 }
 
-func (s *PacketStore) computeHashCollisions(region, area string) map[string]interface{} {
+// computeHashCollisions returns the collision analytics and, for the
+// unscoped pass, the #1787 prefix-partner index from the same neighbour
+// sets (nil for a region or area).
+func (s *PacketStore) computeHashCollisions(region, area string) (map[string]interface{}, prefixPartnerIndex) {
 	// Get all nodes from DB. A mid-scan failure degrades to an empty list
 	// here (best-effort analytics, not cached), same as the old deepest
 	// schema-failure case.
 	nodes, _ := s.getAllNodes()
 	hashInfo := s.GetNodeHashSizeInfo()
+	// #1786: every node's first-hop neighbours, once, before any scope
+	// filter: a neighbour outside the region or area is still a neighbour.
+	nbrNames := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		nbrNames[strings.ToLower(n.PublicKey)] = n.Name
+	}
+	nbrSets := collisionNeighbourSets(s.graph.Load(), nbrNames, time.Now())
 
 	// If region is specified, filter to only nodes seen by regional observers
 	if region != "" {
@@ -10577,70 +10606,24 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 			prefixMap[prefix] = append(prefixMap[prefix], cn)
 		}
 
-		// Compute collisions with pairwise distances
+		// Compute collisions with their pairs (#1786)
 		var collisions []collisionEntry
 		for prefix, pnodes := range prefixMap {
 			if len(pnodes) <= 1 {
 				continue
 			}
-			// Pairwise distance
-			var withCoords []collisionNode
-			for _, cn := range pnodes {
-				if cn.Lat != 0 || cn.Lon != 0 {
-					withCoords = append(withCoords, cn)
-				}
+			nb := make([][]collisionNbr, len(pnodes))
+			for i := range pnodes {
+				nb[i] = nbrSets[strings.ToLower(pnodes[i].PublicKey)]
 			}
-			var maxDistKm float64
-			classification := "unknown"
-			if len(withCoords) >= 2 {
-				for i := 0; i < len(withCoords); i++ {
-					for j := i + 1; j < len(withCoords); j++ {
-						d := haversineKm(withCoords[i].Lat, withCoords[i].Lon, withCoords[j].Lat, withCoords[j].Lon)
-						if d > maxDistKm {
-							maxDistKm = d
-						}
-					}
-				}
-				if maxDistKm < 50 {
-					classification = "local"
-				} else if maxDistKm < 200 {
-					classification = "regional"
-				} else {
-					classification = "distant"
-				}
-			} else {
-				classification = "incomplete"
-			}
-			collisions = append(collisions, collisionEntry{
-				Prefix:         prefix,
-				ByteSize:       bytes,
-				Appearances:    len(pnodes),
-				Nodes:          pnodes,
-				MaxDistKm:      maxDistKm,
-				Classification: classification,
-				WithCoords:     len(withCoords),
-			})
+			c := collisionEntry{Prefix: prefix, ByteSize: bytes}
+			c.setMembers(pnodes, nb)
+			collisions = append(collisions, c)
 		}
 		if collisions == nil {
 			collisions = make([]collisionEntry, 0)
 		}
-
-		// Sort: local first, then regional, distant, incomplete
-		classOrder := map[string]int{"local": 0, "regional": 1, "distant": 2, "incomplete": 3, "unknown": 4}
-		// #321: prefixMap iteration order is random, so entries tied on both
-		// class and Appearances came out in a different order on each call.
-		// The prefix is the map key the entry was built from, so it is unique
-		// and makes the order total.
-		sort.Slice(collisions, func(i, j int) bool {
-			oi, oj := classOrder[collisions[i].Classification], classOrder[collisions[j].Classification]
-			if oi != oj {
-				return oi < oj
-			}
-			if collisions[i].Appearances != collisions[j].Appearances {
-				return collisions[i].Appearances > collisions[j].Appearances
-			}
-			return collisions[i].Prefix < collisions[j].Prefix
-		})
+		sortCollisions(collisions)
 
 		// Stats
 		nodeCount := len(nodesForByte)
@@ -10670,6 +10653,7 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 			bytes:          bytes,
 		}
 		stats.setUniquePrefixes(uniquePrefixes)
+		stats.nbrs = distinctCollisionNbrs(collisions)
 		if bytes == 3 {
 			stats.uncelled = nodesForByte
 		}
@@ -10734,10 +10718,14 @@ func (s *PacketStore) computeHashCollisions(region, area string) map[string]inte
 		collisionsBySize[strconv.Itoa(bytes)] = sizeData
 	}
 
+	var partners prefixPartnerIndex
+	if region == "" && area == "" {
+		partners = buildPrefixPartnerIndex(allCNodes, nbrSets)
+	}
 	return map[string]interface{}{
 		"inconsistent_nodes": inconsistentNodes,
 		"by_size":            collisionsBySize,
-	}
+	}, partners
 }
 
 // setUniquePrefixes sets the number of prefixes in use and its share of the
