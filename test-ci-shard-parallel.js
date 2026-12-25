@@ -93,9 +93,11 @@ function fixture(t) {
     for (const [key, value] of Object.entries(out)) if (value === undefined) delete out[key];
     return out;
   }
-  function run(part, extra = {}) {
+  // The runner handles SIGTERM itself (it stops its suites first), so a
+  // runner that hangs is ended with SIGKILL at the deadline.
+  function run(part, extra = {}, { timeout = 30000 } = {}) {
     fs.rmSync(path.join(root, 'events.jsonl'), { force: true });
-    return spawnSync(process.execPath, [RUNNER], { cwd: root, encoding: 'utf8', timeout: 30000, env: env(part, extra) });
+    return spawnSync(process.execPath, [RUNNER], { cwd: root, encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: env(part, extra) });
   }
   function events() {
     const file = path.join(root, 'events.jsonl');
@@ -193,6 +195,24 @@ test('suites outside parallelSafe never run beside another suite', t => {
   assert.ok(ends(events).some(e => isShared(e.me) && e.others.length === 2), 'three at a time when E2E_PARALLEL=3');
 });
 
+test('the parallelSafe suites start longest first by listed seconds, ties in manifest order', t => {
+  const f = fixture(t);
+  // Part 1b keeps its suites (shard 1 still sums to 5 + 5): shared-c lists
+  // the most seconds, then shared-a and shared-b tie.
+  const listed = { 'test-shared-a-e2e.js': 0.5, 'test-shared-b-e2e.js': 0.5, 'test-shared-c-e2e.js': 2 };
+  for (const suite of f.manifest.suites) if (suite.file in listed) suite.meanSeconds = listed[suite.file];
+  f.save();
+  assert.deepEqual(partSuites(f.manifest, '1b').map(suite => suite.file), SUITES.filter(s => s.shard === 1).slice(1).map(s => s.file));
+  const result = f.run('1b', { E2E_PARALLEL: '2', WAIT_FOR_PEER: '300' });
+  assert.equal(result.status, 0, result.stderr);
+  const shared = starts(f.events()).filter(event => isShared(event.me));
+  // Both slots fill in one tick, so the first two start in either order;
+  // first in, first out would start shared-a and shared-b and leave shared-c.
+  assert.deepEqual(shared.slice(0, 2).map(event => event.me).sort(), ['test-shared-a-e2e.js', 'test-shared-c-e2e.js'], 'longest first, then manifest order');
+  assert.equal(shared[2].me, 'test-shared-b-e2e.js');
+  assert.deepEqual(f.receipt('1b').runs.map(run => run.file), partSuites(f.manifest, '1b').map(suite => suite.file), 'receipts stay in manifest order');
+});
+
 test('E2E_PARALLEL=1 keeps today\'s order and runs one suite at a time', t => {
   const f = fixture(t);
   const result = f.run('1b', { E2E_PARALLEL: '1', E2E_PORT_BASE: undefined, WAIT_FOR_PEER: '300' });
@@ -274,6 +294,14 @@ async function gone(pids, ms) {
   return false;
 }
 
+// Kills the process groups of the given group leaders (the runner starts
+// each parallel suite as one), so a regressed runner leaves no orphan.
+function killGroups(pids) {
+  for (const pid of pids) {
+    for (const target of [-pid, pid]) { try { process.kill(target, 'SIGKILL'); } catch {} }
+  }
+}
+
 // shared-a starts a grandchild and then never ends (and may ignore SIGTERM);
 // shared-b fails once both run; shared-c must never start.
 function failFastFixture(t, ignoreTerm) {
@@ -299,11 +327,15 @@ for (const ignoreTerm of [false, true]) {
   test(`fail-fast stops the other parallel suite and its processes${ignoreTerm ? ' even when they ignore SIGTERM' : ''}`, { timeout: 60000 }, async t => {
     const f = failFastFixture(t, ignoreTerm);
     const begin = Date.now();
-    const result = f.run('1b', { E2E_PARALLEL: '2' });
+    // STOP_GRACE_MS is 5 s; a runner that waits for the hanging suite is
+    // killed at 20 s instead of holding the test up.
+    const result = f.run('1b', { E2E_PARALLEL: '2' }, { timeout: 20000 });
+    const pids = JSON.parse(fs.readFileSync(path.join(f.root, 'pids-a'), 'utf8'));
+    t.after(() => killGroups(pids));
+    assert.equal(result.signal, null, 'the runner must not wait for the hanging suite (killed at the 20 s deadline)');
     assert.notEqual(result.status, 0);
     assert.ok(Date.now() - begin < 20000, 'the runner must not wait for the hanging suite');
     assert.match(result.stderr, /test-shared-b-e2e\.js failed with exit 7/);
-    const pids = JSON.parse(fs.readFileSync(path.join(f.root, 'pids-a'), 'utf8'));
     assert.ok(await gone(pids, 2000), `suite and grandchild must be gone: ${pids.filter(alive)}`);
     assert.ok(!fs.existsSync(path.join(f.root, 'incorrectly-ran')), 'no new suite after a failure');
     const receipt = f.receipt('1b');
@@ -314,6 +346,11 @@ for (const ignoreTerm of [false, true]) {
     assert.ok(!byFile.has('test-shared-c-e2e.js'));
     assert.match(f.log('1b'), /shared-a is running/, 'the stopped suite keeps its output in the log');
     assert.match(f.log('1b'), /shared-b fails/);
+    // The block of the suite that failed says so; the one the runner stopped
+    // says STOPPED; neither ends with the marker of a pass.
+    assert.match(result.stdout, /=== E2E SUITE: test-shared-b-e2e\.js ===\nshared-b fails\n=== E2E SUITE FAILED: test-shared-b-e2e\.js ===\n/);
+    assert.match(result.stdout, /=== E2E SUITE: test-shared-a-e2e\.js ===\nshared-a is running\n=== E2E SUITE STOPPED: test-shared-a-e2e\.js ===\n/);
+    assert.doesNotMatch(result.stdout, /=== E2E SUITE END: test-shared-[ab]-e2e\.js ===/);
   });
 }
 
@@ -332,6 +369,10 @@ test('an interrupted runner stops every parallel suite and fails', { timeout: 60
     const child = spawn(process.execPath, [RUNNER], { cwd: f.root, stdio: ['ignore', 'pipe', 'pipe'], env: f.env('1b', { E2E_PARALLEL: '2', WAIT_FOR_PEER: '0' }) });
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
     const exit = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, sig) => resolve({ code, sig })); });
+    const out = [];
+    child.stdout.on('data', chunk => out.push(chunk));
+    child.stderr.resume();
+    const stdoutText = exit.then(() => Buffer.concat(out).toString('utf8'));
     const pidFiles = ['pid-test-shared-a-e2e.js', 'pid-test-shared-b-e2e.js'].map(file => path.join(f.root, file));
     const until = Date.now() + 15000;
     while (!pidFiles.every(file => fs.existsSync(file) && fs.readFileSync(file, 'utf8'))) {
@@ -339,8 +380,13 @@ test('an interrupted runner stops every parallel suite and fails', { timeout: 60
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     const pids = pidFiles.map(file => Number(fs.readFileSync(file, 'utf8')));
+    t.after(() => killGroups(pids));
     assert.ok(child.kill(signal));
+    // A runner that does not stop its suites never exits by itself.
+    const deadline = setTimeout(() => child.kill('SIGKILL'), 20000);
     const result = await exit;
+    clearTimeout(deadline);
+    assert.equal(result.sig, null, 'the runner exits by itself (not killed at the 20 s deadline)');
     assert.notEqual(result.code, 0, 'a cancelled runner never reports success');
     assert.ok(await gone(pids, 2000), 'both suites stopped');
     const receipt = f.receipt('1b');
@@ -348,5 +394,10 @@ test('an interrupted runner stops every parallel suite and fails', { timeout: 60
     const stopped = receipt.runs.filter(run => run.file.startsWith('test-shared-'));
     assert.equal(stopped.length, 2);
     assert.ok(stopped.every(run => run.signal === signal && run.code !== 0), JSON.stringify(stopped));
+    const stdout = await stdoutText;
+    for (const file of ['test-shared-a-e2e.js', 'test-shared-b-e2e.js']) {
+      assert.ok(stdout.includes(`=== E2E SUITE STOPPED: ${file} ===`), `${file} is marked STOPPED: ${stdout}`);
+      assert.ok(!stdout.includes(`=== E2E SUITE END: ${file} ===`) && !stdout.includes(`=== E2E SUITE FAILED: ${file} ===`), stdout);
+    }
   }
 });

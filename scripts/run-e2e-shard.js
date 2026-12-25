@@ -84,7 +84,7 @@ function spawnGrouped(command, args, options) {
       clearTimeout(escalation);
       // As in spawnLogged: a stopped suite never counts as a success, even
       // when it handles the signal and exits zero.
-      resolve({ code: stopped ? 1 : code, signal: signal || stopped, output: Buffer.concat(chunks) });
+      resolve({ code: stopped ? 1 : code, signal: signal || stopped, stopped: stopped !== null, output: Buffer.concat(chunks) });
     });
   });
   function stop(signal) {
@@ -150,11 +150,15 @@ async function runShard(options) {
     if (expected.kind !== 'repeat-gate' || expected.iteration === suite.repeatGate) console.log(`=== E2E SUITE END: ${label} ===`);
   }
 
-  // parallelSafe suites, `parallel` at a time, each in its own port slot.
-  // The first failure starts no new suite and stops the running ones.
+  // parallelSafe suites, `parallel` at a time, each in its own port slot,
+  // longest first by listed seconds (ties in manifest order), so a long suite
+  // does not start last and run on alone. The first failure starts no new
+  // suite and stops the running ones.
   function runPool(jobs) {
     return new Promise((resolve, reject) => {
-      const queue = [...jobs];
+      const seconds = job => byFile.get(job.file).meanSeconds || 0;
+      const queue = jobs.map((job, index) => ({ job, index }))
+        .sort((a, b) => seconds(b.job) - seconds(a.job) || a.index - b.index).map(item => item.job);
       const free = Array.from({ length: parallel }, (_, slot) => slot);
       const active = new Set();
       let failure = null;
@@ -188,9 +192,11 @@ async function runShard(options) {
           active.delete(handle);
           free.push(slot);
           record(expected, result, begin);
-          const stoppedByOther = failure !== null && (result.code !== 0 || result.signal !== null);
           fs.appendFileSync(logOf(expected, suite), result.output);
-          const end = stoppedByOther ? `=== E2E SUITE STOPPED: ${suite.file} ===` : `=== E2E SUITE END: ${suite.file} ===`;
+          // END only for a pass: a suite the runner stopped says STOPPED, one
+          // that failed by itself says FAILED.
+          const marker = result.stopped ? 'STOPPED' : result.code !== 0 || result.signal !== null ? 'FAILED' : 'END';
+          const end = `=== E2E SUITE ${marker}: ${suite.file} ===`;
           process.stdout.write(Buffer.concat([Buffer.from(`=== E2E SUITE: ${suite.file} ===\n`), result.output, Buffer.from(`${end}\n`)]));
           if (result.signal !== null) fail(new Error(`${suite.file} terminated by ${result.signal}`), 'SIGTERM');
           else if (result.code !== 0) fail(new Error(`${suite.file} failed with exit ${result.code}`), 'SIGTERM');
