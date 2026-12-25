@@ -273,6 +273,17 @@ test('30,000 path rows of 4 hops are not slower with the shared escapeHtml than 
   assert.ok(bestShared <= bestLocal * 1.25, 'shared ' + bestShared.toFixed(1) + ' ms vs local ' + bestLocal.toFixed(1) + ' ms');
 });
 
+test('Packets channel filter: option text drops the marks, the value keeps the hash', () => {
+  const src = fs.readFileSync('public/packets.js', 'utf8');
+  const m = /const optText = (\(s\) => [^;]*);/.exec(src);
+  assert.ok(m, 'optText helper');
+  const optText = vm.runInNewContext(m[1], { stripDirectionMarks: app.stripDirectionMarks });
+  assert.strictEqual(optText(CH_NAME), '#mesh');
+  assert.strictEqual(vm.runInNewContext(m[1], {})(CH_NAME), CH_NAME, 'alone: as given');
+  assert.ok(src.includes('opt.value = v;\n          opt.textContent = optText(ch.name || v);'), 'channel options');
+  assert.strictEqual((src.match(/opt\.textContent = optText\(filters\.channel\);/g) || []).length, 2, 'both pre-seeded options');
+});
+
 // ---------------------------------------------------------------------------
 console.log('\n=== #1751: Home (home.js, my-mesh-overview.js) ===');
 

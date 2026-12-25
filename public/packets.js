@@ -2670,13 +2670,16 @@
     // Server-side filter: /api/packets?channel=<hash>. Triggers loadPackets()
     // (not just renderTableRows) so the filter applies before pagination.
     const channelSel = document.getElementById('fChannel');
+    // #1751: an option's text drops a name's direction marks; its value,
+    // which the filter reads back, keeps the exact name.
+    const optText = (s) => (typeof stripDirectionMarks === 'function' ? stripDirectionMarks(s) : s);
     if (channelSel) {
       if (filters.channel) {
         // Pre-seed an option so the current filter shows as selected even
         // before the channels list arrives. Replaced when populateChannels resolves.
         const opt = document.createElement('option');
         opt.value = filters.channel;
-        opt.textContent = filters.channel;
+        opt.textContent = optText(filters.channel);
         opt.selected = true;
         channelSel.appendChild(opt);
       }
@@ -2702,7 +2705,7 @@
           if (!v) continue;
           const opt = document.createElement('option');
           opt.value = v;
-          opt.textContent = ch.name || v;
+          opt.textContent = optText(ch.name || v);
           if (v === filters.channel) { opt.selected = true; matched = true; }
           channelSel.appendChild(opt);
         }
@@ -2711,7 +2714,7 @@
         if (filters.channel && !matched) {
           const opt = document.createElement('option');
           opt.value = filters.channel;
-          opt.textContent = filters.channel;
+          opt.textContent = optText(filters.channel);
           opt.selected = true;
           channelSel.appendChild(opt);
         }
