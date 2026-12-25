@@ -202,8 +202,9 @@ test('account.js sends My nodes writes only through sendMyNodes (F5)', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
   const sends = src.split('\n').filter((l) => l.includes("'/account/my-nodes'"));
   assert.strictEqual(sends.length, 1, 'one sender of /account/my-nodes: ' + sends.join(' | '));
-  const fn = /function sendMyNodes\(body\) \{[\s\S]*?\n  \}/.exec(src);
-  assert.ok(fn && fn[0].includes("'/account/my-nodes'") && /trackWrite\(res\)/.test(fn[0]), 'sendMyNodes posts and follows the 202');
+  // #1685: sendMyNodes(body, onFail) hands its onFail to trackWrite.
+  const fn = /function sendMyNodes\(body, onFail\) \{[\s\S]*?\n  \}/.exec(src);
+  assert.ok(fn && fn[0].includes("'/account/my-nodes'") && /trackWrite\(res, onFail\)/.test(fn[0]), 'sendMyNodes posts and follows the 202');
   assert.ok(/op: 'set'[^\n]*/.test(src) && /sendMyNodes\(\{ op: 'set'/.test(src), 'Add all uses sendMyNodes');
 });
 

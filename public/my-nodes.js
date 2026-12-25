@@ -146,8 +146,11 @@
     return true;
   }
 
-  // remove takes a node off the current list, as add puts it on.
+  // remove takes a node off the current list, as add puts it on. A node
+  // that is not on it changes nothing and sends nothing (#1685: a double
+  // tap on a card's × while the account read is pending).
   function remove(pubkey) {
+    if (!has(pubkey)) return;
     var k = keyOf(pubkey);
     var keep = function (n) { return keyOf(n.pubkey) !== k; };
     var st = accountState();
@@ -158,6 +161,23 @@
     } else {
       writeJSON(LOCAL_KEY, localList().filter(keep));
     }
+    emit();
+  }
+
+  // revert takes back a change the account did not take (account.js, once
+  // its write was refused; #1685): op 'add' takes entry's node off the
+  // account list, 'remove' puts entry back, in the account copy only, so
+  // the page shows what the account holds even when it cannot be read
+  // again. Another node's change is left alone.
+  function revert(op, entry) {
+    var st = accountState();
+    if (!st || !entry || !entry.pubkey) return;
+    var k = keyOf(entry.pubkey);
+    var on = st.nodes.some(function (n) { return keyOf(n.pubkey) === k; });
+    if (op === 'add' && on) st.nodes = st.nodes.filter(function (n) { return keyOf(n.pubkey) !== k; });
+    else if (op === 'remove' && !on) st.nodes.push(entry);
+    else return;
+    writeJSON(ACCOUNT_KEY, st);
     emit();
   }
 
@@ -228,6 +248,7 @@
     has: has,
     add: add,
     remove: remove,
+    revert: revert,
     signedIn: signedIn,
     localList: localList,
     setAccount: setAccount,
