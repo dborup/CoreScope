@@ -34,6 +34,10 @@ env:
   STAGING_COMPOSE_FILE: docker-compose.staging.yml
   STAGING_SERVICE: staging-go
   STAGING_CONTAINER: corescope-staging-go
+  # #1663: Playwright suites listed in scripts/e2e-shards.json parallelSafe run
+  # this many at a time inside each E2E part. '1' is the off switch: one suite
+  # at a time, in manifest order, as before.
+  E2E_PARALLEL: '2'
 
 # Pipeline: measured Go and E2E shards, split checks and image validation run in parallel.
 # The stable build-and-publish check requires every shard and its report; only then may

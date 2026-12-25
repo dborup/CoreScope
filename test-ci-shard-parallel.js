@@ -139,6 +139,14 @@ test('manifest: a suite with a setup step cannot be parallelSafe', t => {
   assert.throws(() => validateManifest(mutated, f.root), /suite with a setup step runs alone: test-issue-315/);
 });
 
+test('the workflow sets E2E_PARALLEL once, for every E2E part, so one edit switches it off', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '.github/workflows/deploy.yml'), 'utf8');
+  assert.equal((workflow.match(/E2E_PARALLEL:/g) || []).length, 1, 'one setting');
+  const topEnv = workflow.split(/\n(?=\S)/).find(block => block.startsWith('env:'));
+  assert.match(topEnv, /\n  E2E_PARALLEL: '[1-8]'\n/, 'in the workflow-wide env, which every part job inherits');
+  assert.match(workflow, /run: node scripts\/run-e2e-shard\.js\n/, 'the runner reads it from the environment');
+});
+
 test('E2E_PARALLEL must be a whole number from 1 to 8, and a bad value runs nothing', t => {
   const f = fixture(t);
   for (const value of ['0', '9', 'two', '1.5', '-1', ' 2']) {
