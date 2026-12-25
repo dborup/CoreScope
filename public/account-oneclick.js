@@ -203,8 +203,10 @@
   //   - the record { pubkey, originalName, startedAt } is written before
   //     the first `set name` and removed only once the name is confirmed.
   //     It holds no password and no code. When it cannot be written
-  //     (storage blocked, quota full), the run stops before `set name`
-  //     (outcome record-unwritable; nothing changed on the node);
+  //     (storage blocked, quota full), or MAX_RESTORE_RECORDS nodes still
+  //     wait for their name, the run stops before `set name` (outcome
+  //     record-unwritable; nothing changed on the node). A record still
+  //     needed is never thrown out;
   //   - a run does not start while a record for the node exists (outcome
   //     restore-pending, nothing sent): the node may still carry the old
   //     code, and `get name` would read that as its own name;
@@ -281,12 +283,13 @@
       return true;
     } catch (e) { return false; }
   }
-  // putRecord: '' once rec is stored, else why not ('storage': it cannot
-  // be written).
+  // putRecord: '' once rec is stored, else why not: 'full' (every record
+  // is still needed, so none is thrown out: review F5) or 'storage' (it
+  // cannot be written).
   function putRecord(st, rec) {
     var list = restoreRecords(st).filter(function (r) { return r.pubkey !== rec.pubkey; });
+    if (list.length >= MAX_RESTORE_RECORDS) return 'full';
     list.push(rec);
-    while (list.length > MAX_RESTORE_RECORDS) list.shift();
     return writeRecords(st, list) ? '' : 'storage';
   }
   // dismissRestoreRecord: the owner closed the warning, or the name is back.
@@ -471,6 +474,7 @@
     if (!st) { takePassword(d); return { outcome: 'record-unwritable', reason: 'storage' }; }
     var prior = restoreRecord(st, d.node.pubkey);
     if (prior) { takePassword(d); return pendingResult(prior); }
+    if (restoreRecords(st).length >= MAX_RESTORE_RECORDS) { takePassword(d); return { outcome: 'record-unwritable', reason: 'full' }; }
     var li = await loginStep(d, step, warn);
     if (li.result) return li.result;
     var cx = { pk: String(d.node.pubkey).toLowerCase(), clock: d.clock || realClock(), storage: st, login: li.login,

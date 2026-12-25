@@ -599,23 +599,48 @@ test('a logout that throws does not lose the result', async () => {
   assert.strictEqual(s.steps[s.steps.length - 1], 'logout:failed');
 });
 
-test('records: bounded, one per node, garbage ignored, dismiss removes one', async () => {
+test('records: bounded, one per node, garbage ignored, dismiss removes one; a record still needed is never thrown out (review F5)', async () => {
   const st = fakeStorage();
   st.map.set(KEY, '{not json');
   assert.deepStrictEqual(plain(O.restoreRecords(st)), []);
   st.map.set(KEY, JSON.stringify([{ pubkey: 'zz', originalName: 'x', startedAt: 1 }, { pubkey: NODE, originalName: '', startedAt: 1 }, 7]));
   assert.deepStrictEqual(plain(O.restoreRecords(st)), []);
+  const pkOf = (i) => i.toString(16).padStart(2, '0') + NODE.slice(2);
+  const outcomes = [];
   for (let i = 0; i < 12; i++) {
     const s = setup({ storage: st, api: { heard: false } });
-    s.deps.node.pubkey = i.toString(16).padStart(2, '0') + NODE.slice(2);
+    s.deps.node.pubkey = pkOf(i);
     s.node.cli.setName = () => Promise.reject(new Error('gone')); // never restored
-    await s.clock.run(O.runVerifiedLink(s.deps));
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    outcomes.push(r.outcome);
+    if (i >= O.MAX_RESTORE_RECORDS) {
+      assert.deepStrictEqual([r.outcome, r.reason], ['record-unwritable', 'full'], 'run ' + i);
+      assert.deepStrictEqual([lines(s).length, s.session.logins.length, s.api.calls.length], [0, 0, 0], 'run ' + i + ': nothing sent');
+      assert.strictEqual(s.deps.password, null);
+    }
   }
+  assert.deepStrictEqual(outcomes.slice(0, O.MAX_RESTORE_RECORDS), Array(O.MAX_RESTORE_RECORDS).fill('error'));
   const list = O.restoreRecords(st);
-  assert.strictEqual(list.length, O.MAX_RESTORE_RECORDS);
-  assert.strictEqual(new Set(list.map((x) => x.pubkey)).size, list.length);
+  assert.deepStrictEqual(list.map((x) => x.pubkey), Array.from({ length: O.MAX_RESTORE_RECORDS }, (_, i) => pkOf(i)), 'the first 8 are all kept');
   O.dismissRestoreRecord(st, list[0].pubkey.toUpperCase());
   assert.strictEqual(O.restoreRecords(st).length, O.MAX_RESTORE_RECORDS - 1);
+});
+
+test('the list fills up while the code is fetched (another tab): refused before `set name`, nothing thrown out', async () => {
+  const st = fakeStorage();
+  const others = Array.from({ length: O.MAX_RESTORE_RECORDS - 1 }, (_, i) => ({ pubkey: (i + 0x80).toString(16) + NODE.slice(2), originalName: 'N' + i, startedAt: T0 }));
+  st.map.set(KEY, JSON.stringify(others));
+  const s = setup({ storage: st });
+  const issue = s.api.issueCode;
+  s.api.issueCode = async (pk) => {
+    st.map.set(KEY, JSON.stringify(others.concat([{ pubkey: 'ff' + NODE.slice(2), originalName: 'Late', startedAt: T0 }])));
+    return issue(pk);
+  };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.reason], ['record-unwritable', 'full']);
+  assert.deepStrictEqual(lines(s), ['get name']);
+  assert.strictEqual(O.restoreRecords(st).length, O.MAX_RESTORE_RECORDS);
+  assert.strictEqual(O.restoreRecord(st, NODE), null);
 });
 
 test('a second start while a record exists (review F1): nothing is sent, the record keeps the exact name, the restore lines are given', async () => {
