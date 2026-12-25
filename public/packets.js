@@ -750,6 +750,16 @@
         return o && o.iata ? {...p, observer_iata: o.iata} : p;
       });
   }
+  // #1692: whether a live row belongs in a window of the last `windowMin`
+  // minutes. /api/packets selects since= by a packet's first time heard,
+  // from memory and from SQLite alike (first_seen > since, as strings), so
+  // the live list keeps a row by the same rule: a packet first heard before
+  // the window and heard again inside it stays out, as it would on reload.
+  function liveInWindow(p, windowMin, nowMs) {
+    if (!(windowMin > 0)) return true;
+    const t = p.first_seen || p.timestamp;
+    return !t || t > new Date(nowMs - windowMin * 60000).toISOString();
+  }
   // Plain observer name without the trailing IATA — used when the IATA is
   // rendered separately as a badge (so the cell doesn't show "Name (SJC) SJC").
   function obsNameOnly(id) {
@@ -1816,12 +1826,7 @@
         // Excluded live traffic must not consume the bounded matching page.
         if (hideControl && p.payload_type === PAYLOAD_TYPE_CONTROL) return false;
         // Respect time window filter — drop packets outside the selected window
-        const windowMin = savedTimeWindowMin;
-        if (windowMin > 0) {
-          const cutoff = new Date(Date.now() - windowMin * 60000).toISOString();
-          const pktTime = p.latest || p.timestamp || p.first_seen;
-          if (pktTime && pktTime < cutoff) return false;
-        }
+        if (!liveInWindow(p, savedTimeWindowMin, Date.now())) return false;
         if (filters.type) { const types = filters.type.split(',').map(Number); if (!types.includes(p.payload_type)) return false; }
         if (filters.observer) { const obsSet = new Set(filters.observer.split(',')); if (!obsSet.has(p.observer_id) && !(p._children && p._children.some(c => obsSet.has(String(c.observer_id))))) return false; }
         if (RegionFilter.getRegionParam()) {
@@ -6041,6 +6046,7 @@
       scopeDetailHtml,
       sortGroupChildren,
       livePackets,
+      liveInWindow,
       getPathHopCount,
       adoptBestObservation,
       mergeLiveObservation,
