@@ -58,21 +58,6 @@
     return '';
   }
 
-  // order(suggestions, areaEntries) → {area, rest}: the suggestions that the
-  // ?area= answer lists, in its order, then the others. A name the area
-  // answer has but the full list lacks is left out.
-  function order(suggestions, areaEntries) {
-    var byName = Object.create(null), inArea = Object.create(null);
-    var out = { area: [], rest: [] };
-    (suggestions || []).forEach(function (e) { byName[e.channel] = e; });
-    (Array.isArray(areaEntries) ? areaEntries : []).forEach(function (a) {
-      var e = a && byName[a.channel];
-      if (e && !inArea[e.channel]) { inArea[e.channel] = true; out.area.push(e); }
-    });
-    (suggestions || []).forEach(function (e) { if (!inArea[e.channel]) out.rest.push(e); });
-    return out;
-  }
-
   function windowText(days) {
     if (days >= 7) return 'in ' + days + ' days';
     if (days > 1) return 'in the last ' + days + ' days';
@@ -112,14 +97,6 @@
   function placeText(e) {
     if (e && e.national) return 'Whole country';
     return e && e.place ? String(e.place) : '';
-  }
-
-  // isOpen(stored, ownCount) → whether the block starts open: as the visitor
-  // last left it, else open only for a visitor with no own channels.
-  function isOpen(stored, ownCount) {
-    if (stored === 'true') return false;
-    if (stored === 'false') return true;
-    return !(ownCount > 0);
   }
 
   function el(doc, tag, cls, text) {
@@ -184,6 +161,16 @@
   function areaGroup(e) {
     if (e.national) return 2;
     return Array.isArray(e.kommuner) && e.kommuner.length === 1 ? 0 : 1;
+  }
+
+  // areaRows(entries) → the valid suggestions of an ?area= answer, town
+  // channels, then regional, then national, each in the answer's order: the
+  // Channels page's "Suggested for <area>" rows (#1791).
+  function areaRows(entries) {
+    return split(entries).suggestions
+      .map(function (e, i) { return { e: e, g: areaGroup(e), i: i }; })
+      .sort(function (a, b) { return (a.g - b.g) || (a.i - b.i); })
+      .map(function (x) { return x.e; });
   }
 
   // forArea(entries) → {rows, national}: the valid suggestions of an ?area=
@@ -262,81 +249,27 @@
     return box;
   }
 
-  // buildBlock(doc, opts) → the collapsible "Suggested channels" section.
-  // opts: title, rows, added (Set of saved names), open, limit (0 = all),
-  // formatAgo, onToggle(open), onShowAll(). Rows are built only while open.
+  // buildBlock(doc, opts) → the Channels page's "Suggested for <area>"
+  // section (#1791). opts: title, rows, added (Set of saved names), empty
+  // (the one line shown instead when rows is empty), formatAgo.
   function buildBlock(doc, opts) {
     var rows = opts.rows || [];
     var added = opts.added || new Set();
-    var limit = opts.limit > 0 ? opts.limit : 0;
-    var open = !!opts.open;
-    var built = false;
-
     var block = el(doc, 'div', 'ch-section ch-section-suggested');
     block.setAttribute('data-section', 'suggested');
-    var toggle = el(doc, 'button', 'ch-section-header ch-section-toggle ch-suggest-toggle');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-controls', 'chSuggestedBody');
-    var caret = el(doc, 'span', 'ch-section-caret');
-    caret.setAttribute('aria-hidden', 'true');
-    toggle.appendChild(caret);
-    toggle.appendChild(el(doc, 'span', 'ch-suggest-title', ' ' + opts.title + ' (' + rows.length + ')'));
+    if (!rows.length) {
+      block.appendChild(el(doc, 'p', 'ch-section-empty', opts.empty));
+      return block;
+    }
+    block.appendChild(el(doc, 'div', 'ch-section-header', opts.title + ' (' + rows.length + ')'));
     var body = el(doc, 'div', 'ch-section-body ch-suggest-body');
-    body.id = 'chSuggestedBody';
-    block.appendChild(toggle);
-    block.appendChild(body);
-
+    for (var i = 0; i < rows.length; i++) {
+      body.appendChild(buildRow(doc, rows[i], { added: added.has(rows[i].channel), formatAgo: opts.formatAgo }));
+    }
     // The check value is explained in one visible line under the rows, so
-    // touch and keyboard users can read it too (review N3); rows and
-    // "Show all" go above it.
-    var note = null;
-    for (var n = 0; n < rows.length && !note; n++) {
-      if (countedByCheck(rows[n])) note = el(doc, 'p', 'ch-suggest-note', CHECK_NOTE);
-    }
-    function put(node) { if (note) body.insertBefore(node, note); else body.appendChild(node); }
-    // addRows(from, to) → the first new "+ Add" button, or null.
-    function addRows(from, to) {
-      var firstBtn = null;
-      for (var i = from; i < to; i++) {
-        var isAdded = added.has(rows[i].channel);
-        var row = buildRow(doc, rows[i], { added: isAdded, formatAgo: opts.formatAgo });
-        put(row);
-        if (!firstBtn && !isAdded) firstBtn = row.lastChild;
-      }
-      return firstBtn;
-    }
-    function build() {
-      if (built) return;
-      built = true;
-      if (note) body.appendChild(note);
-      var first = limit && rows.length > limit ? limit : rows.length;
-      addRows(0, first);
-      if (first < rows.length) {
-        var more = el(doc, 'button', 'ch-suggest-more', 'Show all ' + rows.length);
-        more.type = 'button';
-        more.addEventListener('click', function () {
-          body.removeChild(more);
-          var btn = addRows(first, rows.length);
-          // The button is gone: focus the first new row's "+ Add", or the
-          // header when every new row is already added (review N1).
-          (btn || toggle).focus();
-          if (typeof opts.onShowAll === 'function') opts.onShowAll();
-        });
-        put(more);
-      }
-    }
-    function setOpen(v) {
-      open = v;
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      caret.textContent = open ? '▾' : '▸';
-      body.hidden = !open;
-      if (open) build();
-    }
-    toggle.addEventListener('click', function () {
-      setOpen(!open);
-      if (typeof opts.onToggle === 'function') opts.onToggle(open);
-    });
-    setOpen(open);
+    // touch and keyboard users can read it too (review N3).
+    if (rows.some(countedByCheck)) body.appendChild(el(doc, 'p', 'ch-suggest-note', CHECK_NOTE));
+    block.appendChild(body);
     return block;
   }
 
@@ -344,13 +277,12 @@
     split: split,
     parseSuggest: parseSuggest,
     pickAdd: pickAdd,
-    order: order,
     usageText: usageText,
     methodText: methodText,
     placeText: placeText,
-    isOpen: isOpen,
     buildRow: buildRow,
     buildBlock: buildBlock,
+    areaRows: areaRows,
     AREA_ROWS: AREA_ROWS,
     areaPath: areaPath,
     addHref: addHref,
