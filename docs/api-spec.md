@@ -1112,7 +1112,9 @@ ambiguous. They never add a name or key to the list.
       "pubkey": "<full key>", "name": "Example", "knownExit": false,
       "matchedBy": "login-prefix" },
     { "prefix": "cd", "requests": 20 }
-  ]
+  ],
+  "receiver": { "couldBeThisNode": 40, "probablyOtherNode": 60,
+                "unknown": 20, "incomplete": false }
 }
 ```
 
@@ -1200,6 +1202,26 @@ ambiguous. They never add a name or key to the list.
   `incomplete` is true for that destination, the ranking can be partial
   and all requester names are withheld. Totals and distinct
   sender counts still include every valid REQ.
+- `receiver` (#1769) splits `requests` by what the routes say about which
+  node with the byte was asked; the three counts always add up to
+  `requests`. A direct packet carries the hops still ahead of it and each
+  repeater removes itself, so the last hop of a non-empty direct path is
+  the repeater next to the receiver. Each REQ keeps its first such hop of
+  2 or 3 bytes, once, from any of its observations; flood paths, empty
+  direct paths and 1-byte hops are never used. A hop counts only if it
+  names exactly one known repeater or room server (the prefix resolver's
+  unique match) that is not blacklisted or hidden. It is
+  `couldBeThisNode` when this node is a resolved neighbour of that hop in
+  the neighbour graph, `probablyOtherNode` when another node in
+  `sharedPrefix` is and this one is not, and `unknown` otherwise. A node
+  is ruled out only when it is well known: at least 3 visible resolved
+  neighbours with at least 20 sightings together, and a `first_seen` at
+  least 7 days old. Only a REQ with a usable last hop of its own can be
+  `couldBeThisNode` or `probablyOtherNode`; every other REQ is `unknown`.
+  Each hour keeps at most 512 sender byte, receiver byte and hop
+  entries; past that, `receiver.incomplete` is true and the REQs whose
+  hop did not fit are `unknown`. Evidence, never proof: the neighbour
+  graph holds the links heard lately, and a route can be old or wrong.
 
 The `repeaterRequestStats` configuration defaults to `enabled: true`,
 `windowDays: 7` (whole days from 1 to 14),

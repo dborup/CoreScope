@@ -74,6 +74,29 @@
     return `Only ${whole.format(stats.coverageHours)} of the last ${whole.format(hours)} hours ${stats.coverageHours === 1 ? 'is' : 'are'} fully counted, so ${stats.requests === 0 ? 'some requests may be missing' : 'these daily numbers are probably too low'}.`;
   }
 
+  // #1769: the routes' split of a shared prefix's requests, or null when
+  // the prefix is not shared, nothing points either way, or the numbers
+  // are not three counts that add up to the requests.
+  function receiverSplit(stats) {
+    const r = stats.receiver;
+    if (!stats.ambiguous || !r || !validNumber(stats.requests)) return null;
+    const parts = [r.couldBeThisNode, r.probablyOtherNode, r.unknown];
+    if (!parts.every(validNumber) || parts[0] + parts[1] + parts[2] !== stats.requests || parts[0] + parts[1] === 0) return null;
+    return r;
+  }
+  // The biggest part first, so that a large "the route does not tell"
+  // is as plain as the other two; a tie keeps this order.
+  function formatReceiver(r) {
+    const parts = [
+      [r.probablyOtherNode, n => `${n} probably went to another node.`],
+      [r.couldBeThisNode, n => `${n} could have been for this node.`],
+      [r.unknown, n => `For ${n} the route does not tell.`],
+    ].filter(p => p[0] > 0).sort((a, b) => b[0] - a[0]).map(p => p[1](whole.format(p[0])));
+    if (r.incomplete) parts.push('Not every route could be kept; those requests are among the ones where the route does not tell.');
+    return parts.join(' ');
+  }
+  const ROUTE_HELP = 'A request sent along a known route carries the repeaters still ahead of it, and the last of them is next to the receiver. If that repeater is a known neighbour of another node with the prefix and not of this one, the request probably went to that node. This node is only ruled out once it was first heard at least a week ago and has several known neighbours. Each request is judged by its own route only. A request by flood or heard only on its last leg says nothing, and a last repeater that could be more than one node does not count. The neighbours are the links heard lately, so a node that has moved can be judged wrong. This is a best guess, never proof.';
+
   // Pure formatting, shared by the full page and slide-over. Missing fields
   // never turn into zeroes. Partial history uses the API's full-window rates.
   function formatStats(stats) {
@@ -91,7 +114,8 @@
     if (!none && stats.airtimeMsPerDay > 0 && validNumber(stats.airtimeMsPerDay)) facts.push('Airtime: ' + airtime(stats.airtimeMsPerDay) + ' a day');
     const requesters = (stats.requesters || []).map(row => formatRequester(row, full && !stats.incomplete));
     const others = validNumber(stats.distinctRequesters) && stats.distinctRequesters > requesters.length;
-    return {
+    const split = receiverSplit(stats);
+    const view = {
       headline: none ? 'No requests counted' : perDay === null ? 'Number of requests unknown' : perDay === '1' ? 'Asked once a day' : `Asked ${perDay} times a day`,
       total: none ? `in ${period}` : validNumber(stats.requests) ? `(${requestCount(stats.requests)} in ${period})` : '',
       coverage: formatCoverage(stats, period, hours),
@@ -110,7 +134,19 @@
         'A login is sent before asking and carries the full key of the sender, but only the prefix of the receiver, so which node it was meant for is not certain when several share the prefix. A login that fails and a question for the regions, owner or clock look the same from outside, so they are counted too. Only senders that ask often and logged in before asking can be named. A name is a best guess, never proof. Clients that stay logged in show only their prefix, and so does everyone while the period is only partly counted or the list may be incomplete.',
         'By flood means sent across the whole mesh instead of along a known route. Airtime is an estimate for the requests and their relays, from the radio settings of this site. Requests that no observer heard are not counted.',
       ],
+      receiver: '',
     };
+    if (!split) return view;
+    // The count is the prefix's: say so, and what the routes say of it.
+    const sharedBy = (stats.sharedPrefix || []).length;
+    view.headline = `${requestCount(stats.requests)} to prefix ${prefix}`;
+    view.total = `in ${period}${perDay === null ? '' : ` (${perDay} a day)`}, ${sharedBy ? `shared by ${whole.format(sharedBy + 1)} known nodes` : 'shared with other nodes'}.`;
+    view.receiver = formatReceiver(split);
+    if (view.comparison) view.comparison = `Prefix ${prefix} is asked more often than the prefixes of ${whole.format(Math.floor(stats.percentile))}% of the repeaters here.`;
+    view.sharedNote = 'The other numbers here are for the whole prefix.';
+    if (view.heading) view.heading = view.heading.replace('Who asks', `Who asks prefix ${prefix}`);
+    view.help = view.help.concat(ROUTE_HELP);
+    return view;
   }
 
   function element(tag, text, className) {
@@ -142,6 +178,7 @@
     const headline = element('p', '', 'node-requests-headline');
     headline.append(element('strong', view.headline), ' ' + view.total);
     content.replaceChildren(headline);
+    if (view.receiver) content.append(element('p', view.receiver, 'node-requests-receiver'));
     if (view.coverage) content.append(element('p', view.coverage));
     if (view.facts.length) {
       const facts = element('p', '', 'node-requests-facts');
