@@ -8748,6 +8748,18 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-cuts-item .analytics-dagi-links-node { display: flex; width: fit-content; }
 .analytics-dagi-cuts-item .analytics-dagi-cuts-text { margin: 0; }
 .analytics-dagi-cuts-separate { color: var(--text); }
+.analytics-dagi-cuts-item .analytics-dagi-cuts-power { margin: 2px 0 0; color: var(--text-muted); }
+/* #1037 M1: the power block of a picked area's overview (text only: no
+   colour or share before the server says enough) */
+.analytics-dagi-power { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.analytics-dagi-power-title { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.analytics-dagi-power p { margin: 6px 0; overflow-wrap: anywhere; }
+.analytics-dagi-power-known { color: var(--text); }
+.analytics-dagi-power-classes { margin: 6px 0; padding-left: 20px; color: var(--text); }
+.analytics-dagi-power-stations { margin: 6px 0; padding: 0; list-style: none; }
+.analytics-dagi-power-station { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; border-bottom: 1px solid var(--border); }
+.analytics-dagi-power-name { display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.analytics-dagi-power-class { color: var(--text-muted); }
 .analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
