@@ -4992,6 +4992,11 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 .dagi-notice[hidden] { display: none; }
 /* #740 M3c: on Analytics the notice lines up with the filters above it. */
 .analytics-header .dagi-notice { padding: 0 0 8px; }
+/* #1711: Packets' load line (partial answer, busy, failed + Try again).
+   The text wraps on a phone instead of scrolling the page sideways. */
+.packets-load-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; overflow-wrap: anywhere; }
+.packets-load-status[hidden] { display: none; }
+.packets-load-status[data-kind="failed"] { color: var(--text); font-size: 13px; }
 @media (max-width: 600px) {
   .dagi-backdrop:not([hidden]) {
     display: block; position: fixed; inset: 0; z-index: var(--z-modal-backdrop); background: var(--shadow);
@@ -5309,6 +5314,8 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   gap: var(--space-sm); margin-bottom: var(--space-sm);
 }
 .compare-page .page-header h2 { font-size: var(--fs-lg); margin: 0; }
+/* #1711: an error text holds the request path (long keys); it wraps. */
+.compare-error { overflow-wrap: anywhere; }
 
 .compare-breadcrumbs {
   font-size: var(--fs-sm);

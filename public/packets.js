@@ -908,6 +908,10 @@
   let memberScopes = null;
   // #740 M3b: the server's count of nodes no DAGI filter can include.
   let dagiHidden = 0;
+  // #1711: the status line's kind after the last load (null, 'partial',
+  // 'busy', 'failed') and the one automatic retry a 429 waits for.
+  let loadStatusKind = null;
+  let busyRetryTimer = null;
   let packetsPaused = false;
   let pauseBuffer = [];
   let observers = [];
@@ -1487,6 +1491,59 @@
     el.hidden = !text;
   }
 
+  // #1711 — what the line above the table says after a load. A complete
+  // answer clears it; a partial one (the server could not read some packets
+  // that left its memory, PacketResult.Partial) says so quietly. A first 429
+  // waits for Retry-After and tries once by itself; anything else, or a
+  // second 429, offers "Try again". Rows of an earlier answer stay on screen,
+  // and the text says so. The text never carries the error message: it holds
+  // the request path, which on a phone is one unbreakable string.
+  const LOAD_PARTIAL_TEXT = 'Some older packets could not be read, so the list may leave some out.';
+  const RETRY_AFTER_FALLBACK_S = 5;
+  const RETRY_AFTER_CAP_S = 30;
+  function packetsRetryDelayMs(raw) {
+    let s = RETRY_AFTER_FALLBACK_S;
+    if (typeof raw === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(raw) && parseFloat(raw) > 0) s = parseFloat(raw);
+    return Math.min(s, RETRY_AFTER_CAP_S) * 1000;
+  }
+  function packetsLoadOutcome(o) {
+    const e = o.error;
+    if (!e) return o.partial ? { kind: 'partial', text: LOAD_PARTIAL_TEXT } : { kind: null, text: '' };
+    const busy = e.status === 429;
+    if (busy && !o.autoRetried) {
+      const delayMs = packetsRetryDelayMs(e.retryAfter);
+      return { kind: 'busy', text: 'The server is busy. Trying again in ' + Math.ceil(delayMs / 1000) + ' s…', delayMs };
+    }
+    const text = o.shownRows
+      ? 'The list could not be updated' + (busy ? ', because the server is busy' : '') + '. It shows the packets loaded before.'
+      : 'Packets could not be loaded' + (busy ? ', because the server is busy' : '') + '.';
+    return { kind: 'failed', text, retry: true };
+  }
+  // Built with createElement/textContent; the button is the page's usual
+  // "Try again" (as #978's notice and the account pages).
+  function renderLoadStatus(outcome) {
+    loadStatusKind = outcome.kind;
+    const el = document.getElementById('packetsLoadStatus');
+    if (!el) return;
+    el.textContent = '';
+    if (!outcome.kind) { el.hidden = true; delete el.dataset.kind; el.removeAttribute('role'); return; }
+    el.dataset.kind = outcome.kind;
+    el.setAttribute('role', outcome.kind === 'failed' ? 'alert' : 'status');
+    const text = document.createElement('span');
+    text.textContent = outcome.text;
+    el.appendChild(text);
+    if (outcome.retry) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'packetsLoadRetry';
+      btn.className = 'btn btn-secondary';
+      btn.textContent = 'Try again';
+      btn.addEventListener('click', function () { btn.disabled = true; loadPackets(); });
+      el.appendChild(btn);
+    }
+    el.hidden = false;
+  }
+
   // Incremental path (WS/poll): resolve only remaining heuristic hops.
   // #165 — "already resolved" means resolved for THIS packet's observer. A
   // bare-key check let a second observer reuse the first one's pick.
@@ -1957,6 +2014,8 @@
     if (_wsRafId) { cancelAnimationFrame(_wsRafId); _wsRafId = null; }
     _wsRenderDirty = false;
     removeViewPathLoadError(); // #978
+    clearTimeout(busyRetryTimer); busyRetryTimer = null; // #1711
+    loadStatusKind = null;
     _displayPackets = [];
     _rowCounts = [];
     _rowCountsDirty = false;
@@ -2063,8 +2122,13 @@
     return params;
   }
 
-  async function loadPackets() {
+  // #1711: AUTO_RETRY marks the one retry after a 429 (loadPackets is also
+  // an event handler, so its argument is otherwise an Event or undefined).
+  const AUTO_RETRY = {};
+  async function loadPackets(how) {
     const generation = ++packetLoadGeneration;
+    const autoRetried = how === AUTO_RETRY;
+    clearTimeout(busyRetryTimer); busyRetryTimer = null;
     const requestGrouped = groupByHash;
     syncAreaMembers();
     const container = document.getElementById('pktLeft');
@@ -2100,6 +2164,7 @@
       for (const p of packets) { if (p.hash) hashIndex.set(p.hash, p); }
       totalCount = data.total || packets.length;
       dagiHidden = data.dagi ? Number(data.dagi.unpositionedHidden) || 0 : 0;
+      const partial = data.partial === true;
 
       // When ungrouped, flatten observations inline (single API call, no N+1)
       if (!requestGrouped) {
@@ -2174,13 +2239,26 @@
       }
 
       sortPacketsArray();
+      loadStatusKind = null; // before the rows: the empty-list text reads it
       renderLeft();
       renderDagiNotice();
+      renderLoadStatus(packetsLoadOutcome({ error: null, partial }));
     } catch (e) {
       if (generation !== packetLoadGeneration) return;
       console.error('Failed to load packets:', e);
-      const tbody = document.getElementById('pktBody');
-      if (tbody) tbody.innerHTML = '<tr><td colspan="' + _getColCount() + '" class="text-center" style="padding:24px;color:var(--error,#ef4444)"><div role="alert" aria-live="polite">Failed to load packets. Please try again.</div></td></tr>';
+      // #1711: the rows shown stay (a filter change that fails keeps the
+      // last answer); a first load draws the page around an empty table, so
+      // the filters and the message are there to try again from.
+      const outcome = packetsLoadOutcome({ error: e, shownRows: filtersBuilt ? packets.length : 0, autoRetried });
+      loadStatusKind = outcome.kind;
+      if (!filtersBuilt) { packets = []; hashIndex = new Map(); totalCount = 0; renderLeft(); }
+      renderLoadStatus(outcome);
+      if (outcome.kind === 'busy') {
+        busyRetryTimer = setTimeout(function () {
+          busyRetryTimer = null;
+          if (generation === packetLoadGeneration) loadPackets(AUTO_RETRY);
+        }, outcome.delayMs);
+      }
     } finally {
       // Always signal data-loaded — even on error — so E2E tests can proceed.
       var pktContainer = document.getElementById('pktLeft') || document.getElementById('pktBody');
@@ -2335,6 +2413,7 @@
         </div>
       </div>
       <div id="packetsDagiNotice" class="dagi-notice" role="status" hidden></div>
+      <div id="packetsLoadStatus" class="dagi-notice packets-load-status" hidden></div>
       <div class="path-symbols-legend-wrapper">${(window.HopDisplay && HopDisplay.renderPathSymbolsLegend) ? HopDisplay.renderPathSymbolsLegend() : ''}</div>
       <div class="table-fluid-wrap"><table class="data-table${showFullNames ? ' pkt-full-names' : ''}" id="pktTable">
         <thead><tr>
@@ -4424,7 +4503,7 @@
         list = applyObserverFilter(list, filters, groupByHash, hashOnly);
         return filters._packetFilter ? list.filter(filters._packetFilter) : list;
       });
-      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (filters.myNodes ? 'No packets from your claimed/favorited nodes' : _mineFiltered ? 'No packets from or to your node' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (loadStatusKind === 'failed' || loadStatusKind === 'busy' ? 'No packets loaded' : filters.myNodes ? 'No packets from your claimed/favorited nodes' : _mineFiltered ? 'No packets from or to your node' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
       // Restore scroll position after DOM rebuild (#431)
       if (scrollContainer) scrollContainer.scrollTop = savedScrollTop;
       return;
@@ -6084,6 +6163,8 @@
       _sameEntries,
       buildPacketsParams,
       buildPacketsQuery,
+      packetsLoadOutcome,
+      packetsRetryDelayMs,
       normalizeTimeWindow,
       applyObserverFilter,
       readHideControlPref,
