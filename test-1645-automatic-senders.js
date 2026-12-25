@@ -493,6 +493,12 @@ test('#1735 R2: direction marks are removed from the channel name in the More bu
   const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x⁩‮after-pdi' })]));
   assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨#xafter-pdi⁩'));
 });
+test('#1735 R2: the shown channel and sender names carry no direction marks either', async () => {
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x\u2069\u202Eafter-pdi' })]));
+  const texts = st.el.byTag('bdi').map((b) => b.textContent);
+  assert.ok(texts.includes('#xafter-pdi'), JSON.stringify(texts));
+  assert.ok(texts.every((t) => !BIDI.test(t)), JSON.stringify(texts));
+});
 test('#1735 R3: a long name is cut by whole characters, so a joined emoji stays whole', async () => {
   const family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
   const name = '#' + 'a'.repeat(29) + family + 'tail';

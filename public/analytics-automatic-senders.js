@@ -255,7 +255,11 @@
     if (text != null) e.textContent = text;
     return e;
   }
-  function bdi(text) { return h('bdi', null, text); }
+  // A name's own direction marks (embeddings, overrides and isolates) are
+  // removed: a stray U+2069 ends the isolate around the name early, <bdi>
+  // included, and an override after it turns the text (#1735 R2).
+  var BIDI_MARKS = /[\u202A-\u202E\u2066-\u2069]/g;
+  function bdi(text) { return h('bdi', null, str(text).replace(BIDI_MARKS, '')); }
 
   function hopCell(td, e) {
     var m = hopModel(e);
@@ -278,11 +282,8 @@
   }
 
   // The More button's name: the channel capped like the cell, isolated
-  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>. The
-  // name's own direction marks (embeddings, overrides and isolates) are
-  // removed first: a stray U+2069 would end the isolate early and let an
-  // override run over the route word after it (#1735 R2).
-  var BIDI_MARKS = /[\u202A-\u202E\u2066-\u2069]/g;
+  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>, and
+  // without the name's own direction marks (#1735 R2).
   function toggleLabel(e, isOpen) {
     var name = capName(channelText(e).replace(BIDI_MARKS, ''));
     return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
