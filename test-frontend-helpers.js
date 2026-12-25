@@ -253,6 +253,17 @@ console.log('\n=== app.js: CLIENT_TTL (#384) ===');
     assert.strictEqual(ttl.nodeHealth, 240000);
     assert.strictEqual(ttl.nodeHealth, ttl.nodeDetail);
   });
+  // #1747: a default nothing reads only keeps a dead cacheTTL key looking
+  // alive (the page copies a server value only onto a key it has here).
+  test('every CLIENT_TTL default is read by name in public/ (#1747)', () => {
+    const read = new Set();
+    for (const f of fs.readdirSync('public')) {
+      if (!f.endsWith('.js')) continue;
+      for (const m of fs.readFileSync('public/' + f, 'utf8').matchAll(/\bCLIENT_TTL\.(\w+)/g)) read.add(m[1]);
+    }
+    const unread = Object.keys(ttl).filter(k => !read.has(k)).sort();
+    assert.deepStrictEqual(unread, []);
+  });
 }
 
 console.log('\n=== app.js: formatTimestamp / formatTimestampWithTooltip ===');

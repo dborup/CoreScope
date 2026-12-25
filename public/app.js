@@ -285,10 +285,7 @@ const _inflight = new Map();
 // Client-side TTLs (ms) — loaded from server config, with defaults
 const CLIENT_TTL = {
   stats: 10000, nodeDetail: 240000, nodeHealth: 240000, nodeList: 90000,
-  bulkHealth: 300000, networkStatus: 300000, observers: 120000,
-  channels: 15000, channelMessages: 10000, analyticsRF: 300000,
-  analyticsTopology: 300000, analyticsChannels: 300000, analyticsHashSizes: 300000,
-  analyticsSubpaths: 300000, analyticsSubpathDetail: 300000,
+  observers: 120000, channels: 15000, channelMessages: 10000, analyticsRF: 300000,
   nodeAnalytics: 60000, nodeSearch: 10000, observerComparison: 20000,
   // #1034 M3: the Home card's DAGI comparison (one analytics pass is minutes).
   analyticsDagiAreas: 300000
