@@ -567,7 +567,8 @@ func redactSecretArgs(secrets []serverSecret, args []interface{}) []interface{} 
 // mapDarkTileProvider, the free-form roles, snrThresholds, distThresholds,
 // limits and externalUrls, and the free text of timestamps.customFormat,
 // customizer.disabledTabs, kiosk.tour and nodes.recommendedAdverts'
-// sourceName and sourceUrl (#1065 M6 review F1). The browser base maps take
+// sourceName and sourceUrl (#1065 M6 review F1), and their zero-hop
+// counterparts (#1773). The browser base maps take
 // keys of their own (map.tiles.providers.dataforsyningen.token, #741, and
 // map.tiles.providers.datafordeler.apiKey, #1065 M6, client-visible while
 // their provider is on: dropUngatedTileTokens), from the same accounts, so
@@ -606,6 +607,13 @@ func (c *Config) dropServerSecrets() {
 	if r := c.RecommendedAdverts; r != nil {
 		w.str("nodes.recommendedAdverts.sourceName", &r.SourceName, recAdvertsDefaultSource)
 		w.str("nodes.recommendedAdverts.sourceUrl", &r.SourceURL, recAdvertsDefaultURL)
+		// #1773: dropped, the zero-hop source falls back to the shared one;
+		// its own URL never stays without its name.
+		w.str("nodes.recommendedAdverts.zeroHopSourceName", &r.ZeroHopSourceName, "")
+		w.str("nodes.recommendedAdverts.zeroHopSourceUrl", &r.ZeroHopSourceURL, "")
+		if r.ZeroHopSourceName == "" {
+			r.ZeroHopSourceURL = ""
+		}
 	}
 }
 

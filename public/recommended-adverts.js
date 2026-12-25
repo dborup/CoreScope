@@ -23,6 +23,8 @@
  *     is seen. A lone advert is not proof: a boot sends a zero-hop advert
  *     and the advert / advert.zerohop CLI commands send one without arming
  *     a timer, so adverts with no regular interval are "unknown";
+ *   - with zeroHopAllowOff (#1773) zero-hop off is fine too: no adverts
+ *     heard is "not in conflict", and the interval rule still applies;
  *   - below minObservations adverts nothing is claimed;
  *   - while the route-mask backfill is not complete, the flood / zero-hop
  *     split itself may still change (the card's "Route classes
@@ -38,12 +40,13 @@
   var ROLES = { repeater: true, room: true };
   var CLASSES = [
     { key: 'zero_hop', label: 'Zero-hop', setting: 'advert.interval', minKey: 'zeroHopIntervalMinutes', maxKey: 'zeroHopIntervalMinutes', unitS: 60, unit: 'min',
+      allowOffKey: 'zeroHopAllowOff', sourceKey: 'zeroHopSource',
       extra: 'a boot or a manual advert.zerohop also sends one',
       // Mesh::sendZeroHop sends path_len 0 and Mesh.cpp never relays it, so
       // silence proves nothing beyond the observers' radio range.
       noneHeard: 'no adverts heard; zero-hop adverts are not relayed, so only observers in direct radio range hear them' },
     // #1130: the flood recommendation may be a range (min = max for one value).
-    { key: 'flood', label: 'Flood', setting: 'flood.advert.interval', minKey: 'floodIntervalMinHours', maxKey: 'floodIntervalMaxHours', unitS: 3600, unit: 'h',
+    { key: 'flood', label: 'Flood', setting: 'flood.advert.interval', minKey: 'floodIntervalMinHours', maxKey: 'floodIntervalMaxHours', unitS: 3600, unit: 'h', sourceKey: 'source',
       extra: 'a manual advert also sends one' }
   ];
   var LEVELS = {
@@ -73,10 +76,14 @@
   // The server resolves every value (sourceName is never empty there), so a
   // missing one is a broken block, not a reason to guess. #1130: a block
   // without floodIntervalMinHours / floodIntervalMaxHours (an older server)
-  // is the single value, min = max = floodIntervalHours.
+  // is the single value, min = max = floodIntervalHours. #1773: without
+  // zeroHopAllowOff zero-hop off is not allowed, and without a usable
+  // zeroHopSourceName the zero-hop line credits the shared source; a name
+  // alone has no link (never the shared one).
   function config(raw) {
     if (!raw || typeof raw !== 'object' || raw.enabled !== true) return null;
     var single = num(raw.floodIntervalHours);
+    var zhName = typeof raw.zeroHopSourceName === 'string' ? raw.zeroHopSourceName.trim() : '';
     var c = {
       zeroHopIntervalMinutes: num(raw.zeroHopIntervalMinutes),
       floodIntervalHours: single,
@@ -85,12 +92,20 @@
       minObservations: num(raw.minObservations),
       tolerancePercent: num(raw.tolerancePercent),
       sourceName: typeof raw.sourceName === 'string' ? raw.sourceName.trim() : '',
-      sourceUrl: typeof raw.sourceUrl === 'string' && /^https?:\/\/[^\s]+$/i.test(raw.sourceUrl) ? raw.sourceUrl : ''
+      sourceUrl: sourceUrl(raw.sourceUrl)
     };
+    c.zeroHopAllowOff = raw.zeroHopAllowOff === true && c.zeroHopIntervalMinutes > 0;
+    c.zeroHopSourceName = zhName || c.sourceName;
+    c.zeroHopSourceUrl = zhName ? sourceUrl(raw.zeroHopSourceUrl) : c.sourceUrl;
     if (!(c.zeroHopIntervalMinutes >= 0) || !(c.floodIntervalHours >= 0) || !(c.minObservations >= 1) || !(c.tolerancePercent >= 0) || !c.sourceName) return null;
     // A range is min <= max; 0 (off) only as both bounds (the single form).
     if (!(c.floodIntervalMinHours >= 0) || !(c.floodIntervalMaxHours >= c.floodIntervalMinHours) || (c.floodIntervalMinHours === 0) !== (c.floodIntervalMaxHours === 0)) return null;
     return c;
+  }
+
+  // An absolute http(s) URL, or '' for no link.
+  function sourceUrl(u) {
+    return typeof u === 'string' && /^https?:\/\/[^\s]+$/i.test(u) ? u : '';
   }
 
   // Whether a node of this role gets the check at all (and so whether the
@@ -109,16 +124,22 @@
   // rec is the lower bound: only an interval clearly shorter than it can be
   // proven (#1130), and setting it is the smallest change into the range.
   // Above the upper bound is only "not in conflict", like any longer interval.
+  // #1773: with allowOff, off is fine too, so no advert heard is "not in
+  // conflict" (the off wording); any advert heard takes the interval rule.
   function checkClass(c, e, cfg) {
     var rec = cfg[c.minKey];
     var hi = cfg[c.maxKey];
+    var allowOff = rec > 0 && c.allowOffKey && cfg[c.allowOffKey] === true;
     var samples = Math.max(0, num(e && e.samples) || 0);
     var interval = num(e && e.interval_s);
     var regular = !!e && e.status === 'estimated' && interval > 0;
     var enough = regular && samples >= cfg.minObservations;
-    var out = { key: c.key, recommended: rec === 0 ? 'off' : 'every ' + rec + (hi > rec ? '–' + hi : '') + ' ' + c.unit, command: 'set ' + c.setting + ' ' + rec };
+    var out = {
+      key: c.key, recommended: rec === 0 ? 'off' : (allowOff ? 'off or every ' : 'every ') + rec + (hi > rec ? '–' + hi : '') + ' ' + c.unit,
+      command: 'set ' + c.setting + ' ' + rec, source: { name: cfg[c.sourceKey + 'Name'], url: cfg[c.sourceKey + 'Url'] }
+    };
     var lower = c.label.toLowerCase();
-    if (rec === 0) {
+    if (rec === 0 || (allowOff && samples === 0)) {
       if (enough) {
         out.level = 'warn';
         out.text = c.label + ' adverts are on — heard about every ' + fmtInterval(interval) + ' (' + samples + ' heard)';
@@ -194,7 +215,7 @@
       v.lines.map(function (l) {
         return '<div class="rec-adverts-line rec-adverts-' + l.level + '" data-class="' + l.key + '" data-level="' + l.level + '">' +
           icon(l.level, true) + '<span class="rec-adverts-text">' + esc(l.text) + '</span> ' +
-          '<span class="rec-adverts-fix">' + sourceHtml(v.source) + ': ' + esc(l.recommended) + ' · <code>' + esc(l.command) + '</code></span></div>';
+          '<span class="rec-adverts-fix">' + sourceHtml(l.source) + ': ' + esc(l.recommended) + ' · <code>' + esc(l.command) + '</code></span></div>';
       }).join('') +
       '</details>';
   }
