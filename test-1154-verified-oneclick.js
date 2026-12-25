@@ -411,6 +411,47 @@ test('a status read that fails during the wait is retried, not fatal', async () 
   assert.strictEqual(r.outcome, 'verified');
 });
 
+const never = () => new Promise(() => {});
+
+test('a status read that never settles during the wait (review F2): the window still ends, the name is restored', async () => {
+  const s = setup();
+  const real = s.api.linkStatus;
+  s.api.linkStatus = (id) => (s.node.adverts.length ? never() : real(id));
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored, s.node.name], ['not-heard', true, 'Hilltop']);
+  const waited = s.node.lines[3].at - s.node.lines[2].at - 1500;
+  assert.ok(waited >= 180000 && waited <= 185000, 'restored at the end of the window: ' + waited);
+  assert.strictEqual(s.session.logouts, 1);
+});
+
+test('a slow status read inside the window still counts (F2: only a read past the window is a timeout)', async () => {
+  const s = setup();
+  const real = s.api.linkStatus;
+  s.api.linkStatus = (id) => (s.node.adverts.length
+    ? new Promise((res) => s.clock.setTimeout(() => res(real(id)), 20000)) : real(id));
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored], ['verified', true]);
+});
+
+test('the reads before the rename have a time limit too (F2): a code request or a code read that never settles stops, nothing changed', async () => {
+  const cases = [
+    { name: 'linkStatus', apply: (s) => { s.api.linkStatus = never; } },
+    { name: 'linkStatus after a queued read', apply: (s) => { let n = 0; s.api.linkStatus = () => (++n === 1 ? Promise.resolve({ status: 'queued', nodes: [] }) : never()); } },
+    { name: 'issueCode', apply: (s) => { s.api.issueCode = never; } },
+  ];
+  for (const c of cases) {
+    const s = setup();
+    c.apply(s);
+    const t = s.clock.now();
+    const r = await s.clock.run(O.runVerifiedLink(s.deps));
+    assert.strictEqual(r.outcome, 'code-unconfirmed', c.name);
+    assert.deepStrictEqual(lines(s), ['get name'], c.name);
+    assert.ok(!s.storage.map.has(KEY), c.name);
+    assert.strictEqual(s.session.logouts, 1, c.name);
+    assert.ok(s.clock.now() - t <= 70000, c.name + ': ended in ' + (s.clock.now() - t));
+  }
+});
+
 // ── 4. The restore record, and a drop ───────────────────────────────────
 
 test('record: written before `set name`, with only {pubkey, originalName, startedAt}; no password, no code', async () => {

@@ -305,13 +305,33 @@
     return n ? n.status : '';
   }
 
+  // within: fn()'s promise, or LATE once ms have passed and it has not
+  // settled; a rejection passes through. A request that stalls (lost mobile
+  // data, a proxy holding the socket) must not keep the node on the code
+  // name or the screen still for ever (review F2).
+  var LATE = { late: true };
+  function within(clock, ms, fn) {
+    return new Promise(function (resolve, reject) {
+      var t = clock.setTimeout(function () { resolve(LATE); }, Math.max(0, ms));
+      Promise.resolve().then(fn).then(function (v) { clock.clearTimeout(t); resolve(v); },
+        function (e) { clock.clearTimeout(t); reject(e); });
+    });
+  }
+
+  // readStatus: one read of the link request; null when it failed, LATE
+  // when it ran past ms. Each read gets at least one poll interval, so the
+  // last read of a window is not cut off at once.
+  async function readStatus(api, id, clock, ms) {
+    try { return await within(clock, ms, function () { return api.linkStatus(id); }); } catch (e) { return null; }
+  }
+
   // waitRegistered polls until the ingestor stored the code: 'pending', or
-  // { error } when it refused the request, or 'timeout'.
-  async function waitRegistered(api, id, pk, clock) {
-    var end = clock.now() + REGISTER_WAIT_MS;
+  // { error } when it refused the request, or 'timeout' at end (a read
+  // still running then counts as one).
+  async function waitRegistered(api, id, pk, clock, end) {
     for (;;) {
-      var st = null;
-      try { st = await api.linkStatus(id); } catch (e) { st = null; }
+      var st = await readStatus(api, id, clock, Math.max(end - clock.now(), REGISTER_POLL_MS));
+      if (st === LATE) return 'timeout';
       if (st && st.status === 'error') return { error: st.error || '' };
       var ns = nodeState(st, pk);
       if (ns === 'pending') return 'pending';
@@ -322,12 +342,13 @@
   }
 
   // waitLinked polls every POLL_MS until the node is linked, refused or
-  // expired, or the window ends ('timeout').
+  // expired, or the window ends ('timeout'; a read still running then
+  // counts as one, and the restore runs).
   async function waitLinked(api, id, pk, clock, ms, tick) {
     var end = clock.now() + ms;
     for (;;) {
-      var st = null;
-      try { st = await api.linkStatus(id); } catch (e) { st = null; }
+      var st = await readStatus(api, id, clock, Math.max(end - clock.now(), POLL_MS));
+      if (st === LATE) return 'timeout';
       var ns = nodeState(st, pk);
       if (ns === 'linked') return 'linked';
       if (ns === 'refused' || ns === 'expired') return ns;
@@ -399,13 +420,16 @@
     if (AL().cliNameProblem(original)) { step('name', 'failed'); return { outcome: 'name-bad-chars', originalName: original }; }
     step('name', 'done');
     step('rename', 'active');
+    // The code request and its reads share one REGISTER_WAIT_MS window.
+    var end = cx.clock.now() + REGISTER_WAIT_MS;
     var issued;
-    try { issued = await d.api.issueCode(cx.pk); } catch (e) {
+    try { issued = await within(cx.clock, REGISTER_WAIT_MS, function () { return d.api.issueCode(cx.pk); }); } catch (e) {
       step('rename', 'failed');
       return { outcome: 'code-refused', message: AL().issueError(e) };
     }
+    if (issued === LATE) { step('rename', 'failed'); return { outcome: 'code-unconfirmed' }; }
     cx.requestId = issued && issued.requestId;
-    var reg = await waitRegistered(d.api, cx.requestId, cx.pk, cx.clock);
+    var reg = await waitRegistered(d.api, cx.requestId, cx.pk, cx.clock, end);
     if (reg !== 'pending') {
       step('rename', 'failed');
       return reg === 'timeout' ? { outcome: 'code-unconfirmed' } : { outcome: 'code-refused', message: reg.error || AL().issueError({}) };
