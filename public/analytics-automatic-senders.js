@@ -258,9 +258,14 @@
   }
 
   // The More button's name: the channel capped like the cell, isolated
-  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>.
+  // (U+2068 ... U+2069) because an attribute cannot hold a <bdi>. The
+  // name's own direction marks (embeddings, overrides and isolates) are
+  // removed first: a stray U+2069 would end the isolate early and let an
+  // override run over the route word after it (#1735 R2).
+  var BIDI_MARKS = /[\u202A-\u202E\u2066-\u2069]/g;
   function toggleLabel(e, isOpen) {
-    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + capName(channelText(e)) + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
+    var name = capName(channelText(e).replace(BIDI_MARKS, ''));
+    return (isOpen ? 'Hide' : 'Show') + ' details and runs of \u2068' + name + '\u2069' + (routeText(e) ? ', ' + routeText(e) : '');
   }
 
   function cell(tr, label, cls) {

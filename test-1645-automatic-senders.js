@@ -478,6 +478,21 @@ test('#1735 R1: the mixed row and its More button say route unclear', async () =
   assert.ok(/route unclear/.test(mixed.byClass('as-channel')[0].textContent), texts(mixed));
   assert.ok(/, route unclear$/.test(mixed.byClass('as-toggle')[0].getAttribute('aria-label')));
 });
+const BIDI = /[‪-‮⁦-⁩]/;
+test('#1735 R2: direction marks are removed from the channel name in the More button\'s name', async () => {
+  const names = ['#x⁩‮after-pdi', '‪a‫b‬c‭d‮e⁦f⁧g⁨h⁩i'];
+  for (const name of names) {
+    const st = await renderWith(withEntries([entry({ id: ID(1), channelName: name, routeClass: 'tflood' })]));
+    const label = st.el.byClass('as-toggle')[0].getAttribute('aria-label');
+    eq([(label.match(/⁨/g) || []).length, (label.match(/⁩/g) || []).length], [1, 1], JSON.stringify(label));
+    const inner = /⁨([^⁩]*)⁩/.exec(label)[1];
+    assert.ok(!BIDI.test(inner), JSON.stringify(inner));
+    assert.ok(/, scoped$/.test(label), 'the route word stays outside the isolate: ' + JSON.stringify(label));
+  }
+  // The name itself is otherwise kept: only the marks go.
+  const st = await renderWith(withEntries([entry({ id: ID(1), channelName: '#x⁩‮after-pdi' })]));
+  assert.ok(st.el.byClass('as-toggle')[0].getAttribute('aria-label').includes('⁨#xafter-pdi⁩'));
+});
 // ---- 7. analytics.js wiring ----
 const analyticsSrc = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
 test('analytics.js: the tab button is hidden until the client config says on', () => {
