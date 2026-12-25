@@ -1,11 +1,10 @@
 package main
 
 // A minimal MQTT 3.1.1 broker and publisher, enough for the ingestor's paho
-// client: CONNECT, SUBSCRIBE (+ and # wildcards), QoS 0 PUBLISH, PINGREQ,
-// UNSUBSCRIBE and DISCONNECT. Forwarding is synchronous, so a slow
-// subscriber pushes back through TCP to the publisher and no message is
-// dropped by the broker; this is what lets "pub -rate 0" measure the
-// ingestor's own throughput.
+// client: CONNECT, SUBSCRIBE (+ and # wildcards), QoS 0 PUBLISH, PINGREQ and
+// DISCONNECT. Forwarding is synchronous: a slow subscriber pushes back through
+// TCP to the publisher, so the broker drops nothing and "pub -rate 0" measures
+// the ingestor's own throughput.
 
 import (
 	"bufio"
@@ -24,17 +23,14 @@ import (
 )
 
 const (
-	pktConnect     = 1
-	pktConnack     = 2
-	pktPublish     = 3
-	pktPuback      = 4
-	pktSubscribe   = 8
-	pktSuback      = 9
-	pktUnsubscribe = 10
-	pktUnsuback    = 11
-	pktPingreq     = 12
-	pktPingresp    = 13
-	pktDisconnect  = 14
+	pktConnect    = 1
+	pktConnack    = 2
+	pktPublish    = 3
+	pktSubscribe  = 8
+	pktSuback     = 9
+	pktPingreq    = 12
+	pktPingresp   = 13
+	pktDisconnect = 14
 )
 
 func readPacket(r *bufio.Reader) (byte, []byte, error) {
@@ -198,22 +194,10 @@ func (b *broker) serve(conn net.Conn) {
 			c.filters = append(c.filters, filters...)
 			b.mu.Unlock()
 			c.write(appendPacket(nil, pktSuback<<4, append(append([]byte{}, pid...), granted...)))
-		case pktUnsubscribe:
-			if len(body) >= 2 {
-				c.write(appendPacket(nil, pktUnsuback<<4, body[:2]))
-			}
-		case pktPublish:
-			qos := (h >> 1) & 3
+		case pktPublish: // QoS 0 only: nothing here publishes with QoS > 0
 			topic, rest, err := readString(body)
 			if err != nil {
 				return
-			}
-			if qos > 0 {
-				if len(rest) < 2 {
-					return
-				}
-				c.write(appendPacket(nil, pktPuback<<4, rest[:2]))
-				rest = rest[2:]
 			}
 			out := publishPacket(topic, rest)
 			for _, s := range b.subscribers(topic) {
@@ -307,21 +291,17 @@ func restamp(payload []byte, now time.Time) []byte {
 func cmdPub(args []string) error {
 	fs := flag.NewFlagSet("pub", flag.ExitOnError)
 	addr := fs.String("broker", "127.0.0.1:18883", "broker address")
-	in := fs.String("in", "-", "message file from gen")
+	in := fs.String("in", "", "message file from gen")
 	rate := fs.Float64("rate", 0, "messages per second; 0 = as fast as the broker accepts")
 	skip := fs.Int("skip", 0, "skip the first N messages")
 	limit := fs.Int("limit", 0, "publish at most N messages (0 = all)")
 	stamp := fs.Bool("restamp", false, "replace each envelope timestamp with the publish time")
 	fs.Parse(args)
-	var r io.Reader = os.Stdin
-	if *in != "-" {
-		f, err := os.Open(*in)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		r = f
+	r, err := os.Open(*in)
+	if err != nil {
+		return err
 	}
+	defer r.Close()
 	p, err := dialPublisher(*addr, fmt.Sprintf("relcmp-pub-%d", os.Getpid()))
 	if err != nil {
 		return err

@@ -84,14 +84,6 @@ def rss_kb(pid):
     return None
 
 
-def threads(pid):
-    with open(f"/proc/{pid}/status") as f:
-        for line in f:
-            if line.startswith("Threads:"):
-                return int(line.split()[1])
-    return None
-
-
 def db_fds(pid, db):
     """Open file descriptors on the database file: one per SQLite connection."""
     db = os.path.realpath(db)
@@ -243,7 +235,7 @@ def goroutines(pport):
 
 
 def snapshot(pid, pport, db, gc=False):
-    s = {"rss_mb": round(rss_kb(pid) / 1024, 1), "threads": threads(pid), "db_fds": db_fds(pid, db)}
+    s = {"rss_mb": round(rss_kb(pid) / 1024, 1), "db_fds": db_fds(pid, db)}
     m = pprof_mem(pport)
     s["heap_alloc_mb"] = round(m.get("HeapAlloc", 0) / 2**20, 1)
     s["heap_inuse_mb"] = round(m.get("HeapInuse", 0) / 2**20, 1)
@@ -325,13 +317,6 @@ def cmd_server(a):
     db = copy_db(a.db, run)
     write_config(os.path.join(run, "config.json"), a.config, db, a.port, a.broker)
     params = pick_params(db)
-    ing = None
-    if a.ingestor:
-        # Optional ingestor next to the server (needed by features whose key
-        # files the ingestor writes, e.g. accounts); it must be quiet first.
-        ing = start([a.ingestor, "-config", os.path.join(run, "config.json")], run,
-                    os.path.join(run, "ingestor.log"))
-        wait_quiet(ing.pid, time.time(), timeout=300)
     base = f"http://127.0.0.1:{a.port}"
     env = {"ENABLE_PPROF": "true", "PPROF_HOST_SERVER": "127.0.0.1", "PPROF_PORT_SERVER": str(a.pprof_port)}
     t0 = time.time()
@@ -365,22 +350,13 @@ def cmd_server(a):
         res["after_requests"] = snapshot(proc.pid, a.pprof_port, db)
         wait = a.rest_seconds - (time.time() - t0)
         log(a.label, f"requests done; resting {wait:.0f}s")
-        # CPU seconds per 10 s while resting, to see periodic work.
-        timeline, last = [], cpu_ticks(proc.pid)
-        while time.time() - t0 < a.rest_seconds:
-            time.sleep(min(10, max(0.1, a.rest_seconds - (time.time() - t0))))
-            now = cpu_ticks(proc.pid)
-            timeline.append([round(time.time() - t0), round((now - last) / HZ, 2)])
-            last = now
-        res["cpu_timeline"] = timeline
+        time.sleep(max(0, wait))
         res["at_rest"] = snapshot(proc.pid, a.pprof_port, db, gc=True)
         res["at_rest"]["t_s"] = round(time.time() - t0, 1)
         res["cpu_s_total"] = round(cpu_ticks(proc.pid) / HZ, 2)
         log(a.label, "at rest", res["at_rest"])
     finally:
         res["exit"] = stop(proc)
-        if ing:
-            res["ingestor_exit"] = stop(ing)
         shutil.copyfile(os.path.join(run, "server.log"), a.out + ".server.log")
         with open(os.path.join(run, "server.log"), errors="replace") as f:
             res["log_errors"] = sum(1 for l in f if re.search(r"(?i)\b(panic|fatal)\b", l))
@@ -746,7 +722,6 @@ def main():
     p = sub.add_parser("server")
     common(p)
     p.add_argument("--bin", required=True)
-    p.add_argument("--ingestor", help="also run this ingestor next to the server")
     p.add_argument("--pprof-port", type=int, default=18060)
     p.add_argument("--warm-rounds", type=int, default=20)
     p.add_argument("--rest-seconds", type=int, default=600)
