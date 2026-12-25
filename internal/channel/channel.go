@@ -30,19 +30,7 @@ func ChannelHash(key []byte) byte {
 // mac must be exactly 2 bytes. ciphertext must be a multiple of 16 bytes.
 // Returns the plaintext and true if MAC verification succeeded, or nil and false otherwise.
 func Decrypt(key []byte, mac []byte, ciphertext []byte) ([]byte, bool) {
-	if len(key) != 16 || len(mac) != 2 || len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
-		return nil, false
-	}
-
-	// 32-byte channel secret: 16-byte key + 16 zero bytes
-	channelSecret := make([]byte, 32)
-	copy(channelSecret, key)
-
-	// Verify HMAC-SHA256 (first 2 bytes must match)
-	h := hmac.New(sha256.New, channelSecret)
-	h.Write(ciphertext)
-	calculatedMac := h.Sum(nil)
-	if calculatedMac[0] != mac[0] || calculatedMac[1] != mac[1] {
+	if !VerifyMAC(key, mac, ciphertext) {
 		return nil, false
 	}
 
@@ -57,6 +45,23 @@ func Decrypt(key []byte, mac []byte, ciphertext []byte) ([]byte, bool) {
 	}
 
 	return plaintext, true
+}
+
+// VerifyMAC reports whether the 2-byte MAC of a group message verifies
+// with a 16-byte channel key: the first two bytes of HMAC-SHA256 over the
+// ciphertext, keyed with the 32-byte channel secret (key + 16 zero bytes),
+// as firmware Utils::MACThenDecrypt checks before it decrypts. It decrypts
+// nothing. ciphertext must be a non-empty multiple of 16 bytes.
+func VerifyMAC(key []byte, mac []byte, ciphertext []byte) bool {
+	if len(key) != 16 || len(mac) != 2 || len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
+		return false
+	}
+	var channelSecret [32]byte
+	copy(channelSecret[:], key)
+	h := hmac.New(sha256.New, channelSecret[:])
+	h.Write(ciphertext)
+	sum := h.Sum(nil)
+	return sum[0] == mac[0] && sum[1] == mac[1]
 }
 
 // ParsePlaintext parses decrypted plaintext into timestamp, sender, and message.

@@ -69,8 +69,9 @@
 #                          AND the PR carries the `xss-optout` label (passed
 #                          via $PREFLIGHT_PR_LABELS, space/comma-separated).
 #   $0 --diff [BASE]       Walk git diff $BASE...HEAD for the files under
-#                          SCAN_PATHS (public/ and admin-console/, *.js and
-#                          *.html) and apply the same rules to added lines
+#                          SCAN_PATHS (public/ and admin-console/, *.js,
+#                          *.mjs, *.html, *.htm and *.svg in any letter
+#                          case) and apply the same rules to added lines
 #                          only. BASE defaults to origin/master.
 #
 # CI scope: the PR-only `--diff` step in .github/workflows/deploy.yml sets
@@ -96,9 +97,12 @@
 set -u
 
 # The files --diff scans: the SPA (public/) and the gateway admin console
-# (admin-console/, a page of its own), *.js and *.html. One ERE over the
-# repo-relative paths git diff prints.
-SCAN_PATHS='^(public|admin-console)/.*\.(js|html)$'
+# (admin-console/, a page of its own). Every extension the static server
+# serves as script or markup: .js, .mjs, .html, .htm and .svg (an SVG can
+# hold a <script> or an on* handler), in any letter case (#1702). One ERE
+# over the repo-relative paths git diff prints; bracket classes, not
+# grep -i, so the directory names stay case-sensitive.
+SCAN_PATHS='^(public|admin-console)/.*\.([jJ][sS]|[mM][jJ][sS]|[hH][tT][mM][lL]?|[sS][vV][gG])$'
 
 # Default allowlist — kept in lockstep with the skill-side
 # data/xss-node-controlled-fields.txt. Add new node/MQTT-controlled
@@ -486,15 +490,28 @@ scan_file() {
 scan_diff() {
   local base="$1"
   local files
-  files=$(git diff "$base"...HEAD --name-only --diff-filter=AM \
-            | grep -E "$SCAN_PATHS" || true)
-  [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,html} changes to scan"; return 0; }
+  # No common commit (a bad base, a shallow clone, no git): fail, never "clean".
+  if ! git merge-base "$base" HEAD >/dev/null; then
+    echo "check-xss-sinks: cannot compare HEAD with '$base'" >&2
+    return 2
+  fi
+  # --no-renames: a renamed or moved file is listed as added (A), not as R,
+  # so a sink added with a rename is scanned. -z: a path is printed as is,
+  # never quoted (non-ASCII letters, a quote, a backslash), so it matches
+  # SCAN_PATHS (#1683). A line break in a name becomes "?", which the
+  # per-file diff below reads as a wildcard for it. LC_ALL=C: in a UTF-8
+  # locale "." does not match a byte that is not valid UTF-8. T: a symlink
+  # that becomes a file.
+  files=$(git diff --no-renames "$base"...HEAD --name-only -z --diff-filter=AMT \
+            | LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C grep -E "$SCAN_PATHS" || true)
+  [ -z "$files" ] && { echo "check-xss-sinks: no public/ or admin-console/ *.{js,mjs,html,htm,svg} changes to scan"; return 0; }
   local rc=0
   local file
   while IFS= read -r file; do
     [ -z "$file" ] && continue
     local diff_lines
-    diff_lines=$(git diff --unified=0 "$base"...HEAD -- "$file" | awk '
+    # --text: a NUL byte or a .gitattributes line must not hide the lines.
+    diff_lines=$(set -o pipefail; git diff --no-renames --text --unified=0 "$base"...HEAD -- "$file" | LC_ALL=C awk '
       /^@@/ {
         match($0, /\+[0-9]+/)
         if (RSTART) { cur = substr($0, RSTART+1, RLENGTH-1) + 0 } else { cur = 0 }
@@ -504,7 +521,7 @@ scan_diff() {
       /^\+/ { print cur "\t" substr($0, 2); cur++; next }
       /^-/  { next }
       /^ /  { cur++ }
-    ')
+    ') || { echo "check-xss-sinks: cannot read the diff of $file" >&2; return 2; }
     [ -z "$diff_lines" ] && continue
     local sub_rc=0
     printf '%s\n' "$diff_lines" | \
@@ -514,6 +531,7 @@ scan_diff() {
       XSS_TEST_FILES="${PREFLIGHT_TEST_FILES:-}" \
       XSS_PR_BODY="${PREFLIGHT_PR_BODY:-}" \
       XSS_PR_LABELS="${PREFLIGHT_PR_LABELS:-}" \
+      PYTHONIOENCODING=utf-8:surrogateescape \
       XSS_INPUT_LINES=1 \
       python3 -c "$PY_CORE" || sub_rc=$?
     [ "$sub_rc" -ne 0 ] && rc=1

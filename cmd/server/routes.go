@@ -214,12 +214,16 @@ type Server struct {
 	// state. Initialised lazily on first use; see node_reach.go.
 	reach reachState
 
-	// Cache of /api/observers/{id}/relays (#951, relay_graph_route.go).
+	// Cache of /api/observers/{id}/relays and /api/nodes/{pubkey}/relays
+	// (#951, relay_graph_route.go).
 	relays relayState
 
 	// Known-channels catalogue cache (issue #1323). Nil until configured;
 	// when nil the /api/known-channels endpoint returns an empty snapshot.
 	knownChannels *knownChannelsCache
+	// meshguide is the meshguide chat list (#1326 M3); nil when
+	// meshguideChatsPath is unset.
+	meshguide *meshguideSource
 
 	// Ping-score highscore/leaderboard cache, refreshed by
 	// StartPingScoresRecomputer (see ping_scores.go).
@@ -263,6 +267,11 @@ type Server struct {
 	stationAnalyticsCache *StationAnalyticsResponse
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
+
+	// The per-area power join (#1037, dagi_power.go): dagiPowerTTL, rebuilt
+	// on a visibility, claim-epoch or area-pass change.
+	dagiPowerMu    sync.Mutex
+	dagiPowerCache *dagiPowerSnapshot
 
 	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
 	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
@@ -599,6 +608,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// catch-all /api/nodes/{pubkey} — mux matches in registration order, so
 	// reordering these below the catch-all would shadow them and break the route.
 	r.HandleFunc("/api/nodes/{pubkey}/reach", s.handleNodeReach).Methods("GET")
+	// #951 M2: where the node's traffic goes (relay_graph_route.go).
+	r.HandleFunc("/api/nodes/{pubkey}/relays", s.handleNodeRelays).Methods("GET")
 	// Reach leaderboard: every visible node's placement from the same degree
 	// snapshot as the /reach Rank card (reach_rank.go).
 	r.HandleFunc("/api/reach-rank", s.handleReachRank).Methods("GET")
@@ -949,6 +960,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ExitNodeHintSet:     s.cfg.exitNodeHintSet(),
 		Dagi:                s.dagiIndex() != nil,
 		DagiGapLinks:        s.dagiGapLinks(),
+		ChannelSuggestions:  s.meshguide != nil,
 		GatewayTelemetry:    s.gatewayTelemetrySvc().enabled,
 		LinkMargin:          s.cfg.linkMarginClientConfig(),
 	})
