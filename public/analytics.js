@@ -4856,7 +4856,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // reach. The logic is prefix-place.js; a point never leaves the page.
     const PP = window.PrefixPlace || null;
     const place = PP ? PP.parseState(hashParams) : null;
-    // #1807: 30 km by default, never above the site's hop distance limit.
+    // #1807: 50 km by default, never above the site's hop distance limit.
     const defaultReach = PP ? PP.defaultReachKm(window.MAX_HOP_DIST) : 0;
     const siteReach = PP ? PP.siteReachKm(window.MAX_HOP_DIST) : 0;
     const placePicker = !!(PP && window.OwnPacketsPicker && window.OwnPackets);

@@ -67,7 +67,7 @@ func isPrefixPartnerPair(p *collisionPair) bool {
 // group's pairs with rankCollisionPairs, and gives both nodes of every
 // partner pair the other. The ranked order carries over to each node's
 // list. A room server is left out: its forwarding is off by default
-// (simple_room_server/MyMesh.cpp:671), so no hop goes through it.
+// (simple_room_server/MyMesh.cpp:671), so few hops go through one.
 func buildPrefixPartnerIndex(nodes []collisionNode, nbrSets map[string][]collisionNbr) prefixPartnerIndex {
 	idx := make(prefixPartnerIndex)
 	for _, bytes := range []int{1, 2} {
