@@ -8,6 +8,33 @@ const { spawn } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { PARTS, CORE_SUITE, readManifest, partSuites, partPort, expectedRuns, runContext } = require('./ci/e2e-manifest');
 
+// #1727: a suite whose own process grows past this (resident memory) is
+// stopped, so one runaway suite cannot take the runner and its neighbours
+// with it. A failing assert.*equal on a Playwright handle grows the test
+// process by hundreds of MB a second outside the V8 heap, where
+// --max-old-space-size does not reach. 4096 MB is about V8's own heap
+// ceiling, far above what a suite uses.
+const DEFAULT_RSS_LIMIT_MB = 4096;
+const RSS_POLL_MS = 250;
+
+function rssLimitBytes(env) {
+  const raw = env.E2E_SUITE_RSS_LIMIT_MB;
+  if (raw === undefined || raw === '') return DEFAULT_RSS_LIMIT_MB * 2 ** 20;
+  const mb = Number(raw);
+  assert.ok(raw.trim() !== '' && Number.isFinite(mb) && mb > 0, `E2E_SUITE_RSS_LIMIT_MB must be a positive number of MB, got ${JSON.stringify(raw)}`);
+  return mb * 2 ** 20;
+}
+
+// Resident memory of one process from /proc (Linux); null where unavailable.
+function readRssBytes(pid) {
+  try {
+    const m = fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/^VmRSS:\s+(\d+) kB/m);
+    return m ? Number(m[1]) * 1024 : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 function spawnLogged(command, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.root, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -17,6 +44,16 @@ function spawnLogged(command, args, options) {
     };
     child.stdout.on('data', write);
     child.stderr.on('data', write);
+    let memoryError = null;
+    const limit = options.rssLimitBytes;
+    const watch = limit ? setInterval(() => {
+      const rss = readRssBytes(child.pid);
+      if (rss === null || rss <= limit || memoryError) return;
+      memoryError = `${options.label || args.join(' ')} used ${Math.round(rss / 2 ** 20)} MB, over the ${Math.round(limit / 2 ** 20)} MB memory limit (E2E_SUITE_RSS_LIMIT_MB); stopped it. ` +
+        'A failing assert.*equal on a Playwright handle does this: see scripts/check-assert-playwright-handle.js (#1727).';
+      write(`\nE2E memory guard: ${memoryError}\n`);
+      child.kill('SIGKILL');
+    }, RSS_POLL_MS) : null;
     let interruption = null;
     const forward = signal => {
       interruption = signal;
@@ -28,11 +65,12 @@ function spawnLogged(command, args, options) {
     process.once('SIGTERM', onTerm);
     child.once('error', reject);
     child.once('close', (code, signal) => {
+      if (watch) clearInterval(watch);
       process.removeListener('SIGINT', onInt);
       process.removeListener('SIGTERM', onTerm);
       // A child may gracefully handle TERM/INT and exit zero. The parent
       // nevertheless was cancelled and must never record successful work.
-      resolve({ code: interruption ? 1 : code, signal: interruption || signal });
+      resolve({ code: interruption ? 1 : code, signal: interruption || signal, memoryError });
     });
   });
 }
@@ -51,6 +89,7 @@ async function runShard(options) {
   assert.ok(PARTS.includes(part), `invalid part: ${part}`);
   const { manifest, manifestSha256 } = readManifest(manifestFile, root);
   const baseEnv = { ...process.env, ...options.env };
+  const rssLimit = rssLimitBytes(baseEnv);
   const expectedPort = String(partPort(part));
   assert.equal(baseEnv.E2E_PORT, expectedPort, 'part server port must be distinct and pinned');
   assert.equal(baseEnv.BASE_URL, `http://localhost:${expectedPort}`, 'part BASE_URL must match its server');
@@ -85,9 +124,10 @@ async function runShard(options) {
         assert.equal(setup.signal, null, '#315 setup terminated by a signal');
         assert.equal(setup.code, 0, '#315 asset preparation failed');
       }
-      const result = await runProcess(process.execPath, [suite.file], { root, env: suiteEnv(suite, baseEnv, leafletDir), log });
+      const result = await runProcess(process.execPath, [suite.file], { root, env: suiteEnv(suite, baseEnv, leafletDir), log, label, rssLimitBytes: rssLimit });
       const measured = { ...expected, code: result.code, signal: result.signal, durationMs: Math.round((performance.now() - begin) * 1000) / 1000 };
       receipt.runs.push(measured);
+      if (result.memoryError) throw new Error(result.memoryError);
       assert.equal(result.signal, null, `${suite.file} terminated by ${result.signal}`);
       assert.equal(result.code, 0, `${suite.file} failed with exit ${result.code}`);
       if (expected.kind !== 'repeat-gate' || expected.iteration === suite.repeatGate) console.log(`=== E2E SUITE END: ${label} ===`);
@@ -121,4 +161,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { spawnLogged, suiteEnv, runShard };
+module.exports = { spawnLogged, suiteEnv, runShard, rssLimitBytes };
