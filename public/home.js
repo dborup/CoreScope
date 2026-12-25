@@ -62,6 +62,21 @@
   function addMyNode(pubkey, name) { return MyNodes.add(pubkey, name); }
   function removeMyNode(pubkey) { MyNodes.remove(pubkey); }
   function isMyNode(pubkey) { return MyNodes.has(pubkey); }
+  // #1670: signed in, an add or remove made before the account was read on
+  // this page waits for that read (MyNodes.add returns null), and may then
+  // not be made at all. The buttons show what MyNodes holds, never what
+  // was tapped: paintClaim draws a search result's button from it, and
+  // MyNodes.onChange draws them again once the change is made.
+  const CLAIMED_HTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg> Mine';
+  function paintClaim(btn) {
+    const mine = isMyNode(btn.dataset.key);
+    btn.classList.toggle('claimed', mine);
+    btn.title = mine ? 'Remove from My Mesh' : 'Add to My Mesh';
+    btn.innerHTML = mine ? CLAIMED_HTML : '+ Claim';
+  }
+  // The health panel's "+ Add to My Mesh" waiting for that read: {key,
+  // done}, one at a time; done runs once the node is on the list.
+  let healthClaimWait = null;
   // My Mesh cards opt into advert intervals on their health request. The
   // health panel reuses that URL for claimed nodes so the client cache
   // answers it; other nodes keep the plain URL and skip the advert scan.
@@ -413,6 +428,13 @@
     if (_myNodesUnsub) _myNodesUnsub();
     _myNodesUnsub = MyNodes.onChange(function () {
       if (document.getElementById('myNodesGrid')) loadMyNodes();
+      // #1670: at most 10 search results.
+      document.querySelectorAll('#homeSuggest .suggest-claim').forEach(paintClaim);
+      if (healthClaimWait && isMyNode(healthClaimWait.key)) {
+        const w = healthClaimWait;
+        healthClaimWait = null;
+        w.done();
+      }
     });
 
     wireChecklist(container);
@@ -444,7 +466,7 @@
                 <div class="suggest-actions">
                   <span class="suggest-role badge-${n.role || 'unknown'}">${n.role || '?'}</span>
                   <button class="suggest-claim ${claimed ? 'claimed' : ''}" data-key="${n.public_key}" data-name="${escapeAttr(n.name || '')}" title="${claimed ? 'Remove from My Mesh' : 'Add to My Mesh'}">
-                    ${claimed ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg> Mine' : '+ Claim'}
+                    ${claimed ? CLAIMED_HTML : '+ Claim'}
                   </button>
                 </div>
               </div>`;
@@ -461,16 +483,9 @@
               const pk = btn.dataset.key;
               const nm = btn.dataset.name;
               // MyNodes.onChange re-renders the grid (#1018 M1).
-              if (isMyNode(pk)) {
-                removeMyNode(pk);
-                btn.classList.remove('claimed');
-                btn.innerHTML = '+ Claim';
-              } else if (addMyNode(pk, nm) === false) {
-                btn.textContent = 'List full';
-              } else {
-                btn.classList.add('claimed');
-                btn.innerHTML = '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-check"/></svg> Mine';
-              }
+              if (isMyNode(pk)) removeMyNode(pk);
+              else if (addMyNode(pk, nm) === false) { btn.textContent = 'List full'; return; }
+              paintClaim(btn);
             });
           });
         } catch { suggest.classList.remove('open'); input.setAttribute('aria-expanded', 'false'); }
@@ -1423,11 +1438,20 @@
       // Claim button in health detail
       card.querySelector('.health-claim')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        addMyNode(pubkey, node.name); // MyNodes.onChange re-renders the grid
-        e.target.remove();
-        fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
-        const h1 = document.querySelector('.home-hero > h1');
-        if (h1) h1.textContent = 'My Mesh';
+        const btn = e.currentTarget;
+        const done = () => {
+          if (!btn.isConnected) return; // the panel shows another node now
+          btn.remove();
+          fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
+          const h1 = document.querySelector('.home-hero > h1');
+          if (h1) h1.textContent = 'My Mesh';
+        };
+        // MyNodes.onChange re-renders the grid; null: waiting for the
+        // account read (#1670), false: the list is full.
+        const added = addMyNode(pubkey, node.name);
+        if (added === true) done();
+        else if (added === null) healthClaimWait = { key: pubkey, done };
+        else btn.textContent = 'List full';
       });
 
       // Mini map

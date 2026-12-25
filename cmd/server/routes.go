@@ -268,6 +268,11 @@ type Server struct {
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
 
+	// The per-area power join (#1037, dagi_power.go): dagiPowerTTL, rebuilt
+	// on a visibility, claim-epoch or area-pass change.
+	dagiPowerMu    sync.Mutex
+	dagiPowerCache *dagiPowerSnapshot
+
 	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
 	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
 	ownerAnalyticsMu    sync.Mutex
@@ -561,6 +566,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/region-scopes/reject", s.requireAPIKey(s.handleRegionScopeDecision(channelregistry.OpScopeReject))).Methods("POST")
 	r.Handle("/api/admin/region-scopes/revoke", s.requireAPIKey(s.handleRegionScopeDecision(channelregistry.OpScopeRevoke))).Methods("POST")
 	r.Handle("/api/admin/region-scopes/requests/{id}", s.requireAPIKey(http.HandlerFunc(s.handleRegionScopeRequestStatus))).Methods("GET")
+	// #1389 M1: the hidden trial log of likely power cuts. Admin only, and
+	// to anyone else exactly an unknown path (silence_groups_admin.go).
+	s.registerSilenceGroupsAdmin(r)
 	r.Handle("/api/debug/affinity", s.requireAPIKey(http.HandlerFunc(s.handleDebugAffinity))).Methods("GET")
 	r.Handle("/api/dropped-packets", s.requireAPIKey(http.HandlerFunc(s.handleDroppedPackets))).Methods("GET")
 	r.Handle("/api/backup", s.requireAPIKey(http.HandlerFunc(s.handleBackup))).Methods("GET")
@@ -821,7 +829,15 @@ func (s *Server) perfMiddleware(next http.Handler) http.Handler {
 		// Normalize key outside lock (no shared state needed)
 		key := r.URL.Path
 		if route := mux.CurrentRoute(r); route != nil {
-			if tmpl, err := route.GetPathTemplate(); err == nil {
+			if route.GetName() == silenceGroupsRouteName {
+				// Hidden (#1389): a non-admin's 404 counts as the API
+				// fallback's unknown path; an admin's request is not
+				// counted at all, so no 200 or 202 ever shows here.
+				if tracked.Status() != http.StatusNotFound {
+					return
+				}
+				key = "/api/"
+			} else if tmpl, err := route.GetPathTemplate(); err == nil {
 				key = muxBraceParam.ReplaceAllString(tmpl, ":$1")
 			}
 		}

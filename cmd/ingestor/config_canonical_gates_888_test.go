@@ -22,6 +22,7 @@ func TestIngestorRemainingGatesReadOnlyCanonicalKeys888(t *testing.T) {
 		{"clientRxCoverage", "ClientRxCoverage", func(c *Config) bool { return c.ClientRxCoverageEnabled() }},
 		{"clientRegions", "ClientRegions", func(c *Config) bool { return c.ClientRegionsEnabled() }},
 		{"channelProposals", "ChannelProposals", func(c *Config) bool { return c.ChannelProposals.SubmissionsRequested() }},
+		{"silenceGroups", "SilenceGroups", func(c *Config) bool { return c.SilenceTrialSettings().Enabled }}, // #1389
 	}
 	for _, g := range gates {
 		cases := []struct {

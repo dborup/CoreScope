@@ -421,6 +421,7 @@ run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
 run test-analytics-dagi-links.js
+run test-issue-1037-dagi-power.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
@@ -639,6 +640,7 @@ run test-telemetry-admin.js
 run test-test-all.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
+run test-api-ready-helper.js
 run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
 # E2E fixture age: the shift, the audit's suite finder, CI's prep script (#1614)
