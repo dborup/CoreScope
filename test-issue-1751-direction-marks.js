@@ -402,5 +402,41 @@ test('values that are read back keep the exact name', () => {
   for (const [file, snippet] of pins) assert.ok(fs.readFileSync(file, 'utf8').includes(snippet), file + ': ' + snippet);
 });
 
+test('document.title (page-title.js): the node name holds no mark', () => {
+  const doc = { title: '' };
+  const ctx = { window: Object.assign(shared(true), { document: doc }), console };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/page-title.js', 'utf8'), ctx, { filename: 'public/page-title.js' });
+  const pt = ctx.window.PageTitle;
+  pt.setRoute('nodes');
+  assert.ok(pt.setEntity(HOP_NAME, pt.visit()), 'entity set');
+  assert.strictEqual(doc.title, 'Nodes · Repeater · CoreScope');
+});
+
+test('node page header and side pane title go through plainName', () => {
+  const src = fs.readFileSync('public/nodes.js', 'utf8');
+  assert.ok(src.includes("title.textContent = plainName(n.name || pubkey.slice(0, 12));"), 'full page header');
+  assert.ok(src.includes("titleEl.textContent = plainName(n.name || n.advert_name ||"), 'side pane title');
+  const plainName = runLifted('public/nodes.js', 'plainName', { stripDirectionMarks: app.stripDirectionMarks });
+  assert.strictEqual(plainName(HOP_NAME), 'Repeater');
+  assert.strictEqual(runLifted('public/nodes.js', 'plainName', {})(HOP_NAME), HOP_NAME, 'alone: as given');
+});
+
+test('map labels (My Mesh map, own route, approximate observer) hold no mark', () => {
+  const doc = { createElement: fakeEl };
+  const mm = runLifted('public/my-mesh-map.js', 'el', { root: shared(true) });
+  assert.strictEqual(mm(doc, 'strong', null, HOP_NAME).textContent, 'Repeater');
+  const route = runLifted('public/own-route-map.js', 'plain', { root: shared(true) });
+  assert.strictEqual(route(HOP_NAME), 'Repeater');
+  const approx = runLifted('public/observer-approx-overlay.js', 'textEl', { window: shared(true) });
+  assert.strictEqual(approx(doc, 'obs-approx-nb-name', HOP_NAME).textContent, 'Repeater');
+  assert.strictEqual(runLifted('public/observer-approx-overlay.js', 'textEl', {})(doc, 'x', HOP_NAME).textContent, HOP_NAME, 'alone: as given');
+});
+
+test('own route labels go through plain()', () => {
+  const src = fs.readFileSync('public/own-route-map.js', 'utf8');
+  assert.ok(src.includes('e.textContent = plain(t);') && src.includes('m.label.textContent = plain(c.name || c.prefix)'), 'both label sinks');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
