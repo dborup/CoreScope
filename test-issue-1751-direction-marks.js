@@ -343,5 +343,64 @@ test('my-mesh-overview.js alone: text as given', () => {
   assert.strictEqual(MMO.parts.el({ createElement: fakeEl }, 'div', 'mnc-name', HOP_NAME).textContent, HOP_NAME);
 });
 
+// ---------------------------------------------------------------------------
+console.log('\n=== #1751: the other local escape copies (Analytics, Tools, node page, ...) ===');
+
+// The source of `function NAME(` in FILE, braces matched, as the file has it.
+function liftFn(file, name) {
+  const src = fs.readFileSync(file, 'utf8');
+  const at = src.search(new RegExp('function ' + name + '\\('));
+  if (at < 0) throw new Error('no function ' + name + ' in ' + file);
+  let i = src.indexOf('{', at), depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) break;
+  }
+  return src.slice(at, i + 1);
+}
+function runLifted(file, name, globals) {
+  const ctx = Object.assign({}, globals);
+  vm.createContext(ctx);
+  vm.runInContext(liftFn(file, name) + '\nthis.__f = ' + name + ';', ctx, { filename: file });
+  return ctx.__f;
+}
+
+const COPIES = [
+  ['public/advert-interval-analytics.js', 'esc'], ['public/analytics.js', 'esc'], ['public/area-nodes-map.js', 'escapeHtml'],
+  ['public/channel-proposals.js', 'esc'], ['public/filter-ux.js', '_esc'], ['public/gps-sanity.js', 'escapeHtml'],
+  ['public/heard-by.js', 'esc'], ['public/mqtt-status-panel.js', 'escapeHTML'], ['public/network-digest.js', 'escapeHtml'],
+  ['public/new-nodes.js', 'escapeHtml'], ['public/node-adverts.js', 'esc'], ['public/node-changes.js', 'escapeHtml'],
+  ['public/observer-neighbors-tool.js', 'escapeHtml'], ['public/owner-badge.js', 'esc'], ['public/path-inspector.js', 'escapeHtml'],
+  ['public/position-gaps.js', 'escapeHtml'], ['public/recommended-adverts.js', 'esc'], ['public/route-render.js', 'escapeHtml'],
+  ['public/route-view-utils.js', 'escapeHtml'], ['public/terrain-profile.js', 'esc'],
+];
+
+test('each local copy uses the shared escapeHtml: marks dropped, exact on request', () => {
+  for (const [file, name] of COPIES) {
+    const f = runLifted(file, name, { window: shared(true) });
+    assert.strictEqual(f('Ali' + RLO + 'ce <b>'), 'Alice &lt;b&gt;', file);
+    assert.strictEqual(f('Ali' + RLO + 'ce', true), 'Ali' + RLO + 'ce', file + ' exact');
+  }
+});
+
+test('each local copy still escapes alone (no app.js), as in the unit tests of its file', () => {
+  for (const [file, name] of COPIES) {
+    const f = runLifted(file, name, {});
+    assert.strictEqual(f('a<b>&"'), 'a&lt;b&gt;&amp;&quot;', file);
+  }
+});
+
+test('values that are read back keep the exact name', () => {
+  const pins = [
+    ['public/observer-neighbors-tool.js', `data-scope-name="' + escapeHtml(name, true) + '"`],   // POSTed as the scope name
+    ['public/analytics.js', `data-wd-sender="' + esc(sender, true) + '"`],                         // sent as sender=
+    ['public/analytics.js', `value="' + esc(noScopeFilter.q, true) + '"`],                         // the search box, read as typed
+    ['public/network-digest.js', `data-area-label="' + escapeHtml(a.label, true) + '"`],            // key of expandedAreas
+    ['public/position-gaps.js', `data-area-key="' + escapeHtml(g.areaKey, true) + '"`],            // compared with r.areaKey
+    ['public/filter-ux.js', `data-name="' + _esc(f.name, true) + '"`],                             // deletes the saved filter by name
+  ];
+  for (const [file, snippet] of pins) assert.ok(fs.readFileSync(file, 'utf8').includes(snippet), file + ': ' + snippet);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

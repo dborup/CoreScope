@@ -49,7 +49,12 @@
   }
   let _analyticsData = {};
   const sf = (v, d) => (v != null ? v.toFixed(d) : '–'); // safe toFixed
-  function esc(s) { return s ? String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;') : ''; }
+  // #1751: hands off to the shared escapeHtml of app.js, which also drops a
+  // name's direction marks (esc(s, true) keeps them for a value that is read
+  // back); the rest only runs without app.js. One line with the signature
+  // esc(s), and '' for every falsy value, because test-xss-escape-sinks.js
+  // lifts it by that shape and pins esc(null) === ''.
+  function esc(s) { if (!s) return ''; if (typeof window !== 'undefined' && typeof window.escapeHtml === 'function') return window.escapeHtml(s, arguments[1] === true); return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
   // #381: the badge shown next to a coordinate that came from the static
   // IATA/region-code centroid fallback, not the observer's own real node
@@ -6005,7 +6010,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       var controlsHtml = geoFilterButtons(noScopeFilter, 'geo-filter') +
         '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 10px">' +
         roleButtons +
-        '<input type="text" id="noScopeSearch" placeholder="Search by name or key…" value="' + esc(noScopeFilter.q) + '" ' +
+        '<input type="text" id="noScopeSearch" placeholder="Search by name or key…" value="' + esc(noScopeFilter.q, true) + '" ' +
           'style="margin-left:4px;padding:4px 8px;background:var(--card-bg);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:0.85em;min-width:180px">' +
         '</div>';
 
@@ -7355,7 +7360,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // an exact range (e.g. one session); omitted, it covers the whole
     // window for that sender.
     function senderTriggerHtml(sender, since, until) {
-      var attrs = 'data-wd-sender="' + esc(sender) + '"';
+      var attrs = 'data-wd-sender="' + esc(sender, true) + '"'; // #1751: sent back as sender=
       if (since) attrs += ' data-wd-since="' + esc(since) + '"';
       if (until) attrs += ' data-wd-until="' + esc(until) + '"';
       return '<button type="button" ' + attrs + ' aria-expanded="false" style="background:none;border:none;padding:0;margin:0;font:inherit;color:var(--link-color);cursor:pointer">' + esc(sender) + '</button>';
