@@ -952,7 +952,7 @@ func (db *DB) QueryPacketsContext(ctx context.Context, q PacketQuery) (*PacketRe
 	// sorting to the top/middle and hiding fresh ingest. Ordering by id keeps
 	// "latest activity" semantically equal to "what we ingested last" — which
 	// is what the packets page is showing. The `since=` filter still uses
-	// first_seen / observation timestamp, preserving "received-by-radio since X."
+	// first_seen, preserving "received-by-radio since X" (#1692).
 	selectCols, observerJoin := db.transmissionBaseSQL()
 	querySQL := fmt.Sprintf("SELECT %s FROM transmissions t %s %s ORDER BY t.id %s LIMIT ? OFFSET ?",
 		selectCols, observerJoin, w, q.Order)
@@ -1214,27 +1214,18 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		where = append(where, "t.hash = ?")
 		args = append(args, strings.ToLower(q.Hash))
 	}
+	// #1692: since/until select a packet by its first time heard, with the
+	// string compare the in-memory filter uses (filterPacketsPrepared), so
+	// both sources give the same packets on the borders. A packet first
+	// heard before the window and heard again inside it is not in the
+	// window. evictedMayMatchLocked's edge relies on this rule.
 	if q.Since != "" {
-		// RFC3339 since/until use an observations.timestamp subquery so that
-		// re-observed packets (whose t.first_seen is older than the window
-		// but which have observations inside the window) are still included.
-		// Non-RFC3339 falls back to t.first_seen string compare.
-		if ts, err := time.Parse(time.RFC3339Nano, q.Since); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp >= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen > ?")
-			args = append(args, q.Since)
-		}
+		where = append(where, "t.first_seen > ?")
+		args = append(args, q.Since)
 	}
 	if q.Until != "" {
-		if ts, err := time.Parse(time.RFC3339Nano, q.Until); err == nil {
-			where = append(where, "t.id IN (SELECT DISTINCT transmission_id FROM observations WHERE timestamp <= ?)")
-			args = append(args, ts.Unix())
-		} else {
-			where = append(where, "t.first_seen < ?")
-			args = append(args, q.Until)
-		}
+		where = append(where, "t.first_seen < ?")
+		args = append(args, q.Until)
 	}
 	if q.Node != "" {
 		clause, nodeArgs := db.nodePacketClause(db.resolveNodePubkey(q.Node))

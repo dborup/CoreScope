@@ -691,6 +691,17 @@
     entryFor: (sel) => DagiFilter.entryFor(sel),
     findByName: (q, layers) => DagiFilter.findByName(q, layers),
     fetchArea: (code, param) => api(HomeArea.requestPath(code, param), { ttl: AREA_TTL_MS }),
+    // #1326 M5: the area's channels, the Channels page's ?area= request,
+    // only while the client config says the server has suggestions; off,
+    // nothing is requested and the card is as before. The card waits for
+    // it at most HomeArea.CHANNELS_GRACE_MS after the area answer, so a 503
+    // fails at once (the card shows without the list) instead of riding out
+    // the warm-up retries of up to a minute. No list unless the answer says
+    // the meshguide file is loaded (areaGroups).
+    channels: (area) => (window.MC_CHANNEL_SUGGESTIONS === true && window.ChannelSuggestions
+      ? api(ChannelSuggestions.areaPath(area), { ttl: AREA_TTL_MS, retry503: false })
+        .then(ChannelSuggestions.areaGroups)
+      : null),
     links: () => DagiFilter.gapLinks(),
     // The Areas tab's URL check (analytics-dagi-areas.js loads after this
     // file, so it is read at call time).
@@ -792,6 +803,11 @@
     });
   }
 
+  // The channels saved in this browser (channel-decrypt.js), for "Added".
+  function savedChannelNames() {
+    try { return new Set(Object.keys(ChannelDecrypt.getStoredKeys() || {})); } catch { return new Set(); }
+  }
+
   function renderAreaCard(ui, r, gen) {
     const v = r.view;
     const card = ui.card;
@@ -873,6 +889,13 @@
       const p = areaEl('p', 'home-area-unpositioned', hidden);
       p.title = DagiFilter.hiddenNotice(v.unpositioned);
       card.appendChild(p);
+    }
+
+    // #1326 M5: the area's channels, with "+ Add" to the Channels page.
+    if (v.channels && window.ChannelSuggestions) {
+      card.appendChild(ChannelSuggestions.buildAreaList(document, Object.assign({
+        titleId: 'homeAreaChannelsTitle', added: savedChannelNames(), formatAgo: timeAgo,
+      }, v.channels)));
     }
 
     const nav = areaEl('nav', 'home-area-links');

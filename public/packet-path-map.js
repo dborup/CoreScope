@@ -122,7 +122,10 @@
     var params = h.slice(q + 1).split('&');
     var kept = params.filter(function (p) { return p !== 'viewPath=1'; });
     if (kept.length === params.length) return;
-    history.replaceState(null, '', h.slice(0, q) + (kept.length ? '?' + kept.join('&') : ''));
+    // Keeps the entry's state: packets.js marks a row open there (#1735).
+    // This entry's packetPathModal id may stay: restore() only refuses ids
+    // closed while another route was shown, and the URL no longer asks.
+    history.replaceState(history.state, '', h.slice(0, q) + (kept.length ? '?' + kept.join('&') : ''));
   }
 
   // The modal belongs to the route it was opened on (#180): the hash path

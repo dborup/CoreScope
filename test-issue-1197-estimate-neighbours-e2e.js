@@ -176,7 +176,7 @@ async function desktopHelp(page, base, sets, theme) {
   await page.click(SEC + ' a.obs-pos-help-all');
   await page.waitForFunction(id => location.hash === '#/observers/' + id + '?section=obs-placement', C1, { timeout: 5000 });
   await page.waitForSelector('details[data-testid="obs-placement"][open]', { timeout: 20000 });
-  assert.equal(await page.$(DLG), null, 'the help closed on navigation');
+  assert.equal(await page.locator(DLG).count(), 0, 'the help closed on navigation');
   assert.deepEqual(page._errors, []);
 }
 
