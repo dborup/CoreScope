@@ -4618,7 +4618,7 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 .collision-own-size { font-size: 9px; padding: 1px 4px; vertical-align: 1px; }
 .collision-more-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; font-size: 0.85em; }
 @media (pointer: coarse) {
-  .collision-show-all { min-height: 48px; }
+  .collision-show-all, .one-byte-show-all { min-height: 48px; } /* #1788: Hash Stats "Still on 1-byte" */
 }
 /* #716 — "24h"/"1h" became "Relayed 24h"/"Relayed 1h" so the columns say
  * what they count without relying on the group header above them; tighter
