@@ -114,6 +114,12 @@
     if (nodeTelemetryView) nodeTelemetryView.destroy();
     nodeTelemetryView = null;
   }
+  // Updates through MeshView: a site admin's Update the Scout block.
+  let nodeScoutUpdateView = null;
+  function destroyNodeScoutUpdateView() {
+    if (nodeScoutUpdateView) nodeScoutUpdateView.destroy();
+    nodeScoutUpdateView = null;
+  }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
   // It holds the section in place while the parts that fill in after their
   // own request (paths, neighbours, the scope card) come in (#1106).
@@ -1535,6 +1541,7 @@
 
         ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${n.role === 'repeater' ? '<div class="node-full-card" id="node-telemetry" hidden></div><div class="node-full-card" id="node-remote" hidden></div>' : ''}
+        <div class="node-full-card" id="node-scout-update" hidden></div>
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1669,6 +1676,19 @@
           },
         });
       } else destroyNodeRemoteView();
+      // Updates through MeshView: a site admin asks a Scout (any node
+      // whose key is an observer with a fresh downlink status) to update.
+      // Nobody else's page asks. A request made here goes into the link
+      // (?scout-update=), replaceState, so it never re-inits.
+      if (window.NodeScoutUpdate) {
+        nodeScoutUpdateView = window.NodeScoutUpdate.mount(document.getElementById('node-scout-update'), n, nodeScoutUpdateView, {
+          scroll: sectionParam === 'node-scout-update',
+          requestID: hashQuery.get('scout-update') || '',
+          onRequest: (id) => {
+            if (window.URLState) history.replaceState(null, '', location.pathname + location.search + window.URLState.updateHashParams({ 'scout-update': id }));
+          },
+        });
+      } else destroyNodeScoutUpdateView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
@@ -1948,6 +1968,7 @@
     destroyAntennaClaimView();
     destroyNodeRemoteView();
     destroyNodeTelemetryView();
+    destroyNodeScoutUpdateView();
     // Coming back to the same deep link later scrolls to it again.
     if (deepLinkScroll) deepLinkScroll.reset();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);

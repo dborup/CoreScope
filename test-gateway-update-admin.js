@@ -65,6 +65,9 @@ const document = { createElement: (t) => new Node_(t) };
 
 const ctx = { window: {}, document: document, console: console, Date: Date };
 vm.createContext(ctx);
+// The words and the refresh are gateway-update-text.js's (shared with the
+// node page's block); the page loads it first.
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/gateway-update-text.js'), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/gateway-update-admin.js'), 'utf8'), ctx);
 const GU = ctx.window.GatewayUpdateAdmin;
 const fmt = (ms) => 'DATE(' + ms + ')';
@@ -383,8 +386,9 @@ const gets = (s) => s.calls.filter((c) => c[0] === 'GET').length;
     eq(AO.parseRequest('#/tools/node-owners?view=updates&request=' + 'a'.repeat(32)), 'a'.repeat(32), 'the request id from the hash');
     eq(AO.parseRequest('#/tools/node-owners?view=updates&request=zz'), '', 'an id that is no id: none');
     const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+    const t = html.indexOf('gateway-update-text.js?v=__BUST__');
     const i = html.indexOf('gateway-update-admin.js?v=__BUST__'), j = html.indexOf('account-owners-admin.js?v=__BUST__');
-    assert(i > 0 && i < j, 'index.html loads the module before the page, with the cache buster placeholder');
+    assert(t > 0 && t < i && i < j, 'index.html loads the words, then the module, then the page, with the cache buster placeholder');
     const css = fs.readFileSync(path.join(__dirname, 'public/account.css'), 'utf8');
     const a = css.indexOf('/* Gateway — the Scout updates section'), b = css.indexOf('/* end Scout updates */');
     const block = a >= 0 && b > a ? css.slice(a, b) : '';

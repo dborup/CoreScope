@@ -266,6 +266,30 @@ label.acct-owner-action { justify-content: flex-start; color: var(--text); }
 }
 /* end Scout updates */
 
+/* Gateway — a site admin's Update the Scout block on a node's page
+ * (node-scout-update.js): the Scout's facts, a 44 px Update button with
+ * its reason, the result line and the account's own last request. */
+.nsu-section [hidden] { display: none !important; }
+.nsu-help { margin: 0 0 8px; font-size: 13px; }
+.nsu-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0 0 8px; font-size: 13px; }
+.nsu-facts dt { color: var(--text-muted); }
+.nsu-facts dd { margin: 0; overflow-wrap: anywhere; }
+.nsu-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.nsu-btn { min-height: 44px; min-width: 44px; white-space: nowrap; }
+.nsu-btn[data-confirm="yes"] { border-color: var(--danger); color: var(--danger); }
+.nsu-why, .nsu-meta { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.nsu-mine { margin: 6px 0; font-size: 13px; overflow-wrap: anywhere; }
+.nsu-mine .nsu-meta, .nsu-mine .nsu-outcome { display: block; }
+.nsu-outcome { font-weight: 600; }
+.nsu-outcome[data-kind="success"] { color: var(--status-green-text); }
+.nsu-outcome[data-kind="warn"] { color: var(--status-amber-text); }
+.nsu-outcome[data-kind="error"] { color: var(--danger); }
+.nsu-note { margin: 6px 0 0; font-size: 12px; }
+@media (max-width: 640px) {
+  .nsu-btn { width: 100%; }
+}
+/* end Update the Scout */
+
 /* #1018 M2b — one-click linking over Bluetooth or USB (account-oneclick.js):
  * the form, the progress list and the warnings. */
 .acct-oneclick { margin: 8px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }

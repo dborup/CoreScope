@@ -634,6 +634,9 @@ run test-account-adminkeys.js
 run test-telemetry-admin.js
 # The operator's Scout updates section (updates through MeshView).
 run test-gateway-update-admin.js
+# A site admin's Update the Scout block on the node page, and the words
+# and refresh it shares with the operator's section.
+run test-node-scout-update.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
