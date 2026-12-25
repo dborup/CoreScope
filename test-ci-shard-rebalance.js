@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { readTimingInputs, planShards, rebalanceManifest } = require('./scripts/rebalance-e2e-shards');
+const { readTimingInputs, planShards, rebalanceManifest, formatManifest } = require('./scripts/rebalance-e2e-shards');
 const { validateManifest } = require('./scripts/ci/e2e-manifest');
 
 const SUITES = [
@@ -107,6 +107,16 @@ test('planShards is longest-first onto the lightest shard (mutant: first-fit wou
   assert.equal(plan.projectedSeconds.reduce((x, y) => x + y, 0), 300);
   assert.ok(Math.max(...plan.projectedSeconds) - Math.min(...plan.projectedSeconds) <= 20, String(plan.projectedSeconds));
   assert.deepEqual([plan.shardOf.get('a'), plan.shardOf.get('b'), plan.shardOf.get('c')], [1, 2, 3]);
+});
+
+test('#1663: rebalance keeps the parallelSafe list, its place and one suite per line', t => {
+  const f = fixture(t);
+  const manifest = { version: 1, parallelSafe: ['test-small-e2e.js', 'test-big-e2e.js'], ...baseManifest([1, 2, 2, 2, 3, 3, 3]) };
+  const text = formatManifest(rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB] }));
+  const out = JSON.parse(text);
+  assert.deepEqual(out.parallelSafe, manifest.parallelSafe);
+  assert.deepEqual(Object.keys(out).slice(0, 3), ['version', 'parallelSafe', 'metadata']);
+  assert.match(text, /\n  "parallelSafe": \[\n    "test-small-e2e\.js",\n    "test-big-e2e\.js"\n  \],\n/);
 });
 
 test('receipts of a failed shard are refused as timing input', t => {

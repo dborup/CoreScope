@@ -46,6 +46,56 @@ function suiteEnv(suite, baseEnv, leafletDir) {
   return env;
 }
 
+// #1663: how many parallelSafe suites run at once (E2E_PARALLEL, default 2).
+// 1 runs every suite one after another, as before.
+const DEFAULT_PARALLEL = 2;
+// Each parallel slot gets its own E2E_PORT_BASE, PORT_SLOT_WIDTH apart, so
+// suites that pick ports upward from it cannot meet. Suites that run alone
+// get no E2E_PORT_BASE, as before.
+const PORT_SLOT_BASE = 15000;
+const PORT_SLOT_WIDTH = 1000;
+// A stopped suite gets SIGTERM, and SIGKILL if it is still there after this.
+const STOP_GRACE_MS = 5000;
+
+function parallelSetting(env) {
+  const raw = env.E2E_PARALLEL;
+  if (raw === undefined || raw === '') return DEFAULT_PARALLEL;
+  assert.ok(/^[1-8]$/.test(raw), `E2E_PARALLEL must be a whole number from 1 to 8, got '${raw}'`);
+  return Number(raw);
+}
+
+// Runs one suite in its own process group beside others. Its output is kept
+// until it ends, so its log stays in one piece. stop(signal) signals the
+// whole group (the suite's browsers and servers too) and kills what is left
+// after STOP_GRACE_MS. When the suite ends, anything it left behind in its
+// group is killed, so it cannot hold the output open or disturb the next suite.
+function spawnGrouped(command, args, options) {
+  const child = spawn(command, args, { cwd: options.root, env: options.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const chunks = [];
+  child.stdout.on('data', chunk => chunks.push(chunk));
+  child.stderr.on('data', chunk => chunks.push(chunk));
+  const killGroup = signal => { try { process.kill(-child.pid, signal); } catch {} };
+  let stopped = null;
+  let escalation = null;
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', () => killGroup('SIGKILL'));
+    child.once('close', (code, signal) => {
+      clearTimeout(escalation);
+      // As in spawnLogged: a stopped suite never counts as a success, even
+      // when it handles the signal and exits zero.
+      resolve({ code: stopped ? 1 : code, signal: signal || stopped, output: Buffer.concat(chunks) });
+    });
+  });
+  function stop(signal) {
+    if (stopped) return;
+    stopped = signal;
+    killGroup(signal);
+    escalation = setTimeout(() => killGroup('SIGKILL'), STOP_GRACE_MS);
+  }
+  return { done, stop };
+}
+
 async function runShard(options) {
   const { root, manifestFile, part } = options;
   assert.ok(PARTS.includes(part), `invalid part: ${part}`);
@@ -54,6 +104,7 @@ async function runShard(options) {
   const expectedPort = String(partPort(part));
   assert.equal(baseEnv.E2E_PORT, expectedPort, 'part server port must be distinct and pinned');
   assert.equal(baseEnv.BASE_URL, `http://localhost:${expectedPort}`, 'part BASE_URL must match its server');
+  const parallel = parallelSetting(baseEnv);
   const outputDir = options.outputDir || path.join(root, '.ci-e2e', `shard-${part}`);
   fs.mkdirSync(outputDir, { recursive: true });
   const output = path.join(outputDir, 'e2e-output.txt');
@@ -61,36 +112,110 @@ async function runShard(options) {
   const repeat = path.join(outputDir, 'slideover-repeat-output.txt');
   for (const log of [output, liveness, repeat]) fs.writeFileSync(log, '');
   const receipt = {
-    version: 2, part, manifestSha256, status: 'failure',
+    version: 2, part, manifestSha256, status: 'failure', parallel,
     runContext: runContext(baseEnv),
     startedAt: new Date().toISOString(), completedAt: null, runs: [],
   };
   const runProcess = options.runProcess || spawnLogged;
   const suites = partSuites(manifest, part);
   const byFile = new Map(suites.map(suite => [suite.file, suite]));
+  const runs = expectedRuns(manifest, part);
+  const logOf = (expected, suite) => expected.kind === 'repeat-gate' ? repeat : suite.output === 'node-liveness' ? liveness : output;
+  const labelOf = (expected, suite) => expected.kind === 'repeat-gate' ? `${suite.file} (repeat-gate)` : suite.file;
+  const record = (expected, result, begin) => {
+    receipt.runs.push({ ...expected, code: result.code, signal: result.signal, durationMs: Math.round((performance.now() - begin) * 1000) / 1000 });
+  };
+
+  // One suite with nothing else running, its output streamed as before.
+  async function runAlone(expected) {
+    const suite = byFile.get(expected.file);
+    const label = labelOf(expected, suite);
+    const firstRepeat = expected.kind === 'repeat-gate' && expected.iteration === 1;
+    if (expected.kind !== 'repeat-gate' || firstRepeat) console.log(`=== E2E SUITE: ${label} ===`);
+    if (expected.kind === 'repeat-gate') console.log(`--- slide-over E2E run ${expected.iteration}/3 ---`);
+    const log = logOf(expected, suite);
+    const begin = performance.now();
+    let leafletDir;
+    if (suite.setup && expected.kind === 'suite') {
+      assert.ok(baseEnv.RUNNER_TEMP, 'RUNNER_TEMP is required for #315 assets');
+      leafletDir = path.join(baseEnv.RUNNER_TEMP, 'corescope-315-leaflet');
+      const setup = await runProcess('bash', ['scripts/ci/prepare-e2e-leaflet.sh'], { root, env: baseEnv, log });
+      assert.equal(setup.signal, null, '#315 setup terminated by a signal');
+      assert.equal(setup.code, 0, '#315 asset preparation failed');
+    }
+    const result = await runProcess(process.execPath, [suite.file], { root, env: suiteEnv(suite, baseEnv, leafletDir), log });
+    record(expected, result, begin);
+    assert.equal(result.signal, null, `${suite.file} terminated by ${result.signal}`);
+    assert.equal(result.code, 0, `${suite.file} failed with exit ${result.code}`);
+    if (expected.kind !== 'repeat-gate' || expected.iteration === suite.repeatGate) console.log(`=== E2E SUITE END: ${label} ===`);
+  }
+
+  // parallelSafe suites, `parallel` at a time, each in its own port slot.
+  // The first failure starts no new suite and stops the running ones.
+  function runPool(jobs) {
+    return new Promise((resolve, reject) => {
+      const queue = [...jobs];
+      const free = Array.from({ length: parallel }, (_, slot) => slot);
+      const active = new Set();
+      let failure = null;
+      const portBase = Number(baseEnv.E2E_PORT_BASE || PORT_SLOT_BASE);
+      const fail = (error, signal) => {
+        if (failure) return;
+        failure = error;
+        for (const handle of active) handle.stop(signal);
+      };
+      const interrupt = signal => fail(new Error(`interrupted by ${signal}`), signal);
+      const onInt = () => interrupt('SIGINT');
+      const onTerm = () => interrupt('SIGTERM');
+      process.on('SIGINT', onInt);
+      process.on('SIGTERM', onTerm);
+      const settle = () => {
+        process.removeListener('SIGINT', onInt);
+        process.removeListener('SIGTERM', onTerm);
+        if (failure) reject(failure); else resolve();
+      };
+      const launch = () => {
+        while (!failure && free.length && queue.length) start(queue.shift(), free.shift());
+        if (!active.size) settle();
+      };
+      const start = (expected, slot) => {
+        const suite = byFile.get(expected.file);
+        const env = { ...suiteEnv(suite, baseEnv), E2E_PORT_BASE: String(portBase + slot * PORT_SLOT_WIDTH) };
+        const begin = performance.now();
+        const handle = spawnGrouped(process.execPath, [suite.file], { root, env });
+        active.add(handle);
+        handle.done.then(result => {
+          active.delete(handle);
+          free.push(slot);
+          record(expected, result, begin);
+          const stoppedByOther = failure !== null && (result.code !== 0 || result.signal !== null);
+          fs.appendFileSync(logOf(expected, suite), result.output);
+          const end = stoppedByOther ? `=== E2E SUITE STOPPED: ${suite.file} ===` : `=== E2E SUITE END: ${suite.file} ===`;
+          process.stdout.write(Buffer.concat([Buffer.from(`=== E2E SUITE: ${suite.file} ===\n`), result.output, Buffer.from(`${end}\n`)]));
+          if (result.signal !== null) fail(new Error(`${suite.file} terminated by ${result.signal}`), 'SIGTERM');
+          else if (result.code !== 0) fail(new Error(`${suite.file} failed with exit ${result.code}`), 'SIGTERM');
+          launch();
+        }, error => {
+          active.delete(handle);
+          fail(error, 'SIGTERM');
+          launch();
+        });
+      };
+      launch();
+    });
+  }
+
   try {
-    for (const expected of expectedRuns(manifest, part)) {
-      const suite = byFile.get(expected.file);
-      const label = expected.kind === 'repeat-gate' ? `${suite.file} (repeat-gate)` : suite.file;
-      const firstRepeat = expected.kind === 'repeat-gate' && expected.iteration === 1;
-      if (expected.kind !== 'repeat-gate' || firstRepeat) console.log(`=== E2E SUITE: ${label} ===`);
-      if (expected.kind === 'repeat-gate') console.log(`--- slide-over E2E run ${expected.iteration}/3 ---`);
-      const log = expected.kind === 'repeat-gate' ? repeat : suite.output === 'node-liveness' ? liveness : output;
-      const begin = performance.now();
-      let leafletDir;
-      if (suite.setup && expected.kind === 'suite') {
-        assert.ok(baseEnv.RUNNER_TEMP, 'RUNNER_TEMP is required for #315 assets');
-        leafletDir = path.join(baseEnv.RUNNER_TEMP, 'corescope-315-leaflet');
-        const setup = await runProcess('bash', ['scripts/ci/prepare-e2e-leaflet.sh'], { root, env: baseEnv, log });
-        assert.equal(setup.signal, null, '#315 setup terminated by a signal');
-        assert.equal(setup.code, 0, '#315 asset preparation failed');
-      }
-      const result = await runProcess(process.execPath, [suite.file], { root, env: suiteEnv(suite, baseEnv, leafletDir), log });
-      const measured = { ...expected, code: result.code, signal: result.signal, durationMs: Math.round((performance.now() - begin) * 1000) / 1000 };
-      receipt.runs.push(measured);
-      assert.equal(result.signal, null, `${suite.file} terminated by ${result.signal}`);
-      assert.equal(result.code, 0, `${suite.file} failed with exit ${result.code}`);
-      if (expected.kind !== 'repeat-gate' || expected.iteration === suite.repeatGate) console.log(`=== E2E SUITE END: ${label} ===`);
+    if (parallel === 1) {
+      for (const expected of runs) await runAlone(expected);
+    } else {
+      // Alone suites first, then the parallelSafe ones, then the repeat gate,
+      // which always runs one at a time.
+      const safe = new Set(manifest.parallelSafe || []);
+      const ordinary = runs.filter(expected => expected.kind === 'suite');
+      for (const expected of ordinary.filter(e => !safe.has(e.file))) await runAlone(expected);
+      await runPool(ordinary.filter(e => safe.has(e.file)));
+      for (const expected of runs.filter(e => e.kind === 'repeat-gate')) await runAlone(expected);
     }
     receipt.status = 'success';
     return receipt;
@@ -98,6 +223,9 @@ async function runShard(options) {
     receipt.error = error.message;
     throw error;
   } finally {
+    // Receipts list the executions in manifest order, however they finished.
+    const order = new Map(runs.map((run, index) => [`${run.file}\0${run.kind}\0${run.iteration}`, index]));
+    receipt.runs.sort((a, b) => order.get(`${a.file}\0${a.kind}\0${a.iteration}`) - order.get(`${b.file}\0${b.kind}\0${b.iteration}`));
     receipt.completedAt = new Date().toISOString();
     fs.writeFileSync(path.join(outputDir, 'result.json'), JSON.stringify(receipt, null, 2) + '\n');
   }
@@ -121,4 +249,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { spawnLogged, suiteEnv, runShard };
+module.exports = { spawnLogged, spawnGrouped, parallelSetting, suiteEnv, runShard };

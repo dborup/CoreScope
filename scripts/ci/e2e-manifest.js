@@ -90,6 +90,18 @@ function validateManifest(manifest, root) {
   assert.ok(assigned.has(CORE_SUITE), 'missing core Playwright suite');
   assert.ok(assigned.has(NODE_LIVENESS), 'missing node-liveness suite');
   assert.equal(assigned.get(REPEAT_SUITE)?.repeatGate, 3, 'missing permanent slide-over repeat gate');
+  // #1663: suites that may run beside another suite (E2E_PARALLEL). Every
+  // suite left out runs alone, so a new suite is safe by default.
+  if (manifest.parallelSafe !== undefined) {
+    assert.ok(Array.isArray(manifest.parallelSafe), 'parallelSafe must be an array');
+    const safe = new Set();
+    for (const file of manifest.parallelSafe) {
+      assert.ok(assigned.has(file), `parallelSafe entry is not an assigned suite: ${file}`);
+      assert.ok(!safe.has(file), `duplicate parallelSafe entry: ${file}`);
+      assert.equal(assigned.get(file).setup, undefined, `a suite with a setup step runs alone: ${file}`);
+      safe.add(file);
+    }
+  }
   const excluded = new Set();
   for (const entry of manifest.exclusions) {
     assert.ok(entry && LEGACY_EXCLUSIONS.has(entry.file), `unapproved suite exclusion: ${entry?.file}`);
