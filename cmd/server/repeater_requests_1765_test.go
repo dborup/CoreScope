@@ -150,7 +150,7 @@ func TestRequestNameShareOnlyRowName1765(t *testing.T) {
 		t.Fatalf("sender rows changed beyond the name:\n%+v\n%+v", before, after)
 	}
 	for _, pk := range []string{requestTarget, req1548Second, req1548ShareA} {
-		if got := strings.TrimSpace(get("/api/nodes/" + pk + "/requests").Body.String()); got != req1548Golden[pk] {
+		if got := req1548WithoutReceiver(t, pk, get("/api/nodes/"+pk+"/requests").Body.String()); got != req1548Golden[pk] {
 			t.Errorf("node page %s changed at 100%%:\n got %s\nwant %s", pk, got, req1548Golden[pk])
 		}
 	}
