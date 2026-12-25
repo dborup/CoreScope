@@ -12,7 +12,9 @@ import (
 // one reads the same as a hop through the other (Mesh.cpp matches a hop by key prefix in the packet's path hash
 // size, whatever size the node itself sends with). "Hears the same nodes"
 // is a #1786 pair with a first-hop neighbour in common or whose two are
-// each other's neighbours, from rankCollisionPairs over the group.
+// each other's neighbours, from rankCollisionPairs over the group: in the
+// stored neighbour edges (collision_pairs.go, #1807), not the node page's
+// Neighbors table.
 //
 // The hash-collisions recomputer builds the index with its pass, from the
 // same neighbour sets, and publishes it; node detail looks the node up by

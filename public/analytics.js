@@ -2867,7 +2867,7 @@
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-lightning"/></svg> Regional</strong> ${t50}–${t200}: edge of LoRa range, possible atmospheric propagation &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-globe"/></svg> Distant</strong>: every pair &gt;${t200} apart, beyond 915MHz range — internet bridge, MQTT gateway, or separate networks &nbsp;
       <strong><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-question"/></svg> Unknown</strong>: fewer than two positions; listed by its neighbours in common like any other row.
-      Rows with the most first-hop neighbours in common (two repeaters that hear the same nodes) come first, then the closest pair. Neighbours come from the neighbour graph; "unknown" means it has no unambiguous link of a repeater (a link the graph had to guess does not count).
+      Rows with the most first-hop neighbours in common (two repeaters that hear the same nodes) come first, then the closest pair. Neighbours are the links the server stores from the packets (a sender and the first repeater, an observer and the last repeater of a flood path, two repeaters next to each other in a path); "unknown" means it has no unambiguous link of a repeater (a link the graph had to guess does not count). The node page's Neighbors table and the Neighbor Graph are built by other rules, so their numbers can differ.
     </div>`;
     if (!rest.length) return null;
     return wireCollisionShowAll(el, () => rest.map(rowHtml), total);

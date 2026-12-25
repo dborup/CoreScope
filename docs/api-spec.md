@@ -871,7 +871,7 @@ repeater with the same first bytes that has a first-hop
 neighbour in common with it or is its neighbour: a #1786 pair (see
 [hash-collisions](#get-apianalyticshash-collisions)), from the neighbour
 graph's unambiguous edges that it did not have to guess (`resolved` edges
-left out). Of several, it names the one with the most
+left out): the stored neighbour edges, as for hash-collisions (#1807). Of several, it names the one with the most
 neighbours in common, then the nearest, then by key; `others` counts the
 rest. It is read by key from the index the hash-collisions recompute builds
 (every 5 minutes by default), never computed per request, and is absent
@@ -4332,14 +4332,23 @@ recomputer; scoped answers are cached per scope.
 }
 ```
 
-**Pairs (#1786).** A member has neighbour data when the neighbour graph holds
-an unambiguous edge of it that passes the graph's default thresholds and that
-the graph did not resolve by a guess (an edge marked `resolved` was
-ambiguous and given to the nearest or best-fitting candidate, which for two
-same-prefix repeaters can be one of the very pair compared)
-(`min_count` 5, `min_score` 0.1, as `/api/analytics/neighbor-graph`); a
-pair of two such members gets `common_neighbors` (the keys both have as
-first-hop neighbours) and `are_neighbors`. `classification` follows
+**Pairs (#1786).** The neighbours are the stored neighbour edges (#1807):
+the `neighbor_edges` rows the ingestor writes, which the server loads every
+60 s. A row joins an advert's sender and the first repeater of its path (or
+the observer, for a zero-hop advert), an observer and the last repeater of a
+flood path, or two repeaters next to each other in a path with 2- or 3-byte
+hashes; a hop is stored only when its prefix names one known node. Two
+repeaters next to each other in a path are real radio neighbours, so they
+count. The node page's neighbours and `/api/analytics/neighbor-graph` are
+built live by other rules, so their numbers can differ. A member has
+neighbour data when it has such an edge that is unambiguous, passes
+`min_count` 5 and `min_score` 0.1 (the defaults of
+`/api/analytics/neighbor-graph`, applied to the stored edges; the score is
+count/100 for a fresh edge and halves with age) and that was not resolved by
+a guess (an edge marked `resolved` was ambiguous and given to the nearest or
+best-fitting candidate, which for two same-prefix repeaters can be one of the
+very pair compared); a pair of two such members gets `common_neighbors` (the
+keys both have as first-hop neighbours) and `are_neighbors`. `classification` follows
 `min_dist_km`: under 50 km `local`, under 200 km `regional`, else `distant`
 (every pair with a known distance is far apart); `incomplete` without a known
 distance. Pairs are ranked by `common_neighbors` (unknown as 0, most first),
