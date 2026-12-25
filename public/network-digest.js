@@ -446,10 +446,10 @@
     // Areas (DAGI) card, Home and the kiosk show.
     var box = sectionBox(doc, 'busiest', 'Busiest repeaters — packets passed on, last 24 h', 'broadcast');
     box.appendChild(make(doc, 'p', 'help-text network-digest-section-note',
-      'The last 24 hours, whatever window is picked above. Only packets that another repeater carried on count, so an end station next to an observer does not come first. Only routes that reached an observer are seen.'));
+      'The last 24 hours, whatever window is picked above. Only packets another repeater carried on count. Only routes that reached an observer are seen.'));
     var list = Array.isArray(b.repeaters) ? b.repeaters : [];
     if (!list.length) {
-      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', b.pending === true ? 'Still counting: this list fills after the first traffic count, within 15 minutes of a server start.'
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', b.pending === true ? 'Still counting: this list fills once the server has loaded its data.'
         : 'No repeater had a packet passed on by another repeater here in the last 24 h.'));
     } else {
       var ol = make(doc, 'ol', 'network-digest-list network-digest-ranked');

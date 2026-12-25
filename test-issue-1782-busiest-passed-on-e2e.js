@@ -16,7 +16,10 @@
  *     the heading, the sentence on what counts, and every row of the
  *     answer with passedOn as its number, in the answer's order; no
  *     sideways scroll at 375.
- *  3. Before the first walk (busiestPending, answered by Playwright) the
+ *  3. The Live kiosk for 0751 at 375x560 and 360x640 (Moments on, as the
+ *     records tile needs): the busiest record shows its whole name and
+ *     "4 passed on" (review F3), and the tiles keep one row.
+ *  4. Before the first walk (busiestPending, answered by Playwright) the
  *     Areas card and Home say the list is still counting, with no rows.
  *
  * Run (from the repo root):
@@ -40,8 +43,8 @@ const SHOTS = process.env.SCREENSHOT_DIR || '';
 const SEED = 'test-fixtures/seed-1042-m3-digest.sql';
 const KOMMUNE = '0751';
 const TITLE = 'Busiest repeaters (packets passed on, 24 h)';
-const NOTE = /^Only packets that another repeater carried on count, so an end station next to an observer does not come first\./;
-const PENDING = /Still counting: this list fills after the first traffic count/;
+const NOTE = /^Only packets another repeater carried on count\. Only routes that reached an observer are seen\.$/;
+const PENDING = /Still counting: this list fills once the server has loaded its data\./;
 const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 375, height: 560 }];
 
 let passed = 0, failed = 0;
@@ -75,6 +78,12 @@ async function main() {
   }
   const rows = overview.busiestRepeaters;
   const wantRows = rows.map((r, i) => ({ rank: (i + 1) + '.', name: r.name, count: r.passedOn }));
+
+  // The kiosk's records tile only shows with Moments on.
+  const momentsOn = (ctx) => ctx.route(/\/api\/config\/client(\?|$)/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: Object.assign(await res.json(), { moments: { enabled: true, historySize: 50 } }) });
+  });
 
   async function open(viewport, hash, routes) {
     const ctx = await browser.newContext({ viewport, hasTouch: viewport.width < 600, isMobile: viewport.width < 600 });
@@ -160,6 +169,30 @@ async function main() {
         assert(await noSideways(page, vp.width), 'sideways scroll');
         await page.evaluate(() => document.querySelector('[data-section="busiest"]').scrollIntoView({ block: 'center' }));
         await shot(page, tag + '-digest');
+        await ctx.close();
+      });
+    }
+
+    for (const vp of [VIEWPORTS[1], { width: 360, height: 640 }]) {
+      await step(`${vp.width}x${vp.height}: the kiosk's busiest record shows the whole name and "4 passed on"`, async () => {
+        const { ctx, page } = await open(vp, '#/live?kiosk=1&theme=dark&kommune=' + KOMMUNE, momentsOn);
+        const top = rows[0];
+        await page.waitForFunction((name) => [...document.querySelectorAll('.live-kiosk-record-value')].some((e) => e.textContent === name), top.name);
+        const rec = await page.evaluate((name) => {
+          const r = [...document.querySelectorAll('.live-kiosk-record')].find((e) => e.querySelector('.live-kiosk-record-value').textContent === name);
+          const v = r.querySelector('.live-kiosk-record-value'), d = r.querySelector('.live-kiosk-record-detail');
+          const db = d.getBoundingClientRect(), tb = r.closest('.live-kiosk-tile').getBoundingClientRect();
+          const tops = [...document.querySelectorAll('.live-kiosk-tile')].map((t) => Math.round(t.getBoundingClientRect().top));
+          return { clipped: v.scrollHeight > v.clientHeight + 1 || v.scrollWidth > v.clientWidth + 1, detail: d.textContent,
+            detailShown: db.width > 0 && db.height > 0 && db.bottom <= tb.bottom + 1 && d.scrollWidth <= d.clientWidth + 1,
+            oneRow: new Set(tops).size === 1, sw: document.documentElement.scrollWidth };
+        }, top.name);
+        assert.equal(rec.clipped, false, 'the name is cut off');
+        assert.equal(rec.detail, top.passedOn + ' passed on');
+        assert(rec.detailShown, 'the "passed on" line is not shown inside the tile');
+        assert(rec.oneRow, 'the tiles left one row');
+        assert(rec.sw <= vp.width, 'sideways scroll');
+        await shot(page, vp.width + '-kiosk');
         await ctx.close();
       });
     }

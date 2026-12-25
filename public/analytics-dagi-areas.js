@@ -103,8 +103,8 @@
   // (busiestRepeaters[].passedOn), the same list Home, the digest and the
   // kiosk show.
   var BUSIEST_TITLE = 'Busiest repeaters (packets passed on, 24 h)';
-  var BUSIEST_NOTE = 'Only packets that another repeater carried on count, so an end station next to an observer does not come first. Only routes that reached an observer are seen.';
-  var BUSIEST_PENDING = 'Still counting: this list fills after the first traffic count, within 15 minutes of a server start.';
+  var BUSIEST_NOTE = 'Only packets another repeater carried on count. Only routes that reached an observer are seen.';
+  var BUSIEST_PENDING = 'Still counting: this list fills once the server has loaded its data.';
   var NO_BUSIEST = 'No repeater in this area had a packet passed on by another repeater in the last 24 h.';
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
   var LIST_API = '/api/analytics/dagi-area/nodes';
@@ -485,7 +485,7 @@
       var a = make(doc, 'a', 'analytics-dagi-busiest-name', r.name || String(r.publicKey || '').slice(0, 8));
       a.href = '#/nodes/' + encodeURIComponent(String(r.publicKey || ''));
       li.appendChild(a);
-      li.appendChild(make(doc, 'span', 'analytics-dagi-busiest-count', fmtInt(r.passedOn)));
+      li.appendChild(make(doc, 'span', 'analytics-dagi-busiest-count', fmtInt(r.passedOn) + ' passed on'));
       ol.appendChild(li);
     });
     box.appendChild(ol);

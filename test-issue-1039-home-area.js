@@ -286,7 +286,7 @@ test('view: busiest repeaters link to their node page; a missing population is b
   ]);
   assert.strictEqual(v.repeatersPending, '');
   assert.strictEqual(s.HA.TEXT.busiestTitle, 'Busiest repeaters (packets passed on, 24 h)');
-  assert.ok(/another repeater carried on/.test(s.HA.TEXT.busiestNote) && /end station next to an observer/.test(s.HA.TEXT.busiestNote), s.HA.TEXT.busiestNote);
+  assert.strictEqual(s.HA.TEXT.busiestNote, 'Only packets another repeater carried on count. Only routes that reached an observer are seen.');
   assert.strictEqual(v.population, '');
   assert.strictEqual(v.populationSource, null, 'no population, no population credit');
 });
@@ -300,7 +300,7 @@ test('#1782 view: before the first traffic count the list is empty and says why'
   const v = s.HA.view(a, s.HA.resolve('8000', s.DF.entryFor), null);
   same(v.repeaters, []);
   assert.strictEqual(v.repeatersPending, s.HA.TEXT.busiestPending);
-  assert.ok(/first traffic count/.test(v.repeatersPending), v.repeatersPending);
+  assert.ok(/loaded its data/.test(v.repeatersPending) && !/15 minutes/.test(v.repeatersPending), v.repeatersPending);
 });
 
 /* ---------- links, share, hash, storage ---------- */

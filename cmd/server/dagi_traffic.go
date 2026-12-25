@@ -638,8 +638,11 @@ func (t *areaTrafficSnapshot) totalsFor(l DagiLayer) *AreaTrafficTotals {
 // outside the lock, then the links rebuilt on it, so a request normally
 // reads a finished build (one that raced it with the older walk rebuilds
 // once more, about 2 ms).
-// Not ready with DAGI off or before the node snapshot and the resolver
-// are; failed when the walk panicked.
+// Not ready with DAGI off, before the startup load (LoadChunked and the
+// hot-startup background fill) has ended, or before the node snapshot and
+// the resolver are; failed when the walk panicked. #1782 review F1: a walk
+// over a partly loaded store would publish its passed-on counts (and its
+// area traffic) as if they covered the whole 24 h, until the next walk.
 func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -648,6 +651,11 @@ func (s *Server) recomputeAreaTraffic() (try areaTrafficTry) {
 		}
 	}()
 	if s.store == nil || s.dagiIndex() == nil {
+		return areaTrafficNotReady
+	}
+	select {
+	case <-s.store.StartupLoadDone():
+	default:
 		return areaTrafficNotReady
 	}
 	dagi := s.store.dagiSnapshot()
@@ -711,14 +719,20 @@ func (s *Server) startAreaTrafficRecomputer(interval time.Duration, stop <-chan 
 	if interval <= 0 {
 		interval = areaTrafficInterval
 	}
-	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, stop)
+	var loaded <-chan struct{}
+	if s.store != nil {
+		loaded = s.store.StartupLoadDone()
+	}
+	go runAreaTrafficLoop(s.recomputeAreaTraffic, interval, areaTrafficRetry, loaded, stop)
 	return true
 }
 
 // runAreaTrafficLoop calls build now and every interval; until build first
 // reports built, every retry instead, unless the last try failed (a
-// panic), which waits the interval too.
-func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Duration, stop <-chan struct{}) {
+// panic), which waits the interval too. When loaded closes (the startup
+// load ended) before a walk was built, it builds at once (#1782 review
+// F1), not a retry later. loaded may be nil.
+func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Duration, loaded <-chan struct{}, stop <-chan struct{}) {
 	last := build()
 	done := last == areaTrafficBuilt
 	next := func() time.Duration {
@@ -735,6 +749,16 @@ func runAreaTrafficLoop(build func() areaTrafficTry, interval, retry time.Durati
 			last = build()
 			done = done || last == areaTrafficBuilt
 			t.Reset(next())
+		case <-loaded:
+			loaded = nil // a closed channel would fire every turn
+			if !done {
+				if !t.Stop() {
+					<-t.C
+				}
+				last = build()
+				done = last == areaTrafficBuilt
+				t.Reset(next())
+			}
 		case <-stop:
 			return
 		}

@@ -3890,7 +3890,9 @@ they have the same order and numbers.
   on by repeaters nobody heard.
 - **When:** the 15-minute traffic walk counts `passedOn` (the same walk as the
   traffic in [`/api/analytics/dagi-links`](#get-apianalyticsdagi-links)).
-  Its 24 h can end up to 15 minutes before `windowTo`. The pass ranks only
+  Its 24 h can end up to 15 minutes before `windowTo`. The first walk runs
+  as soon as the startup load (including the hot-startup background fill)
+  has ended; until then the list is pending. The pass ranks only
   repeaters visible at its own time: a blacklist or hidden-prefix change is
   answered by a new pass.
 - The node page's relayed counts and the network-wide **Busiest Repeaters**

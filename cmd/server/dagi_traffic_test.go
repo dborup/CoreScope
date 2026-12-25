@@ -632,7 +632,7 @@ func TestAreaTrafficLoopRetriesUntilFirstBuild(t *testing.T) {
 		return areaTrafficNotReady
 	}
 	stop := make(chan struct{})
-	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, nil, stop)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		mu.Lock()
@@ -665,7 +665,7 @@ func TestAreaTrafficLoopWaitsAfterPanic(t *testing.T) {
 		return areaTrafficFailed
 	}
 	stop := make(chan struct{})
-	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, stop)
+	go runAreaTrafficLoop(build, time.Hour, 5*time.Millisecond, nil, stop)
 	time.Sleep(60 * time.Millisecond) // a dozen retries' worth: none may come
 	close(stop)
 	mu.Lock()

@@ -64,8 +64,8 @@
     // #1782: the busiest list ranks by packets another repeater passed on,
     // as on Areas (DAGI), the digest and the kiosk.
     busiestTitle: 'Busiest repeaters (packets passed on, 24 h)',
-    busiestNote: 'Only packets that another repeater carried on count, so an end station next to an observer does not come first. Only routes that reached an observer are seen.',
-    busiestPending: 'Still counting: this list fills after the first traffic count, within 15 minutes of a server start.',
+    busiestNote: 'Only packets another repeater carried on count. Only routes that reached an observer are seen.',
+    busiestPending: 'Still counting: this list fills once the server has loaded its data.',
   };
 
   var MESSAGES = {

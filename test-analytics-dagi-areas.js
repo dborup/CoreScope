@@ -138,11 +138,12 @@ test('the card: title, meta, every number, quiet = degraded + silent', async () 
   assert.strictEqual(rank[0].textContent, '1.', 'a visible rank: the flex li draws no list marker');
   assert.strictEqual(rank[0].getAttribute('aria-hidden'), 'true');
   // #1782: the number is passedOn, and the heading and note say what counts.
-  assert.strictEqual(w.find('analytics-dagi-busiest-count')[0].textContent, '1,100');
+  assert.strictEqual(w.find('analytics-dagi-busiest-count')[0].textContent, '1,100 passed on', 'labelled as on Home and in the Digest (review F5)');
   const busy = w.find('analytics-dagi-busiest')[0];
   assert.strictEqual(busy.all().find((e) => e.tagName === 'H4').textContent, 'Busiest repeaters (packets passed on, 24 h)');
   assert.strictEqual(w.find('analytics-dagi-busiest-note')[0].textContent, w.mod._test.BUSIEST_NOTE);
-  assert.ok(/another repeater carried on/.test(w.mod._test.BUSIEST_NOTE) && /end station next to an observer/.test(w.mod._test.BUSIEST_NOTE), w.mod._test.BUSIEST_NOTE);
+  assert.strictEqual(w.mod._test.BUSIEST_NOTE, 'Only packets another repeater carried on count. Only routes that reached an observer are seen.');
+  assert.ok(!/15 minutes/.test(w.mod._test.BUSIEST_PENDING) && /loaded its data/.test(w.mod._test.BUSIEST_PENDING), w.mod._test.BUSIEST_PENDING);
 });
 
 test('#1782: before the first traffic count the list says so, never the old measure', async () => {

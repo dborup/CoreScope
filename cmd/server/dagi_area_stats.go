@@ -893,15 +893,25 @@ func (s *PacketStore) dagiAreaClock() time.Time {
 // request runs the pass, the ones queued behind it reuse it. So is a pass
 // from before the first traffic walk once that walk is published (#1782):
 // its busiest lists are empty (pending), and the next cycle may be far.
-// Later walks are picked up by the next cycle.
+// That pass is forced once per published walk (review F2): when it fails,
+// the pending snapshot stays until the next cycle instead of every request
+// running a pass. Later walks are picked up by the next cycle.
 func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
 	rc := s.recomputer(&s.recompDagiAreas)
 	if rc == nil {
 		return s.computeDagiAreaStats(s.dagiAreaClock())
 	}
+	// newWalk is the published walk a pending pass has not been forced
+	// for yet; nil: none.
+	newWalk := func(st *dagiAreaStats) *passedOnCounts {
+		if w := s.passedOn.Load(); st != nil && st.passedOn == nil && w != nil && s.dagiAreaForcedWalk.Load() != w {
+			return w
+		}
+		return nil
+	}
 	stale := func(st *dagiAreaStats) bool {
 		return st == nil || st.blacklistGen != s.config.BlacklistGeneration() || st.prefixGen != s.config.HiddenNamePrefixesGeneration() ||
-			(st.passedOn == nil && s.passedOn.Load() != nil)
+			newWalk(st) != nil
 	}
 	st, _ := rc.Load().(*dagiAreaStats)
 	if !stale(st) {
@@ -910,6 +920,9 @@ func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
 	s.dagiAreaFreshMu.Lock()
 	defer s.dagiAreaFreshMu.Unlock()
 	if st, _ = rc.Load().(*dagiAreaStats); stale(st) {
+		if w := newWalk(st); w != nil {
+			s.dagiAreaForcedWalk.Store(w)
+		}
 		rc.RecomputeNow()
 		st, _ = rc.Load().(*dagiAreaStats)
 	}

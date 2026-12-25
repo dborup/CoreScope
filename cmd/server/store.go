@@ -313,8 +313,11 @@ type PacketStore struct {
 	// (#1782, dagi_traffic.go), which the DAGI pass ranks by; nil before
 	// the first walk.
 	passedOn atomic.Pointer[passedOnCounts]
-	cacheHits                int64
-	cacheMisses              int64
+	// dagiAreaForcedWalk is the walk a pending DAGI pass was last forced
+	// for (#1782 review F2): one forced pass per published walk.
+	dagiAreaForcedWalk atomic.Pointer[passedOnCounts]
+	cacheHits          int64
+	cacheMisses        int64
 	// Rate-limited invalidation (fixes #533: caches cleared faster than hit)
 	lastInvalidated time.Time
 	pendingInv      *cacheInvalidation // accumulated dirty flags during cooldown

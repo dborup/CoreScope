@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -182,51 +183,63 @@ func TestPassedOnStoreCopyWindow(t *testing.T) {
 	}
 }
 
-// The issue's example, Aalborg in December 2026: by every packet repeated
-// the end station Epoch Storvorde A is second; by packets another repeater
-// passed on it is last.
+// The issue's example as a real mesh (review F6): the chain Nørresundby –
+// Parkbyen – Zepsus, with Nørholm on the far side of Zepsus, and the end
+// station Storvorde A beside an observer, hanging off Parkbyen. Storvorde
+// repeats every packet Parkbyen sends its way, and its observer hears each
+// such copy with Storvorde last; only its own neighbour's few packets are
+// carried on past it. By packets repeated it is third; by packets passed on
+// it is last, and the middle repeaters stay on top.
 func TestPassedOnAalborgExample(t *testing.T) {
-	rows := []struct {
-		prefix, name     string
-		repeated, passed int
-	}{
-		{"e101", "Epoch iBF Nørresundby", 1531, 1222},
-		{"e102", "DK Aalborg Parkbyen", 1349, 1215},
-		{"e103", "DK_9270 Hal9k Zepsus SS", 1276, 1135},
-		{"e104", "Hal9k - Nørholm", 1095, 848},
-		{"e105", "Epoch Storvorde A", 1496, 14},
-	}
+	const (
+		N = "e101" // Epoch iBF Nørresundby
+		P = "e102" // DK Aalborg Parkbyen
+		H = "e103" // DK_9270 Hal9k Zepsus SS
+		R = "e104" // Hal9k - Nørholm
+		S = "e105" // Epoch Storvorde A, the end station
+	)
+	names := map[string]string{N: "Epoch iBF Nørresundby", P: "DK Aalborg Parkbyen", H: "DK_9270 Hal9k Zepsus SS", R: "Hal9k - Nørholm", S: "Epoch Storvorde A"}
 	var nodes []nodeInfo
-	var txs []trafficTx
-	for _, r := range rows {
-		n := trNode("", r.prefix)
-		n.Name = r.name
+	for _, k := range []string{N, P, H, R, S} {
+		n := trNode("", k)
+		n.Name = names[k]
 		nodes = append(nodes, n)
-		// Passed on: another hop after it. Not passed on: it is the last
-		// hop. The other hop is unknown, so it is counted for nobody.
-		for i := 0; i < r.passed; i++ {
-			txs = append(txs, trTx(RouteFlood, trPath(r.prefix, "9999")))
-		}
-		for i := r.passed; i < r.repeated; i++ {
-			txs = append(txs, trTx(RouteFlood, trPath("9999", r.prefix)))
-		}
+	}
+	var txs []trafficTx
+	for i := 0; i < 100; i++ { // Nørresundby → Parkbyen → Zepsus, and the copy Storvorde repeats to its observer
+		txs = append(txs, trTx(RouteFlood, trPath(N, P, H), trPath(N, P, S)))
+	}
+	for i := 0; i < 60; i++ { // Nørholm → Zepsus → Parkbyen
+		txs = append(txs, trTx(RouteFlood, trPath(R, H, P)))
+	}
+	for i := 0; i < 3; i++ { // Storvorde's own neighbour: carried on by Parkbyen
+		txs = append(txs, trTx(RouteFlood, trPath(S, P, N)))
 	}
 	s := buildAreaTraffic(trInput(t, nodes, txs))
-	var list []DagiAreaRepeater
-	for _, r := range rows {
-		if got := int(poCount(s, r.prefix)); got != r.passed {
-			t.Errorf("%s passed on %d, want %d", r.name, got, r.passed)
+	// Repeated: the packets with the repeater anywhere in a path.
+	repeated := map[string]int{N: 103, P: 163, H: 160, R: 60, S: 103}
+	passed := map[string]int{N: 100, P: 103, H: 60, R: 60, S: 3}
+	var byRepeated, byPassed []DagiAreaRepeater
+	for k, name := range names {
+		if got := int(poCount(s, k)); got != passed[k] {
+			t.Errorf("%s passed on %d, want %d", name, got, passed[k])
 		}
-		list = append(list, DagiAreaRepeater{PublicKey: r.prefix, Name: r.name, Relayed: r.repeated, PassedOn: int(poCount(s, r.prefix))})
+		byRepeated = append(byRepeated, DagiAreaRepeater{PublicKey: k, Name: name, Relayed: repeated[k]})
+		byPassed = append(byPassed, DagiAreaRepeater{PublicKey: k, Name: name, Relayed: repeated[k], PassedOn: int(poCount(s, k))})
 	}
-	sort.Slice(list, func(i, j int) bool { return dagiRepeaterLess(list[i], list[j]) })
-	var got []string
-	for _, r := range list {
-		got = append(got, r.Name)
+	order := func(list []DagiAreaRepeater) []string {
+		sort.Slice(list, func(i, j int) bool { return dagiRepeaterLess(list[i], list[j]) })
+		out := []string{}
+		for _, r := range list {
+			out = append(out, r.Name)
+		}
+		return out
 	}
-	want := []string{"Epoch iBF Nørresundby", "DK Aalborg Parkbyen", "DK_9270 Hal9k Zepsus SS", "Hal9k - Nørholm", "Epoch Storvorde A"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("order = %v, want %v", got, want)
+	if got, want := order(byRepeated), []string{"DK Aalborg Parkbyen", "DK_9270 Hal9k Zepsus SS", "Epoch Storvorde A", "Epoch iBF Nørresundby", "Hal9k - Nørholm"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by repeated = %v, want %v (the old measure puts the end station third)", got, want)
+	}
+	if got, want := order(byPassed), []string{"DK Aalborg Parkbyen", "Epoch iBF Nørresundby", "DK_9270 Hal9k Zepsus SS", "Hal9k - Nørholm", "Epoch Storvorde A"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by passed on = %v, want %v", got, want)
 	}
 }
 
@@ -426,5 +439,99 @@ func BenchmarkDagiAreaStats2K5_140KPassedOn(b *testing.B) {
 	b.ReportMetric(float64(st.lockHeld.Microseconds())/1000, "lock-ms")
 	if len(st.busiest) != dagiAreaTopRepeaters {
 		b.Fatalf("national list %d", len(st.busiest))
+	}
+}
+
+// --- review round 1 ----------------------------------------------------------
+
+// F1: the walk waits for the whole startup load (LoadChunked and the hot
+// background fill). Before it, nothing is published and the pages stay
+// pending; a walk over part of the store would read as the whole 24 h.
+func TestPassedOnWalkWaitsForStartupLoad(t *testing.T) {
+	srv, _ := newDagiServer(t, dagiSeedConfig(), "memory")
+	if got := srv.recomputeAreaTraffic(); got != areaTrafficNotReady {
+		t.Fatalf("walk during the startup load = %v, want not ready", got)
+	}
+	if srv.store.passedOn.Load() != nil || srv.areaTrafficSnap.Load() != nil {
+		t.Fatal("a walk was published during the startup load")
+	}
+	srv.store.signalStartupLoadDone()
+	if got := srv.recomputeAreaTraffic(); got != areaTrafficBuilt || srv.store.passedOn.Load() == nil {
+		t.Errorf("walk after the startup load = %v, counts %v", got, srv.store.passedOn.Load())
+	}
+}
+
+// F1: the loop builds the first walk as soon as the startup load ends, not
+// a retry or an interval later.
+func TestAreaTrafficLoopBuildsWhenLoaded(t *testing.T) {
+	var ready atomic.Bool
+	var builds atomic.Int32
+	built := make(chan struct{}, 4)
+	build := func() areaTrafficTry {
+		builds.Add(1)
+		if !ready.Load() {
+			return areaTrafficNotReady
+		}
+		built <- struct{}{}
+		return areaTrafficBuilt
+	}
+	loaded, stop := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	go runAreaTrafficLoop(build, time.Hour, time.Hour, loaded, stop)
+	for builds.Load() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	ready.Store(true)
+	close(loaded)
+	select {
+	case <-built:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no walk after the startup load ended")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := builds.Load(); n != 2 {
+		t.Errorf("builds = %d, want 2 (the first try, then one at the load's end)", n)
+	}
+}
+
+// F2: a pass that fails after a walk is published is forced once for that
+// walk, not on every request; the next walk may force one more.
+func TestPassedOnFailedPassForcedOncePerWalk(t *testing.T) {
+	var panicking atomic.Bool
+	var tries atomic.Int32
+	w := poWorld(t, cfg1002())
+	now := w.now
+	w.store.dagiAreaNow = func() time.Time {
+		if panicking.Load() {
+			tries.Add(1)
+			panic("review F2: the pass fails")
+		}
+		return now
+	}
+	stop := w.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	if !w.overview("kommune=0751").BusiestPending {
+		t.Fatal("not pending before the walk")
+	}
+	panicking.Store(true)
+	w.publishPassedOn(map[int]int32{n1002AarN: 4})
+	for i := 0; i < 5; i++ {
+		if !w.overview("kommune=0751").BusiestPending {
+			t.Fatal("a failed pass replaced the pending one")
+		}
+	}
+	if n := tries.Load(); n != 1 {
+		t.Errorf("passes for one walk = %d, want 1", n)
+	}
+	w.publishPassedOn(map[int]int32{n1002AarN: 5})
+	w.overview("kommune=0751")
+	w.overview("kommune=0751")
+	if n := tries.Load(); n != 2 {
+		t.Errorf("passes after a second walk = %d, want 2", n)
+	}
+	panicking.Store(false)
+	w.publishPassedOn(map[int]int32{n1002AarN: 6})
+	if ov := w.overview("kommune=0751"); ov.BusiestPending || len(ov.BusiestRepeaters) != 1 || ov.BusiestRepeaters[0].PassedOn != 6 {
+		t.Errorf("after a good pass: pending %v, busiest %+v", ov.BusiestPending, ov.BusiestRepeaters)
 	}
 }

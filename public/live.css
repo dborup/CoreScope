@@ -1110,8 +1110,19 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   .live-kiosk-tile-area { font-size: 12px; }
   .live-kiosk-tile-label { margin-top: 2px; font-size: 11px; }
   .live-kiosk-record-label { font-size: 10px; }
-  .live-kiosk-record-value { font-size: 13px; }
-  .live-kiosk-record-detail { display: none; }
+  /* #1782 review F3: the name wraps to at most two lines and the detail
+     ("4 passed on") shows under it; the tile row grows to fit. */
+  .live-kiosk-record-line { flex-wrap: wrap; gap: 0 4px; }
+  .live-kiosk-record-value {
+    font-size: 13px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .live-kiosk-record-detail { font-size: 10px; }
   /* The quiet and loading lines wrap onto their own rows under the tiles. */
   .live-kiosk-tiles:has(.live-kiosk-quiet:not([hidden]), .live-kiosk-loading:not([hidden])) { flex-wrap: wrap; }
   .live-kiosk-quiet, .live-kiosk-loading { order: 1; }
