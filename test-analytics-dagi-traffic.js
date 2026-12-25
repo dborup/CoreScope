@@ -151,7 +151,8 @@ test('the panel lists every pair with its packets beside the links, the busiest 
   assert.strictEqual(byClass(w.p.el, 'analytics-dagi-links-meta')[0].textContent, '2 links · heard 100 times · busiest: Nyborg R1 (62 %)');
   const busiest = byClass(w.p.el, 'analytics-dagi-links-busiest');
   assert.strictEqual(busiest.length, 2);
-  assert.strictEqual(busiest[0].textContent, 'Most packets carried by Kbh R3: 75 % of them; it was the only way across for 50 %. 3 repeaters carried packets across.');
+  // #1036 review F5: the repeater count says that both sides of a crossing count.
+  assert.strictEqual(busiest[0].textContent, 'Most packets carried by Kbh R3: 75 % of them; it was the only way across for 50 %. 3 repeaters carried packets across, counting the repeaters on both sides of the border.');
   assert.strictEqual(byClass(busiest[0], 'analytics-dagi-links-node')[0].href, '#/nodes/' + PK3);
   assert(/^Most packets carried by a hidden repeater: 100 % of them/.test(busiest[1].textContent), busiest[1].textContent);
   assert.strictEqual(byClass(busiest[1], 'analytics-dagi-links-node').length, 0, 'a hidden repeater is linked');

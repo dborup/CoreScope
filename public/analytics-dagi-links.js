@@ -215,10 +215,13 @@
     return el;
   }
 
+  /** Both ends of a crossing hop carry it (rule A), so one crossing has
+   *  two repeaters, each the only way across: the count says so (#1036
+   *  review F5), or it reads as a contradiction. */
   function busiestTail(t) {
     var sole = Number(t.busiestSoleShare) || 0, reps = Number(t.repeaters) || 0;
     var s = sole > 0 ? '; it was the only way across for ' + pct(sole) + '.' : '.';
-    if (reps > 1) s += ' ' + plural(reps, 'repeater', 'repeaters') + ' carried packets across.';
+    if (reps > 1) s += ' ' + plural(reps, 'repeater', 'repeaters') + ' carried packets across, counting the repeaters on both sides of the border.';
     return s;
   }
 
