@@ -283,20 +283,24 @@
       return true;
     } catch (e) { return false; }
   }
-  // putRecord: '' once rec is stored, else why not: 'full' (every record
-  // is still needed, so none is thrown out: review F5) or 'storage' (it
-  // cannot be written).
+  // putRecord: '' once rec is stored, else why not: 'pending' (another
+  // tab wrote a record for the node since the start: never overwritten),
+  // 'full' (every record is still needed, so none is thrown out: review
+  // F5) or 'storage' (it cannot be written).
   function putRecord(st, rec) {
-    var list = restoreRecords(st).filter(function (r) { return r.pubkey !== rec.pubkey; });
+    var list = restoreRecords(st);
+    if (list.some(function (r) { return r.pubkey === rec.pubkey; })) return 'pending';
     if (list.length >= MAX_RESTORE_RECORDS) return 'full';
     list.push(rec);
     return writeRecords(st, list) ? '' : 'storage';
   }
   // dismissRestoreRecord: the owner closed the warning, or the name is back.
-  function dismissRestoreRecord(st, pubkey) {
+  // With startedAt only that record goes: a run removes the record it wrote
+  // itself, never one another tab wrote for the same node (review F7).
+  function dismissRestoreRecord(st, pubkey, startedAt) {
     var pk = String(pubkey || '').toLowerCase();
     var list = restoreRecords(st);
-    var left = list.filter(function (r) { return r.pubkey !== pk; });
+    var left = list.filter(function (r) { return r.pubkey !== pk || (startedAt != null && r.startedAt !== startedAt); });
     return left.length === list.length || writeRecords(st, left);
   }
 
@@ -375,7 +379,7 @@
 
   // restoreName: up to RESTORE_ATTEMPTS of `set name <original>` confirmed
   // by `get name`, then one `advert`. Never throws.
-  async function restoreName(cli, original, st, pk, step) {
+  async function restoreName(cli, original, st, pk, startedAt, step) {
     step('restore', 'active');
     var ok = false;
     for (var i = 0; i < RESTORE_ATTEMPTS && !ok; i++) {
@@ -392,7 +396,7 @@
     }
     var sent = false;
     try { var a = await cli.advert(); sent = !!a && a.ok === true; } catch (e) { sent = false; }
-    dismissRestoreRecord(st, pk);
+    dismissRestoreRecord(st, pk, startedAt);
     step('restore', 'done');
     var r = { restored: true, originalName: original, advertSent: sent };
     if (!sent) r.restoreLines = ['advert'];
@@ -450,13 +454,18 @@
     cx.tempName = tempName(issued, cx.pk);
     // No rename without a record: a page closed mid-wait must leave the
     // exact name on this device (review F4).
-    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: cx.clock.now() });
-    if (unstored) { step('rename', 'failed'); return { outcome: 'record-unwritable', reason: unstored }; }
+    var startedAt = cx.clock.now();
+    var unstored = putRecord(cx.storage, { pubkey: cx.pk, originalName: original, startedAt: startedAt });
+    if (unstored) {
+      step('rename', 'failed');
+      var prior = unstored === 'pending' && restoreRecord(cx.storage, cx.pk);
+      return prior ? pendingResult(prior) : { outcome: 'record-unwritable', reason: unstored };
+    }
     cx.originalName = original;
     try {
       return await proveSteps(d, cx, step);
     } finally {
-      cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, step);
+      cx.restore = await restoreName(d.cli, original, cx.storage, cx.pk, startedAt, step);
     }
   }
 
@@ -510,7 +519,7 @@
       li.result.restoreLines = lines;
       return li.result;
     }
-    var back = await restoreName(d.cli, rec.originalName, st, pk, step);
+    var back = await restoreName(d.cli, rec.originalName, st, pk, rec.startedAt, step);
     await logoutStep(d.session, step);
     var res = { outcome: back.restored ? 'restored' : 'restore-failed' };
     for (var k in back) res[k] = back[k];

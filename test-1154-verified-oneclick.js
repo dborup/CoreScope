@@ -663,6 +663,50 @@ test('a second start while a record exists (review F1): nothing is sent, the rec
   assert.ok(!st.map.has(KEY));
 });
 
+test('two tabs on one node (review F7): a tab removes only the record it wrote itself', async () => {
+  const other = { pubkey: NODE, originalName: 'Hilltop', startedAt: T0 + 99999 };
+  // The owner dismissed tab A's warning in tab B, and B started its own run.
+  const s = setup({ api: { hearMs: 20000 } });
+  const real = s.api.linkStatus;
+  s.api.linkStatus = (id) => {
+    if (s.node.adverts.length === 1) s.storage.map.set(KEY, JSON.stringify([other]));
+    return real(id);
+  };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.restored], ['verified', true]);
+  assert.deepStrictEqual(records(s.storage), [other], 'tab B\'s record stays');
+  // Restore now removes only the record it read.
+  const st = fakeStorage();
+  st.map.set(KEY, JSON.stringify([{ pubkey: NODE, originalName: 'Hilltop', startedAt: T0 }]));
+  const n = setup({ storage: st, node: { name: 'Hilltop ' + CODE } });
+  const advert = n.node.cli.advert;
+  n.node.cli.advert = () => { st.map.set(KEY, JSON.stringify([other])); return advert(); };
+  const back = await n.clock.run(O.restoreNow(n.deps));
+  assert.strictEqual(back.outcome, 'restored');
+  assert.deepStrictEqual(records(st), [other]);
+  // dismissRestoreRecord with a startedAt removes that record only; without
+  // one (the owner closes the warning) the node's record.
+  O.dismissRestoreRecord(st, NODE, T0);
+  assert.deepStrictEqual(records(st), [other]);
+  O.dismissRestoreRecord(st, NODE.toUpperCase(), other.startedAt);
+  assert.ok(!st.map.has(KEY));
+  st.map.set(KEY, JSON.stringify([other]));
+  O.dismissRestoreRecord(st, NODE);
+  assert.ok(!st.map.has(KEY));
+});
+
+test('two tabs on one node (F7): a record another tab wrote while the code was fetched is never overwritten', async () => {
+  const other = { pubkey: NODE, originalName: 'Hilltop', startedAt: T0 + 5 };
+  const s = setup({ node: { name: 'Hilltop' } });
+  const issue = s.api.issueCode;
+  s.api.issueCode = async (pk) => { s.storage.map.set(KEY, JSON.stringify([other])); return issue(pk); };
+  const r = await s.clock.run(O.runVerifiedLink(s.deps));
+  assert.deepStrictEqual([r.outcome, r.originalName], ['restore-pending', 'Hilltop']);
+  assert.deepStrictEqual(lines(s), ['get name'], 'no `set name`');
+  assert.deepStrictEqual(records(s.storage), [other]);
+  assert.strictEqual(s.session.logouts, 1);
+});
+
 // ── 5. Restore now ──────────────────────────────────────────────────────
 
 test('Restore now: login, `set name <original>`, confirm, `advert`, logout; the record goes', async () => {
