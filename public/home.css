@@ -1008,6 +1008,40 @@
 .home-area-share-status { display: block; min-height: 1.2em; margin-top: 4px; font-size: .8rem; color: var(--text-muted); }
 .home-area-card .dagi-credit,
 .home-area-card .analytics-dagi-pop-credit { margin: 10px 0 0; font-size: .75rem; color: var(--text-muted); }
+/* #1326 M5: the area's channels (ChannelSuggestions.buildAreaList); the
+   rows share the Channels page's .ch-suggest-* styles in style.css. */
+.home-area-card .ch-suggest-area { margin-top: 14px; }
+.home-area-card .ch-suggest-area-title { margin: 0 0 4px; font-size: .9rem; color: var(--text); }
+.home-area-card .ch-suggest-row { padding: 6px 0; }
+.home-area-card .ch-suggest-empty { margin: 4px 0; font-size: .85rem; color: var(--text-muted); }
+.home-area-card .ch-suggest-note { padding: 6px 0 0; }
+.home-area-card .ch-suggest-add-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; text-decoration: none;
+}
+.home-area-card .ch-suggest-national {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px;
+  margin-top: 6px; font-size: .85rem;
+}
+.home-area-card .ch-suggest-national-label { color: var(--text-muted); }
+.home-area-card .ch-suggest-national-name {
+  display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
+  min-height: var(--tap-target-min, 44px); min-width: var(--tap-target-min, 44px); padding: 0 4px;
+  color: var(--link-color); font-weight: 600; cursor: pointer; list-style: none;
+}
+.home-area-card .ch-suggest-national-name::-webkit-details-marker { display: none; }
+/* The two-tap menu's own marker: closed ▸, open ▾. */
+.home-area-card .ch-suggest-national-name::before { content: '\25B8'; font-size: .8em; }
+.home-area-card .ch-suggest-national-item[open] > .ch-suggest-national-name::before { content: '\25BE'; }
+/* Open, the item takes the whole line: its usage and "+ Add" under the name. */
+.home-area-card .ch-suggest-national-item[open] { flex-basis: 100%; }
+.home-area-card .ch-suggest-national-menu {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 0 6px 16px;
+}
+.home-area-card .ch-suggest-all {
+  display: inline-flex; align-items: center; min-height: var(--tap-target-min, 44px);
+  color: var(--link-color); font-size: .9rem; font-weight: 600;
+}
 /* In the hero, under My Mesh: the search's column (.home-search-wrap),
    centred, with the hero's own side padding, and read left to right. */
 .home-hero .home-area {

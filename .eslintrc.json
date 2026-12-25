@@ -22,6 +22,7 @@
     "ChannelColors": "readonly",
     "ChannelDecrypt": "readonly",
     "ChannelQR": "readonly",
+    "ChannelSuggestions": "readonly",
     "Chart": "readonly",
     "DIST_THRESHOLDS": "readonly",
     "DagiFilter": "readonly",

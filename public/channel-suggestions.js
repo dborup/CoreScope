@@ -10,6 +10,10 @@
  * (test-issue-1326-channel-suggestions.js) runs it on a fake DOM. channels.js
  * owns the fetch, the state and the "+ Add" click (its delegated
  * data-action="ch-known-add" handler).
+ *
+ * #1326 M5: the Home area card shows the same rows for its area (forArea,
+ * buildAreaList); home.js asks for them with areaPath, the request the
+ * Channels page's ?suggest= makes.
  */
 (function (root) {
   'use strict';
@@ -125,7 +129,9 @@
     return e;
   }
 
-  // buildRow(doc, entry, {added, formatAgo}) → one suggestion row.
+  // buildRow(doc, entry, {added, formatAgo, addHref}) → one suggestion row.
+  // With addHref (the Home card, #1326 M5) "+ Add" is a link to the
+  // Channels page's ?add=, else the Channels page's own button.
   function buildRow(doc, entry, opts) {
     opts = opts || {};
     var name = String(entry.channel);
@@ -145,6 +151,8 @@
     row.appendChild(info);
     if (opts.added) {
       row.appendChild(el(doc, 'span', 'ch-suggest-added', 'Added'));
+    } else if (opts.addHref) {
+      row.appendChild(addLink(doc, name, opts.addHref, '+ Add'));
     } else {
       var btn = el(doc, 'button', 'ch-known-add-btn ch-suggest-add', '+ Add');
       btn.type = 'button';
@@ -154,6 +162,94 @@
       row.appendChild(btn);
     }
     return row;
+  }
+
+  // #1326 M5: the Home area card's list. The rows are the Channels page's
+  // ?area= answer (one request format, areaPath); "+ Add" goes to the
+  // Channels page's ?add=, which adds a listed suggestion once.
+  var AREA_ROWS = 8; // rows on the card (rule 8: a constant for now)
+
+  function areaPath(area) { return '/known-channels?area=' + encodeURIComponent(area); }
+  function addHref(name) { return '#/channels?add=' + encodeURIComponent(name); }
+
+  function addLink(doc, name, href, text) {
+    var a = el(doc, 'a', 'ch-suggest-add ch-suggest-add-link', text);
+    a.href = href;
+    a.setAttribute('aria-label', 'Add ' + name + ' to my channels');
+    return a;
+  }
+
+  // 0: a town channel (one kommune), 1: regional (more, or a landsdel or
+  // region match), 2: national.
+  function areaGroup(e) {
+    if (e.national) return 2;
+    return Array.isArray(e.kommuner) && e.kommuner.length === 1 ? 0 : 1;
+  }
+
+  // forArea(entries) → {rows, national}: the valid suggestions of an ?area=
+  // answer, town channels then regional (the most used first, else in the
+  // server's order), at most AREA_ROWS; the national ones apart, in order.
+  function forArea(entries) {
+    var s = split(entries).suggestions;
+    var out = { rows: [], national: [] };
+    var ranked = [];
+    for (var i = 0; i < s.length; i++) {
+      var g = areaGroup(s[i]);
+      if (g === 2) out.national.push(s[i]);
+      else ranked.push({ e: s[i], g: g, n: (s[i].usage && Number(s[i].usage.messages)) || 0, i: i });
+    }
+    ranked.sort(function (a, b) { return (a.g - b.g) || (b.n - a.n) || (a.i - b.i); });
+    for (var j = 0; j < ranked.length && j < AREA_ROWS; j++) out.rows.push(ranked[j].e);
+    return out;
+  }
+
+  // buildAreaList(doc, opts) → the card's "Channels here" section. opts:
+  // title, titleId (the heading's id, which labels the section), rows,
+  // national, empty (the text when rows is empty),
+  // nationalLabel, allText, allHref, added (Set of saved names), formatAgo.
+  // Each national channel is a two-tap menu: the first tap opens it, the
+  // second adds.
+  function buildAreaList(doc, opts) {
+    var added = opts.added || new Set();
+    var box = el(doc, 'section', 'ch-suggest-area');
+    var h = el(doc, 'h4', 'ch-suggest-area-title', opts.title);
+    if (opts.titleId) {
+      h.id = opts.titleId;
+      box.setAttribute('aria-labelledby', opts.titleId);
+    }
+    box.appendChild(h);
+    var rows = opts.rows || [];
+    if (!rows.length && opts.empty) box.appendChild(el(doc, 'p', 'ch-suggest-empty', opts.empty));
+    for (var i = 0; i < rows.length; i++) {
+      var name = String(rows[i].channel);
+      box.appendChild(buildRow(doc, rows[i], { added: added.has(name), formatAgo: opts.formatAgo, addHref: addHref(name) }));
+    }
+    var national = opts.national || [];
+    if (national.length) {
+      var line = el(doc, 'div', 'ch-suggest-national');
+      line.appendChild(el(doc, 'span', 'ch-suggest-national-label', opts.nationalLabel));
+      for (var k = 0; k < national.length; k++) {
+        var e = national[k];
+        var n = String(e.channel);
+        var item = el(doc, 'details', 'ch-suggest-national-item');
+        item.setAttribute('data-suggest-channel', n);
+        item.appendChild(el(doc, 'summary', 'ch-suggest-national-name', n));
+        var menu = el(doc, 'div', 'ch-suggest-national-menu');
+        menu.appendChild(el(doc, 'span', 'ch-suggest-usage', usageText(e.usage, opts.formatAgo)));
+        if (added.has(n)) menu.appendChild(el(doc, 'span', 'ch-suggest-added', 'Added'));
+        else menu.appendChild(addLink(doc, n, addHref(n), '+ Add ' + n));
+        item.appendChild(menu);
+        line.appendChild(item);
+      }
+      box.appendChild(line);
+    }
+    // As on the Channels page (review N3): the check value in visible text.
+    var counted = rows.concat(national).some(countedByCheck);
+    if (counted) box.appendChild(el(doc, 'p', 'ch-suggest-note', CHECK_NOTE));
+    var all = el(doc, 'a', 'ch-suggest-all', opts.allText);
+    all.href = opts.allHref;
+    box.appendChild(all);
+    return box;
   }
 
   // buildBlock(doc, opts) → the collapsible "Suggested channels" section.
@@ -244,6 +340,11 @@
     placeText: placeText,
     isOpen: isOpen,
     buildRow: buildRow,
-    buildBlock: buildBlock
+    buildBlock: buildBlock,
+    AREA_ROWS: AREA_ROWS,
+    areaPath: areaPath,
+    addHref: addHref,
+    forArea: forArea,
+    buildAreaList: buildAreaList
   };
 })(window);
