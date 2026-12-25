@@ -131,6 +131,22 @@ func (s *PacketStore) StartupLoadDone() <-chan struct{} {
 	return s.startupLoadDone
 }
 
+// startupLoaded reports whether the store holds all it will load at
+// start-up: the startup load terminated, or none ran (a store loaded with
+// Load, as in tests). #1780: state kept across passes is seeded only from
+// a pass that started with this true.
+func (s *PacketStore) startupLoaded() bool {
+	if !s.startupLoadStarted.Load() {
+		return true
+	}
+	select {
+	case <-s.StartupLoadDone():
+		return true
+	default:
+		return false
+	}
+}
+
 // signalStartupLoadDone closes StartupLoadDone exactly once. Before
 // closing it drops what was computed from the partial store and is read
 // by the post-load recomputes or later requests: the hash-size info cache
@@ -225,6 +241,9 @@ func (s *PacketStore) fireChunkCallbacks(rowsThisChunk, totalRows int) {
 // parallelism while ensuring oldestLoaded has a valid floor when the
 // bg loader starts.
 func (s *PacketStore) RunStartupLoad(chunkSize int) error {
+	// #1780: from here until StartupLoadDone, the store holds part of the
+	// data (startupLoaded).
+	s.startupLoadStarted.Store(true)
 	// #116: runs last (deferred first), on every return path.
 	defer s.signalStartupLoadDone()
 	// #89: once this returns, on every path (including a failed or partial

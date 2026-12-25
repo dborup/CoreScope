@@ -807,14 +807,17 @@ type PacketStore struct {
 
 	// #1780: each kommune's busiest holder after the last DAGI pass, by
 	// kommune code (at most one each), so the next pass keeps it until
-	// another repeater is clearly ahead (node_badges.go).
-	// A pass sooner than dagiHoldGap after the last step (one forced by a
-	// blacklist change) keeps the holders: only the scheduled passes
-	// count. 0 (no recomputer, as in tests): every pass steps.
-	dagiHoldMu  sync.Mutex
-	dagiHolders map[string]kommuneHold
-	dagiHoldAt  time.Time
-	dagiHoldGap time.Duration
+	// another repeater is clearly ahead (node_badges.go). Seeded by the
+	// first pass that started after the startup load; stepped by the
+	// scheduled passes after it, never by a forced one.
+	dagiHoldMu     sync.Mutex
+	dagiHolders    map[string]kommuneHold
+	dagiHoldSeeded bool
+	// #1780: whether RunStartupLoad began (startupLoaded), and the last
+	// bridge score map whose pass started after the startup load (the
+	// Main hub badge reads only that one).
+	startupLoadStarted atomic.Bool
+	bridgeScoreFull    atomic.Pointer[map[string]float64]
 }
 
 // Precomputed distance records for fast analytics aggregation.

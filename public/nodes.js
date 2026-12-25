@@ -1010,6 +1010,9 @@
       }
     }
     directNode = routeParam || null;
+    // #1780: the badges' one request starts with the route, beside the
+    // node's own, so they are usually in at the first drawing.
+    if (window.NodeBadges) window.NodeBadges.load();
     if (packetCountHelpCleanup) packetCountHelpCleanup();
     packetCountHelpCleanup = setupPacketCountHelp(app);
 
@@ -1206,13 +1209,17 @@
 
   /**
    * #1780: fills the [data-node-badges] slot under root with the node's
-   * repeater badges (NodeBadges, one request per page load). The slot
-   * stays hidden without any; only repeaters can have them.
+   * repeater badges (NodeBadges: one shared answer, started at route
+   * entry). The slot stays hidden without any; only repeaters have them.
    */
   function fillRepeaterBadges(root, n) {
     const slot = root && root.querySelector('[data-node-badges]');
     if (!slot || !window.NodeBadges || !n || String(n.role || '').toLowerCase() !== 'repeater') return;
-    window.NodeBadges.fill(slot, n.public_key);
+    // Under 768 px the sentences fold behind one tap, the pills stay
+    // under the name (review F3): the block that can still arrive late
+    // is one row of pills, not the whole list.
+    const narrow = !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
+    window.NodeBadges.fill(slot, n.public_key, narrow ? 'fold' : 'list');
   }
 
   /**

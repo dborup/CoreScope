@@ -698,6 +698,13 @@ func (db *DB) hasInactiveNodes() (bool, error) {
 // computeDagiAreaStats is one pass over every area; nil when DAGI is off.
 // Must not be called with s.mu held.
 func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
+	return s.computeDagiAreaStatsPass(now, false)
+}
+
+// computeDagiAreaStatsPass is computeDagiAreaStats; forced is true for a
+// pass that was asked for (RecomputeNow) rather than scheduled (#1780).
+func (s *PacketStore) computeDagiAreaStatsPass(now time.Time, forced bool) *dagiAreaStats {
+	loaded := s.startupLoaded() // at the start: a pass that began on part of the data never seeds
 	m := s.dagiMembership()
 	if m == nil {
 		return nil
@@ -742,16 +749,8 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	st.lockHeld = time.Since(t0)
 	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
-	// #1780: the busiest holders, stepped once per scheduled pass from
-	// the last one. A pass forced soon after (a blacklist change) keeps
-	// them; a holder it no longer lists simply shows no badge until then.
 	s.dagiHoldMu.Lock()
-	if s.dagiHoldGap > 0 && !s.dagiHoldAt.IsZero() && now.Sub(s.dagiHoldAt) < s.dagiHoldGap {
-		st.holders = s.dagiHolders
-	} else {
-		st.holders = stepKommuneHolders(s.dagiHolders, st)
-		s.dagiHolders, s.dagiHoldAt = st.holders, now
-	}
+	st.holders = s.nextKommuneHolders(st, loaded, forced)
 	s.dagiHoldMu.Unlock()
 	t1 := time.Now()
 	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock

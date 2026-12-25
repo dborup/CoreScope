@@ -6,7 +6,9 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -525,10 +527,30 @@ func nbGet(t *testing.T, w *world1002) NodeBadgesResponse {
 	return resp
 }
 
+// nbClientFlag is /api/config/client's nodeBadges.
+func nbClientFlag(t *testing.T, router http.Handler) bool {
+	t.Helper()
+	var c struct {
+		NodeBadges *bool `json:"nodeBadges"`
+	}
+	dagiGetJSON(t, router, "/api/config/client", &c)
+	if c.NodeBadges == nil {
+		t.Fatal("no nodeBadges in the client config")
+	}
+	return *c.NodeBadges
+}
+
 func TestNodeBadgesEndpointOff(t *testing.T) {
 	_, router := newDagiServer(t, dagiOff(), "memory")
 	if w := dagiGet(t, router, "/api/analytics/node-badges"); w.Code != 404 {
 		t.Errorf("DAGI off = %d, want 404", w.Code)
+	}
+	if nbClientFlag(t, router) {
+		t.Error("client config says badges on with DAGI off")
+	}
+	_, on := newDagiServer(t, dagiSeedConfig(), "memory")
+	if !nbClientFlag(t, on) {
+		t.Error("client config says badges off by default")
 	}
 	off := false
 	cfg := dagiSeedConfig()
@@ -536,6 +558,9 @@ func TestNodeBadgesEndpointOff(t *testing.T) {
 	_, router = newDagiServer(t, cfg, "memory")
 	if w := dagiGet(t, router, "/api/analytics/node-badges"); w.Code != 404 {
 		t.Errorf("nodeBadges off = %d, want 404", w.Code)
+	}
+	if nbClientFlag(t, router) {
+		t.Error("client config says badges on with nodeBadges off")
 	}
 	if !(&Config{}).NodeBadgesEnabled() {
 		t.Error("missing nodeBadges must mean on")
@@ -589,7 +614,7 @@ func TestNodeBadgesEndpointMatchesAreas(t *testing.T) {
 	for i := 0; i < 70; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
-	w.store.bridgeScoreMap.Store(&map[string]float64{pk(n1002AarC): 0.4, pk(n1002AarN): 0.1})
+	w.store.bridgeScoreFull.Store(&map[string]float64{pk(n1002AarC): 0.4, pk(n1002AarN): 0.1})
 
 	resp := nbGet(t, w)
 	got := nbBadges(resp, pk(n1002AarC))
@@ -670,35 +695,156 @@ func TestNodeBadgesEndpointCached(t *testing.T) {
 	}
 }
 
-// A pass forced soon after the last step (a blacklist change) keeps the
-// holders: only the scheduled passes count toward "two passes in a row".
+// A forced pass (RecomputeNow: a blacklist change) never steps the
+// holders, however long after the last scheduled pass it comes; the next
+// scheduled pass does. (Review F2's repro.)
 func TestNodeBadgesBusiestForcedPassDoesNotStep(t *testing.T) {
 	w := newWorld1002(t, cfg1002())
 	for i := 0; i < 100; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
 	}
-	clock := w.now
-	w.store.dagiAreaNow = func() time.Time { return clock }
-	w.store.dagiHoldGap = 2 * time.Minute
 	aarC, aarN := pk1002(n1002AarC), pk1002(n1002AarN)
-	holder := func() string { return w.store.computeDagiAreaStats(clock).holders["0751"].pk }
-	if h := holder(); h != aarC {
+	holder := func(forced bool) string { return w.store.computeDagiAreaStatsPass(w.now, forced).holders["0751"].pk }
+	if h := holder(false); h != aarC {
 		t.Fatalf("pass 1 holder %q", h)
 	}
 	for i := 0; i < 120; i++ {
 		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarN)
 	}
-	clock = clock.Add(5 * time.Minute)
-	if h := holder(); h != aarC { // scheduled: +20 % once
+	if h := holder(false); h != aarC { // scheduled: +20 % once
 		t.Fatalf("pass 2 holder %q", h)
 	}
-	clock = clock.Add(10 * time.Second)
-	if h := holder(); h != aarC { // forced right after: does not count
+	if h := holder(true); h != aarC { // forced, in the second half of the interval: does not count
 		t.Fatalf("a forced pass handed it on: %q", h)
 	}
-	clock = clock.Add(5 * time.Minute)
-	if h := holder(); h != aarN { // the next scheduled pass: twice in a row
+	if h := holder(true); h != aarC {
+		t.Fatalf("a second forced pass handed it on: %q", h)
+	}
+	if h := holder(false); h != aarN { // the next scheduled pass: twice in a row
 		t.Fatalf("pass 3 holder %q", h)
+	}
+}
+
+// After a restart no pass that began on part of the startup load seeds or
+// steps; the first that began after it seeds from scratch, even a forced
+// one (the post-load RecomputeNow). Until then there is no Busiest badge.
+// (Review F1's repro.)
+func TestNodeBadgesBusiestRestartPartialSeed(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	w.store.startupLoadStarted.Store(true) // the startup load is running
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	st := w.store.computeDagiAreaStatsPass(w.now, false) // pass 1 on part of the data
+	if st.holders != nil {
+		t.Fatalf("a pass on part of the data seeded %+v", st.holders)
+	}
+	if resp := buildNodeBadges(nodeBadgeInput{areas: st}); len(resp.Nodes) != 0 {
+		t.Fatalf("a badge before the first full pass: %+v", resp.Nodes)
+	}
+	for i := 0; i < 200; i++ { // the rest of the load
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarN)
+	}
+	w.store.signalStartupLoadDone()
+	st = w.store.computeDagiAreaStatsPass(w.now, true) // the post-load RecomputeNow, 60 s later
+	if h := st.holders["0751"].pk; h != pk1002(n1002AarN) {
+		t.Fatalf("holder after the load %q, want Aarhus N (200 relayed)", h)
+	}
+	got := nbBadges(buildNodeBadges(nodeBadgeInput{areas: st}), strings.ToLower(pk1002(n1002AarN)))
+	if len(got) != 1 || got[0].Relayed != 200 || st.rows[st.table.slotOf[DagiKommune]["0751"]].busiest[0].Relayed != 200 {
+		t.Errorf("badge %+v: must say what the Areas list of the same pass says", got)
+	}
+}
+
+// Main hub reads only scores from a bridge pass that began after the
+// startup load: none from a pass on part of the data.
+func TestNodeBadgesHubWaitsForFullScores(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	w.store.startupLoadStarted.Store(true)
+	// A star around Aarhus C: it lies on every shortest route.
+	c := strings.ToLower(pk1002(n1002AarC))
+	var edges []*NeighborEdge
+	for _, n := range []int{n1002AarN, n1002AarStale, n1002AarDead} {
+		edges = append(edges, &NeighborEdge{NodeA: c, NodeB: strings.ToLower(pk1002(n)), Count: 50, LastSeen: time.Now(), Observers: map[string]bool{"o1": true, "o2": true}})
+	}
+	w.store.graph.Store(alSeedGraph(edges...))
+	recomputeBridgeScoresSafe(w.store)
+	if sc := (*w.store.bridgeScoreMap.Load())[c]; sc < nodeBadgeHubMinScore {
+		t.Fatalf("Aarhus C scores %v: the star gives no hub to withhold", sc)
+	}
+	if w.store.bridgeScoreMap.Load() == nil || w.store.bridgeScoreFull.Load() != nil {
+		t.Fatal("a bridge pass on part of the data counted as full")
+	}
+	w.store.signalStartupLoadDone()
+	if body := w.get("/api/analytics/node-badges").Body.String(); strings.Contains(body, `"hub"`) {
+		t.Errorf("a hub from partial scores: %s", body)
+	}
+	recomputeBridgeScoresSafe(w.store)
+	if w.store.bridgeScoreFull.Load() == nil {
+		t.Fatal("the bridge pass after the load is not full")
+	}
+	if body := w.get("/api/analytics/node-badges").Body.String(); !strings.Contains(body, `"hub"`) {
+		t.Errorf("no hub from the full scores: %s", body)
+	}
+}
+
+// Busiest is hidden by the current name, as the hub: a holder renamed into
+// a hidden prefix drops at once, before the next area pass.
+func TestNodeBadgesBusiestCurrentName(t *testing.T) {
+	st := nbStats(t)
+	a := nbKey('a')
+	nbSetKommune(t, st, "0751", 3, rep(a, 80))
+	st.holders = stepKommuneHolders(nil, st)
+	cfg := &Config{HiddenNamePrefixes: []string{"zzHidden"}}
+	in := nodeBadgeInput{areas: st, hidden: func(pk, name string) bool { return nodeListHidden(cfg, pk, name) }}
+	if nbBadges(buildNodeBadges(in), a) == nil {
+		t.Fatal("no badge to drop")
+	}
+	in.names = map[string]string{a: "zzHidden now"}
+	if got := nbBadges(buildNodeBadges(in), a); got != nil {
+		t.Errorf("a holder renamed into a hidden prefix keeps %+v", got)
+	}
+}
+
+// The links badge says the traffic walk's window.
+func TestNodeBadgesLinksHours(t *testing.T) {
+	links := nbLinks(t, []AreaLinkPair{nbPair(t, DagiRegion, nbRegionMidt, nbRegionHovd, 100, nbKey('a'), 0.5, false)}, nil)
+	links.traffic.hours = 168
+	if got := nbBadges(buildNodeBadges(nodeBadgeInput{links: links}), nbKey('a')); len(got) != 1 || got[0].Hours != 168 {
+		t.Errorf("badge %+v, want hours 168", got)
+	}
+}
+
+// A hidden-key change while no graph is built yet: only the cache key's
+// generations notice it (review F10, mutant M7).
+func TestNodeBadgesEndpointFollowsHiddenKeysWithoutGraph(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	for i := 0; i < 60; i++ {
+		w.addTx(time.Duration(i+1)*time.Minute, 1, nil, n1002AarC)
+	}
+	stop := w.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	aarC := strings.ToLower(pk1002(n1002AarC))
+	if nbBadges(nbGet(t, w), aarC) == nil {
+		t.Fatal("no badge to hide")
+	}
+	gen, areas := currentVisibilityGen(w.srv.cfg), w.store.GetDagiAreaStats()
+	st := w.store
+	st.hiddenBuildMu.Lock()
+	next := hiddenIdentitySnapshot{vis: gen, pk: map[string]struct{}{aarC: {}}, builtAt: time.Now()}
+	if prev := st.hiddenSnap.Load(); prev != nil {
+		next.maxTxID, next.coverGen = prev.maxTxID, prev.coverGen
+	}
+	st.publishHiddenLocked(&next, true)
+	st.hiddenBuildMu.Unlock()
+	if w.srv.areaLinksSnap.Load() != nil || w.store.GetDagiAreaStats() != areas {
+		t.Fatal("the test moved more than the hidden keys")
+	}
+	if body := w.get("/api/analytics/node-badges").Body.String(); strings.Contains(body, aarC) {
+		t.Errorf("a key the hidden snapshot added is still served: %s", body)
 	}
 }
 
@@ -786,5 +932,28 @@ func BenchmarkStepKommuneHolders(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		prev = stepKommuneHolders(prev, st)
+	}
+}
+
+// The recomputer tells the compute which kind of pass it is: Start and the
+// ticks are scheduled, RecomputeNow (the post-load pass, a blacklist
+// change) is forced.
+func TestNodeBadgesRecomputerPassKind(t *testing.T) {
+	var mu sync.Mutex
+	var kinds []bool
+	rc := newAnalyticsRecomputer("kinds", time.Hour, func() interface{} { return 1 })
+	rc.computePass = func(forced bool) interface{} {
+		mu.Lock()
+		kinds = append(kinds, forced)
+		mu.Unlock()
+		return 1
+	}
+	rc.Start()
+	defer rc.Stop()
+	rc.RecomputeNow()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(kinds) != 2 || kinds[0] || !kinds[1] {
+		t.Errorf("pass kinds %v, want [false true] (Start scheduled, RecomputeNow forced)", kinds)
 	}
 }

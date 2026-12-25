@@ -96,6 +96,9 @@ func (s *PacketStore) StartBridgeScoreRecomputer(interval time.Duration) func() 
 // snapshot remains valid.
 func recomputeBridgeScoresSafe(s *PacketStore) {
 	defer func() { _ = recover() }()
+	// #1780: sampled before the graph is read, so scores from a pass that
+	// began on part of the startup load never count as full.
+	loaded := s.startupLoaded()
 	graph := s.graph.Load()
 	if graph == nil {
 		// No graph yet — install an empty map so readers get a defined
@@ -110,6 +113,9 @@ func recomputeBridgeScoresSafe(s *PacketStore) {
 	edges := bridgeEdgesFromGraph(graph, now)
 	scores := ComputeBridgeScores(edges)
 	s.bridgeScoreMap.Store(&scores)
+	if loaded {
+		s.bridgeScoreFull.Store(&scores)
+	}
 }
 
 // bridgeEdgesFromGraph snapshots the NeighborGraph into a flat slice

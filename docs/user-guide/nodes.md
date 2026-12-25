@@ -69,12 +69,12 @@ The node's name and its badges:
 
 A repeater can also have **badges** that say what it means for the mesh around it. Each one says in a plain sentence what it is based on, and a tap on it opens the area on the **Areas (DAGI)** tab:
 
-- **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share. Only pairs with at least 100 packets count.
+- **Links Nordjylland and Midtjylland**: of the packets that crossed between two regions (or two landsdele), this repeater carried the most. The sentence gives its share and the period counted. Only pairs with at least 100 packets count.
 - **Main hub in Aalborg**: more of the mesh's shortest routes go through it than through any other repeater in its kommune, clearly ahead of the next one.
 - **Busiest in Aalborg**: it relayed the most packets in its kommune in the last 24 hours (at least 50, in a kommune with at least 3 active repeaters).
 - **41 repeaters depend on it**: those repeaters have their only known link to the rest of the mesh through this one. That is not a prize: a second path would help there.
 
-Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. A badge can be missing for a while after a server restart. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
+Badges follow the measured traffic and need no owner link. They change slowly: the holder of Busiest or Main hub keeps it until another repeater is clearly ahead. After a server restart, Busiest and Main hub stay away until the server has loaded all its packets and counted them once; they never come from part of the data. On a phone the badges sit under the name; tap them to read what they mean. My Mesh shows the same badges on a repeater's card, on one line; tap it to read them.
 
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh; when **Copy URL** gives a link with a preview card, so does this one, as `/p?node=` and the first 8 characters of the key), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 

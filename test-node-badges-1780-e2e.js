@@ -9,17 +9,24 @@
  *
  * Covered, each at 1280x800 (mouse) and 375x560 (touch, real taps), light
  * and dark, from a cold start:
- *   1. the full node page of A: two pills with their sentences (the real
- *      95 % and 36 % shares, "41 repeaters ... A second path would help");
- *      B: Main hub and Busiest; C: no badge block; a tap on a pill opens
- *      the Areas (DAGI) tab with the area's deep link; one badge request
- *      for the whole visit; no sideways scroll; the label text has at
- *      least 4.5:1 contrast on its pill;
- *   2. the side pane (#/nodes?node=D, desktop only: phones open the full
+ *   1. the full node page of A: its two badges (links, depends) with their
+ *      sentences (the real 95 %, the window "in the last 7 days", "41
+ *      repeaters ... A second path would help"); B: Main hub (bridge score
+ *      as the page's percent) and Busiest; C: no badge block. At 1280 the
+ *      sentences are visible and a pill opens the Areas (DAGI) tab; at 375
+ *      the pills sit under the name and one tap opens the sentences and the
+ *      Areas link. One badge request for the whole visit; no sideways
+ *      scroll; label contrast >= 4.5:1; the short labels drop "Region" and
+ *      "Landsdel";
+ *   2. the jump when the answer is slow (600 ms): the node's key moves down
+ *      by at most the badge block, which at 375 is the pills' row (review
+ *      F3); the request starts with the route, before the page is drawn;
+ *   3. the side pane (#/nodes?node=D, desktop only: phones open the full
  *      page): all four badges in the order links, hub, busiest, depends;
- *   3. My Mesh with D and C: D's card shows one line with two pills and
- *      "+2"; a tap opens the list (the hash stays on Home), C's card shows
- *      nothing; the line is one line high.
+ *   4. My Mesh with D and C: D's card shows one line, two pills and "+2" on
+ *      a wide card, one whole pill and "+3" on a phone (review F4); a tap
+ *      opens the sentences (the hash stays on Home); C's card shows
+ *      nothing.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-node-badges-1780-e2e.js
  * Screenshots go to $SHOT_DIR when set.
@@ -42,7 +49,7 @@ const AAL = area('kommune', 'kommune', '0851', 'Aalborg');
 
 function fixture(keys) {
   const [a, b, , d] = keys;
-  const links = (share, l, o, packets) => ({ kind: 'links', area: l, other: o, share, packets });
+  const links = (share, l, o, packets) => ({ kind: 'links', area: l, other: o, share, packets, hours: 168 });
   return {
     linksBuiltAt: '2026-12-25T05:00:00Z', trafficBuiltAt: '2026-12-25T05:00:00Z', areasAt: '2026-12-25T05:01:00Z',
     rules: { linkMinPackets: 100, minCutOff: 3, kommuneMinActive: 3, kommuneMinRelayed: 50, leadPercent: 10, leadPasses: 2, hubMinScore: 0.05, hubLead: 1.5, hubKeepScore: 0.04, hubKeepLead: 1.3 },
@@ -92,8 +99,9 @@ async function step(name, fn) {
     const errors = [], badgeReqs = [];
     page.on('pageerror', (e) => errors.push(String(e)));
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
-    await page.route((u) => u.pathname === '/api/analytics/node-badges', (route) => {
-      badgeReqs.push(route.request().url());
+    await page.route((u) => u.pathname === '/api/analytics/node-badges', async (route) => {
+      badgeReqs.push(Date.now());
+      if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FIX) });
     });
     return { ctx, page, errors, badgeReqs };
@@ -130,55 +138,99 @@ async function step(name, fn) {
   for (const size of [{ name: '1280x800', viewport: { width: 1280, height: 800 } }, { name: '375x560', viewport: { width: 375, height: 560 }, touch: true }]) {
     for (const theme of ['light', 'dark']) {
       const tag = size.name + ' ' + theme;
-      await step(tag + ': the node page shows each badge with its sentence and links to the Areas tab', async () => {
+      await step(tag + ': the node page shows each badge, its sentence and its link to the Areas tab', async () => {
         const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, touch: size.touch, theme });
+        const slot = '.node-full-card [data-node-badges]:not([hidden])';
+        const tap = (sel) => (size.touch ? tapWhenSettled(page, sel, { minHeight: 24 }) : page.click(sel));
+        // The sentences: visible on a wide screen, one tap away on a phone.
+        const openWhys = async () => {
+          if (!size.touch) return;
+          await tap(slot + ' .node-badges-fold > summary');
+          await page.waitForFunction((s) => document.querySelector(s + ' .node-badges-fold').open, slot, { timeout: 5000 });
+        };
+        const kindsOf = () => page.$$eval(slot + ' .node-badge', (p) => p.map((x) => x.dataset.kind));
+        const whys = () => page.$$eval(slot + ' .node-badge-why', (p) => p.map((x) => x.textContent));
         try {
           await page.goto(BASE + '/#/nodes/' + A, { waitUntil: 'domcontentloaded' });
-          const block = '.node-full-card [data-node-badges]:not([hidden])';
-          await page.waitForSelector(block + ' .node-badges-item', { timeout: 15000 });
-          const items = await page.$$eval(block + ' .node-badges-item', (li) => li.map((x) => ({ kind: x.querySelector('.node-badge').dataset.kind, label: x.querySelector('.node-badge-label').textContent, why: x.querySelector('.node-badge-why').textContent })));
-          assert.deepStrictEqual(items.map((i) => i.kind), ['links', 'depends']);
-          assert.strictEqual(items[0].label, 'Links Region Nordjylland and Region Midtjylland');
-          assert.match(items[0].why, /^Carries 95% of the traffic heard between Region Nordjylland and Region Midtjylland \(1,234 packets crossed\)\.$/);
-          assert.match(items[1].why, /^41 repeaters have their only known link to the rest of the mesh through this one\. A second path would help\.$/);
-          const ratio = await labelContrast(page, block + ' .node-badge');
+          await page.waitForSelector(slot + ' .node-badge', { timeout: 15000 });
+          if (size.touch) {
+            assert.strictEqual(await page.$$eval(slot + ' .node-badges-fold:not([open])', (d) => d.length), 1, 'the sentences start folded on a phone');
+            const room = await page.$eval(slot + ' .node-badges-fold', (d) => d.getBoundingClientRect().height - d.querySelector('summary').getBoundingClientRect().height);
+            assert.ok(room < 1, 'folded sentences take no room: ' + room);
+          }
+          assert.deepStrictEqual(await kindsOf(), ['links', 'depends']);
+          assert.strictEqual(await page.$eval(slot + ' .node-badge-label', (l) => l.textContent), 'Links Nordjylland and Midtjylland');
+          const ratio = await labelContrast(page, slot + ' .node-badge');
           assert.ok(ratio >= 4.5, 'label contrast ' + ratio.toFixed(2));
-          assert.ok(await noSideways(page), 'no sideways scroll');
           await shot(page, 'node-page-links-depends-' + size.name + '-' + theme);
+          await openWhys();
+          const wA = await whys();
+          assert.strictEqual(wA[0], 'Carries 95% of the traffic heard between Region Nordjylland and Region Midtjylland (1,234 packets crossed in the last 7 days).');
+          assert.strictEqual(wA[1], '41 repeaters have their only known link to the rest of the mesh through this one. A second path would help.');
+          assert.ok(await noSideways(page), 'no sideways scroll');
+          if (size.touch) await shot(page, 'node-page-links-depends-open-' + size.name + '-' + theme);
 
           // B: hub and busiest, by a hash change (no new badge request).
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, B);
           await page.waitForFunction((k) => {
             const host = document.querySelector('[data-node="' + k + '"], [data-node="' + k.toUpperCase() + '"]');
             const s = host && host.querySelector('[data-node-badges]:not([hidden])');
-            return s && s.querySelectorAll('.node-badges-item').length === 2;
+            return s && s.querySelectorAll('.node-badge').length === 2;
           }, B, { timeout: 15000 });
-          const kinds = await page.$$eval('.node-full-card [data-node-badges]:not([hidden]) .node-badge', (p) => p.map((x) => x.dataset.kind));
-          assert.deepStrictEqual(kinds, ['hub', 'busiest']);
-          const whyB = await page.$$eval('.node-full-card [data-node-badges]:not([hidden]) .node-badge-why', (p) => p.map((x) => x.textContent));
-          assert.match(whyB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 0\.12\)/);
-          assert.match(whyB[1], /^Relayed 812 packets in the last 24 hours\./);
+          assert.deepStrictEqual(await kindsOf(), ['hub', 'busiest']);
+          await openWhys();
+          const wB = await whys();
+          assert.match(wB[0], /shortest routes go through this repeater than through any other in Aalborg \(bridge score 12\.3%\)/);
+          assert.match(wB[1], /^Relayed 812 packets in the last 24 hours\./);
           await shot(page, 'node-page-hub-busiest-' + size.name + '-' + theme);
 
           // C: no badge, no block.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, C);
           await page.waitForFunction((k) => !!document.querySelector('[data-node="' + k + '"] [data-node-badges], [data-node="' + k.toUpperCase() + '"] [data-node-badges]'), C, { timeout: 15000 });
-          assert.strictEqual(await page.$$eval('.node-full-card [data-node-badges]:not([hidden])', (s) => s.length), 0, 'no badge block for C');
+          assert.strictEqual(await page.$$eval(slot, (s) => s.length), 0, 'no badge block for C');
 
-          // D on a phone: long landsdel names wrap; a tap on the pill opens the Areas tab.
+          // D: long landsdel names wrap; the Areas link opens the tab.
           await page.evaluate((k) => { location.hash = '#/nodes/' + k; }, D);
-          await page.waitForFunction(() => document.querySelectorAll('.node-full-card [data-node-badges]:not([hidden]) .node-badges-item').length === 4, null, { timeout: 15000 });
+          await page.waitForFunction((s) => document.querySelectorAll(s + ' .node-badge').length === 4, slot, { timeout: 15000 });
           assert.ok(await noSideways(page), 'long landsdel names wrap, no sideways scroll');
-          const pillBox = await page.$eval('.node-full-card [data-node-badges]:not([hidden]) .node-badge', (p) => { const r = p.getBoundingClientRect(); return { right: r.right, w: window.innerWidth }; });
+          const pillBox = await page.$eval(slot + ' .node-badge', (p) => { const r = p.getBoundingClientRect(); return { right: r.right, w: window.innerWidth }; });
           assert.ok(pillBox.right <= pillBox.w, 'the pill fits the screen: ' + JSON.stringify(pillBox));
           await shot(page, 'node-page-all-four-' + size.name + '-' + theme);
-          const pill = '.node-full-card [data-node-badges]:not([hidden]) a.node-badge[data-kind="links"]';
-          if (size.touch) await tapWhenSettled(page, pill, { minHeight: 24 });
-          else await page.click(pill);
+          await openWhys();
+          const link = size.touch ? slot + ' a.node-badge-area' : slot + ' a.node-badge[data-kind="links"]';
+          await tap(link);
           await page.waitForFunction(() => location.hash.startsWith('#/analytics'), null, { timeout: 15000 });
           const hash = await page.evaluate(() => location.hash);
           assert.ok(/tab=dagi-areas/.test(hash) && /landsdel=218538/.test(hash), hash);
           assert.strictEqual(badgeReqs.length, 1, 'one badge request for the whole visit, got ' + badgeReqs.length);
+          assert.deepStrictEqual(errors, []);
+        } finally { await ctx.close(); }
+      });
+
+      await step(tag + ': a slow answer moves the page by at most the badge block (F3)', async () => {
+        const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, touch: size.touch, theme, delayMs: 600 });
+        try {
+          const t0 = Date.now();
+          await page.goto(BASE + '/#/nodes/' + D, { waitUntil: 'domcontentloaded' });
+          const key = '.node-full-card .node-detail-key';
+          await page.waitForSelector(key, { timeout: 15000 });
+          const drawnAt = Date.now();
+          const before = await page.$eval(key, (k) => k.getBoundingClientRect().top + window.scrollY);
+          const hadBadges = await page.$$eval('.node-full-card [data-node-badges]:not([hidden])', (s) => s.length);
+          await page.waitForSelector('.node-full-card [data-node-badges]:not([hidden]) .node-badge', { timeout: 15000 });
+          const after = await page.$eval(key, (k) => k.getBoundingClientRect().top + window.scrollY);
+          const block = await page.$eval('.node-full-card [data-node-badges]', (s) => {
+            const r = s.getBoundingClientRect(), cs = getComputedStyle(s.firstChild);
+            return r.height + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+          });
+          const pills = size.touch ? await page.$eval('.node-full-card .node-badges-fold > summary', (x) => x.getBoundingClientRect().height) : null;
+          const jump = after - before;
+          console.log('     jump with a 600 ms answer at ' + size.name + ': ' + jump.toFixed(0) + ' px (block ' + block.toFixed(0) + ' px' +
+            (pills != null ? ', pills row ' + pills.toFixed(0) + ' px' : '') + '); badges in at first drawing: ' + (hadBadges ? 'yes' : 'no') +
+            '; request started ' + (badgeReqs[0] - t0) + ' ms after navigation, page drawn after ' + (drawnAt - t0) + ' ms');
+          assert.ok(badgeReqs[0] <= drawnAt, 'the request starts with the route, before the page is drawn');
+          assert.ok(jump <= block + 1, 'jump ' + jump + ' > block ' + block);
+          if (size.touch) assert.ok(jump <= pills + 16, 'on a phone the jump is the pills row: ' + jump + ' vs ' + pills);
           assert.deepStrictEqual(errors, []);
         } finally { await ctx.close(); }
       });
@@ -198,28 +250,44 @@ async function step(name, fn) {
         });
       }
 
-      await step(tag + ': My Mesh shows one line with two pills and +2; a tap opens it', async () => {
-        const myNodes = [D, C].map((k, i) => ({ pubkey: k, name: four[keys.indexOf(k)].name || 'n' + i, addedAt: '2026-11-01T00:00:00.000Z' }));
+      await step(tag + ': My Mesh shows one line: two pills when both fit, else one whole pill and +N; a tap opens it', async () => {
+        const myNodes = [D, B, C].map((k, i) => ({ pubkey: k, name: four[keys.indexOf(k)].name || 'n' + i, addedAt: '2026-11-01T00:00:00.000Z' }));
         const { ctx, page, errors, badgeReqs } = await newCtx({ viewport: size.viewport, touch: size.touch, theme, myNodes });
         try {
           await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
           const card = (k) => '.my-node-card[data-key="' + k + '"]';
           await page.waitForSelector(card(D) + ' .mnc-badges:not([hidden]) summary', { timeout: 20000 });
+          await page.waitForSelector(card(B) + ' .mnc-badges:not([hidden]) summary', { timeout: 20000 });
           await page.waitForSelector(card(C), { timeout: 20000 });
           assert.strictEqual(await page.$$eval(card(C) + ' .mnc-badges:not([hidden])', (s) => s.length), 0, 'no line for C');
+          const lineOf = (k) => page.$eval(card(k) + ' .node-badges-line > summary', (x) => {
+            const shown = (e) => e.getClientRects().length > 0;
+            const pills = [...x.querySelectorAll('.node-badge')].filter(shown);
+            return { pills: pills.length, more: [...x.querySelectorAll('.node-badge-more')].filter(shown).map((e) => e.textContent).join(),
+              cut: pills.some((p) => { const l = p.querySelector('.node-badge-label'); return l.scrollWidth > l.clientWidth + 1 && l.clientWidth < 60; }),
+              h: x.getBoundingClientRect().height };
+          });
+          // The fit is decided in a ResizeObserver callback after layout.
           const sum = card(D) + ' .node-badges-line > summary';
-          const s = await page.$eval(sum, (x) => ({ pills: x.querySelectorAll('.node-badge').length, text: x.textContent, h: x.getBoundingClientRect().height }));
-          assert.strictEqual(s.pills, 2);
-          assert.ok(s.text.endsWith('+2'), s.text);
-          assert.ok(s.h < 34, 'one line high: ' + s.h);
+          await page.waitForFunction((sel) => document.querySelector(sel).classList.contains('is-one'), sum, { timeout: 5000 });
+          const d = await lineOf(D);
+          assert.strictEqual(d.pills, 1, 'the long Links label leaves no room for a whole second pill: ' + JSON.stringify(d));
+          assert.strictEqual(d.more, '+3');
+          assert.ok(!d.cut, 'no pill cut to a few letters');
+          assert.ok(d.h < 34, 'one line high: ' + d.h);
+          const b = await lineOf(B);
+          assert.ok(!b.cut, 'B: no pill cut to a few letters');
+          assert.ok((b.pills === 2 && b.more === '') || (b.pills === 1 && b.more === '+1'), 'B: ' + JSON.stringify(b));
+          if (!size.touch) assert.strictEqual(b.pills, 2, 'two short pills fit a wide card');
           assert.ok(await noSideways(page), 'no sideways scroll');
-          await page.$eval(card(D), (el) => el.scrollIntoView({ block: 'start' }));
+          await page.$eval(card(D), (el) => el.scrollIntoView({ block: 'center' }));
           await shot(page, 'my-mesh-line-' + size.name + '-' + theme);
           if (size.touch) await tapWhenSettled(page, sum, { minHeight: 24 });
           else await page.click(sum);
           await page.waitForFunction((sel) => document.querySelector(sel).parentElement.open, sum, { timeout: 5000 });
           assert.ok((await page.evaluate(() => location.hash)).startsWith('#/home'), 'the tap opens the line, not the node');
           assert.strictEqual(await page.$$eval(card(D) + ' .node-badges-line .node-badge-why', (w) => w.length), 4);
+          assert.strictEqual(await page.$eval(card(D) + ' .node-badges-line .node-badge-name', (w) => w.textContent), 'Links Vest- og Sydsjælland and Københavns omegn');
           await page.$eval(card(D), (el) => el.scrollIntoView({ block: 'center' }));
           await shot(page, 'my-mesh-open-' + size.name + '-' + theme);
           assert.strictEqual(badgeReqs.length, 1, 'one badge request for every card');

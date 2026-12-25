@@ -17,13 +17,17 @@ package main
 //     nodeBadgeHubLead times the next (a lone one needs the score only).
 //     It keeps it until it falls below nodeBadgeHubKeepScore or
 //     nodeBadgeHubKeepLead times the next (stepHubHold). A hidden holder
-//     means no badge in that kommune.
+//     means no badge in that kommune. Only scores from a bridge pass that
+//     began after the startup load count (bridgeScoreFull).
 //   - busiest: the holder of its kommune's busiest list (the Areas tab's
-//     busiestRepeaters, last 24 h) when it relayed at least
-//     nodeBadgeKommuneMinRelayed. Steady: each DAGI pass hands the kommune
-//     on only when another repeater was at least nodeBadgeLeadPercent
-//     ahead of the holder on nodeBadgeLeadPasses passes in a row
-//     (stepKommuneHold, once per pass in computeDagiAreaStats).
+//     busiestRepeaters, last 24 h) when its busyCount is at least
+//     nodeBadgeKommuneMinRelayed. Steady: the kommune is handed on only
+//     when another repeater was at least nodeBadgeLeadPercent ahead of the
+//     holder on nodeBadgeLeadPasses scheduled DAGI passes in a row
+//     (stepKommuneHold, nextKommuneHolders). No pass that began before the
+//     startup load finished seeds or steps; the first that began after it
+//     seeds from scratch, whatever kind of pass it is; a forced pass
+//     (RecomputeNow) never steps after that.
 //   - depends: a repeater of the main network whose removal cuts at least
 //     nodeBadgeMinCutOff repeaters off it, in all (cutPieces.cutOffCount:
 //     the total AreaCut.CutOff carries on every layer, counted once per
@@ -42,8 +46,9 @@ package main
 // blacklist or hidden-prefix change before a request reads them, and the
 // answer is keyed by them and by the rule's generations, so a change is
 // never answered from an older result. The holders live in memory, at
-// most one per kommune each; after a restart a badge is missing until the
-// numbers are there.
+// most one per kommune each; after a restart Busiest and Main hub are
+// missing until the first full pass (and bridge pass) after the startup
+// load.
 //
 // Cost: one build per input change: O(pairs) over region and landsdel,
 // O(V) cutOffCount calls over the main network (the cut structure is
@@ -145,6 +150,9 @@ type NodeBadge struct {
 	Share   float64         `json:"share,omitempty"`
 	Packets int             `json:"packets,omitempty"`
 	Also    []NodeBadgePair `json:"also,omitempty"`
+	// Hours is the traffic walk's window (the store window): links only;
+	// absent when it is unlimited.
+	Hours int `json:"hours,omitempty"`
 	// hub: the repeater's bridge score (3 decimals).
 	Score float64 `json:"score,omitempty"`
 	// busiest: what the holder relayed in the kommune's 24 h.
@@ -186,9 +194,19 @@ type nodeBadgeInput struct {
 	links *areaLinksSnapshot // nil: no graph built yet
 	areas *dagiAreaStats     // nil: no pass yet
 	hubs  map[string]hubHolder
+	// names are the current names by lower-case key; nil: the builds' own.
+	names map[string]string
 	// hidden is the current rule (blacklist, hidden keys, hidden prefixes);
 	// nil: nothing hidden. name may be "" where the build has none.
 	hidden func(pubkey, name string) bool
+}
+
+// currentName is pk's name now, else fallback (the name a build saw).
+func (in nodeBadgeInput) currentName(pk, fallback string) string {
+	if n, ok := in.names[pk]; ok {
+		return n
+	}
+	return fallback
 }
 
 func (in nodeBadgeInput) hides(pk, name string) bool {
@@ -281,7 +299,7 @@ func linkBadges(in nodeBadgeInput) []keyedBadge {
 		})
 		first := cs[0].pair
 		other := first.Other
-		b := NodeBadge{Kind: nodeBadgeLinks, Area: first.Area, Other: &other, Share: first.Share, Packets: first.Packets}
+		b := NodeBadge{Kind: nodeBadgeLinks, Area: first.Area, Other: &other, Share: first.Share, Packets: first.Packets, Hours: in.links.traffic.hours}
 		for _, c := range cs[1:] {
 			b.Also = append(b.Also, c.pair)
 		}
@@ -397,13 +415,17 @@ func busiestBadges(in nodeBadgeInput) []keyedBadge {
 			}
 		}
 		pk := strings.ToLower(h.pk)
-		if r == nil || r.Relayed < nodeBadgeKommuneMinRelayed || in.hides(pk, r.Name) {
-			continue
+		if r == nil || busyCount(*r) < nodeBadgeKommuneMinRelayed || in.hides(pk, in.currentName(pk, r.Name)) {
+			continue // hidden by the current rule and the current name, as the hub
 		}
-		out = append(out, keyedBadge{pk: pk, badge: NodeBadge{Kind: nodeBadgeBusiest, Area: kommuneArea(sl), Relayed: r.Relayed}})
+		out = append(out, keyedBadge{pk: pk, badge: NodeBadge{Kind: nodeBadgeBusiest, Area: kommuneArea(sl), Relayed: busyCount(*r)}})
 	}
 	return out
 }
+
+// busyCount is the number Busiest ranks by and holds its limit against
+// (#1782 will switch it to the packets another repeater passed on).
+func busyCount(r DagiAreaRepeater) int { return r.Relayed }
 
 // kommuneHold is a kommune's busiest holder and how many passes in a row
 // another repeater was clearly ahead of it.
@@ -429,13 +451,13 @@ func stepKommuneHold(prev kommuneHold, list []DagiAreaRepeater) kommuneHold {
 	held := -1
 	for _, r := range list {
 		if r.PublicKey == prev.pk {
-			held = r.Relayed
+			held = busyCount(r)
 		}
 	}
 	if held < 0 {
 		return kommuneHold{pk: top.PublicKey}
 	}
-	if top.Relayed*100 < held*(100+nodeBadgeLeadPercent) {
+	if busyCount(top)*100 < held*(100+nodeBadgeLeadPercent) {
 		return kommuneHold{pk: prev.pk}
 	}
 	if prev.streak+1 >= nodeBadgeLeadPasses {
@@ -455,6 +477,22 @@ func stepKommuneHolders(prev map[string]kommuneHold, st *dagiAreaStats) map[stri
 		}
 	}
 	return out
+}
+
+// nextKommuneHolders is the holders after pass st (dagiHoldMu held):
+// none before the first pass that began after the startup load (loaded);
+// that pass seeds them from scratch; after it a scheduled pass steps and a
+// forced one keeps them (a holder it no longer lists just shows no badge).
+func (s *PacketStore) nextKommuneHolders(st *dagiAreaStats, loaded, forced bool) map[string]kommuneHold {
+	switch {
+	case !loaded:
+		return nil
+	case !s.dagiHoldSeeded:
+		s.dagiHolders, s.dagiHoldSeeded = stepKommuneHolders(nil, st), true
+	case !forced:
+		s.dagiHolders = stepKommuneHolders(s.dagiHolders, st)
+	}
+	return s.dagiHolders
 }
 
 // hubCand is a repeater of a kommune and its bridge score.
@@ -578,7 +616,7 @@ func (s *Server) nodeBadgesJSON() []byte {
 	}
 	key.areas = s.store.GetDagiAreaStats()
 	key.dagi = s.store.dagiSnapshot()
-	key.scores = s.store.bridgeScoreMap.Load()
+	key.scores = s.store.bridgeScoreFull.Load() // #1780: never scores from part of the startup load
 	idx := s.dagiIndex()
 	if key.links != nil && key.links.dagi.idx != idx {
 		key.links = nil
@@ -598,8 +636,17 @@ func (s *Server) nodeBadgesJSON() []byte {
 	in := nodeBadgeInput{links: key.links, areas: key.areas, hidden: func(pk, name string) bool {
 		return nodeListHidden(cfg, pk, name) || hidden.hidesIdentity(pk, name)
 	}}
+	nodes, _ := s.store.getCachedNodesAndPM()
+	in.names = make(map[string]string, len(nodes))
+	for i := range nodes {
+		in.names[strings.ToLower(nodes[i].PublicKey)] = nodes[i].Name
+	}
+	// The hub is stepped here, lazily: on the first request after an
+	// input changed, not on every change. Repeating a step on the same
+	// inputs changes nothing, but states no request saw in between are
+	// skipped: a holder that fell out of the keep band and came back
+	// between two requests keeps the badge.
 	if key.dagi != nil && key.dagi.idx == idx && key.scores != nil {
-		nodes, _ := s.store.getCachedNodesAndPM()
 		s.hubHolders = stepHubHolders(s.hubHolders, hubCandidates(nodes, key.dagi, *key.scores))
 		in.hubs = s.hubHolders
 	}

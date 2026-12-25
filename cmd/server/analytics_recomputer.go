@@ -36,6 +36,11 @@ type analyticsRecomputer struct {
 	name     string
 	interval time.Duration
 	compute  func() interface{}
+	// computePass, when set, is called instead of compute with whether the
+	// pass was asked for (RecomputeNow: the post-load pass, a blacklist
+	// change) rather than scheduled (Start, a tick, a #492 wake-up), for a
+	// compute that keeps state across passes (#1780).
+	computePass func(forced bool) interface{}
 
 	cache atomic.Value // holds *recomputerSnapshot — the latest snapshot
 	stop  chan struct{}
@@ -190,7 +195,7 @@ func (r *analyticsRecomputer) loop() {
 			// concurrently with a periodic one; restart the ticker so no
 			// periodic pass follows right behind it. Runs whether or not
 			// the recomputer is paused (startup load, distance index).
-			r.runOnce()
+			r.runPass(true)
 			t.Reset(r.interval)
 			close(ack)
 			r.event("recompute-now")
@@ -248,8 +253,12 @@ func (r *analyticsRecomputer) refreshPausedDeps() {
 	}
 }
 
-func (r *analyticsRecomputer) runOnce() {
-	if r.compute == nil {
+// runOnce is a scheduled pass (Start, a tick, a #492 wake-up).
+func (r *analyticsRecomputer) runOnce() { r.runPass(false) }
+
+// runPass is one pass; forced is true for a RecomputeNow pass.
+func (r *analyticsRecomputer) runPass(forced bool) {
+	if r.compute == nil && r.computePass == nil {
 		return
 	}
 	ok := false
@@ -276,7 +285,12 @@ func (r *analyticsRecomputer) runOnce() {
 	r.paused.Store(false)
 	t0 := time.Now()
 	r.lastStartNs.Store(t0.UnixNano())
-	result := r.compute()
+	var result interface{}
+	if r.computePass != nil {
+		result = r.computePass(forced)
+	} else {
+		result = r.compute()
+	}
 	r.lastComputeNs.Store(int64(time.Since(t0)))
 	r.computeRuns.Add(1)
 	if result != nil {
@@ -540,12 +554,8 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 	// #1002 M1: every DAGI area in one pass; only with DAGI on and the
 	// asset loaded, so a deployment without it runs no extra pass.
 	if s.dagiMembership() != nil {
-		dagiEvery := pickInterval(ov.DagiAreas, defaultInterval)
-		s.dagiHoldMu.Lock()
-		s.dagiHoldGap = dagiEvery / 2 // #1780: half, so a late scheduled pass still steps
-		s.dagiHoldMu.Unlock()
 		s.recompDagiAreas = newAnalyticsRecomputer(
-			"dagi-areas", dagiEvery,
+			"dagi-areas", pickInterval(ov.DagiAreas, defaultInterval),
 			func() interface{} {
 				if st := s.computeDagiAreaStats(s.dagiAreaClock()); st != nil {
 					return st
@@ -553,6 +563,13 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 				return nil
 			},
 		)
+		// #1780: the busiest holders step on scheduled passes only.
+		s.recompDagiAreas.computePass = func(forced bool) interface{} {
+			if st := s.computeDagiAreaStatsPass(s.dagiAreaClock(), forced); st != nil {
+				return st
+			}
+			return nil
+		}
 	}
 	// computeAnalyticsRoles reads the nodes-clock-skew snapshot
 	// (GetFleetClockSkew): with pauseWhenIdle a paused clock-skew is

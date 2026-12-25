@@ -3864,6 +3864,7 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
           "other": { "code": "1082", "name": "Region Midtjylland" },
           "share": 0.95,                    // of the packets that crossed (busiestShare)
           "packets": 1234,
+          "hours": 168,                     // the traffic walk's window; absent when unlimited
           "also": [ { "area": {…}, "other": {…}, "share": 0.6, "packets": 300 } ] }, // other pairs, same order
         { "kind": "hub", "area": { "layer": "kommune", "param": "kommune", "code": "0851", "name": "Aalborg" }, "score": 0.123 },
         { "kind": "busiest", "area": {…}, "relayed": 812 },  // last 24 h
@@ -3882,7 +3883,12 @@ cuts of [`/api/analytics/dagi-links/cuts`](#get-apianalyticsdagi-linkscuts)
   `hubKeepLead` times the next. Needs `kommuneMinActive` active repeaters.
 - `busiest`: the kommune's busiest list holder with at least
   `kommuneMinRelayed`; another takes it when `leadPercent` ahead on
-  `leadPasses` DAGI passes in a row. Needs `kommuneMinActive`.
+  `leadPasses` scheduled DAGI passes in a row (a pass forced by a blacklist
+  change never counts). Needs `kommuneMinActive`.
+- After a restart `busiest` and `hub` are absent until the first DAGI pass
+  and the first bridge-score pass that began after the startup load: never
+  from part of the data. `/api/config/client` carries `nodeBadges`, so a
+  client asks nothing when the badges are off.
 - `depends`: cuts at least `minCutOff` repeaters off the main network.
 - `area.param` and `area.code` make the Areas (DAGI) tab's deep link
   `#/analytics?tab=dagi-areas&<param>=<code>`.
@@ -4935,6 +4941,7 @@ When the site configures media milestones, the optional `growth.events` field co
   "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "dagi":               boolean,         // #1039; whether the DAGI endpoints answer (dagi.enabled and the embedded asset)
+  "nodeBadges":         boolean,         // #1780; whether /api/analytics/node-badges answers (dagi and nodeBadges.enabled)
   "dagiGapLinks": {                      // #1034 M3; omitted unless dagi is true and dagi.gapLinks sets a link
     "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
     "hardwareUrl":      string           // optional

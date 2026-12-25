@@ -120,6 +120,9 @@
   function setLevel(level) { localStorage.setItem(PREF_KEY, level); }
 
   function init(container) {
+    // #1780: the badges' one request starts with the route; the cards
+    // read it when they are drawn.
+    if (window.NodeBadges && getMyNodes().length) window.NodeBadges.load();
     if (!localStorage.getItem(PREF_KEY)) {
       showChooser(container);
     } else {
