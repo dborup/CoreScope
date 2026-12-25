@@ -345,7 +345,7 @@ function makeLinks(n) {
   // ── One page: every section shares the heading row and the rows ──────
   for (const vp of [{ width: 375, height: 560, theme: 'light' }, { width: 360, height: 640, theme: 'dark' }]) {
     const { ctx, page, errors } = await newCtx({ viewport: { width: vp.width, height: vp.height }, touch: true, theme: vp.theme, nodes: 3, full: true });
-    await step(`${vp.width}x${vp.height} ${vp.theme}: My nodes, Nodes you own, Notices, Your companions, Login methods and Display name look like one page`, async () => {
+    await step(`${vp.width}x${vp.height} ${vp.theme}: My nodes, Favorites, Nodes you own, Notices, Your companions, Login methods and Display name look like one page`, async () => {
       await open(page);
       await page.waitForSelector('[data-testid="account-login-methods"]', { timeout: 10000 });
       const look = await page.evaluate(() => {
@@ -357,7 +357,7 @@ function makeLinks(n) {
           rows: [...document.querySelectorAll('.acct-row-item:not(.acct-owner-card)')].filter((e) => e.offsetParent).map((e) => [px(e, 'paddingTop'), px(e, 'borderBottomWidth')]),
         };
       });
-      assert.deepStrictEqual(look.heads.map((h) => h[0]), ['My', 'Nodes', 'Notices', 'Your', 'Login', 'Display'], JSON.stringify(look.heads));
+      assert.deepStrictEqual(look.heads.map((h) => h[0]), ['My', 'Favorites', 'Nodes', 'Notices', 'Your', 'Login', 'Display'], JSON.stringify(look.heads));
       const same = (i) => new Set(look.heads.map((h) => h[i])).size === 1;
       assert(same(1) && same(2) && same(3) && same(4), 'headings differ: ' + JSON.stringify(look.heads));
       assert(look.rows.length >= 6 && new Set(look.rows.map((r) => r.join())).size === 1, 'rows differ: ' + JSON.stringify(look.rows));

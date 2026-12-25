@@ -1,0 +1,449 @@
+/* === CoreScope — analytics-dagi-links.js (Analytics › Areas (DAGI) › Links between areas, #1036 M1, M2) === */
+'use strict';
+
+/*
+ * Which landsdele (and regioner, kommuner) have a radio link between a
+ * repeater in one and a repeater in the other, from
+ * GET /api/analytics/dagi-links (cmd/server/dagi_links.go). The server
+ * builds every layer once per neighbour-graph rebuild; this file asks for
+ * what it draws and nothing per row.
+ *
+ * Two pieces, both mounted by analytics-dagi-areas.js:
+ *   - panel: the country view (view=links in the hash). Landsdel pairs as a
+ *     list (owner, 2026-12-24: landsdel is the default layer), the regioner
+ *     as one line, the areas with no link out, the links that could not be
+ *     placed, and the links over maxKm folded as "unlikely, not counted".
+ *     Two requests, once per view.
+ *   - areaCard: under a picked kommune, landsdel or region's overview, its
+ *     links to neighbouring areas of the same layer (area=), and (M2)
+ *     what it depends on. Two requests per pick; no card for a postnummer
+ *     (kommune only for a chosen area).
+ *
+ * A pair row is a <details>: the summary says links · heard · busiest, and
+ * opening it lists the top links, linked to the repeaters. Every text is
+ * set with textContent and every href is '#/nodes/' + an encoded key, so
+ * names from the network cannot inject markup.
+ *
+ * Wording (#1036 plan §6): "heard" is how often two repeaters were heard
+ * hearing each other, never traffic carried, and the page says so; "busiest"
+ * never "only"; an area with no link out has "no counted link" (never "no
+ * radio link": the rules leave links out, and few observers see few) and
+ * may still reach the site through internet-connected observers; the links
+ * not placed are counted on the page.
+ *
+ * Only a short status line ("Loading…", the error) is a live region, so a
+ * screen reader does not read the whole list out on every draw.
+ *
+ * #1036 M2: the area card also says which repeaters the area depends on,
+ * from GET /api/analytics/dagi-links/cuts?layer=&area= (cmd/server/
+ * dagi_cuts.go), fetched next to the links: the repeaters whose removal cuts
+ * 3 or more of the area's repeaters off the largest radio network, or that
+ * the area is a separate radio network (Bornholm). Wording (plan §6): "every
+ * counted link from … went through …", never that a repeater "will" fail;
+ * the card always says a repeater can look like this only because we have
+ * few observers there, and how many links were left out (not placed,
+ * hidden) that may be a second path. A hidden repeater is never named.
+ *
+ * #1037 M3: with station details on, each listed repeater also gets its
+ * power class (cuts[].power, analytics-dagi-power.js) and the list a line
+ * "Power source known for N of the M repeaters listed".
+ *
+ * Customizer (AGENTS.md rule 8): the rules (5 heard, 120 km, top 5, 3 cut
+ * off) are server constants for now (dagi.links config later); the list
+ * length is a display value for the customizer later.
+ */
+(function () {
+  var API = '/api/analytics/dagi-links';
+  var CUTS_API = API + '/cuts';
+  var FAILED = 'Could not load the links between areas. Try again in a moment.';
+  var CUTS_FAILED = 'Could not load which repeaters this area depends on. Try again in a moment.';
+  var FEW_OBSERVERS = 'A repeater can look critical only because we have few observers there: a second path may exist that no observer heard.';
+  var FEW_OBSERVERS_NONE = 'With few observers there, a link may exist that no observer heard.';
+  var HEARD_HELP = 'Heard: how often we saw these two repeaters hear each other. Not the amount of traffic carried.';
+  var AREA_NOTE = 'Areas come from each repeater\'s advertised position.';
+  var LAYER_MANY = { region: 'regioner', landsdel: 'landsdele', kommune: 'kommuner' };
+  var CARD_LAYERS = { region: 1, landsdel: 1, kommune: 1 };
+
+  function make(doc, tag, cls, text) {
+    var n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function fmtInt(n) { return (Number(n) || 0).toLocaleString('en-US'); }
+  function plural(n, one, many) { return fmtInt(n) + ' ' + (Number(n) === 1 ? one : many); }
+  function name(a) { return String((a && a.name) || (a && a.code) || ''); }
+
+  /** The window the graph covers, in words: the store's hours (0 = all). */
+  function windowText(hours) {
+    hours = Number(hours) || 0;
+    if (hours <= 0) return 'the packets this server holds';
+    if (hours % 24 === 0) return 'the last ' + plural(hours / 24, 'day', 'days');
+    return 'the last ' + fmtInt(hours) + ' h';
+  }
+
+  /** links · heard · busiest (share): one pair's summary. */
+  function pairSummary(p) {
+    var s = plural(p.links, 'link', 'links') + ' · heard ' + plural(p.heard, 'time', 'times');
+    // One link: both repeaters carry all of it, which says nothing.
+    if (p.busiest && Number(p.links) > 1) s += ' · busiest: ' + name(p.busiest) + ' (' + Math.round((Number(p.topShare) || 0) * 100) + ' %)';
+    return s;
+  }
+
+  /** The links the rules could not place, as one sentence; '' for none. */
+  function notPlacedText(t) {
+    t = t || {};
+    var pos = Number(t.unpositioned) || 0, amb = Number(t.ambiguous) || 0, abroad = Number(t.abroad) || 0;
+    var n = pos + amb + abroad;
+    if (!n) return '';
+    // A shared hop prefix is counted before the role test (the end is not
+    // known), so such a link may not be a repeater link.
+    var parts = [];
+    if (pos) parts.push(fmtInt(pos) + ' with a repeater that has no position');
+    if (amb) parts.push(fmtInt(amb) + ' with an end known only by a hop prefix that several nodes share (it may not be a repeater)');
+    if (abroad) parts.push(fmtInt(abroad) + ' with an end outside Denmark or at sea');
+    return plural(n, 'link', 'links') + ' could not be placed: ' + parts.join(', ') + '.';
+  }
+
+  /** An area with counted links, none of them out of it. Only "no counted
+   *  link": a link out may be over the distance cap, heard too rarely, to a
+   *  hidden or unplaced node, or not seen at all (few observers). */
+  function isolatedText(item, win) {
+    return name(item.area) + ': no counted radio link to other areas in ' + win + ' (' + plural(item.repeaters, 'repeater', 'repeaters') +
+      ' with counted links). A link may exist that we did not see or that the rules below leave out. ' +
+      'Packets from here can still reach this site through internet-connected observers.';
+  }
+
+  function regionLine(r) {
+    var pairs = (r && Array.isArray(r.pairs)) ? r.pairs : [];
+    if (!pairs.length) return 'Between regioner: no counted link.';
+    return 'Between regioner: ' + pairs.map(function (p) {
+      return name(p.a) + ' ↔ ' + name(p.b) + ' (' + plural(p.links, 'link', 'links') + ')';
+    }).join(', ') + '.';
+  }
+
+  function rulesText(r) {
+    var rules = (r && r.rules) || {};
+    return 'Only links between two repeaters, heard at least ' + fmtInt(rules.minHeard) + ' times and at most ' +
+      fmtInt(rules.maxKm) + ' km apart, count.';
+  }
+
+  // --- #1036 M2: what an area depends on ----------------------------------
+
+  /** One cut, under the repeater's name: what went through it. e is the
+   *  area's entry (repeaters), code and nm the picked area. */
+  function dependsText(c, e, code, nm, win) {
+    var here = Number(c.cutOffHere) || 0, all = Number(e && e.repeaters) || 0;
+    var from = here === all ? 'all ' + fmtInt(here) + ' repeaters' : fmtInt(here) + ' of the ' + plural(all, 'repeater', 'repeaters');
+    var s = 'Every counted link from ' + from + ' in ' + nm + ' to the rest of the network went through it in ' + win + '.';
+    var ra = c.repeater && c.repeater.area;
+    if (ra && ra.code && ra.code !== code) s += ' It is in ' + name(ra) + '.';
+    var areas = Array.isArray(c.areas) ? c.areas : [];
+    if ((Number(c.cutOff) || 0) > here && areas.length) {
+      var shown = areas.slice(0, 4).map(function (a) { return name(a.area) + ' ' + fmtInt(a.count); });
+      // How the counted links run, never an outcome (review).
+      s += ' The same holds for ' + plural(c.cutOff, 'repeater', 'repeaters') + ' in all: ' + shown.join(', ') + (areas.length > 4 ? ' and ' + plural(areas.length - 4, 'more area', 'more areas') : '') + '.';
+    }
+    return s;
+  }
+
+  /** The area's repeaters outside the main network, as one sentence; ''
+   *  when none are. nets: how many separate networks they are in. */
+  function separateText(e, nm, win, nets) {
+    var sep = Number(e && e.separate) || 0, all = Number(e && e.repeaters) || 0;
+    if (!sep) return '';
+    var tail = ' with no counted link to the main network in ' + win + '. Packets from there can still reach this site through internet-connected observers.';
+    if (sep === all && all > 1) return 'The ' + plural(all, 'repeater', 'repeaters') + ' with counted links in ' + nm + (nets > 1 ? ' are in ' + fmtInt(nets) + ' separate radio networks' : ' are a separate radio network') + tail;
+    return (all === 1 ? 'The only repeater' : fmtInt(sep) + ' of the ' + plural(all, 'repeater', 'repeaters')) + ' with counted links in ' + nm + (sep === 1 ? ' is' : ' are') + ' in ' + (nets > 1 ? fmtInt(nets) + ' separate radio networks' : 'a separate radio network') + tail;
+  }
+
+  /** How many separate networks have a repeater in the area: the area=
+   *  answer lists exactly those. */
+  function separateNetworks(r) { return Array.isArray(r && r.networks) ? r.networks.length : 0; }
+
+  /** No cut listed: what that means, or that nothing can be said. */
+  function noCutText(e, nm, win, minCutOff) {
+    var all = Number(e && e.repeaters) || 0, sep = Number(e && e.separate) || 0;
+    if (!all) return 'No repeater in ' + nm + ' has a counted link in ' + win + ', so nothing can be said about what it depends on.';
+    if (sep === all) return '';
+    return 'In ' + win + ', no single repeater carried every counted link from ' + fmtInt(minCutOff) + ' or more of the repeaters in ' + nm + ' to the rest of the network.';
+  }
+
+  /** The caveat under the list: the thresholds, few observers (a listed
+   *  repeater can look critical only because of them), and the links left
+   *  out (not placed, hidden) that may be a second path, or for repeaters
+   *  in a separate network (e, the area's entry) the one that connects
+   *  them. Those are counted for the whole site, not for the area. */
+  function cutsCaveat(r, listed, e) {
+    var rules = (r && r.rules) || {}, t = (r && r.totals) || {};
+    var s = 'Links heard fewer than ' + fmtInt(rules.minHeard) + ' times or longer than ' + fmtInt(rules.maxKm) + ' km are not counted. ' + (listed ? FEW_OBSERVERS : FEW_OBSERVERS_NONE);
+    var unplaced = (Number(t.unpositioned) || 0) + (Number(t.abroad) || 0) + (Number(t.ambiguous) || 0), hidden = Number(t.withheld) || 0;
+    var parts = [];
+    if (unplaced) parts.push(plural(unplaced, 'link', 'links') + ' that could not be placed');
+    if (hidden) parts.push(plural(hidden, 'link', 'links') + ' with a hidden repeater');
+    if (parts.length) {
+      var sep = Number(e && e.separate) || 0, many = separateNetworks(r) > 1;
+      s += ' Left out on the whole site: ' + parts.join(' and ') + '. Any of them may ' +
+        (!sep ? 'be a second path.' : listed || sep < (Number(e.repeaters) || 0) ? 'be a second path, or connect the separate ' + (many ? 'networks' : 'network') + ' to the main one.' : 'connect ' + (many ? 'these networks' : 'this network') + ' to the main one.');
+    }
+    return s;
+  }
+
+  /** The "Depends on" part of an area card. */
+  function cutsSection(doc) {
+    var d = {};
+    var sec = make(doc, 'div', 'analytics-dagi-cuts');
+    sec.setAttribute('data-testid', 'dagi-cuts');
+    sec.appendChild(make(doc, 'h5', 'analytics-dagi-links-title', 'Depends on'));
+    // Not a live region: the card's own status line is the one (F6).
+    var status = make(doc, 'p', 'analytics-dagi-links-status', 'Loading…');
+    sec.appendChild(status);
+    var body = make(doc, 'div', 'analytics-dagi-links-body');
+    sec.appendChild(body);
+    d.el = sec;
+    d.fail = function () { status.textContent = CUTS_FAILED; };
+    /** r: the cuts answer with area=; o: code, name. */
+    d.draw = function (r, o) {
+      status.textContent = '';
+      body.textContent = '';
+      var win = windowText(r.hours);
+      var e = (Array.isArray(r.areas) && r.areas[0]) || { repeaters: 0, separate: 0, cuts: [] };
+      var nm = o.name || name(r.area) || o.code;
+      var cuts = Array.isArray(e.cuts) ? e.cuts : [];
+      var P = window.AnalyticsDagiPower; // #1037 M3
+      var withPower = !!(P && P.cutsHavePower(cuts));
+      if (cuts.length) {
+        var ul = make(doc, 'ul', 'analytics-dagi-cuts-list');
+        cuts.forEach(function (c) {
+          var li = make(doc, 'li', 'analytics-dagi-cuts-item');
+          li.appendChild(nodeLink(doc, c.repeater));
+          li.appendChild(make(doc, 'p', 'analytics-dagi-cuts-text', dependsText(c, e, String(o.code), nm, win)));
+          if (P && withPower) li.appendChild(make(doc, 'p', 'analytics-dagi-cuts-power', P.cutPowerText(c)));
+          ul.appendChild(li);
+        });
+        body.appendChild(ul);
+        // #1037 M3: how many of them have a known power source, always
+        // with the per-repeater lines.
+        if (P && withPower) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-power-summary', P.cutsPowerSummary(cuts)));
+        var more = (Number(e.cutsTotal) || 0) - cuts.length;
+        if (more > 0) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-more', plural(more, 'more repeater', 'more repeaters') + ' like these ' + (more === 1 ? 'is' : 'are') + ' not listed.'));
+      }
+      var sep = separateText(e, nm, win, separateNetworks(r));
+      if (sep) body.appendChild(make(doc, 'p', 'analytics-dagi-cuts-separate', sep));
+      if (!cuts.length) {
+        var none = noCutText(e, nm, win, (r.rules && r.rules.minCutOff) || 3);
+        if (none) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-none', none));
+      }
+      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-cuts-caveat', cutsCaveat(r, cuts.length > 0, e)));
+    };
+    return d;
+  }
+
+  function nodeLink(doc, n) {
+    var a = make(doc, 'a', 'analytics-dagi-links-node', name(n) || String((n && n.pubkey) || '').slice(0, 8));
+    a.href = '#/nodes/' + encodeURIComponent(String((n && n.pubkey) || ''));
+    return a;
+  }
+
+  /** One link: from ↔ to · km · heard. */
+  function linkItem(doc, e) {
+    var li = make(doc, 'li', 'analytics-dagi-links-link');
+    li.appendChild(nodeLink(doc, e.from));
+    li.appendChild(doc.createTextNode ? doc.createTextNode(' ↔ ') : make(doc, 'span', '', ' ↔ '));
+    li.appendChild(nodeLink(doc, e.to));
+    li.appendChild(make(doc, 'span', 'analytics-dagi-links-meta', Number(e.km).toFixed(1) + ' km · heard ' + plural(e.heard, 'time', 'times')));
+    return li;
+  }
+
+  /** A pair row: a <details> whose summary names the areas (the other one
+   *  first when `focus` is the picked area's code) and opens to its top links. */
+  function pairRow(doc, p, focus) {
+    var li = make(doc, 'li', 'analytics-dagi-links-pair');
+    var det = make(doc, 'details');
+    var sum = make(doc, 'summary');
+    var label = focus && p.a && p.a.code === focus ? name(p.b) : focus && p.b && p.b.code === focus ? name(p.a) : name(p.a) + ' ↔ ' + name(p.b);
+    sum.appendChild(make(doc, 'span', 'analytics-dagi-links-name', label));
+    sum.appendChild(make(doc, 'span', 'analytics-dagi-links-meta', pairSummary(p)));
+    det.appendChild(sum);
+    var ol = make(doc, 'ol', 'analytics-dagi-links-top');
+    (p.top || []).forEach(function (e) { ol.appendChild(linkItem(doc, e)); });
+    det.appendChild(ol);
+    li.appendChild(det);
+    return li;
+  }
+
+  function pairList(doc, pairs, focus) {
+    var ul = make(doc, 'ul', 'analytics-dagi-links-pairs');
+    pairs.forEach(function (p) { ul.appendChild(pairRow(doc, p, focus)); });
+    return ul;
+  }
+
+  /** The doubtful links, folded: never counted, shown so a missing pair
+   *  and a bad position can be explained. null when there are none. */
+  function doubtfulBox(doc, r) {
+    var n = Number(r && r.doubtfulCrossing) || 0;
+    if (!n) return null;
+    var det = make(doc, 'details', 'analytics-dagi-links-doubtful');
+    det.appendChild(make(doc, 'summary', '', 'Unlikely links (over ' + fmtInt(r.rules && r.rules.maxKm) + ' km), not counted (' + fmtInt(n) + ')'));
+    var ul = make(doc, 'ul', 'analytics-dagi-links-top');
+    (r.doubtful || []).forEach(function (e) { ul.appendChild(linkItem(doc, e)); });
+    det.appendChild(ul);
+    var shown = (r.doubtful || []).length;
+    if (shown < n) det.appendChild(make(doc, 'p', 'text-muted', 'The ' + fmtInt(shown) + ' heard most often are listed.'));
+    return det;
+  }
+
+  /** The live status line of a panel or card, starting at "Loading…". */
+  function statusLine(doc, sec) {
+    var st = make(doc, 'p', 'analytics-dagi-links-status', 'Loading…');
+    st.setAttribute('role', 'status');
+    sec.appendChild(st);
+    return st;
+  }
+
+  function getJSON(fetchFn, url, ctrl) {
+    return fetchFn(url, ctrl ? { signal: ctrl.signal } : undefined)
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
+  }
+
+  function abortable() { return typeof AbortController === 'function' ? new AbortController() : null; }
+
+  /** The country view. o: doc, fetch. Returns {el, load(), stop()}; load
+   *  fetches once (landsdel and region) and draws. */
+  function panel(o) {
+    var doc = o.doc;
+    var p = { loaded: null, ctrl: null, token: 0 };
+    var sec = make(doc, 'section', 'analytics-dagi-links');
+    sec.setAttribute('aria-label', 'Links between areas');
+    sec.setAttribute('data-testid', 'dagi-links');
+    sec.appendChild(make(doc, 'h3', 'analytics-dagi-links-title', 'Links between areas'));
+    var status = statusLine(doc, sec);
+    var body = make(doc, 'div', 'analytics-dagi-links-body');
+    sec.appendChild(body);
+    p.el = sec;
+
+    function draw(land, region) {
+      status.textContent = '';
+      body.textContent = '';
+      var win = windowText(land.hours);
+      body.appendChild(make(doc, 'p', 'analytics-dagi-links-intro', 'Radio links between repeaters in different landsdele, seen in ' + win + '. ' +
+        plural(land.crossing, 'link crosses', 'links cross') + ' a landsdel border.'));
+      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-help', HEARD_HELP));
+      body.appendChild(make(doc, 'p', 'analytics-dagi-links-region', regionLine(region)));
+      var pairs = Array.isArray(land.pairs) ? land.pairs : [];
+      if (pairs.length) body.appendChild(pairList(doc, pairs, ''));
+      else body.appendChild(make(doc, 'p', 'text-muted', 'No counted link between two landsdele.'));
+      (land.isolated || []).forEach(function (it) { body.appendChild(make(doc, 'p', 'analytics-dagi-links-island', isolatedText(it, win))); });
+      var np = notPlacedText(land.totals);
+      if (np) body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-unplaced', np));
+      var d = doubtfulBox(doc, land);
+      if (d) body.appendChild(d);
+      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-rules', rulesText(land) + ' ' + AREA_NOTE));
+    }
+
+    p.load = function () {
+      if (p.loaded) return p.loaded;
+      var my = ++p.token;
+      var ctrl = abortable();
+      p.ctrl = ctrl;
+      body.textContent = '';
+      status.textContent = 'Loading…';
+      p.loaded = Promise.all([getJSON(o.fetch, API + '?layer=landsdel', ctrl), getJSON(o.fetch, API + '?layer=region', ctrl)])
+        .then(function (rs) {
+          if (my !== p.token) return;
+          p.ctrl = null;
+          draw(rs[0] || {}, rs[1] || {});
+        }, function () {
+          if (my !== p.token) return;
+          p.ctrl = null;
+          p.loaded = null; // the next show tries again
+          status.textContent = FAILED;
+        });
+      return p.loaded;
+    };
+    p.stop = function () {
+      p.token++;
+      p.loaded = null;
+      if (p.ctrl) { try { p.ctrl.abort(); } catch (e) { /* done */ } }
+      p.ctrl = null;
+    };
+    return p;
+  }
+
+  /** The picked area's card. o: doc, fetch, layer, code, name. Returns
+   *  {el, load(), stop()}, or null for a layer without links (postnummer). */
+  function areaCard(o) {
+    if (!CARD_LAYERS[o.layer] || !o.code) return null;
+    var doc = o.doc;
+    var c = { ctrl: null, token: 0 };
+    var sec = make(doc, 'section', 'analytics-dagi-card analytics-dagi-links-card');
+    sec.setAttribute('aria-label', 'Links to neighbouring areas');
+    sec.setAttribute('data-testid', 'dagi-links-card');
+    sec.appendChild(make(doc, 'h4', 'analytics-dagi-links-title', 'Links to neighbouring ' + LAYER_MANY[o.layer]));
+    var status = statusLine(doc, sec);
+    var body = make(doc, 'div', 'analytics-dagi-links-body');
+    sec.appendChild(body);
+    var cuts = cutsSection(doc); // #1036 M2
+    sec.appendChild(cuts.el);
+    c.el = sec;
+
+    function draw(r) {
+      status.textContent = '';
+      body.textContent = '';
+      var win = windowText(r.hours);
+      var pairs = Array.isArray(r.pairs) ? r.pairs : [];
+      var isl = (r.isolated || [])[0];
+      if (pairs.length) {
+        body.appendChild(pairList(doc, pairs, String(o.code)));
+        body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-help', HEARD_HELP));
+      } else if (isl) {
+        body.appendChild(make(doc, 'p', 'analytics-dagi-links-island', isolatedText(isl, win)));
+      } else {
+        body.appendChild(make(doc, 'p', 'text-muted', 'No counted link from ' + (o.name || name(r.area)) + ' to another ' + o.layer + ' in ' + win + '.'));
+      }
+      var d = doubtfulBox(doc, r);
+      if (d) body.appendChild(d);
+      body.appendChild(make(doc, 'p', 'text-muted analytics-dagi-links-rules', rulesText(r) + ' ' + AREA_NOTE));
+    }
+
+    c.load = function () {
+      var my = ++c.token;
+      var ctrl = abortable();
+      c.ctrl = ctrl;
+      var q = '?layer=' + encodeURIComponent(o.layer) + '&area=' + encodeURIComponent(o.code);
+      var links = getJSON(o.fetch, API + q, ctrl)
+        .then(function (r) {
+          if (my !== c.token) return;
+          draw(r || {});
+        }, function () {
+          if (my !== c.token) return;
+          status.textContent = FAILED;
+        });
+      var dep = getJSON(o.fetch, CUTS_API + q, ctrl) // #1036 M2, next to the links
+        .then(function (r) {
+          if (my !== c.token) return;
+          cuts.draw(r || {}, o);
+        }, function () {
+          if (my !== c.token) return;
+          cuts.fail();
+        });
+      return Promise.all([links, dep]).then(function () { if (my === c.token) c.ctrl = null; });
+    };
+    c.stop = function () {
+      c.token++;
+      if (c.ctrl) { try { c.ctrl.abort(); } catch (e) { /* done */ } }
+      c.ctrl = null;
+    };
+    return c;
+  }
+
+  window.AnalyticsDagiLinks = {
+    panel: panel,
+    areaCard: areaCard,
+    windowText: windowText, // #1037 M3: the owner's hint says the same window
+    _test: { windowText: windowText, pairSummary: pairSummary, notPlacedText: notPlacedText, isolatedText: isolatedText,
+      regionLine: regionLine, rulesText: rulesText, HEARD_HELP: HEARD_HELP, AREA_NOTE: AREA_NOTE, FAILED: FAILED,
+      dependsText: dependsText, separateText: separateText, noCutText: noCutText, cutsCaveat: cutsCaveat, CUTS_FAILED: CUTS_FAILED, FEW_OBSERVERS: FEW_OBSERVERS, FEW_OBSERVERS_NONE: FEW_OBSERVERS_NONE },
+  };
+})();

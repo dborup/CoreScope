@@ -168,6 +168,30 @@ test('target falls back: a gone control gives the row; a header row with nothing
   eq(T.target(null, { cell: -1, control: -1 }), null);
 });
 
+// #1662: closing the slide-over after a redraw that dropped its row.
+test('target with rows: a gone row gives the row now in its place, else the last', () => {
+  const { rows } = table();
+  const third = h('tr', { tabindex: 0, 'data-id': 'c' }, h('td', {}));
+  rows[1].parentNode.append(third);
+  const all = rows[0].parentNode.children;
+  eq(T.target(null, { row: 1, cell: -1, control: -1 }, all) === rows[1], true, 'the row in its place');
+  eq(T.target(null, { row: 7, cell: -1, control: -1 }, all) === third, true, 'the last row');
+  // The same control in the stand-in row, as for the row itself.
+  eq(T.target(null, { row: 0, cell: 2, control: 0 }, all) === rows[0].cells[2].children[1], true, 'its compare box');
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }, []), null, 'no rows');
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }), null, 'no rows given');
+  eq(T.target(rows[1], { row: 0, cell: -1, control: -1 }, all) === rows[1], true, 'a found row wins over its place');
+});
+
+test('target with rows: a row that takes no focus (a spacer) gives the nearest before it', () => {
+  const { rows } = table();
+  const body = rows[0].parentNode;
+  body.append(h('tr', { id: 'vscroll-bottom' }, h('td', { colspan: 9 })));
+  eq(T.target(null, { row: 2, cell: -1, control: -1 }, body.children) === rows[1], true, 'the row before the spacer');
+  const empty = h('tbody', {}, h('tr', {}, h('td', {})));
+  eq(T.target(null, { row: 0, cell: -1, control: -1 }, empty.children), null, '"No nodes found" takes no focus');
+});
+
 test('focus does not scroll', () => {
   const { rows } = table();
   T.focus(rows[0]);
@@ -180,6 +204,34 @@ test('focusables: hidden and disabled controls are skipped', () => {
   const box = h('input', {});
   const td = h('td', {}, h('button', { disabled: '' }), h('a', {}), h('a', { href: '#' }), h('span', { tabindex: -1 }), box);
   eq(T.focusables(td).map(e => e.tagName), ['A', 'INPUT']);
+});
+
+// #1644: a key pressed on a control inside a clickable row belongs to the
+// control. A key event's target is the element that has the focus.
+test('rowKey: the row itself has the key; a control in the row keeps its key', () => {
+  const { rows } = table();
+  const row = rows[0];
+  const score = row.cells[1].children[0];
+  const box = row.cells[2].children[1];
+  eq(T.rowKey({ target: row }, row), true, 'the row');
+  eq(T.rowKey({ target: box }, row), false, 'the compare box');
+  eq(T.rowKey({ target: score }, row), false, 'a [tabindex] span (the score)');
+  eq(T.rowKey({ target: row.cells[0] }, row), true, 'a plain cell is no control');
+});
+
+test('rowKey: a link or button in the row, and a target outside the row', () => {
+  const link = h('a', { href: '#/x' });
+  const span = h('span', {});
+  const btn = h('button', {}, span);
+  const row = h('tr', { tabindex: 0 }, h('td', {}, link), h('td', {}, btn));
+  eq(T.rowKey({ target: link }, row), false, 'a link');
+  eq(T.rowKey({ target: span }, row), false, 'inside a button');
+  eq(T.rowKey({ target: rows2()[1] }, row), false, 'another row');
+  const cell = h('td', { tabindex: -1 });
+  eq(T.rowKey({ target: cell }, h('tr', { tabindex: 0 }, cell)), false, 'focused by script (tabindex -1)');
+  eq(T.rowKey({ target: row }, null), false, 'no row');
+  eq(T.rowKey(null, row), false, 'no event');
+  function rows2() { return table().rows; }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

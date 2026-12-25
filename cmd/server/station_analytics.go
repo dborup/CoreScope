@@ -279,31 +279,75 @@ func (s *Server) handleStationAnalytics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, resp)
 }
 
+// visibleStation is one approved station as the station card shows it
+// (#1037: one filter for the Power cut tab and the per-area counts).
+type visibleStation struct {
+	pk    string // lower case
+	node  *nodeInfo
+	role  string // stationRole
+	st    ownerStation
+	class string // powerCutClass
+}
+
+// visibleStations is every station GET /api/nodes/{pubkey}/station would
+// serve: station details on, an approved claim in force, a known
+// positioned node that is not hidden, and not moved away from where it was
+// proven. nil with details off. A failed hidden-name lookup fails (closed),
+// so a hidden node is never counted.
+func (s *Server) visibleStations(ctx context.Context) ([]visibleStation, error) {
+	c := s.antennaClaims()
+	if !c.detailsEnabled || s.store == nil {
+		return nil, nil
+	}
+	stations := c.ownerStations(ctx)
+	if len(stations) == 0 {
+		return []visibleStation{}, nil
+	}
+	keys := make([]string, 0, len(stations))
+	for pk := range stations {
+		keys = append(keys, pk)
+	}
+	hiddenNames, err := s.hiddenIdentityNames(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	nodes, _ := s.store.getCachedNodesAndPM()
+	out := make([]visibleStation, 0, len(stations))
+	seen := make(map[string]bool, len(stations))
+	for i := range nodes {
+		n := &nodes[i]
+		pk := strings.ToLower(n.PublicKey)
+		st, ok := stations[pk]
+		if !ok || seen[pk] || !n.HasGPS || !isValidNodePosition(n.Lat, n.Lon) ||
+			identityHidden(s.cfg, pk, n.Name) || identityHidden(s.cfg, pk, hiddenNames[pk]...) ||
+			st.staleAt(c, dhm.LatLon{Lat: n.Lat, Lon: n.Lon}) {
+			continue
+		}
+		seen[pk] = true
+		out = append(out, visibleStation{pk: pk, node: n, role: stationRole(n.Role), st: st, class: powerCutClass(st.details.Power)})
+	}
+	return out, nil
+}
+
 // buildStationAnalytics computes the answer. A failed hidden-name lookup
 // fails the whole answer (closed), so a hidden node is never counted.
 func (s *Server) buildStationAnalytics(ctx context.Context) (*StationAnalyticsResponse, error) {
-	c := s.antennaClaims()
-	var stations map[string]ownerStation
-	if c.detailsEnabled && s.store != nil {
-		stations = c.ownerStations(ctx)
+	stations, err := s.visibleStations(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var observers []Observer
 	if s.db != nil {
-		var err error
 		if observers, err = s.db.GetListedObservers(s.cfg.IsObserverBlacklisted); err != nil {
 			return nil, err
 		}
 	}
 
-	keys := make([]string, 0, len(stations)+len(observers))
-	want := make(map[string]bool, len(stations)+len(observers))
-	for pk := range stations {
-		keys = append(keys, pk)
-		want[pk] = true
-	}
+	keys := make([]string, len(observers))
+	want := make(map[string]bool, len(observers))
 	for i := range observers {
 		id := strings.ToLower(observers[i].ID)
-		keys = append(keys, id)
+		keys[i] = id
 		want[id] = true
 	}
 	hiddenNames, err := s.hiddenIdentityNames(ctx, keys)
@@ -326,24 +370,16 @@ func (s *Server) buildStationAnalytics(ctx context.Context) (*StationAnalyticsRe
 	var claims, obs hardwareTally
 	power := PowerCutView{Stations: []PowerCutStation{}, ByRole: []PowerRoleCounts{}}
 	powerRoles := map[string]*PowerRoleCounts{}
-	for pk, st := range stations {
-		n := nodeOf[pk]
-		if n == nil || !n.HasGPS || !isValidNodePosition(n.Lat, n.Lon) || hidden(pk, n.Name) ||
-			st.staleAt(c, dhm.LatLon{Lat: n.Lat, Lon: n.Lon}) {
-			continue
-		}
-		role := stationRole(n.Role)
-		claims.add(role, st.details.Hardware)
-		class := powerCutClass(st.details.Power)
-		power.Totals.add(class)
-		pr := powerRoles[role]
+	for _, v := range stations {
+		claims.add(v.role, v.st.details.Hardware)
+		power.Totals.add(v.class)
+		pr := powerRoles[v.role]
 		if pr == nil {
-			pr = &PowerRoleCounts{Role: role}
-			powerRoles[role] = pr
+			pr = &PowerRoleCounts{Role: v.role}
+			powerRoles[v.role] = pr
 		}
-		pr.add(class)
-		power.Stations = append(power.Stations, PowerCutStation{PubKey: pk, Name: n.Name, Role: role, Class: class,
-			BatteryWh: st.details.BatteryWh, SolarW: st.details.SolarW})
+		pr.add(v.class)
+		power.Stations = append(power.Stations, v.powerCutStation())
 	}
 	for i := range observers {
 		o := &observers[i]
@@ -368,16 +404,7 @@ func (s *Server) buildStationAnalytics(ctx context.Context) (*StationAnalyticsRe
 		power.ByRole = append(power.ByRole, *pr)
 	}
 	sort.Slice(power.ByRole, func(i, j int) bool { return stationRoleLess(power.ByRole[i].Role, power.ByRole[j].Role) })
-	sort.Slice(power.Stations, func(i, j int) bool {
-		a, b := power.Stations[i], power.Stations[j]
-		if ra, rb := powerClassRank[a.Class], powerClassRank[b.Class]; ra != rb {
-			return ra < rb
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.PubKey < b.PubKey
-	})
+	sortPowerCutStations(power.Stations)
 	power.Total = len(power.Stations)
 	if len(power.Stations) > maxPowerCutListed {
 		power.Stations, power.Truncated = power.Stations[:maxPowerCutListed], true
@@ -387,4 +414,23 @@ func (s *Server) buildStationAnalytics(ctx context.Context) (*StationAnalyticsRe
 		Power:       power,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+func (v *visibleStation) powerCutStation() PowerCutStation {
+	return PowerCutStation{PubKey: v.pk, Name: v.node.Name, Role: v.role, Class: v.class,
+		BatteryWh: v.st.details.BatteryWh, SolarW: v.st.details.SolarW}
+}
+
+// sortPowerCutStations orders a list best class first, then by name.
+func sortPowerCutStations(list []PowerCutStation) {
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if ra, rb := powerClassRank[a.Class], powerClassRank[b.Class]; ra != rb {
+			return ra < rb
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.PubKey < b.PubKey
+	})
 }

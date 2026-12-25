@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -46,8 +47,8 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r := newTelRig(t)
 	r.mustOptIn()
 	r.tick(0)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published while owned, want 1", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published while owned, want 1", len(r.pub.calls()))
 	}
 	lastTry, _, _, _, _ := r.node()
 	loaded := func(label string, want int) {
@@ -65,12 +66,12 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2, ended_by = 'owner' WHERE link_id = 'link-obs'`)
 	loaded("the observer's link removed", 0)
 	r.tick(2 * time.Hour)
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d published, want 1: asked while paused", len(r.pub.calls))
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published, want 1: asked while paused", len(r.pub.calls()))
 	}
 	nowTry, _, _, _, lastErr := r.node()
 	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
-		t.Fatalf("row changed while paused: try %v -> %v, error %v", lastTry, nowTry, lastErr)
+		t.Fatalf("row changed while paused: try %s -> %s, error %s", ptrOr(lastTry), ptrOr(nowTry), ptrOr(lastErr))
 	}
 	other := strings.Repeat("e", 32)
 	r.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, other)
@@ -84,8 +85,8 @@ func TestTelemetryPausedWithoutTheObserver(t *testing.T) {
 	r.linkObserver(gwObserver)
 	loaded("linked again", 1)
 	r.tick(time.Minute)
-	if len(r.pub.calls) != 2 {
-		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls))
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls()))
 	}
 }
 
@@ -99,7 +100,57 @@ func TestTelemetryCommandRefusedOnceTheObserverIsNotOwned(t *testing.T) {
 	if res := r.runner.handleAs(context.Background(), data, logKindTelemetry); res.Status != gateway.StatusRefused || res.Reason != gateway.ReasonObserverNotOwned {
 		t.Fatalf("result %+v", res)
 	}
-	if len(r.pub.calls) != 0 {
+	if len(r.pub.calls()) != 0 {
 		t.Fatal("published")
 	}
+}
+
+// The observer's link may end after a round loaded its repeaters: the
+// command is refused at the last check, observer_not_owned, and the row is
+// noted nothing, as a paused one. Linked again, the next tick asks.
+func TestTelemetryLinkEndedMidRoundNotesNothing(t *testing.T) {
+	r := newTelRig(t)
+	r.mustOptIn()
+	r.tick(0)
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published while owned, want 1", len(r.pub.calls()))
+	}
+	lastTry, _, _, _, _ := r.node()
+	ctx := context.Background()
+	r.clock = r.clock.Add(2 * time.Hour)
+	r.observerOn(r.clock)
+	if err := r.tr.loadNodes(ctx); err != nil || len(r.tr.nodes) != 1 {
+		t.Fatalf("loaded %d: %v", len(r.tr.nodes), err)
+	}
+	r.exec(`UPDATE account_node_links SET status = 'removed', ended_at = 2, ended_by = 'owner' WHERE link_id = 'link-obs'`)
+	budget, err := r.tr.newBudget(ctx, r.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range r.tr.nodes {
+		r.tr.runNode(ctx, n, r.clock, budget)
+	}
+	if len(r.pub.calls()) != 1 {
+		t.Fatalf("%d published, want 1", len(r.pub.calls()))
+	}
+	if n := r.count(`SELECT COUNT(*) FROM gateway_log WHERE kind = ? AND reason = ?`, logKindTelemetry, gateway.ReasonObserverNotOwned); n != 1 {
+		t.Fatalf("%d refused observer_not_owned, want 1", n)
+	}
+	nowTry, _, _, _, lastErr := r.node()
+	if lastTry == nil || nowTry == nil || *nowTry != *lastTry || lastErr != nil {
+		t.Fatalf("row noted: try %s -> %s, error %s", ptrOr(lastTry), ptrOr(nowTry), ptrOr(lastErr))
+	}
+	r.linkObserver(gwObserver)
+	r.tick(time.Minute)
+	if len(r.pub.calls()) != 2 {
+		t.Fatalf("%d published, want 2: not asked once linked again", len(r.pub.calls()))
+	}
+}
+
+// ptrOr prints what a nullable column holds, or "NULL", not the pointer.
+func ptrOr[T any](p *T) string {
+	if p == nil {
+		return "NULL"
+	}
+	return fmt.Sprint(*p)
 }

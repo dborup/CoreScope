@@ -36,6 +36,12 @@ async function settle(page) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
 }
+// Resolves when promise does or after ms, whichever is first; the caller
+// asserts what it waited for.
+function within(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
+}
 async function open(browser, { hidden = false, mobile = false } = {}) {
   const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 } });
   const requests = [], sockets = [], errors = [];
@@ -53,7 +59,9 @@ async function open(browser, { hidden = false, mobile = false } = {}) {
     requests.push(route.request().url());
     await route.fulfill({ json: { totalPackets: requests.length * 100, totalNodes: 2, totalObservers: 3 } });
   });
-  await context.routeWebSocket(/.*/, socket => { sockets.push(socket); });
+  let socketRouted;
+  const firstSocket = new Promise(resolve => { socketRouted = resolve; });
+  await context.routeWebSocket(/.*/, socket => { sockets.push(socket); socketRouted(); });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => errors.push(error.message));
@@ -63,6 +71,14 @@ async function open(browser, { hidden = false, mobile = false } = {}) {
   await page.clock.install({ time: date });
   await page.clock.pauseAt(new Date(date.getTime() + 1000));
   await page.goto(BASE + '/#/tools', { waitUntil: 'networkidle' });
+  // #1687: networkidle only watches the network. On a slow CPU (CI serves
+  // the larger instrumented scripts) it fires while the document is still
+  // "loading": app.js has not run, so there is no socket and no _inflight
+  // yet. The app opens its socket at DOMContentLoaded, without a timer, so
+  // the paused clock does not hold it back; wait for load, then for the
+  // routed socket, bounded so a page without one still fails below.
+  await page.waitForLoadState('load');
+  await within(firstSocket, 15000);
   await page.evaluate(() => { window.__navTestDoc = true; });
   await settle(page);
   assert.ok(sockets.length, 'app shared WebSocket must connect');

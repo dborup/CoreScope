@@ -18,6 +18,10 @@ const SUITES = [
   { file: 'test-small-e2e.js', output: 'e2e' },
   { file: 'test-new-e2e.js', output: 'e2e' },
   { file: 'test-slideover-1056-e2e.js', output: 'e2e', repeatGate: 3 },
+  // #1694: enough suites that every shard fills both of its parts.
+  { file: 'test-tiny-a-e2e.js', output: 'e2e' },
+  { file: 'test-tiny-b-e2e.js', output: 'e2e' },
+  { file: 'test-tiny-c-e2e.js', output: 'e2e' },
 ];
 
 function baseManifest(shards) {
@@ -46,11 +50,11 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'test-all.sh'), '#!/bin/sh\n');
   for (const suite of SUITES) fs.writeFileSync(path.join(root, suite.file), '\n');
-  const shardOf = { 'test-node-liveness-e2e.js': 1, 'test-e2e-playwright.js': 2, 'test-big-e2e.js': 2, 'test-mid-e2e.js': 2, 'test-small-e2e.js': 3, 'test-new-e2e.js': 3, 'test-slideover-1056-e2e.js': 3 };
+  const shardOf = { 'test-node-liveness-e2e.js': 1, 'test-e2e-playwright.js': 2, 'test-big-e2e.js': 2, 'test-mid-e2e.js': 2, 'test-small-e2e.js': 3, 'test-new-e2e.js': 3, 'test-slideover-1056-e2e.js': 3, 'test-tiny-a-e2e.js': 1, 'test-tiny-b-e2e.js': 1, 'test-tiny-c-e2e.js': 1 };
   const runA = path.join(root, 'run-a');
   const runB = path.join(root, 'run-b');
-  writeRun(runA, shardOf, { 'test-node-liveness-e2e.js': 3, 'test-e2e-playwright.js': 50, 'test-big-e2e.js': 100, 'test-mid-e2e.js': 100, 'test-small-e2e.js': 10, 'test-slideover-1056-e2e.js': 5 }, '1');
-  writeRun(runB, shardOf, { 'test-node-liveness-e2e.js': 5, 'test-e2e-playwright.js': 70, 'test-big-e2e.js': 120, 'test-mid-e2e.js': 120, 'test-small-e2e.js': 10, 'test-slideover-1056-e2e.js': 5 }, '2');
+  writeRun(runA, shardOf, { 'test-node-liveness-e2e.js': 3, 'test-e2e-playwright.js': 50, 'test-big-e2e.js': 100, 'test-mid-e2e.js': 100, 'test-small-e2e.js': 10, 'test-slideover-1056-e2e.js': 5, 'test-tiny-a-e2e.js': 1, 'test-tiny-b-e2e.js': 1, 'test-tiny-c-e2e.js': 1 }, '1');
+  writeRun(runB, shardOf, { 'test-node-liveness-e2e.js': 5, 'test-e2e-playwright.js': 70, 'test-big-e2e.js': 120, 'test-mid-e2e.js': 120, 'test-small-e2e.js': 10, 'test-slideover-1056-e2e.js': 5, 'test-tiny-a-e2e.js': 1, 'test-tiny-b-e2e.js': 1, 'test-tiny-c-e2e.js': 1 }, '2');
   return { root, runA, runB };
 }
 
@@ -70,7 +74,7 @@ test('a missing shard receipt is an error, not a silent zero', t => {
 
 test('rebalance spreads the measured time and keeps every suite on exactly one shard', t => {
   const f = fixture(t);
-  const manifest = baseManifest([1, 2, 2, 2, 3, 3, 3]);
+  const manifest = baseManifest([1, 2, 2, 2, 3, 3, 3, 1, 1, 1]);
   const out = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB] });
   validateManifest(out, f.root);
   assert.equal(out.suites.length, SUITES.length);
@@ -87,7 +91,7 @@ test('rebalance spreads the measured time and keeps every suite on exactly one s
 
 test('suites without a measurement keep their old mean and the manifest order within a shard is stable', t => {
   const f = fixture(t);
-  const manifest = baseManifest([1, 2, 2, 2, 3, 3, 3]);
+  const manifest = baseManifest([1, 2, 2, 2, 3, 3, 3, 1, 1, 1]);
   manifest.suites.find(s => s.file === 'test-new-e2e.js').meanSeconds = 40;
   const out = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB] });
   assert.equal(out.suites.find(s => s.file === 'test-new-e2e.js').meanSeconds, 40);
@@ -121,4 +125,86 @@ test('receipts of a failed shard are refused as timing input', t => {
   const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ ...receipt, status: 'failure' }));
   assert.throws(() => readTimingInputs([f.runA]), /not from a green shard/);
+});
+
+// ── #1694: six-part receipts and --keep-shards ──────────────────────────
+
+const { PARTS, partSuites } = require('./scripts/ci/e2e-manifest');
+const { spawnSync } = require('node:child_process');
+
+// Rewrites a three-job run as six part receipts (version 2), the suites of
+// each shard alternating between its two parts.
+function splitRun(threeJobDir, sixPartDir) {
+  for (const shard of [1, 2, 3]) {
+    const receipt = JSON.parse(fs.readFileSync(path.join(threeJobDir, `e2e-shard-${shard}`, 'result.json'), 'utf8'));
+    const files = [...new Set(receipt.runs.map(run => run.file))];
+    for (const [index, half] of ['a', 'b'].entries()) {
+      const mine = new Set(files.filter((_, i) => i % 2 === index));
+      const folder = path.join(sixPartDir, `e2e-shard-${shard}${half}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const { shard: _drop, ...rest } = receipt;
+      fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify({ ...rest, version: 2, part: `${shard}${half}`, runs: receipt.runs.filter(run => mine.has(run.file)) }));
+    }
+  }
+}
+
+test('#1694 timing input reads six-part receipts the same as three-job receipts', t => {
+  const f = fixture(t);
+  const sixA = path.join(f.root, 'six-a');
+  splitRun(f.runA, sixA);
+  const three = readTimingInputs([f.runA]).samples;
+  const six = readTimingInputs([sixA]).samples;
+  assert.deepEqual([...six.entries()].sort(), [...three.entries()].sort());
+  // Old and new runs average together.
+  assert.deepEqual(readTimingInputs([sixA, f.runB]).samples.get('test-big-e2e.js').suite, [100, 120]);
+  // A missing part is an error, not a silent zero.
+  fs.rmSync(path.join(sixA, 'e2e-shard-2b'), { recursive: true });
+  assert.throws(() => readTimingInputs([sixA]), /e2e-shard-2b/);
+});
+
+test('#1694 --keep-shards updates the times without moving a suite, and projects all six parts', t => {
+  const f = fixture(t);
+  const shards = [1, 2, 2, 2, 3, 3, 3, 1, 1, 1];
+  const manifest = baseManifest(shards);
+  const out = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB], keepShards: true });
+  validateManifest(out, f.root);
+  for (const [index, suite] of SUITES.entries()) {
+    assert.equal(out.suites.find(s => s.file === suite.file).shard, shards[index], `${suite.file} moved`);
+  }
+  assert.equal(out.suites.find(s => s.file === 'test-big-e2e.js').meanSeconds, 110);
+  assert.match(out.metadata.method, /--keep-shards/);
+  const weight = s => s.meanSeconds + (s.repeatSeconds || 0);
+  assert.deepEqual(out.metadata.projectedSeconds, [1, 2, 3].map(shard => out.suites.filter(s => s.shard === shard).reduce((x, s) => x + weight(s), 0)));
+  assert.equal(out.metadata.projectedPartSeconds.length, 6);
+  assert.deepEqual(out.metadata.projectedPartSeconds, PARTS.map(part => partSuites(out, part).reduce((x, s) => x + weight(s), 0)));
+  for (const shard of [0, 1, 2]) {
+    const [a, b] = out.metadata.projectedPartSeconds.slice(shard * 2, shard * 2 + 2);
+    assert.ok(Math.abs(a + b - out.metadata.projectedSeconds[shard]) < 1e-6);
+  }
+  // Without the flag the planner may move suites (big and mid share shard 2).
+  const moved = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB] });
+  assert.notEqual(moved.suites.find(s => s.file === 'test-big-e2e.js').shard, moved.suites.find(s => s.file === 'test-mid-e2e.js').shard);
+});
+
+test('#1694 the CLI takes --keep-shards and reports per-part seconds', t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, 'scripts'));
+  const shards = [1, 2, 2, 2, 3, 3, 3, 1, 1, 1];
+  fs.writeFileSync(path.join(f.root, 'scripts/e2e-shards.json'), JSON.stringify(baseManifest(shards)));
+  const output = path.join(f.root, 'out.json');
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'scripts/rebalance-e2e-shards.js'), '--keep-shards', '--output', output, f.runA], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /per part 1a 1b 2a 2b 3a 3b: [\d.]+ \/ [\d.]+ \/ [\d.]+ \/ [\d.]+ \/ [\d.]+ \/ [\d.]+\./);
+  const out = JSON.parse(fs.readFileSync(output, 'utf8'));
+  assert.deepEqual(SUITES.map(s => out.suites.find(x => x.file === s.file).shard), shards);
+});
+
+test('#1694 --keep-shards keeps the manifest order exactly (a times update changes no line order)', t => {
+  const f = fixture(t);
+  const shards = [3, 1, 2, 1, 2, 3, 3, 1, 2, 1];
+  const manifest = baseManifest(shards);
+  const out = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB], keepShards: true });
+  assert.deepEqual(out.suites.map(s => s.file), SUITES.map(s => s.file));
+  const moved = rebalanceManifest({ manifest, root: f.root, inputs: [f.runA, f.runB] });
+  assert.deepEqual(moved.suites.map(s => s.shard), [...moved.suites.map(s => s.shard)].sort());
 });

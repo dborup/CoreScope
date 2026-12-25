@@ -557,6 +557,17 @@ func observationEpochSQLForSchema(v3 bool) string {
 	return "CASE WHEN typeof(o.timestamp) = 'integer' THEN o.timestamp ELSE CAST(strftime('%s', o.timestamp) AS INTEGER) END"
 }
 
+// headerObservationOrderSQL orders a transmission's observations as
+// outranksHeader does in memory, best header first: the longer path, then
+// the lower observation id (#1653). Path length is compared as text: all
+// hops of one packet have the hash size its path_len byte sets
+// (Packet::getPathHashSize in the firmware), so within a transmission a
+// longer path is a longer string. "[]" counts as no path, as NULL does
+// (pathLen gives 0 for both). path_json appears only inside the COALESCE
+// that idx_observations_dedup indexes, so the subquery keeps reading that
+// covering index.
+const headerObservationOrderSQL = `ORDER BY CASE COALESCE(path_json, '') WHEN '[]' THEN 0 ELSE length(COALESCE(path_json, '')) END DESC, id ASC`
+
 // transmissionBaseSQL returns the SELECT columns and JOIN clause for transmission-centric queries.
 func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 	if db.isV3() {
@@ -566,7 +577,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				` + headerObservationOrderSQL + ` LIMIT 1
 			)
 			LEFT JOIN observers obs ON obs.rowid = o.observer_idx`
 	} else {
@@ -576,7 +587,7 @@ func (db *DB) transmissionBaseSQL() (selectCols, observerJoin string) {
 			o.snr, o.rssi, o.path_json, o.direction`
 		observerJoin = `LEFT JOIN observations o ON o.id = (
 				SELECT id FROM observations WHERE transmission_id = t.id
-				ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+				` + headerObservationOrderSQL + ` LIMIT 1
 			)
 			LEFT JOIN observers obs2 ON obs2.id = o.observer_id`
 	}
@@ -898,8 +909,9 @@ type PacketResult struct {
 	Truncated  bool `json:"truncated,omitempty"`
 	NextOffset int  `json:"nextOffset,omitempty"`
 	// Partial says packets in the query's window are no longer in memory
-	// and SQLite could not be read, so the answer may leave some out
-	// (#1533). Absent from a complete answer.
+	// and SQLite could not be read (#1533), or was not asked because its
+	// node= filter is narrower than memory's (#1653), so the answer may
+	// leave some out. Absent from a complete answer.
 	Partial bool `json:"partial,omitempty"`
 }
 
@@ -1016,7 +1028,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
 			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+			`+headerObservationOrderSQL+` LIMIT 1
 		)
 		LEFT JOIN observers obs ON obs.rowid = o.observer_idx
 		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
@@ -1031,7 +1043,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		FROM transmissions t
 		LEFT JOIN observations o ON o.id = (
 			SELECT id FROM observations WHERE transmission_id = t.id
-			ORDER BY length(COALESCE(path_json,'')) DESC LIMIT 1
+			`+headerObservationOrderSQL+` LIMIT 1
 		)
 		LEFT JOIN observers obs2 ON obs2.id = o.observer_id
 		%s ORDER BY latest DESC, t.id DESC LIMIT ? OFFSET ?`, w)
@@ -1211,10 +1223,9 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		}
 	}
 	if q.Node != "" {
-		pk := db.resolveNodePubkey(q.Node)
-		// #1143: exact-match on dedicated from_pubkey column.
-		where = append(where, "t.from_pubkey = ?")
-		args = append(args, pk)
+		clause, nodeArgs := db.nodePacketClause(db.resolveNodePubkey(q.Node))
+		where = append(where, clause)
+		args = append(args, nodeArgs...)
 	}
 	if q.Channel != "" {
 		// channel_hash column is indexed for payload_type = 5; filter is exact match.
@@ -1261,6 +1272,37 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		args = append(args, hiddenKeysJSON(q.HiddenSenders))
 	}
 	return where, args
+}
+
+// nodePacketClause selects the transmissions the store's byNode index lists
+// under pk (#1672), so a node filter answers the same from SQLite as from
+// memory:
+//   - sent: the indexed from_pubkey, which the ingestor fills from the
+//     decoded pubKey (#1143);
+//   - addressed: the full sender key an ANON_REQ (payload type 7) carries as
+//     srcPubKey, the only key field besides pubKey that the decoder writes;
+//   - relayed: a hop of any observation's resolved_path. The ingestor writes
+//     null for a hop it could not resolve (#1560), so an ambiguous prefix
+//     lists no node here either. The exact quoted key is matched, never a
+//     prefix of it. pk may be the raw query value: only hex goes into the
+//     needle, because a value with a quote in it could match a hop of a
+//     hidden node that the caller's check of the value did not see.
+//
+// json_valid guards json_extract against a malformed row, as hiddenSQLClause
+// does. An observation written before the ingestor persisted resolved_path
+// (NULL column) is not matched as a relay: memory resolves its path_json on
+// unique prefixes at load, which SQL cannot repeat.
+func (db *DB) nodePacketClause(pk string) (string, []interface{}) {
+	parts := []string{
+		"t.from_pubkey = ?",
+		"(t.payload_type = 7 AND CASE WHEN json_valid(t.decoded_json) THEN json_extract(t.decoded_json, '$.srcPubKey') END = ?)",
+	}
+	args := []interface{}{pk, pk}
+	if db.hasResolvedPath() && isHexLower(pk) {
+		parts = append(parts, `EXISTS (SELECT 1 FROM observations o WHERE o.transmission_id = t.id AND instr(o.resolved_path, ?) > 0)`)
+		args = append(args, `"`+pk+`"`)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
 // areaMembersJSON encodes an area member set as a sorted JSON array for
@@ -6520,11 +6562,14 @@ func (db *DB) getChannelScopeRegions(since string) (map[string][]string, error) 
 func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsResponse, error) {
 	var since string
 	var bucketExpr string
+	windowDur := 24 * time.Hour
 	switch window {
 	case "1h":
+		windowDur = time.Hour
 		since = time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT%H:', first_seen) || printf('%02d', (CAST(strftime('%M', first_seen) AS INTEGER) / 5) * 5) || ':00Z'`
 	case "7d":
+		windowDur = 7 * 24 * time.Hour
 		since = time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		bucketExpr = `strftime('%Y-%m-%dT', first_seen) || printf('%02d', (CAST(strftime('%H', first_seen) AS INTEGER) / 6) * 6) || ':00:00Z'`
 	default:
@@ -6753,6 +6798,14 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 		return nil, err
 	}
 	resp.GPSShares = gpsShares
+
+	// Passive wardriving (#1643): discovery requests and answers. Not
+	// tied to the channel; the handler names it per request.
+	discovery, err := db.getWardrivingDiscovery(since, bucketExpr, windowDur)
+	if err != nil {
+		return nil, err
+	}
+	resp.Discovery = discovery
 
 	return resp, nil
 }
@@ -7045,14 +7098,14 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 	var obsQuery string
 	if db.isV3() {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.rowid = o.observer_idx
 			WHERE o.transmission_id IN (%s)
 			ORDER BY o.transmission_id, o.id`, strings.Join(placeholders, ","))
 	} else {
 		obsQuery = fmt.Sprintf(`
-			SELECT o.transmission_id, obs.name, o.snr, o.rssi, o.direction, o.path_json
+			SELECT o.transmission_id, obs.id, obs.name, o.snr, o.rssi, o.direction, o.path_json
 			FROM observations o
 			JOIN observers obs ON obs.id = o.observer_id
 			WHERE o.transmission_id IN (%s)
@@ -7077,10 +7130,10 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 
 	for obsRows.Next() {
 		var txID int64
-		var observerName sql.NullString
+		var observerPubkey, observerName sql.NullString
 		var snr, rssi sql.NullFloat64
 		var direction, pathJSON sql.NullString
-		if err := obsRows.Scan(&txID, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
+		if err := obsRows.Scan(&txID, &observerPubkey, &observerName, &snr, &rssi, &direction, &pathJSON); err != nil {
 			continue
 		}
 		idx, ok := txIndex[txID]
@@ -7092,8 +7145,9 @@ func (db *DB) GetWardrivingSenderMessages(sender, channel, since, until string) 
 			ObserverName: observerName.String,
 			// #1371: as measured; the response has no null, so no reading
 			// stays 0 as a NULL column always did.
-			SNR:  measuredSNR(snr, rssi, direction.String).Float64,
-			RSSI: measuredRSSI(rssi, direction.String).Float64,
+			SNR:            measuredSNR(snr, rssi, direction.String).Float64,
+			RSSI:           measuredRSSI(rssi, direction.String).Float64,
+			observerPubkey: observerPubkey.String,
 		})
 		if pathJSON.Valid && pathJSON.String != "" {
 			var path []string

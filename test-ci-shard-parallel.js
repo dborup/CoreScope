@@ -9,7 +9,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 const { test } = require('node:test');
-const { validateManifest, expectedRuns } = require('./scripts/ci/e2e-manifest');
+const { PARTS, validateManifest, expectedRuns, partPort, partSuites } = require('./scripts/ci/e2e-manifest');
 const { aggregateShards } = require('./scripts/report-e2e-shards');
 
 const RUNNER = path.join(__dirname, 'scripts/run-e2e-shard.js');
@@ -47,21 +47,26 @@ const begin = Date.now();
 })();
 `;
 
+// #1694: each shard runs as two parts, cut where the listed times reach
+// half the shard. Each shard's first suite lists as many seconds as the rest
+// together, so it is part a on its own and the rest is part b.
 const SUITES = [
-  // shard 1
-  { file: 'test-node-liveness-e2e.js', shard: 1, output: 'node-liveness' },
-  { file: 'test-alone-a-e2e.js', shard: 1 },
-  { file: 'test-shared-a-e2e.js', shard: 1, parallelSafe: true },
-  { file: 'test-shared-b-e2e.js', shard: 1, parallelSafe: true },
-  { file: 'test-alone-b-e2e.js', shard: 1 },
-  { file: 'test-shared-c-e2e.js', shard: 1, parallelSafe: true },
-  // shard 2
-  { file: 'test-e2e-playwright.js', shard: 2, parallelSafe: true },
-  { file: 'test-shared-d-e2e.js', shard: 2, parallelSafe: true },
-  // shard 3
-  { file: 'test-slideover-1056-e2e.js', shard: 3, parallelSafe: true, repeatGate: 3 },
-  { file: 'test-shared-e-e2e.js', shard: 3, parallelSafe: true },
-  { file: 'test-shared-f-e2e.js', shard: 3, parallelSafe: true },
+  // shard 1: part 1a, then 1b
+  { file: 'test-node-liveness-e2e.js', shard: 1, meanSeconds: 5, output: 'node-liveness' },
+  { file: 'test-alone-a-e2e.js', shard: 1, meanSeconds: 1 },
+  { file: 'test-shared-a-e2e.js', shard: 1, meanSeconds: 1, parallelSafe: true },
+  { file: 'test-shared-b-e2e.js', shard: 1, meanSeconds: 1, parallelSafe: true },
+  { file: 'test-alone-b-e2e.js', shard: 1, meanSeconds: 1 },
+  { file: 'test-shared-c-e2e.js', shard: 1, meanSeconds: 1, parallelSafe: true },
+  // shard 2: part 2a, then 2b
+  { file: 'test-alone-c-e2e.js', shard: 2, meanSeconds: 2 },
+  { file: 'test-e2e-playwright.js', shard: 2, meanSeconds: 1, parallelSafe: true },
+  { file: 'test-shared-d-e2e.js', shard: 2, meanSeconds: 1, parallelSafe: true },
+  // shard 3: part 3a, then 3b
+  { file: 'test-alone-d-e2e.js', shard: 3, meanSeconds: 3 },
+  { file: 'test-slideover-1056-e2e.js', shard: 3, meanSeconds: 1, parallelSafe: true, repeatGate: 3 },
+  { file: 'test-shared-e-e2e.js', shard: 3, meanSeconds: 1, parallelSafe: true },
+  { file: 'test-shared-f-e2e.js', shard: 3, meanSeconds: 1, parallelSafe: true },
 ];
 
 function fixture(t) {
@@ -74,7 +79,7 @@ function fixture(t) {
     parallelSafe: SUITES.filter(suite => suite.parallelSafe).map(suite => suite.file),
     exclusions: [],
     suites: SUITES.map(suite => {
-      const entry = { file: suite.file, shard: suite.shard, env: suite.output ? {} : { BASE_URL: '$BASE_URL' }, output: suite.output || 'e2e' };
+      const entry = { file: suite.file, shard: suite.shard, meanSeconds: suite.meanSeconds, env: suite.output ? {} : { BASE_URL: '$BASE_URL' }, output: suite.output || 'e2e' };
       if (suite.repeatGate) entry.repeatGate = suite.repeatGate;
       return entry;
     }),
@@ -82,21 +87,22 @@ function fixture(t) {
   const manifestFile = path.join(root, 'e2e-shards.json');
   const save = () => fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + '\n');
   save();
-  function env(shard, extra) {
-    const out = { ...process.env, E2E_MANIFEST: manifestFile, E2E_SHARD: String(shard), E2E_PORT: String(13580 + shard), BASE_URL: `http://localhost:${13580 + shard}`, WAIT_FOR_PEER: '1500', ...extra };
+  function env(part, extra) {
+    const port = partPort(part);
+    const out = { ...process.env, E2E_MANIFEST: manifestFile, E2E_PART: part, E2E_PORT: String(port), BASE_URL: `http://localhost:${port}`, WAIT_FOR_PEER: '1500', ...extra };
     for (const [key, value] of Object.entries(out)) if (value === undefined) delete out[key];
     return out;
   }
-  function run(shard, extra = {}) {
+  function run(part, extra = {}) {
     fs.rmSync(path.join(root, 'events.jsonl'), { force: true });
-    return spawnSync(process.execPath, [RUNNER], { cwd: root, encoding: 'utf8', timeout: 30000, env: env(shard, extra) });
+    return spawnSync(process.execPath, [RUNNER], { cwd: root, encoding: 'utf8', timeout: 30000, env: env(part, extra) });
   }
   function events() {
     const file = path.join(root, 'events.jsonl');
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   }
-  const receipt = shard => JSON.parse(fs.readFileSync(path.join(root, '.ci-e2e', `shard-${shard}`, 'result.json'), 'utf8'));
-  const log = shard => fs.readFileSync(path.join(root, '.ci-e2e', `shard-${shard}`, 'e2e-output.txt'), 'utf8');
+  const receipt = part => JSON.parse(fs.readFileSync(path.join(root, '.ci-e2e', `shard-${part}`, 'result.json'), 'utf8'));
+  const log = part => fs.readFileSync(path.join(root, '.ci-e2e', `shard-${part}`, 'e2e-output.txt'), 'utf8');
   return { root, manifest, manifestFile, save, env, run, events, receipt, log };
 }
 
@@ -136,7 +142,7 @@ test('manifest: a suite with a setup step cannot be parallelSafe', t => {
 test('E2E_PARALLEL must be a whole number from 1 to 8, and a bad value runs nothing', t => {
   const f = fixture(t);
   for (const value of ['0', '9', 'two', '1.5', '-1', ' 2']) {
-    const result = f.run(1, { E2E_PARALLEL: value });
+    const result = f.run('1b', { E2E_PARALLEL: value });
     assert.notEqual(result.status, 0, `E2E_PARALLEL=${JSON.stringify(value)} must be refused`);
     assert.match(result.stderr, /E2E_PARALLEL must be a whole number from 1 to 8/);
     assert.deepEqual(f.events(), [], 'no suite may start');
@@ -145,13 +151,14 @@ test('E2E_PARALLEL must be a whole number from 1 to 8, and a bad value runs noth
 
 test('default runs two parallelSafe suites at once, each with its own port range', t => {
   const f = fixture(t);
-  const result = f.run(1, { E2E_PARALLEL: undefined, E2E_PORT_BASE: undefined });
+  const result = f.run('1b', { E2E_PARALLEL: undefined, E2E_PORT_BASE: undefined });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const events = f.events();
   const met = ends(events).filter(event => isShared(event.me) && event.others.length > 0);
   assert.ok(met.length >= 2, `two parallelSafe suites must overlap: ${JSON.stringify(events)}`);
+  assert.ok(events.every(event => event.others.length <= 1), `never more than two at a time: ${JSON.stringify(events)}`);
   const ports = new Map(starts(events).map(event => [event.me, event.portBase]));
-  for (const file of ['test-node-liveness-e2e.js', 'test-alone-a-e2e.js', 'test-alone-b-e2e.js']) {
+  for (const file of ['test-alone-a-e2e.js', 'test-alone-b-e2e.js']) {
     assert.equal(ports.get(file), null, `${file} runs alone, as today, without E2E_PORT_BASE`);
   }
   // Suites that ran at the same time had port ranges that cannot overlap.
@@ -163,12 +170,12 @@ test('default runs two parallelSafe suites at once, each with its own port range
       assert.ok(Math.abs(mine - theirs) >= 1000, `port ranges ${mine} and ${theirs} overlap`);
     }
   }
-  assert.equal(f.receipt(1).parallel, 2);
+  assert.equal(f.receipt('1b').parallel, 2);
 });
 
 test('suites outside parallelSafe never run beside another suite', t => {
   const f = fixture(t);
-  assert.equal(f.run(1, { E2E_PARALLEL: '3', WAIT_FOR_PEERS: '2' }).status, 0);
+  assert.equal(f.run('1b', { E2E_PARALLEL: '3', WAIT_FOR_PEERS: '2' }).status, 0);
   const events = f.events();
   for (const event of events.filter(e => !isShared(e.me))) {
     assert.deepEqual(event.others, [], `${event.me} saw ${event.others} while it ran`);
@@ -180,42 +187,42 @@ test('suites outside parallelSafe never run beside another suite', t => {
 
 test('E2E_PARALLEL=1 keeps today\'s order and runs one suite at a time', t => {
   const f = fixture(t);
-  const result = f.run(1, { E2E_PARALLEL: '1', E2E_PORT_BASE: undefined, WAIT_FOR_PEER: '300' });
+  const result = f.run('1b', { E2E_PARALLEL: '1', E2E_PORT_BASE: undefined, WAIT_FOR_PEER: '300' });
   assert.equal(result.status, 0, result.stderr);
   const events = f.events();
   assert.ok(events.every(event => event.others.length === 0 && (event.ev !== 'start' || event.portBase === null)), JSON.stringify(events));
-  assert.deepEqual(starts(events).map(event => event.me), SUITES.filter(suite => suite.shard === 1).map(suite => suite.file));
-  assert.equal(f.receipt(1).parallel, 1);
+  assert.deepEqual(starts(events).map(event => event.me), partSuites(f.manifest, '1b').map(suite => suite.file));
+  assert.equal(f.receipt('1b').parallel, 1);
 });
 
 test('every suite runs exactly once, receipts keep the manifest order and the report accepts them', t => {
   const f = fixture(t);
-  for (const shard of [1, 2, 3]) {
-    const result = f.run(shard, { E2E_PARALLEL: '2' });
+  for (const part of PARTS) {
+    const result = f.run(part, { E2E_PARALLEL: '2' });
     assert.equal(result.status, 0, result.stderr);
     const counts = new Map();
     for (const event of starts(f.events())) counts.set(event.me, (counts.get(event.me) || 0) + 1);
-    for (const run of expectedRuns(f.manifest, shard)) {
+    for (const run of expectedRuns(f.manifest, part)) {
       if (run.kind === 'suite') assert.ok(counts.get(run.file) >= 1, `${run.file} did not run`);
     }
-    const receipt = f.receipt(shard);
+    const receipt = f.receipt(part);
     assert.equal(receipt.status, 'success');
-    assert.deepEqual(receipt.runs.map(({ file, kind, iteration }) => ({ file, kind, iteration })), expectedRuns(f.manifest, shard));
+    assert.deepEqual(receipt.runs.map(({ file, kind, iteration }) => ({ file, kind, iteration })), expectedRuns(f.manifest, part));
     assert.equal(starts(f.events()).length, receipt.runs.length, 'one start per execution');
     assert.ok(receipt.runs.every(run => run.code === 0 && run.signal === null && Number.isFinite(run.durationMs)));
   }
   const artifacts = path.join(f.root, 'artifacts');
-  for (const shard of [1, 2, 3]) fs.cpSync(path.join(f.root, '.ci-e2e', `shard-${shard}`), path.join(artifacts, `e2e-shard-${shard}`), { recursive: true });
-  const env = { ...process.env, E2E_1_RESULT: 'success', E2E_2_RESULT: 'success', E2E_3_RESULT: 'success' };
+  for (const part of PARTS) fs.cpSync(path.join(f.root, '.ci-e2e', `shard-${part}`), path.join(artifacts, `e2e-shard-${part}`), { recursive: true });
+  const env = { ...process.env, ...Object.fromEntries(PARTS.map(part => [`E2E_${part.toUpperCase()}_RESULT`, 'success'])) };
   const report = aggregateShards({ root: f.root, manifestFile: f.manifestFile, artifactsDir: artifacts, outputDir: path.join(f.root, 'report'), env });
   assert.equal(report.status, 'success');
-  assert.equal((fs.readFileSync(path.join(f.root, 'report/e2e-output.txt'), 'utf8').match(/1 passed, 0 failed/g) || []).length, 5 + 2 + 3,
+  assert.equal((fs.readFileSync(path.join(f.root, 'report/e2e-output.txt'), 'utf8').match(/1 passed, 0 failed/g) || []).length, 5 + 1 + 2 + 1 + 3,
     'every ordinary run is in the combined log; liveness and repeat gate keep their own logs');
 });
 
 test('the repeat gate still runs three times after all other suites, one at a time', t => {
   const f = fixture(t);
-  assert.equal(f.run(3, { E2E_PARALLEL: '2' }).status, 0);
+  assert.equal(f.run('3b', { E2E_PARALLEL: '2' }).status, 0);
   const events = f.events();
   const slide = starts(events).filter(event => event.me === 'test-slideover-1056-e2e.js');
   assert.equal(slide.length, 4, 'one ordinary run and three repeat-gate runs');
@@ -224,17 +231,17 @@ test('the repeat gate still runs three times after all other suites, one at a ti
     assert.ok(event.at >= lastOther, 'repeat-gate runs start after every other suite ended');
     assert.deepEqual(event.others, []);
   }
-  const repeatLog = fs.readFileSync(path.join(f.root, '.ci-e2e/shard-3/slideover-repeat-output.txt'), 'utf8');
+  const repeatLog = fs.readFileSync(path.join(f.root, '.ci-e2e/shard-3b/slideover-repeat-output.txt'), 'utf8');
   assert.equal((repeatLog.match(/1 passed, 0 failed/g) || []).length, 3);
 });
 
 test('the output of each parallel suite stays in one piece in the log and on stdout', t => {
   const f = fixture(t);
-  const result = f.run(2, { E2E_PARALLEL: '2' });
+  const result = f.run('2b', { E2E_PARALLEL: '2' });
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(ends(f.events()).every(event => event.others.length === 1), 'both suites of shard 2 overlapped');
+  assert.ok(ends(f.events()).every(event => event.others.length === 1), 'both parallelSafe suites of part 2b overlapped');
   const pieces = text => text.split('\n').filter(line => / (first|last) line$/.test(line)).map(line => line.split(' ')[0]);
-  for (const text of [f.log(2), result.stdout]) {
+  for (const text of [f.log('2b'), result.stdout]) {
     const order = pieces(text);
     assert.equal(order.length, 4, text);
     assert.equal(order[0], order[1], `interleaved output: ${order}`);
@@ -284,21 +291,21 @@ for (const ignoreTerm of [false, true]) {
   test(`fail-fast stops the other parallel suite and its processes${ignoreTerm ? ' even when they ignore SIGTERM' : ''}`, { timeout: 60000 }, async t => {
     const f = failFastFixture(t, ignoreTerm);
     const begin = Date.now();
-    const result = f.run(1, { E2E_PARALLEL: '2' });
+    const result = f.run('1b', { E2E_PARALLEL: '2' });
     assert.notEqual(result.status, 0);
     assert.ok(Date.now() - begin < 20000, 'the runner must not wait for the hanging suite');
     assert.match(result.stderr, /test-shared-b-e2e\.js failed with exit 7/);
     const pids = JSON.parse(fs.readFileSync(path.join(f.root, 'pids-a'), 'utf8'));
     assert.ok(await gone(pids, 2000), `suite and grandchild must be gone: ${pids.filter(alive)}`);
     assert.ok(!fs.existsSync(path.join(f.root, 'incorrectly-ran')), 'no new suite after a failure');
-    const receipt = f.receipt(1);
+    const receipt = f.receipt('1b');
     assert.equal(receipt.status, 'failure');
     const byFile = new Map(receipt.runs.map(run => [run.file, run]));
     assert.equal(byFile.get('test-shared-b-e2e.js').code, 7);
     assert.equal(byFile.get('test-shared-a-e2e.js').signal, ignoreTerm ? 'SIGKILL' : 'SIGTERM');
     assert.ok(!byFile.has('test-shared-c-e2e.js'));
-    assert.match(f.log(1), /shared-a is running/, 'the stopped suite keeps its output in the log');
-    assert.match(f.log(1), /shared-b fails/);
+    assert.match(f.log('1b'), /shared-a is running/, 'the stopped suite keeps its output in the log');
+    assert.match(f.log('1b'), /shared-b fails/);
   });
 }
 
@@ -314,7 +321,7 @@ test('an interrupted runner stops every parallel suite and fails', { timeout: 60
       `);
     }
     // The alone suites before them must not hold the test up.
-    const child = spawn(process.execPath, [RUNNER], { cwd: f.root, stdio: ['ignore', 'pipe', 'pipe'], env: f.env(1, { E2E_PARALLEL: '2', WAIT_FOR_PEER: '0' }) });
+    const child = spawn(process.execPath, [RUNNER], { cwd: f.root, stdio: ['ignore', 'pipe', 'pipe'], env: f.env('1b', { E2E_PARALLEL: '2', WAIT_FOR_PEER: '0' }) });
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
     const exit = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, sig) => resolve({ code, sig })); });
     const pidFiles = ['pid-test-shared-a-e2e.js', 'pid-test-shared-b-e2e.js'].map(file => path.join(f.root, file));
@@ -328,7 +335,7 @@ test('an interrupted runner stops every parallel suite and fails', { timeout: 60
     const result = await exit;
     assert.notEqual(result.code, 0, 'a cancelled runner never reports success');
     assert.ok(await gone(pids, 2000), 'both suites stopped');
-    const receipt = f.receipt(1);
+    const receipt = f.receipt('1b');
     assert.equal(receipt.status, 'failure');
     const stopped = receipt.runs.filter(run => run.file.startsWith('test-shared-'));
     assert.equal(stopped.length, 2);

@@ -1865,18 +1865,6 @@ test('check.js has no HTML sink and no storage of its own', () => {
   }
 });
 
-// A test whose promise never settles would let Node exit 0 without a summary.
-process.on('beforeExit', () => { console.error('\nThe tests did not finish: a promise never settled.'); process.exit(1); });
-
-(async () => {
-  for (const [name, fn] of tests) {
-    try { await fn(); passed++; console.log('  ✓ ' + name); }
-    catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + ((e && e.stack) || e)); }
-  }
-  console.log('\n' + passed + ' passed, ' + failed + ' failed');
-  process.exit(failed ? 1 : 0);
-})();
-
 // The gateway lists only the account's own Scouts (contract §9, Q10): with
 // none, the console says so and how to get one, instead of "no observer
 // heard this repeater", and offers no observer.
@@ -1917,3 +1905,50 @@ test('its own Scout quiet: the line says to check that it is on and online', asy
     'MeshView sends only through observers on nodes your account owns, and none of yours has reported lately that it offers remote access. Check that it is on and online.');
   assert.strictEqual(t.el('console-access-observer').children.length, 0);
 });
+
+// Until the gateway's list has come, the console does not know whether the
+// account has a Scout of its own: it offers no own route meanwhile, so
+// nothing shows only to go away when the list comes empty.
+test('no own route offered while the observers are being read, and none when they come empty', async () => {
+  const gw = deferred();
+  const own = fakeOwnPicker();
+  const t = mountCheck({ own, routes: { 'GET /api/gateway/observers': () => gw.p } });
+  t.screen.show(HANDLE, NODE);
+  await settle();
+  assert.deepStrictEqual([t.el('console-access-observer').children.length, t.el('console-access-pick').hidden], [0, true], 'while reading');
+  gw.resolve({ status: 200, data: { observers: [], spacing_ms: 3000, own_scouts: 0 } });
+  await settle();
+  assert.deepStrictEqual([t.el('console-access-observer').children.length, t.el('console-access-pick').hidden], [0, true], 'none of its own');
+  assert.strictEqual(own.made.length, 0);
+});
+
+// Another node starts without the list again (showFor puts st.noOwn back to
+// null), so the old node's "a Scout of its own" offers no own route on the
+// new node while its list is being read.
+test('another node: no own route offered while its observers are being read, though the old node had one', async () => {
+  const gw = deferred();
+  let reads = 0;
+  const own = fakeOwnPicker();
+  const t = await shown({ own, routes: { 'GET /api/gateway/observers': () => (++reads === 1 ? { status: 200, data: GW } : gw.p) } });
+  const offered = () => ownOpts(t).some((o) => o[0] === MS.OWN_KEY);
+  assert.strictEqual(offered(), true, 'the first node offers an own route: ' + JSON.stringify(ownOpts(t)));
+  t.screen.show(HANDLE, OTHER_NODE);
+  await settle();
+  assert.strictEqual(offered(), false, 'an own route offered while the new node\'s list is read: ' + JSON.stringify(ownOpts(t)));
+  gw.resolve({ status: 200, data: GW });
+  await settle();
+  assert.strictEqual(offered(), true, 'offered again once the list has come');
+  assert.strictEqual(own.made.length, 0);
+});
+
+// A test whose promise never settles would let Node exit 0 without a summary.
+process.on('beforeExit', () => { console.error('\nThe tests did not finish: a promise never settled.'); process.exit(1); });
+
+(async () => {
+  for (const [name, fn] of tests) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + ((e && e.stack) || e)); }
+  }
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+})();

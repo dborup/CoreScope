@@ -307,6 +307,13 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - The distance is measured between the two nodes' positions now, as on the map. If a node has moved since the link was heard, the link keeps its packets, hours and openings but shows the distance from the new position.
 - A link whose nodes are now more than 700 km apart (a position that is most likely wrong) stays in the list and in the counts, but it is never named the longest link, in the status line, an hour or an opening. So the list can start with a link longer than the one the status line names. If every link in the period is that far apart, the status line says **no long links within 700 km in this window** while the list still shows them, and an opening shows its longest distance as —.
 
+**Sort and pick nodes** (above the list):
+- **Sort links**: **Most packets** (the default) or **Longest first**.
+- **Find a repeater or room server** (a name or the start of a key) adds a node as a chip; **My nodes** adds the repeaters and room servers you saved in My Mesh. Up to 20 nodes.
+- With nodes picked, the list and the map show only the links that touch one of them, from the whole period, not just the 50 rows a list shows. The status line then names the longest link "for selected nodes". The bars and opening periods still count every link.
+- A link between two hops joins repeaters or room servers; the last link of a path ends at the observer that heard it.
+- The choice is in the link: `&sort=km` for longest first, `&nodes=<full keys, separated by commas>` for the picked nodes.
+
 **How we filter** (fold-out) explains the rules. In short:
 - **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.
 - **Suspect:** in at least 80 % of at least 4 hours, one end had no neighbour under 100 km. Often a moved or ship-borne node, sometimes a real far node.
@@ -484,6 +491,8 @@ Coverage-mapping traffic on the `#wardriving` channel. The wardriving app's mess
 
 Pick the window with **1h**, **24h** or **7d**.
 
+A note at the top says that every list on the tab other than **Passive wardriving (discovery)** shows **active** wardriving only, messages on `#wardriving`: the cards, the chart, **Signal Quality Trends**, **Top Senders**, **Sessions**, **Entry Points**, **Coverage by Observer** and **GPS Sharing**. Passive wardriving sends no name, so it cannot be listed by person. Someone who switches between both modes is listed with their channel messages only.
+
 - Cards: **Messages**, **Active Senders**, **Entry-Point Repeaters**, **Observers Reached**, **Avg SNR**, **Avg RSSI**, **Sessions** and **GPS Shared**.
 - A chart of the number of messages over time.
 - **Signal Quality Trends:** average SNR and RSSI over time, across all observers.
@@ -491,7 +500,13 @@ Pick the window with **1h**, **24h** or **7d**.
 - **Sessions:** each sender's messages split into runs. A gap of more than 15 minutes starts a new session.
 - **Entry Points:** the local repeater that first relayed each message.
 - **Coverage by Observer:** which observers heard wardriving traffic. Observers sit at known places, so this is the reliable part of "how far did it reach".
+  - An observer on the operator's `observerBlacklist` is not listed, here or among the observers that heard a sender's messages. The cards and totals still count what it heard.
 - **GPS Sharing:** senders who chose to add their own position to the message.
+- **Passive wardriving (discovery):** in passive mode the app sends a discovery request that repeaters nearby answer directly. Nobody forwards these packets, so only observers close to the wardriver hear them, and a low number does not prove there was little passive wardriving. A request has no name, so the section cannot show who is wardriving. Each request counts once, and each answer counts once per repeater, however many observers heard it. A tag heard more than 10 minutes after its request counts again: as a new request, or as a new answer when no new request was heard.
+  - Cards: **Discovery requests**, **Answers**, **Observers**, **Repeaters** and **Probable fixed stations**, and a chart of requests and answers over time.
+  - **Observers that heard requests** and **Repeaters that answered**. A repeater is named only when its key matches exactly one node that is not hidden; the other answers are counted in one **Not named** row.
+  - **Probable fixed stations:** requests that the same observer heard with the same type filter at a steady interval for at least 3 hours. The interval is the gap that most other gaps agree with. A request counts when it lies within 3 % of a whole number of intervals after the last one, but always within at least 3 seconds, so for intervals under 100 seconds the allowed spread is wider than 3 %; a request off the beat is skipped, and a silence of more than 12 intervals ends the run. The run needs at least 10 requests and half of the ones expected over its length. Such requests are most likely a fixed station, not a wardriver, and are not counted above, nor are the answers to them. The 1h window is too short to tell, and says so.
+  - A repeater can also send the same request itself when its owner asks it for its neighbours, so not every request is a wardriver.
 
 **Click a sender's name** to list their messages.
 - Columns: **Time**, **Path (path[0] first)**, **Heard By (SNR / RSSI)** and **Shared Position**.
@@ -573,6 +588,14 @@ Compares Danish municipalities (kommuner), landsdele, regions and postcodes, usi
 - The table shows nodes, repeaters, repeaters per 100 km², active nodes, observers, packets heard and relayed, hops and population. Click a column header to sort.
 - **Gaps** shows **All areas**, or only areas with **No repeater** or **No observer**. It then adds the distance to the nearest repeater or observer.
 - **Show map** colours each area by the sorted column.
+
+**Links between areas** (the switch above the table, `view=links` in the link):
+- Shows which landsdele have a radio link between a repeater in one and a repeater in the other, and names the pairs of regioner with one.
+- Each row is a pair of landsdele: links, how often they were heard, and the busiest repeater. Open it for the links themselves.
+- Heard counts how often two repeaters were seen hearing each other. It is not the traffic carried.
+- Only links between two repeaters with their own position count, heard at least 5 times and at most 120 km apart. Longer ones are listed as unlikely, and never counted.
+- A picked kommune, landsdel or region gets a **Links to neighbouring kommuner** card (or landsdele, or regioner) under its overview.
+- Under **Depends on**, that card lists the critical repeaters: those that every counted link from 3 or more other repeaters went through. With few observers near, a second path may exist that nobody heard.
 
 Notes under the table say how many nodes have no position, or are outside Denmark, and so count in no area. Postcodes have no density, because most are too small for a fair number.
 

@@ -90,6 +90,7 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 				// Deliberate Disconnect does not produce ConnectionLost.
 				// Do not leave the source marked connected if re-dial fails.
 				status.MarkDisconnect(time.Now(), errMQTTSubscriptionTimeout, secrets...)
+				liveness.MarkDisconnected(time.Now())
 				setup.reconnect(c)
 				return mqttRecoveryRetired
 			})
@@ -112,6 +113,7 @@ func prepareMQTTSource(source MQTTSource, tag string) *mqttSourceSetup {
 		setup.subscriptions.stop()
 		log.Printf("MQTT [%s] disconnected from %s: %s", tag, logBroker, errForLog(err, secrets...))
 		status.MarkDisconnect(time.Now(), err, secrets...)
+		liveness.MarkDisconnected(time.Now())
 	})
 
 	opts.SetReconnectingHandler(func(c mqtt.Client, options *mqtt.ClientOptions) {
@@ -132,9 +134,19 @@ func (s *mqttSourceSetup) stopSubscriptions() {
 }
 
 // attachClient wires the source's liveness state to its client once that
-// exists: the watchdog's connected check and its forced reconnect, which
-// logs Connect()'s error with the source's secrets masked.
+// exists: the watchdog's connected and connection-open checks and its
+// forced reconnect, which logs Connect()'s error with the source's secrets
+// masked.
 func (s *mqttSourceSetup) attachClient(client mqtt.Client) {
 	s.liveness.IsConnectedFn = client.IsConnected
-	s.liveness.ForceReconnectFn = buildForceReconnectFn(client, s.liveness.Tag, s.secrets...)
+	// paho keeps IsConnected() true while it retries; the watchdog must
+	// not time that outage as a stall (#1571).
+	s.liveness.IsConnectionOpenFn = client.IsConnectionOpen
+	reconnect := buildForceReconnectFn(client, s.liveness.Tag, s.secrets...)
+	// A deliberate Disconnect does not produce ConnectionLost, so the
+	// forced reconnect stamps the outage itself (#1571).
+	s.liveness.ForceReconnectFn = func() {
+		s.liveness.MarkDisconnected(time.Now())
+		reconnect()
+	}
 }

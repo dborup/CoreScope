@@ -32,6 +32,10 @@ replace github.com/meshcore-analyzer/dbschema => ../../internal/dbschema
 
 require github.com/meshcore-analyzer/lora v0.0.0
 
+require github.com/meshcore-analyzer/anomaly v0.0.0
+
+replace github.com/meshcore-analyzer/anomaly => ../../internal/anomaly
+
 replace github.com/meshcore-analyzer/lora => ../../internal/lora
 
 require (
@@ -175,3 +179,9 @@ replace github.com/meshcore-analyzer/gateway => ../../internal/gateway
 require github.com/meshcore-analyzer/dagi v0.0.0
 
 replace github.com/meshcore-analyzer/dagi => ../../internal/dagi
+
+// internal/channel (#1326 M3c): the MAC check behind the meshguide usage
+// counts (VerifyMAC; nothing is decrypted).
+require github.com/meshcore-analyzer/channel v0.0.0
+
+replace github.com/meshcore-analyzer/channel => ../../internal/channel

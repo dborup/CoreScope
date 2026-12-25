@@ -71,9 +71,12 @@
     if (!Array.isArray(ids)) return [];
     return ids.filter(function (id) { return typeof id === 'string' && id; });
   }
+  // favorites (#342 M2): the account keeps its favorites on the account.
+  // Favorites (favorites.js) reads it from this record, which app.js reads
+  // once per star anyway, so a star costs two storage reads in every state.
   function toAccountState(st) {
     if (!st || typeof st !== 'object' || typeof st.identityPrefix !== 'string') return null;
-    return { identityPrefix: st.identityPrefix, identities: idList(st.identities), max: Number(st.max) > 0 ? Number(st.max) : 0, nodes: normalize(st.nodes) };
+    return { identityPrefix: st.identityPrefix, identities: idList(st.identities), max: Number(st.max) > 0 ? Number(st.max) : 0, nodes: normalize(st.nodes), favorites: st.favorites === true };
   }
   function accountState() { return toAccountState(readJSON(ACCOUNT_KEY)); }
 
@@ -81,10 +84,11 @@
   // storage read (#1495). id is the companion prefix ('' signed out), ids
   // the account's companion ids, keys its node keys ([] signed out; #1480:
   // they count as favorites while signed in, and are never written to the
-  // browser's favorites). The same object comes back while the stored
+  // browser's favorites), favorites whether the account keeps its favorites
+  // on the account (#342 M2). The same object comes back while the stored
   // account is unchanged, so a caller can cache on it and the nodes table,
   // which asks once per row, parses nothing per row.
-  var acctRecord = { raw: undefined, id: '', ids: [], keys: [] };
+  var acctRecord = { raw: undefined, id: '', ids: [], keys: [], favorites: false };
   function accountRecord() {
     var s = store();
     var raw = null;
@@ -93,8 +97,8 @@
     var st = null;
     try { st = toAccountState(JSON.parse(raw)); } catch (e) { st = null; }
     acctRecord = st
-      ? { raw: raw, id: st.identityPrefix, ids: st.identities, keys: st.nodes.map(function (n) { return n.pubkey; }) }
-      : { raw: raw, id: '', ids: [], keys: [] };
+      ? { raw: raw, id: st.identityPrefix, ids: st.identities, keys: st.nodes.map(function (n) { return n.pubkey; }), favorites: st.favorites }
+      : { raw: raw, id: '', ids: [], keys: [], favorites: false };
     return acctRecord;
   }
 
@@ -118,16 +122,21 @@
   }
 
   // add puts a node on the current list. Signed in, a full list (the
-  // account's maxMyNodes) refuses it and returns false.
+  // account's maxMyNodes) refuses it and returns false, and the writer
+  // sends it first: a writer that cannot send it now (writer.add returns
+  // false: the account was not read on this page; #1670) or no writer at
+  // all changes nothing and returns null, so a node never looks saved when
+  // it is not. account.js then reads the account and makes the change
+  // again, or says it was not saved (as favorites.js does for a star).
   function add(pubkey, name) {
     if (!pubkey || has(pubkey)) return true;
     var entry = { pubkey: pubkey, name: name || String(pubkey).slice(0, 12), addedAt: new Date().toISOString() };
     var st = accountState();
     if (st) {
       if (st.max && st.nodes.length >= st.max) return false;
+      if (!writer || writer.add(entry) === false) return null;
       st.nodes.push(entry);
       writeJSON(ACCOUNT_KEY, st);
-      if (writer && writer.add) writer.add(entry);
     } else {
       var l = localList();
       l.push(entry);
@@ -137,14 +146,15 @@
     return true;
   }
 
+  // remove takes a node off the current list, as add puts it on.
   function remove(pubkey) {
     var k = keyOf(pubkey);
     var keep = function (n) { return keyOf(n.pubkey) !== k; };
     var st = accountState();
     if (st) {
+      if (!writer || writer.remove(pubkey) === false) return;
       st.nodes = st.nodes.filter(keep);
       writeJSON(ACCOUNT_KEY, st);
-      if (writer && writer.remove) writer.remove(pubkey);
     } else {
       writeJSON(LOCAL_KEY, localList().filter(keep));
     }
@@ -153,8 +163,8 @@
 
   // setAccount adopts the server's list (GET /api/account); clearAccount
   // returns to the browser's list (signed out, or the session ended).
-  function setAccount(identityPrefix, nodes, max, identityIds) {
-    writeJSON(ACCOUNT_KEY, { identityPrefix: String(identityPrefix || ''), identities: idList(identityIds), max: Number(max) || 0, nodes: normalize(nodes) });
+  function setAccount(identityPrefix, nodes, max, identityIds, favorites) {
+    writeJSON(ACCOUNT_KEY, { identityPrefix: String(identityPrefix || ''), identities: idList(identityIds), max: Number(max) || 0, nodes: normalize(nodes), favorites: favorites === true });
     emit();
   }
   function clearAccount() {

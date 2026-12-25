@@ -221,14 +221,14 @@ func TestEvictReleasesGroupedCache_621(t *testing.T) {
 	s.packets[0].FirstSeen = now.Add(-48 * time.Hour).Format(time.RFC3339)
 	s.EvictStale()
 	s.mu.Unlock()
-	s.cacheGroupedPackets(stale, "k", before)
+	s.cacheGroupedPackets(stale, "k", before, false)
 	s.groupedCacheMu.Lock()
 	published := s.groupedCacheTxs != nil
 	s.groupedCacheMu.Unlock()
 	if published {
 		t.Error("a grouped result sorted before an eviction was published after it")
 	}
-	s.cacheGroupedPackets(stale, "k", atomic.LoadInt64(&s.evicted))
+	s.cacheGroupedPackets(stale, "k", atomic.LoadInt64(&s.evicted), false)
 	s.groupedCacheMu.Lock()
 	published = s.groupedCacheTxs != nil
 	s.groupedCacheMu.Unlock()

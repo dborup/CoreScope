@@ -550,6 +550,9 @@ type WardrivingStatsResponse struct {
 	AvgRSSI          *float64                     `json:"avgRssi,omitempty"`
 	Sessions         []WardrivingSession          `json:"sessions"`
 	GPSShares        []WardrivingGPSShare         `json:"gpsShares"`
+	// Discovery is the passive wardriving section (#1643). The cached copy
+	// is unfiltered; handleWardrivingStats serves visibleDiscovery of it.
+	Discovery *WardrivingDiscovery `json:"discovery"`
 }
 
 // WardrivingMessageObservation is one observer's reception of a single
@@ -559,6 +562,9 @@ type WardrivingMessageObservation struct {
 	ObserverName string  `json:"observerName"`
 	SNR          float64 `json:"snr"`
 	RSSI         float64 `json:"rssi"`
+	// observerPubkey is obs.id, the key the observer blacklist is
+	// matched against (#1648). Never serialised.
+	observerPubkey string
 }
 
 // WardrivingMessage is one individual #wardriving transmission from a
@@ -1886,6 +1892,10 @@ type ClientConfigResponse struct {
 	// recruiting card (#1034 M3) decides from it whether to show, again
 	// without the 29 KB /api/config/dagi.
 	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
+	// ChannelSuggestions is true while meshguideChatsPath is set (#1326
+	// M4): Channels then fetches /api/known-channels once and shows its
+	// suggestions. Omitted while it is off, so the page stays as it was.
+	ChannelSuggestions bool `json:"channelSuggestions,omitempty"`
 	// GatewayTelemetry is true while the gateway's background telemetry is
 	// on (docs/specs/gateway-downlink.md): a repeater's page then asks
 	// for its public readings. Omitted while it is off, so no page asks.

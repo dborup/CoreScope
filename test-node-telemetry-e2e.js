@@ -104,6 +104,14 @@
  *      From the owner's own route the note says "your own
  *      route" and Go back adds own: true.
  *      375x560 (real taps from a cold start) and 1280x800.
+ *  14. a site admin on a repeater it owns: another account's Scout
+ *      (marked siteAdmin) is offered for Ping, never by telemetry, which
+ *      turns on through its own; with only others' Scouts, no Turn on.
+ *      375x560 light, and dark (real taps).
+ *  15. paused, or with no Scout of its own: no switch of route, and no
+ *      Go back without one; the Scout named by the owner's answer when the
+ *      list no longer has it. Turn on refused observer_not_owned reads the
+ *      observers again, offers the rest and keeps the refusal. 375x560.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-node-telemetry-e2e.js
@@ -135,6 +143,8 @@ const ODD_NAME = '<img src=x onerror="window.__xss=1">';
 const TKEY = 'e5'.repeat(32);
 const ADMIN_KEY = 'e2e-admin-key-not-a-real-one';
 const OTHER = 'ab'.repeat(32);
+// Another account's Scout, offered to a site admin only as such.
+const OBS_FOREIGN = 'F0'.repeat(32);
 // The observers' names, as GET /api/gateway/observers gives them; the
 // telemetry answers name the Scout the same (via).
 const OBS_NAMES = { [OBS_NEAR]: 'Hill observer', [OBS_ODD]: ODD_NAME };
@@ -352,7 +362,7 @@ function publicView(st) {
     await recordReRenders(ctx);
     await ctx.routeWebSocket(/.*/, () => {});
     const rec = {
-      posts: [], gets: [], routeGets: [], hopsGets: [], st: state(o.telemetry || {}), adminGets: [], adminPosts: [], adminKeys: [],
+      posts: [], gets: [], routeGets: [], hopsGets: [], obsReads: 0, st: state(o.telemetry || {}), adminGets: [], adminPosts: [], adminKeys: [],
       adminNodes: [
         { pubkey: FIX, name: 'Hill <img src=x onerror="window.__xss=2">', enabled: true, lastOkAt: Math.floor(Date.now() / 1000) - 600, hidden: false },
         { pubkey: OTHER, name: 'Valley', enabled: false, lastOkAt: null, hidden: true },
@@ -421,11 +431,27 @@ function publicView(st) {
       if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
       if (p === '/api/account' && req.method() === 'GET') {
         if (o.signedOut) return json(r, 401, { error: 'not signed in' });
-        return json(r, 200, Object.assign(accountBody(FIX, o.tier || 'verified'), o.gatewayClosed ? { gatewayClosed: true } : {}));
+        return json(r, 200, Object.assign(accountBody(FIX, o.tier || 'verified'), o.gatewayClosed ? { gatewayClosed: true } : {},
+          o.foreignScout ? { gatewaySiteAdmin: true } : {}));
       }
       // The gateway lists only the account's own Scouts: none of its own
       // is an empty list.
+      if (p === '/api/gateway/observers') rec.obsReads++;
       if (p === '/api/gateway/observers' && o.noOwnScout) return json(r, 200, { observers: [], spacing_ms: 3000 });
+      // A site admin is offered others' Scouts too, marked siteAdmin:
+      // 'also' next to its own, 'only' with none of its own.
+      if (p === '/api/gateway/observers' && o.foreignScout) {
+        const list = o.foreignScout === 'only' ? { observers: [], spacing_ms: 200, own_scouts: 0 } : gwObservers();
+        list.observers.unshift({ id: OBS_FOREIGN, name: 'Foreign Scout', v: 1, state: 'on', budget_ms: 36000, left_ms: 36000,
+          at: Math.floor(Date.now() / 1000), usable: true, siteAdmin: true });
+        return json(r, 200, list);
+      }
+      if (p === '/api/gateway/observers' && rec.lost) {
+        // lostOnPost: the link to the observer posted ended meanwhile.
+        const list = gwObservers();
+        list.observers = list.observers.filter((x) => x.id !== rec.lost);
+        return json(r, 200, list);
+      }
       if (p === '/api/gateway/observers') return o.gatewayClosed ? json(r, 404, { error: 'not found' }) : json(r, 200, gwObservers());
       if (p.startsWith('/api/gateway/routes/')) {
         rec.routeGets.push(p);
@@ -480,6 +506,10 @@ function publicView(st) {
         const b = JSON.parse(req.postData());
         rec.posts.push(b);
         if (o.post) return json(r, o.post.status, o.post.body, o.post.headers);
+        if (o.lostOnPost && !rec.lost) {
+          rec.lost = b.observer;
+          return json(r, 403, { error: 'background telemetry goes only through an observer whose node you own', reason: 'observer_not_owned' });
+        }
         const id = String(rec.posts.length).padStart(32, '0');
         queued[id] = { polls: 0, on: b.on, observer: b.observer, hop: b.hop, autoSwitch: b.autoSwitch, choice: !('on' in b) };
         return json(r, 202, { id: id });
@@ -1013,6 +1043,8 @@ function publicView(st) {
       assert(paused === PAUSED_OBSERVER, 'paused ' + paused);
       assert(await page.$('[data-testid="node-telemetry-state"] + [data-testid="node-telemetry-paused"]'), 'not right under the state line');
       assert(!(await page.$('[data-testid="node-telemetry-next"]')), 'next requests listed while paused');
+      // A paused row sends nothing, so it offers no switch of route.
+      assert(!(await page.$('[data-testid="node-telemetry-auto"]')), 'Switch route by itself offered while paused');
       const toggle = '[data-testid="node-telemetry-toggle"]';
       assert(await page.textContent(toggle) === 'Turn off' && !(await page.$eval(toggle, (b) => b.disabled)), 'no Turn off to press');
       const how = await page.textContent(pub + ' [data-testid="node-telemetry-how-often"]');
@@ -1034,8 +1066,10 @@ function publicView(st) {
   // with no Turn on after it.
   await step('an owner with no Scout of their own, telemetry on: the one line, paused, Turn off, and then no Turn on', async () => {
     for (const theme of ['light', 'dark']) {
+      const from = { id: OBS_ODD, key: OBS_ODD, name: ODD_NAME, hops: [] };
       const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 }, theme: theme, noOwnScout: true,
-        telemetry: { on: true, tried: true, answered: true, series: weekSeries(), extra: Object.assign(daily(), { paused: 'observer_not_owned' }) } });
+        telemetry: { on: true, tried: true, answered: true, series: weekSeries(), autoSwitch: true, switchedAt: Math.floor(Date.now() / 1000) - 3600,
+          switchedFrom: from, extra: Object.assign(daily(), { paused: 'observer_not_owned' }) } });
       try {
         await openNode(page);
         await page.waitForSelector('[data-testid="node-remote-no-own"]', { timeout: 15000 });
@@ -1043,7 +1077,13 @@ function publicView(st) {
         assert(await page.textContent('[data-testid="node-telemetry-paused"]') === PAUSED_OBSERVER, 'paused');
         const toggle = '[data-testid="node-telemetry-toggle"]';
         assert(await page.textContent(toggle) === 'Turn off' && !(await page.$eval(toggle, (b) => b.disabled)), 'no Turn off to press');
-        for (const id of ['node-remote-ping', 'node-remote-observer', 'node-telemetry-grant', 'node-telemetry-route', 'node-telemetry-no-observer']) {
+        // Gone from the gateway's list, the Scout is still named, by the
+        // owner's answer (via.name); nothing offers a route it cannot use.
+        const line = await page.textContent('[data-testid="node-telemetry-state"]');
+        assert(line.indexOf('through Hill observer.') >= 0, 'state ' + line);
+        assert(await page.$('[data-testid="node-telemetry-switched"]'), 'the switch note is gone');
+        for (const id of ['node-remote-ping', 'node-remote-observer', 'node-telemetry-grant', 'node-telemetry-route', 'node-telemetry-no-observer',
+          'node-telemetry-go-back', 'node-telemetry-auto']) {
           assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
         }
         await shot(page, 'telemetry-no-own-scout-phone-' + theme, '#node-remote');
@@ -1057,6 +1097,77 @@ function publicView(st) {
         assert(!errors.length, 'page errors: ' + errors.join('; '));
       } finally { await ctx.close(); }
     }
+  });
+
+  // The link to the observer ended while the page was open: Turn on is
+  // refused, and the page reads the observers again and offers the rest.
+  await step('Turn on refused observer_not_owned: the observers are read again, that route is gone, and the refusal stays', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 }, theme: 'light', lostOnPost: true });
+    try {
+      await openNode(page);
+      await waitBlock(page);
+      const route = '[data-testid="node-telemetry-route"]';
+      const before = (await page.$$(route)).length ? await page.$$eval(route + ' option', (os) => os.map((x) => x.value)) : [];
+      await noteBeforeTap(page);
+      await press(page, '[data-testid="node-telemetry-toggle"]', true);
+      await page.waitForFunction(() => {
+        const s = document.querySelector('[data-testid="node-telemetry-status"]');
+        return s && /Pick one of your own/.test(s.textContent);
+      }, null, { timeout: 10000 });
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="node-telemetry-toggle"]').length === 1, null, { timeout: 10000 });
+      const [text, kind] = await page.$eval('[data-testid="node-telemetry-status"]', (e) => [e.textContent, e.getAttribute('data-kind')]);
+      assert(text === 'Background telemetry goes only through an observer on a node your account owns. Pick one of your own observers.' && kind === 'error', text + ' / ' + kind);
+      assert(rec.obsReads === 2 && rec.posts.length === 1, rec.obsReads + ' observers reads, ' + rec.posts.length + ' posts');
+      const remote = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value.toUpperCase()));
+      assert(!remote.some((v) => v.indexOf(rec.lost) === 0), 'the lost Scout is still offered above: ' + JSON.stringify(remote));
+      const after = (await page.$$(route)).length ? await page.$$eval(route + ' option', (os) => os.map((x) => x.value.toUpperCase())) : [];
+      assert(!after.some((v) => v.indexOf(rec.lost) === 0), 'the lost Scout is still offered: ' + JSON.stringify([before, after]));
+      await noSideways(page);
+      await shot(page, 'telemetry-observer-lost-phone', '#node-remote');
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
+  });
+
+  // A site admin on a repeater it owns: Ping and Guest status may go through
+  // another account's Scout (marked siteAdmin), background telemetry never.
+  const FOREIGN_DIRECT = [{ observer_id: OBS_FOREIGN.toLowerCase(), observer_name: 'Foreign', packetCount: 20, avgSnr: 12 }].concat(DIRECT);
+  const foreignRoute = () => ({ observer: OBS_FOREIGN, observerName: 'Foreign Scout', iata: '', leftMs: 36000, cli: false, snr: 12, hops: [], siteAdmin: true });
+  await step('a site admin\u2019s own repeater, another account\u2019s Scout heard best: Ping may pick it, telemetry neither offers nor turns on through it', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 }, theme: 'light', foreignScout: 'also',
+      direct: FOREIGN_DIRECT, routes: [foreignRoute()].concat(routesOf()), hops: { [MID_HOP.prefix]: MID_HOP } });
+    try {
+      await openNode(page);
+      await waitBlock(page);
+      await page.waitForSelector('[data-testid="node-telemetry-route"]', { timeout: 10000 });
+      const remote = await page.$$eval('[data-testid="node-remote-observer"] option', (os) => os.map((x) => x.value));
+      assert(remote.some((v) => v.toUpperCase().indexOf(OBS_FOREIGN) === 0), 'Ping does not offer the other Scout: ' + JSON.stringify(remote));
+      const opts = await page.$$eval('[data-testid="node-telemetry-route"] option', (os) => os.map((x) => [x.value, x.selected]));
+      assert(opts.length && opts.every((x) => x[0].toUpperCase().indexOf(OBS_FOREIGN) !== 0), 'telemetry offers the other Scout: ' + JSON.stringify(opts));
+      assert(opts[0][0] === OBS_NEAR + '|' && opts[0][1], 'telemetry default ' + JSON.stringify(opts));
+      await noteBeforeTap(page);
+      await press(page, '[data-testid="node-telemetry-toggle"]', true);
+      await waitOn(page, rec);
+      assert(rec.posts.length === 1 && rec.posts[0].observer === OBS_NEAR && rec.posts[0].on === true, 'body ' + JSON.stringify(rec.posts));
+      await noSideways(page);
+      await shot(page, 'telemetry-site-admin-own-repeater-phone', '#node-remote');
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
+  });
+  await step('a site admin\u2019s own repeater with only others\u2019 Scouts, telemetry off: Ping and Guest status, and no Turn on', async () => {
+    const { ctx, page, rec, errors } = await newCtx({ viewport: { width: 375, height: 560 }, theme: 'dark', foreignScout: 'only',
+      direct: FOREIGN_DIRECT, routes: [foreignRoute()] });
+    try {
+      await openNode(page);
+      await page.waitForSelector('[data-testid="node-remote-ping"]', { timeout: 15000 });
+      await page.waitForTimeout(800);
+      for (const id of ['node-telemetry-toggle', 'node-telemetry-route', 'node-remote-no-own']) {
+        assert(!(await page.$('[data-testid="' + id + '"]')), id + ' shown');
+      }
+      assert(rec.posts.length === 0, 'posts ' + JSON.stringify(rec.posts));
+      await noSideways(page);
+      await shot(page, 'telemetry-site-admin-only-others-phone-dark', '#node-remote');
+      assert(!errors.length, 'page errors: ' + errors.join('; '));
+    } finally { await ctx.close(); }
   });
 
   await step('an owner the gateway is closed to, telemetry off: no Remote access at all', async () => {

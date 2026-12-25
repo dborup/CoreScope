@@ -249,6 +249,11 @@ func main() {
 	store := NewPacketStore(database, cfg.PacketStore, cfg.CacheTTL)
 	store.config = cfg
 	store.exitHint = newTrafficCounter(cfg) // #1282 and #1335 share one ring
+	// #1645: nil (no goroutine, no queue) unless automaticSenders.enabled.
+	// The worker waits for the whole startup load and the in-memory hash
+	// migration that follows it (below), then rebuilds from the store.
+	store.autoSenders = newAutomaticSenders(cfg)
+	store.startAutomaticSenders()
 	// #740 M2: build the DAGI membership once at startup; node snapshot
 	// rebuilds keep it current. In the background: it reads the nodes
 	// table, not the packets the startup load below is reading.
@@ -491,6 +496,15 @@ func main() {
 		cfg.logf("[known-channels] background fetch enabled (url=%s, refresh=%s)", cfg.KnownChannelsURL, kcRefresh)
 	} else {
 		log.Printf("[known-channels] disabled (knownChannelsUrl unset in config)")
+	}
+
+	// Channel suggestions from meshguide.dk's chat list (#1326 M3). OPT-IN:
+	// an empty meshguideChatsPath reads no file and starts nothing. The
+	// file is the operator's nightly copy; this server fetches nothing.
+	mgCtx, stopMeshguide := context.WithCancel(context.Background())
+	defer stopMeshguide()
+	if srv.meshguide = startMeshguideChats(mgCtx, cfg, store); srv.meshguide != nil {
+		log.Printf("[meshguide] channel suggestions on (file %q, checked every %s)", cfg.MeshguideChatsFile(), meshguideCheckInterval)
 	}
 
 	// Steady-state repeater-enrichment recomputer (issue #1262).

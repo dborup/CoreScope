@@ -488,6 +488,14 @@
       warn.setAttribute('data-testid', 'account-objection-against');
       li.appendChild(warn);
     }
+    // #1037 M3: the owner, and only the owner, is asked for the power
+    // source of a repeater others depended on (links[].powerHint).
+    var P = root.AnalyticsDagiPower;
+    if (l.powerHint && P) {
+      var hint = el('p', 'acct-owner-hint', P.ownerHintText(l.powerHint));
+      hint.setAttribute('data-testid', 'account-power-hint');
+      li.appendChild(hint);
+    }
     if (att.legacy) {
       var flag = el('p', 'acct-owner-warn', 'Shown under the old label: only the owner count. Open the row to change it.');
       flag.setAttribute('data-testid', 'account-owner-legacy-flag');

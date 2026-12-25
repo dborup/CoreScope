@@ -97,6 +97,27 @@ test('signed in: the account list, the writer, the cap, the browser list kept', 
   assert.deepStrictEqual(j(M.keys()), [K('a')], 'signed out: the browser list again');
 });
 
+test('#1670 signed in: a change the writer cannot send now (or no writer) is not made', () => {
+  const ctx = load(['my-nodes.js']);
+  const M = ctx.MyNodes;
+  M.setAccount('abcd1234', [{ pubkey: K('c'), name: 'Synced' }], 200);
+  let changes = 0;
+  M.onChange(() => changes++);
+  // No writer at all (account.js not loaded): nothing looks saved.
+  assert.notStrictEqual(M.add(K('d'), 'New'), true);
+  M.remove(K('c'));
+  assert.deepStrictEqual(j(M.keys()), [K('c')]);
+  // A writer that cannot send now returns false.
+  const calls = [];
+  M.setWriter({ add: (e) => { calls.push(['add', e.pubkey]); return false; }, remove: (pk) => { calls.push(['remove', pk]); return false; } });
+  assert.strictEqual(M.add(K('d'), 'New'), null, 'not added yet: null, unlike a full list (false)');
+  M.remove(K('c'));
+  assert.deepStrictEqual(j(M.keys()), [K('c')], 'the list shows the old state');
+  assert.deepStrictEqual(calls, [['add', K('d')], ['remove', K('c')]]);
+  assert.strictEqual(changes, 0, 'nothing announced');
+  assert.strictEqual(JSON.parse(ctx.localStorage.getItem('meshcore-my-nodes') || '[]').length, 0, 'never the browser list');
+});
+
 test('migration: candidates, merge with dedupe and cap, Not now per account', () => {
   const ctx = load(['my-nodes.js']);
   const M = ctx.MyNodes;

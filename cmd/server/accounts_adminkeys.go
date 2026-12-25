@@ -194,7 +194,7 @@ func (s *Server) handleConsoleRequestStatus(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid request id")
 		return true
 	}
-	s.writeQueuedAccountStatus(w, id)
+	s.writeQueuedAccountStatus(w, r, id)
 	return true
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,8 +31,11 @@ type published struct {
 }
 
 type fakePublisher struct {
-	calls []published
-	err   error
+	// mu guards sent: Publish can run on the telemetry goroutine while
+	// the test reads what was sent. Read it through calls.
+	mu   sync.Mutex
+	sent []published
+	err  error
 	// down is a connection not open (yet): Publish fails as paho's does.
 	down bool
 	// onPublish, when set, runs inside Publish: an observer's result can
@@ -40,7 +44,9 @@ type fakePublisher struct {
 }
 
 func (f *fakePublisher) Publish(topic string, payload []byte) error {
-	f.calls = append(f.calls, published{topic, append([]byte(nil), payload...)})
+	f.mu.Lock()
+	f.sent = append(f.sent, published{topic, append([]byte(nil), payload...)})
+	f.mu.Unlock()
 	if f.down {
 		return errNotConnected
 	}
@@ -51,6 +57,13 @@ func (f *fakePublisher) Publish(topic string, payload []byte) error {
 }
 
 func (f *fakePublisher) Connected() bool { return !f.down }
+
+// calls is a copy of what was published so far.
+func (f *fakePublisher) calls() []published {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]published(nil), f.sent...)
+}
 
 type gwRig struct {
 	t      *testing.T
@@ -192,10 +205,11 @@ func TestGatewayPublishesACheckedCommand(t *testing.T) {
 	if res.Status != gateway.StatusPublished || res.Reason != "" {
 		t.Fatalf("result %+v", res)
 	}
-	if len(r.pub.calls) != 1 {
-		t.Fatalf("%d publishes", len(r.pub.calls))
+	calls := r.pub.calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d publishes", len(calls))
 	}
-	call := r.pub.calls[0]
+	call := calls[0]
 	if call.topic != "meshcore/downlink/"+gwObserver {
 		t.Fatalf("topic %q", call.topic)
 	}
@@ -327,7 +341,7 @@ func TestGatewayRefusals(t *testing.T) {
 			if res.Status != gateway.StatusRefused || res.Reason != c.reason {
 				t.Fatalf("result %+v, want refused %q", res, c.reason)
 			}
-			if len(r.pub.calls) != 0 {
+			if len(r.pub.calls()) != 0 {
 				t.Fatal("a refused request was published")
 			}
 			if status, reason, _ := r.logRow(req.RequestID); status != gateway.StatusRefused || reason != c.reason {
@@ -495,8 +509,8 @@ func TestGatewayDiscardsAnUnreadableQueueFile(t *testing.T) {
 	r.runner.RunOnce(context.Background())
 	var res gateway.QueueResult
 	r.queue.LookupValue("0123456789abcdef0123456789abcdef", &res)
-	if res.Status != gateway.StatusRefused || res.Reason != reasonBadRequest || len(r.pub.calls) != 0 {
-		t.Fatalf("result %+v, %d publishes", res, len(r.pub.calls))
+	if res.Status != gateway.StatusRefused || res.Reason != reasonBadRequest || len(r.pub.calls()) != 0 {
+		t.Fatalf("result %+v, %d publishes", res, len(r.pub.calls()))
 	}
 }
 
