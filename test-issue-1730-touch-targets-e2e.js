@@ -263,7 +263,8 @@ async function phone(browser, theme, obsId) {
           const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === a || a.contains(h)); };
           // Chrome gives a tap on the "…" of a cut-off name, and a few px
           // before it, to the cell: probe the left half of a cut-off cell.
-          const cut = t.right > td.right - 1;
+          // It is cut off where the cell's content ends, before the padding.
+          const cut = t.right > td.right - parseFloat(getComputedStyle(a.parentElement).paddingRight) - 0.5;
           const cx = cut ? td.left + td.width / 4 : Math.min(t.left + t.width / 2, td.right - 6), cy = td.top + td.height / 2;
           const xr = cut ? td.left + td.width / 2 : td.right - 1.5;
           // Top to bottom of the cell, from its left edge, and not above or
@@ -311,7 +312,8 @@ const DESKTOP_SIZES = [
   ['#/map', '#mapControlsToggle', 36, 36],
   ['#/observers', '.observers-page .page-header .btn-secondary[data-action="compare-observers"]', null, 30],
   ['#/observers', '.obs-position-stat', null, 22],
-  ['#/analytics?tab=collisions', '.hash-byte-btn', null, 38],
+  // One or two lines of text: that depends on the fonts of the machine.
+  ['#/analytics?tab=collisions', '.hash-byte-btn', null, [24, 38]],
   ['#/analytics?tab=prefix-tool', '#ptCheckBtn', null, 27],
   ['#/analytics?tab=prefix-tool', '#ptGenBtn', null, 27],
   ['#/perf', '#perfRefresh', null, 35],
@@ -328,7 +330,7 @@ async function desktop(browser, theme, obsId) {
         await open(s.page, hash, sel);
         const a = await hitArea(s.page, sel, {});
         if (!a || !a.hit) { bad.push(sel + ' ' + fmt(a)); continue; }
-        if (!(Math.abs(a.box.h - h) < 1.5 && (w === null || Math.abs(a.box.w - w) < 1.5))) bad.push(sel + ' is ' + fmt(a) + ', master ' + w + 'x' + h);
+        if (!([].concat(h).some((x) => Math.abs(a.box.h - x) < 1.5) && (w === null || Math.abs(a.box.w - w) < 1.5))) bad.push(sel + ' is ' + fmt(a) + ', master ' + w + 'x' + [].concat(h).join(' or '));
         if (!(a.hit.h <= Math.ceil(a.box.h) + 1 && a.hit.w <= Math.ceil(a.box.w) + 1)) bad.push(sel + ' has a pad with a mouse ' + fmt(a));
       }
       assert(!bad.length, bad.join('\n      '));
