@@ -84,6 +84,7 @@ const ROUTES = [
   '/analytics?tab=requests',  // #1548 (the fixture's real counts)
   '/analytics?tab=foreign-traffic',
   '/analytics?tab=wardriving',
+  '/analytics?tab=automatic-senders', // #1645 M2 (off on the CI server: the note)
   '/analytics?tab=areas',
   '/analytics?tab=dagi-areas',                // #1002 M1: no area picked (the prompt)
   '/analytics?tab=dagi-areas&kommune=0751', // #1002 M1: the overview card of one area
@@ -111,7 +112,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions',
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
-  'repeater-metrics', 'requests', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
+  'repeater-metrics', 'requests', 'foreign-traffic', 'wardriving', 'automatic-senders', 'areas', 'dagi-areas',
   'advert-intervals', 'hardware', 'power', 'owners', 'propagation', 'growth',
 ];
 

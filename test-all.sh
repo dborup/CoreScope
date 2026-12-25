@@ -84,6 +84,7 @@ run test-page-title-563.js
 run test-node-adverts.js
 run test-node-requests.js
 run test-1548-requests-analytics.js
+run test-1645-automatic-senders.js
 run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
@@ -639,6 +640,7 @@ run test-telemetry-admin.js
 run test-test-all.js
 run test-ci-parallel-gates.js
 run test-ci-shards.js
+run test-api-ready-helper.js
 run test-ci-go-shards.js
 run test-ci-shard-rebalance.js
 # E2E fixture age: the shift, the audit's suite finder, CI's prep script (#1614)
