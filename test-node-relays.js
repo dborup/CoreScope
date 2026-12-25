@@ -119,6 +119,14 @@ t('node wording: direct-only and truncated states', () => {
   assert.ok(cut.notes.some(n => /newest packets \(at most 2,000\)/.test(n)), cut.notes.join('|'));
 });
 
+t('node wording: copies on which the node could not be named are counted in a note (#1719, PR 1688 review)', () => {
+  const some = R.describe(resp({}, { skipped_copies: 1234 }));
+  assert.ok(some.notes.some(n => n === "1,234 copies on which this node could not be named (another route, or a hash it shares) are left out."), some.notes.join('|'));
+  const one = R.describe(resp({}, { skipped_copies: 1 }));
+  assert.ok(one.notes.some(n => /^1 copy on which/.test(n)), one.notes.join('|'));
+  assert.ok(!R.describe(resp()).notes.some(n => /could not be named/.test(n)), 'no note without skipped copies');
+});
+
 t('observer wording is unchanged by the node kind', () => {
   const r = resp({ anchor: { kind: 'observer', id: 'OBS', name: 'Obs' } });
   delete r.window.max_packets;
