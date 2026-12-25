@@ -424,7 +424,7 @@ Initial map center and zoom level.
 }
 ```
 
-Named regions for the region filter dropdown. The `defaultRegion` field sets which region is selected by default.
+Named regions for the region filter dropdown. The `defaultRegion` field in older configurations does nothing.
 
 ## Cache TTL
 
@@ -461,7 +461,6 @@ Restart the server after changing them.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `packetStore.maxMemoryMB` | `1024` | Maximum RAM for in-memory packet store |
-| `packetStore.estimatedPacketBytes` | `450` | Estimated bytes per packet (for memory budgeting) |
 | `packetStore.retentionHours` | `0` | Only load packets younger than N hours on startup and keep them in memory. **Set this on any instance with a large DB.** `0` = unlimited (loads full DB history — causes OOM on cold start when the DB has hundreds of thousands of paths). Recommended: same as `retention.packetDays × 24` (e.g. `168` for 7 days). |
 
 > **Warning:** Leaving `retentionHours` at `0` on a large database will cause the server to OOM-kill itself on every cold start. The full packet history is loaded into memory at startup, with its per-packet indexes.
@@ -591,14 +590,9 @@ The log is a plain file. The server still never writes to SQLite.
 
 ## HTTPS
 
-```json
-"https": {
-  "cert": "/path/to/cert.pem",
-  "key": "/path/to/key.pem"
-}
-```
+CoreScope itself serves plain HTTP. For HTTPS, put a reverse proxy in front of it; the Docker image has Caddy for that, which gets and renews the certificate by itself. See [TLS / HTTPS](../deployment.md#tls--https) in the deployment guide.
 
-Provide cert and key paths to enable HTTPS.
+The keys `https.cert` and `https.key` in older configurations do nothing. You can remove them.
 
 ## Geographic filtering
 
