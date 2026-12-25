@@ -55,6 +55,8 @@ While paused, a badge shows how many packets arrived that you haven't seen yet.
 
 The timeline bar at the bottom shows packet activity over the selected time scope (default: 1 hour). Click anywhere on the timeline to jump to that point in time.
 
+The scope buttons (1h, 6h, 12h, 24h) sit next to the timeline. On a narrow screen 12h and 24h are in the scope menu, and on a touch phone all four are, so that each bar button is big enough for a finger; the menu's button then names the current scope, for example "1h ▾". Live keeps the chosen scope while you visit other pages; a reload starts at 1 hour again.
+
 ## Packet type legend
 
 Each packet type has a color and icon:
